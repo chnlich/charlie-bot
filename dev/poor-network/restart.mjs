@@ -1,5 +1,5 @@
 // The restart scenario: a release that restarts the server while a tab is open, measured as plan 6 v4 section 4.2
-// defines it. Each repetition publishes one release (a comment appended to the trial tree's served config.js, then the
+// defines it. Each repetition publishes one release (a mark appended to the trial tree's served stylesheet, then the
 // server restarted from the same launch as the trial's own), and times the measured tab's catch-up: the probe message
 // the bench posts during the restart is on screen when the page is current. The gated wait of each cell runs from its
 // return to the page's catch-up (its first catch-up after its last document started); the probe row's paint is reported
@@ -18,11 +18,11 @@
 // while hidden still ends its repetition. The record names whether the cap ended it.
 
 import fs from 'node:fs';
-import path from 'node:path';
 import { spawn } from 'node:child_process';
 
 import { LINK } from './profile.mjs';
 import { assetVersionOf } from './open.mjs';
+import { appendReleaseMark } from './release-mark.mjs';
 import { sleep, waitFor } from './tabs.mjs';
 import { withLink } from './scenarios.mjs';
 
@@ -37,7 +37,7 @@ const SERVER_READY_TIMEOUT_MS = 120000;
 const CATCHUP_TO_SHOW_MS = 1000;
 // Point 2: the tab is shown this long after the reload navigation starts.
 const NAVIGATION_TO_SHOW_MS = 300;
-const RELEASE_MARK = '// bench restart release';
+const RELEASE_MARK = 'bench restart release';
 const BOOT_SCRIPT =
   "window.__bootAt = Date.now(); document.addEventListener('charliebot:offline-shell-warm', (event) => { window.__warmReport = event.detail; });";
 const NAVIGATION_RACE = /Execution context was destroyed|Cannot find context with specified id|navigated or closed/;
@@ -82,6 +82,14 @@ function launchOf(pid) {
   };
 }
 
+// The environment the replacement server runs with: the serving launch's own minus the inherited-listener switch.
+// The trial's server was started with its bound socket on stdin; the replacement binds the port its config names.
+export function replacementEnv(env) {
+  const replacement = { ...env };
+  delete replacement.USE_INHERITED_LISTENER;
+  return replacement;
+}
+
 // Whether a process runs: a zombie has exited, and its parent has not reaped it yet.
 function alive(pid) {
   try {
@@ -110,9 +118,15 @@ async function poll(check, timeoutMs, label) {
   }
 }
 
-// The server_ready time the replacement logged after `offset`, in epoch milliseconds, or null before the line lands.
-function readyTimeSince(log, offset) {
+// The server_ready time the replacement logged after `offset`, in epoch milliseconds, or null before the line
+// lands. A bind_failed line fails the wait at once with the line as the cause: the replacement exits without a
+// ready, and the row's cause is the bind, not a timeout.
+export function readyTimeSince(log, offset) {
   const text = fs.readFileSync(log).subarray(offset).toString('utf8');
+  const failed = text.split('\n').find((line) => /(?:^|\s)bind_failed(?:\s|$)/.test(line));
+  if (failed !== undefined) {
+    throw new Error(`the replacement logged bind_failed: ${failed.trim()}`);
+  }
   const line = text.split('\n').filter((candidate) => / server_ready/.test(candidate)).pop();
   if (line === undefined) {
     return null;
@@ -135,7 +149,7 @@ async function restartServer(ctx) {
   const out = fs.openSync(launch.log, 'a');
   const child = spawn(launch.argv[0], launch.argv.slice(1), {
     cwd: launch.cwd,
-    env: launch.env,
+    env: replacementEnv(launch.env),
     stdio: ['ignore', out, out],
   });
   fs.closeSync(out);
@@ -150,26 +164,37 @@ async function restartServer(ctx) {
   child.unref();
   serving = { pid: replacementPid };
   const readyMs = await poll(async () => readyTimeSince(launch.log, offset), SERVER_READY_TIMEOUT_MS, 'server_ready');
+  await waitForAnswer(ctx.api, SERVER_READY_TIMEOUT_MS);
+  return readyMs;
+}
+
+// Waits until the replacement answers its auth status 200. A 5xx answer is the server's own failure: it ends the
+// row at once, since the cause is the answer and not a timeout.
+export async function waitForAnswer(api, timeoutMs) {
   await poll(async () => {
+    let status;
     try {
-      return (await ctx.api.request('GET', '/api/auth/status')).status === 200;
+      ({ status } = await api.request('GET', '/api/auth/status'));
     } catch (error) {
       if (error.cause?.code === 'ECONNREFUSED') {
         return false;
       }
       throw error;
     }
-  }, SERVER_READY_TIMEOUT_MS, 'the replacement to answer');
-  return readyMs;
+    if (status >= 500) {
+      throw new Error(`the replacement answered ${status} on /api/auth/status`);
+    }
+    return status === 200;
+  }, timeoutMs, 'the replacement to answer');
 }
 
-// A release: the served static tree gains a comment, and the server restarts from its own tree.
+// A release: the served stylesheet gains a mark, and the server restarts from its own tree.
 async function publishRelease(ctx, tag) {
   const root = process.env.CHARLIEBOT_REPO_ROOT;
   if (!root) {
     throw new Error('CHARLIEBOT_REPO_ROOT must name the trial tree that the server serves static files from');
   }
-  fs.appendFileSync(path.join(root, 'web', 'static', 'js', 'config.js'), `\n${RELEASE_MARK} ${tag}\n`);
+  appendReleaseMark(root, `${RELEASE_MARK} ${tag}`);
   return restartServer(ctx);
 }
 

@@ -497,7 +497,7 @@ Conditions, each a fresh browser profile behind a fresh proxy, with the CDN file
 | `reset` | As `held`, but the blackout resets every connection when it starts. The pooled connection of A and B ends there. |
 | `flaps` | Up 5 s, then down 5 s, six times (60 s). Each drop resets every connection, so each recovery reconnects. |
 | `offline` | Chrome's network emulation is offline for the open. The navigation fails at once with `net::ERR_INTERNET_DISCONNECTED` and the open is not reached. |
-| `release` | A held blackout starts; 2 s in, the server's static asset version changes (the bench appends a comment to the trial tree's served `web/static/js/config.js`, and the version the server answers must move); the open navigates 5 s in, inside the hold. The open's document request waits in the hold and reaches the server after the release. A page that revalidates its document, as main's does, receives the released page in full and does not reload. A page that opens from a stored copy without asking the server is older than the release: when the link returns, its socket closes with 4409 and the page reloads once, inside the open, and the open's time runs from the first navigation through that reload. |
+| `release` | A held blackout starts; 2 s in, the server's static asset version changes (the bench appends a comment to the trial tree's served `web/static/css/styles.css`, and the version the server answers must move); the open navigates 5 s in, inside the hold. The open's document request waits in the hold and reaches the server after the release. A page that revalidates its document, as main's does, receives the released page in full and does not reload. A page that opens from a stored copy without asking the server is older than the release: when the link returns, its socket closes with 4409 and the page reloads once, inside the open, and the open's time runs from the first navigation through that reload. |
 | `release-offline` | Case A only. A release lands; one unmeasured online open activates the release's worker and revalidates the stored shell (the open waits for that page's warm report); the measured open then navigates with the network off. The stored copy answers, so the row's verdict is the open's `reached` count: a release that emptied the stored copies shows no newest message offline. |
 | `replied-offline` | Case A only. The served version is settled into the warm profile (as `release-offline` does), so the stored shell matches the server even after an earlier release in the invocation. A page of that profile sends one message; the reply streams back over the socket, and the page's stored-copy refresh reports the copy it re-stored; the measured open then navigates with the network off. The reply is the session's newest message, so the row's verdict is the open's `reached` count: a refresh that did not store the reply shows no newest message offline. The stored-copy rows fail when their measured document moves bytes on the wire. |
 
@@ -603,7 +603,8 @@ plus the shared tail from then on (`compressed_page` in `rust/crates/app/server/
 the compressed bytes, so the same page carries a different tag in each form. The bench therefore requests both
 sessions' pages before the warm builds, so the warm build's copy is already in the second form. A run that measured
 the other scenarios first had settled both; a run of the open scenario alone did not, and every A open downloaded the
-whole page.
+whole page. A release, from an open cell or a restart row of the same invocation, also moves the tag: before a segment's
+probe and before the open scenario, a warm profile of A or B built at an earlier asset version is built again.
 
 The rate models the live device's CPU tail against the bench's reference tail on the same kind of load. Today the
 document size difference is part of it: the live document is about 340 KB against the bench mock home's 151,545 B, so
@@ -785,7 +786,7 @@ accounting (repaints apart from paints, and the span's counts) run in a sandbox 
 ## Restart cells (`--scenarios restart-*`)
 
 Plan 6 v4 section 4.2's return cells. Each repetition publishes one release (a comment appended to the trial tree's
-served `web/static/js/config.js`, then the trial server restarted from its own launch record in `/proc`), posts one
+served `web/static/css/styles.css`, then the trial server restarted from its own launch record in `/proc`), posts one
 probe message after the replacement logs `server_ready`, and times the measured tab's return to its catch-up: the
 page's first `catchup_complete` after its last document started, or after the replacement's `server_ready` when it
 never reloaded.

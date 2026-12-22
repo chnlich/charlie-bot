@@ -16,6 +16,7 @@ import { documentRecords } from './document-record.mjs';
 import { LINK, OPEN, LIVE_CPU_TAIL } from './profile.mjs';
 import { assertSameTargetAsBefore, newestRowMessage, targetIdentity } from './newest-row.mjs';
 import { ShapingProxy } from './proxy.mjs';
+import { appendReleaseMark } from './release-mark.mjs';
 import { percentile } from './report.mjs';
 import { assertNoAccessKeyFiles } from './secret-scan.mjs';
 import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tabs, sleep } from './tabs.mjs';
@@ -66,7 +67,7 @@ export const PREP_INIT = `${WARM_REPORT_INIT}\n${COPY_REFRESH_INIT}`;
 // The request a browser makes before a repetition to open a connection that stays idle in its pool. A and B have
 // opened CharlieBot before, so their browsers hold such a connection; C's does not, so it holds none.
 const PRECONNECT_PATH = '/api/concurrency/now';
-const RELEASE_MARK = '// bench release';
+const RELEASE_MARK = 'bench release';
 
 function randomTag() {
   return Math.random().toString(16).slice(2, 10);
@@ -257,8 +258,8 @@ async function assetVersion(api, sessionId) {
   return assetVersionOf(body);
 }
 
-// A release: the server's static asset version changes. The bench appends a comment to the served config.js of the
-// trial's tree, which the server digests into its version, then waits until the version the server answers has moved.
+// A release: the server's static asset version changes. The bench marks the served stylesheet of the trial's tree
+// (release-mark.mjs), which the server digests into its version, then waits until the version it answers has moved.
 async function release(ctx, sessionId) {
   const root = process.env.CHARLIEBOT_REPO_ROOT;
   if (!root) {
@@ -266,7 +267,7 @@ async function release(ctx, sessionId) {
   }
   const before = await assetVersion(ctx.api, sessionId);
   ctx.releases += 1;
-  fs.appendFileSync(path.join(root, 'web', 'static', 'js', 'config.js'), `\n${RELEASE_MARK} ${ctx.releases}\n`);
+  appendReleaseMark(root, `${RELEASE_MARK} ${ctx.releases}`);
   const deadline = Date.now() + 15000;
   for (;;) {
     const after = await assetVersion(ctx.api, sessionId);
@@ -291,7 +292,8 @@ async function release(ctx, sessionId) {
 // on-demand files that a measured open reads. On a page that carries the shell, a profile without them is an error: its
 // open rows would measure the network path under a case that names the copies, or would fetch the on-demand files again
 // in every open. A page without the shell (a release that predates it) stores nothing, so its warm waits for nothing.
-// Returns the profile's directory and the page's reports (null when the page carries no shell).
+// Returns the profile's directory, the asset version the server served when the build started, and the page's reports
+// (null when the page carries no shell).
 async function buildWarm(ctx, caseName) {
   const dir = path.join(ctx.runDir, `warm-${caseName}-${randomTag()}`);
   if (caseName === 'C') {
@@ -299,6 +301,7 @@ async function buildWarm(ctx, caseName) {
     return { dir, report: null, documents: [] };
   }
   const session = caseName === 'A' ? ctx.sessions.switchTarget : ctx.sessions.probes[0];
+  const version = await assetVersion(ctx.api, session.id);
   const link = await startLink(ctx);
   const browser = await launchBrowser({
     binary: chromeBinary(), proxyPort: link.port, userDataDir: dir, logPath: `${ctx.runDir}/chrome.log`,
@@ -340,7 +343,24 @@ async function buildWarm(ctx, caseName) {
   if (failure !== null) {
     throw new Error(failure);
   }
-  return { dir, report, filesStored, documents };
+  return { dir, version, report, filesStored, documents };
+}
+
+// A warm profile answers from the page of the release it was built at. After a later release (an earlier open cell, or
+// a restart row of the same invocation) its open downloads the whole page, so the cases that have a page are built
+// again at the served version. The reference cell takes the new A build.
+async function refreshWarms(ctx) {
+  const { warm, reference } = ctx.prepared;
+  const served = await assetVersion(ctx.api, ctx.sessions.switchTarget.id);
+  const stale = ['A', 'B'].filter((caseName) => warm[caseName].version !== served);
+  if (stale.length === 0) {
+    return;
+  }
+  await settleOpenedPages(ctx);
+  for (const caseName of stale) {
+    warm[caseName] = await buildWarm(ctx, caseName);
+  }
+  reference.warmDir = warm[REFERENCE.case].dir;
 }
 
 // The value the page reports on the window as `name`, or null when it reports none within `timeoutMs`.
@@ -791,11 +811,8 @@ async function runCell(ctx, cell, repetitions) {
   return cell;
 }
 
-// openPrepare(ctx, result): the open scenario's preparation, done once before the bench's first step: the sessions the
-// opens read are marked read, their chat pages are served once, and the warm builds A, B and C are made. Fills the warm
-// reports into `result` and returns { warm, reference }: the warm builds, and the reference cell that the CPU probes
-// and the scenario's own reference cell run on.
-export async function openPrepare(ctx, result) {
+// Puts the server's chat pages of the two opened sessions in the state a warm build must cache.
+async function settleOpenedPages(ctx) {
   // Case A's open revalidates the page its browser cached, and it is a 304 only while the server serves that copy's
   // entity tag. Two things would move the tag after a warm build, so both are settled here, before any warm build
   // caches a page:
@@ -817,6 +834,14 @@ export async function openPrepare(ctx, result) {
       throw new Error(`GET the chat page of ${session.id} answered ${status}`);
     }
   }
+}
+
+// openPrepare(ctx, result): the open scenario's preparation, done once before the bench's first step: the sessions the
+// opens read are marked read, their chat pages are served once, and the warm builds A, B and C are made. Fills the warm
+// reports into `result` and returns { warm, reference }: the warm builds, and the reference cell that the CPU probes
+// and the scenario's own reference cell run on.
+export async function openPrepare(ctx, result) {
+  await settleOpenedPages(ctx);
   const warm = { A: await buildWarm(ctx, 'A'), B: await buildWarm(ctx, 'B'), C: await buildWarm(ctx, 'C') };
   result.warmReports = Object.fromEntries(Object.entries(warm).map(([name, built]) => [name, built.report]));
   result.warmFilesStored = Object.fromEntries(Object.entries(warm).map(([name, built]) => [name, built.filesStored]));
@@ -829,6 +854,7 @@ export async function openPrepare(ctx, result) {
 // openProbe(ctx, reference): one repetition of the reference cell, the CPU probe a bench segment starts with. It runs
 // at the reference rate, so its tail reads the host's CPU speed (open.mjs cpuRateFrom).
 export async function openProbe(ctx, reference) {
+  await refreshWarms(ctx);
   return measureOnce(ctx, reference, 1, { checkTarget: false });
 }
 
@@ -844,6 +870,7 @@ export async function openScenario(ctx, repetitions, result, prepared, condition
   result.releases = 0;
   result.cells = [];
   const { warm, reference } = prepared;
+  await ctx.unit('open-warm', 'refresh', () => refreshWarms(ctx));
   result.reference = reference;
   await runCell(ctx, reference, repetitions);
   result.cpu = openCpuRecord(sharedCpuRate, reference.reps);

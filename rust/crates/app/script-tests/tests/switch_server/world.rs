@@ -1,7 +1,7 @@
 //! The switch's test world: one runtime clone, home, release root, log directory and private tmux socket under a sandbox
 //! of stub commands. Each test builds its own, so nothing touches ~/.charliebot, ~/tools/charliebot-releases, the default
-//! tmux server or the live port. A release binary is a copy of the fake release server, which answers the switch's
-//! readback and probe routes. The systemd commands are shell stubs.
+//! tmux server or the live port. A release binary is a link to a stored copy of the fake release server, which
+//! answers the switch's readback and probe routes. The systemd commands are shell stubs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -15,12 +15,14 @@ use std::os::unix::net::{SocketAddr, UnixListener};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
-use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, ScopeRecord, write_executable};
+use charliebot_shell_harness::{
+  self as harness, Env, Run, Sandbox, ScopeRecord, TempRoot, write_executable,
+};
 use charliebot_tasks::web_screenshots::window_sizes;
 use chrono::{SecondsFormat, Utc};
 use nix::unistd::getuid;
@@ -29,6 +31,7 @@ use serde_json::{Map, Value, json};
 use sha1::{Digest as _, Sha1};
 use uuid::Uuid;
 
+use super::binaries;
 use super::shared_world::{git, git_identity, sha256_hex};
 
 // The launcher fixture uses the send half; the fake server binary uses only the receive half.
@@ -153,6 +156,8 @@ pub struct World {
   pub proc: PathBuf,
   /// Processes the test started: the live runs' processes, the release and the improve loop's controller.
   pub live: Vec<Child>,
+  /// Keeps one stored copy of each fake binary while this world links them.
+  _binaries: Arc<TempRoot>,
 }
 
 /// The live capture step of a forward switch: a shell command that stands in for it, or the switch's own step.
@@ -177,6 +182,7 @@ enum Layout {
 impl World {
   pub fn new() -> Self {
     let sandbox = Sandbox::new();
+    let binaries = binaries::hold();
     let clone = sandbox.dir("clone");
     let scripts = sandbox.dir("clone/scripts");
     let home = sandbox.dir("home");
@@ -437,6 +443,7 @@ impl World {
       cgroups,
       proc,
       live: Vec::new(),
+      _binaries: binaries,
     };
     // A prior switch that accounted for no runs, so the preflight's check A passes unless a test seeds its own.
     world.seed_prior_switch(&[], &[]);
@@ -1090,7 +1097,7 @@ switch_forward
   }
 
   /// One stand-in release server started on the port over the home, with `behavior` on top of the defaults,
-  /// waiting until it answers the version route. Its binary is a copy in the server directory, where its
+  /// waiting until it answers the version route. Its binary is a link in the server directory, where its
   /// calls.log lands.
   pub fn start_fake_server(&self, behavior: &[(&str, Value)]) -> FakeServer {
     self.start_fake_server_when(behavior, |world| world.answers_version())
@@ -1107,7 +1114,7 @@ switch_forward
     let dir = self.root().join("server");
     fs::create_dir_all(&dir).expect("the server directory");
     let binary = dir.join("charliebot-server");
-    harness::copy_file(&fake_release_server(), &binary);
+    binaries::link(&fake_release_server(), &binary);
     write_behavior(&dir, behavior);
     let listener = self.clone_port_listener();
     let mut command = harness::command(&binary, &self.env);
@@ -2193,8 +2200,8 @@ fn behavior_defaults() -> Map<String, Value> {
 pub fn install_release(releases: &Path, sha: &str) {
   let release = releases.join(sha);
   fs::create_dir_all(&release).expect("the release directory");
-  harness::copy_file(&fake_release_server(), &release.join("charliebot-server"));
-  harness::copy_file(&fake_charliebot(), &release.join("charliebot"));
+  binaries::link(&fake_release_server(), &release.join("charliebot-server"));
+  binaries::link(&fake_charliebot(), &release.join("charliebot"));
   fs::write(release.join("libfake.so"), b"fake shared object").expect("the library");
   write_checksums(&release);
   write_behavior(&release, &[]);
@@ -2407,4 +2414,19 @@ fn is_fact_checkpoint(path: &Path) -> bool {
 /// The step target sha: a shell that runs one switch step parses it, and no git check resolves it.
 pub fn step_target_sha() -> String {
   sha1_hex(b"step target under test")
+}
+
+#[test]
+fn replacing_a_binary_in_one_release_leaves_the_other_release_unchanged() {
+  let sandbox = Sandbox::new();
+  let releases = sandbox.dir("releases");
+  let _binaries = binaries::hold();
+  install_release(&releases, "first");
+  install_release(&releases, "second");
+
+  replace_charliebot(&releases.join("first"), "exit 2\n");
+
+  let unchanged = fs::read(releases.join("second/charliebot")).expect("the second release's CLI");
+  let built = fs::read(fake_charliebot()).expect("the built CLI");
+  assert!(unchanged == built, "the second release's charliebot changed");
 }

@@ -4,6 +4,7 @@
 //! output lines and the exit code. The main module holds the preflight, readback and pane tests, `probe` the
 //! probe-turn tests, and `delegation` the delegation-check tests and the switch back they drive.
 
+mod binaries;
 mod cleanup;
 mod cross_version;
 mod delegation;
@@ -1923,7 +1924,7 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
       let path = release.join("charliebot-server");
       let mut bytes = fs::read(&path).expect("the release binary");
       bytes.extend_from_slice(b"# tampered\n");
-      fs::write(&path, bytes).expect("tamper with the release binary");
+      harness::write_executable(&path, bytes);
     }
     "web-file" => {
       // The release's served trees are listed in its checksums, so a web file changed after the install is refused too.

@@ -384,13 +384,7 @@ fn delegate_manager_checks(
     let taste =
       host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
     let line = taste
-      .spawn_taste_check(
-        &*host.registry,
-        inputs.repo_root.path(),
-        &inputs.home,
-        session_id,
-        artifact,
-      )
+      .spawn_taste_check(&*host.registry, &inputs.repo_root, &inputs.home, session_id, artifact)
       .map_err(|error| CliExit::error(format!("{error:#}")))?;
     started.push_str(&line);
   }
@@ -583,7 +577,7 @@ mod tests {
     fn spawn_taste_check(
       &self,
       source: &dyn PageForksSource,
-      repo_root: &Path,
+      repo_root: &RepoRoot,
       home: &Path,
       session_id: &str,
       page: &Path,

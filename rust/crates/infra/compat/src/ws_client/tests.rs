@@ -418,8 +418,11 @@ async fn a_send_completes_while_more_messages_wait_than_the_receiver_holds() {
     connect(&url, &WEBSOCKETS_16_DEFAULTS, &Settings::default()).await.expect("connect");
 
   timeout(Duration::from_secs(5), async {
-    // The burst is on its way and nothing reads the receiver.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Nothing reads the receiver, so the burst fills its queue and the driver is left with a message it cannot deliver.
+    while receiver.messages.len() < receiver.messages.max_capacity() {
+      tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(5)).await;
     sender.send(Message::Text("up".to_string())).await.expect("send");
     for index in 0..100 {
       let message = receiver.recv().await.expect("a message").expect("a message");

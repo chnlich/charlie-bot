@@ -128,8 +128,14 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
       if line.last() != Some(&b'\n') || !is_relevant_event(&line) {
         continue;
       }
-      let event: Value =
-        serde_json::from_slice(&line).with_context(|| format!("parsing {}", path.display()))?;
+      // A writer killed mid-line leaves a torn record that the next append completes with its newline.
+      let event: Value = match serde_json::from_slice(&line) {
+        Ok(event) => event,
+        Err(error) => {
+          eprintln!("usage scan: skipped a malformed line in {}: {error}", path.display());
+          continue;
+        }
+      };
       match event.get("type").and_then(Value::as_str) {
         Some("assistant") => {
           assistant_event(&event, &mut calls, &mut call_indices, &mut tool_indices)?
@@ -524,6 +530,38 @@ mod tests {
     fs::write(dir.path().join("agent.raw.ndjson"), b"live").expect("live log written");
     fs::write(dir.path().join("agent.raw.ndjson.1.zst"), b"rotated").expect("rotated log written");
     assert_eq!(raw_parts(dir.path()).expect("log parts listed").len(), 2);
+  }
+
+  #[test]
+  fn a_malformed_line_is_skipped_and_the_lines_around_it_are_read() {
+    let dir = tempfile::tempdir().expect("temporary directory created");
+    let log = concat!(
+      r#"{"type":"assistant","message":{"id":"before","model":"claude-sonnet-4-5"}}"#,
+      "\n",
+      r#"{"type":"assistant","message":{"id":"torn"{"type":"user"}"#,
+      "\n",
+      r#"{"type":"assistant","message":{"id":"after","model":"claude-sonnet-4-5"}}"#,
+      "\n",
+      r#"{"type":"result","is_error":true}"#,
+      "\n",
+    );
+    fs::write(dir.path().join(RAW_LOG_NAME), log).expect("log written");
+    let run = RunMeta {
+      id: "run".to_string(),
+      session_id: "session".to_string(),
+      kind: Default::default(),
+      started_at: None,
+      ended_at: None,
+      exit_code: None,
+      retry_of: None,
+      review_of: None,
+      native_session_id: None,
+      directory: dir.path().to_path_buf(),
+    };
+    let summary = scan_run(&run).expect("the run is scanned");
+    let ids = summary.calls.iter().map(|call| call.id.as_str()).collect::<Vec<_>>();
+    assert_eq!(ids, ["before", "after"]);
+    assert!(summary.result_error);
   }
 
   #[test]

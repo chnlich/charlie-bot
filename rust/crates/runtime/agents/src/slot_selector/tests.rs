@@ -27,6 +27,10 @@ const SUB_TYPE: &str = "fake-sub";
 /// The option type with no provider. Its options draw on no login.
 const PAYG_TYPE: &str = "fake-payg";
 
+/// The option type whose one login names the login's bucket and then the option's own, as a devin subscription option
+/// does before a status read names its model free.
+const PAIRED_TYPE: &str = "fake-paired";
+
 /// The option type whose one login names only the option's own bucket, as antigravity and devin do before a reading.
 const SINGLE_TYPE: &str = "fake-single";
 
@@ -200,8 +204,58 @@ impl AccountProvider for SingleLoginFallback {
   }
 }
 
+/// A provider whose login's buckets are the login's account bucket and then the option's own.
+struct PairedLogin;
+
+impl AccountProvider for PairedLogin {
+  fn provider_id(&self) -> &'static str {
+    "paired"
+  }
+
+  fn accounts_for_option(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    Ok(vec![ProviderAccount { label: "main".to_string(), config_dir: None }])
+  }
+
+  fn quota_buckets(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    Ok(match label {
+      Some(label) => vec![
+        QuotaBucketKey::Account {
+          provider: "paired".to_string(),
+          account: label.to_string(),
+          scope: "*".to_string(),
+        },
+        QuotaBucketKey::Option { option_id: option.id.clone() },
+      ],
+      None => option_bucket(option),
+    })
+  }
+
+  fn read_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
+    _label: &str,
+    _now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    Ok(None)
+  }
+
+  fn account_env(&self, _cfg: &CharlieBotConfig, _label: &str) -> anyhow::Result<Env> {
+    Ok(Env::new())
+  }
+}
+
 fn register_fake(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  for type_name in [SUB_TYPE, PAYG_TYPE, SINGLE_TYPE] {
+  for type_name in [SUB_TYPE, PAYG_TYPE, SINGLE_TYPE, PAIRED_TYPE] {
     registry.backend_type(BackendTypeRegistration {
       type_name,
       traits: BackendTraits {
@@ -221,7 +275,8 @@ fn register_fake(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     })?;
   }
   registry.account_provider(SUB_TYPE, Arc::new(FakeLogins))?;
-  registry.account_provider(SINGLE_TYPE, Arc::new(SingleLoginFallback))
+  registry.account_provider(SINGLE_TYPE, Arc::new(SingleLoginFallback))?;
+  registry.account_provider(PAIRED_TYPE, Arc::new(PairedLogin))
 }
 
 /// A home with the config, an empty ledger and fresh owners, and the registry the fake provider is registered in.
@@ -610,6 +665,42 @@ fn a_single_login_provider_keeps_the_bucket_it_names_for_the_slot() {
 }
 
 #[test]
+fn a_quota_failure_holds_the_login_bucket_and_the_options_own_bucket() {
+  let fixture = Fixture::new(PAIRED_OPTION);
+  let selector = fixture.selector();
+  let slot = sub_slot("paired-model", "main");
+  let reset = at("2026-12-04T04:00:00Z");
+
+  let entry = selector
+    .record_failure(
+      &slot,
+      None,
+      CooldownReason::QuotaError,
+      "upstream quota rejection",
+      Some(reset),
+      at(NOW),
+    )
+    .unwrap()
+    .expect("the login's bucket records the failure");
+
+  assert_eq!(entry.out_until, reset);
+  let account = QuotaBucketKey::Account {
+    provider: "paired".to_string(),
+    account: "main".to_string(),
+    scope: "*".to_string(),
+  };
+  let option = QuotaBucketKey::Option { option_id: "paired-model".to_string() };
+  for bucket in [&account, &option] {
+    assert_eq!(
+      fixture.ledger.active(bucket, at(NOW)).unwrap().unwrap().out_until,
+      reset,
+      "{bucket:?} holds the refusal"
+    );
+  }
+  assert!(selector.peek("paired-model", &fixture.ctx()).unwrap().choice.is_none());
+}
+
+#[test]
 fn a_legacy_option_cooldown_on_disk_does_not_block_account_pool_slots() {
   let fixture = Fixture::new(CLAUDE_OPTIONS);
   logins("claude-opus-5", &["main", "ext-1"]);
@@ -889,6 +980,13 @@ const SINGLE_FALLBACK_OPTION: &str = "\
 backends:
   options:
     - {id: single-model, label: Single, type: fake-single, model: model-single, billing: subscription}
+";
+
+/// One subscription option whose login's provider names the account bucket and the option's own bucket.
+const PAIRED_OPTION: &str = "\
+backends:
+  options:
+    - {id: paired-model, label: Paired, type: fake-paired, model: model-paired, billing: subscription}
 ";
 
 /// Seven `haiku` logins: `main` and `ext-1` through `ext-6`.

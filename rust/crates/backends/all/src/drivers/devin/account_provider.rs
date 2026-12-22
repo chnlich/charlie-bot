@@ -2,7 +2,8 @@
 //! under the host's own login (`main`) when it names none. A paid model draws on that login's plan pool, whose daily and
 //! weekly windows the status endpoint reports. A free model has no plan window, so it is held by its own option bucket.
 //! Before the first status read after a start, no model is known to be free, so every subscription option also checks its
-//! own bucket: a free model's saved hold stays in force across a restart.
+//! own bucket, which a refusal recorded in that window holds beside the plan pool: the hold stays in force when the read
+//! names the model free.
 //!
 //! The provider reads the status that the usage source already fetched and starts no request of its own.
 
@@ -59,9 +60,9 @@ impl AccountProvider for DevinAccountProvider {
     Ok(vec![ProviderAccount { label: login.label().to_string(), config_dir: None }])
   }
 
-  /// A paid model's bucket is its login's plan pool, then its own bucket, which keeps the hold of a model that no status
-  /// read has named free yet. A free model, which the catalog names, and a pay-as-you-go option are held by their own
-  /// bucket alone.
+  /// A paid model's bucket is its login's plan pool, then its own bucket: a refusal recorded before the first status
+  /// read holds it too, so the hold stays in force when the read names the model free. A free model, which the catalog
+  /// names, and a pay-as-you-go option are held by their own bucket alone.
   fn quota_buckets(
     &self,
     _cfg: &CharlieBotConfig,
@@ -116,10 +117,15 @@ impl AccountProvider for DevinAccountProvider {
 #[cfg(test)]
 mod tests {
   use std::collections::HashSet;
-  use std::path::PathBuf;
+  use std::path::{Path, PathBuf};
 
   use charliebot_agents::cli_base::CliHost;
+  use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
+  use charliebot_agents::slot_reservation::ReservationTable;
+  use charliebot_agents::slot_selector::{RotationPositions, SelectionContext, SlotSelector};
+  use charliebot_core::slot::Slot;
   use charliebot_core::test_support::synthetic_config;
+  use charliebot_services::RuntimeHooks;
   use charliebot_services::usage::{
     PANEL_FETCHED_AT, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
   };
@@ -194,6 +200,28 @@ mod tests {
     QuotaBucketKey::Option { option_id: option_id.into() }
   }
 
+  /// A selector over a registry whose only account provider is `provider`, a ledger in `home`, and `cfg`.
+  fn selector_with<'a>(
+    cfg: &'a CharlieBotConfig,
+    provider: DevinAccountProvider,
+    home: &Path,
+  ) -> SlotSelector<'a> {
+    let mut registry = RuntimeHooks::new();
+    registry.account_provider(PROVIDER_ID, Arc::new(provider)).unwrap();
+    SlotSelector::new(
+      cfg,
+      Arc::new(registry),
+      Arc::new(QuotaLedger::open(home)),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
+    )
+  }
+
+  /// The slot a subscription option's only login gives a run that names none.
+  fn login_slot(option_id: &str) -> Slot {
+    Slot { option_id: option_id.into(), account_label: Some("main".into()) }
+  }
+
   #[test]
   fn before_a_status_read_a_free_model_still_checks_the_bucket_that_holds_it() {
     let cfg = synthetic_config(SYNTHETIC_HOME);
@@ -202,6 +230,80 @@ mod tests {
     let unread =
       DevinAccountProvider::new(logins()).quota_buckets(&cfg, &free, Some("main")).unwrap();
     assert!(held.iter().all(|bucket| unread.contains(bucket)), "{unread:?}");
+  }
+
+  #[test]
+  fn a_rate_limit_before_the_first_status_read_keeps_a_free_model_out_until_the_reset() {
+    let logins = logins();
+    let cfg = config_with(vec![option("free", FREE_MODEL, Some(PoolBilling::Subscription))]);
+    let home = tempfile::tempdir().unwrap();
+    let selector = selector_with(&cfg, DevinAccountProvider::new(Arc::clone(&logins)), home.path());
+    let now = at("2026-11-07T05:29:00Z");
+    let reset = at("2026-11-07T15:01:00Z");
+
+    selector
+      .record_failure(
+        &login_slot("free"),
+        None,
+        CooldownReason::QuotaError,
+        "Reached free model rate limit",
+        Some(reset),
+        now,
+      )
+      .unwrap()
+      .expect("the refusal records a hold");
+
+    // The first status read names the model free, which narrows the buckets it checks to its own.
+    logins
+      .login(None)
+      .unwrap()
+      .state()
+      .install_reading(plan_reading(), HashSet::from([FREE_MODEL.to_string()]));
+
+    let held = SelectionContext::new(at("2026-11-07T06:00:00Z"));
+    let selection = selector.peek("free", &held).unwrap();
+    assert!(selection.choice.is_none(), "{selection:?}");
+    assert_eq!(selection.skipped[0].recovers_at, Some(reset));
+    assert_eq!(selector.cooling_until("free", &held).unwrap(), Some(reset));
+    let after = SelectionContext::new(at("2026-11-07T15:02:00Z"));
+    assert!(
+      selector.peek("free", &after).unwrap().choice.is_some(),
+      "the hold ends at the stated reset"
+    );
+  }
+
+  #[test]
+  fn a_rate_limit_before_the_first_status_read_keeps_the_plan_pool_held_for_a_paid_model() {
+    let logins = logins();
+    let cfg = config_with(vec![option("paid", PAID_MODEL, Some(PoolBilling::Subscription))]);
+    let home = tempfile::tempdir().unwrap();
+    let selector = selector_with(&cfg, DevinAccountProvider::new(Arc::clone(&logins)), home.path());
+    let now = at("2026-11-07T05:29:00Z");
+    let reset = at("2026-11-07T15:01:00Z");
+
+    selector
+      .record_failure(
+        &login_slot("paid"),
+        None,
+        CooldownReason::QuotaError,
+        "rate limit rejected",
+        Some(reset),
+        now,
+      )
+      .unwrap()
+      .expect("the refusal records a hold");
+
+    // The first status read names no model free, so the option keeps drawing on the plan pool.
+    logins.login(None).unwrap().state().install_reading(plan_reading(), HashSet::new());
+
+    let held = SelectionContext::new(at("2026-11-07T06:00:00Z"));
+    assert!(selector.peek("paid", &held).unwrap().choice.is_none());
+    for bucket in [account_bucket("main"), own_bucket("paid")] {
+      assert!(
+        selector.ledger().active(&bucket, at("2026-11-07T06:00:00Z")).unwrap().is_some(),
+        "{bucket:?} holds the refusal"
+      );
+    }
   }
 
   #[test]

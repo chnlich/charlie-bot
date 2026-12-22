@@ -418,10 +418,12 @@ impl<'a> SlotSelector<'a> {
     Ok(selection.skipped.iter().filter_map(|skip| skip.recovers_at).min())
   }
 
-  /// Hold one bucket of `slot` out after an upstream failure at `now`. An account-backed option never writes its
-  /// whole-option bucket: a failure without its login holds nothing out, and a login's rejection holds that login. A
-  /// local selection refusal creates no cooldown. An explicit `scope` names an account bucket; otherwise the failure
-  /// reason chooses the account bucket, with the option bucket used only by an option with no login pool.
+  /// Hold `slot`'s buckets out after an upstream failure at `now`, and return the entry the first held bucket keeps
+  /// afterwards. An account-backed option whose slot names no login holds nothing out, and a local selection refusal
+  /// creates no cooldown. An explicit `scope` names an account bucket; otherwise the failure reason chooses the
+  /// account bucket, with the option bucket the fallback of an option with no login pool. When the provider names the
+  /// option's own bucket beside the login's, the failure holds it too: a refusal recorded before a login's first
+  /// status read stays in force when the read names the model free.
   pub fn record_failure(
     &self,
     slot: &Slot,
@@ -431,13 +433,12 @@ impl<'a> SlotSelector<'a> {
     resets_at: Option<UtcDateTime>,
     now: UtcDateTime,
   ) -> anyhow::Result<Option<LedgerEntry>> {
-    let Some(bucket) = self.failure_bucket(slot, scope, reason, detail)? else {
-      return Ok(None);
-    };
-    self.ledger.record(bucket, reason, detail, resets_at, now).map(Some)
+    let buckets = self.failure_buckets(slot, scope, reason, detail)?;
+    self
+      .record_buckets(buckets, |bucket| self.ledger.record(bucket, reason, detail, resets_at, now))
   }
 
-  /// Hold the bucket that [`Self::record_failure`] would hold for a quota rejection, as an overage hold: the login's
+  /// Hold the buckets that [`Self::record_failure`] would hold for a quota rejection, as overage holds: the login's
   /// run keeps on its overage past the rejection, so the hold draws pay-as-you-go until it ends.
   pub fn record_overage_failure(
     &self,
@@ -447,25 +448,42 @@ impl<'a> SlotSelector<'a> {
     resets_at: Option<UtcDateTime>,
     now: UtcDateTime,
   ) -> anyhow::Result<Option<LedgerEntry>> {
-    let Some(bucket) = self.failure_bucket(slot, scope, CooldownReason::QuotaError, detail)? else {
-      return Ok(None);
-    };
-    self.ledger.record_overage(bucket, detail, resets_at, now).map(Some)
+    let buckets = self.failure_buckets(slot, scope, CooldownReason::QuotaError, detail)?;
+    self
+      .record_buckets(buckets, |bucket| self.ledger.record_overage(bucket, detail, resets_at, now))
   }
 
-  /// The bucket a failure of `reason` on `slot` holds, or `None` when the failure holds nothing out. The rules are
-  /// those of [`Self::record_failure`].
-  fn failure_bucket(
+  /// Record `record` on each of `buckets`, and return the entry the first bucket holds afterwards, or `None` for an
+  /// empty list.
+  fn record_buckets(
+    &self,
+    buckets: Vec<QuotaBucketKey>,
+    record: impl Fn(QuotaBucketKey) -> anyhow::Result<LedgerEntry>,
+  ) -> anyhow::Result<Option<LedgerEntry>> {
+    let mut recorded = None;
+    for bucket in buckets {
+      let entry = record(bucket)?;
+      if recorded.is_none() {
+        recorded = Some(entry);
+      }
+    }
+    Ok(recorded)
+  }
+
+  /// The buckets a failure of `reason` on `slot` holds, the chosen bucket first, then the option's own bucket when the
+  /// provider lists one beside it. An empty list means the failure holds nothing out; the rules are those of
+  /// [`Self::record_failure`].
+  fn failure_buckets(
     &self,
     slot: &Slot,
     scope: Option<&str>,
     reason: CooldownReason,
     detail: &str,
-  ) -> anyhow::Result<Option<QuotaBucketKey>> {
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
     let option = self.option(&slot.option_id)?;
     // A refusal of local selection names no upstream rejection, so it holds nothing out.
     if detail.contains("has no selectable member") || detail.contains("excluded by caller") {
-      return Ok(None);
+      return Ok(Vec::new());
     }
     let accounts = self.accounts_for_option(option)?;
     let account_backed = self.account_backed(option, &accounts);
@@ -476,7 +494,7 @@ impl<'a> SlotSelector<'a> {
       return Err(anyhow!("login '{label}' is not an account of option '{}'", slot.option_id));
     }
     if account_backed && slot.account_label.is_none() {
-      return Ok(None);
+      return Ok(Vec::new());
     }
     if account_backed
       && !matches!(
@@ -484,11 +502,11 @@ impl<'a> SlotSelector<'a> {
         CooldownReason::QuotaError | CooldownReason::AccessRefused | CooldownReason::AuthRefused
       )
     {
-      return Ok(None);
+      return Ok(Vec::new());
     }
 
     let buckets = self.buckets(slot)?;
-    let bucket = match scope {
+    let chosen = match scope {
       None if matches!(reason, CooldownReason::AccessRefused | CooldownReason::AuthRefused) => {
         buckets.iter().find(|bucket| matches!(bucket, QuotaBucketKey::Account { .. })).or_else(|| buckets.last())
       }
@@ -499,9 +517,18 @@ impl<'a> SlotSelector<'a> {
         .iter()
         .find(|bucket| matches!(bucket, QuotaBucketKey::Account { scope: bucket_scope, .. } if bucket_scope == scope)),
     };
-    let bucket = bucket
-      .ok_or_else(|| anyhow!("slot {} has no quota bucket for scope {scope:?}", slot_text(slot)))?;
-    Ok(Some(bucket.clone()))
+    let Some(chosen) = chosen else {
+      return Err(anyhow!("slot {} has no quota bucket for scope {scope:?}", slot_text(slot)));
+    };
+    let mut held = vec![chosen.clone()];
+    // The option's own bucket, when the provider lists it beside the login's, keeps the refused option out when a
+    // later reading narrows the buckets the option checks.
+    if let Some(own) = buckets.iter().find(|bucket| matches!(bucket, QuotaBucketKey::Option { .. }))
+      && !held.contains(own)
+    {
+      held.push(own.clone());
+    }
+    Ok(held)
   }
 
   /// Why one option is not selectable at `now`: its earliest recovering skip, or `not selectable` when no slot names

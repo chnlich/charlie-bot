@@ -90,8 +90,10 @@ the percent fields and reports `overageBalanceMicros`, a string of micro-dollars
 dollars, and shows the quota windows only when the percent fields are present. The poll never logs or renders the API
 key. The quota poll also reads the CLI's model catalog; its `Free` marker excludes those models from a plan member
 reading without keeping a model-name list in this crate. Member selection reads only the state those panel reads last
-stored. The panel carries the plan's windows only; a member's cooling lives in the shared backend-availability record
-that the pool reads for selection.
+stored. Until a status read names its model, a subscription option also checks its own option bucket, and a rate limit
+recorded in that window holds the login's plan pool and the option's own bucket, so the read that names the model free
+cannot lift it; once named, a free model's refusal holds its own bucket alone. The panel carries the plan's windows
+only; a member's cooling lives in the shared backend-availability record that the pool reads for selection.
 
 proto3 omits a zero value, so an exhausted personal plan may omit its percent fields as well; `plan_windows` reads an
 omitted percent as used up. If such a plan also reports an overage balance, the panel shows the balance and no windows,

@@ -5144,15 +5144,20 @@ fn test_trial_serve_accepts_a_port_holder_that_carries_its_own_pid_as_its_server
 
 /// A serve trial whose own server holds the listener the release helper handed it, while the trial's fd proof does not
 /// show that listener: an `ls` stub lists no fd table, and the first two owner reads of `ss -p` drop the pid. The
-/// holder is unnamed while the server starts, so the trial reads the port again, then names the server by its pid in
-/// the trial's tree and starts. This is the shape of the CAUSE that CI run 46371510371 and ux round 92064701 reported: the
-/// trial's own server, named as another process.
+/// server is still starting when each of the two reads begins, and it logs `server_ready` while the second one runs:
+/// the `ss` stub takes that read, lets the server become ready, and answers once the line is in the server's log. The
+/// trial reads the port again after both, then names the server by its pid in the trial's tree and starts. This is
+/// the shape of the CAUSE that CI run 46371510371 and ux round 92064701 reported: the trial's own server, named as
+/// another process.
 #[test]
 #[ignore = "integration"]
 fn test_trial_serve_passes_when_the_fd_proof_misses_its_own_server_holding_the_listener() {
   let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-  let world = ServeWorld::new();
+  let mut world = ServeWorld::new();
+  let ready_file = world.sandbox.root().join("server-may-be-ready");
+  world.env.insert("SERVE_HOLD_READY_FILE".to_string(), ready_file.display().to_string());
   let tree_root = world.tree_root();
+  let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
   let stub_release = world.sandbox.dir("stub-release");
   symlink(harness::built_binary("serve-hold-stub"), stub_release.join("charliebot-server"))
     .expect("the stub link");
@@ -5171,13 +5176,29 @@ exec /usr/bin/ls "$@"
     &format!(
       r#"case "$2" in
   -ltnpe)
-    echo call >> '{0}'
-    if [ "$(grep -c call '{0}')" -le 2 ]; then /usr/bin/ss "$@" | sed 's/pid=[0-9]*//'; exit 0; fi
+    echo call >> '{reads}'
+    read_number=$(grep -c call '{reads}')
+    if [ "$read_number" -le 2 ]; then
+      unnamed=$(/usr/bin/ss "$@" | sed 's/pid=[0-9]*//')
+      if [ "$read_number" -eq 2 ]; then
+        touch '{ready_file}'
+        tries=0
+        until grep -q ' server_ready ' '{server_log}'; do
+          tries=$((tries + 1))
+          [ "$tries" -le 600 ] || {{ echo 'the server never logged server_ready' >&2; exit 1; }}
+          sleep 0.05
+        done
+      fi
+      printf '%s\n' "$unnamed"
+      exit 0
+    fi
     ;;
 esac
 exec /usr/bin/ss "$@"
 "#,
-      owner_reads.display()
+      reads = owner_reads.display(),
+      ready_file = ready_file.display(),
+      server_log = server_log.display()
     ),
   );
   let marker = world.sandbox.root().join("command-ran");

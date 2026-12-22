@@ -38,8 +38,8 @@ server_tree_pids() {
 # processes do not prove, one per line. The fd proof: a process of TREE holds a socket when its fd table lists the
 # socket's inode. Only the trial's processes are read, so the proof admits nothing else. A listener that holder_cause
 # finds to be this trial's own server (holder_is_own) prints nothing. It fails when a line has no socket inode. It
-# returns 3 when a listener has closed since the poll read it, or when no owner is named while the server starts:
-# either way the poll reads the port again.
+# returns 3 when a listener has closed since the poll read it, or when an owner read that began while the server was
+# starting names no owner: either way the poll reads the port again.
 #
 # The proof reads the listing that `ls -l` prints, not its exit status. A server closes fds while it runs, and `ls`
 # exits 1 when an fd closes between its read of the fd directory and its read of that fd's link. It still lists every
@@ -142,13 +142,18 @@ server_starting() {
 }
 
 # holder_cause LINE INODE TREE prints the CAUSE text of one listener that no process of TREE proves. It returns 3 and
-# prints nothing when `ss -p` no longer lists the listener, or when it lists the listener with no owner while the
-# server starts. It returns 4 and prints nothing when the holder is this trial's own server (holder_is_own). A holder
-# that another trial started names that trial's pid. When that trial has ended, the holder is a teardown defect: a
-# trial stops its server before it ends, so a server that still holds the port outlived its trial. When that trial
-# still runs, the holder is a side that serves at the same time. A holder no trial started keeps the generic text.
+# prints nothing when `ss -p` no longer lists the listener, or when an owner read that began while the server was
+# starting lists it with no owner. The server can log server_ready while that read runs, so server_starting is asked
+# before the read: asked after it, it would judge an answer from the start as one about a ready server. It returns 4
+# and prints nothing when the holder is this trial's own server (holder_is_own). A holder that another trial started
+# names that trial's pid. When that trial has ended, the holder is a teardown defect: a trial stops its server before
+# it ends, so a server that still holds the port outlived its trial. When that trial still runs, the holder is a side
+# that serves at the same time. A holder no trial started keeps the generic text.
 holder_cause() {
-  local line=$1 inode=$2 tree=$3 pid status trial holder trial_state
+  local line=$1 inode=$2 tree=$3 starting=0 pid status trial holder trial_state
+  if server_starting; then
+    starting=1
+  fi
   pid=$(holder_pid "$line" "$inode")
   status=$?
   if (( status == 3 )); then
@@ -159,7 +164,7 @@ holder_cause() {
       "a listener ss could not name ($line)"
     return 0
   fi
-  if [[ -z $pid ]] && server_starting; then
+  if [[ -z $pid ]] && (( starting == 1 )); then
     return 3
   fi
   if [[ -n $pid ]] && holder_is_own "$pid" "$tree"; then

@@ -152,7 +152,9 @@
   <div class="border-b border-slate-200 px-4 py-3 bg-slate-50">
     <form id="diff-form" class="flex flex-wrap items-end gap-3">
       <!-- Above phone width Repo, Base and Head share the row's free width: a repository path, a task branch and a
-           full commit id are all longer than a fixed field. Each cap holds the longest usual value. -->
+           full commit id are all longer than a fixed field. Each cap holds the longest usual value. Base and Head are
+           monospace, so every commit id of one length has one width. From 1920px their cap leaves room for 40 characters
+           and the datalist arrow. -->
       <div class="flex flex-col gap-1 max-sm:basis-full sm:flex-[1_1_18rem] sm:max-w-3xl">
         <label for="repo-input" class="text-xs text-slate-600">Repo</label>
         <input id="repo-input" list="repo-list" type="text" placeholder="/path/to/repo"
@@ -162,15 +164,15 @@
       <!-- On a phone Base and Head share one row, Head keeping its 12 rem width. On desktop the wrapper is
            not a box. -->
       <div class="contents max-sm:flex max-sm:basis-full max-sm:gap-3">
-        <div class="flex flex-col gap-1 max-sm:flex-1 max-sm:min-w-0 sm:flex-[2_1_12rem] sm:max-w-sm">
+        <div class="flex flex-col gap-1 max-sm:flex-1 max-sm:min-w-0 sm:flex-[2_1_12rem] sm:max-w-sm min-[1920px]:max-w-[26rem]">
           <label for="base-input" class="text-xs text-slate-600">Base</label>
           <input id="base-input" list="branches-list" type="text" value="main"
-                 class="bg-white border border-slate-300 rounded px-2 py-1.5 text-sm focus:outline-none focus:border-blue-500 text-slate-900 w-full" />
+                 class="bg-white border border-slate-300 rounded px-2 py-1.5 font-mono text-sm focus:outline-none focus:border-blue-500 text-slate-900 w-full" />
         </div>
-        <div class="flex flex-col gap-1 max-sm:shrink-0 sm:flex-[1_1_20rem] sm:max-w-sm">
+        <div class="flex flex-col gap-1 max-sm:shrink-0 sm:flex-[1_1_20rem] sm:max-w-sm min-[1920px]:max-w-[26rem]">
           <label for="head-input" class="text-xs text-slate-600">Head</label>
           <input id="head-input" list="branches-list" type="text" value="HEAD"
-                 class="bg-white border border-slate-300 rounded px-2 py-1.5 text-sm focus:outline-none focus:border-blue-500 text-slate-900 w-full max-sm:w-48" />
+                 class="bg-white border border-slate-300 rounded px-2 py-1.5 font-mono text-sm focus:outline-none focus:border-blue-500 text-slate-900 w-full max-sm:w-48" />
           <datalist id="branches-list"></datalist>
         </div>
       </div>

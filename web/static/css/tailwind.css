@@ -2488,3 +2488,9 @@ video {
     flex-wrap: nowrap;
   }
 }
+
+@media (min-width: 1920px) {
+  .min-\[1920px\]\:max-w-\[26rem\] {
+    max-width: 26rem;
+  }
+}

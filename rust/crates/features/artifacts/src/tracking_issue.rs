@@ -55,7 +55,9 @@ mod tests {
   use charliebot_user_text_checks::UserTextChecksConfig;
 
   use super::*;
-  use crate::artifact_check::{Genre, run_assertions_sync_with_user_text};
+  use charliebot_core::artifact_genre::Genre;
+
+  use crate::artifact_check::run_assertions_sync_with_user_text;
   use charliebot_html::dom::parse_dom;
 
   fn outcomes(source: &str) -> Vec<AssertionOutcome> {

@@ -5,6 +5,7 @@
 
 pub mod accounts;
 pub mod agent_kill;
+pub mod artifact_genre;
 pub mod backend_types;
 pub mod cgroup;
 pub mod config;

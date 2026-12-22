@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
+use charliebot_core::artifact_genre::Genre;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::pages::package_directory;
 use charliebot_tasks::prompts::prompt_doc_path;
 use clap::{ArgAction, Args};
 
-use crate::artifact_check::Genre;
+use crate::artifact_check::genre_value_parser;
 use crate::fork_ids;
 
 const KATEX_CDN_URL: &str = "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js";
@@ -20,7 +21,7 @@ pub(super) struct WrapArgs {
   /// Content fragment path: the page's `<body>` content
   fragment: String,
   /// Genre whose template shells the page
-  #[arg(long, value_enum)]
+  #[arg(long, value_parser = genre_value_parser())]
   genre: Genre,
   /// Assembled page path
   #[arg(long)]

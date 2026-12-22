@@ -6,11 +6,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context as AnyhowContext;
+use charliebot_core::artifact_genre::Genre;
 use charliebot_core::str_methods;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::taste_hooks::{ApproverAnswer, PageForksReader, TasteHooks};
 
-use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre, TASTE_CITED};
+use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, TASTE_CITED};
 use crate::fork_resolved::is_resolved;
 use crate::fork_resolved_shape;
 use charliebot_html::dom::{Child, Element, element_text, find, parse_dom};

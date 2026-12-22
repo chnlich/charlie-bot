@@ -6,7 +6,7 @@
 # backend or a group.
 #
 # A task is built-in when its name is listed here, its handler is registered,
-# or all its prompt files are shipped under prompts/cron/. A built-in task with
+# or all its prompt files are shipped under prompts/cron/ or dev/cron/. A built-in task with
 # no session binds under the open CharlieBot Manager. Startup and tick also move
 # its existing open root session in no group or in the CharlieBot group under
 # the manager, whether the task is enabled or disabled. A session shared with a

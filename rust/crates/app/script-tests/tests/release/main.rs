@@ -1997,6 +1997,12 @@ impl ServeWorld {
     copy.arg("-r").arg(source_repo.join("prompts/cron")).arg(repo.join("prompts"));
     let copied = harness::run(&mut copy);
     assert_eq!(copied.code, 0, "{}", copied.describe());
+    // The links under prompts/cron/ point into dev/cron/.
+    fs::create_dir_all(repo.join("dev")).expect("the dev directory");
+    let mut copy = harness::command("cp", &env);
+    copy.arg("-r").arg(source_repo.join("dev/cron")).arg(repo.join("dev"));
+    let copied = harness::run(&mut copy);
+    assert_eq!(copied.code, 0, "{}", copied.describe());
     fs::create_dir_all(repo.join("rust/crates/runtime/agents/gh_wrapper"))
       .expect("the gh wrapper directory");
     harness::copy_file(

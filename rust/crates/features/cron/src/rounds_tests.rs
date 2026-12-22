@@ -103,7 +103,7 @@ fn repo_owned_bound_round_prompts_pass_the_server_validator() {
   }
 }
 
-/// Every task spec the repository ships: each Markdown file under the prompt, direction-prompt and skill directories
+/// Every task spec the repository ships: each Markdown file under the prompt, direction-prompt, development cron and skill directories
 /// that declares `## Expected Outputs`. A spec the validator refuses would stop its round after the next switch, so
 /// each one passes the validator that the delegate route runs. The CLI-built specs have their own tests, one per
 /// builder: the cold read, improve, scheduled step and switch probe.
@@ -111,7 +111,7 @@ fn repo_owned_bound_round_prompts_pass_the_server_validator() {
 fn every_repo_shipped_task_spec_passes_the_validator() {
   let root = repo_root();
   let mut files = Vec::new();
-  for directory in ["dev/improve", "prompts", "skills"] {
+  for directory in ["dev/cron", "dev/improve", "prompts", "skills"] {
     markdown_files(&root.join(directory), &mut files);
   }
   let mut checked = Vec::new();
@@ -129,7 +129,7 @@ fn every_repo_shipped_task_spec_passes_the_validator() {
   for shipped in [
     "dev/improve/ux.md",
     "prompts/cron/proactive_agent/prompt.md",
-    "prompts/cron/tenx_project/prompt.md",
+    "dev/cron/tenx_project/prompt.md",
     "skills/file-server/source_check_spec.md",
   ] {
     assert!(checked.iter().any(|path| path == shipped), "{shipped} was not checked: {checked:?}");

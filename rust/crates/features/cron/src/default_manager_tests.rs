@@ -193,7 +193,7 @@ async fn a_builtin_bound_to_a_legacy_chat_session_keeps_it_in_place_without_reco
     &json!({
       "cron": "0 8 * * *",
       "enabled": false,
-      "prompt_file": "prompts/cron/failure_triage.md",
+      "prompt_file": "dev/cron/failure_triage.md",
       "session_id": legacy.id,
       "timezone": "UTC"
     }),
@@ -352,7 +352,7 @@ async fn an_upgrade_adopts_enabled_and_disabled_builtin_root_sessions_and_preser
     "failure-triage",
     &json!({
       "cron": "30 4 * * *",
-      "prompt_file": "prompts/cron/failure_triage.md",
+      "prompt_file": "dev/cron/failure_triage.md",
       "enabled": true,
       "session_id": ungrouped.id.clone(),
       "timezone": "UTC"

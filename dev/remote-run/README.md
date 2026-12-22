@@ -14,7 +14,7 @@ a host with the charliebot CLI.
 
 ## Invoke
 
-`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache, Node 24 with npm, four build slots, and `remote-exec.pl` with its module `remote-exec.room.pl`. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
+`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache, Node 24 with npm, four build slots, and `remote-exec.pl` with its modules. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
 
 ```sh
 cd <project directory>
@@ -251,8 +251,8 @@ the same name), `make-room-locks/<own tree name>.lock` for the lock that seriali
 build slot locks, `slot-waits.log` for the slot wait record, `build-dirs.log` for the cleaning log (see "Cleaning"),
 `cargo/` and `rustup/` for the toolchain,
 `bin/` for uv and sccache, `node/` for Node, `python/` and `cache/` for the uv and sccache
-caches, and one `remote-exec-<hash>.pl` with its `remote-exec-<hash>.room.pl` for each pair of runner programs a run has
-synced. A run executes the copy named for its own checkout's content hash.
+caches, and one `remote-exec-<hash>.pl` with its `.room.pl`, `.sweep.pl` and `.namespace.pl` modules for each set of runner
+programs a run has synced. A run executes the copy named for its own checkout's content hash.
 
 Every path that takes both locks takes `tree-owners.lock` first and a tree's activity lock after it: the claim, the
 cleaning and the sweep. The claim takes the activity lock without waiting, so a claim on a tree that a command holds
@@ -360,8 +360,11 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    `CARGO_BUILD_JOBS=4` (each run has its own sccache server, see "The sccache servers"), and log their slot wait to
    `slot-waits.log`; every command runs under
    `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint, inside a
-   Landlock signal scope (ABI 6) that lets it signal only processes it started, with writes unrestricted;
-   a kernel below ABI 6 runs the command unscoped and the runner prints one line that says the scope is off.
+   Landlock signal scope (ABI 6) that lets it signal only processes it started, with writes unrestricted.
+   On a kernel below ABI 6, `sudo -n` puts the run in a new PID and mount namespace with its own `/proc` and drops back
+   to the caller with no capability; when that fails too, the command runs unprotected and one line names the reason.
+   The namespace hides every process outside the run from `/proc`, `ps` and `kill`, keeps the run's mounts private,
+   and, like the scope, stops `sudo`.
    Inside the scope `sudo` stops working, and `kill -0` and reads of `/proc/<pid>/exe`, `cwd` and `environ`
    fail for processes outside it; processes the command starts are unaffected.
 8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's

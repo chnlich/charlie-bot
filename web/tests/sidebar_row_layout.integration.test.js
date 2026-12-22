@@ -1,12 +1,11 @@
 // ---------------------------------------------------------------------------
 // Sidebar row layout in a headless Chrome. The rows are the list groups.js paints (the harness the tree tests use),
 // set under the page's styles.css and tailwind.css at a sidebar width. The tree marker and the child count stay left
-// of the title, in a lead slot whose width every row shares. Each status mark sits on the title line right before its
-// name, on the line's middle, and the name truncates before any mark does. A row without marks starts its title at the
-// lead slot's end, the same x in a tree level and in the flat search paint; a row with marks starts its title after
-// them. Every row is one 44 px row, scheduled and pool rows included: each second line holds its date and label on one
-// line, and a label that is too long is cut at its end. The phone drawer's width and its close
-// control are measured on the sidebar's head: the logo row over the New Session row.
+// of the title, in a lead slot that every row keeps, empty or not. So in one tree level the first thing on the title
+// line (the first status mark, or the title) and the start of the second line sit at one x. Each status mark sits on
+// the title line right before its name, on the line's middle, and the name truncates before any mark does. Every row is
+// one 44 px row, scheduled and pool rows included: each second line holds its date and label on one line. The phone
+// drawer's width and its close control are measured on the sidebar's head: the logo row over the New Session row.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -17,7 +16,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
 
-const {buildSidebarIndicatorContext, makeSessionMeta, paintListReply} = require('./session_context_stub');
+const {buildSidebarIndicatorContext, loadCronPackage, makeSessionMeta, paintListReply}
+  = require('./session_context_stub');
 const {loadGroupsWithCron} = require('./sidebar_groups_context_stub');
 const {openPage, until} = require('./session_page_fixture');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
@@ -53,7 +53,7 @@ function sidebarRows() {
   ];
 }
 
-// The flat search paint's results: a worker leaf leads with its icon, and the other rows lead with nothing.
+// The flat search paint's results: a worker leaf leads with its icon, and the other rows' leads are empty.
 function searchRows() {
   return [
     session('worker-leaf', {name: 'Worker leaf task', profile: 'worker'}),
@@ -207,7 +207,7 @@ function paintedList(rows, filter) {
 }
 
 // `listHtml` in the page's sidebar column at one sidebar width. `measure` runs in that page and its result returns.
-async function measureList(listHtml, width, measure) {
+async function measureList(listHtml, width, measure, viewport = width + 40) {
   const server = http.createServer((req, res) => {
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
     res.end(listPage(listHtml, width));
@@ -215,7 +215,7 @@ async function measureList(listHtml, width, measure) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
     const page = await openPage(chrome.cdp, `http://127.0.0.1:${server.address().port}/`,
-      {width: width + 40, height: 900});
+      {width: viewport, height: 900});
     try {
       await until(async () => (await page.evaluate('document.readyState')) === 'complete', 'the sidebar page');
       return await page.evaluate(measure);
@@ -247,20 +247,15 @@ for (const width of SIDEBAR_WIDTHS) {
       }
     });
 
-  test(`a search result with no status mark and no lead glyph starts its title at one x at a ${width} px sidebar`,
+  test(`a search result with no status mark starts its title at one x at a ${width} px sidebar`,
     {timeout: 120000}, async () => {
       const rows = await measureRows(width, searchRows(), 'search');
       assert.equal(rows.length, searchRows().length, 'every search result paints');
-      const bare = rows.filter((row) => row.marks.length === 0 && row.leadKeepRight.length === 0);
-      assert.ok(bare.length >= 1, 'the plain session paints with neither a mark nor a lead glyph');
+      const bare = rows.filter((row) => row.marks.length === 0);
+      assert.ok(bare.length >= 2, 'the worker leaf and the plain session paint without marks');
       const xs = new Set(bare.map((row) => Math.round(row.titleX)));
       assert.equal(xs.size, 1,
         `search title x differs by bare row: ${bare.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
-      // The worker leaf's glyph leads its title, so its title starts after the bare title.
-      for (const row of rows.filter((r) => r.marks.length === 0 && r.leadKeepRight.length > 0)) {
-        assert.ok(row.titleX > bare[0].titleX,
-          `${row.id}: its title starts at ${row.titleX}, not after its glyph past ${bare[0].titleX}`);
-      }
     });
 
   test(`the tree marker and count stay left of every title at a ${width} px sidebar`, {timeout: 120000}, async () => {
@@ -295,8 +290,8 @@ for (const width of SIDEBAR_WIDTHS) {
     });
 }
 
-// The three row shapes the lead slot decides between: a row with a tree chevron and two marks, a leaf with the same two
-// marks and no chevron, and a bare leaf with neither. The chevron row's child sits collapsed under it.
+// Three row shapes: a row with a tree chevron and two marks, a leaf with the same two marks and no chevron, and a bare
+// leaf with neither. The chevron row's child sits collapsed under it.
 function leadShapeRows() {
   return [
     session('chevron', {name: 'Chevron row', has_unread: true, has_pending_trigger: true, pending_trigger_count: 1}),
@@ -326,8 +321,8 @@ for (const width of SIDEBAR_WIDTHS) {
         `first mark: chevron row at ${chevron.marks[0].left}, leaf row at ${leaf.marks[0].left}`);
       assert.ok(Math.abs(chevron.titleX - leaf.titleX) <= 2,
         `title x: chevron row at ${chevron.titleX}, leaf row at ${leaf.titleX}`);
-      assert.ok(bare.titleX < leaf.marks[0].left,
-        `the bare row's title at ${bare.titleX} starts past the leaf's first mark at ${leaf.marks[0].left}`);
+      assert.ok(Math.abs(bare.titleX - leaf.marks[0].left) <= 2,
+        `the bare row's title at ${bare.titleX} and the leaf's first mark at ${leaf.marks[0].left} differ`);
     });
 }
 
@@ -569,3 +564,113 @@ for (const width of SIDEBAR_WIDTHS) {
       }
     });
 }
+
+// Rows of one root level that differ in what they show before the name: nothing, a mark, a chevron with marks, a
+// schedule, and a pool label; the parent's two children are a level of their own.
+function alignmentRows(filter) {
+  const marked = {has_unread: true, has_pending_trigger: true, pending_trigger_count: 1};
+  const rows = [
+    session('parent', {name: 'Parent with subtasks', ...marked}),
+    session('child-marked', {task_parent_id: 'parent', name: 'Child with a mark', has_unread: true}),
+    session('child-plain', {task_parent_id: 'parent', name: 'Child without marks'}),
+    session('unmarked', {name: 'Unmarked session'}),
+    session('marked', {name: 'Marked session', has_unread: true}),
+    session('scheduled', {
+      name: 'nightly report', backend: 'claude-opus-5', schedule_task: 'nightly', schedule_cron: '0 9 * * *',
+      schedule_timezone: 'UTC', schedule_enabled: true, schedule_next_run: '2026-11-29T13:00:00Z',
+    }),
+    session('pool', {name: 'Pool-bound session', backend: 'cheap', pool_member: 'codex-gpt-luna'}),
+  ];
+  return filter === 'archived' ? rows.map((row) => ({...row, status: 'archived'})) : rows;
+}
+
+// The list groups.js paints with the cron package loaded, as the page has it.
+function paintedCronList(rows, filter, prepare = () => {}) {
+  const {context, nav} = buildSidebarIndicatorContext(rows.map((row) => row.id));
+  loadCronPackage(context);
+  prepare(context);
+  paintListReply(context, rows, filter);
+  return nav.innerHTML;
+}
+
+// Each row's tree level, the x of the first thing on its title line, and the x where its second line starts. The
+// collapsed subtrees open first, so child levels measure too.
+const MEASURE_STARTS = `(() => {
+  document.querySelectorAll('.tree-children').forEach((el) => el.classList.remove('hidden'));
+  return [...document.querySelectorAll('#session-list .session-row')].map((row) => {
+    const shownMarks = [...row.querySelectorAll('.session-marks > *')]
+      .filter((el) => el.getBoundingClientRect().width > 0);
+    const first = shownMarks[0] || row.querySelector('.session-name');
+    const line = row.querySelector('.session-row-name').children[1];
+    return {
+      id: row.id,
+      level: row.closest('.tree-children')?.dataset.treeChildren || 'root',
+      firstX: first.getBoundingClientRect().left,
+      secondX: line.firstElementChild.getBoundingClientRect().left,
+      height: row.getBoundingClientRect().height,
+    };
+  });
+})()`;
+
+const ALIGNMENT_SHAPES = [
+  {name: '320 px sidebar', width: 320, viewport: 1280},
+  {name: '593 px sidebar', width: 593, viewport: 1280},
+  {name: '411 px phone drawer', width: 411, viewport: 411},
+];
+
+for (const shape of ALIGNMENT_SHAPES) {
+  for (const filter of ['all', 'search', 'archived']) {
+    test(`both lines of every row start at one x per level in the ${filter} paint at a ${shape.name}`,
+      {timeout: 120000}, async () => {
+        const rows = await measureList(paintedCronList(alignmentRows(filter), filter), shape.width, MEASURE_STARTS,
+          shape.viewport);
+        assert.equal(rows.length, alignmentRows(filter).length, 'every row paints');
+        for (const level of new Set(rows.map((row) => row.level))) {
+          const inLevel = rows.filter((row) => row.level === level);
+          const xs = inLevel.flatMap((row) => [row.firstX, row.secondX]);
+          assert.ok(Math.max(...xs) - Math.min(...xs) <= 0.5,
+            `level ${level}: ${inLevel.map((row) => `${row.id}=${row.firstX}/${row.secondX}`).join(', ')}`);
+        }
+        for (const row of rows) assert.equal(row.height, ROW_HEIGHT_PX, `${row.id} is ${row.height} px tall`);
+      });
+  }
+}
+
+// One pool row's label parts on its line: each part's shown and full text width.
+const MEASURE_POOL_PARTS = `(() => {
+  const widths = (name) => {
+    const el = document.querySelector('.session-backend-' + name);
+    return {shown: el.clientWidth, full: el.scrollWidth};
+  };
+  return {
+    pool: widths('pool'),
+    member: widths('member'),
+    height: document.querySelector('.session-row').getBoundingClientRect().height,
+  };
+})()`;
+
+function poolPartsList(poolName, memberName) {
+  return paintedCronList([session('pool', {backend: 'cheap', pool_member: 'member'})], 'all', (context) => {
+    context.relativeTime = () => 'Dec 20, 12:12 PM';
+    context.BACKEND_POOLS = [{id: 'cheap', label: poolName}];
+    context.BACKEND_LABELS = {cheap: {
+      '': [poolName, poolName], member: [`${poolName} → ${memberName}`, `${poolName} → ${memberName}`],
+    }};
+  });
+}
+
+test('a 320 px pool row cuts the pool name and keeps the model name whole', {timeout: 120000}, async () => {
+  const m = await measureList(poolPartsList('Cheap manager for long running work', 'SWE-2.1 Max'), 320,
+    MEASURE_POOL_PARTS);
+  assert.ok(m.pool.full > m.pool.shown, `the pool name is whole: ${JSON.stringify(m.pool)}`);
+  assert.ok(m.member.full <= m.member.shown, `the model name is cut: ${JSON.stringify(m.member)}`);
+  assert.equal(m.height, ROW_HEIGHT_PX);
+});
+
+test('a 320 px pool row cuts a model name that alone is wider than the line', {timeout: 120000}, async () => {
+  const m = await measureList(poolPartsList('Cheap manager', 'A model name that no 320 px sidebar line can hold'), 320,
+    MEASURE_POOL_PARTS);
+  assert.equal(m.pool.shown, 0, 'the pool name has given way');
+  assert.ok(m.member.full > m.member.shown, `the model name is whole: ${JSON.stringify(m.member)}`);
+  assert.equal(m.height, ROW_HEIGHT_PX);
+});

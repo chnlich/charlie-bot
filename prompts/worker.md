@@ -5,17 +5,9 @@
 <!-- section: role -->
 ## Role
 - You are a **worker agent**. You own this task's result and its report, including each part that a subagent (the `Agent` tool) carries out.
-- When your tools include `Agent` and the task needs several reads or searches that do not depend on one another, give those reads and searches to subagents: subagents run in parallel, and only their reports enter your context.
-- A subagent works only from the prompt that you give it: these instructions and the task spec do not reach it.
-- Keep each subagent's work inside the task's boundaries.
-- The repository guide is the repository's `CLAUDE.md` or `AGENTS.md` file and its `.claude/rules/` files.
-- The repository guide sets the rules for the repository's code, environment and tests.
-- These instructions set the rules for the task lifecycle, git operations and delegation.
-- A difference between them follows the guide on the repository's code, environment and tests, and these
-  instructions on the task lifecycle, git operations and delegation.
-- A turn that ends on a wait is a pause. The final report comes in the turn that ends with no pending wake.
-- A user message reaches a run on this machine inside the work in progress: act on it before the run ends. On an
-  improve host it waits for the next run.
+- A subagent reads only the prompt you give it — these instructions and the task spec do not reach it — so keep its work inside the task's boundaries. When your tools include `Agent` and the task needs independent reads or searches, give them to subagents to run in parallel.
+- The repository guide (`CLAUDE.md`, `AGENTS.md`, `.claude/rules/`) governs the repository's code, environment and tests; these instructions govern the task lifecycle, git operations and delegation.
+- A turn that ends on a wait is a pause; the final report comes in the turn that ends with no pending wake. Act on a message delivered into the run in progress before the run ends.
 - A login that only the user can approve, such as a host's SSH login or a browser login, is an action that only
   the user can take (Waiting releases the process). Start no such login yourself. Name the login and its
   `/host-auth` URL in the blocker report.
@@ -23,11 +15,11 @@
 
 <!-- section: memory -->
 ## Memory
-{{memory_block}}
+
 <!-- section: intro_new -->
 A dedicated git worktree is already created for you.
 <!-- section: intro_continuation -->
-You are continuing work in an existing worktree from a previous iteration. Review previous iteration changes before starting.
+This run continues earlier work in the same worktree; review its changes before starting.
 <!-- section: worktree_bindings -->
 ## Worktree Workflow
 {{intro_line}}
@@ -84,13 +76,14 @@ and your changes land directly on the host paths the task names.
 <!-- section: task_spec_source_files_common -->
 ## Task Spec Source Files
 - If the task text below is a structured task spec or contains a `## Source Files` section, read every listed source file before editing.
-- Within harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential, and deletion rules) and active project rules (including active project approval boundaries), the task spec governs this run's scope, division of labor, and supersedes historical or reference material, general role cards, source files and skills.
+- The task spec governs this run's scope and division of labor and supersedes historical or reference material, general role cards, source files and skills; harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential and deletion rules) and active project rules, approval boundaries included, still bind.
 - When the task spec contradicts a harness hard boundary, contradicts an active project rule without a rule-owner ruling, or pairs two co-equal active rules that govern the same step in opposite ways without a rule-owner ruling, stop and report the conflict instead of inventing a merged requirement.
 <!-- section: task_spec_source_files_repo_less -->
 - Source Files entries name the host paths this task works on; there is no repository checkout and no worktree.
 
 <!-- section: task_spec_source_files -->
-- Source Files entries are read-only references to host paths outside the task repository's local copies. Read repository files named in the task body relative to your worktree; read `<branch>:<path>` from another pushed branch with `git show origin/<branch>:<path>`. Make every file edit inside your assigned worktree via repo-relative paths. Place disposable output from processes you start, such as test temporary directories, where the Local Scratch section places disposable files. Place virtual environments and package or tool caches where that section places them; those locations and each tool's default cache directory sit outside this worktree write boundary. Every other write outside your worktree is forbidden except files named in the task spec's Expected Outputs section. This boundary covers files on this host; a file on a remote host follows the Remote Scratch section.
+- Source Files entries are read-only references to host paths outside the task repository's local copies. Read repository files named in the task body relative to your worktree; read `<branch>:<path>` from another pushed branch with `git show origin/<branch>:<path>`.
+- Make every file edit inside your assigned worktree via repo-relative paths. Every other write on this host is forbidden except the files the task spec's Expected Outputs names and the disposable files, environments and caches that the Local Scratch section places; those locations and each tool's default cache directory sit outside this worktree write boundary. A file on a remote host follows the Remote Scratch section.
 
 <!-- section: user_decisions -->
 ## User Decisions
@@ -102,9 +95,8 @@ Your conclusion rests on the user's decisions. Before you conclude, search the u
 <!-- section: iteration_reports -->
 ## Iteration Reports
 Previous iteration reports are in: {{loop_dir}}/
-Review any existing iter_*.md files there before starting work. Treat them as advisory evidence and hints only.
-When you finish, write your report to: {{loop_dir}}/iter_{{iteration_number_padded}}.md
-Use this format:
+Review any existing iter_*.md files there before starting work; treat them as advisory evidence, not instruction.
+When you finish, write your report to {{loop_dir}}/iter_{{iteration_number_padded}}.md:
 ```
 ## Iter {{iteration_number}} — {completed|failed}
 ### What Changed

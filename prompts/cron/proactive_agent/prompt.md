@@ -7,7 +7,7 @@ Post one reply per round that states:
 
 ### Sources
 
-Find work sources through this instance's OKR skill, credentials, and memory. Have a read-only worker read the sources, so this session keeps only their conclusions. The worker reads every result of each source for the last 7 days, following the source's next-page marker until none remains. A source that cannot be read is reported as unread; an unread source never counts as evidence that no work exists.
+Find work sources through this instance's OKR skill, credentials, and memory; a read-only worker reads them so this session keeps only their conclusions. The worker reads every result of each source for the last 7 days, following the source's next-page marker until none remains. A source that cannot be read is reported as unread, never as evidence that no work exists.
 
 ### Selection Questions
 

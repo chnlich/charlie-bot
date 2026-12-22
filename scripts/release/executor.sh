@@ -1,7 +1,7 @@
 # Shared run-kind check for the release entry points.
 
 release_executor_refuse() {
-  printf '%s: refused: %s; rule: prompts/master.md (release executor sentence) and prompts/worker.md line 69\n' \
+  printf '%s: refused: %s; rule: prompts/master.md (release executor sentence) and prompts/worker.md (script-run task rule)\n' \
     "${0##*/}" "$1" >&2
   exit 1
 }

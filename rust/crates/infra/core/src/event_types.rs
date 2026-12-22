@@ -302,6 +302,8 @@ pub const LISTENER_REMOVED: &str = "removed";
 pub const LISTENER_SWITCHED: &str = "switched";
 pub const TASK_TRIGGERED: &str = "task_triggered";
 pub const THINKING: &str = "thinking";
+/// The `type` of a Codex rollout record that wraps one event of the thread in its `payload`.
+pub const CODEX_EVENT_MSG: &str = "event_msg";
 pub const RATE_LIMIT_EVENT: &str = "rate_limit_event";
 pub const RATE_LIMIT_INFO: &str = "rate_limit_info";
 /// The `rate_limit_info` field naming the account's state for the window: a rejection, a warning, or an allowed run.

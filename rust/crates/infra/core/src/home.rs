@@ -46,6 +46,9 @@ pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
 /// The directory under the codex home that holds the rollout files: `sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`.
 pub const CODEX_SESSIONS_DIR_NAME: &str = "sessions";
 
+/// The start of a rollout file's name, before the time and the thread id.
+pub const CODEX_ROLLOUT_PREFIX: &str = "rollout-";
+
 /// The charlie-code CLI's home directory name under a home directory, which holds its sessions.
 pub const CHARLIE_CODE_HOME_DIR_NAME: &str = ".charlie-code";
 

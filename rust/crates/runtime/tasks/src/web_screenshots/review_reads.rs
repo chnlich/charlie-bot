@@ -12,9 +12,12 @@ use std::time::SystemTime;
 use anyhow::{Context, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{
-  IS_ERROR, MESSAGE_CONTENT_POINTER, READ_TOOL, TOOL_INPUT_FILE_PATH, TOOL_RESULT, TOOL_USE, TOOL_USE_ID,
+  CODEX_EVENT_MSG, IS_ERROR, MESSAGE_CONTENT_POINTER, READ_TOOL, TOOL_INPUT_FILE_PATH, TOOL_RESULT, TOOL_USE,
+  TOOL_USE_ID,
 };
-use charliebot_core::home::{CODEX_HOME_ENV, CODEX_SESSIONS_DIR_NAME, codex_home_dir, process_home_dir};
+use charliebot_core::home::{
+  CODEX_HOME_ENV, CODEX_ROLLOUT_PREFIX, CODEX_SESSIONS_DIR_NAME, codex_home_dir, process_home_dir,
+};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::ReviewImageReads;
@@ -23,8 +26,8 @@ use charliebot_store::run_records::{RunRecord, read_run_record_file};
 use serde_json::Value;
 use url::Url;
 
-/// The event of a Codex rollout that carries one completed item, and the item type that records an image view.
-const EVENT_MSG: &str = "event_msg";
+/// The payload type of a Codex rollout event that carries one completed item, and the item type that records an image
+/// view.
 const ITEM_COMPLETED: &str = "item_completed";
 const IMAGE_VIEW_ITEM: &str = "ImageView";
 /// Reads the metadata of the review run whose raw record is `record`, from the record's own run directory. Its `backend`
@@ -162,7 +165,7 @@ fn codex_view_paths(codex_home: &Path, thread_id: &str) -> anyhow::Result<Vec<Pa
     let event: Value =
       serde_json::from_str(line).with_context(|| format!("a line of the rollout {} is not JSON", newest.display()))?;
     let payload = event.get("payload");
-    let is_view = event.get("type").and_then(Value::as_str) == Some(EVENT_MSG)
+    let is_view = event.get("type").and_then(Value::as_str) == Some(CODEX_EVENT_MSG)
       && payload.and_then(|payload| payload.get("type")).and_then(Value::as_str) == Some(ITEM_COMPLETED)
       && payload.and_then(|payload| payload.pointer("/item/type")).and_then(Value::as_str) == Some(IMAGE_VIEW_ITEM);
     if !is_view {
@@ -193,7 +196,7 @@ fn collect_rollouts(root: &Path, suffix: &str, found: &mut Vec<PathBuf>) -> anyh
     } else if path
       .file_name()
       .and_then(|name| name.to_str())
-      .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(suffix))
+      .is_some_and(|name| name.starts_with(CODEX_ROLLOUT_PREFIX) && name.ends_with(suffix))
     {
       found.push(path);
     }
@@ -286,7 +289,7 @@ mod tests {
       .map(|name| {
         let path = url::Url::from_file_path(evidence.join(name)).expect("the evidence path is a file URL");
         serde_json::json!({
-          "type": EVENT_MSG,
+          "type": CODEX_EVENT_MSG,
           "payload": {
             "type": ITEM_COMPLETED,
             "item": {"type": IMAGE_VIEW_ITEM, "path": path.to_string()},

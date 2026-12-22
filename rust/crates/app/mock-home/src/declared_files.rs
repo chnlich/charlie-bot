@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 
 use crate::DataVersion;
 use crate::bubble_and_pending;
+use crate::card_target;
 use crate::claude_credential;
 use crate::manifest::{DeclaredFile, Manifest};
 use crate::usage_ledger::LEDGER_FILE;
@@ -22,7 +23,7 @@ pub(crate) struct Declaration {
 }
 
 /// Declares the files of the staged home at `home`: the usage ledger and the Claude credential at the root, and the
-/// artifact page of the fixture session `fixture`. Each size is read after the file is written. A version before 19
+/// artifact page of the fixture session `fixture`, and from version 20 the card target's two pages. Each size is read after the file is written. A version before 19
 /// declares none.
 pub(crate) fn declare(
   home: &Path,
@@ -34,11 +35,14 @@ pub(crate) fn declare(
   }
   let fixture = fixture
     .context("a version 19 home holds its fixture session, which names the artifact page")?;
-  let paths = [
+  let mut paths = vec![
     LEDGER_FILE.to_string(),
     claude_credential::credential_path(),
     bubble_and_pending::artifact_path(fixture),
   ];
+  if data_version.seeds_card_target() {
+    paths.extend(card_target::artifact_paths());
+  }
   let mut files = Vec::with_capacity(paths.len());
   for path in paths {
     let bytes = fs::metadata(home.join(&path))

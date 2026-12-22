@@ -52,7 +52,7 @@ pub struct Manifest {
   #[serde(default)]
   pub data_version: Option<String>,
   pub seed: u64,
-  /// The planned sessions and the version 18 fixture session. The task-tree shape's imported chat is a session
+  /// The planned sessions, the version 18 fixture session and the version 20 card target. The task-tree shape's imported chat is a session
   /// directory that the count leaves out.
   pub session_count: usize,
   /// The home's event bytes: the sum of each session's `event_log_bytes` in `sessions`, plus the size of each archive
@@ -100,15 +100,15 @@ impl Manifest {
     serde_json::from_slice(&bytes).with_context(|| format!("{} is not a manifest", path.display()))
   }
 
-  /// The sessions that `generate` planned: `session_count` less the fixture session that version 18 or later adds
-  /// beyond the plan. A home of version 9 or older names no version and holds no fixture.
+  /// The sessions that `generate` planned: `session_count` less the sessions beyond the plan, which are the fixture
+  /// session from version 18 and the card target from version 20. A home of version 9 or older names no version and holds no fixture.
   pub fn planned_count(&self) -> Result<usize> {
     let fixture = match self.data_version.as_deref() {
       Some(version) => {
         let version_number = version
           .parse::<u32>()
           .with_context(|| format!("manifest data version {version:?} is not numeric"))?;
-        usize::from(version_number >= 18)
+        usize::from(version_number >= 18) + usize::from(version_number >= 20)
       }
       None => 0,
     };

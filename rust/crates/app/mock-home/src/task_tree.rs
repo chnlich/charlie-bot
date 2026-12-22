@@ -55,6 +55,7 @@ use serde_json::{Map, Value, json};
 
 use crate::artifact_cards::{self, CardNode};
 use crate::bubble_and_pending;
+use crate::card_target;
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::declared_files;
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
@@ -1166,6 +1167,7 @@ pub(crate) const PRODUCTION_LOG_SCALE: f64 = 1.0;
 pub(crate) fn write_home(
   staging: &Path,
   home: &Path,
+  output_home: &Path,
   sessions: usize,
   seed: u64,
   language: Language,
@@ -1298,6 +1300,14 @@ pub(crate) fn write_home(
     manifest_sessions.push(listed);
     total += fixture.event_log_bytes;
   }
+  if let Some(target) = card_target::write_session(data_version, staging, output_home, language)? {
+    total += target.event_log_bytes;
+    manifest_sessions.push(ManifestSession {
+      id: target.id,
+      event_log_bytes: target.event_log_bytes,
+      last_message: None,
+    });
+  }
   write_imported_chat(staging, shape)?;
   let cron_tasks = cron::write_fixture(staging, &cron_bound_sessions(&plan)?)?;
   write_marker_seed(staging, &plan)?;
@@ -1415,7 +1425,7 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let worktrees = fs::canonicalize(home)?.join(WORKTREES_DIR);
   let mut restored_worktrees = 0;
-  // The entries past the plan are the version 18 fixture, which `planned_count` takes out of the count.
+  // The entries past the plan are the fixture and the card target, which `planned_count` takes out of the count.
   let (planned, fixture) = manifest
     .sessions
     .split_at_checked(planned_count)

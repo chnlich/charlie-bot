@@ -19,11 +19,13 @@
 //! it. A trial copies the ledger into the last calendar week. `bubble_and_pending` adds the synthetic serve session,
 //! with its artifact-comment bubble and open sudo request, that a version 18 serve home holds. A version 19 home adds
 //! to it the artifact page that the bubble names, a synthetic Claude credential (`claude_credential`), and the
-//! manifest's declared files and total (`declared_files`).
+//! manifest's declared files and total (`declared_files`). `card_target` adds the serve session of a version 20 home
+//! whose chat links draw as artifact cards.
 
 mod artifact_cards;
 mod artifact_pages;
 mod bubble_and_pending;
+mod card_target;
 pub mod check;
 mod claude_credential;
 mod constants;

@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 /// manifest declares those files with their total byte count (`declared_files`). Version 19 also names
 /// `UNHOSTED_HOME_ROOT` as the home's final path in its artifact links and run records, where earlier versions name the
 /// output path (`names_output_path`). The session files that held that path therefore differ from version 18's, and no
-/// file of a version 19 home carries the path of the host that generated it.
+/// file of a version 19 home carries the path of the host that generated it. Version 20 adds one serve session whose
+/// chat links a sitrep page and an understanding page (`card_target`); its chat log is the one file of the home that
+/// carries the output path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]
@@ -28,6 +30,8 @@ pub enum DataVersion {
   V18,
   #[value(name = "19")]
   V19,
+  #[value(name = "20")]
+  V20,
 }
 
 impl DataVersion {
@@ -40,6 +44,7 @@ impl DataVersion {
       DataVersion::V17 => "17",
       DataVersion::V18 => "18",
       DataVersion::V19 => "19",
+      DataVersion::V20 => "20",
     }
   }
 
@@ -77,6 +82,11 @@ impl DataVersion {
   /// Whether the fixture session holds the artifact page that its bubble names (`bubble_and_pending`).
   pub(crate) fn seeds_fixture_artifact_page(self) -> bool {
     self >= DataVersion::V19
+  }
+
+  /// Whether the serve home holds the session whose links draw as artifact cards (`card_target`).
+  pub(crate) fn seeds_card_target(self) -> bool {
+    self >= DataVersion::V20
   }
 
   /// Whether the artifact links and run records name the output path, as versions before 19 do. A version 19 home names

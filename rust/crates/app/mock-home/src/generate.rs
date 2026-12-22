@@ -43,7 +43,8 @@ use crate::{DataVersion, Language, Shape};
 /// sees a partial home. Two builds of the same commit give identical trees, with no id replacement needed; the one that
 /// comes second keeps the first's home when the manifest matches its seed, session count, shape, language and
 /// data version. A version before 19 names `output` in its links and run records, so its bytes hold at that output path
-/// only; a version 19 home names `UNHOSTED_HOME_ROOT`, so its bytes do not depend on the path it is written to.
+/// only; a version 19 home names `UNHOSTED_HOME_ROOT`, so its bytes do not depend on the path it is written to. A
+/// version 20 home also names `output` in the card target's links (`card_target`).
 pub fn generate(
   output: &Path,
   sessions: usize,
@@ -68,27 +69,31 @@ pub fn generate(
   fs::create_dir(&staging)
     .with_context(|| format!("cannot create the staging directory {}", staging.display()))?;
 
-  let home = if data_version.names_output_path() {
-    fs::canonicalize(parent)
-      .with_context(|| format!("cannot resolve {}", parent.display()))
-      .map(|parent| parent.join(name.as_ref()))
-  } else {
-    Ok(Path::new(UNHOSTED_HOME_ROOT).join(data_version.as_str()))
-  };
-  let written = write_root_files(&staging, data_version).and(home).and_then(|home| match shape {
-    Shape::Default | Shape::View | Shape::Search => {
-      write_home(&staging, &home, sessions, seed, shape, language, data_version)
+  let output_home = fs::canonicalize(parent)
+    .with_context(|| format!("cannot resolve {}", parent.display()))
+    .map(|parent| parent.join(name.as_ref()));
+  let written = write_root_files(&staging, data_version).and(output_home).and_then(|output_home| {
+    let home = if data_version.names_output_path() {
+      output_home.clone()
+    } else {
+      Path::new(UNHOSTED_HOME_ROOT).join(data_version.as_str())
+    };
+    match shape {
+      Shape::Default | Shape::View | Shape::Search => {
+        write_home(&staging, &home, sessions, seed, shape, language, data_version)
+      }
+      Shape::TaskTree | Shape::ServeTaskTree => task_tree::write_home(
+        &staging,
+        &home,
+        &output_home,
+        sessions,
+        seed,
+        language,
+        shape,
+        data_version,
+        task_tree::PRODUCTION_LOG_SCALE,
+      ),
     }
-    Shape::TaskTree | Shape::ServeTaskTree => task_tree::write_home(
-      &staging,
-      &home,
-      sessions,
-      seed,
-      language,
-      shape,
-      data_version,
-      task_tree::PRODUCTION_LOG_SCALE,
-    ),
   });
   let total = match written {
     Ok(total) => total,

@@ -26,16 +26,18 @@
 //! whose entry another client removed while its owner lives re-enters at its original key, which carries its CI pass
 //! time, so the queue order holds. The heartbeat module (`heartbeat`) owns the renewal, the re-entry and the read.
 
+use std::env::VarError;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use charliebot_core::git::REMOTE_NAME;
+use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::git;
-use crate::github_api::{EtagCache, RestOutcome, rest_get, run_gh};
+use crate::github_api::{EtagCache, GhOutput, RestOutcome, rest_get, run_gh};
 use crate::land::ci_gate::{PagedRead, ci_passed_at, read_check_runs};
 use crate::land::watch_clock::ReadWait;
 use crate::land_push::{PushRejection, push_rejection_kind};
@@ -108,7 +110,7 @@ impl Cadence {
       Ok(value) => Duration::from_millis(
         value.parse().unwrap_or_else(|error| panic!("{name}={value}: {error}")),
       ),
-      Err(std::env::VarError::NotPresent) => default,
+      Err(VarError::NotPresent) => default,
       Err(error) => panic!("{name}: {error}"),
     };
     Cadence {
@@ -892,7 +894,7 @@ async fn pr_view_field_with<Run, Fut>(
 ) -> anyhow::Result<String>
 where
   Run: Fn(Vec<String>) -> Fut,
-  Fut: std::future::Future<Output = anyhow::Result<crate::github_api::GhOutput>>,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
   let args = vec![
     "pr".to_string(),
@@ -924,12 +926,12 @@ where
 async fn graphql_reset<Run, Fut>(run: &Run) -> anyhow::Result<i64>
 where
   Run: Fn(Vec<String>) -> Fut,
-  Fut: std::future::Future<Output = anyhow::Result<crate::github_api::GhOutput>>,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
   match rest_get(run, "rate_limit", None).await? {
     RestOutcome::Body { value, .. } => value
       .pointer("/resources/graphql/reset")
-      .and_then(serde_json::Value::as_i64)
+      .and_then(Value::as_i64)
       .context("gh api rate_limit names no GraphQL reset"),
     other => anyhow::bail!("gh api rate_limit answered {other:?}"),
   }
@@ -998,10 +1000,10 @@ async fn check_runs_waiting_out<Run, Fut>(
   run: &Run,
   repo: &str,
   sha: &str,
-) -> anyhow::Result<Vec<serde_json::Value>>
+) -> anyhow::Result<Vec<Value>>
 where
   Run: Fn(Vec<String>) -> Fut,
-  Fut: std::future::Future<Output = anyhow::Result<crate::github_api::GhOutput>>,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
   let cache = EtagCache::default();
   let mut waits = ReadWait::default();

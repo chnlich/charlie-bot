@@ -13,6 +13,7 @@ pub mod cold_read;
 pub mod cold_read_advice;
 pub mod cold_read_answer;
 pub mod cold_read_boundaries;
+mod cold_read_checks;
 pub mod cold_read_coined;
 mod cold_read_context;
 pub mod cold_read_draft;

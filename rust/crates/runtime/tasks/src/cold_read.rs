@@ -5,11 +5,16 @@
 //! same lines.
 
 use charliebot_core::RepoRoot;
-use charliebot_core::event_types;
 use charliebot_core::text_repr;
 use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use serde_json::Value;
 
+pub use crate::cold_read_checks::{
+  ColdReadRow, REPLY_SHA256_FIELD, RefusalRule, TASK_CONDITIONS, TASK_CONDITIONS_QUESTIONS_SECTION,
+  TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY, THREAD_REPLY_QUESTIONS_SECTION, THREAD_REPLY_SYSTEM_SECTION,
+  TURN_RECORD_HEADER, thread_reply_probe_input,
+};
+use crate::cold_read_checks::{TASK_CONDITIONS_ROW, THREAD_REPLY_ROW};
 use crate::cold_read_format::ITEM_JSON;
 use crate::cold_read_lines::join_lines;
 use crate::cold_read_links::Links;
@@ -36,9 +41,6 @@ const ASK_OPTIONAL_QUESTIONS_SECTION: &str = "ask_optional";
 /// The reply prompt pair under `prompts/cold_read.md`; a draft's cold read reads its system prompt and questions too.
 pub const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
 pub const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
-/// The thread-reply prompt pair under `prompts/cold_read.md`.
-pub const THREAD_REPLY_SYSTEM_SECTION: &str = "thread_reply_system_prompt";
-pub const THREAD_REPLY_QUESTIONS_SECTION: &str = "thread_reply_questions";
 /// The Now-status prompt pair under `prompts/cold_read.md`.
 pub const NOW_SYSTEM_SECTION: &str = "now_system_prompt";
 pub const NOW_QUESTIONS_SECTION: &str = "now_questions";
@@ -48,9 +50,6 @@ pub const SETTLE_QUESTIONS_SECTION: &str = "settle_questions";
 /// The Remaining prompt pair under `prompts/cold_read.md`.
 pub const REMAINING_SYSTEM_SECTION: &str = "remaining_system_prompt";
 pub const REMAINING_QUESTIONS_SECTION: &str = "remaining_questions";
-/// The task-conditions prompt pair under `prompts/cold_read.md`.
-pub const TASK_CONDITIONS_SYSTEM_SECTION: &str = "task_conditions_system_prompt";
-pub const TASK_CONDITIONS_QUESTIONS_SECTION: &str = "task_conditions_questions";
 /// The opening check's judge prompt pair under `prompts/cold_read.md`: the registry row's pair.
 const OPENING_SYSTEM_SECTION: &str = "opening_judge_system_prompt";
 const OPENING_QUESTIONS_SECTION: &str = "opening_judge_questions";
@@ -68,8 +67,6 @@ pub const REPLY_UNDO_QUESTION_NUMBER: usize = 12;
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
 pub const REPLY: &str = "reply";
-/// A thread reply's cold read against the current turn record.
-pub const THREAD_REPLY: &str = event_types::THREAD_REPLY_CHECK;
 pub const ASK: &str = "ask";
 pub const ASK_OPTIONAL: &str = "ask_optional";
 /// Advisory: the answers of `settle` and `remaining` are recorded as the probe returns them, outside the reread path.
@@ -80,38 +77,6 @@ pub const REMAINING: &str = "remaining";
 pub const DRAFT: &str = "draft";
 pub const NOW: &str = "now";
 pub const OPENING: &str = "opening";
-/// The read of a task spec before it dispatches: the test conditions that the spec states outside its
-/// `## Test Conditions` section.
-pub const TASK_CONDITIONS: &str = "task_conditions";
-
-/// What a caller does with a cold read's answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefusalRule {
-  /// The answer is recorded for the page gate, which holds a share once a single read lists a code.
-  RecordForGate,
-  /// Findings hold the first and the second submission. The third submission posts with its findings recorded, and the
-  /// round limit lives in the web reply's `reply_rounds` and in a draft card's `draft_rounds`.
-  HoldOnFindings,
-  /// The answer is recorded and the command refuses to store until the record exists.
-  RequireRecord,
-  /// The answer is recorded for each kept item and the store is refused until a record follows the turn's last input.
-  RequireRecordSinceInput,
-  /// Findings refuse the command; nothing is recorded.
-  RefuseOnFindings,
-  /// The ownership findings hold the submitted list for two reads per list content. The third submission of that
-  /// content stores it with the findings of its reads recorded.
-  HoldPerListRound,
-}
-
-/// One row of the cold-read registry: the check's name, its prompt pair under `prompts/cold_read.md`, and what a
-/// caller does with its answer.
-pub struct ColdReadRow {
-  pub name: &'static str,
-  pub system_section: &'static str,
-  pub questions_section: &'static str,
-  pub refusal: RefusalRule,
-}
-
 /// The registry: every command-side cold read that has its own prompt sections, one row each. The draft card's read
 /// reads the reply questions, so it is named by `DRAFT` and has no row here.
 pub const REGISTRY: [ColdReadRow; 10] = [
@@ -127,12 +92,7 @@ pub const REGISTRY: [ColdReadRow; 10] = [
     questions_section: REPLY_QUESTIONS_SECTION,
     refusal: RefusalRule::HoldOnFindings,
   },
-  ColdReadRow {
-    name: THREAD_REPLY,
-    system_section: THREAD_REPLY_SYSTEM_SECTION,
-    questions_section: THREAD_REPLY_QUESTIONS_SECTION,
-    refusal: RefusalRule::HoldOnFindings,
-  },
+  THREAD_REPLY_ROW,
   ColdReadRow {
     name: ASK,
     system_section: ASK_SYSTEM_SECTION,
@@ -169,12 +129,7 @@ pub const REGISTRY: [ColdReadRow; 10] = [
     questions_section: OPENING_QUESTIONS_SECTION,
     refusal: RefusalRule::RefuseOnFindings,
   },
-  ColdReadRow {
-    name: TASK_CONDITIONS,
-    system_section: TASK_CONDITIONS_SYSTEM_SECTION,
-    questions_section: TASK_CONDITIONS_QUESTIONS_SECTION,
-    refusal: RefusalRule::HoldOnFindings,
-  },
+  TASK_CONDITIONS_ROW,
 ];
 
 /// The registry row named `name`, or `None` for a name no row carries.
@@ -191,8 +146,6 @@ impl ColdReadRow {
 
 /// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
 pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS];
-/// The event field that hashes a cold-read reply's text.
-pub const REPLY_SHA256_FIELD: &str = "reply_sha256";
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -410,8 +363,6 @@ pub fn text_probe_input(text: &str, vocabulary: &str, rule: &str, questions: &st
   Ok(blocks.join("\n\n"))
 }
 
-/// The header of the TURN RECORD block of a web reply's probe input: the turn's events, one line each.
-pub const TURN_RECORD_HEADER: &str = "TURN RECORD";
 /// The header of the USER MESSAGE block: the user message that woke the turn.
 pub const USER_MESSAGE_HEADER: &str = "USER MESSAGE";
 /// The header of the SESSION GOAL block: the session's own Goal.
@@ -431,11 +382,6 @@ pub const REPLY_UNDO_QUESTION_SECTION: &str = "reply_undo_question";
 /// block, then the questions.
 pub fn draft_probe_input(text: &str, vocabulary_block: &str, rule: &str, questions: &str) -> String {
   format!("{text}\n\n{vocabulary_block}\n\n{rule}\n\n{questions}")
-}
-
-/// The whole input for a cold read of a thread reply: the reply text, the current turn record, then the questions.
-pub fn thread_reply_probe_input(text: &str, turn_text: &str, questions: &str) -> String {
-  format!("{text}\n\n{TURN_RECORD_HEADER}\n{turn_text}\n\n{questions}")
 }
 
 /// The turn that a web reply's probe reads: the TURN RECORD block, the RECENT WEB REPLIES block when `recent_replies` is
@@ -891,14 +837,6 @@ mod tests {
     assert_eq!(
       input,
       "reply text\n\nREADER VOCABULARY\n\nSHORTHAND RULE\n\nACTION BOUNDARIES\n\nTURN RECORD\n[t] agent: done\n\nUSER MESSAGE\nWhy is A slow?\n\nSESSION GOAL\nMake A fast\n\nquestions"
-    );
-  }
-
-  #[test]
-  fn the_thread_reply_probe_input_is_the_reply_then_turn_record_then_questions() {
-    assert_eq!(
-      thread_reply_probe_input("reply", "[time] agent: result", "questions"),
-      "reply\n\nTURN RECORD\n[time] agent: result\n\nquestions"
     );
   }
 

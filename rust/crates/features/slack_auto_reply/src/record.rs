@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, bail};
 use charliebot_cli_common::draft::{DRAFT_ID, REPLY_TO};
+use charliebot_core::auto_reply_row::RowReason;
 use charliebot_core::event_types;
 use charliebot_core::reply_to::{Kind, Place, ReplyTo, from_stored};
 use serde_json::Value;
@@ -82,7 +83,7 @@ impl Message {
 /// A message's latest record: a registered reply draft or a skip, whichever came last in the log.
 enum Current {
   Draft { reply_to: ReplyTo, draft_id: String, body: String, thread: Option<String> },
-  Skipped { reason: SkipReason, asker: String, text: String, place: Place, covered: Vec<String> },
+  Skipped { reason: RowReason, asker: String, text: String, place: Place, covered: Vec<String> },
 }
 
 impl Current {
@@ -94,22 +95,9 @@ impl Current {
   }
 }
 
-#[derive(Clone, Copy)]
-enum SkipReason {
-  Sensitive,
-  External,
-  NoReply,
-  Undecided,
-}
-
-fn skip_reason(name: &str) -> anyhow::Result<SkipReason> {
-  match name {
-    "sensitive" => Ok(SkipReason::Sensitive),
-    "external" => Ok(SkipReason::External),
-    "no_reply" => Ok(SkipReason::NoReply),
-    "undecided" => Ok(SkipReason::Undecided),
-    other => bail!("auto_reply_skipped names an unknown reason: {other}"),
-  }
+fn row_reason(name: &str) -> anyhow::Result<RowReason> {
+  RowReason::from_stored(name)
+    .with_context(|| format!("auto_reply_skipped names an unknown reason: {name}"))
 }
 
 fn text_field<'a>(event: &'a Value, field: &str) -> anyhow::Result<&'a str> {
@@ -185,7 +173,7 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
           channel: text_field(event, "channel")?.to_string(),
           ts: text_field(event, "ts")?.to_string(),
         };
-        let reason = skip_reason(text_field(event, "reason")?)?;
+        let reason = row_reason(text_field(event, "reason")?)?;
         let place = serde_json::from_value(event.get("place").cloned().unwrap_or(Value::Null))
           .context("an auto_reply_skipped event has no valid place")?;
         let asker = text_field(event, "asker")?.to_string();
@@ -236,10 +224,10 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
       }
       Current::Skipped { reason, asker, text, place, .. } => {
         let state = match reason {
-          SkipReason::Sensitive => State::NeedsOperator(NeedsKind::Sensitive),
-          SkipReason::External => State::NeedsOperator(NeedsKind::External),
-          SkipReason::Undecided => State::NeedsOperator(NeedsKind::Undecided),
-          SkipReason::NoReply => State::NoReply,
+          RowReason::Sensitive => State::NeedsOperator(NeedsKind::Sensitive),
+          RowReason::External => State::NeedsOperator(NeedsKind::External),
+          RowReason::Undecided => State::NeedsOperator(NeedsKind::Undecided),
+          RowReason::NoReply => State::NoReply,
         };
         Message {
           key,

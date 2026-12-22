@@ -3,6 +3,7 @@
 //! trigger that a record covers is not read.
 
 use anyhow::{Context, Result, anyhow, bail};
+use charliebot_core::auto_reply_row::RowReason;
 use charliebot_core::reply_to::{Kind as ReplyKind, Place, ReplyTo};
 use charliebot_services::draft::{NewDraft, Origin, SendOutcome};
 use charliebot_store::control_events::ACTOR_SYSTEM;
@@ -281,9 +282,9 @@ async fn skipped_row(
   decision: &Decision,
 ) -> Result<String> {
   let reason = match decision.skip_reason {
-    Some(SkipReason::External | SkipReason::ExternalUnknown) => "external",
-    Some(SkipReason::Sensitive) => "sensitive",
-    Some(SkipReason::NoReply) => "no_reply",
+    Some(SkipReason::External | SkipReason::ExternalUnknown) => RowReason::External,
+    Some(SkipReason::Sensitive) => RowReason::Sensitive,
+    Some(SkipReason::NoReply) => RowReason::NoReply,
     other => bail!("a burst without a reply has the skip reason {other:?}"),
   };
   let text = burst.text()?;
@@ -296,7 +297,7 @@ async fn skipped_row(
     covered: &covered_times(burst),
   };
   write_row(run, row, reason).await?;
-  Ok(format!("{} {}: skipped as {reason}", burst.channel, record_ts(burst)))
+  Ok(format!("{} {}: skipped as {}", burst.channel, record_ts(burst), reason.as_str()))
 }
 
 /// The row of a burst whose decision failed for an hour: one row that says no reply could be written.
@@ -311,7 +312,7 @@ async fn no_reply_row(run: &Run<'_>, burst: &Burst) -> Result<String> {
     place,
     covered: &covered_times(burst),
   };
-  write_row(run, row, "undecided").await?;
+  write_row(run, row, RowReason::Undecided).await?;
   Ok(format!("{} {}: no reply could be written", burst.channel, record_ts(burst)))
 }
 
@@ -328,7 +329,7 @@ async fn answered_row(run: &Run<'_>, burst: &Burst, place: Place) -> Result<Stri
     place,
     covered: &covered_times(burst),
   };
-  write_row(run, row, "no_reply").await?;
+  write_row(run, row, RowReason::NoReply).await?;
   log::write_seen(run.features, run.session, &record_key(burst)).await?;
   Ok(format!("{} {}: answered by the operator", burst.channel, record_ts(burst)))
 }
@@ -361,7 +362,7 @@ async fn unread_row(
   let place = place::of(&run.pipeline.slack().channel(channel).await?)?;
   let row =
     RowOf { channel, ts, user, text: message::text(trigger)?, place, covered: &[trigger_ts] };
-  write_row(run, row, "undecided").await?;
+  write_row(run, row, RowReason::Undecided).await?;
   Ok(Some(format!("{channel} {ts}: no reply could be written")))
 }
 
@@ -375,7 +376,7 @@ struct RowOf<'a> {
   covered: &'a [SlackTs],
 }
 
-async fn write_row(run: &Run<'_>, row: RowOf<'_>, reason: &'static str) -> Result<()> {
+async fn write_row(run: &Run<'_>, row: RowOf<'_>, reason: RowReason) -> Result<()> {
   let asker = asker_name(run, row.user).await?;
   log::write_skipped(
     run.features,

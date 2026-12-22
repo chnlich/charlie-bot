@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
 use charliebot_cli_common::draft::{DRAFT_ID, REPLY_TO};
+use charliebot_core::auto_reply_row::RowReason;
 use charliebot_core::event_types;
 use charliebot_core::reply_to::{Kind, Place, ReplyTo, from_stored};
 use charliebot_services::FeatureContext;
@@ -154,7 +155,7 @@ pub struct SkippedRow<'a> {
   pub asker: &'a str,
   pub text: &'a str,
   pub place: Place,
-  pub reason: &'static str,
+  pub reason: RowReason,
   pub covered: &'a [SlackTs],
 }
 
@@ -173,7 +174,7 @@ pub async fn write_skipped(
     "asker": row.asker,
     "text": row.text,
     "place": row.place,
-    "reason": row.reason,
+    "reason": row.reason.as_str(),
     "covered": row.covered.iter().map(ToString::to_string).collect::<Vec<String>>(),
   });
   features

@@ -17,6 +17,14 @@ import { LoopbackSynDropper } from './syn-dropper.mjs';
 const BPS = LINK.bytesPerSecond;
 const RELAY = fileURLToPath(new URL('./relay.mjs', import.meta.url));
 
+// A blackout and the SYN dropper change the host's firewall through `sudo -n iptables`. Each test that reaches either
+// one skips, with the reason, where that command does not work: a command of dev/remote-run cannot gain privileges.
+const SUDO_PROBE = spawnSync('sudo', ['-n', 'iptables', '-w', '-S', 'OUTPUT'], { encoding: 'utf8' });
+const SUDO_SKIP = SUDO_PROBE.status === 0
+  ? false
+  : `sudo -n iptables -w -S OUTPUT does not work here (status ${SUDO_PROBE.status}: `
+    + `${SUDO_PROBE.error?.message ?? SUDO_PROBE.stderr.trim()})`;
+
 // A loopback server. A tunnel names itself with its first line, `ID <label>`, and the server counts the bytes after it
 // per label. A `GET <n>` request in the data gets n bytes back on the same connection.
 async function startTarget() {
@@ -140,7 +148,7 @@ test('a route reaches its own server over the same link; other authorities are r
   }
 });
 
-test('a scheduled reset window resets the open tunnels when it starts', { timeout: 60000 }, async () => {
+test('a scheduled reset window resets the open tunnels when it starts', { skip: SUDO_SKIP, timeout: 60000 }, async () => {
   const target = await startTarget();
   const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: target.port } });
   const proxyPort = await proxy.start();
@@ -210,7 +218,7 @@ async function withProxy(body) {
   }
 }
 
-test('a blackout drops the SYN until the client TCP stack retries after restore', { timeout: 70000 }, async () => {
+test('a blackout drops the SYN until the client TCP stack retries after restore', { skip: SUDO_SKIP, timeout: 70000 }, async () => {
   await withProxy(async ({ proxy, port, target }) => {
     const blackoutSeconds = LINK.blackoutSeconds;
     const started = performance.now();
@@ -242,7 +250,7 @@ test('a blackout drops the SYN until the client TCP stack retries after restore'
   });
 });
 
-test('a hold blackout keeps an established tunnel and delivers its bytes at the restore', { timeout: 30000 }, async () => {
+test('a hold blackout keeps an established tunnel and delivers its bytes at the restore', { skip: SUDO_SKIP, timeout: 30000 }, async () => {
   await withProxy(async ({ proxy, port, target }) => {
     const socket = await tunnel(port, target.port, 'held');
     proxy.blackout({ seconds: 1, mode: 'hold' });
@@ -254,7 +262,7 @@ test('a hold blackout keeps an established tunnel and delivers its bytes at the 
   });
 });
 
-test('the link reports the hold a step window would run into, and none for a clear window', { timeout: 30000 }, async () => {
+test('the link reports the hold a step window would run into, and none for a clear window', { skip: SUDO_SKIP, timeout: 30000 }, async () => {
   const target = await startTarget();
   // A short period keeps the check quick: the first spike starts half a period after the proxy starts.
   const proxy = new ShapingProxy({
@@ -284,7 +292,7 @@ test('the link reports the hold a step window would run into, and none for a cle
   }
 });
 
-test('a reset blackout resets an established tunnel', { timeout: 30000 }, async () => {
+test('a reset blackout resets an established tunnel', { skip: SUDO_SKIP, timeout: 30000 }, async () => {
   await withProxy(async ({ proxy, port, target }) => {
     const socket = await tunnel(port, target.port, 'reset');
     socket.on('error', () => {});
@@ -331,15 +339,9 @@ test('a body ending mid-quantum arrives on schedule, its end after the last byte
 });
 
 // The loopback SYN dropper against the host's OUTPUT chain, through `sudo -n iptables`. Each case runs a child process
-// that drops SYNs to a free loopback port, then checks the rule the child leaves or removes. The cases skip, with the
-// reason, where `sudo -n iptables` does not work.
+// that drops SYNs to a free loopback port, then checks the rule the child leaves or removes.
 const DROP_URL = new URL('./syn-dropper.mjs', import.meta.url).href;
-const DROP_PROBE = spawnSync('sudo', ['-n', 'iptables', '-w', '-S', 'OUTPUT'], { encoding: 'utf8' });
-const DROP_SKIP = DROP_PROBE.status === 0
-  ? false
-  : `sudo -n iptables -w -S OUTPUT does not work here (status ${DROP_PROBE.status}: `
-    + `${DROP_PROBE.error?.message ?? DROP_PROBE.stderr.trim()})`;
-const DROP_CASE = { skip: DROP_SKIP, timeout: 30000 };
+const DROP_CASE = { skip: SUDO_SKIP, timeout: 30000 };
 
 // The child drops SYNs to the port in argv and prints `ready`. In `exit` mode it then returns, so the process exits
 // normally; in `wait` mode it stays alive until a signal ends it.

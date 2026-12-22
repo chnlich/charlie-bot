@@ -13,11 +13,11 @@ completed remote wakes of production window W2 (2026-11-01 to 2026-11-08); the l
 
 ## Run
 
-The bench builds the two commits, starts the container and runs the trials, so run it on the first listed build host through the
-repository's remote runner. Fill the placeholders from the host you run on:
+The bench builds the two commits, starts the container and runs the trials, so run it through the repository's remote
+runner on a build host you name. Fill the placeholders from the host you run on:
 
 ```sh
-ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh bash dev/remote-wake/run.sh \
+REMOTE_RUN_BUILD_HOST='<listed alias>' ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh bash dev/remote-wake/run.sh \
   --before <before revision> \
   --after <after revision> \
   --source-repo <git clone that holds both commits> \
@@ -29,7 +29,7 @@ ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh bash dev/remote-wake/run.sh \
 A smoke run checks the gates in minutes instead of hours. This one runs ten waits, one restart and both fault cases:
 
 ```sh
-ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh bash dev/remote-wake/run.sh \
+REMOTE_RUN_BUILD_HOST='<listed alias>' ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh bash dev/remote-wake/run.sh \
   --before <revision> --after <revision> \
   --source-repo <git clone that holds the revision> --fetch-from <git URL> \
   --out-dir <directory for run results> \

@@ -26,9 +26,10 @@ use charliebot_core::timefmt::utc_now_iso;
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{
   CLAUDE_PROVIDER_ID, DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome,
-  PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT,
-  WEEKLY_WINDOW_MINUTES, as_utilization, mark_expired_windows,
+  PANEL_COOLDOWNS, PANEL_FETCHED_AT, PANEL_LOGIN_REQUIRED, PANEL_PROVIDER, PANEL_RESERVED_PCT,
+  PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
+  QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT, WEEKLY_WINDOW_MINUTES, as_utilization,
+  mark_expired_windows,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -530,12 +531,12 @@ impl QuotaRound for ClaudeQuotaAccount {
     *entry = mark_expired_windows(entry, sampled, now);
     let cooldowns = self.cooldowns(now)?;
     if !cooldowns.is_empty() {
-      entry.insert("cooldowns".to_string(), Value::Array(cooldowns));
+      entry.insert(PANEL_COOLDOWNS.to_string(), Value::Array(cooldowns));
     }
     if let Some(login_dir) = self.login_dir()
       && self.login_required(&login_dir, now)?
     {
-      entry.insert("login_required".to_string(), Value::String(login_dir));
+      entry.insert(PANEL_LOGIN_REQUIRED.to_string(), Value::String(login_dir));
     }
     let reserved = self
       .state
@@ -543,7 +544,7 @@ impl QuotaRound for ClaudeQuotaAccount {
       .map_or(0, |table| table.reserved_count(&account_bucket(&self.label, ALL_MODELS), now));
     if reserved > 0 {
       // Each run that holds headroom reserves 5% of the login's five-hour window.
-      entry.insert("reserved_pct".to_string(), json!(reserved * 5));
+      entry.insert(PANEL_RESERVED_PCT.to_string(), json!(reserved * 5));
     }
     if let Some(reason) = self.stale_reason(entry, now) {
       entry.insert("stale_reason".to_string(), json!(reason));

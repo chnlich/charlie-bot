@@ -1055,6 +1055,36 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_services::usage::POLL_ERROR_EVENT`; every usage source logs a failed fetch under that name.",
   },
   OwnerRow {
+    name: "bar_tone",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::PANEL_BAR_TONE`.",
+  },
+  OwnerRow {
+    name: "login_required",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::PANEL_LOGIN_REQUIRED`.",
+  },
+  OwnerRow {
+    name: "reserved_pct",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::PANEL_RESERVED_PCT`.",
+  },
+  OwnerRow {
+    name: "cooldowns",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::PANEL_COOLDOWNS`.",
+  },
+  OwnerRow {
+    name: "near_full",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::BarTone::NearFull`.",
+  },
+  OwnerRow {
+    name: "imminent_reset",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::BarTone::ImminentReset`.",
+  },
+  OwnerRow {
     name: "claude_session_id",
     owner: "runtime/services",
     hint: "Use `charliebot_services::backend::CLAUDE_SESSION_ID_FIELD`.",

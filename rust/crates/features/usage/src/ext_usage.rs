@@ -7,8 +7,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use charliebot_services::usage::{
-  FetchOutcome, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_PROVIDER_LABEL, PANEL_RESETS_AT,
-  PANEL_UTILIZATION, PANEL_WINDOWS, POLL_ERROR_EVENT, QuotaAccount, bar_tone,
+  FetchOutcome, PANEL_BAR_TONE, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_PROVIDER_LABEL,
+  PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOWS, POLL_ERROR_EVENT, QuotaAccount, bar_tone,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -173,7 +173,7 @@ fn mark_bar_tones(entry: &mut Map<String, Value>, now: UtcDateTime) {
       .and_then(|text| UtcDateTime::parse(text).ok())
       .map(UtcDateTime::into_inner);
     let tone = bar_tone(utilization, resets_at, now.into_inner());
-    window.insert("bar_tone".to_string(), json!(tone));
+    window.insert(PANEL_BAR_TONE.to_string(), json!(tone.as_str()));
   }
 }
 

@@ -32,7 +32,8 @@ every summoner, the operator included; the summon line and this contract set no 
 - Write plain prose that speaks to the thread, answers the summoner, or names an action only the operator can take. Spell
   links as full URLs, only published pages or application-route URLs; on Slack, where the only members are the operator
   and the bot, a CharlieBot page or file link may also go.
-- Each factual sentence carries the mark that "The reply" in `prompts/web_reply.md` sets, its label in the reply's language.
+- "The reply" in `prompts/web_reply.md` sets the mark each factual sentence carries, its label in the reply's language, and
+  what settles the main conclusion.
 - A wake with a blocker report for an action only the operator can take posts a reply that names the action, with the
   report's URL if it has one.
 - When a session answers one thread, the same turn posts one line there for each new or changed Waiting on you item, each

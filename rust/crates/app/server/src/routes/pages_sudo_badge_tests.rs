@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::tests::{TEST_ACCESS_KEY, body_text, gated_app_with_session, page_request};
+use crate::composition::PAGE_STATE;
 use axum::http::StatusCode;
 use tower::ServiceExt;
 
@@ -29,6 +30,7 @@ fn use_charliebot_home(home: &Path) -> CharlieBotHomeEnv {
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_home_card_renders_the_pending_sudo_count() {
+  let _page_state = PAGE_STATE.read().await;
   let home = tempfile::tempdir().expect("a temporary home");
   let (app, session_id) = gated_app_with_session(&home).await;
   let _home_env = use_charliebot_home(home.path());

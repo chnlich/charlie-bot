@@ -167,6 +167,7 @@ async fn start_ready(features: Arc<FeatureContext>) -> Lifespan {
 
 #[tokio::test]
 async fn startup_starts_cleanly_over_listener_files_and_legacy_null_keys() {
+  let _page_state = crate::composition::PAGE_STATE.read().await;
   let home = tempfile::tempdir().expect("a scratch home");
   let path = home.path();
   fs::write(path.join("config.yaml"), CONFIG).expect("the synthetic config is written");

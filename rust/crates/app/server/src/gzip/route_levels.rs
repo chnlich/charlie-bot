@@ -24,7 +24,7 @@ use serde_json::Map;
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 
-use crate::composition::composed_app_with_mounts;
+use crate::composition::{PAGE_STATE, composed_app_with_mounts};
 use crate::state::StaticMount;
 
 type App = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;
@@ -65,6 +65,7 @@ struct Fixture {
   /// A plain text file under the home, read through the file server's absolute-path mount.
   notes: PathBuf,
   _home: tempfile::TempDir,
+  _page_state: tokio::sync::RwLockReadGuard<'static, ()>,
 }
 
 async fn fixture() -> Fixture {
@@ -74,6 +75,7 @@ async fn fixture() -> Fixture {
 /// [`fixture`] with `sessions` synthetic sessions, and with the `/static` mount only when `static_mount` asks for it.
 /// The hash-count test needs neither the static mount nor a dozen sessions, so it builds the cheaper fixture.
 async fn fixture_over(sessions: usize, static_mount: bool) -> Fixture {
+  let page_state = PAGE_STATE.read().await;
   let home = tempfile::tempdir().expect("a temporary home");
   std::fs::write(
     home.path().join("credentials.yaml"),
@@ -131,7 +133,7 @@ async fn fixture_over(sessions: usize, static_mount: bool) -> Fixture {
     })
     .collect();
   std::fs::write(&notes, text).expect("the notes file");
-  Fixture { app, session, notes, _home: home }
+  Fixture { app, session, notes, _home: home, _page_state: page_state }
 }
 
 /// One answer through the app: its status, its `Content-Encoding`, its body, and the failure a 500 carries.

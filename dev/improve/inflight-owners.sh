@@ -11,8 +11,8 @@
 # worktree that no task names.
 #
 # Thread records are not read. No code on main writes one (`thread_metadata_path` has no caller outside the tests),
-# so a walk for them would only reach records that no current worktree names. dev/improve/landing.md, Step 3, states
-# the check that would bring the walk back.
+# so a walk for them would only reach records that no current worktree names. The walk returns, joined with the walk
+# of session directories, when code on main writes a thread record or one was written within NO_RECORD_CLAIM_DAYS.
 #
 # An owner's state comes from the task store's event history (task_store_state), not from the run's end. A task with no
 # lifecycle event is open.

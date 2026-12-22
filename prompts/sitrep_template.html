@@ -118,18 +118,18 @@ footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
 </head>
 <body>
 <!--
-USAGE - read on from <body> for the grammar and a filled example. Write the page's body content
-(header.hero, main and footer) as a fragment and build the page with `charliebot artifact wrap
-<fragment> --genre sitrep --output <path>`; wrap supplies this file's head and style. The genre
-and file name follow Artifact Genres (prompts/manager_workflows.md).
+USAGE - read from <body> on. Write the page's body content (header.hero, main and footer) as a fragment and build the
+page with `charliebot artifact wrap <fragment> --genre sitrep --output <path>`; wrap supplies this
+file's head and style. The genre and file name follow Artifact Genres
+(prompts/manager_workflows.md).
 
-GRAMMAR — the sitrep page contract: the title and first figure alone tell what changed, so the
-reader sees the change before any detail.
+GRAMMAR — the title and first figure alone tell what changed, so the reader sees the change
+before any detail.
 - Open with a plain conclusion: text before the figure has no commit, file name or test count.
-- one-topic-one-place: each topic is told fully in one place; anywhere else, at most one
+- One topic, one place: each topic is told fully in one place; anywhere else, at most one
   referencing sentence.
-- The first figure is a drawing, not prose boxes; decisions and blind spots stay in the body, and
-  commits, files, test counts and logs fold.
+- The first figure is a drawing, not prose boxes; decisions and blind spots stay in the body,
+  and commits, files, test counts and logs fold.
 - Omit empty sections; a change too small to draw needs no sitrep page unless a rule requires
   one.
 
@@ -144,7 +144,7 @@ Opening, Height and Folding.
 <header class="hero">
   <p class="kicker">Sitrep - example</p>
   <h1>The batched loader reads each full day in one contiguous block</h1>
-  <p class="sub">The change is merged on the main branch and builds a full day much faster.<a class="lb fact" href="https://example.com/pull/88">Fact · pull request 88</a> Two decisions wait on you, listed in section 3.<span class="lb fact dl-local">Fact · section 3 below</span></p>
+  <p class="sub">The change is merged on the main branch and builds a full day much faster.<a class="lb fact" href="https://example.com/pull/88">Fact · pull request 88</a> Two decisions wait on you, in section 3.<span class="lb fact dl-local">Fact · section 3 below</span></p>
 </header>
 
 <main>
@@ -202,7 +202,7 @@ Opening, Height and Folding.
         <text x="167" y="440" font-size="14" font-weight="650" text-anchor="middle">Day is ready after one read</text>
       </g>
     </svg>
-    <figcaption>Blue marks the changed step; the dashed red box is what the last report did.<a class="lb fact" href="https://example.com/pull/88">Fact · pull request 88</a></figcaption>
+    <figcaption>Blue marks the changed step; the dashed red box is the old behavior.<a class="lb fact" href="https://example.com/pull/88">Fact · pull request 88</a></figcaption>
   </figure>
 </section>
 
@@ -230,7 +230,7 @@ Opening, Height and Folding.
         <rect x="0" y="102" width="10" height="20" rx="4" fill="#1163c0"/>
       </g>
     </svg>
-    <figcaption>Full-day build time measured on the main host.<span class="lb fact dl-local">Fact · run summaries, read-only</span></figcaption>
+    <figcaption>Full-day build time on the main host.<span class="lb fact dl-local">Fact · run summaries, read-only</span></figcaption>
   </figure>
 </section>
 
@@ -243,7 +243,7 @@ Opening, Height and Folding.
     </div>
     <div class="answer">
       <p class="q">What you decide</p>
-      <p class="a">Two items, in the table below, each with its deadline.<span class="lb fact dl-local">Fact · the table below</span></p>
+      <p class="a">Two items below, each with its deadline.<span class="lb fact dl-local">Fact · the table below</span></p>
     </div>
   </div>
 
@@ -253,7 +253,7 @@ Opening, Height and Folding.
     <tbody>
       <tr>
         <td data-h="Item and impact"><p><b>Speedup on other hardware.</b> The main-host result does not show it.</p></td>
-        <td data-h="What you need to do">Decide by the end of this week.</td>
+        <td data-h="What you need to do">Decide this week.</td>
         <td data-h="Source"><a class="lb fact" href="https://example.com/tickets/1204">Fact · ticket 1204</a></td>
       </tr>
       <tr>
@@ -266,7 +266,7 @@ Opening, Height and Folding.
   </div>
 
   <div class="bottom">
-    <b>No action needed now:</b> the chunk-size experiment needs no decision from you.<span class="lb inf">Inference · basis: the experiment record lists no decision point</span>
+    <b>No action needed now:</b> the chunk-size experiment needs no decision.<span class="lb inf">Inference · basis: the experiment record lists no decision point</span>
   </div>
 
   <ul>
@@ -277,7 +277,7 @@ Opening, Height and Folding.
     <h3>Blind spots</h3>
     <ul>
       <li>The second host's scheduler log is not readable from this account, so the second host has no measurement.<span class="lb fact dl-local">Fact · second host scheduler log, read-only</span></li>
-      <li>The team channel was read for the window only, and direct messages were not read.<span class="lb fact dl-local">Fact · team channel, window only</span></li>
+      <li>The team channel was read for the window only; direct messages were not read.<span class="lb fact dl-local">Fact · team channel, window only</span></li>
     </ul>
   </div>
 </section>
@@ -287,10 +287,10 @@ Opening, Height and Folding.
   <details>
     <summary>Changes: window, commits, files and the default</summary>
     <ul>
-      <li class="it">The window 2026-12-01 to 2026-12-08 UTC was read read-only from the repository, cluster logs and the team channel, and no message was sent.<span class="lb fact dl-local">Fact · window record, read-only</span></li>
-      <li class="it">Commits: <code>3f9e2ab</code> adds the contiguous read; <code>7c10d4e</code> makes it the default.<span class="lb fact dl-local">Fact · commit record</span></li>
-      <li class="it">Files: <code>loader/batched.py</code> and <code>config/loader.yaml</code>.<span class="lb fact dl-local">Fact · commit record</span></li>
-      <li class="it">Default: <code>USE_BATCHED_LOADER</code> is 1, and setting it to 0 returns to the row reader.<span class="lb fact dl-local">Fact · default in config/loader.yaml</span></li>
+      <li class="it">The window 2026-12-01 to 2026-12-08 UTC was read read-only from the repository, cluster logs and the team channel; nothing was sent.<span class="lb fact dl-local">Fact · window record, read-only</span></li>
+      <li class="it">Commits: <code>3f9e2ab</code> adds the contiguous read; <code>7c10d4e</code> makes it default.<span class="lb fact dl-local">Fact · commit record</span></li>
+      <li class="it">Files: <code>loader/batched.py</code>, <code>config/loader.yaml</code>.<span class="lb fact dl-local">Fact · commit record</span></li>
+      <li class="it">Default: <code>USE_BATCHED_LOADER</code> is 1; 0 returns to the row reader.<span class="lb fact dl-local">Fact · default in config/loader.yaml</span></li>
     </ul>
   </details>
   <details>
@@ -304,7 +304,7 @@ Opening, Height and Folding.
     <summary>Raw run record for the window</summary>
     <ol>
       <li class="it"><b>Run 4466</b> ran the old loader on a full day and completed.<span class="lb fact dl-local">Fact · run 4466 log, read-only</span></li>
-      <li class="it"><b>Run 4468</b> ran the batched loader's first trial on the main host and completed.<span class="lb fact dl-local">Fact · run 4468 log, read-only</span></li>
+      <li class="it"><b>Run 4468</b> ran the batched loader's first main-host trial and completed.<span class="lb fact dl-local">Fact · run 4468 log, read-only</span></li>
       <li class="it"><b>Run 4471</b> ran the batched loader on the main host and failed when the scratch disk filled at step 3120.<a class="lb fact" href="https://example.com/runs/4471">Fact · run 4471 log</a></li>
     </ol>
   </details>

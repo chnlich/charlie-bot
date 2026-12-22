@@ -98,103 +98,106 @@
 
   <main>
     <!--
-      USAGE — read on from <body> for the grammar and a filled example. Write the page's body content
-      as a fragment and build the page with `charliebot artifact wrap <fragment> --genre <genre>
-      --output <path>`; wrap supplies this file's head and style. The genre is the page's genre and
-      the file name's prefix: plan, understanding or waiting (Artifact Genres,
-      prompts/manager_workflows.md).
+      USAGE — read from <body> on. Write the page's body as a fragment and build the page with
+      `charliebot artifact wrap <fragment> --genre <genre> --output <path>`; wrap supplies this
+      file's head and style. The genre is the page's genre and the file name's prefix: plan,
+      understanding or waiting (Artifact Genres, prompts/manager_workflows.md).
 
-      BLOCK KIT — the canonical grammar of the plan surface and the only definition of its section
-      semantics. A plan is a decision surface, not a step list: it shows the contract it proposes
-      and the choices that stay with the user, while implementation steps belong in the worker
-      spec. A fact the plan establishes belongs in the plan; a fact that lives in the repository is
-      cited by path. Keep content in semantic blocks so page comments anchor to useful units. Code
-      identifiers locate an explanation; the explanation itself stays in prose.
+      BLOCK KIT — the canonical grammar of the plan surface and the only definition of its
+      section semantics. A plan is a decision surface, not a step list: it shows the contract
+      it proposes and the choices that stay with the user, while implementation steps belong
+      in the worker spec. A fact the plan establishes belongs in the plan; a repository fact
+      is cited by path. Keep content in semantic blocks so page comments anchor to useful
+      units; code identifiers locate an explanation, and the explanation itself stays in
+      prose.
 
-      LABELS — each statement sentence carries one label, in the page's language; the form is the
-      file-server skill's HTML Artifacts rule (skills/file-server/SKILL.md). A Chinese page writes
-      事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Headings, the requester's words, a
-      fork's question, options, recommendation and resolved answer, and the page foot carry no
-      label; the header's p.sub carries labels, and the h1 and meta chips are titles. A block that
-      states only what the plan intends — the goal, the proposed solution, the schema to build,
-      non-goals, design steps and chosen options — carries `data-nolabel`; a sentence that claims
-      something about the present system, a measured value or an expected effect carries a label,
-      and a mixed block is split. `data-nolabel` marks one block, never a whole section; a
-      source-only line carries it too.
+      Labels — each statement sentence carries one label; the form is the file-server
+      skill's HTML Artifacts rule (skills/file-server/SKILL.md). A Chinese page writes
+      事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Headings, the requester's
+      words, a fork's question, options, recommendation and resolved answer, and the page
+      foot carry no label; the header's p.sub carries labels, and the h1 and meta chips are
+      titles. A block that states only what the plan intends — the goal, the proposed
+      solution, the schema to build, non-goals, design steps and chosen options — carries
+      `data-nolabel`; a sentence that claims something about the present system, a measured
+      value or an expected effect carries a label, and a mixed block is split.
+      `data-nolabel` marks one block, never a whole section; a source-only line carries it
+      too.
 
-      Header: the title, a one-line summary whose gap carries its label, and meta chips naming
-      where the plan applies and what it builds on.
+      Header — the title, a one-line summary whose gap carries its label, and meta chips
+      naming where the plan applies and what it builds on.
 
       Sections, in this order:
-      1. Problem / Goal — the outcome in its own words; the plan's non-goals sit on the closing
-                    paragraph of section 3.
-      2. Context — the minimum complete mental model: how the system works now, why the problem
-                    occurs, its impact, and the relations among the parts. Every current-reality
-                    claim is labeled.
-      3. High Level Solution — the mechanism, component relations, data flow, state ownership and
-                    the observable contract the user judges, with one drawn figure that shows the
-                    change and one worked example the reader can check by hand. Before p.non-goals it carries one
-                    p.added-state outside every fold, naming each piece of state the design adds with the reason a
-                    stateless form is impractical, or stating none (Design,
-                    prompts/manager_workflows.md). It ends with one p.non-goals paragraph outside
-                    every fold as the section's last element, naming each non-goal or stating none —
-                    the plan's one non-goal list; when an understanding page exists it links that
-                    page's non-goals and names what they leave out.
+      1. Problem / Goal — the outcome in its own words.
+      2. Context — the minimum complete mental model: how the system works now, why the
+         problem occurs, its impact and the relations among the parts.
+      3. High Level Solution — the mechanism, component relations, data flow, state
+         ownership and the observable contract the user judges, with one drawn figure that
+         shows the change and one worked example the reader can check by hand. It carries
+         one p.added-state naming each piece of state the design adds and why a stateless
+         form is impractical, or stating none (Design, prompts/manager_workflows.md), and
+         ends with one p.non-goals as the section's last element naming each non-goal or
+         stating none — the plan's one non-goal list; both stay outside every fold, and
+         when an understanding page exists p.non-goals links its non-goals and names what
+         they leave out.
       4. Detailed Design — two read layers:
-         4.1 Schema: the persisted structures and the contract of externally consumed APIs and CLI
-                    commands, the decision-level contract visible and supporting detail in folded
-                    details.details-layer blocks whose summaries name the thing defined; a plan with neither keeps a one-line declaration.
-                    4.1 recommends its schema under Minimal Schema (prompts/task_base.md) and closes
-                    with one p.dropped line outside every fold naming each dropped feature, its
-                    reason and the schema that would add it back, or stating none.
-         4.2 Design Details: internal mechanisms, compatibility, acceptance criteria and
-                    verification, by subsystem or data flow; it may be empty and omitted.
-      5. Trade-offs — the questions Action Boundaries (prompts/master.md) asks the user about, one
-                    numbered div.fork each; one line states when there are none.
-      6. Other Details — only when the plan holds autonomous decisions: a collapsed
-                    details.details-layer listing each with its reason; a reversible choice the
-                    plan settles on its recommendation is one of them.
+         4.1 Schema — the persisted structures and the contract of externally consumed APIs
+            and CLI commands: the decision-level contract visible, supporting detail in
+            folded details.details-layer blocks whose summaries name the thing defined; a
+            plan with neither keeps a one-line declaration. It recommends its schema under
+            Minimal Schema (prompts/task_base.md) and closes with one p.dropped, not
+            folded, naming each dropped feature, its reason and the schema that would add
+            it back, or stating none.
+         4.2 Design Details — internal mechanisms, compatibility, acceptance criteria and
+            verification, by subsystem or data flow; it may be empty and omitted.
+      5. Trade-offs — the questions Action Boundaries (prompts/master.md) asks the user
+         about, one numbered div.fork each; one line states when there are none.
+      6. Other Details — only when the plan holds autonomous decisions, such as a
+         mechanism that outlives the task and that the request did not name: a collapsed
+         details.details-layer listing each with its reason; a reversible choice the plan
+         settles on its recommendation is one of them.
 
-      A div.fork holds one question: p.q with its span.fn number, the option lines in one list
-      outside every details-layer, each opening with its name in 「」, one p.rec naming one option
-      in 「」, one p.trade, and a data-kind — the Waiting on you kind that keeps it (the Status
-      Block in prompts/master.md: takeoff, user_action or review) or precedent, for a question that
-      matches active taste rows, which names those rows as T<id> inside the question. When options differ in what the reader sees, each option line carries a div.demo of
-      that option's result (span.who names the actor; span.st a state chip colored grn, amb or red)
-      or a p.no-demo reason a still picture cannot show, outside every details-layer. Every open
-      fork also carries one folded details.details-layer explainer, collapsed by default, that
-      retells the decision so the reader can check the recommendation from the block alone,
-      glosses per the Vocabulary rule (skills/writing-style/genres/explaining.md), walks one
-      hand-checkable worked example and labels each fact with its source. An answered question is a
-      resolved fork — class resolved or a direct p.resolved carrying data-approver-answer, even
-      when a precedent also applies — that keeps only p.q and that answer, with no options, demos,
-      recommendation, tradeoff or explainer; the approver is the user or the parent node, the
-      marker carries onto each earlier resolved item on revision, an earlier answer names its page,
-      and an answer may cite a precedent as background. A question a precedent settles that the
-      approver did not answer is one line of the page's closed
-      details#settled after the last section: the question, the chosen option in 「」, each T<id>
-      with its gloss (Naming in prompts/master.md); rejected alternatives are never recorded.
+      A div.fork holds one question: p.q with its span.fn number, the option lines in one
+      list outside every details-layer, each opening with its name in 「」, one p.rec naming
+      one option in 「」, one p.trade, and a data-kind — the Waiting on you kind that keeps
+      it (the Status Block in prompts/master.md: takeoff, user_action or review) or
+      precedent, for a question that matches active taste rows, which names those rows as
+      T<id> inside the question. When options differ in what the reader sees, each option
+      line carries a div.demo of that option's result (span.who names the actor; span.st a
+      state chip colored grn, amb or red) or a p.no-demo reason a still picture cannot
+      show, outside every details-layer. Every open fork also carries one folded
+      details.details-layer explainer, collapsed by default, that retells the decision from
+      scratch so the reader can check the recommendation from the block alone — Vocabulary
+      glosses per skills/writing-style/genres/explaining.md — with one worked example the
+      reader can check by hand. An answered question is a resolved fork — class resolved or a direct p.resolved carrying data-approver-answer, even when
+      a precedent also applies — that keeps only p.q and that answer, with no options,
+      demos, recommendation, tradeoff or explainer; the approver is the user or the parent
+      node, the marker carries onto each earlier resolved item on revision, an earlier
+      answer names its page, and an answer may cite a precedent as background. A question a
+      precedent settles that the approver did not answer is one line of the page's closed
+      details#settled after the last section: the question, the chosen option in 「」, each
+      T<id> with its gloss (Naming in prompts/master.md); rejected alternatives are never
+      recorded.
 
-      Section use: keep the section order and numbering; a plan has five or six numbered sections.
-      A mechanism that outlives the task and that the request did not name enters the plan as an
-      Other Details entry with its reason.
-      Page height and folding follow the file-server skill's Page Opening, Height and Folding
-      (skills/file-server/SKILL.md); an understanding page opens main with the requester's words
-      and their restatement, as that rule states.
+      Section use: keep the section order and numbering; a plan has five or six numbered
+      sections. Page height and folding follow the file-server skill's Page Opening,
+      Height and Folding (skills/file-server/SKILL.md); an understanding page opens main
+      with the requester's words and their restatement, as that rule states.
 
-      Foot: close each plan and understanding page with a div.foot whose one sentence gives the
-      reply rule: reply by Trade-off number for an open Trade-off, ask to stop the line at any
-      time, and unmentioned items accept the recommendation. An Other Details entry the user asks
-      to control is promoted and then joins the approval object.
+      Foot — close each plan and understanding page with a div.foot whose one sentence
+      gives the reply rule: reply by Trade-off number for an open Trade-off, ask to stop
+      the line at any time, and unmentioned items accept the recommendation. An Other
+      Details entry the user asks to control is promoted and then joins the approval
+      object.
 
-      Source anchors: a fact label carries a checkable source — path:line for code, a URL for
-      external material, a reproducible one-line command for runtime facts; restate any conclusion
-      imported from an earlier plan, run, comment or review in the current plan and label it with
-      stable evidence.
+      Source anchors — a fact label carries a checkable source: path:line for code, a URL
+      for external material, a reproducible one-line command for runtime facts; restate
+      any conclusion imported from an earlier plan, run, comment or review in the current
+      plan and label it with stable evidence.
 
-      Shared blocks: p, ul/li, ol/li, blockquote, pre, table and td are comment-friendly text
-      blocks; div.callout highlights a note (.warn for amber); figure.drawn holds a wide and a
-      narrow SVG of one data flow; div.meta > span.mtag gives small metadata chips.
+      Shared blocks — p, ul/li, ol/li, blockquote, pre, table and td are comment-friendly
+      text blocks; div.callout highlights a note (.warn for amber); figure.drawn holds a
+      wide and a narrow SVG of one data flow; div.meta > span.mtag gives small metadata
+      chips.
     -->
 
     <section class="plan-section">
@@ -204,13 +207,13 @@
 
     <section class="plan-section">
       <h2><span class="n">2</span> Context</h2>
-      <p>A scheduled trigger resumes a CharlieBot session after a delay or when watched work finishes.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span> Operators can create these triggers, but cannot inspect the triggers already scheduled for the session before adding another watch.<span class="lb fact dl-local">Fact · rust/crates/app/server/src/app.rs</span></p>
-      <p>The unified command dispatcher exposes trigger creation as <code>charliebot session trigger</code>.<span class="lb fact dl-local">Fact · rust/crates/app/server/src/app.rs</span> The component responsible for trigger lifecycle, <code>TriggerManager</code>, persists each record as a JSON file under the session's <code>triggers</code> directory; no read-only CLI path currently loads those records for inspection.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span></p>
+      <p>A scheduled trigger resumes a CharlieBot session after a delay or when watched work finishes, and operators create one with <code>charliebot session trigger</code>.<span class="lb fact dl-local">Fact · rust/crates/app/server/src/app.rs</span> No read-only command lists the triggers a session already holds.<span class="lb fact dl-local">Fact · rust/crates/app/server/src/app.rs</span></p>
+      <p><code>TriggerManager</code> persists each trigger as a JSON file under the session's <code>triggers</code> directory; that directory is the single source of truth the new command reads.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span></p>
     </section>
 
     <section class="plan-section">
       <h2><span class="n nb">3</span> High Level Solution</h2>
-      <p data-nolabel>Add a read-only <code>charliebot triggers list</code> command that resolves the current session, loads its trigger records through the existing manager, and formats them for inspection. Trigger files remain the single source of truth in their existing persisted format; the command owns no state.</p>
+      <p data-nolabel>Add a read-only <code>charliebot triggers list</code> command that resolves the current session, loads its trigger records through the existing manager and prints one row per trigger. Trigger files stay the single source of truth in their existing format; the command owns no state.</p>
       <figure class="drawn" data-nolabel>
         <svg class="wide" viewBox="0 0 960 120" role="img" aria-label="Trigger files in sessions/{id}/triggers are read by the new triggers list command, which prints one row per trigger">
           <defs><marker id="pl-ah-w" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#5b6774"/></marker></defs>
@@ -250,15 +253,13 @@
       <h2><span class="n">4</span> Detailed Design</h2>
 
       <h3><span class="sn read">4.1</span>Schema</h3>
-      <p data-nolabel>Request: <code>charliebot triggers list</code>, no arguments, session resolved from the current working directory. Response: exit 0 with one row per trigger in the columns below, or the literal <code>no triggers</code>.</p>
+      <p data-nolabel>Request: <code>charliebot triggers list</code>, no arguments, session resolved from the working directory. Response: exit 0 with one row per trigger in the columns below, or the literal <code>no triggers</code>.</p>
       <details class="details-layer">
         <summary>Response columns of triggers list</summary>
         <table style="margin:10px 15px 13px;width:calc(100% - 30px)" data-nolabel>
           <tr><th>Column</th><th>Content</th></tr>
           <tr><td class="f">id</td><td>Trigger id (the JSON file stem).</td></tr>
           <tr><td class="f">state</td><td><code>pending</code> / <code>fired</code> / <code>expired</code>.</td></tr>
-          <tr><td class="f">watch</td><td>Watch targets, or <code>-</code> for a pure delay.</td></tr>
-          <tr><td class="f">fires-in</td><td>Time remaining until <code>--max-wait</code> elapses.</td></tr>
           <tr><td class="f">message</td><td>The wake-up message.</td></tr>
         </table>
       </details>
@@ -266,9 +267,9 @@
 
       <h3><span class="sn">4.2</span>Design Details</h3>
       <ul>
-        <li data-nolabel><b>CLI integration:</b> register <code>triggers list</code> in the unified command map and reuse cwd-based session resolution.</li>
-        <li data-nolabel><b>Read path:</b> ask <code>TriggerManager</code> for records, derive display-only fields, then render aligned plain-text columns; a malformed record surfaces the loader error instead of being skipped.</li>
-        <li data-nolabel><b>Verification:</b> cover populated, empty, and malformed-record cases with command-level tests, then run the existing CLI suite.</li>
+        <li data-nolabel><b>CLI integration:</b> register <code>triggers list</code> in the command map and reuse cwd-based session resolution.</li>
+        <li data-nolabel><b>Read path:</b> load records through <code>TriggerManager</code>, derive display-only fields and render aligned columns; a malformed record surfaces the loader error.</li>
+        <li data-nolabel><b>Verification:</b> cover populated, empty and malformed cases with command-level tests, then run the CLI suite.</li>
       </ul>
     </section>
 
@@ -283,17 +284,15 @@
         <p class="rec"><b>Recommendation:</b> 「current session only」, keeping the command's scope explicit.</p>
         <p class="trade">Tradeoff: consistent with the rest of the CLI, but triggers created from other sessions stay invisible.<span class="lb inf">Inference · basis: the command reads only the working directory's trigger collection</span></p>
         <details class="details-layer">
-          <summary>Full story, no prior knowledge required — expand to check the recommendation by hand</summary>
+          <summary>The full story — expand to check the recommendation by hand</summary>
           <ul>
-            <li><b>Session</b> here names the working directory's persisted trigger collection: every
-              <code>charliebot session trigger</code> run on that directory writes its record there, and
-              <code>triggers list</code> would read only that collection.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span></li>
-            <li>Cross-session visibility inherits whatever the CLI's other read commands do, so changing
-              scope to "all sessions" reaches triggers the current directory did not write.<span class="lb inf">Inference · basis: the other read commands resolve sessions from the working directory</span></li>
-            <li>Worked example: a directory holds two published triggers and a third session elsewhere holds one, so
-              current-session scope would show those two only and cross-session scope all three.<span class="lb guess">Guess · would be settled by running triggers list on that directory</span></li>
-            <li>Each row's existence is anchored to its JSON file, so the rendered list is checkable against
-              what was persisted.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span></li>
+            <li><b>Session</b> names the working directory's persisted trigger collection: every
+              <code>charliebot session trigger</code> run there writes its record, and
+              <code>triggers list</code> reads only that collection.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span></li>
+            <li>Cross-session visibility follows the CLI's other read commands, so "all sessions"
+              reaches triggers this directory did not write.<span class="lb inf">Inference · basis: the other read commands resolve sessions from the working directory</span></li>
+            <li>Worked example: this directory holds two triggers and another session holds one, so
+              current-session scope shows two and cross-session scope shows three.<span class="lb guess">Guess · would be settled by running triggers list on that directory</span></li>
           </ul>
         </details>
       </div>
@@ -308,15 +307,15 @@
       <details class="details-layer">
         <summary>Autonomous decisions — expand to inspect</summary>
         <ul>
-          <li>Plain aligned text columns without box-drawing characters survive copy-paste into chat and logs.<span class="lb inf">Inference · basis: plain text keeps its form when copied into chat and logs</span></li>
-          <li data-nolabel>A private CLI helper isolates column-width calculation without adding a public interface.</li>
+          <li>Plain aligned columns without box-drawing characters survive copy-paste into chat and logs.<span class="lb inf">Inference · basis: plain text keeps its form when copied into chat and logs</span></li>
+          <li data-nolabel>A private CLI helper isolates column-width calculation.</li>
         </ul>
       </details>
     </section>
 
-    <!-- Example settled block, one line per question that a precedent settled, closed by default and placed after the
-         last section. It stays in a comment: the golden check runs this template with an empty taste store, and a
-         visible precedent id would fail taste-cited there.
+    <!-- Example settled block — one line per question a precedent settled, closed by default after
+         the last section. It stays commented: the golden check runs this template with an empty
+         taste store, and a visible precedent id would fail taste-cited there.
     <details class="details-layer" id="settled">
       <summary>Settled by precedent: 1 question — expand to see its choice and precedent</summary>
       <ul>

@@ -5,7 +5,7 @@ use super::manager_continuation;
 use super::model::*;
 use super::outside_stop;
 use super::process_identity;
-use super::quota_fallback;
+use super::quota_fallback::FallbackPrompt;
 use super::reopen;
 use super::support::*;
 use super::wake::*;
@@ -102,7 +102,7 @@ impl TaskExecutionAdapter {
     )?
     .text;
     let mut prompt = content;
-    let quota_fallback::FallbackPrompt { model_note, switched } =
+    let FallbackPrompt { model_note, switched } =
       self.fallback_prompt(&wake_meta, run, &option.id)?;
     if let Some((previous, reason)) = switched {
       let source = if run.retry_of_run_id.is_some() {

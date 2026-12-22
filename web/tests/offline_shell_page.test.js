@@ -194,6 +194,22 @@ test('the warm seeds the server-rendered first screen and sidebar rows', async (
   ]);
 });
 
+test('a warm after a session switch stores the first screen under the session it shows', async () => {
+  const bootstrap = {event_count: 4, session: {id: 'session-a'}};
+  const page = buildPage({sessionId: 'session-a', sessionBootstrap: bootstrap, initialSessions: []});
+  page.context.registerOfflineShellListingUrl((activeSessionId) => '/api/sessions/?active=' + activeSessionId);
+  // The reader opens another session before the page is current: the page's session id moves, its embedded data does not.
+  page.context.SESSION_ID = 'session-b';
+  page.firePageCurrent();
+  await settled();
+
+  const warm = page.context.workerMessages.find((message) => message.type === 'warm');
+  assert.deepEqual(JSON.parse(JSON.stringify(warm.copies.map((copy) => copy.url))), [
+    'https://charlie.test/api/sessions/session-a/bootstrap',
+    'https://charlie.test/api/sessions/?active=session-a',
+  ]);
+});
+
 test('an initial-list error does not seed an empty sidebar copy', async () => {
   const page = buildPage({
     sessionId: 'session-a',
@@ -471,7 +487,7 @@ test('a release mismatch warms the announced worker release for the next open', 
   const initialSessions = {rows: []};
   const page = buildPage({
     sessionId: 'session-a',
-    sessionBootstrap: {event_count: 4},
+    sessionBootstrap: {event_count: 4, session: {id: 'session-a'}},
     initialSessions,
   });
   page.context.registerOfflineShellListingUrl((activeSessionId) => '/api/sessions/?active=' + activeSessionId);
@@ -482,7 +498,7 @@ test('a release mismatch warms the announced worker release for the next open', 
   assert.ok(message, 'the updated active worker receives the warm');
   assert.equal(message.files.length, onDemandPaths().length);
   assert.deepEqual(JSON.parse(JSON.stringify(message.copies)), [
-    {url: 'https://charlie.test/api/sessions/session-a/bootstrap', body: {event_count: 4}},
+    {url: 'https://charlie.test/api/sessions/session-a/bootstrap', body: {event_count: 4, session: {id: 'session-a'}}},
     {url: 'https://charlie.test/api/sessions/?active=session-a', body: initialSessions},
   ]);
   page.context.replyTo.warm({stored: true, version: 'v3'});

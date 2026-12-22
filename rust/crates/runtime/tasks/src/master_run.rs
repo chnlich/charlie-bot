@@ -56,6 +56,9 @@ pub const FINISH_ERROR_MESSAGE: &str = "error_message";
 pub const FINISH_QUOTA_RESETS_AT: &str = "quota_resets_at";
 /// The finish-extras key carrying the availability reason the shared classification recorded, for an Auto session.
 pub const FINISH_FAILURE_REASON: &str = "failure_reason";
+/// Set to true when the member failure is a policy refusal. Its availability reason is also an access refusal's, and the
+/// finish recorder must not run these inputs again on a backend that refused them on policy.
+pub const FINISH_POLICY_REFUSED: &str = "policy_refused";
 /// The finish-extras key carrying the account that refused the manager turn.
 pub const FINISH_FAILURE_ACCOUNT_LABEL: &str = "failure_account_label";
 
@@ -1132,6 +1135,9 @@ fn add_auto_failure_extras(
   extras.insert(FINISH_QUOTA_EXHAUSTED.to_string(), json!(quota));
   extras.insert(FINISH_ERROR_MESSAGE.to_string(), json!(message));
   extras.insert(FINISH_FAILURE_REASON.to_string(), json!(failure.availability_reason()));
+  if failure == MemberFailure::PolicyRefused {
+    extras.insert(FINISH_POLICY_REFUSED.to_string(), json!(true));
+  }
   if let Some(reset) = resets_at {
     extras.insert(FINISH_QUOTA_RESETS_AT.to_string(), json!(UtcDateTime::from(reset).to_str()));
   }
@@ -1728,6 +1734,7 @@ mod tests {
     let mut extras = Map::new();
     add_auto_failure_extras(message.as_deref(), failure, None, &mut extras);
     assert_eq!(extras[FINISH_FAILURE_REASON], json!("access_refused"));
+    assert_eq!(extras[FINISH_POLICY_REFUSED], json!(true));
     assert!(
       !extras[FINISH_ERROR_MESSAGE].to_string().contains("Failed to authenticate"),
       "{extras:?}"

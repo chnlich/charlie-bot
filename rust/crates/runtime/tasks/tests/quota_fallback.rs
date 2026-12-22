@@ -1,5 +1,6 @@
 //! A manager session whose own backend is out of quota still handles every input: it runs on the default manager pool,
-//! or waits for the earliest recovery and runs once.
+//! or waits for the earliest recovery and runs once. A policy refusal moves the input on the same way, and ends it
+//! once no backend is left that has not refused it.
 
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,13 @@ fn answer(text: &str) -> String {
 /// A process that ends on a spent quota.
 fn spent_quota() -> String {
   let event = json!({"type":"result","subtype":"error","is_error":true,"result":"API Error: 402 Insufficient Balance"});
+  format!("cat <<'CB_EVENTS'\n{event}\nCB_EVENTS\nexit 1\n")
+}
+
+/// A process that ends on a model route's policy refusal.
+fn policy_refusal() -> String {
+  let text = "API Error: 403 Request rejected in accordance with our terms of use and policies.";
+  let event = json!({"type":"result","subtype":"error","is_error":true,"result":text});
   format!("cat <<'CB_EVENTS'\n{event}\nCB_EVENTS\nexit 1\n")
 }
 
@@ -317,5 +325,96 @@ async fn a_failing_default_member_leaves_one_waiting_line_that_states_the_quota(
   let waiting: Vec<&String> = said.iter().filter(|line| line.contains("waits")).collect();
   assert_eq!(waiting.len(), 1, "{said:?}");
   assert!(waiting[0].starts_with(&format!("{OWN} and {DEFAULT} are out of quota.")), "{said:?}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_request_both_refuse_on_policy_ends_each_input_once_and_tells_the_parent()
+-> anyhow::Result<()> {
+  const PARENT: &str = "parent-model";
+  let mut options = options_with(&policy_refusal(), &policy_refusal());
+  options.push(script_option(PARENT, &answer("noted")));
+  let stack = Stack::start_with_auto(options, vec![DEFAULT.to_string()], own_pool()).await?;
+  stack.write_access_key()?;
+  let parent = manager(&stack, PARENT).await?;
+  let session = stack
+    .store()
+    .create_task(
+      CreateTask {
+        request_id: "refused-child".to_string(),
+        task_parent_id: Some(parent.id.clone()),
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Refused child".to_string()),
+        backend: Some(OWN.to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?;
+  let notices = || -> anyhow::Result<usize> {
+    Ok(events_of(&stack, &parent.id, event_types::AGENT_MESSAGE)?.len())
+  };
+
+  admit(&stack, &session.id, event_types::USER, "fix it").await?;
+  settle_until(|| Ok(notices()? == 1)).await?;
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  stack.dispatch.dispatch_pending(&session.id).await?;
+
+  let runs = settle(&stack, &session.id, 2).await?;
+  assert_eq!(runs.len(), 2, "{runs:?}");
+  let (original, retry) = original_and_retry(&runs);
+  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(DEFAULT)]);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
+  assert_eq!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.len(), 1);
+  assert_eq!(notices()?, 1);
+
+  // A later input is tried on each backend again.
+  admit(&stack, &session.id, event_types::USER, "another request").await?;
+  settle_until(|| Ok(notices()? == 2)).await?;
+  assert_eq!(settle(&stack, &session.id, 4).await?.len(), 4);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_policy_refusal_the_default_pool_answers_posts_no_error() -> anyhow::Result<()> {
+  let stack = stack(&policy_refusal()).await?;
+  let session = manager(&stack, OWN).await?;
+  admit(&stack, &session.id, event_types::USER, "fix it").await?;
+  let runs = settle(&stack, &session.id, 2).await?;
+
+  assert_eq!(runs.len(), 2);
+  let (original, retry) = original_and_retry(&runs);
+  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(DEFAULT)]);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
+  assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_policy_refusal_waits_for_the_default_pool_and_leaves_the_refusing_model()
+-> anyhow::Result<()> {
+  let stack = stack(&policy_refusal()).await?;
+  let session = manager(&stack, OWN).await?;
+  put_out(&stack, DEFAULT, RESET)?;
+  admit(&stack, &session.id, event_types::USER, "fix it").await?;
+  settle_until(|| Ok(!lines(&stack, &session.id)?.is_empty())).await?;
+  let said = lines(&stack, &session.id)?;
+  assert!(said[0].contains("request refused on policy"), "{said:?}");
+  assert!(said[0].contains("runs at 2999-01-02 03:00 UTC"), "{said:?}");
+
+  // The refusing model's own cooldown has passed by now too.
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  let runs = settle(&stack, &session.id, 2).await?;
+  settle_until(|| Ok(stack.dispatch.pending_inputs(&session.id)?.is_empty())).await?;
+  assert_eq!(runs.len(), 2);
+  let (original, retry) = original_and_retry(&runs);
+  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(DEFAULT)]);
+  assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
   Ok(())
 }

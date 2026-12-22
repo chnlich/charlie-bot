@@ -21,7 +21,8 @@ use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NATIVE_MODEL, NEXT_TRIGGER_AT,
   PENDING_TRIGGER_COUNT, SCHEDULE_ALLOW_FAILURE, SCHEDULE_CRON, SCHEDULE_ENABLED,
   SCHEDULE_NEXT_RUN, SCHEDULE_TASK, SCHEDULE_TIMEZONE, SessionMetadata, SessionStatus,
-  TASK_PARENT_ID_FIELD, TASK_SCHEDULE_SLOTS, THINKING_SINCE, UPDATED_AT_FIELD, WORK_STATE,
+  TASK_PARENT_ID_FIELD, TASK_SCHEDULE_SLOTS, TASK_STATE, THINKING_SINCE, UPDATED_AT_FIELD,
+  WORK_STATE,
 };
 use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
@@ -755,7 +756,8 @@ pub const SEARCH_FIELDS: [&str; 29] = [
   CHANNEL_PLATFORM,
 ];
 
-/// The search answer's rows in the sidebar's column form, with exactly [`SEARCH_FIELDS`] as its columns.
+/// The search answer's rows in the sidebar's column form, with [`SEARCH_FIELDS`] as its columns, plus a `task_state`
+/// column when a row carries that field.
 ///
 /// Each row takes the listing's row pipeline, so a search row carries the fields the same session's listing row does.
 /// The sidebar decodes the text with the expander its listing uses. The flags and the status are written as
@@ -773,11 +775,16 @@ pub(crate) fn search_columns_text(
     value
       .as_object_mut()
       .expect("a listing row is an object")
-      .retain(|field, _| SEARCH_FIELDS.contains(&field.as_str()));
+      .retain(|field, _| SEARCH_FIELDS.contains(&field.as_str()) || field == TASK_STATE);
     compact_page_fields(&mut value, row.meta.updated_at);
     texts.push(Arc::new(PageRowText::of(value)));
   }
-  Ok(page_columns_text(&texts, None, Some(&SEARCH_FIELDS)))
+  let mut columns = SEARCH_FIELDS.to_vec();
+  if rows.iter().any(|row| derived.get(&row.id).is_some_and(|entry| entry.contains_key(TASK_STATE)))
+  {
+    columns.push(TASK_STATE);
+  }
+  Ok(page_columns_text(&texts, None, Some(&columns)))
 }
 
 pub(crate) fn listed_values(

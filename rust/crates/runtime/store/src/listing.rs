@@ -12,7 +12,7 @@ use charliebot_core::timefmt;
 use serde_json::{Map, Value};
 
 use crate::archive_cursor::ArchiveCursor;
-use crate::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
+use crate::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use crate::store::{
   CachedListing, CachedMetadata, CachedSortedListing, CachedSubtreeRoots, DirNames,
 };
@@ -565,6 +565,26 @@ impl Store {
       }
     }
     Ok(out)
+  }
+
+  /// Give each worker row that the task tree archives the archived status, as the Archive tab lists it. A closed
+  /// worker's stored status stays active, so a reader of stored rows (the search) would paint it as a live one. Other
+  /// rows keep their `Arc` and their stored status.
+  pub fn mark_archived_workers(&self, rows: &mut [Arc<SessionMetadata>]) -> StoreResult<()> {
+    let active_worker = |row: &SessionMetadata| {
+      row.profile == TaskProfile::Worker && row.status == SessionStatus::Active
+    };
+    // The task-tree index build reads histories, so rows with no active worker among them build none.
+    if !rows.iter().any(|row| active_worker(row)) {
+      return Ok(());
+    }
+    let index = self.tree_index()?;
+    for row in rows {
+      if active_worker(row) && index.archive_by_id.get(&row.id) == Some(&true) {
+        Arc::make_mut(row).status = SessionStatus::Archived;
+      }
+    }
+    Ok(())
   }
 
   /// The shared-row form of [`Self::apply_derived_archive`]: rows keep their `Arc` and only a

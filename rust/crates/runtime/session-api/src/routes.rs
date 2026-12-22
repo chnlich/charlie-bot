@@ -27,7 +27,7 @@ use charliebot_services::FeatureContext;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT,
-  RUN_BACKEND, SessionMetadata, THINKING_SINCE, UtcDateTime, WORK_STATE,
+  RUN_BACKEND, SessionMetadata, TASK_STATE, THINKING_SINCE, UtcDateTime, WORK_STATE,
 };
 use charliebot_store::sidebar_state::{self, DerivedSidebarMap};
 use charliebot_store::{ArchiveCursor, Store, StoreError, StoreResult};
@@ -1057,7 +1057,8 @@ async fn session_search(
     return search_response(&request, (*body).clone());
   }
   let (answer, derived, sequence_fields) = match blocking_store(move || {
-    let answer = search::search_sessions(&store, &q)?;
+    let mut answer = search::search_sessions(&store, &q)?;
+    store.mark_archived_workers(&mut answer.rows)?;
     let derived =
       sidebar::search_answer_state(&store, &registry, &answer.rows, answer.title_count, &phase)?;
     let sequence_fields = store.sequence_listing_fields(&answer.rows)?;
@@ -1146,6 +1147,9 @@ fn apply_derived_fields(
   // listing's own row writer carries it.
   if let Some(listener) = derived.and_then(|row| row.get(sidebar_state::LISTENER_FIELD)) {
     object.insert(sidebar_state::LISTENER_FIELD.to_string(), listener.clone());
+  }
+  if let Some(state) = derived.and_then(|row| row.get(TASK_STATE)) {
+    object.insert(TASK_STATE.to_string(), state.clone());
   }
   object.insert(
     THINKING_SINCE.to_string(),

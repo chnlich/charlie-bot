@@ -752,21 +752,25 @@ test('expandTreeNode opens a collapsed parent and is a no-op on an open one', ()
   assert.equal(chevron.classList.contains('rotate-90'), true);
 });
 
-test('an archived worker row shows the delivered check in place of the leaf icon', () => {
+test('an archived worker row shows its outcome in place of the leaf icon', () => {
   const {context, nav} = buildSidebarIndicatorContext([]);
   context.renderSessionList([
     manager('r1', null, 10, {name: 'Root'}),
     worker('w1', 'r1', 9, {name: 'Live worker'}),
     worker('w2', 'r1', 8, {name: 'Done worker', status: 'archived'}),
+    worker('w3', 'r1', 7, {name: 'Dropped worker', status: 'archived', task_state: 'cancelled'}),
+    worker('w4', 'r1', 6, {name: 'Filed worker', status: 'archived', task_state: 'archived'}),
   ], 'all');
-  const html = nav.innerHTML;
-  const liveRow = html.slice(html.indexOf('id="session-w1"'), html.indexOf('id="session-w2"'));
-  const doneRow = html.slice(html.indexOf('id="session-w2"'));
+  const liveRow = rowHtml(nav.innerHTML, 'w1');
   assert.match(liveRow, /title="Worker \(implementation leaf\)"/);
-  assert.doesNotMatch(liveRow, /title="Worker \(delivered\)"/);
-  assert.match(doneRow, /title="Worker \(delivered\)"/);
-  assert.ok(doneRow.includes(glyphOf(context, 'done')), 'the delivered row draws the done glyph');
-  assert.doesNotMatch(doneRow, /title="Worker \(implementation leaf\)"/);
+  assert.doesNotMatch(liveRow, /title="Worker \((delivered|cancelled)\)"/);
+  for (const [id, title, key] of [['w2', 'delivered', 'done'], ['w3', 'cancelled', 'cancelled'],
+    ['w4', 'delivered', 'done']]) {
+    const row = rowHtml(nav.innerHTML, id);
+    assert.ok(row.includes(`title="Worker (${title})"`), `${id} is titled ${title}`);
+    assert.ok(row.includes(glyphOf(context, key)), `${id} draws the ${key} glyph`);
+    assert.doesNotMatch(row, /title="Worker \(implementation leaf\)"/);
+  }
 });
 
 test('the worker sessions of a legacy session nest under it, collapsed by default', () => {

@@ -356,10 +356,15 @@ function renderWorkerLeafIcon() {
   return cbIcon('worker', 12, 'text-slate-500 flex-shrink-0', 'title="Worker (implementation leaf)"');
 }
 
-// An archived worker delivered its work: the row leads with a check instead
-// of the leaf glyph.
-function renderWorkerDeliveredIcon() {
-  return cbIcon('done', 12, 'text-green-500 flex-shrink-0', 'title="Worker (delivered)"');
+// An archived worker leads with its outcome in place of the leaf glyph: a ban
+// sign when its task was cancelled, else a check. The server sends task_state
+// on cancelled workers only. The title sits on a span, because a browser shows
+// no tooltip for a title attribute on an <svg>.
+function renderWorkerClosedIcon(s) {
+  const [key, color, title] = s.task_state === 'cancelled'
+      ? ['cancelled', 'text-slate-400', 'Worker (cancelled)']
+      : ['done', 'text-green-500', 'Worker (delivered)'];
+  return `<span class="flex flex-shrink-0" title="${title}">${cbIcon(key, 12, color)}</span>`;
 }
 
 // One row followed by its subtree. The outer wrapper carries the row's
@@ -484,7 +489,7 @@ function renderSessionItem(s, filter, options = {}) {
   const treeRow = 'treeChildCount' in options;
   const lead = [
       isWorker
-          ? (isArchivedRow ? renderWorkerDeliveredIcon() : renderWorkerLeafIcon())
+          ? (isArchivedRow ? renderWorkerClosedIcon(s) : renderWorkerLeafIcon())
           : (treeRow && options.treeChildCount > 0 ? renderTreeChevron(s.id, options.treeChildCount) : ''),
       showChildCount ? renderTreeChildCount(s.id, options.treeNonWorkerChildCount) : '',
   ].join('\n    ');

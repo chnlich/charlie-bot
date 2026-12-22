@@ -1112,3 +1112,17 @@ fn model_note_names_the_model_family() {
     assert_eq!(model_note(&json!({"model": model})), note, "model {model}");
   }
 }
+
+#[test]
+fn the_last_text_of_a_run_joins_a_continued_row() {
+  let events = [
+    json!({"type": "assistant", "timestamp": "t1", "message": {"content": [{"type": "text", "text": "First sentence."}]}}),
+    json!({"type": "user", "content": "meanwhile"}),
+    json!({"type": "assistant", "timestamp": "t2", "continues_text": true,
+      "message": {"content": [{"type": "text", "text": " The rest."}]}}),
+  ];
+  let refs: Vec<&Value> = events.iter().collect();
+  let expected = json!({"text": "First sentence. The rest.", "timestamp": "t2"});
+  assert_eq!(run_last_assistant_text(&refs).unwrap(), Some(expected.clone()));
+  assert_eq!(run_last_text(&refs).unwrap(), Some(expected));
+}

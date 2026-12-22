@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use charliebot_core::config::{BackendsConfig, LabelStyle};
+use charliebot_core::continued_text::continues_text;
 use charliebot_core::event_types::{self, EventFields, is_truthy};
 use charliebot_core::int_text;
 use charliebot_core::model_id;
@@ -18,13 +19,16 @@ use crate::metadata::{
   OBSERVATION_RESULT_REF, PARENT_SESSION_ID, REPO_PATH_FIELD, TASK_STATE,
 };
 use crate::run_display_state::RunDisplayState;
+use crate::run_text::{assistant_row_text, extract_message_field};
 use crate::streaming::{APPEND, LENGTH, THINKING_APPEND, THINKING_LENGTH};
 use crate::tool_rows::{SubagentStatus, ToolRow, ToolRows, Usage, tool_preview};
 use crate::undelivered::OpenTurn;
 use crate::{StoreError, StoreResult};
 
+pub use crate::run_text::run_last_assistant_text;
 pub use crate::tool_rows::TOOL_PREVIEW_CHARS;
 
+mod continued;
 mod deferred;
 
 /// The absolute event index an event carries in its `event_index` field, when a store read stamped one.
@@ -52,6 +56,8 @@ pub struct MessageAggregator {
   last_assistant_timestamp: Option<Value>,
   last_event_index: usize,
   last_event_id: Option<String>,
+  /// The last committed message that holds assistant text, which a continued row joins.
+  text_message: Option<Value>,
   tool_rows: ToolRows,
   emit_stream_deltas: bool,
   omit_streamed_content: bool,
@@ -99,6 +105,7 @@ impl MessageAggregator {
       last_assistant_timestamp: None,
       last_event_index: 0,
       last_event_id: None,
+      text_message: None,
       tool_rows: ToolRows::default(),
       emit_stream_deltas,
       omit_streamed_content: false,
@@ -176,6 +183,7 @@ impl MessageAggregator {
       last_assistant_timestamp: self.last_assistant_timestamp.clone(),
       last_event_index: self.last_event_index,
       last_event_id: self.last_event_id.clone(),
+      text_message: self.text_message.clone(),
       tool_rows: self.tool_rows.clone(),
       emit_stream_deltas: self.emit_stream_deltas,
       omit_streamed_content: self.omit_streamed_content,
@@ -313,6 +321,9 @@ impl MessageAggregator {
     if let Some(parent) = parent_tool_use_id(event)? {
       return self.feed_subagent_assistant(event, parent);
     }
+    if let Some(frames) = self.join_committed_text(event)? {
+      return Ok(frames);
+    }
     self.last_event_index = index;
     if self.assistant_buf.is_empty() {
       self.last_assistant_timestamp = event.field("timestamp").map(EventFields::to_owned_value);
@@ -374,7 +385,7 @@ impl MessageAggregator {
       self.thinking_buf = thinking;
     }
     let text = extract_message_field(&blocks, "text")?;
-    if !text.is_empty() && !self.assistant_buf.is_empty() {
+    if !text.is_empty() && !self.assistant_buf.is_empty() && !continues_text(event) {
       deltas.extend(self.flush_to_message_delta());
       self.last_assistant_timestamp = event.field("timestamp").map(EventFields::to_owned_value);
     }
@@ -560,6 +571,7 @@ impl MessageAggregator {
     self.reset_stream_positions();
     let Some(message) = self.pending_draft_message() else { return Vec::new() };
     self.tool_rows.commit_draft(&message);
+    self.remember_text_message(&message);
     self.assistant_buf.clear();
     self.thinking_buf.clear();
     self.last_assistant_timestamp = None;
@@ -1386,22 +1398,6 @@ fn extract_tool_result_text<E: EventFields>(block: &E) -> StoreResult<Value> {
   }
 }
 
-fn extract_message_field<E: EventFields>(blocks: &[&E], field: &str) -> StoreResult<String> {
-  let mut text = String::new();
-  for block in blocks {
-    if block.field("type").and_then(EventFields::as_str_field) == Some(field) {
-      let value = match block.field(field) {
-        Some(value) => value
-          .as_str_field()
-          .ok_or_else(|| StoreError::new(format!("message {field} block must contain a string")))?,
-        None => "",
-      };
-      text.push_str(value);
-    }
-  }
-  Ok(text)
-}
-
 /// Count the tool rows opened by these run events.
 pub fn run_tool_call_count<E: EventFields>(events: &[&E]) -> usize {
   let mut unnamed = UnnamedPass::new("run_tool_call_count");
@@ -1654,37 +1650,11 @@ pub fn run_last_tool<E: EventFields>(events: &[&E]) -> Option<Value> {
   None
 }
 
-/// Return the newest non-empty assistant text and its source timestamp.
-pub fn run_last_assistant_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>> {
-  let newest_first = events.iter().rev();
-  for event in newest_first {
-    if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::ASSISTANT) {
-      continue;
-    }
-    let Some(blocks) = event
-      .field("message")
-      .and_then(|message| message.field("content"))
-      .and_then(EventFields::array_items)
-    else {
-      continue;
-    };
-    let block_refs: Vec<&E> = blocks.iter().collect();
-    let text = extract_message_field(&block_refs, "text")?.trim().to_string();
-    if !text.is_empty() {
-      return Ok(Some(json!({
-        "text": text,
-        "timestamp": event.field("timestamp").map(EventFields::to_owned_value).unwrap_or(Value::Null),
-      })));
-    }
-  }
-  Ok(None)
-}
-
 /// Return the newest non-empty result or assistant text and its source timestamp.
 pub fn run_last_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>> {
   let mut unnamed = UnnamedPass::new("run_last_text");
-  let newest_first = events.iter().rev();
-  for event in newest_first {
+  let newest_first = events.iter().enumerate().rev();
+  for (position, event) in newest_first {
     match ChatEventType::of(event.field("type").and_then(EventFields::as_str_field)) {
       ChatEventType::Result => {
         if let Some(text) = event
@@ -1700,8 +1670,8 @@ pub fn run_last_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>
         }
       }
       ChatEventType::Assistant => {
-        if let Some(text) = run_last_assistant_text::<E>(&[*event])? {
-          return Ok(Some(text));
+        if assistant_row_text(*event)?.is_some_and(|text| !text.trim().is_empty()) {
+          return run_last_assistant_text(&events[..=position]);
         }
       }
       ChatEventType::Unnamed(name) => unnamed.note("event type", &name, record_id(*event)),

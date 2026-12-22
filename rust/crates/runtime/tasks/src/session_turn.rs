@@ -5,6 +5,7 @@
 //! each input the running run's record names, and `turn_hooks::read_log` builds `status-reread`'s `TurnInput` through
 //! it. [`turn_text`] renders the same turn as one line per event with its time, applying the shared cut and bound.
 
+use charliebot_core::continued_text::continues_text;
 use charliebot_core::event_types::{
   MASTER_DONE, TASK_CLOSE_REQUESTED, TOOL_RESULT, TOOL_USE, USER, WEB_REPLY, WEB_STATUS,
   WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
@@ -127,6 +128,11 @@ impl Entry {
     Self { kind, prefix, body, content }
   }
 
+  fn extend_body(&mut self, more: &str) {
+    self.content += more.chars().count();
+    self.body.push_str(more);
+  }
+
   /// The tool entry with its body cut to the head and tail when it is over the cut length.
   fn cut_tool(prefix: String, body: String) -> Self {
     let (body, content) = cut(&body);
@@ -188,6 +194,8 @@ enum ToolBodies {
 /// The turn's entries, chronological, with each tool body rendered as `bodies` says.
 fn turn_entries(turn: &[Value], bodies: ToolBodies) -> Vec<Entry> {
   let mut entries = Vec::new();
+  // The entry of the newest agent text, which a continued row extends.
+  let mut answer: Option<usize> = None;
   for event in turn {
     let at = time_prefix(event);
     let event_type = event["type"].as_str().unwrap_or_default();
@@ -201,7 +209,13 @@ fn turn_entries(turn: &[Value], bodies: ToolBodies) -> Vec<Entry> {
           match block["type"].as_str() {
             Some("text") => {
               if let Some(text) = block["text"].as_str().filter(|text| !text.is_empty()) {
-                entries.push(Entry::new(Kind::Core, format!("{at}agent: "), text.to_string()));
+                match answer.filter(|_| continues_text(event)) {
+                  Some(index) => entries[index].extend_body(text),
+                  None => {
+                    answer = Some(entries.len());
+                    entries.push(Entry::new(Kind::Core, format!("{at}agent: "), text.to_string()));
+                  }
+                }
               }
             }
             Some("tool_use") => {
@@ -678,5 +692,16 @@ mod tests {
     let t6 = json!({"type": "user", "id": "t6", "timestamp": "2026-01-01T00:01:10Z", "content": MASTER_DONE});
     append_all(&features, &turns.id, vec![t6.clone()]).await;
     assert_eq!(turn_now(&features, &turns.id).await, [t6]);
+  }
+
+  #[test]
+  fn a_continued_row_is_one_agent_entry() {
+    let events = [
+      json!({"type": "assistant", "timestamp": "t1", "message": {"content": [{"type": "text", "text": "First sentence."}]}}),
+      json!({"type": "assistant", "timestamp": "t2", "continues_text": true,
+      "message": {"content": [{"type": "text", "text": " The rest."}]}}),
+    ];
+    let text = turn_text(&events);
+    assert!(text.contains("First sentence. The rest."), "{text}");
   }
 }

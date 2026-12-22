@@ -18,6 +18,7 @@ use std::sync::{LazyLock, Mutex};
 
 use anyhow::Context;
 use charliebot_agents::quota_ledger::{switch_cause, switch_recovery_label};
+use charliebot_core::continued_text::continues_text;
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
 use charliebot_services::hooks::FeatureContext;
@@ -404,7 +405,10 @@ impl RunWork {
           if let Some(text) =
             block.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty())
           {
-            self.last_text = Some(text.trim().to_string());
+            match &mut self.last_text {
+              Some(last) if continues_text(event) => last.push_str(text),
+              _ => self.last_text = Some(text.to_string()),
+            }
           }
         }
         Some(event_types::TOOL_USE) => self.add_call(block),
@@ -469,7 +473,7 @@ impl RunWork {
     let goal_line = goal.map(|goal| format!("goal: {}\n", truncate(goal))).unwrap_or_default();
     let in_progress =
       self.steps.iter().zip(&self.completed).rev().find(|(_, completed)| !**completed).map_or_else(
-        || self.last_text.as_deref().map_or_else(|| "none".to_string(), truncate),
+        || self.last_text.as_deref().map(str::trim).map_or_else(|| "none".to_string(), truncate),
         |(step, _)| format!("{} (no result yet)", truncate(step)),
       );
     format!(
@@ -775,5 +779,16 @@ mod tests {
   /// Whether `text` states `number` as a whole number, so `90` does not match `900`.
   fn states_number(text: &str, number: usize) -> bool {
     text.split(|c: char| !c.is_ascii_digit()).any(|token| token == number.to_string())
+  }
+
+  #[test]
+  fn the_summary_joins_a_continued_row() {
+    let events = [
+      json!({"type": "assistant", "timestamp": "t1", "message": {"content": [{"type": "text", "text": "First sentence."}]}}),
+      json!({"type": "assistant", "timestamp": "t2", "continues_text": true,
+      "message": {"content": [{"type": "text", "text": " The rest."}]}}),
+    ];
+    let text = RunWork::collect(&events).render(None);
+    assert!(text.contains("First sentence. The rest."), "{text}");
   }
 }

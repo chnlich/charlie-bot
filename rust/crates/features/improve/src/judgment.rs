@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use charliebot_agents::backend_pool::QUOTA_ERROR_PATTERNS;
+use charliebot_core::continued_text::{NewestText, continues_text};
 use charliebot_core::event_types::{
   API_ERROR_STATUS, ASSISTANT, ASSISTANT_ERROR, ERROR, IS_ERROR, RATE_LIMIT_EVENT, RATE_LIMIT_INFO,
   RATE_LIMIT_OVERAGE_STATUS, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED, RATE_LIMIT_TYPE,
@@ -115,17 +116,33 @@ pub fn invalid_iteration_summary(
   )
 }
 
-/// The text one event carries as a summary (at most 500 characters), or `None` when it carries none.
-pub fn summary_text(event: &Value) -> Option<String> {
-  match event.get("type").and_then(Value::as_str) {
-    Some(RESULT) => {
-      event.get("result").and_then(Value::as_str).filter(|text| !text.is_empty()).map(take_500)
+/// The summary of one newest-first walk, at most 500 characters. An answer stored as several rows is one summary.
+#[derive(Default)]
+struct SummaryWalk {
+  answer: NewestText<()>,
+}
+
+impl SummaryWalk {
+  /// The summary this event completes, or `None` when it completes none.
+  fn visit(&mut self, event: &Value) -> Option<String> {
+    match event.get("type").and_then(Value::as_str) {
+      Some(RESULT) => {
+        event.get("result").and_then(Value::as_str).filter(|text| !text.is_empty()).map(take_500)
+      }
+      Some(ASSISTANT) => {
+        let text = message_text(event.get("message"));
+        if text.is_empty() {
+          return None;
+        }
+        let (whole, ()) = self.answer.push_older(&text, continues_text(event), ())?;
+        Some(take_500(&whole))
+      }
+      _ => None,
     }
-    Some(ASSISTANT) => {
-      let text = message_text(event.get("message"));
-      (!text.is_empty()).then(|| take_500(&text))
-    }
-    _ => None,
+  }
+
+  fn finish(self) -> Option<String> {
+    self.answer.into_partial().map(|(text, ())| take_500(&text))
   }
 }
 
@@ -153,12 +170,13 @@ pub fn extract_iteration_summary_from_events(
   iteration: i64,
   status: &str,
 ) -> anyhow::Result<String> {
-  for event in events_newest_first {
-    if let Some(summary) = summary_text(&event) {
-      return Ok(summary);
-    }
-  }
-  Ok(format!("Iteration {iteration} {status} (no summary available)."))
+  let mut walk = SummaryWalk::default();
+  let found = events_newest_first.into_iter().find_map(|event| walk.visit(&event));
+  Ok(
+    found
+      .or_else(|| walk.finish())
+      .unwrap_or_else(|| format!("Iteration {iteration} {status} (no summary available).")),
+  )
 }
 
 /// The failed iteration's quota blocker and summary, from its own events log.
@@ -184,12 +202,13 @@ pub fn failed_iteration_judgments_from_events(
 ) -> anyhow::Result<(Option<String>, String)> {
   let mut blocker_reason = None;
   let mut summary = None;
+  let mut walk = SummaryWalk::default();
   for event in events_newest_first {
     if blocker_reason.is_none() {
       blocker_reason = quota_blocker_match(&event)?;
     }
     if summary.is_none() {
-      summary = summary_text(&event);
+      summary = walk.visit(&event);
     }
     if blocker_reason.is_some() && summary.is_some() {
       break;
@@ -197,7 +216,9 @@ pub fn failed_iteration_judgments_from_events(
   }
   Ok((
     blocker_reason,
-    summary.unwrap_or_else(|| format!("Iteration {iteration} {status} (no summary available).")),
+    summary
+      .or_else(|| walk.finish())
+      .unwrap_or_else(|| format!("Iteration {iteration} {status} (no summary available).")),
   ))
 }
 

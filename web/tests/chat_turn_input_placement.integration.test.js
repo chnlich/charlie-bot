@@ -698,6 +698,19 @@ test('the shared rule exports one stimulus list both consumers read', () => {
   assert.deepEqual([...split.fold].map((message) => message.id), [], 'fold');
 });
 
+// The reload of an answer stored as two rows is one assistant message (the Rust
+// codec test `an_answer_in_two_rows_is_one_message`), so the fold keeps it whole.
+test('a reloaded two-row answer stays whole outside the fold', () => {
+  const {context} = loadChatContext({getElementById: () => null});
+  const answer = 'The first sentence.The second one.The third one.';
+  const split = context.splitTurnSpan(
+      [{role: 'user', id: 'u', content: 'ask'}, {role: 'assistant', id: 'legacy:1', content: answer}],
+      (message) => message.role,
+      () => false);
+  assert.equal(split.conclusion.content, answer);
+  assert.deepEqual([...split.fold], []);
+});
+
 // --- (k) a received input is drawn at its receipt point ------------------------
 // The log of one turn: u1, u2 and u3 are received during it, u4 is not yet. A
 // received input's received_index is the log index of its delivery row; it is

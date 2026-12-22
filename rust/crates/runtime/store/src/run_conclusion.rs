@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
+use charliebot_core::continued_text::{NewestText, continues_text};
 use charliebot_core::event_types::{ASSISTANT, MESSAGE_CONTENT_POINTER, RESULT};
 use charliebot_core::fsutil;
 use serde_json::Value;
@@ -45,11 +46,11 @@ pub fn read_worker_summary_file(events_path: &Path) -> anyhow::Result<Option<Str
       events_path.parent().expect("an events log lives in a run directory"),
     );
   }
-  let (summary, _) = visit_events_from_end(events_path, &[RESULT, ASSISTANT], |event| {
-    worker_summary_from_events_log(std::slice::from_ref(&event))
-  })
-  .with_context(|| format!("reading {}", events_path.display()))?;
-  Ok(summary)
+  let mut walk = SummaryWalk::default();
+  let (summary, _) =
+    visit_events_from_end(events_path, &[RESULT, ASSISTANT], |event| walk.visit(&event))
+      .with_context(|| format!("reading {}", events_path.display()))?;
+  Ok(summary.or_else(|| walk.finish()))
 }
 
 /// Write the run's conclusion to `conclusion.md` in its run directory. A run with no conclusion writes an empty file, so
@@ -62,27 +63,36 @@ pub fn write_run_conclusion(run_dir: &Path) -> anyhow::Result<()> {
 
 /// Return the newest non-empty result or assistant text from parsed worker events.
 pub fn worker_summary_from_events_log(events: &[Value]) -> Option<String> {
-  for event in events.iter().rev() {
+  let mut walk = SummaryWalk::default();
+  events.iter().rev().find_map(|event| walk.visit(event)).or_else(|| walk.finish())
+}
+
+/// The summary read of one newest-first walk. An answer stored as several rows is one summary.
+#[derive(Default)]
+struct SummaryWalk {
+  answer: NewestText<()>,
+}
+
+impl SummaryWalk {
+  fn visit(&mut self, event: &Value) -> Option<String> {
     match event.get("type").and_then(Value::as_str) {
-      Some(RESULT) => {
-        if let Some(result) =
-          event.get("result").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
-        {
-          return Some(result.to_string());
-        }
-      }
+      Some(RESULT) => event.get("result").and_then(Value::as_str).and_then(non_blank),
       Some(ASSISTANT) => {
-        if let Some(text) = assistant_event_text(event)
-          .map(|text| text.trim().to_string())
-          .filter(|text| !text.is_empty())
-        {
-          return Some(text);
-        }
+        let text = assistant_event_text(event).filter(|text| !text.is_empty())?;
+        let (whole, ()) = self.answer.push_older(&text, continues_text(event), ())?;
+        non_blank(&whole)
       }
-      _ => {}
+      _ => None,
     }
   }
-  None
+
+  fn finish(self) -> Option<String> {
+    self.answer.into_partial().and_then(|(text, ())| non_blank(&text))
+  }
+}
+
+fn non_blank(text: &str) -> Option<String> {
+  Some(text.trim()).filter(|text| !text.is_empty()).map(str::to_string)
 }
 
 fn assistant_event_text(event: &Value) -> Option<String> {
@@ -133,5 +143,19 @@ mod tests {
     write_run_conclusion(run_dir).unwrap();
     assert!(run_dir.join(CONCLUSION_FILE_NAME).is_file());
     assert_eq!(read_run_conclusion(run_dir).unwrap(), None);
+  }
+
+  #[test]
+  fn a_conclusion_joins_a_continued_row_read_from_the_log() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("events.jsonl");
+    let rows = [
+      json!({"type": "assistant", "timestamp": "t1", "message": {"content": [{"type": "text", "text": "First sentence."}]}}),
+      json!({"type": "assistant", "timestamp": "t2", "continues_text": true,
+      "message": {"content": [{"type": "text", "text": " The rest."}]}}),
+    ];
+    fs::write(&path, rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+    let summary = read_worker_summary_file(&path).unwrap();
+    assert_eq!(summary.as_deref(), Some("First sentence. The rest."));
   }
 }

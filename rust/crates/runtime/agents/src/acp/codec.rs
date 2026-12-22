@@ -17,6 +17,8 @@
 //! read from the held text alone with no timer, becomes a row of its own as soon as the sentence completes, and the
 //! rest of the run keeps the whole-row rule. A first text whose first sentence never completes closes like any other.
 //! `sentence` says where a sentence ends.
+//! When the same run of chunks goes on after that early row, with no event of the turn between them, its row is marked
+//! `event_types::CONTINUES_TEXT`, so a reader joins the two into one answer.
 //! A process that ends with no response leaves the text in the codec, and the follower takes it with `take_open_text`.
 //! The open text lives in memory only: a restarted follower rebuilds it by reading the output before its cursor again.
 
@@ -63,6 +65,19 @@ struct OpenText {
   /// The prompt whose answer this run is the first message text of, while its first sentence may still emit as a row
   /// of its own.
   first_sentence: Option<u64>,
+  /// Whether this run goes on with the text of the early first-sentence row.
+  continues: bool,
+}
+
+impl OpenText {
+  /// The event that stores the run.
+  fn event(&self) -> Value {
+    let mut event = self.kind.event(&self.text);
+    if self.continues {
+      event[event_types::CONTINUES_TEXT] = json!(true);
+    }
+    event
+  }
 }
 
 impl ChunkKind {
@@ -119,6 +134,9 @@ pub struct AcpCodec {
   open_text: Option<OpenText>,
   /// Prompts whose first message text already emitted its first sentence or closed without one.
   settled_first_texts: BTreeSet<u64>,
+  /// Whether the last row is an early first-sentence row with no event of the turn after it, so a message run that
+  /// opens now goes on with its text.
+  after_early_row: bool,
   /// The highest prompt id whose response was error-free: it names the turn's final answer.
   final_prompt: Option<u64>,
   /// Whether the initial prompt, or the continuation that recovered it, was answered error-free: the turn's status.
@@ -147,6 +165,7 @@ impl AcpCodec {
       texts: BTreeMap::new(),
       open_text: None,
       settled_first_texts: BTreeSet::new(),
+      after_early_row: false,
       final_prompt: None,
       initial_succeeded: None,
       recovery: Recovery::default(),
@@ -243,6 +262,7 @@ impl AcpCodec {
     }
     // A prompt's response ends its text, whether it succeeded, failed or is continued.
     let closed = self.close_text();
+    self.after_early_row = false;
     if emit {
       events.extend(closed);
     }
@@ -312,7 +332,8 @@ impl AcpCodec {
       } else {
         None
       };
-      self.open_text = Some(OpenText { kind, text: text.to_string(), first_sentence });
+      let continues = std::mem::take(&mut self.after_early_row) && kind == ChunkKind::Message;
+      self.open_text = Some(OpenText { kind, text: text.to_string(), first_sentence, continues });
     }
     let sentence_done = match self.open_text.as_mut() {
       Some(open) if open.first_sentence.is_some() && first_sentence_complete(&open.text) => {
@@ -325,6 +346,7 @@ impl AcpCodec {
       if let Some(closed) = self.close_text() {
         events.push(closed);
       }
+      self.after_early_row = true;
     }
     events
   }
@@ -336,7 +358,7 @@ impl AcpCodec {
     if let Some(prompt) = open.first_sentence {
       self.settled_first_texts.insert(prompt);
     }
-    Some(open.kind.event(&open.text))
+    Some(open.event())
   }
 
   /// The prompt whose answer the agent is writing: the oldest request still unanswered, or `None` before the first.
@@ -346,10 +368,11 @@ impl AcpCodec {
 
   /// `events` with the open text's event first, when there are events to order it against.
   fn after_text(&mut self, mut events: Vec<Value>) -> Vec<Value> {
-    if !events.is_empty()
-      && let Some(text) = self.close_text()
-    {
-      events.insert(0, text);
+    if !events.is_empty() {
+      if let Some(text) = self.close_text() {
+        events.insert(0, text);
+      }
+      self.after_early_row = false;
     }
     events
   }

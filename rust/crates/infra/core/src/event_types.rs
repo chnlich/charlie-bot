@@ -8,6 +8,10 @@ pub const INPUT_DELIVERED: &str = "input_delivered";
 pub const ERROR: &str = "error";
 pub const RESULT: &str = "result";
 pub const SYSTEM: &str = "system";
+/// The field an `assistant` event sets to true when its text belongs directly after the text of the `assistant` row
+/// before it, with nothing of the turn between them: the two rows are one answer. A reader treats an absent field as a
+/// text of its own. The ACP codec writes it, and `continued_text` reads it.
+pub const CONTINUES_TEXT: &str = "continues_text";
 /// The message role of a turn's separator row. The transcript fold gives it to the row that `master_done` and `run_end`
 /// render as. Readers that split a page at turns match this value.
 pub const SEPARATOR_ROLE: &str = "separator";

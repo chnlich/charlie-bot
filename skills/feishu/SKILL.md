@@ -6,29 +6,23 @@ version: 2.1.0
 
 # Feishu Docs
 
-Read, create, and edit documents in the Feishu workspace using the Feishu Open API with a user access token.
+Read, create, and edit documents in the Feishu workspace through the Feishu Open API with a user access token.
 
 **Report each write.** Feishu does not support online review/diff. Create and edit documents directly, and state in the
-session reply or report what each write changed. A write that changes who can read a document follows
-Public Permission below.
+session reply or report what each write changed. A write that changes who can read a document follows Public Permission
+below.
 
 ## Configuration
 
-- Credentials location: `$CHARLIEBOT_HOME/credentials.yaml`
-- Keys (section `feishu`): `app_id`, `app_secret`, `user_access_token`, `refresh_token`
-- Auth method: OAuth2 user access token (acts as the user's own account); `charliebot feishu request` reads it from `credentials.yaml` inside its own process, so no token appears in a command, an output or a run record.
+- Credentials location: `$CHARLIEBOT_HOME/credentials.yaml`, section `feishu`: `app_id`, `app_secret`,
+  `user_access_token`, `refresh_token`.
+- Auth method: OAuth2 user access token (acts as the user's own account); `charliebot feishu request` reads it inside
+  its own process, so no token appears in a command, an output or a run record.
 
 ## API Reference
 
-Send every request through `charliebot feishu request <METHOD> <URL>`. It adds the bearer header and prints the 2xx
-response body. Pass a request body with `--json '<body>'` or `--data-file <path>`, and add another header with
-`--header 'NAME:VALUE'`. Pipe the body to `jq` when you need one field.
-
-```bash
-charliebot feishu request GET 'https://open.feishu.cn/open-apis/docx/v1/documents/{doc_token}/raw_content'
-charliebot feishu request POST 'https://open.feishu.cn/open-apis/suite/docs-api/search/object' \
-  --json '{"search_key":"query","count":10,"docs_types":["docx","wiki"]}'
-```
+Send every request through `charliebot feishu request <METHOD> <URL>`; its `--help` carries the body, header and
+response flags. It adds the bearer header and prints the 2xx response body.
 
 | Exit code | Meaning |
 |---|---|
@@ -39,38 +33,57 @@ charliebot feishu request POST 'https://open.feishu.cn/open-apis/suite/docs-api/
 
 ### Read a Wiki or Docx Page
 
-- Docx URL `https://xxx.feishu.cn/docx/{doc_token}`: read `GET .../docx/v1/documents/{doc_token}/raw_content`. The plain text is in `data.content`.
-- Wiki URL `https://xxx.feishu.cn/wiki/{node_token}`: resolve the node with `GET https://open.feishu.cn/open-apis/wiki/v2/spaces/get_node?token={node_token}`. Its `data.node.obj_token` is the document id and `data.node.obj_type` its type (usually `docx`). Then read the document as above.
-- For block types (headings, code, tables), use `GET .../docx/v1/documents/{doc_token}/blocks?page_size=500` and follow `page_token` for pagination.
+- Docx URL `https://xxx.feishu.cn/docx/{doc_token}`: `GET .../docx/v1/documents/{doc_token}/raw_content`; the plain text
+  is in `data.content`.
+- Wiki URL `https://xxx.feishu.cn/wiki/{node_token}`: resolve with `GET
+  https://open.feishu.cn/open-apis/wiki/v2/spaces/get_node?token={node_token}`; `data.node.obj_token` is the document id
+  and `data.node.obj_type` its type (usually `docx`). Then read the document as above.
+- For block types (headings, code, tables): `GET .../docx/v1/documents/{doc_token}/blocks?page_size=500`, following
+  `page_token` for pagination.
 
 ### Search Documents
 
-`POST https://open.feishu.cn/open-apis/suite/docs-api/search/object` with `search_key`, `count` and `docs_types`. It needs
-the `search:docs:read` user scope. Results are in `data.docs_entities[]`, each with `docs_token`, `docs_type`, and `title`.
+`POST https://open.feishu.cn/open-apis/suite/docs-api/search/object` with `search_key`, `count` and `docs_types`. It
+needs the `search:docs:read` user scope. Results are in `data.docs_entities[]`, each with `docs_token`, `docs_type`, and
+`title`.
 
 - When `docs_types` contains `"doc"`, search returns an empty result. Search has poor recall for every document type.
-- Treat an empty result as inconclusive, and verify an absence claim with another search surface or a known document link.
+- Treat an empty result as inconclusive, and verify an absence claim with another search surface or a known document
+  link.
 - Search returns only notes the user owns or the owner shared with the user. Meeting notes match the title prefixes
   `智能纪要：` or `AI notes: `, and transcripts match `文字记录：` or `Meeting transcript: `.
 
-### Read Chat Messages and Meeting Notes (on demand)
+### Chat Messages and Meeting Notes
 
-Use this only when the user asks to read the latest meeting notes or names a meeting in a task. Every call is a read,
-sent through `charliebot feishu request` as the user.
+Meeting notes are read on demand only, when the user asks for the latest notes or names a meeting in a task. Every call
+is a read sent through `charliebot feishu request` as the user.
 
 **Partly verified:** message search (`search/v2/message`) answers live. The chat-list and message calls come from
 Feishu's API docs and stay unverified: a live chat-list read failed with `232025 Bot ability is not activated`, the
 bot-capability prerequisite the docs name, before any scope check.
 
-- Find the AI Notes Assistant message with message search (`POST https://open.feishu.cn/open-apis/search/v2/message`, scope `search:message`, returning message ids), the chat list (`GET .../im/v1/chats`, scope `im:chat:readonly`, group chats only), or the message list of one chat (`GET .../im/v1/messages?container_id_type=chat&container_id=<chat_id>`, scopes `im:message:readonly` and `im:message.p2p_msg:get_as_user` or `im:message.group_msg:get_as_user`).
-- Fetch each message id with `GET .../im/v1/messages/<message_id>` (same scopes). Its `data.items[0].body.content` is a JSON string whose shape depends on `msg_type`.
-- Search the whole content string for the notes link forms: `https://<tenant>.feishu.cn/docx/<doc_token>` (read it as above), `https://<tenant>.feishu.cn/wiki/<node_token>` (resolve it, then read a `docx` target), and `https://<tenant>.feishu.cn/minutes/<minute_token>` (the token is the last path segment, 24 characters).
-- A Minutes link is not readable with the current scopes. Report the link to the user and name the two scopes that would make it readable, `minutes:minutes:readonly` and `minutes:minutes.transcript:export`. The user decides whether to add them to the OAuth2 scope list.
-- A notes document that the user cannot see fails on permission, not on scope. Ask the user for access instead of retrying. When the notes of a meeting that another person owns are not visible, ask the user for the notes link.
+- The AI Notes Assistant's message is found through message search (`POST
+  https://open.feishu.cn/open-apis/search/v2/message`, scope `search:message`, returning message ids), the chat list
+  (`GET .../im/v1/chats`, scope `im:chat:readonly`, group chats only), or one chat's message list (`GET
+  .../im/v1/messages?container_id_type=chat&container_id=<chat_id>`, scopes `im:message:readonly` and
+  `im:message.p2p_msg:get_as_user` or `im:message.group_msg:get_as_user`).
+- `GET .../im/v1/messages/<message_id>` (same scopes) fetches one message; `data.items[0].body.content` is a JSON
+  string whose shape depends on `msg_type`.
+- The notes link in that content is a docx URL `https://<tenant>.feishu.cn/docx/<doc_token>` (read it as above), a wiki
+  URL `https://<tenant>.feishu.cn/wiki/<node_token>` (resolve it, then read a `docx` target), or a Minutes URL
+  `https://<tenant>.feishu.cn/minutes/<minute_token>` (the token is the last path segment, 24 characters).
+- A Minutes link is not readable with the current scopes. Report the link to the user and name the two scopes that would
+  make it readable, `minutes:minutes:readonly` and `minutes:minutes.transcript:export`; the user decides whether to add
+  them to the OAuth2 scope list.
+- A notes document that the user cannot see fails on permission, not on scope. Ask the user for access instead of
+  retrying. When the notes of a meeting that another person owns are not visible, ask the user for the notes link.
 
 ### Public Permission
 
-`GET` and `PATCH https://open.feishu.cn/open-apis/drive/v2/permissions/{token}/public?type=docx` inspect and set the public-sharing policy of a docx document. A `PATCH` body sets `link_share_entity`. It needs the user scopes `docs:permission.setting:read` and `docs:permission.setting:write_only`, and a `PATCH` is a write that needs explicit user approval.
+`GET` and `PATCH https://open.feishu.cn/open-apis/drive/v2/permissions/{token}/public?type=docx` inspect and set the
+public-sharing policy of a docx document. A `PATCH` body sets `link_share_entity`. It needs the user scopes
+`docs:permission.setting:read` and `docs:permission.setting:write_only`, and a `PATCH` is a write that needs explicit
+user approval.
 
 Default policy for Linear-linked docs:
 - `link_share_entity: tenant_readable`, so the document is readable within the configured tenant.
@@ -79,25 +92,33 @@ Default policy for Linear-linked docs:
 
 ### Create, Browse, and Edit
 
-- Create: `POST https://open.feishu.cn/open-apis/docx/v1/documents` with `title` and an optional `folder_token`. The response has `data.document.document_id`. Without `folder_token`, the document lands in the user's root folder.
+- Create: `POST https://open.feishu.cn/open-apis/docx/v1/documents` with `title` and an optional `folder_token`. The
+  response has `data.document.document_id`. Without `folder_token`, the document lands in the user's root folder.
 - Browse a wiki space: `GET https://open.feishu.cn/open-apis/wiki/v2/spaces/{space_id}/nodes?page_size=50`.
-- Add blocks: `POST .../docx/v1/documents/{document_id}/blocks/{block_id}/children` with a `children` array. The top-level block's `block_id` equals `document_id`. Common block types: `2` text, `3`/`4`/`5` heading 1–3, `12` bullet, `13` ordered list, `14` code block, `31` table (two-step, below). `32` (table cell) is created automatically; never insert it.
-- Tables: create block type `31` with `property.row_size` and `property.column_size`. The response's `data.children[0].table.cells` lists the cell block ids in row-major order. Fill each cell by adding a text block (type `2`) as its child. Limits: at most 5 table blocks per request, and 3 edits per second per document, so wait about 0.4 s between cell writes. Header-row styling is cosmetic in Feishu.
+- Add blocks: `POST .../docx/v1/documents/{document_id}/blocks/{block_id}/children` with a `children` array. The
+  top-level block's `block_id` equals `document_id`. Common block types: `2` text, `3`/`4`/`5` heading 1–3, `12` bullet,
+  `13` ordered list, `14` code block, `31` table (two-step, below). `32` (table cell) is created automatically; never
+  insert it.
+- Tables: create block type `31` with `property.row_size` and `property.column_size`. The response's
+  `data.children[0].table.cells` lists the cell block ids in row-major order. Fill each cell by adding a text block
+  (type `2`) as its child. Limits: at most 5 table blocks per request, and 3 edits per second per document, so wait
+  about 0.4 s between cell writes. Header-row styling is cosmetic in Feishu.
 - Update a block: `PATCH .../docx/v1/documents/{document_id}/blocks/{block_id}` with `update_text_elements`.
-- Delete blocks: `DELETE .../docx/v1/documents/{document_id}/blocks/{block_id}/children/batch_delete` with `start_index` and `end_index`.
+- Delete blocks: `DELETE .../docx/v1/documents/{document_id}/blocks/{block_id}/children/batch_delete` with `start_index`
+  and `end_index`.
 
 ## Token Refresh
 
-The user access token expires every **2 hours**; `charliebot feishu request` refreshes it automatically on a `401` or
-an expired-token code (`99991663` or `20005`) and retries once. Never mint, print or store a token by hand. If the
-refresh fails, the command exits 1 and leaves `credentials.yaml` unchanged; when the refresh token's
-`refresh_token_expires_in` lifetime ends, re-authorize as the OAuth2 Re-authorization section states.
+The user access token expires every **2 hours**; `charliebot feishu request` refreshes it automatically on a `401` or an
+expired-token code (`99991663` or `20005`) and retries once. Never mint, print or store a token by hand. If the refresh
+fails, the command exits 1 and leaves `credentials.yaml` unchanged; when the refresh token's `refresh_token_expires_in`
+lifetime ends, re-authorize as the OAuth2 Re-authorization section states.
 
 ## OAuth2 Re-authorization
 
-When the Feishu user token expires or needs new scopes, register a `login:<name>` watch on the Feishu user login row
-of `/host-auth` as Browser Login Watch in `prompts/task_base.md` states. Once the login completes, a successful `user_info`
-request shows that the new token works:
+A Feishu user token that expires or needs new scopes re-authorizes through a `login:<name>` watch on the Feishu user
+login row of `/host-auth`, registered as Browser Login Watch in `prompts/task_base.md` states. A successful `user_info`
+request then shows that the new token works:
 
 ```bash
 charliebot feishu request GET https://open.feishu.cn/open-apis/authen/v1/user_info
@@ -112,16 +133,20 @@ decides to add it.
 charliebot feishu consent-url --scope search:docs:read docx:document wiki:wiki:readonly docs:permission.setting:read docs:permission.setting:write_only im:message:readonly im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:chat:readonly search:message offline_access
 ```
 
-- Each scope must be enabled for the app in the Feishu console before the authorization; otherwise it fails with error `20027`.
+- Each scope must be enabled for the app in the Feishu console before the authorization; otherwise it fails with error
+  `20027`.
 - `offline_access` is required to receive a `refresh_token`.
-- Feishu does not report which scopes a user token holds, so the list above is the record of the scopes the token should keep.
+- Feishu does not report which scopes a user token holds, so the list above is the record of the scopes the token should
+  keep.
 
 ## Linking with Linear
 
 - **Title format and date zone:** follow the instance's own rules.
-- **Organize by date:** a Feishu doc linked from a Linear issue is a living document. Structure it with **H1 date headers** (for example `# 2026-03-26`), one section per day. New updates append a new date section, and never overwrite a previous date.
+- **Organize by date:** a Feishu doc linked from a Linear issue is a living document. Structure it with **H1 date
+  headers** (for example `# 2026-03-26`), one section per day. New updates append a new date section, and never
+  overwrite a previous date.
 
 ## Content conventions
 
-For docs linked to a Linear issue, the division of content between the issue and the doc is defined in the `linear` skill
-(Content conventions).
+For docs linked to a Linear issue, the division of content between the issue and the doc is defined in the `linear`
+skill (Content conventions).

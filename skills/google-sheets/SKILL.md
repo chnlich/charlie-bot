@@ -14,15 +14,8 @@ System Writes in `prompts/master.md`.
 
 ## Configuration and Accounts
 
-The shared credential configuration, the account choice, and re-authorization are defined once in the **google-oauth** skill (Runtime Requests, Accounts, Add or Re-Authorize an Account). Send every request through `charliebot google request`, and pass `--account <name>` for a non-default account.
+The shared credential configuration, the account choice, and re-authorization are defined once in the **google-oauth**
+skill (Runtime Requests, Accounts, Add or Re-Authorize an Account). Send every request through `charliebot google
+request`, and pass `--account <name>` for a non-default account.
 
-## Operations
-
-Base: `https://sheets.googleapis.com/v4/spreadsheets`.
-
-- Create: `POST` with `{"properties":{"title": ...}}`. Return the editor URL `https://docs.google.com/spreadsheets/d/{spreadsheetId}/edit`.
-- Metadata: `GET /{spreadsheetId}`. Sheet titles are at `sheets[].properties.title`.
-- Read values: `GET /{spreadsheetId}/values/{range}`. `range` uses A1 notation, such as `Sheet1!A1:D10` or `Sheet1!A:A`. The response's `values` holds the rows.
-- Write values: `PUT /{spreadsheetId}/values/{range}?valueInputOption=USER_ENTERED`, with `range`, `majorDimension` and `values` in the body. `USER_ENTERED` parses values as if typed into the UI, so numbers, dates, and formulas are interpreted. `RAW` stores literal strings.
-- Append rows: `POST /{spreadsheetId}/values/{range}:append?valueInputOption=USER_ENTERED`. Rows go after the last row with data in the range, such as `Sheet1!A:B`.
-- Structure and formatting: `POST /{spreadsheetId}:batchUpdate` with a `requests` array. Common request types: `addSheet`, `deleteSheet`, `updateSheetProperties`, `mergeCells`, `repeatCell`, `autoResizeDimensions`, `addConditionalFormatRule`.
+Return the editor URL of a created sheet, `https://docs.google.com/spreadsheets/d/{spreadsheetId}/edit`.

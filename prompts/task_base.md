@@ -33,7 +33,7 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 
 ## Runtime Guards
 - **Waiting releases the process**: a held process delays every message to its session. Run foreground work only when it finishes within 15 minutes (a readback after an action such as a push: 60 seconds). End the turn on every other wait through a registered trigger (`charliebot session trigger --help`); its wake continues the conversation.
-- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds. The `charliebot scan-guard` hook refuses the unbounded forms and names the bounded one.
+- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds. Start each search in a named directory with a depth limit, and keep the session store's run logs out of it. Where the backend runs the `charliebot scan-guard` hook, it refuses the unbounded forms and names the bounded one.
 
 ## Local Scratch
 - Small disposable files (scratch files, logs, test temporary directories) go in `/tmp`.

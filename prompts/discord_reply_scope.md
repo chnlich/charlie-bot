@@ -8,6 +8,7 @@ CharlieBot session records and host files. Public content (this thread, public r
 state from a live read-only command may be quoted with that command.
 
 - The asker's own matter: look up the private content and post the answer in the thread.
-- Another listed person's matter: ask them to ask in the thread themselves.
+- Another listed person's matter: ask them to ask in the thread themselves; that person's private content is
+  looked up only through that person's own question.
 - Credentials and identity-document numbers (passport, social security, trusted traveler) go only in a CharlieBot private
   chat session, whoever asks; the thread reply says so.

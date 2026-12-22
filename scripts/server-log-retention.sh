@@ -4,16 +4,17 @@
 #
 # Usage: server-log-retention.sh LOG_DIR
 #
-# A server_*.log whose last write is more than SERVER_LOG_RETAIN_DAYS days old is removed. The window covers the 30-day
-# audit window with margin, and the 7-day speed metrics read inside it. A switch record (switch_*.log) and its .runs
-# file follow the same window, except the newest switch record whose preflight passed: check_prior_switch in
-# scripts/switch/prior-check.sh reads that record for the switch that last moved the server, so it stays at any age. A
-# live-capture stage directory under live-screenshots/ (scripts/live-capture.sh) goes past the same window: the stages
-# moved with the logs, so nothing else bounds them. Other entries, such as the server-latest.log pointer, are left alone.
+# A server_*.log whose last write is more than SERVER_LOG_RETAIN_DAYS days old is removed. The 14-day window covers the
+# seven-day readers (the default `charliebot triage scan` and the speed metrics) with margin. A switch record
+# (switch_*.log) and its .runs file follow the same window, except the newest switch record whose preflight passed:
+# check_prior_switch in scripts/switch/prior-check.sh reads that record for the switch that last moved the server, so it
+# stays at any age. A live-capture stage directory under live-screenshots/ (scripts/live-capture.sh) goes past the same
+# window: the stages moved with the logs, so nothing else bounds them. Other entries, such as the server-latest.log
+# pointer, are left alone.
 set -euo pipefail
 
 # The retention window in days. It is a constant, not a setting: changing the window is a change to this line.
-SERVER_LOG_RETAIN_DAYS=40
+SERVER_LOG_RETAIN_DAYS=14
 
 if [ "$#" -ne 1 ]; then
   echo "usage: server-log-retention.sh LOG_DIR" >&2

@@ -1067,29 +1067,25 @@ fn write_aged(path: &Path, contents: &str, days: u64) {
     .expect("age the fixture log");
 }
 
-/// The retention script keeps each server log and switch record inside the 40-day window, and keeps the newest switch
+/// The retention script keeps each server log and switch record inside the 14-day window, and keeps the newest switch
 /// record whose preflight passed at any age, since check_prior_switch reads that record.
 #[test]
 #[ignore = "integration"]
 fn server_log_retention_keeps_the_window_and_the_newest_passing_switch_record() {
   let sandbox = Sandbox::new();
   let logs = sandbox.dir("logs");
-  write_aged(&logs.join("server_20261001_000000.log"), "past the window\n", 41);
-  write_aged(&logs.join("server_20261110_000000.log"), "inside the window\n", 35);
+  write_aged(&logs.join("server_20261001_000000.log"), "past the window\n", 15);
+  write_aged(&logs.join("server_20261110_000000.log"), "inside the window\n", 13);
   write_aged(&logs.join("server_20261218_000000.log"), "recent\n", 3);
-  write_aged(
-    &logs.join("switch_20261001_000000.log"),
-    "switch: preflight passed: an older record\n",
-    60,
-  );
-  write_aged(&logs.join("switch_20261001_000000.runs"), "run\n", 60);
-  write_aged(
-    &logs.join("switch_20261005_000000.log"),
-    "switch: preflight passed: the prior switch\n",
-    50,
-  );
-  write_aged(&logs.join("switch_20261005_000000.runs"), "run\n", 50);
-  write_aged(&logs.join("switch_20261006_000000.log"), "switch: preflight refused\n", 45);
+  for (name, line, days) in [
+    ("switch_20261001_000000", "switch: preflight passed: an older record\n", 30),
+    ("switch_20261005_000000", "switch: preflight passed: the prior switch\n", 20),
+    ("switch_20261006_000000", "switch: preflight refused\n", 15),
+    ("switch_20261007_000000", "switch: preflight refused\n", 13),
+  ] {
+    write_aged(&logs.join(format!("{name}.log")), line, days);
+    write_aged(&logs.join(format!("{name}.runs")), "run\n", days);
+  }
   symlink("server_20261218_000000.log", logs.join("server-latest.log"))
     .expect("the newest-log pointer");
 
@@ -1103,6 +1099,8 @@ fn server_log_retention_keeps_the_window_and_the_newest_passing_switch_record() 
     "server_20261218_000000.log",
     "switch_20261005_000000.log",
     "switch_20261005_000000.runs",
+    "switch_20261007_000000.log",
+    "switch_20261007_000000.runs",
   ] {
     assert!(logs.join(kept).is_file(), "{kept} was pruned: {}", run.describe());
   }
@@ -1111,6 +1109,7 @@ fn server_log_retention_keeps_the_window_and_the_newest_passing_switch_record() 
     "switch_20261001_000000.log",
     "switch_20261001_000000.runs",
     "switch_20261006_000000.log",
+    "switch_20261006_000000.runs",
   ] {
     assert!(!logs.join(pruned).exists(), "{pruned} was kept: {}", run.describe());
   }
@@ -1133,7 +1132,7 @@ fn server_log_retention_prunes_live_capture_stages_past_the_window() {
   let sandbox = Sandbox::new();
   let logs = sandbox.dir("logs");
   let stages = logs.join("live-screenshots");
-  for (name, days) in [("switch_20261001_000000", 41), ("switch_20261218_000000", 3)] {
+  for (name, days) in [("switch_20261001_000000", 15), ("switch_20261218_000000", 13)] {
     let commit = stages.join(name).join("commit");
     fs::create_dir_all(&commit).expect("the stage's commit directory");
     write_aged(&commit.join("view.png"), "capture\n", days);

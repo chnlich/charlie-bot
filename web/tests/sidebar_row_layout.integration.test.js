@@ -25,6 +25,7 @@ const {launchChrome, stopChrome} = require('./lib/browser_driver');
 const WEB_DIR = path.join(__dirname, '..');
 const STYLES = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
 const TAILWIND = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'tailwind.css'), 'utf8');
+const LINE_FIT_JS = fs.readFileSync(path.join(WEB_DIR, 'static', 'js', 'sidebar', 'line-fit.js'), 'utf8');
 const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html'), 'utf8');
 const APP_JS = fs.readFileSync(path.join(WEB_DIR, 'static', 'js', 'app.js'), 'utf8');
 
@@ -71,6 +72,7 @@ function listPage(listHtml, width) {
 <style>${TAILWIND}</style></head>
 <body class="bg-slate-900 text-slate-100">
 <div style="width: ${width}px"><nav id="session-list" class="p-2 space-y-1">${listHtml}</nav></div>
+<script>${LINE_FIT_JS}</script>
 </body></html>`;
 }
 
@@ -606,7 +608,7 @@ const MEASURE_STARTS = `(() => {
       id: row.id,
       level: row.closest('.tree-children')?.dataset.treeChildren || 'root',
       firstX: first.getBoundingClientRect().left,
-      secondX: line.firstElementChild.getBoundingClientRect().left,
+      secondX: [...line.querySelectorAll('*')].map((el) => el.getBoundingClientRect()).find((box) => box.width > 0).left,
       height: row.getBoundingClientRect().height,
     };
   });
@@ -673,6 +675,143 @@ test('a 320 px pool row cuts a model name that alone is wider than the line', {t
   const m = await measureList(poolPartsList('Cheap manager', 'A model name that no 320 px sidebar line can hold'), 320,
     MEASURE_POOL_PARTS);
   assert.equal(m.pool.shown, 0, 'the pool name has given way');
+  assert.equal(m.arrow.shown, 0, 'the arrow has gone with the pool name');
   assert.ok(m.member.full > m.member.shown, `the model name is whole: ${JSON.stringify(m.member)}`);
   assert.equal(m.height, ROW_HEIGHT_PX);
+});
+
+// The mouse layout, in a browser of its own: the headless shell matches the touch rules (hover: none), which hide the
+// clock, so these settings give it a fine pointer that hovers.
+const MOUSE_SETTINGS = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,'
+  + 'primaryHoverType=2,availableHoverTypes=2';
+const POOL_NAMES = {short: 'Cheap', long: 'Human communication'};
+const MEMBERS = {long: 'SWE-2 Flash Max', low: 'Codex GPT Astra Low', short: 'Opus'};
+
+// A chain of rows at tree depths 1 to 5 for each pool and member name, the last one scheduled, plus a parent with one
+// child and a parent with eleven, so the root level holds rows with no count, a one-digit and a two-digit count.
+function depthRows() {
+  const rows = [];
+  for (const [poolKey, memberKey] of [['short', 'long'], ['long', 'long'], ['short', 'low'], ['long', 'short']]) {
+    for (let depth = 1; depth <= 5; depth++) {
+      const id = `${poolKey}-${memberKey}-${depth}`;
+      rows.push(session(id, {
+        backend: poolKey, pool_member: memberKey,
+        ...(depth > 1 ? {task_parent_id: `${poolKey}-${memberKey}-${depth - 1}`} : {}),
+        ...(depth === 5 ? {schedule_task: 'nightly', schedule_cron: '0 9 * * *', schedule_timezone: 'UTC',
+          schedule_enabled: poolKey === 'short', schedule_next_run: '2026-12-22T11:13:00Z'} : {}),
+      }));
+    }
+  }
+  rows.push(session('none', {backend: 'short', pool_member: 'short'}));
+  for (const [id, count] of [['one', 1], ['eleven', 11]]) {
+    rows.push(session(id, {backend: 'short', pool_member: 'short'}));
+    for (let i = 0; i < count; i++) rows.push(session(`${id}-${i}`, {task_parent_id: id}));
+  }
+  // Two groups, so the group preview's row cap hides no root.
+  return rows.map((row) => ({...row, group: /^(none|one|eleven)/.test(row.id.replace('session-', '')) ? 'Counts' : 'Work'}));
+}
+
+function depthList() {
+  return paintedCronList(depthRows(), 'all', (context) => {
+    context.relativeTime = () => 'Dec 21, 11:13 AM';
+    context.BACKEND_POOLS = Object.entries(POOL_NAMES).map(([id, label]) => ({id, label}));
+    context.BACKEND_LABELS = Object.fromEntries(Object.entries(POOL_NAMES).map(([id, pool]) => [id, {
+      '': [pool, pool],
+      ...Object.fromEntries(Object.entries(MEMBERS).map(([key, name]) =>
+        [key, [`${pool} → ${name}`, `${pool} → ${name}`]])),
+    }]));
+  });
+}
+
+// Each row's line, with the collapsed subtrees open and fitted. A text is shown when it has a box.
+const MEASURE_LINES = `(async () => {
+  document.querySelectorAll('.tree-children').forEach((el) => el.classList.remove('hidden'));
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return [...document.querySelectorAll('#session-list .session-row')].map((row) => {
+    const line = row.querySelector('.session-row-name').children[1];
+    const lineBox = line.getBoundingClientRect();
+    const shown = (needle) => {
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent.includes(needle)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const box = range.getBoundingClientRect();
+        return box.width > 0;
+      }
+      return false;
+    };
+    const model = line.querySelector('.session-backend-member') || line.querySelector('.session-backend');
+    const pool = line.querySelector('.session-backend-pool');
+    const shownMarks = [...row.querySelectorAll('.session-marks > *')]
+      .filter((el) => el.getBoundingClientRect().width > 0);
+    return {
+      id: row.id,
+      level: row.closest('.tree-children')?.dataset.treeChildren || 'root',
+      height: row.getBoundingClientRect().height,
+      firstX: (shownMarks[0] || row.querySelector('.session-name')).getBoundingClientRect().left,
+      secondX: [...line.querySelectorAll('*')].map((el) => el.getBoundingClientRect()).find((box) => box.width > 0).left,
+      modelCut: model.scrollWidth > model.clientWidth,
+      arrowAlone: (line.querySelector('.session-backend-arrow')?.getClientRects().length || 0) > 0
+        && !(pool.clientWidth > 0),
+      modelWidth: model.scrollWidth,
+      lineWidth: line.clientWidth,
+      clockShown: shown('11:13 AM'),
+      enabled: !line.textContent.includes('Disabled'),
+      poolWhole: !pool || (pool.clientWidth > 0 && pool.scrollWidth <= pool.clientWidth),
+      blank: Math.max(0, ...[...line.querySelectorAll('*')].map((el) => el.getBoundingClientRect())
+        .filter((box) => box.width > 0)
+        .map((box, i, boxes) => (i ? box.left - boxes[i - 1].right : 0))),
+    };
+  });
+})()`;
+
+async function measureMouseLines(width) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-mouse-chrome-'));
+  const shared = chrome;
+  chrome = await launchChrome(dir, '1280,900', [MOUSE_SETTINGS]);
+  try {
+    return await measureList(depthList(), width,
+      `${MEASURE_LINES}.then((rows) => ({mouse: matchMedia('(hover: hover) and (pointer: fine)').matches, rows}))`,
+      1280);
+  } finally {
+    stopChrome(chrome);
+    chrome = shared;
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+test('a 320 px sidebar with a mouse cuts no model name that fits its line, at tree depths 1 to 5',
+  {timeout: 120000}, async () => {
+    const {mouse, rows} = await measureMouseLines(320);
+    assert.equal(mouse, true, 'the page matches the mouse layout');
+    assert.equal(rows.length, depthRows().length, 'every row paints');
+    for (const row of rows) {
+      assert.ok(!row.modelCut || row.modelWidth > row.lineWidth,
+        `${row.id}: a ${row.modelWidth} px model name is cut on a ${row.lineWidth} px line`);
+      assert.ok(!row.arrowAlone, `${row.id}: the arrow shows without its pool name`);
+      assert.equal(row.height, ROW_HEIGHT_PX, `${row.id} is ${row.height} px tall`);
+    }
+    for (const level of new Set(rows.map((row) => row.level))) {
+      const xs = rows.filter((row) => row.level === level).flatMap((row) => [row.firstX, row.secondX]);
+      assert.ok(Math.max(...xs) - Math.min(...xs) <= 0.5, `level ${level} starts at ${[...new Set(xs)]}`);
+    }
+  });
+
+test('a short line drops the clock whole and leaves no blank where it was', {timeout: 120000}, async () => {
+  const {rows} = await measureMouseLines(320);
+  const dropped = rows.filter((row) => !row.clockShown && row.enabled);
+  assert.ok(dropped.length > 0, 'some rows are too short for their clock');
+  for (const row of rows) {
+    assert.ok(row.blank <= 8, `${row.id}: ${row.blank} px of blank between two parts of its line`);
+  }
+});
+
+test('a 595 px sidebar with a mouse shows the full clock and pool name on every row', {timeout: 120000}, async () => {
+  const {rows} = await measureMouseLines(595);
+  for (const row of rows) {
+    assert.ok(row.clockShown || !row.enabled, `${row.id}: the clock is hidden`);
+    assert.ok(row.poolWhole, `${row.id}: the pool name is cut`);
+    assert.equal(row.height, ROW_HEIGHT_PX, `${row.id} is ${row.height} px tall`);
+  }
 });

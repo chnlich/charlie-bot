@@ -57,7 +57,7 @@ test('a session without a backend renders no model element', () => {
 
 test('.session-time holds only the timestamp, so the time refresh cannot erase the model', () => {
   const html = row({backend: 'claude-opus-5'});
-  assert.equal(sessionTimeInnerHtml(html), 'Jul 29<span class="session-clock">, 5:12 PM</span>');
+  assert.equal(sessionTimeInnerHtml(html), '<span class="session-date">Jul 29</span><span class="session-clock">, 5:12 PM</span>');
 });
 
 test('a bound node row shows its cron lines in place of the time line, in every view', () => {
@@ -128,8 +128,8 @@ test('a pool-bound task row shows the pool and its recorded member', () => {
 
 test('a scheduled row puts its Next run and its backend label on one flex line', () => {
   const html = boundPoolRow({});
-  assert.match(html, /<span class="flex items-center gap-1\.5 text-xs text-blue-300"/);
-  assert.match(html, /<span class="flex-shrink-0">Next: /);
+  assert.match(html, /<span class="session-line flex items-center text-xs text-blue-300"/);
+  assert.match(html, /<span class="session-date">Next: /);
   // The pool name, the arrow and the member are their own spans, so the line can cut one and keep another.
   assert.match(html, /<span class="session-backend-pool">Cheap<\/span><span class="session-backend-arrow">/);
   assert.match(html, /<span class="session-backend-member truncate">Codex GPT Luna<\/span>/);

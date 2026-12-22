@@ -63,12 +63,12 @@ static GENERATED_AT: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"generated · [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} [A-Z]+")
     .expect("the generation-time pattern compiles")
 });
-/// A `.session-time` row's element: its `data-time` instant and its rendered label, which the session-clock span
-/// splits into the date and the clock. Groups: the open tag through `data-time="`, the instant, the rest of the open
-/// tag, the label HTML, and the close tag.
+/// A `.session-time` row's element: its `data-time` instant and its rendered label, which the session-date and
+/// session-clock spans split into the date and the clock. Groups: the open tag through `data-time="`, the instant, the
+/// rest of the open tag, the label HTML, and the close tag.
 static SESSION_TIME: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(
-    r#"(<span class="session-time[^"]*" data-time=")([^"]+)("[^>]*>)([^<]*(?:<span class="session-clock">[^<]*</span>)?)(</span>)"#,
+    r#"(<span class="session-time[^"]*" data-time=")([^"]+)("[^>]*>)(<span class="session-date">[^<]*</span>(?:<span class="session-clock">[^<]*</span>)?)(</span>)"#,
   )
   .expect("the session-time pattern compiles")
 });
@@ -186,12 +186,13 @@ fn mask_wall_clock_times_at(page: &str, now: SystemTime) -> String {
     if !wall_clock_instant(&caps[2], now_unix) {
       return caps[0].to_string();
     }
-    // The label's text nodes are the whole rendered date/time label; its only markup is the `.session-clock`
-    // span, which stays while each text node becomes the marker.
+    // The label's text nodes are the whole rendered date/time label; its only markup is the `.session-date` and
+    // `.session-clock` spans, which stay while each text node becomes the marker.
+    let date = format!("<span class=\"session-date\">{WALL_CLOCK_LABEL}</span>");
     let label = if caps[4].contains(r#"<span class="session-clock">"#) {
-      format!("{WALL_CLOCK_LABEL}<span class=\"session-clock\">{WALL_CLOCK_LABEL}</span>")
+      format!("{date}<span class=\"session-clock\">{WALL_CLOCK_LABEL}</span>")
     } else {
-      WALL_CLOCK_LABEL.to_string()
+      date
     };
     format!("{}T{}{}{}", &caps[1], &caps[3], label, &caps[5])
   });
@@ -590,10 +591,10 @@ fn today_date_label() -> String {
   month_day_label(&wall_clock_dates()[1])
 }
 
-/// A `.session-time` element as the sidebar serializes it: the date, then the clock in its own span.
+/// A `.session-time` element as the sidebar serializes it: the date and the clock, each in its own span.
 fn session_time_row(iso: &str, date: &str, clock: &str) -> String {
   format!(
-    r#"<span class="session-time block" data-time="{iso}">{date}<span class="session-clock">, {clock}</span></span>"#
+    r#"<span class="session-time block" data-time="{iso}"><span class="session-date">{date}</span><span class="session-clock">, {clock}</span></span>"#
   )
 }
 
@@ -743,15 +744,15 @@ fn wall_clock_session_time_non_time_content_compares_exactly() {
   for changed in [
     // A different class set on the element itself.
     format!(
-      r#"<div><span class="session-time block extra" data-time="{iso}">{today}<span class="session-clock">, 1:52 PM</span></span><p>manager</p></div>"#
+      r#"<div><span class="session-time block extra" data-time="{iso}"><span class="session-date">{today}</span><span class="session-clock">, 1:52 PM</span></span><p>manager</p></div>"#
     ),
     // A non-time attribute on the element.
     format!(
-      r#"<div><span class="session-time block" data-time="{iso}" data-n="1">{today}<span class="session-clock">, 1:52 PM</span></span><p>manager</p></div>"#
+      r#"<div><span class="session-time block" data-time="{iso}" data-n="1"><span class="session-date">{today}</span><span class="session-clock">, 1:52 PM</span></span><p>manager</p></div>"#
     ),
     // The `.session-clock` span missing: the label is one text node, not the split form.
     format!(
-      r#"<div><span class="session-time block" data-time="{iso}">{today}, 1:52 PM</span><p>manager</p></div>"#
+      r#"<div><span class="session-time block" data-time="{iso}"><span class="session-date">{today}, 1:52 PM</span></span><p>manager</p></div>"#
     ),
     // A different tag around the row.
     format!("<section>{row}<p>manager</p></section>"),

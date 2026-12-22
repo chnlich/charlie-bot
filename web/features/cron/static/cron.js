@@ -481,10 +481,11 @@ function renderScheduledFailedBadge(s) {
 }
 
 // A bound node's schedule line, on the one date line every sidebar row has (renderSessionTimeLine in groups-render.js):
-// the next run, or Disabled, then the bound session's backend label, then the row's notes, which cut at their end
-// first. The cron · timezone text and the Last line (the firing bookkeeping) are not on the row; the line's title
-// attribute carries both, so a scheduled row is as tall as every other row. The line sits on the sidebar's slate-850
-// (#172033). Its Next text keeps the blue of a scheduled row, and the backend label takes slate-400, which draws 6.34:1.
+// the next run, or Disabled, then the bound session's backend label, then the row's notes. The next run's date and
+// clock, or Disabled, give way as any row's time does. The cron · timezone text and the Last line (the firing
+// bookkeeping) are not on the row; the line's title attribute carries both, so a scheduled row is as tall as every
+// other row. The line sits on the sidebar's slate-850 (#172033). Its Next text keeps the blue of a scheduled row, and
+// the backend label takes slate-400, which draws 6.34:1.
 function renderSessionScheduleLine(s, notes = '') {
   const disabled = s.schedule_enabled === false;
   const slot = boundTaskSlot(s);
@@ -495,9 +496,9 @@ function renderSessionScheduleLine(s, notes = '') {
   }
   const backend = Sidebar.sessionBackendLabel(s);
   const model = backend ? Sidebar.renderBackendLabel(backend, 'text-slate-400') : '';
-  return `<span class="flex items-center gap-1.5 text-xs ${disabled ? 'text-slate-400' : 'text-blue-300'}"`
+  return `<span class="session-line flex items-center text-xs ${disabled ? 'text-slate-400' : 'text-blue-300'}"`
     + ` title="${escapeHtmlAttr(details.join('\n'))}">`
-    + `<span class="flex-shrink-0">${next}</span>`
+    + `<span class="session-time" title="${escapeHtmlAttr(next)}">${timeLabelHtml(next)}</span>`
     + model
     + notes
     + `</span>`;

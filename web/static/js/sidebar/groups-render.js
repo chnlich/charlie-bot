@@ -245,18 +245,19 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
   if (typeof Sidebar.refreshTreeIndicators === 'function') Sidebar.refreshTreeIndicators();
   updateRelativeTimes();
 }
-// The row's one line: the date, the model label, then the row's notes (the listener's note), which cut at their end
-// first. The line sits on slate-850, where slate-500 holds about 3.4:1; slate-400 is still quieter than the name and
-// holds about 6.3:1. The label is renderBackendLabel's.
-function renderSessionTimeLine(s, timeIso, timeHtml, staticTime = false, notes = '') {
+// The row's one line: the date, the model label, then the row's notes (the listener's note). styles.css states the
+// order in which they give way on a short line. The time item's title is the full date and clock. The line sits on
+// slate-850, where slate-500 holds about 3.4:1; slate-400 is still quieter than the name and holds about 6.3:1. The
+// label is renderBackendLabel's.
+function renderSessionTimeLine(s, timeIso, timeLabel, staticTime = false, notes = '') {
   const label = sessionBackendLabel(s);
   // A static row formats its time once at build. Without data-time it stays
   // outside updateRelativeTimes's [data-time] sweep, so a long archived list
   // never joins the periodic full-table refresh.
   const timeAttr = staticTime ? '' : ` data-time="${timeIso}"`;
   const model = label ? renderBackendLabel(label) : '';
-  return `<span class="flex items-center gap-1.5 text-xs text-slate-400">`
-    + `<span class="session-time flex-shrink-0"${timeAttr}>${timeHtml}</span>`
+  return `<span class="session-line flex items-center text-xs text-slate-400">`
+    + `<span class="session-time"${timeAttr} title="${timeLabel}">${timeLabelHtml(timeLabel)}</span>`
     + model
     + notes
     + `</span>`;
@@ -428,7 +429,7 @@ function renderSessionItem(s, filter, options = {}) {
   const isWorkerRow = isWorker && !isArchivedRow;
   const activeClass = sessionRowActiveClass(isActive);
   const timeIso = sessionUpdatedIso(s);
-  const timeHtml = timeIso ? timeLabelHtml(relativeTime(timeIso)) : '';
+  const timeLabel = timeIso ? relativeTime(timeIso) : '';
   let actions = '';
   if (isContextRow) {
     actions = renderStarButton(s);
@@ -491,7 +492,7 @@ function renderSessionItem(s, filter, options = {}) {
   // the time line and draws the notes itself.
   const notes = sessionRowNotes.map(render => render(s, filter)).join('');
   const line = sessionRowLines.reduce((found, render) => found ?? render(s, notes), null)
-      ?? renderSessionTimeLine(s, timeIso, timeHtml, !!options.staticTime, notes);
+      ?? renderSessionTimeLine(s, timeIso, timeLabel, !!options.staticTime, notes);
   // A context row dims and carries the active tag on its name line. The tag
   // stays beside the name span, not inside it, so a long name truncates before
   // the tag does, and the time line keeps the column's full width.

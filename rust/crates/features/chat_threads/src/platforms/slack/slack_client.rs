@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
-use charliebot_compat::mimetypes_table::APPLICATION_JSON;
+use charliebot_compat::mimetypes_table::{APPLICATION_JSON, APPLICATION_OCTET_STREAM};
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue};
 use charliebot_core::headers::FORM_URLENCODED;
 use charliebot_core::text_repr;
@@ -25,7 +25,6 @@ pub(crate) const API_BASE: &str = "https://slack.com/api/";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 // A picture's bytes take longer than a Web API call to send, so their upload takes this longer timeout.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
-const OCTET_STREAM: &str = "application/octet-stream";
 
 // The Slack Web API method names. A call site and the user-token allow-list read the name from here, so a renamed
 // method reaches the call, the call's error text and the allow-list together.
@@ -544,7 +543,7 @@ impl SlackClient {
     self
       .http
       .post(upload_url)
-      .header(http::header::CONTENT_TYPE, OCTET_STREAM)
+      .header(http::header::CONTENT_TYPE, APPLICATION_OCTET_STREAM)
       .header(http::header::CONTENT_LENGTH, length.as_str())
       .body(file)
       .timeout(UPLOAD_TIMEOUT)

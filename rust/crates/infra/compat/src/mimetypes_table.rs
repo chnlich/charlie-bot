@@ -42,6 +42,9 @@ pub const TEXT_HTML: &str = "text/html";
 /// task routes. Every client that sends a JSON body names this type as its request `Content-Type`.
 pub const APPLICATION_JSON: &str = "application/json";
 
+/// The media type of bytes with no narrower type: the table's binary rows, and the request body of Slack's file upload.
+pub const APPLICATION_OCTET_STREAM: &str = "application/octet-stream";
+
 /// The strict extension -> type table, in insertion order.
 pub const TYPES_MAP: &[(&str, &str)] = &[
   (".js", "text/javascript"),
@@ -55,13 +58,13 @@ pub const TYPES_MAP: &[(&str, &str)] = &[
   (".wiz", APPLICATION_MSWORD),
   (".nq", "application/n-quads"),
   (".nt", "application/n-triples"),
-  (".bin", "application/octet-stream"),
-  (".a", "application/octet-stream"),
-  (".dll", "application/octet-stream"),
-  (".exe", "application/octet-stream"),
-  (".o", "application/octet-stream"),
-  (".obj", "application/octet-stream"),
-  (".so", "application/octet-stream"),
+  (".bin", APPLICATION_OCTET_STREAM),
+  (".a", APPLICATION_OCTET_STREAM),
+  (".dll", APPLICATION_OCTET_STREAM),
+  (".exe", APPLICATION_OCTET_STREAM),
+  (".o", APPLICATION_OCTET_STREAM),
+  (".obj", APPLICATION_OCTET_STREAM),
+  (".so", APPLICATION_OCTET_STREAM),
   (".oda", "application/oda"),
   (".ogx", "application/ogg"),
   (".pdf", APPLICATION_PDF),

@@ -26,6 +26,10 @@
 # itself stays outside the scope, so its descendant stop and its /proc reads of other processes still reach them. A
 # kernel below ABI 6 runs the command unscoped, and the runner prints one line that says the scope is off.
 #
+# Each of those commands also runs at oom_score_adj 500, which everything it starts inherits, the sccache server
+# included: a host that runs out of memory ends them before this account's service manager. This program keeps its own
+# value. A command whose value cannot be raised does not start.
+#
 # A tree's owner record and the tree change together under the tree owner lock: a claim writes the record and
 # then creates the tree, and a sweep drops a record whose tree is missing or removes the tree and then its records.
 # The sweep therefore never sees a claim half done. A tree's last-use record is written as the runner claims, syncs or
@@ -56,6 +60,9 @@ my $SLOT_POLL_SECONDS = 0.5;
 my $OWNER_LOCK_POLL_SECONDS = 0.2;
 my $SLOT_WARN_AFTER_SECONDS = 5.0;
 my $SLOT_COUNT = 4;
+# The oom_score_adj of every process a command run starts: above this account's service manager (100), so a host that
+# runs out of memory ends the run's processes first.
+my $COMMAND_OOM_SCORE_ADJ = 500;
 my $SCCACHE_CACHE_SIZE = '50G';
 my $CARGO_BUILD_JOBS = '4';
 # TMPDIR lives on a tmpfs, where fsync returns at once. On a disk each fsync waits for the drive's flush, and a
@@ -907,6 +914,17 @@ sub apply_signal_scope {
     or fail(2, "landlock_restrict_self failed: $!");
 }
 
+# Raises the OOM score of the calling command child, which everything it starts inherits. The runner itself keeps its
+# value, so that it can still stop the command and remove its temporary directory. A failed write stops the child before
+# it runs $label.
+sub raise_oom_score {
+  my ($label) = @_;
+  my $path = '/proc/self/oom_score_adj';
+  my $file;
+  my $written = open($file, '>', $path) && print({$file} "$COMMAND_OOM_SCORE_ADJ\n") && close($file);
+  fail(2, "cannot raise oom_score_adj to $COMMAND_OOM_SCORE_ADJ, so $label did not start: $path: $!") unless $written;
+}
+
 # Runs one command under the signal scope and returns its standard output; its standard error goes to /dev/null, as
 # the query this replaces sent it. The scope's own failure stays on the runner's stderr.
 sub scoped_capture {
@@ -919,6 +937,7 @@ sub scoped_capture {
     open(STDOUT, '>&', $writer) or exit 127;
     close $writer;
     %ENV = %$env;
+    raise_oom_score($argv[0]);
     apply_signal_scope();
     open(STDERR, '>', '/dev/null');
     exec @argv or exit 127;
@@ -938,6 +957,7 @@ sub run_step {
   if ($pid == 0) {
     chdir $cwd or fail(2, "the $label step cannot enter $cwd: $!");
     %ENV = %$env;
+    raise_oom_score("the $label step");
     apply_signal_scope();
     exec @argv or fail(127, "cannot start the $label step: $!");
   }
@@ -1181,6 +1201,7 @@ sub run_command_in_tree {
   if ($command_pid == 0) {
     chdir $cwd or fail(127, "cannot enter the command directory $cwd: $!");
     %ENV = %$env;
+    raise_oom_score('the command');
     apply_signal_scope();
     exec @command or fail(127, "cannot start the command: $!");
   }

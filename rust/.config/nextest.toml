@@ -30,6 +30,14 @@ fail-fast = false
 [profile.ci.junit]
 path = "junit.xml"
 
+# The profile of CI's Structure tests step. Its report sits beside the ci profile's, in the one directory that the
+# rust-test-junit artifact keeps flat: the landing reads the .xml files at the artifact's top level.
+[profile.structure]
+inherits = "ci"
+
+[profile.structure.junit]
+path = "../ci/structure.xml"
+
 [profile.integration]
 inherits = "ci"
 

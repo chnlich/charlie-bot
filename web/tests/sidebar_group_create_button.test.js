@@ -6,7 +6,7 @@
 // neither button.
 // expandSessionGroup writes the target expanded into the
 // session-group-collapsed localStorage state before the create's repaint.
-// Harness follows sidebar_rename_prefill.test.js via
+// Harness:
 // sidebar_groups_context_stub.js (namespace.js + groups.js only); the gear's
 // test adds session-actions.js and session-menus.js, whose openGroupHeaderMenu
 // the gear calls. The deferral case runs the loader the page's document carries

@@ -4,7 +4,7 @@
 // task record's three fields with visible empty states, and lists one row per
 // assembled block with its sources, delivery and measured length. It degrades
 // to a note when the session is not a task node yet or the preview is refused.
-// Harness follows sidebar_rename_prefill.test.js: namespace.js
+// Harness: namespace.js
 // then modals.js in a vm context over the three dialog elements.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');

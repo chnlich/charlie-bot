@@ -1,8 +1,5 @@
-// Rename-prefill mechanism tests: the rename input must prefill the session's
-// current name, read live from the DOM at open time. No rename handler string
-// may carry session state, the class of bug where a second rename prefills the
-// stale render-time name. The groups.js vm harness is shared:
-// web/tests/sidebar_groups_context_stub.js.
+// The rename input prefills the session's current name, read live at open time: a rename handler string that carries
+// session state makes a second rename prefill the stale render-time name. This checks the header template's handler.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 

@@ -3,10 +3,9 @@
 // the icon module from web/static/icons/icons.json and the Lucide files it names. The scan is in
 // icon_rule_scan.js; this file holds the scan test and the exception list.
 //
-// This is an integration suite, not a unit suite: the scan reads every scanned source with several passes, and
-// that does not fit the 0.15 s unit-time gate (dev/check-unit-test-time.mjs). The Integration workflow runs every
-// *.integration.test.* on implement landing PRs and on push to main, and selects this file for web/, prompts and
-// rust source changes (dev/integration-paths.toml).
+// This is a source-scan suite, not a unit suite: the scan reads every scanned source with several passes, and that does
+// not fit the 0.15 s unit-time gate (dev/check-unit-test-time.mjs). The "Source scan tests" step of
+// .github/workflows/ci.yml runs it on every pull request, outside that gate.
 // ---------------------------------------------------------------------------
 'use strict';
 

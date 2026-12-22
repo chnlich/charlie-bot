@@ -30,9 +30,10 @@ const PAGE_NAME: &str = "sitrep_rounds.html";
 /// The code that the fake reader lists on its CODES line, so each read of the page lists one.
 const CODE: &str = "T636";
 const REPLY: &str = "/api/internal/web/reply";
-/// The backends of the server and of the CLI's probe. The probe pool holds one codex option, which answers through the
-/// fake `codex` binary; the Claude options are the ones the default cron seeds name.
-const PROBE_BACKENDS: &str = "backends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [codex-synthetic]}\n  calls:\n    new_session: claude-synthetic\n    probe: pool\n  options:\n    - id: codex-synthetic\n      label: Synthetic Codex\n      type: codex\n      model: synthetic-model\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n";
+/// The backends of the server and of the CLI's checks. The pool holds one codex option, which answers through the
+/// fake `codex` binary; the Claude options are the ones the default cron seeds name. The page check resolves
+/// `calls.cold_read`, the status checks `calls.probe`.
+const BACKENDS: &str = "backends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [codex-synthetic]}\n  calls:\n    new_session: claude-synthetic\n    cold_read: pool\n    probe: pool\n  options:\n    - id: codex-synthetic\n      label: Synthetic Codex\n      type: codex\n      model: synthetic-model\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n";
 
 #[test]
 #[ignore = "integration"]
@@ -63,7 +64,7 @@ fn a_foreground_page_read_is_the_round_the_next_share_counts() {
     &server_bin,
     &repo_root,
     &[],
-    PROBE_BACKENDS,
+    BACKENDS,
   );
 
   // The first foreground read is recorded in the worker's session, and that one read holds the share.

@@ -1,6 +1,6 @@
 {
   "base_commit": "2b212ebd8549c0d3bc86885ae9c30ac648039a0d",
-  "deviation": "Task venv-removal drops the server's venv bin variable from the agent environment and keeps the venv bin entry on PATH, so the recorded Python environment below omits that variable and carries the entry. The session-browser line adds DBUS_SESSION_BUS_ADDRESS=disabled: to every agent environment, which the recorded Python environment below carries in each base and child environment.",
+  "deviation": "Task venv-removal drops the server's venv bin variable from the agent environment and keeps the venv bin entry on PATH, so the recorded Python environment below omits that variable and carries the entry. The session-browser line adds DBUS_SESSION_BUS_ADDRESS=disabled: to every agent environment, which the recorded Python environment below carries in each base and child environment. The two cli-native-one-shot cc-claude cases carry DISABLE_PROMPT_CACHING=1, which the recorded Python environment lacks: a one-shot's prompt is read once, so its launch turns prompt caching off.",
   "expected": [
     {
       "id": "tool-capable-one-shot-cc-claude-pydantic-unset",
@@ -125,6 +125,7 @@
         "CHARLIEBOT_SESSION_ID": "parent-session",
         "CLAUDECODE": "1",
         "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
+        "DISABLE_PROMPT_CACHING": "1",
         "HOME": "$HOME",
         "PATH": "$REPO/rust/crates/runtime/agents/gh_wrapper:$REPO/rust/crates/runtime/agents/ssh_guard:$TMPROOT/release:$TMPROOT/venv/bin:$TMPROOT/system-bin",
         "PYDANTIC_DISABLE_PLUGINS": "__all__",
@@ -150,6 +151,7 @@
         "CHARLIEBOT_SESSION_ID": "parent-session",
         "CLAUDECODE": "1",
         "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
+        "DISABLE_PROMPT_CACHING": "1",
         "HOME": "$HOME",
         "PATH": "$REPO/rust/crates/runtime/agents/gh_wrapper:$REPO/rust/crates/runtime/agents/ssh_guard:$TMPROOT/release:$TMPROOT/venv/bin:$TMPROOT/system-bin",
         "PYDANTIC_DISABLE_PLUGINS": "custom-policy",

@@ -133,8 +133,9 @@ and the aligned goal in `## Goal` once aligned (`prompts/master.md`).
 - A user's unsubmitted message text is preserved per session across session switches.
 - Each CLI run starts in its own process session so it survives a server restart; the next boot reattaches live runs
   and drains dead ones (`ended_at` from the raw log's last write), except `restart_reattach=False` backends and
-  improve-loop controllers. Before a host reboot, record the live runs; after it, report the interrupted ones and check
-  which to resume.
+  improve-loop controllers. A reattached or drained run ends the way its
+  first launch would end. Before a host reboot, record the live runs; after it, report the interrupted ones and
+  check which to resume.
 - For CLC run end conditions, resume, context reset, landing or review, read the charlie-code `README.md`.
 
 ### Long-running remote commands and triggers

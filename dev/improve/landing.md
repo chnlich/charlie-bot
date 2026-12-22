@@ -538,7 +538,8 @@ with no second review of an unchanged head); exit 75 means the queue's four-hour
 removed, no merge was sent); exit 77 means origin/main holds a commit the reviewed head lacks that changes a file
 the pull request
 changes (nothing merged even when GitHub reads mergeable — `dev/improve/main-movement.sh`): the round rebases onto
-the latest `origin/main` and reviews the rebased head (Step 6), that review counting against the two. Outside a
+the latest `origin/main` and reviews the rebased head (Step 6), that review counting against the two. After exit 77 a
+merge outside a round leaves the pull request open, and Step 2 of the next round adopts it. Outside a
 round the call itself waits at most 780 seconds and exit 75 at that bound removes the entry, and the caller reruns
 the merge; a check still unsettled at the bound, or one whose result cannot be read, makes pr-merge exit 1 and name
 the check, and nothing queues. Every

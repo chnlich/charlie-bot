@@ -169,7 +169,7 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
   Goal quotes the registered version's section 1 by path. Source Files name the lineage's first version, the
   understanding page when one exists, and the replaced lineage's first version when there is one. Requester Words names
   the originating request and each session whose later user replies extend the yardstick, by session id and user-event
-  kind; the manager chooses these sessions, and the worker reads user replies only from them.
+  kind; the manager chooses these sessions, and the worker reads every user reply in them, and only there.
 - The verify spec also checks each wait, test and user question against the requirement it protects
   (`prompts/manager_workflows.md`, Design section), and each rule change against the three prompt-admission checks in
   `skills/writing-style/genres/model-text.md`. A step that names no requirement, or a rule change that fails a check,

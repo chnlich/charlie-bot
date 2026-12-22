@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::log_dir::server_log_stamp;
 use chrono::{Local, NaiveDateTime, TimeZone as _};
 use regex::Regex;
 
@@ -77,7 +78,7 @@ fn server_logs_after(dir: &Path, start: &str) -> Result<Vec<PathBuf>> {
   for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
     let path = entry?.path();
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
-    if name.starts_with("server_") && name.ends_with(".log") {
+    if server_log_stamp(name).is_some() {
       servers.push(path);
     }
   }
@@ -101,8 +102,7 @@ fn server_logs_after(dir: &Path, start: &str) -> Result<Vec<PathBuf>> {
 /// that carries no number reads as none.
 fn server_second(server: &Path) -> Option<u64> {
   let name = server.file_name()?.to_str()?;
-  let stem = name.strip_prefix("server_")?.strip_suffix(".log")?;
-  stem.replace('_', "").parse().ok()
+  server_log_stamp(name)?.replace('_', "").parse().ok()
 }
 
 /// The launch time of each launch in a server log, to the millisecond, in file order. A log with no launch line is an

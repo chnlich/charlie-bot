@@ -8,6 +8,12 @@ use crate::home::{self, HomeError};
 /// The environment variable that moves the server log directory.
 pub const LOG_DIR_ENV: &str = "CHARLIEBOT_LOG_DIR";
 
+/// The stamp a server log's file name carries: the launcher writes each launch's log as `server_YYYYMMDD_HHMMSS.log`.
+/// `None` for a file name that is no server log's.
+pub fn server_log_stamp(file_name: &str) -> Option<&str> {
+  file_name.strip_prefix("server_")?.strip_suffix(".log")
+}
+
 /// The server log directory: `CHARLIEBOT_LOG_DIR` when set and not blank, else the server logs under the profile home
 /// that `CHARLIEBOT_HOME` names in `environment`, or under the default home when that variable is unset.
 pub fn log_dir_from_environment(

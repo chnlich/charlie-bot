@@ -866,6 +866,11 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "server_",
+    owner: "infra/core",
+    hint: "Read a server log's file name through `charliebot_core::log_dir::server_log_stamp`.",
+  },
+  OwnerRow {
     name: "plan_",
     owner: "infra/core",
     hint: "Use `charliebot_core::artifact_genre::Genre::file_prefix`.",

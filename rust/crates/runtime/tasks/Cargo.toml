@@ -30,6 +30,7 @@ charliebot-html.workspace = true
 charliebot-services.workspace = true
 charliebot-shell-harness = { workspace = true, optional = true }
 charliebot-store.workspace = true
+charliebot-user-text-checks.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 glob.workspace = true

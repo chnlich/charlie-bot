@@ -13,9 +13,12 @@
 //! The agent streams its text and thinking in small chunks, and each CharlieBot event is one stored row. The codec holds
 //! consecutive chunks of one kind as the open text and emits it as one event when something else closes it: a chunk of
 //! the other kind, an update that emits an event, or the response to a prompt. An update that emits nothing, such as
-//! `usage_update`, leaves it open. A process that ends with no response leaves the text in the codec, and the follower
-//! takes it with `take_open_text`. The open text lives in memory only: a restarted follower rebuilds it by reading the
-//! output before its cursor again.
+//! `usage_update`, leaves it open. The first message text of each prompt's answer emits earlier: its first sentence,
+//! read from the held text alone with no timer, becomes a row of its own as soon as the sentence completes, and the
+//! rest of the run keeps the whole-row rule. A first text whose first sentence never completes closes like any other.
+//! `sentence` says where a sentence ends.
+//! A process that ends with no response leaves the text in the codec, and the follower takes it with `take_open_text`.
+//! The open text lives in memory only: a restarted follower rebuilds it by reading the output before its cursor again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -24,6 +27,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::acp::recovery::Recovery;
+use crate::acp::sentence::first_sentence_complete;
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models,
 };
@@ -50,6 +54,15 @@ pub const SESSION_SETUP_ID: u64 = 3;
 enum ChunkKind {
   Message,
   Thought,
+}
+
+/// The open text: the chunks of one kind that no event has carried yet.
+struct OpenText {
+  kind: ChunkKind,
+  text: String,
+  /// The prompt whose answer this run is the first message text of, while its first sentence may still emit as a row
+  /// of its own.
+  first_sentence: Option<u64>,
 }
 
 impl ChunkKind {
@@ -103,7 +116,9 @@ pub struct AcpCodec {
   /// The turn's result is the final prompt's entry, so text before a tool call is narration and is not the answer.
   texts: BTreeMap<u64, String>,
   /// The open text: the chunks of one kind that no event has carried yet.
-  open_text: Option<(ChunkKind, String)>,
+  open_text: Option<OpenText>,
+  /// Prompts whose first message text already emitted its first sentence or closed without one.
+  settled_first_texts: BTreeSet<u64>,
   /// The highest prompt id whose response was error-free: it names the turn's final answer.
   final_prompt: Option<u64>,
   /// Whether the initial prompt, or the continuation that recovered it, was answered error-free: the turn's status.
@@ -131,6 +146,7 @@ impl AcpCodec {
       undelivered: Vec::new(),
       texts: BTreeMap::new(),
       open_text: None,
+      settled_first_texts: BTreeSet::new(),
       final_prompt: None,
       initial_succeeded: None,
       recovery: Recovery::default(),
@@ -278,27 +294,54 @@ impl AcpCodec {
     Observed { events, signals }
   }
 
-  /// Adds one chunk to the open text, and returns the event of the other kind's text that the chunk closes.
-  fn hold_chunk(&mut self, kind: ChunkKind, text: &str) -> Option<Value> {
+  /// Adds one chunk to the open text, and returns the events of the text it closes: the other kind's run first, then
+  /// this run's own when its first sentence completes.
+  fn hold_chunk(&mut self, kind: ChunkKind, text: &str) -> Vec<Value> {
     if text.is_empty() {
-      return None;
+      return Vec::new();
     }
-    match &mut self.open_text {
-      Some((open_kind, open)) if *open_kind == kind => {
-        open.push_str(text);
+    let mut events = Vec::new();
+    if self.open_text.as_ref().is_some_and(|open| open.kind == kind) {
+      self.open_text.as_mut().expect("the open text was checked above").text.push_str(text);
+    } else {
+      if let Some(closed) = self.close_text() {
+        events.push(closed);
+      }
+      let first_sentence = if kind == ChunkKind::Message {
+        self.answering_prompt().filter(|prompt| !self.settled_first_texts.contains(prompt))
+      } else {
         None
+      };
+      self.open_text = Some(OpenText { kind, text: text.to_string(), first_sentence });
+    }
+    let sentence_done = match self.open_text.as_mut() {
+      Some(open) if open.first_sentence.is_some() && first_sentence_complete(&open.text) => {
+        open.first_sentence.take()
       }
-      _ => {
-        let closed = self.close_text();
-        self.open_text = Some((kind, text.to_string()));
-        closed
+      _ => None,
+    };
+    if let Some(prompt) = sentence_done {
+      self.settled_first_texts.insert(prompt);
+      if let Some(closed) = self.close_text() {
+        events.push(closed);
       }
     }
+    events
   }
 
-  /// The event of the open text, which is then no longer held.
+  /// The event of the open text, which is then no longer held. A run that was a prompt's first message text settles the
+  /// prompt whether or not its first sentence already emitted.
   fn close_text(&mut self) -> Option<Value> {
-    self.open_text.take().map(|(kind, text)| kind.event(&text))
+    let open = self.open_text.take()?;
+    if let Some(prompt) = open.first_sentence {
+      self.settled_first_texts.insert(prompt);
+    }
+    Some(open.kind.event(&open.text))
+  }
+
+  /// The prompt whose answer the agent is writing: the oldest request still unanswered, or `None` before the first.
+  fn answering_prompt(&self) -> Option<u64> {
+    self.outstanding.iter().next().copied()
   }
 
   /// `events` with the open text's event first, when there are events to order it against.
@@ -336,11 +379,11 @@ impl AcpCodec {
         if let Some(latest) = self.latest_prompt() {
           self.texts.entry(latest).or_default().push_str(text);
         }
-        return self.hold_chunk(ChunkKind::Message, text).into_iter().collect();
+        return self.hold_chunk(ChunkKind::Message, text);
       }
       Some("agent_thought_chunk") => {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
-        return self.hold_chunk(ChunkKind::Thought, text).into_iter().collect();
+        return self.hold_chunk(ChunkKind::Thought, text);
       }
       Some("tool_call") => {
         let input =
@@ -555,6 +598,8 @@ pub fn read_output_before(path: &Path, cursor: u64) -> anyhow::Result<Vec<Value>
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod first_sentence;
 
   fn codec() -> AcpCodec {
     let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
@@ -825,14 +870,16 @@ mod tests {
     assert_eq!(result[event_types::IS_ERROR], json!(true));
   }
 
-  /// A preamble before a tool call streams as text, and the result carries only the answer after the tool call.
+  /// A preamble before a tool call streams as text, and the result carries only the answer after the tool call. Its
+  /// first sentence is a row of its own as soon as the sentence completes, before the tool call.
   #[test]
   fn the_result_is_the_text_after_the_last_tool_call() {
     let mut codec = codec();
     codec.encode_prompt("Check the codec").unwrap();
-    codec.observe(&chunk("I will check the codec.")).unwrap();
+    let preamble = codec.observe(&chunk("I will check the codec.")).unwrap();
+    assert_eq!(preamble.events, vec![make_text_event("I will check the codec.")]);
     let call = codec.observe(&tool_call("call-1")).unwrap();
-    assert_eq!(call.events[0], make_text_event("I will check the codec."));
+    assert!(call.events.iter().all(|event| event["type"] == event_types::TOOL_USE));
     codec.observe(&chunk("The codec is ")).unwrap();
     codec.observe(&chunk("fine.")).unwrap();
     let ended = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
@@ -920,9 +967,10 @@ mod tests {
     let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
     let mut codec = AcpCodec::new(session);
     codec.resume(&["4".to_string()], dir.path(), before.len() as u64).unwrap();
-    codec.observe(&chunk("restart.")).unwrap();
+    let sentence = codec.observe(&chunk("restart.")).unwrap();
+    assert_eq!(sentence.events, vec![make_text_event("Said before the restart.")]);
     let ended = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
-    assert_eq!(ended.events[0], make_text_event("Said before the restart."));
-    assert_eq!(ended.events[1]["result"], "Said before the restart.");
+    assert_eq!(ended.events[0]["type"], event_types::RESULT);
+    assert_eq!(ended.events[0]["result"], "Said before the restart.");
   }
 }

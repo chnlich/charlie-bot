@@ -150,6 +150,10 @@ mod tests {
       unreachable!("the verdict walk reads no jobs")
     }
 
+    async fn job_annotations(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<ci_gate::PagedRead> {
+      unreachable!("the verdict walk reads no annotation")
+    }
+
     async fn rerun_job(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<()> {
       unreachable!("the verdict walk reruns no job")
     }

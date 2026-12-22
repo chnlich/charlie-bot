@@ -270,6 +270,9 @@ pub(crate) trait LandRemote {
   /// The jobs of the workflow run at `jobs_url`, each with its `created_at`; `RateLimited` while GitHub's rate limit
   /// holds the list.
   fn run_jobs(&self, ctx: &TaskLanding, jobs_url: &str) -> impl Future<Output = anyhow::Result<PagedRead>>;
+  /// The annotations of the job of a check run, which say why GitHub cancelled it; `RateLimited` while GitHub's rate
+  /// limit holds the list.
+  fn job_annotations(&self, ctx: &TaskLanding, run: &ObservedRun) -> impl Future<Output = anyhow::Result<PagedRead>>;
   /// Reruns the job of a check run that GitHub cancelled; GitHub then lists a newer run of the check on the commit.
   fn rerun_job(&self, ctx: &TaskLanding, run: &ObservedRun) -> impl Future<Output = anyhow::Result<()>>;
   /// The failures of one job's JUnit reports; `None` when the job uploaded no report.

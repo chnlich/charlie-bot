@@ -3,7 +3,8 @@
 //! counting failure ends the head with no rerun; and a rerun GitHub has not listed holds the head only to the bound.
 //! A cancelled job that a required check `needs` — a shard or a split job — is rerun for its aggregate the same way:
 //! GitHub reruns the aggregate's job with it, so the aggregate's cancelled or failed result is provisional until the
-//! dependency's replacement run concludes.
+//! dependency's replacement run concludes. In a workflow run that concluded `cancelled`, a job is rerun only when its
+//! annotations and those of every other cancelled job of the run show the time limit.
 
 use super::*;
 
@@ -27,6 +28,122 @@ const SESSION_DEP_PROVISIONAL_FAILURE: &str = "00000000-0000-4000-8000-000000000
 const SESSION_DEP_FAILED: &str = "00000000-0000-4000-8000-000000000086";
 /// The session of the landing whose cancelled job outside every dependency closure changes nothing.
 const SESSION_DEP_OUTSIDE: &str = "00000000-0000-4000-8000-000000000087";
+/// The session of the landing whose lone timed-out job, in a run concluded `cancelled`, is rerun.
+const SESSION_TIME_LIMIT_LANDS: &str = "00000000-0000-4000-8000-000000000088";
+/// The session of the gates whose cancelled workflow run holds no lone time limit.
+const SESSION_WHOLE_CANCEL_SHAPES: &str = "00000000-0000-4000-8000-000000000089";
+
+/// The annotation GitHub gives a job at its time limit.
+const TIMED_OUT: &str = "The job has exceeded the maximum execution time of 1h0m0s";
+
+/// A job of a pull_request workflow run that concluded `cancelled`.
+fn in_cancelled_run(name: &str, conclusion: &str) -> ObservedRun {
+  ObservedRun { run_conclusion: Some("cancelled".to_string()), ..synthetic_run(name, "pull_request", Some(conclusion)) }
+}
+
+/// One job reaches its time limit beside a job that succeeds, and GitHub concludes the run `cancelled`: the timed-out
+/// job is rerun once, the green sibling keeps its verdict, and the head lands on the green rerun.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_job_at_its_time_limit_in_a_cancelled_run_is_rerun_once_and_the_head_lands() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_TIME_LIMIT_LANDS).await;
+  let ctx =
+    TaskLanding::load(&home, SESSION_TIME_LIMIT_LANDS, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let mut remote = QueueRemote::new(&outside);
+  remote.annotations.insert("rust-integration".to_string(), vec![TIMED_OUT.to_string()]);
+  let cancelled = in_cancelled_run("rust-integration", "cancelled");
+  let sibling = in_cancelled_run("node-integration", "success");
+  let mut listed = integration_runs(&[synthetic_run("node-integration", "pull_request", Some("success"))]);
+  listed.retain(|run| !(run.name == "rust-integration" && run.event.as_deref() == Some("pull_request")));
+  listed.extend([
+    cancelled.clone(),
+    ObservedRun { id: 2, ..synthetic_run("rust-integration", "pull_request", Some("success")) },
+  ]);
+  remote.script(&sha, vec![integration_runs(&[cancelled, sibling]), listed]);
+
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+
+  assert_eq!(record.state, STATE_LANDED, "the rerun passes, so the head lands: {:?}", record.error);
+  assert_eq!(*remote.reruns.lock().expect("the reruns lock"), ["rust-integration"], "the timed-out job is rerun once");
+  assert_eq!(main_tip(&outside).await, sha, "the head reached main");
+}
+
+/// A cancelled job as a check name and its annotation messages.
+type Job = (&'static str, &'static [&'static str]);
+
+/// The cancellations that rerun nothing, each with GitHub's annotations of its cancelled jobs: a newer request of the
+/// concurrency group, a person's cancel (whose `needs` aggregate has no annotation), a run cancelled after one job
+/// reached its limit, and annotations that are empty or cannot be read.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cancelled_run_without_a_lone_time_limit_reruns_nothing() {
+  const NEWER: &str = "Canceling since a higher priority waiting request for Integration-pr-1 exists";
+  const PERSON: &str = "The run was canceled by @someone.";
+  let cases: [(&str, &[Job]); 5] = [
+    ("concurrency", &[("rust-integration-shard (3)", &[NEWER, "The operation was canceled."])]),
+    ("person", &[("rust-integration-shard (3)", &[PERSON]), ("rust-integration", &[])]),
+    ("limit then cancel", &[("rust-integration-shard (1)", &[TIMED_OUT]), ("node-integration-support", &[PERSON])]),
+    ("no annotation", &[("rust-integration", &[])]),
+    // This case registers no annotations below, so the read of its job fails.
+    ("unreadable", &[("rust-integration", &[])]),
+  ];
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_WHOLE_CANCEL_SHAPES).await;
+  let ctx =
+    TaskLanding::load(&home, SESSION_WHOLE_CANCEL_SHAPES, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+
+  for (case, jobs) in cases {
+    let mut remote = QueueRemote::new(&outside);
+    let mut required = Vec::new();
+    let mut dependencies = Vec::new();
+    for (name, messages) in jobs {
+      if case != "unreadable" {
+        remote.annotations.insert(name.to_string(), messages.iter().map(|message| message.to_string()).collect());
+      }
+      let run = in_cancelled_run(name, "cancelled");
+      if ["rust-integration", "node-integration"].contains(name) { required.push(run) } else { dependencies.push(run) }
+    }
+    remote.script(&sha, vec![integration_with(&required, &dependencies)]);
+    let since = now_rfc3339();
+    let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+
+    let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+
+    assert!(matches!(gate, head_gate::HeadGate::Unsettled { .. }), "{case}: the head holds no verdict");
+    assert!(remote.reruns.lock().expect("the reruns lock").is_empty(), "{case}: nothing is rerun");
+    assert!(!remote.annotation_reads.lock().expect("the annotation reads lock").is_empty(), "{case}: read");
+  }
+}
+
+/// A job that reaches its limit again after its rerun is not rerun a second time.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_job_at_its_time_limit_again_after_its_rerun_is_unsettled_without_a_second_rerun() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_home, ctx, sha, _base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let mut remote = QueueRemote::new(&outside);
+  remote.annotations.insert("rust-test".to_string(), vec![TIMED_OUT.to_string()]);
+  let first = in_cancelled_run("rust-test", "cancelled");
+  let again = ObservedRun { id: 2, ..first.clone() };
+  let mut listed = synthetic_runs(&[]);
+  listed.retain(|run| !(run.name == "rust-test" && run.event.as_deref() == Some("pull_request")));
+  listed.extend([first.clone(), again]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&first)), listed]);
+  let since = now_rfc3339();
+  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+
+  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+    panic!("a job cancelled again holds no verdict");
+  };
+  assert!(named.contains("rust-test (pull_request) cancelled after its rerun"), "the result names the job: {named}");
+  assert_eq!(*remote.reruns.lock().expect("the reruns lock"), ["rust-test"], "rerun once, never twice");
+}
 
 /// A cancelled integration job is rerun once, and the landing lands on the green rerun: the cancelled run holds no verdict,
 /// so the gate reruns it, and the run that GitHub lists after the rerun is what the landing judges.
@@ -253,6 +370,7 @@ async fn a_workflow_run_cancelled_as_a_whole_reruns_no_dependency() {
     ..synthetic_run("node-integration", "pull_request", Some("cancelled"))
   };
   remote.script(&sha, vec![integration_with(&[agg], &[dep])]);
+  // Neither job's annotations can be read, so the run keeps its `cancelled` conclusion.
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 

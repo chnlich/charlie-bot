@@ -980,6 +980,10 @@ impl LandRemote for GitHub {
     github_retry::failed_steps(&ctx.worktree, &ctx.repo, run).await
   }
 
+  async fn job_annotations(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<PagedRead> {
+    github_retry::job_annotations(&ctx.worktree, &self.reads, &ctx.repo, run.id).await
+  }
+
   async fn rerun_job(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<()> {
     job_rerun::github_rerun(&ctx.worktree, &ctx.repo, &self.reads, run).await
   }

@@ -1466,6 +1466,10 @@ impl LandRemote for OneHeadCheck {
     unreachable!("the wait reads only the check runs")
   }
 
+  async fn job_annotations(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<ci_gate::PagedRead> {
+    unreachable!("the wait reads only the check runs")
+  }
+
   async fn failing_tests(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
     unreachable!("the wait reads only the check runs")
   }

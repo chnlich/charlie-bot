@@ -179,6 +179,16 @@ pub(super) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) 
   retry_transient("the check run jobs", async || ci_gate::run_jobs(workdir, cache, jobs_url).await).await
 }
 
+/// `ci_gate::job_annotations`, tried again through a server error.
+pub(super) async fn job_annotations(
+  workdir: &Path,
+  cache: &EtagCache,
+  repo: &str,
+  check_run: i64,
+) -> anyhow::Result<PagedRead> {
+  retry_transient("the job annotations", async || ci_gate::job_annotations(workdir, cache, repo, check_run).await).await
+}
+
 /// `junit::github_failing_tests`, tried again through a server error.
 pub(super) async fn failing_tests(
   workdir: &Path,

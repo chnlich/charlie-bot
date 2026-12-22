@@ -104,6 +104,7 @@ impl RuntimeHooks {
       lost_triggers: HookTable::new("lost trigger owner"),
       bound_next_fire: HookTable::new("bound next fire reader"),
       handler_sessions: HookTable::new("handler sessions reader"),
+      bound_tasks: HookTable::new("bound tasks reader"),
       draft_ops: HookTable::new("drafts service"),
       auto_reply_status: HookTable::new("auto-reply status reader"),
       fork_assertions: HookTable::new("fork assertions"),

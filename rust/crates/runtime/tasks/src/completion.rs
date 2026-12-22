@@ -27,6 +27,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::cron_binding::CronBindings;
 use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
 use crate::initiator_notice;
 use crate::midturn_delivery;
@@ -651,7 +652,8 @@ impl TaskCompletion {
     if let Some(replay) = self.replay_close_request(session_id, request_id)? {
       return Ok(replay);
     }
-    let blockers = self.own_run_close_blockers(session_id, &run, evidence).await?;
+    let mut blockers = self.own_run_close_blockers(session_id, &run, evidence).await?;
+    blockers.extend(CronBindings::read(&self.features)?.blockers(&[session_id.to_string()]));
     if !blockers.is_empty() {
       return Err(StoreError::conflict(sorted_unique(blockers)));
     }
@@ -726,6 +728,11 @@ impl TaskCompletion {
     let ttl_minutes =
       session_archive::ttl_minutes_for(&self.features, *authority == ArchiveAuthority::Ttl)?;
     let store = self.store();
+    let read_bindings = || match authority {
+      ArchiveAuthority::Operator => Ok(CronBindings::default()),
+      ArchiveAuthority::Agent { .. } | ArchiveAuthority::Ttl => CronBindings::read(&self.features),
+    };
+    let bindings = read_bindings()?;
     let (mut subtree, mut parent_id) = {
       let _guard = store.control_lock_after_tree_rebuild()?.await;
       let meta = store.load_task_meta(session_id).await?;
@@ -735,7 +742,8 @@ impl TaskCompletion {
       let subtree = self.subtree_ids(session_id)?;
       archive_gate::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes)
         .await?;
-      let blockers = self.archive_run_blockers(&subtree)?;
+      let mut blockers = self.archive_run_blockers(&subtree)?;
+      blockers.extend(bindings.blockers(&subtree));
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
       }
@@ -759,6 +767,7 @@ impl TaskCompletion {
     let mut announcements: Vec<(String, ChatEvent, u64)> = Vec::new();
     let mut report = ChatEvent::Null;
     let mut report_created = false;
+    let bindings = read_bindings()?;
     {
       let guard = store.control_lock_after_tree_rebuild()?.await;
       session_archive::checkpoint_locked(
@@ -780,7 +789,8 @@ impl TaskCompletion {
         ttl_minutes,
       )
       .await?;
-      let blockers = self.archive_run_blockers(&subtree)?;
+      let mut blockers = self.archive_run_blockers(&subtree)?;
+      blockers.extend(bindings.blockers(&subtree));
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
       }
@@ -1170,6 +1180,11 @@ impl TaskCompletion {
     if stop.is_some_and(StartupStop::is_cancelled) {
       return Ok(None);
     }
+    // Only an accepted agent request names an owner run; a task may have bound the session since it was accepted.
+    let bindings = match expected_close_request_owner_run_id {
+      Some(_) => CronBindings::read(&self.features)?,
+      None => CronBindings::default(),
+    };
     let (fresh_meta, close_event, report, report_created) = {
       let guard = self.store().control_lock().await;
       if stop.is_some_and(StartupStop::is_cancelled) {
@@ -1201,6 +1216,7 @@ impl TaskCompletion {
         None => self.completion_blockers(session_id, exclude_run_ids, exclude_input_ids)?,
       };
       blockers.extend(self.evidence_blockers_with_success(&fresh_meta, evidence, succeeding)?);
+      blockers.extend(bindings.blockers(&[session_id.to_string()]));
       let blockers = sorted_unique(blockers);
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));

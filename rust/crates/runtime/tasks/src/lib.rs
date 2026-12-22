@@ -38,6 +38,7 @@ pub mod completion;
 pub mod completion_evidence;
 mod completion_landing;
 pub mod conditions_check;
+mod cron_binding;
 mod deferred_landing;
 pub mod delegate_origin;
 mod delegate_replay;

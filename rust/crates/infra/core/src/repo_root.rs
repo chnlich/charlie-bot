@@ -99,13 +99,13 @@ impl RepoRoot {
   }
 
   /// The file of a repository path (such as `prompts/master.md`) in the served tree: under the root of the served
-  /// directory that holds it, and under the checkout when no served directory does. A link that the release holds
-  /// without its target, as a release an older release.sh installed can, is read from the checkout. The file is not
-  /// read here: a caller reads it, and reports the error with its own context.
+  /// directory that holds it, and under the checkout when no served directory does. The file is not read here: a
+  /// caller reads it, and reports the error with its own context.
   pub fn served_path(&self, repo_path: &str) -> PathBuf {
-    let Some(dir) = served_tree::served_dir_of(repo_path) else { return self.path.join(repo_path) };
-    let served = self.served_root(dir).join(repo_path);
-    if served.is_symlink() && !served.exists() { self.path.join(repo_path) } else { served }
+    match served_tree::served_dir_of(repo_path) {
+      Some(dir) => self.served_root(dir).join(repo_path),
+      None => self.path.join(repo_path),
+    }
   }
 }
 
@@ -151,23 +151,6 @@ mod tests {
       checkout.path().join("dev/check-key-file-growth.sh")
     );
     assert_eq!(repo.served_path("README.md"), checkout.path().join("README.md"));
-  }
-
-  #[cfg(unix)]
-  #[test]
-  fn a_release_link_without_its_target_is_read_from_the_checkout() {
-    let release = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(release.path().join("prompts")).unwrap();
-    std::os::unix::fs::symlink("../dev/cron/a.md", release.path().join("prompts/a.md")).unwrap();
-    let checkout = tempfile::tempdir().unwrap();
-    let repo = RepoRoot::new(Some(checkout.path().as_os_str().to_owned()))
-      .unwrap()
-      .with_release_dir(release.path().to_path_buf());
-
-    assert_eq!(repo.served_path("prompts/a.md"), checkout.path().join("prompts/a.md"));
-    std::fs::create_dir_all(release.path().join("dev/cron")).unwrap();
-    std::fs::write(release.path().join("dev/cron/a.md"), "text").unwrap();
-    assert_eq!(repo.served_path("prompts/a.md"), release.path().join("prompts/a.md"));
   }
 
   #[cfg(unix)]

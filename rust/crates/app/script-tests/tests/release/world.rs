@@ -138,20 +138,12 @@ impl World {
       .expect("the direction file");
     fs::write(repo.join("dev/improve/run-program.sh"), "#!/usr/bin/env bash\necho program\n")
       .expect("the program file");
-    // The development cron prompts are the repository's own, at their paths and at the links that older host cron
-    // files name.
+    // The development cron prompts are the repository's own.
     for file in DEV_CRON_PROMPTS {
       let target = repo.join(file);
       fs::create_dir_all(target.parent().expect("a prompt file has a directory"))
         .expect("the prompt file's directory");
       harness::copy_file(&harness::repo_root().join(file), &target);
-    }
-    for link in OLD_CRON_PROMPT_LINKS {
-      let target = repo.join(link);
-      fs::create_dir_all(target.parent().expect("a prompt link has a directory"))
-        .expect("the prompt link's directory");
-      let source = fs::read_link(harness::repo_root().join(link)).expect("the repository's link");
-      symlink(source, &target).expect("the prompt link");
     }
     // The prompt files that the shipped cron defaults name are the repository's own, so the release carries each.
     for file in shipped_prompt_files() {
@@ -401,14 +393,12 @@ impl Default for World {
   }
 }
 
-/// The development cron prompts a release installs, and the old paths that link to them.
+/// The development cron prompts a release installs.
 pub const DEV_CRON_PROMPTS: [&str; 3] = [
   "dev/cron/failure_triage.md",
   "dev/cron/failure_triage_session.md",
   "dev/cron/tenx_project/prompt.md",
 ];
-pub const OLD_CRON_PROMPT_LINKS: [&str; 2] =
-  ["prompts/cron/failure_triage.md", "prompts/cron/tenx_project/prompt.md"];
 
 /// The relative prompt files that `configs/cron.default.yaml` names, as paths under the repository root. A top-level
 /// `prompt_file` and each step's `prompt_file` count; an absolute or `~` path does not resolve against the repository.

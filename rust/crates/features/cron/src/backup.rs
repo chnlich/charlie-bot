@@ -29,6 +29,10 @@ use crate::backup::config::{BackupConfig, ResticSettings};
 pub const RETENTION_ARGS: &[&str] =
   &["--keep-daily", "3", "--keep-within-weekly", "15d", "--prune"];
 
+/// The `--retry-lock` value every lock-taking step of a backup uses: a live lock is waited on for at most this
+/// long before the step fails with restic's reason.
+const RETRY_LOCK: &str = "1h";
+
 /// The snapshot's exclusions, as restic patterns. A pattern without a slash matches that name at any depth, so the
 /// secrets file, `.git`, `.claude`, bytecode and caches are left out wherever they sit.
 pub fn exclude_patterns(home: &Path) -> Vec<String> {
@@ -68,22 +72,15 @@ impl ResticSettings {
   pub fn preflight(&self) -> anyhow::Result<PathBuf> {
     let program = restic_program()?;
     self.check_password_file()?;
-    let output = self
-      .command(&program)
-      .arg("cat")
-      .arg("config")
-      .arg("--no-cache")
-      .output()
-      .with_context(|| format!("running {}", program.display()))?;
-    checked(output, &format!("opening the restic repository {}", self.repository))?;
+    self.check_repository(&program, None)?;
     Ok(program)
   }
 
   /// A preflight, then `restic backup` with [`exclude_patterns`], then the retention pass.
   pub fn backup(&self, home: &Path) -> anyhow::Result<()> {
-    let program = self.preflight()?;
+    let program = self.backup_preflight()?;
     let mut command = self.command(&program);
-    command.arg("backup").arg(home);
+    command.arg("--retry-lock").arg(RETRY_LOCK).arg("backup").arg(home);
     for pattern in exclude_patterns(home) {
       command.arg("--exclude").arg(pattern);
     }
@@ -95,11 +92,25 @@ impl ResticSettings {
     self.forget()
   }
 
+  /// The backup's preflight: [`Self::preflight`]'s asserts, plus a sweep of stale locks before the first command
+  /// that takes one, and a repository check that waits on a live lock. A dead restic leaves a lock that every later
+  /// command trips on; plain `unlock` removes only dead processes' locks, so a live one's stays.
+  fn backup_preflight(&self) -> anyhow::Result<PathBuf> {
+    let program = restic_program()?;
+    self.check_password_file()?;
+    self.unlock(&program)?;
+    self.check_repository(&program, Some(RETRY_LOCK))?;
+    Ok(program)
+  }
+
   /// The retention pass: forget by [`RETENTION_ARGS`] and prune the repository.
   pub fn forget(&self) -> anyhow::Result<()> {
     let program = restic_program()?;
+    // Retrying alone leaves stale locks in place. Plain unlock preserves live backups.
+    self.unlock(&program)?;
+
     let mut command = self.command(&program);
-    command.arg("forget").args(RETENTION_ARGS);
+    command.args(["--retry-lock", RETRY_LOCK, "forget"]).args(RETENTION_ARGS);
     checked(
       command.output().with_context(|| format!("running {}", program.display()))?,
       "restic forget",
@@ -130,6 +141,34 @@ impl ResticSettings {
       .output()
       .with_context(|| format!("running {}", program.display()))?;
     checked(output, "restic restore")?;
+    Ok(())
+  }
+
+  /// `restic cat config` as the repository check. `retry_lock` is the `--retry-lock` value: a backup's check waits
+  /// on a live lock, restore's passes `None` and fails on a locked repository as before.
+  fn check_repository(&self, program: &Path, retry_lock: Option<&str>) -> anyhow::Result<()> {
+    let mut command = self.command(program);
+    if let Some(wait) = retry_lock {
+      command.arg("--retry-lock").arg(wait);
+    }
+    let output = command
+      .arg("cat")
+      .arg("config")
+      .arg("--no-cache")
+      .output()
+      .with_context(|| format!("running {}", program.display()))?;
+    checked(output, &format!("opening the restic repository {}", self.repository))?;
+    Ok(())
+  }
+
+  /// `restic unlock` without `--remove-all`: it removes the locks of dead processes and leaves a live one's.
+  fn unlock(&self, program: &Path) -> anyhow::Result<()> {
+    let output = self
+      .command(program)
+      .arg("unlock")
+      .output()
+      .with_context(|| format!("running {}", program.display()))?;
+    checked(output, "restic unlock")?;
     Ok(())
   }
 

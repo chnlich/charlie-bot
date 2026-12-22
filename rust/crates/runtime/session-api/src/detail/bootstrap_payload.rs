@@ -29,7 +29,7 @@ pub(super) const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
 
 /// The bootstrap field of the For-you rows before the first screen, oldest first. Every session carries it; a worker
 /// or thread session carries an empty array.
-pub(super) const OLDER_FOR_YOU_FIELD: &str = "older_for_you";
+pub const OLDER_FOR_YOU_FIELD: &str = "older_for_you";
 
 /// The bootstrap field of the session's plan registry: the `/plans` answer, so the page draws its
 /// plan cards in the first row's frame. A session whose plans file loads carries it while the
@@ -41,7 +41,7 @@ pub(super) const PLAN_REGISTRY_FIELD: &str = "plan_registry";
 /// The bootstrap field of the "new since your last visit" marker's exact count: how many rows after the
 /// session's stored `last_seen_seq` the marker counts — the events whose render is one of the rows the
 /// unread dot counts. The field is absent without a stored position, so a first visit draws no marker.
-pub(super) const NEW_SINCE_SEEN_COUNT_FIELD: &str = "new_since_seen_count";
+pub const NEW_SINCE_SEEN_COUNT_FIELD: &str = "new_since_seen_count";
 
 /// The gzip bytes above which the bootstrap answer leaves out the plan registry: `gzip_level_one` of
 /// the registry's JSON, the measure the first-screen budget uses. The page then reads the registry

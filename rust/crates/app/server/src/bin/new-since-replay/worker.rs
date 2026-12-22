@@ -17,6 +17,7 @@ use charliebot_core::event_types;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_session_api::TranscriptEntry;
+use charliebot_session_api::api::HAS_MORE_FIELD;
 use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, read_metadata_value};
 use charliebot_store::run_logs;
@@ -365,7 +366,7 @@ pub(super) fn worker_older_pages(
     }
     more = page_has_more;
     before = next_before;
-    pages.push(json!({"messages": projected, "has_more": page_has_more}));
+    pages.push(json!({"messages": projected, HAS_MORE_FIELD: page_has_more}));
   }
   Ok(pages)
 }

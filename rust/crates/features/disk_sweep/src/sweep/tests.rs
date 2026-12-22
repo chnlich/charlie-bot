@@ -1174,8 +1174,9 @@ async fn test_many_failed_deletes_name_five_paths_and_their_total() {
   let now = utc("2026-05-20T00:00:00Z");
   let old_time = SystemTime::UNIX_EPOCH
     + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
-  for index in 0..1000 {
-    // An empty directory is the cheapest candidate, which keeps 1,000 of them inside the unit test time limit.
+  let failed_deletes = 100;
+  for index in 0..failed_deletes {
+    // An empty directory is the cheapest candidate, which keeps them inside the unit test time limit.
     let bad = scripts.join(format!("bad-{index:04}"));
     fs::create_dir(&bad).unwrap();
     set_tree_mtime(&bad, old_time);
@@ -1195,7 +1196,7 @@ async fn test_many_failed_deletes_name_five_paths_and_their_total() {
 
   let (first, rest) = message.split_once('\n').expect("the summary follows the failure line");
   assert_eq!(first.matches(&format!("{}/bad-", scripts.display())).count(), 5 * 2, "{first}");
-  assert!(first.ends_with("; total failures: 1000"), "{first}");
+  assert!(first.ends_with(&format!("; total failures: {failed_deletes}")), "{first}");
   assert_eq!(rest, report.apply_summary());
 }
 

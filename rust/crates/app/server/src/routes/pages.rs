@@ -1058,7 +1058,7 @@ fn compact_facts(
 mod tests {
   use super::*;
   use crate::auth::ACCESS_KEY_COOKIE;
-  use crate::composition::composed_app_at;
+  use crate::composition::{PAGE_STATE, composed_app_at};
   use crate::routes::asset_version::ASSET_VERSION_HEADER;
   use crate::routes::page_memos::PageBodyMemo;
   use axum::body::to_bytes;
@@ -1677,6 +1677,7 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn an_unlocked_browser_gets_the_chat_page_and_its_session() {
+    let _page_state = PAGE_STATE.read().await;
     let home = tempfile::tempdir().expect("a temporary home");
     let (app, session_id) = gated_app_with_session(&home).await;
     let response = app
@@ -1787,6 +1788,7 @@ mod tests {
   /// key or query string. The synthetic checkout keeps the first render inside the unit-test bound.
   #[tokio::test]
   async fn a_chat_page_build_leaves_a_page_load_phases_event() {
+    let _page_state = PAGE_STATE.write().await;
     let recorded = charliebot_core::test_support::RecordedEvents::default();
     let _capture = charliebot_core::test_support::install_events(Arc::new(recorded.clone()));
     let home = tempfile::tempdir().expect("a temporary home");

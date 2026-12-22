@@ -1027,6 +1027,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_status_answer_takes_gzip_alone_through_the_transport() {
+    let _page_state = crate::composition::PAGE_STATE.read().await;
     // The status answer negotiates gzip by the static assets' rule. A zstd-only client gets the identity body, and the
     // transport passes the answer through, so the coding is the handler's alone. `gzip;q=0` and `x-gzip` get identity.
     let home = tempfile::tempdir().expect("a temporary home");

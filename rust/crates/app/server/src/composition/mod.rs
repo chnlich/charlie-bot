@@ -11,6 +11,12 @@ mod thread_rules_tests;
 #[cfg(test)]
 mod web_search_gate;
 
+/// Guards the sidebar generation and the listing corpus memos, which the test binary's one process shares between
+/// its tests. A test that creates sessions or serves their listing holds it for reading. A test that asserts a memo
+/// hit or miss holds it for writing.
+#[cfg(test)]
+pub(crate) static PAGE_STATE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 /// The composed router beside the features it serves.
 #[cfg(test)]
 type ComposedApp = (

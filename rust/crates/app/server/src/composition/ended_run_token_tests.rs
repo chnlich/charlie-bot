@@ -8,10 +8,11 @@ use charliebot_store::{CreateTask, RunOutcome, RunOutcomeKind, TaskCaller};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
-use super::composed_app;
+use super::{PAGE_STATE, composed_app};
 
 #[tokio::test]
 async fn ended_run_token_reads_session_detail_but_cannot_change_structure() {
+  let _page_state = PAGE_STATE.read().await;
   let home = tempfile::tempdir().expect("a temporary home");
   let key = "synthetic-access-key";
   std::fs::write(

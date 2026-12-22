@@ -178,10 +178,11 @@ pub(crate) fn cause_material(text: &str) -> Option<String> {
   if errors.is_empty() { None } else { Some(errors.join("\n")) }
 }
 
-/// The material a verbatim cause names: the cause material without CharlieBot's progress lines, which name no failure.
+/// The material a verbatim cause names: the cause material without CharlieBot's progress lines, which name no
+/// failure. `ends` holds the progress lines of the run's stderr tail when the material is the run record's `error`.
 /// `None` when the material is progress lines alone.
-pub(crate) fn verbatim_material(material: &str) -> Option<String> {
-  cause_material(&without_progress_lines(material))
+pub(crate) fn verbatim_material(material: &str, ends: &[String]) -> Option<String> {
+  cause_material(&without_progress_lines(material, ends))
 }
 
 /// What part of the cause material a pattern's hit names. The shape follows what the hit alone says about the failure:
@@ -545,9 +546,10 @@ fn has_http_status(text: &str) -> bool {
 
 /// The first cause the ordered pattern list finds in `text`. Request ids are masked first: a hex id can hold the digits
 /// of a status pattern, and a per-request value names no cause. A class-word pattern reads the text without its
-/// progress lines, so no progress line names a failure. A fragment pattern reads every line, since it names the failure
-/// itself.
-pub(crate) fn match_cause(text: &str) -> Option<String> {
+/// progress lines, so no progress line names a failure; `ends` holds the progress lines of the run's stderr tail when
+/// `text` is the run record's `error`, whose character cut can leave a progress line without its prefix. A fragment
+/// pattern reads every line, since it names the failure itself.
+pub(crate) fn match_cause(text: &str, ends: &[String]) -> Option<String> {
   let masked;
   let text = if contains_uuid_candidate(text) {
     masked = UUID.replace_all(text, "<uuid>").into_owned();
@@ -555,7 +557,7 @@ pub(crate) fn match_cause(text: &str) -> Option<String> {
   } else {
     text
   };
-  let class_owned = without_progress_lines(text);
+  let class_owned = without_progress_lines(text, ends);
   let class_text: &str = &class_owned;
   let folded = text.to_ascii_lowercase();
   let class_folded = class_text.to_ascii_lowercase();
@@ -670,12 +672,12 @@ pub fn extract_run_cause(
   let stderr_material = cause_material(&stderr_clean).unwrap_or_default();
   let cause_candidates = result_material.iter().chain(error_materials.iter().rev());
   for text in cause_candidates {
-    if let Some(line) = match_cause(text) {
+    if let Some(line) = match_cause(text, &[]) {
       return ExtractedCause::Cause { line, anchor: anchor(text) };
     }
   }
   if !stderr_material.is_empty()
-    && let Some(line) = match_cause(&stderr_material)
+    && let Some(line) = match_cause(&stderr_material, &[])
   {
     let cause = ExtractedCause::Cause { line, anchor: anchor(&stderr_material) };
     return record.cloned().unwrap_or(cause);
@@ -691,14 +693,14 @@ pub fn extract_run_cause(
     };
   }
   // The result's error text is a report of its own, so it names the cause whatever its lines are.
-  if let Some(line) = result_material.as_deref().and_then(verbatim_material) {
+  if let Some(line) = result_material.as_deref().and_then(|text| verbatim_material(text, &[])) {
     return ExtractedCause::Cause { anchor: anchor(&line), line };
   }
   // A one-line error event is its own message.
   if let Some(line) = error_materials
     .last()
     .filter(|text| !text.contains('\n'))
-    .and_then(|text| verbatim_material(text))
+    .and_then(|text| verbatim_material(text, &[]))
   {
     return ExtractedCause::Cause { anchor: anchor(&line), line };
   }

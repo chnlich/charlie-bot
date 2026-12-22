@@ -45,7 +45,7 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   origin_field: DISCORD_ORIGIN,
   id_label: "id",
   mention_key: MENTION_ID,
-  block_keys: &[GUILD_ID, CHANNEL_ID, THREAD_ID, MENTION_ID, SENDER_USER_ID],
+  block_keys: &[GUILD_ID, PARENT_CHANNEL_ID, CHANNEL_ID, THREAD_ID, MENTION_ID, SENDER_USER_ID],
   summon_line: "Discord 线程召唤",
   listener: listener_place::<DiscordShape>(),
 };

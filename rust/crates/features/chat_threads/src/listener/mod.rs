@@ -16,6 +16,7 @@ pub mod operator_dm;
 pub mod operator_dm_place;
 #[cfg(test)]
 pub(crate) mod operator_dm_scenarios;
+pub mod operator_dm_unreceived;
 pub mod own_post;
 pub mod place;
 pub mod policy;

@@ -14,6 +14,7 @@ use crate::listener::catch_up;
 use crate::listener::clock;
 use crate::listener::mention;
 use crate::listener::operator_dm as shared_dm;
+use crate::listener::operator_dm_unreceived::answer_unreceived;
 use crate::listener::place::split_key;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
@@ -259,7 +260,7 @@ fn text_of<'a>(item: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError
 
 /// The acceptance of the operator's message in their one-to-one chat with the bot. Its `root_id` names the chain it
 /// answers; a message that answers nothing starts its own. The chain's listener takes it, and one that reaches no
-/// listener gets the shared no-receiver answer.
+/// listener takes the shared no-receiver path.
 async fn accept_direct(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -274,7 +275,7 @@ async fn accept_direct(
   });
   let thread = gateway_thread_message(message)?;
   let Some(target) = arrival::resolve(features, &FEISHU, &origin)? else {
-    return Ok(shared_dm::answer_unreceived(adapter, handles, &origin, &thread).await?);
+    return Ok(answer_unreceived(adapter, handles, &origin, &thread).await?);
   };
   if shared_dm::takes_reopen(adapter, features, &target, &origin, &thread).await? {
     return Ok(shared_dm::land_reopened(adapter, handles, &target, &origin, &thread).await?);

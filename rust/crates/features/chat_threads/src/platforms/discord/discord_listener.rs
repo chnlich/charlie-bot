@@ -8,7 +8,7 @@ use crate::listener::own_post;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, DISCORD_NAMESPACE};
-use crate::thread_base::OperatorDm;
+use crate::thread_base::{DmSummon, OperatorDm};
 use crate::thread_entry::{
   self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
 };
@@ -370,6 +370,26 @@ impl ThreadAdapter for DiscordThreadAdapter {
       let client = self.client().await.map_err(ThreadReplyError::failure)?;
       let features = &self.bot.handles.features;
       operator_dm::open(client, features, text, post_key, session_id).await.map(Some)
+    })
+  }
+
+  fn dm_summon<'a>(
+    &'a self,
+    origin: &'a Value,
+    message_id: &'a str,
+  ) -> BoxFuture<'a, Result<DmSummon, ThreadReplyError>> {
+    Box::pin(async move {
+      let origin = origin_of(origin).map_err(ThreadReplyError::failure)?;
+      Ok(DmSummon {
+        session_id: summon_session_id(&origin.guild_id, &origin.thread_id),
+        block: json!({
+          (GUILD_ID): origin.guild_id,
+          (PARENT_CHANNEL_ID): origin.parent_channel_id,
+          (CHANNEL_ID): origin.parent_channel_id,
+          (THREAD_ID): origin.thread_id,
+          (MENTION_ID): message_id,
+        }),
+      })
     })
   }
 

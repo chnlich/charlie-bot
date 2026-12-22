@@ -1,9 +1,7 @@
 //! The operator's direct-message place: the one-to-one chat between the bot and the operator. A session with no
 //! listened place and no origin thread opens it through `slack reply`-style sends (`open_operator_dm` on the
 //! adapter), registers the root message's thread as its listened place (`register`), and the operator's replies then
-//! land like any listened message. An operator message that resolves to no place gets one fixed answer
-//! (`answer_unreceived`); one whose thread root is a session's post completes that session's pending registration
-//! instead, so an answer between the post and the registration still reaches it. An archived session reopens for the
+//! land like any listened message. `operator_dm_unreceived` takes an operator message that resolves to no place. An archived session reopens for the
 //! operator's message in its operator-DM place (`takes_reopen`, `land_reopened`), the `@` path's steps.
 //!
 //! The listener file keeps the platform's ordinary thread key — the DM channel id sits in the channel position — so
@@ -27,19 +25,11 @@ use crate::listener::operator_dm_place::{is_operator_dm_place, is_operator_messa
 use crate::listener::reopen::{catch_up_reopened, reopen_if_archived};
 use crate::listener::reply::ReplyTarget;
 use crate::reply_event::reply_receipt;
-use crate::session_lock::session_lock_for;
 use crate::thread_base::{
   OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow,
   arm_follow_trigger,
 };
 use crate::thread_message::ThreadMessage;
-
-/// The one fixed answer an operator message in the operator DM gets when no session received it.
-pub const UNRECEIVED_ANSWER: &str =
-  "No session received this. Reply to the message you are answering.";
-
-/// The session mark the no-receiver answer's post carries: no session posted it.
-const UNRECEIVED_SESSION: &str = "";
 
 /// Register the operator-DM thread `dm` opened as `session_id`'s listened place: the listener file with its read
 /// point at the root message, and the attach event the session's log shows. A session that already listens to this
@@ -154,7 +144,7 @@ impl StartedDm {
   }
 }
 
-fn dm_label(display_name: &str) -> String {
+pub(crate) fn dm_label(display_name: &str) -> String {
   format!("{display_name} DM with operator")
 }
 
@@ -324,105 +314,4 @@ pub async fn land_reopened(
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
   arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
   Ok(Some(session_id.to_string()))
-}
-
-/// The no-receiver path of an operator message in the operator DM that resolves to no place. A thread whose root is
-/// a session's post belongs to that session's pending DM start: the registration completes and the message lands, so
-/// an answer between the post and the registration still reaches the session — the session answers when it did. Any
-/// other operator message gets one fixed answer in its thread, once per message however often the event is
-/// redelivered. Messages from other people and from any bot get nothing, and a place that is not the operator DM is
-/// left to the caller's usual path.
-pub async fn answer_unreceived(
-  adapter: &Arc<dyn ThreadAdapter>,
-  handles: &Arc<Handles>,
-  origin: &Value,
-  message: &ThreadMessage,
-) -> Result<Option<String>, ThreadReplyError> {
-  let features = &handles.features;
-  let platform = adapter.platform();
-  if !is_operator_message(features, platform.name, message)? {
-    return Ok(None);
-  }
-  if !is_operator_dm_place(adapter, origin).await? {
-    return Ok(None);
-  }
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let messages = adapter.read_thread(origin, &config).await.map_err(ThreadReplyError::failure)?;
-  let mut messages = messages;
-  if let Some((_, session_id)) = pending_dm(adapter, features, origin, &messages).await? {
-    // A reply command holds this lock while it can still take its root back, so the thread is read again under it.
-    let guard = session_lock_for(&session_id).lock_owned().await;
-    messages = adapter.read_thread(origin, &config).await.map_err(ThreadReplyError::failure)?;
-    if let Some((dm, session_id)) = pending_dm(adapter, features, origin, &messages).await? {
-      let target = register(handles, platform, &session_id, &dm).await?;
-      drop(guard);
-      return take_pending(adapter, handles, &target, origin, message).await;
-    }
-  }
-  let address = adapter.address_of(origin);
-  let post_key = format!("{}-unreceived:{}", platform.name, message.id);
-  if adapter
-    .find_own_post_by_key(&address, &post_key, UNRECEIVED_ANSWER, "", Some(&messages))
-    .await?
-  {
-    return Ok(None);
-  }
-  adapter.post(&address, UNRECEIVED_ANSWER, &post_key, UNRECEIVED_SESSION).await?;
-  Ok(None)
-}
-
-/// The DM start `message` completes, when its thread's root message is a session's post: the place and the session
-/// that posted the root. None when the root names no session or the session is gone.
-async fn pending_dm(
-  adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
-  origin: &Value,
-  messages: &[ThreadMessage],
-) -> Result<Option<(OperatorDm, String)>, ThreadReplyError> {
-  let platform = adapter.platform();
-  let Some(thread_id) = (platform.listener.thread_of)(origin) else {
-    return Ok(None);
-  };
-  let bare = platform.id_key.bare(&thread_id);
-  let Some(root) = messages.iter().find(|message| platform.id_key.bare(&message.id) == bare) else {
-    return Ok(None);
-  };
-  let Some(session_id) = adapter.own_post_session(root)? else {
-    return Ok(None);
-  };
-  if features.store.get_session(&session_id).await?.is_none() {
-    return Ok(None);
-  }
-  // A session that has moved to another place is not waiting on this start.
-  let home = arrival::home_of(features)?;
-  let key = (platform.listener.key_of)(origin);
-  if let Some((held, _)) = listener_files::listener_of_session(&home, platform.name, &session_id)?
-    && Some(&held) != key.as_ref()
-  {
-    return Ok(None);
-  }
-  Ok(Some((OperatorDm { origin: origin.clone(), root_id: root.id.clone() }, session_id)))
-}
-
-/// Land `message` into the place `target` of a DM start just completed for the reply command, with the same take a
-/// resolved arrival gets. The session answers when the message stored.
-async fn take_pending(
-  adapter: &Arc<dyn ThreadAdapter>,
-  handles: &Arc<Handles>,
-  target: &Target,
-  origin: &Value,
-  message: &ThreadMessage,
-) -> Result<Option<String>, ThreadReplyError> {
-  let features = &handles.features;
-  let platform = adapter.platform();
-  let session_id = target.session_id.as_str();
-  if takes_reopen(adapter, features, target, origin, message).await? {
-    return land_reopened(adapter, handles, target, origin, message).await;
-  }
-  if backfill::land_taken(adapter, features, target, origin, message).await?.is_some() {
-    let log_fields = adapter.log_fields(&adapter.address_of(origin));
-    arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
-    return Ok(Some(session_id.to_string()));
-  }
-  Ok(None)
 }

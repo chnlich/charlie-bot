@@ -243,6 +243,22 @@ pub trait ThreadAdapter: Send + Sync {
     Box::pin(async { Ok(None) })
   }
 
+  /// The session that takes an operator's answer in the direct-message thread `origin` when no session listens to it,
+  /// and the summon block of that answer, whose message is `message_id`. The session id is the thread's own, so every
+  /// answer in the thread names one session. A platform with no operator direct-message place fails.
+  fn dm_summon<'a>(
+    &'a self,
+    _origin: &'a Value,
+    _message_id: &'a str,
+  ) -> BoxFuture<'a, Result<DmSummon, ThreadReplyError>> {
+    Box::pin(async {
+      Err(ThreadReplyError::failure(format!(
+        "{} has no operator direct-message place",
+        self.platform().name
+      )))
+    })
+  }
+
   /// Whether `address` names the operator's one-to-one direct-message place with the bot. A failed read is an error,
   /// never answered as presence.
   fn is_operator_dm<'a>(
@@ -309,6 +325,13 @@ pub struct OperatorDm {
   pub origin: Value,
   /// The root message's platform id.
   pub root_id: String,
+}
+
+/// The session and summon block of an operator's answer to a direct-message thread (`ThreadAdapter::dm_summon`).
+#[derive(Clone, Debug)]
+pub struct DmSummon {
+  pub session_id: String,
+  pub block: Value,
 }
 
 /// Who can read a file-server link a reply posts (`ThreadAdapter::link_audience`). `OperatorAndBot`: the place's members

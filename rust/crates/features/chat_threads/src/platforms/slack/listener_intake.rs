@@ -12,6 +12,7 @@ use crate::listener::catch_up;
 use crate::listener::clock;
 use crate::listener::mention;
 use crate::listener::operator_dm;
+use crate::listener::operator_dm_unreceived::answer_unreceived;
 use crate::listener::place::split_key;
 use crate::listener::policy::is_new_message_subtype;
 use crate::listener::skip_log::{self, Refusal};
@@ -116,11 +117,8 @@ async fn accept_message(
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
   let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
-    // An operator message in the operator's direct-message place that resolves to no place gets its one answer, or
-    // completes a direct-message start whose registration did not finish.
-    if let Some(session_id) =
-      operator_dm::answer_unreceived(&adapter, handles, &origin, &message).await?
-    {
+    // An operator message in the operator's direct-message place that resolves to no place takes the no-receiver path.
+    if let Some(session_id) = answer_unreceived(&adapter, handles, &origin, &message).await? {
       return Ok(Some(session_id));
     }
     log_workspace_mismatch(features, event)?;

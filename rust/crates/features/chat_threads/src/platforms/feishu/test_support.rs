@@ -92,7 +92,7 @@ impl Home {
       package: "features.feishu",
       register: register_for_test,
       backend: TEST_BACKEND,
-      route_sessions: false,
+      route_sessions: true,
       caller: TaskCaller::Operator,
       api_base: api_base.map(|base| (crate::platforms::feishu::package::NAME, base)),
     }))

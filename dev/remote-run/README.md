@@ -192,7 +192,7 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | Value | Where it comes from | Meaning |
 |---|---|---|
 | `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
-| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on its pinned host, the first listed host or the one `REMOTE_RUN_BUILD_HOST` names: the perf benches need it (see "Benches"), and a pin needs it too (see "Build hosts"). Any other value stops every run with exit 2. |
+| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on its pinned host: a pin needs it (see "Build hosts"), and the perf benches need it with `REMOTE_RUN_BUILD_HOST` (see "Benches"). Any other value stops every run with exit 2. |
 | `REMOTE_RUN_BUILD_HOST` | the environment; default unset | A listed host that the run's first step uses in place of the first listed host: the cleaning host that removes build directories. With `ENABLE_BUILD_HOST_FAILOVER=0` as well, it is the host the run goes to (the pin, see "Build hosts"); alone it does not pin. A name that `remote_run.hosts` does not list stops every run with exit 2. `dev/opening-coldread/run.sh` takes the host of its runs from `run.sh --pick-host ~/.local/bin/claude`, which prints this name when it is set, and otherwise the first listed host that answers, has that claude file and has the floor free (see "Build hosts"); the gate then exports this name for its later steps. |
 | `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
 | `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` (the repository default) | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a build host before a command that needs room runs there. The cleaning host (the first listed) removes build directories to reach it (see "Cleaning"). `0` turns the disk steps off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
@@ -273,14 +273,14 @@ A module under `dev/` may ship `dev/<module>/remote-run-check.sh` for a command 
 `dev/remote-run/module-checks.sh` runs each such check on the tree the sync would upload, with the sync root, the tree's
 origin commit (empty when it has none), the run's directory relative to the sync root (`.` at the root) and the command.
 The runner names no module: each check decides for itself whether the command is its own, and passes every other
-command. A check that exits 0 lets the run go on. A check that exits 3 lets it go on too, and marks the run as holding the
-first listed host's bench lock, so a refusal of that run names no other host (see "Benches"). A check that exits with any
+command. A check that exits 0 lets the run go on. A check that exits 3 lets it go on too, and marks the run as holding its
+build host's bench lock, so a refusal of that run names no other host (see "Benches"). A check that exits with any
 other status stops the run with exit 2, after it prints its message. The checks come from the runner's own checkout, not from
 the synced tree, so an older tree meets the current check.
 
 Two checks run now, one for poor-network and one for remote-wake. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
 lock, which `e9ba1d6535` added, and it names that tree's commit and that commit. It reads `lock.sh` from the sync root,
-which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. Both checks refuse a bench run that does not pin the run to the first listed host (see "Benches").
+which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. Both checks refuse a bench run that does not pin the run to a named host (see "Benches").
 
 A check runs only in the runner that carries it. A run through an older checkout's own `dev/remote-run/run.sh` has no
 check, so start a run of a tree that predates `e9ba1d6535` with the runner of a current checkout, such as
@@ -392,9 +392,9 @@ A server's scan also removes unfinished temp files, which can cost another serve
 
 ## Benches
 
-The perf benches hold the bench lock of the first listed host, so their runs must not move to another host.
-`dev/poor-network/run.sh` and `dev/remote-wake/run.sh` run with `ENABLE_BUILD_HOST_FAILOVER=0`, and their module checks
-refuse a run without it. `dev/opening-coldread/run.sh` picks its host with `--pick-host` under failover, then exports
+The perf benches hold the bench lock of the host their caller names, so their runs must not move off it.
+`dev/poor-network/run.sh` and `dev/remote-wake/run.sh` need `REMOTE_RUN_BUILD_HOST` and `ENABLE_BUILD_HOST_FAILOVER=0`;
+their module checks refuse a run without both. `dev/opening-coldread/run.sh` picks its host with `--pick-host` under failover, then exports
 `ENABLE_BUILD_HOST_FAILOVER=0` with that host, because its ssh, scp and rsync staging must reach the host that runs the
 command. The improve rounds run their checks on the improve host itself, without the runner, so this
 list does not reach them (`dev/improve/landing.md`, Step 4).
@@ -420,7 +420,7 @@ REMOTE_RUN_BUILD_HOST=$host ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh <
 Do not turn failover off for the whole task: the task's other runs keep moving to a host that has room. If a pinned run
 of the pair is refused, its output names the other listed host that passes its floor. Rerun both the base and the head
 there with the same pin, so the pair stays on one host (see "Build hosts"). The poor-network and remote-wake benches keep
-their own rule even as one side of a pair: they run on the first listed host only, with its bench lock, and a refusal of
+their own rule even as one side of a pair: they run on their named host only, with its bench lock, and a refusal of
 theirs names no other host.
 
 ## The hourly sweep

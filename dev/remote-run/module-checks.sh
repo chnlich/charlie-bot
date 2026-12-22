@@ -7,7 +7,7 @@
 # it. Each check gets: <sync root> <tree commit> <working dir> <command> [args...]. The tree commit is the caller's
 # HEAD, empty when the tree has no origin. The working dir is the caller's directory relative to the sync root, '.' at
 # the root, so a check can resolve a relative command as the remote shell will. A check exits 0 to let the run go on.
-# A check exits 3 to let the run go on and to report that the run holds the bench lock of the first listed build host:
+# A check exits 3 to let the run go on and to report that the run holds the bench lock of its build host:
 # REMOTE_RUN_BENCH_LOCK is then 1, and build-hosts.sh names no other host for that run's refusal. Any other status stops
 # the run with exit 2, after the check has printed its message on stderr.
 #

@@ -29,7 +29,8 @@ use crate::thread_message::ThreadMessage;
 pub use crate::listener::reply_list::stored_message_id;
 
 /// The thread a reply goes to, and the listener file of the session that names it (None when the session listens to no
-/// place of that thread).
+/// place of that thread). A null `origin` means the session holds no place and no origin thread: the caller opens the
+/// operator's direct-message place or keeps its 409.
 #[derive(Clone, Debug)]
 pub struct ReplyTarget {
   /// The thread origin the reply posts into.
@@ -129,12 +130,11 @@ pub async fn reply_target(
     };
     return Ok(ReplyTarget { origin, listener: Some(listener) });
   }
-  let origin = stored.ok_or_else(|| {
-    ThreadReplyError::refused(
-      StatusCode::CONFLICT,
-      format!("Session has no {} thread", platform.display_name),
-    )
-  })?;
+  // No listener and no origin thread: the reply opens the operator's direct-message place when the platform has one
+  // (`post_reply_to_thread`); a platform without one keeps the 409 there.
+  let Some(origin) = stored else {
+    return Ok(ReplyTarget { origin: Value::Null, listener: None });
+  };
   let thread_id = (platform.listener.thread_of)(&origin).ok_or_else(|| {
     ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
   })?;
@@ -263,7 +263,9 @@ pub async fn assert_fresh(
       detail: ThreadDetail::Structured(Value::Object(detail)),
     });
   }
-  if !adapter.operator_present(&adapter.address_of(&reply.origin)).await? {
+  // The operator's own direct-message place always has the operator present; every other place asks the platform.
+  let address = adapter.address_of(&reply.origin);
+  if !adapter.is_operator_dm(&address).await? && !adapter.operator_present(&address).await? {
     let message = format!(
       "the {} operator is not present in this place; write the answer on the session page",
       platform.display_name

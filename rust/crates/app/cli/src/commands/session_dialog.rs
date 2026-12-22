@@ -194,7 +194,15 @@ pub(super) fn format_message_block(message: &Value) -> Option<String> {
     .map(text_repr::value_str)
     .unwrap_or_default();
   let event_index = text_repr::value_str(message.get(event_types::EVENT_INDEX).unwrap_or(&Value::Null));
-  let mut lines = vec![format!("## {role} · {timestamp} · event {event_index}")];
+  // A chat platform message carries its sender's stored role on its platform block; the header prints it.
+  let sender = event_types::THREAD_PLATFORM_KEYS
+    .iter()
+    .find_map(|platform| {
+      message.get(*platform)?.get(charliebot_chat_threads::listener::sender_role::SENDER_ROLE)?.as_str()
+    })
+    .map(|role| format!(" · sender {role}"))
+    .unwrap_or_default();
+  let mut lines = vec![format!("## {role} · {timestamp} · event {event_index}{sender}")];
   if !body.is_empty() {
     lines.push(body);
   }

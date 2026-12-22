@@ -21,6 +21,7 @@ use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::hooks::OpenWaitingRow;
 use charliebot_services::hooks::{HostRowReaders, SudoRequestReaders};
 use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
+use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use charliebot_services::memory_hooks::{MemoryEntriesReader, MemoryEntryView};
 use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
@@ -352,6 +353,73 @@ fn register_origins(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.thread_origin_field("discord", "discord_origin")
 }
 
+fn no_place_key(_: &Value) -> Option<String> {
+  None
+}
+
+fn no_place_origin(_: &str) -> Option<Value> {
+  None
+}
+
+fn no_thread_origin(_: &str, _: &str) -> Option<Value> {
+  None
+}
+
+/// The place functions of the stub listener hook: the pending-wake check reads only `operator_dm_place` of it.
+static STUB_PLACE: ListenerPlace = ListenerPlace {
+  key_of: no_place_key,
+  channel_key_of: no_place_key,
+  thread_of: no_place_key,
+  origin_of_key: no_place_origin,
+  thread_origin_in_channel: no_thread_origin,
+};
+
+/// A listener hook under the "slack" name whose operator-DM answer reads the stored key the way the Slack driver's
+/// does: a three-part key whose channel part starts with `D` names the operator's direct-message place.
+struct SlackListenerStub;
+
+impl ListenerPlatform for SlackListenerStub {
+  fn place(&self) -> &'static ListenerPlace {
+    &STUB_PLACE
+  }
+
+  fn origin_field(&self) -> &'static str {
+    "slack_origin"
+  }
+
+  fn resolve_link<'a>(
+    &'a self,
+    _link: &'a str,
+  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+    Box::pin(async { None })
+  }
+
+  fn wake_prefix(&self) -> &'static str {
+    "slack"
+  }
+
+  fn wake_label(&self) -> String {
+    "slack listener".to_string()
+  }
+
+  fn session_reopened<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
+  }
+
+  fn is_operator(&self, _sender: &str) -> anyhow::Result<bool> {
+    Ok(false)
+  }
+
+  fn operator_dm_place(&self, key: &str) -> bool {
+    let parts: Vec<&str> = key.splitn(3, '-').collect();
+    parts.len() == 3 && parts.iter().all(|part| !part.is_empty()) && parts[1].starts_with('D')
+  }
+}
+
+fn register_listener_platforms(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.listener_platform("slack", Arc::new(SlackListenerStub))
+}
+
 /// A store over a temporary home. Each constructor registers the packages and startup services its test path needs.
 pub struct Home {
   _dir: TempDir,
@@ -454,6 +522,9 @@ impl Home {
       registry
         .install_package("tests.origins", register_origins)
         .expect("the origin slots register");
+      registry
+        .install_package("tests.listener_platforms", register_listener_platforms)
+        .expect("the listener platform hook registers");
       registry
         .install_package("tests.plans", register_plans)
         .expect("the plan registry reader registers");

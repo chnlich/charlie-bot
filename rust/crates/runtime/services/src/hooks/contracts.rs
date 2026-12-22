@@ -790,4 +790,10 @@ pub trait ListenerPlatform: Send + Sync {
   /// turn rule reads a message from any other sender as not the operator's; a bot's post is marked by its stored block,
   /// not by a missing sender.
   fn is_operator(&self, sender: &str) -> anyhow::Result<bool>;
+
+  /// Whether the listener file `key` names the operator's direct-message place, read from the stored key alone. The
+  /// pending-wake check asks it without a platform call; a platform whose keys cannot show it answers false.
+  fn operator_dm_place(&self, _key: &str) -> bool {
+    false
+  }
 }

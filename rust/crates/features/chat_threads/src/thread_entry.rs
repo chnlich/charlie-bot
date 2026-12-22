@@ -24,8 +24,8 @@
 //! - Summon and follow side: `Summon` (the arguments of `accept_summon`), `accept_summon`, `consume_mention`,
 //!   `ensure_group`, `armed_follow_triggers`, `cancel_armed_follow_triggers`, `arm_follow_trigger`,
 //!   `archived_for_follow`.
-//! - Link checks (`thread_entry/file_links.rs`): `assert_no_file_server_links`, `application_route_links`,
-//!   `operator_only_note`.
+//! - Link checks (`thread_entry/file_links.rs`): `assert_no_file_server_links`, `application_route_links`.
+//!   The readback's reply receipt and `operator_only_note` live in `reply_event` (`crate::reply_event`).
 //!
 //! Runtime handles come from `FeatureContext`: the store (sessions, chat events, slots, task creation), the
 //! `Arc<TriggerManager>`, and the master queue's busy state. The round wake is
@@ -78,9 +78,11 @@ use charliebot_session_api::Handles;
 use charliebot_store::listener_files;
 
 use crate::listener::arrival;
+use crate::listener::operator_dm;
 use crate::listener::reply;
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::session_place::listens_to_place;
+use crate::reply_event::reply_receipt;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
   LINKED_PAGES_LINE, MESSAGE_IDS, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError,
@@ -92,10 +94,13 @@ pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 mod ack;
 pub use ack::ack_messages;
 mod file_links;
-pub use file_links::{application_route_links, assert_no_file_server_links, operator_only_note};
+pub use crate::reply_event::operator_only_note;
+pub use file_links::{application_route_links, assert_no_file_server_links};
 mod turn_end;
 pub use turn_end::clear_turn_acks;
 mod pictures;
+mod post;
+pub use post::{post_reply, post_reply_with_caller_context, post_reply_with_request_id};
 mod quiet_round;
 
 /// The red-line doc every platform's contract carries.
@@ -589,40 +594,11 @@ pub async fn require_thread_session(
   Ok(session)
 }
 
-/// Post `text` to the session's thread and return the readback the CLI prints (`post_reply`). The text posts as
-/// written. Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link the place's
-/// members can read (`assert_no_file_server_links`), and the gate's refusals of `reply::judge_reply`: 412 unread
-/// messages in the thread, 403 `operator_absent`, 409 `answered_message_missing`, 502 `thread_read_failed`. Each gate
-/// refusal is recorded on the session and posts nothing. 502 also when a chunk exhausted its retries or a picture did
-/// not share (nothing is persisted then, and a reply with pictures takes its posts back).
-pub async fn post_reply(
-  adapter: &Arc<dyn ThreadAdapter>,
-  handles: &Arc<Handles>,
-  session_id: &str,
-  text: &str,
-) -> Result<Value, ThreadReplyError> {
-  let _features = &handles.features;
-  post_reply_with_caller_context(adapter, handles, session_id, text, None, None).await
-}
-
-/// Post a keyed reply with the caller's run start time for Discord's content lookup.
-pub async fn post_reply_with_caller_context(
-  adapter: &Arc<dyn ThreadAdapter>,
-  handles: &Arc<Handles>,
-  session_id: &str,
-  text: &str,
-  request_id: Option<&str>,
-  run_started_at: Option<&str>,
-) -> Result<Value, ThreadReplyError> {
-  let _features = &handles.features;
-  post_reply_to_thread(adapter, handles, session_id, text, None, request_id, run_started_at, &[])
-    .await
-}
-
 /// Post `text` to the session's reply target: the thread `thread` names when the session listens to a whole channel,
-/// and the session's own thread otherwise (`reply::reply_target`). The reply passes the freshness gate of its thread
-/// first. Its `pictures` upload before the text posts, and share into the thread after the text posts and before the
-/// reply is recorded. A refused share takes the reply's posts back.
+/// and the session's own thread otherwise (`reply::reply_target`). A session with no place opens the operator's
+/// direct-message place when the platform has one. The reply passes the freshness gate of its thread first. Its
+/// `pictures` upload before the text posts, and share into the thread after the text posts and before the reply is
+/// recorded. A refused share takes the reply's posts back.
 #[allow(clippy::too_many_arguments)]
 pub async fn post_reply_to_thread(
   adapter: &Arc<dyn ThreadAdapter>,
@@ -633,6 +609,7 @@ pub async fn post_reply_to_thread(
   request_id: Option<&str>,
   run_started_at: Option<&str>,
   pictures: &[PathBuf],
+  agent_session: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
   let features = &handles.features;
   let _session_guard = session_lock_for(session_id).lock_owned().await;
@@ -641,20 +618,50 @@ pub async fn post_reply_to_thread(
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
   }
   let platform = adapter.platform();
-  let reply_target = reply::reply_target(features, platform, session_id, thread).await?;
+  let config = features.config.get().map_err(ThreadReplyError::failure)?;
+  let mut reply_target = reply::reply_target(features, platform, session_id, thread).await?;
   if str_methods::strip(text).is_empty() {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
+  let bodies = chunk_text(text, platform.max_post_chars);
+  let post_request_id = request_id.map(str::to_string).unwrap_or_else(|| {
+    format!("operator-reply:{}", charliebot_store::control_events::new_request_id())
+  });
+  let created_after =
+    run_started_at.map(str::to_string).unwrap_or_else(|| UtcDateTime::now().to_isoformat_text());
+  let post_keys: Vec<String> =
+    (1..=bodies.len()).map(|number| format!("{post_request_id}#{number}")).collect();
+  let operator_only_links = application_route_links(text, config.server.port);
   let scan_context = ScanContext {
     server_port: config.server.port,
     charliebot_home: config.charliebot_home.clone(),
     session_dir: features.store.session_dir(session_id),
     user_home: PathBuf::from(paths::expanduser("~")),
   };
+  // A session with no place opens the operator's direct-message place, whose root is the first body. The link check
+  // and the picture uploads run first, so a refused reply leaves nothing in the direct message.
+  let opens_dm = reply_target.origin.is_null();
+  let mut early_picture_ids = None;
+  if opens_dm {
+    file_links::assert_operator_dm_links(text, &scan_context)?;
+    early_picture_ids = Some(pictures::upload(adapter, pictures).await?);
+    let start = operator_dm::ReplyStart {
+      session_id,
+      text,
+      first_body: &bodies[0],
+      first_key: &post_keys[0],
+      request_id,
+      agent_session,
+      operator_only_links: &operator_only_links,
+    };
+    if let Some(receipt) =
+      operator_dm::start_place(adapter, handles, platform, &mut reply_target, &start).await?
+    {
+      return Ok(receipt);
+    }
+  }
   let address = adapter.address_of(&reply_target.origin);
   assert_no_file_server_links(adapter.as_ref(), &address, text, Some(&scan_context)).await?;
-  let operator_only_links = application_route_links(text, config.server.port);
 
   let chat_events = load_chat_events(features, session_id).await?;
   // The running turn's receipts name the inputs it received. The newest one carrying this platform's block binds the
@@ -667,7 +674,6 @@ pub async fn post_reply_to_thread(
   let bound = newest_thread_input(platform, &chat_events, &receipt_ids);
   let summon = bound.as_ref().map(|(id, block)| summon_of(block, id));
   let ack_block = bound.as_ref().map(|(_, block)| (*block).clone());
-  let bodies = chunk_text(text, platform.max_post_chars);
   let event_id = request_id.map(|request_id| {
     charliebot_store::control_events::stable_request_event_id(session_id, request_id)
   });
@@ -685,17 +691,18 @@ pub async fn post_reply_to_thread(
     }
   }
 
-  let thread_messages =
+  // A direct message this call just opened holds only its own root: there is nothing to have read first, and an
+  // operator answer that already arrived is the session's next turn.
+  let thread_messages = if opens_dm {
+    adapter.read_thread(&reply_target.origin, &config).await.map_err(ThreadReplyError::failure)?
+  } else {
     reply::judge_reply(adapter, handles, session_id, &reply_target, summon.as_deref(), &config)
-      .await?;
-  let picture_ids = pictures::upload(adapter, pictures).await?;
-  let post_request_id = request_id.map(str::to_string).unwrap_or_else(|| {
-    format!("operator-reply:{}", charliebot_store::control_events::new_request_id())
-  });
-  let created_after =
-    run_started_at.map(str::to_string).unwrap_or_else(|| UtcDateTime::now().to_isoformat_text());
-  let post_keys: Vec<String> =
-    (1..=bodies.len()).map(|number| format!("{post_request_id}#{number}")).collect();
+      .await?
+  };
+  let picture_ids = match early_picture_ids {
+    Some(ids) => ids,
+    None => pictures::upload(adapter, pictures).await?,
+  };
   let numbered_bodies = bodies.iter().enumerate();
   for (index, body) in numbered_bodies {
     let refusal = match post_with_retry(
@@ -800,40 +807,6 @@ pub async fn post_reply_to_thread(
   });
   pictures::add_links(&mut readback, &picture_links);
   Ok(readback)
-}
-
-/// Post one reply while retaining the caller's stable request id for delivery.
-pub async fn post_reply_with_request_id(
-  adapter: &Arc<dyn ThreadAdapter>,
-  handles: &Arc<Handles>,
-  session_id: &str,
-  text: &str,
-  request_id: Option<&str>,
-) -> Result<Value, ThreadReplyError> {
-  let _features = &handles.features;
-  post_reply_with_caller_context(adapter, handles, session_id, text, request_id, None).await
-}
-
-fn reply_receipt(
-  event: &Value,
-  operator_only_links: &[String],
-  platform: &ThreadPlatform,
-) -> Value {
-  let payload = event
-    .get(platform.reply_event_type)
-    .expect("a stored thread reply contains its platform payload");
-  let chars = payload
-    .get("chars")
-    .and_then(Value::as_u64)
-    .expect("a stored reply contains its character count");
-  json!({
-    "posted": true,
-    "text": event["content"],
-    "operator_only_note": operator_only_note(operator_only_links),
-    "chars": chars,
-    "chunks": payload["chunks"],
-    (OVER_BUDGET_FIELD): is_over_budget(chars as usize),
-  })
 }
 
 async fn persist_request_event(

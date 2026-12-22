@@ -12,9 +12,14 @@ pub mod catch_up;
 pub(crate) mod clock;
 pub mod hook;
 pub mod mention;
+pub mod operator_dm;
+pub mod operator_dm_place;
+#[cfg(test)]
+pub(crate) mod operator_dm_scenarios;
 pub mod own_post;
 pub mod place;
 pub mod policy;
+pub(crate) mod reopen;
 pub mod reply;
 pub mod reply_list;
 pub mod sender_opener;

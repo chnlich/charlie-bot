@@ -32,6 +32,8 @@ mod link_audience_tests;
 #[cfg(test)]
 mod listener_acceptance_tests;
 #[cfg(test)]
+mod operator_dm_tests;
+#[cfg(test)]
 mod picture_tests;
 #[cfg(test)]
 mod test_support;

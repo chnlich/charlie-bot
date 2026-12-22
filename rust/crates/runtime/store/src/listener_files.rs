@@ -5,12 +5,11 @@
 //! newest message id stored into the session. Every write takes the store's control guard, which proves the caller
 //! holds the lock that also covers the arrival lookup and the store of a message.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use charliebot_core::event_types::THREAD_PLATFORM_KEYS;
 use charliebot_core::fsutil;
 use serde::{Deserialize, Serialize};
 
@@ -149,17 +148,6 @@ pub fn list_listeners(home: &Path, platform: &str) -> StoreResult<Vec<(String, L
     }
   }
   Ok(listeners)
-}
-
-/// The session ids that hold a listener file on any chat platform. Each platform's files are read once.
-pub fn listening_sessions(home: &Path) -> StoreResult<HashSet<String>> {
-  let mut sessions = HashSet::new();
-  for platform in THREAD_PLATFORM_KEYS {
-    for (_, file) in list_listeners(home, platform)? {
-      sessions.insert(file.session_id);
-    }
-  }
-  Ok(sessions)
 }
 
 /// The one place a session listens to on a platform, found by reading every listener file of the platform. A session

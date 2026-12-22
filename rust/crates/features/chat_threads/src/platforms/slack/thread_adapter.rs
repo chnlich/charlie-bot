@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::listener::policy::is_new_message_subtype;
-use crate::thread_base::{LinkAudience, ThreadAdapter, ThreadPlatform, ThreadReplyError};
+use crate::thread_base::{
+  LinkAudience, OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError,
+};
 use crate::thread_entry::ThreadMessage;
 use anyhow::{Context, Result};
 use axum::http::StatusCode;
@@ -30,15 +32,17 @@ pub(crate) const ACCEPTANCE_REACTION: &str = "eyes";
 pub(crate) struct SlackThreadAdapter {
   features: Arc<FeatureContext>,
   client: Mutex<Option<Arc<SlackClient>>>,
+  // The operator's user id and direct-message channel, resolved once per adapter (`operator_dm`).
+  operator_dm: Mutex<Option<(String, String)>>,
 }
 
 impl SlackThreadAdapter {
   pub(crate) fn lazy(features: Arc<FeatureContext>) -> Self {
-    Self { features, client: Mutex::new(None) }
+    Self { features, client: Mutex::new(None), operator_dm: Mutex::new(None) }
   }
 
   pub(crate) fn with_client(features: Arc<FeatureContext>, client: Arc<SlackClient>) -> Self {
-    Self { features, client: Mutex::new(Some(client)) }
+    Self { features, client: Mutex::new(Some(client)), operator_dm: Mutex::new(None) }
   }
 
   fn client(&self) -> Result<Arc<SlackClient>> {
@@ -47,6 +51,34 @@ impl SlackThreadAdapter {
       *client = Some(Arc::new(SlackClient::from_features(&self.features)?));
     }
     Ok(Arc::clone(client.as_ref().expect("the Slack adapter client is initialized")))
+  }
+
+  /// The operator's Slack user id and the id of the direct-message channel the bot shares with them, resolved once
+  /// per adapter: `conversations.open` answers the existing channel, so the read creates nothing. The first
+  /// `slack.allowed_user_ids` entry is the host owner. None when the config names no operator.
+  async fn operator_dm(&self) -> Result<Option<(String, String)>, ThreadReplyError> {
+    let config = self.features.config.get().map_err(ThreadReplyError::failure)?;
+    let Some(operator) = config.section::<SlackConfig>("slack").allowed_user_ids.first().cloned()
+    else {
+      return Ok(None);
+    };
+    {
+      let slot = self.operator_dm.lock().expect("the Slack adapter DM slot is never poisoned");
+      if let Some((cached, channel)) = slot.as_ref()
+        && cached == &operator
+      {
+        return Ok(Some((operator, channel.clone())));
+      }
+    }
+    let channel = self
+      .client()
+      .map_err(ThreadReplyError::failure)?
+      .open_dm(&operator)
+      .await
+      .map_err(ThreadReplyError::failure)?;
+    *self.operator_dm.lock().expect("the Slack adapter DM slot is never poisoned") =
+      Some((operator.clone(), channel.clone()));
+    Ok(Some((operator, channel)))
   }
 }
 
@@ -261,6 +293,60 @@ impl ThreadAdapter for SlackThreadAdapter {
           Ok(messages.iter().any(|message| speaks_to_operator(message, operators)))
         }
       }
+    })
+  }
+
+  /// The operator's direct-message place: `conversations.open` resolves the channel (the existing one when the DM
+  /// already exists), the text posts as its new top-level message with the session's post mark, and the origin names
+  /// the thread that message starts.
+  fn open_operator_dm<'a>(
+    &'a self,
+    text: &'a str,
+    post_key: &'a str,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, Result<Option<OperatorDm>, ThreadReplyError>> {
+    Box::pin(async move {
+      let Some((_, channel)) = self.operator_dm().await? else {
+        return Err(ThreadReplyError::failure(
+          "slack.allowed_user_ids names no operator to direct-message",
+        ));
+      };
+      let client = self.client().map_err(ThreadReplyError::failure)?;
+      let payload = client
+        .post_marked_top_level(&channel, text, post_key, session_id)
+        .await
+        .map_err(ThreadReplyError::failure)?;
+      let root_id = payload
+        .get("ts")
+        .or_else(|| payload.pointer("/message/ts"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| ThreadReplyError::failure("the Slack direct-message post names no ts"))?;
+      let identity = client.bot_identity().await.map_err(ThreadReplyError::failure)?;
+      let team_id = identity
+        .get("team_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ThreadReplyError::failure("the Slack bot identity names no team_id"))?;
+      Ok(Some(OperatorDm {
+        origin: json!({"team_id": team_id, "channel_id": channel, (STORED_THREAD_TS): root_id}),
+        root_id,
+      }))
+    })
+  }
+
+  /// Whether `address` names the operator's direct-message channel: a `D`-prefixed channel id is compared with the
+  /// one `conversations.open` resolves for the operator, so no `im:read` scope is needed. Every other channel is not
+  /// the operator DM without a call.
+  fn is_operator_dm<'a>(
+    &'a self,
+    address: &'a Value,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async move {
+      let channel = object_text(address, "channel_id");
+      if !channel.starts_with('D') {
+        return Ok(false);
+      }
+      Ok(self.operator_dm().await?.is_some_and(|(_, dm)| dm == channel))
     })
   }
 

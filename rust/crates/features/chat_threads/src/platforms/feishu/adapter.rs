@@ -535,6 +535,7 @@ impl Bot {
       request_id,
       run_started_at,
       &[],
+      None,
     )
     .await?;
     self.record_thread_id(session_id, thread).await?;

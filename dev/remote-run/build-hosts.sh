@@ -13,12 +13,12 @@
 # bench run stays on its host and reports low memory there.
 
 # ENABLE_BUILD_HOST_FAILOVER: 1 (or true, the default) lets a run move on to the next listed host. 0 (or false) limits
-# every run to the first listed host, which a bench that holds that host's bench lock needs. The switch is read once by
+# every run to REMOTE_RUN_FIRST_HOST, which a bench that holds that host's bench lock needs. The switch is read once by
 # run.sh; REMOTE_RUN_FAILOVER holds 1 or 0 after remote_run_read_failover.
 REMOTE_RUN_FAILOVER=1
 # The MemAvailable in MiB that a command which needs room wants on its build host.
 REMOTE_RUN_MIN_AVAILABLE_MIB=25000
-# 1 when a module check (module-checks.sh) reports that the run holds the bench lock of the first listed host. Such a run
+# 1 when a module check (module-checks.sh) reports that the run holds the bench lock of REMOTE_RUN_FIRST_HOST. Such a run
 # never moves, so a refused one names no other host.
 REMOTE_RUN_BENCH_LOCK=0
 # The hosts a run skipped, as "host<TAB>reason" lines, and the status the run stops with: 86 when any asked for a login.
@@ -130,7 +130,7 @@ remote_run_report_skipped() {
 # moves to another host itself: moving one run of a base/head pair would split the pair. So each other listed host is
 # checked the way a run checks it, read-only, and each that can take the run is named with the variable that pins to it;
 # the run then exits 87 without the end-the-run text. A login on the pinned host ends the run with 86 and no other host
-# is checked. A bench run (REMOTE_RUN_BENCH_LOCK) is pinned to the first listed host by its bench lock, so it names no
+# is checked. A bench run (REMOTE_RUN_BENCH_LOCK) is pinned to REMOTE_RUN_FIRST_HOST by its bench lock, so it names no
 # other host and no other host is checked for it: its stop names the skipped hosts, as a run with failover on does.
 remote_run_refuse() {
   local reason=$1 needs_room=$2 executable=$3 host status detail named=0 floor=$REMOTE_RUN_MIN_FREE_GIB
@@ -170,8 +170,8 @@ remote_run_refuse() {
   exit "$REMOTE_RUN_SKIP_STATUS"
 }
 
-# The hosts a run or a sweep may use, in order, into REMOTE_RUN_CANDIDATES: every listed host, or the first host alone
-# (REMOTE_RUN_FIRST_HOST) with failover off, so a pinned bench run does not sweep or check the other hosts either.
+# The hosts a run or a sweep may use, in order, into REMOTE_RUN_CANDIDATES: every listed host, or
+# REMOTE_RUN_FIRST_HOST alone with failover off, so a pinned bench run does not sweep or check the other hosts either.
 remote_run_candidate_hosts() {
   if (( REMOTE_RUN_FAILOVER )); then
     REMOTE_RUN_CANDIDATES=("${REMOTE_RUN_HOSTS[@]}")

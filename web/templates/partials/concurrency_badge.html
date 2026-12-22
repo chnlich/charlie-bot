@@ -1,8 +1,8 @@
 {#- The concurrency badge: how many agents run right now, and the chart of that number over time.
 
     One fragment, included once by every app page: inside the page's top bar where it has one, and as a direct child
-    of <body> where it has none. The `body > .cb-slot` rules then paint that bar. The file-served pages (the file
-    browser and artifact pages) carry neither the bar nor this fragment. The counting belongs to
+    of <body> where it has none. The `body > .cb-slot` rules then put the badge on the
+    title's line. The file-served pages (the file browser and artifact pages) carry neither the bar nor this fragment. The counting belongs to
     rust/crates/runtime/session-api/src/concurrency.rs; the script at the end of this fragment only displays it.
 
     Every page sets `defer_concurrency_badge_poll` before including this fragment. Its badge paints from the markup

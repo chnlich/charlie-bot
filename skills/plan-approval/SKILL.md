@@ -16,7 +16,7 @@ user-invocable: false
 Action Boundaries in `prompts/master.md` and the host's resident memory entries in `$CHARLIEBOT_HOME/memory` set the
 approval boundary of each step.
 Each line approves its own plan after verify. Its approver, named in its body, answers each understanding page that
-waits before work builds on it, and judges the delivery.
+waits before work builds on it, and judges a product that affects other people or cannot be undone.
 The approver is the user, or the parent node for a child whose reading the user has reviewed or that an e2e handover
 covers (`prompts/master.md`, `prompts/task_manager.md`).
 

@@ -15,9 +15,9 @@ the repository writes.
   that goal, any e2e handover, its approver, the decisions it owns, its deliverables, the agreements in force and every file
   the message points to. Later changes follow.
 - **Every child has an approver**, the user or this node (`charliebot session set-approver`). The approver answers the child's
-  understanding page before the child builds on it, and judges the delivered product. This node approves a line whose reading
-  the user reviewed or an e2e handover covers; the user approves the rest, and such a child stays open until the user has seen
-  its result.
+  understanding page before the child builds on it, and judges a product that affects other people or cannot be undone. This
+  node approves a line whose reading the user reviewed or an e2e handover covers; the user approves the rest. A child whose
+  product the user judges stays open until the user has approved it; a child hands over any other product itself and closes.
 - **A child settles what lies inside its goal**, approves its own plan after verify, and carries its line to delivery. Lines
   that share an interface settle it with each other. This node settles what they cannot, conflicts over shared resources, and
   decisions outside every child's goal. Decisions that only the user makes wait for the user.

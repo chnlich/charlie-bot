@@ -1477,7 +1477,6 @@ dependencies = [
  "futures-util",
  "http 1.5.0",
  "jiff",
- "libc",
  "memchr",
  "regex",
  "rusqlite",

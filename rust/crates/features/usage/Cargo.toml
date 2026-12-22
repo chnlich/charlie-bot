@@ -33,7 +33,6 @@ zstd.workspace = true
 charliebot-backends.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }
 flate2.workspace = true
-libc.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

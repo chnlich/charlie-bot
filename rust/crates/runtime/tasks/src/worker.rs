@@ -486,6 +486,14 @@ impl Worker {
       follow::TAIL_POLL_INTERVAL,
     )
     .await;
+    // A process that ended with no prompt response leaves its last text in the codec.
+    if !is_alive()
+      && let Some(state) = &midturn_state
+    {
+      for event in state.take_open_text() {
+        handle_follow_event(event).await?;
+      }
+    }
     self.end_silent_resume(&silence, &*is_alive, true).await?;
     // The event's own error outranks the follow's wrapper of it, so a quota error keeps its type.
     let stored = failure.lock().expect("resume failure mutex is not poisoned").take();

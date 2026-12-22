@@ -28,6 +28,7 @@ use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{
   ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, spawn_with_setup,
 };
+use charliebot_agents::transport::unread_prompt;
 use charliebot_core::event_types;
 use charliebot_core::headers::AUTHORIZATION;
 use charliebot_core::int_text;
@@ -507,8 +508,11 @@ async fn run_one_shot_process(
     None => output_future.await?,
   };
   let (_, written) = prompt_write.finish().await;
-  written.context("writing the prompt to the claude CLI stdin failed")?;
   let exit_code = proc_status::code_of(output.status).expect("an exit status has a code or signal");
+  if let Err(error) = written {
+    unread_prompt::judge(error, Some(exit_code))
+      .context("writing the prompt to the claude CLI stdin failed")?;
+  }
   if exit_code != 0 {
     let stderr = String::from_utf8(output.stderr)?;
     bail!("claude CLI failed (exit {exit_code}): {}", stderr.trim());

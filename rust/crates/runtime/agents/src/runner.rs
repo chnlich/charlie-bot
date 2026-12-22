@@ -42,6 +42,7 @@ use crate::transport::run_gate;
 use crate::transport::spawn::{
   self, AgentChild, RawStdin, SpawnSetup, SpawnSpec, read_stderr_tail,
 };
+use crate::transport::unread_prompt::{self, PromptReader};
 use charliebot_services::child_env::AgentBaseEnvironment;
 
 use active::ActiveProcess;
@@ -371,21 +372,23 @@ impl AgentRunner {
     let turn_stopped = Arc::new(AtomicBool::new(false));
     let stdin_failed = Arc::new(AtomicBool::new(false));
     let midturn = midturn_state.is_some();
+    let reader = PromptReader::new(pid, active.exit.clone(), request.cleanup_timeout);
     let mut stdin_task = write.map(|write| {
       let exited: ExitedProbe = {
         let exit = active.exit.clone();
         Arc::new(move || exit.borrow().is_some())
       };
       let stdin_failed_task = Arc::clone(&stdin_failed);
+      let reader = reader.clone();
       tokio::spawn(async move {
         let result = write.settle(exited).await;
-        if result.is_err() && midturn {
+        if midturn && unread_prompt::is_other_failure(&result) {
           stdin_failed_task.store(true, Ordering::Release);
           if input_fifo {
             kill::kill_process_group(pid, Signal::SIGTERM);
           }
         }
-        result
+        reader.watch(result).await
       })
     });
     if let Some(prompt) = midturn_prompt {
@@ -395,17 +398,18 @@ impl AgentRunner {
         Arc::new(move || exit.borrow().is_some())
       };
       let stdin_failed_task = Arc::clone(&stdin_failed);
+      let reader = reader.clone();
       stdin_task =
         Some(match backend.write_stdin_prompt(Box::new(stdin), exited, &prompt, &request.cwd) {
           Some(write) => tokio::spawn(async move {
             let result = write.await.map_err(crate::stdin_write_error::io_error);
-            if result.is_err() {
+            if unread_prompt::is_other_failure(&result) {
               stdin_failed_task.store(true, Ordering::Release);
               if input_fifo {
                 kill::kill_process_group(pid, Signal::SIGTERM);
               }
             }
-            result
+            reader.watch(result).await
           }),
           None => bail!("a mid-turn backend writes its own stdin prompt"),
         });
@@ -536,7 +540,8 @@ impl AgentRunner {
     };
     self.clear_active(&active);
     if let Some(error) = stdin_error {
-      return Err(error);
+      let stopped = stopped_after_turn || self.terminated.load(Ordering::Acquire);
+      reader.judge_run(error, exit_code, stopped)?;
     }
     Ok(RunOutcome { exit_code, stderr_text, cgroup_exit_report, hang_diagnostics })
   }
@@ -727,17 +732,12 @@ impl AgentRunner {
       request.check_start()?;
       gate.open()?;
     }
-    let stdin_task = match stdin_prompt {
-      Some(prompt) => {
-        let mut stdin =
-          spawned.child.stdin.take().context("final-stdout agent stdin was not piped")?;
-        Some(tokio::spawn(async move {
-          stdin.write_all(prompt.as_bytes()).await?;
-          stdin.shutdown().await
-        }))
-      }
-      None => None,
-    };
+    let stdin = stdin_prompt
+      .map(|prompt| {
+        let stdin = spawned.child.stdin.take().context("final-stdout agent stdin was not piped")?;
+        anyhow::Ok((stdin, prompt))
+      })
+      .transpose()?;
     let cgroup = spawned.cgroup.take();
     let (sender, receiver) = watch::channel(None);
     tokio::spawn(reap_child(spawned.child, sender));
@@ -747,6 +747,17 @@ impl AgentRunner {
       exit: receiver,
       detached: AtomicBool::new(false),
       serve: None,
+    });
+    let reader = PromptReader::new(identity.pid, active.exit.clone(), request.cleanup_timeout);
+    let stdin_task = stdin.map(|(mut stdin, prompt)| {
+      let reader = reader.clone();
+      tokio::spawn(async move {
+        let written = async {
+          stdin.write_all(prompt.as_bytes()).await?;
+          stdin.shutdown().await
+        };
+        reader.watch(written.await).await
+      })
     });
     if self.register_active(Arc::clone(&active)) {
       self
@@ -799,7 +810,7 @@ impl AgentRunner {
       bail!(guard_error);
     }
     if let Some(error) = stdin_error {
-      return Err(error);
+      reader.judge_run(error, Some(process_exit_code), self.terminated.load(Ordering::Acquire))?;
     }
     Ok(RunOutcome {
       exit_code: Some(outcome.exit_code),

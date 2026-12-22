@@ -61,3 +61,8 @@ test('an absent instant prints nothing', () => {
   assert.equal(context.formatTimeLabel(''), '');
   assert.equal(context.formatTimeLabel(null), '');
 });
+
+test('an instant that does not parse prints nothing and does not throw', () => {
+  const context = loadUtils();
+  assert.equal(context.formatTimeLabel('not a time'), '');
+});

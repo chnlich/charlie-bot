@@ -21,8 +21,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // and appears only on hover. A touch device keeps the full width.
     var TRIGGER_STRIP = 40;
     // The rail: where every control of the layer sits. A window at least RAIL_SIDE_MIN_WIDTH wide gives it a
-    // right-hand column of RAIL_WIDTH; a narrower one gives it the bottom strip.
-    var RAIL_SIDE_MIN_WIDTH = 900;
+    // right-hand column of RAIL_WIDTH and leaves the text the 1000 px beside it that the threshold names; a
+    // narrower one gives it the bottom strip.
+    var RAIL_SIDE_MIN_WIDTH = 1360;
     var RAIL_WIDTH = 320;
     var RAIL_PADDING = 12;
     var GUTTER_GAP = 8;
@@ -326,15 +327,16 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-add{background:#238636!important;border-color:#2ea043!important;color:#fff!important}' +
         '.' + GLOBAL_PREFIX + '-error{display:none;margin-top:8px;color:#ffb4ab;font-size:12px}' +
         // The page's own body scrolls, so the rail is never over the content: the body's height is the custom property
-        // setRailHeight writes. Its horizontal margins are the two properties placeBodyMargins writes, and they apply only
-        // while the root carries the place-body class, so the page's own margins can be measured. The rail is outside
-        // the body's box.
+        // setRailHeight writes. Its horizontal margins and its right padding are the properties placeBody writes, and
+        // they apply only while the root carries the place-body class, so the page's own box can be measured. The
+        // padding holds the trigger's room inside the body when the bottom strip stands in for the side margin. The
+        // rail is outside the body's box.
         ':root{--cbc-rail-w:0px;--cbc-rail-h:0px}' +
         'html{height:100%!important;overflow:hidden!important}' +
         'body{box-sizing:border-box!important;height:calc(100% - var(--cbc-rail-h))!important;min-height:0!important;' +
           'overflow-y:auto!important}' +
         '.' + GLOBAL_PREFIX + '-place-body body{margin-left:var(--cbc-body-ml)!important;' +
-          'margin-right:var(--cbc-body-mr)!important}' +
+          'margin-right:var(--cbc-body-mr)!important;padding-right:var(--cbc-body-pr)!important}' +
         // The dock, the stack and the shortcut row are transparent boxes over the page and the card column, so they
         // pass pointer input through: their empty areas and gaps reach whatever lies under them. Their panels and
         // buttons take the input back (the stack's children, and the shortcut row's children).
@@ -393,8 +395,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 10px}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-header{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-picks,.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-list,.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-status{flex:1 1 100%;min-width:0}' +
-        // The bottom sheet is at most 60vh tall and holds the two shortcut rows under the tray. A long list yields
-        // first: it scrolls within 30vh, so the rows stay inside the sheet's visible part.
+        // In the bottom strip the shortcut buttons share one row that wraps; the side rail keeps the two rows.
+        '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-shortcuts{flex-direction:row;flex-wrap:wrap;' +
+          'justify-content:flex-end}' +
+        '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-shortcut-row{display:contents}' +
+        // The bottom sheet is at most 60vh tall and holds the shortcut row under the tray. A long list yields
+        // first: it scrolls within 30vh, so the row stays inside the sheet's visible part.
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-list{max-height:min(320px,30vh)}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-actions{display:contents}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-send{flex:none;white-space:nowrap;order:2}' +

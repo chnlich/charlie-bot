@@ -351,6 +351,10 @@ pub const MODEL_FALLBACK_NOTICE: &str = "model_fallback_notice";
 pub const CONFIGURED_MODEL: &str = "configured_model";
 /// The models the backend served instead, in the same payload.
 pub const SERVED_MODELS: &str = "served_models";
+/// The reason the backend fell back, in the same payload; absent when the backend did not report one.
+pub const FALLBACK_NOTICE_REASON: &str = "reason";
+/// Whether the fallback is a subagent's, in the same payload; absent for the main conversation.
+pub const FALLBACK_NOTICE_SUBAGENT: &str = "subagent";
 pub const BACKEND_OVERLAY_INACTIVE: &str = "backend_overlay_inactive";
 pub const OVERLAY_REASON_UNREADABLE: &str = "unreadable";
 pub const BACKEND_OVERLAY_UNDECLARED: &str = "backend_overlay_undeclared";

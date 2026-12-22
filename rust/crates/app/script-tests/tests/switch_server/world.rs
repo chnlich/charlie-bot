@@ -200,6 +200,7 @@ impl World {
       .expect("the fake mountinfo");
 
     copy_repo_file("scripts/start-server.sh", &scripts.join("start-server.sh"));
+    copy_repo_file("scripts/server-log-retention.sh", &scripts.join("server-log-retention.sh"));
     copy_repo_file("scripts/log-writer.sh", &scripts.join("log-writer.sh"));
     copy_repo_file("scripts/switch-server.sh", &scripts.join("switch-server.sh"));
     fs::write(clone.join(".gitignore"), "*.log\n").expect("the ignored switch link");
@@ -208,6 +209,8 @@ impl World {
     // The switch's live capture stage runs beside it, and the stage calls the page capture beside itself.
     copy_repo_file("scripts/live-capture.sh", &scripts.join("live-capture.sh"));
     copy_repo_file("scripts/live-shot.mjs", &scripts.join("live-shot.mjs"));
+    // The switch's skill sync runs the clone's copy once a release stays serving.
+    copy_repo_file("scripts/sync-skills.sh", &scripts.join("sync-skills.sh"));
     // The page capture imports the request guard, the page facts and the input profile from the checkout's dev/improve,
     // one directory above its scripts.
     let improve = sandbox.dir("clone/dev/improve");
@@ -230,6 +233,7 @@ impl World {
     copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/readback.sh", &scripts.join("switch/readback.sh"));
+    copy_repo_file("scripts/switch/prior-check.sh", &scripts.join("switch/prior-check.sh"));
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/check-request.sh", &scripts.join("switch/check-request.sh"));
     copy_repo_file("scripts/switch/cleanup.sh", &scripts.join("switch/cleanup.sh"));
@@ -237,6 +241,7 @@ impl World {
       "scripts/switch/delegation-removal.sh",
       &scripts.join("switch/delegation-removal.sh"),
     );
+    copy_repo_file("scripts/switch/skill-sync.sh", &scripts.join("switch/skill-sync.sh"));
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the systemd directory");
@@ -357,6 +362,21 @@ impl World {
     fs::create_dir_all(&agents_slice).expect("the fake agents slice cgroup");
     fs::write(agents_slice.join("cgroup.controllers"), "cpu memory pids io\n")
       .expect("the fake controllers");
+    // The skill sync's Claude discovery probe: the stand-in writes the debug line the real claude prints, with the
+    // ancestor root's link count as the project count, so the probe's comparison passes. A test that needs the
+    // probe to fail stubs claude again.
+    sandbox.stub(
+      "claude",
+      r#"debug=
+while [ $# -gt 0 ]; do
+  if [ "$1" = --debug-file ]; then debug=$2; shift 2; else shift; fi
+done
+skills="${CHARLIEBOT_HOME:-}/.claude/skills"
+n=$(find "$skills" -mindepth 1 -maxdepth 1 -type l 2>/dev/null | wc -l)
+[ -z "$debug" ] || printf 'Loaded %s unique skills (project: %s)\n' "$n" "$n" >> "$debug"
+exit 0
+"#,
+    );
     let (reservation, port_listener) =
       port_reservation::reserve_port().expect("a reserved port for the fake release server");
     let port = port_listener.local_addr().expect("the fake release server's address").port();
@@ -733,6 +753,7 @@ record_session_reads() {
     mkdir -p "$GAP_DIR" && cp "$GAP_RECORD" "$GAP_DIR/metadata.json"
   fi
 }
+sync_skills() { :; }
 switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
 switch_forward
 "#;
@@ -840,6 +861,7 @@ wait_ready() { :; }
 serving() { :; }
 probe_turn() { :; }
 delegation_check() { $DELEGATION; }
+sync_skills() { :; }
 LIVE_STUB
 switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
 switch_forward
@@ -1346,6 +1368,24 @@ preflight
     self.write_prior_switch(&lines[..1], runs);
   }
 
+  /// The record of a prior switch that went live, failed its readback and rolled itself back in one log: the forward
+  /// switch's stop, the `readback` lines of the failed check, then the switch back's own stop of the new server at
+  /// `back_stop` and its restore. Check A reads the last stop — the back run's — as the prior switch's last server
+  /// stop. Its runs file lists `runs` as live.
+  pub fn seed_prior_switch_rolled_back(&self, back_stop: &str, readback: &[&str], runs: &[&str]) {
+    let mut lines = self.prior_switch_start_and_stop(PRIOR_SWITCH_STOP);
+    lines.extend(readback.iter().map(|line| format!("{PRIOR_SWITCH_READBACK} switch: {line}")));
+    lines.push(format!(
+      "{back_stop} switch: stopping the old server, pid 1 (rust {}): SIGTERM, 60s budget",
+      self.rust_sha
+    ));
+    lines.push(format!(
+      "{PRIOR_SWITCH_END} switch: switched back: rust {} serves port {}; clone at {}",
+      self.old_sha, self.port, self.old_sha
+    ));
+    self.write_prior_switch(&lines, runs);
+  }
+
   fn prior_switch_start_and_stop(&self, stop: &str) -> Vec<String> {
     vec![
       format!(
@@ -1679,6 +1719,68 @@ preflight
     self.record_outcome(run_id, "interrupted");
   }
 
+  /// The record of a run that a settlement closed at `ended_at`, as the runs a rolled-back switch left were: the stop
+  /// request and the interrupted outcome are in the session's events, exit 143, and the pid and start tick of the
+  /// process instance it recorded, which has ended by the time check A reads it.
+  pub fn seed_interrupted_run(&mut self, run_id: &str, ended_at: &str) {
+    let (pid, start) = self.ended_process();
+    self.write_interrupted_run(run_id, ended_at, Some((pid, start)));
+  }
+
+  /// The record of a run a settlement closed at `ended_at` whose recorded process still runs: the same facts as
+  /// `seed_interrupted_run`, but the process instance it names is alive.
+  pub fn seed_interrupted_run_with_live_process(&mut self, run_id: &str, ended_at: &str) {
+    let pid = self.spawn_live();
+    let start = pid_start(pid);
+    self.write_interrupted_run(run_id, ended_at, Some((pid, start)));
+  }
+
+  /// A `(pid, pid_start)` pair of a process that has ended: spawned for the record and killed and reaped at once, so
+  /// the pid's instance is gone when check A reads it.
+  fn ended_process(&mut self) -> (u32, String) {
+    let mut command = harness::command("sleep", &self.env);
+    command.arg("300").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = harness::spawn(&mut command);
+    let pid = child.id();
+    let start = pid_start(pid);
+    assert_eq!(
+      unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) },
+      0,
+      "kill the seeded process"
+    );
+    child.wait().expect("reap the seeded process");
+    (pid, start)
+  }
+
+  /// The record of a run settled interrupted at `ended_at`, naming the process instance `process` when given.
+  fn write_interrupted_run(&self, run_id: &str, ended_at: &str, process: Option<(u32, String)>) {
+    let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
+    fs::create_dir_all(&run_dir).expect("the run directory");
+    let mut record = json!({
+      "id": run_id,
+      "session_id": SESSION,
+      "kind": "work",
+      "backend": "claude-haiku",
+      "started_at": "2026-11-26T16:20:25.188443Z",
+      "ended_at": ended_at,
+      "exit_code": 143,
+    });
+    if let Some((pid, start)) = process {
+      record["pid"] = json!(pid);
+      record["pid_start"] = json!(start);
+    }
+    fs::write(run_dir.join("metadata.json"), record.to_string()).expect("the run record");
+    record_stop_request(&self.home, run_id);
+    self.record_outcome(run_id, "interrupted");
+  }
+
+  /// The record of a run whose metadata file is not JSON, so no helper can read the run's facts.
+  pub fn seed_unreadable_run(&self, run_id: &str) {
+    let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
+    fs::create_dir_all(&run_dir).expect("the run directory");
+    fs::write(run_dir.join("metadata.json"), "{ not json").expect("the run record");
+  }
+
   /// The record of a run that ended at `ended_at` with `exit_code`, with no outcome fact yet.
   fn write_ended_run(&self, run_id: &str, ended_at: &str, exit_code: i64) {
     let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
@@ -1755,6 +1857,11 @@ preflight
 
   /// The record of a run the server started as the retry of `failed_run`: it names the failed run and has started.
   pub fn seed_retry(&self, failed_run: &str, run_id: &str) {
+    self.seed_retry_started_at(failed_run, run_id, "2026-11-26T17:27:26.173585Z");
+  }
+
+  /// The record of a run the server started as the retry of `failed_run`, with `started_at` as its start stamp.
+  pub fn seed_retry_started_at(&self, failed_run: &str, run_id: &str, started_at: &str) {
     let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
     fs::create_dir_all(&run_dir).expect("the retry's run directory");
     let record = json!({
@@ -1763,7 +1870,7 @@ preflight
       "kind": "work",
       "retry_of_run_id": failed_run,
       "backend": "codex-gpt-luna",
-      "started_at": "2026-11-26T17:27:26.173585Z",
+      "started_at": started_at,
       "ended_at": null,
     });
     fs::write(run_dir.join("metadata.json"), record.to_string()).expect("the retry's run record");

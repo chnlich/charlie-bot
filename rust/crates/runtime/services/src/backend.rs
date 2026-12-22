@@ -10,12 +10,13 @@ pub use crate::hooks::{
   BackendReadingLimitsFn, BackendTraits, BackendTypeRegistration, CLAUDE_ACCOUNT_KWARG,
   CLAUDE_INSTRUCTIONS_FILE_NAME, ChildEnvFn, CompactionOutcome, CompactionRun, CompactionRunFn,
   ContextLimits, ContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, EmitFn, Env, ExitedProbe,
-  FinalStdoutOutcome, IMPROVE_TOKEN_MIN_SECONDS, IMPROVE_TOKEN_SHORT_EXIT, IdleArmContext,
-  IdleStartGate, Launch, LaunchArgs, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch,
-  LoginRecord, OptionModel, ReadingLimitsFn, ReattachHold, RecordAccountFn, RemoteLaunch,
-  ResumeStyle, RetryAfter, ReviewImageReads, RunningTurnsFn, RuntimeHooks, ServeProcessSpec,
-  ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult, SessionContextStateFn, Translate,
-  TransportKind, UsageResolver, UsageResolverConstructor, UsageResolverHost, WorkerIdleArmContext,
+  FallbackDetector, FinalStdoutOutcome, IMPROVE_TOKEN_MIN_SECONDS, IMPROVE_TOKEN_SHORT_EXIT,
+  IdleArmContext, IdleStartGate, Launch, LaunchArgs, LaunchContext, LaunchKind, LaunchRefused,
+  LaunchWatch, LoginRecord, OptionModel, ReadingLimitsFn, ReattachHold, RecordAccountFn,
+  RemoteLaunch, ResumeStyle, RetryAfter, ReviewImageReads, RunningTurnsFn, RuntimeHooks,
+  ServeProcessSpec, ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult,
+  SessionContextStateFn, Translate, TransportKind, UsageResolver, UsageResolverConstructor,
+  UsageResolverHost, WorkerIdleArmContext,
 };
 pub use crate::member_failure::MemberFailure;
 use crate::midturn_delivery::DeliveryState;

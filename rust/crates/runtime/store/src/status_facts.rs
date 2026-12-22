@@ -93,7 +93,7 @@ impl Store {
     archived: usize,
   ) -> StoreResult<Arc<NodeFacts>> {
     match (history, identity) {
-      (LiveHistory::Cached { generation, identity: list_identity, events }, _) if archived == 0 => {
+      (LiveHistory::Cached { generation, identity: list_identity, events, .. }, _) if archived == 0 => {
         let facts = self.node_facts_of(session_id, *generation, Arc::clone(list_identity), events, &mut || false)?;
         Ok(facts.expect("the no-stop fold completes"))
       }
@@ -169,7 +169,7 @@ impl Store {
     let complete = match (history, entry.key) {
       (LiveHistory::Cold(Some(cached)), NodeFactsKey::File(key)) => *cached == identity && key == identity,
       (
-        LiveHistory::Cached { generation, identity: list_identity, events },
+        LiveHistory::Cached { generation, identity: list_identity, events, .. },
         NodeFactsKey::Cached { generation: cached_generation, covered },
       ) => {
         *generation == cached_generation

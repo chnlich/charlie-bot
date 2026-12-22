@@ -48,6 +48,7 @@ use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::recovery::{self, PassCounters};
+use charliebot_tasks::session_turn::turn_text;
 use charliebot_tasks::test_support::{served_checkout, task_runtime_over};
 use process_guard::ProcessGroupGuard;
 use serde_json::{Map, Value, json};
@@ -243,6 +244,9 @@ impl AcpStack {
     let host = CliHost { path: format!("{}:/usr/bin:/bin", bin_dir.display()), home: home.path().to_path_buf() };
     TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
     register_test_antigravity(&mut registry)?;
+    let devin_host = TEST_HOST.with(|slot| slot.borrow().clone().expect("TEST_HOST set before register"));
+    charliebot_backends::drivers::devin::register_with_host(&mut registry, devin_host)?;
+    registry.add_page_package(charliebot_backends::drivers::devin::PACKAGE)?;
     registry.add_page_package(charliebot_backends::drivers::antigravity::PACKAGE)?;
     charliebot_web_reply::register(&mut registry)?;
     registry.add_page_package("features.web_reply")?;
@@ -1183,6 +1187,106 @@ async fn acp_crash_without_turn_ended_stays_a_failure() -> anyhow::Result<()> {
   let events = chat_events(&stack.features.store, session_id)?;
   let finished = events.iter().find(|e| e["type"] == event_types::RUN_FINISHED && e["run_id"] == run_id).unwrap();
   assert_eq!(finished["outcome"], "failed");
+  stack.queue.shutdown().await?;
+  Ok(())
+}
+
+/// Scripted `devin acp` server: it answers the handshake, then on the prompt streams a sentence in chunks and calls one
+/// `exec` command in its call-line form. It holds the turn open until `$GATE` exists, then streams more chunks and exits
+/// without answering the prompt.
+fn devin_unanswered_turn_script(state_dir: &Path) -> String {
+  let command = charliebot_agents::foreground::call_command("pytest -q");
+  r#"#!/bin/sh
+set -u
+STATE='STATE_DIR'
+update() {
+  printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"devin-sess","update":%s}}\n' "$1"
+}
+chunk() {
+  update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  case "$method" in
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    session/new)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"devin-sess"}}\n' "$id"
+      ;;
+    session/set_config_option)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    session/prompt)
+      chunk 'I will '
+      update '{"sessionUpdate":"usage_update","used":1,"size":2}'
+      chunk 'run the tests.'
+      update '{"sessionUpdate":"tool_call","toolCallId":"call-1","rawInput":{"command":"CALL_LINE"},"_meta":{"cognition.ai/inferenceToolName":"exec"}}'
+      while [ ! -e "$STATE/finish.gate" ]; do
+        sleep 0.02
+      done
+      chunk 'The agent stops '
+      chunk 'here.'
+      exit 1
+      ;;
+  esac
+done
+"#
+  .replace("STATE_DIR", &state_dir.display().to_string())
+  .replace("CALL_LINE", &command)
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_devin_turn_stores_the_sentence_and_the_command_while_unfinished() -> anyhow::Result<()> {
+  let home = Arc::new(tempfile::tempdir()?);
+  let state_dir = home.path().join("acp-state");
+  fs::create_dir_all(&state_dir)?;
+  let bin_dir = home.path().join("bin");
+  fs::create_dir_all(&bin_dir)?;
+  write_executable(&bin_dir.join("devin"), devin_unanswered_turn_script(&state_dir));
+  let calls = CallsConfig::from_iter([
+    (CallClass::NewSession, CallTarget::Backend("devin-test".to_string())),
+    (CallClass::Worker, CallTarget::Backend("devin-test".to_string())),
+  ]);
+  let option = BackendOption {
+    id: "devin-test".to_string(),
+    label: "Devin Test".to_string(),
+    model: "swe-test".to_string(),
+    prompt_overlay: None,
+    billing: None,
+    backend_type: "devin".to_string(),
+    type_fields: Mapping::new(),
+    visible: true,
+  };
+  let stack = AcpStack::assemble_with_backends(Arc::clone(&home), bin_dir, vec![option], calls, Vec::new()).await?;
+  let session_id = "devin-rows-mgr";
+  stack.create_session_with_backend(session_id, TaskProfile::Manager, None, "devin-test").await?;
+
+  let first = stack.send_user(session_id, "Run the tests").await?;
+  let run_id = first["decision"]["run_id"].as_str().context("the turn launched")?.to_string();
+  wait_until("the tool call is stored", || {
+    Ok(chat_events(&stack.features.store, session_id)?.iter().any(|event| event["type"] == "tool_use"))
+  })
+  .await
+  .with_context(|| dump_state(&stack.features.store, session_id, &run_id, &state_dir))?;
+  let record = turn_text(&chat_events(&stack.features.store, session_id)?);
+  assert!(record.contains("agent: I will run the tests.\n"), "{record}");
+  assert!(record.contains(r#"tool call exec: {"command": "pytest -q"}"#), "{record}");
+
+  fs::write(state_dir.join("finish.gate"), "")?;
+  wait_until("the run finished", || {
+    Ok(
+      chat_events(&stack.features.store, session_id)?
+        .iter()
+        .any(|event| event["type"] == event_types::RUN_FINISHED && event["run_id"] == run_id),
+    )
+  })
+  .await
+  .with_context(|| dump_state(&stack.features.store, session_id, &run_id, &state_dir))?;
+  let record = turn_text(&chat_events(&stack.features.store, session_id)?);
+  assert_eq!(record.matches("agent: The agent stops here.").count(), 1, "{record}");
   stack.queue.shutdown().await?;
   Ok(())
 }

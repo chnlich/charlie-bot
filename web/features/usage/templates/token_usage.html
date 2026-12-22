@@ -147,6 +147,9 @@
     /* A cell with no label reserves no gutter: an empty-state row's sentence and an expanded
        row's full-width detail cell use the whole phone width. */
     table.data.stack td:not([data-l])::before { content:none }
+    /* A total row holds empty cells for the columns that have no total. A stacked empty cell would show its
+       column label on a line of its own. */
+    table.data.stack td:empty { display:none }
     table.data.stack tr.mrow td.mdl { white-space:normal; padding:0 0 4px }
   }
 </style>
@@ -299,7 +302,7 @@
   <ul>
     <li><b>Sources:</b> the local-log sources ({{ ctx.usage_sources|join(', ') }}) feed a
       per-call ledger (<code>usage/ledger.sqlite3</code> under this profile&rsquo;s charliebot home): every
-      capture &mdash; a usage-ledger cron handler or the start of every storage-cool sweep &mdash;
+      capture &mdash; a usage-ledger cron handler or a <code>charliebot usage ledger capture</code> run &mdash;
       upserts one record per API call into it (deduped on the CLI&rsquo;s own message id), and this page
       reads its rows from that ledger alone, as of the last capture; loading the page captures nothing.
       No vendor usage API is called, and ledger rows are never deleted,

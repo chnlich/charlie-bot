@@ -1,5 +1,5 @@
 /* The talk tab's panel, scoped to #tab-talk so nothing here reaches the chat column, the header or the sidebar.
-   The layout follows the approved mock: the start screen pairs a large title with three setup cards that fill the
+   The layout follows the approved mock: the start screen pairs a large title with two setup cards that fill the
    space down to the action, and the driving view sets a large state line over a pending card and the talk log that
    share the row. Colors reuse the session shell's slate/blue palette. */
 
@@ -50,17 +50,6 @@
   line-height: 0.98;
   color: #f8fafc;
 }
-#tab-talk .talk-parked {
-  max-width: 760px;
-  margin: clamp(14px, 2vh, 22px) 0 0;
-  padding: 12px 15px;
-  border: 1px solid rgba(251, 191, 36, 0.34);
-  border-radius: 14px;
-  background: rgba(120, 53, 15, 0.24);
-  color: #fde68a;
-  font-size: clamp(14px, 1vw, 19px);
-  line-height: 1.4;
-}
 /* The mic mark is the mock's decorative tile: the voice icon scaled to the tile, hidden on phones. */
 #tab-talk .talk-mark {
   flex: 0 0 auto;
@@ -81,15 +70,15 @@
   color: #bfdbfe;
 }
 
-/* The three setup cards fill the space between the hero and the actions: one column of three rows on compact
-   windows, a row of three on wide ones. Each card's number, body and status share one grid track set. The chief
+/* The two setup cards fill the space between the hero and the actions: one column of two rows on compact
+   windows, a row of two on wide ones. Each card's number, body and status share one grid track set. The chief
    card's session name is the one line that can run long, so on compact windows it takes the larger row. */
 #tab-talk .talk-setup {
   flex: 1;
   min-height: 180px;
   display: grid;
   grid-template-columns: 1fr;
-  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1.3fr);
   gap: 10px;
 }
 #tab-talk .talk-card {
@@ -156,25 +145,8 @@
   border-color: rgba(248, 113, 113, 0.45);
   color: #fca5a5;
 }
-#tab-talk .talk-check {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  min-height: 30px;
-  font-size: 14px;
-  line-height: 1.35;
-  color: #e2e8f0;
-  cursor: pointer;
-}
-#tab-talk .talk-check input {
-  flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  margin: 2px 0 0;
-  accent-color: #2563eb;
-  cursor: pointer;
-}
-/* A session's name can run long; the header shows the whole name and the card scrolls inside its row. */
+/* A session's name runs at most two lines on the card, so a long name cannot push the card's heading
+   into its number badge; the header shows the whole name. */
 #tab-talk .talk-chief-name {
   margin: 2px 0 4px;
   font-size: 24px;
@@ -183,8 +155,11 @@
   letter-spacing: -0.02em;
   color: #f1f5f9;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
-#tab-talk .talk-chief-name.talk-chief-none { color: #94a3b8; font-weight: 500; }
 
 /* ---------- live (driving) view ---------- */
 
@@ -393,6 +368,28 @@
   padding: 10px 0 14px;
   border-top: 1px solid rgba(51, 65, 85, 0.68);
 }
+/* The parked line and the toggle share one wrapping row: beside the button the line costs the strip no
+   height, and where the row wraps it is one quiet line above the button. */
+#tab-talk .talk-actions-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(12px, 1.4vw, 24px);
+  width: 100%;
+}
+/* The parked line rides the action row while the talk runs, outside the live view's scroll, so it stays on
+   screen whatever the state line and the log do. It stays a quiet line: the strip's height is spoken for. */
+#tab-talk .talk-parked {
+  flex: 0 1 auto;
+  max-width: min(360px, 100%);
+  margin: 0;
+  padding: 2px 6px;
+  color: #fbbf24;
+  font-size: clamp(12px, 0.8vw, 14px);
+  line-height: 1.3;
+  text-align: center;
+}
 #tab-talk .talk-notice {
   width: min(560px, 100%);
   margin: 0;
@@ -432,11 +429,11 @@
 }
 #tab-talk .talk-retry:hover { background: #334155; }
 
-/* ---------- wide windows: three setup cards in a row, pending and log share the row ---------- */
+/* ---------- wide windows: two setup cards in a row, pending and log share the row ---------- */
 
 @media (min-width: 1100px) {
   #tab-talk .talk-setup {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: minmax(0, 1fr);
     gap: clamp(16px, 2vw, 26px);
   }
@@ -458,7 +455,6 @@
   #tab-talk .talk-card-status { align-self: flex-end; margin-top: clamp(14px, 2vh, 24px); }
   #tab-talk .talk-card-title { font-size: clamp(22px, 1.8vw, 36px); margin-bottom: 10px; }
   #tab-talk .talk-card-text { font-size: clamp(14px, 1vw, 17px); }
-  #tab-talk .talk-check { font-size: clamp(16px, 1.2vw, 22px); }
   #tab-talk .talk-chief-name {
     font-size: clamp(25px, 2vw, 42px);
     margin: 2px 0 12px;
@@ -496,23 +492,19 @@
   #tab-talk .talk-live { padding: 18px; gap: 14px; }
   #tab-talk .talk-hero { align-items: center; }
   #tab-talk .talk-title { font-size: clamp(38px, 6vw, 56px); }
-  #tab-talk .talk-parked { margin-top: 10px; padding: 10px 12px; font-size: 14px; }
   #tab-talk .talk-mark { width: 78px; height: 78px; border-radius: 22px; }
   #tab-talk .talk-state-zone { min-height: 108px; }
-  /* A long session name keeps two lines on a compact start card; the header shows the whole name. */
-  #tab-talk .talk-chief-name {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
   /* The state word leads the line ("Reading a reply from ..."), so a long session name is cut after two lines here. */
   #tab-talk .talk-state {
     font-size: clamp(38px, 6vw, 56px);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.15;  /* At 1 the clip cuts the last line's descenders. */
   }
+  /* The refused line is fixed text that needs three lines on a phone; it is shown in full. */
+  #tab-talk .talk-state[data-key="refused"] { -webkit-line-clamp: 3; }
   #tab-talk .talk-orb { width: 86px; height: 86px; }
   /* The utterance is never cut: the card keeps its content's height and the log below it takes the shortfall. */
   #tab-talk .talk-pending { padding: 20px; border-radius: 18px; min-height: min-content; }
@@ -531,13 +523,11 @@
   #tab-talk .talk-live { padding: 14px; gap: 12px; }
   #tab-talk .talk-hero { align-items: flex-start; }
   #tab-talk .talk-title { font-size: clamp(35px, 10vw, 43px); }
-  #tab-talk .talk-parked { font-size: 13px; line-height: 1.32; }
   #tab-talk .talk-mark { display: none; }
   #tab-talk .talk-setup { gap: 9px; }
   #tab-talk .talk-card { padding: 12px 14px; }
   #tab-talk .talk-card-title { font-size: 18px; }
-  #tab-talk .talk-card-text, #tab-talk .talk-check { font-size: 13px; }
-  #tab-talk .talk-check input { width: 22px; height: 22px; }
+  #tab-talk .talk-card-text { font-size: 13px; }
   #tab-talk .talk-card-status { font-size: 11px; padding: 4px 7px; }
   #tab-talk .talk-chief-name { font-size: 22px; }
   #tab-talk .talk-state-zone { min-height: 104px; }

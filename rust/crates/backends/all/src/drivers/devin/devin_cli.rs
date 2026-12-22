@@ -37,6 +37,7 @@ use tokio::io::AsyncWrite;
 use super::acp::{DevinDialect, DevinTranslate};
 use super::export;
 use super::options::login_env;
+use super::preamble;
 use crate::shared::cli_driver::CliDriver;
 
 /// The prompt file of a print-mode turn, in the run's log directory. Only a capture keeps it: an ACP turn's prompt is
@@ -106,7 +107,10 @@ impl DevinBackend {
     Ok(Self {
       devin_bin,
       model: model.to_string(),
-      instructions_content: launch.instructions_content.filter(|content| !content.is_empty()),
+      instructions_content: preamble::system_instructions(
+        launch.instructions_content,
+        launch.manager_turn,
+      ),
       resume_session_id,
       extra_flags: launch.extra_flags,
       user_config: user_devin_config_path(),

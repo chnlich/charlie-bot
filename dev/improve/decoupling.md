@@ -1,8 +1,8 @@
 # Improve direction: decoupling
 
 You run the decoupling direction of the improve loop.
-Follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
-That file carries the steps that every direction shares.
+In an improve round, follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
+That file carries the shared round contract.
 Your branch prefix is `improve/decoupling/`.
 
 ## Scope
@@ -43,10 +43,10 @@ An edit entry is a form or an API endpoint that writes a user setting.
 Two edit entries that write the same record are one store and raise no finding.
 For example, the session header title and the menu Rename both write the session record.
 
-The user's configuration owns each value that chooses what runs: a backend, pool or option id, a model id, an API base
-or gateway URL, a credential name, and the harness that a call runs on.
-CharlieBot's general keys for these choices sit under `backends` in `config.yaml`, and
-`configs/config.example.yaml` shows their form.
+The user's configuration owns each value that chooses what runs: a backend, pool or option id, a model id, an API
+base or gateway URL, a credential name, and the harness that a call runs on.
+CharlieBot's general keys for these choices sit under `backends` in `config.yaml`, and `configs/config.example.yaml`
+shows their form.
 Code reads each such value through its key, and a script reads it through `charliebot backend resolve`.
 These raise no finding:
 - a test
@@ -55,14 +55,10 @@ These raise no finding:
 - a code comment, which describes a choice and makes none
 - a backend crate's own harness binary, argv and usage kind, in that crate; another backend's name still raises one
 
-In a configuration-in-code finding, name the value and each code site that writes it, and the configuration key
-that owns it.
+In a configuration-in-code finding, name the value and each code site that writes it, and the configuration key that
+owns it.
 
-In a user-setting finding, name:
-
-- the setting
-- each store
-- each edit entry with its handler
+In a user-setting finding, name the setting, each store, and each edit entry with its handler.
 
 In a scattered-ownership finding, name the responsibility, each module that carries it, and the module that owns it.
 
@@ -82,7 +78,7 @@ For a user-setting finding, count its stores and edit entries (write sites) befo
 For a configuration-in-code finding, count the code sites that write the value before and after the change, and name
 the key that supplies it after.
 For a scattered-ownership finding, count the sites that carry the responsibility before and after the change.
-For a finding that gives a name one owner, the count is the spellings of the name before and after the change, and the
+For a finding that gives a name one owner, the count is the spellings of the name before and after the change; the
 Evidence also states that the owner rule passes with the name's new row and that the row's name appears in the pull
 request's diff.
 Write the counts in the pull request's `## Evidence` section.

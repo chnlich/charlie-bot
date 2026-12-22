@@ -619,7 +619,7 @@ impl Store {
       return Ok(None);
     }
     let (generation, list_identity, live) = match self.live_history(session_id)? {
-      LiveHistory::Cached { generation, identity, events } => (generation, identity, events),
+      LiveHistory::Cached { generation, identity, events, .. } => (generation, identity, events),
       LiveHistory::Cold(identity) => {
         let archived = self.read_archive_offset(session_id)?;
         if let Some(identity) = identity
@@ -778,7 +778,7 @@ impl Store {
   /// keeps no history; the cache stays cold.
   fn node_state_versioned(&self, session_id: &str) -> StoreResult<(u64, Arc<NodeState>)> {
     let (generation, list_identity, live) = match self.live_history(session_id)? {
-      LiveHistory::Cached { generation, identity, events } => (generation, identity, events),
+      LiveHistory::Cached { generation, identity, events, .. } => (generation, identity, events),
       LiveHistory::Cold(identity) => {
         let archived = self.read_archive_offset(session_id)?;
         // A session with no live log has nothing to scan: its history is the archives, which the whole-log load reads.
@@ -2844,7 +2844,7 @@ fn fold_task_facts_from(
       }
       ChatEventType::TaskClosed => {
         if let Some(request_id) = request_id {
-          facts.first_close_by_request.entry(request_id.to_string()).or_insert_with(|| Arc::clone(&events[index]));
+          facts.first_close_by_request.entry(request_id.to_string()).or_insert_with(|| events[index].clone());
         }
       }
       ChatEventType::DiscordReply => {}
@@ -2945,8 +2945,8 @@ fn fold_task_facts_from(
         unnamed.note("event type", name, event.get("id").and_then(CompactValue::as_str));
       }
     }
-    let repeated_id = event.get("id").and_then(CompactValue::as_str).is_some()
-      && !facts.events_by_id.insert(Arc::clone(&events[index]));
+    let repeated_id =
+      event.get("id").and_then(CompactValue::as_str).is_some() && !facts.events_by_id.insert(events[index].clone());
     if repeated_id && !replays_lifecycle_fact(&facts.events_by_id, event) {
       continue;
     }
@@ -3022,7 +3022,7 @@ fn fold_task_facts_from(
       ChatEventType::SessionAttached => {}
       ChatEventType::SessionRenamed => {}
       ChatEventType::TaskCloseRequested => {
-        facts.close_requests.push(Arc::clone(&events[index]));
+        facts.close_requests.push(events[index].clone());
       }
       ChatEventType::TaskClosed => {
         facts.task_state = event
@@ -3031,7 +3031,7 @@ fn fold_task_facts_from(
           .filter(|value| !value.is_empty())
           .unwrap_or("completed")
           .to_string();
-        facts.close_events.push(Arc::clone(&events[index]));
+        facts.close_events.push(events[index].clone());
         facts.boundary_index = Some(position);
         facts.boundary_open = false;
         facts.imported_pending_ids.clear();
@@ -3142,7 +3142,7 @@ fn fold_task_facts_from(
       && facts.boundary_open
       && (facts.boundary_index.is_none_or(|boundary| position > boundary) || imported)
     {
-      facts.input_candidates.push(Arc::clone(&events[index]));
+      facts.input_candidates.push(events[index].clone());
     }
   }
   facts.covered = offset + events.len();

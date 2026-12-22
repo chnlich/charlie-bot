@@ -298,11 +298,22 @@ pub(crate) const STAND_IN_TAG: u8 = b'S';
 /// The first byte of a stand-in line whose event has no string id.
 pub(crate) const TYPE_ONLY_TAG: u8 = b'T';
 
+/// The event's JSON for the checkpoint, without its `event_index` stamp. The stamp marks the event's place in the
+/// log's index space at read time; the checkpoint's own line order rebuilds that place, so persisting the stamp
+/// would only add a stale copy the next read could mistake for a fresh one.
+fn checkpoint_event_value(event: &SharedChatEvent) -> Value {
+  let mut value = event.to_value();
+  if let Value::Object(fields) = &mut value {
+    fields.remove(charliebot_core::event_types::EVENT_INDEX);
+  }
+  value
+}
+
 /// Append one kept event's line, without its newline.
 pub(crate) fn encode_event(event: &SharedChatEvent, line: &mut String) {
   let mut stand_in = String::new();
   if !encode_stand_in(event, &mut stand_in) {
-    stand_in.push_str(&text_repr::json_dumps(&event.to_value(), &CHECKPOINT_JSON));
+    stand_in.push_str(&text_repr::json_dumps(&checkpoint_event_value(event), &CHECKPOINT_JSON));
   }
   line.push_str(&stand_in);
 }
@@ -361,11 +372,9 @@ pub(crate) fn facts_to_value(facts: &TaskFacts, runs: &RunFacts, prompt_changes:
   let mut object = Map::new();
   object.insert("facts".to_string(), task_facts_value(facts));
   object.insert("runs".to_string(), run_facts_value(runs));
-  object.insert(
-    "prompt_subtree".to_string(),
-    prompt_changes.subtree.as_ref().map_or(Value::Null, |event| event.to_value()),
-  );
-  object.insert("prompt_node".to_string(), prompt_changes.node.as_ref().map_or(Value::Null, |event| event.to_value()));
+  object
+    .insert("prompt_subtree".to_string(), prompt_changes.subtree.as_ref().map_or(Value::Null, checkpoint_event_value));
+  object.insert("prompt_node".to_string(), prompt_changes.node.as_ref().map_or(Value::Null, checkpoint_event_value));
   text_repr::json_dumps(&Value::Object(object), &CHECKPOINT_JSON)
 }
 
@@ -381,7 +390,7 @@ fn task_facts_value(facts: &TaskFacts) -> Value {
   }
   let mut first_close_by_request = Map::new();
   for (request_id, event) in &facts.first_close_by_request {
-    first_close_by_request.insert(request_id.clone(), event.to_value());
+    first_close_by_request.insert(request_id.clone(), checkpoint_event_value(event));
   }
   let sorted = |set: &HashSet<String>| {
     let mut values: Vec<&String> = set.iter().collect();
@@ -477,7 +486,7 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
 }
 
 fn events_value(events: &[SharedChatEvent]) -> Value {
-  Value::Array(events.iter().map(|event| event.to_value()).collect())
+  Value::Array(events.iter().map(checkpoint_event_value).collect())
 }
 
 fn events_from_value(value: &Value) -> Option<Vec<SharedChatEvent>> {

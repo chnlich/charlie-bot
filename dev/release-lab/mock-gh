@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# The release lab's stand-in for gh: release.sh's CI preflight and artifact download answered from the lab's built
+# files, so a run measures the flow's own work. Every other invocation goes to the real gh named by RELEASE_LAB_REAL_GH.
+set -uo pipefail
+artifact=${RELEASE_LAB_ARTIFACT_DIR:-}
+run_id=${RELEASE_LAB_RUN_ID:-lab}
+real=${RELEASE_LAB_REAL_GH:-}
+passthrough() {
+  if [ -n "$real" ] && [ -x "$real" ]; then exec "$real" "$@"; fi
+  echo 'gh: the stand-in answers only the release flow CI preflight and download' >&2
+  exit 1
+}
+case "${1:-} ${2:-}" in
+  'auth status') exit 0 ;;
+  'repo view') printf 'release-lab/release-lab\n'; exit 0 ;;
+  'run list')
+    # The lab's build stands in for CI and has no Integration run, so the Integration query finds none. The ci.yml
+    # answer is the run list's --jq output in the shape the flow ref asks for.
+    case " $* " in
+      *" integration.yml "*) exit 0 ;;
+    esac
+    case " $* " in
+      *" databaseId,event,headSha,status,conclusion "*) printf '%s\tcompleted\tsuccess\n' "$run_id" ;;
+      *) printf '%s\n' "$run_id" ;;
+    esac
+    exit 0 ;;
+  'run view')
+    if [ "${3:-}" = "$run_id" ]; then printf 'true\n'; else passthrough "$@"; fi
+    ;;
+  'api --paginate')
+    endpoint=
+    for arg in "$@"; do
+      case $arg in repos/*) endpoint=$arg; break ;; esac
+    done
+    case $endpoint in
+      repos/*/commits/*/check-runs*)
+        awk '
+          /^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
+          NF == 1 && $1 != "release-only" { print $1; next }
+          NF == 2 && $1 != "release-only" && $2 == "release-only" { print $1 }
+        ' dev/required-checks.txt 2>/dev/null | while IFS= read -r name; do
+          printf '%s\tcompleted\tsuccess\tlab\t1\n' "$name"
+        done
+        exit 0 ;;
+      repos/*/actions/runs\?*)
+        printf '1\tpush\tcompleted\tsuccess\n'; exit 0 ;;
+    esac
+    passthrough "$@" ;;
+  'run download')
+    if [ -z "$artifact" ]; then echo 'gh: RELEASE_LAB_ARTIFACT_DIR is unset' >&2; exit 1; fi
+    shift 2
+    dir='' name=''
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --dir) dir=${2:-}; shift 2 ;;
+        --name) name=${2:-}; shift 2 ;;
+        --repo) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [ -z "$dir" ] || [ -z "$name" ]; then echo 'gh: run download needs --name and --dir' >&2; exit 1; fi
+    if [ "${name#charliebot-server-}" != "${RELEASE_LAB_ARTIFACT_COMMIT:-}" ]; then
+      echo "gh: $name is not this lab build's artifact" >&2
+      exit 1
+    fi
+    mkdir -p "$dir" || exit 1
+    cp "$artifact/charliebot" "$artifact/charliebot-server" "$artifact/release.log" "$artifact/sha256sums.txt" "$dir/" \
+      || exit 1
+    ;;
+  *) passthrough "$@" ;;
+esac

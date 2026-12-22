@@ -5,6 +5,9 @@
     SCROLL_QUIET_MS, VIEW_FOR_YOU, WINDOW_MARGIN_SCREENS, MAX_WINDOW_TURNS, registered, activeEngines,
     TurnEngine
   } = Chat.turnEngineParts;
+  // The gap the open's scroll-to-divider leaves above the marker: the list's
+  // own top padding's worth, so the line does not touch the clip edge.
+  const NEW_SINCE_TOP_MARGIN_PX = 12;
   // True when the node sits under the container, directly or through a holder that the container holds.
   function isUnder(node, container) {
     for (let n = node; n; n = n.parentNode) {
@@ -388,6 +391,8 @@
         const settled = this.captureReadingAnchor();
         if (settled) this.readingAnchor = settled;
       }
+      this.syncNewSinceEverything();
+      if (this.newSinceScrollArmed) this.applyNewSinceScroll();
       this.runProjectionCheck();
     },
     // Hands the container to the page's check (registerProjectionCheck) once a
@@ -419,6 +424,9 @@
     },
     handleScroll() {
       if (this.container.scrollTop === this.lastProgrammaticScrollTop) return;
+      // A genuine scroll is the reader taking over: the open's scroll-to-
+      // divider never fights it again.
+      this.newSinceScrollArmed = false;
       this.lastScrollTs = performance.now();
       this.lastProgrammaticScrollTop = null;
       const top = this.container.scrollTop;
@@ -493,8 +501,56 @@
       this.forYouHead = (options.forYouHead || []).map((msg) => this.makeEntry(msg));
       this.onForYouFirstRow = options.onForYouFirstRow || null;
       this.buildWindowNow = options.useSyncFirstWindow === true;
+      // The marker's inputs: the open's recorded state wins; mount options are
+      // the harness's way to set them without a session open.
+      const newSince = registered.newSince ? registered.newSince.stateFor(this.sessionId) : null;
+      this.newSinceSeq = newSince ? newSince.lastSeenSeq : (options.newSinceSeq ?? null);
+      this.newSinceCount = newSince ? (newSince.seenCount ?? null) : (options.newSinceCount ?? null);
+      this.newSinceOpenEnd = newSince ? (newSince.openEnd ?? null) : (options.newSinceOpenEnd ?? null);
+      this.hasMoreOlder = newSince ? newSince.hasMoreOlder === true : options.hasMoreOlder === true;
       this.attach(options);
       this.buildWindowNow = false;
+      // The scroll holds until the reader moves: projections keep re-applying
+      // it while the window's estimated heights refine into measured ones.
+      this.newSinceScrollArmed = options.scrollToNewSince !== false
+        && this.pinnedIntent === true
+        && Boolean(this.newSinceDivider && this.newSinceDivider.parentNode);
+      this.scrollToNewSinceDivider(options);
+    },
+    // The open's one scroll decision for the marker. A pinned mount whose new
+    // content outgrows the viewport brings the divider to the top edge; content
+    // that fits keeps the bottom pin, where the divider is already in view.
+    // Anchored mounts keep their anchor — the marker still draws, the reader's
+    // place wins. The scroll itself drops the pin intent: the reader now sits
+    // at the marker reading down, not at the live bottom, so the next
+    // projection must not snap them back. The armed flag re-runs the check on
+    // each projection until a genuine scroll disarms it.
+    scrollToNewSinceDivider(options) {
+      if (options.scrollToNewSince === false || this.pinnedIntent !== true) return;
+      this.applyNewSinceScroll();
+    },
+    // Puts the divider NEW_SINCE_TOP_MARGIN_PX under the viewport's top edge
+    // when the content below it outgrows the viewport; a fitting list keeps
+    // the bottom pin and disarms. Answers whether the scroll armed state
+    // still has work: false once the list fits or no divider is placed.
+    applyNewSinceScroll() {
+      const node = this.newSinceDivider;
+      if (!node || !node.parentNode || this.container.clientHeight === 0) {
+        this.newSinceScrollArmed = false;
+        return false;
+      }
+      const cRect = this.container.getBoundingClientRect();
+      const nRect = node.getBoundingClientRect();
+      const docTop = this.container.scrollTop + (nRect.top - cRect.top);
+      const below = this.container.scrollHeight - docTop;
+      if (below <= this.container.clientHeight) {
+        this.newSinceScrollArmed = false;
+        return false;
+      }
+      this.writeScrollTop(Math.max(0, docTop - NEW_SINCE_TOP_MARGIN_PX));
+      this.pinnedIntent = false;
+      if (typeof showScrollToBottom === 'function') showScrollToBottom();
+      return true;
     },
     // Projects the store into the container under the current view. Mount and
     // a view switch both land here: the store, the registry and the reader's
@@ -611,6 +667,10 @@
       this.registry.clear();
       this.everythingPlace = null;
       this.forYouPlace = null;
+      this.newSinceDivider = null;
+      this.newSinceMark = null;
+      this.newSinceSpecKey = null;
+      this.newSinceScrollArmed = false;
       this.measuredFolded.clear();
       this.measuredOpen.clear();
       this.measuredFlat = new WeakMap();

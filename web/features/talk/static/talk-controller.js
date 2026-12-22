@@ -513,26 +513,14 @@ function createTalkController(deps) {
     }
   }
 
-  // Starts listening for the chief `chiefId`. A stored message that the server has not taken is put to the person
-  // first: the next yes sends it, under its own request id.
-  async function startListening(chiefId) {
-    if (!chiefId) throw new Error('no chief session is chosen');
-    chief = chiefId;
-    mode = 'listening';
-    startedAtMs = deps.wallNow();
-    deps.wakeLock.acquire();
-    try {
-      await deps.mic.start(onMicChunk);
-    } catch (error) {
-      mode = 'idle';
-      deps.wakeLock.release();
-      reportError(error);
-      notify('micFailed', {reason: error.message}, 'notice');
-      showState('offline', {reason: text.reason.unknown});
-      return false;
-    }
+  // The baselines of the sessions open at the start, read beside it rather than inside it: the first poll, due at
+  // once, walks the same tree for every session not yet named, so the start waits on neither. A reply that arrives
+  // in between is still new, anchored at startedAtMs.
+  async function warmBaselines() {
+    if (polling) return;
     const rows = await talkOpenSessions(deps.fetchFn);
     for (const row of rows) {
+      if (names.has(row.id)) continue;
       try {
         // A reply that arrives while the baselines are read is new, as it is for a session first seen later.
         const baseline = await talkBaselineAt(deps.fetchFn, row.id, startedAtMs);
@@ -543,9 +531,40 @@ function createTalkController(deps) {
         failSession(row.id, row.name, error);
       }
     }
+  }
+
+  // Starts listening for the chief `chiefId`. A stored message that the server has not taken is put to the person
+  // first: the next yes sends it, under its own request id. Resolves true once listening, false when the microphone
+  // refused or is blocked (its notice names the cause and the fix), and null when a pause or an end superseded the
+  // wait: the microphone that opened late is closed again and the state the pause or end left stands.
+  async function startListening(chiefId) {
+    if (!chiefId) throw new Error('no chief session is chosen');
+    chief = chiefId;
+    mode = 'listening';
+    startedAtMs = deps.wallNow();
+    deps.wakeLock.acquire();
+    // The microphone's answer can wait on the browser's permission prompt: the screen says the start is under way.
+    showState('starting');
+    try {
+      await deps.mic.start(onMicChunk);
+    } catch (error) {
+      reportError(error);
+      if (mode !== 'listening') return null;
+      mode = 'idle';
+      deps.wakeLock.release();
+      const key = error && error.name === 'NotAllowedError' ? 'micBlocked' : 'micFailed';
+      notify(key, {reason: error.message}, 'notice');
+      showState('offline', {reason: text.reason.unknown});
+      return false;
+    }
+    if (mode !== 'listening') {
+      deps.mic.stop();
+      return null;
+    }
     nextPollAt = 0;
     showState('listening');
     openFor(null);
+    warmBaselines().catch(reportError);
     return true;
   }
 
@@ -583,11 +602,17 @@ function createTalkController(deps) {
       try {
         await deps.mic.start(onMicChunk);
       } catch (error) {
+        reportError(error);
+        // A pause or an end during the wait owns the state now; only a failure of a live resume reports.
+        if (mode !== 'listening') return;
         mode = 'paused';
         deps.wakeLock.release();
-        reportError(error);
         notify('micFailed', {reason: error.message}, 'notice');
         showState('offline', {reason: text.reason.unknown});
+        return;
+      }
+      if (mode !== 'listening') {
+        deps.mic.stop();
         return;
       }
       showState('listening');

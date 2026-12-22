@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::cold_read_format::ITEM_JSON;
 use crate::cold_read_lines::join_lines;
+use crate::cold_read_links::Links;
 pub use crate::cold_read_probe::{COLD_READ_TOTAL_TIMEOUT, LightProbe, PROBE_TIMEOUT, run_probe, run_probe_within};
 use crate::cold_read_reread;
 use crate::cold_read_trim::sanitize_page_source;
@@ -370,7 +371,8 @@ pub fn probe_input(
   ))
 }
 
-/// The ask probe's whole input: the item JSON, the host-served page text as `sanitize_page_source` prepares it and its
+/// The ask probe's whole input: the item JSON with its link addresses hidden (`cold_read_links`), the LINK TARGETS block
+/// when it has a link, the host-served page text as `sanitize_page_source` prepares it and its
 /// VISIBLE TEXT block when there is a page, the READER VOCABULARY block (`reader_vocabulary`), the SHORTHAND RULE block
 /// (`cold_read_shorthand`), the ACTION BOUNDARIES block (`cold_read_boundaries`), then the questions (`ask_probe_input`),
 /// joined by blank lines.
@@ -382,7 +384,9 @@ pub fn ask_probe_input(
   boundaries: &str,
   questions: &str,
 ) -> anyhow::Result<String> {
-  let mut pieces = vec![text_repr::json_dumps(item, &ITEM_JSON)];
+  let mut links = Links::default();
+  let mut pieces = vec![text_repr::json_dumps(&links.hide_item(item)?, &ITEM_JSON)];
+  pieces.extend(links.block());
   if let Some(page) = linked_page {
     let source = sanitize_page_source(page);
     pieces.push(source.to_string());
@@ -395,10 +399,15 @@ pub fn ask_probe_input(
   Ok(pieces.join("\n\n"))
 }
 
-/// The whole input for a cold read of plain text: the text, the READER VOCABULARY block (`reader_vocabulary`), the SHORTHAND
+/// The whole input for a cold read of plain text: the text with its link addresses hidden (`cold_read_links`), the LINK
+/// TARGETS block when it has a link, the READER VOCABULARY block (`reader_vocabulary`), the SHORTHAND
 /// RULE block (`cold_read_shorthand`), then the questions. The Now line reads through it.
-pub fn text_probe_input(text: &str, vocabulary: &str, rule: &str, questions: &str) -> String {
-  format!("{text}\n\n{vocabulary}\n\n{rule}\n\n{questions}")
+pub fn text_probe_input(text: &str, vocabulary: &str, rule: &str, questions: &str) -> anyhow::Result<String> {
+  let mut links = Links::default();
+  let mut blocks = vec![links.hide(text)?];
+  blocks.extend(links.block());
+  blocks.extend([vocabulary, rule, questions].map(str::to_string));
+  Ok(blocks.join("\n\n"))
 }
 
 /// The header of the TURN RECORD block of a web reply's probe input: the turn's events, one line each.
@@ -442,7 +451,8 @@ pub struct ReplyTurn<'a> {
   pub unread_sources: &'a [String],
 }
 
-/// The whole input for a cold read of a web reply: the reply text, the READER VOCABULARY block, the SHORTHAND RULE block,
+/// The whole input for a cold read of a web reply: the reply text with its link addresses hidden (`cold_read_links`), the
+/// LINK TARGETS block when it has a link, the READER VOCABULARY block, the SHORTHAND RULE block,
 /// the ACTION BOUNDARIES block, the TURN RECORD block, the RECENT WEB REPLIES and CURRENT NOW blocks when the turn has
 /// them, the USER MESSAGE and SESSION GOAL blocks when given, the RELEVANT UNREAD SOURCES block when the turn has any,
 /// then the questions.
@@ -453,14 +463,16 @@ pub fn reply_probe_input(
   boundaries: &str,
   turn: ReplyTurn,
   questions: &str,
-) -> String {
-  let mut blocks = vec![
-    text.to_string(),
+) -> anyhow::Result<String> {
+  let mut links = Links::default();
+  let mut blocks = vec![links.hide(text)?];
+  blocks.extend(links.block());
+  blocks.extend([
     vocabulary_block.to_string(),
     rule.to_string(),
     boundaries.to_string(),
     format!("{TURN_RECORD_HEADER}\n{}", turn.turn_text),
-  ];
+  ]);
   if !turn.recent_replies.is_empty() {
     let lines: Vec<String> =
       turn.recent_replies.iter().enumerate().map(|(index, reply)| format!("{}. {reply}", index + 1)).collect();
@@ -474,7 +486,7 @@ pub fn reply_probe_input(
     blocks.push(format!("{UNREAD_SOURCES_HEADER}\n{}", lines.join("\n")));
   }
   blocks.push(questions.to_string());
-  blocks.join("\n\n")
+  Ok(blocks.join("\n\n"))
 }
 
 /// The numbers of the questions a reply probe asks, in order: questions (1) to (10), question (11) when `asks_answer`
@@ -874,7 +886,8 @@ mod tests {
       unread_sources: &[],
     };
     let input =
-      reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "ACTION BOUNDARIES", turn, "questions");
+      reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "ACTION BOUNDARIES", turn, "questions")
+        .unwrap();
     assert_eq!(
       input,
       "reply text\n\nREADER VOCABULARY\n\nSHORTHAND RULE\n\nACTION BOUNDARIES\n\nTURN RECORD\n[t] agent: done\n\nUSER MESSAGE\nWhy is A slow?\n\nSESSION GOAL\nMake A fast\n\nquestions"
@@ -901,7 +914,7 @@ mod tests {
       goal: None,
       unread_sources: &[],
     };
-    let input = reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
+    let input = reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", turn, "questions").unwrap();
     assert_eq!(
       input,
       "reply text\n\nVOCAB\n\nRULE\n\nBOUNDARIES\n\nTURN RECORD\nturn\n\nRECENT WEB REPLIES\n1. first reply\n2. second reply\n\nCURRENT NOW\nWaiting on the build.\n\nUSER MESSAGE\nWhy?\n\nquestions"
@@ -914,7 +927,7 @@ mod tests {
       goal: None,
       unread_sources: &[],
     };
-    let bare = reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", bare_turn, "questions");
+    let bare = reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", bare_turn, "questions").unwrap();
     assert!(!bare.contains(RECENT_WEB_REPLIES_HEADER) && !bare.contains(CURRENT_NOW_HEADER), "{bare}");
   }
 
@@ -930,7 +943,8 @@ mod tests {
     };
     let questions =
       reply_probe_questions("(1) first\n(10) last", "(11) What does the result answer?", "(12) Undo?", false);
-    let input = reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "BOUNDARIES", turn, &questions);
+    let input =
+      reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "BOUNDARIES", turn, &questions).unwrap();
     assert!(input.ends_with("\n\n(1) first\n(10) last\n(12) Undo?"), "{input}");
     assert!(!input.contains("(11)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
     assert_eq!(reply_probe_numbers(false), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]);

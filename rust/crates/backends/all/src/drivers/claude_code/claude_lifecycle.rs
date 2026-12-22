@@ -14,8 +14,8 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::backend::{
   BackendLifecycle, CLAUDE_ACCOUNT_FIELD, CLAUDE_ACCOUNT_KWARG, CLAUDE_SESSION_ID_FIELD,
-  EXTRA_FLAGS_BACKEND_KWARG, IdleArmContext, Launch, LaunchContext, LaunchKind, LaunchRefused,
-  LaunchWatch, MemberFailure, ReattachHold, WorkerIdleArmContext,
+  EXTRA_FLAGS_BACKEND_KWARG, FallbackDetector, IdleArmContext, Launch, LaunchContext, LaunchKind,
+  LaunchRefused, LaunchWatch, MemberFailure, ReattachHold, WorkerIdleArmContext,
 };
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata, UtcDateTime};
 use charliebot_store::run_records::RunKind;
@@ -31,8 +31,8 @@ use super::claude_relay::RelayWatch;
 use super::token_renewal;
 use super::{
   EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata,
-  claude_pinned, claude_relay, login_dirs, master_cc_relay, midturn_delivery,
-  out_of_family_served_models,
+  claude_pinned, claude_relay, fallback_notice::ClaudeFallbackDetector, login_dirs,
+  master_cc_relay, midturn_delivery,
 };
 
 pub struct ClaudeCliLifecycle;
@@ -137,21 +137,9 @@ impl BackendLifecycle for ClaudeCliLifecycle {
     midturn_delivery::launch_kwargs(meta, run_kind, run_id)
   }
 
-  fn round_notices(&self, option: &BackendOption, events: &[Value]) -> Vec<Value> {
-    let served_models = out_of_family_served_models(events, &option.model);
-    if served_models.is_empty() {
-      return Vec::new();
-    }
-    vec![json!({
-      "type": event_types::MODEL_FALLBACK_NOTICE,
-      "backend": option.id,
-      event_types::CONFIGURED_MODEL: option.model,
-      event_types::SERVED_MODELS: served_models,
-    })]
-  }
-
-  fn has_round_notices(&self) -> bool {
-    true
+  fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
+    ClaudeFallbackDetector::new(option)
+      .map(|detector| Box::new(detector) as Box<dyn FallbackDetector>)
   }
 
   fn disarm_idle_compaction(&self, session_id: &str) {
@@ -662,12 +650,8 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
     })
   }
 
-  fn round_notices(&self, option: &BackendOption, events: &[Value]) -> Vec<Value> {
-    self.no_pool.round_notices(option, events)
-  }
-
-  fn has_round_notices(&self) -> bool {
-    true
+  fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
+    self.no_pool.fallback_detector(option)
   }
 
   fn account_source(&self) -> &'static str {

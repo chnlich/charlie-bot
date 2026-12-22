@@ -4,8 +4,8 @@
 //! the bootstrap carries, so a row shows on first paint and on a live update by one definition.
 
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, EVENT_INDEX, NUDGE_OF, RUN_END, SEPARATOR_ROLE, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER,
-  WEB_REPLY, WEB_REPLY_NOTICE,
+  AGENT_MESSAGE, EVENT_INDEX, MODEL_FALLBACK_NOTICE, NUDGE_OF, RUN_END, SEPARATOR_ROLE, THREAD_PLATFORM_KEYS,
+  THREAD_REPLY_ROLE, USER, WEB_REPLY, WEB_REPLY_NOTICE,
 };
 use serde_json::{Value, json};
 
@@ -17,9 +17,10 @@ use crate::{Store, StoreResult, run_logs};
 pub const REPLY_ROLES: [&str; 3] = [USER, WEB_REPLY, WEB_REPLY_NOTICE];
 /// The role of the draft card, which the page shows from the pending draft and no event carries.
 pub const DRAFT_ROLE: &str = "draft";
-/// The roles the page's For-you layer shows: the reply layer, the thread replies, the draft card and the
-/// listener events.
-pub const FOR_YOU_ROLES: [&str; 6] = [USER, WEB_REPLY, WEB_REPLY_NOTICE, THREAD_REPLY_ROLE, DRAFT_ROLE, LISTENER_ROLE];
+/// The roles the page's For-you layer shows: the reply layer, the thread replies, the draft card, the
+/// listener events and the model fallback notice.
+pub const FOR_YOU_ROLES: [&str; 7] =
+  [USER, WEB_REPLY, WEB_REPLY_NOTICE, THREAD_REPLY_ROLE, DRAFT_ROLE, LISTENER_ROLE, MODEL_FALLBACK_NOTICE];
 /// The role of a system line: an error row, or a legacy thread reply line.
 pub const SYSTEM_ROLE: &str = "system";
 /// The text an error row starts with. The aggregator's ASSISTANT_ERROR, ERROR and RUN_ERROR arms write it.
@@ -74,12 +75,13 @@ pub fn is_thread_row(message: &Value) -> bool {
   message["role"].as_str() == Some(THREAD_REPLY_ROLE) || is_legacy_thread_reply(message) || is_summon_row(message)
 }
 
-/// Whether a message is a For-you row: a reply-layer row, a thread row or an error row.
+/// Whether a message is a For-you row: a reply-layer row, a thread row, an error row or a model fallback notice.
 pub fn is_for_you_row(message: &Value) -> bool {
   is_reply_row(message)
     || is_thread_row(message)
     || is_error_row(message)
     || message["role"].as_str() == Some(LISTENER_ROLE)
+    || message["role"].as_str() == Some(MODEL_FALLBACK_NOTICE)
 }
 
 /// The label a platform key takes in a legacy line: its key with a capital first letter (`slack` reads `Slack`).
@@ -153,7 +155,7 @@ impl Store {
         .min(FOR_YOU_SCAN_MAX_READ_LINES - read)
         .min(end);
       let start = end - lines;
-      let (events, _) = self.load_chat_events_range(session_id, start, end)?;
+      let (events, _) = self.load_chat_events_range_indexed(session_id, start, end)?;
       let progress = events.iter().filter(|event| run_logs::is_thinking_tokens_event(*event)).count();
       rendered += lines - progress;
       read += lines;

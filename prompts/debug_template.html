@@ -69,9 +69,6 @@
   .revbadge{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.4px;background:rgba(210,153,34,.18);color:#7a5a00;border:1px solid #e0c97f;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:middle}
   .revnote{background:rgba(210,153,34,.07);border-left:3px solid var(--amb);border-radius:0 6px 6px 0;padding:6px 11px;margin:8px 0;font-size:12px;color:#7a5a00}
   .req{display:inline-block;background:rgba(17,99,192,.08);border:1px solid #b6d3f2;border-radius:5px;padding:1px 7px;font-weight:600;font-size:12px;color:var(--acc);white-space:nowrap}
-  .tag{display:inline-block;font-size:11px;font-weight:700;border-radius:5px;padding:1px 7px;margin-right:6px;vertical-align:baseline}
-  .tag.fact{background:rgba(24,127,55,.10);color:var(--grn);border:1px solid #b7dcc2}
-  .tag.hyp{background:rgba(154,103,0,.10);color:var(--amb);border:1px solid #e6d09b}
   @media(max-width:760px){body{padding:18px}}
   .demo{margin:5px 0 2px;padding:6px 10px;border:1px dashed var(--bd);border-radius:6px;background:#fafbfc;font-size:12px;color:var(--tx)}
   .demo .who{font-weight:600}
@@ -80,13 +77,19 @@
   .demo .st.amb{background:var(--amb)}
   .demo .st.red{background:var(--red)}
   blockquote.asked{margin:6px 0;padding:6px 10px;border-left:3px solid var(--acc);background:rgba(17,99,192,.07)}
+  .lb{display:inline-block;font-size:12px;font-weight:650;border-radius:5px;padding:0 6px;margin:0 2px 0 4px;vertical-align:1px;line-height:1.6;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
+  .lb.fact{background:#eef8f1;border:1px solid #b7dcc2;color:#17602d}
+  a.lb.fact:hover{text-decoration:underline}
+  .lb.inf{background:#f1ecfb;border:1px solid #d7c9f2;color:#5a32a8}
+  .lb.guess{background:#fbf8ef;border:1px solid #ead9a6;color:#7a5600}
+  .lb.unk{background:#f4f6f9;border:1px solid #c3ccd6;color:#3d4753}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>Why the review wall kept showing stale frames: the render cache stamped copies four minutes ahead</h1>
-    <p class="sub">Cause confirmed by replay: re-exports made within about four minutes of a sync never reached the review wall, because the render node stamped cached copies with its own clock, which ran four minutes fast, and the fetcher then judged every later re-export as not newer than the cache. Why the clock ran fast (the clock-sync service stopped after Sunday's re-image) stays a moderate-confidence hypothesis. Example debug body with invented data.</p>
+    <p class="sub">Re-exports made within about four minutes of a sync never reached the review wall, because the render node stamped cached copies with its own clock, which ran four minutes fast, and the fetcher then judged every later re-export as not newer than the cache.<span class="lb fact dl-local">Fact · fetch.log and replay_041.log</span> Why the clock ran fast (the clock-sync service stopped after Sunday's re-image) stays a moderate-confidence hypothesis.<span class="lb inf">Inference · basis: the clock-sync service reads disabled; deciding check: compare Sunday's image manifest with the previous one</span> Example debug body with invented data.<span class="lb fact dl-local">Fact · this template's example</span></p>
     <div class="meta">
       <span class="mtag">system · fictional review wall (template example)</span>
       <span class="mtag">window · fictional, Sunday 18:00 to Tuesday 09:47</span>
@@ -96,51 +99,57 @@
 
   <main>
 <!--
-      USAGE — build each debug page as artifacts/debug_<topic-slug>_v<n>.html in the session dir.
-      Reuse this file's <head> and <style> verbatim; replace the <main> content following the
-      grammar below.
+      USAGE — read on from <body> for the grammar and a filled example. Write the page's body
+      content as a fragment and build the page with `charliebot artifact wrap <fragment>
+      --genre debug --output <path>`; wrap supplies this file's head and style. The genre and
+      file name follow Artifact Genres (prompts/manager_workflows.md).
 
-      Page height and folding follow skills/file-server/SKILL.md (Page Opening, Height and Folding).
-      Opening: main starts with the requester's words and their restatement, as Page Opening, Height and Folding in that skill states.
+      The page lets the reader see what happened, why, and what it means, in five numbered
+      sections in this fixed order:
+      1 "What did they hit?" — the phenomenon in the reader's words, one checkable observation.
+      2 "How does this normally work?" — the core mechanism and one diagram; a spatial diagram
+        for spatial claims.
+      3 "Why did it happen?" — the causal chain end to end, one hand-checkable worked example.
+      4 "Evidence and boundaries" — the evidence for the causal claim and what stays open.
+      5 "What does it mean for us, and what happens next?" — impact and decisions as forks; when
+        the investigation stops at an open cause, the section states how the line continues it and
+        names the registered trigger or alert the line waits on.
 
-      Shared blocks: reuse plan_template.html's block kit where useful.
+      Opening: main starts with the requester's words and their restatement; the header's p.sub
+      carries the bottom line — the causal conclusion and its epistemic state in one or two
+      sentences — so the reader can stop after the header.
 
-      The header's p.sub carries the bottom line (the causal conclusion plus
-      its epistemic state, in one or two sentences), so the reader can stop after the header. Then
-      come five sections in a fixed order and numbering.
+      Labels follow the file-server skill's HTML Artifacts rule (skills/file-server/SKILL.md); a
+      block that states no claim, such as a restatement or a source line, carries `data-nolabel`,
+      and headings, the requester's quoted words, a fork's question, options, recommendation and
+      resolved answer carry no label. A Chinese page writes 事实 · 来源, 推断 · 依据：..., 猜测 ·
+      ... and 没有核对. State the headline's epistemic state; each open cause names its
+      confidence and the deciding observation inside its inference label. Keep raw logs out of
+      the main reading path. When one program that reads a resource stalls, the evidence also
+      covers the other programs that read that resource on the same host in the same window, and
+      the same program on peer hosts, because programs that stall together put the cause in
+      their shared layer. A one-off judgment about an object takes its base rate from that
+      object's own history, including logs from before it joined, and from its peer batch.
 
-      1 "What did they hit?": the phenomenon in the reader's words, one checkable observation.
-      2 "How does this normally work?": the core mechanism and one diagram; use a spatial diagram for spatial claims.
-      3 "Why did it happen?": causal chain end to end, one hand-checkable worked example.
-      4 "Evidence and boundaries": separate confirmed facts from open hypotheses, with span.tag.fact and
-         span.tag.hyp, and state the headline's epistemic state. Each fact is anchored to a source in its own
-         block; each open cause carries span.tag.hyp, names its confidence, and names the observation that
-         would decide it. Link every source inline and keep raw logs out of the main reading path. When one
-         program that reads a resource stalls, the evidence also covers the other programs that read that
-         resource on the same host in the same window, and the same program on peer hosts, because programs
-         that stall together put the cause in their shared layer. A one-off judgment about an object takes its
-         base rate from that object's own history, including logs from before it joined, and from its peer batch.
-      5 "What does it mean for us, and what happens next?": impact and decisions as forks. When the
-         investigation stops at an open cause, section 5 states how the line continues it, and names the registered
-         trigger or alert when the line waits for the cause to recur.
-         Fork grammar: plan_template.html's block kit, section 5.
-
+      Shared blocks: reuse plan_template.html's block kit where useful; an open decision follows
+      the block kit's fork grammar. Page height and folding follow the file-server skill's Page
+      Opening, Height and Folding.
 -->
 
     <blockquote class="asked" data-kind="user">「I re-exported frame 041 at 09:41, and the review wall still
       shows Sunday night's copy. Why?」<span class="src"> <a
       href="https://charliebot.example/?session=00000000-0000-4000-8000-000000000001">review wall example</a></span></blockquote>
-    <p>Restated: the frame re-exported at 09:41 stays hidden behind Sunday night's copy on the review wall.</p>
+    <p data-nolabel>Restated: the frame re-exported at 09:41 stays hidden behind Sunday night's copy on the review wall.</p>
 
     <section class="plan-section">
       <h2><span class="n">1</span> What did they hit?</h2>
-      <p>In the matte painter's words: "I saved the new version, refreshed, and the wall still showed the old one." On Tuesday morning frame 041 was re-exported at 09:41, and three refreshes over ten minutes kept showing Sunday night's version.</p>
-      <p>One checkable observation carries the whole phenomenon: the primary store's copy of frame 041 reads mtime 09:41:00 while the render cache's copy carries stamp 09:42:00, and the wall shows the 09:42:00 copy, which is the older frame. <span class="src">Sources: ~/workspace/reviewwall/frames/frame_041.exr listing, ~/workspace/reviewwall/cache/frame_041.exr listing.</span></p>
+      <p>In the matte painter's words: "I saved the new version, refreshed, and the wall still showed the old one."<span class="lb fact dl-local">Fact · requester's words, review wall example</span> On Tuesday morning frame 041 was re-exported at 09:41, and three refreshes over ten minutes kept showing Sunday night's version.<span class="lb fact dl-local">Fact · fetch.log and wall screenshots</span></p>
+      <p>One checkable observation carries the whole phenomenon: the primary store's copy of frame 041 reads mtime 09:41:00 while the render cache's copy carries stamp 09:42:00, and the wall shows the 09:42:00 copy, which is the older frame.<span class="lb fact dl-local">Fact · frame 041 listings</span></p>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">2</span> How does this normally work?</h2>
-      <p>Four pieces make up the picture. Artists save frames to the primary store, whose files carry mtimes in the primary's clock. A fetcher on the render node pulls every 60 seconds and copies a frame when its primary mtime is newer than the cache copy's stamp. Cached copies are stamped with the render node's own clock at copy time. The review wall serves straight from the cache and never touches the primary.</p>
+      <p>Four pieces make up the picture: artists save frames to the primary store, whose files carry mtimes in the primary's clock.<span class="lb fact dl-local">Fact · primary store listing</span> A fetcher on the render node pulls every 60 seconds and copies a frame when its primary mtime is newer than the cache copy's stamp.<span class="lb fact dl-local">Fact · fetch.log</span> Cached copies are stamped with the render node's own clock at copy time.<span class="lb fact dl-local">Fact · fetch.log</span> The review wall serves straight from the cache and never touches the primary.<span class="lb fact dl-local">Fact · review wall config</span></p>
       <div style="background:#ffffff;border:1px solid #d9dfe6;border-radius:9px;padding:12px 14px;margin:10px 0 0">
         <svg viewBox="0 0 930 110" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Structure: primary store, fetcher with local clock, render cache, review wall">
           <defs>
@@ -172,35 +181,36 @@
 
     <section class="plan-section">
       <h2><span class="n">3</span> Why did it happen?</h2>
-      <p>The render node's clock ran four minutes fast, so every cache stamp ran four minutes ahead of the primary's timeline. The fetcher's update rule compares a source mtime against that forward stamp, so a re-export made less than about four minutes after the previous sync of the same frame compares as not newer and is skipped. The skip repeats on every later pull, because the comparison and both of its inputs stay unchanged: the frame sticks until an edit's primary mtime passes the stamp. Skews this size are invisible on their own clocks, so nothing surfaced until the wall disagreed with what artists had just saved.</p>
+      <p>The render node's clock ran four minutes fast, so every cache stamp ran four minutes ahead of the primary's timeline.<span class="lb fact dl-local">Fact · clocks.txt</span> The fetcher's update rule compares a source mtime against that forward stamp, so a re-export made less than about four minutes after the previous sync of the same frame compares as not newer and is skipped.<span class="lb fact dl-local">Fact · fetch.log</span> The skip repeats on every later pull, because the comparison and both of its inputs stay unchanged: the frame sticks until an edit's primary mtime passes the stamp.<span class="lb inf">Inference · basis: the comparison reads the same stamp every pull</span> Skews this size are invisible on their own clocks, so nothing surfaced until the wall disagreed with what artists had just saved.<span class="lb inf">Inference · basis: both hosts read their own clocks as normal</span></p>
       <div class="callout">
-        <p><b>Worked example, hand-checkable with four timestamps (frame 041):</b> v1 saved 09:37:10 (primary mtime). Next pull at 09:38:00 copies v1; the render node clock at that instant reads 09:42:00, so the cache copy carries stamp 09:42:00. v2 saved 09:41:00 (primary mtime). Next pull at 09:42:00 compares source mtime 09:41:00 against cache stamp 09:42:00: 09:41:00 &lt; 09:42:00, so "not newer," and v2 is skipped. Every later pull repeats the same comparison against the same stamp, and the stuck window equals the skew at copy time: four minutes here. <span class="src">Sources: ~/workspace/reviewwall/fetch.log, ~/workspace/reviewwall/replay_041.log.</span></p>
+        <p><b>Worked example, hand-checkable with four timestamps (frame 041):</b> v1 saved 09:37:10 (primary mtime).<span class="lb fact dl-local">Fact · fetch.log</span> Next pull at 09:38:00 copies v1; the render node clock at that instant reads 09:42:00, so the cache copy carries stamp 09:42:00.<span class="lb fact dl-local">Fact · fetch.log</span> v2 saved 09:41:00 (primary mtime).<span class="lb fact dl-local">Fact · fetch.log</span> Next pull at 09:42:00 compares source mtime 09:41:00 against cache stamp 09:42:00: 09:41:00 &lt; 09:42:00, so "not newer," and v2 is skipped.<span class="lb fact dl-local">Fact · replay_041.log</span> Every later pull repeats the same comparison against the same stamp, and the stuck window equals the skew at copy time: four minutes here.<span class="lb inf">Inference · basis: the replay shows the same comparison on each pull</span></p>
       </div>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">4</span> Evidence and boundaries</h2>
       <h3>The skip of frame 041 reproduces exactly</h3>
-      <p><span class="tag fact">Fact</span> A replay of the fetcher against copies of the two listings skips v2 and reports the comparison 09:41:00 vs 09:42:00, matching the production log line for frame 041; the headline claim of this page is the confirmed mechanism, and nothing more. <span class="src">Sources: ~/workspace/reviewwall/replay_041.log, ~/workspace/reviewwall/fetch.log.</span></p>
+      <p>A replay of the fetcher against copies of the two listings skips v2 and reports the comparison 09:41:00 vs 09:42:00, matching the production log line for frame 041; the headline claim of this page is the confirmed mechanism, and nothing more.<span class="lb fact dl-local">Fact · replay_041.log and fetch.log</span></p>
       <h3>The render node clock runs four minutes ahead</h3>
-      <p><span class="tag fact">Fact</span> Reading both clocks at one moment showed the render node 4 minutes 3 seconds ahead of the primary. <span class="src">Source: ~/workspace/reviewwall/clocks.txt.</span></p>
+      <p>Reading both clocks at one moment showed the render node 4 minutes 3 seconds ahead of the primary.<span class="lb fact dl-local">Fact · clocks.txt</span></p>
       <h3>Why the clock ran fast</h3>
-      <p><span class="tag hyp">Hypothesis</span> The clock drifted because Sunday 18:00's base-image re-image left the clock-sync service disabled. Confidence: moderate; the service currently reads disabled. The check that would decide it compares Sunday's image manifest with the previous one for the clock-sync entry. <span class="src">Source: ~/workspace/reviewwall/services.log.</span></p>
+      <p>The clock drifted because Sunday 18:00's base-image re-image left the clock-sync service disabled.<span class="lb inf">Inference · basis: the service currently reads disabled; confidence: moderate; deciding check: compare Sunday's image manifest with the previous one for the clock-sync entry</span></p>
       <h3>Boundary of the claim</h3>
-      <p><span class="tag fact">Fact</span> Only frames re-exported inside the skew window stick: every frame whose newest primary mtime already passes its cache stamp syncs normally, which is why most of Tuesday's saves appeared on time and only the fresh re-exports looked frozen. <span class="src">Source: ~/workspace/reviewwall/fetch.log.</span></p>
+      <p>Only frames re-exported inside the skew window stick: every frame whose newest primary mtime already passes its cache stamp syncs normally, which is why most of Tuesday's saves appeared on time and only the fresh re-exports looked frozen.<span class="lb fact dl-local">Fact · fetch.log</span></p>
       <details class="details-layer">
         <summary>Full fictional chronology</summary>
         <ul>
-          <li>Sunday 18:00: render node re-imaged; clock-sync service reads disabled afterwards.</li>
-          <li>Sunday 18:00 to Tuesday 09:47: every cache stamp runs about four minutes ahead of the primary timeline.</li>
-          <li>Tuesday 09:41 to 09:47: three fresh re-exports of frame 041 skipped; report filed.</li>
+          <li>Sunday 18:00: render node re-imaged; clock-sync service reads disabled afterwards.<span class="lb fact dl-local">Fact · services.log</span></li>
+          <li>Sunday 18:00 to Tuesday 09:47: every cache stamp runs about four minutes ahead of the primary timeline.<span class="lb inf">Inference · basis: the clock skew measured at one moment</span></li>
+          <li>Tuesday 09:41 to 09:47: three fresh re-exports of frame 041 skipped; report filed.<span class="lb fact dl-local">Fact · fetch.log</span></li>
         </ul>
       </details>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">5</span> What does it mean for us, and what happens next?</h2>
-      <p>Frames re-exported within about four minutes of their frame's previous sync could not reach the wall between Sunday 18:00 and Tuesday 09:47; a forced re-copy of everything cached in that window clears the backlog. Two decisions are open.</p>
+      <p>Frames re-exported within about four minutes of their frame's previous sync could not reach the wall between Sunday 18:00 and Tuesday 09:47; a forced re-copy of everything cached in that window clears the backlog.<span class="lb inf">Inference · basis: the confirmed skip window and the fetch rule</span></p>
+      <p>Two decisions are open.<span class="lb fact dl-local">Fact · the two forks below</span></p>
       <div class="fork">
         <p class="q"><span class="fn">1</span>Re-enable the clock-sync service now, or after the image audit?</p>
         <ul>
@@ -208,7 +218,7 @@
           <li>「after the audit」: leave the service disabled until the audit names the trigger, and stamps stay four minutes ahead meanwhile.</li>
         </ul>
         <p class="rec"><b>Recommendation:</b> 「now」. The confirmed mechanism needs true clocks regardless of how the audit resolves the trigger.</p>
-        <p class="trade">Tradeoff: none material; the image audit continues in parallel.</p>
+        <p class="trade">Tradeoff: none material; the image audit continues in parallel.<span class="lb inf">Inference · basis: the audit and the service run independently</span></p>
       </div>
       <div class="fork">
         <p class="q"><span class="fn">2</span>Change the fetcher to preserve primary mtimes as cache stamps?</p>
@@ -217,7 +227,7 @@
           <li>「keep the current stamps」: keep the render node's clock stamp, and a skewed clock still skips a fresh re-export.</li>
         </ul>
         <p class="rec"><b>Recommendation:</b> 「adopt」. Stamps in the primary's timeline remove the whole failure class instead of bounding its size.</p>
-        <p class="trade">Tradeoff: the "cached at" reading moves from the stamp into the fetch log.</p>
+        <p class="trade">Tradeoff: the "cached at" reading moves from the stamp into the fetch log.<span class="lb inf">Inference · basis: the fetch log records each copy time</span></p>
       </div>
     </section>
   </main>

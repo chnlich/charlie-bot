@@ -14,6 +14,10 @@ path = "src/main.rs"
 name = "inline-js-table"
 path = "src/bin/inline-js-table.rs"
 
+[[bin]]
+name = "new-since-replay"
+path = "src/bin/new-since-replay.rs"
+
 [features]
 # The global heap allocator is mimalloc, which returns freed pages to the OS. It is on by default; a build with
 # `--no-default-features` links glibc malloc.

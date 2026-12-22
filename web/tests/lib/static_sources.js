@@ -82,7 +82,7 @@ const SPLIT_SCRIPTS = {
   // markdown-renderer.js calls cjkEmphasisToken at marked's emStrong, so the CJK emphasis rule runs ahead of it.
   'markdown-renderer.js': ['cjk-emphasis.js', 'markdown-renderer.js', 'markdown-render.js'],
   'chat/rendering.js': ['chat/rendering.js', 'chat/rendering-messages.js'],
-  'sidebar/groups.js': ['sidebar/groups.js', 'sidebar/groups-render.js'],
+  'sidebar/groups.js': ['sidebar/groups.js', 'sidebar/search-rows.js', 'sidebar/groups-render.js'],
   'sidebar/session-view.js': [
     'sidebar/session-view.js', 'sidebar/session-older.js', 'sidebar/render-failure.js', 'sidebar/session-open.js',
     'sidebar/session-create.js',

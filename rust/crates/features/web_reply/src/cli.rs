@@ -795,6 +795,7 @@ mod tests {
   use std::sync::Arc;
   use std::time::{Duration, SystemTime};
 
+  use charliebot_core::RepoRoot;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
   use serde_json::{Value, json};
@@ -838,7 +839,7 @@ mod tests {
     fn spawn_taste_check(
       &self,
       _source: &dyn PageForksSource,
-      _repo_root: &Path,
+      _repo_root: &RepoRoot,
       _home: &Path,
       _session_id: &str,
       _page: &Path,

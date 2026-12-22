@@ -13,18 +13,17 @@ use charliebot_agents::launch_loop::{self, ProcessResult, RunProcess};
 use charliebot_agents::model_pool::unresolved;
 use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::recovery::TypeLineFilter;
 use charliebot_agents::transport::{cursor, follow, identity, recovery};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::backend::{
-  ContextStateFn as TurnContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, Env, Launch, LaunchArgs, LaunchContext, LaunchKind,
-  LaunchRefused, LaunchWatch, MemberFailure,
+  ContextStateFn as TurnContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, Env, FallbackDetector, Launch, LaunchArgs,
+  LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, MemberFailure,
 };
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, UtcDateTime};
-use charliebot_store::run_records::{CURSOR_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME};
+use charliebot_store::run_records::{CURSOR_NAME, RunKind, STDERR_LOG_NAME};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -527,6 +526,8 @@ struct TurnProcess<'a> {
   /// an empty error result after its error event.
   quota_resets_at: Option<OffsetDateTime>,
   failure_account_label: Option<String>,
+  /// The detector of the running process's events, fresh for each process the launch loop builds.
+  notices: Option<Box<dyn FallbackDetector>>,
 }
 
 impl TurnProcess<'_> {
@@ -566,6 +567,9 @@ impl TurnProcess<'_> {
 
   async fn emit_turn_event(&mut self, event: Value) -> anyhow::Result<()> {
     let session_id = self.item.session_metadata().id;
+    if let Some(notice) = self.notices.as_mut().and_then(|detector| detector.observe(&event)) {
+      (self.item.callbacks.persist_and_broadcast)(session_id.clone(), notice).await?;
+    }
     let mut cc_session_id = self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
     handle_event(&self.features, &self.item.callbacks, &session_id, event, &mut cc_session_id).await?;
     *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id;
@@ -699,6 +703,7 @@ impl RunProcess for TurnProcess<'_> {
         });
         let run_future = runner.run(request);
         tokio::pin!(run_future);
+        self.notices = self.features.hooks.lifecycle_for(&self.option.backend_type)?.fallback_detector(&self.option);
         let mut attempt = TurnAttemptRetry::new(&self.item.cfg, &metadata, &self.option.id)?;
         let outcome = loop {
           tokio::select! {
@@ -789,25 +794,6 @@ impl RunProcess for TurnProcess<'_> {
         if !outcome.stderr_text.is_empty() {
           tracing::warn!(target: "charliebot_tasks", session = %session_id, stderr = %outcome.stderr_text, "master_cc_stderr");
         }
-        let lifecycle = self.features.hooks.lifecycle_for(&self.option.backend_type)?;
-        if launch_loop::has_round_notices(lifecycle.as_ref()) {
-          let raw_path = self.log_dir.join(RAW_LOG_NAME);
-          if !raw_path.is_file() {
-            tracing::warn!(target: "charliebot_tasks", session = %session_id, raw_log = %raw_path.display(), "master_cc_fallback_notice_raw_log_missing");
-          } else {
-            let metadata = self.item.session_metadata();
-            let events = project_fresh_raw(
-              &self.features,
-              &self.option,
-              &self.item.cfg,
-              &metadata,
-              &self.item.task_run.run_id,
-              &raw_path,
-              true,
-            )?;
-            emit_round_notices(self.item, &self.option, &self.features, &events).await?;
-          }
-        }
         return Ok((exit_code, outcome.stderr_text));
       }
     })
@@ -875,42 +861,6 @@ impl Display for TurnLetGo {
 
 impl std::error::Error for TurnLetGo {}
 
-fn project_fresh_raw(
-  features: &FeatureContext,
-  option: &BackendOption,
-  cfg: &CharlieBotConfig,
-  meta: &SessionMetadata,
-  run_id: &str,
-  raw_path: &Path,
-  notices_only: bool,
-) -> anyhow::Result<Vec<Value>> {
-  let translator = crate::midturn_delivery::fresh_translate(
-    features,
-    cfg,
-    Some(option),
-    meta,
-    RunKind::ManagerTurn,
-    run_id,
-    raw_path.parent(),
-  )?;
-  let filter = notices_only.then(|| TypeLineFilter::new([event_types::ASSISTANT]));
-  recovery::project_raw_file(raw_path, translator, filter.as_ref())
-}
-
-async fn emit_round_notices(
-  item: &WorkItem,
-  option: &BackendOption,
-  features: &FeatureContext,
-  events: &[Value],
-) -> anyhow::Result<()> {
-  let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
-  let session_id = item.session_metadata().id;
-  for notice in lifecycle.round_notices(option, events) {
-    (item.callbacks.persist_and_broadcast)(session_id.clone(), notice).await?;
-  }
-  Ok(())
-}
-
 /// Runs the run's process as a new process of the run. `continuation` is the prompt that a turn-end block sends to the
 /// same conversation; `None` sends the run's own prompt.
 pub(crate) async fn run_cc(
@@ -976,6 +926,7 @@ pub(crate) async fn run_cc(
     temporary_retries: 0,
     quota_resets_at: None,
     failure_account_label: None,
+    notices: None,
   };
   let _on_relay = {
     let relay_count = Arc::clone(&relay_count);
@@ -1251,6 +1202,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let follow_is_alive = Arc::clone(&is_alive);
   let stream_session_id = session_id.clone();
   let translate_transport = serve_transport.clone();
+  let mut notices = features.hooks.lifecycle_for(&option.backend_type)?.fallback_detector(&option);
   let mut translate_follow = move |raw| {
     if let Some(transport) = &translate_transport {
       transport.reject_event(&raw)?;
@@ -1268,12 +1220,18 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     let ack_run_id = ack_run_id.clone();
     let handler_state = handler_state.clone();
     let handler_stopped_after_turn = Arc::clone(&handler_stopped_after_turn);
+    let notice = notices.as_deref_mut().and_then(|detector| detector.observe(&event));
     async move {
       if let Some(state) = &handler_state {
         state.settle_turn().await.map_err(|error| std::io::Error::other(error.to_string()))?;
         if !state.delivery_event_is_committed(&event).await.map_err(|error| std::io::Error::other(error.to_string()))? {
           return Ok(());
         }
+      }
+      if let Some(notice) = notice {
+        (callbacks.persist_and_broadcast)(session_id.clone(), notice)
+          .await
+          .map_err(|error| std::io::Error::other(error.to_string()))?;
       }
       tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
       crate::midturn_delivery::record_ack(
@@ -1344,6 +1302,12 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let mut refusal_resets_at = None;
   let mut quota_resets_at = None;
   let mut failure_account_label: Option<String> = None;
+  // A follow that lets its process go leaves the held text to the next follower, which reads it again.
+  if !let_go && let Some(state) = &midturn_state {
+    for event in state.take_open_text() {
+      handle_follow_event(event).await?;
+    }
+  }
   // The follow's acknowledgements join the item before any relayed turn records its own.
   item.user_event_ids = std::mem::take(&mut *ack_ids.lock().expect("resume acknowledgement mutex is not poisoned"));
   if cancelled {
@@ -1405,7 +1369,6 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     if exit_code != 0 && error_msg.is_none() {
       error_msg = charliebot_agents::runs::select_run_error(&events, &stderr);
     }
-    emit_round_notices(item, &option, &features, &events).await?;
     if let Some(pid) = record.pid {
       let host_boot = identity::read_host_boot_time().context("reading host boot time for resumed run")?;
       let alive = charliebot_agents::runs::run_alive_probe(
@@ -1460,6 +1423,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
           temporary_retries: 0,
           quota_resets_at: None,
           failure_account_label: None,
+          notices: None,
         },
       };
       let launches = launch_loop::run_launches(

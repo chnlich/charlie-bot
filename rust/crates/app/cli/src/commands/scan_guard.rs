@@ -24,7 +24,7 @@
 
 mod checkout_rules;
 mod checkouts;
-mod command;
+pub(crate) mod command;
 mod git_call;
 mod git_locks;
 mod home_output;

@@ -35,6 +35,8 @@ mod event_state;
 mod event_text;
 mod event_types;
 mod events;
+mod events_indexed;
+mod events_lines;
 mod fact_checkpoint;
 #[cfg(test)]
 mod fact_fixture_tests;

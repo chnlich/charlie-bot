@@ -1008,8 +1008,8 @@
         {
           "type": "message",
           "message": {
-            "role": "system",
-            "content": "Served by claude-haiku-5 (configured claude-sonnet-5)",
+            "role": "model_fallback_notice",
+            "content": "Answered by claude-haiku-5 instead of claude-sonnet-5 until this turn ends. Reason: not reported.",
             "timestamp": "2026-01-05T09:03:02+00:00",
             "event_index": 19,
             "id": "b073d620-673f-4fd9-b99b-ceddee310fbd"
@@ -3528,8 +3528,8 @@
         {
           "type": "message",
           "message": {
-            "role": "system",
-            "content": "Served by claude-haiku-5 (configured claude-sonnet-5)",
+            "role": "model_fallback_notice",
+            "content": "Answered by claude-haiku-5 instead of claude-sonnet-5 until this turn ends. Reason: not reported.",
             "timestamp": "2026-01-05T09:03:02+00:00",
             "event_index": 19,
             "id": "b073d620-673f-4fd9-b99b-ceddee310fbd"
@@ -6267,8 +6267,8 @@
         {
           "type": "message",
           "message": {
-            "role": "system",
-            "content": "Served by claude-sonnet-5, claude-haiku-5 (configured claude-opus-5)",
+            "role": "model_fallback_notice",
+            "content": "Answered by claude-sonnet-5, claude-haiku-5 instead of claude-opus-5 until this turn ends. Reason: not reported.",
             "timestamp": null,
             "event_index": 117,
             "id": "syn-mf1"
@@ -6277,8 +6277,8 @@
         {
           "type": "message",
           "message": {
-            "role": "system",
-            "content": "Served by  (configured )",
+            "role": "model_fallback_notice",
+            "content": "Answered by  instead of  until this turn ends. Reason: not reported.",
             "timestamp": null,
             "event_index": 118,
             "id": "syn-mf2"

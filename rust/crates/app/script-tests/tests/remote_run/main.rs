@@ -5216,6 +5216,86 @@ fn spawn_remote_exec(env: &Env, payload: &str) -> std::process::Child {
   command.spawn().expect("remote-exec starts")
 }
 
+/// Starts `sleep` as a process outside the runner, runs `argv` through remote-exec with the sleep's pid appended as
+/// its last word, and returns the run with the sleep's handle for the caller to check and end.
+fn run_scope_probe(env: &Env, argv: &[&str]) -> (harness::Run, std::process::Child) {
+  let outside =
+    Command::new("sleep").arg("300").spawn().expect("start the process outside the runner");
+  let mut words: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+  words.push(outside.id().to_string());
+  let words: Vec<&str> = words.iter().map(String::as_str).collect();
+  let encoded = payload(".", "", &words);
+  (run_remote_exec(env, &encoded), outside)
+}
+
+/// Asserts the scope probe's contract: the command's kill of the outside process reports EPERM (1) while the scope
+/// is on and success (0) on a kernel whose runner printed the scope-off line; the command's own child always dies;
+/// and the outside process stays alive either way.
+fn assert_scope_probe(run: &harness::Run, outside: &mut std::process::Child) {
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let scope_off = run.stderr.contains("the signal scope is off");
+  let expected = if scope_off { "outside=0" } else { "outside=1" };
+  assert!(
+    run.stdout.contains(expected),
+    "the outside kill did not report {expected} (scope off: {scope_off}): {}",
+    run.describe()
+  );
+  assert!(run.stdout.contains("own=0"), "{}", run.describe());
+  assert!(
+    outside.try_wait().expect("poll the outside process").is_none(),
+    "the scoped command ended a process it did not start"
+  );
+  outside.kill().expect("end the outside sleep");
+  outside.wait().expect("reap the outside sleep");
+}
+
+/// A stand-in sccache with the real one's server rules: one server per address, started by the first client, compiling
+/// under the TMPDIR it started with, and without SCCACHE_SERVER_UDS one address for every run. A call marks its request
+/// open with the file `$1` and keeps it open until the file `$2` exists.
+const STAND_IN_SCCACHE: &str = r#"#!/usr/bin/env bash
+address=${SCCACHE_SERVER_UDS:-$HOME/shared-server}
+read -r pid server_tmp 2>/dev/null <"$address"
+if [[ ! -d /proc/${pid:-none} ]]; then
+  setsid sleep 60 >/dev/null 2>&1 </dev/null &
+  pid=$! server_tmp=$TMPDIR
+  echo "$pid $server_tmp" >"$address"
+fi
+touch "$HOME/$1"
+for _ in {1..100}; do [[ -e $HOME/$2 ]] && break; sleep 0.05; done
+[[ -e $HOME/$2 ]] || { echo "stand-in sccache: $2 never appeared" >&2; exit 1; }
+[[ -d /proc/$pid ]] || { echo 'stand-in sccache: the server shut down' >&2; exit 1; }
+mktemp -d "$server_tmp/sccache.XXXXXX" >/dev/null
+"#;
+
+#[test]
+#[ignore = "integration"]
+fn a_run_compiles_through_sccache_after_an_overlapping_earlier_run_ends() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let base = sandbox.root().join("scripts/remote-run");
+  harness::write_executable(&base.join("bin/sccache"), STAND_IN_SCCACHE);
+  // The stand-in cargo compiles once through the wrapper the runner set.
+  harness::write_executable(
+    &base.join("cargo/bin/cargo"),
+    "#!/usr/bin/env bash\n\"$RUSTC_WRAPPER\" \"$@\"\n",
+  );
+  // A run holds its tree's lock, so the overlapping run needs a second tree.
+  let other = base.join("trees/other");
+  std::fs::create_dir_all(&other).expect("the second tree");
+  let env = remote_exec_env(&sandbox);
+  let home = sandbox.root();
+
+  // The first run starts its server and ends once the second run's request is open.
+  let first = spawn_remote_exec(&env, &payload(".", "", &["cargo", "first-open", "second-open"]));
+  wait_for_file(&home.join("first-open"));
+  let second = spawn_driver(&env, &other, ".", &["cargo", "second-open", "first-ended"]);
+  let first = first.wait_with_output().expect("the first run ends");
+  assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+  std::fs::write(home.join("first-ended"), "").expect("mark the first run's end");
+  let second = second.wait_with_output().expect("the second run ends");
+  assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+}
+
 /// The child pid the command writes to `path`. The shell creates the file before `echo` writes the pid, so the pid
 /// counts as written only once the content ends with the newline that `echo` writes after it.
 fn wait_for_pid_file(path: &Path) -> u32 {
@@ -5340,6 +5420,54 @@ fn a_closed_ssh_output_channel_stops_the_command_tree() {
     !Path::new(&format!("/proc/{child_pid}")).exists(),
     "the command child survived SSH loss: {stderr}"
   );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_scoped_shell_cannot_signal_a_process_it_did_not_start() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let env = remote_exec_env(&sandbox);
+  let probe = "kill -CONT \"$1\"; echo \"outside=$?\"; sleep 30 & own=$!; kill -TERM \"$own\"; echo \"own=$?\"";
+  let (run, mut outside) = run_scope_probe(&env, &["sh", "-c", probe, "probe"]);
+  assert_scope_probe(&run, &mut outside);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_scoped_script_cannot_signal_a_process_it_did_not_start() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let env = remote_exec_env(&sandbox);
+  let script = sandbox.root().join("scripts/remote-run/trees/proj/probe.sh");
+  fs::write(
+    &script,
+    "#!/bin/sh\nkill -CONT \"$1\"\necho \"outside=$?\"\nsleep 30 &\nown=$!\nkill -TERM \"$own\"\necho \"own=$?\"\n",
+  )
+  .expect("write the probe script");
+  fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+    .expect("make the probe script executable");
+  let script = script.display().to_string();
+  let (run, mut outside) = run_scope_probe(&env, &[script.as_str()]);
+  assert_scope_probe(&run, &mut outside);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_scoped_python_cannot_signal_a_process_it_did_not_start() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let env = remote_exec_env(&sandbox);
+  let probe = "import os, signal, subprocess, sys\n\
+    try:\n    os.kill(int(sys.argv[1]), signal.SIGCONT)\n    print('outside=0')\n\
+    except PermissionError:\n    print('outside=1')\n\
+    except OSError as error:\n    print('outside=%d' % error.errno)\n\
+    child = subprocess.Popen(['sleep', '30'])\n\
+    child.send_signal(signal.SIGTERM)\n\
+    child.wait()\n\
+    print('own=%d' % (0 if child.returncode == -signal.SIGTERM else 1))\n";
+  let (run, mut outside) = run_scope_probe(&env, &["python3", "-c", probe]);
+  assert_scope_probe(&run, &mut outside);
 }
 
 #[test]

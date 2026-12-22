@@ -1039,6 +1039,12 @@ round_evidence_dir() {
 }
 
 run_in_scope() {
+  # Every process of the round runs at oom_score_adj 500, so a host-wide OOM kill ends the round before the
+  # account's service managers, which sit at 100. The scope's leader raises its own value here and every process the
+  # round starts inherits it, the serve-trial scopes included; the heartbeat watch and this launch's wrapper keep
+  # theirs. A raise that fails keeps the round from starting. A round's write boundary refuses the write under /proc,
+  # so the tests that a round runs put a stub choom on PATH.
+  choom --adjust 500 --pid "$$" >/dev/null || fail 1 "cannot raise the round's oom_score_adj to 500"
   # The scope's memory facts are recorded whatever ends this form. An OOM kill in the scope makes systemd stop the
   # scope, which sends this form SIGTERM: the form exits 143 through its trap, and the exit trap reads the scope while
   # it still exists.

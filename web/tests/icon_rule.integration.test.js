@@ -133,6 +133,9 @@ const EXCEPTIONS = [
     ['<li>Which? → 「keep」.</li></ul></details>"#', FIXTURE_REASON],
     ['<li>Which store? → 「A」. T843 settles it.', FIXTURE_REASON],
   ]),
+  ...byFile('rust/crates/features/artifacts/src/claim_labels_tests.rs', [
+    ['<figure><svg><text>a</text></svg>', FIXTURE_REASON],
+  ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_check.rs', [
     ['let sentence = QUOTE.replace_all(sentence, "「…」").into_owned();', PROSE_REASON],
     ['r</span><span class="ar">→</span><span class="b">frame</span></div', FIXTURE_REASON],
@@ -418,9 +421,15 @@ const EXCEPTIONS = [
   ]),
   ...byFile('web/static/js/sidebar/filters.js', [
     ['renderSearchNote(\'Searching…\');', PROSE_REASON],
+    ['SEARCH_BODY_LOADING = \'Searching message text…\';', PROSE_REASON],
   ]),
   ...byFile('web/static/js/sidebar/groups-render.js', [
     ['button.textContent = \'Loading…\';', PROSE_REASON],
+  ]),
+  ...byFile('web/static/js/sidebar/groups.js', [
+    ['return stub === poolName ? stub : `${stub}…`;', PROSE_REASON],
+    ['const prefix = `${poolName} → `;', PROSE_REASON],
+    ['session-backend-arrow">→</span>', PROSE_REASON],
   ]),
   ...byFile('web/static/js/sidebar/modals.js', [
     ['nId, headHtml + taskContextNoteHtml(\'Loading next run context…\'));', PROSE_REASON],

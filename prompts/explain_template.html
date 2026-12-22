@@ -69,9 +69,6 @@
   .flow .b.hit{border-color:var(--grn);color:#187f37}
   .flow .b.miss{border-color:var(--red);color:#cf222e}
   .flow .ar{color:var(--mut)}
-  .tag{display:inline-block;font-size:11px;font-weight:700;border-radius:5px;padding:1px 7px;margin-right:6px;vertical-align:baseline}
-  .tag.fact{background:rgba(24,127,55,.10);color:var(--grn);border:1px solid #b7dcc2}
-  .tag.hyp{background:rgba(154,103,0,.10);color:var(--amb);border:1px solid #e6d09b}
   .triad{background:var(--panel);border:1px solid var(--bd);border-radius:10px;margin:0 0 6px;overflow:hidden}
   .triad .row{display:flex;gap:12px;padding:10px 14px;border-bottom:1px solid var(--bd)}
   .triad .row:last-child{border-bottom:none;background:rgba(207,34,46,.04)}
@@ -98,13 +95,19 @@
   .demo .st.amb{background:var(--amb)}
   .demo .st.red{background:var(--red)}
   blockquote.asked{margin:6px 0;padding:6px 10px;border-left:3px solid var(--acc);background:rgba(17,99,192,.07)}
+  .lb{display:inline-block;font-size:12px;font-weight:650;border-radius:5px;padding:0 6px;margin:0 2px 0 4px;vertical-align:1px;line-height:1.6;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
+  .lb.fact{background:#eef8f1;border:1px solid #b7dcc2;color:#17602d}
+  a.lb.fact:hover{text-decoration:underline}
+  .lb.inf{background:#f1ecfb;border:1px solid #d7c9f2;color:#5a32a8}
+  .lb.guess{background:#fbf8ef;border:1px solid #ead9a6;color:#7a5600}
+  .lb.unk{background:#f4f6f9;border:1px solid #c3ccd6;color:#3d4753}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>Why the tint ramp still took 47 minutes to build<span class="status">EXPLAIN · example</span></h1>
-    <p class="sub">Example explain body with invented data.</p>
+    <p class="sub">The sixteen-bin cap bounds the shader cache, not the frame cache, so the ramp still recompiled once per guarded variant.<span class="lb inf">Inference · basis: the frame guard keys on the joint state, not the bin</span></p>
     <div class="meta">
       <span class="mtag">system · fictional photon farm (template example)</span>
       <span class="mtag">trigger · "we bucket the tone radius into sixteen bins, so why did the ramp compile for 47 minutes?"</span>
@@ -113,59 +116,60 @@
 
   <main>
 <!--
-      USAGE — build each explain page as artifacts/explain_<topic-slug>_v<n>.html in the session dir.
-      Copy this file, replace the example body, write artifacts/explain_<topic-slug>_v<n>.html.
-      Reuse this file's <head> and <style> verbatim; replace the <main> content following the
-      grammar below.
+      USAGE — read on from <body> for the grammar and a filled example. Write the page's body
+      content as a fragment and build the page with `charliebot artifact wrap <fragment>
+      --genre explain --output <path>`; wrap supplies this file's head, style and math rendering.
+      The genre and file name follow Artifact Genres (prompts/manager_workflows.md).
 
-      GRAMMAR: section semantics. Headings are content names: each states what its section does before the
-      body is read. Include a numbered section only when it has content, in the numbering order below; a page
-      carries any subset of the five, or none.
+      GRAMMAR — the section semantics of an explain page: the reader sees why the observed
+      behavior happens — where their model is right and where it stops, the missing mechanism, a
+      worked example they can check by hand, and what stays open. Headings are content names. A
+      page carries any subset of the five numbered sections that have content, or none, in this
+      order:
+      1 affirm — where the reader's model is right and the exact step where it stops, with evidence.
+      2 mechanism — the missing mechanism, why before what. A page with steps gives each step one
+        drawn figure and text; a page without steps needs no figure. In a section that holds
+        steps, every p sits inside a div.step apart from one opening p.
+      3 worked example — the question's real values and each variable needed to check the result
+        by hand; a page with steps carries one div.example.e2e and one div.example.contrast, each
+        with a span.src and a label on every statement; a page without steps needs none.
+      4 reconcile — recompute the reader's own number inside the corrected model.
+      5 boundaries — what stays open and where a new anomaly routes.
 
-      Page height and folding follow skills/file-server/SKILL.md (Page Opening, Height and Folding).
-
-      Opening: main starts with the requester's words and their restatement, as Page Opening, Height and Folding in that skill states.
-      Opening triad (unnumbered, after those words): a div.triad shows what the reader believes or asks and the
-      one-sentence answer.
-
-      1 affirm: where the reader's model is right and the exact step where it stops, with evidence.
-      2 mechanism: the missing mechanism, why before what. A page with steps gives each step one drawn figure and
-        text; a page without steps needs no figure. Put supporting steps and evidence in folded blocks under the
-        canonical Length contract.
-      3 worked example: use the question's real values and explain each variable needed to check the result by hand.
-        A page with steps carries two examples, end to end and contrasting, each anchored with a span.src; a page
-        without steps needs none. Put the contrasting result and its supporting evidence in folded blocks.
-      4 reconcile: recompute the reader's own number inside the corrected model, so the answer holds on the
-        worked example's numbers.
-      5 boundaries: epistemic labels (fact / inference / open) ride inline at each claim's first occurrence;
-        this section carries what stays open and where a new anomaly routes.
-
-      On an explain page, leave out the closing block.
+      Opening: main starts with the requester's words and their restatement, then an unnumbered
+      div.triad showing what the reader believes or asks and the one-sentence answer. On an explain
+      page, leave out the closing foot block. Labels follow the file-server skill's HTML Artifacts
+      rule (skills/file-server/SKILL.md); a block that states no claim, such as a restatement or a
+      source line, carries `data-nolabel`, and headings, the requester's quoted words, a fork's
+      question, options, recommendation and resolved answer carry no label. A Chinese page writes
+      事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Page height and folding follow the
+      same skill's Page Opening, Height and Folding; an open decision follows the fork grammar of
+      prompts/plan_template.html.
 -->
 
     <blockquote class="asked" data-kind="user">「Why did the tint ramp take 47 minutes to build when the farm
       only has sixteen radius bins?」<span class="src"> <a
       href="https://charliebot.example/?session=00000000-0000-4000-8000-000000000002">photon farm example</a></span></blockquote>
-    <p>Restated: sixteen bins should cap the compile work at sixteen variants, so the 47-minute build needs
+    <p data-nolabel>Restated: sixteen bins should cap the compile work at sixteen variants, so the 47-minute build needs
       another explanation.</p>
 
     <section class="plan-section">
       <div class="triad">
-        <div class="row"><span class="k">You know</span><div>The farm buckets the tone radius into sixteen bins before the shader compiles, so the 47-minute run should have built at most sixteen compiled variants.</div></div>
-        <div class="row"><span class="k">You observe</span><div>The ramp job drew ~47 minutes of wall time, 68% of it in a compile stall, and recompiles never converged. <span class="tag fact">Fact</span></div></div>
-        <div class="row"><span class="k">Missing link</span><div>The compile cache keys on the joint value of every host quantity the frame depends on, not on the radius bin alone; binning collapses each dimension, not the product of dimensions.</div></div>
+        <div class="row"><span class="k">You know</span><div>The farm buckets the tone radius into sixteen bins before the shader compiles, so the 47-minute run should have built at most sixteen compiled variants.<span class="lb fact dl-local">Fact · requester's message</span></div></div>
+        <div class="row"><span class="k">You observe</span><div>The ramp job drew ~47 minutes of wall time, 68% of it in a compile stall, and recompiles never converged.<span class="lb fact dl-local">Fact · ramp job log, read-only</span></div></div>
+        <div class="row"><span class="k">Missing link</span><div>The compile cache keys on the joint value of every host quantity the frame depends on, not on the radius bin alone; binning collapses each dimension, not the product of dimensions.<span class="lb inf">Inference · basis: the frame guard re-checks raw values before the bin applies</span></div></div>
       </div>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">1</span> Where your model is right, and where it stops<span class="slot">affirm</span></h2>
-      <p><b>Binning solves a real problem.</b> The glow renderer builds a compiled shader per shape profile and caches by that profile's length. Every frame's radius differs, so unbinned radii would force a fresh compile each step; the sixteen bins cap the shader-side cache. That is the design's whole job, and it lives shader-side.</p>
-      <p><b>Where the model stops:</b> the step "each dimension now has at most sixteen values, so the variant total is small" holds only while the cache key is one dimension. The frame cache key is not one dimension, so the inference breaks. <span class="src">Source: ~/workspace/photonfarm/shader_cache.py</span></p>
+      <p><b>Binning solves a real problem.</b><span class="lb fact dl-local">Fact · shader_cache.py</span> The glow renderer builds a compiled shader per shape profile and caches by that profile's length.<span class="lb fact dl-local">Fact · shader_cache.py</span> Every frame's radius differs, so unbinned radii would force a fresh compile each step; the sixteen bins cap the shader-side cache.<span class="lb fact dl-local">Fact · shade_ops.py</span> That is the design's whole job, and it lives shader-side.<span class="lb inf">Inference · basis: the shader cache key holds the binned radius</span></p>
+      <p><b>Where the model stops:</b> the step "each dimension now has at most sixteen values, so the variant total is small" holds only while the cache key is one dimension.<span class="lb fact dl-local">Fact · shader_cache.py</span> The frame cache key is not one dimension, so the inference breaks.<span class="lb inf">Inference · basis: the frame guard records every raw value a frame touches</span></p>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">2</span> The missing mechanism: the frame cache keys on the joint state, not the bin<span class="slot">mechanism</span></h2>
-      <p>The frame cache checks raw values, not bins. The sixteen bins protect only the shader cache, which sits later in the chain. Two steps show why.</p>
+      <p>The frame cache checks raw values, not bins.<span class="lb fact dl-local">Fact · shader_cache.py</span> The sixteen bins protect only the shader cache, which sits later in the chain.<span class="lb fact dl-local">Fact · shade_ops.py</span> Two steps show why.<span class="lb inf">Inference · basis: the frame guard sits before the binner in the call chain</span></p>
       <div class="step">
         <h3>The compiler records a guard for each raw value a frame touches</h3>
         <svg viewBox="0 0 900 100" width="100%" role="img" aria-label="Frame 41 records two guards on raw values">
@@ -183,7 +187,7 @@
             <text x="602" y="66">one failed guard recompiles the frame</text>
           </g>
         </svg>
-        <p>When the compiler builds one frame, it records every int, shape, and branch result it touches as a guard. The next call re-checks each guard against the raw values that step actually carried. If any guard fails, the whole frame recompiles.</p>
+        <p>When the compiler builds one frame, it records every int, shape, and branch result it touches as a guard.<span class="lb fact dl-local">Fact · shader_cache.py</span> The next call re-checks each guard against the raw values that step actually carried.<span class="lb fact dl-local">Fact · shader_cache.py</span> If any guard fails, the whole frame recompiles.<span class="lb inf">Inference · basis: the replay of frame 41 in the ramp log</span></p>
       </div>
       <div class="step">
         <h3>The bin comes after the frame guard, so the guard sees the raw radius</h3>
@@ -206,9 +210,9 @@
             <text x="612" y="66">keyed by bin 512</text>
           </g>
         </svg>
-        <p>The check happens before binning. It compares not "is the bin the same" but "is the raw value still in the recorded band".</p>
-        <p><b>The real code, its place in the chain, and a hand-checkable case:</b></p>
-        <pre># ~/workspace/photonfarm/shade_ops.py, the binner the reader names
+        <p>The check happens before binning.<span class="lb fact dl-local">Fact · shade_ops.py</span> It compares not "is the bin the same" but "is the raw value still in the recorded band".<span class="lb fact dl-local">Fact · shader_cache.py</span></p>
+        <p data-nolabel><b>The real code, its place in the chain, and a hand-checkable case:</b></p>
+        <pre># shade_ops.py, the binner the reader names
 _BINS = (16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384,
          32768, 65536, 131072, 262144, 524288)   # sixteen bins
 
@@ -222,40 +226,40 @@ def bin_radius(r: int) -> int:
 # call site, inside the glow pass
 S_bucket = bin_radius(max_radius)   # returns a Python constant
 # S_bucket enters the shader cache key</pre>
-        <p>For a hand check, <code>max_radius = 300</code> maps to <code>S_bucket = 512</code>; <code>max_radius = 400</code> maps to the same shader bin, while a changed row count can still fail the frame guard before the bin is used.</p>
-        <p class="muted">Binning sits after the frame guard and before the shader: it protects the shader cache, not the frame cache.</p>
+        <p>For a hand check, <code>max_radius = 300</code> maps to <code>S_bucket = 512</code>; <code>max_radius = 400</code> maps to the same shader bin, while a changed row count can still fail the frame guard before the bin is used.<span class="lb inf">Inference · basis: the binner rounds up, and the guard reads the raw value first</span></p>
+        <p class="muted">Binning sits after the frame guard and before the shader: it protects the shader cache, not the frame cache.<span class="lb inf">Inference · basis: the call chain in shade_ops.py</span></p>
       </div>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">3</span> Worked example: frames 41 and 42 from one ramp<span class="slot">worked example</span></h2>
-      <p>Both frames fall in the same radius bin. Only their guards decide what each frame does.</p>
+      <p>Both frames fall in the same radius bin.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> Only their guards decide what each frame does.<span class="lb inf">Inference · basis: the two frames differ in row count, not in bin</span></p>
       <div class="example e2e">
         <h3>End to end: frame 42 recompiles although its bin did not change</h3>
-        <p>Frame 41 packs 14 rows with max_radius 300, which rounds up to bin 512. It compiles once, and its guards record row-count = 14 and the radius band 257 to 512.</p>
-        <p>Frame 42 packs 17 rows with max_radius 301. Its bin is still 512, so the shader cache hits. The row-count guard fails, because 17 is not 14, so the whole frame recompiles.</p>
-        <p><span class="src">Source: ~/workspace/photonfarm/logs/ramp_frames_41_42.log</span></p>
+        <p>Frame 41 packs 14 rows with max_radius 300, which rounds up to bin 512.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> It compiles once, and its guards record row-count = 14 and the radius band 257 to 512.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span></p>
+        <p>Frame 42 packs 17 rows with max_radius 301.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> Its bin is still 512, so the shader cache hits.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> The row-count guard fails, because 17 is not 14, so the whole frame recompiles.<span class="lb inf">Inference · basis: the guard replay in the ramp log</span></p>
+        <p data-nolabel><span class="src">Source: logs/ramp_frames_41_42.log</span></p>
       </div>
       <div class="example contrast">
         <h3>Contrast: the same bin, and no recompile</h3>
-        <p>Frame 42 again, but with 14 rows and max_radius 301. Its bin is 512 and its radius is inside the recorded band, so every guard holds. The frame cache hits and nothing recompiles.</p>
-        <p>The only change from the end-to-end case is the row count. A changed row count alone is enough to break a guard.</p>
-        <p><span class="src">Source: ~/workspace/photonfarm/logs/ramp_frames_41_42.log</span></p>
+        <p>Frame 42 again, but with 14 rows and max_radius 301.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> Its bin is 512 and its radius is inside the recorded band, so every guard holds.<span class="lb inf">Inference · basis: the guard replay with 14 rows</span> The frame cache hits and nothing recompiles.<span class="lb inf">Inference · basis: the guard replay with 14 rows</span></p>
+        <p>The only change from the end-to-end case is the row count.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> A changed row count alone is enough to break a guard.<span class="lb inf">Inference · basis: the two guard replays differ only in row count</span></p>
+        <p data-nolabel><span class="src">Source: logs/ramp_frames_41_42.log</span></p>
       </div>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">4</span> Recomposing the reader's arithmetic<span class="slot">reconcile</span></h2>
-      <p>The "sixteen variants" account holds under a one-dimensional key. Frame 42 shows the second key at work: its row count, not its bin, forced the recompile. <span class="tag fact">Fact</span> Under the joint key, the three guarded quantities multiply: 4 row counts × 7 radius bands × 3 offset groups = 84 frame variants, each paid with a full frame recompile. The run logged about 76 recompile frames per node across the ramp, about 29 minutes of serial compilation per node, which is where "68% of the stall" lives. <span class="src">Source: ramp guard log, four nodes</span></p>
-      <div class="callout"><p>The sixteen bins cap the shader-side variant count; the frame-side variant count is set by the guard product and the frame cache limit, and the two caps do not bound each other.</p></div>
+      <p>The "sixteen variants" account holds under a one-dimensional key.<span class="lb inf">Inference · basis: the frame guard keys on the joint state</span> Frame 42 shows the second key at work: its row count, not its bin, forced the recompile.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> Under the joint key, the three guarded quantities multiply: 4 row counts × 7 radius bands × 3 offset groups = 84 frame variants, each paid with a full frame recompile.<span class="lb inf">Inference · basis: the three guarded quantities are independent</span> The run logged about 76 recompile frames per node across the ramp, about 29 minutes of serial compilation per node, which is where "68% of the stall" lives.<span class="lb fact dl-local">Fact · ramp guard log, four nodes</span></p>
+      <div class="callout"><p>The sixteen bins cap the shader-side variant count; the frame-side variant count is set by the guard product and the frame cache limit, and the two caps do not bound each other.<span class="lb inf">Inference · basis: the two caches key on different quantities</span></p></div>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">5</span> What stays open, and where a new anomaly goes<span class="slot">boundaries</span></h2>
       <ul>
-        <li><span class="tag hyp">Open</span> The offset-set driver's exact split line is unlocated; it needs a debug capture, routing back to the debugging genre.</li>
-        <li><span class="tag hyp">Open</span> Attribution for the tensor-band variance is inferred, not confirmed.</li>
-        <li><span class="tag fact">Fact</span> The recompile totals come from the guard log; they are the count of failed guard comparisons, not of recompile events.</li>
+        <li>The offset-set driver's exact split line is unlocated; it needs a debug capture, routing back to the debugging genre.<span class="lb unk">Not checked</span></li>
+        <li>Attribution for the tensor-band variance is inferred, not confirmed.<span class="lb inf">Inference · basis: the variance follows the band pattern, not a direct capture</span></li>
+        <li>The recompile totals come from the guard log; they are the count of failed guard comparisons, not of recompile events.<span class="lb fact dl-local">Fact · ramp guard log, four nodes</span></li>
       </ul>
     </section>
 

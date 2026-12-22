@@ -16,7 +16,7 @@ mod deadline;
 
 pub use agy_hooks::AGY_HOOK_KEY;
 pub use call::{REFUSAL_MARKER, call_parent_dir, session_cgroup_dir};
-pub use call_line::{call_command, decode_hex, encode_hex};
+pub use call_line::{call_command, call_line_hex, decode_hex, encode_hex};
 pub use charliebot_core::cgroup::SESSION_CGROUP_ENV;
 pub use deadline::{
   DEADLINE_EXIT_CODE, FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, deadline_error_text,

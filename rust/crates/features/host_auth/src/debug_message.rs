@@ -22,7 +22,7 @@ pub(crate) fn message(row: &Row) -> anyhow::Result<String> {
   let config_file = home.join(CONFIG_FILENAME);
   let state_file = host_auth::default_state_path()?;
   let env: Env = std::env::vars().collect();
-  let server_log = log_dir_from_environment(&env).join(NEWEST_SERVER_LOG);
+  let server_log = log_dir_from_environment(&env)?.join(NEWEST_SERVER_LOG);
   let mut lines = vec![
     format!(
       "Debug the /host-auth row {}: find out what goes wrong with it, and say what would fix it.",

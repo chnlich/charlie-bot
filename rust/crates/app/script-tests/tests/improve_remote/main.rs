@@ -7,6 +7,8 @@
 
 mod evidence_age;
 mod load_gate;
+mod memory_gate;
+mod oom_score;
 #[path = "../common/world.rs"]
 mod shared_world;
 mod side_binary;
@@ -472,16 +474,15 @@ fn a_prompt_with_two_settled_items_sections_stops_the_launch_before_any_send() {
   assert_eq!(settled, None, "{}", run.describe());
 }
 
-/// The Skills Discovery section of the instructions a round receives (prompts/task_base.md renders it).
-const SKILLS_DISCOVERY: &str = "- Look in `~/.claude/skills/` or `~/.agents/skills/`: both symlink the two canonical \
-  sources, the charlie-bot checkout's `skills/` (general, writing-style included) and `$CHARLIEBOT_HOME/skills/`.\n";
+/// The skills bullet of the instructions a round receives (prompts/task_base.md renders it).
+const SKILLS_DISCOVERY: &str = "- Before you act, read the skills that match the repository or the task \
+  (`~/.claude/skills/`, `~/.agents/skills/`).\n";
 /// The genre paths of the worker workflow (prompts/worker.md renders them).
-const WORKER_GENRES: &str = concat!(
-  "2. Commit with the commits-and-prs genre\n",
-  "   (~/.claude/skills/writing-style/genres/commits-and-prs.md)\n",
-  "   Comments follow the code genre\n",
-  "   (~/.claude/skills/writing-style/genres/code.md).\n",
-);
+const WORKER_GENRES: &str = "Commit messages follow the commits-and-prs genre \
+  (~/.claude/skills/writing-style/genres/commits-and-prs.md): the first line names the effect, the body gives why, \
+  evidence, then how. Comments you add or rewrite follow the code genre \
+  (~/.claude/skills/writing-style/genres/code.md): they state current facts, and change history lives in commit \
+  messages.\n";
 /// A direction's prompt on standard input: its skill path is relative, and a git ref names a commit's tree.
 const TASK_BODY: &str =
   "Take one rule from `skills/writing-style/genres/code.md`, and read origin/main:skills/x too.\n";
@@ -1615,6 +1616,13 @@ fi
 # round's evidence directory, as an agent does.
 if [[ -d $HOME/improve/$1/evidence/$IMPROVE_ROUND_START ]]; then
   printf 'the final report\n' >"$HOME/improve/$1/evidence/$IMPROVE_ROUND_START/report.md"
+fi
+# The round's OOM priority, when a test asks for it: FAKE_OOM_SCORE_LOG names a file that records this process's
+# /proc/self/oom_score_adj and the score of a process in a nested scope the stub starts, as `self` and `nested`.
+if [[ -n ${FAKE_OOM_SCORE_LOG:-} ]]; then
+  printf 'self %s\n' "$(cat "/proc/$$/oom_score_adj")" >>"$FAKE_OOM_SCORE_LOG"
+  /usr/bin/systemd-run --user --scope --quiet --collect -- \
+    bash -c 'printf "nested %s\n" "$(cat "/proc/$$/oom_score_adj")" >>"$1"' _ "$FAKE_OOM_SCORE_LOG"
 fi
 exit 0
 "#;

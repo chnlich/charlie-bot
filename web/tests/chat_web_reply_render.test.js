@@ -134,6 +134,20 @@ test('a system pill wraps its text, so a long quota failover notice stays whole'
   }
 });
 
+test('a model fallback notice renders as the centered system pill with its stored text', () => {
+  const context = loadChatRendering();
+  // A notice stored before the reason and subagent fields existed carries only its role and text, and still renders.
+  const html = context.renderMessage(
+      {role: 'model_fallback_notice', id: 'm1',
+        content: 'Answered by claude-opus-4-8 instead of claude-opus-5-6 until this turn ends. '
+          + 'Reason: safeguard refusal (cyber).',
+        timestamp: null}, 'sess-1');
+  assert.ok(html.includes('data-message-role="model_fallback_notice"'));
+  assert.ok(html.includes('justify-center'), 'the notice sits in the centered pill');
+  assert.ok(html.includes('whitespace-normal break-words'), 'the pill wraps its text');
+  assert.ok(!html.includes('truncate'), 'nothing cuts the notice text to one line');
+});
+
 test('a handler_ok row draws the check ahead of its task and message', () => {
   const context = loadChatRendering();
   const html = context.renderMessage(

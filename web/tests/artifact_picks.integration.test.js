@@ -486,7 +486,7 @@ test('Send with nothing pending is disabled and the tray says what to do', async
     assert.equal(await page.evaluate(SEND_DISABLED), true);
     assert.equal(await page.evaluate(TRAY_STATUS_SHOWN), true);
     assert.equal(await page.evaluate(TRAY_STATUS_IS_ERROR), false);
-  }, {viewport: {width: 1280, height: 800, scale: 1}});
+  }, {viewport: {width: 1440, height: 800, scale: 1}});
 });
 
 // The bottom sheet's folded tray: one line with the pending count, target, Send and the Show list control. Chao's
@@ -734,7 +734,7 @@ test('picks and a comment from a page in the plan panel reach the session the ap
 });
 
 // The tray is the side rail from this width up; below it the tray is the bottom sheet, which folds to one line.
-const SIDE_RAIL_MIN_WIDTH = 900;
+const SIDE_RAIL_MIN_WIDTH = 1360;
 // The widths and the scroll positions of the cover checks. The shots name the three positions a reader meets.
 const COVER_WIDTHS = [1570, 1280, 390];
 const COVER_VIEWPORT_HEIGHT = 800;

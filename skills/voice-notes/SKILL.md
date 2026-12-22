@@ -5,44 +5,13 @@ description: "Handle Slack voice notes and other audio messages: hear the clip n
 
 # Voice Message Handling
 
-Read audio messages from their spoken content. A Slack voice note arrives as
-an empty-text message carrying one hosted `audio/m4a` file. Route in this
-order:
+A Slack voice note arrives as an empty-text message carrying one hosted `audio/m4a` file; download it with
+`charliebot slack download <url_private_download> --output <path>`.
 
-## 1. Native audio input (preferred)
+1. A conversation model that declares audio input hears the clip directly; take the deployment's declared modality over
+   memory.
+2. Otherwise run `charliebot voice transcribe <file>` (WAV, MP3, MP4/AAC, Ogg Vorbis or Opus, WebM Opus, raw 16 kHz
+   mono s16 PCM; convert anything else). Use it rather than Slack's `files.info` transcript, which can take minutes.
+   When it fails, report that and do not guess the words.
 
-A conversation model that declares audio input hears the clip directly:
-wording and prosody reach the reasoning turn in one request. Backend lineups
-change, so take the deployment's declared modality over memory.
-
-## 2. Online transcription
-
-Run this command to transcribe one file:
-
-    charliebot voice transcribe <file>
-
-Purpose: the transcript comes from the same backend that the voice upload uses.
-
-The command reads these inputs:
-
-- WAV, MP3, and MP4 with AAC;
-- Ogg with Vorbis or Opus, and WebM with Opus;
-- raw 16 kHz mono s16 PCM (`.pcm`, `.s16`).
-
-Purpose: a model converts a file first when its container is not on this list.
-
-The command sends the whole clip through the online transcription backend. It uses
-`voice.default_backend` from the profile's config. The backend's key comes from
-`credentials.yaml`. The transcript goes to stdout.
-
-When the command fails, report that to the user and do not guess the words. A guessed transcript answers words the user
-never said.
-
-## Slack specifics
-
-When Slack hosts the clip, download it with `charliebot slack download <url_private_download> --output <path>`, because
-the transcription step reads a local file.
-
-Use the online transcription result. Slack's `files.info` transcript can take minutes.
-
-Redact voice content before you quote it outside the thread, because it is PII.
+Voice content is PII: redact it before you quote it outside the thread.

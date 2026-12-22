@@ -7,9 +7,24 @@ const test = require('node:test');
 
 const {loadGroups} = require('./sidebar_groups_context_stub');
 
+// The list element the sidebar paints into. A search note clears it with replaceChildren and appends with
+// insertAdjacentHTML('beforeend'), as the browser does.
+function listElement() {
+  return {
+    innerHTML: '',
+    replaceChildren() {
+      this.innerHTML = '';
+    },
+    insertAdjacentHTML(position, html) {
+      if (position !== 'beforeend') throw new Error(`insertAdjacentHTML('${position}') is not modelled`);
+      this.innerHTML += html;
+    },
+  };
+}
+
 function listContext() {
   const context = loadGroups();
-  const nav = {innerHTML: ''};
+  const nav = listElement();
   context.document.getElementById = (id) => (id === 'session-list' ? nav : null);
   // The grouped paint finishes by refreshing the rows' relative times.
   context.updateRelativeTimes = () => {};
@@ -46,7 +61,7 @@ test('a repaint before any paint draws nothing', () => {
 // The search box the list reads: its text tells a search paint from a Workspace paint.
 function listWithSearchBox() {
   const context = loadGroups();
-  const nav = {innerHTML: ''};
+  const nav = listElement();
   const box = {value: ''};
   context.document.getElementById = (id) => {
     if (id === 'session-list') return nav;

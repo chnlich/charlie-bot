@@ -1,6 +1,7 @@
 //! `home-helper`: the profile-home reads of the switch — the port, the access key's file, one run's process liveness,
-//! the outcome a run recorded, the quota end that accounts for a run which failed over, and the cancel that closed a
-//! run before the old server stopped. The live-run scan lives in `scan.rs`. The reads share the same session layout.
+//! the outcome a run recorded, the quota end that accounts for a run which failed over, the cancel that closed a
+//! run before the old server stopped, and the interruption after that stop whose session a later run carried on.
+//! The live-run scan lives in `scan.rs`. The reads share the same session layout.
 
 use std::ffi::OsString;
 use std::fs;
@@ -13,7 +14,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
 use charliebot_core::config::ServerConfig;
 use charliebot_core::event_types;
-use charliebot_core::proc_identity::is_same_process;
+use charliebot_core::proc_identity::{PID_START_FIELD, is_same_process};
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr;
 use charliebot_core::utc_datetime::UtcDateTime;
@@ -46,6 +47,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     Some("outcome") => outcome(rest),
     Some("own-failure") => own_failure(rest),
     Some("cancelled-before-stop") => cancelled_before_stop(rest),
+    Some("interrupted-after-stop") => interrupted_after_stop(rest),
     _ => Err(CliExit::usage(USAGE)),
   }
 }
@@ -183,7 +185,7 @@ fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
   let successor =
     if failed_run && quota_rejected(&session, &run_id)? { successor_run(&session, &run_id)? } else { None };
   match successor {
-    Some(successor) => println!("quota {successor}"),
+    Some((successor, _)) => println!("quota {successor}"),
     None => println!(),
   }
   Ok(())
@@ -223,6 +225,65 @@ fn closed_before_stop(session: &Path, run_id: &str, log: &Path) -> Result<bool, 
   Ok(ended.into_inner().unix_timestamp_nanos() / 1000 < i128::from(stop_micros))
 }
 
+/// `interrupted-after-stop HOME SESSION RUN LOG`: the id of the run that carried the session on when the run's own
+/// record ends interrupted after LOG's last `stopping the old server` line and its recorded process has ended. The
+/// line is empty otherwise.
+///
+/// Check A alone applies this rule: it reads a settlement that postdates the prior switch's readback, so the readback
+/// has no such run to judge. A run with no record of its own is empty, as in `own-failure`.
+fn interrupted_after_stop(args: &[OsString]) -> Result<(), CliExit> {
+  let [home, session_id, run_id, log] = exact::<4>(args)?;
+  let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
+  let successor =
+    if run_recorded(&session, &run_id) { continued_after_stop(&session, &run_id, Path::new(&log))? } else { None };
+  match successor {
+    Some(successor) => println!("{successor}"),
+    None => println!(),
+  }
+  Ok(())
+}
+
+/// Whether the recorded run's own end accounts for it under `interrupted-after-stop`: its outcome is interrupted, its
+/// end is after the stop that LOG holds, its recorded process has ended, and its session's one started retry began
+/// after that end. See `interrupted_after_stop`.
+fn continued_after_stop(session: &Path, run_id: &str, log: &Path) -> Result<Option<String>, CliExit> {
+  let facts = run_facts(session, run_id)?;
+  if facts.outcome.text() != RunOutcomeKind::Interrupted.as_str() {
+    return Ok(None);
+  }
+  let Some(ended_at) = facts.metadata.get(ENDED_AT_FIELD).and_then(Value::as_str) else {
+    return Ok(None);
+  };
+  let ended =
+    UtcDateTime::parse(ended_at).map_err(|error| failed(format!("ended_at {ended_at} of run {run_id}: {error}")))?;
+  let Some(stop_micros) = prior_record::old_server_stop_micros(log).map_err(failed)? else {
+    return Ok(None);
+  };
+  if ended.into_inner().unix_timestamp_nanos() / 1000 <= i128::from(stop_micros) {
+    return Ok(None);
+  }
+  if run_process_alive(&facts.metadata) {
+    return Ok(None);
+  }
+  let Some((successor, started_at)) = successor_run(session, run_id)? else {
+    return Ok(None);
+  };
+  let started = UtcDateTime::parse(&started_at)
+    .map_err(|error| failed(format!("started_at {started_at} of run {successor}: {error}")))?;
+  Ok((started > ended).then_some(successor))
+}
+
+/// Whether the process instance the run's record names still runs: its pid and start tick match a live, non-zombie
+/// process. A record that names no process instance is not alive.
+fn run_process_alive(metadata: &Value) -> bool {
+  let (Some(pid), Some(pid_start)) =
+    (metadata.get("pid").and_then(Value::as_u64), metadata.get(PID_START_FIELD).and_then(Value::as_str))
+  else {
+    return false;
+  };
+  u32::try_from(pid).is_ok_and(|pid| is_same_process(pid, pid_start))
+}
+
 /// Whether the run's last rate-limit record rejects it. The backend writes its rate-limit records into the run's event
 /// log, which the run-log compaction stores as `events.jsonl.zst` once the run is a day old, so the read resolves
 /// either file. A run with no such record was not rejected.
@@ -255,9 +316,10 @@ fn quota_rejected(session: &Path, run_id: &str) -> Result<bool, CliExit> {
   Ok(last_status.as_deref() == Some(event_types::RATE_LIMIT_STATUS_REJECTED))
 }
 
-/// The one run of the session that names `run_id` as its retry and has started. Two or more such runs name no
-/// successor: the switch cannot tell which of them carries the work on, so the run counts as died.
-fn successor_run(session: &Path, run_id: &str) -> Result<Option<String>, CliExit> {
+/// The one run of the session that names `run_id` as its retry and has started, with its `started_at` stamp. Two or
+/// more such runs name no successor: the switch cannot tell which of them carries the work on, so the run counts as
+/// died.
+fn successor_run(session: &Path, run_id: &str) -> Result<Option<(String, String)>, CliExit> {
   let mut successors = Vec::new();
   for entry in fs::read_dir(layout::runs_dir(session)).map_err(failed)? {
     let entry = entry.map_err(failed)?;
@@ -268,9 +330,12 @@ fn successor_run(session: &Path, run_id: &str) -> Result<Option<String>, CliExit
     let metadata =
       read_run_metadata(&metadata_path).map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
     let retries = metadata.get(RETRY_OF_RUN_ID_FIELD).and_then(Value::as_str) == Some(run_id);
-    let started = metadata.get(STARTED_AT_FIELD).is_some_and(|started| !started.is_null());
-    if retries && started {
-      successors.push(entry.file_name().to_string_lossy().into_owned());
+    let started = metadata.get(STARTED_AT_FIELD);
+    if retries && started.is_some_and(|started| !started.is_null()) {
+      successors.push((
+        entry.file_name().to_string_lossy().into_owned(),
+        started.and_then(Value::as_str).unwrap_or_default().to_string(),
+      ));
     }
   }
   Ok(match successors.as_slice() {

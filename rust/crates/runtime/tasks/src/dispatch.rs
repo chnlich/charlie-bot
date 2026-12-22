@@ -1286,7 +1286,7 @@ mod tests {
       .unwrap();
 
     let after = features.store.history_work();
-    assert_eq!(replay, existing);
+    assert_eq!(replay, test_fixtures::stored_form(&existing));
     assert_eq!(after.owned_event_clones - before.owned_event_clones, 0);
     assert_eq!(after.event_history_views - before.event_history_views, 0);
   }
@@ -1305,7 +1305,10 @@ mod tests {
     let replay = dispatcher
       .admit_input(&meta.id, event_types::USER, "same", "user", json!({"request_id": "browser-send-1"}))
       .await;
-    assert!(replay.as_ref().is_ok_and(|event| event == &first), "replay did not return the stored event: {replay:?}");
+    assert!(
+      replay.as_ref().is_ok_and(|event| event == &test_fixtures::stored_form(&first)),
+      "replay did not return the stored event: {replay:?}"
+    );
     assert_eq!(first["request_id"], "browser-send-1");
     assert_eq!(
       features
@@ -1368,7 +1371,7 @@ mod tests {
       dispatcher.admit_input(&meta.id, event_types::USER, "same", "user", json!({"request_id": "browser-race"}),),
     );
     assert!(first.is_ok() && second.is_ok(), "admission failed: {first:?} {second:?}");
-    assert_eq!(first.unwrap(), second.unwrap());
+    assert_eq!(test_fixtures::stored_form(&first.unwrap()), test_fixtures::stored_form(&second.unwrap()));
     assert_eq!(
       features
         .store
@@ -1408,7 +1411,10 @@ mod tests {
     assert!(event.is_ok(), "extra event fields were refused: {event:?}");
     let event = event.unwrap();
     let replay = dispatcher.admit_input(&meta.id, event_types::USER, "message", "user", fields).await;
-    assert!(replay.as_ref().is_ok_and(|replay| replay == &event), "matching extra fields did not replay: {replay:?}");
+    assert!(
+      replay.as_ref().is_ok_and(|replay| replay == &test_fixtures::stored_form(&event)),
+      "matching extra fields did not replay: {replay:?}"
+    );
     assert_eq!(event["request_id"], "extra-fields");
     assert_eq!(event["summon"].to_value(), json!({"mention_id": "m1"}));
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# CharlieBot server launcher — writes server logs to /tmp, through scripts/log-writer.sh, so they persist on disk.
+# CharlieBot server launcher — writes server logs under the profile home (logs/server), through scripts/log-writer.sh,
+# so they persist on disk.
 # Start/stop stays manual: runs in the foreground, Ctrl-C to stop. When the boot unit
 # (scripts/systemd/charliebot-boot.service) is enabled, it types this launcher into a tmux pane at boot.
 # The current link in the release root selects the Rust release; without it the launcher refuses to start.
@@ -204,7 +205,7 @@ main() {
 
   # Tests drive the real launcher through these variables; the defaults stay the
   # live log directory and release root.
-  LOG_DIR="${CHARLIEBOT_LOG_DIR:-/tmp/charliebot-logs}"
+  LOG_DIR="${CHARLIEBOT_LOG_DIR:-$CHARLIEBOT_SERVER_LOG_HOME}"
   RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
   CURRENT="$RELEASES_DIR/current"
 
@@ -213,6 +214,7 @@ main() {
     echo "launcher: no release at $CURRENT; select a verified release with scripts/switch-server.sh rust <sha>" >&2
     exit 1
   fi
+  "$SCRIPT_DIR/server-log-retention.sh" "$LOG_DIR" || exit 1
   mkdir -p "$LOG_DIR"
   LOG="$LOG_DIR/server_${TS}.log"
   if [ "$RELEASES_DIR" -ef "$CHARLIEBOT_RELEASES_HOME" ]; then

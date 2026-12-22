@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The pattern file sits beside the hooks directory, in the checkout that installed these hooks; the message
-# and identities come from the repository being committed to.
+# The pattern file and the scanner sit beside the hooks directory, in the checkout that installed these
+# hooks; the message and identities come from the repository being committed to.
 helper_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+scanner="$helper_dir/check-skills-host-leak.sh"
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
 source "$helper_dir/leak-patterns.sh"
 
-tmp_patterns=$(mktemp)
-trap 'rm -f "$tmp_patterns"' EXIT
+tmp_dir=$(mktemp -d)
+trap 'rm -rf "$tmp_dir"' EXIT
+tmp_patterns="$tmp_dir/patterns"
+: > "$tmp_patterns"
 load_host_patterns --require
 
 check_field() {
@@ -23,7 +26,97 @@ check_field() {
   fi
 }
 
-check_field 'commit message' "$1"
+# Git runs this hook before cleaning the message, so $1 still holds text the stored commit message
+# drops: a verbose commit's diff below the scissors line, and each line that starts with the comment
+# character when the cleanup mode strips commentary. The hook scans only the text git keeps, through
+# the same reduction git applies, so the scan reads what `git log` shows and the landing scans: a
+# leak is refused here at once, and dropped text never refuses a commit. Git forces GIT_EDITOR=:
+# on the hook when no editor runs (-m, -F, -c/-C, --no-edit), which tells the two cases apart. The
+# --cleanup and -v flags are invisible here, so commit.cleanup and commit.verbose stand in for them,
+# and a scissors line in an editor's message marks the verbose diff that git itself appended.
+comment_char=$(git config --get core.commentChar || true)
+[[ ${#comment_char} -eq 1 ]] || comment_char='#'
+editor_used=0
+[[ ${GIT_EDITOR:-} == ":" ]] || editor_used=1
+cleanup_arg=$(git config --get commit.cleanup || true)
+case ${cleanup_arg:-default} in
+  default)
+    if (( editor_used )); then mode=strip; else mode=whitespace; fi ;;
+  verbatim) mode=verbatim ;;
+  whitespace) mode=whitespace ;;
+  strip) mode=strip ;;
+  scissors)
+    if (( editor_used )); then mode=scissors; else mode=whitespace; fi ;;
+  *) mode=whitespace ;;
+esac
+verbose_arg=$(git config --get commit.verbose || true)
+case ${verbose_arg,,} in
+  '' | false | no | off | 0) verbose=0 ;;
+  *) verbose=1 ;;
+esac
+
+strip_comments=0
+strip_space=1
+case $mode in
+  strip) strip_comments=1 ;;
+  verbatim) strip_space=0 ;;
+esac
+# Git truncates at the scissors line when the cleanup is scissors or the commit is verbose. The -v
+# flag is invisible to the hook, so an editor's scissors section, which git writes only for that
+# truncation, marks it by its presence; without an editor only commit.verbose can mark it.
+cut_allowed=$editor_used
+if (( verbose )) || [[ $mode == scissors ]]; then cut_allowed=1; fi
+
+message_text="$tmp_dir/message"
+LC_ALL=C COMMENT_CHAR=$comment_char CUT_ALLOWED=$cut_allowed \
+  STRIP_COMMENTS=$strip_comments STRIP_SPACE=$strip_space \
+  awk '
+    BEGIN {
+      comment_char = ENVIRON["COMMENT_CHAR"]
+      cut_allowed = ENVIRON["CUT_ALLOWED"] + 0
+      strip_comments = ENVIRON["STRIP_COMMENTS"] + 0
+      strip_space = ENVIRON["STRIP_SPACE"] + 0
+      scissors = comment_char " ------------------------ >8 ------------------------"
+      pending = 0
+      started = 0
+    }
+    {
+      if (cut_allowed == 1 && $0 == scissors) exit
+      if (strip_space == 0) { print; next }
+      line = $0
+      sub(/[[:space:]]+$/, "", line)
+      if (strip_comments == 1 && substr(line, 1, 1) == comment_char) next
+      if (line == "") { pending++; next }
+      if (started == 1 && pending > 0) print ""
+      pending = 0
+      print line
+      started = 1
+    }
+  ' "$1" > "$message_text"
+printf 'commit message\t%s\n' "$message_text" > "$tmp_dir/list"
+
+# The message takes the landing's rules through the one scanner, so the hook and the landing cannot
+# disagree on a message. A host-pattern hit can be the secret itself: report the field and the
+# pattern file, never the matched text. A built-in or Feishu hit names the matched lines, and the
+# repair names the session or run by its content or the first eight characters of its id.
+scan_report="$tmp_dir/scan-report"
+scan_status=0
+"$scanner" --require-local-patterns --check-list "$tmp_dir/list" > "$scan_report" 2>&1 || scan_status=$?
+if (( scan_status == 1 )); then
+  if grep -qF 'Leak hit in commit message (host patterns):' "$scan_report"; then
+    hit_lines=$(sed -n 's/^\([0-9][0-9]*\):.*/\1/p' "$scan_report" | paste -sd, -)
+    printf 'Host pattern matches commit message line %s (patterns: %s)\n' "$hit_lines" "$extra_patterns_file" >&2
+    printf 'Remove the matched text from the message and commit again.\n' >&2
+  else
+    cat "$scan_report" >&2
+    printf 'Name the session or run by its content, or by the first eight characters of its id, and commit again.\n' >&2
+  fi
+  exit 1
+elif (( scan_status != 0 )); then
+  cat "$scan_report" >&2
+  exit "$scan_status"
+fi
+
 author=$(git var GIT_AUTHOR_IDENT)
 committer=$(git var GIT_COMMITTER_IDENT)
 check_field 'author identity' <(printf '%s\n' "$author")

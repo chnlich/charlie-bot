@@ -7,6 +7,8 @@
 //!   `title` and `kind` as fallbacks. Its input is `rawInput` and its id `toolCallId`.
 //! - A tool's output arrives in `content[].content.text` of `in_progress` `tool_call_update`s; the `completed` update
 //!   carries none. The dialect caches the latest text and emits it with the result, so the output is not lost.
+//! - `rawInput.command` of an `exec` call is the input after the foreground-cap hook rewrote it, a call line. The
+//!   dialect stores the command that the line carries, so readers and checks see which command ran.
 //! - `usage_update` reports each model inference twice — once bare and once with
 //!   `_meta."cognition.ai/subagent_context"` — with identical counts, and the prompt response's `usage` covers only
 //!   the final inference. The dialect counts each distinct signature once across consecutive `usage_update`s, so the
@@ -20,6 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use charliebot_agents::acp::codec::{AcpDialect, DialectOutput};
+use charliebot_agents::foreground::{call_line_hex, decode_hex};
 use charliebot_core::event_types;
 use charliebot_services::acp_usage::Usage;
 use charliebot_services::backend::Translate;
@@ -65,6 +68,16 @@ impl AcpDialect for DevinDialect {
   fn counts_response_usage(&self) -> bool {
     false
   }
+
+  /// A turn the model ended without a response keeps its session, which takes `continue`. The structured error data
+  /// decides it; the JSON-RPC code differs between CLI builds.
+  fn recovery_prompt(&self, error: &Value) -> Option<&'static str> {
+    let data = error.get("data")?;
+    let empty =
+      data.get("cognition.ai/errorKind").and_then(Value::as_str) == Some("empty_response");
+    let retryable = data.get("cognition.ai/retryable").and_then(Value::as_bool) == Some(true);
+    (empty && retryable).then_some("continue")
+  }
 }
 
 impl DevinDialect {
@@ -77,8 +90,14 @@ impl DevinDialect {
       return DialectOutput::default();
     }
     let name = tool_name(update);
-    let input =
+    let mut input =
       update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null);
+    if let Some(command) = input.get_mut("command")
+      && let Some(written) =
+        command.as_str().and_then(call_line_hex).and_then(|hex| decode_hex(hex).ok())
+    {
+      *command = Value::String(written);
+    }
     let call = self.tools.entry(id.clone()).or_default();
     if !name.is_empty() {
       call.name = name.clone();
@@ -215,7 +234,7 @@ impl Translate for DevinTranslate {
 mod tests {
   use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
   use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
-  use charliebot_services::midturn_delivery::MidturnCodec;
+  use charliebot_services::midturn_delivery::{MidturnCodec, MidturnSignal};
   use serde_json::json;
   use std::sync::{Arc, Mutex};
 
@@ -270,6 +289,25 @@ mod tests {
         "input": {"command": "ls", "timeout": 1000},
       })]
     );
+  }
+
+  #[test]
+  fn a_call_line_is_stored_as_the_command_it_carries() {
+    let written = "cd /tmp && echo 'é'";
+    let line = charliebot_agents::foreground::call_command(written);
+    // An odd length, a shell suffix and a multi-byte character after the prefix are no call line.
+    let malformed = ["abc", "6c73 && ls", "aéb"]
+      .map(|tail| format!("charliebot foreground-call --cmd-hex {tail}"));
+    let cases = std::iter::once((line, written.to_string()))
+      .chain(malformed.map(|command| (command.clone(), command)));
+    for (reported, stored) in cases {
+      let notification = update(
+        "tool_call",
+        json!({"toolCallId": "call-1", "rawInput": {"command": reported, "timeout": 5}}),
+      );
+      let output = dialect().update(&notification["params"]["update"]).unwrap();
+      assert_eq!(output.events[0]["input"], json!({"command": stored, "timeout": 5}));
+    }
   }
 
   #[test]
@@ -436,5 +474,117 @@ mod tests {
     assert_eq!(result["usage"][event_types::USAGE_INPUT_TOKENS], 29797);
     assert_eq!(result["usage"][event_types::USAGE_OUTPUT_TOKENS], 207);
     assert_eq!(result["usage"][event_types::USAGE_CACHE_READ_INPUT_TOKENS], 21376);
+  }
+
+  /// The result of a Devin turn is the text after its last tool call. The dialect claims the tool call itself, and the
+  /// codec still ends the preamble before it.
+  #[test]
+  fn a_devin_result_is_the_text_after_its_last_tool_call() {
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let mut codec = AcpCodec::with_dialect(session, Some(Box::new(DevinDialect::new())));
+    codec
+      .observe(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "session-1"}}))
+      .unwrap();
+    codec.encode_prompt("check the codec").unwrap();
+    codec
+      .observe(&update(
+        "agent_message_chunk",
+        json!({"content": {"type": "text", "text": "I will check."}}),
+      ))
+      .unwrap();
+    codec
+      .observe(&update(
+        "tool_call",
+        json!({"toolCallId": "call-1", "rawInput": {"command": "ls"},
+          "_meta": {"cognition.ai/inferenceToolName": "exec"}}),
+      ))
+      .unwrap();
+    codec
+      .observe(&update(
+        "agent_message_chunk",
+        json!({"content": {"type": "text", "text": "It is fine."}}),
+      ))
+      .unwrap();
+    let ended = codec
+      .observe(
+        &json!({"jsonrpc": "2.0", "id": FIRST_PROMPT_ID, "result": {"stopReason": "end_turn"}}),
+      )
+      .unwrap();
+    let result = ended.events.iter().find(|event| event["type"] == "result").unwrap();
+    assert_eq!(result["result"], "It is fine.");
+  }
+
+  /// A Devin codec with the initial prompt written, and the rejection of request `id` with `data`.
+  fn prompted() -> AcpCodec {
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let mut codec = AcpCodec::with_dialect(session, Some(Box::new(DevinDialect::new())));
+    codec
+      .observe(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "session-1"}}))
+      .unwrap();
+    codec.encode_prompt("run the turn").unwrap();
+    codec
+  }
+
+  fn rejection(id: u64, data: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {
+      "code": -32021, "message": "The model ended its turn without a response.", "data": data}})
+  }
+
+  fn empty_response(id: u64) -> Value {
+    rejection(
+      id,
+      json!({"cognition.ai/errorKind": "empty_response", "cognition.ai/retryable": true}),
+    )
+  }
+
+  #[test]
+  fn an_empty_response_owes_one_continuation_and_a_second_one_fails_the_turn() {
+    let mut codec = prompted();
+    let first = codec.observe(&empty_response(4)).unwrap();
+    assert!(first.signals.is_empty());
+    assert!(first.events.iter().all(|event| event["type"] == event_types::SYSTEM));
+    assert!(!codec.turn_may_end());
+    let written = codec.take_system_input().unwrap().expect("a continuation is owed");
+    let line: Value = serde_json::from_slice(&written.line).unwrap();
+    assert_eq!(line["params"]["prompt"][0]["text"], "continue");
+    assert!(codec.take_system_input().unwrap().is_none());
+
+    let second = codec.observe(&empty_response(5)).unwrap();
+    assert_eq!(second.signals, vec![MidturnSignal::TurnEnded { succeeded: false }]);
+    assert!(second.events.iter().any(|event| event["type"] == event_types::ERROR));
+    assert!(codec.take_system_input().unwrap().is_none());
+  }
+
+  #[test]
+  fn an_answered_continuation_makes_the_turn_succeed() {
+    let mut codec = prompted();
+    codec.observe(&empty_response(4)).unwrap();
+    codec.take_system_input().unwrap().unwrap();
+    let answered = codec.observe(&json!({"jsonrpc": "2.0", "id": 5, "result": {}})).unwrap();
+    assert_eq!(answered.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
+    assert_eq!(answered.events[0][event_types::IS_ERROR], Value::Null);
+  }
+
+  #[test]
+  fn only_a_retryable_empty_response_is_continued() {
+    for data in [
+      json!({"cognition.ai/errorKind": "unavailable", "cognition.ai/retryable": true}),
+      json!({"cognition.ai/errorKind": "empty_response", "cognition.ai/retryable": false}),
+      Value::Null,
+    ] {
+      let mut codec = prompted();
+      let observed = codec.observe(&rejection(4, data)).unwrap();
+      assert_eq!(observed.signals, vec![MidturnSignal::TurnEnded { succeeded: false }]);
+      assert!(codec.take_system_input().unwrap().is_none());
+    }
+  }
+
+  /// A restarted server reads the rejection again. The input log holds the continuation, so it is not written twice.
+  #[test]
+  fn a_logged_continuation_is_not_owed_again_after_a_restart() {
+    let mut codec = prompted();
+    codec.restore_system_input("5").unwrap();
+    codec.observe(&empty_response(4)).unwrap();
+    assert!(codec.take_system_input().unwrap().is_none());
   }
 }

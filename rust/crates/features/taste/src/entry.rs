@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use charliebot_core::RepoRoot;
 use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::Store;
@@ -45,7 +46,7 @@ impl TasteHooks for TasteGate {
   fn spawn_taste_check(
     &self,
     source: &dyn PageForksSource,
-    repo_root: &Path,
+    repo_root: &RepoRoot,
     home: &Path,
     session_id: &str,
     page: &Path,

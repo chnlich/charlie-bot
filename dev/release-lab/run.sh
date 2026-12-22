@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# The release lab: one run of CharlieBot's release flow, from the start of scripts/release.sh to the server_ready of a
-# stand-in production server, timed and printed as one JSON line.
+# The release lab's execution side: one run of CharlieBot's release flow, from the start of scripts/release.sh to the
+# server_ready of a stand-in production server, timed and printed as one JSON line.
 #
 #   dev/release-lab/run.sh --from <commit> --to <commit> --flow-ref <commit> --runs N --readers K
 #       run the flow N times and print one JSON line per attempt
 #   dev/release-lab/run.sh --mode starts --to <commit> [--flow-ref <commit>] --runs 3 --readers 0,1,4,8
-#       print one JSON line per server start on the seed home, cold page cache, under K background readers
+#       print one JSON line per server start on the seed home, cached pages evicted, under K background readers
 #   dev/release-lab/run.sh --prepare --to <commit>
-#       write the lab's generated seed home, its git origin and flow checkout, its tools, its live home and its reader file
+#       write the lab's generated seed home, its git origin and flow checkout, its tools, its live home and its
+#       reader file
 #   dev/release-lab/run.sh --teardown
 #       delete the lab's copy of the model key and every stand-in home it wrote
 #
+# The caller entry is dev/release-lab/remote.sh, which runs this file through dev/remote-run on one pinned build host.
+# It sets ENABLE_RELEASE_LAB_SERVER_LIFECYCLE=1 in the remote command; this file refuses server-lifecycle work
+# without it.
+#
 # The stand-in production server is the mock home that scripts/release/startup-lab.sh generate writes (seed 1, a live
-# process for each live run), served by the --from release from a tmux pane on the lab's own socket and port. The flow's
-# scripts run against it through environment overrides: CHARLIEBOT_HOME, CHARLIEBOT_RELEASES_DIR,
-# CHARLIEBOT_RELEASE_LOG_DIR, CHARLIEBOT_LOG_DIR and CHARLIEBOT_TMUX_SOCKET name the lab's own paths.
+# process for each live run), served by the --from release from a tmux pane on the lab's own socket and port. The tmux
+# pane lives only inside this one remote command. The flow's scripts run against the stand-in through environment
+# overrides: CHARLIEBOT_HOME, CHARLIEBOT_RELEASES_DIR, CHARLIEBOT_RELEASE_LOG_DIR, CHARLIEBOT_LOG_DIR and
+# CHARLIEBOT_TMUX_SOCKET name the lab's own paths.
 #
 # The lab runs either shape of the flow. A --flow-ref whose release.sh runs a trial gets the trial stage script from it,
 # with the lab's override applied, and CHARLIEBOT_TRIAL_LIVE_URL pointing the trial's live-server probe at the stand-in;
@@ -24,18 +30,20 @@
 # The JSON line's stages: download, units, install, then the switch's preflight_s, gate_s, stop_s, start_s, and
 # after server_ready the probe_s and delegation_s. downtime_s is the port's unserved span, from stopping the old server
 # to the last start reaching ready; a switch back serves the port again at its own start. release_to_live_s runs from
-# the release's start to that same ready.
+# the release's start to that same ready. Flow and start lines carry execution_host, read at run time.
 #
-# The lab never writes a live CharlieBot home, release root or tmux server, and it copies no real session directory:
-# every home under it is generated or a copy of the generated seed. Its one read of the live home is the stand-in's
-# model, endpoint and credential name, the member that the live server selects for backends.calls.probe (`charliebot
-# backend resolve --call probe`). The model key reaches only the lab's stand-in home and its startup-lab live home, both
-# mode 600; --teardown deletes the lab's copy.
+# The lab never writes a live CharlieBot home, release root or tmux server, and copies no real session directory:
+# every home under it is generated or a copy of the generated seed. The flow's real unit install writes the execution
+# host's user unit directory, as a release does; the lab enables and starts the agents slice as setup does, but does not
+# enable the boot service. The caller resolves the probe endpoint member and passes its whole
+# record in the environment; this file reads no live home. The model key reaches only the lab's copy, its stand-in home
+# and its startup-lab live home, each mode 600; --teardown deletes the copies it owns.
 #
 # Host-specific values arrive as environment, never from this file:
-#   RELEASE_LAB_DIR             the lab's state directory (required)
+#   RELEASE_LAB_DIR             the lab's state directory on this execution host (required)
 #   RELEASE_LAB_REPO_URL        the charlie-bot clone URL the lab's git origin comes from (required for --prepare)
-#   RELEASE_LAB_KEY_FILE        a mode-600 file holding the probe member's key (required)
+#   RELEASE_LAB_KEY_FILE        the lab's mode-600 copy of the probe member's key on this execution host (required)
+#   RELEASE_LAB_PROBE_OPTION    the probe endpoint member's whole JSON record (required except for --teardown)
 #   RELEASE_LAB_PORT            the stand-in server's port (default 18900)
 #   RELEASE_LAB_TMUX_SOCKET     the lab's tmux socket name (default release-lab)
 #   RELEASE_LAB_SCOPE_MEMORY    the lab's systemd user scope memory cap (default 24G)
@@ -44,14 +52,18 @@
 #   RELEASE_LAB_READER_SLEEP_MS the pause between one reader's 1 MiB reads (default 12)
 #   RELEASE_LAB_KEEP            keep the run's stand-in home and logs for inspection (default 0)
 #
-# Exit: 0 every requested run completed with a live verdict; 1 a run failed or a cleanup failed; 2 the lab refused to
-# start.
+# Exit: 0 every requested run completed with a live verdict; 1 a run failed or a cleanup failed; 2 the lab refused
+# to start.
 set -uo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_TREE="$(cd -- "$SCRIPT_DIR/../.." && pwd -P)"
 SELF="$SCRIPT_DIR/$(basename -- "${BASH_SOURCE[0]}")"
+# shellcheck source=dev/release-lab/switch-history.sh
+source "$SCRIPT_DIR/switch-history.sh"
+# shellcheck source=dev/release-lab/start-matrix.sh
+source "$SCRIPT_DIR/start-matrix.sh"
 REAL_GH=$(command -v gh 2> /dev/null || true)
 ORIGINAL_ARGS=("$@")
 
@@ -128,25 +140,25 @@ require_env() {
   READER_SECONDS=${RELEASE_LAB_READER_SECONDS:-1800}
   READER_SLEEP_MS=${RELEASE_LAB_READER_SLEEP_MS:-12}
   KEEP=${RELEASE_LAB_KEEP:-0}
-  BACKEND=charlie-code-release-lab
   [[ $PORT =~ ^[0-9]+$ ]] || fail "RELEASE_LAB_PORT is a number: $PORT"
   [[ $READER_SECONDS =~ ^[0-9]+$ && $READER_SLEEP_MS =~ ^[0-9]+$ ]] \
     || fail 'RELEASE_LAB_READER_SECONDS and RELEASE_LAB_READER_SLEEP_MS are whole numbers'
 }
 
-# lab_probe_member: the stand-in's model, endpoint and credential name, from the member that the host's live server
-# selects for backends.calls.probe. The one read is `charliebot backend resolve`, which writes nothing; KEY_FILE holds
-# that credential's key.
+# lab_probe_member: the stand-in backend's whole option record. remote.sh reads the probe endpoint member on the
+# caller, where the live server's read-only resolve API is already reachable, and passes the record here. The id must
+# travel too: a backend type's usage-source attribution rule constrains its options' ids, so a lab-made replacement id
+# would have to know that rule.
 lab_probe_member() {
-  local answer
-  answer=$(charliebot backend resolve --call probe) \
-    || fail 'the live server resolves backends.calls.probe (the reason is above)'
-  MODEL=$(jq -r '.option.model // empty' <<< "$answer")
-  API_BASE=$(jq -r '.option.api_base // empty' <<< "$answer")
-  CREDENTIAL=$(jq -r '.option.credential // empty' <<< "$answer")
-  [[ -n $MODEL ]] || fail 'the probe member names no model'
-  [[ -n $API_BASE ]] || fail 'the probe member names no api_base; the stand-in is a charlie-code endpoint and needs one'
-  [[ -n $CREDENTIAL ]] || fail 'the probe member names no credential; the key file is filed under one'
+  command -v jq > /dev/null || fail 'jq is on PATH for the probe endpoint record'
+  PROBE_OPTION=${RELEASE_LAB_PROBE_OPTION:-}
+  [[ -n $PROBE_OPTION ]] || fail 'RELEASE_LAB_PROBE_OPTION is unset; run through dev/release-lab/remote.sh'
+  jq -e '. as $o | type == "object" and
+    (["id","type","model","api_base","credential"] | map($o[.] | type == "string" and length > 0) | all)' \
+    <<< "$PROBE_OPTION" > /dev/null 2>&1 \
+    || fail 'RELEASE_LAB_PROBE_OPTION is not the probe endpoint member record remote.sh resolves'
+  BACKEND=$(jq -r '.id' <<< "$PROBE_OPTION")
+  CREDENTIAL=$(jq -r '.credential' <<< "$PROBE_OPTION")
 }
 
 lab_paths() {
@@ -179,11 +191,23 @@ enter_scope() {
     --unit="release-lab-$(date -u +%Y%m%dT%H%M%SZ)-$$" -- "$SELF" "${ORIGINAL_ARGS[@]}"
 }
 
+# require_server_lifecycle_switch: starting this file's measurement is an explicit server-lifecycle act. remote.sh
+# sets the switch in the remote command; a direct shell does not inherit it by accident.
+require_server_lifecycle_switch() {
+  case ${ENABLE_RELEASE_LAB_SERVER_LIFECYCLE:-0} in
+    1 | true) ;;
+    0 | false)
+      fail 'the lab runs through dev/release-lab/remote.sh, which sets ENABLE_RELEASE_LAB_SERVER_LIFECYCLE=1'
+      ;;
+    *) fail 'ENABLE_RELEASE_LAB_SERVER_LIFECYCLE must be 1, true, 0 or false' ;;
+  esac
+}
+
 # ---- preparation -----------------------------------------------------------------------------------------------------
 
-# lab_write_config HOME ACCESS_KEY: the home's config, credentials and approval policy table. The backend is the flow's
-# own model backend: charlie-code on the lab's endpoint, so the trial, the rehearsal and the switch's checks all run the
-# same model.
+# lab_write_config HOME ACCESS_KEY: the home's config, credentials and approval policy table. Every model call class
+# names the probe member's whole backend record, so the trial, the rehearsal and the switch's checks all run the same
+# endpoint configuration. The record is one JSON flow mapping; JSON is valid YAML.
 lab_write_config() {
   local home=$1 access_key=$2
   cat > "$home/config.yaml" <<EOF
@@ -202,6 +226,8 @@ paths:
   workspace_dirs:
     - $LAB/workspace
   worktree_dir: $LAB/worktrees
+disk_sweep:
+  protected: []
 backends:
   calls:
     worker: $BACKEND
@@ -215,12 +241,7 @@ backends:
     thread: $BACKEND
     new_session: $BACKEND
   options:
-    - id: $BACKEND
-      label: Release lab
-      type: charlie-code
-      model: $MODEL
-      api_base: $API_BASE
-      credential: $CREDENTIAL
+    - $PROBE_OPTION
 EOF
   chmod 600 "$home/config.yaml" || fail "the config is user-only: $home/config.yaml"
   {
@@ -230,60 +251,11 @@ EOF
   chmod 600 "$home/credentials.yaml"
 }
 
-# lab_write_gh: the stand-in for gh, which answers release.sh's CI preflight and serves the lab's built artifact as its
-# download. The lab's own build stands in for CI, and the JSON line marks that stage lab-local.
+# lab_write_gh: install the lab's gh stand-in. It answers release.sh's CI preflight and serves the lab's built artifact
+# as its download; the lab's own build stands in for CI, and the JSON line marks that stage lab-local.
 lab_write_gh() {
   mkdir -p "$PATH_DIR" || fail "the lab's path directory writes: $PATH_DIR"
-  cat > "$PATH_DIR/gh" <<'GH'
-#!/usr/bin/env bash
-# The release lab's stand-in for gh: release.sh's CI preflight and artifact download answered from the lab's built files,
-# so a run measures the flow's own work. Every other invocation goes to the real gh named by RELEASE_LAB_REAL_GH.
-set -uo pipefail
-artifact=${RELEASE_LAB_ARTIFACT_DIR:-}
-run_id=${RELEASE_LAB_RUN_ID:-lab}
-real=${RELEASE_LAB_REAL_GH:-}
-passthrough() {
-  if [ -n "$real" ] && [ -x "$real" ]; then exec "$real" "$@"; fi
-  echo 'gh: the stand-in answers only the release flow CI preflight and download' >&2
-  exit 1
-}
-case "${1:-} ${2:-}" in
-  'auth status') exit 0 ;;
-  'repo view') printf 'release-lab/release-lab\n'; exit 0 ;;
-  'run list')
-    # The lab's build stands in for CI and has no Integration run, so the Integration query finds none. The ci.yml
-    # answer is the run list's --jq output: one completed, successful push run per line.
-    case " $* " in
-      *" integration.yml "*) exit 0 ;;
-    esac
-    printf '%s\tcompleted\tsuccess\n' "$run_id"; exit 0 ;;
-  'run view')
-    if [ "${3:-}" = "$run_id" ]; then printf 'true\n'; else passthrough "$@"; fi
-    ;;
-  'run download')
-    if [ -z "$artifact" ]; then echo 'gh: RELEASE_LAB_ARTIFACT_DIR is unset' >&2; exit 1; fi
-    shift 2
-    dir= name=
-    while [ $# -gt 0 ]; do
-      case $1 in
-        --dir) dir=${2:-}; shift 2 ;;
-        --name) name=${2:-}; shift 2 ;;
-        --repo) shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    if [ -z "$dir" ] || [ -z "$name" ]; then echo 'gh: run download needs --name and --dir' >&2; exit 1; fi
-    if [ "${name#charliebot-server-}" != "${RELEASE_LAB_ARTIFACT_COMMIT:-}" ]; then
-      echo "gh: $name is not this lab build's artifact" >&2
-      exit 1
-    fi
-    mkdir -p "$dir" || exit 1
-    cp "$artifact/charliebot" "$artifact/charliebot-server" "$artifact/release.log" "$artifact/sha256sums.txt" "$dir/" \
-      || exit 1
-    ;;
-  *) passthrough "$@" ;;
-esac
-GH
+  cp "$REPO_TREE/dev/release-lab/mock-gh" "$PATH_DIR/gh" || fail "the gh stand-in copies: $PATH_DIR/gh"
   chmod 700 "$PATH_DIR/gh"
 }
 
@@ -291,7 +263,8 @@ GH
 # home, the key file's presence and the reader file.
 prepare() {
   [[ $TO =~ ^[0-9a-f]{40}$ ]] || fail "--prepare needs --to with a full commit sha: $TO"
-  [ -n "${RELEASE_LAB_REPO_URL:-}" ] || fail 'RELEASE_LAB_REPO_URL is unset; --prepare clones the lab git origin from it'
+  [ -n "${RELEASE_LAB_REPO_URL:-}" ] \
+    || fail 'RELEASE_LAB_REPO_URL is unset; --prepare clones the lab git origin from it'
   [ -f "$KEY_FILE" ] || fail "the model key file exists: $KEY_FILE"
   [ "$(stat -c %a "$KEY_FILE")" = 600 ] || fail "the model key file is user-readable only (mode 600): $KEY_FILE"
   local f
@@ -333,7 +306,8 @@ prepare() {
     "$(cat "$READER_FILE")"
 }
 
-# teardown: delete the lab's copy of the model key and the homes it wrote. The report names the key file's path.
+# teardown: delete the key file, the stand-in home and the startup live home's credentials. The report names the key
+# file.
 teardown() {
   rm -f "$KEY_FILE"
   rm -rf "$LAB/standin" "$LAB/startup/live-home/credentials.yaml"
@@ -344,11 +318,9 @@ teardown() {
 
 require_tools() {
   local tool
-  for tool in git tmux systemd-run ss curl jq sha256sum flock dd setsid ps patch; do
+  for tool in git tmux systemd-run ss curl jq sha256sum flock dd setsid ps pgrep patch hostname; do
     command -v "$tool" > /dev/null || fail "$tool is on PATH"
   done
-  command -v charlie-code > /dev/null \
-    || fail 'charlie-code is on PATH; the flow runs its model checks with it'
 }
 
 # lab_stage_copy SOURCE DEST MARK PATCH: DEST, in the flow checkout, is the flow-ref's stage script SOURCE. A flow-ref
@@ -386,6 +358,8 @@ reset_flow_checkout() {
   # release.sh refuses a checkout whose HEAD is not origin/main, so the lab's origin names the flow ref as its main.
   git -C "$ORIGIN" update-ref refs/heads/main "$FLOW_REF" \
     || fail "the lab origin's main moves to $FLOW_REF"
+  # The start matrix's untracked startup-lab copy is lab state; a flow measurement starts without it.
+  rm -f "$FLOW/scripts/release/startup-lab-lab.sh"
   FLOW_MODEL_STAGES=0
   if grep -q 'CHARLIEBOT_RELEASE_TRIAL' "$FLOW/scripts/release.sh"; then
     FLOW_MODEL_STAGES=1
@@ -475,6 +449,7 @@ standin_make() {
   rm -rf "$STANDIN"
   mkdir -p "$STANDIN/sessions" "$STANDIN/state" || fail "the stand-in home writes: $STANDIN"
   chmod 700 "$STANDIN" "$STANDIN/sessions" "$STANDIN/state"
+  switch_history_prime "$SERVER_LOGS" "$FROM" "$PORT" || fail "the synthetic prior switch record writes: $SERVER_LOGS"
   shopt -s nullglob
   entries=("$SEED"/*/)
   shopt -u nullglob
@@ -510,16 +485,29 @@ standin_make() {
     printf '%s\n' "$pid" >> "$STANDIN/live-pids"
     "$TOOLS/tools/mock-home" recovery-attach "$STANDIN/sessions" "$session" "$run" "$pid" \
       || fail "the live run record of $session/$run takes its process"
+    # A reattached real turn has the raw log its silence watchdog reads. The stand-in process writes none, so the lab
+    # starts it empty: its mtime is progress at the turn's start, and the watchdog does not kill the run before the
+    # switch.
+    : > "$STANDIN/sessions/$session/data/runs/$run/agent.raw.ndjson" \
+      || fail "the live run raw log of $session/$run writes"
   done < "$SEED/live-runs.txt"
 }
 
 listener_pids() { ss -Hltnp "sport = :$PORT" 2> /dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u; }
 
+# pane_busy: the lab pane's shell has a child, as scripts/switch-server.sh's wait_ready judges its launcher.
+pane_busy() {
+  local pane_pid
+  pane_pid=$(tmux -L "$SOCK" display-message -p -t lab '#{pane_pid}' 2> /dev/null) || return 1
+  [ -n "$pane_pid" ] && pgrep -P "$pane_pid" > /dev/null
+}
+
 # standin_start: the --from release serves the stand-in from the lab's tmux pane; this returns once its server_ready line
-# is in a new launcher log. The tmux server starts with a minimal environment, so no variable of the caller's session
-# reaches the stand-in's server; the pane keeps HOME, PATH (which carries charlie-code) and the user runtime directory.
+# is in a new launcher log. A launcher that exits first, as a failed --check-config does, fails the start now. The tmux
+# server starts with a minimal environment, so no variable of the caller's session reaches the stand-in's server; the
+# pane keeps HOME, PATH (which carries the agent CLI) and the user runtime directory.
 standin_start() {
-  local end=$((SECONDS + 300)) log_file
+  local end=$((SECONDS + 300)) start_end=$((SECONDS + 30)) started=0 log_file
   rm -f "$SERVER_LOGS/server-latest.log"
   tmux -L "$SOCK" kill-server 2> /dev/null || true
   env -i HOME="$HOME" PATH="$PATH" TERM=xterm-256color TMPDIR="${TMPDIR:-/tmp}" \
@@ -537,6 +525,15 @@ standin_start() {
       log 'the stand-in launcher exited before server_ready'
       return 1
     }
+    if pane_busy; then
+      started=1
+    elif [ "$started" = 1 ]; then
+      log 'the stand-in launcher exited before server_ready'
+      return 1
+    elif ((SECONDS >= start_end)); then
+      log 'the stand-in launcher did not start in the lab pane'
+      return 1
+    fi
     sleep 0.2
   done
   log 'the stand-in did not reach server_ready within 300s'
@@ -677,7 +674,7 @@ run_one_flow() {
   local download_s='' units_s='' trial_s='' rehearsal_s='' install_s='' preflight_s='' gate_s='' stop_s='' start_s=''
   local ready_in_ms read_bytes release_to_live_s release_stamp_ms live_runs reattached verdict switch_exit
   local gate_waits marks gate_start gate_end pre_preflight preflight_after_gate a probe_s delegation_s downtime_s
-  local server_log_before readers_started
+  local server_log_before readers_started runs_file
 
   start_ms=$(ms_now)
   load1=$(cut -d' ' -f1 /proc/loadavg)
@@ -696,9 +693,9 @@ run_one_flow() {
     standin_stop
     [ "$KEEP" = 1 ] || rm -rf "$STANDIN"
     LAST_VERDICT=start_failed
-    printf '{"kind":"flow","run":%s,"from":"%s","to":"%s","flow_ref":"%s","model_stages":%s,"download_s":null,"units_s":null,"trial_s":null,"rehearsal_s":null,"install_s":null,"preflight_s":null,"gate_s":null,"stop_s":null,"start_s":null,"probe_s":null,"delegation_s":null,"downtime_s":null,"ready_in_ms":null,"read_bytes":null,"release_to_live_s":null,"live_runs":null,"reattached":null,"verdict":"start_failed","switch_exit":null,"load1":%s,"proc_entries":%s,"readers":%s,"gate_wait_samples":null,"download_source":"lab"}\n' \
+    printf '{"kind":"flow","run":%s,"from":"%s","to":"%s","flow_ref":"%s","model_stages":%s,"download_s":null,"units_s":null,"trial_s":null,"rehearsal_s":null,"install_s":null,"preflight_s":null,"gate_s":null,"stop_s":null,"start_s":null,"probe_s":null,"delegation_s":null,"downtime_s":null,"ready_in_ms":null,"read_bytes":null,"release_to_live_s":null,"live_runs":null,"reattached":null,"verdict":"start_failed","switch_exit":null,"load1":%s,"proc_entries":%s,"execution_host":"%s","readers":%s,"gate_wait_samples":null,"download_source":"lab"}\n' \
       "$run" "$FROM" "$TO" "$FLOW_REF" "$(json_bool "$([ "$FLOW_MODEL_STAGES" = 1 ] && echo true || echo false)")" \
-      "$load1" "$proc_entries" "$READERS"
+      "$load1" "$proc_entries" "$HOST_IDENTITY" "$READERS"
     return 1
   fi
 
@@ -722,10 +719,10 @@ run_one_flow() {
     standin_stop
     [ "$KEEP" = 1 ] || rm -rf "$STANDIN"
     LAST_VERDICT=flow_stopped
-    printf '{"kind":"flow","run":%s,"from":"%s","to":"%s","flow_ref":"%s","model_stages":%s,"download_s":%s,"units_s":%s,"trial_s":%s,"rehearsal_s":%s,"install_s":%s,"preflight_s":null,"gate_s":null,"stop_s":null,"start_s":null,"probe_s":null,"delegation_s":null,"downtime_s":null,"ready_in_ms":null,"read_bytes":null,"release_to_live_s":null,"live_runs":null,"reattached":null,"verdict":"flow_stopped","switch_exit":null,"load1":%s,"proc_entries":%s,"readers":%s,"gate_wait_samples":null,"download_source":"lab"}\n' \
+    printf '{"kind":"flow","run":%s,"from":"%s","to":"%s","flow_ref":"%s","model_stages":%s,"download_s":%s,"units_s":%s,"trial_s":%s,"rehearsal_s":%s,"install_s":%s,"preflight_s":null,"gate_s":null,"stop_s":null,"start_s":null,"probe_s":null,"delegation_s":null,"downtime_s":null,"ready_in_ms":null,"read_bytes":null,"release_to_live_s":null,"live_runs":null,"reattached":null,"verdict":"flow_stopped","switch_exit":null,"load1":%s,"proc_entries":%s,"execution_host":"%s","readers":%s,"gate_wait_samples":null,"download_source":"lab"}\n' \
       "$run" "$FROM" "$TO" "$FLOW_REF" "$(json_bool "$([ "$FLOW_MODEL_STAGES" = 1 ] && echo true || echo false)")" \
       "$(json_num "$download_s")" "$(json_num "$units_s")" "$(json_num "$trial_s")" \
-      "$(json_num "$rehearsal_s")" "$(json_num "$install_s")" "$load1" "$proc_entries" "$READERS"
+      "$(json_num "$rehearsal_s")" "$(json_num "$install_s")" "$load1" "$proc_entries" "$HOST_IDENTITY" "$READERS"
     return 1
   fi
 
@@ -803,8 +800,10 @@ run_one_flow() {
   release_stamp_ms=$(release_start_ms "${run_dir:-}" || true)
   release_to_live_s=$(elapsed_s "${release_stamp_ms:-$rel_start}" "$(mark_value "$marks" start_end)")
   live_runs=
-  [ -n "$switch_log" ] && [ -f "$switch_log" ] \
-    && live_runs=$(grep -oE 'recorded [0-9]+ live run' "$switch_log" | head -1 | grep -oE '[0-9]+')
+  if [ -n "$switch_log" ] && [ -f "$switch_log" ]; then
+    runs_file=${switch_log%.log}.runs
+    [ -f "$runs_file" ] && live_runs=$(wc -l < "$runs_file" | tr -d '[:space:]')
+  fi
   reattached=
   switch_exit=$sw_rc
   if [ -n "$switch_log" ] && [ -f "$switch_log" ]; then
@@ -822,105 +821,30 @@ run_one_flow() {
     *) verdict=switch_failed ;;
   esac
 
+  switch_history_keep "${switch_log:-}" "$RUN_DIR" || log "run $run: the switch record did not move into $RUN_DIR"
+
   if [ "$KEEP" = 1 ]; then
     log "run $run: keeping $RUN_DIR, $SERVER_LOGS and $STANDIN"
   else
     rm -rf "$STANDIN"
   fi
-  printf '{"kind":"flow","run":%s,"from":"%s","to":"%s","flow_ref":"%s","model_stages":%s,"download_s":%s,"units_s":%s,"trial_s":%s,"rehearsal_s":%s,"install_s":%s,"preflight_s":%s,"gate_s":%s,"stop_s":%s,"start_s":%s,"probe_s":%s,"delegation_s":%s,"downtime_s":%s,"ready_in_ms":%s,"read_bytes":%s,"release_to_live_s":%s,"live_runs":%s,"reattached":%s,"verdict":"%s","switch_exit":%s,"load1":%s,"proc_entries":%s,"readers":%s,"gate_wait_samples":%s,"download_source":"lab"}\n' \
+  printf '{"kind":"flow","run":%s,"from":"%s","to":"%s","flow_ref":"%s","model_stages":%s,"download_s":%s,"units_s":%s,"trial_s":%s,"rehearsal_s":%s,"install_s":%s,"preflight_s":%s,"gate_s":%s,"stop_s":%s,"start_s":%s,"probe_s":%s,"delegation_s":%s,"downtime_s":%s,"ready_in_ms":%s,"read_bytes":%s,"release_to_live_s":%s,"live_runs":%s,"reattached":%s,"verdict":"%s","switch_exit":%s,"load1":%s,"proc_entries":%s,"execution_host":"%s","readers":%s,"gate_wait_samples":%s,"download_source":"lab"}\n' \
     "$run" "$FROM" "$TO" "$FLOW_REF" "$(json_bool "$([ "$FLOW_MODEL_STAGES" = 1 ] && echo true || echo false)")" \
     "$(json_num "$download_s")" "$(json_num "$units_s")" "$(json_num "$trial_s")" \
     "$(json_num "$rehearsal_s")" "$(json_num "$install_s")" "$(json_num "$preflight_s")" "$(json_num "$gate_s")" \
     "$(json_num "$stop_s")" "$(json_num "$start_s")" "$(json_num "$probe_s")" "$(json_num "$delegation_s")" \
     "$(json_num "$downtime_s")" "$(json_num "$ready_in_ms")" "$(json_num "$read_bytes")" \
     "$(json_num "$release_to_live_s")" "$(json_num "$live_runs")" "$(json_bool "$reattached")" "$verdict" \
-    "$(json_num "$switch_exit")" "$load1" "$proc_entries" "$READERS" "$gate_waits"
+    "$(json_num "$switch_exit")" "$load1" "$proc_entries" "$HOST_IDENTITY" "$READERS" "$gate_waits"
   LAST_VERDICT=$verdict
   return 0
-}
-
-# ---- the start matrix ------------------------------------------------------------------------------------------------
-
-# startup_build_link: the build directory scripts/release/startup-lab.sh reads for the build it is asked to start, named
-# `to`: the two binaries and the commit they were built from, as that script's own `install` writes them.
-startup_build_link() {
-  local bin="$STARTUP/bin-to"
-  rm -rf "$bin"
-  mkdir -p "$bin" || fail "the startup lab's build directory writes: $bin"
-  ln -sfn "$TOOLS/release/charliebot-server" "$bin/charliebot-server" \
-    && ln -sfn "$TOOLS/release/charliebot" "$bin/charliebot" \
-    && ln -sfn "$TOOLS/COMMIT" "$bin/COMMIT" \
-    || fail "the startup lab's build links write: $bin"
-}
-
-# startup_lab_layout: the entries scripts/release/startup-lab.sh reads, pointed at this lab's seed, tools and build.
-startup_lab_layout() {
-  startup_build_link
-  [ -d "$SEED" ] || fail "the lab seed home exists; run --prepare: $SEED"
-  [ -f "$STARTUP/live-home/config.yaml" ] || fail "the lab live home exists; run --prepare: $STARTUP/live-home"
-}
-
-# run_one_start: one cold start of --to on the seed home with K readers. The readers start when the trial creates its
-# server log and stop at server_ready, so every start has the same schedule around the boot. The startup lab runs from
-# the flow checkout, whose git history holds the commit its trial extracts.
-run_one_start() {
-  local readers=$1 run=$2 pid rc ready read_bytes void=false started=0
-  local trial_tree="$STARTUP/trials/trial-${TO:0:12}"
-  local out proc_entries
-  load1=$(cut -d' ' -f1 /proc/loadavg)
-  proc_entries=$(find /proc -maxdepth 1 -name '[0-9]*' 2> /dev/null | wc -l)
-  RUN_DIR="$RUNS_DIR/$(date -u +%Y%m%dT%H%M%SZ)-start-r$readers-$run"
-  mkdir -p "$RUN_DIR" || fail "the run directory writes: $RUN_DIR"
-  rm -rf "$trial_tree"
-  out="$RUN_DIR/startup-lab.out"
-  log "start $run with $readers reader(s): $TO cold on the seed home, load $load1"
-
-  ( STARTUP_LAB_DIR="$STARTUP" LAB_START=release "$FLOW/scripts/release/startup-lab.sh" time to cold "r$readers-$run" ) \
-    > "$out" 2>&1 &
-  pid=$!
-  READERS_PID=
-  while kill -0 "$pid" 2> /dev/null; do
-    if [ "$started" = 0 ] && [ -s "$trial_tree/server-1.log" ]; then
-      started=1
-      start_readers "$readers" 600
-    fi
-    if [ -n "$READERS_PID" ] && grep -qE '[[:space:]]server_ready[[:space:]]' "$trial_tree/server-1.log" 2> /dev/null; then
-      stop_readers
-    fi
-    sleep 0.05
-  done
-  wait "$pid"
-  rc=$?
-  stop_readers
-  ready=$(sed -n 's/.*ready_in_ms=\([0-9]*\).*/\1/p' "$out" | tail -1)
-  read_bytes=$(sed -n 's/.*disk_read_bytes=\([0-9]*\).*/\1/p' "$out" | tail -1)
-  local void=false
-  if [ "$rc" -ne 0 ] || [ -z "$ready" ]; then void=true; fi
-  printf '{"kind":"start","to":"%s","cache":"cold","readers":%s,"run":%s,"ready_in_ms":%s,"read_bytes":%s,"load1":%s,"proc_entries":%s,"exit":%s,"void":%s}\n' \
-    "$TO" "$readers" "$run" "$(json_num "$ready")" "$(json_num "$read_bytes")" "$load1" "$proc_entries" "$rc" "$void"
-  [ "$void" = false ]
-}
-
-run_starts() {
-  local counts=() k n attempt
-  IFS=, read -r -a counts <<< "$READERS"
-  for k in "${counts[@]}"; do
-    [[ $k =~ ^[0-9]+$ ]] || fail "--readers in --mode starts is a comma-separated list of reader counts: $READERS"
-    for ((n = 1; n <= RUNS; n++)); do
-      for ((attempt = 1; attempt <= 3; attempt++)); do
-        run_one_start "$k" "$n" && break
-        log "start $n with $k reader(s) is void on attempt $attempt; starting it again"
-      done
-      [ "$attempt" -le 3 ] || BAD_RUNS=$((BAD_RUNS + 1))
-    done
-  done
 }
 
 # ---- cleanup ---------------------------------------------------------------------------------------------------------
 
 # kill_scope_leftovers: every process in this process's cgroup that is not this shell or one of its ancestors.
 kill_scope_leftovers() {
-  local self_cgroup cgroup_dir protect p pid leftovers=0
+  local self_cgroup cgroup_dir protect p pid leftover_state leftover_ppid leftover_comm leftover_cmd leftovers=0
   self_cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup)
   # Only the lab's own scope is swept. A shell that set RELEASE_LAB_IN_SCOPE by hand shares its cgroup with other work.
   case $self_cgroup in
@@ -941,13 +865,24 @@ kill_scope_leftovers() {
   done
   for pid in $(cat "$cgroup_dir/cgroup.procs" 2> /dev/null); do
     case $protect in *" $pid "*) continue ;; esac
+    read -r leftover_state leftover_ppid leftover_comm < <(ps -o stat=,ppid=,comm= -p "$pid" 2> /dev/null)
+    # The cgroup listing is a snapshot: its entries die continually at the run's end. One that is gone before ps reads
+    # it, or that is already a zombie, is no running process to stop.
+    [ -n "$leftover_state" ] || continue
+    [[ $leftover_state != Z* ]] || continue
     leftovers=$((leftovers + 1))
+    leftover_cmd=$(ps -o args= -p "$pid" 2> /dev/null | sed 's/^[[:space:]]*//' | cut -c1-160)
+    log "cleanup stops leftover process $pid: state=$leftover_state ppid=$leftover_ppid" \
+      "comm=$leftover_comm args=${leftover_cmd:-unknown}"
     kill -TERM "$pid" 2> /dev/null || true
   done
   if ((leftovers > 0)); then
     sleep 1
     for pid in $(cat "$cgroup_dir/cgroup.procs" 2> /dev/null); do
       case $protect in *" $pid "*) continue ;; esac
+      read -r leftover_state leftover_ppid leftover_comm < <(ps -o stat=,ppid=,comm= -p "$pid" 2> /dev/null)
+      [ -n "$leftover_state" ] || continue
+      [[ $leftover_state != Z* ]] || continue
       kill -KILL "$pid" 2> /dev/null || true
     done
     log "cleanup stopped $leftovers process(es) left in the lab scope"
@@ -960,6 +895,7 @@ cleanup() {
   local rc=$? pid unit
   trap - EXIT INT TERM
   stop_readers
+  [ -z "${STARTUP_LAB_TRIAL_ROOT:-}" ] || rm -f "$STARTUP_LAB_TRIAL_ROOT"
   standin_stop
   for pid in $(listener_pids); do
     unit=$(sed -n '2s|.*/||p' "/proc/$pid/cgroup" 2> /dev/null || true)
@@ -979,6 +915,7 @@ TO=${TO,,}
 FLOW_REF=${FLOW_REF:-$TO}
 FLOW_REF=${FLOW_REF,,}
 lab_paths
+require_server_lifecycle_switch
 enter_scope
 [ "$ACTION" = teardown ] || lab_probe_member
 case $ACTION in
@@ -995,6 +932,8 @@ esac
 [[ $MODE == flow || $MODE == starts ]] || fail "--mode is flow or starts: $MODE"
 [[ $RUNS =~ ^[0-9]+$ ]] && ((RUNS > 0)) || fail "--runs is a positive number: $RUNS"
 require_tools
+HOST_IDENTITY=$(hostname) || fail 'the execution host identity can be read'
+[[ $HOST_IDENTITY =~ ^[A-Za-z0-9._-]+$ ]] || fail "the execution host identity is JSON-safe: $HOST_IDENTITY"
 [ -f "$KEY_FILE" ] || fail "the model key file exists: $KEY_FILE"
 [ -d "$SEED" ] || fail "the lab seed home exists; run --prepare: $SEED"
 [ -d "$LAB/bin/$TO/release" ] || fail "the build of $TO is installed (run dev/release-lab/build.sh): $LAB/bin/$TO"

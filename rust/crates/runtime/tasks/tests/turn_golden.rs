@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::test_final_stdout;
+use charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections,
@@ -25,8 +26,8 @@ use charliebot_core::run_token::{RunTokenClaims, sign_run_token};
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
-  TransportKind,
+  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env, FallbackDetector,
+  LaunchArgs, ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
@@ -248,13 +249,24 @@ impl Translate for FailingTranslate {
   }
 }
 
+/// The lifecycle of `fallback_script`: the real Claude Code detector, so a turn's events exercise the detection a
+/// cc-claude process's events do.
+struct FallbackLifecycle;
+
+impl BackendLifecycle for FallbackLifecycle {
+  fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
+    ClaudeFallbackDetector::new(option).map(|detector| Box::new(detector) as Box<dyn FallbackDetector>)
+  }
+}
+
 fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
-  for (type_name, restart_reattach) in [
-    ("codex", false),
-    ("covered_script", true),
-    ("uncovered_script", false),
-    ("native_id_script", false),
-    ("translation_error_script", false),
+  for (type_name, restart_reattach, lifecycle) in [
+    ("codex", false, None),
+    ("covered_script", true, None),
+    ("uncovered_script", false, None),
+    ("native_id_script", false, None),
+    ("translation_error_script", false, None),
+    ("fallback_script", false, Some(Arc::new(FallbackLifecycle) as Arc<dyn BackendLifecycle>)),
   ] {
     registry.backend_type(BackendTypeRegistration {
       type_name,
@@ -270,7 +282,7 @@ fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charlieb
       },
       option_model: |_| Ok(()),
       factory: Arc::new(ScriptFactory),
-      lifecycle: None,
+      lifecycle,
       translate_fallback: false,
     })?;
   }
@@ -3258,5 +3270,129 @@ async fn execution_shutdown_cancellation_keeps_both_run_shapes_nonterminal() -> 
   // The execution adapter must also avoid turning an uncovered shutdown into a launch failure.
   assert_task_run_shutdown_shape("covered_script", false).await?;
   assert_task_run_shutdown_shape("uncovered_script", true).await?;
+  Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The model fallback notice: a manager turn whose process falls back writes one
+// `model_fallback_notice` while the turn runs, and a cancelled turn keeps it.
+// ---------------------------------------------------------------------------
+
+/// Lines 1-18 of the captured Claude Code fallback stream: a session-scope refusal fallback to
+/// `claude-opus-4-8` and the substitute's answer.
+const FALLBACK_EVENTS: &str = include_str!("fixtures/cli_fallback_events.ndjson");
+
+/// The captured stream as events.
+fn fallback_events() -> anyhow::Result<Vec<Value>> {
+  FALLBACK_EVENTS.lines().map(|line| Ok(serde_json::from_str(line)?)).collect()
+}
+
+/// A `fallback_script` option printing `events`, then running `tail`, on the configured model the capture falls
+/// back from.
+fn fallback_option(events: &[Value], tail: &str) -> anyhow::Result<BackendOption> {
+  let lines = events.iter().map(serde_json::to_string);
+  let mut script = format!("cat <<'CB_EVENTS'\n{}\nCB_EVENTS\n", lines.collect::<Result<Vec<_>, _>>()?.join("\n"));
+  script.push_str(tail);
+  let mut option = backend_option_for("fake", "fallback_script", script, None);
+  option.model = "claude-opus-5-6".to_string();
+  Ok(option)
+}
+
+/// The `model_fallback_notice` facts of a session's stored chat events.
+fn fallback_notices(events: &[charliebot_store::ChatEvent]) -> Vec<Value> {
+  events
+    .iter()
+    .map(|event| event.to_value())
+    .filter(|event| event["type"] == event_types::MODEL_FALLBACK_NOTICE)
+    .collect()
+}
+
+/// A manager turn whose process falls back writes one `model_fallback_notice` while the turn runs: the notice is
+/// stored before the substitute's first message and before the turn ends.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_manager_turn_writes_the_fallback_notice_before_the_substitute_answers() -> anyhow::Result<()> {
+  let temp = tempfile::tempdir()?;
+  let home = temp.path().join("home");
+  let option = fallback_option(&fallback_events()?, "exit 0\n")?;
+  let registry = registry();
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
+  let meta = session_meta("synthetic-fallback-session", "web", "fresh");
+  save_session_metadata(features, &registry, &meta)?;
+  let unread = Arc::new(Mutex::new(Vec::new()));
+
+  run_manager_turn_for(&tasks.queue, cfg, &meta, callbacks(&tasks, unread), option, "run-fallback", noop_task_spawn())
+    .await?;
+  tasks.queue.shutdown().await?;
+
+  let stored = features.store.load_chat_events_sync(&meta.id)?;
+  let notices = fallback_notices(&stored);
+  assert_eq!(notices.len(), 1, "one fallback pair announces once: {stored:?}");
+  let notice = &notices[0];
+  assert_eq!(notice["configured_model"], "claude-opus-5-6");
+  assert_eq!(notice["served_models"], json!(["claude-opus-4-8"]));
+  assert_eq!(notice["reason"], "safeguard refusal (cyber)");
+  assert!(notice.get("subagent").is_none());
+  let values: Vec<Value> = stored.iter().map(|event| event.to_value()).collect();
+  let notice_at = values.iter().position(|event| event["type"] == event_types::MODEL_FALLBACK_NOTICE).unwrap();
+  let first_substitute = values
+    .iter()
+    .position(|event| event["type"] == "assistant" && event["message"]["model"] == "claude-opus-4-8")
+    .context("the substitute answers in the turn's stream")?;
+  assert!(notice_at < first_substitute, "the notice is stored before the substitute's first message");
+  Ok(())
+}
+
+/// A manager turn cancelled while its process still runs keeps the fallback notice the live stream already wrote.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cancelled_manager_turn_keeps_the_fallback_notice() -> anyhow::Result<()> {
+  let temp = tempfile::tempdir()?;
+  let home = temp.path().join("home");
+  // The stream ends before its `result` event and the process sleeps on, so the turn is live when the cancel lands.
+  let events = fallback_events()?;
+  let before_result = events.iter().position(|event| event["type"] == "result").unwrap();
+  let option = fallback_option(&events[..before_result], "sleep 300\n")?;
+  let registry = registry();
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
+  let meta = session_meta("synthetic-fallback-cancel-session", "web", "fresh");
+  save_session_metadata(features, &registry, &meta)?;
+  let unread = Arc::new(Mutex::new(Vec::new()));
+
+  let notice_seen = async {
+    tokio::time::timeout(TEST_DEADLINE, async {
+      loop {
+        let events = features.store.load_chat_events_sync(&meta.id)?;
+        if fallback_notices(&events).len() == 1 {
+          return anyhow::Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    })
+    .await
+    .context("the fallback notice never reached the store")?
+  };
+  let (turn_result, shutdown_result) = tokio::join!(
+    run_manager_turn_for(
+      &tasks.queue,
+      cfg,
+      &meta,
+      callbacks(&tasks, Arc::clone(&unread)),
+      option,
+      "run-cancelled",
+      noop_task_spawn(),
+    ),
+    async {
+      notice_seen.await?;
+      tasks.queue.shutdown().await
+    }
+  );
+  shutdown_result?;
+  assert!(turn_result.is_err(), "the cancelled turn reports its cancellation");
+
+  let stored = features.store.load_chat_events_sync(&meta.id)?;
+  assert_eq!(fallback_notices(&stored).len(), 1, "the cancelled turn keeps its notice: {stored:?}");
   Ok(())
 }

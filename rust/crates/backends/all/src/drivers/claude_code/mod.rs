@@ -25,6 +25,7 @@ mod cli_reason;
 mod entry;
 pub mod event_types;
 pub mod factory;
+pub mod fallback_notice;
 mod gateway_usage;
 pub mod login_dirs;
 pub mod master_cc_relay;
@@ -39,7 +40,6 @@ pub mod turn_contribution;
 pub mod usage_logs;
 mod usage_outage;
 pub mod usage_quota;
-pub mod usage_sweep;
 
 #[path = "claude_code.rs"]
 mod backend;
@@ -50,7 +50,7 @@ pub use backend::{
   GATEWAY_CUSTOM_HEADERS_ENV, GATEWAY_ENDPOINT_ENV_NAMES, GATEWAY_EXTRA_BODY_ENV,
   HEADLESS_DISALLOWED_TOOLS, INSTRUCTIONS_WRITTEN_EVENT, base_disallowed_tools, claude_child_env,
   claude_model_env, claude_option_reading_limits, claude_reading_limits,
-  claude_reading_limits_from, one_shot_env_from, out_of_family_served_models, without_gateway_env,
+  claude_reading_limits_from, one_shot_env_from, without_gateway_env,
 };
 pub use entry::{PACKAGE, register, register_with_host};
 pub use login_dirs::ClaudeHost;
@@ -77,13 +77,7 @@ mod tests {
     assert!(!source.run_logs_only);
     assert_eq!(
       source.implementation.as_ref().unwrap().ops(),
-      UsageOps {
-        logs: true,
-        read: true,
-        live_cli_sessions: false,
-        quota_accounts: true,
-        sweep: true
-      }
+      UsageOps { logs: true, read: true, live_cli_sessions: false, quota_accounts: true }
     );
   }
 

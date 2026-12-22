@@ -94,7 +94,7 @@ struct World {
 }
 
 /// The scripts the entry points load. Each entry-point world copies them from the repository.
-const ENTRY_POINT_SCRIPTS: [&str; 10] = [
+const ENTRY_POINT_SCRIPTS: [&str; 12] = [
   "scripts/release.sh",
   "scripts/switch-server.sh",
   "scripts/systemd-user.sh",
@@ -103,8 +103,10 @@ const ENTRY_POINT_SCRIPTS: [&str; 10] = [
   "scripts/release/executor.sh",
   "scripts/switch/live-runs.sh",
   "scripts/switch/readback.sh",
+  "scripts/switch/prior-check.sh",
   "scripts/switch/config.sh",
   "scripts/switch/delegation-removal.sh",
+  "scripts/switch/skill-sync.sh",
 ];
 
 impl World {
@@ -316,7 +318,7 @@ fn assert_worker_run_is_refused_by_entry_point(script: &str) {
   let output = format!("{}{}", run.stdout, run.stderr);
   assert!(output.contains("kind 'work'"), "{}", run.describe());
   assert!(output.contains("prompts/master.md (release executor sentence)"), "{}", run.describe());
-  assert!(output.contains("prompts/worker.md line 69"), "{}", run.describe());
+  assert!(output.contains("prompts/worker.md (script-run task rule)"), "{}", run.describe());
   assert!(
     !world.has_side_effects(),
     "the entry point ran a git, build, or switch command: {}",
@@ -416,7 +418,7 @@ fn malformed_token_payload_refuses_before_the_server_or_side_effects() {
   assert_ne!(run.code, 0, "{}", run.describe());
   assert!(output.contains("payload is not valid base64url"), "{}", run.describe());
   assert!(output.contains("prompts/master.md (release executor sentence)"), "{}", run.describe());
-  assert!(output.contains("prompts/worker.md line 69"), "{}", run.describe());
+  assert!(output.contains("prompts/worker.md (script-run task rule)"), "{}", run.describe());
   assert!(!world.has_side_effects(), "{}", run.describe());
 }
 

@@ -54,7 +54,8 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let home = charliebot_home_or_exit()?;
-  let log_dir = log_dir_from_environment(&host.base_env.values);
+  let log_dir =
+    log_dir_from_environment(&host.base_env.values).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let options = match args.cron.as_deref() {
     Some(task) => {
       let session_id = resolve::resolve_from_env(None)?;

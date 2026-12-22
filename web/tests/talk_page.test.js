@@ -22,6 +22,26 @@ test('start opens one live session with no press, and the microphone runs', asyn
   assert.equal(h.wakeLock.acquired, 1);
 });
 
+test('start does not wait for the session list: a tree read that never answers still lets the talk start', async () => {
+  const h = build();
+  h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];
+  h.server.events.set(CHIEF, [{event_index: 0, role: 'user', content: 'start'}]);
+  let answerTree = () => {};
+  h.server.treeHold = new Promise((resolve) => { answerTree = resolve; });
+  const outcome = await Promise.race([
+    h.controller.start(CHIEF).then(() => 'started'),
+    new Promise((resolve) => setTimeout(() => resolve('waiting'), 50)),
+  ]);
+  answerTree();
+  assert.equal(outcome, 'started');
+  await settle();
+  assert.equal(h.mic.started, 1);
+  assert.equal(h.server.liveCreated.length, 1);
+  assert.equal(h.ui.states.at(-1), 'listening');
+  await settle();
+  assert.deepEqual(h.reports, []);
+});
+
 test('the live socket sends binary messages, and the page reads them: the connected frame arrives as an ArrayBuffer', async () => {
   const h = build();
   h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];
@@ -305,6 +325,67 @@ test('a hidden page stops the microphone and the socket, and returning listens a
   assert.ok(h.ui.notices.some((line) => line.includes(noticeText(h, 'resumed'))));
   const resumed = h.server.liveCreated.at(-1);
   assert.ok(resumed.context.includes(TABLE.notes.resumed), 'the next session is told the talk had stopped');
+});
+
+test('a microphone the browser refuses ends the start false: no talk runs, and the notice names the block and the fix', async () => {
+  const h = build();
+  const denied = new Error('Permission denied by the user');
+  denied.name = 'NotAllowedError';
+  h.mic.start = async () => { throw denied; };
+  assert.equal(await h.controller.start(CHIEF), false);
+  assert.equal(h.controller.state().mode, 'idle');
+  assert.equal(h.mic.started, 0, 'the refused microphone never ran');
+  assert.equal(h.wakeLock.acquired, 1);
+  assert.equal(h.wakeLock.released, 1, 'the wake lock the start took is given back');
+  assert.ok(h.ui.notices.some((line) => line.includes(noticeText(h, 'micBlocked'))),
+    'the notice is the blocked-microphone line, not a raw error');
+  assert.equal(h.server.liveCreated.length, 0, 'no live session opened for a talk that never listened');
+});
+
+test('a microphone that fails for another reason reports its own notice', async () => {
+  const h = build();
+  h.mic.start = async () => { throw new Error('device gone'); };
+  assert.equal(await h.controller.start(CHIEF), false);
+  assert.equal(h.controller.state().mode, 'idle');
+  assert.ok(h.ui.notices.some((line) => line.includes(noticeText(h, 'micFailed'))));
+});
+
+test('a pause during the microphone wait owns the state: the late answer closes the microphone and starts nothing', async () => {
+  const h = build();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  h.mic.start = (onChunk) => {
+    h.mic.started += 1;
+    h.mic.onChunk = onChunk;
+    return gate;
+  };
+  const pending = h.controller.start(CHIEF);
+  await settle();
+  h.controller.pause();
+  release();
+  assert.equal(await pending, null);
+  assert.equal(h.controller.state().mode, 'paused');
+  assert.equal(h.mic.stopped, 2, 'the pause stopped once, and the late microphone answer stops again');
+  assert.equal(h.sockets.length, 0, 'no live session opened');
+});
+
+test('an end during the microphone wait owns the state the same way', async () => {
+  const h = build();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  h.mic.start = (onChunk) => {
+    h.mic.started += 1;
+    h.mic.onChunk = onChunk;
+    return gate;
+  };
+  const pending = h.controller.start(CHIEF);
+  await settle();
+  h.controller.stop();
+  release();
+  assert.equal(await pending, null);
+  assert.equal(h.controller.state().mode, 'idle');
+  assert.equal(h.mic.stopped, 2, 'the end stopped once, and the late microphone answer stops again');
+  assert.equal(h.sockets.length, 0);
 });
 
 test('a yes during thirty seconds of lost network sends once, under one request id, after the network returns', async () => {

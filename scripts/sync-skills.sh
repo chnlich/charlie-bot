@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Bring the agent skill directories in line with this checkout's skills/ and the profile home's skills/.
+#
+# Who runs it: scripts/setup.sh runs it at setup, and scripts/switch-server.sh runs the clone's copy once a switch
+# leaves a release serving (and again inside a switch back), so the directories follow the live release's skills/.
+# A skill change outside a switch — a host skill under $CHARLIEBOT_HOME/skills, for one — still wants a manual run.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -71,7 +76,7 @@ verbose() { (( VERBOSE )) && echo "  $*" || true; }
 warn()    { echo "  WARNING: $*" >&2; }
 
 # --- Collect skills ---
-declare -A SKILLS
+declare -A SKILLS=()
 
 shopt -s nullglob
 

@@ -3,6 +3,7 @@ use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{
   inherited_env, recorded_env, recorded_lines, stage_fake_claude,
 };
+use crate::drivers::devin::preamble;
 use crate::shared::test_support::backend_option;
 use charliebot_core::event_types::SKILL_TOOL;
 
@@ -20,6 +21,28 @@ fn worker_session_start_json() -> String {
     })
     .collect();
   format!(r#""SessionStart":[{{"matcher":"compact","hooks":[{}]}}]"#, slots.join(","))
+}
+
+#[test]
+fn a_claude_code_manager_turn_carries_no_devin_preamble_rule() {
+  let backend = ClaudeCodeBackend::from_launch(
+    Some("claude-fable-5-1".to_string()),
+    None,
+    true,
+    false,
+    None,
+    LaunchArgs {
+      cgroup_session_id: Some("manager-session".to_string()),
+      backend_kwargs: worker_run_kwargs(),
+      manager_turn: true,
+      ..Default::default()
+    },
+    SessionCgroupConfig::disabled(),
+  )
+  .unwrap();
+  let command = backend.build_command("prompt").unwrap();
+  assert!(!command.iter().any(|arg| arg.contains(preamble::PREAMBLE_RULE)));
+  assert_eq!(AgentBackend::stdin_prompt(&backend, "prompt").as_deref(), Some("prompt"));
 }
 
 #[test]
@@ -512,18 +535,6 @@ fn option_reading_limits_declare_the_option_window() {
 }
 
 #[test]
-fn out_of_family_detector_uses_visible_main_chain_text_models_once() {
-  let events = [
-    serde_json::json!({"type":"assistant","message":{"model":"claude-fable-5-1","content":[{"type":"text"}]}}),
-    serde_json::json!({"type":"assistant","message":{"model":"claude-opus-4-8","content":[{"type":"text"}]}}),
-    serde_json::json!({"type":"assistant","message":{"model":"claude-opus-4-8","content":[{"type":"text"}]}}),
-    serde_json::json!({"type":"assistant","parent_tool_use_id":"tool","message":{"model":"claude-haiku-4-5","content":[{"type":"text"}]}}),
-    serde_json::json!({"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text"}]}}),
-  ];
-  assert_eq!(out_of_family_served_models(&events, "claude-fable-5-1"), ["claude-opus-4-8"]);
-}
-
-#[test]
 fn cli_native_one_shot_uses_text_mode_and_no_session_persistence() {
   let command = one_shot_argv(
     &["--model".to_string(), "claude-fable-5-1".to_string()],
@@ -549,6 +560,28 @@ fn cli_native_one_shot_uses_text_mode_and_no_session_persistence() {
       disallowed.as_str()
     ]
   );
+}
+
+#[test]
+fn a_cc_claude_one_shot_runs_at_the_effort_its_option_states() {
+  let command = |effort: Option<&str>| {
+    ClaudeCodeBackend::from_launch(
+      Some("claude-sonnet-5-6".to_string()),
+      effort.map(str::to_string),
+      false,
+      false,
+      None,
+      LaunchArgs::default(),
+      zero_limits(),
+    )
+    .unwrap()
+    .one_shot_command("/synthetic/system.txt")
+  };
+  let flags = ["--model", "claude-sonnet-5-6", "--effort", "low"];
+  assert!(command(Some("low")).windows(4).any(|window| window == flags));
+  for effort in [None, Some("")] {
+    assert!(!command(effort).iter().any(|value| value == "--effort"), "{effort:?}");
+  }
 }
 
 /// A 200 KiB system prompt reaches claude through its file: the argv carries the path, and the file holds the text.

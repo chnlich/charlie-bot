@@ -35,8 +35,8 @@ use charliebot_core::event_types as ET;
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_core::timefmt;
 use charliebot_services::backend::{
-  BackendLifecycle, EXTRA_FLAGS_BACKEND_KWARG, Env, IMPROVE_TOKEN_SHORT_EXIT, Launch, LaunchArgs, LaunchContext,
-  LaunchKind, LaunchWatch, RemoteLaunch, RetryAfter, ServeTransport,
+  BackendLifecycle, EXTRA_FLAGS_BACKEND_KWARG, Env, FallbackDetector, IMPROVE_TOKEN_SHORT_EXIT, Launch, LaunchArgs,
+  LaunchContext, LaunchKind, LaunchWatch, RemoteLaunch, RetryAfter, ServeTransport,
 };
 use charliebot_services::midturn_delivery::DeliveryState;
 use charliebot_store::metadata::{EXIT_CODE_FIELD, SessionMetadata, ThreadMetadata};
@@ -415,8 +415,9 @@ impl Worker {
       serve_transport,
     } = follow;
     let failure: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
-    // The watch is shared by the follow's handler, which awaits it once per event.
+    // The watch and the fallback detector are shared by the follow's handler, which awaits each once per event.
     let watch = tokio::sync::Mutex::new(watch);
+    let notices = Arc::new(tokio::sync::Mutex::new(self.fallback_detector()?));
     let reject_transport = serve_transport.clone();
     let mut translator = translator;
     let stopped_after_turn = Arc::new(AtomicBool::new(
@@ -435,6 +436,7 @@ impl Worker {
       let sink = Arc::clone(sink);
       let failure = Arc::clone(&failure);
       let watch = &watch;
+      let notices = Arc::clone(&notices);
       let handler_state = handler_state.clone();
       let handler_stopped_after_turn = Arc::clone(&handler_stopped_after_turn);
       async move {
@@ -449,7 +451,8 @@ impl Worker {
           }
         }
         let mut watch = watch.lock().await;
-        match handle_event(&sink, event, watch.as_deref_mut(), account).await {
+        let mut notices = notices.lock().await;
+        match handle_event(&sink, event, watch.as_deref_mut(), account, notices.as_deref_mut()).await {
           Ok(_) => {
             if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
               handler_stopped_after_turn.store(true, Ordering::Release);
@@ -483,6 +486,14 @@ impl Worker {
       follow::TAIL_POLL_INTERVAL,
     )
     .await;
+    // A process that ended with no prompt response leaves its last text in the codec.
+    if !is_alive()
+      && let Some(state) = &midturn_state
+    {
+      for event in state.take_open_text() {
+        handle_follow_event(event).await?;
+      }
+    }
     self.end_silent_resume(&silence, &*is_alive, true).await?;
     // The event's own error outranks the follow's wrapper of it, so a quota error keeps its type.
     let stored = failure.lock().expect("resume failure mutex is not poisoned").take();
@@ -493,7 +504,7 @@ impl Worker {
       Ok(_) => false,
       Err(error) if serve_transport.is_some() => {
         let message = format!("OpenCode backend failed: {error}");
-        handle_event(sink, event_builders::make_error_event(&message), None::<&mut dyn LaunchWatch>, None).await?;
+        handle_event(sink, event_builders::make_error_event(&message), None, None, None).await?;
         let pid = self.thread.lock().expect("thread metadata mutex is not poisoned").pid;
         let pid = pid.context("a failed resumed run has no recorded pid")?;
         if is_alive() {
@@ -674,6 +685,12 @@ impl Worker {
     meta.improve_host().map(str::to_string)
   }
 
+  /// The detector of the next process's events; a re-attached run may announce a fallback the dead process announced.
+  fn fallback_detector(&self) -> anyhow::Result<Option<Box<dyn FallbackDetector>>> {
+    let Some(option) = &self.backend_option else { return Ok(None) };
+    Ok(self.features.hooks.lifecycle_for(&option.backend_type)?.fallback_detector(option))
+  }
+
   /// The backend of one process (`Worker._build_backend`). A launcher build fails loudly. A translate-only build falls
   /// back to the binary-free translate backend when the backend cannot be constructed.
   fn build_backend(&self, launch: Option<&Launch>, launcher: bool) -> anyhow::Result<BuiltBackend> {
@@ -752,6 +769,7 @@ impl Worker {
     self.relays.store(relays, Ordering::Release);
     let built = self.build_backend(Some(launch), true)?;
     crate::midturn_delivery::bind_launched(built.backend.as_ref());
+    let mut notices = self.fallback_detector()?;
     let runner = Arc::new(AgentRunner::new(&built.backend_type, built.backend, built.launch));
     tracing::info!(
       target: "charliebot_tasks",
@@ -804,8 +822,14 @@ impl Worker {
         Some(stream_event) = receiver.recv() => {
           let StreamEvent { event, acknowledged } = stream_event;
           let result = async {
-            let terminate_now =
-              handle_event(sink, event, watch.as_deref_mut(), launch.account_label.as_deref()).await?;
+            let terminate_now = handle_event(
+              sink,
+              event,
+              watch.as_deref_mut(),
+              launch.account_label.as_deref(),
+              notices.as_deref_mut(),
+            )
+            .await?;
             if terminate_now {
               runner.terminate().await?;
             }
@@ -1198,13 +1222,14 @@ fn append_run_event_with_context(
 }
 
 /// Processes one event of a run's process. The watch folds the event, a quota or rate-limit rejection ends the run,
-/// and the event is persisted, broadcast and followed by its compaction events. Returns whether the watch asks the
-/// process to stop now (`Worker._process_event`).
-async fn handle_event<W: LaunchWatch + ?Sized>(
+/// and the event is persisted, broadcast and followed by its compaction events. `notices` is the running process's
+/// fallback detector. Returns whether the watch asks the process to stop now (`Worker._process_event`).
+async fn handle_event(
   sink: &RunSink,
   mut event: Value,
-  watch: Option<&mut W>,
+  watch: Option<&mut (dyn LaunchWatch + '_)>,
   account: Option<&str>,
+  notices: Option<&mut (dyn FallbackDetector + '_)>,
 ) -> anyhow::Result<bool> {
   let event_type = event.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
   sink.record_failure(&event);
@@ -1315,6 +1340,9 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
     }
   }
 
+  if let Some(notice) = notices.and_then(|detector| detector.observe(&event)) {
+    sink.persist_and_broadcast(notice).await?;
+  }
   sink.persist_input_delivery(&event_type, &event).await?;
   sink.append(&event)?;
   sink.broadcast(event.clone()).await?;
@@ -1434,7 +1462,7 @@ impl Worker {
     watch: Option<&mut dyn LaunchWatch>,
   ) -> anyhow::Result<bool> {
     let sink = self.open_sink()?;
-    handle_event(&sink, event, watch, None).await
+    handle_event(&sink, event, watch, None, None).await
   }
 }
 

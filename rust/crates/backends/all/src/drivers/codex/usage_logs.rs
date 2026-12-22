@@ -13,8 +13,7 @@ use anyhow::{Context, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::value_str;
 use charliebot_services::usage::{
-  QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl,
-  file_signature, timestamp_of,
+  QuotaAccount, RecordKind, UsageOps, UsageRecord, UsageSourceImpl, file_signature, timestamp_of,
 };
 use memchr::{memmem, memrchr};
 use serde_json::{Map, Value};
@@ -23,7 +22,6 @@ use super::rollout::{self, SESSION_META, TURN_CONTEXT, token_count_payload, walk
 use super::text::{count_or_zero, is_truthy, object_or_empty, text_of};
 use super::usage_fields;
 use super::usage_quota::CodexQuotaAccount;
-use super::usage_sweep;
 use crate::shared::quota::PanelAccount;
 
 /// The usage source's name: the ledger's source value and the usage page's card title.
@@ -35,7 +33,7 @@ const ACCOUNT: &str = "work (default)";
 /// The byte markers of the record types this reader parses. A line without one is never parsed.
 const MARKERS: [&[u8]; 3] = [b"\"session_meta\"", b"\"turn_context\"", b"\"token_count\""];
 
-/// The `Codex` usage source: the rollouts under one codex home, with its quota account and its sweep.
+/// The `Codex` usage source: the rollouts under one codex home, with its quota account.
 pub struct CodexLogs {
   codex_home: PathBuf,
   quota: Arc<dyn QuotaAccount>,
@@ -59,7 +57,7 @@ impl CodexLogs {
 
 impl UsageSourceImpl for CodexLogs {
   fn ops(&self) -> UsageOps {
-    UsageOps { logs: true, read: true, live_cli_sessions: true, quota_accounts: true, sweep: true }
+    UsageOps { logs: true, read: true, live_cli_sessions: true, quota_accounts: true }
   }
 
   fn logs(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
@@ -81,10 +79,6 @@ impl UsageSourceImpl for CodexLogs {
 
   fn quota_accounts(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
     Ok(vec![Arc::clone(&self.quota)])
-  }
-
-  fn sweep(&self, scope: &SweepScope) -> anyhow::Result<SourceSweep> {
-    usage_sweep::sweep(&self.codex_home, scope)
   }
 }
 

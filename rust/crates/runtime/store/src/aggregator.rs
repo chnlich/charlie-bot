@@ -27,6 +27,11 @@ pub use crate::tool_rows::TOOL_PREVIEW_CHARS;
 
 mod deferred;
 
+/// The absolute event index an event carries in its `event_index` field, when a store read stamped one.
+fn stamped_event_index<E: EventFields>(event: &E) -> Option<usize> {
+  event.field(event_types::EVENT_INDEX).and_then(EventFields::as_u64_field).map(|index| index as usize)
+}
+
 // The kind of a handler result row, derived from the stored event at each read. The web draws the
 // row's check or cross from it, so the content carries only the task and the message.
 const HANDLER_OK_KIND: &str = "handler_ok";
@@ -109,18 +114,20 @@ impl MessageAggregator {
   }
 
   /// Process one persisted event within the replay pass `unnamed`, which counts the stored names that the pass meets.
+  /// An event stamped with `event_index` feeds at that absolute index; an unstamped one takes the fed position.
   pub fn feed_in_pass<E: EventFields>(&mut self, event: &E, unnamed: &mut UnnamedPass) -> StoreResult<Vec<Value>> {
-    let index = self.event_index_offset + self.processed;
+    let index = stamped_event_index(event).unwrap_or(self.event_index_offset + self.processed);
     self.processed += 1;
     self.feed_at(event, index, unnamed)
   }
 
-  /// Process borrowed events whose source indexes are already known.
+  /// Process borrowed events whose source indexes are already known. An event stamped with `event_index` feeds at
+  /// that absolute index; the tuple's index, offset by `event_index_offset`, numbers an unstamped one.
   pub fn feed_indexed<E: EventFields>(&mut self, events: &[(usize, &E, Feed)]) -> StoreResult<Vec<Value>> {
     let mut unnamed = UnnamedPass::new("MessageAggregator::feed_indexed");
     let mut deltas = Vec::new();
     for &(index, event, feed) in events {
-      let index = self.event_index_offset + index;
+      let index = stamped_event_index(event).unwrap_or(self.event_index_offset + index);
       match feed {
         Feed::Whole => {
           self.processed += 1;
@@ -927,7 +934,18 @@ fn render_builtin<E: EventFields>(
       let configured =
         event.field(event_types::CONFIGURED_MODEL).filter(|value| is_truthy(*value)).map(event_str).unwrap_or_default();
       let served = join_strings(event.field(event_types::SERVED_MODELS), event_types::SERVED_MODELS)?;
-      json!({"role": "system", "content": format!("Served by {served} (configured {configured})")})
+      let reason = event
+        .field(event_types::FALLBACK_NOTICE_REASON)
+        .and_then(EventFields::as_str_field)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("not reported");
+      let subagent = event.field(event_types::FALLBACK_NOTICE_SUBAGENT).is_some_and(is_truthy);
+      let content = if subagent {
+        format!("A subagent was answered by {served} instead of {configured}. Reason: {reason}.")
+      } else {
+        format!("Answered by {served} instead of {configured} until this turn ends. Reason: {reason}.")
+      };
+      json!({"role": event_types::MODEL_FALLBACK_NOTICE, "content": content})
     }
     ChatEventType::ChildReport => json!({
       "role": event_types::CHILD_REPORT,

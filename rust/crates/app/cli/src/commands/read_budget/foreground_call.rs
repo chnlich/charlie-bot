@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use charliebot_agents::foreground::{call_command, decode_hex};
+use charliebot_agents::foreground::{call_line_hex, decode_hex};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::event_types::SHELL_TOOL;
 use serde_json::{Map, Value};
@@ -30,17 +30,11 @@ pub(super) fn judged_input<'a>(
   }
 }
 
-/// The command that a call line carries, or `None` when the command is not a call line. The call line is the text
-/// `call_command` writes, followed by hex digits alone. Shell syntax cannot sit in those digits, so a compound that
-/// names a call line never matches and is judged as written.
+/// The command that a call line carries, or `None` when the command is not a call line (`call_line_hex`).
 fn decode_call_line(command: &str) -> Result<Option<String>, CliExit> {
-  let prefix = call_command("");
-  let Some(hex) = command.strip_prefix(prefix.as_str()) else {
+  let Some(hex) = call_line_hex(command) else {
     return Ok(None);
   };
-  if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-    return Ok(None);
-  }
   let written =
     decode_hex(hex).map_err(|error| CliExit::usage(format!("the foreground call line is not valid: {error}")))?;
   Ok(Some(written))

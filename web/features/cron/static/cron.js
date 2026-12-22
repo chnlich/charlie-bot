@@ -464,17 +464,15 @@ const LAST_RUN_STATUS = {
   DELIVERED: 'delivered',
 };
 
-// The backend text a bound node's schedule lines name: a pool-bound task shows the pool label with the
-// member and model its session's records carry ("Cheap → Codex GPT Luna · gpt-6-luna"), and a plain-bound
-// task shows the recorded model alone. A session whose records name neither renders '' — the row keeps
-// only its schedule lines, which is the true state of a task that has not run on a plain backend.
-function scheduledBackendText(s) {
+// The backend label a bound node's schedule line names: a pool-bound task shows the pool label with the member and
+// model its session's records carry ("Cheap → Codex GPT Luna · gpt-6-luna"), and a plain-bound task shows the recorded
+// model alone. A session whose records name neither has no label, so the row keeps only its schedule text, which is
+// the true state of a task that has not run on a plain backend. Returns null for that case.
+function scheduledBackendLabel(s) {
   const pool = typeof BACKEND_POOLS !== 'undefined' && BACKEND_POOLS.find((candidate) => candidate.id === s.backend);
-  if (pool) {
-    const label = Sidebar.sessionBackendLabel(s);
-    return label ? label.full : '';
-  }
-  return s.native_model || '';
+  if (pool) return Sidebar.sessionBackendLabel(s);
+  if (!s.native_model) return null;
+  return {full: s.native_model, display: s.native_model, pool: false};
 }
 
 // The schedule slot of the task a row is bound to: the session's `task_schedule_slots` entry under that task's
@@ -483,36 +481,37 @@ function boundTaskSlot(s) {
   return (s.task_schedule_slots && s.task_schedule_slots[s.schedule_task]) || {};
 }
 
-// A bound node's schedule lines, in every view: the next run (or Disabled),
-// then the truncated cron · timezone line, then the backend line naming the
-// member and model the records hold, then the Last line from the firing
-// bookkeeping. One markup home for every view's row. The secondary lines sit
-// on the sidebar's slate-850 (#172033), where slate-500 draws 3.42:1 — under
-// the 4.5:1 floor for 12 px text — and slate-400 draws 6.34:1 while staying
-// quieter than the row's name. The plain session row's time line keeps the
-// same tone.
-function renderSessionScheduleLine(s) {
+// A bound node whose last scheduled run failed shows the failed status icon on the title line, right before the name,
+// like the other status marks. Amber when the schedule allows the failure, red otherwise. The row's title names the
+// status, and the Last line in the schedule line's title gives the time.
+function renderScheduledFailedBadge(s) {
+  if (!s.schedule_task || boundTaskSlot(s).last_run_status !== LAST_RUN_STATUS.FAILED) return '';
+  const review = s.schedule_allow_failure ? ' (review needed)' : '';
+  const colour = s.schedule_allow_failure ? 'text-amber-400' : 'text-red-400';
+  return cbIcon('failed', 12, `flex-shrink-0 ${colour}`, `title="Last scheduled run failed${review}"`);
+}
+
+// A bound node's schedule line, on the one date line every sidebar row has (renderSessionTimeLine in groups-render.js):
+// the next run, or Disabled, then the backend label the records hold, then the row's notes, which cut at their end
+// first. The cron · timezone text and the Last line (the firing bookkeeping) are not on the row; the line's title
+// attribute carries both, so a scheduled row is as tall as every other row. The line sits on the sidebar's slate-850
+// (#172033). Its Next text keeps the blue of a scheduled row, and the backend label takes slate-400, which draws 6.34:1.
+function renderSessionScheduleLine(s, notes = '') {
   const disabled = s.schedule_enabled === false;
   const slot = boundTaskSlot(s);
-  let html = `<span class="block text-xs ${disabled ? 'text-slate-400' : 'text-blue-300'}">${disabled ? 'Disabled' : 'Next: ' + relativeTime(s.schedule_next_run)}</span>`
-    + `<span class="block truncate text-xs text-slate-400" title="${escapeHtmlAttr(s.schedule_cron)} (${escapeHtmlAttr(s.schedule_timezone || '')})">${escapeHtml(s.schedule_cron)} · ${escapeHtml(s.schedule_timezone || '')}</span>`;
-  const backend = scheduledBackendText(s);
-  if (backend) {
-    html += `<span class="session-backend block text-xs text-slate-400" title="${escapeHtmlAttr(backend)}">${escapeHtml(backend)}</span>`;
-  }
+  const next = disabled ? 'Disabled' : 'Next: ' + relativeTime(s.schedule_next_run);
+  const details = [`${s.schedule_cron} (${s.schedule_timezone || ''})`];
   if (slot.last_run_status) {
-    const lastClass = slot.last_run_status === LAST_RUN_STATUS.SUCCESS ? 'text-green-400'
-      : slot.last_run_status === LAST_RUN_STATUS.RUNNING ? 'text-yellow-400'
-        : slot.last_run_status === LAST_RUN_STATUS.SKIPPED ? 'text-slate-400'
-          : slot.last_run_status === LAST_RUN_STATUS.DELIVERED ? 'text-slate-300'
-            : (s.schedule_allow_failure ? 'text-amber-400' : 'text-red-400');
-    // The Last line wraps at its words rather than truncating, so its status
-    // and fire time read whole at every sidebar width; the row grows by a line
-    // where the text needs one. Its full text also sits in the title attribute.
-    const lastText = `Last: ${slot.last_run_status}${slot.last_scheduled_run ? ', ' + formatBubbleTime(slot.last_scheduled_run) : ''}${slot.last_run_status === LAST_RUN_STATUS.FAILED && s.schedule_allow_failure ? ' (review needed)' : ''}`;
-    html += `<span class="block text-xs ${lastClass}" title="${escapeHtmlAttr(lastText)}">${escapeHtml(lastText)}</span>`;
+    details.push(`Last: ${slot.last_run_status}${slot.last_scheduled_run ? ', ' + formatBubbleTime(slot.last_scheduled_run) : ''}${slot.last_run_status === LAST_RUN_STATUS.FAILED && s.schedule_allow_failure ? ' (review needed)' : ''}`);
   }
-  return html;
+  const backend = scheduledBackendLabel(s);
+  const model = backend ? Sidebar.renderBackendLabel(backend, 'text-slate-400') : '';
+  return `<span class="flex items-center gap-1.5 text-xs ${disabled ? 'text-slate-400' : 'text-blue-300'}"`
+    + ` title="${escapeHtmlAttr(details.join('\n'))}">`
+    + `<span class="flex-shrink-0">${next}</span>`
+    + model
+    + notes
+    + `</span>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -527,7 +526,8 @@ registerGroupPreviewLimitExemption((s) => !!s.schedule_task);
 // A bound node's row carries the clock badge and the schedule lines, in every
 // view.
 registerSessionRowBadge((s) => (s.schedule_task ? renderScheduledBadge(s) : ''));
-registerSessionRowLine((s) => (s.schedule_task ? renderSessionScheduleLine(s) : null));
+registerSessionRowBadge(renderScheduledFailedBadge);
+registerSessionRowLine((s, notes) => (s.schedule_task ? renderSessionScheduleLine(s, notes) : null));
 // A bound session's Task & context dialog shows the Scheduled task section.
 registerTaskContextSection(loadScheduledTaskSection);
 // The row's Settings menu: a bound row edits its schedule, and an unbound manager row adds one bound to the row.

@@ -56,7 +56,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     "run-error" => api::run_error(rest),
     "run-first-command" => api::run_first_command(rest),
     "prior-stop-line" => prior_record::stop_line(rest),
-    "new-server-log" => prior_record::new_server_log(rest),
+    "new-server-logs" => prior_record::new_server_logs(rest),
     "runs-missing" => live_runs::missing(rest),
     "cron-prompts" => cron_prompts::main(rest),
     "config-check" => switch_config::check(rest),

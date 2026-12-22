@@ -36,7 +36,6 @@ use charliebot_core::proc_status;
 use charliebot_core::run_token;
 use charliebot_core::subagent::AGENT_TOOL;
 use charliebot_core::tempdir::{TempDir, mkdtemp};
-use charliebot_core::text_repr::is_truthy;
 use charliebot_core::web_search::{MCP_PATH, MCP_SERVER_NAME, TOOL_NAME};
 
 use super::claude_debug_log;
@@ -56,7 +55,6 @@ pub const DISALLOWED_TOOLS_FLAG: &str = "--disallowed-tools";
 pub const MCP_CONFIG_FLAG: &str = "--mcp-config";
 pub const INSTRUCTIONS_WRITTEN_EVENT: &str = "claude_code_wrote_claude_md";
 pub const EXCLUDE_DYNAMIC_SECTIONS_FLAG: &str = "--exclude-dynamic-system-prompt-sections";
-const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 /// The run kinds that receive Claude Code's `Agent` tool when subagents are enabled are the manager turn, work runs
 /// and improve iterations. Work runs are implement, quick-edit, script-run, verify, cold read and unstepped cron
@@ -385,9 +383,7 @@ impl ClaudeCodeBackend {
     if let Some(model) = &self.model {
       command.extend(["--model".to_string(), model.clone()]);
     }
-    if let Some(effort) = &self.effort {
-      command.extend(["--effort".to_string(), effort.clone()]);
-    }
+    command.extend(self.effort_flags());
     let agent_tool = self.enable_subagents && receives_agent_tool(self.run_kind);
     let mut settings = match self.use_pre_tool_use_guards {
       true => claude_launch::headless_claude_settings(
@@ -430,12 +426,23 @@ impl ClaudeCodeBackend {
     Ok(env)
   }
 
-  /// The model-selection flags of this backend's one-shot: a cc-claude entry names its model with `--model`.
-  fn one_shot_model_args(&self) -> Vec<String> {
-    match self.model.as_deref().filter(|value| !value.is_empty()) {
-      Some(model) => vec!["--model".to_string(), model.to_string()],
+  /// The `--effort` flag of every command this backend builds: empty without an effort.
+  fn effort_flags(&self) -> Vec<String> {
+    match &self.effort {
+      Some(effort) => vec!["--effort".to_string(), effort.clone()],
       None => Vec::new(),
     }
+  }
+
+  /// The model-selection flags of this backend's one-shot: a cc-claude entry names its model with `--model` and its
+  /// effort with `--effort`.
+  fn one_shot_model_args(&self) -> Vec<String> {
+    let mut args = match self.model.as_deref().filter(|value| !value.is_empty()) {
+      Some(model) => vec!["--model".to_string(), model.to_string()],
+      None => Vec::new(),
+    };
+    args.extend(self.effort_flags());
+    args
   }
 
   fn one_shot_command(&self, system_file: &str) -> Vec<String> {
@@ -796,10 +803,7 @@ impl AnthropicEndpointBackend {
   /// No `--model` — the model variables select the model — and the entry's `effort` rides `--effort`. The built-in
   /// web search is disallowed in both commands, because the endpoint answers it with a refusal or no search.
   fn one_shot_model_args(&self) -> Vec<String> {
-    match self.backend.effort.as_deref() {
-      Some(effort) => vec!["--effort".to_string(), effort.to_string()],
-      None => Vec::new(),
-    }
+    self.backend.effort_flags()
   }
 
   fn one_shot_command(&self, system_file: &str) -> Vec<String> {
@@ -909,61 +913,6 @@ impl AgentBackend for AnthropicEndpointBackend {
       )
       .await
     }))
-  }
-}
-
-/// Detect visible replies authored by a model outside the configured model family.
-pub fn out_of_family_served_models(events: &[Value], configured_model: &str) -> Vec<String> {
-  if configured_model.is_empty() {
-    return Vec::new();
-  }
-  let mut seen = HashSet::new();
-  let mut served = Vec::new();
-  for event in events {
-    if event.get(event_types::PARENT_TOOL_USE_ID).is_some_and(is_truthy)
-      || event.get("type").and_then(Value::as_str) != Some(event_types::ASSISTANT)
-    {
-      continue;
-    }
-    let Some(message) = event.get("message").and_then(Value::as_object) else {
-      continue;
-    };
-    let Some(model) = message.get("model").and_then(Value::as_str) else {
-      continue;
-    };
-    if model.is_empty() || model == SYNTHETIC_MODEL {
-      continue;
-    }
-    let Some(blocks) = message.get("content").and_then(Value::as_array) else {
-      continue;
-    };
-    if !blocks.iter().any(|block| block.get("type").and_then(Value::as_str) == Some("text")) {
-      continue;
-    }
-    if same_model_family(model, configured_model) || !seen.insert(model.to_string()) {
-      continue;
-    }
-    served.push(model.to_string());
-  }
-  served
-}
-
-fn same_model_family(served: &str, configured: &str) -> bool {
-  let served = strip_date_suffix(served);
-  let configured = strip_date_suffix(configured);
-  let (shorter, longer) =
-    if served.len() <= configured.len() { (served, configured) } else { (configured, served) };
-  longer == shorter || longer.strip_prefix(shorter).is_some_and(|tail| tail.starts_with('-'))
-}
-
-fn strip_date_suffix(model: &str) -> &str {
-  if let Some((prefix, suffix)) = model.rsplit_once('-')
-    && suffix.len() == 8
-    && suffix.bytes().all(|byte| byte.is_ascii_digit())
-  {
-    prefix
-  } else {
-    model
   }
 }
 

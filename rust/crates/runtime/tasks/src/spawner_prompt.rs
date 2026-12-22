@@ -179,9 +179,9 @@ pub const TEXT_MODEL_READS_SECTION: &str = "text_model_reads";
 /// (`MINIMAL_SCHEMA_SECTION`).
 pub const MINIMAL_SCHEMA_SECTION: &str = "minimal_schema";
 
-/// The section that states the screenshot procedure of a web page change, read by workers
-/// (`WEB_UI_SCREENSHOTS_SECTION`).
-pub const WEB_UI_SCREENSHOTS_SECTION: &str = "web_ui_screenshots";
+/// The section that states the browser-login watch a manager registers while work waits on a login row
+/// (`MANAGER_LOGIN_WATCH_SECTION`).
+pub const MANAGER_LOGIN_WATCH_SECTION: &str = "manager_login_watch";
 
 /// The section that states the rules a manager and a worker both follow: the waits, the bounded lookups, the local
 /// scratch placement and the skills check (`SHARED_RULES_SECTION`).
@@ -297,7 +297,6 @@ fn required_worker_sections() -> Vec<&'static str> {
     SESSION_INFO_SECTION,
     CODING_PRINCIPLES_SECTION,
     MINIMAL_SCHEMA_SECTION,
-    WEB_UI_SCREENSHOTS_SECTION,
     SHARED_RULES_SECTION,
     WORKER_RUNTIME_GUARDS_SECTION,
     REMOTE_SCRATCH_SECTION,

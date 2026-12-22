@@ -35,13 +35,15 @@ const REQUESTER_OPENING_BLOCK: &str = concat!(
   r#"<blockquote class="asked" data-kind="user">「Keep the routing simple, and say which sessions it touches.」"#,
   r#"<span class="src"> <a href="https://charliebot.example/?session=00000000-0000-4000-8000-000000000003">"#,
   r#"understanding example · 00000000</a></span></blockquote>"#,
-  r#"<p>Restated: the routing change keeps its scope small and names the sessions it touches.</p>"#,
+  r#"<p data-nolabel>Restated: the routing change keeps its scope small and names the sessions it touches.</p>"#,
 );
 
 /// The paragraph that answers the tracking question on an understanding page: `artifact check` requires one
 /// `p.tracking-issue` outside every fold. It follows the opening, and its prose fills with the rest of the body.
-const TRACKING_ISSUE_PARAGRAPH: &str =
-  r#"<p class="tracking-issue">The work line uses the tracking issue that host rules name.</p>"#;
+const TRACKING_ISSUE_PARAGRAPH: &str = concat!(
+  r#"<p class="tracking-issue">The work line uses the tracking issue that host rules name."#,
+  r#"<span class="lb fact dl-local">Fact · host rules</span></p>"#,
+);
 
 /// The page of `genre` named `name`, written for `session`: the genre's template with a body of synthetic prose.
 pub(crate) fn page(genre: &str, name: &str, session: &str, language: Language) -> Result<String> {

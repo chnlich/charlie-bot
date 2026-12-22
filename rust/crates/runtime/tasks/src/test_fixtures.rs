@@ -292,3 +292,11 @@ pub fn work_item(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, sessi
     completion: None,
   }
 }
+
+/// The event as its log line stores it. An append's return carries the read-time `event_index` stamp a
+/// replay or stored-history read does not, so a test that compares the two reads the stored form.
+pub fn stored_form(event: &charliebot_store::ChatEvent) -> charliebot_store::ChatEvent {
+  let mut event = event.clone();
+  event.remove(charliebot_core::event_types::EVENT_INDEX);
+  event
+}

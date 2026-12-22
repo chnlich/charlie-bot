@@ -23,6 +23,10 @@ use charliebot_store::{Store, StoreResult};
 use lru::LruCache;
 use memchr::memmem::Finder;
 
+mod group;
+mod title;
+pub(crate) use title::search_titles;
+
 const SEARCH_RESULT_LIMIT: usize = 200;
 const SEARCH_FILE_MEMO_LIMIT: usize = 4096;
 const SEARCH_ROOTS_PER_FILE: usize = 8;
@@ -220,13 +224,16 @@ pub(crate) struct SearchMatch {
   /// The corpus's chat files, shared with the corpus work. A short result watches every candidate, so a copy of the
   /// list would clone and later free 7,160 paths for each query the match memo keeps.
   candidates: Arc<Vec<WatchedFile>>,
-  /// The candidates a repeat query re-checks. Every content candidate is re-checked while the result is short of the
-  /// cap. Above the cap, only the candidates at or above the last returned row's `updated_at` are re-checked.
+  /// The candidates a repeat query re-checks. Every content candidate is re-checked while the body group has a free
+  /// slot. With the body group full, only the candidates at or above its last row's `updated_at` are re-checked.
   watched: Vec<usize>,
   /// The signature each watched candidate was read at, in `watched` order.
   signatures: Vec<Option<FileSignature>>,
-  /// The matched rows, newest first, capped at [`SEARCH_RESULT_LIMIT`].
+  /// The matched rows: the title matches newest first, then the body matches newest first, capped at
+  /// [`SEARCH_RESULT_LIMIT`].
   rows: Vec<Arc<SessionMetadata>>,
+  /// How many leading `rows` are title matches.
+  title_count: usize,
   /// The response body rendered from `rows`, with the derived-state generation it holds for.
   body: Mutex<Option<SearchBody>>,
   /// When `signatures` last held. A repeat query inside [`SEARCH_SWEEP_INTERVAL`] answers from this match without
@@ -270,6 +277,14 @@ pub(crate) struct SearchAnswer {
   /// The memoized result whose signature check held, or the one this pass just stored. `None` when a read failure kept
   /// this pass out of the memo, and for a blank query, which lists sessions instead of searching them.
   pub source: Option<Arc<SearchMatch>>,
+  /// How many leading `rows` are title rows. A blank query's rows all count as titles, as the title phase lists them.
+  pub title_count: usize,
+}
+
+impl SearchAnswer {
+  fn of_match(cached: Arc<SearchMatch>) -> Self {
+    Self { rows: cached.rows.clone(), title_count: cached.title_count, source: Some(cached) }
+  }
 }
 
 /// The work every fresh query of one corpus shares: each session's lowercase name, and each active session's chat
@@ -479,7 +494,8 @@ impl SearchMemos {
 static SEARCH_MEMOS: LazyLock<Mutex<SearchMemos>> =
   LazyLock::new(|| Mutex::new(SearchMemos::default()));
 
-/// The search answer over every session name and active-session chat content, newest first.
+/// The search answer over every session name and active-session chat content. Sessions whose name matches come first,
+/// then the sessions whose chat content matches only; each group is newest first.
 pub(crate) fn search_sessions(store: &Store, query: &str) -> StoreResult<SearchAnswer> {
   search_sessions_with_memos(store, query, &SEARCH_MEMOS)
 }
@@ -539,10 +555,8 @@ fn search_sessions_with_limit(
   result_limit: usize,
 ) -> StoreResult<SearchAnswer> {
   if query.trim().is_empty() {
-    return Ok(SearchAnswer {
-      rows: store.list_sessions(Some(SessionStatus::Active), None, None)?.rows,
-      source: None,
-    });
+    let rows = store.list_sessions(Some(SessionStatus::Active), None, None)?.rows;
+    return Ok(SearchAnswer { title_count: rows.len(), rows, source: None });
   }
 
   let needle = query.to_lowercase();
@@ -560,7 +574,7 @@ fn search_sessions_with_limit(
     && Arc::ptr_eq(&cached.corpus, &all)
   {
     if cached.verification_holds(sweep_interval) {
-      return Ok(SearchAnswer { rows: cached.rows.clone(), source: Some(cached) });
+      return Ok(SearchAnswer::of_match(cached));
     }
     #[cfg(test)]
     {
@@ -573,7 +587,7 @@ fn search_sessions_with_limit(
         .collect();
     if cached.signatures == signatures {
       cached.mark_verified();
-      return Ok(SearchAnswer { rows: cached.rows.clone(), source: Some(cached) });
+      return Ok(SearchAnswer::of_match(cached));
     }
   }
 
@@ -582,17 +596,15 @@ fn search_sessions_with_limit(
     &sessions_dir,
     store,
   );
-  let mut names = Vec::new();
+  // The title rows take their slots first, from the same group the title phase answers; the body rows fill the rest.
+  let title_rows = group::title_group(&all, &work.lowered_names, &needle, result_limit);
   let mut name_hits = vec![false; all.len()];
-  let indexed_all = all.iter().enumerate();
-  for (row, meta) in indexed_all {
-    if work.lowered_names[row].contains(&needle) {
-      name_hits[row] = true;
-      names.push(meta);
-    }
+  for row in &title_rows {
+    name_hits[*row] = true;
   }
-  names.sort_by_key(|left| Reverse(left.updated_at));
-  names.truncate(result_limit);
+  let mut names: Vec<&Arc<SessionMetadata>> = title_rows.iter().map(|row| &all[*row]).collect();
+  let body_limit = result_limit - names.len();
+  let title_count = names.len();
 
   let trigrams = needle_trigrams(&needle);
   let bigrams = needle_bigrams(&needle);
@@ -608,19 +620,15 @@ fn search_sessions_with_limit(
   // The signature of every candidate the sweep has read. A candidate the sweep stops before is never read, so its
   // slot stays None.
   let mut signatures: Vec<Option<FileSignature>> = vec![None; work.candidates.len()];
-  // Every match already known counts toward the cap: a name hit answers the query without reading a chat file.
-  let mut matched: Vec<UtcDateTime> = name_hits
-    .iter()
-    .enumerate()
-    .filter(|(_, hit)| **hit)
-    .map(|(row, _)| all[row].updated_at)
-    .collect();
+  // The cap counts only the body matches: the title rows already hold their own slots.
+  let mut matched: Vec<UtcDateTime> = Vec::new();
   let mut scan_failures = 0;
 
-  // The result keeps the newest `result_limit` matches, so the sweep reads candidates newest-first and stops
-  // once every unread candidate is older than the result's slot at rank `result_limit`. Such a candidate cannot
+  // The body group keeps the newest `body_limit` matches, so the sweep reads candidates newest-first and stops
+  // once every unread candidate is older than the body's slot at rank `body_limit`. Such a candidate cannot
   // enter the capped result, however its chat file reads. A common word matches most of the corpus, so this is the
-  // difference between reading the corpus and reading the rows the answer can hold.
+  // difference between reading the corpus and reading the rows the answer can hold. Title rows that fill the cap
+  // leave no body slot, and then the sweep reads nothing.
   //
   // While the answer is short, the next window is sized to the candidates the matches so far say it still needs. A
   // window that matches nothing means the answer sits far below it. The rest of the corpus then goes in one batch
@@ -628,10 +636,10 @@ fn search_sessions_with_limit(
   let mut processed = 0;
   let mut window = SWEEP_WINDOW_CANDIDATES;
   loop {
-    if processed == work.newest_first.len() {
+    if processed == work.newest_first.len() || body_limit == 0 {
       break;
     }
-    let cutoff = result_cutoff(&mut matched, result_limit);
+    let cutoff = result_cutoff(&mut matched, body_limit);
     let end = match cutoff {
       // Every candidate at or above the cutoff can still change the answer, and every candidate below it cannot. A
       // full answer still checks those candidates a window at a time, because each match raises the cutoff and leaves
@@ -824,7 +832,7 @@ fn search_sessions_with_limit(
     processed = end;
     if cutoff.is_none() {
       let found = matched.len() - matched_before;
-      let need = result_limit.saturating_sub(matched.len());
+      let need = body_limit.saturating_sub(matched.len());
       // The candidates the window's match rate says the answer still needs. A window that matched nothing leaves no
       // rate, and the answer then sits far below the rest of the corpus.
       window = need
@@ -834,21 +842,22 @@ fn search_sessions_with_limit(
     }
   }
 
-  names.extend(
-    work
-      .candidate_rows
-      .iter()
-      .zip(&content_hits)
-      .filter(|(_, hit)| **hit)
-      .map(|(row, _)| &all[*row]),
-  );
-  names.sort_by_key(|left| Reverse(left.updated_at));
-  names.truncate(result_limit);
+  let mut bodies: Vec<&Arc<SessionMetadata>> = work
+    .candidate_rows
+    .iter()
+    .zip(&content_hits)
+    .filter(|(_, hit)| **hit)
+    .map(|(row, _)| &all[*row])
+    .collect();
+  bodies.sort_by_key(|left| Reverse(left.updated_at));
+  bodies.truncate(body_limit);
+  names.extend(bodies);
   if scan_failures == 0 {
-    // The result holds at most the newest `result_limit` rows, so a candidate older than the last row cannot
-    // enter a full result however its chat file changes. A repeat query re-checks only the candidates that could
-    // enter it. A short result can still take any candidate, so it keeps watching all of them.
-    let cutoff = names.get(result_limit - 1).map(|meta| meta.updated_at);
+    // The body group holds at most `body_limit` rows, so a candidate older than its last row cannot enter a full
+    // result however its chat file changes. A repeat query re-checks only the candidates that could enter it. A body
+    // group with a free slot can take any candidate, so it keeps watching all of them. No body slot means none can.
+    let body = &names[title_count..];
+    let cutoff = body.last().filter(|_| body.len() == body_limit).map(|meta| meta.updated_at);
     let mut watched = Vec::new();
     let mut watched_signatures = Vec::new();
     let indexed_candidates = work.candidate_rows.iter().zip(signatures).enumerate();
@@ -856,7 +865,7 @@ fn search_sessions_with_limit(
       if name_hits[*row] {
         continue;
       }
-      if cutoff.is_none_or(|cutoff| all[*row].updated_at >= cutoff) {
+      if body_limit > 0 && cutoff.is_none_or(|cutoff| all[*row].updated_at >= cutoff) {
         watched.push(index);
         watched_signatures.push(signature);
       }
@@ -870,13 +879,14 @@ fn search_sessions_with_limit(
         watched,
         signatures: watched_signatures,
         rows: rows.clone(),
+        title_count,
         body: Mutex::new(None),
         verified_at: Mutex::new(Instant::now()),
       },
     );
-    return Ok(SearchAnswer { rows, source: Some(source) });
+    return Ok(SearchAnswer { rows, source: Some(source), title_count });
   }
-  Ok(SearchAnswer { rows: names.into_iter().map(Arc::clone).collect(), source: None })
+  Ok(SearchAnswer { rows: names.into_iter().map(Arc::clone).collect(), source: None, title_count })
 }
 
 /// The signatures of the selected paths, in the selection's order.
@@ -1814,14 +1824,16 @@ mod tests {
     assert_eq!(rows.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), ["new", "old"]);
   }
 
-  /// A full result stops the sweep once every unread session is older than the answer's last row, and it still holds
-  /// exactly the newest matches.
+  /// A full result lists the title hits first, then the newest body hits that fit the rest of the cap. The sweep stops
+  /// once every unread body candidate is older than the body group's last row.
   ///
-  /// Eight name hits fill the cap on their own. Two newer content hits enter the answer and push the cutoff to the
-  /// sixth name hit. Eight older content hits are past the
-  /// cutoff and stay unread. Rank 0 is the newest session.
+  /// Four title hits take their slots, which leaves four body slots. The title hits are older than the two newest
+  /// content hits, and the answer still lists them first. The first sweep window holds eight candidates: the four
+  /// title sessions, which are never read, plus two newer and two older content hits. Those two older hits fill the
+  /// body group, so the cutoff is the older one's time. The six older content hits past it stay unread. Rank 0 is
+  /// the newest session.
   #[test]
-  fn a_full_result_stops_the_scan_at_the_newest_matches() {
+  fn a_full_result_lists_title_hits_first_and_stops_the_scan_at_the_newest_body_hits() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     let limit = 8;
@@ -1835,7 +1847,7 @@ mod tests {
       fs::create_dir_all(path.parent().unwrap()).unwrap();
       fs::write(&path, "needle in the events\n").unwrap();
     };
-    for index in 0..limit {
+    for index in 0..4 {
       write_session(
         &store,
         &format!("name-{index:03}"),
@@ -1859,14 +1871,20 @@ mod tests {
     let rows = super::search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
     let ids: Vec<&str> = rows.iter().map(|meta| meta.id.as_str()).collect();
     assert_eq!(ids.len(), limit);
-    assert_eq!(ids.first().copied(), Some("new-0"), "the newest content hit leads the answer");
-    assert_eq!(ids[2], "name-000", "the name hits follow the content hits");
-    assert_eq!(ids.last().copied(), Some("name-005"), "the answer stops at the newest matches");
-    assert!(!ids.iter().any(|id| id.starts_with("old-")), "the rows past the cutoff stay out");
+    assert_eq!(
+      &ids[..4],
+      ["name-000", "name-001", "name-002", "name-003"],
+      "the title hits lead the answer, newest first, though the content hits are newer"
+    );
+    assert_eq!(
+      &ids[4..],
+      ["new-0", "new-1", "old-0", "old-1"],
+      "the body hits fill the rest of the cap, newest first"
+    );
     assert_eq!(
       memos.lock().unwrap().scanned_candidates,
-      2,
-      "the sweep read only the newer candidates and left the older files unread"
+      4,
+      "the sweep read the window's four content candidates and left the six older files unread"
     );
   }
 
@@ -1933,8 +1951,9 @@ mod tests {
     );
   }
 
+  /// Title hits outrank body-only hits, so 200 title hits fill the cap and a newer body hit stays out of the answer.
   #[test]
-  fn content_hits_compete_with_name_hits_at_the_two_hundred_row_cap() {
+  fn title_hits_fill_the_two_hundred_row_cap_before_body_hits() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     write_archived_sessions(&store, 200);
@@ -1961,9 +1980,10 @@ mod tests {
     let rows = search_sessions(&store, "needle").unwrap().rows;
     let ids: Vec<&str> = rows.iter().map(|meta| meta.id.as_str()).collect();
     assert_eq!(rows.len(), 200);
-    assert!(ids.contains(&"above"));
+    assert_eq!(ids.first().copied(), Some("archived-199"), "the newest title hit leads the answer");
+    assert!(ids.contains(&"archived-000"), "the oldest title hit keeps its slot");
+    assert!(!ids.contains(&"above"), "a body hit does not displace a title hit");
     assert!(!ids.contains(&"below"));
-    assert!(!ids.contains(&"archived-000"));
   }
 
   #[test]

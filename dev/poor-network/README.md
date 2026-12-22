@@ -385,7 +385,7 @@ gap. The check does not gate the run: a gap is a finding to state with the numbe
 
 The trial server runs on the mock home, which holds the view's rows that the bench's own sessions do not: the home's
 declared `session_count` (110 for the default home, `DEFAULT_HOME_SESSIONS`), generated with `--shape view`. The trial
-binds the three default cron tasks to one of those sessions before its server starts, so the scheduler's first tick adds
+binds each default cron task to one of those sessions before its server starts, so the scheduler's first tick adds
 no session and the bench counts the view's rows at its first read. Each session carries a task spec of synthetic
 acceptance criteria and context references, sized so the rows' median matches the live view's; the default shape writes
 no task spec. The

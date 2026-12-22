@@ -36,7 +36,8 @@ switch_back_run() {
   fi
   if new_serving; then
     config_restore_new || back_failed "could not restore the new release's config after the back run refused"
-    log "SWITCH CHECK FAILED, NEW RELEASE KEEPS SERVING: $FAILURE; $WANT serves port $PORT"
+    sync_skills
+    log "SWITCH CHECK FAILED, NEW RELEASE KEEPS SERVING: $FAILURE; $WANT serves port $PORT$(skill_sync_summary)"
     exit 5
   fi
   back_failed "the switch back of rust $prev_sha exited $rc; its lines above name the refusal"

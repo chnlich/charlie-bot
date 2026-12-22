@@ -6,6 +6,8 @@
 //! by one of its arguments, so the caller names the commands it classifies, and the reader descends into a wrapper's
 //! argument that names one. The text of a shell's `-c` argument and of `eval` is read as commands of its own.
 
+use charliebot_core::ssh::SSH_PROGRAM;
+
 use super::shell_lexer::{Bodies, SHELLS, SUBSTITUTION, WRAPPERS, base_name, command_start, lex};
 
 /// The commands the readers classify.
@@ -21,6 +23,9 @@ pub enum Killer {
 #[derive(Debug)]
 pub enum Invocation {
   Dynamic,
+  /// A wrapper argument after `ssh` whose value the reader cannot know. It is text of the remote command, not the name
+  /// of a command that the wrapper runs here.
+  SshArgument,
   /// The command's words from its name on, and the line its first word is on. A wrapper that runs the command is not
   /// among them.
   Call {
@@ -84,11 +89,13 @@ fn call(
     if name == "command" && is_command_query(arguments) {
       return Ok(());
     }
+    let mut after_ssh = false;
     for (offset, word) in arguments.iter().enumerate() {
       if is_dynamic(word) {
-        found.push(Invocation::Dynamic);
+        found.push(if after_ssh { Invocation::SshArgument } else { Invocation::Dynamic });
         break;
       }
+      after_ssh |= base_name(word) == SSH_PROGRAM;
       if is_classified(word, classified) {
         call(&arguments[offset..], line, bodies, classified, found)?;
         break;
@@ -151,7 +158,7 @@ mod tests {
       .iter()
       .filter_map(|invocation| match invocation {
         Invocation::Call { words, .. } => words.first().map(String::as_str),
-        Invocation::Dynamic => None,
+        Invocation::Dynamic | Invocation::SshArgument => None,
       })
       .collect()
   }

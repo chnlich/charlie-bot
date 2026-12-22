@@ -73,6 +73,14 @@ function fillIfShort(container, isContinuation) {
 
 Chat.registerProjectionCheck((container) => { fillIfShort(container, false); });
 const OLDER_PAGE_IDLE_TIMEOUT_MS = 10000;
+// An ordinary page asks for 40 events. A seek's page may ask for the whole gap
+// it still must cover, capped at the events route's page size
+// (session-api detail.rs EVENTS_PAGE_MAX_LIMIT): the "new since" seek sizes
+// each request to the rows still missing, so a deep open lands in a request or
+// two instead of a hundred 40-event pages. The cap matches the server's; a
+// larger ask clamps there too.
+const OLDER_PAGE_LIMIT = 40;
+const OLDER_SEEK_PAGE_MAX = 16384;
 
 // Read the response stream with a no-progress timeout. A fresh 10-second window starts after headers and after every
 // non-empty chunk, so a slow body that keeps delivering bytes is allowed to finish.
@@ -168,10 +176,41 @@ function pendingOlderSeek() {
   return seek;
 }
 
-function seekOlderUntil(container, isLoaded, settle) {
-  viewState.olderSeek = {sessionId: SESSION_ID, generation: viewState.switchGeneration, isLoaded, settle};
+// The page size a pending seek asks for at `cursor`: its limitFor names the
+// events (or transcript messages) still missing between the cursor and the
+// target, clamped to one bounded page. Anything unusable falls back to the
+// ordinary page — a bad ask must not stall the seek the way a bad cursor
+// would.
+function olderSeekLimit(seek, cursor) {
+  const wanted = seek.limitFor(cursor);
+  if (!Number.isFinite(wanted)) return OLDER_PAGE_LIMIT;
+  return Math.min(Math.max(Math.floor(wanted), 1), OLDER_SEEK_PAGE_MAX);
+}
+
+function seekOlderUntil(container, isLoaded, settle, limitFor) {
+  viewState.olderSeek = {
+    sessionId: SESSION_ID, generation: viewState.switchGeneration, isLoaded, settle, limitFor
+  };
   advanceOlderSeek(container, false);
   if (viewState.olderSeek) loadOlderIfNeeded(container, false);
+}
+
+// The turn engine's "new since your last visit" seek rides the same slot a
+// draft link's seek uses: one older-page owner at a time, the same settle when
+// the target loads or the history ends. The engine asks on every projection
+// whose spec is still 'seek'; pending() answers the live seek so a draft
+// link's seek and a projection never race — whichever holds the slot wins, and
+// the loser re-arms on its next pass. A harness that loads this file without
+// the turn engine registers nothing; the engine's seek check already answers
+// for a missing module.
+if (typeof Chat.registerOlderSeek === 'function') {
+  Chat.registerOlderSeek({
+    pending: () => pendingOlderSeek() !== null,
+    seek: (container, isLoaded, settle, limitFor) => {
+      if (pendingOlderSeek()) return;
+      seekOlderUntil(container, isLoaded, settle, limitFor);
+    },
+  });
 }
 
 // `isContinuation` marks a call that continues a chain. Any other call (a user
@@ -203,7 +242,12 @@ async function loadOlderIfNeeded(container, isContinuation) {
   stopOlderPageRetry();
   viewState.sessionLoadingMore = flight;
   ensureSentinel(container, 'loading');
-  const url = '/api/sessions/' + SESSION_ID + '/events?before=' + viewState.sessionOlderBeforeCursor + '&limit=40';
+  // A seek's page covers the gap its limitFor names; every other page is the ordinary 40.
+  const seek = pendingOlderSeek();
+  const limit = seek && typeof seek.limitFor === 'function'
+    ? olderSeekLimit(seek, viewState.sessionOlderBeforeCursor)
+    : OLDER_PAGE_LIMIT;
+  const url = '/api/sessions/' + SESSION_ID + '/events?before=' + viewState.sessionOlderBeforeCursor + '&limit=' + limit;
   const abortCtrl = new AbortController();
   const timeout = setTimeout(() => abortCtrl.abort(), OLDER_PAGE_IDLE_TIMEOUT_MS);
   let pageLanded = false;
@@ -243,6 +287,11 @@ async function loadOlderIfNeeded(container, isContinuation) {
     if (stale()) return;
 
     viewState.sessionHasMore = !!data.has_more;
+    // The marker's "+" floor reads the same flag: an older page that just
+    // landed may hold rows the open's window could not see.
+    if (engine && typeof engine.setHasMoreOlder === 'function') {
+      engine.setHasMoreOlder(viewState.sessionHasMore);
+    }
 
     const prevBeforeCursor = viewState.sessionOlderBeforeCursor;
     viewState.sessionOlderBeforeCursor = data.next_before;

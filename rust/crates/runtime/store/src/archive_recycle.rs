@@ -101,19 +101,21 @@ impl Store {
     let text = std::str::from_utf8(&raw).map_err(|error| {
       StoreError::new(format!("{}: invalid UTF-8 at byte {}", live_path.display(), error.valid_up_to()))
     })?;
-    // Universal newlines: `\r\n` and a lone `\r` end a line as `\n` does. `split_terminator` keeps a final line
-    // without a terminator and drops the empty tail after a terminated one.
-    let normalized = str_methods::universal_newlines(text);
+    // `\n`-only lines, the same split every event reader counts: a lone `\r` stays inside its line. A `\r` right before
+    // the `\n` is the terminator, which the rewrite drops as the base's universal-newline rewrite did. Blank lines are
+    // kept, not dropped, so each surviving line's physical index falls by exactly the archived count and
+    // `archive_offset` keeps naming the same events across the rewrite.
     let mut archived_raw = Vec::new();
     let mut kept_raw = Vec::new();
     let mut split_reached = false;
-    let numbered_lines = normalized.split_terminator('\n').enumerate();
+    let numbered_lines = text.split_terminator('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).enumerate();
     for (index, line) in numbered_lines {
       if split_reached {
         kept_raw.push(line);
         continue;
       }
       if str_methods::strip(line).is_empty() {
+        kept_raw.push(line);
         continue;
       }
       if archives_line(line, cutoff, &live_path, index + 1)? {

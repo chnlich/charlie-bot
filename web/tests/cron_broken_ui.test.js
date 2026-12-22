@@ -225,8 +225,8 @@ const STEPS_TASK = {
   broken: false,
 };
 const HANDLER_TASK = {
-  name: 'storage-cool', cron: '30 4 * * *', timezone: 'America/Los_Angeles', enabled: false, session_id: 's1',
-  prompt_file: null, prompt: null, repo: null, allow_failure: false, mode: null, handler: 'cool_storage',
+  name: 'disk-sweep', cron: '30 4 * * *', timezone: 'America/Los_Angeles', enabled: false, session_id: 's1',
+  prompt_file: null, prompt: null, repo: null, allow_failure: false, mode: null, handler: 'disk_sweep',
   improve_host: null, steps: null, broken: false,
 };
 const ELSEWHERE_TASK = {
@@ -307,7 +307,7 @@ test('a handler task shows its handler and the Disabled line, with no prompt or 
 
   const html = await registered.taskContextSections[0]('s1');
 
-  assert.ok(html.includes('<field label="Handler">cool_storage</field>'), html);
+  assert.ok(html.includes('<field label="Handler">disk_sweep</field>'), html);
   assert.ok(html.includes('text-xs font-medium text-amber-400">Disabled</div>'), html);
   assert.ok(!html.includes('label="Prompt'), 'a handler task has no prompt line');
   assert.ok(!html.includes('label="Steps"'), 'a handler task has no steps');
@@ -320,7 +320,7 @@ test('a multi-task section separates its tasks with one flat divider each, in th
 
   const html = await registered.taskContextSections[0]('s1');
 
-  assert.ok(html.indexOf('weekly') < html.indexOf('storage-cool'), 'tasks keep the order the list gives');
+  assert.ok(html.indexOf('weekly') < html.indexOf('disk-sweep'), 'tasks keep the order the list gives');
   assert.equal(occurrences(html, 'border-t border-slate-700/60'), 2, 'one divider per task');
 });
 
@@ -419,22 +419,22 @@ test('a session with two tasks switches the edit dialog between them, and each s
   await registered.menuItems[0].items({scheduleTask: 'weekly'}, 's1')[0].onSelect();
 
   assert.ok(!elements['cron-task-row'].classList.contains('hidden'), 'two tasks show the switcher');
-  assert.ok(elements['cron-task-select'].innerHTML.includes('value="storage-cool"'), elements['cron-task-select'].innerHTML);
+  assert.ok(elements['cron-task-select'].innerHTML.includes('value="disk-sweep"'), elements['cron-task-select'].innerHTML);
   assert.equal(elements['cron-task-select'].value, 'weekly');
-  context.Sidebar.switchCronTask('storage-cool');
+  context.Sidebar.switchCronTask('disk-sweep');
   assert.equal(elements['cron-expr'].value, HANDLER_TASK.cron);
   assert.equal(elements['cron-enabled'].checked, false);
   elements['cron-expr'].value = '5 6 * * *';
   await context.Sidebar.saveCronTask();
   assert.deepEqual(requests.filter((request) => request.method === 'PUT').map((request) => request.url),
-    ['/api/cron/tasks/storage-cool']);
+    ['/api/cron/tasks/disk-sweep']);
 
   await registered.menuItems[0].items({scheduleTask: 'weekly'}, 's1')[0].onSelect();
-  context.Sidebar.switchCronTask('storage-cool');
+  context.Sidebar.switchCronTask('disk-sweep');
   context.Sidebar.deleteCronTask();
   await confirms.at(-1).onConfirm();
   assert.deepEqual(requests.filter((request) => request.method === 'DELETE').map((request) => request.url),
-    ['/api/cron/tasks/storage-cool'], 'only the selected task is deleted');
+    ['/api/cron/tasks/disk-sweep'], 'only the selected task is deleted');
 });
 
 test('Add schedule… binds a new prompt-file task to the manager session, with exactly the six create keys and no mode', async () => {

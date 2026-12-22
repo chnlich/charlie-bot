@@ -1062,7 +1062,7 @@ mod tests {
   /// A plan page without the closing non-goals paragraph: the form a lineage first registered before the
   /// `non-goals-line` assertion took effect keeps.
   fn page_without_non_goals(goal: &str) -> String {
-    plan_page(goal).replace("<p class=\"non-goals\">Non-goals: none.</p>", "")
+    plan_page(goal).replace("<p class=\"non-goals\" data-nolabel>Non-goals: none.</p>", "")
   }
 
   /// Plan 1 awaiting approval at two versions whose pages carry no non-goals paragraph.

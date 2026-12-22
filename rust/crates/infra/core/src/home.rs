@@ -63,6 +63,8 @@ pub const OPENCODE_XDG_STATE_DIR_NAME: &str = "state";
 pub const RELEASES_HOME_RELATIVE_PATH: &str = "tools/charliebot-releases";
 /// The release log directory under the profile home.
 pub const RELEASE_LOGS_DIR_NAME: &str = "logs/release";
+/// The server log directory under the profile home: the launcher's default `CHARLIEBOT_LOG_DIR`.
+pub const SERVER_LOGS_DIR_NAME: &str = "logs/server";
 /// The profile directory that holds runtime state.
 pub const RUN_STATE_DIR_NAME: &str = "run";
 /// The host release lock's file name under [`RUN_STATE_DIR_NAME`].
@@ -83,6 +85,11 @@ pub fn releases_home_dir_for(user_home: &Path) -> PathBuf {
 /// The release logs under the profile home.
 pub fn release_logs_dir(home: &Path) -> PathBuf {
   home.join(RELEASE_LOGS_DIR_NAME)
+}
+
+/// The server logs under the profile home.
+pub fn server_logs_dir(home: &Path) -> PathBuf {
+  home.join(SERVER_LOGS_DIR_NAME)
 }
 
 /// The host release lock under the profile home.
@@ -206,7 +213,7 @@ fn explicit_home(raw: &str) -> Result<Option<PathBuf>, HomeError> {
   resolve_home(raw).map(Some)
 }
 
-/// The opencode 2.0 database, `<store>/data/opencode/opencode.db`: read by the usage source, vacuumed by its sweep.
+/// The opencode 2.0 database, `<store>/data/opencode/opencode.db`: read by the usage source.
 pub fn opencode_db() -> Result<PathBuf, HomeError> {
   Ok(opencode_db_in(&charliebot_home_dir()?))
 }

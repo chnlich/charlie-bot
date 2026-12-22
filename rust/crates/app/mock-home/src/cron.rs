@@ -46,7 +46,7 @@ const FIXTURE: [FixtureTask; 5] = [
   FixtureTask {
     name: "mock-handler-review",
     session: 3,
-    body: "handler: cool_storage\nenabled: true\n",
+    body: "handler: disk_sweep\nenabled: true\n",
   },
 ];
 

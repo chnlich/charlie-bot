@@ -209,16 +209,20 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function deviceHovers() {
       return window.matchMedia('(hover: hover)').matches;
     }
-    // The body keeps the place its own CSS gives it. Its box and left margin are read with the layer's margin rule
-    // lifted, then the rule applies the new margins. The reserved strip moves the body left by the part of it that the
-    // strip covers. A body the page centres (its left margin is auto) may move to 0, as it always has. Any other body
-    // keeps at least its own left margin, or its left edge when that is smaller, and narrows instead of moving further.
-    function placeBodyMargins(reserved) {
+    // The body keeps the place its own CSS gives it. Its box, left margin and right padding are read with the
+    // layer's box rule lifted, then the rule applies the new values. The reserved strip moves the body left by
+    // the part of it that the strip covers. A body the page centres (its left margin is auto) may move to 0, as it
+    // always has. Any other body keeps at least its own left margin, or its left edge when that is smaller, and
+    // narrows instead of moving further. With no reserved margin (the bottom strip) on a hovering device, the
+    // trigger's room is the body's own right padding, at least TRIGGER_STRIP wide.
+    function placeBody(reserved, triggerRoom) {
       var root = document.documentElement;
       var body = document.body;
       root.classList.remove(GLOBAL_PREFIX + '-place-body');
       var own = body.getBoundingClientRect();
-      var ownMargin = parseFloat(window.getComputedStyle(body).marginLeft);
+      var ownStyle = window.getComputedStyle(body);
+      var ownMargin = parseFloat(ownStyle.marginLeft);
+      var ownPadRight = parseFloat(ownStyle.paddingRight);
       root.classList.add(GLOBAL_PREFIX + '-place-body');
       root.style.setProperty('--cbc-body-ml', 'auto');
       root.style.setProperty('--cbc-body-mr', 'auto');
@@ -227,15 +231,18 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var floor = centred ? 0 : Math.min(ownMargin, own.left);
       root.style.setProperty('--cbc-body-ml', Math.max(floor, ownMargin - overlap) + 'px');
       root.style.setProperty('--cbc-body-mr', reserved + 'px');
+      root.style.setProperty('--cbc-body-pr',
+        (triggerRoom ? Math.max(ownPadRight, TRIGGER_STRIP) : ownPadRight) + 'px');
     }
-    // Places the rail for the window: its side class, the body's margins, and the gutter's column. Runs before the
+    // Places the rail for the window: its side class, the body's box, and the gutter's column. Runs before the
     // cards are built, because a card's height depends on its width.
     function placeRail() {
       var side = railIsSide();
+      var hovers = deviceHovers();
       commentState.dock.classList.toggle(GLOBAL_PREFIX + '-dock-side', side);
       commentState.dock.classList.toggle(GLOBAL_PREFIX + '-dock-bottom', !side);
       document.documentElement.style.setProperty('--cbc-rail-w', (side ? RAIL_WIDTH : 0) + 'px');
-      placeBodyMargins((side ? RAIL_WIDTH : 0) + (deviceHovers() ? TRIGGER_STRIP : 0));
+      placeBody(side ? RAIL_WIDTH + (hovers ? TRIGGER_STRIP : 0) : 0, !side && hovers);
       if (side) {
         commentState.gutter.style.left = (window.innerWidth - RAIL_WIDTH + RAIL_PADDING) + 'px';
         commentState.gutter.style.width = (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px';

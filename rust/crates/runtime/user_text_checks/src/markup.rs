@@ -20,6 +20,11 @@ pub(crate) struct MarkdownLink {
   pub(crate) target_text: String,
 }
 
+/// The byte range of each Markdown link address in `text`, in order.
+pub fn markdown_link_targets(text: &str) -> anyhow::Result<Vec<Range<usize>>> {
+  Ok(markdown_links(text)?.into_iter().map(|link| link.target).collect())
+}
+
 pub(crate) struct InlineCode {
   pub(crate) content: Range<usize>,
 }

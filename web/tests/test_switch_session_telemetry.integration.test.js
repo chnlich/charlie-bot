@@ -464,10 +464,14 @@ test('cache hit happens only within the 60s window', async () => {
 test('a refused bootstrap logs failed and fails the switch in place, with no reload', async () => {
   const h = buildSwitchHarness();
   h.refuseBootstrap.add('session-b');
+  // The Talk tab refuses its start on this event, so a failed open must name its session.
+  const failedOpens = [];
+  h.context.document.addEventListener('charliebot:session-open-failed', (event) => failedOpens.push(event.detail.sessionId));
 
   await h.context.switchSession('session-b');
 
   assert.deepEqual(h.sequence, ['telemetry:started', 'fetch:session-b', 'telemetry:failed']);
+  assert.deepEqual(failedOpens, ['session-b']);
   const failed = h.telemetryPosts.find((t) => t.phase === 'failed');
   assert.equal(failed.to_session, 'session-b');
   assert.equal(failed.error, '403');
@@ -632,6 +636,24 @@ test('a render that throws shows the failure line, and its retry renders the ses
   assert.equal(failureLine(h), null, 'the retry replaces the line with the session');
   assert.match(h.messages.innerHTML, /hello from session-b/, 'the retry shows the session’s messages');
   assert.deepEqual(h.telemetryPosts.map((t) => t.phase), ['started', 'render_error', 'completed']);
+});
+
+test('a render that throws on a switch reports the failed open, so Talk refuses to start on it', async () => {
+  const h = buildSwitchHarness();
+  captureConsoleErrors(h.context);
+  // The Talk tab refuses its start on this event: a render that fails leaves the session unshown, as a failed
+  // bootstrap does.
+  const failedOpens = [];
+  h.context.document.addEventListener('charliebot:session-open-failed',
+      (event) => failedOpens.push(event.detail.sessionId));
+  failTrayPaints(h.context, 1);
+
+  const click = h.context.switchSession('session-b');
+  h.resolveLastSwitch();
+  await click;
+
+  assert.deepEqual(failedOpens, ['session-b']);
+  assert.deepEqual(h.telemetryPosts.map((t) => t.phase), ['started', 'render_error']);
 });
 
 test('a retry that throws again shows the failure line and its button again', async () => {

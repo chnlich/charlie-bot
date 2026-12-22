@@ -7,7 +7,7 @@ Post one reply per round that states:
 
 ### Sources
 
-Look across all of CharlieBot: performance, user experience, user interface, spending, and the work that CharlieBot leaves to the user. The list is open; any direction counts. The sources include the production logs, the usage records, the `Waiting on you` items of the session tree, and the memory store. Large reading goes to a read-only worker, so this session keeps only conclusions. A source that cannot be read is reported as unread, never as "no candidate".
+Look across all of CharlieBot: performance, user experience, user interface, spending, and the work that CharlieBot leaves to the user; any direction counts. The sources include the production logs, the usage records, the `Waiting on you` items of the session tree, and the memory store. Large reading goes to a read-only worker, so this session keeps only conclusions. A source that cannot be read is reported as unread, never as "no candidate".
 
 ### Selection
 

@@ -455,7 +455,9 @@ function renderMessage(msg, sessionId) {
       + '<div class="whitespace-pre-wrap break-words">' + escapeHtml(msg.content) + '</div>' + timeDiv() + '</div></div>';
   }
   // A web_status change and a cold read of a waiting item read as a system line. The For you view folds both instead.
-  if (msg.role === 'system' || msg.role === 'web_status' || msg.role === 'web_ask_check' || msg.role === 'cold_read_check') {
+  // A model fallback notice reads as the same pill, and For you keeps it.
+  if (msg.role === 'system' || msg.role === 'web_status' || msg.role === 'web_ask_check' || msg.role === 'cold_read_check'
+      || msg.role === 'model_fallback_notice') {
     const titleAttr = msg.timestamp ? ' title="' + formatBubbleTime(msg.timestamp) + '"' : '';
     const handlerMark = Object.hasOwn(HANDLER_MARK_ICONS, msg.kind) ? cbIcon(HANDLER_MARK_ICONS[msg.kind], 12) + ' ' : '';
     const pillClass = msg.role === 'cold_read_check'

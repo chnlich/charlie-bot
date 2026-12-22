@@ -6,7 +6,6 @@
         <div class="talk-hero-copy">
           <span class="talk-kicker">Talk mode</span>
           <h2 id="talk-title" class="talk-title"></h2>
-          <p id="talk-parked-note" class="talk-parked"></p>
         </div>
         <div class="talk-mark" aria-hidden="true">{{ icon('voice', 56, 'talk-mic') }}</div>
       </div>
@@ -21,17 +20,6 @@
         </article>
         <article class="talk-card">
           <span class="talk-card-num">2</span>
-          <div class="talk-card-body">
-            <h3 class="talk-card-title" id="talk-parked-title"></h3>
-            <label class="talk-check">
-              <input id="talk-parked" type="checkbox">
-              <span id="talk-parked-label"></span>
-            </label>
-          </div>
-          <span class="talk-card-status talk-card-status-warn" id="talk-parked-status"></span>
-        </article>
-        <article class="talk-card">
-          <span class="talk-card-num">3</span>
           <div class="talk-card-body">
             <h3 class="talk-card-title" id="talk-chief-label"></h3>
             <div class="talk-chief-name" id="talk-chief-name"></div>
@@ -59,7 +47,10 @@
     </section>
     <div class="talk-actions">
       <p id="talk-notice" class="talk-notice" role="alert" hidden></p>
-      <button id="talk-toggle" class="talk-toggle" type="button"></button>
+      <div class="talk-actions-main">
+        <p id="talk-parked-note" class="talk-parked" hidden></p>
+        <button id="talk-toggle" class="talk-toggle" type="button"></button>
+      </div>
       <button id="talk-retry" class="talk-retry" type="button" hidden></button>
     </div>
   </div>

@@ -6,6 +6,7 @@
 
 pub mod codec;
 pub mod handshake;
+mod recovery;
 
 use serde_json::Value;
 

@@ -378,6 +378,34 @@ fn an_acp_turn_writes_the_config_and_frames_the_prompt_for_stdin() {
 }
 
 #[test]
+fn a_manager_turn_frames_the_preamble_rule_after_its_instructions_and_a_worker_run_does_not() {
+  let manager = backend(LaunchArgs {
+    instructions_content: Some("Build stuff.".to_string()),
+    manager_turn: true,
+    ..Default::default()
+  });
+  assert_eq!(
+    CliDriver::stdin_prompt(&manager, "do the work").unwrap(),
+    frame_system_prompt(&format!("Build stuff.\n\n{}", preamble::PREAMBLE_RULE), "do the work")
+  );
+
+  let bare_manager = backend(LaunchArgs { manager_turn: true, ..Default::default() });
+  assert_eq!(
+    CliDriver::stdin_prompt(&bare_manager, "do the work").unwrap(),
+    frame_system_prompt(preamble::PREAMBLE_RULE, "do the work")
+  );
+
+  let worker = backend(LaunchArgs {
+    instructions_content: Some("Build stuff.".to_string()),
+    ..Default::default()
+  });
+  assert_eq!(
+    CliDriver::stdin_prompt(&worker, "do the work").unwrap(),
+    frame_system_prompt("Build stuff.", "do the work")
+  );
+}
+
+#[test]
 fn a_captured_turn_writes_the_prompt_file_and_keeps_the_print_argv() {
   let root = tempfile::tempdir().unwrap();
   let run_dir = session_run_dir(root.path(), "run-1");
@@ -667,6 +695,15 @@ fn recorded_requests(root: &Path) -> String {
   fs::read_to_string(root.join("requests.log")).unwrap_or_default()
 }
 
+/// The `session/prompt` requests the fake `devin acp` recorded, in order.
+fn recorded_prompts(root: &Path) -> Vec<Value> {
+  recorded_requests(root)
+    .lines()
+    .map(|line| serde_json::from_str::<Value>(line).unwrap())
+    .filter(|request| request["method"] == "session/prompt")
+    .collect()
+}
+
 /// The events of one type in a run's stream.
 fn events_of<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
   events.iter().filter(|event| event["type"] == kind).collect()
@@ -732,7 +769,8 @@ async fn an_acp_turn_runs_devin_acp_and_streams_its_events() {
   assert_eq!(usage[event_types::USAGE_INPUT_TOKENS], 29797, "{results:?}");
   assert_eq!(usage[event_types::USAGE_OUTPUT_TOKENS], 207, "{results:?}");
   assert_eq!(usage[event_types::USAGE_CACHE_READ_INPUT_TOKENS], 21376, "{results:?}");
-  assert_eq!(results[0]["result"], "The answer is DONE");
+  // "The answer is " is narration before the tool call, so the result is the answer after it.
+  assert_eq!(results[0]["result"], "DONE");
 }
 
 #[ignore = "integration"]
@@ -821,7 +859,8 @@ async fn acp_mid_turn_input_joins_the_turn_as_its_own_prompt() {
   let usage = &results[0]["usage"];
   assert_eq!(usage[event_types::USAGE_INPUT_TOKENS], 29797, "{results:?}");
   assert_eq!(usage[event_types::USAGE_OUTPUT_TOKENS], 207, "{results:?}");
-  assert_eq!(results[0]["result"], "The answer is DONE");
+  // "The answer is " is narration before the tool call, so the result is the answer after it.
+  assert_eq!(results[0]["result"], "DONE");
 }
 
 #[ignore = "integration"]
@@ -833,6 +872,54 @@ async fn a_refused_acp_prompt_fails_the_turn_with_the_agent_error() {
   let run = run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
   assert_eq!(run.result.unwrap().exit_code, Some(1));
   assert!(run.events.iter().any(|event| event["type"] == event_types::ERROR), "{:?}", run.events);
+  let results = events_of(&run.events, event_types::RESULT);
+  assert_eq!(results.len(), 1, "{:?}", run.events);
+  assert_eq!(results[0][event_types::IS_ERROR], true);
+  assert_eq!(recorded_prompts(root.path()).len(), 1, "{}", recorded_requests(root.path()));
+}
+
+#[ignore = "integration"]
+#[tokio::test]
+async fn an_empty_acp_response_is_continued_once_on_the_same_session() {
+  let root = tempfile::tempdir().unwrap();
+  stage_devin_acp(root.path(), &[("empty-once", "")]);
+  let logs = session_run_dir(root.path(), "run-1");
+  // A gated Run logs its writes in the Run directory.
+  let mut args = launch(Some(&logs), None);
+  args.backend_kwargs.insert(RUN_ID_KWARG.to_string(), json!("run-1"));
+  let run = run_turn(root.path(), args, SessionCgroupConfig::disabled()).await;
+  assert_eq!(run.result.unwrap().exit_code, Some(0));
+
+  let prompts = recorded_prompts(root.path());
+  assert_eq!(prompts.len(), 2, "{}", recorded_requests(root.path()));
+  assert_eq!(prompts[1]["params"]["prompt"], json!([{"type": "text", "text": "continue"}]));
+  assert_eq!(prompts[1]["params"]["sessionId"], prompts[0]["params"]["sessionId"]);
+
+  assert!(events_of(&run.events, event_types::ERROR).is_empty(), "{:?}", run.events);
+  assert!(events_of(&run.events, event_types::INPUT_DELIVERED).is_empty(), "{:?}", run.events);
+  assert!(run.events.iter().any(|event| event.to_string().contains("before-empty")));
+  assert_eq!(events_of(&run.events, event_types::TOOL_USE).len(), 1, "{:?}", run.events);
+  let results = events_of(&run.events, event_types::RESULT);
+  assert_eq!(results.len(), 1, "{:?}", run.events);
+  assert_eq!(results[0][event_types::IS_ERROR], Value::Null);
+  assert_eq!(results[0]["result"], "DONE");
+  let usage = &results[0]["usage"];
+  assert_eq!(usage[event_types::USAGE_INPUT_TOKENS], 29897, "{results:?}");
+  assert_eq!(usage[event_types::USAGE_OUTPUT_TOKENS], 217, "{results:?}");
+}
+
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_repeated_empty_acp_response_fails_the_turn_without_a_third_prompt() {
+  let root = tempfile::tempdir().unwrap();
+  stage_devin_acp(root.path(), &[("empty-always", "")]);
+  let logs = session_run_dir(root.path(), "run-1");
+  let mut args = launch(Some(&logs), None);
+  args.backend_kwargs.insert(RUN_ID_KWARG.to_string(), json!("run-1"));
+  let run = run_turn(root.path(), args, SessionCgroupConfig::disabled()).await;
+  assert_eq!(run.result.unwrap().exit_code, Some(1));
+  assert_eq!(recorded_prompts(root.path()).len(), 2, "{}", recorded_requests(root.path()));
+  assert_eq!(events_of(&run.events, event_types::ERROR).len(), 1, "{:?}", run.events);
   let results = events_of(&run.events, event_types::RESULT);
   assert_eq!(results.len(), 1, "{:?}", run.events);
   assert_eq!(results[0][event_types::IS_ERROR], true);

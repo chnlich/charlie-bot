@@ -39,10 +39,22 @@ scheduled_tasks:
         # either id, the seed skips this whole entry with one warning, and a
         # later start writes its file once the host config holds both.
         distinct_backend_from: selector
-  - name: storage-cool
-    cron: "30 4 * * *"
+  - name: usage-ledger
+    cron: "0 * * * *"
     timezone: local
-    handler: cool_storage
+    handler: usage_ledger
+  - name: run_log_compaction
+    cron: "20 * * * *"
+    timezone: local
+    handler: run_log_compaction
+  - name: taste-extract
+    cron: "47 5 * * *"
+    timezone: local
+    prompt_file: prompts/cron/taste_extract/prompt.md
+  - name: disk-cleanup
+    cron: "10 3 * * *"
+    timezone: local
+    handler: disk_sweep
   # `mode` sets the input a fire gives the bound session. `master` sends the
   # task's prompt; an absent mode sends the task's name and its category
   # template, and the session decides the round. The scheduler binds the

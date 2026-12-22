@@ -1004,34 +1004,9 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT`.",
   },
   OwnerRow {
-    name: "storage_cool_dir_scan_failed",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::SWEEP_DIR_SCAN_FAILED_EVENT`.",
-  },
-  OwnerRow {
-    name: "storage_cool_file_stat_failed",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::SWEEP_FILE_STAT_FAILED_EVENT`.",
-  },
-  OwnerRow {
-    name: "storage_cool_file_delete_failed",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::SWEEP_FILE_DELETE_FAILED_EVENT`.",
-  },
-  OwnerRow {
     name: "ext_usage_poll_error",
     owner: "runtime/services",
     hint: "Use `charliebot_services::usage::POLL_ERROR_EVENT`; every usage source logs a failed fetch under that name.",
-  },
-  OwnerRow {
-    name: "claude-transcripts",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CLAUDE_TRANSCRIPTS_CATEGORY`.",
-  },
-  OwnerRow {
-    name: "codex-rollouts",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CODEX_ROLLOUTS_CATEGORY`.",
   },
   OwnerRow {
     name: "claude_session_id",
@@ -1856,6 +1831,18 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::headers::ACCEPT_ENCODING`; the responses whose body varies by coding name it in \
            `Vary`, and the transport gzip appends it.",
+  },
+  OwnerRow {
+    name: "Authorization",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::headers::AUTHORIZATION`; a request names its bearer credential in it, and \
+           `charliebot_core::headers::bearer_value` builds the value that it carries.",
+  },
+  OwnerRow {
+    name: "x-goog-api-key",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::headers::X_GOOG_API_KEY`; the Gemini live session and the Google search request state \
+           the Google API key in it.",
   },
   OwnerRow {
     name: "application/x-www-form-urlencoded",
@@ -3344,6 +3331,26 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
   UiTextExemption {
     file: "rust/crates/features/artifacts/src/artifact_check.rs",
     reason: "Patterns that parse the Chinese plan pages a model writes, and the Chinese numerals in them.",
+  },
+  UiTextExemption {
+    file: "rust/crates/features/artifacts/src/claim_labels.rs",
+    reason: "The Chinese label forms and basis markers that a Chinese page writes, which the check reads.",
+  },
+  UiTextExemption {
+    file: "prompts/sitrep_template.html",
+    reason: "The Chinese label forms that a Chinese page writes, which the template states once for the model.",
+  },
+  UiTextExemption {
+    file: "prompts/explain_template.html",
+    reason: "The Chinese label forms that a Chinese page writes, which the template states once for the model.",
+  },
+  UiTextExemption {
+    file: "prompts/debug_template.html",
+    reason: "The Chinese label forms that a Chinese page writes, which the template states once for the model.",
+  },
+  UiTextExemption {
+    file: "prompts/plan_template.html",
+    reason: "The Chinese label forms that a Chinese page writes, which the template states once for the model.",
   },
   UiTextExemption {
     file: "rust/crates/runtime/tasks/src/cold_read_shorthand.rs",

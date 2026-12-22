@@ -56,8 +56,8 @@ function setSession(session) {
   currentSession = session;
 }
 
-// A worker session's For you holds its one summary card, the messages Chao sent to it and the rows of its refused
-// sends, and no empty-state row.
+// A worker session's For you holds its one summary card, the messages Chao sent to it, the rows of its refused
+// sends and its model fallback notices, and no empty-state row.
 function isWorker() {
   return currentSession != null && currentSession.profile === 'worker';
 }
@@ -105,14 +105,17 @@ let emptyRow = null;
 let emptyRowLine = null;
 let emptyRowNamesComposer = null;
 
-// The store's entries that For you shows, in order. A worker session shows the user's messages and its refused
-// sends' rows.
+// The store's entries that For you shows, in order. A worker session shows the user's messages, its refused
+// sends' rows and its model fallback notices.
 function items(entries) {
   lastEntryCount = entries.length;
   if (emptyRow && emptyRowNamesComposer !== (lastEntryCount === 0)) renderEmptyRow();
   // A message a later turn received is drawn at its receipt, as the page load draws it (shared.js placeMessageEntries).
   const ordered = placeMessageEntries(entries);
-  if (isWorker()) return ordered.filter((entry) => entry.msg.role === 'user' || isRefusedSendRow(entry.msg));
+  if (isWorker()) {
+    return ordered.filter((entry) => entry.msg.role === 'user' || entry.msg.role === 'model_fallback_notice'
+      || isRefusedSendRow(entry.msg));
+  }
   return ordered.filter((entry) => showsInForYou(entry.msg));
 }
 

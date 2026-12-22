@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use charliebot_core::RepoRoot;
 use charliebot_store::Store;
 
 /// The taste package's checks of a page's choice precedents, and the gate that a delivery passes through. The checks
@@ -34,11 +35,12 @@ pub trait TasteHooks: Send + Sync {
   fn library_ids_in(&self, texts: &[&str], home: &Path) -> anyhow::Result<BTreeSet<String>>;
 
   /// Starts the taste-match check of `page` in the calling session, or reuses a live or completed one that already
-  /// covers the page's open forks. Returns the line that reports which.
+  /// covers the page's open forks. `repo_root` resolves the check's rule file to the served copy the worker reads.
+  /// Returns the line that reports which.
   fn spawn_taste_check(
     &self,
     source: &dyn PageForksSource,
-    repo_root: &Path,
+    repo_root: &RepoRoot,
     home: &Path,
     session_id: &str,
     page: &Path,

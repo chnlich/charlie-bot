@@ -16,7 +16,10 @@ use charliebot_core::timefmt;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
-use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, TaskTreeActivity, path_error};
+use charliebot_store::{
+  ChatEvent, CompactValue, SharedChatEvent, Store, StoreError, StoreResult, TaskTreeActivity,
+  path_error,
+};
 use serde_json::{Map, Value};
 
 use super::live_state::LiveState;
@@ -34,6 +37,11 @@ pub(super) const OLDER_FOR_YOU_FIELD: &str = "older_for_you";
 /// empty lists; a registry over the cap, or a plans file that does not load, omits it. The first
 /// screen's wire budget counts the field.
 pub(super) const PLAN_REGISTRY_FIELD: &str = "plan_registry";
+
+/// The bootstrap field of the "new since your last visit" marker's exact count: how many rows after the
+/// session's stored `last_seen_seq` the marker counts — the events whose render is one of the rows the
+/// unread dot counts. The field is absent without a stored position, so a first visit draws no marker.
+pub(super) const NEW_SINCE_SEEN_COUNT_FIELD: &str = "new_since_seen_count";
 
 /// The gzip bytes above which the bootstrap answer leaves out the plan registry: `gzip_level_one` of
 /// the registry's JSON, the measure the first-screen budget uses. The page then reads the registry
@@ -77,84 +85,120 @@ pub fn build_bootstrap_payload(
   // the session's older pages read. That ordinal is a message ordinal in a worker's transcript
   // projection, and an event index for every other session, whose events fold to messages one to
   // many. The events branch keeps the fold of the whole tail, which is the payload's first trim step.
+  // `new_since_seen_count` is the marker's exact count in the same index space, `None` without a
+  // stored `last_seen_seq`.
   enum Tail {
     Slots { messages: Vec<Value>, start: usize },
     Events { events: Vec<ChatEvent>, start: usize, messages: Vec<Value> },
   }
-  let (tail, pending_draft, event_count, newest) = if meta.profile == TaskProfile::Worker {
-    let transcript = worker_transcript::load_worker_transcript(store, &meta.id)?;
-    let (messages, oldest, _has_more) = transcript.projection.tail(BOOTSTRAP_MESSAGE_LIMIT);
-    worker_summary = Some(transcript.summary.clone());
-    let pending_draft = transcript.projection.pending_draft().cloned();
-    let event_count = transcript.projection.event_count();
-    let separators: Vec<usize> = messages
-      .iter()
-      .enumerate()
-      .filter(|(_, message)| message["role"] == event_types::SEPARATOR_ROLE)
-      .map(|(index, _)| index)
-      .collect();
-    let rows = messages
-      .iter()
-      .enumerate()
-      .filter(|(_, message)| message["role"] != event_types::SEPARATOR_ROLE)
-      .map(|(index, _)| index);
-    let newest = NewestTurn::of(messages.len(), &separators, rows, |separator| {
-      worker_turn_start_after(&messages, separator)
-    });
-    (Tail::Slots { messages, start: oldest }, pending_draft, event_count, newest)
-  } else {
-    let archive_offset =
-      usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
-    // A turn's events fold to more than one message, so a read of the message budget's count of events can fold to
-    // fewer messages than the page shows. The read that ends the loop keeps its fold: the payload's first trim step
-    // takes that same tail, and a longer tail only adds whole turns the trim drops. The next read therefore holds
-    // the events this session's own ratio needs, never the next doubling of the last.
-    // The read covers the log's last `read` lines, and a line that does not parse is no event. The cursor counts
-    // the lines the tail covers, not the events they parse to, so a malformed line never advances it.
-    let mut read = BOOTSTRAP_MESSAGE_LIMIT;
-    let (events, total_count, oldest, messages, pending_draft) = loop {
-      let (tail, total_count, _has_more) = store.load_chat_events_tail(&meta.id, read)?;
-      let complete = total_count <= read;
-      let tail_oldest = archive_offset + total_count.saturating_sub(read.min(total_count));
-      let end = archive_offset + total_count;
-      let oldest = store.receipt_safe_window_start(&meta.id, tail_oldest, end)?;
-      let events = if oldest == tail_oldest {
-        tail
-      } else {
-        store.load_chat_events_range(&meta.id, oldest, end)?.0
+  let (tail, pending_draft, event_count, newest, new_since_seen_count) =
+    if meta.profile == TaskProfile::Worker {
+      let transcript = worker_transcript::load_worker_transcript(store, &meta.id)?;
+      let (messages, oldest, _has_more) = transcript.projection.tail(BOOTSTRAP_MESSAGE_LIMIT);
+      worker_summary = Some(transcript.summary.clone());
+      let pending_draft = transcript.projection.pending_draft().cloned();
+      let event_count = transcript.projection.event_count();
+      // The transcript's events are unstamped, so a message's `event_index` is its position here, and
+      // the stored position compares against positions the same way.
+      let new_since_seen_count = meta.last_seen_seq.map(|last_seen| {
+        transcript
+          .events
+          .iter()
+          .enumerate()
+          .filter(|&(index, event)| (index as u64) > last_seen && counts_as_new_since(event))
+          .count() as u64
+      });
+      let separators: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message["role"] == event_types::SEPARATOR_ROLE)
+        .map(|(index, _)| index)
+        .collect();
+      let rows = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message["role"] != event_types::SEPARATOR_ROLE)
+        .map(|(index, _)| index);
+      let newest = NewestTurn::of(messages.len(), &separators, rows, |separator| {
+        worker_turn_start_after(&messages, separator)
+      });
+      (
+        Tail::Slots { messages, start: oldest },
+        pending_draft,
+        event_count,
+        newest,
+        new_since_seen_count,
+      )
+    } else {
+      let archive_offset = usize::try_from(meta.archive_offset.max(0))
+        .expect("non-negative archive offset fits usize");
+      // A turn's events fold to more than one message, so a read of the message budget's count of events can fold to
+      // fewer messages than the page shows. The read that ends the loop keeps its fold: the payload's first trim step
+      // takes that same tail, and a longer tail only adds whole turns the trim drops. The next read therefore holds
+      // the events this session's own ratio needs, never the next doubling of the last.
+      // The read covers the log's last `read` lines, and a line that does not parse is no event. The cursor counts
+      // the lines the tail covers, not the events they parse to, so a malformed line never advances it.
+      let mut read = BOOTSTRAP_MESSAGE_LIMIT;
+      let (events, total_count, oldest, messages, pending_draft) = loop {
+        let (tail, total_count, _has_more) = store.load_chat_events_tail(&meta.id, read)?;
+        let complete = total_count <= read;
+        let tail_oldest = archive_offset + total_count.saturating_sub(read.min(total_count));
+        let end = archive_offset + total_count;
+        let oldest = store.receipt_safe_window_start(&meta.id, tail_oldest, end)?;
+        let events = if oldest == tail_oldest {
+          tail
+        } else {
+          store.load_chat_events_range_indexed(&meta.id, oldest, end)?.0
+        };
+        let (messages, pending_draft) = store.events_to_view_at(&events, oldest)?;
+        if messages.len() >= BOOTSTRAP_MESSAGE_LIMIT || complete {
+          break (events, total_count, oldest, messages, pending_draft);
+        }
+        read = next_bootstrap_read(read, messages.len(), total_count);
       };
-      let (messages, pending_draft) = store.events_to_view_at(&events, oldest)?;
-      if messages.len() >= BOOTSTRAP_MESSAGE_LIMIT || complete {
-        break (events, total_count, oldest, messages, pending_draft);
-      }
-      read = next_bootstrap_read(read, messages.len(), total_count);
+      let separators: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| {
+          matches!(
+            event["type"].as_str(),
+            Some(event_types::MASTER_DONE) | Some(event_types::RUN_END)
+          )
+        })
+        .map(|(index, _)| index)
+        .collect();
+      // The trim's units are the tail vec's positions, so a row's unit is its event's position in
+      // `events`. The message's `event_index` is the event's global index, which a blank or malformed
+      // line spaces away from the positions, so the stamps map it back.
+      let stamps: Vec<usize> = events.iter().map(event_index_of).collect();
+      let rows = messages
+        .iter()
+        .filter(|message| message["role"] != event_types::SEPARATOR_ROLE)
+        .filter_map(|message| message[event_types::EVENT_INDEX].as_u64())
+        .filter_map(|index| {
+          let index = index as usize;
+          let at = stamps.partition_point(|stamp| *stamp < index);
+          (stamps.get(at) == Some(&index)).then_some(at)
+        });
+      let newest = NewestTurn::of(events.len(), &separators, rows, |separator| {
+        events_turn_start_after(&events, separator)
+      });
+      // The count reads the whole index space after the stored position, archived lines included, so an
+      // open's marker never depends on which page of history its window happens to hold.
+      let new_since_seen_count = match meta.last_seen_seq {
+        Some(last_seen) => {
+          Some(new_since_seen_count(store, &meta.id, last_seen, archive_offset + total_count)?)
+        }
+        None => None,
+      };
+      (
+        Tail::Events { events, start: oldest, messages },
+        pending_draft,
+        archive_offset + total_count,
+        newest,
+        new_since_seen_count,
+      )
     };
-    let separators: Vec<usize> = events
-      .iter()
-      .enumerate()
-      .filter(|(_, event)| {
-        matches!(
-          event["type"].as_str(),
-          Some(event_types::MASTER_DONE) | Some(event_types::RUN_END)
-        )
-      })
-      .map(|(index, _)| index)
-      .collect();
-    let rows = messages
-      .iter()
-      .filter(|message| message["role"] != event_types::SEPARATOR_ROLE)
-      .filter_map(|message| message[event_types::EVENT_INDEX].as_u64())
-      .map(|index| index as usize - oldest);
-    let newest = NewestTurn::of(events.len(), &separators, rows, |separator| {
-      events_turn_start_after(&events, separator)
-    });
-    (
-      Tail::Events { events, start: oldest, messages },
-      pending_draft,
-      archive_offset + total_count,
-      newest,
-    )
-  };
 
   // The payload's fields that no trim step changes, built once: the session's fields and the plan
   // registry. Each step clones them and inserts the tail it keeps, so a trim of the largest tail
@@ -170,6 +214,9 @@ pub fn build_bootstrap_payload(
   base.insert("session".to_string(), session);
   base.insert(PENDING_DRAFT_FIELD.to_string(), pending_draft.unwrap_or(Value::Null));
   base.insert(EVENT_COUNT_FIELD.to_string(), Value::from(event_count));
+  if let Some(count) = new_since_seen_count {
+    base.insert(NEW_SINCE_SEEN_COUNT_FIELD.to_string(), Value::from(count));
+  }
   if let Some(summary) = worker_summary {
     base.insert(event_types::WORKER_SUMMARY.to_string(), summary);
   }
@@ -189,8 +236,13 @@ pub fn build_bootstrap_payload(
         if drop == 0 {
           (messages.clone(), *start)
         } else {
-          let (messages, _) = store.events_to_view_at(&events[drop..], start + drop)?;
-          (messages, start + drop)
+          // The paging cursor is the first kept event's own index: `start + drop` counts vec
+          // positions, and a blank or malformed line gives the positions and the global indices
+          // different steps, so the sum would leave trimmed events between the cursor and the kept
+          // window that no page reaches.
+          let ordinal = event_index_of(&events[drop]);
+          let (messages, _) = store.events_to_view_at(&events[drop..], ordinal)?;
+          (messages, ordinal)
         }
       }
     };
@@ -283,6 +335,40 @@ fn plan_failure(error: impl Display) -> StoreError {
   StoreError::Failure(format!("{error:#}"))
 }
 
+/// The "new since your last visit" marker's count over the event-index range `(last_seen, extent)`:
+/// the events whose render is one of the rows the unread dot counts. The range read stamps every
+/// event with its index and covers the archived lines as well as the live log, so the count is exact
+/// whatever page of history the bootstrap's message window holds.
+fn new_since_seen_count(
+  store: &Store,
+  session_id: &str,
+  last_seen: u64,
+  extent: usize,
+) -> StoreResult<u64> {
+  let start = usize::try_from(last_seen.saturating_add(1)).unwrap_or(usize::MAX);
+  if start >= extent {
+    return Ok(0);
+  }
+  let shared = store.load_chat_events_shared_range_sync(session_id, start, extent)?;
+  Ok(shared.events[shared.range.clone()].iter().filter(|&event| counts_as_new_since(event)).count()
+    as u64)
+}
+
+/// Whether an event renders one of the rows the marker counts: a web reply, a reply notice, or an
+/// error row — one rendered row per event, the same set the page's `isNewRow` and the unread dot name.
+fn counts_as_new_since(event: &SharedChatEvent) -> bool {
+  matches!(
+    event.get("type").and_then(CompactValue::as_str),
+    Some(
+      event_types::WEB_REPLY
+        | event_types::WEB_REPLY_NOTICE
+        | event_types::ERROR
+        | event_types::ASSISTANT_ERROR
+        | event_types::RUN_ERROR
+    )
+  )
+}
+
 /// The next tail read after one that folded `read` events to `messages` messages. It holds the events the message
 /// budget needs at that ratio, bounded to eight times the last read and to the log's own line count.
 ///
@@ -328,6 +414,12 @@ impl NewestTurn {
       .unwrap_or(0);
     NewestTurn { start, last_row }
   }
+}
+
+/// The global index a tail event's stamp names. Every tail and range read stamps its events, so a
+/// missing stamp is a defect the trim must not paper over.
+fn event_index_of(event: &ChatEvent) -> usize {
+  event[event_types::EVENT_INDEX].as_u64().expect("a tail event carries its index") as usize
 }
 
 /// The first event of the turn after the separator at `index`. The run's `run_finished` closes the run behind its

@@ -62,6 +62,7 @@ fn injected(errno: Option<i32>, path: &Path) -> StoreResult<()> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::event_types::stored_form;
   use crate::store::test_support::make_test_store;
   use crate::{RunKind, RunOutcome, RunOutcomeKind};
   use nix::errno::Errno;
@@ -120,7 +121,8 @@ mod tests {
     assert!(!store.chat_events_path("worker").exists());
 
     let written = store.append_chat_event("worker", json!({"type": "run_finished"})).await.unwrap();
-    assert_eq!(store.load_chat_events_sync("worker").unwrap(), vec![written]);
+    // The returned event carries its read-time index stamp; the stored history does not.
+    assert_eq!(store.load_chat_events_sync("worker").unwrap(), vec![stored_form(&written)]);
     assert_eq!(fault.hits(), [Hit::Failed, Hit::Failed, Hit::Written]);
   }
 

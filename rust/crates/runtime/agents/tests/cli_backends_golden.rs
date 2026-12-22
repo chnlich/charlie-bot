@@ -636,7 +636,7 @@ fn anthropic_compatible_registration_matches_traits_and_usage_attribution() {
 }
 
 #[test]
-fn anthropic_compatible_round_reports_a_reply_from_outside_the_pinned_family() {
+fn anthropic_compatible_reports_a_reply_from_another_model_as_a_fallback_notice() {
   let mut registry = RuntimeHooks::new();
   registry.install_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
   let lifecycle =
@@ -652,13 +652,18 @@ fn anthropic_compatible_round_reports_a_reply_from_outside_the_pinned_family() {
   ));
   let reply = |model: &str| json!({"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": "hi"}]}});
 
-  let notices = lifecycle.round_notices(&option, &[reply("claude-haiku-4-5")]);
+  let mut detector =
+    lifecycle.fallback_detector(&option).expect("the option's model has no suffix");
+  let notice = detector.observe(&reply("claude-haiku-4-5")).expect("another model announces");
 
-  assert_eq!(notices.len(), 1);
-  assert_eq!(notices[0]["type"], "model_fallback_notice");
-  assert_eq!(notices[0]["backend"], option.id);
-  assert_eq!(notices[0]["served_models"], json!(["claude-haiku-4-5"]));
-  assert!(lifecycle.round_notices(&option, &[reply(&option.model)]).is_empty());
+  assert_eq!(notice["type"], "model_fallback_notice");
+  assert_eq!(notice["backend"], option.id);
+  assert_eq!(notice["configured_model"], option.model);
+  assert_eq!(notice["served_models"], json!(["claude-haiku-4-5"]));
+  assert!(
+    detector.observe(&reply(&option.model)).is_none(),
+    "the configured model announces nothing"
+  );
 }
 
 fn launch_of(case: &Value) -> LaunchArgs {

@@ -1,5 +1,5 @@
 //! The prior switch's record, as the next switch's check A reads it: the server stop the record holds, and the server
-//! log that the stop led to. Each subcommand prints what it finds and nothing else, so a caller that finds nothing
+//! logs that the stop led to. Each subcommand prints what it finds and nothing else, so a caller that finds nothing
 //! gets an empty string.
 
 use std::ffi::OsString;
@@ -59,22 +59,18 @@ pub(crate) fn old_server_stop_micros(log: &Path) -> Result<Option<i64>> {
   Ok(Some(local.timestamp_micros()))
 }
 
-/// `new-server-log DIR START`: the first server log in DIR that holds a launch at or after START (`YYYYMMDDHHMMSSmmm`)
-/// and whose name is no later than the current second. Prints nothing when no server launched in that span. A log
-/// with no launch line is an error: it is named on stderr and the command exits 1.
-pub fn new_server_log(args: &[OsString]) -> Result<(), CliExit> {
+/// `new-server-logs DIR START`: each server log in DIR that holds a launch at or after START (`YYYYMMDDHHMMSSmmm`)
+/// and whose name is no later than the current second, one per line in name order. Prints nothing when no server
+/// launched in that span. A log with no launch line is an error: it is named on stderr and the command exits 1.
+pub fn new_server_logs(args: &[OsString]) -> Result<(), CliExit> {
   let [dir, start] = exact::<2>(args)?;
-  match server_log_after(Path::new(&dir), &start) {
-    Ok(Some(server)) => {
-      println!("{}", server.display());
-      Ok(())
-    }
-    Ok(None) => Ok(()),
-    Err(error) => Err(failed(error)),
+  for server in server_logs_after(Path::new(&dir), &start).map_err(failed)? {
+    println!("{}", server.display());
   }
+  Ok(())
 }
 
-fn server_log_after(dir: &Path, start: &str) -> Result<Option<PathBuf>> {
+fn server_logs_after(dir: &Path, start: &str) -> Result<Vec<PathBuf>> {
   let end: u64 = Local::now().format("%Y%m%d%H%M%S").to_string().parse()?;
   let start_second: u64 = start.get(..start.len().min(14)).unwrap_or(start).parse().context("the start stamp")?;
   let mut servers = Vec::new();
@@ -86,19 +82,19 @@ fn server_log_after(dir: &Path, start: &str) -> Result<Option<PathBuf>> {
     }
   }
   servers.sort();
+  let mut launched = Vec::new();
   for server in servers {
     // A log's name carries its launch's second, a coarse filter on the candidates; the launch lines decide.
     let Some(second) = server_second(&server) else { continue };
     if second < start_second || second > end {
       continue;
     }
-    for launch in launch_stamps(&server)? {
-      if launch >= start.parse::<u64>().context("the start stamp")? {
-        return Ok(Some(server));
-      }
+    let start_stamp = start.parse::<u64>().context("the start stamp")?;
+    if launch_stamps(&server)?.into_iter().any(|launch| launch >= start_stamp) {
+      launched.push(server);
     }
   }
-  Ok(None)
+  Ok(launched)
 }
 
 /// The launch second a server log's name carries: `server_YYYYMMDD_HHMMSS.log` reads as `YYYYMMDDHHMMSS`. A name

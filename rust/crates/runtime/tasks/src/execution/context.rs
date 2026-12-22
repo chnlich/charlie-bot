@@ -2,6 +2,7 @@
 
 use super::failover::*;
 use super::model::*;
+use super::outside_stop;
 use super::support::*;
 use crate::cold_read::{self};
 use crate::landing_result_input;
@@ -30,6 +31,12 @@ impl TaskExecutionAdapter {
     let provenance = if batch.is_empty() { Map::new() } else { self.dispatch.child_report_provenances(&batch).await? };
     let (content, _) = compose_input_prompt(&self.features, meta, &batch, &provenance)?;
     if content.trim().is_empty() {
+      // An outside stop's continuation of a run that claimed no chat events — a first work run's
+      // input is its launch prompt — resumes the conversation that already holds that prompt, so
+      // its input only says to continue.
+      if outside_stop::is_continuation(&meta.id, run) {
+        return Ok(outside_stop::CONTINUATION_INPUT.to_string());
+      }
       anyhow::bail!("run {} continues a conversation but claims no consumable input", run.id);
     }
     let record = crate::land::read_landing_record(&self.features.store.session_dir(&meta.id))?;

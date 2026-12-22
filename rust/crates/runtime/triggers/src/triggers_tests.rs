@@ -201,6 +201,13 @@ fn manager_value_over(features: &Arc<FeatureContext>) -> TriggerManager {
   TriggerManager::new(Arc::clone(features), queueing_dispatch(features))
 }
 
+/// The stop of every waiter a manager runs, as a server shutdown leaves them: the trigger files stay as they are.
+fn stop_waiters(manager: &TriggerManager) {
+  for (_, task) in manager.tasks.lock().expect("trigger task map is not poisoned").drain() {
+    task.abort();
+  }
+}
+
 /// Archive one task through the completion owner, as the operator's archive route does.
 async fn archive_task(features: &Arc<FeatureContext>, session_id: &str) {
   let completion = Arc::clone(&tasks_over(features).completion);
@@ -260,6 +267,22 @@ async fn add_task_node(features: &FeatureContext, session_id: &str) {
     )
     .await
     .expect("create task-tree node");
+}
+
+/// The content of every scheduled input the test session holds.
+fn scheduled_inputs(features: &FeatureContext) -> Vec<String> {
+  features
+    .store
+    .load_all_facts(SESSION_ID)
+    .expect("read task events")
+    .iter()
+    .filter(|event| {
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER)
+    })
+    .map(|event| {
+      event.get("content").and_then(CompactValue::as_str).expect("input content").to_string()
+    })
+    .collect()
 }
 
 fn probe_behavior(stdout: &str, stderr: &str, exit: i64) -> Value {

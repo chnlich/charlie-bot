@@ -75,6 +75,60 @@ pub(crate) fn read_file_compact(path: &Path) -> StoreResult<Vec<CompactValue>> {
   read_file_lines(path, parse_file_line)
 }
 
+/// The events of one bounded read, each with its 0-based physical line index, and the file's line count.
+pub(crate) type IndexedLines = (Vec<(usize, CompactValue)>, usize);
+
+/// [`read_file_compact_sized_until`] with each event's 0-based physical line index and the file's line count.
+pub(crate) fn read_file_compact_sized_until_indexed(
+  path: &Path,
+  should_stop: &mut impl FnMut() -> bool,
+) -> StoreResult<(Option<IndexedLines>, u64)> {
+  if should_stop() {
+    return Ok((None, 0));
+  }
+  let map = match open_log_map(path)? {
+    Some(map) => map,
+    None => return Ok((Some((Vec::new(), 0)), 0)),
+  };
+  Ok((indexed_mapped_lines(&map, should_stop), map.len() as u64))
+}
+
+/// Every `\n`-bounded line of `bytes` plus the final fragment, each parsed event paired with its line index,
+/// and the count of physical lines, checking `should_stop` before each line and once after the last, as
+/// `parse_mapped_lines` does. `None` marks a cancelled read. A blank or malformed line counts and yields no pair.
+fn indexed_mapped_lines(
+  bytes: &[u8],
+  should_stop: &mut impl FnMut() -> bool,
+) -> Option<(Vec<(usize, CompactValue)>, usize)> {
+  let keys = ParseKeys::default();
+  let mut events = Vec::new();
+  let mut lines = 0usize;
+  let mut start = 0;
+  for boundary in memchr_iter(b'\n', bytes) {
+    if should_stop() {
+      return None;
+    }
+    if let Some(event) = parse_file_line(&bytes[start..boundary], &keys) {
+      events.push((lines, event));
+    }
+    lines += 1;
+    start = boundary + 1;
+  }
+  if start < bytes.len() {
+    if should_stop() {
+      return None;
+    }
+    if let Some(event) = parse_file_line(&bytes[start..], &keys) {
+      events.push((lines, event));
+    }
+    lines += 1;
+  }
+  if should_stop() {
+    return None;
+  }
+  Some((events, lines))
+}
+
 /// Parse every physical line unless `should_stop` requests cancellation between lines.
 ///
 /// A cancelled read returns no events so callers cannot publish a partial event cache.

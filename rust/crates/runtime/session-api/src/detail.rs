@@ -80,6 +80,10 @@ pub const BOOTSTRAP_UNTRIMMED_BYTES_HEADER: &str = "x-bootstrap-untrimmed-bytes"
 const EVENTS_WINDOW_MAX_LINES: usize = 2_000;
 /// The bytes one backwards read of an events window examines at a time.
 const EVENTS_WINDOW_CHUNK: u64 = 64 * 1024;
+/// The largest page the events route serves. Ordinary paging asks for 40; the "new since your last
+/// visit" seek asks for the gap it must cover, capped here so one request stays a bounded read. A
+/// worker transcript pages in message ordinals, where the same bound counts messages.
+const EVENTS_PAGE_MAX_LIMIT: i64 = 16_384;
 
 /// The session detail, transcript, usage, events, and task-read routes.
 pub(crate) fn routes() -> Router<SessionRouteState> {
@@ -326,7 +330,7 @@ async fn session_events(
     Ok(limit) => limit,
     Err(response) => return *response,
   };
-  let limit = raw_limit.clamp(1, 200) as usize;
+  let limit = raw_limit.clamp(1, EVENTS_PAGE_MAX_LIMIT) as usize;
   let archive_offset =
     usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
   let from_user = match events_from_user::requested(&query) {

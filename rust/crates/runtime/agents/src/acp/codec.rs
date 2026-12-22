@@ -9,6 +9,13 @@
 //!  - usage: the turn's usage rides the `result` event that the turn end emits. Each response's usage is one request's
 //!    own count (`outputTokens` already includes `thoughtTokens`, and counts are not running totals across requests), so
 //!    the turn sums each response once.
+//!
+//! The agent streams its text and thinking in small chunks, and each CharlieBot event is one stored row. The codec holds
+//! consecutive chunks of one kind as the open text and emits it as one event when something else closes it: a chunk of
+//! the other kind, an update that emits an event, or the response to a prompt. An update that emits nothing, such as
+//! `usage_update`, leaves it open. A process that ends with no response leaves the text in the codec, and the follower
+//! takes it with `take_open_text`. The open text lives in memory only: a restarted follower rebuilds it by reading the
+//! output before its cursor again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -16,10 +23,13 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use crate::acp::recovery::Recovery;
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models,
 };
-use crate::event_builders::{make_error_event, make_result_event, make_text_event};
+use crate::event_builders::{
+  make_error_event, make_result_event, make_system_message_event, make_text_event,
+};
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
 use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
@@ -35,6 +45,23 @@ pub const SESSION_ID: u64 = 2;
 /// handshake selects it.
 pub const SESSION_SETUP_ID: u64 = 3;
 
+/// The stream a chunk belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChunkKind {
+  Message,
+  Thought,
+}
+
+impl ChunkKind {
+  /// The event that stores a whole run of chunks of this kind.
+  fn event(self, text: &str) -> Value {
+    match self {
+      Self::Message => make_text_event(text),
+      Self::Thought => json!({"type": event_types::THINKING, "content": text}),
+    }
+  }
+}
+
 /// The session the prompts go to. The handshake fills it before the first prompt is written.
 pub type SharedSession = Arc<Mutex<Option<String>>>;
 
@@ -47,11 +74,15 @@ pub struct DialectOutput {
 
 /// An agent's own reading of its `session/update` kinds and prompt-response usage. `None` from `update` keeps the
 /// codec's standard reading of that update. `counts_response_usage` decides whether a prompt response's `usage`
-/// counts; the default counts it.
+/// counts; the default counts it. `recovery_prompt` names the text that continues the session after a rejected
+/// prompt, or `None` when the rejection ends the prompt; the default recovers nothing.
 pub trait AcpDialect: Send {
   fn update(&mut self, update: &Value) -> Option<DialectOutput>;
   fn counts_response_usage(&self) -> bool {
     true
+  }
+  fn recovery_prompt(&self, _error: &Value) -> Option<&'static str> {
+    None
   }
 }
 
@@ -68,12 +99,16 @@ pub struct AcpCodec {
   outstanding: BTreeSet<u64>,
   /// Input requests written and not yet delivered; the next error-free response delivers them.
   undelivered: Vec<u64>,
-  /// The agent text, keyed by the latest prompt id written when each chunk arrived.
+  /// The agent text since the prompt's latest tool call, keyed by the latest prompt id written when each chunk arrived.
+  /// The turn's result is the final prompt's entry, so text before a tool call is narration and is not the answer.
   texts: BTreeMap<u64, String>,
+  /// The open text: the chunks of one kind that no event has carried yet.
+  open_text: Option<(ChunkKind, String)>,
   /// The highest prompt id whose response was error-free: it names the turn's final answer.
   final_prompt: Option<u64>,
-  /// Whether the initial prompt's response was error-free: the turn's status.
+  /// Whether the initial prompt, or the continuation that recovered it, was answered error-free: the turn's status.
   initial_succeeded: Option<bool>,
+  recovery: Recovery,
   usage: Usage,
   ended: bool,
   dialect: Option<Box<dyn AcpDialect>>,
@@ -95,8 +130,10 @@ impl AcpCodec {
       outstanding: BTreeSet::new(),
       undelivered: Vec::new(),
       texts: BTreeMap::new(),
+      open_text: None,
       final_prompt: None,
       initial_succeeded: None,
+      recovery: Recovery::default(),
       usage: Usage::default(),
       ended: false,
       dialect,
@@ -188,7 +225,22 @@ impl AcpCodec {
     if !self.outstanding.remove(&id) {
       return Observed { events, signals };
     }
+    // A prompt's response ends its text, whether it succeeded, failed or is continued.
+    let closed = self.close_text();
+    if emit {
+      events.extend(closed);
+    }
+    let recovery_prompt = error.and_then(|error| self.dialect.as_ref()?.recovery_prompt(error));
     match error {
+      Some(error) if recovery_prompt.is_some_and(|text| self.recovery.take_over(text)) => {
+        // The request's message stays undelivered: the session holds it, and the continuation's answer delivers it.
+        if emit {
+          let cause = error.get("message").and_then(Value::as_str).unwrap_or_default();
+          events.push(make_system_message_event(&format!(
+            "The agent rejected the prompt ({cause}). Continuing the same session once."
+          )));
+        }
+      }
       Some(error) => {
         if emit {
           events.push(error_event(error));
@@ -208,12 +260,14 @@ impl AcpCodec {
           self.usage.add_response(raw);
         }
         self.final_prompt = Some(self.final_prompt.map_or(id, |last| last.max(id)));
-        if id == FIRST_PROMPT_ID {
+        if id == FIRST_PROMPT_ID
+          || (self.initial_succeeded.is_none() && self.recovery.is_continuation(id))
+        {
           self.initial_succeeded = Some(true);
         }
       }
     }
-    if self.outstanding.is_empty() && !self.ended {
+    if self.turn_may_end() && !self.ended {
       self.ended = true;
       let succeeded = self.initial_succeeded == Some(true);
       signals.push(MidturnSignal::TurnEnded { succeeded });
@@ -224,33 +278,69 @@ impl AcpCodec {
     Observed { events, signals }
   }
 
+  /// Adds one chunk to the open text, and returns the event of the other kind's text that the chunk closes.
+  fn hold_chunk(&mut self, kind: ChunkKind, text: &str) -> Option<Value> {
+    if text.is_empty() {
+      return None;
+    }
+    match &mut self.open_text {
+      Some((open_kind, open)) if *open_kind == kind => {
+        open.push_str(text);
+        None
+      }
+      _ => {
+        let closed = self.close_text();
+        self.open_text = Some((kind, text.to_string()));
+        closed
+      }
+    }
+  }
+
+  /// The event of the open text, which is then no longer held.
+  fn close_text(&mut self) -> Option<Value> {
+    self.open_text.take().map(|(kind, text)| kind.event(&text))
+  }
+
+  /// `events` with the open text's event first, when there are events to order it against.
+  fn after_text(&mut self, mut events: Vec<Value>) -> Vec<Value> {
+    if !events.is_empty()
+      && let Some(text) = self.close_text()
+    {
+      events.insert(0, text);
+    }
+    events
+  }
+
   /// The events of one `session/update` notification, and the agent text it carries. A dialect that claims the
   /// update kind reads it itself and its usage delta joins the turn's.
   fn update(&mut self, raw: &Value) -> Vec<Value> {
     let Some(update) = raw.pointer("/params/update") else {
       return Vec::new();
     };
+    // A tool call ends the text before it: the result carries only the answer after the turn's last tool call, as a
+    // cc-* result does. The check runs before a dialect that claims the update reads it.
+    if update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call")
+      && let Some(latest) = self.latest_prompt()
+    {
+      self.texts.remove(&latest);
+    }
     if let Some(dialect) = self.dialect.as_mut()
       && let Some(output) = dialect.update(update)
     {
       self.usage.add(&output.usage);
-      return output.events;
+      return self.after_text(output.events);
     }
-    match update.get("sessionUpdate").and_then(Value::as_str) {
+    let events = match update.get("sessionUpdate").and_then(Value::as_str) {
       Some("agent_message_chunk") => {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
         if let Some(latest) = self.latest_prompt() {
           self.texts.entry(latest).or_default().push_str(text);
         }
-        if text.is_empty() { Vec::new() } else { vec![make_text_event(text)] }
+        return self.hold_chunk(ChunkKind::Message, text).into_iter().collect();
       }
       Some("agent_thought_chunk") => {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
-        if text.is_empty() {
-          Vec::new()
-        } else {
-          vec![json!({"type": event_types::THINKING, "content": text})]
-        }
+        return self.hold_chunk(ChunkKind::Thought, text).into_iter().collect();
       }
       Some("tool_call") => {
         let input =
@@ -277,7 +367,8 @@ impl AcpCodec {
         })]
       }
       _ => Vec::new(),
-    }
+    };
+    self.after_text(events)
   }
 
   /// The prompt id of the most recent prompt written, or `None` before the first one.
@@ -285,7 +376,8 @@ impl AcpCodec {
     (self.next_id > FIRST_PROMPT_ID).then(|| self.next_id - 1)
   }
 
-  /// The turn's result event: the final answer and the summed usage.
+  /// The turn's result event: the final answer, which is the final prompt's text after its last tool call, and the
+  /// summed usage.
   fn result_event(&self) -> Value {
     let answer = self.final_prompt.and_then(|id| self.texts.get(&id)).cloned().unwrap_or_default();
     let mut event = make_result_event(
@@ -352,8 +444,31 @@ impl MidturnCodec for AcpCodec {
     Ok(())
   }
 
+  fn take_system_input(&mut self) -> anyhow::Result<Option<EncodedInput>> {
+    let Some(text) = self.recovery.owed() else {
+      return Ok(None);
+    };
+    let id = self.next_id;
+    let line = self.prompt_line(id, text)?;
+    self.next_prompt();
+    self.recovery.written(id);
+    Ok(Some(EncodedInput { key: id.to_string(), line }))
+  }
+
+  fn restore_system_input(&mut self, key: &str) -> anyhow::Result<()> {
+    let id = key
+      .parse::<u64>()
+      .with_context(|| format!("the input log names request {key}, not a JSON-RPC id"))?;
+    self.recovery.written(id);
+    Ok(())
+  }
+
+  fn take_open_text(&mut self) -> Vec<Value> {
+    self.close_text().into_iter().collect()
+  }
+
   fn turn_may_end(&self) -> bool {
-    self.outstanding.is_empty()
+    self.outstanding.is_empty() && self.recovery.owed().is_none()
   }
 
   fn resume(
@@ -380,12 +495,13 @@ impl MidturnCodec for AcpCodec {
     self.outstanding = ids.iter().copied().collect();
     // The replayed answers take no delivery: `restore_undelivered` names the writes that still await one, because a
     // write logged after an answer before the cursor must not be claimed by that answer.
-    if cursor > 0 {
-      self.replay_open = false;
-    }
     // Output before the checkpoint was projected by the process that wrote it. Its requests and usage still count.
     for raw in read_output_before(&transport_dir.join(RAW_LOG_NAME), cursor)? {
       self.process(&raw, false);
+    }
+    // Set after the replay: the history that `session/load` sends before its response must not join the open text.
+    if cursor > 0 {
+      self.replay_open = false;
     }
     Ok(())
   }
@@ -470,6 +586,11 @@ mod tests {
       "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
   }
 
+  fn tool_call(id: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "session-1",
+      "update": {"sessionUpdate": "tool_call", "toolCallId": id, "name": "exec", "rawInput": {}}}})
+  }
+
   fn usage(input: i64, output: i64, cached: i64) -> Value {
     json!({"inputTokens": input, "outputTokens": output, "cachedReadTokens": cached, "thoughtTokens": 0,
       "cachedWriteTokens": 0, "totalTokens": input + output + cached})
@@ -484,13 +605,13 @@ mod tests {
       codec.encode_input("m2", "Also BRAVO1").unwrap().expect("the turn takes the message");
     assert_eq!(message.key, "5");
 
-    let observed = codec.observe(&chunk("final BRAVO1")).unwrap();
-    assert_eq!(observed.events, vec![make_text_event("final BRAVO1")]);
+    codec.observe(&chunk("final BRAVO1")).unwrap();
     let answered_initial = codec.observe(&response(4, usage(100, 10, 5))).unwrap();
     assert_eq!(answered_initial.signals, vec![MidturnSignal::Delivered(vec!["5".to_string()])]);
-    assert!(
-      answered_initial.events.is_empty(),
-      "the answer to the prompt that was superseded ends nothing"
+    assert_eq!(
+      answered_initial.events,
+      vec![make_text_event("final BRAVO1")],
+      "the answer to the superseded prompt closes its text and ends no turn"
     );
 
     let last = codec.observe(&response(5, usage(200, 20, 7))).unwrap();
@@ -634,8 +755,8 @@ mod tests {
       true,
     );
     codec.encode_prompt("Next").unwrap();
-    let live = codec.observe(&chunk("new answer")).unwrap();
-    assert_eq!(live.events, vec![make_text_event("new answer")]);
+    codec.observe(&chunk("new answer")).unwrap();
+    assert_eq!(codec.take_open_text(), vec![make_text_event("new answer")]);
   }
 
   #[test]
@@ -704,6 +825,23 @@ mod tests {
     assert_eq!(result[event_types::IS_ERROR], json!(true));
   }
 
+  /// A preamble before a tool call streams as text, and the result carries only the answer after the tool call.
+  #[test]
+  fn the_result_is_the_text_after_the_last_tool_call() {
+    let mut codec = codec();
+    codec.encode_prompt("Check the codec").unwrap();
+    codec.observe(&chunk("I will check the codec.")).unwrap();
+    let call = codec.observe(&tool_call("call-1")).unwrap();
+    assert_eq!(call.events[0], make_text_event("I will check the codec."));
+    codec.observe(&chunk("The codec is ")).unwrap();
+    codec.observe(&chunk("fine.")).unwrap();
+    let ended = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
+    assert_eq!(ended.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
+    assert_eq!(ended.events[0], make_text_event("The codec is fine."));
+    assert_eq!(ended.events[1]["type"], event_types::RESULT);
+    assert_eq!(ended.events[1]["result"], "The codec is fine.");
+  }
+
   #[test]
   fn resume_at_cursor_zero_discards_session_load_replay_until_session_response() {
     let dir = tempfile::tempdir().unwrap();
@@ -714,7 +852,77 @@ mod tests {
     codec
       .observe(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}}))
       .unwrap();
-    let live = codec.observe(&chunk("live answer")).unwrap();
-    assert_eq!(live.events, vec![make_text_event("live answer")]);
+    codec.observe(&chunk("live answer")).unwrap();
+    assert_eq!(codec.take_open_text(), vec![make_text_event("live answer")]);
+  }
+
+  fn update(update: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": "session/update",
+      "params": {"sessionId": "session-1", "update": update}})
+  }
+
+  fn thought(text: &str) -> Value {
+    update(
+      json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}}),
+    )
+  }
+
+  #[test]
+  fn a_run_of_chunks_is_one_row_that_closes_before_the_next_action() {
+    let mut codec = codec();
+    codec.encode_prompt("Check").unwrap();
+    let thinking = |text: &str| json!({"type": event_types::THINKING, "content": text});
+    let mut rows = Vec::new();
+    for notification in [
+      thought("Let me "),
+      thought("look."),
+      chunk("I will "),
+      update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2})),
+      chunk("check."),
+      tool_call("call-1"),
+    ] {
+      rows.extend(codec.observe(&notification).unwrap().events);
+    }
+    assert_eq!(rows[..2], [thinking("Let me look."), make_text_event("I will check.")]);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["type"], event_types::TOOL_USE);
+  }
+
+  #[test]
+  fn text_open_at_a_prompt_response_or_a_failed_turn_is_stored_once() {
+    for answer in [
+      response(4, usage(1, 1, 0)),
+      json!({"jsonrpc": "2.0", "id": 4, "error": {"message": "quota exhausted"}}),
+    ] {
+      let mut codec = codec();
+      codec.encode_prompt("Check").unwrap();
+      codec.observe(&chunk("Half ")).unwrap();
+      codec.observe(&chunk("done")).unwrap();
+      let ended = codec.observe(&answer).unwrap();
+      assert_eq!(ended.events[0], make_text_event("Half done"));
+      let texts = ended.events.iter().filter(|event| event["type"] == event_types::ASSISTANT);
+      assert_eq!(texts.count(), 1);
+      assert!(codec.take_open_text().is_empty());
+    }
+  }
+
+  #[test]
+  fn a_codec_resumed_within_a_run_of_chunks_keeps_each_chunk_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let session_answer =
+      json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}});
+    let before = [chunk("replayed history"), session_answer, chunk("Said before "), chunk("the ")]
+      .iter()
+      .map(|line| format!("{line}\n"))
+      .collect::<String>();
+    std::fs::write(dir.path().join(RAW_LOG_NAME), &before).unwrap();
+
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let mut codec = AcpCodec::new(session);
+    codec.resume(&["4".to_string()], dir.path(), before.len() as u64).unwrap();
+    codec.observe(&chunk("restart.")).unwrap();
+    let ended = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
+    assert_eq!(ended.events[0], make_text_event("Said before the restart."));
+    assert_eq!(ended.events[1]["result"], "Said before the restart.");
   }
 }

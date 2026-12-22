@@ -630,6 +630,13 @@ impl ReattachHold {
   }
 }
 
+/// The detector of one backend process's stream: it reads the process's events as they arrive and returns each
+/// `model_fallback_notice` event they call for, so a run writes the notice while the process still runs.
+pub trait FallbackDetector: Send {
+  /// The notice `event` calls for, or `None` when it calls for none.
+  fn observe(&mut self, event: &Value) -> Option<Value>;
+}
+
 /// A backend type's lifecycle (`backend_lifecycle.BackendLifecycle`). The defaults serve a type with no login pool:
 /// one process per run, its conversation resumed as held.
 pub trait BackendLifecycle: Send + Sync {
@@ -735,14 +742,11 @@ pub trait BackendLifecycle: Send + Sync {
     Box::pin(async { Ok(()) })
   }
 
-  /// The notice events for the user that a finished round's events call for.
-  fn round_notices(&self, _option: &BackendOption, _events: &[Value]) -> Vec<Value> {
-    Vec::new()
-  }
-
-  /// True when `round_notices` can return notices.
-  fn has_round_notices(&self) -> bool {
-    false
+  /// The detector of the next process's events, or `None` when this backend's events call for no
+  /// `model_fallback_notice`. Each process gets a fresh detector, so a re-attached run may announce a fallback the
+  /// dead process already announced.
+  fn fallback_detector(&self, _option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
+    None
   }
 
   /// The name that logs and error events give the account label; empty when the backend keeps none.

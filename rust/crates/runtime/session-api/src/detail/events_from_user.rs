@@ -94,11 +94,10 @@ fn dialog_page(
   let end = before.min(archive_offset + live_events);
   let start = end.saturating_sub(limit);
   let range = store.load_chat_events_shared_range_sync(session_id, start, end)?;
-  let messages = store.dialog_messages_at(
-    &range.events[range.range.clone()],
-    start,
-    is_user_or_summon_message,
-  )?;
+  // The window's events feed the dialog projection in the global index space; a cached range's stored-form
+  // events get their stamps back from the parallel index vec, a fresh range's already carry them.
+  let window = store.stamped_shared_window(&range);
+  let messages = store.dialog_messages_at(&window, start, is_user_or_summon_message)?;
   Ok((messages, start, start > 0))
 }
 

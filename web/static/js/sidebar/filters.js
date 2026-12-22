@@ -402,6 +402,11 @@ function restoreSidebarFromUrl() {
 // Session search
 // ---------------------------------------------------------------------------
 let searchDebounceTimer = null;
+// The debounce window of a search keystroke, in ms. A keystroke inside the window of the one before it waits for the
+// window to close.
+const SEARCH_DEBOUNCE_MS = 300;
+// When the last search keystroke came, in Date.now() ms. A broadcast refresh does not move it.
+let lastSearchKeyAt = -Infinity;
 // The query generation the list is waiting for. Each input text takes the next
 // one. A response carries the generation it was sent under, so a slow earlier
 // query cannot repaint the rows of a newer one. A broadcast refresh does not
@@ -416,8 +421,15 @@ let searchQueryText = '';
 let shownSearchQuery = '';
 // Whether the list holds a search note instead of rows.
 let searchPending = false;
-// The response body the list last painted for a search. A response with the
-// same body repaints nothing.
+// Whether the list holds the query's title matches while its message-text
+// matches still load. The loading line stands under the rows until the full
+// answer paints.
+let searchBodyPending = false;
+// The rows the list last painted for a search. A failed message-text search
+// repaints them under its failure line.
+let shownSearchRows = [];
+// The answer body and loading state the list last painted for a search. An
+// answer that repeats them repaints nothing.
 let shownSearchBody = null;
 // The generation of the search request on the wire for the current query, or
 // null. A broadcast refresh of that query waits for the request instead of
@@ -426,6 +438,9 @@ let searchInFlightGeneration = null;
 // Whether a broadcast refresh arrived while the current query's request was in
 // flight. The request's end sends one more request for the newest text.
 let searchRefreshPending = false;
+// Aborts the search requests on the wire when a newer query starts. A superseded full answer then releases its
+// connection, so the newer query's title request is not queued behind it.
+let searchAbort = new AbortController();
 
 // The search field's clear control (index.html, wired below): the reader's way back to the pills and
 // the current filter's rows. The empty field hides the control itself, so this only empties the box
@@ -466,25 +481,41 @@ function handleSidebarSearch(query, fromBroadcast = false) {
   clearTimeout(searchDebounceTimer);
   const pills = document.querySelector('.filter-pill')?.parentElement;
   ++searchGeneration;
+  searchAbort.abort();
+  searchAbort = new AbortController();
   // A new query supersedes a refresh that was due for the old one.
   searchRefreshPending = false;
   searchQueryText = text;
   if (text) {
     // Hide filter pills while searching
     if (pills) pills.style.display = 'none';
-    if (text !== shownSearchQuery) {
-      // The rows answer other text, so they go before this request starts. A
-      // content search over a production session home takes long enough to
-      // see, and rows that contradict the box read as a search doing nothing.
-      renderSearchNote('Searching…');
+    const newText = text !== shownSearchQuery;
+    if (newText) {
       shownSearchQuery = '';
       shownSearchBody = null;
+      shownSearchRows = [];
+      searchBodyPending = false;
       searchPending = true;
     }
-    searchDebounceTimer = setTimeout(requestSearchRows, 300);
+    // The first keystroke after an idle window sends its request now. A keystroke inside the window waits for the
+    // window to close, so a burst of typing sends its first key at once and its newest text once the typing pauses.
+    // A broadcast refresh always waits.
+    const now = Date.now();
+    const leading = !fromBroadcast && now - lastSearchKeyAt >= SEARCH_DEBOUNCE_MS;
+    if (!fromBroadcast) lastSearchKeyAt = now;
+    if (leading) requestSearchRows();
+    else searchDebounceTimer = setTimeout(requestSearchRows, SEARCH_DEBOUNCE_MS);
+    if (newText) {
+      // The rows answer other text, so they leave the list here. A content search over a production session home takes
+      // long enough to see, and rows that contradict the box read as a search doing nothing. The request is already on
+      // the wire by now: the list's teardown runs after it starts, and no response paints before this call returns.
+      renderSearchNote('Searching…');
+    }
   } else {
     shownSearchQuery = '';
     shownSearchBody = null;
+    shownSearchRows = [];
+    searchBodyPending = false;
     searchPending = false;
     // Restore filter pills and current filter
     if (pills) pills.style.display = '';
@@ -502,50 +533,121 @@ function requestSearchRows() {
   sendSearchRequest();
 }
 
-// Sends the search for the newest text under the current generation. Its end, success or rejection, releases the
-// in-flight state and sends the request a broadcast left due. A response for a superseded generation paints nothing.
-function sendSearchRequest() {
+// The loading line under a query's title matches, and the line that replaces it when the message-text search fails.
+const SEARCH_BODY_LOADING = 'Searching message text…';
+const SEARCH_BODY_FAILED = 'Message search failed; try again.';
+
+// The response header that names the title state a title phase answered, and the parameter that names it in the full
+// answer that follows, so the full answer's title rows keep the marks the title phase painted.
+const TITLE_STATE_HEADER = 'x-search-title-state';
+
+// One search answer for `text`: the title matches alone when `phase` is 'titles', otherwise the full answer. A full
+// answer that follows a title phase passes that phase's `titleState`. The request carries `signal`, so a newer
+// query's abort ends it. The answer resolves to its payload and the title state its response names.
+// A title phase bypasses the HTTP cache: its state rides in a header, and a 304 revalidation of a stored response keeps
+// the stored header, so a repeat query would name a state that may have aged out of the server's table.
+function fetchSearchAnswer(text, phase, signal, titleState = null) {
+  globalThis.sidebarSearchCounters.fetch += 1;
+  const phaseParam = phase ? '&phase=' + phase : '';
+  const stateParam = titleState ? '&title_state=' + encodeURIComponent(titleState) : '';
+  const cache = phase === 'titles' ? 'no-store' : 'default';
+  return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam + stateParam, {signal, cache})
+    .then(async (res) => {
+      if (!res.ok) {
+        const err = new Error('search answer failed with status ' + res.status);
+        err.status = res.status;
+        throw err;
+      }
+      const state = phase === 'titles' ? res.headers.get(TITLE_STATE_HEADER) : null;
+      return {payload: await res.json(), titleState: state};
+    });
+}
+
+// The full answer that follows a title phase, with the fact sequence its request was sent at. The server refuses a
+// title state it no longer holds with 422. The full search then runs once more without the token: its rows still
+// paint, and its title rows read the stored state.
+async function fetchFullAnswer(text, signal, titleState) {
+  const seq = factSeqAtRequest();
+  try {
+    const {payload} = await fetchSearchAnswer(text, null, signal, titleState);
+    return {payload, seq};
+  } catch (err) {
+    if (!titleState || err.status !== 422) throw err;
+    console.warn('The title state the full search named is no longer held; the search runs again without it.', err);
+    const retrySeq = factSeqAtRequest();
+    const {payload} = await fetchSearchAnswer(text, null, signal);
+    return {payload, seq: retrySeq};
+  }
+}
+
+// Paints a search answer's rows, with the loading line under them while the message-text matches load. An answer
+// that repeats the painted body and loading state repaints nothing.
+function paintSearchAnswer(payload, rows, bodyPending) {
+  shownSearchRows = rows;
+  const shown = (bodyPending ? 'loading ' : 'done ') + JSON.stringify(payload);
+  if (shown === shownSearchBody) return;
+  shownSearchBody = shown;
+  renderSessionList(rows, 'search', bodyPending ? {searchNote: SEARCH_BODY_LOADING} : {});
+}
+
+// Sends the search for the newest text under the current generation. A new query asks for its title matches first,
+// paints them, and then asks for the full answer. A refresh of the query on screen asks for the full answer alone.
+// The request's end, success or rejection, releases the in-flight state and sends the request a broadcast left due.
+// An answer for a superseded generation paints nothing.
+async function sendSearchRequest() {
   const text = searchQueryText;
   const generation = searchGeneration;
-  const requestSeq = factSeqAtRequest();
+  const signal = searchAbort.signal;
   searchInFlightGeneration = generation;
-  globalThis.sidebarSearchCounters.fetch += 1;
-  fetch('/api/sessions/search?q=' + encodeURIComponent(text))
-    .then(res => res.json())
-    .then(payload => {
+  let titleState = null;
+  try {
+    if (searchPending) {
+      const titleSeq = factSeqAtRequest();
+      const titles = await fetchSearchAnswer(text, 'titles', signal);
       if (generation !== searchGeneration) {
         globalThis.sidebarSearchCounters.discard += 1;
         return;
       }
+      if (titles.titleState === null) throw new Error('the title phase named no title state');
+      titleState = titles.titleState;
       shownSearchQuery = text;
       searchPending = false;
-      const rows = listingRows(payload, requestSeq);
-      // An answer identical to the one painted leaves the list as it is.
-      const body = JSON.stringify(payload);
-      if (body === shownSearchBody) return;
-      shownSearchBody = body;
-      renderSessionList(rows, 'search');
-    })
-    .catch(err => {
-      if (generation !== searchGeneration) {
-        globalThis.sidebarSearchCounters.discard += 1;
-        return;
-      }
-      console.error('Search failed:', err);
-      // A failed refresh keeps the rows already on screen; only a search
-      // that has no rows yet replaces its note with the failure.
-      if (searchPending) {
-        shownSearchBody = null;
-        renderSearchNote('Search failed; try again.');
-      }
-    })
-    .finally(() => {
-      if (searchInFlightGeneration === generation) searchInFlightGeneration = null;
-      if (searchRefreshPending) {
-        searchRefreshPending = false;
-        requestSearchRows();
-      }
-    });
+      searchBodyPending = true;
+      paintSearchAnswer(titles.payload, listingRows(titles.payload, titleSeq), true);
+    }
+    // The full answer keeps the title rows at the title phase's state. A broadcast that came during the title request
+    // stays due: the request's end sends it without a title state, so it reads the state that broadcast reports.
+    const answer = await fetchFullAnswer(text, signal, titleState);
+    if (generation !== searchGeneration) {
+      globalThis.sidebarSearchCounters.discard += 1;
+      return;
+    }
+    shownSearchQuery = text;
+    searchBodyPending = false;
+    paintSearchAnswer(answer.payload, listingRows(answer.payload, answer.seq), false);
+  } catch (err) {
+    if (generation !== searchGeneration) {
+      globalThis.sidebarSearchCounters.discard += 1;
+      return;
+    }
+    console.error('Search failed:', err);
+    // A failed refresh keeps the rows already on screen. A search with no rows yet replaces its note with the failure.
+    // A message-text search that fails keeps the title rows and puts its failure under them.
+    if (searchPending) {
+      shownSearchBody = null;
+      renderSearchNote('Search failed; try again.');
+    } else if (searchBodyPending) {
+      searchBodyPending = false;
+      shownSearchBody = null;
+      renderSessionList(shownSearchRows, 'search', {searchNote: SEARCH_BODY_FAILED});
+    }
+  } finally {
+    if (searchInFlightGeneration === generation) searchInFlightGeneration = null;
+    if (searchRefreshPending) {
+      searchRefreshPending = false;
+      requestSearchRows();
+    }
+  }
 }
 
 // Paints the session row's star button in one state: the icon, the lit class and the onclick that the next click

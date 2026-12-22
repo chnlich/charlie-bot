@@ -44,7 +44,13 @@ stdin a named pipe the run keeps open. With `data_home` set, the process also ge
    covers only the final inference, so it does not count. A gated Run's lifecycle names its Run id, and each
    mid-turn message is another `session/prompt` on the same pipe.
 
-A nonzero exit or a refused `session/prompt` fails the turn with the agent's error. When the error text carries
+A `session/prompt` rejected with `"cognition.ai/errorKind": "empty_response"` and `"cognition.ai/retryable": true`
+(the model ended its turn without a response; the JSON-RPC code is not read) is continued once per turn: a system
+line reports it, and one `session/prompt` with the text `continue` goes out on the same session and pipe. It is
+logged in the input log like every write and records no `input_delivered` of its own. A second such rejection, or a
+continuation that fails, fails as below.
+
+A nonzero exit or any other refused `session/prompt` fails the turn with the agent's error. When the error text carries
 `"cognition.ai/retryable": true` and states `reset in N seconds`, `retry_after` returns the duration and its
 calculated absolute time. The daily-limit form `reset in H hours M minutes (at <date> UTC)` preserves the stated
 absolute time for the manager or worker's cooling record even when the reset is beyond `backend_retry`'s

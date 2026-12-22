@@ -32,9 +32,14 @@ function loadArtifactCommentsContext(opts = {}) {
     },
     setTimeout() {},
     clearTimeout() {},
-    // A test sets marginLeftPx to the margin the page's own CSS gives the element; the fake has no auto margins.
+    // A test sets marginLeftPx or paddingRightPx to the value the page's own CSS gives the element; the fake has
+    // no auto margins.
     getComputedStyle(el) {
-      return {display: el.display || 'block', marginLeft: el.marginLeftPx || '0px'};
+      return {
+        display: el.display || 'block',
+        marginLeft: el.marginLeftPx || '0px',
+        paddingRight: el.paddingRightPx || '0px',
+      };
     },
     // The one media query the layer reads is the hover check. A device hovers unless a test names a touch device.
     matchMedia(query) {

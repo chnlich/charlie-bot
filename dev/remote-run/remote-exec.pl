@@ -11,13 +11,20 @@
 # - a rust-toolchain.toml's channel with its components and targets, and its targets otherwise;
 # - the environment: the runner's cargo, uv, and node, then ~/.local/go/bin and ~/.pixi/bin, marked
 #   REMOTE_RUN_EXEC=1 as this runner's execution endpoint;
-# - a build slot with sccache for cargo and cargo-capable uv commands.
+# - a build slot with sccache for cargo and cargo-capable uv commands. The run's sccache server listens on a socket in
+#   the run's TMPDIR and ends with the run; every run shares the one cache directory.
 #
 # A command run makes this process a child subreaper, so tmux servers and other daemons are adopted
 # instead of reparented away. It stops descendants when the command exits, receives a signal, or
 # loses its SSH output channel. Before a sync replaces a tree, its check keeps the tree when the activity lock or a
 # process (cwd, exe, open fd or command line) holds it. The sweep and the make-room mode use the same checks and never
 # stop a process. A shell cannot make itself a child subreaper, which is why this program is perl.
+#
+# Every command the run starts, the preparation steps included, runs inside a Landlock signal scope (ABI 6): it can
+# signal only processes inside its own domain, which everything it starts inherits, so a command cannot end this
+# account's service manager, another run or an improve round on this host. Writes stay unrestricted. This program
+# itself stays outside the scope, so its descendant stop and its /proc reads of other processes still reach them. A
+# kernel below ABI 6 runs the command unscoped, and the runner prints one line that says the scope is off.
 #
 # A tree's owner record and the tree change together under the tree owner lock: a claim writes the record and
 # then creates the tree, and a sweep drops a record whose tree is missing or removes the tree and then its records.
@@ -56,7 +63,8 @@ my $CARGO_BUILD_JOBS = '4';
 # The name is <prefix><pid>-<start ticks> in hex: at most 16 bytes for pid_max 327680 and a start below 2^36
 # ticks, so TMPDIR is at most 25 bytes. The release trial's default temp root puts Chrome's socket at TMPDIR + 60 bytes
 # and, for a 6-digit uid, tmux's socket at TMPDIR + 43 bytes. A serve test's --tree-root gives Chrome's socket at TMPDIR
-# + 77 bytes. The preflight tests exercise the paths against trial.sh's socket-path limit.
+# + 77 bytes. The preflight tests exercise the paths against trial.sh's socket-path limit. The sccache server's socket
+# is at TMPDIR + 8 bytes.
 my $TEMP_ROOT = '/dev/shm/';
 my $TEMP_PREFIX = 'r';
 
@@ -65,7 +73,19 @@ my $PR_SET_CHILD_SUBREAPER = 36;
 my $SIGTERM_NUMBER = 15;
 my %PRCTL_SYSCALL = ('x86_64' => 157, 'aarch64' => 167);
 
+# The Landlock signal scope, the same boundary the improve sandbox applies to a round, here as three system calls in
+# this program so a build host needs no compiled helper. The kernel assigns the landlock syscall numbers on every
+# Linux architecture. ABI 6 adds the scoped ruleset; the ruleset handles no filesystem right, so writes stay open and
+# only signals are confined to the command's own domain.
+my $LANDLOCK_CREATE_RULESET = 444;
+my $LANDLOCK_RESTRICT_SELF = 446;
+my $LANDLOCK_CREATE_RULESET_VERSION = 1;
+my $LANDLOCK_SCOPE_SIGNAL = 2;
+my $LANDLOCK_SIGNAL_ABI = 6;
+my $PR_SET_NO_NEW_PRIVS = 38;
+
 my $shutdown_signal;    # The number of the first signal received, once received.
+my $signal_scope_on;    # The run's signal-scope decision: undef until signal_scope_on() decides, then 0 or 1.
 my $descendant_stop_failed = 0;
 our $base;              # The runner's state directory on this host, under $HOME. remote-exec.sweep.pl reads it.
 
@@ -848,6 +868,69 @@ sub build_environment {
   return \%env;
 }
 
+# The kernel's Landlock ABI version, or undef when the version query fails, as on a kernel without Landlock.
+sub landlock_abi {
+  my $ret = syscall($LANDLOCK_CREATE_RULESET, 0, 0, $LANDLOCK_CREATE_RULESET_VERSION);
+  return $ret if $ret >= 0;
+  return undef;
+}
+
+# Decides once per run whether the command children get the signal scope, and says so on stderr when they do not. The
+# runner calls this before it forks any command child, so the line prints once and every child inherits the decision.
+sub signal_scope_on {
+  return $signal_scope_on if defined $signal_scope_on;
+  my $abi = landlock_abi();
+  if (defined $abi && $abi >= $LANDLOCK_SIGNAL_ABI) {
+    $signal_scope_on = 1;
+  } else {
+    $signal_scope_on = 0;
+    my $why = defined $abi ? "Landlock ABI $abi is below $LANDLOCK_SIGNAL_ABI" : 'this kernel has no Landlock';
+    print STDERR "remote-exec: the signal scope is off: $why\n";
+  }
+  return $signal_scope_on;
+}
+
+# Applies the signal scope to the calling process. Only a command child calls this: the restriction cannot be lifted,
+# so the runner itself never does. A kernel that reported ABI $LANDLOCK_SIGNAL_ABI or later must enforce the scope, so
+# a failure stops the child rather than run its command unguarded.
+sub apply_signal_scope {
+  return unless signal_scope_on();
+  my $attr = pack('QQQ', 0, 0, $LANDLOCK_SCOPE_SIGNAL);
+  my $ruleset = syscall($LANDLOCK_CREATE_RULESET, $attr, length $attr, 0);
+  fail(2, "landlock_create_ruleset failed: $!") if $ruleset < 0;
+  my ($machine) = (uname())[4];
+  my $number = $PRCTL_SYSCALL{$machine};
+  fail(2, "no prctl syscall number for $machine") unless defined $number;
+  syscall($number, $PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+    or fail(2, "prctl(NO_NEW_PRIVS) failed: $!");
+  syscall($LANDLOCK_RESTRICT_SELF, $ruleset, 0) == 0
+    or fail(2, "landlock_restrict_self failed: $!");
+}
+
+# Runs one command under the signal scope and returns its standard output; its standard error goes to /dev/null, as
+# the query this replaces sent it. The scope's own failure stays on the runner's stderr.
+sub scoped_capture {
+  my ($env, @argv) = @_;
+  pipe(my $reader, my $writer) or fail(2, "cannot pipe for $argv[0]: $!");
+  my $pid = fork();
+  fail(2, "cannot fork $argv[0]: $!") unless defined $pid;
+  if ($pid == 0) {
+    close $reader;
+    open(STDOUT, '>&', $writer) or exit 127;
+    close $writer;
+    %ENV = %$env;
+    apply_signal_scope();
+    open(STDERR, '>', '/dev/null');
+    exec @argv or exit 127;
+  }
+  close $writer;
+  local $/;
+  my $output = <$reader>;
+  close $reader;
+  waitpid($pid, 0) == $pid or fail(2, "cannot wait for $argv[0]: $!");
+  return $output // '';
+}
+
 sub run_step {
   my ($env, $cwd, $label, @argv) = @_;
   my $pid = fork();
@@ -855,6 +938,7 @@ sub run_step {
   if ($pid == 0) {
     chdir $cwd or fail(2, "the $label step cannot enter $cwd: $!");
     %ENV = %$env;
+    apply_signal_scope();
     exec @argv or fail(127, "cannot start the $label step: $!");
   }
   while (1) {
@@ -910,7 +994,8 @@ sub read_toolchain_file {
 
 sub toolchain_is_installed {
   my ($env, $channel) = @_;
-  my $list = `RUSTUP_HOME=$env->{RUSTUP_HOME} $base/cargo/bin/rustup toolchain list 2>/dev/null`;
+  my %capture_env = (%ENV, RUSTUP_HOME => $env->{RUSTUP_HOME});
+  my $list = scoped_capture(\%capture_env, "$base/cargo/bin/rustup", 'toolchain', 'list');
   return $list =~ /^\Q$channel\E\s/m;
 }
 
@@ -1030,6 +1115,7 @@ sub run_command_in_tree {
   my ($tree, $relative_dir, $python_version, $argv) = @_;
   my $cwd = $relative_dir eq '.' ? $tree : "$tree/$relative_dir";
   fail(2, "command directory does not exist: $cwd") unless -d $cwd;
+  signal_scope_on();
   return 128 + $SIGTERM_NUMBER if caller_output_channel_closed();
 
   remove_stale_temp_dirs();
@@ -1058,7 +1144,9 @@ sub run_command_in_tree {
     $env->{RUSTC_WRAPPER} = $sccache;
     $env->{SCCACHE_DIR} = "$base/cache/sccache";
     $env->{SCCACHE_CACHE_SIZE} = $SCCACHE_CACHE_SIZE;
-    $env->{SCCACHE_IDLE_TIMEOUT} = '0';
+    # One server per run: a server compiles under the TMPDIR it started with and dies with its run, so a shared one
+    # fails other runs' builds. The idle timeout stays at sccache's default, which ends a server whose runner was killed.
+    $env->{SCCACHE_SERVER_UDS} = "$temp_dir/sccache";
     $env->{CARGO_BUILD_JOBS} = $CARGO_BUILD_JOBS;
     ($slot_handle, $slot_wait_seconds, $slot_acquired_at) = acquire_slot(monotonic());
     if (!defined $slot_handle) {
@@ -1093,6 +1181,7 @@ sub run_command_in_tree {
   if ($command_pid == 0) {
     chdir $cwd or fail(127, "cannot enter the command directory $cwd: $!");
     %ENV = %$env;
+    apply_signal_scope();
     exec @command or fail(127, "cannot start the command: $!");
   }
 
@@ -1109,9 +1198,10 @@ sub run_command_in_tree {
     select undef, undef, undef, 0.1;
   }
   if (defined $status) {
-    my $remaining = descendant_pids($$);
-    print STDERR "remote-exec: command left child processes; stopping process ids @$remaining\n"
-      if @$remaining;
+    # The run's sccache server, whose command line is its path alone, is expected to be left.
+    my @remaining = grep { command_line($_) !~ m{/sccache\z} } @{descendant_pids($$)};
+    print STDERR "remote-exec: command left child processes; stopping process ids @remaining\n"
+      if @remaining;
   }
 
   # Every exit after the start stops what the command left running, adopted orphans included.

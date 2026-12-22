@@ -44,26 +44,8 @@
 # (`pending-judge.txt` in the stage directory). A recorded run that died during the switch exits 4 instead.
 #
 # The standing switch rule has two checks. Both run in the preflight, after the clone check and before any release is
-# selected or the server stops. Check A (the prior switch accounted for every run): the prior switch is the newest
-# switch record under CHARLIEBOT_LOG_DIR whose preflight passed, the switch that last moved the server. Each run in its
-# `.runs` file must be reattached on the server that served when that switch ended: a task_recovery_resume record for
-# it in that server's log, which `launch-has` reads. The readback adopts a run on that same record (`adopted`), so the
-# two apply one rule: a refusal, an error or a quota end after the resume does not un-account a reattached run, whatever
-# its later end. A run that kept running after the switch completed was reattached the same way. Or the new server
-# relaunched it: a worker_spawned record for its thread (the run id) in that server's log. Or it must end with outcome
-# success: the switch's own log says so (`readback: run <id> ended during the switch: outcome success`), or the run's
-# own record holds success, because the prior readback may have logged the run died before the new server recorded its
-# outcome. Or it must end failed on its own quota end, with a
-# run of its session that the server started for it as a retry: `own_failure` reads that rule from the run's records,
-# and the readback applies the same rule. Or a cancel closed it before the stop: its records name a cancel request,
-# show it interrupted, and it ended before the prior switch's last `stopping the old server` line. The readback applies
-# that rule too. The server is the first server log that holds a launch at or after the prior
-# switch's last server stop, to the millisecond (its `stopping the old server` line, or its `no server listens` line),
-# and no later than this check. The prior switch's log may end before that server starts: a switch killed after its
-# stop leaves the server's launcher to start it. A prior switch with no stop, or no server log in that span, names the
-# gap in its refusal. A run that is neither refuses the switch and is named. No switch record, or a record without its
-# runs file, refuses it too.
-# `--approve-unaccounted-runs` is the only override: pass it once the user approves the restart over the named runs.
+# selected or the server stops. Check A (the prior switch accounted for every run) is scripts/switch/prior-check.sh,
+# which holds its rule.
 # The `.runs` file holds every run live when the old server stops: the first read writes it, and a second read right
 # before SIGTERM appends the runs that started since (`record_live_runs`). A refusal by the second read stops nothing.
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
@@ -96,6 +78,13 @@
 # CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/<commit>/. A switch under a run that has ended cannot judge
 # (the live server refuses the run's token): the stage keeps the captures, writes the pending record, and the switch
 # exits 8. The record's command finishes the judge from a live run (`scripts/live-capture.sh`, "pending command").
+#
+# A switch that leaves the new release serving (checks passed, or exit 5 or 6) runs the clone's
+# scripts/sync-skills.sh once that server answers, so the agent skill directories match the skills/ of the commit the
+# clone then holds. The call goes through the clone, not the exported scripts
+# tree, because the export holds scripts/ alone and only the clone sees that commit's skills/. A switch back runs
+# the same step in the previous release's own tree. A failed sync changes nothing: the switch log and the final
+# line name it.
 #
 # The switch back is a switch to the previous release, run by that release's own scripts tree: the forward switch
 # restores any --config backup, exports the previous commit's tree and runs its `switch-server.sh rust <previous
@@ -137,7 +126,7 @@
 # directory, which only holds when the script sits inside the clone. A copy outside a checkout refuses an unset
 # variable before any step. CHARLIEBOT_HOME (default ~/.charliebot),
 # CHARLIEBOT_RELEASES_DIR (default ~/tools/charliebot-releases),
-# CHARLIEBOT_LOG_DIR (default /tmp/charliebot-logs), CHARLIEBOT_TMUX_SOCKET (a tmux -L socket; unset means the default
+# CHARLIEBOT_LOG_DIR (default profile logs/server), CHARLIEBOT_TMUX_SOCKET (a tmux -L socket; unset means the default
 # server, where the production pane runs). CHARLIEBOT_SWITCH_CTRL_C_WAIT_S, CHARLIEBOT_SWITCH_STOP_WAIT_S and
 # CHARLIEBOT_SWITCH_READY_WAIT_S replace the 60 s, 60 s and 15 min waits. CHARLIEBOT_SWITCH_PROBE_WAIT_S and
 # CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 90 s and 60 s probe waits. CHARLIEBOT_SWITCH_PREWARM_WAIT_S
@@ -201,6 +190,8 @@ fi
 . "$SCRIPT_DIR/switch/live-runs.sh"
 # The readback's adoption of the runs the stop left, which waits for each one's outcome within OUTCOME_WAIT_S.
 . "$SCRIPT_DIR/switch/readback.sh"
+# Check A of the standing switch rule: the prior switch accounted for every run it recorded.
+. "$SCRIPT_DIR/switch/prior-check.sh"
 . "$SCRIPT_DIR/switch/delegation-removal.sh"
 # The checks' requests (check_api retries an unanswered one until the check's limit) and their cleanup after their
 # verdicts: each step is retried, and a leftover is named for the final line.
@@ -208,13 +199,15 @@ fi
 . "$SCRIPT_DIR/switch/cleanup.sh"
 # The switch back's hand-off to the previous release's own scripts tree.
 . "$SCRIPT_DIR/switch/back-run.sh"
+# The skill sync a switch that leaves a release serving runs once the new server answers.
+. "$SCRIPT_DIR/switch/skill-sync.sh"
 # The target scripts tree remains outside the checkout while the clone moves.
 SLICE_INSTALL="$SCRIPT_DIR/install-slice-units.sh"
 SYSTEMD_USER="$SCRIPT_DIR/systemd-user.sh"
 HOME_DIR="$CHARLIEBOT_PROFILE_HOME"
 TARGET_HOME="$HOME_DIR"
 RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
-LOG_DIR="${CHARLIEBOT_LOG_DIR:-/tmp/charliebot-logs}"
+LOG_DIR="${CHARLIEBOT_LOG_DIR:-$CHARLIEBOT_SERVER_LOG_HOME}"
 CURRENT="$RELEASES_DIR/current"
 CTRL_C_WAIT_S="${CHARLIEBOT_SWITCH_CTRL_C_WAIT_S:-60}"
 STOP_WAIT_S="${CHARLIEBOT_SWITCH_STOP_WAIT_S:-60}"
@@ -330,10 +323,11 @@ supports_switch_helper() {
   probe_verb "$1" run-first-command "$home" probe probe || return 1
   probe_verb "$1" home-helper own-failure "$home" probe probe || return 1
   probe_verb "$1" home-helper cancelled-before-stop "$home" probe probe probe || return 1
+  probe_verb "$1" home-helper interrupted-after-stop "$home" probe probe probe || return 1
   probe_verb "$1" home-helper access-key "$home" "$key" || return 1
   probe_verb "$1" runs-missing "$home" || return 1
   probe_verb "$1" prior-stop-line "$home" || return 1
-  probe_verb "$1" new-server-log "$home" 0 || return 1
+  probe_verb "$1" new-server-logs "$home" 0 || return 1
   probe_verb "$1" cron-prompts "$home" "$home" 0 || return 1
   probe_verb "$1" config-check "$home" 0 "$home" "$home" || return 1
   probe_verb "$1" config-backup "$home" || return 1
@@ -378,7 +372,8 @@ prewarm_checkpoints() {
 # FILE, created mode 0600, and prints nothing, so no output of the helper carries the key. `scan` takes the running
 # implementation (`rust <sha>`) and prints one line per live Run (live) and one per refusal (block); `alive` prints
 # alive or ended for a recorded (pid, pid start); `outcome` reads the terminal fact so readback can distinguish a
-# completed run from one the stop killed; `own-failure` and `cancelled-before-stop` read the rules of adopted.
+# completed run from one the stop killed; `own-failure`, `cancelled-before-stop` and `interrupted-after-stop` read the
+# rules of adopted and of check A.
 home_helper() {
   local mode=$1
   shift
@@ -390,6 +385,7 @@ home_helper() {
     outcome) helper home-helper outcome "$HOME_DIR" "$1" "$2" ;;
     own-failure) helper home-helper own-failure "$HOME_DIR" "$1" "$2" ;;
     cancelled-before-stop) helper home-helper cancelled-before-stop "$HOME_DIR" "$1" "$2" "$3" ;;
+    interrupted-after-stop) helper home-helper interrupted-after-stop "$HOME_DIR" "$1" "$2" "$3" ;;
     *)
       log "unknown home helper mode $mode"
       return 1
@@ -1556,82 +1552,6 @@ weight_controller_check() {
   log "weight controllers ready: controllers='$controllers' switches='$(tr '\n' ' ' <<<"$switches")'"
 }
 
-# prior_switch_log: the newest switch record under LOG_DIR whose preflight passed, the record of the switch that
-# last moved the server. A refused switch moves nothing, so its record is skipped. Prints the record's path.
-prior_switch_log() {
-  local log
-  while IFS= read -r log; do
-    if grep -Fq "switch: preflight passed: " "$log"; then
-      echo "$log"
-      return 0
-    fi
-  done < <(find "$LOG_DIR" -maxdepth 1 -name 'switch_*.log' | sort -r)
-  return 1
-}
-
-# check_prior_switch: check A of the standing switch rule. Each run that the prior switch recorded must be reattached on
-# the server that served when it ended, or relaunched by the server that followed it (worker_spawned), end with outcome
-# success in its own record (the prior readback may have logged it died before the new server recorded that outcome),
-# end failed on its own quota end with the run its session continued in (own_failure), or be cancelled before the stop.
-# A run that is neither refuses the switch and is named. --approve-unaccounted-runs lets the switch proceed over the
-# named runs, and nothing else does.
-check_prior_switch() {
-  local prior runs stop stop_stamp server run session outcome facts kind successor cancelled why gap="" unaccounted=""
-  if ! prior="$(prior_switch_log)"; then
-    why="no switch record under $LOG_DIR passed its preflight"
-  elif [ ! -f "${prior%.log}.runs" ]; then
-    why="the prior switch $(basename "$prior") has no runs file"
-  else
-    runs="${prior%.log}.runs"
-    server=""
-    stop="$(helper prior-stop-line "$prior")"
-    if [ -z "$stop" ]; then
-      gap="the prior switch stopped no server, so none of its runs was reattached on a server it started"
-    else
-      stop_stamp="$(cut -c1-23 <<<"$stop" | tr -dc '0-9')"
-      server="$(helper new-server-log "$LOG_DIR" "$stop_stamp")"
-      if [ -z "$server" ]; then
-        gap="no server log in $LOG_DIR started after the prior switch's last server stop at ${stop:0:23}"
-      fi
-    fi
-    while IFS=$'\t' read -r _state session run _rest; do
-      if [ -n "$server" ] && helper launch-has "$server" task_recovery_resume "run_id=$run"; then continue; fi
-      if [ -n "$server" ] && helper launch-has "$server" worker_spawned "thread=$run"; then
-        log "check A: run $run was relaunched by the new server"
-        continue
-      fi
-      if grep -Fq "readback: run $run ended during the switch: outcome success" "$prior"; then continue; fi
-      outcome="$(home_helper outcome "$session" "$run")" || fail "cannot read the outcome of run $run"
-      if [ "$outcome" = success ]; then
-        log "check A: run $run ended with outcome success in its own record"
-        continue
-      fi
-      cancelled="$(home_helper cancelled-before-stop "$session" "$run" "$prior")" \
-        || fail "cannot read the records of run $run"
-      if [ "$cancelled" = cancelled ]; then
-        log "check A: run $run was cancelled before the prior switch's last server stop"
-        continue
-      fi
-      facts="$(own_failure "$session" "$run")" || fail "cannot read the records of run $run"
-      if [ -n "$facts" ]; then
-        read -r kind successor <<< "$facts"
-        log "check A: run $run ended on its own failure, failure kind $kind, successor run $successor"
-        continue
-      fi
-      unaccounted="$unaccounted $run"
-    done < "$runs"
-    if [ -z "$unaccounted" ]; then
-      log "check A: every run of the prior switch $(basename "$prior") is accounted for"
-      return 0
-    fi
-    why="the prior switch $(basename "$prior") left run(s) unaccounted:$unaccounted"
-    [ -z "$gap" ] || why="$why; $gap"
-  fi
-  [ "$APPROVE_UNACCOUNTED_RUNS" = 1 ] \
-    || fail "$why; after the user approves the restart, rerun with --approve-unaccounted-runs"
-  log "check A: proceeding on --approve-unaccounted-runs: $why"
-}
-
 preflight() {
   # The reset below moves the branch that HEAD names, so a commit that exists only on another branch drops out of the
   # clone. A detached HEAD names no branch; main is the one branch the switch may move.
@@ -1747,8 +1667,9 @@ new_serving() {
 # 6: only the release's operator can tell a bad release from a bad gateway, and a switch back on a false alarm costs a
 # second restart of every live session.
 keep_new() {
+  sync_skills
   log "SWITCH KEPT, MODEL CHECK FAILED: $1 failed on both attempts (${CHECK_ERROR:-no error text});" \
-    "$WANT serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)"
+    "$WANT serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)$(skill_sync_summary)"
   exit 6
 }
 
@@ -1854,25 +1775,26 @@ switch_forward() {
   serving "$WANT" || die "the new server failed its readback"
   adopted || die "a live run was not adopted"
   post_ready_checks
+  sync_skills
   live_capture_stage
   local capture_rc=$?
   if [ "$capture_rc" -ne 0 ] && [ "$capture_rc" -ne 8 ]; then
-    log "live capture stage failed; the new release keeps serving, nothing is switched back; $(cleanup_summary)"
+    log "live capture stage failed; the new release keeps serving, nothing is switched back; $(cleanup_summary)$(skill_sync_summary)"
     exit 7
   fi
   local head
   head="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
   if [ "$DIED_RUNS" -gt 0 ]; then
     log "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: $WANT serves port $PORT; clone at $head;" \
-      "$(cleanup_summary)"
+      "$(cleanup_summary)$(skill_sync_summary)"
     exit 4
   fi
   if [ "$capture_rc" -eq 8 ]; then
     log "SWITCH COMPLETE, LIVE JUDGE PENDING: $WANT serves port $PORT; clone at $head;" \
-      "the judge waits for a live run; $(cleanup_summary)"
+      "the judge waits for a live run; $(cleanup_summary)$(skill_sync_summary)"
     exit 8
   fi
-  log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head; $(cleanup_summary)"
+  log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head; $(cleanup_summary)$(skill_sync_summary)"
   exit 0
 }
 

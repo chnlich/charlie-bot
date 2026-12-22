@@ -6,6 +6,11 @@
 //! and deflating it again on every request costs the copy, the substitution and the deflate each time, so the
 //! memo serves the body it already built.
 //!
+//! The brotli quality follows how often a body repeats. A chat page body carries the sidebar and bootstrap texts of its
+//! request, so it rarely repeats, and it takes the per-request form of `brotli_form`. That form is compressed under the
+//! memo's lock, so its cost is also what a page opened at the same time waits. A page without those texts takes the
+//! memo form.
+//!
 //! The rendered template is part of the key: a template, page part or template directory edited on disk renders
 //! different bytes and never matches. The chat page's two large texts compare by identity, and an entry keeps
 //! their `Arc`s alive, so an address an entry holds is never handed to a different text.
@@ -117,11 +122,13 @@ fn common_suffix_len(last: &[u8], new: &[u8]) -> usize {
 ///
 /// A body without a tail — every page but the chat page, and the first body of each version — compresses whole. A body
 /// with one deflates the head a request built and appends the tail's form from the memo, which the first body with
-/// those tail bytes built. A brotli stream cannot be continued after its end, so a brotli body always compresses whole.
+/// those tail bytes built. A brotli stream cannot be continued after its end, so a brotli body always compresses whole:
+/// at the per-request quality when `live_text` says the body carries its request's texts, else at the memo quality.
 fn compressed_page(
   name: &'static str,
   body: &Bytes,
   tail: &Bytes,
+  live_text: bool,
   encoding: PageEncoding,
   tails: &mut Vec<PageTailEntry>,
 ) -> Bytes {
@@ -129,6 +136,7 @@ fn compressed_page(
     return Bytes::from(match encoding {
       PageEncoding::Gzip => gzip_memoized_body(body),
       PageEncoding::Zstd => zstd_data_memo_body(body),
+      PageEncoding::Brotli if live_text => brotli_form::fast_body(body),
       PageEncoding::Brotli => brotli_form::memo_body(body),
       PageEncoding::Identity => unreachable!("an identity page body travels whole"),
     });
@@ -266,9 +274,11 @@ impl PageBodyMemo {
         PageEncoding::Identity => unreachable!("an identity page body travels whole"),
       };
       let fresh = slot.is_none();
+      let live_text = entry.sidebar_text.is_some() || entry.bootstrap_text.is_some();
       let compress_started = Instant::now();
-      let bytes =
-        slot.get_or_insert_with(|| compressed_page(name, &body, &tail, encoding, tails)).clone();
+      let bytes = slot
+        .get_or_insert_with(|| compressed_page(name, &body, &tail, live_text, encoding, tails))
+        .clone();
       if fresh {
         PagePhases::record_lap(phases, compress_started, |p| &mut p.compression_ms);
       }
@@ -385,6 +395,34 @@ mod tests {
       )
       .unwrap();
     assert!(rebuilt.ends_with(b"{\"messages\":[1]};"), "a new bootstrap text rebuilds the body");
+  }
+
+  #[test]
+  fn a_brotli_chat_page_body_with_live_text_takes_the_fast_quality() {
+    let mut memo = PageBodyMemo::default();
+    let template = Arc::new(index_template());
+    // Rows that differ from each other: on a body of one repeated byte the two qualities can give the same stream.
+    let rows: String = (0..400u64)
+      .map(|row| format!("[{row},\"{:016x}\"],", row.wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+      .collect();
+    let sidebar = Arc::new(format!("[{rows}null]"));
+    let bootstrap = Arc::new("{\"messages\":[]}".to_string());
+    let (body, compressed) = memo
+      .body(
+        "index.html",
+        &template,
+        &substitutions(sidebar.as_str(), bootstrap.as_str()),
+        Some(&sidebar),
+        Some(&bootstrap),
+        PageEncoding::Brotli,
+        None,
+      )
+      .unwrap();
+    let served = compressed.expect("a brotli client gets a compressed body").bytes;
+    assert_eq!(served.as_ref(), brotli_form::fast_body(&body).as_slice());
+    let mut decoded = Vec::new();
+    brotli::BrotliDecompress(&mut served.as_ref(), &mut decoded).expect("the brotli body decodes");
+    assert_eq!(decoded, body.to_vec());
   }
 
   #[test]

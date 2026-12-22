@@ -8,11 +8,10 @@ Your branch prefix is `improve/ux/`.
 ## Round start
 
 The round's first step runs `dev/improve/driver-manifest-check.sh` from the kit (`$IMPROVE_KIT_DIR`), on host3, against
-the installed driver directory `~/improve/ux/drivers`. The check passes when each driver file matches its line in that
-directory's MANIFEST.sha256, when no driver file is missing from the MANIFEST or unlisted in it, and when each relative
-import (`./` or `../`) of a driver file names a file that exists. A failing check
-stops the round before any other step, including landing.md Step 1, and the round's report names each file that the
-check lists on stderr.
+the installed driver directory `~/improve/ux/drivers`. The check passes when each driver file matches its line in
+that directory's MANIFEST.sha256, when no driver file is missing from the MANIFEST or unlisted in it, and when each
+relative import (`./` or `../`) of a driver file names a file that exists. A failing check stops the round before
+any other step, including landing.md Step 1, and the round's report names each file that the check lists on stderr.
 
 ## Scope
 
@@ -36,8 +35,8 @@ The round edits a template only after the claim check passes for that template's
 
 ## Topics
 
-Choose a defect at a required window size on the shared mock home. Use the widths in the Web UI Screenshots
-rule in `prompts/task_base.md`, and apply the screen-space rule in `AGENTS.md` to each chosen defect.
+Choose a defect at a required window size on the shared mock home. Use the widths in `dev/window-sizes.json`,
+and apply the screen-space rule in `AGENTS.md` to each chosen defect.
 
 A defect is one of four kinds:
 
@@ -58,53 +57,40 @@ A click defect is a control whose click has one of these results:
 
 - the screen shows no change, or the change falls where the user cannot see it;
 - the screen changes but does not show what the control did;
-- a write that the screen shows as pending or sent never reaches the session, including when the user leaves the screen
-  before the control's delay ends.
+- a write that the screen shows as pending or sent never reaches the session, including when the user leaves the
+  screen before the control's delay ends.
 
 A click that the control's design leaves without effect, such as a send with no text, is not a click defect.
 For a control that starts a delayed write, the round also clicks it and leaves the screen during the delay.
 
 ## First screen
 
-A page's first screen changes after its first paint only in one catch-up step. The rule covers a first screen that
-paints from a stored copy as well as one that paints from the network. For a copy, the copy's paint is the first paint.
+A page's first screen changes after its first paint only in one catch-up step; every other change after the first
+paint is a finding. The rule covers a first screen that paints from a stored copy as well as one that paints from
+the network — for a copy, the copy's paint is the first paint.
 
-Where the catch-up line (`#catch-up-line`) shows, it shows from before the first newer frame. The catch-up step is
-exactly one insert of the missed messages and exactly one scroll that ends at the bottom, both in the same render run as
-the completion signal. When the list cannot scroll in the frame that paints the insert (its scroll height does not exceed
-its client height at that frame), the frame is at the bottom without a scroll, and the step needs none.
+The catch-up step is exactly one insert of the missed messages and exactly one scroll that ends at the bottom, both
+in the same render run as the completion signal — the catch-up line (`#catch-up-line`) leaving, or, when the line
+does not show before the first newer frame, the page setting `data-catch-up="done"` on `#messages`. When the list
+cannot scroll in the frame that paints the insert, the frame is at the bottom without a scroll, and the step needs
+none. The catch-up line, when it shows, shows from before the first newer frame. Findings include a rewrite of content
+on the screen that counts under the attribution rule, a second scroll, a scroll that stops above the bottom, and a hide
+and return of the catch-up line or the freshness mark. A visible
+move after the completion signal does not count, except an insert of a message whose id the server held at the warm
+open — the judge names that finding `marker before catch-up end`.
 
-Completion is the catch-up line leaving, or, when the line does not show before the first newer frame, the page setting
-`data-catch-up="done"` on `#messages`. The marker may come in the run after the catch-up step's run when that run is a
-refetch run: each rewritten message node in it is a re-render (the same data-message-id, text content and box geometry
-before and after) or is hidden through the run, and no element outside the messages shows in it. A node hidden through
-the run changes nothing the user sees and does not count. No visible change may fall between the step's run and the
-marker. A visible move recorded after that marker event does not count toward the findings below, except an insert,
-after that marker event, of a message whose id is in the catch-up bound. The bound is
-the set of message ids that the server holds for the viewed session once the relay's runs have ended, the relayed run's
-round end is written, and right before the warm open; the open-time last event index is the index of the newest event
-then. Such an insert is a finding, named `marker before catch-up end`. A move before the marker event counts.
-The freshness mark (`#freshness-mark`), if it showed, must clear. It may lag the
-completion signal by up to 30 s, and a mark that still shows 30 s after the completion signal is a finding.
+A rewrite is attributed to the event that caused it from the page's ids: one caused by an event the server held
+before the warm open counts, except inside the run of the one allowed catch-up insert; one caused by an event or a
+message the server did not hold before the open is a live update and does not count; a rewrite with no attributable
+event, or one that changes a message's text, counts in any run. The freshness mark (`#freshness-mark`), if it
+showed, must clear; it may lag the completion signal by up to 30 s, and a mark that still shows 30 s after the
+completion signal is a finding.
 
-Every other change after the first paint is a finding, including:
-
-- a rewrite of content on the screen that counts under the attribution rule below;
-- a second scroll;
-- a scroll that stops above the bottom;
-- a hide and return of the catch-up line or the freshness mark.
-
-A rewrite of a message node is attributed to the event that caused it, from the page's ids: a round-button group that a
-run adds or removes names its event (`data-round-event-index`), and a node that re-renders names its message
-(`data-message-id`). A rewrite caused by an event above the open-time last event index, or by a message the server did
-not hold before the warm open, is a live update, and it does not count. A rewrite caused by an event the server held
-before the open counts, except in the run of the one allowed catch-up insert, where it is part of that step. A rewrite
-with no attributable event, and a rewrite that changes a message's text, counts in any run.
-
-The evidence for this kind is the timeline of a session page opened from a warm profile at each required width: a
-profile whose stored copy is present, with the server holding events newer than that copy. The timeline names each
-change and when it came, when the completion signal came, and whether the freshness mark, if it showed, cleared. A round
-that reports this kind names the timeline file and the change or the uncleared mark that its verdict gives.
+`dev/improve/first-screen-side.sh` runs the check as a serve-trial side at each required width and writes
+`first-screen-timeline.json` into its side output; `dev/improve/ux-first-screen-judge.mjs` applies the rule to the
+timeline and gives the verdict the side's exit status carries. The evidence for this kind is that timeline with its
+verdict at each required width; a round that reports this kind names the timeline file and the change or the
+uncleared mark that its verdict gives.
 
 ## Open review
 
@@ -122,36 +108,31 @@ the round checks the row and does not fix the defect again.
 
 ## Evidence
 
-Evidence names the defect visible before and the resulting state after at each required width. For a click defect, the
-before evidence shows the screen before and after the click, with the recorded click result that shows no effect. For a
-first-screen defect, the evidence is the first-screen timeline described above, with its verdict at each required
-width. The first-screen side writes that timeline into its side output as `first-screen-timeline.json`.
+Evidence names the defect visible before and the resulting state after at each required width. For a click defect,
+the before evidence shows the screen before and after the click, with the recorded click result that shows no
+effect. For a first-screen defect, the evidence is the first-screen timeline described above, with its verdict at
+each required width.
 
 ## Live sample
 
 The round runs `dev/improve/live-sample.sh <round evidence directory>` after its evidence is written. The switch
-`ENABLE_LIVE_SAMPLE` defaults to 0 on both the launcher and the improve host.
+`ENABLE_LIVE_SAMPLE` defaults to 0 on both the launcher and the improve host; the script's header states each
+switch combination's outcome, including 「线上样本未取：host3 开关为 0」, which the round records in its report
+(`report.md`) when the launcher selected a sample but the host switch is 0, and the fail-closed
+「线上样本未取：启动端未选样」, which ends the round.
 
-- When the host switch is 0 and the launcher did not select, the step prints 「线上样本：关闭」 and reads and sends
-  nothing.
-- When the launcher switch is 1 and the host switch is 0, the step writes 「线上样本未取：host3 开关为 0」 to stderr;
-  record 「线上样本未取：host3 开关为 0」 in the round report (`report.md`).
-- When the host switch is 1 and the launcher did not select (`live-sample-select.tsv` is absent), the step fails closed
-  with 「线上样本未取：启动端未选样」 and ends the round.
-- When `live-sample-select.tsv` is present and empty, the step prints 「没有可取的会话」 and the round passes.
-
-With `ENABLE_LIVE_SAMPLE=1` on both sides and a non-empty `live-sample-select.tsv`, the sample opens each page at every
-window size through the read guard (`dev/improve/live-read-guard.mjs`), which refuses each request that is not a GET;
-every refusal counts in the `refused` column of `live-sample.tsv`. A missing key, an unreadable selection, a page that
-does not load as a session page, or a failed screenshot ends the round with its reason.
-
-The captures and `live-sample.tsv` go under `<evidence directory>/live-sample/`. The pull request body does not name
-them, and the top-level screenshot check does not read that subfolder. The access token travels only in its key file and
-the node process's environment; no log or pull request body carries it.
+With the switch on and a non-empty `live-sample-select.tsv`, the sample opens each selected page at every window
+size through the read guard (`dev/improve/live-read-guard.mjs`), which refuses each request that is not a GET; every
+refusal counts in the `refused` column of `live-sample.tsv`. A missing key, an unreadable selection, a page that does
+not load as a session page, or a failed screenshot ends the round with its reason. The captures and `live-sample.tsv`
+go under `<evidence directory>/live-sample/`; the pull request body does not name them, and the top-level screenshot check
+does not read that subfolder. The access token travels only in its key file and the node process's environment; no
+log or pull request body carries it.
 
 ## Appearance fixes
 
-These rules cover improve rounds and other fixes; a goal line that a rewrite scan opened follows UX goals below instead.
+These rules cover improve rounds and other fixes; a goal line that a rewrite scan opened follows UX goals below
+instead.
 
 A fix that changes how a page looks follows two rules, both set by T2037 (12-11):
 
@@ -169,8 +150,8 @@ without writing it. The note holds the standing checklist, the Reported candidat
 
 ### Standing checklist
 
-Each round checks every row of the standing checklist (rows SC-n) on the shared mock home, at the widths in the Web UI
-Screenshots rule in `prompts/task_base.md`. A row that fails and names `ux` as its fix party is a defect that the round
+Each round checks every row of the standing checklist (rows SC-n) on the shared mock home, at the sizes in
+`dev/window-sizes.json`. A row that fails and names `ux` as its fix party is a defect that the round
 fixes. A fix to such a row that changes how a page looks follows the rule in Appearance fixes above. A row that names a
 session is checked and reported, and the round does not fix it.
 
@@ -200,7 +181,7 @@ section above. This section sets how the round uses and reports the samples:
 
 When the claim check refuses a path because another session holds a claim on it, the round takes the path out of its
 diff and sends the topic to the claim holder, not to the coordinating session. The claim rule and its local-only case
-are in landing.md, Step 3 (lines 436–459 and 471).
+are in landing.md Step 3.
 
 ## Expected Outputs
 - (none)

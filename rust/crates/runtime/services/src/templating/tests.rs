@@ -152,6 +152,49 @@ async fn render_page_puts_a_static_tail_where_the_page_names_it() {
   assert_eq!(plain.as_str(), "<p>no tail</p>");
 }
 
+static TAIL_VALUE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn tail_value(_features: &FeatureContext) -> Result<Value, String> {
+  Ok(Value::from(TAIL_VALUE.load(Ordering::SeqCst)))
+}
+
+/// A static tail reads the template globals: an unchanged set reuses the kept tail, and a moved value reaches the tail
+/// at the same watch revision.
+#[test]
+fn a_static_tail_follows_the_template_globals() {
+  let root = template_root();
+  let templates = package_templates_directory(root.path(), "features.notes");
+  fs::create_dir_all(templates.join("partials")).unwrap();
+  fs::write(templates.join("partials/tail.html"), "{{ tail_value() }}").unwrap();
+  fs::write(templates.join("page.html"), "{{ n }}:{{ static_page_tail('partials/tail.html') }}")
+    .unwrap();
+  let mut registry = RuntimeHooks::new();
+  registry.template_global("tail_value", tail_value).unwrap();
+  registry.add_page_package("features.notes").unwrap();
+  let home = tempfile::tempdir().unwrap();
+  let features = features_over(home.path(), Arc::new(registry));
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
+  let (parts, _) = Request::builder().method("GET").uri("/page").body(()).unwrap().into_parts();
+  let render = |n: u32| {
+    templating.render_page_template(&features, "page.html", &json!({ "n": n }), &parts).unwrap()
+  };
+
+  let kept_tail = || {
+    let cache = templating.render_cache.lock().unwrap();
+    let tails = cache.as_ref().unwrap().static_tails.lock().unwrap();
+    Arc::clone(&tails["partials/tail.html"])
+  };
+
+  let revision = templating.revision();
+  assert_eq!(render(1).as_str(), "1:0");
+  let first = kept_tail();
+  assert_eq!(render(2).as_str(), "2:0");
+  assert!(Arc::ptr_eq(&first, &kept_tail()), "unchanged globals reuse the kept tail");
+  TAIL_VALUE.store(7, Ordering::SeqCst);
+  assert_eq!(render(1).as_str(), "1:7");
+  assert_eq!(templating.revision(), revision, "no tree moved");
+}
+
 /// Page text that spells a marker without the environment's nonce is text, not a tail: a session name reaches the
 /// page, and it may carry the marker's characters.
 #[tokio::test]

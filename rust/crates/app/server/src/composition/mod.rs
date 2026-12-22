@@ -156,7 +156,7 @@ mod tests {
     }
     assert!(renderers.iter().all(|(known, _)| known != "assistant"));
     assert!(registry.websocket_match("/ws/sessions/synthetic").is_some());
-    for name in ["backup", "usage_ledger", "cool_storage", "disk_sweep", "remote_tree_sweep"] {
+    for name in ["backup", "usage_ledger", "disk_sweep", "remote_tree_sweep"] {
       assert!(registry.scheduled_handler_named(name).is_some(), "no scheduled handler for {name}");
     }
   }

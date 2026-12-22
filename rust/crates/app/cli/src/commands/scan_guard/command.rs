@@ -383,7 +383,7 @@ pub(super) const SSH_ARG_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 /// The destination and the remote words of one ssh call. ssh reads its options among its words, as getopt does, so the
 /// first word that is not an option is the destination and the words after it are the remote command. An option that
 /// the guard does not know is an error, since its argument could hide the destination.
-pub(super) fn ssh_call(args: &[String]) -> Result<Option<(String, Vec<String>)>, String> {
+pub(crate) fn ssh_call(args: &[String]) -> Result<Option<(String, Vec<String>)>, String> {
   let mut positional = Vec::new();
   let mut index = 0;
   let mut options_done = false;

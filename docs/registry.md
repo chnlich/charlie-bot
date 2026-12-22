@@ -272,7 +272,7 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
 ### Usage sources
 
 - Rust: `usage_source(source: UsageSource)` and `attribute_backend_type(backend_type, source)`. A source declares the
-  operations it defines in `UsageOps { logs, read, live_cli_sessions, quota_accounts, sweep }`, and the usage code calls
+  operations it defines in `UsageOps { logs, read, live_cli_sessions, quota_accounts }`, and the usage code calls
   only those. A call to an undeclared operation panics. An attribution may name a source
   that registers later, and it fails at use if the source never registers.
 - `UsageSourceImpl::logs(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>>` receives the loaded

@@ -8,6 +8,7 @@
   `cargo clippy --workspace --all-targets -- -D warnings` from `rust/`. Run the clippy gate through
   `dev/remote-run/cargo-slot.sh` when `remote_run.hosts` is set.
 - `scripts/` holds the scripts a CharlieBot operator runs on their own host (install, server launch, skill sync, backend preflight); repo maintenance tools (leak checks, git hooks, browser and live harnesses, builds, eval runners) and the improve cron prompts (the landing protocol, the five direction prompts and `inflight-files.sh`) live in `dev/`.
+- Keep key files small (`dev/check-key-file-growth.sh`).
 
 ### Web UI
 
@@ -19,6 +20,21 @@ The screen space then goes to content and controls.
 - Keep features behind clean module boundaries, including features used only by other installs.
 - Simplify shared modules by removing import cycles and backend-specific branches.
 - Estimate deletion cost from references outside a feature's module; source-file line counts understate that cost.
+- Serve every backend, tool, field and session origin through one mechanism. A call takes its backend from the
+  `backends` config; code and instruction text name no model, option, pool or gateway (`charliebot backend check`).
+  The execution role decides a session's capabilities; its origin attaches only the channel or schedule binding
+  (`dev/check-session-origin.sh`).
+
+## Web UI Changes
+
+A change to what a page shows or serves goes through `implement` and lands with `charliebot land` or
+`dev/improve/github-post.sh pr-merge`; `charliebot land --help` gives the evidence format and the exemptions. A
+quick-edit that would alter a page stops and reports that.
+- Before you commit, capture each changed state (open trays, menus and dialogs too) at every size in
+  `dev/window-sizes.json`, filled with the longest real content the page shows in use, the whole screen with every
+  related change applied. Keep the files out of the commit.
+- As reviewer, compare each screenshot with the approved demo (in an improve round, with the round's before screenshot).
+  Refuse the landing on overlap, clipping, a missing control or a missing screenshot.
 
 ## Test and Verification
 
@@ -61,6 +77,10 @@ The screen space then goes to content and controls.
   compiles and tests does not reach this class. On a host without the CLI (a build host, the execution
   endpoint itself) the command runs directly. The improve kit's serve trials are the kit's mechanism on
   the round host (`dev/improve/landing.md`), not this verification.
+- A test or experiment about process parents, signals, service managers or restarts runs in its own PID
+  namespace, in a throwaway user manager, or on a build host; on the live host it signals only a pid that
+  the test itself started and recorded, because an orphaned process's parent is the nearest subreaper,
+  which can be the user manager itself.
 - Use a trial home with `charliebot-server` to test real delayed triggers, through `dev/remote-run/`.
 - Copy a session directory with its CLI continuity files when staging it in another home.
 - Child agents inherit the server's environment through `agent_environment` (`rust/crates/runtime/agents/src/agent_environment.rs`).

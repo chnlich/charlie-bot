@@ -9,8 +9,8 @@
 #   reading and the independent verification, never the writing;
 # - a task that hits the understanding row of the Artifact Genres table gets its page at any size: below the reading
 #   threshold the page is short and does not wait, with no independent reader round before dispatch;
-# - each choice a delegation spec embeds is precedent-checked against the matching taste rows and the line's earlier
-#   user answers before the spec is sent, as rule text alone with no gate in the dispatch command.
+# - each choice inside a delegation spec is precedent-checked while the spec is written, and the spec goes out with
+#   settled choices only, as rule text alone with no gate in the dispatch command.
 #
 # Matching squeezes whitespace, so a re-wrap of a rule line does not fail the guard; a removed or reverted sentence
 # does. Usage: dev/check-lead-dispatch-rules.sh [--self-test]
@@ -111,13 +111,16 @@ check_root() {  # <root>
   require "${text[$approval]}" "$approval" \
     'no e2e handover covers its reading' || status=1
 
-  # Contract 3: a spec's choices are precedent-checked before dispatch, as rule text with no gate in the command.
+  # Contract 3: a spec's choices are precedent-checked while the spec is written, as rule text with no gate in the
+  # command.
   require "${text[$master]}" "$master" \
-    'Each choice that a delegation spec embeds is a question under this rule' || status=1
+    'each choice inside a delegation spec' || status=1
   require "${text[$master]}" "$master" \
-    'the dispatch command carries no gate' || status=1
+    'check it while you write the spec' || status=1
+  require "${text[$master]}" "$master" \
+    'send the spec with settled choices only' || status=1
   require "${text[$workflows]}" "$workflows" \
-    "A spec's choices are precedent-checked before it is sent" || status=1
+    "A spec's choices are precedent-checked while the spec is written" || status=1
   require "${text[$skill]}" "$skill" \
     'each choice it makes is precedent-checked against the matching taste rows' || status=1
   require "${text[$skill]}" "$skill" \
@@ -125,7 +128,7 @@ check_root() {  # <root>
 
   if (( status != 0 )); then
     printf 'Rule: the lead authors its understanding pages and plans, understanding-scale work always gets a page,\n' >&2
-    printf 'and each choice a delegation spec embeds is precedent-checked before the spec is sent.\n' >&2
+    printf 'and each choice inside a delegation spec is precedent-checked while the spec is written.\n' >&2
   fi
   return "$status"
 }
@@ -186,7 +189,7 @@ self_test() {
   restore
 
   # Contract 2 reverted: the page gate returns to the reading threshold and the trigger stops deciding existence.
-  sed -i 's/differ materially, or$/differ materially above the reading threshold, or/' "$master"
+  sed -i 's/differ materially, or/differ materially above the reading threshold, or/' "$master"
   sed -i -e "/trigger decides the page's existence/d" \
     -e '/the page is short and does not wait/d' "$workflows"
   sed -i -e '/page exists whenever the trigger/d' \
@@ -198,7 +201,8 @@ self_test() {
   restore
 
   # Contract 2 reverted: an explicit direction or an ambiguity may skip the page of understanding-row work.
-  sed -i 's/^A task that hits the understanding row gets its page whether or not its direction is explicit\. //' "$master"
+  sed -i -e 's/ A task that hits the understanding row$//' \
+    -e 's/^gets its page whether or not its direction is explicit\. //' "$master"
   expect 'understanding-row work under an explicit direction may skip its page and fail' "$self_test_dir" 1 \
     'whether or not its direction is explicit' || status=1
   restore
@@ -210,11 +214,10 @@ self_test() {
   restore
 
   # Contract 3 reverted: the spec precedent check leaves every carrier.
-  sed -i -e '/delegation spec embeds/d' \
-    -e '/before the spec is sent/d' \
-    -e '/dispatch command carries no gate/d' "$master"
+  sed -i -e 's/ This section also covers each choice inside a delegation$//' \
+    -e '/check it while you write the spec/d' "$master"
   sed -i -e "/spec's choices are precedent-checked/d" \
-    -e '/before it is sent, under Action Boundaries/d' "$workflows"
+    -e '/goes out with settled choices only/d' "$workflows"
   sed -i '/precedent-checked against the matching taste rows/d' "$skill"
   expect 'a spec sent without the precedent check fails' "$self_test_dir" 1 'precedent-checked' || status=1
   restore

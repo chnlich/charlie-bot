@@ -79,13 +79,20 @@ impl Store {
     projection::events_to_view(events, event_index_offset, self.event_renderers.clone(), self.config().backends.clone())
   }
 
-  /// The message projection over `events`, built with this store's feature renderers.
+  /// The message projection over `events`, built with this store's feature renderers. Events number by fed
+  /// position unless they carry `event_index` stamps of their own.
   pub fn build_message_projection(
     &self,
     events: &[SharedChatEvent],
     event_index_offset: usize,
   ) -> StoreResult<MessageProjection> {
-    MessageProjection::new(events, event_index_offset, self.event_renderers.clone(), self.config().backends.clone())
+    MessageProjection::new(
+      events,
+      None,
+      event_index_offset,
+      self.event_renderers.clone(),
+      self.config().backends.clone(),
+    )
   }
 
   /// The session named `session_id`, or the error carrying the route's 404 detail.

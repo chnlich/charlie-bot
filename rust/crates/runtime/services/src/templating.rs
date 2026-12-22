@@ -118,8 +118,6 @@ pub struct Templating {
   page_forms: Mutex<Vec<PageCompressed>>,
   /// The icon data the current static-tree revision supplied to Rust and template callers.
   icons: Mutex<Option<IconSnapshot>>,
-  /// The served form of each static page tail, kept while the watch revision holds it.
-  static_tails: Mutex<Vec<StaticTail>>,
   /// The watch whose revision says whether the template and static trees moved.
   pub(crate) watch: TreeWatch,
 }
@@ -129,15 +127,12 @@ struct IconSnapshot {
   icons: Arc<Icons>,
 }
 
-/// One static page tail's served form: the markup a page puts where its tail's sentinel stands.
+/// The served form of each static page tail one environment rendered, by template name: the markup a page puts where
+/// its tail's marker stands.
 ///
-/// A tail's bytes are the same in every response, so the engine renders and strips it once per watch revision and
-/// keeps that text. The field names the revision, so a moved template or script serves the new tail.
-struct StaticTail {
-  revision: u64,
-  path: String,
-  html: Arc<String>,
-}
+/// A tail renders with no context, so its bytes follow the template sources and the globals, the inputs of its
+/// environment. A response with the same environment reuses the text the engine rendered and stripped once.
+type StaticTails = Mutex<HashMap<String, Arc<String>>>;
 
 #[derive(Default)]
 struct AssetDigestState {
@@ -166,6 +161,8 @@ struct RenderCache {
   environment: Arc<Environment<'static>>,
   /// The open marker this environment's `static_page_tail` writes, nonce and all.
   tail_marker: Arc<String>,
+  /// The static tails this environment rendered; a rebuild drops them with it.
+  static_tails: Arc<StaticTails>,
 }
 
 /// The text one render of one template with one context produced, and the watch revision it rendered at.
@@ -236,7 +233,6 @@ impl Templating {
       globals_memo: Mutex::new(None),
       page_forms: Mutex::new(Vec::new()),
       icons: Mutex::new(None),
-      static_tails: Mutex::new(Vec::new()),
       watch: TreeWatch::new(&trees),
     }
   }
@@ -379,7 +375,7 @@ impl Templating {
       self.names_checked.store(true, Ordering::Release);
     }
     let sources = self.template_sources(revision)?;
-    let (environment, tail_marker) = {
+    let (environment, tail_marker, static_tails) = {
       let mut cache = self.render_cache.lock().expect("the render cache mutex is not poisoned");
       let reused = cache
         .as_ref()
@@ -394,80 +390,21 @@ impl Templating {
           globals: globals.clone(),
           environment: Arc::new(self.environment(globals, Arc::clone(&marker), icons)?),
           tail_marker: marker,
+          static_tails: Arc::default(),
         });
       }
       let entry = cache.as_ref().expect("the render cache holds the environment it built");
-      (Arc::clone(&entry.environment), Arc::clone(&entry.tail_marker))
+      (
+        Arc::clone(&entry.environment),
+        Arc::clone(&entry.tail_marker),
+        Arc::clone(&entry.static_tails),
+      )
     };
     let template = environment.get_template(name).map_err(RenderError::Template)?;
     let html = template.render(Value::from_serialize(context)).map_err(RenderError::Template)?;
     let html = inline_local_stylesheets(&environment, html)?;
     let html = crate::inlined_markup::without_comments(&html);
-    self.substitute_static_tails(&environment, html, revision, &tail_marker)
-  }
-
-  /// The page markup with each static tail's marker replaced by the tail's served form.
-  ///
-  /// A page's scripts are the same bytes in every response, and on the chat page they are most of the document. The
-  /// page names them with `static_page_tail`, which writes `marker` and then the tail's template name; this step puts
-  /// the kept markup there, so the passes that run per response — the stylesheet inline and the comment strip — read
-  /// the page's own markup instead of the script bytes every body shares. A page that names no tail pays one search
-  /// of its own markup.
-  fn substitute_static_tails(
-    &self,
-    environment: &Environment<'_>,
-    html: String,
-    revision: u64,
-    marker: &str,
-  ) -> Result<String, RenderError> {
-    let mut out = String::new();
-    let mut built = false;
-    let mut copied = 0;
-    let mut search = 0;
-    while let Some(open) = html[search..].find(marker).map(|at| search + at) {
-      let path_start = open + marker.len();
-      let Some(close) = html[path_start..].find(STATIC_TAIL_CLOSE) else { break };
-      let tail = self.static_tail(environment, &html[path_start..path_start + close], revision)?;
-      if !built {
-        out.reserve(html.len() + tail.len());
-        built = true;
-      }
-      out.push_str(&html[copied..open]);
-      out.push_str(&tail);
-      copied = path_start + close + STATIC_TAIL_CLOSE.len_utf8();
-      search = copied;
-    }
-    if !built {
-      return Ok(html);
-    }
-    out.push_str(&html[copied..]);
-    Ok(out)
-  }
-
-  /// One static tail's served form: its template rendered with no context and stripped of its comments, once per
-  /// watch revision.
-  fn static_tail(
-    &self,
-    environment: &Environment<'_>,
-    path: &str,
-    revision: u64,
-  ) -> Result<Arc<String>, RenderError> {
-    {
-      let kept = self.static_tails.lock().expect("the static tail mutex is not poisoned");
-      if let Some(entry) =
-        kept.iter().find(|entry| entry.revision == revision && entry.path == path)
-      {
-        return Ok(Arc::clone(&entry.html));
-      }
-    }
-    let template = environment.get_template(path).map_err(RenderError::Template)?;
-    let rendered =
-      template.render(Value::from_serialize(json!({}))).map_err(RenderError::Template)?;
-    let html = Arc::new(crate::inlined_markup::without_comments(&rendered));
-    let mut kept = self.static_tails.lock().expect("the static tail mutex is not poisoned");
-    kept.retain(|entry| entry.revision == revision);
-    kept.push(StaticTail { revision, path: path.to_string(), html: Arc::clone(&html) });
-    Ok(html)
+    substitute_static_tails(&environment, &static_tails, html, &tail_marker)
   }
 
   /// The `(rel path, mtime_ns, size)` of every template source under the search directories, sorted, as the walk
@@ -564,13 +501,71 @@ impl Templating {
     for (name, value) in globals {
       environment.add_function(name, move || value.clone());
     }
-    // A page writes this at the place its static tail stands. The tail's bytes are the same in every response, so the
-    // render keeps its served form once per revision ([`Templating::substitute_static_tails`]).
+    // A page writes this at the place its static tail stands. The tail renders with no context, so the render keeps
+    // its served form for this environment's life ([`substitute_static_tails`]).
     environment.add_function("static_page_tail", move |path: String| {
       Ok(Value::from_safe_string(format!("{tail_marker}{path}{STATIC_TAIL_CLOSE}")))
     });
     Ok(environment)
   }
+}
+
+/// The page markup with each static tail's marker replaced by the tail's served form.
+///
+/// A page's scripts follow the template sources and the globals alone, and on the chat page they are most of the
+/// document. The page names them with `static_page_tail`, which writes `marker` and then the tail's template name; this
+/// step puts the kept markup there, so the passes that run per response — the stylesheet inline and the comment strip —
+/// read the page's own markup instead of the script bytes every body shares. A page that names no tail pays one search
+/// of its own markup.
+fn substitute_static_tails(
+  environment: &Environment<'_>,
+  tails: &StaticTails,
+  html: String,
+  marker: &str,
+) -> Result<String, RenderError> {
+  let mut out = String::new();
+  let mut built = false;
+  let mut copied = 0;
+  let mut search = 0;
+  while let Some(open) = html[search..].find(marker).map(|at| search + at) {
+    let path_start = open + marker.len();
+    let Some(close) = html[path_start..].find(STATIC_TAIL_CLOSE) else { break };
+    let tail = static_tail(environment, tails, &html[path_start..path_start + close])?;
+    if !built {
+      out.reserve(html.len() + tail.len());
+      built = true;
+    }
+    out.push_str(&html[copied..open]);
+    out.push_str(&tail);
+    copied = path_start + close + STATIC_TAIL_CLOSE.len_utf8();
+    search = copied;
+  }
+  if !built {
+    return Ok(html);
+  }
+  out.push_str(&html[copied..]);
+  Ok(out)
+}
+
+/// One static tail's served form: its template rendered with no context and stripped of its comments, once per
+/// compiled environment.
+fn static_tail(
+  environment: &Environment<'_>,
+  tails: &StaticTails,
+  path: &str,
+) -> Result<Arc<String>, RenderError> {
+  if let Some(html) = tails.lock().expect("the static tail mutex is not poisoned").get(path) {
+    return Ok(Arc::clone(html));
+  }
+  let template = environment.get_template(path).map_err(RenderError::Template)?;
+  let rendered =
+    template.render(Value::from_serialize(json!({}))).map_err(RenderError::Template)?;
+  let html = Arc::new(crate::inlined_markup::without_comments(&rendered));
+  tails
+    .lock()
+    .expect("the static tail mutex is not poisoned")
+    .insert(path.to_string(), Arc::clone(&html));
+  Ok(html)
 }
 
 /// The page's local stylesheet links, carried inline where the link stands.

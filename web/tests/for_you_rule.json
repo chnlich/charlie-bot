@@ -1,5 +1,5 @@
 {
-  "roles": ["user", "web_reply", "web_reply_notice", "thread_reply", "draft", "listener"],
+  "roles": ["user", "web_reply", "web_reply_notice", "thread_reply", "draft", "listener", "model_fallback_notice"],
   "error": {"role": "system", "prefix": "Error: "},
   "thread": {
     "reply_role": "thread_reply",

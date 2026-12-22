@@ -664,6 +664,7 @@ fn host_rows_stub(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>
       .iter()
       .map(|login| HostLoginRow {
         name: login.name.clone(),
+        label: login.label.clone(),
         alias: login.host.clone(),
         state: RowState::NeedsUser,
         detail: String::new(),

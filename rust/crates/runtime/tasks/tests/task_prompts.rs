@@ -358,7 +358,7 @@ async fn manager_prompt_carries_the_shared_master_rules_in_order() {
   assert!(position(&snapshot, "prompts/master.md") < position(&snapshot, "prompts/task_manager.md"));
   assert_eq!(position(&snapshot, "prompts/manager_workflows.md"), position(&snapshot, "prompts/master.md") + 1);
   let joined = snapshot.instructions_text();
-  assert!(joined.contains("goes through `charliebot delegate` to a worker."));
+  assert!(joined.contains("Every repository write goes to a worker through `charliebot delegate`"));
   for filename in ["master.md", "manager_workflows.md"] {
     let text = fs::read_to_string(harness.checkout.join("prompts").join(filename)).expect("template reads");
     let headings = text.lines().filter(|line| line.starts_with("## "));
@@ -404,14 +404,15 @@ async fn worker_kinds_get_their_applicable_contracts() {
 async fn the_base_contract_splits_by_run_role() {
   let harness = Harness::new();
   let tree = harness.tree().await;
-  // A manager edits no repository, so its base carries no coding principles and no screenshot procedure. A worker
-  // and a reviewer carry both. Every role carries the schema rule and the shared runtime rules.
+  // A manager edits no repository, so its base carries no coding principles and no worker guards; it alone carries
+  // the browser-login watch. A worker and a reviewer carry the coding principles. Every role carries the schema rule
+  // and the shared runtime rules.
   let manager = harness.snapshot_for(&tree.root, "manager_turn").await.instructions_text();
-  assert!(!has_heading(&manager, "Coding Principles") && !has_heading(&manager, "Web UI Screenshots"));
+  assert!(!has_heading(&manager, "Coding Principles") && has_heading(&manager, "Browser Login Watch"));
   assert!(has_heading(&manager, "Runtime Guards") && has_heading(&manager, "Minimal Schema"));
   for kind in ["work", "review"] {
     let worker = harness.snapshot_for(&tree.worker1, kind).await.instructions_text();
-    assert!(has_heading(&worker, "Coding Principles") && has_heading(&worker, "Web UI Screenshots"), "{kind}");
+    assert!(has_heading(&worker, "Coding Principles") && !has_heading(&worker, "Browser Login Watch"), "{kind}");
     assert!(has_heading(&worker, "Minimal Schema") && has_heading(&worker, "Runtime Guards"), "{kind}");
   }
 }

@@ -47,13 +47,7 @@ struct External;
 
 impl UsageSourceImpl for External {
   fn ops(&self) -> UsageOps {
-    UsageOps {
-      logs: true,
-      read: true,
-      live_cli_sessions: false,
-      quota_accounts: false,
-      sweep: false,
-    }
+    UsageOps { logs: true, read: true, live_cli_sessions: false, quota_accounts: false }
   }
 
   fn logs(&self, config: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
@@ -106,13 +100,7 @@ struct CliStub {
 
 impl UsageSourceImpl for CliStub {
   fn ops(&self) -> UsageOps {
-    UsageOps {
-      logs: true,
-      read: true,
-      live_cli_sessions: self.codex,
-      quota_accounts: false,
-      sweep: false,
-    }
+    UsageOps { logs: true, read: true, live_cli_sessions: self.codex, quota_accounts: false }
   }
 
   fn logs(&self, config: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {

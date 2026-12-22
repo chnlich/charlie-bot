@@ -11,7 +11,7 @@
 /// The findings of each numbered question of an answer with `question_count` questions, in question order.
 ///
 /// Each numbered line is a reading of its question. A question may repeat its numbered line: every reading that gives a
-/// finding is reported as its own finding, and readings that all say none report nothing. A none reading beside a
+/// finding is reported as its own finding, and readings that all say none or close with `PASS` report nothing. A none reading beside a
 /// finding reading for the same question conflicts, so the answer is refused. An answer that leaves a question without
 /// a reading is refused too, except that a one-question answer's unnumbered lines are its reading.
 pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Vec<Vec<String>>> {
@@ -71,7 +71,10 @@ pub fn findings_of(readings: &[Vec<String>], answer: &str) -> anyhow::Result<Vec
     let mut none_count = 0;
     for reading in question {
       let without_trailing = reading.trim().trim_end_matches('.').trim();
-      if without_trailing.is_empty() || is_none_verdict(without_trailing) {
+      if without_trailing.is_empty()
+        || is_none_verdict(without_trailing)
+        || before_pass_line(without_trailing).is_some()
+      {
         none_count += 1;
       } else {
         question_findings.push(without_trailing.to_string());
@@ -86,6 +89,14 @@ pub fn findings_of(readings: &[Vec<String>], answer: &str) -> anyhow::Result<Vec
     questions.push(question_findings);
   }
   Ok(questions)
+}
+
+/// The lines above a reading's closing `PASS` line, or `None` when the reading does not close with one. `PASS` is the
+/// reader's verdict that the text passes the question, written after the reasoning that led there.
+pub fn before_pass_line(reading: &str) -> Option<&str> {
+  let reading = reading.trim().trim_end_matches('.').trim_end();
+  let (above, last) = reading.rsplit_once('\n').unwrap_or(("", reading));
+  (last == "PASS").then_some(above)
 }
 
 /// The text of a kind line after the number label of any question and the markup around it, as in `8. KIND: takeoff`,
@@ -211,6 +222,14 @@ mod tests {
   /// The findings of every question of `answer`, in question order.
   fn findings(answer: &str, question_count: usize) -> anyhow::Result<Vec<String>> {
     parse_questions(answer, question_count).map(|questions| questions.concat())
+  }
+
+  #[test]
+  fn an_answer_that_closes_with_pass_reports_nothing_and_a_finding_beside_a_passing_remark_stays() {
+    let passing = "(1) The status line cites its page, so none.\n**PASS**\n(2) 这是撤回计划，可以通过。\nPASS.";
+    assert!(findings(passing, 2).unwrap().is_empty());
+    let real = "(1) 「线」 is a rule term; the other words pass.\n(2) none";
+    assert_eq!(findings(real, 2).unwrap(), ["「线」 is a rule term; the other words pass"]);
   }
 
   #[test]

@@ -412,7 +412,7 @@ async fn locked_child_report_replay_uses_the_recipient_id_index() {
     .unwrap();
 
   assert!(!created, "a report that survived the restart is not appended twice");
-  assert_eq!(replayed, first);
+  assert_eq!(replayed, test_fixtures::stored_form(&first));
   let after = features.store.history_work();
   assert_eq!(after.file_reads - before.file_reads, 0, "the id index reads no whole chat log");
   assert_eq!(after.event_history_views - before.event_history_views, 0, "the id index creates no event view");
@@ -603,7 +603,11 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
     })
     .cloned()
     .collect::<Vec<_>>();
-  assert_eq!(reports, [delivered], "the report already delivered before recovery remains the only report");
+  assert_eq!(
+    reports,
+    [test_fixtures::stored_form(&delivered)],
+    "the report already delivered before recovery remains the only report"
+  );
 }
 
 /// Measure the old whole-history report check against the indexed recovery walk on a 700 MB parent

@@ -452,7 +452,7 @@ impl AgentRunner {
         Ok(())
       }
     };
-    watchdog::follow_raw_log(
+    let followed = watchdog::follow_raw_log(
       &self.terminated,
       || self.clear_active(&active),
       &active,
@@ -464,7 +464,21 @@ impl AgentRunner {
       &mut handle_event,
       is_alive,
     )
-    .await?;
+    .await;
+    // A process that ended with no prompt response leaves its last text in the codec. A detached process keeps running,
+    // and its next follower reads that text again.
+    if !active.detached.load(Ordering::Acquire)
+      && let Some(state) = &midturn_state
+    {
+      for event in state.take_open_text() {
+        let stored = handle_event(event).await;
+        // The follow's own error outranks a failed store of the text.
+        if followed.is_ok() {
+          stored?;
+        }
+      }
+    }
+    followed?;
 
     if active.detached.load(Ordering::Acquire) {
       self.clear_active(&active);

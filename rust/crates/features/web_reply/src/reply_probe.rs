@@ -10,7 +10,9 @@ use charliebot_tasks::cold_read_probe::{attempts_text, no_verdict_reason, read_p
 use charliebot_tasks::on_demand_context::{
   UNREAD_MATCHED_SOURCES_FIELD, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX,
 };
-use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_shorthand, reader_vocabulary};
+use charliebot_tasks::{
+  cold_read, cold_read_boundaries, cold_read_links, cold_read_shorthand, reader_vocabulary,
+};
 use serde_json::Value;
 
 use crate::reply_rounds;
@@ -99,10 +101,13 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
     &boundaries,
     reply_turn,
     &questions,
-  );
-  let probe = read_probe(host, CallClass::Probe, &probe_prompt, &system_prompt, |answer| {
-    reply_rounds::read_findings(answer, &numbers, page_genre, &vocabulary.known_terms)
-  })?;
+  )?;
+  // The decision question names a link by the handle that the input gave it, so each read gets the address back first.
+  let findings_of = |answer: &str| {
+    let answer = cold_read_links::restore_link_fields(text, answer)?;
+    reply_rounds::read_findings(&answer, &numbers, page_genre, &vocabulary.known_terms)
+  };
+  let probe = read_probe(host, CallClass::Probe, &probe_prompt, &system_prompt, findings_of)?;
   let Some(backend) = probe.backend_id else {
     return Ok(ReplyRead::NoVerdict(format!(
       "could not start a reader; attempts: {}",
@@ -110,8 +115,7 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
     )));
   };
   let answer = probe.answer.expect("a successful reply probe has the answering backend's response");
-  let findings =
-    reply_rounds::read_findings(&answer, &numbers, page_genre, &vocabulary.known_terms)?;
+  let findings = findings_of(&answer)?;
   Ok(ReplyRead::Verdict { backend, answer, findings })
 }
 
@@ -209,7 +213,8 @@ mod tests {
       unread_sources: &sources,
     };
     let input =
-      cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
+      cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions")
+        .unwrap();
     assert!(
       input.ends_with(
         "\n\nRELEVANT UNREAD SOURCES\n- repo:demo/CLAUDE.md (900 B): Demo guide\n\nquestions"
@@ -225,7 +230,8 @@ mod tests {
       unread_sources: &[],
     };
     let without =
-      cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
+      cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions")
+        .unwrap();
     assert!(!without.contains(cold_read::UNREAD_SOURCES_HEADER), "{without}");
   }
 

@@ -75,8 +75,9 @@ async fn admission_replays_stable_ids_and_refuses_untrusted_provenance() {
   let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
 
   let fields = input_fields(&[("input_id", json!("user-1")), ("timestamp", json!("2026-01-02T00:00:00Z"))]);
-  let first =
+  let mut first =
     harness.dispatcher.admit_input(&root.id, event_types::USER, "hello", "user", fields.clone()).await.unwrap();
+  first.remove(event_types::EVENT_INDEX);
   let replay = harness.dispatcher.admit_input(&root.id, event_types::USER, "changed", "user", fields).await.unwrap();
   assert_eq!(first, replay);
   assert_eq!(

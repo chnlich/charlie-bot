@@ -267,6 +267,7 @@ mod tests {
       "prompts/cron/memory_curator/memory_reviewer.md",
       "prompts/cron/proactive_agent/prompt.md",
       "prompts/cron/host_auth_login_check.md",
+      "prompts/cron/taste_extract/prompt.md",
     ] {
       let path = repo.path().join(prompt);
       fs::create_dir_all(path.parent().expect("the prompt directory"))
@@ -386,7 +387,10 @@ mod tests {
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
       [
         ("memory-curator", "created"),
-        ("storage-cool", "created"),
+        ("usage-ledger", "created"),
+        ("run_log_compaction", "created"),
+        ("taste-extract", "created"),
+        ("disk-cleanup", "created"),
         ("host-auth-login-check", home_init::SEED_SKIPPED),
       ]
     );
@@ -406,13 +410,6 @@ mod tests {
     );
     assert_eq!(curator_value["steps"][0]["backend"], "claude-opus");
     assert_eq!(curator_value["steps"][1]["backend"], "claude-fable");
-    for name in ["memory-curator", "storage-cool"] {
-      let path = loader::cron_path(&cfg, name);
-      let body = fs::read_to_string(&path).expect("the seeded host file");
-      let value: Value = serde_yaml::from_str(&body).expect("the seeded host file is YAML");
-      assert!(value.get("project").is_none(), "the seeded {name} carries no project: {body}");
-      assert!(value.get("backend").is_none(), "the seeded {name} carries no task backend: {body}");
-    }
 
     let report =
       seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), false).expect("the second seed");
@@ -420,7 +417,10 @@ mod tests {
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
       [
         ("memory-curator", "exists"),
-        ("storage-cool", "exists"),
+        ("usage-ledger", "exists"),
+        ("run_log_compaction", "exists"),
+        ("taste-extract", "exists"),
+        ("disk-cleanup", "exists"),
         ("host-auth-login-check", home_init::SEED_SKIPPED),
       ]
     );
@@ -478,10 +478,13 @@ mod tests {
         report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
         [
           ("memory-curator", home_init::SEED_SKIPPED),
-          ("storage-cool", home_init::SEED_CREATED),
+          ("usage-ledger", home_init::SEED_CREATED),
+          ("run_log_compaction", home_init::SEED_CREATED),
+          ("taste-extract", home_init::SEED_CREATED),
+          ("disk-cleanup", home_init::SEED_CREATED),
           ("host-auth-login-check", home_init::SEED_SKIPPED),
         ],
-        "the entry naming {missing} is skipped; the other entries are seeded"
+        "the entry naming {missing} is skipped; no other default seeds"
       );
       assert!(
         !loader::cron_path(&cfg, "memory-curator").exists(),
@@ -542,7 +545,10 @@ mod tests {
         report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
         [
           ("memory-curator", home_init::SEED_CREATED),
-          ("storage-cool", home_init::SEED_EXISTS),
+          ("usage-ledger", home_init::SEED_EXISTS),
+          ("run_log_compaction", home_init::SEED_EXISTS),
+          ("taste-extract", home_init::SEED_EXISTS),
+          ("disk-cleanup", home_init::SEED_EXISTS),
           ("host-auth-login-check", home_init::SEED_SKIPPED),
         ],
         "a later start seeds the skipped entry once {missing} is configured"
@@ -564,7 +570,10 @@ mod tests {
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
       [
         ("memory-curator", "would-create"),
-        ("storage-cool", "would-create"),
+        ("usage-ledger", "would-create"),
+        ("run_log_compaction", "would-create"),
+        ("taste-extract", "would-create"),
+        ("disk-cleanup", "would-create"),
         ("host-auth-login-check", home_init::SEED_SKIPPED),
       ]
     );

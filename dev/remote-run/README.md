@@ -7,10 +7,10 @@ the original directory. Before a command that needs room starts, the first liste
 least recently used build directories until `remote_run.min_free_gib` is free; a host that stays short hands the run to the
 next listed host (see "Build hosts").
 
-One dev entry still starts a server on the caller host; `AGENTS.md` "Live Verification" covers it, and
-moving it to this route is a separate task. `dev/release-lab/run.sh` serves its stand-in server from a tmux
-pane there. `dev/readme-screenshots/capture.sh` starts its trial server only inside this runner's execution
-environment or on a CLI-less build host: the script refuses a direct run on a host with the charliebot CLI.
+The release lab's caller entry is `dev/release-lab/remote.sh`: it sends its whole measurement here, pinned to one
+listed build host, so the lab starts no server on the caller host. `dev/readme-screenshots/capture.sh` starts its trial
+server only inside this runner's execution environment or on a CLI-less build host: the script refuses a direct run on
+a host with the charliebot CLI.
 
 ## Invoke
 
@@ -342,8 +342,13 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    - the environment: the runner's cargo, uv, and node first, then `~/.local/go/bin`,
      `~/.pixi/bin`, and `~/.local/bin`.
 7. The command: cargo and cargo-capable uv commands take one of four build slots, get sccache and
-   `CARGO_BUILD_JOBS=4`, and log their slot wait to `slot-waits.log`; every command runs under
-   `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint.
+   `CARGO_BUILD_JOBS=4` (each run has its own sccache server, see "The sccache servers"), and log their slot wait to
+   `slot-waits.log`; every command runs under
+   `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint, inside a
+   Landlock signal scope (ABI 6) that lets it signal only processes it started, with writes unrestricted;
+   a kernel below ABI 6 runs the command unscoped and the runner prints one line that says the scope is off.
+   Inside the scope `sudo` stops working, and `kill -0` and reads of `/proc/<pid>/exe`, `cwd` and `environ`
+   fail for processes outside it; processes the command starts are unaffected.
 8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's
    status follows the Exit codes table. A login link that stops it exits 86 and names the command's finished status;
    the command's changes stay on the build host.
@@ -356,6 +361,16 @@ Stopping sends SIGTERM, then SIGKILL two seconds later; any process still alive 
 is named in the error output. Its pre-sync check and sweep both keep a tree whose activity lock or any process cwd,
 executable, open fd or command line uses it. Neither stops a process. Its TMPDIR directories under `/dev/shm`
 carry the owning process id and start time, and a later run reclaims the ones no process holds.
+
+## The sccache servers
+
+Each run's sccache server listens on a socket in the run's `TMPDIR` (`SCCACHE_SERVER_UDS`), so no run reaches another
+run's server, and the server ends with its run. All servers use one cache directory. In sccache 0.18.0
+(`src/lru_disk_cache/mod.rs`) each server keeps its own index of that directory, built at its first lookup: it does not
+see an entry another server writes afterwards and compiles that unit again. Writes are atomic renames, and a lookup
+that fails, such as for an entry another server evicted, counts as a miss. The size limit applies to each server's
+index, so the directory can exceed it by what concurrent servers wrote until a later server's scan evicts down to it.
+A server's scan also removes unfinished temp files, which can cost another server one cache write.
 
 ## Benches
 

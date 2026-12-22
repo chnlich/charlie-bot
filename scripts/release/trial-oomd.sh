@@ -10,14 +10,14 @@
 # oomd_fetch_cgroup_oom_preference): the scope and user@<uid>.service share their owner, so the attribute is read.
 readonly SERVE_OOM_PREFERENCE=avoid
 readonly OOMD_AVOID_XATTR=user.oomd_avoid
-# When the memory pressure of user@<uid>.service passes its limit (50 % on host3), systemd-oomd picks one of our own
+# When the memory pressure of user@<uid>.service passes its configured limit, systemd-oomd picks one of our own
 # cgroups instead of the serve scope. These are the candidates, named by unit pattern as `systemctl --user list-units`
-# shows them on host3:
+# shows them:
 #   charliebot-round-*        a round's cgroup directory under user@<uid>.service, which list-units does not show
 #   improve-<direction>.scope a round's scope, which runs the round's agent and browser check (ux's is improve-ux)
 #   charliebot-sess-*         an agent's session cgroup directory under charliebot.slice/charliebot-agents.slice
 #   charliebot-fg-*.service   a foreground call's guard unit
-#   release-lab-*.scope       the release lab's scope, which runs its flow and stand-in server (dev/release-lab/run.sh)
+#   release-lab-*.scope       the release lab's scope, which runs its flow, readers and stand-in live processes
 
 # OOMD_PROBE_COMMAND runs inside a probe scope as `bash -c`, with the helper CLI, the cgroup root and the attribute name
 # as its arguments. It finds the scope's own cgroup in /proc/self/cgroup, reads the attribute there

@@ -87,7 +87,8 @@ pub fn read(
   let rule = cold_read_shorthand::text_rule(host, now).map_err(anyhow_exit)?;
   let vocabulary =
     reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui).map_err(anyhow_exit)?;
-  let probe_prompt = cold_read::text_probe_input(now, &vocabulary, &rule, &questions);
+  let probe_prompt =
+    cold_read::text_probe_input(now, &vocabulary, &rule, &questions).map_err(anyhow_exit)?;
   read_probe(&probe_prompt, &system_prompt, run)
 }
 

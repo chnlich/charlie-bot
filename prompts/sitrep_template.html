@@ -45,7 +45,6 @@ figcaption{font-size:13px;color:#3d4753;margin-top:8px;line-height:1.5}
 .track .arr{text-align:center;color:#8c96a3;font-size:18px}
 .chip{display:block;font-size:14px;line-height:1.45;border:1px solid #d9dfe6;border-radius:8px;padding:6px 10px;background:#fbfcfe;color:#1b2430}
 .chip small{display:inline;font-size:13px;color:#5b6774;font-weight:650;margin-right:6px}
-figure.chart .inf{font-size:13px}
 figure.chart a.dl,figure.chart span.dl-local{font-size:13px}
 svg.wide,svg.narrow{display:block;width:100%;height:auto}
 svg.narrow{display:none}
@@ -55,8 +54,6 @@ svg.narrow{display:none}
 .chip.ok{border-color:#b7dcc2;background:#eef8f1;color:#17602d}
 .chip.stop{border-color:#f0c4c8;background:#fdf1f2;color:#9b1c25}
 .chip.warn{border-color:#ead9a6;background:#fbf8ef;color:#7a5600}
-.inf{display:inline-block;font-size:11.5px;font-weight:700;letter-spacing:.3px;color:#6a3fc0;background:#f1ecfb;border:1px solid #d7c9f2;border-radius:4px;padding:0 5px;margin:0 2px;vertical-align:1px}
-.check{display:block;margin:3px 0 0;font-size:14px;color:#3d4753}
 .note{background:#fbf8ef;border-left:4px solid #e08a2e;padding:10px 14px;margin:14px 0;font-size:14px;border-radius:0 8px 8px 0}
 .note ul{margin:6px 0 0;padding-left:20px}
 .note li{margin:4px 0}
@@ -70,6 +67,12 @@ table.t td p{margin:0 0 4px}
 table.t td p:last-child{margin-bottom:0}
 a.dl{display:inline-block;max-width:100%;font-size:12.5px;background:#eef4fb;border:1px solid #c9ddf3;border-radius:6px;padding:2px 8px;text-decoration:none;font-weight:600;color:#1163c0;margin:2px 6px 2px 0;white-space:nowrap}
 span.dl-local{display:inline-block;max-width:100%;font-size:12.5px;background:#f4f6f9;border:1px solid #d9dfe6;border-radius:6px;padding:2px 8px;font-weight:600;color:#3d4753;margin:2px 6px 2px 0;overflow-wrap:anywhere}
+.lb{display:inline-block;font-size:12px;font-weight:650;border-radius:5px;padding:0 6px;margin:0 2px 0 4px;vertical-align:1px;line-height:1.6;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
+.lb.fact{background:#eef8f1;border:1px solid #b7dcc2;color:#17602d}
+a.lb.fact:hover{text-decoration:underline}
+.lb.inf{background:#f1ecfb;border:1px solid #d7c9f2;color:#5a32a8}
+.lb.guess{background:#fbf8ef;border:1px solid #ead9a6;color:#7a5600}
+.lb.unk{background:#f4f6f9;border:1px solid #c3ccd6;color:#3d4753}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f1f4f8;border:1px solid #e1e6ee;border-radius:4px;padding:0 4px;word-break:break-all}
 .src{font-size:13.5px;color:#3d4753;margin:12px 0 0}
 details{margin:12px 0 0;border:1px solid #d9dfe6;border-radius:10px;background:#fbfcfe;padding:0 16px}
@@ -115,19 +118,33 @@ footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
 </head>
 <body>
 <!--
-USAGE - reuse this file's head and style verbatim; the body is an example of a sitrep page to adapt.
+USAGE - read on from <body> for the grammar and a filled example. Write the page's body content
+(header.hero, main and footer) as a fragment and build the page with `charliebot artifact wrap
+<fragment> --genre sitrep --output <path>`; wrap supplies this file's head and style. The genre
+and file name follow Artifact Genres (prompts/manager_workflows.md).
 
-GRAMMAR — sitrep page contract:
-- Open with a plain conclusion: the title and first figure alone tell what changed; text before the figure has no commit, file name or test count.
-- one-topic-one-place: each topic is told fully in one place; anywhere else, at most one referencing sentence.
-- The first figure is a drawing, not prose boxes; keep decisions and blind spots in the body, and fold commits, files, test counts and logs.
-- State verified facts in prose anchored to inline links or local-source markers; pair each inference with a deciding check or evidence anchor.
-- Omit empty sections; a change too small to draw needs no sitrep page unless a rule requires it; the 2000 px height is a prune signal, keeping typography and spacing.
+GRAMMAR — the sitrep page contract: the title and first figure alone tell what changed, so the
+reader sees the change before any detail.
+- Open with a plain conclusion: text before the figure has no commit, file name or test count.
+- one-topic-one-place: each topic is told fully in one place; anywhere else, at most one
+  referencing sentence.
+- The first figure is a drawing, not prose boxes; decisions and blind spots stay in the body, and
+  commits, files, test counts and logs fold.
+- Omit empty sections; a change too small to draw needs no sitrep page unless a rule requires
+  one.
+
+Labels follow the file-server skill's HTML Artifacts rule (skills/file-server/SKILL.md). A
+Chinese page writes 事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Headings, the
+requester's quoted words, a fork's question, options, recommendation and resolved answer, and
+the page foot carry no label. A block that states no claim, such as the restatement of the
+request or a planned step, carries `data-nolabel`. An open decision on the page follows the fork
+grammar of prompts/plan_template.html. Page height and folding follow the same skill's Page
+Opening, Height and Folding.
 -->
 <header class="hero">
   <p class="kicker">Sitrep - example</p>
   <h1>The batched loader reads each full day in one contiguous block</h1>
-  <p class="sub">The change is merged on the main branch and builds a full day much faster; two decisions wait on you, listed in section 3.</p>
+  <p class="sub">The change is merged on the main branch and builds a full day much faster.<a class="lb fact" href="https://example.com/pull/88">Fact · pull request 88</a> Two decisions wait on you, listed in section 3.<span class="lb fact dl-local">Fact · section 3 below</span></p>
 </header>
 
 <main>
@@ -185,7 +202,7 @@ GRAMMAR — sitrep page contract:
         <text x="167" y="440" font-size="14" font-weight="650" text-anchor="middle">Day is ready after one read</text>
       </g>
     </svg>
-    <figcaption>Blue marks the changed step; the dashed red box is what the last report did. <a class="dl" href="https://example.com/pull/88">Pull request 88</a></figcaption>
+    <figcaption>Blue marks the changed step; the dashed red box is what the last report did.<a class="lb fact" href="https://example.com/pull/88">Fact · pull request 88</a></figcaption>
   </figure>
 </section>
 
@@ -213,7 +230,7 @@ GRAMMAR — sitrep page contract:
         <rect x="0" y="102" width="10" height="20" rx="4" fill="#1163c0"/>
       </g>
     </svg>
-    <figcaption>Measured on the main host. <span class="dl-local">run summaries, read-only</span></figcaption>
+    <figcaption>Full-day build time measured on the main host.<span class="lb fact dl-local">Fact · run summaries, read-only</span></figcaption>
   </figure>
 </section>
 
@@ -222,11 +239,11 @@ GRAMMAR — sitrep page contract:
   <div class="answers">
     <div class="answer">
       <p class="q">What holds</p>
-      <p class="a">The accuracy metric is unchanged on the main host.</p>
+      <p class="a">The accuracy metric is unchanged on the main host.<span class="lb fact dl-local">Fact · run summaries, read-only</span></p>
     </div>
     <div class="answer">
       <p class="q">What you decide</p>
-      <p class="a">Two items, in the table below, each with its deadline.</p>
+      <p class="a">Two items, in the table below, each with its deadline.<span class="lb fact dl-local">Fact · the table below</span></p>
     </div>
   </div>
 
@@ -237,31 +254,30 @@ GRAMMAR — sitrep page contract:
       <tr>
         <td data-h="Item and impact"><p><b>Speedup on other hardware.</b> The main-host result does not show it.</p></td>
         <td data-h="What you need to do">Decide by the end of this week.</td>
-        <td data-h="Source"><a class="dl" href="https://example.com/tickets/1204">Ticket 1204</a></td>
+        <td data-h="Source"><a class="lb fact" href="https://example.com/tickets/1204">Fact · ticket 1204</a></td>
       </tr>
       <tr>
         <td data-h="Item and impact"><p><b>Run 4471 stopped.</b> Its record is in section 4.</p></td>
         <td data-h="What you need to do">Decide before the next run starts.</td>
-        <td data-h="Source"><a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></td>
+        <td data-h="Source"><a class="lb fact" href="https://example.com/runs/4471">Fact · run 4471 log</a></td>
       </tr>
     </tbody>
   </table>
   </div>
 
   <div class="bottom">
-    <b>No action needed now:</b> the chunk-size experiment needs no decision from you.
+    <b>No action needed now:</b> the chunk-size experiment needs no decision from you.<span class="lb inf">Inference · basis: the experiment record lists no decision point</span>
   </div>
 
   <ul>
-    <li><span class="inf">Inference</span> The speedup comes from fewer disk seeks. Confidence: moderate.
-      <span class="check">Deciding check: rerun one day with the old loader and compare it with the chart in section 2.</span></li>
+    <li>The speedup comes from fewer disk seeks.<span class="lb inf">Inference · basis: fewer reads for the same work; confidence: moderate; deciding check: rerun one day with the old loader and compare it with the chart in section 2</span></li>
   </ul>
 
   <div class="note">
-    <b>Blind spots</b>
+    <h3>Blind spots</h3>
     <ul>
-      <li>The second host's scheduler log is not readable from this account, so the second host has no measurement.</li>
-      <li>The team channel was read for the window only; direct messages were not read.</li>
+      <li>The second host's scheduler log is not readable from this account, so the second host has no measurement.<span class="lb fact dl-local">Fact · second host scheduler log, read-only</span></li>
+      <li>The team channel was read for the window only, and direct messages were not read.<span class="lb fact dl-local">Fact · team channel, window only</span></li>
     </ul>
   </div>
 </section>
@@ -271,25 +287,25 @@ GRAMMAR — sitrep page contract:
   <details>
     <summary>Changes: window, commits, files and the default</summary>
     <ul>
-      <li class="it">Window 2026-12-01 to 2026-12-08, UTC. Read-only: repository, cluster logs and the team channel; no messages sent.</li>
-      <li class="it">Commits: <code>3f9e2ab</code> adds the contiguous read; <code>7c10d4e</code> makes it the default.</li>
-      <li class="it">Files: <code>loader/batched.py</code> and <code>config/loader.yaml</code>.</li>
-      <li class="it">Default: <code>USE_BATCHED_LOADER</code> is 1. Set it to 0 to return to the row reader.</li>
+      <li class="it">The window 2026-12-01 to 2026-12-08 UTC was read read-only from the repository, cluster logs and the team channel, and no message was sent.<span class="lb fact dl-local">Fact · window record, read-only</span></li>
+      <li class="it">Commits: <code>3f9e2ab</code> adds the contiguous read; <code>7c10d4e</code> makes it the default.<span class="lb fact dl-local">Fact · commit record</span></li>
+      <li class="it">Files: <code>loader/batched.py</code> and <code>config/loader.yaml</code>.<span class="lb fact dl-local">Fact · commit record</span></li>
+      <li class="it">Default: <code>USE_BATCHED_LOADER</code> is 1, and setting it to 0 returns to the row reader.<span class="lb fact dl-local">Fact · default in config/loader.yaml</span></li>
     </ul>
   </details>
   <details>
     <summary>Checks: test counts</summary>
     <ul>
-      <li class="it">Unit tests: 41 of 41 pass.</li>
-      <li class="it">Integration checks: 6 of 6 pass.</li>
+      <li class="it">Unit tests: 41 of 41 pass.<span class="lb fact dl-local">Fact · test run, read-only</span></li>
+      <li class="it">Integration checks: 6 of 6 pass.<span class="lb fact dl-local">Fact · test run, read-only</span></li>
     </ul>
   </details>
   <details>
     <summary>Raw run record for the window</summary>
     <ol>
-      <li class="it"><b>Run 4466</b> Old loader, full day. <span class="st">Status: complete.</span> <span class="dl-local">run 4466 log, read-only</span></li>
-      <li class="it"><b>Run 4468</b> Batched loader, first trial, main host. <span class="st">Status: complete.</span> <span class="dl-local">run 4468 log, read-only</span></li>
-      <li class="it"><b>Run 4471</b> Batched loader, main host, scratch disk full at step 3120. <span class="st">Status: failed.</span> <a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></li>
+      <li class="it"><b>Run 4466</b> ran the old loader on a full day and completed.<span class="lb fact dl-local">Fact · run 4466 log, read-only</span></li>
+      <li class="it"><b>Run 4468</b> ran the batched loader's first trial on the main host and completed.<span class="lb fact dl-local">Fact · run 4468 log, read-only</span></li>
+      <li class="it"><b>Run 4471</b> ran the batched loader on the main host and failed when the scratch disk filled at step 3120.<a class="lb fact" href="https://example.com/runs/4471">Fact · run 4471 log</a></li>
     </ol>
   </details>
 </section>

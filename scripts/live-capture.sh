@@ -40,7 +40,7 @@ REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
 . "$SCRIPT_DIR/home-paths.sh"
 HOME_DIR="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
-LOG_DIR="${CHARLIEBOT_LOG_DIR:-/tmp/charliebot-logs}"
+LOG_DIR="${CHARLIEBOT_LOG_DIR:-$CHARLIEBOT_SERVER_LOG_HOME}"
 
 # The record a stage whose run has ended leaves in STAGE_DIR: the command that a live run runs to judge its captures.
 PENDING_FILE=pending-judge.txt

@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::listener::policy::is_new_message_subtype;
+use crate::summon::{self, SLACK_NAMESPACE};
 use crate::thread_base::{
-  LinkAudience, OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError,
+  DmSummon, LinkAudience, OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError,
 };
 use crate::thread_entry::ThreadMessage;
 use anyhow::{Context, Result};
@@ -27,6 +28,11 @@ use crate::platforms::slack::thread_contract::SLACK;
 
 /// The reaction that marks a summon as acknowledged.
 pub(crate) const ACCEPTANCE_REACTION: &str = "eyes";
+
+/// The deterministic session id for a Slack thread.
+pub fn summon_session_id(team_id: &str, channel_id: &str, thread_ts: &str) -> String {
+  summon::summon_session_id(SLACK_NAMESPACE, &SLACK, &[team_id, channel_id, thread_ts])
+}
 
 /// The Slack implementation of the shared thread adapter.
 pub(crate) struct SlackThreadAdapter {
@@ -336,6 +342,25 @@ impl ThreadAdapter for SlackThreadAdapter {
         origin: json!({"team_id": team_id, "channel_id": channel, (STORED_THREAD_TS): root_id}),
         root_id,
       }))
+    })
+  }
+
+  fn dm_summon<'a>(
+    &'a self,
+    origin: &'a Value,
+    message_id: &'a str,
+  ) -> BoxFuture<'a, Result<DmSummon, ThreadReplyError>> {
+    Box::pin(async move {
+      let channel = object_text(origin, "channel_id");
+      let thread_ts = object_text(origin, STORED_THREAD_TS);
+      Ok(DmSummon {
+        session_id: summon_session_id(object_text(origin, "team_id"), channel, thread_ts),
+        block: json!({
+          "channel_id": channel,
+          (STORED_THREAD_TS): thread_ts,
+          (SLACK.mention_key): message_id,
+        }),
+      })
     })
   }
 

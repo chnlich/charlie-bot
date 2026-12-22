@@ -57,6 +57,10 @@ impl DmFixture for SlackDm {
     format!("T_TEST-D_TEST-{root}")
   }
 
+  fn origin_of(&self, root: &str) -> Value {
+    json!({"team_id": "T_TEST", "channel_id": "D_TEST", "thread_ts": root})
+  }
+
   fn posted(&self) -> Vec<Posted> {
     let thread = self.api.thread();
     self
@@ -101,6 +105,11 @@ impl DmFixture for SlackDm {
       json!({"type": "message", "channel": channel, "user": user, "ts": id, "text": text});
     if let Some(root) = root {
       event["thread_ts"] = json!(root);
+    }
+    let mut thread = self.api.thread();
+    if !thread.iter().any(|message| message["ts"] == event["ts"]) {
+      thread.push(event.clone());
+      self.api.set_thread_messages(thread);
     }
     handle_message(&event, Some("T_TEST"), &self.home.handles, Arc::clone(&self.api.client))
       .await

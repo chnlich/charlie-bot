@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::channel_harness::ChannelHome;
 use crate::config::configured_mode;
-use crate::listener::operator_dm::UNRECEIVED_ANSWER;
+use crate::listener::operator_dm_unreceived::{FAILED, TAKEN, UNANSWERING, instruction};
 use crate::listener::{arrival, backfill};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry;
@@ -41,6 +41,8 @@ pub(crate) trait DmFixture: Sized {
   /// Another person's direct-message channel with the bot.
   fn other_dm_channel(&self) -> String;
   fn listener_key(&self, root: &str) -> String;
+  /// The stored origin of the DM thread `root` starts.
+  fn origin_of(&self, root: &str) -> Value;
   fn posted(&self) -> Vec<Posted>;
   /// A message id newer than every post the fake has made, distinct per `offset`.
   fn message_id(&self, offset: u32) -> String;
@@ -249,7 +251,7 @@ pub(crate) async fn the_catch_up_reopens_an_archived_session<F: DmFixture>() {
   assert_reopened(&fixture, mode, "while you were away").await;
 }
 
-pub(crate) async fn an_operator_message_with_no_place_gets_one_fixed_answer<F: DmFixture>() {
+pub(crate) async fn an_operator_message_that_answers_nothing_gets_one_line<F: DmFixture>() {
   let fixture = F::start().await;
   let channel = fixture.dm_channel();
   let id = fixture.message_id(1);
@@ -259,13 +261,128 @@ pub(crate) async fn an_operator_message_with_no_place_gets_one_fixed_answer<F: D
 
   let posted = fixture.posted();
   assert_eq!(posted.len(), 1, "a redelivery gets no second answer");
-  assert_eq!(posted[0].text, UNRECEIVED_ANSWER);
+  assert_eq!(posted[0].text, UNANSWERING.text(false));
   assert_eq!(posted[0].root.as_deref(), Some(id.as_str()));
 
   let other = fixture.other_dm_channel();
   let id = fixture.message_id(2);
   assert_eq!(fixture.deliver(&other, Sender::Person, &id, "hello", None).await, None);
   assert_eq!(fixture.posted().len(), 1, "another person's direct message gets no answer");
+}
+
+/// A home whose DM holds `text` as a bot message no session listens to, and that message's id.
+async fn unlistened<F: DmFixture>(text: &str) -> (F, String) {
+  let fixture = F::start().await;
+  let dm = fixture
+    .adapter()
+    .open_operator_dm(text, "report#1", "s-gone")
+    .await
+    .expect("the DM opens")
+    .expect("the platform has an operator DM");
+  (fixture, dm.root_id)
+}
+
+/// The operator's answer to `root`, delivered as message `id`; returns the session that took it.
+async fn answer<F: DmFixture>(fixture: &F, root: &str, id: &str, text: &str) -> Option<String> {
+  fixture.deliver(&fixture.dm_channel(), Sender::Operator, id, text, Some(root)).await
+}
+
+/// The texts of the lines posted after the unlistened message.
+fn lines<F: DmFixture>(fixture: &F) -> Vec<String> {
+  fixture.posted().into_iter().skip(1).map(|post| post.text).collect()
+}
+
+pub(crate) async fn an_answer_to_an_unlistened_post_starts_one_session<F: DmFixture>() {
+  let (fixture, root) = unlistened::<F>("部署完成了，可以合并吗？").await;
+
+  let first = fixture.message_id(1);
+
+  let session = answer(&fixture, &root, &first, "可以合并").await;
+  assert!(session.is_some(), "a session starts: {:?}", lines(&fixture));
+  let session = session.unwrap();
+
+  let file = fixture
+    .home()
+    .listener(fixture.platform(), &fixture.listener_key(&root))
+    .expect("the new session listens to the thread");
+  assert_eq!(file.session_id, session);
+  let input = fixture
+    .home()
+    .events(&session)
+    .into_iter()
+    .find(|event| event["type"] == "agent_message")
+    .expect("the answer is an input");
+  let content = input["content"].as_str().expect("the input has content");
+  assert!(content.contains("部署完成了，可以合并吗？"), "{content}");
+  assert!(content.contains(&instruction(Some("s-gone"))), "{content}");
+  assert_eq!(input[fixture.platform().name]["sender_role"], "operator");
+  assert_eq!(lines(&fixture), [TAKEN.text(true)]);
+
+  let inputs_of = || {
+    let events = fixture.home().events(&session);
+    events.into_iter().filter(|event| event["type"] == "agent_message").collect::<Vec<_>>()
+  };
+  let stored = inputs_of().len();
+  answer(&fixture, &root, &first, "可以合并").await;
+  assert_eq!(inputs_of().len(), stored, "a redelivery stores no input");
+  assert_eq!(
+    answer(&fixture, &root, &fixture.message_id(2), "顺便打个标签").await,
+    Some(session.clone())
+  );
+  assert!(fixture.home().stored(&session).contains("顺便打个标签"));
+  assert_eq!(lines(&fixture), [TAKEN.text(true)]);
+
+  // The new session's turn receives its inputs, as a round claims them, and its reply goes to the thread.
+  let inputs: Vec<String> =
+    inputs_of().iter().map(|event| event["id"].as_str().unwrap().to_string()).collect();
+  let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
+  let started_at = charliebot_store::metadata::UtcDateTime::now().to_str();
+  fixture.home().launch_run(&session, "run-1", &inputs, &started_at);
+  send(&fixture, &session, "好的", "reply", None).await.expect("the new session replies");
+  let bare = |id: &str| fixture.platform().id_key.bare(id).to_string();
+  let posted = fixture.posted().pop().expect("the reply posted");
+  assert_eq!(posted.channel, fixture.dm_channel());
+  // A Discord reply names the message it answers, which is in the thread.
+  if fixture.platform().name != "discord" {
+    assert_eq!(posted.root.as_deref().map(bare), Some(bare(&root)));
+  }
+}
+
+pub(crate) async fn an_answer_in_an_english_thread_gets_an_english_line<F: DmFixture>() {
+  let (fixture, root) = unlistened::<F>("Disk is 90% full.").await;
+
+  answer(&fixture, &root, &fixture.message_id(1), "clean it up").await.expect("a session starts");
+
+  assert_eq!(lines(&fixture), [TAKEN.text(false)]);
+}
+
+pub(crate) async fn a_failed_start_says_so_once<F: DmFixture>() {
+  let (fixture, root) = unlistened::<F>("Disk is 90% full.").await;
+  // A plain file where the new session's directory goes makes its creation fail.
+  let channel = fixture.dm_channel();
+  let origin = fixture.origin_of(&root);
+  let summon = fixture.adapter().dm_summon(&origin, &root).await.expect("the platform names it");
+  let sessions = fixture.home().features.config.get().unwrap().sessions_dir();
+  std::fs::write(sessions.join(&summon.session_id), "").unwrap();
+  let id = fixture.message_id(1);
+
+  for _ in 0..2 {
+    let landed = fixture.deliver(&channel, Sender::Operator, &id, "clean it up", Some(&root)).await;
+    assert_eq!(landed, None);
+  }
+
+  assert_eq!(lines(&fixture), [FAILED.text(false)]);
+}
+
+pub(crate) async fn another_persons_answer_starts_nothing<F: DmFixture>() {
+  let (fixture, root) = unlistened::<F>("Disk is 90% full.").await;
+  let id = fixture.message_id(1);
+
+  let landed =
+    fixture.deliver(&fixture.dm_channel(), Sender::Person, &id, "mine", Some(&root)).await;
+
+  assert_eq!(landed, None);
+  assert!(lines(&fixture).is_empty());
 }
 
 pub(crate) async fn a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothing<F: DmFixture>() {
@@ -340,7 +457,11 @@ macro_rules! operator_dm_scenarios {
       an_operator_answer_is_delivered_with_the_operators_role,
       a_live_answer_reopens_an_archived_session,
       the_catch_up_reopens_an_archived_session,
-      an_operator_message_with_no_place_gets_one_fixed_answer,
+      an_operator_message_that_answers_nothing_gets_one_line,
+      an_answer_to_an_unlistened_post_starts_one_session,
+      an_answer_in_an_english_thread_gets_an_english_line,
+      a_failed_start_says_so_once,
+      another_persons_answer_starts_nothing,
       a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothing,
       an_agent_starts_a_dm_only_for_its_own_session,
       a_named_thread_with_no_place_is_refused_and_opens_nothing,

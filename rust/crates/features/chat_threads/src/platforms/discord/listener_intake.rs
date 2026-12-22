@@ -15,6 +15,7 @@ use crate::listener::catch_up;
 use crate::listener::clock;
 use crate::listener::mention;
 use crate::listener::operator_dm as dm_flow;
+use crate::listener::operator_dm_unreceived::answer_unreceived;
 use crate::listener::place::split_key;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
@@ -136,7 +137,7 @@ pub async fn accept_gateway_message(
 }
 
 /// Takes one of the operator's messages in the operator DM: it lands in the session whose place its chain is,
-/// reopening an archived one, and otherwise gets the shared no-receiver answer. None when the message is from another
+/// reopening an archived one, and otherwise takes the shared no-receiver path. None when the message is from another
 /// direct-message channel; else the session that took it.
 pub(crate) async fn accept_dm(
   adapter: &Arc<dyn ThreadAdapter>,
@@ -163,7 +164,7 @@ pub(crate) async fn accept_dm(
     .context("resolve the place of a Discord direct message")?;
   let origin = operator_dm::origin(channel, &root);
   let Some(target) = arrival::resolve(features, &DISCORD, &origin)? else {
-    return Ok(Some(dm_flow::answer_unreceived(adapter, handles, &origin, &thread).await?));
+    return Ok(Some(answer_unreceived(adapter, handles, &origin, &thread).await?));
   };
   if dm_flow::takes_reopen(adapter, features, &target, &origin, &thread).await? {
     return Ok(Some(dm_flow::land_reopened(adapter, handles, &target, &origin, &thread).await?));

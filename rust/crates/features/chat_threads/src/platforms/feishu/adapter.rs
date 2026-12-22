@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use crate::listener::own_post;
 use crate::listener::sender_role::{BOT_NAME, SenderRole};
 use crate::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
-use crate::thread_base::OperatorDm;
+use crate::thread_base::{DmSummon, OperatorDm};
 use crate::thread_entry::{
   self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
 };
@@ -608,6 +608,26 @@ impl ThreadAdapter for FeishuThreadAdapter {
     })
   }
 
+  fn dm_summon<'a>(
+    &'a self,
+    origin: &'a Value,
+    message_id: &'a str,
+  ) -> BoxFuture<'a, Result<DmSummon, ThreadReplyError>> {
+    Box::pin(async move {
+      let origin = origin_of(origin).map_err(ThreadReplyError::failure)?;
+      let mut block = json!({
+        (CHAT_ID): origin.chat_id,
+        (ROOT_ID): origin.root_id,
+        (MENTION_ID): message_id,
+      });
+      if let Some(name) = self.bot_name().await? {
+        block[BOT_NAME] = json!(name);
+      }
+      let session_id = summon_session_id(&origin.tenant_key, &origin.chat_id, &origin.root_id);
+      Ok(DmSummon { session_id, block })
+    })
+  }
+
   fn is_operator_dm<'a>(
     &'a self,
     address: &'a Value,
@@ -702,6 +722,10 @@ impl Bot {
       return Ok(());
     };
     let origin = origin_of(value)?;
+    // A direct-message chain has no topic: its replies are plain replies.
+    if operator_dm::is_dm_chat_id(&origin.chat_id) {
+      return Ok(());
+    }
     if origin.thread_id.is_some() || reply_thread.is_some_and(|thread| origin.root_id != thread) {
       return Ok(());
     }

@@ -6,7 +6,6 @@ use std::time::Duration;
 use crate::listener::arrival::SENDER_USER_ID;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
-use crate::summon::{self, SLACK_NAMESPACE};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadReplyError};
 use anyhow::{Context, Result, bail};
 use charliebot_compat::ws_client::{self, Message, Receiver, Sender, Settings};
@@ -21,14 +20,10 @@ use crate::platforms::slack::metadata::STORED_THREAD_TS;
 pub use crate::platforms::slack::slack_client::SlackClient;
 use crate::platforms::slack::slack_client::{CHANNEL, TEXT, THREAD_TS, USER};
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
+pub use crate::platforms::slack::thread_adapter::summon_session_id;
 use crate::platforms::slack::thread_contract::SLACK;
 
 const APP_MENTION_CHECK: &str = "app_mention handler";
-
-/// The deterministic session id for a Slack thread.
-pub fn summon_session_id(team_id: &str, channel_id: &str, thread_ts: &str) -> String {
-  summon::summon_session_id(SLACK_NAMESPACE, &SLACK, &[team_id, channel_id, thread_ts])
-}
 
 /// The acceptance of one `app_mention`. A mention in a place that a session listens to lands in that session
 /// (`listener_intake::handle_mention`). Any other mention is a summon from a human: the operator's opens or reuses the

@@ -3502,6 +3502,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The Chinese month unit that a gloss's UTC date joins its month and day with, in text a user reads.",
   },
   UiTextExemption {
+    file: "rust/crates/features/chat_threads/src/listener/operator_dm_unreceived.rs",
+    reason: "The lines the operator reads in a chat thread, Chinese when the thread is Chinese.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/chat_threads/src/platforms/slack/thread_contract.rs",
     reason: "The Slack thread contract a model reads on each turn; its Chinese text is the instruction.",
   },

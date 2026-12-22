@@ -7,8 +7,8 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::channel_harness::ChannelHome;
-use crate::listener::operator_dm::UNRECEIVED_ANSWER;
 use crate::listener::operator_dm_scenarios::{DmFixture, Posted, Sender, operator_dm_scenarios};
+use crate::listener::operator_dm_unreceived::UNANSWERING;
 use crate::platforms::discord::discord_listener::{Bot, handle_message_create, listener_adapter};
 use crate::platforms::discord::test_support::{
   ALLOWED_USER, Home, OPERATOR_DM_CHANNEL, OTHER_USER, TEST_TOKEN, recent_snowflake,
@@ -99,6 +99,10 @@ impl DmFixture for DiscordDm {
 
   fn listener_key(&self, root: &str) -> String {
     format!("dm-{OPERATOR_DM_CHANNEL}-{root}")
+  }
+
+  fn origin_of(&self, root: &str) -> Value {
+    crate::platforms::discord::operator_dm::origin(OPERATOR_DM_CHANNEL, root)
   }
 
   fn posted(&self) -> Vec<Posted> {
@@ -204,7 +208,7 @@ async fn a_reply_to_the_second_post_or_to_ones_own_message_reaches_the_chains_se
 }
 
 #[tokio::test]
-async fn a_reply_to_a_missing_message_gets_the_fixed_answer() {
+async fn a_reply_to_a_missing_message_starts_no_session() {
   let (fixture, _) = started(&["s-dm"]).await;
   let channel = fixture.dm_channel();
   let id = fixture.message_id(1);
@@ -214,7 +218,7 @@ async fn a_reply_to_a_missing_message_gets_the_fixed_answer() {
 
   assert_eq!(landed, None);
   let answer = fixture.posted().pop().expect("the answer posted");
-  assert_eq!(answer.text, UNRECEIVED_ANSWER);
+  assert_eq!(answer.text, UNANSWERING.text(false));
   assert_eq!(answer.root.as_deref(), Some(id.as_str()));
 }
 

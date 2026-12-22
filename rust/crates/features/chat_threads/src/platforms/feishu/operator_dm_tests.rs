@@ -234,6 +234,10 @@ impl DmFixture for FeishuDm {
     format!("{TENANT}-{DM_CHAT}.dm-{}", om(root))
   }
 
+  fn origin_of(&self, root: &str) -> Value {
+    json!({"tenant_key": TENANT, "chat_id": format!("{DM_CHAT}.dm"), "root_id": om(root)})
+  }
+
   fn posted(&self) -> Vec<Posted> {
     let messages = self.messages.lock().unwrap();
     let composite = |message: &Value| {
@@ -417,4 +421,31 @@ async fn two_sessions_with_places_in_one_chat_receive_only_their_own_answers() {
   let (stored_a, stored_b) = (fixture.home.stored("s-dm"), fixture.home.stored("s-other"));
   assert!(stored_a.contains("for a") && !stored_a.contains("for b"), "{stored_a}");
   assert!(stored_b.contains("for b") && !stored_b.contains("for a"), "{stored_b}");
+}
+
+#[tokio::test]
+async fn the_session_an_answer_starts_replies_in_the_chain() {
+  let fixture = FeishuDm::start().await;
+  let dm =
+    fixture.adapter().open_operator_dm("report", "report#1", "s-gone").await.unwrap().unwrap();
+  let id = fixture.message_id(1);
+  let session = fixture.event(DM_CHAT, OPERATOR, &id, "thanks", Some(&dm.root_id), None).await;
+  let session = session.expect("a session starts");
+
+  let inputs: Vec<String> = fixture
+    .home
+    .events(&session)
+    .iter()
+    .filter(|event| event["type"] == "agent_message")
+    .map(|event| event["id"].as_str().unwrap().to_string())
+    .collect();
+  let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
+  fixture.home.launch_run(&session, "run-1", &inputs, &UtcDateTime::now().to_str());
+
+  // The reply entry also records a topic id for a summoned thread; a direct-message chain has none.
+  let bot = Bot::new(Arc::clone(&fixture.home.handles), fixture.stub.base_url.clone());
+  bot
+    .post_reply_with_caller_context(&session, "done", None, None, None, None)
+    .await
+    .expect("the reply posts");
 }

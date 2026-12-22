@@ -34,14 +34,25 @@ pub fn inject_chat_append_fault(
 
 /// Fail the first `times` run-record writes with `errno`. With `only_finished`, only a write that sets `ended_at`,
 /// a run's finish, is matched. Otherwise every record write is.
-pub fn inject_run_record_write_fault(store: &Store, only_finished: bool, times: usize, errno: i32) -> WriteFault {
+pub fn inject_run_record_write_fault(
+  store: &Store,
+  only_finished: bool,
+  times: usize,
+  errno: i32,
+) -> WriteFault {
   store.write_faults.install(Target::RunRecord { only_finished }, times, errno)
 }
 
 impl Store {
   /// Fail a chat-event append that an installed fault matches, before the event log is touched.
-  pub(crate) fn fail_chat_append(&self, session_id: &str, event: &Value, path: &Path) -> StoreResult<()> {
-    let write = Write::ChatAppend { session_id, event_type: event.get("type").and_then(Value::as_str) };
+  pub(crate) fn fail_chat_append(
+    &self,
+    session_id: &str,
+    event: &Value,
+    path: &Path,
+  ) -> StoreResult<()> {
+    let write =
+      Write::ChatAppend { session_id, event_type: event.get("type").and_then(Value::as_str) };
     injected(self.write_faults.decide(&write), path)
   }
 
@@ -115,7 +126,8 @@ mod tests {
     let errno = Errno::ENOSPC as i32;
     let fault = inject_chat_append_fault(&store, "run_finished", &["worker"], 2, errno);
     for _ in 0..2 {
-      let error = store.append_chat_event("worker", json!({"type": "run_finished"})).await.unwrap_err();
+      let error =
+        store.append_chat_event("worker", json!({"type": "run_finished"})).await.unwrap_err();
       assert!(error.to_string().contains(&os_error_text(errno)), "{error}");
     }
     assert!(!store.chat_events_path("worker").exists());
@@ -161,13 +173,17 @@ mod tests {
     store.register_run_locked(&guard, "worker", run_record("worker", "run-a"), None).await.unwrap();
     assert!(fault.hits().is_empty());
 
-    let error =
-      store.record_finish_locked(&guard, "worker", "run-a", RunOutcome::new(RunOutcomeKind::Failed)).await.unwrap_err();
+    let error = store
+      .record_finish_locked(&guard, "worker", "run-a", RunOutcome::new(RunOutcomeKind::Failed))
+      .await
+      .unwrap_err();
     assert!(error.to_string().contains(&os_error_text(errno)), "{error}");
     assert!(store.read_run_sync("worker", "run-a").unwrap().unwrap().ended_at.is_none());
 
-    let finished =
-      store.record_finish_locked(&guard, "worker", "run-a", RunOutcome::new(RunOutcomeKind::Failed)).await.unwrap();
+    let finished = store
+      .record_finish_locked(&guard, "worker", "run-a", RunOutcome::new(RunOutcomeKind::Failed))
+      .await
+      .unwrap();
     assert!(finished.ended_at.is_some());
     assert_eq!(fault.hits(), [Hit::Failed, Hit::Written]);
   }
@@ -178,7 +194,10 @@ mod tests {
     let errno = Errno::ENOSPC as i32;
     let fault = inject_run_record_write_fault(&store, false, 1, errno);
     let guard = store.control_lock().await;
-    let error = store.register_run_locked(&guard, "worker", run_record("worker", "run-a"), None).await.unwrap_err();
+    let error = store
+      .register_run_locked(&guard, "worker", run_record("worker", "run-a"), None)
+      .await
+      .unwrap_err();
     assert!(error.to_string().contains(&os_error_text(errno)), "{error}");
     assert!(store.read_run_sync("worker", "run-a").unwrap().is_none());
 

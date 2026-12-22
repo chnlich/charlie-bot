@@ -20,7 +20,8 @@ use crate::run_logs;
 
 /// Whether a record is a legacy session marker with no event type.
 pub fn is_untyped_session_marker<E: EventFields>(event: &E) -> bool {
-  event.field("type").is_none_or(E::is_null) && event.field("session_id").is_some_and(event_types::is_truthy)
+  event.field("type").is_none_or(E::is_null)
+    && event.field("session_id").is_some_and(event_types::is_truthy)
 }
 
 /// The stored `type` of a chat record.

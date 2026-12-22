@@ -40,12 +40,20 @@ impl Store {
   /// The exact fact fold from the current memo or checkpoint, scanning an unsealed archive once to create that
   /// checkpoint.
   fn status_facts(&self, session_id: &str) -> StoreResult<Arc<NodeFacts>> {
-    let StatusCapture { history, identity, archived, archive_marks } = self.status_capture(session_id)?;
+    let StatusCapture { history, identity, archived, archive_marks } =
+      self.status_capture(session_id)?;
     if archive_marks.as_ref().is_some_and(Vec::is_empty) {
-      return Err(StoreError::HistoryRead(format!("{session_id}: archive_offset has no archive files")));
+      return Err(StoreError::HistoryRead(format!(
+        "{session_id}: archive_offset has no archive files"
+      )));
     }
 
-    let cached = self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned").get(session_id).cloned();
+    let cached = self
+      .node_facts_cache
+      .lock()
+      .expect("node facts cache mutex is not poisoned")
+      .get(session_id)
+      .cloned();
     let facts = if let Some(entry) = cached
       && entry.archived == archived
       && match (&history, entry.key) {
@@ -67,7 +75,12 @@ impl Store {
     };
     #[cfg(test)]
     pause_status_read(self);
-    self.ensure_status_history_unchanged(session_id, identity, archived, archive_marks.as_deref())?;
+    self.ensure_status_history_unchanged(
+      session_id,
+      identity,
+      archived,
+      archive_marks.as_deref(),
+    )?;
     Ok(facts)
   }
 
@@ -93,8 +106,16 @@ impl Store {
     archived: usize,
   ) -> StoreResult<Arc<NodeFacts>> {
     match (history, identity) {
-      (LiveHistory::Cached { generation, identity: list_identity, events, .. }, _) if archived == 0 => {
-        let facts = self.node_facts_of(session_id, *generation, Arc::clone(list_identity), events, &mut || false)?;
+      (LiveHistory::Cached { generation, identity: list_identity, events, .. }, _)
+        if archived == 0 =>
+      {
+        let facts = self.node_facts_of(
+          session_id,
+          *generation,
+          Arc::clone(list_identity),
+          events,
+          &mut || false,
+        )?;
         Ok(facts.expect("the no-stop fold completes"))
       }
       (_, None) if archived == 0 => self.node_facts(session_id),
@@ -107,12 +128,21 @@ impl Store {
 
   /// The facts of the live log's first `identity.size()` bytes: a checkpoint's facts and the bytes past its offset, or
   /// else one scan of those bytes that writes the checkpoint for them.
-  fn log_status_facts(&self, session_id: &str, identity: FileIdentity, archived: usize) -> StoreResult<Arc<NodeFacts>> {
-    if let Some(facts) = self.checkpoint_facts_until(session_id, identity, archived, &mut || false)? {
+  fn log_status_facts(
+    &self,
+    session_id: &str,
+    identity: FileIdentity,
+    archived: usize,
+  ) -> StoreResult<Arc<NodeFacts>> {
+    if let Some(facts) =
+      self.checkpoint_facts_until(session_id, identity, archived, &mut || false)?
+    {
       return Ok(facts);
     }
     let Some(scanned) = self.scan_live_facts_through(session_id, identity)? else {
-      return Err(StoreError::HistoryRead(format!("{session_id}: history changed during the status fact read")));
+      return Err(StoreError::HistoryRead(format!(
+        "{session_id}: history changed during the status fact read"
+      )));
     };
     // With an archive, a read without the checkpoint would parse the archive again, so the read fails rather than
     // answer. A live-only log folds in one scan, so its unwritten checkpoint costs the next read that scan.
@@ -124,7 +154,9 @@ impl Store {
     }
     let (_, scanned_archived) = scanned.snapshot_key();
     if scanned_archived != archived {
-      return Err(StoreError::HistoryRead(format!("{session_id}: history changed during the status fact read")));
+      return Err(StoreError::HistoryRead(format!(
+        "{session_id}: history changed during the status fact read"
+      )));
     }
     Ok(scanned.facts())
   }
@@ -145,8 +177,13 @@ impl Store {
       Some(expected) => self.archive_marks(session_id)?.as_slice() != expected,
       None => false,
     };
-    if !FileIdentity::keeps_prefix_of(current_identity, identity) || current_archived != archived || archives_changed {
-      return Err(StoreError::HistoryRead(format!("{session_id}: history changed during the status fact read")));
+    if !FileIdentity::keeps_prefix_of(current_identity, identity)
+      || current_archived != archived
+      || archives_changed
+    {
+      return Err(StoreError::HistoryRead(format!(
+        "{session_id}: history changed during the status fact read"
+      )));
     }
     Ok(())
   }
@@ -167,7 +204,9 @@ impl Store {
       return None;
     }
     let complete = match (history, entry.key) {
-      (LiveHistory::Cold(Some(cached)), NodeFactsKey::File(key)) => *cached == identity && key == identity,
+      (LiveHistory::Cold(Some(cached)), NodeFactsKey::File(key)) => {
+        *cached == identity && key == identity
+      }
       (
         LiveHistory::Cached { generation, identity: list_identity, events, .. },
         NodeFactsKey::Cached { generation: cached_generation, covered },
@@ -193,14 +232,17 @@ impl Store {
     identity: Option<FileIdentity>,
   ) {
     let (Some(previous_identity), Some(identity)) = (previous_identity, identity) else { return };
-    let Some(remaining_live_events) = previous_live_events.checked_sub(archived_events) else { return };
+    let Some(remaining_live_events) = previous_live_events.checked_sub(archived_events) else {
+      return;
+    };
     let mut facts = self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned");
     let Some(entry) = facts.get_mut(session_id) else { return };
     let key_matches = match entry.key {
       NodeFactsKey::File(cached) => cached == previous_identity,
       NodeFactsKey::Cached { covered, .. } => covered == previous_live_events,
     };
-    if entry.archived != previous_archived || entry.covered != previous_live_events || !key_matches {
+    if entry.archived != previous_archived || entry.covered != previous_live_events || !key_matches
+    {
       return;
     }
     entry.key = NodeFactsKey::File(identity);
@@ -253,7 +295,8 @@ mod tests {
   /// it.
   fn append_now(store: &Store, session_id: &str, event: Value) {
     let mut appending = std::pin::pin!(store.append_chat_event(session_id, event));
-    let Poll::Ready(result) = appending.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+    let Poll::Ready(result) = appending.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+    else {
       panic!("a chat append finishes on its first poll");
     };
     result.unwrap();
@@ -261,11 +304,25 @@ mod tests {
 
   /// One status read with an append between its fold and its unchanged-check. The read answers `before`, the next read
   /// and the full fold answer `after`.
-  fn read_across_an_append(store: &Store, session_id: &str, event: Value, before: &str, after: &str) {
+  fn read_across_an_append(
+    store: &Store,
+    session_id: &str,
+    event: Value,
+    before: &str,
+    after: &str,
+  ) {
     let appended_to = session_id.to_string();
     pause_next_status_read(move |current| append_now(current, &appended_to, event));
-    assert_eq!(store.status_task_state(session_id).unwrap(), before, "the read answers the history it captured");
-    assert_eq!(store.status_task_state(session_id).unwrap(), after, "the next read includes the append");
+    assert_eq!(
+      store.status_task_state(session_id).unwrap(),
+      before,
+      "the read answers the history it captured"
+    );
+    assert_eq!(
+      store.status_task_state(session_id).unwrap(),
+      after,
+      "the next read includes the append"
+    );
     assert_eq!(store.task_state(session_id).unwrap(), after);
   }
 
@@ -274,15 +331,22 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
     let node = create_node(&store, "status-facts-equivalence", None, TaskProfile::Manager).await;
-    let created_id = store.load_chat_events_sync(&node.id).unwrap()[0]["id"].as_str().unwrap().to_string();
+    let created_id =
+      store.load_chat_events_sync(&node.id).unwrap()[0]["id"].as_str().unwrap().to_string();
     let steps = [
-      (json!({"id": "closed-cancelled", "type": "task_closed", "outcome": "cancelled"}), "cancelled"),
+      (
+        json!({"id": "closed-cancelled", "type": "task_closed", "outcome": "cancelled"}),
+        "cancelled",
+      ),
       (json!({"id": "reopened", "type": "task_reopened"}), "open"),
       // The full fold skips this repeated id; the status read must keep that exact behavior.
       (json!({"id": created_id, "type": "task_closed", "outcome": "failed"}), "open"),
       (json!({"id": "closed-default", "type": "task_closed", "outcome": ""}), "completed"),
       (json!({"id": "clone-start", "type": "clone_start"}), "open"),
-      (json!({"id": "imported", "type": "task_imported", "pending_inputs": [{"input_id": "input-a"}]}), "open"),
+      (
+        json!({"id": "imported", "type": "task_imported", "pending_inputs": [{"input_id": "input-a"}]}),
+        "open",
+      ),
       (json!({"id": "closed-failed", "type": "task_closed", "outcome": "failed"}), "failed"),
     ];
     for (event, expected) in steps {
@@ -376,8 +440,14 @@ mod tests {
   async fn status_facts_and_the_full_fold_fail_on_the_same_malformed_import() {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
-    let node = create_node(&store, "status-facts-malformed-import", None, TaskProfile::Manager).await;
-    append(&store, &node.id, json!({"id": "bad-import", "type": "task_imported", "pending_inputs": "bad"})).await;
+    let node =
+      create_node(&store, "status-facts-malformed-import", None, TaskProfile::Manager).await;
+    append(
+      &store,
+      &node.id,
+      json!({"id": "bad-import", "type": "task_imported", "pending_inputs": "bad"}),
+    )
+    .await;
 
     let status_error = store.status_task_state(&node.id).unwrap_err().to_string();
     let full_error = store.task_state(&node.id).unwrap_err().to_string();
@@ -411,10 +481,21 @@ mod tests {
     let checkpoint_path = store.fact_checkpoint_path(&session_id);
     assert!(!checkpoint_path.exists(), "the cold read starts with no checkpoint");
     let prefix = std::fs::metadata(store.chat_events_path(&session_id)).unwrap().len();
-    read_across_an_append(&store, &session_id, json!({"id": "reopened", "type": "task_reopened"}), "cancelled", "open");
-    let bytes = Arc::new(fsutil::read_or_map_file(&checkpoint_path).unwrap().expect("the scan writes a checkpoint"));
+    read_across_an_append(
+      &store,
+      &session_id,
+      json!({"id": "reopened", "type": "task_reopened"}),
+      "cancelled",
+      "open",
+    );
+    let bytes = Arc::new(
+      fsutil::read_or_map_file(&checkpoint_path).unwrap().expect("the scan writes a checkpoint"),
+    );
     let checkpoint = FactCheckpoint::parse(&bytes, checkpoint_line).expect("the checkpoint parses");
-    assert_eq!(checkpoint.checkpoint.offset, prefix, "the checkpoint covers the bytes the read folded, not the append");
+    assert_eq!(
+      checkpoint.checkpoint.offset, prefix,
+      "the checkpoint covers the bytes the read folded, not the append"
+    );
 
     // Cold and checkpointed: the checkpoint covers the bytes before the last append, and the read folds the tail.
     drop(store);
@@ -438,7 +519,13 @@ mod tests {
     write_unsealed_archive_fixture(&store, session_id);
 
     store.load_chat_events_shared_sync(session_id).unwrap();
-    read_across_an_append(&store, session_id, json!({"id": "reopened", "type": "task_reopened"}), "completed", "open");
+    read_across_an_append(
+      &store,
+      session_id,
+      json!({"id": "reopened", "type": "task_reopened"}),
+      "completed",
+      "open",
+    );
 
     drop(store);
     let store = make_store(home.path());
@@ -463,7 +550,12 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
     let node = create_node(&store, "status-read-replaced", None, TaskProfile::Manager).await;
-    append(&store, &node.id, json!({"id": "closed", "type": "task_closed", "outcome": "cancelled"})).await;
+    append(
+      &store,
+      &node.id,
+      json!({"id": "closed", "type": "task_closed", "outcome": "cancelled"}),
+    )
+    .await;
     let session_id = node.id.clone();
     let log = store.chat_events_path(&session_id);
 
@@ -529,7 +621,8 @@ mod tests {
     let recycled = session_id.to_string();
     pause_next_status_read(move |current| {
       let mut recycling = std::pin::pin!(current.archive_events_before(&recycled, cutoff));
-      let Poll::Ready(result) = recycling.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+      let Poll::Ready(result) = recycling.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+      else {
         panic!("a recycle finishes on its first poll");
       };
       assert!(result.unwrap().is_some(), "the recycle archives the old live event");

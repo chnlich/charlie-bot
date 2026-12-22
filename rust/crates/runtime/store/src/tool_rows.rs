@@ -6,7 +6,8 @@
 //! it did before subagents were shown.
 
 use charliebot_core::event_types::{
-  EDIT_TOOL, GLOB_TOOL, GREP_TOOL, IS_ERROR, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH, WRITE_TOOL,
+  EDIT_TOOL, GLOB_TOOL, GREP_TOOL, IS_ERROR, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH,
+  WRITE_TOOL,
 };
 use charliebot_core::str_methods::take_chars;
 use charliebot_core::subagent::SUBAGENT_TOOL_NAMES;
@@ -34,7 +35,9 @@ impl SubagentStatus {
       "completed" => Ok(Self::Completed),
       "failed" => Ok(Self::Failed),
       "stopped" => Ok(Self::Stopped),
-      other => Err(StoreError::new(format!("task_notification status {other:?} is not a subagent status"))),
+      other => {
+        Err(StoreError::new(format!("task_notification status {other:?} is not a subagent status")))
+      }
     }
   }
 
@@ -172,7 +175,11 @@ impl ToolRow {
   }
 
   fn is_subagent_tool(&self) -> bool {
-    self.tool.get("name").and_then(Value::as_str).is_some_and(|name| SUBAGENT_TOOL_NAMES.contains(&name))
+    self
+      .tool
+      .get("name")
+      .and_then(Value::as_str)
+      .is_some_and(|name| SUBAGENT_TOOL_NAMES.contains(&name))
   }
 
   fn stop_running(&mut self) -> bool {
@@ -235,7 +242,8 @@ impl ToolRows {
 
   /// Whether a row with this tool_use id has a subagent under it, in the open draft or a committed one.
   pub fn holds_subagent(&self, id: &str) -> bool {
-    find_committed_or_draft(&self.draft, &self.committed, id).is_some_and(|row| row.subagent.is_some())
+    find_committed_or_draft(&self.draft, &self.committed, id)
+      .is_some_and(|row| row.subagent.is_some())
   }
 
   pub fn push(&mut self, row: ToolRow) {
@@ -338,15 +346,21 @@ fn find<'a>(rows: &'a [ToolRow], id: &str) -> Option<&'a ToolRow> {
   None
 }
 
-fn find_committed_or_draft<'a>(draft: &'a [ToolRow], committed: &'a [CommittedDraft], id: &str) -> Option<&'a ToolRow> {
+fn find_committed_or_draft<'a>(
+  draft: &'a [ToolRow],
+  committed: &'a [CommittedDraft],
+  id: &str,
+) -> Option<&'a ToolRow> {
   find(draft, id).or_else(|| committed.iter().find_map(|draft| find(&draft.rows, id)))
 }
 
 /// Preview a tool row's fields: long output and long input are cut to a preview and marked as truncated.
 pub fn tool_preview(tool: Value) -> Value {
   let mut tool = tool.as_object().expect("tool rows are objects").clone();
-  let output_trims =
-    tool.get("output").and_then(Value::as_str).is_some_and(|value| value.chars().count() > TOOL_PREVIEW_CHARS);
+  let output_trims = tool
+    .get("output")
+    .and_then(Value::as_str)
+    .is_some_and(|value| value.chars().count() > TOOL_PREVIEW_CHARS);
   let read_fields = tool
     .get("input")
     .and_then(Value::as_object)
@@ -355,7 +369,8 @@ pub fn tool_preview(tool: Value) -> Value {
   let input_trims = tool.get("input").and_then(Value::as_object).is_some_and(|input| {
     input.iter().any(|(key, value)| {
       value.as_str().is_some_and(|text| {
-        text.chars().count() > if read_fields.contains(key) { TOOL_PREVIEW_CHARS } else { TOOL_INPUT_DEAD_FIELD_CHARS }
+        text.chars().count()
+          > if read_fields.contains(key) { TOOL_PREVIEW_CHARS } else { TOOL_INPUT_DEAD_FIELD_CHARS }
       })
     })
   });
@@ -371,7 +386,8 @@ pub fn tool_preview(tool: Value) -> Value {
     let mut input = tool["input"].as_object().expect("trimmed input is an object").clone();
     for (key, value) in &mut input {
       if let Some(text) = value.as_str() {
-        let limit = if read_fields.contains(key) { TOOL_PREVIEW_CHARS } else { TOOL_INPUT_DEAD_FIELD_CHARS };
+        let limit =
+          if read_fields.contains(key) { TOOL_PREVIEW_CHARS } else { TOOL_INPUT_DEAD_FIELD_CHARS };
         if text.chars().count() > limit {
           *value = json!(take_chars(text, limit));
         }

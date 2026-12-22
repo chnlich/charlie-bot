@@ -11,7 +11,9 @@ use std::collections::HashSet;
 use crate::StoreResult;
 use crate::compact::CompactValue;
 use crate::event_types::SharedChatEvent;
-use crate::fact_checkpoint::{ArchiveMark, CheckpointFile, encode_event, facts_to_value, header_text};
+use crate::fact_checkpoint::{
+  ArchiveMark, CheckpointFile, encode_event, facts_to_value, header_text,
+};
 use crate::run_facts::RunFacts;
 use crate::task_tree_state::{LivePromptChanges, NodeFacts, PrefixIndex, event_id_hash};
 
@@ -46,7 +48,8 @@ impl CheckpointFile {
     let mut tail_ids: HashSet<&str> = HashSet::new();
     for event in ext.tail {
       // A full write takes each line's offset in the whole index section, so the offset counts the kept lines too.
-      let offset = u32::try_from(lines.len()).expect("one session's index section fits in four gigabytes");
+      let offset =
+        u32::try_from(lines.len()).expect("one session's index section fits in four gigabytes");
       if let Some(id) = event.get("id").and_then(CompactValue::as_str)
         && !ext.prefix.contains_id(id)
         && tail_ids.insert(id)
@@ -70,7 +73,14 @@ impl CheckpointFile {
     table.extend(old);
     let covered = ext.covered + ext.tail.len();
     Ok(Self {
-      header: header_text(ext.archived, covered, ext.file, ext.archive_marks, lines.len(), table.len()),
+      header: header_text(
+        ext.archived,
+        covered,
+        ext.file,
+        ext.archive_marks,
+        lines.len(),
+        table.len(),
+      ),
       facts: facts_to_value(task, ext.runs, ext.prompt_changes),
       table,
       lines,

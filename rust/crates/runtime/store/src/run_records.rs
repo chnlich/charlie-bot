@@ -83,17 +83,23 @@ pub const REVIEW_OF_RUN_ID_FIELD: &str = "review_of_run_id";
 // defined in `metadata`, and this module re-exports them.
 pub const OBSERVATION_NATIVE_SESSION_ID: &str = NATIVE_SESSION_ID_FIELD;
 pub use crate::metadata::{
-  OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_FORCE_PUSH_START_SHA,
-  OBSERVATION_MODEL, OBSERVATION_PROMPT_SNAPSHOT_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH,
-  OBSERVATION_RESULT_REF, OBSERVATION_WORKTREE_PATH,
+  OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF,
+  OBSERVATION_FORCE_PUSH_START_SHA, OBSERVATION_MODEL, OBSERVATION_PROMPT_SNAPSHOT_REF,
+  OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF,
+  OBSERVATION_WORKTREE_PATH,
 };
 
 pub const STOP_EXIT_POLL: Duration = Duration::from_millis(50);
 pub const STOP_EXIT_WAIT: Duration = Duration::from_secs(10);
 pub const STOP_KILL_EXIT_WAIT: Duration = Duration::from_secs(5);
 
-const RUN_MODEL_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ": ", indent: Some(2) };
+const RUN_MODEL_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ",",
+  key_separator: ": ",
+  indent: Some(2),
+};
 
 /// Read one run's metadata file as its JSON value: the store's one decode of the file kind's text. A missing file is
 /// `Err` with `NotFound`, so the caller decides whether that means no record.
@@ -162,8 +168,8 @@ impl Display for EventReadError {
 /// whether that means no events.
 pub fn read_event_values(path: &Path) -> Result<Vec<Value>, EventReadError> {
   let bytes = read_log_bytes_or_missing(path)?;
-  let text =
-    String::from_utf8(bytes).map_err(|error| EventReadError::Io(std::io::Error::new(ErrorKind::InvalidData, error)))?;
+  let text = String::from_utf8(bytes)
+    .map_err(|error| EventReadError::Io(std::io::Error::new(ErrorKind::InvalidData, error)))?;
   text.lines().map(|line| decode_event_line(line).map_err(EventReadError::Json)).collect()
 }
 
@@ -171,7 +177,10 @@ pub fn read_event_values(path: &Path) -> Result<Vec<Value>, EventReadError> {
 /// callers that read a missing log as "no events" keep that decision.
 fn read_log_bytes_or_missing(path: &Path) -> Result<Vec<u8>, EventReadError> {
   let Some(log) = run_logs::resolve(path) else {
-    return Err(EventReadError::Io(std::io::Error::new(ErrorKind::NotFound, path.display().to_string())));
+    return Err(EventReadError::Io(std::io::Error::new(
+      ErrorKind::NotFound,
+      path.display().to_string(),
+    )));
   };
   Ok(log.read_bytes().map_err(EventReadError::Io)?.map(|bytes| bytes.to_vec()).unwrap_or_default())
 }
@@ -223,7 +232,9 @@ impl RunOutcomeKind {
 
   /// The outcome that `word` spells, or `None` for a word that names no outcome.
   pub fn parse(word: &str) -> Option<Self> {
-    [Self::Success, Self::Failed, Self::Interrupted].into_iter().find(|outcome| outcome.as_str() == word)
+    [Self::Success, Self::Failed, Self::Interrupted]
+      .into_iter()
+      .find(|outcome| outcome.as_str() == word)
   }
 }
 
@@ -254,7 +265,8 @@ impl HostBoot {
     if let Some(boot) = self.0 {
       return Ok(boot);
     }
-    let boot = proc_identity::read_host_boot_time().map_err(|error| StoreError::new(error.to_string()))?;
+    let boot =
+      proc_identity::read_host_boot_time().map_err(|error| StoreError::new(error.to_string()))?;
     self.0 = Some(boot);
     Ok(boot)
   }
@@ -311,7 +323,8 @@ impl RunFacts {
       ChatEventType::RunLaunchWithheld => {}
       ChatEventType::RunStopRequested => {
         if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
-          let request_id = event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str).map(str::to_string);
+          let request_id =
+            event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str).map(str::to_string);
           self.stop_requests.entry(run_id.to_string()).or_default().insert(request_id);
         }
       }
@@ -412,8 +425,12 @@ impl RunFacts {
       return Ok(RunDisplayState::Queued);
     }
     let boot = boot.get()?;
-    if proc_identity::is_run_alive(run.pid, run.pid_start.as_deref(), run.started_at.map(UtcDateTime::into_inner), boot)
-    {
+    if proc_identity::is_run_alive(
+      run.pid,
+      run.pid_start.as_deref(),
+      run.started_at.map(UtcDateTime::into_inner),
+      boot,
+    ) {
       Ok(RunDisplayState::Running)
     } else {
       Ok(RunDisplayState::Attention)
@@ -422,7 +439,10 @@ impl RunFacts {
 
   /// Whether some run's last `run_finished` fact carries an outcome that [`RunFacts::terminal_outcome`] rejects.
   pub fn has_unknown_outcome(&self) -> bool {
-    self.outcomes.values().any(|outcome| outcome.as_deref().is_some_and(|value| RunOutcomeKind::parse(value).is_none()))
+    self
+      .outcomes
+      .values()
+      .any(|outcome| outcome.as_deref().is_some_and(|value| RunOutcomeKind::parse(value).is_none()))
   }
 
   /// Whether any `run_finished` fact exists for this run, even when it has no outcome value.
@@ -434,9 +454,9 @@ impl RunFacts {
   pub fn terminal_outcome(&self, run_id: &str) -> StoreResult<Option<RunOutcomeKind>> {
     match self.outcomes.get(run_id).and_then(Option::as_deref) {
       None => Ok(None),
-      Some(value) => RunOutcomeKind::parse(value)
-        .map(Some)
-        .ok_or_else(|| StoreError::new(format!("run {run_id} has unknown terminal outcome {value:?}"))),
+      Some(value) => RunOutcomeKind::parse(value).map(Some).ok_or_else(|| {
+        StoreError::new(format!("run {run_id} has unknown terminal outcome {value:?}"))
+      }),
     }
   }
 
@@ -502,9 +522,9 @@ struct RunCursor {
 
 /// The canonical run order, `(started_at, id)`. A run without a start time sorts as the earliest.
 pub fn run_sort_key(run: &RunRecord) -> (UtcDateTime, String) {
-  let started_at = run
-    .started_at
-    .unwrap_or_else(|| UtcDateTime::parse("0001-01-01T00:00:00Z").expect("the minimum datetime is valid"));
+  let started_at = run.started_at.unwrap_or_else(|| {
+    UtcDateTime::parse("0001-01-01T00:00:00Z").expect("the minimum datetime is valid")
+  });
   (started_at, run.id.clone())
 }
 
@@ -516,13 +536,16 @@ fn run_cursor(run: &RunRecord, order: RunOrder) -> String {
   if order == RunOrder::Descending {
     value.insert("d".to_string(), Value::Bool(true));
   }
-  run_token::b64url_encode(serde_json::to_string(&value).expect("a run cursor serializes").as_bytes())
+  run_token::b64url_encode(
+    serde_json::to_string(&value).expect("a run cursor serializes").as_bytes(),
+  )
 }
 
 /// Decode a cursor into its boundary and the order it was minted under. The error text names the cursor, and it
 /// does not carry the decoding cause.
 fn decode_run_cursor(cursor: &str) -> StoreResult<((UtcDateTime, String), RunOrder)> {
-  let malformed = || StoreError::new(format!("malformed run page cursor: {}", text_repr::str_repr(cursor)));
+  let malformed =
+    || StoreError::new(format!("malformed run page cursor: {}", text_repr::str_repr(cursor)));
   let decoded = run_token::b64url_decode(cursor).map_err(|_| malformed())?;
   let value: RunCursor = serde_json::from_slice(&decoded).map_err(|_| malformed())?;
   let started_at = if text_repr::is_truthy(&value.s) {
@@ -530,8 +553,11 @@ fn decode_run_cursor(cursor: &str) -> StoreResult<((UtcDateTime, String), RunOrd
   } else {
     UtcDateTime::parse("0001-01-01T00:00:00Z").expect("the minimum datetime is valid")
   };
-  let order =
-    if value.d.as_ref().is_some_and(text_repr::is_truthy) { RunOrder::Descending } else { RunOrder::Ascending };
+  let order = if value.d.as_ref().is_some_and(text_repr::is_truthy) {
+    RunOrder::Descending
+  } else {
+    RunOrder::Ascending
+  };
   Ok(((started_at, value.i), order))
 }
 
@@ -600,7 +626,9 @@ impl Store {
     }
     records.sort_by_key(run_sort_key);
     let records = Arc::new(records);
-    self.held_run_lists.keep_if(session_id, &records, || self.session_records_generation(session_id) == generation);
+    self
+      .held_run_lists
+      .keep_if(session_id, &records, || self.session_records_generation(session_id) == generation);
     Ok(Arc::unwrap_or_clone(records))
   }
 
@@ -674,8 +702,9 @@ impl Store {
         .get("timestamp")
         .and_then(CompactValue::as_str)
         .ok_or_else(|| StoreError::new("run_finished fact has no string timestamp"))?;
-      let parsed = UtcDateTime::parse(timestamp)
-        .map_err(|error| StoreError::new(format!("run_finished fact timestamp is invalid: {error}")))?;
+      let parsed = UtcDateTime::parse(timestamp).map_err(|error| {
+        StoreError::new(format!("run_finished fact timestamp is invalid: {error}"))
+      })?;
       // The last fact per run wins, as a map insert does.
       fact_times.insert(run_id.to_string(), parsed);
     }
@@ -685,7 +714,10 @@ impl Store {
     for (position, run) in numbered_runs {
       let Some(fact_at) = fact_times.get(&run.id) else { continue };
       let key = (run.ended_at.unwrap_or(*fact_at), position, run.id.clone());
-      if latest.as_ref().is_none_or(|current| key.0 > current.0 || (key.0 == current.0 && key.1 > current.1)) {
+      if latest
+        .as_ref()
+        .is_none_or(|current| key.0 > current.0 || (key.0 == current.0 && key.1 > current.1))
+      {
         latest = Some(key);
       }
     }
@@ -756,7 +788,10 @@ impl Store {
         if facts.stop_requested(&run.id, None) {
           continue;
         }
-        blockers.push(RunBlocker { reason: format!("run {} is queued (pending dispatch)", run.id), run_id: run.id });
+        blockers.push(RunBlocker {
+          reason: format!("run {} is queued (pending dispatch)", run.id),
+          run_id: run.id,
+        });
         continue;
       }
       let boot_time = boot.get()?;
@@ -794,7 +829,9 @@ impl Store {
   fn next_control_event_id(&self) -> StoreResult<String> {
     let mut ids = self.control_event_ids.lock().expect("control event id mutex is not poisoned");
     match ids.as_mut() {
-      Some(ids) => ids.pop_front().ok_or_else(|| StoreError::new("control event id replay source is exhausted")),
+      Some(ids) => ids
+        .pop_front()
+        .ok_or_else(|| StoreError::new("control event id replay source is exhausted")),
       None => Ok(Uuid::new_v4().to_string()),
     }
   }
@@ -818,7 +855,8 @@ impl Store {
     fs::create_dir_all(&run_dir).map_err(|error| path_error(&run_dir, error))?;
     if let Some(task_spec) = task_spec {
       let spec_path = self.run_task_spec_path(session_id, &run.id);
-      fsutil::atomic_write_text(&spec_path, task_spec).map_err(|error| path_error(&spec_path, error))?;
+      fsutil::atomic_write_text(&spec_path, task_spec)
+        .map_err(|error| path_error(&spec_path, error))?;
       run.task_spec_ref = Some(spec_path.to_string_lossy().into_owned());
       run.task_spec_hash = Some(text_repr::sha256_hex(task_spec));
     }
@@ -892,8 +930,17 @@ impl Store {
     let mut run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
     if facts.runs.stop_requested(run_id, None) {
-      self.record_finish_locked(&guard, session_id, run_id, RunOutcome::new(RunOutcomeKind::Interrupted)).await?;
-      return Err(StoreError::LaunchStopped(format!("run {run_id} has a stop request; refusing new process")));
+      self
+        .record_finish_locked(
+          &guard,
+          session_id,
+          run_id,
+          RunOutcome::new(RunOutcomeKind::Interrupted),
+        )
+        .await?;
+      return Err(StoreError::LaunchStopped(format!(
+        "run {run_id} has a stop request; refusing new process"
+      )));
     }
     if run.started_at.is_none() {
       run.started_at = Some(UtcDateTime::now());
@@ -951,7 +998,9 @@ impl Store {
       }
       let text = value
         .as_str()
-        .ok_or_else(|| StoreError::new(format!("run observation field {field} must be a string or null")))?
+        .ok_or_else(|| {
+          StoreError::new(format!("run observation field {field} must be a string or null"))
+        })?
         .to_string();
       match field.as_str() {
         OBSERVATION_NATIVE_SESSION_ID => run.native_session_id = Some(text),
@@ -1045,13 +1094,19 @@ impl Store {
   /// Keep the run's conclusion in its run directory once the run has ended, so it outlives the run's events log.
   fn keep_run_conclusion(&self, session_id: &str, run_id: &str) -> StoreResult<()> {
     let run_dir = self.run_dir(session_id, run_id);
-    crate::run_conclusion::write_run_conclusion(&run_dir)
-      .map_err(|error| StoreError::new(format!("keeping the conclusion of run {run_id}: {error:#}")))
+    crate::run_conclusion::write_run_conclusion(&run_dir).map_err(|error| {
+      StoreError::new(format!("keeping the conclusion of run {run_id}: {error:#}"))
+    })
   }
 
   /// The input ids that a run's terminal fact acknowledges: its registered batch, or the `supplied` ids when it has
   /// none. Supplied ids must be events of the session that no other run acknowledged or claimed.
-  fn finish_payload(&self, run: &RunRecord, supplied: &[String], run_facts: &RunFacts) -> StoreResult<Vec<String>> {
+  fn finish_payload(
+    &self,
+    run: &RunRecord,
+    supplied: &[String],
+    run_facts: &RunFacts,
+  ) -> StoreResult<Vec<String>> {
     if !run.input_event_ids.is_empty() {
       if !supplied.is_empty() && supplied != run.input_event_ids {
         return Err(StoreError::new(format!(
@@ -1079,7 +1134,10 @@ impl Store {
     }
     let mut foreign = HashSet::new();
     for event in self.chat_facts_of_types_sync(&run.session_id, &[event_types::RUN_FINISHED])? {
-      if event.get(event_types::RUN_ID).and_then(CompactValue::as_str).is_none_or(|other_run_id| other_run_id != run.id)
+      if event
+        .get(event_types::RUN_ID)
+        .and_then(CompactValue::as_str)
+        .is_none_or(|other_run_id| other_run_id != run.id)
       {
         foreign.extend(event_input_ids(&event));
       }
@@ -1093,7 +1151,11 @@ impl Store {
       }
       foreign.extend(other.input_event_ids);
     }
-    let stolen = supplied.iter().filter(|event_id| foreign.contains(event_id.as_str())).cloned().collect::<Vec<_>>();
+    let stolen = supplied
+      .iter()
+      .filter(|event_id| foreign.contains(event_id.as_str()))
+      .cloned()
+      .collect::<Vec<_>>();
     if !stolen.is_empty() {
       return Err(StoreError::new(format!(
         "run {} cannot acknowledge input(s) {:?}: already the acknowledged payload or claimed batch of another run",
@@ -1141,7 +1203,12 @@ impl Store {
   }
 
   /// Append one durable stop request before checking or signalling the process.
-  pub async fn request_stop(&self, session_id: &str, run_id: &str, reason: &str) -> StoreResult<StopRequest> {
+  pub async fn request_stop(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    reason: &str,
+  ) -> StoreResult<StopRequest> {
     let run;
     {
       let guard = self.control_lock().await;
@@ -1153,12 +1220,24 @@ impl Store {
         // has ended, so nothing is signalled.
         let continuable = self.outside_stop_continuable_outcome(session_id, &run, outcome)?;
         if continuable {
-          self.write_stop_request_fact_locked(&guard, session_id, run_id, reason, &facts.runs).await?;
-          return Ok(StopResult { run_id: run_id.to_string(), stop_requested: true, outcome: Some(outcome) });
+          self
+            .write_stop_request_fact_locked(&guard, session_id, run_id, reason, &facts.runs)
+            .await?;
+          return Ok(StopResult {
+            run_id: run_id.to_string(),
+            stop_requested: true,
+            outcome: Some(outcome),
+          });
         }
-        return Ok(StopResult { run_id: run_id.to_string(), stop_requested: false, outcome: Some(outcome) });
+        return Ok(StopResult {
+          run_id: run_id.to_string(),
+          stop_requested: false,
+          outcome: Some(outcome),
+        });
       }
-      self.append_stop_request_with_facts_locked(&guard, session_id, run_id, reason, &facts.runs).await?;
+      self
+        .append_stop_request_with_facts_locked(&guard, session_id, run_id, reason, &facts.runs)
+        .await?;
     }
     if run.pid.is_none() {
       return Ok(StopResult { run_id: run_id.to_string(), stop_requested: true, outcome: None });
@@ -1176,7 +1255,9 @@ impl Store {
   ) -> StoreResult<bool> {
     self.require_control_guard(guard)?;
     let facts = self.node_state(session_id)?;
-    self.append_stop_request_with_facts_locked(guard, session_id, run_id, request_id, &facts.runs).await
+    self
+      .append_stop_request_with_facts_locked(guard, session_id, run_id, request_id, &facts.runs)
+      .await
   }
 
   async fn append_stop_request_with_facts_locked(
@@ -1195,11 +1276,19 @@ impl Store {
   }
 
   /// Reconcile a durable stop request after a restart.
-  pub async fn reconcile_stop_request(&self, session_id: &str, run_id: &str) -> StoreResult<StopResult> {
+  pub async fn reconcile_stop_request(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> StoreResult<StopResult> {
     let run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
     if let Some(outcome) = facts.runs.terminal_outcome(run_id)? {
-      return Ok(StopResult { run_id: run_id.to_string(), stop_requested: false, outcome: Some(outcome) });
+      return Ok(StopResult {
+        run_id: run_id.to_string(),
+        stop_requested: false,
+        outcome: Some(outcome),
+      });
     }
     if !facts.runs.stop_requested(run_id, None) {
       return Ok(StopResult { run_id: run_id.to_string(), stop_requested: false, outcome: None });
@@ -1210,7 +1299,11 @@ impl Store {
     self.follow_through_stop(session_id, &run).await
   }
 
-  async fn follow_through_stop(&self, session_id: &str, run: &RunRecord) -> StoreResult<StopResult> {
+  async fn follow_through_stop(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+  ) -> StoreResult<StopResult> {
     let pid = run.pid.expect("a launched run has a pid");
     let raw_pid = i32::try_from(pid).map_err(|error| StoreError::new(error.to_string()))?;
     let process_group = Pid::from_raw(raw_pid);
@@ -1218,14 +1311,19 @@ impl Store {
     let mut exited = match stop_target(run, home)? {
       StopTarget::Signal => false,
       StopTarget::Exited => true,
-      StopTarget::Left => return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome: None }),
+      StopTarget::Left => {
+        return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome: None });
+      }
     };
     if !exited {
       match killpg(process_group, Signal::SIGTERM) {
         Ok(()) => exited = wait_for_exit(pid, STOP_EXIT_WAIT).await,
         Err(Errno::ESRCH) => exited = !validate_stop_identity(run)?,
         Err(error) => {
-          return Err(StoreError::new(format!("signalling run {} with SIGTERM failed: {error}", run.id)));
+          return Err(StoreError::new(format!(
+            "signalling run {} with SIGTERM failed: {error}",
+            run.id
+          )));
         }
       }
     }
@@ -1233,7 +1331,9 @@ impl Store {
       exited = match stop_target(run, home)? {
         StopTarget::Signal => false,
         StopTarget::Exited => true,
-        StopTarget::Left => return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome: None }),
+        StopTarget::Left => {
+          return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome: None });
+        }
       };
     }
     if !exited {
@@ -1241,13 +1341,23 @@ impl Store {
         Ok(()) => exited = wait_for_exit(pid, STOP_KILL_EXIT_WAIT).await,
         Err(Errno::ESRCH) => exited = !validate_stop_identity(run)?,
         Err(error) => {
-          return Err(StoreError::new(format!("signalling run {} with SIGKILL failed: {error}", run.id)));
+          return Err(StoreError::new(format!(
+            "signalling run {} with SIGKILL failed: {error}",
+            run.id
+          )));
         }
       }
     }
     if exited {
       let guard = self.control_lock().await;
-      self.record_finish_locked(&guard, session_id, &run.id, RunOutcome::new(RunOutcomeKind::Interrupted)).await?;
+      self
+        .record_finish_locked(
+          &guard,
+          session_id,
+          &run.id,
+          RunOutcome::new(RunOutcomeKind::Interrupted),
+        )
+        .await?;
       let facts = self.node_state(session_id)?;
       let outcome = facts.runs.terminal_outcome(&run.id)?;
       return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome });
@@ -1275,7 +1385,9 @@ fn read_run_path(path: &Path) -> StoreResult<Option<RunRecord>> {
     Ok(record) => Ok(Some(record)),
     Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(MetadataReadError::Io(error)) => Err(path_error(path, error)),
-    Err(error) => Err(StoreError::new(format!("run metadata unreadable at {}: {error}", path.display()))),
+    Err(error) => {
+      Err(StoreError::new(format!("run metadata unreadable at {}: {error}", path.display())))
+    }
   }
 }
 
@@ -1332,25 +1444,33 @@ pub(crate) fn event_input_ids(event: &ChatEvent) -> Vec<String> {
 
 /// The outcome of the run's last run_finished fact. None when the run has no finish fact or its last one carries no
 /// outcome. An outcome string outside the known set is an error.
-pub fn terminal_outcome<T: AsRef<ChatEvent>>(events: &[T], run_id: &str) -> StoreResult<Option<RunOutcomeKind>> {
+pub fn terminal_outcome<T: AsRef<ChatEvent>>(
+  events: &[T],
+  run_id: &str,
+) -> StoreResult<Option<RunOutcomeKind>> {
   let event = finish_facts(events, run_id).next_back();
   match event.and_then(|event| event.get("outcome")).and_then(CompactValue::as_str) {
     None => Ok(None),
-    Some(value) => RunOutcomeKind::parse(value)
-      .map(Some)
-      .ok_or_else(|| StoreError::new(format!("run {run_id} has unknown terminal outcome {value:?}"))),
+    Some(value) => RunOutcomeKind::parse(value).map(Some).ok_or_else(|| {
+      StoreError::new(format!("run {run_id} has unknown terminal outcome {value:?}"))
+    }),
   }
 }
 
 /// Whether a durable `run_stop_requested` fact exists for the run, and for one request id when one is given. This is
 /// the pure fact scan behind the stop checks. The task tree reads the same facts through it.
-pub fn stop_requested_in_events<T: AsRef<ChatEvent>>(events: &[T], run_id: &str, request_id: Option<&str>) -> bool {
+pub fn stop_requested_in_events<T: AsRef<ChatEvent>>(
+  events: &[T],
+  run_id: &str,
+  request_id: Option<&str>,
+) -> bool {
   events.iter().any(|event| {
     let event = event.as_ref();
     event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_STOP_REQUESTED)
       && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
-      && request_id
-        .is_none_or(|request_id| event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id))
+      && request_id.is_none_or(|request_id| {
+        event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
+      })
   })
 }
 
@@ -1379,9 +1499,16 @@ mod tests {
   #[tokio::test]
   async fn a_held_listing_answers_reads_until_a_write_drops_it() {
     let (_home, store) = make_test_store();
-    let run = |id: &str| serde_json::from_value::<RunRecord>(json!({"id": id, "session_id": "synthetic"})).unwrap();
+    let run = |id: &str| {
+      serde_json::from_value::<RunRecord>(json!({"id": id, "session_id": "synthetic"})).unwrap()
+    };
     let ids = |store: &Store| {
-      store.list_run_records_sync("synthetic").unwrap().into_iter().map(|run| run.id).collect::<Vec<_>>()
+      store
+        .list_run_records_sync("synthetic")
+        .unwrap()
+        .into_iter()
+        .map(|run| run.id)
+        .collect::<Vec<_>>()
     };
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, "synthetic", run("run-a"), None).await.unwrap();
@@ -1390,7 +1517,10 @@ mod tests {
     assert_eq!(ids(&store), ["run-a"], "the hold's first listing reads the disk and is kept");
     let reads = store.run_record_read_count();
     assert_eq!(ids(&store), ["run-a"]);
-    assert_eq!(store.read_run_sync("synthetic", "run-a").unwrap().map(|run| run.id).as_deref(), Some("run-a"));
+    assert_eq!(
+      store.read_run_sync("synthetic", "run-a").unwrap().map(|run| run.id).as_deref(),
+      Some("run-a")
+    );
     assert_eq!(store.run_record_read_count(), reads, "a held listing reads no file");
 
     store.register_run_locked(&guard, "synthetic", run("run-b"), None).await.unwrap();
@@ -1487,7 +1617,11 @@ mod tests {
 
     assert_eq!(facts.outcomes.len(), 2, "one last outcome is retained per run");
     assert_eq!(facts.stop_requests.len(), 1, "one request set is retained per stopped run");
-    assert_eq!(facts.stop_requests["run-a"].len(), 2, "the set preserves both request identity forms");
+    assert_eq!(
+      facts.stop_requests["run-a"].len(),
+      2,
+      "the set preserves both request identity forms"
+    );
     assert!(facts.has_unknown_outcome());
     assert!(facts.stop_requested("run-a", None));
     assert!(facts.stop_requested("run-a", Some("request-a")));
@@ -1508,7 +1642,12 @@ mod tests {
         first_events = Some(Arc::clone(&events));
       }
       newest_identity = Some(Arc::clone(&identity));
-      memo.insert(CachedRunFacts { identity, events, covered: 1, facts: Arc::new(RunFacts::default()) });
+      memo.insert(CachedRunFacts {
+        identity,
+        events,
+        covered: 1,
+        facts: Arc::new(RunFacts::default()),
+      });
     }
 
     assert_eq!(memo.len(), 64, "the memo retains no more than Python's run-facts bound");
@@ -1532,10 +1671,16 @@ mod tests {
       covered: 4,
       facts: Arc::new(RunFacts::default()),
     });
-    assert_eq!(Arc::strong_count(&events), 2, "the entry retains the event list like Python's memo");
+    assert_eq!(
+      Arc::strong_count(&events),
+      2,
+      "the entry retains the event list like Python's memo"
+    );
 
-    let appended =
-      Arc::new(vec![events[0].clone(), Arc::new(json!({"type": "agent_message", "content": "second"}).into())]);
+    let appended = Arc::new(vec![
+      events[0].clone(),
+      Arc::new(json!({"type": "agent_message", "content": "second"}).into()),
+    ]);
     memo.refresh_events(&identity, Arc::clone(&appended));
     let hit = memo.get(&identity).expect("an append preserves the list identity");
     assert_eq!(hit.covered, 4, "the memo keeps its suffix cursor across an append");
@@ -1614,7 +1759,9 @@ mod tests {
         "result_ref",
       ]
     );
-    assert!(rendered.starts_with("{\n  \"id\": \"run-a\",\n  \"session_id\": \"session-a\",\n  \"kind\": \"work\""));
+    assert!(rendered.starts_with(
+      "{\n  \"id\": \"run-a\",\n  \"session_id\": \"session-a\",\n  \"kind\": \"work\""
+    ));
     // A field a newer release wrote reads as absent, so a rolled-back server keeps every run's record.
     assert_eq!(
       serde_json::from_str::<RunRecord>(
@@ -1675,11 +1822,15 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("events.jsonl");
     let missing = read_event_values(&path).unwrap_err();
-    assert!(matches!(missing, EventReadError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound));
+    assert!(
+      matches!(missing, EventReadError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound)
+    );
 
     fs::write(&path, "{\"type\":\"system\"}\n\n[1, 2]\n").unwrap();
     let error = read_event_values(&path).unwrap_err();
-    let EventReadError::Json(error) = error else { panic!("a blank line is a parse error, not an io error") };
+    let EventReadError::Json(error) = error else {
+      panic!("a blank line is a parse error, not an io error")
+    };
     assert!(error.to_string().contains("EOF while parsing a value"), "{error}");
 
     fs::write(&path, "{\"type\":\"system\"}\n[1, 2]\n").unwrap();

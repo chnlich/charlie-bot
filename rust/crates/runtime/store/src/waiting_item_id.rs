@@ -22,7 +22,8 @@ pub fn valid_item_id(id: &str) -> bool {
 
 /// The item ids of the Waiting on you list that a `web_status` event stores. An event with no list names no item.
 pub(crate) fn web_status_item_ids(event: &ChatEvent) -> Vec<String> {
-  let items = event.get(WEB_STATUS).and_then(|status| status.get("waiting")).and_then(CompactValue::as_array);
+  let items =
+    event.get(WEB_STATUS).and_then(|status| status.get("waiting")).and_then(CompactValue::as_array);
   items
     .unwrap_or_default()
     .iter()

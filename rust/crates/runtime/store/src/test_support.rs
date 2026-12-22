@@ -22,7 +22,12 @@ pub(crate) fn assistant_text_event(text: &str) -> Value {
 }
 
 /// A text block then a tool_use block, stamped (`conftest.assistant_text_tool_use_event`).
-pub(crate) fn assistant_text_tool_use_event(text: &str, tool_name: &str, tool_input: Value, timestamp: &str) -> Value {
+pub(crate) fn assistant_text_tool_use_event(
+  text: &str,
+  tool_name: &str,
+  tool_input: Value,
+  timestamp: &str,
+) -> Value {
   json!({
     "type": "assistant",
     "message": {"content": [
@@ -52,7 +57,11 @@ pub(crate) fn queued_user_reorder_events() -> Vec<Value> {
 struct AccountLabels;
 
 impl AccountLabelKeeper for AccountLabels {
-  fn record_account_label(&self, meta: &mut SessionMetadata, label: Option<&str>) -> StoreResult<bool> {
+  fn record_account_label(
+    &self,
+    meta: &mut SessionMetadata,
+    label: Option<&str>,
+  ) -> StoreResult<bool> {
     let value = label.map_or(Value::Null, |label| Value::String(label.to_string()));
     if meta.extra("label") == Some(&value) {
       return Ok(false);
@@ -91,7 +100,10 @@ impl SequenceListingFields for SequenceListing {
     Ok(HashMap::new())
   }
 
-  fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+  fn sequence_subtree_roots(
+    &self,
+    _metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>> {
     Ok(HashMap::new())
   }
 
@@ -114,7 +126,11 @@ impl SequenceArchiveHook for SequenceArchive {
 pub(crate) struct BindingMover;
 
 impl SequenceBindingMover for BindingMover {
-  fn move_bindings<'a>(&'a self, _source_session_id: &'a str, _new_session_id: &'a str) -> StoreHookFuture<'a, bool> {
+  fn move_bindings<'a>(
+    &'a self,
+    _source_session_id: &'a str,
+    _new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool> {
     Box::pin(async { Ok(false) })
   }
 }
@@ -149,8 +165,11 @@ impl<'a> TestStoreBuilder<'a> {
 
   /// Load the home's config and open the store on it, the way a restarted process does.
   pub(crate) fn build(self) -> StoreResult<Store> {
-    let cfg =
-      charliebot_core::config::load_config(self.home, &charliebot_core::config::ConfigSchema::default()).unwrap();
+    let cfg = charliebot_core::config::load_config(
+      self.home,
+      &charliebot_core::config::ConfigSchema::default(),
+    )
+    .unwrap();
     Store::new(cfg, self.slots, self.hooks)
   }
 }
@@ -170,7 +189,9 @@ pub(crate) fn make_test_store() -> (tempfile::TempDir, Store) {
   make_test_store_with_runtime(Arc::new(EmptyRuntimeEventHooks))
 }
 
-pub(crate) fn make_test_store_with_runtime(runtime_events: Arc<dyn RuntimeEventHooks>) -> (tempfile::TempDir, Store) {
+pub(crate) fn make_test_store_with_runtime(
+  runtime_events: Arc<dyn RuntimeEventHooks>,
+) -> (tempfile::TempDir, Store) {
   let home = tempfile::tempdir().unwrap();
   let store = open_test_store(home.path(), runtime_events).unwrap();
   (home, store)

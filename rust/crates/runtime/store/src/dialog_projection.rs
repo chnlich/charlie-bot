@@ -26,7 +26,9 @@ impl Store {
       return Ok(self.load_chat_events_tail(session_id, 0)?.1);
     }
     match self.live_history(session_id)? {
-      LiveHistory::Cached { .. } => self.load_chat_events_shared_with_extent_sync(session_id).map(|(_, extent)| extent),
+      LiveHistory::Cached { .. } => {
+        self.load_chat_events_shared_with_extent_sync(session_id).map(|(_, extent)| extent)
+      }
       LiveHistory::Cold(_) => Ok(self.load_chat_events_tail(session_id, 0)?.1),
     }
   }
@@ -42,8 +44,12 @@ impl Store {
     event_index_offset: usize,
     keep: impl Fn(&Value) -> bool,
   ) -> StoreResult<Vec<Value>> {
-    let relevant: Vec<(usize, &ChatEvent)> =
-      events.iter().map(AsRef::as_ref).enumerate().filter(|(_, event)| self.dialog_relevant(event)).collect();
+    let relevant: Vec<(usize, &ChatEvent)> = events
+      .iter()
+      .map(AsRef::as_ref)
+      .enumerate()
+      .filter(|(_, event)| self.dialog_relevant(event))
+      .collect();
     if relevant.is_empty() {
       return Ok(Vec::new());
     }

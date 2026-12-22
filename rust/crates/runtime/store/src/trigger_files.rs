@@ -78,11 +78,14 @@ fn trigger_work(path: &Path) -> (usize, usize) {
 ///
 /// The sort gives an unchanged directory the same order on every poll. A trigger file that vanishes between the
 /// directory read and its stat is skipped. Errors opening or scanning the directory are returned to the caller.
-pub fn iter_trigger_file_stats(triggers_dir: impl AsRef<Path>) -> std::io::Result<Vec<(PathBuf, Metadata)>> {
+pub fn iter_trigger_file_stats(
+  triggers_dir: impl AsRef<Path>,
+) -> std::io::Result<Vec<(PathBuf, Metadata)>> {
   let triggers_dir = triggers_dir.as_ref();
   let observed_ns = clock_ns();
   let dir_stat = fs::metadata(triggers_dir)?;
-  iter_trigger_file_stats_at(triggers_dir, &dir_stat, observed_ns).map(|files| files.as_ref().clone())
+  iter_trigger_file_stats_at(triggers_dir, &dir_stat, observed_ns)
+    .map(|files| files.as_ref().clone())
 }
 
 /// Read every trigger record in a trigger directory, in file-name order. A missing directory has no records.
@@ -186,7 +189,8 @@ fn trigger_state_counts(triggers_dir: &Path) -> TriggerStateCounts {
   };
   let dir_signature = FileSignature::from_metadata(&dir_stat);
   let dir_key = triggers_dir.to_path_buf();
-  if let Some((signature, counts)) = lock(trigger_states(), "trigger verdict memo mutex").get(&dir_key)
+  if let Some((signature, counts)) =
+    lock(trigger_states(), "trigger verdict memo mutex").get(&dir_key)
     && signature == dir_signature
   {
     return counts;
@@ -216,7 +220,11 @@ fn trigger_state_counts(triggers_dir: &Path) -> TriggerStateCounts {
         }
       };
       if signature.is_settled(observed_ns) {
-        lock(trigger_meta(), "trigger metadata memo mutex").record(path.clone(), signature, Arc::clone(&trigger));
+        lock(trigger_meta(), "trigger metadata memo mutex").record(
+          path.clone(),
+          signature,
+          Arc::clone(&trigger),
+        );
       }
       trigger
     };
@@ -398,7 +406,10 @@ mod tests {
       .iter()
       .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
       .collect();
-    assert_eq!(walked, ["a.json", "b.json", "c.json", "d.json", "e.json", "f.json", "g.json", "h.json"]);
+    assert_eq!(
+      walked,
+      ["a.json", "b.json", "c.json", "d.json", "e.json", "f.json", "g.json", "h.json"]
+    );
   }
 
   #[test]
@@ -418,7 +429,10 @@ mod tests {
     // The memos keep only settled signatures, so the fixture's mtimes move a minute back, past the clock window.
     let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
     for settled_path in [&triggers, &path] {
-      fs::File::open(settled_path).unwrap().set_times(fs::FileTimes::new().set_modified(settled)).unwrap();
+      fs::File::open(settled_path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(settled))
+        .unwrap();
     }
 
     assert_eq!(pending_trigger_state(&triggers).0, 1);
@@ -502,7 +516,11 @@ mod tests {
     write(&mixed, "login.json", &record("01", r#"[{"kind":"login","name":"rancher"}]"#));
     write(&mixed, "pid.json", &record("02", r#"[{"kind":"local_pid","pid":42}]"#));
     write(&mixed, "delay.json", &record("03", "[]"));
-    write(&mixed, "both.json", &record("04", r#"[{"kind":"login","name":"okta"},{"kind":"local_pid","pid":43}]"#));
+    write(
+      &mixed,
+      "both.json",
+      &record("04", r#"[{"kind":"login","name":"okta"},{"kind":"local_pid","pid":43}]"#),
+    );
     write(
       &mixed,
       "fired.json",

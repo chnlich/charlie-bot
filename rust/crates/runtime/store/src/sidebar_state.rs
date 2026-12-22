@@ -77,7 +77,9 @@ impl Default for State {
       probe_signatures: HashMap::new(),
       poll_count: 0,
       derived_generation: 0,
-      derived_maps: LruCache::new(NonZeroUsize::new(DERIVED_MAP_MEMO_LIMIT).expect("the memo limit is nonzero")),
+      derived_maps: LruCache::new(
+        NonZeroUsize::new(DERIVED_MAP_MEMO_LIMIT).expect("the memo limit is nonzero"),
+      ),
     }
   }
 }
@@ -251,9 +253,15 @@ mod tests {
     entry.insert(TASK_TREE_ACTIVITY.to_string(), serde_json::json!([true, "running"]));
     store_snapshot_entry("session-a", entry);
     assert_eq!(snapshot_task_activity("session-a"), Some((true, "running".to_string())));
-    let row = |session_id: &str| Arc::new(SessionMetadata::new(session_id, session_id, TaskProfile::Manager));
+    let row = |session_id: &str| {
+      Arc::new(SessionMetadata::new(session_id, session_id, TaskProfile::Manager))
+    };
     for generation in 0..5 {
-      let key = DerivedMapKey { rows: vec![row(&format!("session-{generation}"))], flags: Vec::new(), generation };
+      let key = DerivedMapKey {
+        rows: vec![row(&format!("session-{generation}"))],
+        flags: Vec::new(),
+        generation,
+      };
       store_derived_map(key, Arc::new(HashMap::new()));
     }
     let first = DerivedMapKey { rows: vec![row("session-0")], flags: Vec::new(), generation: 0 };
@@ -266,8 +274,10 @@ mod tests {
     let key = DerivedMapKey { rows: vec![Arc::clone(&row)], flags: vec![true], generation: 3 };
     store_derived_map(key.clone(), Arc::new(HashMap::new()));
     assert!(peek_derived_map(&key).is_some());
-    let same_content = Arc::new(SessionMetadata::new("session-a", "Session A", TaskProfile::Manager));
-    let other_pointer = DerivedMapKey { rows: vec![same_content], flags: vec![true], generation: 3 };
+    let same_content =
+      Arc::new(SessionMetadata::new("session-a", "Session A", TaskProfile::Manager));
+    let other_pointer =
+      DerivedMapKey { rows: vec![same_content], flags: vec![true], generation: 3 };
     assert!(peek_derived_map(&other_pointer).is_none());
   }
 }

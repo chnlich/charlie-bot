@@ -7,17 +7,25 @@ use charliebot_core::test_support::LogCapture;
 fn parity_renderers() -> HashMap<String, Arc<dyn EventRenderer>> {
   let slack: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
     let content = event.get("content").cloned().unwrap_or_else(|| json!(""));
-    Ok(Some(json!({"role": "system", "content": format!("Posted to Slack: {}", event_str(&content))})))
+    Ok(Some(
+      json!({"role": "system", "content": format!("Posted to Slack: {}", event_str(&content))}),
+    ))
   });
   let discord: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
     let content = event.get("content").cloned().unwrap_or_else(|| json!(""));
-    Ok(Some(json!({"role": "system", "content": format!("Posted to Discord: {}", event_str(&content))})))
+    Ok(Some(
+      json!({"role": "system", "content": format!("Posted to Discord: {}", event_str(&content))}),
+    ))
   });
   let web_reply: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
-    Ok(Some(json!({"role": "web_reply", "content": event.get("content").cloned().unwrap_or_else(|| json!(""))})))
+    Ok(Some(
+      json!({"role": "web_reply", "content": event.get("content").cloned().unwrap_or_else(|| json!(""))}),
+    ))
   });
   let web_reply_notice: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
-    Ok(Some(json!({"role": "web_reply_notice", "content": event.get("content").cloned().unwrap_or_else(|| json!(""))})))
+    Ok(Some(
+      json!({"role": "web_reply_notice", "content": event.get("content").cloned().unwrap_or_else(|| json!(""))}),
+    ))
   });
   let web_status: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
     Ok(Some(json!({
@@ -92,7 +100,11 @@ fn assert_parity_frames(actual: Vec<Value>, expected: &[Value], case: &str) {
       };
     }
     let snapshot = &expected_frame["message"];
-    assert_eq!(content, snapshot["content"].as_str().unwrap_or(""), "{case}: draft text at frame {index}");
+    assert_eq!(
+      content,
+      snapshot["content"].as_str().unwrap_or(""),
+      "{case}: draft text at frame {index}"
+    );
     assert_eq!(
       thinking,
       snapshot.get("thinking").and_then(Value::as_str).unwrap_or(""),
@@ -146,12 +158,14 @@ fn extend_streamed(held: &str, append: &str, end: Option<u64>) -> String {
 #[test]
 fn parity_fixture_matches_frames_for_chat_logs_and_synthetic_sequences() {
   // Every delegation card in the parity fixture includes the nullable route.
-  let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/message_aggregator.json")).unwrap();
+  let fixture: Value =
+    serde_json::from_str(include_str!("../tests/fixtures/message_aggregator.json")).unwrap();
   let renderers = parity_renderers();
 
   for case in fixture["parity_chat_logs"].as_array().unwrap() {
     let session = case["session"].as_str().unwrap();
-    let mut aggregator = MessageAggregator::with_renderers(0, true, renderers.clone(), BackendsConfig::default());
+    let mut aggregator =
+      MessageAggregator::with_renderers(0, true, renderers.clone(), BackendsConfig::default());
     let mut actual = Vec::new();
     for event in case["events"].as_array().unwrap() {
       actual.extend(aggregator.feed(event).unwrap());
@@ -162,7 +176,8 @@ fn parity_fixture_matches_frames_for_chat_logs_and_synthetic_sequences() {
   for case in fixture["synthetic_sequences"].as_array().unwrap() {
     let name = case["name"].as_str().unwrap();
     let offset = case["event_index_offset"].as_u64().unwrap() as usize;
-    let mut aggregator = MessageAggregator::with_renderers(offset, true, renderers.clone(), BackendsConfig::default());
+    let mut aggregator =
+      MessageAggregator::with_renderers(offset, true, renderers.clone(), BackendsConfig::default());
     let mut actual = Vec::new();
     for event in case["events"].as_array().unwrap() {
       actual.extend(aggregator.feed(event).unwrap());
@@ -171,7 +186,8 @@ fn parity_fixture_matches_frames_for_chat_logs_and_synthetic_sequences() {
   }
 }
 
-const PARALLEL_STREAM: &str = include_str!("../tests/fixtures/subagents/s_parallel_guard.stream.ndjson");
+const PARALLEL_STREAM: &str =
+  include_str!("../tests/fixtures/subagents/s_parallel_guard.stream.ndjson");
 const NESTED_STREAM: &str = include_str!("../tests/fixtures/subagents/s_nest.stream.ndjson");
 
 /// The chat events of a recorded probe stream. Each line wraps one event in its `e` field.
@@ -192,7 +208,11 @@ fn frames_of(events: &[Value]) -> Vec<Value> {
 
 /// The tool rows of the last message frame that carries rows.
 fn last_tool_rows(frames: &[Value]) -> Vec<Value> {
-  frames.iter().rev().find_map(|frame| frame["message"]["tools"].as_array().cloned()).expect("a message has rows")
+  frames
+    .iter()
+    .rev()
+    .find_map(|frame| frame["message"]["tools"].as_array().cloned())
+    .expect("a message has rows")
 }
 
 #[test]
@@ -215,8 +235,15 @@ fn parallel_subagents_hang_under_their_own_agent_rows() {
     assert_eq!(row["subagent"]["type"], "general-purpose");
     assert_eq!(row["subagent"]["status"], "completed");
     assert_eq!(row["subagent"]["tool_uses"], 1);
-    assert_eq!(row["subagent"]["tools"].as_array().unwrap().len(), 1, "a subagent keeps its own rows");
-    assert!(row["output"].as_str().unwrap().contains("[Subagent hand-back]"), "the Agent row shows its report");
+    assert_eq!(
+      row["subagent"]["tools"].as_array().unwrap().len(),
+      1,
+      "a subagent keeps its own rows"
+    );
+    assert!(
+      row["output"].as_str().unwrap().contains("[Subagent hand-back]"),
+      "the Agent row shows its report"
+    );
   }
   // task_progress rewrites the description that task_started gave.
   assert_eq!(rows[0]["subagent"]["description"], "Running Sleep then echo A");
@@ -225,7 +252,10 @@ fn parallel_subagents_hang_under_their_own_agent_rows() {
   assert_eq!(rows[2]["subagent"]["tools"][0]["output"], "C");
   let guarded = &rows[3]["subagent"]["tools"][0];
   assert_eq!(guarded["is_error"], true);
-  assert!(guarded["output"].as_str().unwrap().contains("hook error"), "the wait guard's refusal lands in D's row");
+  assert!(
+    guarded["output"].as_str().unwrap().contains("hook error"),
+    "the wait guard's refusal lands in D's row"
+  );
   assert_eq!(frames.last().unwrap()["message"]["role"], "assistant");
 }
 
@@ -252,7 +282,8 @@ fn nested_subagents_hang_under_the_agent_row_inside_their_parent() {
 #[test]
 fn a_run_that_ends_before_task_notification_marks_its_subagents_stopped() {
   let mut events = probe_events(PARALLEL_STREAM);
-  let first_notification = events.iter().position(|event| event["subtype"] == "task_notification").unwrap();
+  let first_notification =
+    events.iter().position(|event| event["subtype"] == "task_notification").unwrap();
   events.truncate(first_notification);
   events.push(json!({"type": "master_done", "id": "md", "timestamp": "2026-11-03T00:00:00Z"}));
   let frames = frames_of(&events);
@@ -291,10 +322,17 @@ fn a_late_subagent_event_updates_the_committed_draft_by_its_message_id() {
   ];
   let frames = frames_of(&events);
   assert_eq!(frames[0]["message"]["id"], "a1");
-  assert!(frames[0]["message"]["tools"][0].get("subagent").is_none(), "the commit predates the subagent");
-  let updates: Vec<&Value> = frames.iter().filter(|frame| frame["type"] == "message_update").collect();
+  assert!(
+    frames[0]["message"]["tools"][0].get("subagent").is_none(),
+    "the commit predates the subagent"
+  );
+  let updates: Vec<&Value> =
+    frames.iter().filter(|frame| frame["type"] == "message_update").collect();
   assert_eq!(updates.len(), 6, "one update per subagent event after the commit");
-  assert!(updates.iter().all(|update| update["message"]["id"] == "a1"), "every update names the committed message");
+  assert!(
+    updates.iter().all(|update| update["message"]["id"] == "a1"),
+    "every update names the committed message"
+  );
   let row = |update: &Value| update["message"]["tools"][0].clone();
   assert_eq!(row(updates[0])["subagent"]["status"], "running");
   assert_eq!(row(updates[0])["id"], "toolu_late");
@@ -321,7 +359,8 @@ fn a_run_end_stops_a_subagent_of_a_committed_draft_before_the_separator() {
   let stopped = frames
     .iter()
     .position(|frame| {
-      frame["type"] == "message_update" && frame["message"]["tools"][0]["subagent"]["status"] == "stopped"
+      frame["type"] == "message_update"
+        && frame["message"]["tools"][0]["subagent"]["status"] == "stopped"
     })
     .expect("the run end updates the committed draft");
   let separator = frames.iter().rposition(|frame| frame["type"] == "message").unwrap();
@@ -416,8 +455,9 @@ fn an_unnamed_event_type_is_skipped_and_the_replay_goes_on() {
 
 #[test]
 fn many_records_of_one_unnamed_type_log_one_line_per_replay_pass() {
-  let records: Vec<Value> =
-    (0..1000).map(|index| json!({"type": "a_writer_added_later", "id": format!("r{index}")})).collect();
+  let records: Vec<Value> = (0..1000)
+    .map(|index| json!({"type": "a_writer_added_later", "id": format!("r{index}")}))
+    .collect();
   let indexed: Vec<(usize, &Value, Feed)> =
     records.iter().enumerate().map(|(index, record)| (index, record, Feed::Whole)).collect();
   let log = LogCapture::default();
@@ -432,7 +472,9 @@ fn many_records_of_one_unnamed_type_log_one_line_per_replay_pass() {
 #[test]
 fn tool_result_text_is_attached_and_bounded_before_streaming() {
   let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());
-  aggregator.feed(&json!({"type": "tool_use", "name": "Bash", "input": {"command": "ls"}})).unwrap();
+  aggregator
+    .feed(&json!({"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}))
+    .unwrap();
   aggregator.feed(&json!({"type": "tool_result", "content": "z".repeat(10_000)})).unwrap();
   let draft = aggregator.pending_draft_message().unwrap();
   assert_eq!(draft["tools"][0]["output"].as_str().unwrap().len(), TOOL_PREVIEW_CHARS);
@@ -442,7 +484,9 @@ fn tool_result_text_is_attached_and_bounded_before_streaming() {
 #[test]
 fn internal_tool_result_updates_the_draft_without_a_user_message() {
   let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());
-  aggregator.feed(&json!({"type": "tool_use", "name": "Read", "input": {"file_path": "/a"}})).unwrap();
+  aggregator
+    .feed(&json!({"type": "tool_use", "name": "Read", "input": {"file_path": "/a"}}))
+    .unwrap();
   let deltas = aggregator
     .feed(&json!({
       "type": "user",
@@ -472,10 +516,12 @@ fn tool_use_event(id: &str, command: &str) -> Value {
 
 #[test]
 fn tool_row_frames_carry_the_suffix_from_the_first_changed_row() {
-  let mut events = vec![tool_use_event("r1", "one"), tool_use_event("r2", "two"), tool_use_event("r3", "three")];
+  let mut events =
+    vec![tool_use_event("r1", "one"), tool_use_event("r2", "two"), tool_use_event("r3", "three")];
   let frames = live_stream_frames(&events);
   let starts: Vec<u64> = frames.iter().map(|frame| frame["tools_from"].as_u64().unwrap()).collect();
-  let widths: Vec<usize> = frames.iter().map(|frame| frame["tools"].as_array().unwrap().len()).collect();
+  let widths: Vec<usize> =
+    frames.iter().map(|frame| frame["tools"].as_array().unwrap().len()).collect();
   // Each new row appends one row: the suffix starts at the new row and holds it alone.
   assert_eq!(starts, [0, 1, 2]);
   assert_eq!(widths, [1, 1, 1]);
@@ -483,7 +529,8 @@ fn tool_row_frames_carry_the_suffix_from_the_first_changed_row() {
   assert_eq!(frames[2]["tools"][0]["input"]["command"], "three");
 
   // A result on the last row resends that row only, with its output.
-  events.push(json!({"type": "tool_result", "tool_use_id": "r3", "content": "done", "timestamp": "t"}));
+  events
+    .push(json!({"type": "tool_result", "tool_use_id": "r3", "content": "done", "timestamp": "t"}));
   // A change to an earlier row starts the suffix there: the subagent hangs under the second row.
   events.push(json!({
     "type": "system", "subtype": "task_started", "tool_use_id": "r2",
@@ -536,7 +583,9 @@ fn a_run_end_that_stops_a_row_streams_the_suffix_from_that_row() {
   // The stop streams before the commit closes the draft.
   let stop = deltas
     .iter()
-    .position(|frame| frame["type"] == "stream" && frame["tools"][0]["subagent"]["status"] == "stopped")
+    .position(|frame| {
+      frame["type"] == "stream" && frame["tools"][0]["subagent"]["status"] == "stopped"
+    })
     .expect("the run end streams the stopped row");
   let commit = deltas.iter().position(|frame| frame["type"] == "message").unwrap();
   assert!(stop < commit, "the suffix frame precedes the commit");
@@ -547,9 +596,11 @@ fn a_run_end_that_stops_a_row_streams_the_suffix_from_that_row() {
 fn custom_event_renderer_output_gets_the_raw_event_index() {
   let renderers: HashMap<String, Arc<dyn EventRenderer>> = HashMap::from([(
     "feature_event".to_string(),
-    Arc::new(|_event: &Value| Ok(Some(json!({"role": "system", "content": "feature"})))) as Arc<dyn EventRenderer>,
+    Arc::new(|_event: &Value| Ok(Some(json!({"role": "system", "content": "feature"}))))
+      as Arc<dyn EventRenderer>,
   )]);
-  let mut aggregator = MessageAggregator::with_renderers(4, false, renderers, BackendsConfig::default());
+  let mut aggregator =
+    MessageAggregator::with_renderers(4, false, renderers, BackendsConfig::default());
   let deltas = aggregator.feed(&json!({"type": "feature_event", "timestamp": "t"})).unwrap();
   assert_eq!(
     deltas,
@@ -577,7 +628,8 @@ fn user_event_with_an_input_mode_renders_a_message_that_carries_it() {
       "timestamp": "2026-04-29T00:00:00Z",
     }))
     .unwrap();
-  let modes: Vec<Value> = deltas.iter().map(|delta| delta["message"]["input_mode"].clone()).collect();
+  let modes: Vec<Value> =
+    deltas.iter().map(|delta| delta["message"]["input_mode"].clone()).collect();
   assert_eq!(modes, vec![json!("voice")]);
 }
 
@@ -601,7 +653,9 @@ fn assistant_text_then_master_done_commits_message() {
   aggregator
     .feed(&json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hi"}]}, "timestamp": "t1"}))
     .unwrap();
-  let deltas = aggregator.feed(&json!({"type": "master_done", "thinking_seconds": 3, "timestamp": "t2"})).unwrap();
+  let deltas = aggregator
+    .feed(&json!({"type": "master_done", "thinking_seconds": 3, "timestamp": "t2"}))
+    .unwrap();
   assert_eq!(
     deltas,
     vec![
@@ -627,7 +681,9 @@ fn assistant_text_then_master_done_commits_message() {
 #[test]
 fn still_thinking_master_done_yields_separator_without_seconds() {
   let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());
-  let deltas = aggregator.feed(&json!({"type": "master_done", "still_thinking": true, "timestamp": "t1"})).unwrap();
+  let deltas = aggregator
+    .feed(&json!({"type": "master_done", "still_thinking": true, "timestamp": "t1"}))
+    .unwrap();
   assert_eq!(
     deltas,
     vec![json!({
@@ -765,7 +821,11 @@ fn a_switch_recorded_for_a_refusal_or_a_timeout_names_its_own_reason() {
         "recovers_at": "2030-01-02T03:04+00:00",
       }))
       .unwrap();
-    assert_eq!(deltas[0]["message"]["content"], format!("{head}; fake recovers at 2030-01-02T03:04+00:00"), "{reason}");
+    assert_eq!(
+      deltas[0]["message"]["content"],
+      format!("{head}; fake recovers at 2030-01-02T03:04+00:00"),
+      "{reason}"
+    );
   }
 }
 
@@ -789,7 +849,10 @@ fn a_pooled_quota_failover_names_the_pool_members_and_keeps_each_raw_id() {
       id: "pool-a".to_string(),
       label: "Pool A".to_string(),
       rule: PoolRule::Rotate,
-      members: vec![PoolMember { backend: "member-a".to_string() }, PoolMember { backend: "member-b".to_string() }],
+      members: vec![
+        PoolMember { backend: "member-a".to_string() },
+        PoolMember { backend: "member-b".to_string() },
+      ],
       visible: true,
     }],
     calls: CallsConfig::default(),
@@ -855,7 +918,9 @@ fn quota_failover_states_an_unavailable_handoff_summary() {
 #[test]
 fn tool_use_attaches_to_buffer_then_tool_result_updates_output() {
   let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());
-  aggregator.feed(&assistant_text_tool_use_event("Running", "Bash", json!({"command": "ls"}), "t1")).unwrap();
+  aggregator
+    .feed(&assistant_text_tool_use_event("Running", "Bash", json!({"command": "ls"}), "t1"))
+    .unwrap();
   aggregator
     .feed(&json!({
       "type": "user",
@@ -913,14 +978,18 @@ fn run_tool_counts_match_rows_and_keep_standalone_exit_plan_mode() {
     );
   }
   messages.extend(aggregator.flush_pending().into_iter().map(|delta| delta["message"].clone()));
-  let rendered_tool_rows =
-    messages.iter().map(|message| message.get("tools").and_then(Value::as_array).map_or(0, Vec::len)).sum::<usize>();
+  let rendered_tool_rows = messages
+    .iter()
+    .map(|message| message.get("tools").and_then(Value::as_array).map_or(0, Vec::len))
+    .sum::<usize>();
 
   assert_eq!(run_tool_call_count(&events.iter().collect::<Vec<_>>()), rendered_tool_rows);
   assert_eq!(rendered_tool_rows, 3);
   assert_eq!(
     run_last_tool(&events.iter().collect::<Vec<_>>()),
-    Some(json!({"name": "ExitPlanMode", "input": {"plan": "standalone event"}, "timestamp": "standalone-plan-time"}))
+    Some(
+      json!({"name": "ExitPlanMode", "input": {"plan": "standalone event"}, "timestamp": "standalone-plan-time"})
+    )
   );
   let last_bash = run_last_tool(&events[..1].iter().collect::<Vec<_>>()).unwrap();
   assert_eq!(last_bash["name"], "Bash");
@@ -936,7 +1005,12 @@ fn run_cause_uses_message_before_content_and_falls_back_to_newest_text() {
   ];
   assert_eq!(
     run_cause(&events.iter().collect::<Vec<_>>()),
-    Some(("usable older stderr".to_string(), "usable older stderr".to_string(), 0, "older".to_string()))
+    Some((
+      "usable older stderr".to_string(),
+      "usable older stderr".to_string(),
+      0,
+      "older".to_string()
+    ))
   );
 
   let events = [
@@ -953,7 +1027,9 @@ fn thinking_is_flushed_with_assistant_draft() {
     .feed(&json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hi"}]}, "timestamp": "t1"}))
     .unwrap();
   aggregator.feed(&json!({"type": "thinking", "content": "planning", "timestamp": "t2"})).unwrap();
-  let deltas = aggregator.feed(&json!({"type": "master_done", "thinking_seconds": 1, "timestamp": "t3"})).unwrap();
+  let deltas = aggregator
+    .feed(&json!({"type": "master_done", "thinking_seconds": 1, "timestamp": "t3"}))
+    .unwrap();
   assert_eq!(deltas[0]["message"]["role"], "assistant");
   assert_eq!(deltas[0]["message"]["content"], "Hi");
   assert_eq!(deltas[0]["message"]["thinking"], "planning");
@@ -963,8 +1039,12 @@ fn thinking_is_flushed_with_assistant_draft() {
 #[test]
 fn stream_deltas_stay_bounded_after_a_giant_tool_result() {
   let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());
-  aggregator.feed(&json!({"type": "tool_use", "name": "Bash", "input": {"cmd": "cat big.log"}})).unwrap();
-  aggregator.feed(&json!({"type": "tool_result", "tool_name": "Bash", "content": "z".repeat(10_000_000)})).unwrap();
+  aggregator
+    .feed(&json!({"type": "tool_use", "name": "Bash", "input": {"cmd": "cat big.log"}}))
+    .unwrap();
+  aggregator
+    .feed(&json!({"type": "tool_result", "tool_name": "Bash", "content": "z".repeat(10_000_000)}))
+    .unwrap();
   let mut serialized = Vec::new();
   for i in 0..20 {
     aggregator.feed(&assistant_text_event(&format!("delta {i}"))).unwrap();
@@ -999,9 +1079,12 @@ fn a_system_event_without_a_message_leaves_the_draft_open() {
 
 #[test]
 fn a_feature_renderer_that_renders_nothing_still_commits_the_draft() {
-  let renderers: HashMap<String, Arc<dyn EventRenderer>> =
-    HashMap::from([("quiet_event".to_string(), Arc::new(|_: &Value| Ok(None)) as Arc<dyn EventRenderer>)]);
-  let mut aggregator = MessageAggregator::with_renderers(0, true, renderers, BackendsConfig::default());
+  let renderers: HashMap<String, Arc<dyn EventRenderer>> = HashMap::from([(
+    "quiet_event".to_string(),
+    Arc::new(|_: &Value| Ok(None)) as Arc<dyn EventRenderer>,
+  )]);
+  let mut aggregator =
+    MessageAggregator::with_renderers(0, true, renderers, BackendsConfig::default());
   aggregator.feed(&assistant_text_event("draft")).unwrap();
   let deltas = aggregator.feed(&json!({"type": "quiet_event"})).unwrap();
   assert_eq!(deltas.len(), 1);
@@ -1012,16 +1095,20 @@ fn a_feature_renderer_that_renders_nothing_still_commits_the_draft() {
 
 #[test]
 fn task_reopened_without_a_reason_drops_the_trailing_space() {
-  let deltas =
-    MessageAggregator::new(0, false, BackendsConfig::default()).feed(&json!({"type": "task_reopened"})).unwrap();
+  let deltas = MessageAggregator::new(0, false, BackendsConfig::default())
+    .feed(&json!({"type": "task_reopened"}))
+    .unwrap();
   assert_eq!(deltas[0]["message"]["content"], "Task reopened:");
 }
 
 #[test]
 fn model_note_names_the_model_family() {
-  for (model, note) in
-    [("claude", "by Claude"), ("claude-opus-5", "by Opus"), ("Sonnet-X", "by Sonnet"), ("CLAUDE-haiku-5", "by Haiku")]
-  {
+  for (model, note) in [
+    ("claude", "by Claude"),
+    ("claude-opus-5", "by Opus"),
+    ("Sonnet-X", "by Sonnet"),
+    ("CLAUDE-haiku-5", "by Haiku"),
+  ] {
     assert_eq!(model_note(&json!({"model": model})), note, "model {model}");
   }
 }

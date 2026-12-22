@@ -30,7 +30,8 @@ fn write_log(store: &Store, events: impl IntoIterator<Item = Value>) {
 /// Append these events to the synthetic session's log, and return the bytes appended.
 fn append_log(store: &Store, events: impl IntoIterator<Item = Value>) -> u64 {
   let bytes = event_lines(events);
-  let mut log = std::fs::OpenOptions::new().append(true).open(store.chat_events_path("synthetic")).unwrap();
+  let mut log =
+    std::fs::OpenOptions::new().append(true).open(store.chat_events_path("synthetic")).unwrap();
   log.write_all(&bytes).unwrap();
   bytes.len() as u64
 }
@@ -54,11 +55,17 @@ fn a_boot_folds_a_tail_of_any_size_and_reads_only_its_bytes() {
   let before = std::fs::read(&checkpoint).unwrap();
 
   // A tail of 200 KiB is far larger than the checkpoint that covers the one event before it.
-  let tail = append_log(&store, [json!({"id": "big", "type": "user", "content": "x".repeat(200 << 10)})]);
-  let resumed = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+  let tail =
+    append_log(&store, [json!({"id": "big", "type": "user", "content": "x".repeat(200 << 10)})]);
+  let resumed =
+    store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
   assert_eq!(resumed.read_bytes(), tail, "the resumed scan reads only the appended bytes");
   assert!(resumed.checkpoint_bytes() > 0, "the resumed scan reads its checkpoint");
-  assert_eq!(std::fs::read(&checkpoint).unwrap(), before, "the boot leaves the checkpoint file as it is");
+  assert_eq!(
+    std::fs::read(&checkpoint).unwrap(),
+    before,
+    "the boot leaves the checkpoint file as it is"
+  );
 }
 
 /// A refresh writes the file that a full scan writes over the same history, byte for byte. The tail repeats an id the
@@ -119,7 +126,11 @@ fn a_sweep_refreshes_a_due_checkpoint_and_never_scans_a_session_without_one() {
   append_log(&store, [json!({"id": "second", "type": "user", "content": "more"})]);
 
   store.refresh_due_checkpoints(u64::MAX).unwrap();
-  assert_eq!(header_u64(&store.fact_checkpoint_path("synthetic"), "covered"), 1, "a tail below the bound is left");
+  assert_eq!(
+    header_u64(&store.fact_checkpoint_path("synthetic"), "covered"),
+    1,
+    "a tail below the bound is left"
+  );
 
   store.refresh_due_checkpoints(1).unwrap();
   assert_eq!(
@@ -127,7 +138,10 @@ fn a_sweep_refreshes_a_due_checkpoint_and_never_scans_a_session_without_one() {
     2,
     "a due tail is folded into the checkpoint"
   );
-  assert!(!store.fact_checkpoint_path("uncovered").exists(), "a session without a checkpoint is left to its cold read");
+  assert!(
+    !store.fact_checkpoint_path("uncovered").exists(),
+    "a session without a checkpoint is left to its cold read"
+  );
 }
 
 /// A tail with a TaskImported event looks up its pending ids through the table. It parses those ids' lines and no other
@@ -135,8 +149,9 @@ fn a_sweep_refreshes_a_due_checkpoint_and_never_scans_a_session_without_one() {
 #[test]
 fn a_task_imported_tail_parses_only_the_lines_of_its_pending_ids() {
   let (_home, store) = make_test_store();
-  let prefix: Vec<Value> =
-    (0..300).map(|index| json!({"id": format!("e{index}"), "type": "user", "content": "chat"})).collect();
+  let prefix: Vec<Value> = (0..300)
+    .map(|index| json!({"id": format!("e{index}"), "type": "user", "content": "chat"}))
+    .collect();
   write_log(&store, prefix);
   store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
 
@@ -149,9 +164,13 @@ fn a_task_imported_tail_parses_only_the_lines_of_its_pending_ids() {
     })],
   );
   ndjson::reset_line_parses();
-  let resumed = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+  let resumed =
+    store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
   let parsed = ndjson::line_parses();
-  assert!(parsed <= 4, "the scan parsed {parsed} lines; a TaskImported tail parses its tail and its two pending lines");
+  assert!(
+    parsed <= 4,
+    "the scan parsed {parsed} lines; a TaskImported tail parses its tail and its two pending lines"
+  );
 
   let candidates: Vec<String> = resumed
     .facts()
@@ -169,17 +188,25 @@ fn a_task_imported_tail_parses_only_the_lines_of_its_pending_ids() {
 #[test]
 fn a_covered_boot_leaves_a_large_event_index_unread() {
   let (_home, store) = make_test_store();
-  let prefix: Vec<Value> =
-    (0..300).map(|index| json!({"id": format!("e{index}"), "type": "user", "content": "chat ".repeat(400)})).collect();
+  let prefix: Vec<Value> = (0..300)
+    .map(|index| json!({"id": format!("e{index}"), "type": "user", "content": "chat ".repeat(400)}))
+    .collect();
   write_log(&store, prefix);
   store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
   let checkpoint = store.fact_checkpoint_path("synthetic");
-  assert!(header_u64(&checkpoint, "index_bytes") > 256 << 10, "the checkpoint holds a large event index");
+  assert!(
+    header_u64(&checkpoint, "index_bytes") > 256 << 10,
+    "the checkpoint holds a large event index"
+  );
   let before = std::fs::read(&checkpoint).unwrap();
 
   ndjson::reset_line_parses();
   let booted = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
   assert_eq!(booted.read_bytes(), 0, "a covered log with no tail reads no log byte");
   assert_eq!(ndjson::line_parses(), 0, "the boot parses no index line");
-  assert_eq!(std::fs::read(&checkpoint).unwrap(), before, "the boot leaves the checkpoint file as it is");
+  assert_eq!(
+    std::fs::read(&checkpoint).unwrap(),
+    before,
+    "the boot leaves the checkpoint file as it is"
+  );
 }

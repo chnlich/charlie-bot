@@ -27,7 +27,8 @@ pub fn read_run_conclusion(run_dir: &Path) -> anyhow::Result<Option<String>> {
   for name in [REPORT_FILE_NAME, FINDINGS_FILE_NAME] {
     let path = run_dir.join(name);
     if path.is_file() {
-      let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+      let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
       if !text.trim().is_empty() {
         return Ok(Some(text));
       }
@@ -40,7 +41,9 @@ pub fn read_run_conclusion(run_dir: &Path) -> anyhow::Result<Option<String>> {
 /// events log is gone, the run's kept `conclusion.md` answers instead.
 pub fn read_worker_summary_file(events_path: &Path) -> anyhow::Result<Option<String>> {
   if run_logs::existing_path(events_path).is_none() {
-    return read_kept_conclusion(events_path.parent().expect("an events log lives in a run directory"));
+    return read_kept_conclusion(
+      events_path.parent().expect("an events log lives in a run directory"),
+    );
   }
   let (summary, _) = visit_events_from_end(events_path, &[RESULT, ASSISTANT], |event| {
     worker_summary_from_events_log(std::slice::from_ref(&event))
@@ -62,14 +65,16 @@ pub fn worker_summary_from_events_log(events: &[Value]) -> Option<String> {
   for event in events.iter().rev() {
     match event.get("type").and_then(Value::as_str) {
       Some(RESULT) => {
-        if let Some(result) = event.get("result").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+        if let Some(result) =
+          event.get("result").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
         {
           return Some(result.to_string());
         }
       }
       Some(ASSISTANT) => {
-        if let Some(text) =
-          assistant_event_text(event).map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
+        if let Some(text) = assistant_event_text(event)
+          .map(|text| text.trim().to_string())
+          .filter(|text| !text.is_empty())
         {
           return Some(text);
         }

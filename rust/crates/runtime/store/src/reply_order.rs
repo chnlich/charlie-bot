@@ -13,7 +13,9 @@ use std::borrow::Borrow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, MASTER_DONE, RUN_FINISHED, RUN_ID};
+use charliebot_core::event_types::{
+  EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, MASTER_DONE, RUN_FINISHED, RUN_ID,
+};
 use charliebot_core::logging::STORE_LOG_TARGET;
 
 use crate::event_origin;
@@ -114,7 +116,11 @@ fn delivery_time<E: Borrow<ChatEvent>>(
 
 /// Whether the log holds a `reply_type` event later than `receipt`: the order rule itself. A reply at the receipt's
 /// own instant does not follow it.
-pub fn answered<E: Borrow<ChatEvent>>(receipt: &Receipt, events: &[E], reply_type: &str) -> StoreResult<bool> {
+pub fn answered<E: Borrow<ChatEvent>>(
+  receipt: &Receipt,
+  events: &[E],
+  reply_type: &str,
+) -> StoreResult<bool> {
   for event in events {
     let event: &ChatEvent = event.borrow();
     if event_type(event) != Some(reply_type) {
@@ -138,7 +144,9 @@ pub fn turn_receipts<D: EventFields, E: Borrow<ChatEvent>>(
     .field(RUN_ID)
     .and_then(EventFields::as_str_field)
     .filter(|run_id| !run_id.is_empty())
-    .ok_or_else(|| StoreError::new("the master_done event carries no run_id; its turn's receipts are unknown"))?;
+    .ok_or_else(|| {
+      StoreError::new("the master_done event carries no run_id; its turn's receipts are unknown")
+    })?;
   let run = store
     .read_run_sync(session_id, run_id)?
     .ok_or_else(|| StoreError::not_found(format!("run {run_id} not found in task {session_id}")))?;
@@ -170,12 +178,20 @@ pub fn running_manager_run(store: &Store, session_id: &str) -> StoreResult<Optio
 }
 
 /// The newest running manager turn's receipt range, with only its named input events and delivery facts.
-pub fn running_receipt_history(store: &Store, session_id: &str) -> StoreResult<RunningReceiptHistory> {
+pub fn running_receipt_history(
+  store: &Store,
+  session_id: &str,
+) -> StoreResult<RunningReceiptHistory> {
   let run = running_manager_run(store, session_id)?;
   let Some(run) = run else {
-    return Ok(RunningReceiptHistory { run: None, receipts: Vec::new(), input_events: HashMap::new() });
+    return Ok(RunningReceiptHistory {
+      run: None,
+      receipts: Vec::new(),
+      input_events: HashMap::new(),
+    });
   };
-  let deliveries = store.input_deliveries_for_run_sync(session_id, &run.id, &run.input_event_ids)?;
+  let deliveries =
+    store.input_deliveries_for_run_sync(session_id, &run.id, &run.input_event_ids)?;
   let input_events = store.chat_events_by_ids_sync(session_id, &run.input_event_ids)?;
   let mut receipts = Vec::with_capacity(run.input_event_ids.len());
   for input_event_id in &run.input_event_ids {
@@ -226,12 +242,16 @@ pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
     if !matches!(kind, Some(MASTER_DONE | RUN_FINISHED)) {
       continue;
     }
-    let Some(run_id) = event.get(RUN_ID).and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty()) else {
+    let Some(run_id) =
+      event.get(RUN_ID).and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty())
+    else {
       received.extend(master_done_input_event_ids(event));
       continue;
     };
     let run = if writer == session_id {
-      own_runs.get(run_id).ok_or_else(|| StoreError::not_found(run_not_found_in_task_text(run_id, session_id)))?
+      own_runs
+        .get(run_id)
+        .ok_or_else(|| StoreError::not_found(run_not_found_in_task_text(run_id, session_id)))?
     } else {
       match copied_runs.entry(run_id) {
         Entry::Occupied(entry) => entry.into_mut(),
@@ -259,7 +279,8 @@ fn event_time(event: &ChatEvent, kind: &str) -> StoreResult<UtcDateTime> {
     .get("timestamp")
     .and_then(CompactValue::as_str)
     .ok_or_else(|| StoreError::new(format!("a {kind} event carries no timestamp")))?;
-  UtcDateTime::parse(timestamp).map_err(|error| StoreError::new(format!("a {kind} event has a bad timestamp: {error}")))
+  UtcDateTime::parse(timestamp)
+    .map_err(|error| StoreError::new(format!("a {kind} event has a bad timestamp: {error}")))
 }
 
 #[cfg(test)]
@@ -349,9 +370,11 @@ mod tests {
         "input_event_ids": ["legacy-input"],
       }),
     );
-    let events = [event(json!({"type": "user", "id": "legacy-input", "timestamp": "2026-11-02T08:20:00Z"}))];
+    let events =
+      [event(json!({"type": "user", "id": "legacy-input", "timestamp": "2026-11-02T08:20:00Z"}))];
 
-    let receipts = running_receipts(&store, session_id, &events).expect("the running turn's receipts read");
+    let receipts =
+      running_receipts(&store, session_id, &events).expect("the running turn's receipts read");
 
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].input_event_id, "legacy-input");
@@ -373,18 +396,29 @@ mod tests {
       .unwrap()
     };
     let guard = store.control_lock().await;
-    store.register_run_locked(&guard, "synthetic", run("run-claimed", json!([])), None).await.unwrap();
+    store
+      .register_run_locked(&guard, "synthetic", run("run-claimed", json!([])), None)
+      .await
+      .unwrap();
     assert!(store.read_run_sync("synthetic", "run-claimed").unwrap().unwrap().claimed_at.is_none());
 
-    store.claim_input_events_locked(&guard, "synthetic", "run-claimed", &["input-a".to_string()]).unwrap();
+    store
+      .claim_input_events_locked(&guard, "synthetic", "run-claimed", &["input-a".to_string()])
+      .unwrap();
 
     let claimed = store.read_run_sync("synthetic", "run-claimed").unwrap().unwrap();
     assert_eq!(claimed.input_event_ids, ["input-a"]);
     assert!(claimed.claimed_at.is_some(), "the claim writes its time with the input ids");
 
-    store.register_run_locked(&guard, "synthetic", run("run-retry", json!(["input-b"])), None).await.unwrap();
+    store
+      .register_run_locked(&guard, "synthetic", run("run-retry", json!(["input-b"])), None)
+      .await
+      .unwrap();
     let registered = store.read_run_sync("synthetic", "run-retry").unwrap().unwrap();
-    assert!(registered.claimed_at.is_some(), "a run registered with inputs is stamped as it is written");
+    assert!(
+      registered.claimed_at.is_some(),
+      "a run registered with inputs is stamped as it is written"
+    );
   }
 
   #[test]
@@ -429,14 +463,17 @@ mod tests {
       }),
     );
     // A resumed turn loses its master_done input ids. The run record still names what it received.
-    let events = [event(json!({"type": MASTER_DONE, "run_id": "resumed-run", "input_event_ids": []}))];
+    let events =
+      [event(json!({"type": MASTER_DONE, "run_id": "resumed-run", "input_event_ids": []}))];
 
-    let received = received_by_finished_turns(&store, session_id, &events).expect("the received ids read");
+    let received =
+      received_by_finished_turns(&store, session_id, &events).expect("the received ids read");
     assert_eq!(received, HashSet::from(["resumed-input".to_string()]));
 
     // A master_done written before the run id existed contributes its recorded input ids alone.
     let legacy = [event(json!({"type": MASTER_DONE, "input_event_ids": ["legacy-input"]}))];
-    let received = received_by_finished_turns(&store, session_id, &legacy).expect("the legacy ids read");
+    let received =
+      received_by_finished_turns(&store, session_id, &legacy).expect("the legacy ids read");
     assert_eq!(received, HashSet::from(["legacy-input".to_string()]));
   }
 
@@ -462,7 +499,8 @@ mod tests {
       "input_event_ids": ["event-input"],
     }))];
 
-    let received = received_by_finished_turns(&store, session_id, &events).expect("the received ids read");
+    let received =
+      received_by_finished_turns(&store, session_id, &events).expect("the received ids read");
 
     assert_eq!(received, HashSet::from(["event-input".to_string(), "run-input".to_string()]));
   }
@@ -490,7 +528,8 @@ mod tests {
       "input_event_ids": ["worker-event-input"],
     }))];
 
-    let received = received_by_finished_turns(&store, session_id, &events).expect("the received ids read");
+    let received =
+      received_by_finished_turns(&store, session_id, &events).expect("the received ids read");
 
     assert!(received.is_empty());
   }
@@ -498,9 +537,12 @@ mod tests {
   #[test]
   fn a_run_finished_without_a_run_id_contributes_its_recorded_input_ids() {
     let (_home, store) = crate::store::test_support::make_test_store();
-    let events = [event(json!({"type": RUN_FINISHED, "outcome": "failed", "input_event_ids": ["recorded-input"]}))];
+    let events = [event(
+      json!({"type": RUN_FINISHED, "outcome": "failed", "input_event_ids": ["recorded-input"]}),
+    )];
 
-    let received = received_by_finished_turns(&store, "session", &events).expect("the received ids read");
+    let received =
+      received_by_finished_turns(&store, "session", &events).expect("the received ids read");
 
     assert_eq!(received, HashSet::from(["recorded-input".to_string()]));
   }
@@ -508,7 +550,8 @@ mod tests {
   #[test]
   fn a_run_finished_naming_a_missing_run_fails_not_found() {
     let (_home, store) = crate::store::test_support::make_test_store();
-    let events = [event(json!({"type": RUN_FINISHED, "run_id": "missing-run", "outcome": "failed"}))];
+    let events =
+      [event(json!({"type": RUN_FINISHED, "run_id": "missing-run", "outcome": "failed"}))];
 
     let error = received_by_finished_turns(&store, "session", &events).unwrap_err();
 

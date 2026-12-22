@@ -33,11 +33,16 @@ pub(crate) enum LiveChange {
 }
 
 /// The live-log change between two identities of the same history, shared with the by-id suffix lookup.
-pub(crate) fn live_change(since: Option<FileIdentity>, current: Option<FileIdentity>) -> LiveChange {
+pub(crate) fn live_change(
+  since: Option<FileIdentity>,
+  current: Option<FileIdentity>,
+) -> LiveChange {
   match (since, current) {
     (None, None) => LiveChange::Unchanged,
     (None, Some(current)) => LiveChange::Appended { floor: 0, end: current.size() },
-    (Some(previous), Some(current)) if previous.inode == current.inode && current.size() > previous.size() => {
+    (Some(previous), Some(current))
+      if previous.inode == current.inode && current.size() > previous.size() =>
+    {
       LiveChange::Appended { floor: previous.size(), end: current.size() }
     }
     (Some(previous), Some(current)) if previous == current => LiveChange::Unchanged,
@@ -58,7 +63,9 @@ pub(crate) fn suffix_is_whole(map: &[u8], floor: u64, end: u64) -> bool {
   // one check reaches it with `end == 0` while its map already holds the first line; the caller
   // then reads no bytes, as before.
   end == 0
-    || (map.len() >= end && (floor == 0 || map[floor - 1] == b'\n' || map[floor] == b'\n') && map[end - 1] == b'\n')
+    || (map.len() >= end
+      && (floor == 0 || map[floor - 1] == b'\n' || map[floor] == b'\n')
+      && map[end - 1] == b'\n')
 }
 
 impl Store {
@@ -89,7 +96,9 @@ impl Store {
       LiveChange::Replaced => return Ok(HistoryChangeCheck::Changed),
       LiveChange::Appended { floor, end } => (floor, end),
     };
-    let Some(map) = open_fact_file(&self.chat_events_path(session_id))? else { return Ok(HistoryChangeCheck::Changed) };
+    let Some(map) = open_fact_file(&self.chat_events_path(session_id))? else {
+      return Ok(HistoryChangeCheck::Changed);
+    };
     if !suffix_is_whole(&map, floor, end) {
       return Ok(HistoryChangeCheck::Changed);
     }
@@ -133,10 +142,14 @@ mod tests {
     let node = create_node(&store, "history-change", None, TaskProfile::Manager).await;
     let since = store.chat_history_version_sync(&node.id).unwrap();
 
-    let unchanged = store.check_history_change_since_sync(&node.id, &since, |_| unreachable!("no suffix to read"));
+    let unchanged = store
+      .check_history_change_since_sync(&node.id, &since, |_| unreachable!("no suffix to read"));
     assert_eq!(unchanged.unwrap(), HistoryChangeCheck::Unchanged(since.clone()));
 
-    store.append_chat_event(&node.id, json!({"type": "assistant", "content": "working"})).await.unwrap();
+    store
+      .append_chat_event(&node.id, json!({"type": "assistant", "content": "working"}))
+      .await
+      .unwrap();
     store.append_chat_event(&node.id, json!({"type": "tool_progress"})).await.unwrap();
     let after = store.chat_history_version_sync(&node.id).unwrap();
     assert_eq!(
@@ -157,7 +170,10 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
     let node = create_node(&store, "history-change-archive", None, TaskProfile::Manager).await;
-    store.append_chat_event(&node.id, json!({"type": "assistant", "content": "old"})).await.unwrap();
+    store
+      .append_chat_event(&node.id, json!({"type": "assistant", "content": "old"}))
+      .await
+      .unwrap();
     let since = store.chat_history_version_sync(&node.id).unwrap();
 
     let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
@@ -170,7 +186,10 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
     let node = create_node(&store, "history-change-replace", None, TaskProfile::Manager).await;
-    store.append_chat_event(&node.id, json!({"type": "assistant", "content": "old"})).await.unwrap();
+    store
+      .append_chat_event(&node.id, json!({"type": "assistant", "content": "old"}))
+      .await
+      .unwrap();
     let since = store.chat_history_version_sync(&node.id).unwrap();
     let path = store.chat_events_path(&node.id);
 
@@ -228,14 +247,24 @@ mod tests {
     store.append_chat_event(&node.id, json!({"type": "tool_progress"})).await.unwrap();
 
     let appended = store
-      .append_chat_event_if_history_unchanged(&node.id, json!({"type": "web_reply"}), &version, user_only)
+      .append_chat_event_if_history_unchanged(
+        &node.id,
+        json!({"type": "web_reply"}),
+        &version,
+        user_only,
+      )
       .await
       .unwrap();
     assert!(appended.is_some(), "only ignorable events landed");
 
     store.append_chat_event(&node.id, json!({"type": "user", "content": "wait"})).await.unwrap();
     let refused = store
-      .append_chat_event_if_history_unchanged(&node.id, json!({"type": "web_reply"}), &version, user_only)
+      .append_chat_event_if_history_unchanged(
+        &node.id,
+        json!({"type": "web_reply"}),
+        &version,
+        user_only,
+      )
       .await
       .unwrap();
     assert!(refused.is_none(), "a relevant event landed");

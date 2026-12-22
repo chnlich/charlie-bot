@@ -13,7 +13,9 @@
 
 use std::collections::HashSet;
 
-use charliebot_core::event_types::{EventFields, INPUT_EVENT_ID, RUN_ID, SESSION_ATTACHED, SYSTEM, is_truthy};
+use charliebot_core::event_types::{
+  EventFields, INPUT_EVENT_ID, RUN_ID, SESSION_ATTACHED, SYSTEM, is_truthy,
+};
 use serde_json::{Value, json};
 
 use crate::chat_event_type::is_untyped_session_marker;
@@ -52,7 +54,10 @@ pub(crate) fn opens_claude_turn<E: EventFields>(event: &E) -> bool {
 /// row names its run, which is the field that its delivery rows are matched by.
 pub(crate) fn counts_at_end<E: EventFields>(opener: Opener, master_done: &E) -> bool {
   opener == Opener::Attach
-    || master_done.field(RUN_ID).and_then(EventFields::as_str_field).is_some_and(|run| !run.is_empty())
+    || master_done
+      .field(RUN_ID)
+      .and_then(EventFields::as_str_field)
+      .is_some_and(|run| !run.is_empty())
 }
 
 /// The input ids that a turn received: those its delivery rows name, and those its `master_done` names. Both the page
@@ -106,9 +111,11 @@ impl OpenTurn {
       return;
     }
     if opens_interval(event) {
-      self.interval = Some(Interval { opener: Opener::Attach, arrivals: Vec::new(), deliveries: Vec::new() });
+      self.interval =
+        Some(Interval { opener: Opener::Attach, arrivals: Vec::new(), deliveries: Vec::new() });
     } else if opens_claude_turn(event) {
-      self.interval = Some(Interval { opener: Opener::ClaudeTurn, arrivals: Vec::new(), deliveries: Vec::new() });
+      self.interval =
+        Some(Interval { opener: Opener::ClaudeTurn, arrivals: Vec::new(), deliveries: Vec::new() });
     }
   }
 
@@ -119,7 +126,9 @@ impl OpenTurn {
     if message["content"].as_str().is_some_and(|content| content.starts_with('/')) {
       return;
     }
-    interval.arrivals.push(Arrival { id: message["id"].clone(), input_id: input_receipts::user_input_id(event) });
+    interval
+      .arrivals
+      .push(Arrival { id: message["id"].clone(), input_id: input_receipts::user_input_id(event) });
   }
 
   /// Record a delivery row of the open interval, with the input it names and the run it names.
@@ -136,12 +145,17 @@ impl OpenTurn {
   /// order. The run receives an input when a delivery row of the run names it or the `master_done` names it. The frames
   /// follow the end event's own frames, where the page load draws the moved messages.
   pub(crate) fn close<E: EventFields>(&mut self, event: &E) -> Vec<Value> {
-    let Some(Interval { opener, arrivals, deliveries }) = self.interval.take() else { return Vec::new() };
+    let Some(Interval { opener, arrivals, deliveries }) = self.interval.take() else {
+      return Vec::new();
+    };
     if !counts_at_end(opener, event) {
       return Vec::new();
     }
     let closing_run = event.field(RUN_ID).and_then(EventFields::as_str_field);
-    let delivered = deliveries.into_iter().filter(|(_, run)| Some(run.as_str()) == closing_run).map(|(input, _)| input);
+    let delivered = deliveries
+      .into_iter()
+      .filter(|(_, run)| Some(run.as_str()) == closing_run)
+      .map(|(input, _)| input);
     let received = received_by_turn(event, delivered);
     arrivals
       .into_iter()

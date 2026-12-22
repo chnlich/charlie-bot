@@ -35,16 +35,20 @@ use crate::compact::{CompactValue, KeySource, ObjectEntry, ParseKeys};
 use crate::control_events::REPORT_TO_FIELD;
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::{LiveEventSnapshot, WHOLE_LOG_LOGGED_BYTES};
-use crate::fact_checkpoint::{ArchiveMark, CheckpointFile, CheckpointFold, FactCheckpoint, ParsedCheckpoint};
+use crate::fact_checkpoint::{
+  ArchiveMark, CheckpointFile, CheckpointFold, FactCheckpoint, ParsedCheckpoint,
+};
 use crate::lock::lock;
 use crate::ndjson;
 use crate::run_facts::RunFacts;
 use crate::scan_flight::ScanTarget;
 use crate::scanned_facts::{FoldBooking, ScannedLiveFacts};
-use crate::task_tree::{NodeState, PromptScope, fold_appended_history, fold_scanned_history, newest_prompt_change};
+use crate::task_tree::{
+  NodeState, PromptScope, fold_appended_history, fold_scanned_history, newest_prompt_change,
+};
 use crate::task_tree_state::{
-  CachedNodeFacts, CachedNodeState, CachedRunFactsAt, LivePromptChanges, NodeFacts, NodeFactsKey, NodeStateKey,
-  SealedPromptChanges,
+  CachedNodeFacts, CachedNodeState, CachedRunFactsAt, LivePromptChanges, NodeFacts, NodeFactsKey,
+  NodeStateKey, SealedPromptChanges,
 };
 use crate::{Store, StoreError, StoreResult};
 
@@ -162,7 +166,9 @@ impl Store {
   /// An archive that does not hold `archive_offset` events is a [`StoreError::HistoryRead`]. The node's reads then load
   /// the log themselves.
   pub fn scan_live_facts(&self, session_id: &str) -> StoreResult<Option<ScannedLiveFacts>> {
-    let Some(identity) = FileIdentity::read(&self.chat_events_path(session_id))? else { return Ok(None) };
+    let Some(identity) = FileIdentity::read(&self.chat_events_path(session_id))? else {
+      return Ok(None);
+    };
     self.scan_live_facts_shared(session_id, identity)
   }
 
@@ -196,7 +202,14 @@ impl Store {
     let archived = self.read_archive_offset(session_id)?;
     let path = self.chat_events_path(session_id);
     let archive_marks = self.archive_marks(session_id)?;
-    let resumed = self.scan_from_checkpoint(session_id, &path, identity, archived, archive_marks.clone(), None)?;
+    let resumed = self.scan_from_checkpoint(
+      session_id,
+      &path,
+      identity,
+      archived,
+      archive_marks.clone(),
+      None,
+    )?;
     if resumed.is_some() {
       return Ok(resumed);
     }
@@ -206,7 +219,8 @@ impl Store {
     let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
       return Ok(None);
     };
-    let events: Vec<SharedChatEvent> = ndjson::split_lines_of(file, &scan_line).into_iter().map(Arc::new).collect();
+    let events: Vec<SharedChatEvent> =
+      ndjson::split_lines_of(file, &scan_line).into_iter().map(Arc::new).collect();
     log_large_scan(&path, identity.size(), file.len() as u64, 0, started);
     if !FileIdentity::keeps_prefix_of(FileIdentity::read(&path)?, Some(identity))
       || self.read_archive_offset(session_id)? != archived
@@ -277,7 +291,8 @@ impl Store {
     let covered_before = parsed.checkpoint.covered;
     let covered = covered_before + tail.len();
     let prefix = Arc::clone(&parsed.prefix);
-    let (facts, runs, prompt_changes) = fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
+    let (facts, runs, prompt_changes) =
+      fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
     let tail_bytes = (file.len() - offset) as u64;
     // The checkpoint on disk still covers the log unless this scan rewrites it.
     let checkpoint_written = match refresh_tail_bytes {
@@ -319,10 +334,16 @@ impl Store {
     let cache_entry = self.events_cache_entry(session_id);
     let cache = lock(&cache_entry, "session event cache mutex");
     if let Some(cached) = cache.as_ref() {
-      return Ok(ColdSnapshot::Warm((cached.generation, Arc::clone(&cached.identity), Arc::clone(&cached.events))));
+      return Ok(ColdSnapshot::Warm((
+        cached.generation,
+        Arc::clone(&cached.identity),
+        Arc::clone(&cached.events),
+      )));
     }
     let Some(scanned) = self.scan_live_facts(session_id)? else {
-      return Err(StoreError::new(format!("{session_id}: a cold read found no live log, or the history changed")));
+      return Err(StoreError::new(format!(
+        "{session_id}: a cold read found no live log, or the history changed"
+      )));
     };
     self.insert_scanned_facts(session_id, &scanned);
     Ok(ColdSnapshot::Scanned(scanned))
@@ -353,9 +374,13 @@ impl Store {
   pub(crate) fn cold_node_state(&self, session_id: &str) -> StoreResult<(u64, Arc<NodeState>)> {
     match self.scan_cold_snapshot(session_id)? {
       ColdSnapshot::Scanned(scanned) => {
-        scanned.booking.book(&self.history_work.node_state_full_folds, &self.history_work.node_state_folded_events);
+        scanned.booking.book(
+          &self.history_work.node_state_full_folds,
+          &self.history_work.node_state_folded_events,
+        );
         let (sealed_identity, sealed_archived) = scanned.snapshot_key();
-        let version = match self.sealed_state_version(session_id, sealed_identity, sealed_archived) {
+        let version = match self.sealed_state_version(session_id, sealed_identity, sealed_archived)
+        {
           Some(version) => version,
           None => self.next_node_state_version.fetch_add(1, Ordering::Relaxed),
         };
@@ -384,7 +409,11 @@ impl Store {
   /// The first `archived` events of the session's archive files, scanned as [`Store::scan_live_facts`] scans a live
   /// log. Files that hold fewer events than `archived` are a [`StoreError::HistoryRead`]: the archive does not cover
   /// `archive_offset`.
-  fn scan_archive_events(&self, session_id: &str, archived: usize) -> StoreResult<Vec<SharedChatEvent>> {
+  fn scan_archive_events(
+    &self,
+    session_id: &str,
+    archived: usize,
+  ) -> StoreResult<Vec<SharedChatEvent>> {
     let mut events: Vec<SharedChatEvent> = Vec::with_capacity(archived);
     for path in self.archive_paths(session_id)?.iter() {
       if events.len() >= archived {
@@ -411,7 +440,11 @@ impl Store {
   /// happens only while the event cache is cold. It also needs the log to keep the scanned identity, and the archive to
   /// keep the scanned `archive_offset`. Both are checked under the session lock that every append holds. Returns
   /// whether the scan was sealed.
-  pub fn seal_scanned_facts(&self, session_id: &str, scanned: &ScannedLiveFacts) -> StoreResult<bool> {
+  pub fn seal_scanned_facts(
+    &self,
+    session_id: &str,
+    scanned: &ScannedLiveFacts,
+  ) -> StoreResult<bool> {
     let cache_entry = self.events_cache_entry(session_id);
     let cache = cache_entry.lock().expect("session event cache mutex is not poisoned");
     if cache.is_some()
@@ -494,7 +527,8 @@ impl Store {
       return Ok(None);
     }
     let covered = parsed.checkpoint.covered + tail.len();
-    let (facts, runs, prompt_changes) = fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
+    let (facts, runs, prompt_changes) =
+      fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
     let facts = Arc::new(facts);
     let runs = Arc::new(runs);
     self.insert_facts(FoldedNodeFacts {
@@ -512,18 +546,32 @@ impl Store {
 
   /// Memoize one node's folded facts, run facts and newest prompt facts under the log identity they cover.
   fn insert_facts(&self, folded: FoldedNodeFacts) {
-    let FoldedNodeFacts { session_id, identity, archived, covered, booking, facts, runs, prompt_changes } = folded;
+    let FoldedNodeFacts {
+      session_id,
+      identity,
+      archived,
+      covered,
+      booking,
+      facts,
+      runs,
+      prompt_changes,
+    } = folded;
     booking.book(&self.history_work.full_folds, &self.history_work.folded_events);
     self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned").insert(
       session_id.to_string(),
-      CachedNodeFacts { key: NodeFactsKey::File(identity), list_identity: Arc::new(()), archived, covered, facts },
+      CachedNodeFacts {
+        key: NodeFactsKey::File(identity),
+        list_identity: Arc::new(()),
+        archived,
+        covered,
+        facts,
+      },
     );
     let version = self.next_node_state_version.fetch_add(1, Ordering::Relaxed);
-    self
-      .node_state_cache
-      .lock()
-      .expect("node state cache mutex is not poisoned")
-      .insert(session_id.to_string(), CachedNodeState { key: NodeStateKey::File(identity), archived, version });
+    self.node_state_cache.lock().expect("node state cache mutex is not poisoned").insert(
+      session_id.to_string(),
+      CachedNodeState { key: NodeStateKey::File(identity), archived, version },
+    );
     self
       .run_facts_by_session
       .lock()
@@ -571,7 +619,13 @@ fn fold_checkpoint_and_tail(
 /// Logs a fact scan of a log of [`WHOLE_LOG_LOGGED_BYTES`] or more with its file and wall time, so a slow boot names
 /// the log it waited on. `bytes` is what the scan read from the log. `checkpoint_bytes` is what it read from the
 /// checkpoint. A start that resumes reports the appended bytes it folded, not the log's size.
-fn log_large_scan(path: &Path, log_bytes: u64, read_bytes: u64, checkpoint_bytes: u64, started: Instant) {
+fn log_large_scan(
+  path: &Path,
+  log_bytes: u64,
+  read_bytes: u64,
+  checkpoint_bytes: u64,
+  started: Instant,
+) {
   if log_bytes >= WHOLE_LOG_LOGGED_BYTES {
     tracing::info!(
       target: STORE_LOG_TARGET,
@@ -712,7 +766,9 @@ impl<'de> DeserializeSeed<'de> for HeadSeed {
           match key {
             HeadKey::Type => head.event_type = access.next_value_seed(StrSeed(true))?,
             HeadKey::Id => head.id = access.next_value_seed(StrSeed(true))?,
-            HeadKey::Content => head.content_is_str = access.next_value_seed(StrSeed(false))?.is_some(),
+            HeadKey::Content => {
+              head.content_is_str = access.next_value_seed(StrSeed(false))?.is_some()
+            }
             HeadKey::Other => access.next_value_seed(Skip)?,
           }
         }
@@ -871,8 +927,8 @@ mod tests {
 
   use super::*;
   use crate::fact_fixture_tests::{
-    append_events, append_first_leg, append_second_leg, done_click, runs_value, scanned_value, set_checkpoint_version,
-    task_value, write_events,
+    append_events, append_first_leg, append_second_leg, done_click, runs_value, scanned_value,
+    set_checkpoint_version, task_value, write_events,
   };
   use crate::metadata::{SessionMetadata, TaskProfile};
   use crate::store::test_support::{make_test_store, open_test_store};
@@ -883,15 +939,27 @@ mod tests {
     let (_home, store) = make_test_store();
     // An append to a cold cache writes only the log, so the cache stays cold throughout.
     write_events(&store, [json!({"id": "event-a", "type": "user"})]);
-    let stale = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let stale =
+      store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     append_events(&store, [json!({"id": "event-b", "type": "user"})]);
-    assert!(!store.seal_scanned_facts("synthetic", &stale).unwrap(), "a scan that misses an append is refused");
+    assert!(
+      !store.seal_scanned_facts("synthetic", &stale).unwrap(),
+      "a scan that misses an append is refused"
+    );
 
-    let fresh = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
-    assert!(store.seal_scanned_facts("synthetic", &fresh).unwrap(), "a scan of the current log seals");
+    let fresh =
+      store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    assert!(
+      store.seal_scanned_facts("synthetic", &fresh).unwrap(),
+      "a scan of the current log seals"
+    );
     store.load_chat_events_shared_sync("synthetic").unwrap();
-    let again = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
-    assert!(!store.seal_scanned_facts("synthetic", &again).unwrap(), "a warm cache keeps its own fold");
+    let again =
+      store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    assert!(
+      !store.seal_scanned_facts("synthetic", &again).unwrap(),
+      "a warm cache keeps its own fold"
+    );
   }
 
   /// A sealed scan answers every fact a cold read folds, and it reads no log to answer them. The scan covers
@@ -928,7 +996,8 @@ mod tests {
 
     let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks));
     let scanned = open().unwrap();
-    let scan = scanned.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let scan =
+      scanned.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert!(scanned.seal_scanned_facts("synthetic", &scan).unwrap());
     // The scan left a checkpoint. Removing it makes the reference store fold the log itself, which this test compares.
     std::fs::remove_file(scanned.fact_checkpoint_path("synthetic")).unwrap();
@@ -936,33 +1005,50 @@ mod tests {
     let cold = open().unwrap();
     cold.load_chat_events_shared_sync("synthetic").unwrap();
 
-    let (sealed, folded) = (scanned.node_facts("synthetic").unwrap(), cold.node_facts("synthetic").unwrap());
+    let (sealed, folded) =
+      (scanned.node_facts("synthetic").unwrap(), cold.node_facts("synthetic").unwrap());
     let (sealed, folded) = (sealed.task().unwrap(), folded.task().unwrap());
-    let values = |events: &[SharedChatEvent]| events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
+    let values =
+      |events: &[SharedChatEvent]| events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
     assert_eq!(sealed.task_state, folded.task_state);
     assert_eq!(sealed.run_outcomes, folded.run_outcomes);
     assert_eq!(sealed.run_finish_positions, folded.run_finish_positions);
     assert_eq!(sealed.confirmed_input_ids, folded.confirmed_input_ids);
     assert_eq!(values(&sealed.input_candidates), values(&folded.input_candidates));
-    assert_eq!((sealed.boundary_index, sealed.boundary_open), (folded.boundary_index, folded.boundary_open));
+    assert_eq!(
+      (sealed.boundary_index, sealed.boundary_open),
+      (folded.boundary_index, folded.boundary_open)
+    );
     assert_eq!(values(&sealed.close_events), values(&folded.close_events));
     assert_eq!(values(&sealed.close_requests), values(&folded.close_requests));
     assert_eq!(sealed.delivered_reports, folded.delivered_reports);
     let id_types = |facts: &crate::TaskFacts| {
-      facts.events_by_id.iter().map(|(id, event)| (id.to_string(), event["type"].to_value())).collect::<Vec<_>>()
+      facts
+        .events_by_id
+        .iter()
+        .map(|(id, event)| (id.to_string(), event["type"].to_value()))
+        .collect::<Vec<_>>()
     };
     assert_eq!(id_types(sealed), id_types(folded));
-    assert!(sealed.events_by_id["said"].get("content").is_none(), "the seal holds a chat line's stand-in");
+    assert!(
+      sealed.events_by_id["said"].get("content").is_none(),
+      "the seal holds a chat line's stand-in"
+    );
     assert!(folded.events_by_id["said"].get("content").is_some());
     assert_eq!(sealed.covered, folded.covered);
     assert_eq!(scanned.run_facts("synthetic").unwrap(), cold.run_facts("synthetic").unwrap());
     assert_eq!(scanned.task_state("synthetic").unwrap(), cold.task_state("synthetic").unwrap());
-    let newest =
-      |store: &Store, scope| store.newest_live_prompt_change("synthetic", scope).unwrap().map(|e| e.to_value());
+    let newest = |store: &Store, scope| {
+      store.newest_live_prompt_change("synthetic", scope).unwrap().map(|e| e.to_value())
+    };
     for scope in [PromptScope::Subtree, PromptScope::Node] {
       assert_eq!(newest(&scanned, scope), newest(&cold, scope));
     }
-    assert_eq!(scanned.history_work().file_reads, 0, "the sealed facts answer without reading the log");
+    assert_eq!(
+      scanned.history_work().file_reads,
+      0,
+      "the sealed facts answer without reading the log"
+    );
   }
 
   /// A session with archived events seals too. Its scan folds the archive before the live log, as a cold read does. The
@@ -994,14 +1080,16 @@ mod tests {
     .unwrap();
     let mut meta = SessionMetadata::new(session, "seed", TaskProfile::Manager);
     meta.archive_offset = 3;
-    std::fs::write(writer.metadata_path(session), meta.to_json_string(&writer.slots, true)).unwrap();
+    std::fs::write(writer.metadata_path(session), meta.to_json_string(&writer.slots, true))
+      .unwrap();
 
     let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks));
     let (scanned, cold) = (open().unwrap(), open().unwrap());
     let scan = scanned.scan_live_facts(session).unwrap().expect("nothing writes during the scan");
     assert!(scanned.seal_scanned_facts(session, &scan).unwrap());
 
-    let (sealed, folded) = (scanned.node_facts(session).unwrap(), cold.node_facts(session).unwrap());
+    let (sealed, folded) =
+      (scanned.node_facts(session).unwrap(), cold.node_facts(session).unwrap());
     let (sealed, folded) = (sealed.task().unwrap(), folded.task().unwrap());
     assert_eq!(sealed.task_state, folded.task_state);
     assert_eq!(sealed.run_outcomes, folded.run_outcomes);
@@ -1014,14 +1102,19 @@ mod tests {
     };
     assert_eq!(sorted_ids(sealed), sorted_ids(folded));
     assert_eq!(scanned.run_facts(session).unwrap(), cold.run_facts(session).unwrap());
-    assert_eq!(scanned.history_work().file_reads, 0, "the sealed facts answer without reading the log");
+    assert_eq!(
+      scanned.history_work().file_reads,
+      0,
+      "the sealed facts answer without reading the log"
+    );
   }
 
   /// A scanned line is kept exactly when a full read keeps it. A stand-in holds the full event's string id and type,
   /// and every other kept line is the full event.
   #[test]
   fn scanned_lines_keep_what_a_full_read_keeps() {
-    let deep = format!("{{\"type\": \"assistant\", \"x\": {}{}}}", "[".repeat(200), "]".repeat(200));
+    let deep =
+      format!("{{\"type\": \"assistant\", \"x\": {}{}}}", "[".repeat(200), "]".repeat(200));
     let lines: Vec<&[u8]> = vec![
       br#"{"id": "a", "type": "assistant", "content": [{"type": "text", "text": "hi"}]}"#,
       br#"{"type": "user", "content": "a request", "id": "u"}"#,
@@ -1049,8 +1142,14 @@ mod tests {
       assert_eq!(scanned.is_some(), full.is_some(), "line {:?}", String::from_utf8_lossy(line));
       let (Some(full), Some(scanned)) = (full, scanned) else { continue };
       if scanned != full {
-        assert_eq!(scanned.get("id").and_then(CompactValue::as_str), full.get("id").and_then(CompactValue::as_str));
-        assert_eq!(scanned.get("type").and_then(CompactValue::as_str), full.get("type").and_then(CompactValue::as_str));
+        assert_eq!(
+          scanned.get("id").and_then(CompactValue::as_str),
+          full.get("id").and_then(CompactValue::as_str)
+        );
+        assert_eq!(
+          scanned.get("type").and_then(CompactValue::as_str),
+          full.get("type").and_then(CompactValue::as_str)
+        );
         assert!(scanned.get("content").is_none(), "a stand-in keeps no content: {line:?}");
       }
     }
@@ -1067,7 +1166,8 @@ mod tests {
       br#"{"type": "run_finished", "run_id": "r", "outcome": "success"}"#,
     ];
     let keys = ParseKeys::default();
-    let kept: Vec<SharedChatEvent> = lines.iter().map(|line| Arc::new(scan_line(line, &keys).unwrap())).collect();
+    let kept: Vec<SharedChatEvent> =
+      lines.iter().map(|line| Arc::new(scan_line(line, &keys).unwrap())).collect();
     let text = crate::fact_checkpoint::encode_events(&kept);
     let decoded: Vec<CompactValue> =
       text.lines().map(|line| checkpoint_line(line.as_bytes(), &keys).unwrap()).collect();
@@ -1099,7 +1199,8 @@ mod tests {
     let scan = first.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert_eq!(scan.read_bytes(), checkpoint_leg, "a full scan reads the whole log");
     assert!(first.seal_scanned_facts("synthetic", &scan).unwrap());
-    let checkpoint_bytes = std::fs::metadata(writer.fact_checkpoint_path("synthetic")).unwrap().len();
+    let checkpoint_bytes =
+      std::fs::metadata(writer.fact_checkpoint_path("synthetic")).unwrap().len();
 
     append_events(
       &writer,
@@ -1108,8 +1209,13 @@ mod tests {
       ],
     );
     let total = std::fs::metadata(writer.chat_events_path("synthetic")).unwrap().len();
-    let resumed = open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
-    assert_eq!(resumed.read_bytes(), total - checkpoint_leg, "the resumed scan reads only the appended bytes");
+    let resumed =
+      open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    assert_eq!(
+      resumed.read_bytes(),
+      total - checkpoint_leg,
+      "the resumed scan reads only the appended bytes"
+    );
     assert_eq!(resumed.checkpoint_bytes(), checkpoint_bytes, "the scan reads its checkpoint");
     let facts = resumed.facts.task().unwrap();
     assert_eq!(facts.run_outcomes.get("run-1").map(String::as_str), Some("success"));
@@ -1122,7 +1228,8 @@ mod tests {
     let full_scan = {
       std::fs::remove_file(writer.fact_checkpoint_path("synthetic")).unwrap();
       let store = open();
-      let scan = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+      let scan =
+        store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
       assert_eq!(scan.read_bytes(), total, "the reference scan reads the whole log");
       scan
     };
@@ -1146,7 +1253,10 @@ mod tests {
       let checkpoint_path = writer.fact_checkpoint_path("synthetic");
       set_checkpoint_version(&checkpoint_path, old_version);
 
-      let migrated = open().scan_live_facts("synthetic").unwrap().expect("the old checkpoint triggers a full scan");
+      let migrated = open()
+        .scan_live_facts("synthetic")
+        .unwrap()
+        .expect("the old checkpoint triggers a full scan");
 
       assert_eq!(migrated.read_bytes(), log_bytes, "version {old_version} is not read");
       assert_eq!(migrated.checkpoint_bytes(), 0);
@@ -1181,7 +1291,10 @@ mod tests {
     set_checkpoint_version(&writer.fact_checkpoint_path("synthetic"), 3);
 
     let started = Instant::now();
-    let cold = open().scan_live_facts("synthetic").unwrap().expect("the old checkpoint triggers a full scan");
+    let cold = open()
+      .scan_live_facts("synthetic")
+      .unwrap()
+      .expect("the old checkpoint triggers a full scan");
     let elapsed = started.elapsed();
 
     assert_eq!(cold.read_bytes(), log_bytes);
@@ -1215,13 +1328,24 @@ mod tests {
     let total = std::fs::metadata(writer.chat_events_path("synthetic")).unwrap().len();
 
     crate::ndjson::reset_line_parses();
-    let resumed = open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let resumed =
+      open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert_eq!(resumed.read_bytes(), total - first_leg, "the scan reads only the appended bytes");
     // Two appended lines, plus the one covered line that the repeated id's table entry points at. The covered history's
     // other lines stay unparsed.
-    assert_eq!(crate::ndjson::line_parses(), 3, "the read parses its appended lines and one table-hit covered line");
-    assert_eq!(resumed.facts.task().unwrap().run_outcomes.get("run-2").map(String::as_str), Some("failed"));
-    assert!(!resumed.facts.task().unwrap().run_outcomes.contains_key("run-repeat"), "the repeated id folds once");
+    assert_eq!(
+      crate::ndjson::line_parses(),
+      3,
+      "the read parses its appended lines and one table-hit covered line"
+    );
+    assert_eq!(
+      resumed.facts.task().unwrap().run_outcomes.get("run-2").map(String::as_str),
+      Some("failed")
+    );
+    assert!(
+      !resumed.facts.task().unwrap().run_outcomes.contains_key("run-repeat"),
+      "the repeated id folds once"
+    );
 
     let full_scan = {
       std::fs::remove_file(writer.fact_checkpoint_path("synthetic")).unwrap();
@@ -1250,20 +1374,23 @@ mod tests {
     // The checkpoint of a full scan of the current log, and that scan's facts as the reference.
     std::fs::remove_file(&checkpoint_path).unwrap();
     let reference = open();
-    let reference_scan = reference.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let reference_scan =
+      reference.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     let intact = std::fs::read(&checkpoint_path).unwrap();
     let full_facts = scanned_value(&reference_scan);
     let full_scan_of = |store: &ScannedLiveFacts| scanned_value(store);
 
     // Absent.
     std::fs::remove_file(&checkpoint_path).unwrap();
-    let scan = open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let scan =
+      open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert_eq!(scan.read_bytes(), total, "a missing checkpoint scans the whole log");
     assert_eq!(full_scan_of(&scan), full_facts);
 
     // Torn: the checkpoint's bytes cut in half.
     std::fs::write(&checkpoint_path, &intact[..intact.len() / 2]).unwrap();
-    let scan = open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let scan =
+      open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert_eq!(scan.read_bytes(), total, "a torn checkpoint scans the whole log");
     assert_eq!(full_scan_of(&scan), full_facts);
 
@@ -1271,20 +1398,28 @@ mod tests {
     let log = std::fs::read(&log_path).unwrap();
     std::fs::write(&log_path, &log[..log.len() / 2]).unwrap();
     std::fs::write(&checkpoint_path, &intact).unwrap();
-    let scan = open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let scan =
+      open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     std::fs::remove_file(&checkpoint_path).unwrap();
-    let truncated = open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
-    assert_eq!(full_scan_of(&scan), full_scan_of(&truncated), "a truncated log folds as a full scan of it does");
+    let truncated =
+      open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    assert_eq!(
+      full_scan_of(&scan),
+      full_scan_of(&truncated),
+      "a truncated log folds as a full scan of it does"
+    );
 
     // Rewritten log: the same length, different bytes at its head.
     let mut rewritten = log.clone();
     rewritten[0] = b'[';
     std::fs::write(&log_path, &rewritten).unwrap();
     std::fs::write(&checkpoint_path, &intact).unwrap();
-    let scan = open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let scan =
+      open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert_eq!(scan.read_bytes(), rewritten.len() as u64, "a rewritten log scans whole");
     std::fs::remove_file(&checkpoint_path).unwrap();
-    let rewritten_full = open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let rewritten_full =
+      open().scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert_eq!(full_scan_of(&scan), full_scan_of(&rewritten_full));
   }
 
@@ -1312,7 +1447,8 @@ mod tests {
     .unwrap();
     let mut meta = SessionMetadata::new(session, "seed", TaskProfile::Manager);
     meta.archive_offset = 2;
-    std::fs::write(writer.metadata_path(session), meta.to_json_string(&writer.slots, true)).unwrap();
+    std::fs::write(writer.metadata_path(session), meta.to_json_string(&writer.slots, true))
+      .unwrap();
     let checkpoint_path = writer.fact_checkpoint_path(session);
     let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
 
@@ -1322,7 +1458,11 @@ mod tests {
     let _ = scan;
 
     let resumed = open().scan_live_facts(session).unwrap().expect("nothing writes during the scan");
-    assert_eq!(resumed.read_bytes(), 0, "the appended bytes of an archived session resume from the checkpoint");
+    assert_eq!(
+      resumed.read_bytes(),
+      0,
+      "the appended bytes of an archived session resume from the checkpoint"
+    );
 
     std::fs::write(
       &archive,
@@ -1355,12 +1495,17 @@ mod tests {
 
     let reading = open();
     let facts = reading.node_facts("synthetic").unwrap();
-    assert_eq!(reading.history_work().file_reads, 0, "the checkpoint answers without a whole-log load");
+    assert_eq!(
+      reading.history_work().file_reads,
+      0,
+      "the checkpoint answers without a whole-log load"
+    );
     let checkpointed = task_value(facts.task().unwrap());
 
     std::fs::remove_file(writer.fact_checkpoint_path("synthetic")).unwrap();
     let reference = open();
-    let full = reference.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let full =
+      reference.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert!(reference.seal_scanned_facts("synthetic", &full).unwrap());
     let folded = reference.node_facts("synthetic").unwrap();
     assert_eq!(task_value(folded.task().unwrap()), checkpointed);
@@ -1445,14 +1590,21 @@ mod tests {
 
     // Stale: a byte inside the covered prefix was rewritten, with the file's length unchanged.
     let mut rewritten = std::fs::read(&log_path).unwrap();
-    let at = rewritten.windows(11).position(|window| window == b"do the work").expect("the first leg holds the text");
+    let at = rewritten
+      .windows(11)
+      .position(|window| window == b"do the work")
+      .expect("the first leg holds the text");
     rewritten[at] = b'D';
     std::fs::write(&log_path, &rewritten).unwrap();
     std::fs::write(&checkpoint_path, &intact).unwrap();
     let (stale, reads) = cold_value(&open());
     assert_eq!(reads, 0, "a stale checkpoint scans the log without a whole-log load");
     std::fs::remove_file(&checkpoint_path).unwrap();
-    assert_eq!(stale, whole_log(&open()), "the rewritten log's scan folds as its whole-log fold does");
+    assert_eq!(
+      stale,
+      whole_log(&open()),
+      "the rewritten log's scan folds as its whole-log fold does"
+    );
   }
 
   /// A cold read's snapshot excludes an append that lands after its scan, and the seal refuses it. The read then
@@ -1472,22 +1624,37 @@ mod tests {
     );
 
     let reading = open();
-    let snapshot = reading.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+    let snapshot =
+      reading.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     append_events(
       &writer,
-      [json!({"id": "close-1", "type": "task_closed", "request_id": "close-1", "outcome": "cancelled"})],
+      [
+        json!({"id": "close-1", "type": "task_closed", "request_id": "close-1", "outcome": "cancelled"}),
+      ],
     );
 
     assert!(
       !reading.seal_scanned_facts("synthetic", &snapshot).unwrap(),
       "a snapshot that an append outran is not sealed"
     );
-    assert_eq!(snapshot.facts().task().unwrap().task_state, "open", "the snapshot answers without the appended event");
+    assert_eq!(
+      snapshot.facts().task().unwrap().task_state,
+      "open",
+      "the snapshot answers without the appended event"
+    );
 
     let next = open();
     let state = next.node_state("synthetic").unwrap();
-    assert_eq!(state.task_state().unwrap(), "cancelled", "the next cold read includes the appended event");
-    assert_eq!(next.history_work().file_reads, 0, "the next cold read scans the log and loads none of it");
+    assert_eq!(
+      state.task_state().unwrap(),
+      "cancelled",
+      "the next cold read includes the appended event"
+    );
+    assert_eq!(
+      next.history_work().file_reads,
+      0,
+      "the next cold read scans the log and loads none of it"
+    );
   }
 
   /// A cold `run_facts` read scans and seals under the session lock, without loading whole history.
@@ -1508,7 +1675,11 @@ mod tests {
 
     let cold = open();
     assert!(cold.run_has_terminal_outcome("synthetic", "run-1").unwrap());
-    assert_eq!(cold.history_work().file_reads, 0, "the cold run-facts read loads no whole-log history");
+    assert_eq!(
+      cold.history_work().file_reads,
+      0,
+      "the cold run-facts read loads no whole-log history"
+    );
 
     let warmed = open();
     warmed.load_chat_events_shared_sync("synthetic").unwrap();

@@ -77,7 +77,10 @@ fn record_click(records: &mut Vec<ClickRecord>, click: ClickRecord) {
 /// The item clicks of a status click message for `session_id`: each item line followed by an answer line, with that
 /// answer's label. A line that names the whole list or the session status, a line of another session, and an item line
 /// with no answer below it name no click.
-pub(crate) fn status_waiting_clicks(event: &ChatEvent, session_id: &str) -> StoreResult<Vec<ClickRecord>> {
+pub(crate) fn status_waiting_clicks(
+  event: &ChatEvent,
+  session_id: &str,
+) -> StoreResult<Vec<ClickRecord>> {
   let Some(content) = event.get("content").and_then(CompactValue::as_str) else {
     return Ok(Vec::new());
   };
@@ -124,7 +127,8 @@ fn named_item(target: &str, session_id: &str) -> Option<String> {
 }
 
 fn parse_message_time(value: &str) -> StoreResult<UtcDateTime> {
-  UtcDateTime::parse(value).map_err(|error| StoreError::new(format!("a status click's time does not parse: {error}")))
+  UtcDateTime::parse(value)
+    .map_err(|error| StoreError::new(format!("a status click's time does not parse: {error}")))
 }
 
 /// The records as the checkpoint's `clicked` array.

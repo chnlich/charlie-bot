@@ -28,8 +28,10 @@ pub fn find_local_task_child(
   task_type: Option<&str>,
   request_id: Option<&str>,
 ) -> Option<Value> {
-  let resolved_request_id =
-    request_id.filter(|request_id| !request_id.is_empty()).map(str::to_string).unwrap_or_else(|| {
+  let resolved_request_id = request_id
+    .filter(|request_id| !request_id.is_empty())
+    .map(str::to_string)
+    .unwrap_or_else(|| {
       control_events::derived_delegate_request_id(
         session_id,
         task_type.expect("a derived request id requires a delegation task type"),
@@ -54,7 +56,8 @@ pub fn find_local_task_child(
   };
   let metadata_matches = metadata.get("id").and_then(Value::as_str) == Some(child_id.as_str())
     && metadata.get("name").and_then(Value::as_str).is_some()
-    && metadata.get(crate::metadata::TASK_PARENT_ID_FIELD).and_then(Value::as_str) == Some(session_id)
+    && metadata.get(crate::metadata::TASK_PARENT_ID_FIELD).and_then(Value::as_str)
+      == Some(session_id)
     && metadata.get("profile").and_then(Value::as_str) == Some(TaskProfile::Worker.as_str())
     && goal_matches
     && recorded_task_type == task_type;
@@ -133,10 +136,15 @@ mod tests {
   fn a_matching_typed_child_requires_its_work_run_metadata() {
     let home = home_with_child(worker_metadata(json!({ "goal": GOAL, "task_type": "implement" })));
 
-    assert_eq!(find(&home, Some("implement")), None, "missing work run metadata must not claim success");
+    assert_eq!(
+      find(&home, Some("implement")),
+      None,
+      "missing work run metadata must not claim success"
+    );
 
     let run_id = write_work_run_metadata(&home);
-    let child = find(&home, Some("implement")).expect("the matching child with its work run is the readback value");
+    let child = find(&home, Some("implement"))
+      .expect("the matching child with its work run is the readback value");
 
     assert_eq!(child["session_id"], json!(child_id()));
     assert_eq!(child["parent_session_id"], json!(SESSION_ID));

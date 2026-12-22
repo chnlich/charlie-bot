@@ -11,8 +11,13 @@ use crate::compact::{CompactValue, ParseKeys, ValueSeed};
 use crate::run_logs;
 use crate::{StoreError, StoreResult};
 
-const APPEND_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ", ", key_separator: ": ", indent: None };
+const APPEND_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// Parse one NDJSON line. Blank and malformed lines are skipped. Invalid UTF-8 is replaced with U+FFFD before
 /// the parse, so such a line can still parse. A final partial line is parsed just like any other line.
@@ -40,7 +45,10 @@ pub(crate) fn parse_file_text(text: &str, keys: &ParseKeys) -> Option<CompactVal
 
 /// One line's compact value: the skip contract [`charliebot_core::ndjson::line_text`] owns, then `parse` on the line's
 /// text.
-pub(crate) fn parse_text_line(raw: &[u8], parse: impl Fn(&str) -> Option<CompactValue>) -> Option<CompactValue> {
+pub(crate) fn parse_text_line(
+  raw: &[u8],
+  parse: impl Fn(&str) -> Option<CompactValue>,
+) -> Option<CompactValue> {
   let text = charliebot_core::ndjson::line_text(raw)?;
   #[cfg(test)]
   LINE_PARSES.with(|count| count.set(count.get() + 1));
@@ -180,7 +188,8 @@ struct SplitSizes {
 /// A thread start takes the process's mapping lock for writing, behind every page fault of the logs mapped beside it.
 /// So a split pays only for the few logs that would end the walk's scan phase alone. On the 8,100-session lab home,
 /// three logs of 600 reach the minimum.
-const BOOT_SPLIT: SplitSizes = SplitSizes { min_bytes: 32 << 20, chunk_bytes: 16 << 20, max_threads: 4 };
+const BOOT_SPLIT: SplitSizes =
+  SplitSizes { min_bytes: 32 << 20, chunk_bytes: 16 << 20, max_threads: 4 };
 
 /// [`read_file_lines`] with a large log's lines split across threads at the boot walk's sizes.
 ///
@@ -220,7 +229,8 @@ fn split_lines_of_sized(
   // Each run of lines ends just after a newline, so every line lies whole in one run.
   let mut bounds = vec![0];
   for part in 1..threads {
-    let target = (bytes.len() * part / threads).max(*bounds.last().expect("the bounds start at zero"));
+    let target =
+      (bytes.len() * part / threads).max(*bounds.last().expect("the bounds start at zero"));
     match memchr::memchr(b'\n', &bytes[target..]) {
       Some(offset) if target + offset + 1 < bytes.len() => bounds.push(target + offset + 1),
       _ => break,
@@ -228,15 +238,23 @@ fn split_lines_of_sized(
   }
   bounds.push(bytes.len());
   let runs: Vec<Vec<CompactValue>> = std::thread::scope(|scope| {
-    let handles: Vec<_> =
-      bounds.windows(2).map(|run| scope.spawn(move || lines_of(&bytes[run[0]..run[1]], line))).collect();
-    handles.into_iter().map(|handle| handle.join().expect("a split read thread completes")).collect()
+    let handles: Vec<_> = bounds
+      .windows(2)
+      .map(|run| scope.spawn(move || lines_of(&bytes[run[0]..run[1]], line)))
+      .collect();
+    handles
+      .into_iter()
+      .map(|handle| handle.join().expect("a split read thread completes"))
+      .collect()
   });
   runs.into_iter().flatten().collect()
 }
 
 /// Every physical line of `bytes` through `line`, including a final line without `\n`, with one [`ParseKeys`].
-fn lines_of(bytes: &[u8], line: &impl Fn(&[u8], &ParseKeys) -> Option<CompactValue>) -> Vec<CompactValue> {
+fn lines_of(
+  bytes: &[u8],
+  line: &impl Fn(&[u8], &ParseKeys) -> Option<CompactValue>,
+) -> Vec<CompactValue> {
   let keys = ParseKeys::default();
   let mut events = Vec::new();
   let mut start = 0;
@@ -259,7 +277,10 @@ fn open_log_map(path: &Path) -> StoreResult<Option<FileBytes>> {
 /// Parse every `\n`-bounded slice plus the final fragment, checking `should_stop` before each parse and once
 /// after the last one, which is the check order `BufReader::split` had. A blank or malformed line skips.
 /// `None` marks a cancelled read. The lines share one [`ParseKeys`], so parses of different files run in parallel.
-fn parse_mapped_lines(bytes: &[u8], should_stop: &mut impl FnMut() -> bool) -> Option<Vec<CompactValue>> {
+fn parse_mapped_lines(
+  bytes: &[u8],
+  should_stop: &mut impl FnMut() -> bool,
+) -> Option<Vec<CompactValue>> {
   let keys = ParseKeys::default();
   let mut events = Vec::new();
   let mut start = 0;
@@ -306,7 +327,8 @@ pub(crate) fn append(path: &Path, value: &Value) -> StoreResult<usize> {
   let line = encode_line(value);
   // 0o666 is the mode `OpenOptions` creates a file with by default, so the umask still decides the file's access bits.
   // `append_line` names the file in its error.
-  fsutil::append_line(path, line.as_bytes(), 0o666).map_err(|error| StoreError::new(error.to_string()))
+  fsutil::append_line(path, line.as_bytes(), 0o666)
+    .map_err(|error| StoreError::new(error.to_string()))
 }
 
 /// Return the number of physical lines, charging one for a non-newline-terminated final line.
@@ -402,9 +424,18 @@ mod tests {
     LINE_PARSES.with(|count| count.set(0));
     let events = read_file_compact(path.path()).unwrap();
     assert_eq!(events.len(), 2, "blank and malformed lines skip, as the skip contract says");
-    assert_eq!(events[1]["id"], CompactValue::PosInt(3), "a repeated key keeps its first position and last value");
-    LINE_PARSES
-      .with(|count| assert_eq!(count.get(), 3, "three parse attempts for four lines (the blank line skips), one pass"));
+    assert_eq!(
+      events[1]["id"],
+      CompactValue::PosInt(3),
+      "a repeated key keeps its first position and last value"
+    );
+    LINE_PARSES.with(|count| {
+      assert_eq!(
+        count.get(),
+        3,
+        "three parse attempts for four lines (the blank line skips), one pass"
+      )
+    });
   }
 
   /// Every line the compact reader parses produces the same `CompactValue` the `Value` path builds:
@@ -430,7 +461,11 @@ mod tests {
         .ok()
         .map(|value| CompactValue::from_value(&value));
       assert_eq!(parse_line_compact(line), reference, "line {line:?}");
-      assert_eq!(parse_file_line(line, &file_keys), reference, "a whole-file parse of line {line:?}");
+      assert_eq!(
+        parse_file_line(line, &file_keys),
+        reference,
+        "a whole-file parse of line {line:?}"
+      );
     }
   }
 
@@ -463,7 +498,10 @@ mod tests {
     }
     text.push_str("{\"id\": \"last\"}");
     let sizes = SplitSizes { min_bytes: 512, chunk_bytes: 128, max_threads: 4 };
-    assert!(text.len() >= sizes.min_bytes && text.len() >= sizes.chunk_bytes * sizes.max_threads, "the text splits");
+    assert!(
+      text.len() >= sizes.min_bytes && text.len() >= sizes.chunk_bytes * sizes.max_threads,
+      "the text splits"
+    );
     let split = split_lines_of_sized(text.as_bytes(), &parse_file_line, &sizes);
     assert_eq!(split.len(), 52, "every object line, the blob and the final line");
     assert_eq!(split, lines_of(text.as_bytes(), &parse_file_line));
@@ -483,7 +521,9 @@ mod tests {
 
     assert_eq!(checks, 4, "the read checked once before opening and before each parsed line");
     assert!(events.is_none(), "cancellation discards the parsed prefix");
-    LINE_PARSES.with(|count| assert_eq!(count.get(), 2, "the first two lines were parsed before cancellation"));
+    LINE_PARSES.with(|count| {
+      assert_eq!(count.get(), 2, "the first two lines were parsed before cancellation")
+    });
   }
 
   #[test]
@@ -500,6 +540,8 @@ mod tests {
 
     assert_eq!(checks, 5, "the read checks for cancellation after the final line");
     assert!(events.is_none(), "a stop after parsing the final line discards the event cache");
-    LINE_PARSES.with(|count| assert_eq!(count.get(), 3, "all three lines were parsed before the final check"));
+    LINE_PARSES.with(|count| {
+      assert_eq!(count.get(), 3, "all three lines were parsed before the final check")
+    });
   }
 }

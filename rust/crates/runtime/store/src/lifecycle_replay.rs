@@ -17,7 +17,10 @@ pub(crate) const LIFECYCLE_STATE_TYPES: &[&str] =
 
 /// Whether the event is a fact that sets the node's task state.
 fn sets_task_state(event: &ChatEvent) -> bool {
-  event.get("type").and_then(CompactValue::as_str).is_some_and(|kind| LIFECYCLE_STATE_TYPES.contains(&kind))
+  event
+    .get("type")
+    .and_then(CompactValue::as_str)
+    .is_some_and(|kind| LIFECYCLE_STATE_TYPES.contains(&kind))
 }
 
 /// Whether a repeated id is a replayed lifecycle fact whose id repeats an earlier lifecycle fact's id. The fold

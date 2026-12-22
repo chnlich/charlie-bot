@@ -21,7 +21,9 @@ use crate::event_types::FileIdentity;
 use crate::metadata::{SessionMetadata, SessionStatus};
 use crate::path_error;
 use crate::task_tree::{PatchTask, read_tree_input};
-use crate::task_tree_state::{TASK_ANCESTOR_HOP_LIMIT, TreeIndex, TreeIndexInput, revision_of, structural_line};
+use crate::task_tree_state::{
+  TASK_ANCESTOR_HOP_LIMIT, TreeIndex, TreeIndexInput, revision_of, structural_line,
+};
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 /// One dirty session's values read from disk: what a merge applies to the cached index.
@@ -40,7 +42,9 @@ impl Store {
   /// writes share the lock, so the walk runs before the wait for the lock. A change after the walk marks its session,
   /// and the holder's first read of the index merges the marks.
   #[track_caller]
-  pub fn control_lock_after_tree_rebuild(&self) -> StoreResult<impl Future<Output = ControlGuard> + Send + use<>> {
+  pub fn control_lock_after_tree_rebuild(
+    &self,
+  ) -> StoreResult<impl Future<Output = ControlGuard> + Send + use<>> {
     self.invalidate_tree_index();
     self.tree_index()?;
     Ok(self.control_lock())
@@ -110,7 +114,8 @@ impl Store {
     patch: &PatchTask,
     agent_scope: bool,
   ) -> StoreResult<(Option<Arc<TreeIndex>>, bool, bool)> {
-    let index_fields_changed = patch.name.is_some() || patch.profile.is_some() || patch.task_parent_id.is_some();
+    let index_fields_changed =
+      patch.name.is_some() || patch.profile.is_some() || patch.task_parent_id.is_some();
     let prompt_change_requested = patch.subtree_prompt.is_some() || patch.node_prompt.is_some();
     let needs_index = agent_scope || patch.profile.is_some() || patch.task_parent_id.is_some();
     let index = if needs_index {
@@ -133,7 +138,9 @@ impl Store {
       .filter(|(_, meta)| meta.task_parent_id.as_deref() == Some(parent_id))
       .map(|(id, _)| id.clone())
       .collect();
-    children.sort_by(|left, right| metas[left].created_at.cmp(&metas[right].created_at).then_with(|| left.cmp(right)));
+    children.sort_by(|left, right| {
+      metas[left].created_at.cmp(&metas[right].created_at).then_with(|| left.cmp(right))
+    });
     children
   }
 
@@ -145,11 +152,16 @@ impl Store {
     self.archived_of_fresh_with_hop_limit(session_id, TASK_ANCESTOR_HOP_LIMIT)
   }
 
-  fn archived_of_fresh_with_hop_limit(&self, session_id: &str, hop_limit: usize) -> StoreResult<bool> {
+  fn archived_of_fresh_with_hop_limit(
+    &self,
+    session_id: &str,
+    hop_limit: usize,
+  ) -> StoreResult<bool> {
     let mut seen = HashSet::from([session_id.to_string()]);
     let mut current = session_id.to_string();
-    let mut meta =
-      self.read_metadata_fresh(&current)?.ok_or_else(|| StoreError::not_found(format!("task {current} not found")))?;
+    let mut meta = self
+      .read_metadata_fresh(&current)?
+      .ok_or_else(|| StoreError::not_found(format!("task {current} not found")))?;
     let mut ancestors = 0;
     let mut archived = false;
     loop {
@@ -160,10 +172,13 @@ impl Store {
       }
       ancestors += 1;
       if ancestors > hop_limit {
-        return Err(StoreError::conflict(vec![format!("ancestor chain of {session_id} exceeds {hop_limit} hops")]));
+        return Err(StoreError::conflict(vec![format!(
+          "ancestor chain of {session_id} exceeds {hop_limit} hops"
+        )]));
       }
-      meta =
-        self.read_metadata_fresh(&parent)?.ok_or_else(|| StoreError::not_found(format!("task {parent} not found")))?;
+      meta = self
+        .read_metadata_fresh(&parent)?
+        .ok_or_else(|| StoreError::not_found(format!("task {parent} not found")))?;
       current = parent;
     }
   }
@@ -195,7 +210,11 @@ impl Store {
   /// The cached index at `generation`, when the cache still holds that generation.
   pub(crate) fn cached_tree_index_at(&self, generation: u64) -> Option<Arc<TreeIndex>> {
     let guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-    guard.cached.as_ref().filter(|cached| cached.generation == generation).map(|cached| Arc::clone(&cached.index))
+    guard
+      .cached
+      .as_ref()
+      .filter(|cached| cached.generation == generation)
+      .map(|cached| Arc::clone(&cached.index))
   }
 
   /// Put back marks that a merge could not read, so a later read can retry them.
@@ -207,7 +226,8 @@ impl Store {
 
   fn has_pending_tree_sessions(&self, generation: u64) -> bool {
     let guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-    guard.has_pending_marks() && guard.cached.as_ref().is_some_and(|cached| cached.generation == generation)
+    guard.has_pending_marks()
+      && guard.cached.as_ref().is_some_and(|cached| cached.generation == generation)
   }
 
   /// Apply the pending marks to the cached index until none is pending. The caller leads the flight.
@@ -219,7 +239,9 @@ impl Store {
       let dirty = {
         let mut guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
         let slot = &mut *guard;
-        if !slot.has_pending_marks() || !slot.cached.as_ref().is_some_and(|cached| cached.generation == generation) {
+        if !slot.has_pending_marks()
+          || !slot.cached.as_ref().is_some_and(|cached| cached.generation == generation)
+        {
           return Ok(());
         }
         // Marks that an earlier merge took and did not apply are taken again with the new ones.
@@ -242,7 +264,8 @@ impl Store {
         let mut guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
         let slot = &mut *guard;
         slot.merging_tree_sessions.clear();
-        let Some(cached) = slot.cached.as_mut().filter(|cached| cached.generation == generation) else {
+        let Some(cached) = slot.cached.as_mut().filter(|cached| cached.generation == generation)
+        else {
           // The generation moved during the read. A retained snapshot still owes these marks, so they go back to dirty.
           slot.dirty_tree_sessions.extend(dirty);
           return Ok(());
@@ -280,7 +303,11 @@ impl Store {
     let mut refreshes = Vec::with_capacity(ids.len());
     for session_id in ids {
       if FileIdentity::read(&sessions_dir.join(session_id))?.is_none() {
-        refreshes.push(SessionRefresh { session_id: session_id.clone(), input: None, present: None });
+        refreshes.push(SessionRefresh {
+          session_id: session_id.clone(),
+          input: None,
+          present: None,
+        });
         continue;
       }
       let input = read_tree_input(&dir, session_id, &mut relative)?;
@@ -291,7 +318,11 @@ impl Store {
         }
         None => None,
       };
-      refreshes.push(SessionRefresh { session_id: session_id.clone(), input: Some(input), present });
+      refreshes.push(SessionRefresh {
+        session_id: session_id.clone(),
+        input: Some(input),
+        present,
+      });
     }
     Ok(refreshes)
   }
@@ -306,7 +337,11 @@ fn open_sessions_dir(sessions_dir: &Path) -> StoreResult<File> {
 /// The index stays the one a cold build would produce from the same inputs. A removed session that still has children,
 /// a chain with a missing parent, a cycle and an overlong chain each report false, so the caller rebuilds the index and
 /// the build reports the same error a cold build would.
-fn apply_session_refreshes(index: &mut TreeIndex, refreshes: Vec<SessionRefresh>, build_id: u64) -> bool {
+fn apply_session_refreshes(
+  index: &mut TreeIndex,
+  refreshes: Vec<SessionRefresh>,
+  build_id: u64,
+) -> bool {
   let mut present = Vec::new();
   let mut removed = Vec::new();
   let mut refreshed_states = HashMap::new();
@@ -342,7 +377,8 @@ fn apply_session_refreshes(index: &mut TreeIndex, refreshes: Vec<SessionRefresh>
   let mut memo = HashMap::new();
   let mut archived_now = Vec::with_capacity(closure.len());
   for node in &closure {
-    let Some(archived) = archived_in_patch(index, node, &closure, &refreshed_states, &mut memo) else {
+    let Some(archived) = archived_in_patch(index, node, &closure, &refreshed_states, &mut memo)
+    else {
       return false;
     };
     archived_now.push((node.clone(), archived));
@@ -398,7 +434,8 @@ fn attach_session(index: &mut TreeIndex, session_id: &str, meta: Arc<SessionMeta
   let siblings = index.children.entry(meta.task_parent_id.clone()).or_default();
   let at = siblings.partition_point(|sibling| {
     let sibling_meta = &metas[sibling];
-    sibling_meta.created_at.cmp(&meta.created_at).then_with(|| sibling.as_str().cmp(session_id)) == CmpOrdering::Less
+    sibling_meta.created_at.cmp(&meta.created_at).then_with(|| sibling.as_str().cmp(session_id))
+      == CmpOrdering::Less
   });
   siblings.insert(at, session_id.to_string());
   index.metas.insert(session_id.to_string(), meta);
@@ -445,7 +482,8 @@ fn archived_in_patch(
   };
   let nodes_root_first = chain.into_iter().rev();
   for node in nodes_root_first {
-    let task_state = refreshed_states.get(node).map(String::as_str).or_else(|| indexed_task_state(index, node))?;
+    let task_state =
+      refreshed_states.get(node).map(String::as_str).or_else(|| indexed_task_state(index, node))?;
     inherited = inherited || task_state != "open";
     memo.insert(node.to_string(), inherited);
   }
@@ -514,10 +552,19 @@ pub(crate) mod tests {
     store.invalidate_tree_index();
     let cold = served_index(store);
     assert_eq!(patched.revision, cold.revision, "revision equals a cold build's");
-    assert_eq!(patched.structural_lines, cold.structural_lines, "structural lines equal a cold build's");
-    assert_eq!(patched.children, cold.children, "child lists equal a cold build's, in (created_at, id) order");
+    assert_eq!(
+      patched.structural_lines, cold.structural_lines,
+      "structural lines equal a cold build's"
+    );
+    assert_eq!(
+      patched.children, cold.children,
+      "child lists equal a cold build's, in (created_at, id) order"
+    );
     assert_eq!(patched.archive_by_id, cold.archive_by_id, "archive states equal a cold build's");
-    assert_eq!(patched.derived_archived_ids, cold.derived_archived_ids, "derived archive ids equal a cold build's");
+    assert_eq!(
+      patched.derived_archived_ids, cold.derived_archived_ids,
+      "derived archive ids equal a cold build's"
+    );
     assert_eq!(patched.inputs, cold.inputs, "inputs equal a cold build's");
     let mut patched_ids: Vec<&String> = patched.metas.keys().collect();
     let mut cold_ids: Vec<&String> = cold.metas.keys().collect();
@@ -529,8 +576,17 @@ pub(crate) mod tests {
   /// Archive one session the way a user archive does, leaving the index to the mark the append makes.
   async fn archive_session(store: &Store, session_id: &str) {
     let guard = store.control_lock().await;
-    let event =
-      archived_close_event(session_id, "archive-patch", "archived by the user", None, None, None, ACTOR_USER, &[], &[]);
+    let event = archived_close_event(
+      session_id,
+      "archive-patch",
+      "archived by the user",
+      None,
+      None,
+      None,
+      ACTOR_USER,
+      &[],
+      &[],
+    );
     store.append_control_fact(&guard, session_id, event).await.unwrap();
   }
 
@@ -641,8 +697,15 @@ pub(crate) mod tests {
       "in-process metadata and history writes renew without a rebuild"
     );
     let served = served_index(&store);
-    assert_eq!(store.task_tree_index_build_count(), warm, "no false invalidation rebuilt the index");
-    assert_eq!(served.build_id, initial.build_id, "a node prompt refreshes its input without patching the index");
+    assert_eq!(
+      store.task_tree_index_build_count(),
+      warm,
+      "no false invalidation rebuilt the index"
+    );
+    assert_eq!(
+      served.build_id, initial.build_id,
+      "a node prompt refreshes its input without patching the index"
+    );
     assert_matches_cold_build(&store, &served);
   }
 
@@ -656,8 +719,14 @@ pub(crate) mod tests {
 
     store.update_thinking_state(&a.id, UtcDateTime::now()).await.unwrap();
     store.refresh_tree_index_input(&a.id).unwrap();
-    assert!(store.renew_stale_tree_index(generation).unwrap(), "the refreshed input holds for the TTL sweep");
-    assert!(store.task_tree_index.lock().unwrap().dirty_tree_sessions.is_empty(), "a refreshed input marks nothing");
+    assert!(
+      store.renew_stale_tree_index(generation).unwrap(),
+      "the refreshed input holds for the TTL sweep"
+    );
+    assert!(
+      store.task_tree_index.lock().unwrap().dirty_tree_sessions.is_empty(),
+      "a refreshed input marks nothing"
+    );
   }
 
   #[tokio::test]
@@ -675,7 +744,11 @@ pub(crate) mod tests {
       "an unrefreshed metadata write renews by merging its session"
     );
     let served = served_index(&store);
-    assert_eq!(store.task_tree_index_build_count(), builds, "the merge patches the index without a build");
+    assert_eq!(
+      store.task_tree_index_build_count(),
+      builds,
+      "the merge patches the index without a build"
+    );
     assert_matches_cold_build(&store, &served);
   }
 
@@ -690,7 +763,11 @@ pub(crate) mod tests {
 
     assert!(store.delete_permanently(&leaf.id, TaskCaller::Operator).await.unwrap());
     let after = served_index(&store);
-    assert_eq!(store.task_tree_index_build_count(), warm, "deleting one session patches the cached index");
+    assert_eq!(
+      store.task_tree_index_build_count(),
+      warm,
+      "deleting one session patches the cached index"
+    );
     assert!(!after.metas.contains_key(&leaf.id), "the deleted session leaves the index");
     assert!(!after.children.get(&Some(a.id.clone())).is_some_and(|ids| ids.contains(&leaf.id)));
     assert_matches_cold_build(&store, &after);
@@ -708,7 +785,10 @@ pub(crate) mod tests {
     store.invalidate_tree_index_session(&parent.id);
     let result = store.tree_index_until(&mut || false);
     assert!(result.is_err(), "a cold-build error surfaces after an unpatchable delete");
-    assert!(store.task_tree_index.lock().unwrap().cached.is_none(), "the invalid snapshot stays cleared");
+    assert!(
+      store.task_tree_index.lock().unwrap().cached.is_none(),
+      "the invalid snapshot stays cleared"
+    );
   }
 
   #[tokio::test]
@@ -755,7 +835,8 @@ pub(crate) mod tests {
       meta.task_parent_id = (index + 1 < count).then(|| format!("hop-{:04}", index + 1));
       let session_dir = store.session_dir(&id);
       fs::create_dir_all(session_dir.join("data")).unwrap();
-      fs::write(session_dir.join("metadata.json"), meta.to_json_string(&store.slots, true)).unwrap();
+      fs::write(session_dir.join("metadata.json"), meta.to_json_string(&store.slots, true))
+        .unwrap();
       fs::write(store.chat_events_path(&id), "").unwrap();
     }
 
@@ -778,7 +859,10 @@ pub(crate) mod tests {
 
     reopen_session(&store, &parent.id).await;
     let patched = served_index(&store);
-    assert!(patched.archive_by_id[&child.id], "the child's pipe-containing lifecycle state remains archived");
+    assert!(
+      patched.archive_by_id[&child.id],
+      "the child's pipe-containing lifecycle state remains archived"
+    );
     assert_matches_cold_build(&store, &patched);
   }
 
@@ -812,9 +896,16 @@ pub(crate) mod tests {
 
     let merged = served_index(&store);
     assert!(ran.load(AtomicOrdering::Acquire), "the walk hook ran");
-    assert_eq!(store.task_tree_index_build_count(), builds_before + 1, "the cold build was not discarded");
+    assert_eq!(
+      store.task_tree_index_build_count(),
+      builds_before + 1,
+      "the cold build was not discarded"
+    );
     assert_eq!(store.task_tree_generation.load(AtomicOrdering::Acquire), generation_before);
-    assert!(merged.children.get(&Some(c.id.clone())).is_some_and(|ids| ids.contains(&b.id)), "the mark is merged");
+    assert!(
+      merged.children.get(&Some(c.id.clone())).is_some_and(|ids| ids.contains(&b.id)),
+      "the mark is merged"
+    );
     assert_matches_cold_build(&store, &merged);
   }
 
@@ -835,7 +926,8 @@ pub(crate) mod tests {
     let store = Arc::new(make_store(home.path()));
     let parent = create_node(&store, "merge-read-parent", None, TaskProfile::Manager).await;
     served_index(&store);
-    let child = create_node(&store, "merge-read-child", Some(&parent.id), TaskProfile::Worker).await;
+    let child =
+      create_node(&store, "merge-read-child", Some(&parent.id), TaskProfile::Worker).await;
 
     // The merge holds after taking the child's mark until the test releases it. The hold is bounded, so a failing run
     // ends its merge thread instead of hanging.
@@ -865,7 +957,8 @@ pub(crate) mod tests {
     released.store(true, AtomicOrdering::Release);
 
     let blocker = read.join().expect("the read thread does not panic");
-    let merged = merge.join().expect("the merge thread does not panic").unwrap().expect("the merge completes");
+    let merged =
+      merge.join().expect("the merge thread does not panic").unwrap().expect("the merge completes");
     assert!(merged.metas.contains_key(&child.id), "the merge applies the child's mark");
     assert_eq!(blocker.expect("a read during a merge sees the session being merged"), None);
   }
@@ -885,23 +978,36 @@ pub(crate) mod tests {
       meta.updated_at = UtcDateTime::now();
       hook_store.save_metadata_locked(&mut meta, false)?;
       hook_store.refresh_tree_index_input(&session_id)?;
-      let indexed = hook_store.cached_tree_index_at(generation).and_then(|index| index.metas.get(&session_id).cloned());
+      let indexed = hook_store
+        .cached_tree_index_at(generation)
+        .and_then(|index| index.metas.get(&session_id).cloned());
       assert!(indexed.is_none(), "the cold build has not published its cache yet");
       Ok(())
     });
 
     let merged = served_index(&store);
 
-    assert_eq!(store.task_tree_index_build_count(), builds_before + 1, "the cold walk is not discarded");
+    assert_eq!(
+      store.task_tree_index_build_count(),
+      builds_before + 1,
+      "the cold walk is not discarded"
+    );
     assert!(
       store.renew_stale_tree_index(generation).unwrap(),
       "the merged input identity renews without another build"
     );
     let fresh = store.read_metadata_fresh(&a.id).unwrap().unwrap();
-    assert_eq!(merged.metas[&a.id].updated_at, fresh.updated_at, "the non-index metadata also comes from the refresh");
+    assert_eq!(
+      merged.metas[&a.id].updated_at, fresh.updated_at,
+      "the non-index metadata also comes from the refresh"
+    );
     let sessions_dir = fs::File::open(store.config().sessions_dir()).unwrap();
     let input = read_tree_input(&sessions_dir, &a.id, &mut Vec::with_capacity(96)).unwrap();
-    assert_eq!(merged.inputs, [input], "the input identity matches the metadata write that landed during the walk");
+    assert_eq!(
+      merged.inputs,
+      [input],
+      "the input identity matches the metadata write that landed during the walk"
+    );
   }
 
   #[tokio::test]
@@ -963,7 +1069,10 @@ pub(crate) mod tests {
 
     store.incremental_tree_index = false;
     store.invalidate_tree_index_session(&a.id);
-    assert!(store.task_tree_index.lock().unwrap().cached.is_none(), "the switch off clears the whole index");
+    assert!(
+      store.task_tree_index.lock().unwrap().cached.is_none(),
+      "the switch off clears the whole index"
+    );
     assert!(store.task_tree_index.lock().unwrap().dirty_tree_sessions.is_empty());
 
     store.incremental_tree_index = true;

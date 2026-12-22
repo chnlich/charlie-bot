@@ -35,7 +35,10 @@ impl Store {
   /// Build the current-version checkpoint of each session whose live log has none. `should_stop` is checked before each
   /// session, so a stop ends the prewarm after the session in progress. Only a failure to list the sessions is an error;
   /// a session's failure is logged and counted.
-  pub fn prewarm_fact_checkpoints(&self, mut should_stop: impl FnMut() -> bool) -> StoreResult<PrewarmCounts> {
+  pub fn prewarm_fact_checkpoints(
+    &self,
+    mut should_stop: impl FnMut() -> bool,
+  ) -> StoreResult<PrewarmCounts> {
     let mut counts = PrewarmCounts::default();
     for session_id in self.live_logs_newest_first()? {
       if should_stop() {

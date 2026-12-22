@@ -64,7 +64,11 @@ fn named_session(path: &Path) -> Option<String> {
       return None;
     }
   };
-  value.get("session_id").and_then(Value::as_str).filter(|session_id| !session_id.is_empty()).map(str::to_string)
+  value
+    .get("session_id")
+    .and_then(Value::as_str)
+    .filter(|session_id| !session_id.is_empty())
+    .map(str::to_string)
 }
 
 #[cfg(test)]

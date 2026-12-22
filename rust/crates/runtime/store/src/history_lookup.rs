@@ -52,7 +52,14 @@ impl Store {
     }
     let facts = self.node_facts(session_id)?;
     let task = facts.task()?;
-    Ok(task.events_by_id.events_in_history_order(&wanted).into_iter().map(|event| event.as_ref().clone()).collect())
+    Ok(
+      task
+        .events_by_id
+        .events_in_history_order(&wanted)
+        .into_iter()
+        .map(|event| event.as_ref().clone())
+        .collect(),
+    )
   }
 
   /// The first event with `event_id` in the session's archived and live history, through the task facts' event-id
@@ -61,7 +68,11 @@ impl Store {
   /// A writer asks this under the control lock to find the event that an earlier try of its request stored. Every
   /// session shares that lock, so the answer must not read the archives. Only a match whose content the index does not
   /// keep, and a history whose task facts do not fold, scan the files.
-  pub fn stored_event_sync(&self, session_id: &str, event_id: &str) -> StoreResult<Option<ChatEvent>> {
+  pub fn stored_event_sync(
+    &self,
+    session_id: &str,
+    event_id: &str,
+  ) -> StoreResult<Option<ChatEvent>> {
     let facts = self.node_facts(session_id)?;
     match facts.task() {
       Ok(task) => match task.events_by_id.find_event(event_id) {
@@ -97,7 +108,8 @@ impl Store {
     types: &[&str],
     visit: impl FnMut(ChatEvent) -> Option<T>,
   ) -> StoreResult<Option<T>> {
-    let live_end = FileIdentity::read(&self.chat_events_path(session_id))?.map_or(0, |identity| identity.size());
+    let live_end =
+      FileIdentity::read(&self.chat_events_path(session_id))?.map_or(0, |identity| identity.size());
     Ok(self.visit_chat_facts_from_end(session_id, types, live_end, visit)?.0)
   }
 
@@ -109,7 +121,11 @@ impl Store {
       .map(|path| {
         let metadata = fs::metadata(path).map_err(|error| crate::path_error(path, error))?;
         Ok(ArchiveIdentity {
-          name: path.file_name().expect("an archive path has a file name").to_string_lossy().into_owned(),
+          name: path
+            .file_name()
+            .expect("an archive path has a file name")
+            .to_string_lossy()
+            .into_owned(),
           device: metadata.dev(),
           inode: metadata.ino(),
           size: metadata.size(),
@@ -144,9 +160,13 @@ impl Store {
       if archived_lines >= archive_offset {
         break;
       }
-      let scan = scan_file_prefix(path, archive_offset - archived_lines, None, id_hints.as_deref(), |event| {
-        event_id(event).is_some_and(|id| wanted.contains(id))
-      })?;
+      let scan = scan_file_prefix(
+        path,
+        archive_offset - archived_lines,
+        None,
+        id_hints.as_deref(),
+        |event| event_id(event).is_some_and(|id| wanted.contains(id)),
+      )?;
       archived_lines += scan.event_lines;
       scans.push(scan);
     }
@@ -159,9 +179,14 @@ impl Store {
         found.entry(id.to_string()).or_insert(event);
       }
     });
-    let live = scan_file(&self.chat_events_path(session_id), 0, u64::MAX, None, id_hints.as_deref(), |event| {
-      event_id(event).is_some_and(|id| wanted.contains(id))
-    })?;
+    let live = scan_file(
+      &self.chat_events_path(session_id),
+      0,
+      u64::MAX,
+      None,
+      id_hints.as_deref(),
+      |event| event_id(event).is_some_and(|id| wanted.contains(id)),
+    )?;
     for (_, event) in chronological(live) {
       if let Some(id) = event_id(&event)
         && wanted.contains(id)
@@ -174,7 +199,11 @@ impl Store {
   }
 
   /// The chat facts of the requested types, in the history's original order.
-  pub fn chat_facts_of_types_sync(&self, session_id: &str, types: &[&str]) -> StoreResult<Vec<ChatEvent>> {
+  pub fn chat_facts_of_types_sync(
+    &self,
+    session_id: &str,
+    types: &[&str],
+  ) -> StoreResult<Vec<ChatEvent>> {
     if types.is_empty() {
       return Err(StoreError::new("a history fact lookup needs at least one event type"));
     }
@@ -186,13 +215,15 @@ impl Store {
       if archived_lines >= archive_offset {
         break;
       }
-      let scan = scan_file_prefix(path, archive_offset - archived_lines, Some(types), None, |_| true)?;
+      let scan =
+        scan_file_prefix(path, archive_offset - archived_lines, Some(types), None, |_| true)?;
       archived_lines += scan.event_lines;
       scans.push(scan);
     }
     let mut events = Vec::new();
     visit_archive_prefix(archive_offset, scans, |event| events.push(event));
-    let live = scan_file(&self.chat_events_path(session_id), 0, u64::MAX, Some(types), None, |_| true)?;
+    let live =
+      scan_file(&self.chat_events_path(session_id), 0, u64::MAX, Some(types), None, |_| true)?;
     events.extend(chronological(live).into_iter().map(|(_, event)| event));
     Ok(events)
   }
@@ -211,7 +242,10 @@ impl Store {
     let id_hints = raw_id_hints(&wanted);
     let matches_delivery = |event: &ChatEvent| {
       event.get(RUN_ID).and_then(ChatEvent::as_str) == Some(run_id)
-        && event.get(INPUT_EVENT_ID).and_then(ChatEvent::as_str).is_some_and(|id| wanted.contains(id))
+        && event
+          .get(INPUT_EVENT_ID)
+          .and_then(ChatEvent::as_str)
+          .is_some_and(|id| wanted.contains(id))
     };
     let archives = self.archive_paths(session_id)?;
     let archive_offset = self.read_archive_offset(session_id)?;
@@ -273,7 +307,9 @@ impl Store {
       LiveChange::Appended { floor, end } => (floor, end),
       LiveChange::Replaced => return Ok(SuffixEvent::Unreadable),
     };
-    let Some(map) = open_fact_file(&self.chat_events_path(session_id))? else { return Ok(SuffixEvent::Unreadable) };
+    let Some(map) = open_fact_file(&self.chat_events_path(session_id))? else {
+      return Ok(SuffixEvent::Unreadable);
+    };
     let floor = usize::try_from(floor).expect("a mapped file offset fits in usize");
     let end = usize::try_from(end).expect("a mapped file offset fits in usize");
     if map.len() < end {
@@ -288,15 +324,25 @@ impl Store {
     }
     let start = u64::try_from(start).expect("a mapped file offset fits in u64");
     let stop = u64::try_from(stop).expect("a mapped file offset fits in u64");
-    let scan =
-      scan_bytes(&map, start, stop, None, None, Some(&[target_id]), |event| event_id(event) == Some(target_id))?;
-    Ok(chronological(scan).into_iter().next().map_or(SuffixEvent::Absent, |(_, event)| SuffixEvent::Found(event)))
+    let scan = scan_bytes(&map, start, stop, None, None, Some(&[target_id]), |event| {
+      event_id(event) == Some(target_id)
+    })?;
+    Ok(
+      chronological(scan)
+        .into_iter()
+        .next()
+        .map_or(SuffixEvent::Absent, |(_, event)| SuffixEvent::Found(event)),
+    )
   }
 }
 
 impl Store {
   /// Find the first event with `id` in archived and live history without materializing all events.
-  pub fn find_event_by_id(&self, session_id: &str, event_id: &str) -> StoreResult<Option<ChatEvent>> {
+  pub fn find_event_by_id(
+    &self,
+    session_id: &str,
+    event_id: &str,
+  ) -> StoreResult<Option<ChatEvent>> {
     Ok(self.chat_events_by_ids_sync(session_id, &[event_id.to_string()])?.remove(event_id))
   }
 }
@@ -310,7 +356,9 @@ fn scan_file(
   id_hints: Option<&[&str]>,
   matches: impl FnMut(&ChatEvent) -> bool,
 ) -> StoreResult<FileMatches> {
-  let Some(map) = open_fact_file(path)? else { return Ok(FileMatches { event_lines: 0, matches: Vec::new() }) };
+  let Some(map) = open_fact_file(path)? else {
+    return Ok(FileMatches { event_lines: 0, matches: Vec::new() });
+  };
   scan_bytes(&map, floor, end, None, types, id_hints, matches)
 }
 
@@ -322,7 +370,9 @@ fn scan_file_prefix(
   id_hints: Option<&[&str]>,
   matches: impl FnMut(&ChatEvent) -> bool,
 ) -> StoreResult<FileMatches> {
-  let Some(map) = open_fact_file(path)? else { return Ok(FileMatches { event_lines: 0, matches: Vec::new() }) };
+  let Some(map) = open_fact_file(path)? else {
+    return Ok(FileMatches { event_lines: 0, matches: Vec::new() });
+  };
   scan_bytes(&map, 0, map.len() as u64, Some(event_limit), types, id_hints, matches)
 }
 
@@ -335,8 +385,10 @@ fn scan_bytes(
   id_hints: Option<&[&str]>,
   mut matches: impl FnMut(&ChatEvent) -> bool,
 ) -> StoreResult<FileMatches> {
-  let floor = usize::try_from(floor.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
-  let end = usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
+  let floor =
+    usize::try_from(floor.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
+  let end =
+    usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
   let mut event_lines = 0;
   let mut found = Vec::new();
   let mut start = floor;
@@ -352,13 +404,15 @@ fn scan_bytes(
     if id_hints.is_some_and(|hints| !hints.iter().any(|id| line_contains(line, id.as_bytes()))) {
       continue;
     }
-    if types
-      .is_some_and(|types| type_head_verdict(&line[..line.len().min(TYPE_HEAD_PROOF_BYTES)], types) == Some(false))
-    {
+    if types.is_some_and(|types| {
+      type_head_verdict(&line[..line.len().min(TYPE_HEAD_PROOF_BYTES)], types) == Some(false)
+    }) {
       continue;
     }
     let Some(event) = ndjson::parse_line_compact(line) else { continue };
-    if types.is_some_and(|types| !types.contains(&event.get("type").and_then(ChatEvent::as_str).unwrap_or(""))) {
+    if types.is_some_and(|types| {
+      !types.contains(&event.get("type").and_then(ChatEvent::as_str).unwrap_or(""))
+    }) {
       continue;
     }
     if matches(&event) {
@@ -417,7 +471,11 @@ fn json_ascii_byte(line: &[u8], offset: usize) -> Option<(u8, usize)> {
 }
 
 /// The archive facts inside `archive_offset`, in history order. The offset counts nonblank archived events.
-fn visit_archive_prefix(archive_offset: usize, scans: Vec<FileMatches>, mut visit: impl FnMut(ChatEvent)) {
+fn visit_archive_prefix(
+  archive_offset: usize,
+  scans: Vec<FileMatches>,
+  mut visit: impl FnMut(ChatEvent),
+) {
   let mut indexed = Vec::new();
   let mut global_line = 0;
   for scan in scans {
@@ -476,21 +534,34 @@ mod tests {
     let store = make_store(home.path());
     let node = create_node(&store, "history-lookup", None, TaskProfile::Manager).await;
     let archived = store
-      .append_chat_event(&node.id, json!({"id": "archived-close", "type": "task_closed", "outcome": "failed"}))
+      .append_chat_event(
+        &node.id,
+        json!({"id": "archived-close", "type": "task_closed", "outcome": "failed"}),
+      )
       .await
       .unwrap();
     let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     let archive = store.archive_events_before(&node.id, far_future).await.unwrap().unwrap();
-    let live = store.append_chat_event(&node.id, json!({"id": "live-close", "type": "task_closed"})).await.unwrap();
+    let live = store
+      .append_chat_event(&node.id, json!({"id": "live-close", "type": "task_closed"}))
+      .await
+      .unwrap();
     let escaped_id = "quote\" slash\\ and\nnewline";
-    let escaped = store.append_chat_event(&node.id, json!({"id": escaped_id, "type": "task_closed"})).await.unwrap();
+    let escaped = store
+      .append_chat_event(&node.id, json!({"id": escaped_id, "type": "task_closed"}))
+      .await
+      .unwrap();
     let mut stale = OpenOptions::new().append(true).open(&archive).unwrap();
     writeln!(stale, "{{\"id\":\"stale-close\",\"type\":\"task_closed\"}}").unwrap();
     drop(stale);
 
     let full = store.load_all_facts(&node.id).unwrap();
-    let wanted =
-      vec!["archived-close".to_string(), "stale-close".to_string(), "live-close".to_string(), escaped_id.to_string()];
+    let wanted = vec![
+      "archived-close".to_string(),
+      "stale-close".to_string(),
+      "live-close".to_string(),
+      escaped_id.to_string(),
+    ];
     let found = store.chat_events_by_ids_sync(&node.id, &wanted).unwrap();
     // The lookups answer the stored lines, so the appended events compare without their read-time index stamps.
     assert_eq!(found.get("archived-close"), Some(&stored_form(&archived)));
@@ -512,19 +583,28 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
     let node = create_node(&store, "history-index-order", None, TaskProfile::Manager).await;
-    let first_z =
-      store.append_chat_event(&node.id, json!({"id": "input-z", "type": "user", "content": "first z"})).await.unwrap();
-    let input_a =
-      store.append_chat_event(&node.id, json!({"id": "input-a", "type": "user", "content": "a"})).await.unwrap();
+    let first_z = store
+      .append_chat_event(&node.id, json!({"id": "input-z", "type": "user", "content": "first z"}))
+      .await
+      .unwrap();
+    let input_a = store
+      .append_chat_event(&node.id, json!({"id": "input-a", "type": "user", "content": "a"}))
+      .await
+      .unwrap();
     store
-      .append_chat_event(&node.id, json!({"id": "input-z", "type": "user", "content": "duplicate z"}))
+      .append_chat_event(
+        &node.id,
+        json!({"id": "input-z", "type": "user", "content": "duplicate z"}),
+      )
       .await
       .unwrap();
     let scan = store.scan_live_facts(&node.id).unwrap().expect("the history scan completes");
     assert!(store.seal_scanned_facts(&node.id, &scan).unwrap());
     store.evict_recovery_history(&node.id);
-    let tail =
-      store.append_chat_event(&node.id, json!({"id": "input-tail", "type": "user", "content": "tail"})).await.unwrap();
+    let tail = store
+      .append_chat_event(&node.id, json!({"id": "input-tail", "type": "user", "content": "tail"}))
+      .await
+      .unwrap();
     store.evict_recovery_history(&node.id);
     let before = store.history_work();
 
@@ -537,9 +617,17 @@ mod tests {
 
     assert_eq!(events, [stored_form(&first_z), stored_form(&input_a), stored_form(&tail)]);
     let after = store.history_work();
-    assert_eq!(after.file_reads - before.file_reads, 0, "indexed selection reads no whole chat log");
+    assert_eq!(
+      after.file_reads - before.file_reads,
+      0,
+      "indexed selection reads no whole chat log"
+    );
     assert_eq!(after.full_folds - before.full_folds, 0, "indexed selection uses the sealed facts");
-    assert_eq!(after.event_history_views - before.event_history_views, 0, "indexed selection creates no event view");
+    assert_eq!(
+      after.event_history_views - before.event_history_views,
+      0,
+      "indexed selection creates no event view"
+    );
   }
 
   #[tokio::test]
@@ -550,10 +638,16 @@ mod tests {
     let version = store.chat_history_version_sync(&node.id).unwrap();
 
     let (first, second) = tokio::join!(
-      store
-        .append_chat_event_if_history_version(&node.id, json!({"id": "request-one", "type": "web_reply"}), &version,),
-      store
-        .append_chat_event_if_history_version(&node.id, json!({"id": "request-two", "type": "web_reply"}), &version,),
+      store.append_chat_event_if_history_version(
+        &node.id,
+        json!({"id": "request-one", "type": "web_reply"}),
+        &version,
+      ),
+      store.append_chat_event_if_history_version(
+        &node.id,
+        json!({"id": "request-two", "type": "web_reply"}),
+        &version,
+      ),
     );
 
     assert_eq!(usize::from(first.unwrap().is_some()) + usize::from(second.unwrap().is_some()), 1);

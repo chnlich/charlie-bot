@@ -91,7 +91,9 @@ impl LeaderGuard {
 
 impl TreeIndexFlight {
   pub(crate) fn new() -> Self {
-    Self::with_shared_foreground(switch_on(std::env::var_os(USE_TREE_INDEX_SINGLE_FLIGHT).as_deref()))
+    Self::with_shared_foreground(switch_on(
+      std::env::var_os(USE_TREE_INDEX_SINGLE_FLIGHT).as_deref(),
+    ))
   }
 
   #[cfg(test)]

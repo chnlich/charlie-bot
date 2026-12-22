@@ -57,7 +57,12 @@ impl ChatEventHistory {
 /// A node's live history as the event cache holds it: the cached list and its generation, or, while the cache is cold,
 /// the identity of the log file.
 pub(crate) enum LiveHistory {
-  Cached { generation: u64, identity: Arc<()>, events: Arc<Vec<SharedChatEvent>>, indices: Arc<Vec<usize>> },
+  Cached {
+    generation: u64,
+    identity: Arc<()>,
+    events: Arc<Vec<SharedChatEvent>>,
+    indices: Arc<Vec<usize>>,
+  },
   Cold(Option<FileIdentity>),
 }
 
@@ -66,7 +71,10 @@ pub(crate) type LiveEventSnapshot = (u64, Arc<()>, Arc<Vec<SharedChatEvent>>);
 impl LiveHistory {
   /// The history that a caller holding the session's event cache lock sees: the cached list, or the log identity while
   /// the cache is cold.
-  pub(crate) fn under_cache_lock(cache: &Option<CachedChatEvents>, identity: Option<FileIdentity>) -> Self {
+  pub(crate) fn under_cache_lock(
+    cache: &Option<CachedChatEvents>,
+    identity: Option<FileIdentity>,
+  ) -> Self {
     match cache {
       Some(cached) => LiveHistory::Cached {
         generation: cached.generation,
@@ -119,12 +127,18 @@ impl Store {
   }
 
   /// Read the cached event list as an immutable shared snapshot.
-  pub fn load_chat_events_shared_sync(&self, session_id: &str) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
+  pub fn load_chat_events_shared_sync(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
     Ok(self.load_chat_events_shared_indexed_sync(session_id)?.0)
   }
 
   /// The cached live events and their cache generation, read under one lock so the pair is consistent.
-  pub(crate) fn live_events_with_generation(&self, session_id: &str) -> StoreResult<LiveEventSnapshot> {
+  pub(crate) fn live_events_with_generation(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<LiveEventSnapshot> {
     let cache_entry = self.events_cache_entry(session_id);
     let mut cache = lock(&cache_entry, "session event cache mutex");
     let (events, _) = self.load_chat_events_shared_locked(session_id, &mut cache)?;
@@ -140,7 +154,9 @@ impl Store {
   ) -> StoreResult<Option<LiveEventSnapshot>> {
     let cache_entry = self.events_cache_entry(session_id);
     let mut cache = lock(&cache_entry, "session event cache mutex");
-    let Some((events, _)) = self.load_chat_events_shared_locked_until(session_id, &mut cache, should_stop)? else {
+    let Some((events, _)) =
+      self.load_chat_events_shared_locked_until(session_id, &mut cache, should_stop)?
+    else {
       return Ok(None);
     };
     let cached = cache.as_ref().expect("event cache entry was loaded above");
@@ -185,7 +201,8 @@ impl Store {
   ) -> StoreResult<(Option<T>, u64)> {
     self.history_fact_walks.fetch_add(1, Ordering::Relaxed);
     let live_path = self.chat_events_path(session_id);
-    let (value, mut examined) = visit_file_facts_between(&live_path, 0, live_end, types, &mut visit)?;
+    let (value, mut examined) =
+      visit_file_facts_between(&live_path, 0, live_end, types, &mut visit)?;
     if value.is_some() {
       return Ok((value, examined));
     }
@@ -236,7 +253,11 @@ impl Store {
     let _ = self.load_chat_events_shared_locked(session_id, &mut cache)?;
     let cached = cache.as_ref().expect("event cache entry was loaded above");
     let start_index =
-      if known_generation == Some(cached.generation) && covered <= cached.events.len() { covered } else { 0 };
+      if known_generation == Some(cached.generation) && covered <= cached.events.len() {
+        covered
+      } else {
+        0
+      };
     Ok(ChatEventsDelta {
       generation: cached.generation,
       start_index,
@@ -249,7 +270,10 @@ impl Store {
   ///
   /// Cached events are stored form — the cache keeps no read-time `event_index` stamp — so fact history
   /// never carries one, as the archive events never do.
-  pub fn load_all_facts_shared_sync(&self, session_id: &str) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
+  pub fn load_all_facts_shared_sync(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
     let cache_entry = self.events_cache_entry(session_id);
     let mut cache = lock(&cache_entry, "session event cache mutex");
     let (live, _) = self.load_chat_events_shared_locked(session_id, &mut cache)?;
@@ -272,8 +296,11 @@ impl Store {
     let mut cache = lock(&cache_entry, "session event cache mutex");
     let (live, _) = self.load_chat_events_shared_locked(session_id, &mut cache)?;
     let archive_offset = self.read_archive_offset(session_id)?;
-    let archived =
-      if archive_offset == 0 { Vec::new() } else { self.load_archive_range(session_id, 0, archive_offset)? };
+    let archived = if archive_offset == 0 {
+      Vec::new()
+    } else {
+      self.load_archive_range(session_id, 0, archive_offset)?
+    };
     Ok(ChatEventHistory { archived, live })
   }
 
@@ -285,7 +312,8 @@ impl Store {
   pub fn read_ndjson_compact(&self, path: &Path) -> StoreResult<Vec<ChatEvent>> {
     let events = ndjson::read_file_compact(path)?;
     // The census counts the bytes of the file that holds the log. A log neither file holds contributes none.
-    let bytes = run_logs::stored_metadata(path).ok().flatten().map_or(0, |metadata| metadata.size());
+    let bytes =
+      run_logs::stored_metadata(path).ok().flatten().map_or(0, |metadata| metadata.size());
     self.history_work.run_event_bytes_read.fetch_add(bytes, Ordering::Relaxed);
     Ok(events)
   }
@@ -297,9 +325,15 @@ impl Store {
   /// `limit` counts physical lines, the index space [`Self::load_chat_events_range`] numbers: a blank or
   /// malformed line takes a slot of the page and parses to no event, and every returned event carries its
   /// stamped `event_index` (`archive_offset + line`). `total` is the live log's physical line count.
-  pub fn load_chat_events_tail(&self, session_id: &str, limit: usize) -> StoreResult<(Vec<ChatEvent>, usize, bool)> {
+  pub fn load_chat_events_tail(
+    &self,
+    session_id: &str,
+    limit: usize,
+  ) -> StoreResult<(Vec<ChatEvent>, usize, bool)> {
     let path = self.chat_events_path(session_id);
-    let Some((_, stamp)) = stamped_file_signature(&path)? else { return Ok((Vec::new(), 0, false)) };
+    let Some((_, stamp)) = stamped_file_signature(&path)? else {
+      return Ok((Vec::new(), 0, false));
+    };
     let key = (path.clone(), limit);
     if let Some((events, total, has_more)) =
       lock(&self.event_read_caches, "event read cache mutex").tail.fresh(&key, stamp.signature)
@@ -322,11 +356,20 @@ impl Store {
     // The tail window answers the newest page without parsing the log's head; a page past that window
     // seeks to the line index's nearest checkpoint, as the range read's unarchived cold path does.
     let (events, bytes_read) = match self.live_tail_lines_newline_split(session_id, first)? {
-      Some((lines, bytes_read)) => (slice_live_lines_stamped(&lines, first, 0, take, archive_offset), bytes_read),
+      Some((lines, bytes_read)) => {
+        (slice_live_lines_stamped(&lines, first, 0, take, archive_offset), bytes_read)
+      }
       None => {
-        let (lines, first_line, bytes_read) = self.live_lines_from_checkpoint(session_id, first, total)?;
+        let (lines, first_line, bytes_read) =
+          self.live_lines_from_checkpoint(session_id, first, total)?;
         (
-          slice_live_lines_stamped(&lines, first_line, first.saturating_sub(first_line), take, archive_offset),
+          slice_live_lines_stamped(
+            &lines,
+            first_line,
+            first.saturating_sub(first_line),
+            take,
+            archive_offset,
+          ),
           bytes_read,
         )
       }
@@ -407,9 +450,12 @@ impl Store {
         // the line index's nearest checkpoint. It reads from there, so it costs the lines from that checkpoint
         // rather than every line before the page.
         match self.live_tail_lines_newline_split(session_id, rel_start)? {
-          Some((lines, _)) => slice_live_lines_stamped(&lines, rel_start, 0, rel_end - rel_start, 0),
+          Some((lines, _)) => {
+            slice_live_lines_stamped(&lines, rel_start, 0, rel_end - rel_start, 0)
+          }
           None => {
-            let (lines, first_line, _) = self.live_lines_from_checkpoint(session_id, rel_start, rel_end)?;
+            let (lines, first_line, _) =
+              self.live_lines_from_checkpoint(session_id, rel_start, rel_end)?;
             slice_live_lines_stamped(
               &lines,
               first_line,
@@ -451,7 +497,11 @@ impl Store {
         // parallel index vec: a blank or malformed line leaves a gap between positions and indices.
         let range_start = indices.partition_point(|index| *index < start);
         let range_end = indices.partition_point(|index| *index < end);
-        Ok(SharedChatEventRange { events, range: range_start..range_end.max(range_start), indices: Some(indices) })
+        Ok(SharedChatEventRange {
+          events,
+          range: range_start..range_end.max(range_start),
+          indices: Some(indices),
+        })
       }
       LiveHistory::Cold(_) => {
         let (events, _) = self.load_chat_events_range_indexed(session_id, start, end)?;
@@ -475,8 +525,9 @@ impl Store {
         return Arc::new(Vec::new());
       }
     };
-    if let Some(events) =
-      lock(&self.event_read_caches, "event read cache mutex").archive_events.fresh(&path.to_path_buf(), stamp.signature)
+    if let Some(events) = lock(&self.event_read_caches, "event read cache mutex")
+      .archive_events
+      .fresh(&path.to_path_buf(), stamp.signature)
     {
       return events;
     }
@@ -518,8 +569,9 @@ impl Store {
         return Some(Arc::new(Vec::new()));
       }
     };
-    if let Some(events) =
-      lock(&self.event_read_caches, "event read cache mutex").archive_events.fresh(&path.to_path_buf(), stamp.signature)
+    if let Some(events) = lock(&self.event_read_caches, "event read cache mutex")
+      .archive_events
+      .fresh(&path.to_path_buf(), stamp.signature)
     {
       return Some(events);
     }
@@ -664,8 +716,9 @@ impl Store {
       Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
       Err(error) => return Err(crate::path_error(&dir, error)),
     };
-    if let Some(paths) =
-      lock(&self.event_read_caches, "event read cache mutex").archive_paths.fresh(&dir, stamp.signature)
+    if let Some(paths) = lock(&self.event_read_caches, "event read cache mutex")
+      .archive_paths
+      .fresh(&dir, stamp.signature)
     {
       return Ok(paths);
     }
@@ -737,7 +790,8 @@ pub(crate) struct ReverseFactLines<'a> {
 
 impl<'a> ReverseFactLines<'a> {
   pub(crate) fn new(bytes: &'a [u8], floor: u64, end: u64) -> Self {
-    let top = usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
+    let top =
+      usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
     let floor = usize::try_from(floor).expect("a mapped file offset fits in usize");
     Self {
       bytes,
@@ -752,7 +806,8 @@ impl<'a> ReverseFactLines<'a> {
   pub(crate) fn next_line(&mut self) -> Option<&'a [u8]> {
     while self.pos > self.floor {
       let pos = self.pos;
-      let newline = memchr::memrchr(b'\n', &self.bytes[self.floor..pos]).map(|index| self.floor + index);
+      let newline =
+        memchr::memrchr(b'\n', &self.bytes[self.floor..pos]).map(|index| self.floor + index);
       let start = newline.map_or(self.floor, |index| index + 1);
       if start == pos {
         // A trailing or doubled newline leaves an empty segment, which the reader also skips.
@@ -812,7 +867,11 @@ fn visit_file_facts_from_end_with_span<T>(
 }
 
 /// Visit one line when its type is in `types`. A line whose first bytes prove another type is skipped unparsed.
-fn visit_line_facts<T>(line: &[u8], types: &[&str], visit: &mut impl FnMut(ChatEvent) -> Option<T>) -> Option<T> {
+fn visit_line_facts<T>(
+  line: &[u8],
+  types: &[&str],
+  visit: &mut impl FnMut(ChatEvent) -> Option<T>,
+) -> Option<T> {
   let head = &line[..line.len().min(TYPE_HEAD_PROOF_BYTES)];
   if type_head_verdict(head, types) == Some(false) {
     return None;
@@ -908,7 +967,8 @@ pub(crate) fn slice_live_lines_stamped(
         if !event.is_object() {
           return None;
         }
-        event.insert(event_types::EVENT_INDEX, Value::from(index_base + first_line + start + offset));
+        event
+          .insert(event_types::EVENT_INDEX, Value::from(index_base + first_line + start + offset));
         Some(event)
       })
     })

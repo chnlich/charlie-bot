@@ -68,8 +68,12 @@ impl ListenerFile {
 /// Refuse a place key that is not a plain file name. A place key is the address fields joined by `-`, and a platform's
 /// message ids and post nonces are plain names too, so every key under `listeners/` shares this check.
 pub fn check_plain_key(place_key: &str) -> StoreResult<()> {
-  if place_key.is_empty() || !place_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_') {
-    return Err(StoreError::invalid(format!("listener place key {place_key:?} is not a plain file name")));
+  if place_key.is_empty()
+    || !place_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+  {
+    return Err(StoreError::invalid(format!(
+      "listener place key {place_key:?} is not a plain file name"
+    )));
   }
   Ok(())
 }
@@ -81,13 +85,16 @@ pub fn listener_path(home: &Path, platform: &str, place_key: &str) -> StoreResul
 }
 
 /// The listener file of one place, or None when no session listens to it.
-pub fn read_listener(home: &Path, platform: &str, place_key: &str) -> StoreResult<Option<ListenerFile>> {
+pub fn read_listener(
+  home: &Path,
+  platform: &str,
+  place_key: &str,
+) -> StoreResult<Option<ListenerFile>> {
   let path = listener_path(home, platform, place_key)?;
   match fs::read_to_string(&path) {
-    Ok(text) => Ok(Some(
-      serde_json::from_str(&text)
-        .map_err(|error| StoreError::new(format!("listener file {} does not parse: {error}", path.display())))?,
-    )),
+    Ok(text) => Ok(Some(serde_json::from_str(&text).map_err(|error| {
+      StoreError::new(format!("listener file {} does not parse: {error}", path.display()))
+    })?)),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error.into()),
   }
@@ -109,7 +116,12 @@ pub fn write_listener(
 }
 
 /// Remove one place's listener file. Returns false when the place had none.
-pub fn remove_listener(home: &Path, platform: &str, place_key: &str, _guard: &ControlGuard) -> StoreResult<bool> {
+pub fn remove_listener(
+  home: &Path,
+  platform: &str,
+  place_key: &str,
+  _guard: &ControlGuard,
+) -> StoreResult<bool> {
   let path = listener_path(home, platform, place_key)?;
   match fs::remove_file(&path) {
     Ok(()) => Ok(true),
@@ -163,7 +175,9 @@ pub fn listener_of_session(
       continue;
     }
     if found.is_some() {
-      return Err(StoreError::new(format!("session {session_id} listens to two {platform} places")));
+      return Err(StoreError::new(format!(
+        "session {session_id} listens to two {platform} places"
+      )));
     }
     found = Some((key, file));
   }
@@ -178,7 +192,10 @@ mod tests {
     ListenerFile {
       session_id: session.to_string(),
       label: "Slack #alerts".to_string(),
-      read_points: BTreeMap::from([("1700000000.000100".to_string(), "1700000000.000200".to_string())]),
+      read_points: BTreeMap::from([(
+        "1700000000.000100".to_string(),
+        "1700000000.000200".to_string(),
+      )]),
     }
   }
 
@@ -187,7 +204,8 @@ mod tests {
     let home = tempfile::tempdir().expect("a scratch home");
     let lock = crate::control::ControlLock::new(uuid::Uuid::nil());
     let guard = lock.lock().await;
-    write_listener(home.path(), "slack", "T1-C2-1700000000.000100", &sample("s-a"), &guard).expect("writes");
+    write_listener(home.path(), "slack", "T1-C2-1700000000.000100", &sample("s-a"), &guard)
+      .expect("writes");
     write_listener(home.path(), "slack", "T1-C2", &sample("s-b"), &guard).expect("writes");
     let read = read_listener(home.path(), "slack", "T1-C2").expect("reads").expect("present");
     assert_eq!(read, sample("s-b"));
@@ -199,7 +217,8 @@ mod tests {
       serde_json::json!(read.overlay("slack", "channel")),
       serde_json::json!({"platform": "slack", "label": "Slack #alerts", "scope": "channel"}),
     );
-    let keys: Vec<String> = list_listeners(home.path(), "slack").expect("lists").into_iter().map(|(k, _)| k).collect();
+    let keys: Vec<String> =
+      list_listeners(home.path(), "slack").expect("lists").into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, vec!["T1-C2".to_string(), "T1-C2-1700000000.000100".to_string()]);
     // The name-only listing reads no file: a file that does not parse still shows by its key, and a file that is not a
     // listener file shows at all.
@@ -224,7 +243,10 @@ mod tests {
     fs::create_dir_all(&dir).expect("creates the platform directory");
     // A dangling link lists by its name and reads as absent, as a file that a detach removes after the listing does.
     std::os::unix::fs::symlink(home.path().join("gone"), dir.join("T1-C3.json")).expect("links");
-    assert_eq!(listener_keys(home.path(), "slack").expect("lists names"), vec!["T1-C3".to_string()]);
+    assert_eq!(
+      listener_keys(home.path(), "slack").expect("lists names"),
+      vec!["T1-C3".to_string()]
+    );
     assert!(list_listeners(home.path(), "slack").expect("lists").is_empty());
   }
 

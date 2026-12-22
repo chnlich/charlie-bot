@@ -14,9 +14,13 @@ use uuid::Uuid;
 
 use crate::control_events::{self, ACTOR_USER};
 use crate::layout;
-use crate::metadata::{EventRef, PARENT_SESSION_ID, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
+use crate::metadata::{
+  EventRef, PARENT_SESSION_ID, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime,
+};
 use crate::sidebar_state;
-use crate::{ControlGuard, SESSION_NOT_FOUND_DETAIL, Store, StoreError, StoreHookFuture, StoreResult, ndjson};
+use crate::{
+  ControlGuard, SESSION_NOT_FOUND_DETAIL, Store, StoreError, StoreHookFuture, StoreResult, ndjson,
+};
 
 /// The opener of a clone's bootstrap prompt (`session_fork.FORK_BOOTSTRAP_OPENER`).
 pub const FORK_BOOTSTRAP_OPENER: &str = "This session continues a prior conversation.";
@@ -98,7 +102,9 @@ impl Store {
     if fresh_parent.profile != TaskProfile::Manager {
       return self.elone_ordinary_session(parent_id, event_index, backend).await;
     }
-    let meta = self.run_elone_replacement(&fresh_parent, event_index, backend, redelivery, source_archive).await?;
+    let meta = self
+      .run_elone_replacement(&fresh_parent, event_index, backend, redelivery, source_archive)
+      .await?;
     log_spawn("session_eloned", &meta, parent_id, Some(event_index));
     Ok(meta)
   }
@@ -130,7 +136,8 @@ impl Store {
     let guard = self.control_lock().await;
     let mut completed = Vec::new();
     let callbacks = EloneCallbacks { redelivery, source_archive };
-    let result = self.replace_source(&guard, source, event_index, backend, &callbacks, &mut completed).await;
+    let result =
+      self.replace_source(&guard, source, event_index, backend, &callbacks, &mut completed).await;
     if let Err(error) = &result {
       tracing::warn!(
         source_id = %source.id,
@@ -162,7 +169,10 @@ impl Store {
     completed.push("published the new node");
     self.move_source_children(&source.id, &new_meta.id).await?;
     completed.push("moved the source's child tasks");
-    callbacks.source_archive.archive_replaced_source_locked(self, guard, &source.id, &new_meta.id).await?;
+    callbacks
+      .source_archive
+      .archive_replaced_source_locked(self, guard, &source.id, &new_meta.id)
+      .await?;
     completed.push("closed the source");
     self.archive_source(&source.id, &new_meta.id).await?;
     completed.push("archived the source with its successor pointer");
@@ -173,8 +183,11 @@ impl Store {
 
   /// `TaskTreeManager._elone_blockers`: an unfinished run on the source, or a closed parent task.
   fn elone_blockers(&self, source: &SessionMetadata) -> StoreResult<Vec<String>> {
-    let mut blockers: Vec<String> =
-      self.run_blockers(&source.id)?.into_iter().map(|blocker| format!("{}: {}", source.id, blocker.reason)).collect();
+    let mut blockers: Vec<String> = self
+      .run_blockers(&source.id)?
+      .into_iter()
+      .map(|blocker| format!("{}: {}", source.id, blocker.reason))
+      .collect();
     if let Some(parent_task) = source.task_parent_id.as_deref() {
       let state = self.task_state(parent_task)?;
       if state != "open" {
@@ -271,10 +284,14 @@ impl Store {
     // A manager source's child keeps the source's tree position: elone replaces the node in place, and clone adds a
     // sibling under the same parent. The task spec is a deep copy, so the two nodes never share one value.
     let holds_position = parent.profile == TaskProfile::Manager;
-    let mut meta =
-      SessionMetadata::new(Uuid::new_v4().to_string(), format!("{name_prefix}{}", parent.name), TaskProfile::Manager);
+    let mut meta = SessionMetadata::new(
+      Uuid::new_v4().to_string(),
+      format!("{name_prefix}{}", parent.name),
+      TaskProfile::Manager,
+    );
     meta.parent_session_id = Some(parent_id.to_string());
-    meta.backend = backend.filter(|backend| !backend.is_empty()).unwrap_or(&parent.backend).to_string();
+    meta.backend =
+      backend.filter(|backend| !backend.is_empty()).unwrap_or(&parent.backend).to_string();
     meta.group = parent.group.clone();
     if holds_position {
       meta.task_parent_id = parent.task_parent_id.clone();
@@ -292,9 +309,11 @@ impl Store {
       Some(&created_event_id),
       None,
     );
-    meta.created_by_event = Some(EventRef { session_id: meta.id.clone(), event_id: Some(created_event_id) });
+    meta.created_by_event =
+      Some(EventRef { session_id: meta.id.clone(), event_id: Some(created_event_id) });
     let session_dir = self.session_dir(&meta.id);
-    fs::create_dir_all(layout::data_dir(&session_dir)).map_err(|error| crate::path_error(&session_dir, error))?;
+    fs::create_dir_all(layout::data_dir(&session_dir))
+      .map_err(|error| crate::path_error(&session_dir, error))?;
 
     let clone_event = json!({
       "type": event_types::CLONE_START,
@@ -303,7 +322,8 @@ impl Store {
       "timestamp": timefmt::utc_now_iso(),
     });
     // The child log is born whole: the prefix, the marker and the creation fact land through one atomic stream.
-    let tail = format!("{}{}", ndjson::encode_line(&clone_event), ndjson::encode_line(&created_event));
+    let tail =
+      format!("{}{}", ndjson::encode_line(&clone_event), ndjson::encode_line(&created_event));
     self.write_history_file(&self.chat_events_path(&meta.id), parent_id, end, &tail)?;
     {
       let _session_guard = self.lock_for(&meta.id).await;
@@ -322,7 +342,13 @@ impl Store {
   /// The lines come from the archive files first, then the live log. The archive offset decides the split, and
   /// both sides spend raw lines against the same budget. A corrupt line, or undecodable bytes in a file the copy reads,
   /// fails the write and leaves no child log behind.
-  fn write_history_file(&self, path: &Path, parent_id: &str, end: usize, tail: &str) -> StoreResult<()> {
+  fn write_history_file(
+    &self,
+    path: &Path,
+    parent_id: &str,
+    end: usize,
+    tail: &str,
+  ) -> StoreResult<()> {
     let archive_take = self.read_archive_offset(parent_id)?.min(end);
     let live_take = end - archive_take;
     let parent = path.parent().expect("a chat log path has a parent directory");
@@ -368,14 +394,19 @@ impl Store {
 /// written. The whole file must decode as UTF-8, including the lines past the budget. The file maps once and memchr
 /// supplies the line boundaries. A non-blank line that is not wrapped in `{}` fails the copy. A CR before the
 /// newline is dropped.
-fn copy_reference_file(out: &mut impl Write, source: &Path, take: usize) -> StoreResult<(usize, usize)> {
+fn copy_reference_file(
+  out: &mut impl Write,
+  source: &Path,
+  take: usize,
+) -> StoreResult<(usize, usize)> {
   let map = match fsutil::read_or_map_file(source) {
     Ok(map) => map,
     Err(error) => return Err(crate::path_error(source, error)),
   };
   let Some(map) = map else { return Ok((0, 0)) };
   let bytes: &[u8] = &map;
-  std::str::from_utf8(bytes).map_err(|error| StoreError::invalid(format!("{}: {error}", source.display())))?;
+  std::str::from_utf8(bytes)
+    .map_err(|error| StoreError::invalid(format!("{}: {error}", source.display())))?;
   let mut raw = 0;
   let mut appended = 0;
   let mut start = 0;
@@ -399,14 +430,18 @@ fn copy_reference_file(out: &mut impl Write, source: &Path, take: usize) -> Stor
 /// A copy of one raw frame whose content is a non-blank `{}` object, with a CR folded before the write.
 fn copy_reference_line(out: &mut impl Write, line: &[u8]) -> StoreResult<bool> {
   let content = line.strip_suffix(b"\r").unwrap_or(line);
-  let Some(first) = content.iter().position(|byte| !REFERENCE_LINE_WS.contains(byte)) else { return Ok(false) };
+  let Some(first) = content.iter().position(|byte| !REFERENCE_LINE_WS.contains(byte)) else {
+    return Ok(false);
+  };
   let last = content
     .iter()
     .rposition(|byte| !REFERENCE_LINE_WS.contains(byte))
     .expect("a line with a non-blank byte has a last one");
   if content[first] != b'{' || content[last] != b'}' {
     let snippet: String = String::from_utf8_lossy(content).trim().chars().take(80).collect();
-    return Err(StoreError::invalid(format!("parent event line is not a serialized event object: {snippet:?}")));
+    return Err(StoreError::invalid(format!(
+      "parent event line is not a serialized event object: {snippet:?}"
+    )));
   }
   out.write_all(content)?;
   out.write_all(b"\n")?;
@@ -418,7 +453,12 @@ fn session_not_found() -> StoreError {
 }
 
 /// `SessionFork._log_spawn`: one log shape for both spawn flows, distinguished by the event name.
-fn log_spawn(event: &'static str, meta: &SessionMetadata, parent_id: &str, event_index: Option<i64>) {
+fn log_spawn(
+  event: &'static str,
+  meta: &SessionMetadata,
+  parent_id: &str,
+  event_index: Option<i64>,
+) {
   tracing::info!(
     event,
     new_session = %meta.id,
@@ -470,7 +510,17 @@ mod tests {
         }
         let request_id = format!("elone-{}", Uuid::new_v4());
         let summary = format!("archived by elone successor {successor_id}");
-        let event = archived_close_event(source_id, &request_id, &summary, None, None, None, ACTOR_USER, &[], &[]);
+        let event = archived_close_event(
+          source_id,
+          &request_id,
+          &summary,
+          None,
+          None,
+          None,
+          ACTOR_USER,
+          &[],
+          &[],
+        );
         store.append_control_fact(guard, source_id, event).await?;
         store.invalidate_tree_index_session(source_id);
         Ok(())
@@ -592,13 +642,16 @@ mod tests {
     let store = make_store(home.path());
     let parent = create_node(&store, "parent", None, TaskProfile::Manager).await;
     append_user(&store, &parent.id, "ok").await;
-    let mut log = fs::OpenOptions::new().append(true).open(store.chat_events_path(&parent.id)).unwrap();
+    let mut log =
+      fs::OpenOptions::new().append(true).open(store.chat_events_path(&parent.id)).unwrap();
     std::io::Write::write_all(&mut log, b"{truncated\n").unwrap();
     let logs_before = chat_logs(&store);
 
     let error = store.fork_session(&parent.id, None, None).await.unwrap_err();
 
-    assert!(matches!(&error, StoreError::Invalid(message) if message.contains("not a serialized event object")));
+    assert!(
+      matches!(&error, StoreError::Invalid(message) if message.contains("not a serialized event object"))
+    );
     assert_eq!(chat_logs(&store), logs_before);
   }
 
@@ -610,7 +663,8 @@ mod tests {
     append_user(&store, &parent.id, "ok").await;
     // A valid non-ASCII line passes the UTF-8 check, and the copy keeps its raw bytes.
     let non_ascii = format!("{}\n", json!({"type": event_types::USER, "content": "中文"}));
-    let mut log = fs::OpenOptions::new().append(true).open(store.chat_events_path(&parent.id)).unwrap();
+    let mut log =
+      fs::OpenOptions::new().append(true).open(store.chat_events_path(&parent.id)).unwrap();
     std::io::Write::write_all(&mut log, non_ascii.as_bytes()).unwrap();
     drop(log);
     let parent_bytes = fs::read(store.chat_events_path(&parent.id)).unwrap();
@@ -624,13 +678,15 @@ mod tests {
       .lines()
       .map(|line| serde_json::from_str(line).unwrap())
       .collect();
-    let types: Vec<&str> = marker_lines.iter().map(|event| event["type"].as_str().unwrap()).collect();
+    let types: Vec<&str> =
+      marker_lines.iter().map(|event| event["type"].as_str().unwrap()).collect();
     assert_eq!(types, [event_types::CLONE_START, event_types::TASK_CREATED]);
 
     // Undecodable bytes raise at fork time, and the failed fork writes no child chat log.
     let other = create_node(&store, "other", None, TaskProfile::Manager).await;
     append_user(&store, &other.id, "ok").await;
-    let mut log = fs::OpenOptions::new().append(true).open(store.chat_events_path(&other.id)).unwrap();
+    let mut log =
+      fs::OpenOptions::new().append(true).open(store.chat_events_path(&other.id)).unwrap();
     std::io::Write::write_all(&mut log, b"\xff\xfe\n").unwrap();
     drop(log);
     let logs_before = chat_logs(&store);
@@ -661,7 +717,8 @@ mod tests {
     let store = make_store(home.path());
     let parent = create_node(&store, "parent", None, TaskProfile::Manager).await;
 
-    let child = store.elone_session(&parent.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap();
+    let child =
+      store.elone_session(&parent.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap();
 
     let fresh_parent = store.read_metadata_fresh(&parent.id).unwrap().unwrap();
     assert_eq!(fresh_parent.successor_session_id.as_deref(), Some(child.id.as_str()));
@@ -681,7 +738,11 @@ mod tests {
     store.archive_source(&source.id, &successor.id).await.unwrap();
 
     let patched = store.task_tree_snapshot().unwrap();
-    assert_eq!(store.task_tree_index_build_count(), builds, "the one-session status change patches in place");
+    assert_eq!(
+      store.task_tree_index_build_count(),
+      builds,
+      "the one-session status change patches in place"
+    );
     assert_eq!(patched.meta(&source.id).unwrap().status, SessionStatus::Archived);
     assert_eq!(patched.build_id(), initial.build_id() + 1);
   }
@@ -705,8 +766,10 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
     let root = create_with_goal(&store, "root", None, TaskProfile::Manager, "project").await;
-    let source = create_with_goal(&store, "source", Some(&root.id), TaskProfile::Manager, "feature").await;
-    let source_child = create_node(&store, "source-child", Some(&source.id), TaskProfile::Manager).await;
+    let source =
+      create_with_goal(&store, "source", Some(&root.id), TaskProfile::Manager, "feature").await;
+    let source_child =
+      create_node(&store, "source-child", Some(&source.id), TaskProfile::Manager).await;
     store
       .mutate_fresh(&source.id, false, true, |meta| {
         meta.subtree_prompt_ref = Some("sha-subtree".to_string());
@@ -758,7 +821,10 @@ mod tests {
     let running = create_node(&store, "c2", Some(&source.id), TaskProfile::Worker).await;
     {
       let guard = store.control_lock().await;
-      store.register_run_locked(&guard, &running.id, queued_run(&running.id, "run-queued"), None).await.unwrap();
+      store
+        .register_run_locked(&guard, &running.id, queued_run(&running.id, "run-queued"), None)
+        .await
+        .unwrap();
     }
 
     let new = store.elone_session(&source.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap();
@@ -767,7 +833,10 @@ mod tests {
       store.get_session(&still_child.id).await.unwrap().unwrap().task_parent_id.as_deref(),
       Some(new.id.as_str())
     );
-    assert_eq!(store.get_session(&running.id).await.unwrap().unwrap().task_parent_id.as_deref(), Some(new.id.as_str()));
+    assert_eq!(
+      store.get_session(&running.id).await.unwrap().unwrap().task_parent_id.as_deref(),
+      Some(new.id.as_str())
+    );
     let mut children = store.child_ids(&new.id).unwrap();
     children.sort();
     let mut expected = vec![still_child.id.clone(), running.id.clone()];
@@ -794,7 +863,8 @@ mod tests {
     let root = create_node(&store, "root", None, TaskProfile::Manager).await;
     let source = create_node(&store, "source", Some(&root.id), TaskProfile::Manager).await;
     // The cut at index 0 copies only the creation fact, and this child is created after that point.
-    let late_child = create_node(&store, "late-child", Some(&source.id), TaskProfile::Manager).await;
+    let late_child =
+      create_node(&store, "late-child", Some(&source.id), TaskProfile::Manager).await;
 
     let new = store.elone_session(&source.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap();
 
@@ -809,7 +879,10 @@ mod tests {
       .iter()
       .map(|event| event["type"].as_str().unwrap().to_string())
       .collect();
-    assert_eq!(copied, [event_types::TASK_CREATED, event_types::CLONE_START, event_types::TASK_CREATED]);
+    assert_eq!(
+      copied,
+      [event_types::TASK_CREATED, event_types::CLONE_START, event_types::TASK_CREATED]
+    );
   }
 
   #[tokio::test]
@@ -843,12 +916,16 @@ mod tests {
     let source = create_node(&store, "source", None, TaskProfile::Manager).await;
     {
       let guard = store.control_lock().await;
-      store.register_run_locked(&guard, &source.id, queued_run(&source.id, "run-queued"), None).await.unwrap();
+      store
+        .register_run_locked(&guard, &source.id, queued_run(&source.id, "run-queued"), None)
+        .await
+        .unwrap();
     }
     let dirs_before = session_dirs(&store);
     let source_before = store.read_metadata_fresh(&source.id).unwrap().unwrap();
 
-    let error = store.elone_session(&source.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap_err();
+    let error =
+      store.elone_session(&source.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap_err();
 
     assert!(matches!(&error, StoreError::Conflict(blockers) if blockers.len() == 1));
     assert_eq!(session_dirs(&store), dirs_before);
@@ -870,7 +947,8 @@ mod tests {
     assert_eq!(fresh_clone.task_parent_id, None);
     assert!(fresh_clone.name.starts_with('C'));
 
-    let elone = store.elone_session(&worker.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap();
+    let elone =
+      store.elone_session(&worker.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap();
     let fresh_elone = store.get_session(&elone.id).await.unwrap().unwrap();
     assert_eq!(fresh_elone.profile, TaskProfile::Manager);
     assert_eq!(fresh_elone.task_parent_id, None);
@@ -905,7 +983,8 @@ mod tests {
 
     let clone_error = store.fork_session(&source.id, None, None).await.unwrap_err();
     assert!(matches!(&clone_error, StoreError::Conflict(blockers) if blockers.len() == 1));
-    let elone_error = store.elone_session(&source.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap_err();
+    let elone_error =
+      store.elone_session(&source.id, 0, None, &NoRedelivery, &NoRedelivery).await.unwrap_err();
     assert!(matches!(&elone_error, StoreError::Conflict(blockers) if blockers.len() == 1));
 
     assert_eq!(session_dirs(&store), dirs_before);

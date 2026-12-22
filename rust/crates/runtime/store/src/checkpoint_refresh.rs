@@ -77,14 +77,23 @@ impl Store {
   fn refresh_session_if_due(&self, session_id: &str, refresh_tail_bytes: u64) -> StoreResult<()> {
     let path = self.chat_events_path(session_id);
     let Some(identity) = FileIdentity::read(&path)? else { return Ok(()) };
-    let Some(offset) = checkpoint_offset(&self.fact_checkpoint_path(session_id))? else { return Ok(()) };
+    let Some(offset) = checkpoint_offset(&self.fact_checkpoint_path(session_id))? else {
+      return Ok(());
+    };
     let Some(tail_bytes) = identity.size().checked_sub(offset) else { return Ok(()) };
     if tail_bytes < refresh_tail_bytes {
       return Ok(());
     }
     let archived = self.read_archive_offset(session_id)?;
     let archive_marks = self.archive_marks(session_id)?;
-    self.scan_from_checkpoint(session_id, &path, identity, archived, archive_marks, Some(refresh_tail_bytes))?;
+    self.scan_from_checkpoint(
+      session_id,
+      &path,
+      identity,
+      archived,
+      archive_marks,
+      Some(refresh_tail_bytes),
+    )?;
     Ok(())
   }
 }
@@ -98,6 +107,10 @@ fn checkpoint_offset(path: &Path) -> StoreResult<Option<u64>> {
     Err(error) => return Err(crate::path_error(path, error)),
   };
   let mut header = Vec::new();
-  BufReader::new(file).read_until(b'\n', &mut header).map_err(|error| crate::path_error(path, error))?;
-  Ok(serde_json::from_slice::<Value>(&header).ok().and_then(|header| header.get("offset")?.as_u64()))
+  BufReader::new(file)
+    .read_until(b'\n', &mut header)
+    .map_err(|error| crate::path_error(path, error))?;
+  Ok(
+    serde_json::from_slice::<Value>(&header).ok().and_then(|header| header.get("offset")?.as_u64()),
+  )
 }

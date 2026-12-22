@@ -14,7 +14,11 @@ impl Store {
   /// Write the checkpoint a scan left, and report whether it was written. A checkpoint that cannot be built, or a write
   /// that fails, is logged with its reason rather than failing the scan. The file makes the next cold facts read
   /// faster. Its absence costs that read a full scan and nothing else.
-  pub(crate) fn leave_checkpoint(&self, session_id: &str, checkpoint: StoreResult<CheckpointFile>) -> bool {
+  pub(crate) fn leave_checkpoint(
+    &self,
+    session_id: &str,
+    checkpoint: StoreResult<CheckpointFile>,
+  ) -> bool {
     let checkpoint = match checkpoint {
       Ok(checkpoint) => checkpoint,
       Err(error) => {

@@ -34,7 +34,11 @@ impl Store {
     };
     let home = &self.cfg.charliebot_home;
     let same = process_home::is_same_home(Path::new(named), home).map_err(|error| {
-      StoreError::new(format!("comparing the home of run {} with {}: {error}", run.id, home.display()))
+      StoreError::new(format!(
+        "comparing the home of run {} with {}: {error}",
+        run.id,
+        home.display()
+      ))
     })?;
     Ok(!same)
   }

@@ -179,7 +179,9 @@ impl Store {
       return Ok(row.state.clone());
     }
     let appended = match saved.as_ref().and_then(|print| appended_range(print, &key.print)) {
-      Some(range) => ends_with_newline(&self.chat_events_path(session_id), range.start)?.then_some(range),
+      Some(range) => {
+        ends_with_newline(&self.chat_events_path(session_id), range.start)?.then_some(range)
+      }
       None => None,
     };
     let state = match (&seeded, appended) {
@@ -284,7 +286,8 @@ impl Store {
     for archive in self.archive_paths(session_id)?.iter() {
       // An archive that vanished since the listing holds no fact the walk can read.
       let Some(file) = FileIdentity::read(archive)? else { continue };
-      let name = archive.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+      let name =
+        archive.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
       archives.push_str(&format!("archive {name} {} {}\n", file.size, file.mtime_ns));
       newest = newest.max(Some(file.mtime_ns));
     }
@@ -299,7 +302,11 @@ impl Store {
 
   /// The fingerprint of a history: the live log's identity, then a digest of each archive's name
   /// and identity in archive order.
-  fn lifecycle_key(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<LifecycleKey> {
+  fn lifecycle_key(
+    &self,
+    session_id: &str,
+    identity: Option<FileIdentity>,
+  ) -> StoreResult<LifecycleKey> {
     let (archives, archive_newest) = self.archive_print(session_id)?;
     let newest = identity.map(|live| live.mtime_ns).max(archive_newest);
     let live = identity.map(|live| LivePrint { size: live.size, mtime_ns: live.mtime_ns });
@@ -318,7 +325,8 @@ impl Store {
 
 /// The current time in the file-time nanoseconds that the identities carry.
 fn now_ns() -> i128 {
-  let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).expect("the system clock is after the Unix epoch");
+  let since_epoch =
+    SystemTime::now().duration_since(UNIX_EPOCH).expect("the system clock is after the Unix epoch");
   timefmt::file_time_ns(since_epoch.as_secs() as i64, i64::from(since_epoch.subsec_nanos()))
 }
 
@@ -337,8 +345,10 @@ mod tests {
   use crate::task_tree::tests::make_store;
 
   const OPEN_TASK: &str = "{\"id\": \"e1\", \"type\": \"task_created\"}\n";
-  const CLOSE_FACT: &str = "{\"id\": \"e2\", \"type\": \"task_closed\", \"outcome\": \"completed\"}\n";
-  const ABANDON_FACT: &str = "{\"id\": \"e2\", \"type\": \"task_closed\", \"outcome\": \"abandoned\"}\n";
+  const CLOSE_FACT: &str =
+    "{\"id\": \"e2\", \"type\": \"task_closed\", \"outcome\": \"completed\"}\n";
+  const ABANDON_FACT: &str =
+    "{\"id\": \"e2\", \"type\": \"task_closed\", \"outcome\": \"abandoned\"}\n";
   const REOPEN_FACT: &str = "{\"id\": \"e3\", \"type\": \"task_reopened\"}\n";
   const PLAIN_EVENT: &str = "{\"id\": \"e4\", \"type\": \"assistant\", \"content\": \"x\"}\n";
 
@@ -383,15 +393,32 @@ mod tests {
 
     // The walk reads back from the end to the newline before the closing fact, one byte past the
     // fact's own line.
-    let walked = LifecycleCounts { walked: 1, scanned_bytes: CLOSE_FACT.len() as u64 + 1, ..Default::default() };
-    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), walked), "the first boot walks the history");
+    let walked = LifecycleCounts {
+      walked: 1,
+      scanned_bytes: CLOSE_FACT.len() as u64 + 1,
+      ..Default::default()
+    };
+    assert_eq!(
+      boot_read(home.path(), "closed"),
+      ("completed".to_string(), walked),
+      "the first boot walks the history"
+    );
     let served = LifecycleCounts { served: 1, ..Default::default() };
-    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), served), "the next boot reads no history");
-    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), served), "a served verdict carries forward");
+    assert_eq!(
+      boot_read(home.path(), "closed"),
+      ("completed".to_string(), served),
+      "the next boot reads no history"
+    );
+    assert_eq!(
+      boot_read(home.path(), "closed"),
+      ("completed".to_string(), served),
+      "a served verdict carries forward"
+    );
   }
 
   #[test]
-  fn an_appended_history_without_a_lifecycle_fact_keeps_its_verdict_and_scans_only_the_appended_bytes() {
+  fn an_appended_history_without_a_lifecycle_fact_keeps_its_verdict_and_scans_only_the_appended_bytes()
+   {
     let home = tempfile::tempdir().unwrap();
     let events = write_history(home.path(), "grown", &format!("{OPEN_TASK}{CLOSE_FACT}"));
     assert_eq!(boot_read(home.path(), "grown").0, "completed");
@@ -401,7 +428,11 @@ mod tests {
     let (state, counts) = boot_read(home.path(), "grown");
 
     assert_eq!(state, "completed", "the saved verdict stands");
-    let appended = LifecycleCounts { appended: 1, scanned_bytes: PLAIN_EVENT.len() as u64, ..Default::default() };
+    let appended = LifecycleCounts {
+      appended: 1,
+      scanned_bytes: PLAIN_EVENT.len() as u64,
+      ..Default::default()
+    };
     assert_eq!(counts, appended, "only the appended bytes are read");
     assert_eq!(
       state,
@@ -411,7 +442,11 @@ mod tests {
 
     // The row now carries the grown fingerprint, so the next boot serves it without a scan.
     let served = LifecycleCounts { served: 1, ..Default::default() };
-    assert_eq!(boot_read(home.path(), "grown").1, served, "the grown history is recorded at its new size");
+    assert_eq!(
+      boot_read(home.path(), "grown").1,
+      served,
+      "the grown history is recorded at its new size"
+    );
   }
 
   #[test]
@@ -426,7 +461,11 @@ mod tests {
 
     assert_eq!(state, "completed", "the appended close is the newest fact");
     assert_eq!(counts.appended, 1, "the appended bytes are scanned");
-    assert_eq!(counts.scanned_bytes, CLOSE_FACT.len() as u64, "the scan stops at the appended fact");
+    assert_eq!(
+      counts.scanned_bytes,
+      CLOSE_FACT.len() as u64,
+      "the scan stops at the appended fact"
+    );
     assert_eq!(
       state,
       make_store(home.path()).task_state_fast("closing").unwrap(),
@@ -446,7 +485,11 @@ mod tests {
 
     assert_eq!(state, "open", "the appended reopen is the newest fact");
     assert_eq!(counts.appended, 1, "the appended bytes are scanned");
-    assert_eq!(counts.scanned_bytes, REOPEN_FACT.len() as u64, "the scan stops at the appended fact");
+    assert_eq!(
+      counts.scanned_bytes,
+      REOPEN_FACT.len() as u64,
+      "the scan stops at the appended fact"
+    );
     assert_eq!(
       state,
       make_store(home.path()).task_state_fast("reopening").unwrap(),
@@ -565,7 +608,11 @@ mod tests {
 
     let store = make_store(home.path());
     store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
-    assert_eq!(store.task_state_fast("visited").unwrap(), "completed", "the stale row is not served");
+    assert_eq!(
+      store.task_state_fast("visited").unwrap(),
+      "completed",
+      "the stale row is not served"
+    );
     let kept = store.end_boot_lifecycle_pass().unwrap();
 
     let unvisited = LifecycleProofRow {
@@ -573,10 +620,17 @@ mod tests {
       fingerprint: "live 12 34 unvisited-archives".to_string(),
       state: "completed".to_string(),
     };
-    assert!(kept.contains(&unvisited), "a row the pass did not look up survives as the proof wrote it");
-    let visited: Vec<&LifecycleProofRow> = kept.iter().filter(|row| row.session_id == "visited").collect();
+    assert!(
+      kept.contains(&unvisited),
+      "a row the pass did not look up survives as the proof wrote it"
+    );
+    let visited: Vec<&LifecycleProofRow> =
+      kept.iter().filter(|row| row.session_id == "visited").collect();
     assert_eq!(visited.len(), 1, "the looked-up row is carried once, with its new fingerprint");
-    assert_ne!(visited[0].fingerprint, "stale", "the looked-up row takes the history's current fingerprint");
+    assert_ne!(
+      visited[0].fingerprint, "stale",
+      "the looked-up row takes the history's current fingerprint"
+    );
   }
 
   #[test]
@@ -620,7 +674,8 @@ mod tests {
     write_history(home.path(), "corrupt", &format!("{OPEN_TASK}{CLOSE_FACT}"));
     assert_eq!(boot_read(home.path(), "corrupt").0, "completed");
 
-    fs::write(boot_skip_proof_path(home.path()), b"not a proof header\ncorrupt\tfp\tcompleted\n").unwrap();
+    fs::write(boot_skip_proof_path(home.path()), b"not a proof header\ncorrupt\tfp\tcompleted\n")
+      .unwrap();
 
     let (state, counts) = boot_read(home.path(), "corrupt");
     assert_eq!(state, "completed", "a corrupt proof serves nothing");
@@ -637,14 +692,22 @@ mod tests {
 
     let store = make_store(home.path());
     store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
-    assert_eq!(store.task_state_fast("closed-after-port").unwrap(), "open", "the walk-phase lookup is served");
+    assert_eq!(
+      store.task_state_fast("closed-after-port").unwrap(),
+      "open",
+      "the walk-phase lookup is served"
+    );
 
     append(&events, CLOSE_FACT);
     settle(&events, 1800);
     let lookup = store.task_state_fast("closed-after-port").unwrap();
     assert!(store.boot_lifecycle_pass_open(), "the pass stays open while the launches run");
     assert_eq!(lookup, "completed", "the lookup after the port reads the appended close");
-    assert_eq!(lookup, store.task_state("closed-after-port").unwrap(), "the full fold gives the same verdict");
+    assert_eq!(
+      lookup,
+      store.task_state("closed-after-port").unwrap(),
+      "the full fold gives the same verdict"
+    );
     assert_eq!(
       lookup,
       make_store(home.path()).task_state_fast("closed-after-port").unwrap(),

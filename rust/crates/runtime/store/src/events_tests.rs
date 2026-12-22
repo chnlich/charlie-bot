@@ -18,7 +18,11 @@ use std::time::Duration;
 #[test]
 fn an_unparseable_metadata_file_fails_the_archive_offset_read_and_a_missing_one_has_offset_zero() {
   let (_home, store) = make_test_store();
-  assert_eq!(store.read_archive_offset("synthetic").unwrap(), 0, "a missing metadata.json has no archive");
+  assert_eq!(
+    store.read_archive_offset("synthetic").unwrap(),
+    0,
+    "a missing metadata.json has no archive"
+  );
 
   let path = store.metadata_path("synthetic");
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -37,7 +41,11 @@ fn archive_path_uses_the_cutoff_iso_week() {
 fn raw_line_spans_split_on_lf_only() {
   assert_eq!(raw_line_spans(b"a\nb\rc\r\nd"), (vec![(0, 1), (2, 6), (7, 8)], false));
   assert_eq!(raw_line_spans(b"a\nb\n"), (vec![(0, 1), (2, 3)], true));
-  assert_eq!(raw_line_spans(b"a\r\nb\r"), (vec![(0, 2), (3, 5)], false), "a lone CR is line content");
+  assert_eq!(
+    raw_line_spans(b"a\r\nb\r"),
+    (vec![(0, 2), (3, 5)], false),
+    "a lone CR is line content"
+  );
   assert_eq!(raw_line_spans(b""), (Vec::<(usize, usize)>::new(), true));
 }
 
@@ -56,16 +64,35 @@ fn live_lines_split_on_lf_and_keep_a_slot_for_every_line() {
       })
       .collect()
   };
-  assert_eq!(contents(b"{\"content\":\"a\"}\n{\"content\":\"b\"}\n{\"content\":\"c\"}"), ["a", "b", "c"]);
+  assert_eq!(
+    contents(b"{\"content\":\"a\"}\n{\"content\":\"b\"}\n{\"content\":\"c\"}"),
+    ["a", "b", "c"]
+  );
   assert_eq!(
     contents(b"{\"content\":\"a\"}\r\n{\"content\":\"b\"}\n"),
     ["a", "b"],
     "a CR before LF is trailing whitespace"
   );
-  assert_eq!(contents(b"{\"content\":\"a\"}\r{\"content\":\"b\"}"), [""], "a lone CR is line content, not a boundary");
-  assert_eq!(contents(b"\n\n{\"content\":\"x\"}\n"), ["", "", "x"], "blank lines stay as skipped slots");
-  assert_eq!(contents(b"{\"content\":\"a\"}\n"), ["a"], "a trailing terminator opens no extra line");
-  assert_eq!(contents(b"{\"content\": \"\xff\"}"), ["\u{fffd}"], "invalid UTF-8 repairs to U+FFFD inside the line");
+  assert_eq!(
+    contents(b"{\"content\":\"a\"}\r{\"content\":\"b\"}"),
+    [""],
+    "a lone CR is line content, not a boundary"
+  );
+  assert_eq!(
+    contents(b"\n\n{\"content\":\"x\"}\n"),
+    ["", "", "x"],
+    "blank lines stay as skipped slots"
+  );
+  assert_eq!(
+    contents(b"{\"content\":\"a\"}\n"),
+    ["a"],
+    "a trailing terminator opens no extra line"
+  );
+  assert_eq!(
+    contents(b"{\"content\": \"\xff\"}"),
+    ["\u{fffd}"],
+    "invalid UTF-8 repairs to U+FFFD inside the line"
+  );
 }
 
 #[test]
@@ -129,7 +156,12 @@ async fn event_count_tail_and_global_range_reads_agree() {
   let (_home, store) = make_test_store();
   let mut expected = Vec::new();
   for index in 0..5 {
-    expected.push(store.append_chat_event("synthetic", json!({"type": "user", "content": index})).await.unwrap());
+    expected.push(
+      store
+        .append_chat_event("synthetic", json!({"type": "user", "content": index}))
+        .await
+        .unwrap(),
+    );
   }
 
   assert_eq!(store.get_chat_event_count_sync("synthetic").unwrap(), expected.len());
@@ -164,28 +196,48 @@ async fn event_cache_generation_keeps_identity_on_append_and_changes_after_clear
   let path = store.chat_events_path("synthetic");
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   std::fs::write(&path, b"{\"id\":\"event-a\",\"type\":\"user\"}\n").unwrap();
-  let (initial_generation, initial_identity, initial_events) = store.live_events_with_generation("synthetic").unwrap();
+  let (initial_generation, initial_identity, initial_events) =
+    store.live_events_with_generation("synthetic").unwrap();
   assert_eq!(initial_events.len(), 1);
 
   store.append_chat_event("synthetic", json!({"id": "event-b", "type": "user"})).await.unwrap();
-  let (append_generation, append_identity, appended_events) = store.live_events_with_generation("synthetic").unwrap();
-  assert_eq!(append_generation, initial_generation, "append preserves the Python event-list identity");
-  assert!(Arc::ptr_eq(&append_identity, &initial_identity), "append preserves the event-list memo key");
+  let (append_generation, append_identity, appended_events) =
+    store.live_events_with_generation("synthetic").unwrap();
+  assert_eq!(
+    append_generation, initial_generation,
+    "append preserves the Python event-list identity"
+  );
+  assert!(
+    Arc::ptr_eq(&append_identity, &initial_identity),
+    "append preserves the event-list memo key"
+  );
   assert_eq!(appended_events.len(), 2);
 
   store.clear_chat_events_cache("synthetic");
   let (replacement_generation, replacement_identity, replacement_events) =
     store.live_events_with_generation("synthetic").unwrap();
-  assert_ne!(replacement_generation, append_generation, "cache replacement gives the Python-style new list identity");
-  assert!(!Arc::ptr_eq(&replacement_identity, &append_identity), "replacement changes the event-list memo key");
+  assert_ne!(
+    replacement_generation, append_generation,
+    "cache replacement gives the Python-style new list identity"
+  );
+  assert!(
+    !Arc::ptr_eq(&replacement_identity, &append_identity),
+    "replacement changes the event-list memo key"
+  );
   assert_eq!(replacement_events.len(), 2);
 }
 
 #[tokio::test]
 async fn an_appended_status_click_marks_its_row_for_a_fresh_sidebar_probe() {
   let (_home, store) = make_test_store();
-  store.append_chat_event("synthetic", json!({"type": "user", "content": "an ordinary message"})).await.unwrap();
-  assert!(!crate::sidebar_state::is_dirty("synthetic"), "an ordinary message leaves the row where it is");
+  store
+    .append_chat_event("synthetic", json!({"type": "user", "content": "an ordinary message"}))
+    .await
+    .unwrap();
+  assert!(
+    !crate::sidebar_state::is_dirty("synthetic"),
+    "an ordinary message leaves the row where it is"
+  );
   store
     .append_chat_event(
       "synthetic",
@@ -209,7 +261,8 @@ async fn cold_read_of_one_session_does_not_block_another_sessions_append() {
   }));
 
   let reader_store = Arc::clone(&store);
-  let reader = tokio::task::spawn_blocking(move || reader_store.load_chat_events_shared_sync("synthetic-a"));
+  let reader =
+    tokio::task::spawn_blocking(move || reader_store.load_chat_events_shared_sync("synthetic-a"));
   let entered = entered_rx.recv_timeout(Duration::from_secs(1)).is_ok();
   if !entered {
     let _ = release_tx.send(());
@@ -255,11 +308,16 @@ async fn cold_events_fill_on_a_thread_keeps_an_append_exactly_once() {
         release_rx.lock().unwrap().recv().unwrap();
       }));
       let reader_store = Arc::clone(&store);
-      let reader =
-        tokio::task::spawn_blocking(move || reader_store.load_chat_events_shared_sync(session_id).map(|_| ()));
-      assert!(entered_rx.recv_timeout(Duration::from_secs(1)).is_ok(), "the cold fill reaches its file read");
+      let reader = tokio::task::spawn_blocking(move || {
+        reader_store.load_chat_events_shared_sync(session_id).map(|_| ())
+      });
+      assert!(
+        entered_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+        "the cold fill reaches its file read"
+      );
       let append_store = Arc::clone(&store);
-      let append = tokio::spawn(async move { append_store.append_chat_event(session_id, event).await });
+      let append =
+        tokio::spawn(async move { append_store.append_chat_event(session_id, event).await });
       tokio::time::sleep(Duration::from_millis(20)).await;
       release_tx.send(()).unwrap();
       reader.await.unwrap().unwrap();
@@ -273,8 +331,10 @@ async fn cold_events_fill_on_a_thread_keeps_an_append_exactly_once() {
       .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].as_str().unwrap().to_string())
       .collect();
     let cached = store.load_chat_events_shared_sync(session_id).unwrap();
-    let cached_ids: Vec<String> =
-      cached.iter().map(|event| event.get("id").and_then(CompactValue::as_str).unwrap().to_string()).collect();
+    let cached_ids: Vec<String> = cached
+      .iter()
+      .map(|event| event.get("id").and_then(CompactValue::as_str).unwrap().to_string())
+      .collect();
     assert_eq!(cached_ids, file_ids, "append_first={append_first}");
     assert_eq!(store.events_cache_totals(), (1, 2), "append_first={append_first}");
   }
@@ -297,7 +357,8 @@ async fn one_forced_concurrent_append_during_a_cold_read_lands_once_in_cache_and
   }));
 
   let reader_store = Arc::clone(&store);
-  let reader = tokio::task::spawn_blocking(move || reader_store.load_chat_events_shared_sync(session_id));
+  let reader =
+    tokio::task::spawn_blocking(move || reader_store.load_chat_events_shared_sync(session_id));
   let entered = entered_rx.recv_timeout(Duration::from_secs(1)).is_ok();
   if !entered {
     let _ = release_tx.send(());
@@ -322,19 +383,29 @@ async fn one_forced_concurrent_append_during_a_cold_read_lands_once_in_cache_and
   assert_eq!(file_events.len(), 1, "one append lands once in the file");
   assert_eq!(cached[0]["id"].as_str(), Some("appended"));
   assert_eq!(file_events[0]["id"].as_str(), Some("appended"));
-  assert_eq!(cached[0]["id"].to_value(), file_events[0]["id"].to_value(), "cache and file order agree");
+  assert_eq!(
+    cached[0]["id"].to_value(),
+    file_events[0]["id"].to_value(),
+    "cache and file order agree"
+  );
 }
 
 #[tokio::test]
 async fn shared_reads_reuse_the_snapshot_until_append() {
   let (_home, store) = make_test_store();
-  store.append_chat_event("synthetic-shared", json!({"id": "first", "type": "user"})).await.unwrap();
+  store
+    .append_chat_event("synthetic-shared", json!({"id": "first", "type": "user"}))
+    .await
+    .unwrap();
 
   let first = store.load_chat_events_shared_sync("synthetic-shared").unwrap();
   let second = store.load_chat_events_shared_sync("synthetic-shared").unwrap();
   assert!(Arc::ptr_eq(&first, &second));
 
-  store.append_chat_event("synthetic-shared", json!({"id": "second", "type": "user"})).await.unwrap();
+  store
+    .append_chat_event("synthetic-shared", json!({"id": "second", "type": "user"}))
+    .await
+    .unwrap();
   let appended = store.load_chat_events_shared_sync("synthetic-shared").unwrap();
   assert!(!Arc::ptr_eq(&first, &appended));
   assert_eq!(first.len(), 1);
@@ -345,10 +416,15 @@ async fn shared_reads_reuse_the_snapshot_until_append() {
 async fn cancelled_archive_read_checks_lines_and_does_not_memoize_a_prefix() {
   let (_home, store) = make_test_store();
   let session_id = "synthetic-cancelled-archive";
-  let archive_path =
-    store.chat_events_path(session_id).parent().unwrap().join("archives").join("chat_events.2026-W01.jsonl");
+  let archive_path = store
+    .chat_events_path(session_id)
+    .parent()
+    .unwrap()
+    .join("archives")
+    .join("chat_events.2026-W01.jsonl");
   fs::create_dir_all(archive_path.parent().unwrap()).unwrap();
-  fs::write(&archive_path, b"{\"id\":\"first\"}\n{\"id\":\"second\"}\n{\"id\":\"third\"}\n").unwrap();
+  fs::write(&archive_path, b"{\"id\":\"first\"}\n{\"id\":\"second\"}\n{\"id\":\"third\"}\n")
+    .unwrap();
 
   let mut checks = 0;
   let interrupted = store
@@ -370,20 +446,28 @@ async fn cancelled_archive_read_checks_lines_and_does_not_memoize_a_prefix() {
     complete.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(),
     ["first", "second", "third"]
   );
-  assert_eq!(store.event_read_caches.lock().unwrap().archive_file_reads, 2, "the uncached file was read again");
+  assert_eq!(
+    store.event_read_caches.lock().unwrap().archive_file_reads,
+    2,
+    "the uncached file was read again"
+  );
 }
 
 #[tokio::test]
 async fn event_deltas_share_the_cached_vector_and_expose_the_suffix_index() {
   let (_home, store) = make_test_store();
   store.append_chat_event("synthetic-delta", json!({"id": "first", "type": "user"})).await.unwrap();
-  store.append_chat_event("synthetic-delta", json!({"id": "second", "type": "user"})).await.unwrap();
+  store
+    .append_chat_event("synthetic-delta", json!({"id": "second", "type": "user"}))
+    .await
+    .unwrap();
   let events = store.load_chat_events_shared_sync("synthetic-delta").unwrap();
 
   let first = store.load_chat_events_delta_sync("synthetic-delta", None, 0).unwrap();
   assert!(Arc::ptr_eq(&events, &first.events));
   assert_eq!(first.start_index, 0);
-  let suffix = store.load_chat_events_delta_sync("synthetic-delta", Some(first.generation), 1).unwrap();
+  let suffix =
+    store.load_chat_events_delta_sync("synthetic-delta", Some(first.generation), 1).unwrap();
   assert!(Arc::ptr_eq(&events, &suffix.events));
   assert_eq!(suffix.start_index, 1);
   assert_eq!(suffix.events[suffix.start_index]["id"].as_str(), Some("second"));
@@ -403,32 +487,50 @@ fn newline_segments(bytes: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Reference implementation used to check that returned tail lines keep their existing content.
-fn read_ndjson_tail_lines_before(path: &Path, file_size: u64, take: usize) -> StoreResult<(Vec<Vec<u8>>, usize)> {
-  let mut file = fs::File::open(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+fn read_ndjson_tail_lines_before(
+  path: &Path,
+  file_size: u64,
+  take: usize,
+) -> StoreResult<(Vec<Vec<u8>>, usize)> {
+  let mut file = fs::File::open(path)
+    .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
   let mut tail_bytes_read = 0;
   if file_size > TAIL_WINDOW_SIZE as u64 {
     let start = file_size - TAIL_WINDOW_SIZE as u64;
-    file.seek(SeekFrom::Start(start)).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+    file
+      .seek(SeekFrom::Start(start))
+      .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
     let mut window = Vec::with_capacity(TAIL_WINDOW_SIZE);
-    file.read_to_end(&mut window).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+    file
+      .read_to_end(&mut window)
+      .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
     tail_bytes_read = window.len();
     let mut lines: Vec<&[u8]> = newline_segments(&window).into_iter().skip(1).collect();
     if lines.last().is_some_and(|line| line.is_empty()) {
       lines.pop();
     }
-    let nonblank: Vec<&[u8]> = lines.into_iter().filter(|line| !line.iter().all(u8::is_ascii_whitespace)).collect();
+    let nonblank: Vec<&[u8]> =
+      lines.into_iter().filter(|line| !line.iter().all(u8::is_ascii_whitespace)).collect();
     if nonblank.len() >= take {
-      return Ok((nonblank[nonblank.len() - take..].iter().map(|line| line.to_vec()).collect(), window.len()));
+      return Ok((
+        nonblank[nonblank.len() - take..].iter().map(|line| line.to_vec()).collect(),
+        window.len(),
+      ));
     }
   }
-  file.seek(SeekFrom::Start(0)).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  file
+    .seek(SeekFrom::Start(0))
+    .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
   let mut bytes = Vec::new();
-  file.read_to_end(&mut bytes).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  file
+    .read_to_end(&mut bytes)
+    .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
   let mut lines = newline_segments(&bytes);
   if bytes.ends_with(b"\n") {
     lines.pop();
   }
-  let nonblank: Vec<&[u8]> = lines.into_iter().filter(|line| !line.iter().all(u8::is_ascii_whitespace)).collect();
+  let nonblank: Vec<&[u8]> =
+    lines.into_iter().filter(|line| !line.iter().all(u8::is_ascii_whitespace)).collect();
   let start = nonblank.len().saturating_sub(take);
   Ok((nonblank[start..].iter().map(|line| line.to_vec()).collect(), tail_bytes_read + bytes.len()))
 }
@@ -465,7 +567,12 @@ fn tail_lines_equal_the_previous_read_on_edge_cases_at_every_take_and_step() {
       let expected = read_ndjson_tail_lines_before(&path, case.len() as u64, take).unwrap().0;
       for step in [1, 2, 3, 5, 16, 64, TAIL_WINDOW_SIZE] {
         let actual = read_ndjson_tail_lines_from_step(&path, take, step).unwrap().0;
-        assert_eq!(actual, expected, "take {take}, first step {step}, log {:?}", String::from_utf8_lossy(case));
+        assert_eq!(
+          actual,
+          expected,
+          "take {take}, first step {step}, log {:?}",
+          String::from_utf8_lossy(case)
+        );
       }
     }
   }
@@ -494,7 +601,12 @@ fn tail_lines_equal_the_previous_read_on_random_logs() {
       let expected = read_ndjson_tail_lines_before(&path, log.len() as u64, take).unwrap().0;
       for step in [1, 2, 3, 7, 16, 64, 200, TAIL_WINDOW_SIZE] {
         let actual = read_ndjson_tail_lines_from_step(&path, take, step).unwrap().0;
-        assert_eq!(actual, expected, "take {take}, first step {step}, log {:?}", String::from_utf8_lossy(&log));
+        assert_eq!(
+          actual,
+          expected,
+          "take {take}, first step {step}, log {:?}",
+          String::from_utf8_lossy(&log)
+        );
       }
     }
   }
@@ -546,7 +658,11 @@ fn tail_read_stops_at_one_window_for_short_lines_and_at_the_lines_it_needs_for_l
   // the span plus one window, and well short of the whole log.
   let span = 2 * (big.len() as u64 + 1);
   assert!(bytes_read as u64 <= 2 * (span + TAIL_WINDOW_SIZE as u64), "read {bytes_read} bytes");
-  assert!((bytes_read as u64) < log.len() as u64, "the read stays short of the whole {} B log", log.len());
+  assert!(
+    (bytes_read as u64) < log.len() as u64,
+    "the read stays short of the whole {} B log",
+    log.len()
+  );
 }
 
 mod parity {
@@ -560,7 +676,11 @@ mod parity {
 
   struct Labels;
   impl crate::AccountLabelKeeper for Labels {
-    fn record_account_label(&self, meta: &mut SessionMetadata, label: Option<&str>) -> StoreResult<bool> {
+    fn record_account_label(
+      &self,
+      meta: &mut SessionMetadata,
+      label: Option<&str>,
+    ) -> StoreResult<bool> {
       let value = label.map_or(Value::Null, |label| Value::String(label.to_string()));
       if meta.extra("claude_account") == Some(&value) {
         return Ok(false);
@@ -576,7 +696,11 @@ mod parity {
 
   struct Anchors;
   impl crate::AnchorFieldReconciler for Anchors {
-    fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
+    fn reconcile(
+      &self,
+      disk: &SessionMetadata,
+      attempted: &mut SessionMetadata,
+    ) -> StoreResult<()> {
       attempted.cc_session_id.clone_from(&disk.cc_session_id);
       attempted.native_backend.clone_from(&disk.native_backend);
       Ok(())
@@ -595,16 +719,24 @@ mod parity {
     ) -> StoreResult<HashMap<String, serde_json::Map<String, Value>>> {
       Ok(HashMap::new())
     }
-    fn sequence_subtree_roots(&self, _: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+    fn sequence_subtree_roots(
+      &self,
+      _: &[Arc<SessionMetadata>],
+    ) -> StoreResult<HashMap<String, String>> {
       Ok(HashMap::new())
     }
-    fn view_subtree_roots(&self, _: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, HashMap<String, String>>> {
+    fn view_subtree_roots(
+      &self,
+      _: &[Arc<SessionMetadata>],
+    ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
       Ok(HashMap::new())
     }
   }
 
   fn test_store(home: &std::path::Path) -> Store {
-    let cfg = charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default()).unwrap();
+    let cfg =
+      charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
+        .unwrap();
     Store::new(
       cfg,
       vec![MetadataSlot {
@@ -636,14 +768,20 @@ mod parity {
   /// memoized, so a test that asserts a memo hit on it ages it first.
   fn settle(path: &Path) {
     let settled = std::time::SystemTime::now() - Duration::from_secs(60);
-    std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(settled)).unwrap();
+    std::fs::File::open(path)
+      .unwrap()
+      .set_times(std::fs::FileTimes::new().set_modified(settled))
+      .unwrap();
   }
 
   /// Stamp a fixture with a mtime a minute ahead of the clock. No memo settles that signature, however long the test
   /// takes before its first read, so the same-tick rewrite keeps a signature the base memo would have served.
   fn stamp_ahead_of_the_clock(path: &Path) {
     let ahead = std::time::SystemTime::now() + Duration::from_secs(60);
-    std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(ahead)).unwrap();
+    std::fs::File::open(path)
+      .unwrap()
+      .set_times(std::fs::FileTimes::new().set_modified(ahead))
+      .unwrap();
   }
 
   fn ids(events: &[ChatEvent]) -> Vec<String> {
@@ -666,10 +804,15 @@ mod parity {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut body = String::new();
     for index in 0..6 {
-      body.push_str(&format!("{{\"id\": \"old-{index}\", \"timestamp\": \"2025-02-01T00:00:00+00:00\"}}\n"));
+      body.push_str(&format!(
+        "{{\"id\": \"old-{index}\", \"timestamp\": \"2025-02-01T00:00:00+00:00\"}}\n"
+      ));
     }
     for index in 0..3 {
-      body.push_str(&format!("{{\"id\": \"new-{index}\", \"timestamp\": \"2025-02-05T00:00:0{}+00:00\"}}\n", index));
+      body.push_str(&format!(
+        "{{\"id\": \"new-{index}\", \"timestamp\": \"2025-02-05T00:00:0{}+00:00\"}}\n",
+        index
+      ));
     }
     std::fs::write(&path, body).unwrap();
 
@@ -698,11 +841,16 @@ mod parity {
       all.extend((0..3).map(|index| format!("new-{index}")));
       all
     });
-    let appended =
-      store.append_chat_event(session_id, json!({"type": "user", "content": "after", "id": "after-1"})).await.unwrap();
+    let appended = store
+      .append_chat_event(session_id, json!({"type": "user", "content": "after", "id": "after-1"}))
+      .await
+      .unwrap();
     let _ = appended;
     // Global index 9 is the first appended event after six archived rows and three retained rows.
-    assert_eq!(store.load_chat_events_range(session_id, 9, 10).unwrap().0[0]["id"].as_str(), Some("after-1"));
+    assert_eq!(
+      store.load_chat_events_range(session_id, 9, 10).unwrap().0[0]["id"].as_str(),
+      Some("after-1")
+    );
   }
 
   /// Nothing archived, no archive file, the offset stays 0.
@@ -714,9 +862,12 @@ mod parity {
     seed_metadata(&store, session_id);
     let path = store.chat_events_path(session_id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "{\"id\": \"future\", \"timestamp\": \"2026-05-10T01:00:00+00:00\"}\n").unwrap();
-    let archive =
-      store.archive_events_before(session_id, UtcDateTime::parse("2026-05-10T00:00:00Z").unwrap()).await.unwrap();
+    std::fs::write(&path, "{\"id\": \"future\", \"timestamp\": \"2026-05-10T01:00:00+00:00\"}\n")
+      .unwrap();
+    let archive = store
+      .archive_events_before(session_id, UtcDateTime::parse("2026-05-10T00:00:00Z").unwrap())
+      .await
+      .unwrap();
     assert!(archive.is_none());
     assert_eq!(store.read_metadata_fresh(session_id).unwrap().unwrap().archive_offset, 0);
     assert_eq!(store.load_chat_events_sync(session_id).unwrap().len(), 1);
@@ -734,13 +885,21 @@ mod parity {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut body = String::new();
     for index in 0..6 {
-      body.push_str(&format!("{{\"id\": \"old-{index}\", \"timestamp\": \"2025-02-01T00:00:00+00:00\"}}\n"));
+      body.push_str(&format!(
+        "{{\"id\": \"old-{index}\", \"timestamp\": \"2025-02-01T00:00:00+00:00\"}}\n"
+      ));
     }
     std::fs::write(&path, body).unwrap();
-    store.archive_events_before(session_id, UtcDateTime::parse("2025-02-03T00:00:00Z").unwrap()).await.unwrap();
-
-    std::fs::write(&path, b"{\"id\": \"a0\"}\n\n{bad json\n{\"id\": \"a1\"}\r\n{\"id\": \"a2\"}\n{\"id\": \"a3\"}")
+    store
+      .archive_events_before(session_id, UtcDateTime::parse("2025-02-03T00:00:00Z").unwrap())
+      .await
       .unwrap();
+
+    std::fs::write(
+      &path,
+      b"{\"id\": \"a0\"}\n\n{bad json\n{\"id\": \"a1\"}\r\n{\"id\": \"a2\"}\n{\"id\": \"a3\"}",
+    )
+    .unwrap();
     let spec: Vec<Option<&str>> = vec![Some("a0"), None, None, Some("a1"), Some("a2"), Some("a3")];
     let expected = |start: usize, end: usize| -> Vec<String> {
       spec
@@ -828,7 +987,11 @@ mod parity {
       assert_eq!(has_more, start > 0);
     }
     let read = lock(&store.event_read_caches, "event read cache mutex").live_range_bytes_read;
-    assert!(read <= 5 * TAIL_WINDOW_SIZE, "the newest pages read {read} bytes of a {} B log", body.len());
+    assert!(
+      read <= 5 * TAIL_WINDOW_SIZE,
+      "the newest pages read {read} bytes of a {} B log",
+      body.len()
+    );
     let tail_reads = lock(&store.event_read_caches, "event read cache mutex").tail_window_reads;
     assert!(tail_reads > 0, "the newest pages read the tail window");
 
@@ -840,7 +1003,8 @@ mod parity {
     // most one stride.
     let before = lock(&store.event_read_caches, "event read cache mutex").live_range_bytes_read;
     let tail_before = lock(&store.event_read_caches, "event read cache mutex").tail_window_reads;
-    let parsed_before = lock(&store.event_read_caches, "event read cache mutex").live_range_lines_parsed;
+    let parsed_before =
+      lock(&store.event_read_caches, "event read cache mutex").live_range_lines_parsed;
     let start = total / 2;
     let (deep, _) = store.load_chat_events_range(session_id, start, start + 30).unwrap();
     let caches = lock(&store.event_read_caches, "event read cache mutex");
@@ -878,7 +1042,8 @@ mod parity {
       archive_body.push_str(&format!("{{\"id\": \"archived-{index}\"}}\n"));
     }
     std::fs::write(archive_dir.join("chat_events.2025-W06.jsonl"), archive_body).unwrap();
-    std::fs::write(&path, b"{\"id\": \"live-0\"}\n{\"id\": \"live-1\"}\n{\"id\": \"live-2\"}\n").unwrap();
+    std::fs::write(&path, b"{\"id\": \"live-0\"}\n{\"id\": \"live-1\"}\n{\"id\": \"live-2\"}\n")
+      .unwrap();
 
     let mut meta = store.read_metadata_fresh(session_id).unwrap().unwrap();
     meta.archive_offset = 2;
@@ -903,7 +1068,8 @@ mod parity {
       b"{\"id\":\"archived-0\"}\n{\"id\":\"archived-1\"}\n",
     )
     .unwrap();
-    std::fs::write(&path, b"{\"id\":\"live-0\"}\n{\"id\":\"live-1\"}\n{\"id\":\"live-2\"}\n").unwrap();
+    std::fs::write(&path, b"{\"id\":\"live-0\"}\n{\"id\":\"live-1\"}\n{\"id\":\"live-2\"}\n")
+      .unwrap();
     let mut meta = store.read_metadata_fresh(session_id).unwrap().unwrap();
     meta.archive_offset = 2;
     let metadata_path = store.metadata_path(session_id);
@@ -972,7 +1138,10 @@ mod parity {
     assert_eq!(counted, body.len(), "the first count reads the whole log");
 
     pinned_clock::pin(clock_ns());
-    store.append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"})).await.unwrap();
+    store
+      .append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"}))
+      .await
+      .unwrap();
     pinned_clock::unpin();
 
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 6);
@@ -996,7 +1165,10 @@ mod parity {
     let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     std::io::Write::write_all(&mut file, b"{\"i\": 5}\n{\"i\": 6}\n").unwrap();
 
-    store.append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"})).await.unwrap();
+    store
+      .append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"}))
+      .await
+      .unwrap();
 
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 8);
   }
@@ -1013,9 +1185,16 @@ mod parity {
     std::fs::write(&path, "{\"i\": 0}\n{\"i\": 1}").unwrap();
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 2);
 
-    store.append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"})).await.unwrap();
+    store
+      .append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"}))
+      .await
+      .unwrap();
 
-    assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 3, "the appended line starts after a separator");
+    assert_eq!(
+      store.get_chat_event_count_sync(session_id).unwrap(),
+      3,
+      "the appended line starts after a separator"
+    );
   }
 
   /// A writer that moves the file during the store's append leaves the count memo untended.
@@ -1048,7 +1227,8 @@ mod parity {
       seed_metadata(&store, session_id);
       let path = store.chat_events_path(session_id);
       std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-      let mut body: String = (0..LINE_INDEX_STRIDE).map(|line| format!("{{\"id\": \"{line}\"}}\n")).collect();
+      let mut body: String =
+        (0..LINE_INDEX_STRIDE).map(|line| format!("{{\"id\": \"{line}\"}}\n")).collect();
       if !terminated {
         body.pop();
       }
@@ -1068,7 +1248,8 @@ mod parity {
       let index = store.event_read_caches.lock().unwrap().count.fresh(&path, signature).unwrap();
       let separator = u64::from(!terminated);
       assert_eq!(index.checkpoints.last(), Some(&(LINE_INDEX_STRIDE, before.size + separator)));
-      let (events, _) = store.load_chat_events_range(session_id, LINE_INDEX_STRIDE, LINE_INDEX_STRIDE + 1).unwrap();
+      let (events, _) =
+        store.load_chat_events_range(session_id, LINE_INDEX_STRIDE, LINE_INDEX_STRIDE + 1).unwrap();
       assert_eq!(ids(&events), vec!["appended"]);
     }
   }
@@ -1078,7 +1259,8 @@ mod parity {
   /// stride from its checkpoint.
   #[test]
   fn an_append_opens_a_checkpoint_a_stride_after_the_last_one() {
-    let mut index = LineIndex { count: 129, checkpoints: vec![(0, 0), (1, 1), (65, 4096), (66, 4200)] };
+    let mut index =
+      LineIndex { count: 129, checkpoints: vec![(0, 0), (1, 1), (65, 4096), (66, 4200)] };
     index.record_append(8_192);
     index.record_append(8_300);
     index.record_append(8_400);
@@ -1104,7 +1286,8 @@ mod parity {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut body = String::new();
     for index in 0..30_000 {
-      body.push_str(&format!("{{\"id\": \"event-{index}\", \"content\": \"{}\"}}\n", "x".repeat(48)));
+      body
+        .push_str(&format!("{{\"id\": \"event-{index}\", \"content\": \"{}\"}}\n", "x".repeat(48)));
     }
     std::fs::write(&path, body).unwrap();
     settle(&path);
@@ -1178,8 +1361,10 @@ mod parity {
     let session_id = "synthetic-session";
     let archive_dir = store.session_dir(session_id).join("data").join("archives");
     std::fs::create_dir_all(&archive_dir).unwrap();
-    std::fs::write(archive_dir.join("chat_events.2025-W05.jsonl"), "{\"id\": \"first\"}\n").unwrap();
-    std::fs::write(archive_dir.join("chat_events.2025-W06.jsonl"), "{\"id\": \"second\"}\n").unwrap();
+    std::fs::write(archive_dir.join("chat_events.2025-W05.jsonl"), "{\"id\": \"first\"}\n")
+      .unwrap();
+    std::fs::write(archive_dir.join("chat_events.2025-W06.jsonl"), "{\"id\": \"second\"}\n")
+      .unwrap();
     settle(&archive_dir.join("chat_events.2025-W05.jsonl"));
     settle(&archive_dir.join("chat_events.2025-W06.jsonl"));
     settle(&archive_dir);
@@ -1200,14 +1385,21 @@ mod parity {
     let session_id = "synthetic-session";
     let archive_dir = store.session_dir(session_id).join("data").join("archives");
     std::fs::create_dir_all(&archive_dir).unwrap();
-    std::fs::write(archive_dir.join("chat_events.2025-W05.jsonl"), "{\"id\": \"first\"}\n").unwrap();
+    std::fs::write(archive_dir.join("chat_events.2025-W05.jsonl"), "{\"id\": \"first\"}\n")
+      .unwrap();
     stamp_ahead_of_the_clock(&archive_dir);
     assert_eq!(store.archive_paths(session_id).unwrap().len(), 1);
 
     let tick = std::fs::metadata(&archive_dir).unwrap().modified().unwrap();
-    std::fs::rename(archive_dir.join("chat_events.2025-W05.jsonl"), archive_dir.join("chat_events.2025-W06.jsonl"))
+    std::fs::rename(
+      archive_dir.join("chat_events.2025-W05.jsonl"),
+      archive_dir.join("chat_events.2025-W06.jsonl"),
+    )
+    .unwrap();
+    std::fs::File::open(&archive_dir)
+      .unwrap()
+      .set_times(std::fs::FileTimes::new().set_modified(tick))
       .unwrap();
-    std::fs::File::open(&archive_dir).unwrap().set_times(std::fs::FileTimes::new().set_modified(tick)).unwrap();
 
     let names: Vec<String> = store
       .archive_paths(session_id)
@@ -1235,7 +1427,10 @@ mod parity {
     let tick = std::fs::metadata(&archive).unwrap().modified().unwrap();
     let sibling = archive_dir.join("rewrite.tmp");
     std::fs::write(&sibling, "{\"id\": \"other\"}\n").unwrap();
-    std::fs::File::open(&sibling).unwrap().set_times(std::fs::FileTimes::new().set_modified(tick)).unwrap();
+    std::fs::File::open(&sibling)
+      .unwrap()
+      .set_times(std::fs::FileTimes::new().set_modified(tick))
+      .unwrap();
     std::fs::rename(&sibling, &archive).unwrap();
 
     assert_eq!(shared_ids(&store.load_archive_range(session_id, 0, 1).unwrap()), ["other"]);
@@ -1259,7 +1454,10 @@ mod parity {
     let tick = std::fs::metadata(&path).unwrap().modified().unwrap();
     let sibling = path.with_file_name("rewrite.tmp");
     std::fs::write(&sibling, "a".repeat(24)).unwrap();
-    std::fs::File::open(&sibling).unwrap().set_times(std::fs::FileTimes::new().set_modified(tick)).unwrap();
+    std::fs::File::open(&sibling)
+      .unwrap()
+      .set_times(std::fs::FileTimes::new().set_modified(tick))
+      .unwrap();
     std::fs::rename(&sibling, &path).unwrap();
 
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 1);
@@ -1285,12 +1483,14 @@ mod parity {
       body.push_str(&filler);
     }
     for index in EVENT_COUNT - 10..EVENT_COUNT {
-      body.push_str(&format!("{{\"id\": \"live-{index}\", \"content\": \"{}\"}}\n", "x".repeat(48)));
+      body
+        .push_str(&format!("{{\"id\": \"live-{index}\", \"content\": \"{}\"}}\n", "x".repeat(48)));
     }
     std::fs::write(&path, body).unwrap();
     settle(&path);
 
-    let (page, _) = store.load_chat_events_range(session_id, 1 + EVENT_COUNT - 10, 1 + EVENT_COUNT).unwrap();
+    let (page, _) =
+      store.load_chat_events_range(session_id, 1 + EVENT_COUNT - 10, 1 + EVENT_COUNT).unwrap();
     assert_eq!(ids(&page).first().unwrap(), "live-29990");
     assert_eq!(page.len(), 10);
     let (bytes, parsed) = {
@@ -1319,7 +1519,10 @@ mod parity {
     let first = store.live_range_lines(session_id, 1).unwrap().0;
     let second = store.live_range_lines(session_id, 1).unwrap().0;
 
-    assert!(Arc::ptr_eq(&first, &second), "memo hits share the parsed suffix instead of cloning its events");
+    assert!(
+      Arc::ptr_eq(&first, &second),
+      "memo hits share the parsed suffix instead of cloning its events"
+    );
   }
 
   #[test]

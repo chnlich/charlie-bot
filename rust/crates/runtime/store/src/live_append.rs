@@ -33,7 +33,8 @@ where
   F: FnMut(&ChatEvent) -> bool,
 {
   let _event_guard = store.event_lock(session_id).await;
-  let Some(mut event) = store.append_chat_event_if_history_unchanged(session_id, event, expected, is_relevant).await?
+  let Some(mut event) =
+    store.append_chat_event_if_history_unchanged(session_id, event, expected, is_relevant).await?
   else {
     return Ok(None);
   };
@@ -69,7 +70,8 @@ pub async fn announce_without_cold_build(
   {
     return store.feed_and_broadcast(session_id, &event, &aggregator).await;
   }
-  let index = event[event_types::EVENT_INDEX].as_u64().expect("the event is stamped with its index") as usize;
+  let index =
+    event[event_types::EVENT_INDEX].as_u64().expect("the event is stamped with its index") as usize;
   let deltas = store.new_message_aggregator(0, true).feed_at_absolute(&event, index)?;
   store.broadcast_deltas(session_id, &event.to_value(), index, deltas).await?;
   if store.live_aggregator(session_id).is_none() && !aggregator_hold::builds_held() {
@@ -101,7 +103,9 @@ impl Store {
   async fn build_fed(&self, session_id: &str, event: &ChatEvent) -> StoreResult<bool> {
     let (events, _) = self.load_chat_events_shared_async(session_id).await?;
     let position = events.iter().rposition(|stored| stored.get("id") == event.get("id"));
-    let fed = lock(&self.session_events.build_fed_events, "build fed events mutex").get(session_id).copied();
+    let fed = lock(&self.session_events.build_fed_events, "build fed events mutex")
+      .get(session_id)
+      .copied();
     Ok(position.zip(fed).is_some_and(|(position, fed)| position < fed))
   }
 
@@ -121,18 +125,22 @@ impl Store {
     }
     let (events, indices) = self.load_chat_events_shared_async(session_id).await?;
     if events.len() < loaded {
-      return Err(StoreError::new(format!("the chat log of {session_id} shrank during its aggregator build")));
+      return Err(StoreError::new(format!(
+        "the chat log of {session_id} shrank during its aggregator build"
+      )));
     }
     for (position, event) in events.iter().enumerate().skip(loaded) {
       // The cache's parallel index vec names each event's absolute index; a blank or malformed line leaves a
       // gap a position cannot see.
-      let index = indices.get(position).copied().expect("the index vec runs parallel to the events");
+      let index =
+        indices.get(position).copied().expect("the index vec runs parallel to the events");
       let event = event.to_value();
       let deltas = aggregator.feed_at_absolute(&event, index)?;
       self.broadcast_deltas(session_id, &event, index, deltas).await?;
     }
     let aggregator = Arc::new(Mutex::new(aggregator));
-    lock(&self.session_events.build_fed_events, "build fed events mutex").insert(session_id.to_string(), events.len());
+    lock(&self.session_events.build_fed_events, "build fed events mutex")
+      .insert(session_id.to_string(), events.len());
     self
       .session_events
       .aggregators
@@ -166,7 +174,11 @@ mod tests {
   }
 
   impl RuntimeEventHooks for GateHooks {
-    fn copy_on_fork(&self, _parent_dir: &std::path::Path, _child_dir: &std::path::Path) -> StoreResult<()> {
+    fn copy_on_fork(
+      &self,
+      _parent_dir: &std::path::Path,
+      _child_dir: &std::path::Path,
+    ) -> StoreResult<()> {
       Ok(())
     }
 
@@ -231,7 +243,10 @@ mod tests {
   async fn held_build(gated: &Gated) -> tokio::task::JoinHandle<crate::StoreResult<()>> {
     let store = Arc::clone(&gated.store);
     let build = tokio::spawn(async move { store.prime_aggregator("cold").await.map(|_| ()) });
-    gated.reached.recv_timeout(Duration::from_secs(10)).expect("the cold build reaches the gate event");
+    gated
+      .reached
+      .recv_timeout(Duration::from_secs(10))
+      .expect("the cold build reaches the gate event");
     build
   }
 
@@ -263,11 +278,19 @@ mod tests {
     append_counted(&gated.store).await;
     gated.release.send(()).unwrap();
     build.await.unwrap().unwrap();
-    assert_eq!(gated.counted.load(Ordering::SeqCst), 1, "the catch-up feeds the append that landed in the build");
+    assert_eq!(
+      gated.counted.load(Ordering::SeqCst),
+      1,
+      "the catch-up feeds the append that landed in the build"
+    );
     assert!(gated.store.live_aggregator("cold").is_some(), "the build publishes its aggregator");
 
     append_counted(&gated.store).await;
-    assert_eq!(gated.counted.load(Ordering::SeqCst), 2, "the live feed takes the append after the publish once");
+    assert_eq!(
+      gated.counted.load(Ordering::SeqCst),
+      2,
+      "the live feed takes the append after the publish once"
+    );
   }
 
   /// A send to a session without an aggregator is announced while the cold build still reads the log, and its message
@@ -278,11 +301,20 @@ mod tests {
     let store = &gated.store;
     let mut subscriber = store.subscribe(&session_channel("cold"));
     assert_eq!(store.live_aggregator_epoch("cold"), None);
-    let event = store.append_chat_event("cold", json!({"type": "user", "content": "sent words"})).await.unwrap();
+    let event = store
+      .append_chat_event("cold", json!({"type": "user", "content": "sent words"}))
+      .await
+      .unwrap();
 
     announce_without_cold_build(store, "cold", &event, None).await.unwrap();
-    gated.reached.recv_timeout(Duration::from_secs(10)).expect("the announce starts the cold build");
-    assert!(store.live_aggregator("cold").is_none(), "the build is held, so the announce did not wait for it");
+    gated
+      .reached
+      .recv_timeout(Duration::from_secs(10))
+      .expect("the announce starts the cold build");
+    assert!(
+      store.live_aggregator("cold").is_none(),
+      "the build is held, so the announce did not wait for it"
+    );
     let frame = subscriber.recv().await.unwrap();
     assert!(frame.contains("sent words"), "{frame}");
     gated.release.send(()).unwrap();
@@ -295,7 +327,8 @@ mod tests {
     let gated = gated_store().await;
     let store = &gated.store;
     gated.release.send(()).unwrap();
-    let append = async || store.append_chat_event("cold", json!({"type": "counted_event"})).await.unwrap();
+    let append =
+      async || store.append_chat_event("cold", json!({"type": "counted_event"})).await.unwrap();
     let read_by_build = append().await;
     store.prime_aggregator("cold").await.unwrap();
     let after_build = append().await;

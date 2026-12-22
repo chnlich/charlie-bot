@@ -30,8 +30,8 @@ pub(crate) fn stop_target(run: &RunRecord, home: &Path) -> StoreResult<StopTarge
     return Ok(StopTarget::Exited);
   }
   let pid = run.pid.expect("a launched run has a pid");
-  let may_signal =
-    process_home::may_signal(pid, home, "follow_through_stop").map_err(|error| StoreError::new(error.to_string()))?;
+  let may_signal = process_home::may_signal(pid, home, "follow_through_stop")
+    .map_err(|error| StoreError::new(error.to_string()))?;
   if may_signal {
     return Ok(StopTarget::Signal);
   }
@@ -51,9 +51,13 @@ pub(crate) fn validate_stop_identity(run: &RunRecord) -> StoreResult<bool> {
     )]));
   }
   let started_at = run.started_at.ok_or_else(|| {
-    StoreError::conflict(vec![format!("run {} has no usable started_at for identity validation", run.id)])
+    StoreError::conflict(vec![format!(
+      "run {} has no usable started_at for identity validation",
+      run.id
+    )])
   })?;
-  let boot = proc_identity::read_host_boot_time().map_err(|error| StoreError::new(error.to_string()))?;
+  let boot =
+    proc_identity::read_host_boot_time().map_err(|error| StoreError::new(error.to_string()))?;
   if started_at.into_inner() <= boot {
     return Err(StoreError::conflict(vec![format!(
       "run {} started_at predates the current host boot; recorded identity is stale",
@@ -64,7 +68,9 @@ pub(crate) fn validate_stop_identity(run: &RunRecord) -> StoreResult<bool> {
   let process_group = match getpgid(Some(Pid::from_raw(raw_pid))) {
     Ok(process_group) => process_group,
     Err(Errno::ESRCH) => return Ok(false),
-    Err(error) => return Err(StoreError::new(format!("reading run {} process group failed: {error}", run.id))),
+    Err(error) => {
+      return Err(StoreError::new(format!("reading run {} process group failed: {error}", run.id)));
+    }
   };
   if process_group.as_raw() != raw_pid {
     return Err(StoreError::conflict(vec![format!(

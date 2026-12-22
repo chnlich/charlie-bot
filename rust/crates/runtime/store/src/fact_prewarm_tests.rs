@@ -19,13 +19,21 @@ fn open(home: &Path) -> Store {
   open_test_store(home, Arc::new(crate::EmptyRuntimeEventHooks)).unwrap()
 }
 
-fn write_session(store: &Store, session_id: &str, events: impl IntoIterator<Item = serde_json::Value>) {
+fn write_session(
+  store: &Store,
+  session_id: &str,
+  events: impl IntoIterator<Item = serde_json::Value>,
+) {
   let path = store.chat_events_path(session_id);
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   std::fs::write(path, event_lines(events)).unwrap();
 }
 
-fn append_session(store: &Store, session_id: &str, events: impl IntoIterator<Item = serde_json::Value>) {
+fn append_session(
+  store: &Store,
+  session_id: &str,
+  events: impl IntoIterator<Item = serde_json::Value>,
+) {
   let path = store.chat_events_path(session_id);
   let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
   file.write_all(&event_lines(events)).unwrap();
@@ -69,12 +77,22 @@ fn a_prewarmed_checkpoint_serves_the_boot_tail_and_folds_a_full_reads_facts() {
 
   append_second_leg(&writer);
   let total = std::fs::metadata(writer.chat_events_path("synthetic")).unwrap().len();
-  let booted = open(home.path()).scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
-  assert_eq!(booted.read_bytes(), total - leg, "the boot reads only the bytes appended after the prewarm");
+  let booted = open(home.path())
+    .scan_live_facts("synthetic")
+    .unwrap()
+    .expect("nothing writes during the scan");
+  assert_eq!(
+    booted.read_bytes(),
+    total - leg,
+    "the boot reads only the bytes appended after the prewarm"
+  );
   assert!(booted.checkpoint_bytes() > 0, "the boot reads the prewarmed checkpoint");
 
   std::fs::remove_file(&current).unwrap();
-  let full = open(home.path()).scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+  let full = open(home.path())
+    .scan_live_facts("synthetic")
+    .unwrap()
+    .expect("nothing writes during the scan");
   assert_eq!(full.read_bytes(), total, "the reference scan reads the whole log");
   assert_eq!(scanned_value(&booted), scanned_value(&full));
 }
@@ -99,8 +117,10 @@ fn an_interrupted_prewarm_boots_to_the_state_of_no_prewarm() {
     })
     .unwrap();
   assert_eq!(counts, PrewarmCounts { built: 1, ..PrewarmCounts::default() });
-  let built =
-    ["alpha", "beta"].iter().filter(|id| open(interrupted_home.path()).fact_checkpoint_path(id).exists()).count();
+  let built = ["alpha", "beta"]
+    .iter()
+    .filter(|id| open(interrupted_home.path()).fact_checkpoint_path(id).exists())
+    .count();
   assert_eq!(built, 1, "the interrupted prewarm left one session without a checkpoint");
 
   let boot = |home: &Path| -> Vec<serde_json::Value> {
@@ -110,7 +130,9 @@ fn an_interrupted_prewarm_boots_to_the_state_of_no_prewarm() {
     }
     ["alpha", "beta"]
       .iter()
-      .map(|id| scanned_value(&store.scan_live_facts(id).unwrap().expect("nothing writes during the scan")))
+      .map(|id| {
+        scanned_value(&store.scan_live_facts(id).unwrap().expect("nothing writes during the scan"))
+      })
       .collect()
   };
   assert_eq!(boot(interrupted_home.path()), boot(plain_home.path()));

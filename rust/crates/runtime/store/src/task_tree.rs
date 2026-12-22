@@ -31,9 +31,9 @@ use crate::events::LiveHistory;
 use crate::layout;
 use crate::lifecycle_replay::{LIFECYCLE_STATE_TYPES, replays_lifecycle_fact};
 use crate::metadata::{
-  EventRef, HAS_RUNNING_TASKS, PARENT_SESSION_ID, PENDING_TRIGGER_COUNT, PROMPT_RULES_FIELD, SUCCESSOR_SESSION_ID,
-  SessionMetadata, SessionStatus, TASK_SCHEDULE_SLOTS, TASK_STATE, THINKING_SINCE, TaskApprover, TaskProfile, TaskSpec,
-  UtcDateTime, WORK_STATE,
+  EventRef, HAS_RUNNING_TASKS, PARENT_SESSION_ID, PENDING_TRIGGER_COUNT, PROMPT_RULES_FIELD,
+  SUCCESSOR_SESSION_ID, SessionMetadata, SessionStatus, TASK_SCHEDULE_SLOTS, TASK_STATE,
+  THINKING_SINCE, TaskApprover, TaskProfile, TaskSpec, UtcDateTime, WORK_STATE,
 };
 use crate::path_error;
 use crate::run_facts::{CachedRunFacts, RunFacts};
@@ -42,13 +42,13 @@ use crate::task_reparent;
 #[cfg(test)]
 pub(crate) use crate::task_tree_state::IdentityStage;
 pub(crate) use crate::task_tree_state::{
-  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTreePage, EventIdIndex, NodeFactsKey,
-  NodeStateKey, TreeIndex, TreeIndexInput,
+  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTreePage, EventIdIndex,
+  NodeFactsKey, NodeStateKey, TreeIndex, TreeIndexInput,
 };
 pub use crate::task_tree_state::{NodeFacts, TaskFacts, TaskState, TaskTreeActivity, TaskTreeRow};
 use crate::task_tree_state::{
-  TASK_ANCESTOR_HOP_LIMIT, TreeIndexSlot, ancestor_ids, index_meta, revision_of, structural_line, task_below_caller,
-  within_caller_subtree,
+  TASK_ANCESTOR_HOP_LIMIT, TreeIndexSlot, ancestor_ids, index_meta, revision_of, structural_line,
+  task_below_caller, within_caller_subtree,
 };
 use crate::trigger_files;
 use crate::waiting_clicks::fold_click_message;
@@ -64,7 +64,8 @@ pub(crate) const TASK_DESCENDANT_NODE_LIMIT: usize = 1000;
 const SUCCESSOR_HOP_LIMIT: usize = 100;
 const TASK_FACTS_STOP_CHECK_INTERVAL: usize = 256;
 /// The refusal for an agent create outside its own open manager task (`task_sessions.AGENT_CREATE_SCOPE_REFUSAL`).
-pub const AGENT_CREATE_SCOPE_REFUSAL: &str = "an agent may only create a task directly under its own open manager task";
+pub const AGENT_CREATE_SCOPE_REFUSAL: &str =
+  "an agent may only create a task directly under its own open manager task";
 /// The refusal for a task create without a request id (`task_sessions.TASK_CREATE_REQUEST_ID_REQUIRED`).
 pub const TASK_CREATE_REQUEST_ID_REQUIRED: &str = "request_id is required for task creation";
 
@@ -171,7 +172,11 @@ impl NodeState {
     )
   }
 
-  pub fn display_state(&self, run: &RunRecord, boot: &mut HostBoot) -> StoreResult<RunDisplayState> {
+  pub fn display_state(
+    &self,
+    run: &RunRecord,
+    boot: &mut HostBoot,
+  ) -> StoreResult<RunDisplayState> {
     self.runs.display_state(run, boot, || self.withheld_reason(&run.id))
   }
 
@@ -180,11 +185,16 @@ impl NodeState {
   /// asks it, so a settled run never walks the history.
   fn withheld_reason(&self, run_id: &str) -> bool {
     match (self.facts.task.as_ref(), self.malformed_task_events.as_deref()) {
-      (Ok(task), None) => {
-        has_withheld_reason(task.events_by_id.events_naming(run_id).iter().map(|event| event.as_ref()), run_id)
+      (Ok(task), None) => has_withheld_reason(
+        task.events_by_id.events_naming(run_id).iter().map(|event| event.as_ref()),
+        run_id,
+      ),
+      (Err(_), Some(events)) => {
+        has_withheld_reason(events.iter().map(|event| event.as_ref()), run_id)
       }
-      (Err(_), Some(events)) => has_withheld_reason(events.iter().map(|event| event.as_ref()), run_id),
-      (Err(_), None) => unreachable!("an invalid task fold retains the source events for Run display-state reads"),
+      (Err(_), None) => {
+        unreachable!("an invalid task fold retains the source events for Run display-state reads")
+      }
       (Ok(_), Some(_)) => unreachable!("valid task facts do not retain a fallback event view"),
     }
   }
@@ -196,7 +206,8 @@ fn has_withheld_reason<'a>(events: impl Iterator<Item = &'a ChatEvent>, run_id: 
     if event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD)
       && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
     {
-      withheld = event.get("reason").and_then(CompactValue::as_str).filter(|reason| !reason.is_empty());
+      withheld =
+        event.get("reason").and_then(CompactValue::as_str).filter(|reason| !reason.is_empty());
     }
   }
   withheld.is_some()
@@ -243,9 +254,9 @@ impl TaskFacts {
     if outcome == "None" && !self.run_outcome_string_none_ids.contains(run_id) {
       return Ok(None);
     }
-    RunOutcomeKind::parse(outcome)
-      .map(Some)
-      .ok_or_else(|| StoreError::new(format!("run {run_id} has unknown terminal outcome {outcome:?}")))
+    RunOutcomeKind::parse(outcome).map(Some).ok_or_else(|| {
+      StoreError::new(format!("run {run_id} has unknown terminal outcome {outcome:?}"))
+    })
   }
 }
 
@@ -306,8 +317,10 @@ fn history_identity_at(sessions_dir: &File, session_id: &str) -> StoreResult<Opt
 
 /// One session's live history file, relative to the sessions directory.
 fn history_path(session_id: &str) -> StoreResult<CString> {
-  let relative = format!("{session_id}/{}/{}", layout::DATA_DIR_NAME, layout::CHAT_EVENTS_FILE_NAME);
-  CString::new(relative.as_str()).map_err(|_| StoreError::new(format!("{relative}: the path holds a NUL byte")))
+  let relative =
+    format!("{session_id}/{}/{}", layout::DATA_DIR_NAME, layout::CHAT_EVENTS_FILE_NAME);
+  CString::new(relative.as_str())
+    .map_err(|_| StoreError::new(format!("{relative}: the path holds a NUL byte")))
 }
 
 /// The history paths of `ids`, in the argument order.
@@ -408,7 +421,12 @@ impl<'a> NodeReads<'a> {
   }
 
   /// Whether the node is archived, counting an archived ancestor, with this pass's states.
-  fn archived(&mut self, index: &TreeIndex, session_id: &str, memo: &mut HashMap<String, bool>) -> StoreResult<bool> {
+  fn archived(
+    &mut self,
+    index: &TreeIndex,
+    session_id: &str,
+    memo: &mut HashMap<String, bool>,
+  ) -> StoreResult<bool> {
     archived_with(index, session_id, memo, &mut |node_id| self.task_state(node_id))
   }
 
@@ -492,7 +510,8 @@ impl<'a> NodeReads<'a> {
     } else {
       "idle"
     };
-    let activity = TaskTreeActivity { has_running_tasks: running, work_state: work_state.to_string() };
+    let activity =
+      TaskTreeActivity { has_running_tasks: running, work_state: work_state.to_string() };
     Ok((activity, boot.was_read()))
   }
 }
@@ -505,7 +524,10 @@ impl Store {
 
   /// Read one required task node through the metadata cache.
   pub async fn load_task_meta(&self, session_id: &str) -> StoreResult<SessionMetadata> {
-    self.load_meta(session_id).await?.ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
+    self
+      .load_meta(session_id)
+      .await?
+      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
   }
 
   /// Return the selected home’s immutable prompt body directory.
@@ -533,7 +555,11 @@ impl Store {
   /// The current run facts from the 64-history memo.
   pub fn run_facts(&self, session_id: &str) -> StoreResult<Arc<RunFacts>> {
     let mut never_stop = || false;
-    Ok(self.run_facts_until(session_id, &mut never_stop)?.expect("the no-stop run-facts read completes"))
+    Ok(
+      self
+        .run_facts_until(session_id, &mut never_stop)?
+        .expect("the no-stop run-facts read completes"),
+    )
   }
 
   /// Whether the session's run facts give `run_id` a terminal outcome. A run with one has ended, so a resume of it has
@@ -574,14 +600,16 @@ impl Store {
         {
           return Ok(Some(Arc::clone(&sealed.facts)));
         }
-        let Some((_generation, identity, events)) = self.live_events_with_generation_until(session_id, should_stop)?
+        let Some((_generation, identity, events)) =
+          self.live_events_with_generation_until(session_id, should_stop)?
         else {
           return Ok(None);
         };
         (identity, events)
       }
     };
-    let cached = self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").get(&identity);
+    let cached =
+      self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").get(&identity);
     if let Some(cached) = cached.as_ref().filter(|cached| cached.covered == live.len()) {
       return Ok(Some(Arc::clone(&cached.facts)));
     }
@@ -591,19 +619,23 @@ impl Store {
       }
       (cached.covered, cached.facts.as_ref().clone())
     } else {
-      let Some(start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else { return Ok(None) };
+      let Some(start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else {
+        return Ok(None);
+      };
       (start.covered, start.runs)
     };
     if !observe_run_facts(&mut facts, &live[covered..], should_stop)? {
       return Ok(None);
     }
     let facts = Arc::new(facts);
-    self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").insert(CachedRunFacts {
-      identity,
-      events: Arc::clone(&live),
-      covered: live.len(),
-      facts: Arc::clone(&facts),
-    });
+    self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").insert(
+      CachedRunFacts {
+        identity,
+        events: Arc::clone(&live),
+        covered: live.len(),
+        facts: Arc::clone(&facts),
+      },
+    );
     Ok(Some(facts))
   }
 
@@ -623,8 +655,11 @@ impl Store {
       LiveHistory::Cold(identity) => {
         let archived = self.read_archive_offset(session_id)?;
         if let Some(identity) = identity
-          && let Some(entry) =
-            self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned").get(session_id)
+          && let Some(entry) = self
+            .node_facts_cache
+            .lock()
+            .expect("node facts cache mutex is not poisoned")
+            .get(session_id)
           && entry.key == NodeFactsKey::File(identity)
           && entry.archived == archived
         {
@@ -633,7 +668,8 @@ impl Store {
         // A boot checkpoint covers this log's prefix: it answers the same fold from the appended bytes, without the
         // whole-log load. It validates against the log first, so a stale one falls through to the scan below.
         if let Some(identity) = identity
-          && let Some(facts) = self.checkpoint_facts_until(session_id, identity, archived, should_stop)?
+          && let Some(facts) =
+            self.checkpoint_facts_until(session_id, identity, archived, should_stop)?
         {
           return Ok(Some(facts));
         }
@@ -663,9 +699,17 @@ impl Store {
     }
     let archived = self.read_archive_offset(session_id)?;
     let run_facts_identity = Arc::clone(&list_identity);
-    let cached_runs =
-      self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").get(&run_facts_identity);
-    let cached = self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned").get(session_id).cloned();
+    let cached_runs = self
+      .run_facts_memo
+      .lock()
+      .expect("run facts memo mutex is not poisoned")
+      .get(&run_facts_identity);
+    let cached = self
+      .node_facts_cache
+      .lock()
+      .expect("node facts cache mutex is not poisoned")
+      .get(session_id)
+      .cloned();
     let mut folded_runs = None;
     let mut entry = match cached {
       Some(entry)
@@ -676,7 +720,9 @@ impl Store {
         entry
       }
       _ => {
-        let Some(start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else { return Ok(None) };
+        let Some(start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else {
+          return Ok(None);
+        };
         if start.covered == 0 {
           self.history_work.full_folds.fetch_add(1, Ordering::Relaxed);
           self.history_work.folded_events.fetch_add(archived as u64, Ordering::Relaxed);
@@ -716,12 +762,14 @@ impl Store {
       folded_runs = runs;
     }
     if let Some(runs) = folded_runs {
-      self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").insert(CachedRunFacts {
-        identity: Arc::clone(&run_facts_identity),
-        events: Arc::clone(live),
-        covered: live.len(),
-        facts: Arc::new(runs),
-      });
+      self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").insert(
+        CachedRunFacts {
+          identity: Arc::clone(&run_facts_identity),
+          events: Arc::clone(live),
+          covered: live.len(),
+          facts: Arc::new(runs),
+        },
+      );
     } else if !cached_runs.as_ref().is_some_and(|cached| cached.covered == live.len()) {
       let mut runs = cached_runs.map(|cached| (cached.covered, cached.facts.as_ref().clone()));
       if let Some((covered, facts)) = &mut runs {
@@ -729,7 +777,8 @@ impl Store {
           return Ok(None);
         }
       } else {
-        let Some(mut start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else {
+        let Some(mut start) = self.covered_facts(session_id, archived, live.len(), should_stop)?
+        else {
           return Ok(None);
         };
         if !observe_run_facts(&mut start.runs, &live[start.covered..], should_stop)? {
@@ -738,23 +787,33 @@ impl Store {
         runs = Some((live.len(), start.runs));
       }
       if let Some((covered, facts)) = runs {
-        self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").insert(CachedRunFacts {
-          identity: Arc::clone(&run_facts_identity),
-          events: Arc::clone(live),
-          covered: live.len().max(covered),
-          facts: Arc::new(facts),
-        });
+        self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").insert(
+          CachedRunFacts {
+            identity: Arc::clone(&run_facts_identity),
+            events: Arc::clone(live),
+            covered: live.len().max(covered),
+            facts: Arc::new(facts),
+          },
+        );
       }
     }
     let facts = Arc::clone(&entry.facts);
     entry.list_identity = list_identity;
     entry.key = NodeFactsKey::Cached { generation, covered: entry.covered };
-    self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned").insert(session_id.to_string(), entry);
+    self
+      .node_facts_cache
+      .lock()
+      .expect("node facts cache mutex is not poisoned")
+      .insert(session_id.to_string(), entry);
     Ok(Some(facts))
   }
 
   /// Keep a node's folded task facts past recovery eviction, keyed by the file identity they cover.
-  pub(crate) fn seal_node_facts(&self, session_id: &str, evicted: Option<(u64, usize, FileIdentity)>) {
+  pub(crate) fn seal_node_facts(
+    &self,
+    session_id: &str,
+    evicted: Option<(u64, usize, FileIdentity)>,
+  ) {
     let Some((generation, covered, identity)) = evicted else { return };
     let mut cache = self.node_facts_cache.lock().expect("node facts mutex is not poisoned");
     if let Some(entry) = cache.get_mut(session_id)
@@ -795,7 +854,9 @@ impl Store {
         // The checkpoint answers the fold the whole log answers, and memoizes it under the log's identity, so the
         // state and run facts below need no history read. A checkpoint that is absent, torn or stale folds nothing,
         // and the scan below answers.
-        if let Some(facts) = self.checkpoint_facts_until(session_id, identity, archived, &mut || false)? {
+        if let Some(facts) =
+          self.checkpoint_facts_until(session_id, identity, archived, &mut || false)?
+        {
           let version = self
             .sealed_state_version(session_id, identity, archived)
             .expect("the checkpoint fold memoizes its state under the log identity");
@@ -809,7 +870,12 @@ impl Store {
   }
 
   /// The version of the memoized state that covers `identity` at `archived`, when one does.
-  pub(crate) fn sealed_state_version(&self, session_id: &str, identity: FileIdentity, archived: usize) -> Option<u64> {
+  pub(crate) fn sealed_state_version(
+    &self,
+    session_id: &str,
+    identity: FileIdentity,
+    archived: usize,
+  ) -> Option<u64> {
     let states = self.node_state_cache.lock().expect("node-state cache mutex is not poisoned");
     states
       .get(session_id)
@@ -827,13 +893,22 @@ impl Store {
   ) -> StoreResult<(u64, Arc<NodeState>)> {
     let archived = self.read_archive_offset(session_id)?;
     let current = NodeStateKey::Cached { generation, covered: live.len() };
-    let previous =
-      self.node_state_cache.lock().expect("node-state cache mutex is not poisoned").get(session_id).cloned();
+    let previous = self
+      .node_state_cache
+      .lock()
+      .expect("node-state cache mutex is not poisoned")
+      .get(session_id)
+      .cloned();
     let (version, state_fold_count) = match previous {
       Some(entry) if entry.key == current && entry.archived == archived => {
         let mut never_stop = || false;
-        let Some(facts) =
-          self.node_facts_of(session_id, generation, Arc::clone(&list_identity), live, &mut never_stop)?
+        let Some(facts) = self.node_facts_of(
+          session_id,
+          generation,
+          Arc::clone(&list_identity),
+          live,
+          &mut never_stop,
+        )?
         else {
           unreachable!("the no-stop facts lookup completes")
         };
@@ -843,13 +918,21 @@ impl Store {
         key: NodeStateKey::Cached { generation: cached_generation, covered },
         archived: cached_archived,
         ..
-      }) if cached_generation == generation && cached_archived == archived && covered <= live.len() => {
-        (self.next_node_state_version.fetch_add(1, Ordering::Relaxed), Some((live.len() - covered) as u64))
+      }) if cached_generation == generation
+        && cached_archived == archived
+        && covered <= live.len() =>
+      {
+        (
+          self.next_node_state_version.fetch_add(1, Ordering::Relaxed),
+          Some((live.len() - covered) as u64),
+        )
       }
       _ => (self.next_node_state_version.fetch_add(1, Ordering::Relaxed), None),
     };
     let mut never_stop = || false;
-    let Some(facts) = self.node_facts_of(session_id, generation, list_identity, live, &mut never_stop)? else {
+    let Some(facts) =
+      self.node_facts_of(session_id, generation, list_identity, live, &mut never_stop)?
+    else {
       unreachable!("the no-stop facts lookup completes")
     };
     if let Some(folded_events) = state_fold_count {
@@ -861,11 +944,19 @@ impl Store {
     }
     let state = self.node_state_view(session_id, facts)?;
     let entry = CachedNodeState { key: current, archived, version };
-    self.node_state_cache.lock().expect("node-state cache mutex is not poisoned").insert(session_id.to_string(), entry);
+    self
+      .node_state_cache
+      .lock()
+      .expect("node-state cache mutex is not poisoned")
+      .insert(session_id.to_string(), entry);
     Ok((version, state))
   }
 
-  fn node_state_view(&self, session_id: &str, facts: Arc<NodeFacts>) -> StoreResult<Arc<NodeState>> {
+  fn node_state_view(
+    &self,
+    session_id: &str,
+    facts: Arc<NodeFacts>,
+  ) -> StoreResult<Arc<NodeState>> {
     let runs = match self.cached_run_facts(session_id) {
       Some(runs) => runs,
       None => self.run_facts(session_id)?,
@@ -887,8 +978,12 @@ impl Store {
   }
 
   fn cached_run_facts(&self, session_id: &str) -> Option<Arc<RunFacts>> {
-    let node_entry =
-      self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned").get(session_id).cloned()?;
+    let node_entry = self
+      .node_facts_cache
+      .lock()
+      .expect("node facts cache mutex is not poisoned")
+      .get(session_id)
+      .cloned()?;
     self
       .run_facts_memo
       .lock()
@@ -904,20 +999,31 @@ impl Store {
   /// lock, so the file holds exactly the dropped list. A state memo that covers that whole list keeps its version. One
   /// that does not gives way to the node's [`NodeFacts`] memo when that one covers the whole list. A state keyed by a
   /// file outlives an eviction that finds the cache already cold. Anything else leaves the memo.
-  pub(crate) fn seal_node_state(&self, session_id: &str, evicted: Option<(u64, usize, FileIdentity, Arc<()>)>) {
+  pub(crate) fn seal_node_state(
+    &self,
+    session_id: &str,
+    evicted: Option<(u64, usize, FileIdentity, Arc<()>)>,
+  ) {
     let mut states = self.node_state_cache.lock().expect("node state cache mutex is not poisoned");
     let entry = states.remove(session_id);
     let sealed = match (evicted, entry) {
       (Some((generation, len, identity, _)), Some(entry))
         if entry.key == (NodeStateKey::Cached { generation, covered: len }) =>
       {
-        Some(CachedNodeState { key: NodeStateKey::File(identity), archived: entry.archived, version: entry.version })
+        Some(CachedNodeState {
+          key: NodeStateKey::File(identity),
+          archived: entry.archived,
+          version: entry.version,
+        })
       }
       (Some((generation, len, identity, _)), _) => {
-        let node_facts = self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned");
+        let node_facts =
+          self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned");
         node_facts
           .get(session_id)
-          .filter(|entry| entry.key == (NodeFactsKey::Cached { generation, covered: len }) && entry.covered == len)
+          .filter(|entry| {
+            entry.key == (NodeFactsKey::Cached { generation, covered: len }) && entry.covered == len
+          })
           .map(|entry| CachedNodeState {
             key: NodeStateKey::File(identity),
             archived: entry.archived,
@@ -967,8 +1073,11 @@ impl Store {
     identity: Option<FileIdentity>,
     use_sealed_recovery_state: bool,
   ) -> StoreResult<TaskState> {
-    if let Some(cached) =
-      self.task_state_tail_cache.lock().expect("task-state tail cache mutex is not poisoned").get(session_id)
+    if let Some(cached) = self
+      .task_state_tail_cache
+      .lock()
+      .expect("task-state tail cache mutex is not poisoned")
+      .get(session_id)
       && cached.identity == identity
     {
       return Ok(cached.state.clone());
@@ -979,7 +1088,9 @@ impl Store {
       let sealed = {
         let facts = self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned");
         identity.and_then(|identity| match facts.get(session_id) {
-          Some(entry) if entry.key == NodeFactsKey::File(identity) && entry.archived == archived => {
+          Some(entry)
+            if entry.key == NodeFactsKey::File(identity) && entry.archived == archived =>
+          {
             Some(entry.facts.task().map(|task| task.task_state.clone()))
           }
           _ => None,
@@ -1006,8 +1117,10 @@ impl Store {
   ) -> StoreResult<(TaskState, u64)> {
     self.task_state_tail_reads.fetch_add(1, Ordering::Relaxed);
     let live_end = live_end(identity);
-    let (state, examined) = self
-      .visit_chat_facts_from_end(session_id, LIFECYCLE_STATE_TYPES, live_end, |event| lifecycle_state_of(&event))?;
+    let (state, examined) =
+      self.visit_chat_facts_from_end(session_id, LIFECYCLE_STATE_TYPES, live_end, |event| {
+        lifecycle_state_of(&event)
+      })?;
     Ok((state.unwrap_or_else(|| "open".to_string()), examined))
   }
 
@@ -1032,7 +1145,8 @@ impl Store {
   /// Bump the generation and drop the cached index and its pending marks, so the next read builds the index from disk.
   pub(crate) fn discard_tree_index(&self) {
     self.task_tree_generation.fetch_add(1, Ordering::AcqRel);
-    *self.task_tree_index.lock().expect("task tree index mutex is not poisoned") = TreeIndexSlot::default();
+    *self.task_tree_index.lock().expect("task tree index mutex is not poisoned") =
+      TreeIndexSlot::default();
   }
 
   /// Mark the appended node stale in the cached task index after an appended history event that can move its task state.
@@ -1081,7 +1195,11 @@ impl Store {
   /// Return every descendant in the task index’s depth-first order.
   pub fn descendant_ids(&self, session_id: &str) -> StoreResult<Vec<String>> {
     let mut never_stop = || false;
-    Ok(self.descendant_ids_until(session_id, &mut never_stop)?.expect("the no-stop descendant walk completes"))
+    Ok(
+      self
+        .descendant_ids_until(session_id, &mut never_stop)?
+        .expect("the no-stop descendant walk completes"),
+    )
   }
 
   /// Return every descendant in depth-first order, or `None` if startup recovery asks the walk to stop.
@@ -1143,8 +1261,14 @@ impl Store {
     let build_id = snapshot.build_id();
     let records_generation = self.records_generation();
     let after_key = after.map(|(created_at, session_id)| (created_at, session_id.to_string()));
-    let key =
-      TreePageKey { build_id, records_generation, parent_id, include_archived, after: after_key.as_ref(), limit };
+    let key = TreePageKey {
+      build_id,
+      records_generation,
+      parent_id,
+      include_archived,
+      after: after_key.as_ref(),
+      limit,
+    };
     if let Some(page) = self.memoized_tree_page(key)? {
       return Ok(page);
     }
@@ -1176,7 +1300,11 @@ impl Store {
         continue;
       }
       let row = self.tree_row(&snapshot.index, &mut reads, session_id)?;
-      if !include_archived && row.archived && row.work_state != "running" && row.running_descendant_count == 0 {
+      if !include_archived
+        && row.archived
+        && row.work_state != "running"
+        && row.running_descendant_count == 0
+      {
         continue;
       }
       if rows.len() == limit {
@@ -1191,20 +1319,21 @@ impl Store {
         reads.identities_read().into_iter().unzip();
       let paths = Arc::new(history_paths(&ids)?);
       let rows = Arc::new(rows);
-      *self.tree_page_memo.lock().expect("tree page memo mutex is not poisoned") = Some(CachedTreePage {
-        build_id,
-        records_generation,
-        history_changes,
-        parent_id: parent_id.map(str::to_string),
-        include_archived,
-        after: after_key,
-        limit,
-        ids: Arc::new(ids),
-        paths,
-        identity_values,
-        rows: Arc::clone(&rows),
-        has_more,
-      });
+      *self.tree_page_memo.lock().expect("tree page memo mutex is not poisoned") =
+        Some(CachedTreePage {
+          build_id,
+          records_generation,
+          history_changes,
+          parent_id: parent_id.map(str::to_string),
+          include_archived,
+          after: after_key,
+          limit,
+          ids: Arc::new(ids),
+          paths,
+          identity_values,
+          rows: Arc::clone(&rows),
+          has_more,
+        });
       return Ok(TaskTreePage { rows, has_more });
     }
     Ok(TaskTreePage { rows: Arc::new(rows), has_more })
@@ -1293,7 +1422,12 @@ impl Store {
     }
   }
 
-  fn tree_row(&self, index: &TreeIndex, reads: &mut NodeReads, session_id: &str) -> StoreResult<TaskTreeRow> {
+  fn tree_row(
+    &self,
+    index: &TreeIndex,
+    reads: &mut NodeReads,
+    session_id: &str,
+  ) -> StoreResult<TaskTreeRow> {
     let descendants = reads.descendant_ids(index, session_id)?;
     let mut open_descendant_count = 0;
     let mut running_descendant_count = 0;
@@ -1344,8 +1478,14 @@ impl Store {
   /// A page validation stats a hundred of these on every repeat request. So it opens the directory once and stats the
   /// stored paths as they are. A missing sessions directory holds no history.
   #[cfg_attr(not(test), allow(unused_variables))]
-  fn history_identities_at(&self, ids: &[String], paths: &[CString]) -> StoreResult<Vec<Option<FileIdentity>>> {
-    let Some(sessions_dir) = self.sessions_dir_handle()? else { return Ok(vec![None; paths.len()]) };
+  fn history_identities_at(
+    &self,
+    ids: &[String],
+    paths: &[CString],
+  ) -> StoreResult<Vec<Option<FileIdentity>>> {
+    let Some(sessions_dir) = self.sessions_dir_handle()? else {
+      return Ok(vec![None; paths.len()]);
+    };
     ids
       .iter()
       .zip(paths)
@@ -1417,7 +1557,9 @@ impl Store {
       let state = if metadata.is_some() { self.task_state(&current)? } else { "open".to_string() };
       if state != "open" {
         let kind = if is_start { "task" } else { "ancestor task" };
-        return Err(StoreError::forbidden(format!("Delegation blocked: {kind} {current} is {state}; open it first")));
+        return Err(StoreError::forbidden(format!(
+          "Delegation blocked: {kind} {current} is {state}; open it first"
+        )));
       }
       let Some(parent_id) = parent_id else {
         return Ok(());
@@ -1474,10 +1616,9 @@ impl Store {
     if !matches!(request.profile, TaskProfile::Manager | TaskProfile::Worker) {
       return Err(StoreError::invalid("profile must be 'manager' or 'worker'"));
     }
-    let task_id = request
-      .session_id
-      .clone()
-      .unwrap_or_else(|| control_events::stable_task_id(request.task_parent_id.as_deref(), &request.request_id));
+    let task_id = request.session_id.clone().unwrap_or_else(|| {
+      control_events::stable_task_id(request.task_parent_id.as_deref(), &request.request_id)
+    });
     self.require_control_guard(guard)?;
 
     if let Some(existing) = self.read_metadata_fresh(&task_id)? {
@@ -1497,7 +1638,9 @@ impl Store {
       return Ok(existing);
     }
     self.runtime_gate(&request, &caller)?;
-    if request.profile == TaskProfile::Worker && !crate::task_goal::has_task_text(request.task.as_ref()) {
+    if request.profile == TaskProfile::Worker
+      && !crate::task_goal::has_task_text(request.task.as_ref())
+    {
       return Err(StoreError::invalid("a worker task requires non-empty task text"));
     }
 
@@ -1512,7 +1655,9 @@ impl Store {
         }
         let parent_state = self.task_state(parent_id)?;
         if parent_state != "open" {
-          return Err(StoreError::conflict(vec![format!("parent task {parent_id} is {parent_state}")]));
+          return Err(StoreError::conflict(vec![format!(
+            "parent task {parent_id} is {parent_state}"
+          )]));
         }
         self.require_open_ancestry(parent_id)?;
         Some(parent)
@@ -1522,7 +1667,8 @@ impl Store {
     let mut metadata = SessionMetadata::new(task_id.clone(), "".to_string(), request.profile);
     metadata.name = match request.name.as_deref().filter(|name| !name.is_empty()) {
       Some(name) => name.to_string(),
-      None => match request.task.as_ref().and_then(|task| default_task_name(task, request.profile)) {
+      None => match request.task.as_ref().and_then(|task| default_task_name(task, request.profile))
+      {
         Some(name) => name,
         None => self.next_session_name()?,
       },
@@ -1534,7 +1680,12 @@ impl Store {
       .backend
       .as_deref()
       .filter(|backend| !backend.is_empty())
-      .or_else(|| parent_meta.as_ref().map(|parent| parent.backend.as_str()).filter(|backend| !backend.is_empty()))
+      .or_else(|| {
+        parent_meta
+          .as_ref()
+          .map(|parent| parent.backend.as_str())
+          .filter(|backend| !backend.is_empty())
+      })
       .map(str::to_string)
       .or_else(|| self.new_session_backend())
       .ok_or_else(|| StoreError::new("task create requires a configured backend"))?;
@@ -1550,7 +1701,8 @@ impl Store {
       Some(&created_event_id),
       None,
     );
-    metadata.created_by_event = Some(EventRef { session_id: task_id.clone(), event_id: Some(created_event_id) });
+    metadata.created_by_event =
+      Some(EventRef { session_id: task_id.clone(), event_id: Some(created_event_id) });
 
     self.publish_task_node(&metadata, &created_event)?;
     self.invalidate_metadata_cache_entry(&task_id);
@@ -1647,13 +1799,17 @@ impl Store {
     let last = last.as_deref();
     let scope_name = scope.as_str();
     let current_ref = scope.metadata_ref(meta);
-    if last.is_some_and(|event| event.get("new_ref").and_then(CompactValue::as_str) == current_ref) {
+    if last.is_some_and(|event| event.get("new_ref").and_then(CompactValue::as_str) == current_ref)
+    {
       return Ok(());
     }
     if last.is_none() && current_ref.is_none() {
       return Ok(());
     }
-    let previous_ref = last.and_then(|event| event.get("new_ref")).map(CompactValue::to_value).unwrap_or(Value::Null);
+    let previous_ref = last
+      .and_then(|event| event.get("new_ref"))
+      .map(CompactValue::to_value)
+      .unwrap_or(Value::Null);
     let event = control_events::build_control_event(
       event_types::PROMPT_CHANGED,
       ACTOR_USER,
@@ -1663,7 +1819,10 @@ impl Store {
       [
         ("scope".to_string(), Value::String(scope_name.to_string())),
         ("previous_ref".to_string(), previous_ref),
-        ("new_ref".to_string(), current_ref.map_or(Value::Null, |value| Value::String(value.to_string()))),
+        (
+          "new_ref".to_string(),
+          current_ref.map_or(Value::Null, |value| Value::String(value.to_string())),
+        ),
       ],
     );
     self.append_control_fact(guard, session_id, event).await?;
@@ -1696,7 +1855,11 @@ impl Store {
   }
 
   /// Permanently delete an empty, unreferenced task while holding the tree control lock.
-  pub async fn delete_permanently(&self, session_id: &str, caller: TaskCaller) -> StoreResult<bool> {
+  pub async fn delete_permanently(
+    &self,
+    session_id: &str,
+    caller: TaskCaller,
+  ) -> StoreResult<bool> {
     if caller != TaskCaller::Operator {
       return Err(StoreError::forbidden("permanent delete requires operator credentials"));
     }
@@ -1713,8 +1876,10 @@ impl Store {
     }
     let runs = self.list_run_records_sync(session_id)?;
     if !runs.is_empty() {
-      blockers
-        .push(format!("has run record(s): {}", runs.iter().map(|run| run.id.as_str()).collect::<Vec<_>>().join(", ")));
+      blockers.push(format!(
+        "has run record(s): {}",
+        runs.iter().map(|run| run.id.as_str()).collect::<Vec<_>>().join(", ")
+      ));
     }
     let triggers_dir = layout::triggers_dir(&self.session_dir(session_id));
     if triggers_dir.is_dir() {
@@ -1736,7 +1901,9 @@ impl Store {
     let mut substance = facts
       .events_by_id
       .values()
-      .filter(|event| event.get("type").and_then(CompactValue::as_str) != Some(event_types::TASK_CREATED))
+      .filter(|event| {
+        event.get("type").and_then(CompactValue::as_str) != Some(event_types::TASK_CREATED)
+      })
       .map(|event| event.get("type").and_then(CompactValue::as_str).unwrap_or("None").to_string())
       .collect::<Vec<_>>();
     substance.sort();
@@ -1759,7 +1926,8 @@ impl Store {
       if other.origin_ref.as_ref().is_some_and(|reference| reference.session_id == session_id) {
         refs.push("origin_ref");
       }
-      if other.created_by_event.as_ref().is_some_and(|reference| reference.session_id == session_id) {
+      if other.created_by_event.as_ref().is_some_and(|reference| reference.session_id == session_id)
+      {
         refs.push("created_by_event");
       }
       if !refs.is_empty() {
@@ -1803,13 +1971,18 @@ impl Store {
       // The system caller may only move a node: the same structural and reparent guards answer its move, and the
       // reparent event records the system actor.
       TaskCaller::System if patch.sets_only_parent() => None,
-      TaskCaller::Agent { session_id: caller_task } if patch.sets_only_agent_fields() => Some(caller_task.clone()),
-      _ => return Err(StoreError::forbidden("task metadata mutations require operator credentials")),
+      TaskCaller::Agent { session_id: caller_task } if patch.sets_only_agent_fields() => {
+        Some(caller_task.clone())
+      }
+      _ => {
+        return Err(StoreError::forbidden("task metadata mutations require operator credentials"));
+      }
     };
     let guard = self.control_lock().await;
     let (index, tree_index_fields_changed, prompt_change_requested) =
       self.prepare_task_patch_index(session_id, &patch, caller_session_id.is_some())?;
-    let PatchTask { name, task_parent_id, profile, task, subtree_prompt, node_prompt, approver } = patch;
+    let PatchTask { name, task_parent_id, profile, task, subtree_prompt, node_prompt, approver } =
+      patch;
     let meta = self.load_task_meta(session_id).await?;
     if let Some(caller_task) = caller_session_id.as_deref() {
       // An approver change keeps the task's parent, so the same subtree scope decides it.
@@ -1826,7 +1999,8 @@ impl Store {
       )?;
     }
     let structural = task.is_some() || profile.is_some() || task_parent_id.is_some();
-    let mut blockers = if structural { self.structural_blockers(session_id, guards)? } else { Vec::new() };
+    let mut blockers =
+      if structural { self.structural_blockers(session_id, guards)? } else { Vec::new() };
     if profile == Some(Some(TaskProfile::Worker)) && meta.profile != TaskProfile::Worker {
       let children = index
         .as_ref()
@@ -1865,7 +2039,9 @@ impl Store {
         Some(inner) => inner.as_ref(),
         None => meta.task.as_ref(),
       };
-      if resulting_profile == TaskProfile::Worker && !crate::task_goal::has_task_text(resulting_task) {
+      if resulting_profile == TaskProfile::Worker
+        && !crate::task_goal::has_task_text(resulting_task)
+      {
         return Err(StoreError::invalid("a worker task requires non-empty task text"));
       }
     }
@@ -1883,7 +2059,9 @@ impl Store {
     }
     if carried.is_some() {
       // An interrupted earlier subtree edit lands its own fact first, so the carry's fact folds no second transition.
-      self.ensure_prompt_changed_fact_locked(&guard, session_id, &meta, PromptScope::Subtree).await?;
+      self
+        .ensure_prompt_changed_fact_locked(&guard, session_id, &meta, PromptScope::Subtree)
+        .await?;
     }
     let carried_ref = carried.as_ref().map(|rule| rule.reference.clone());
     let moved = self
@@ -1899,7 +2077,8 @@ impl Store {
           let approver = meta.task.as_ref().map_or(TaskApprover::User, |current| current.approver);
           // A task body carries no force-push grant either: only the manager's dispatch sets it, so the replaced record
           // keeps the grant it had.
-          let force_push_branch = meta.task.as_ref().and_then(|current| current.force_push_branch.clone());
+          let force_push_branch =
+            meta.task.as_ref().and_then(|current| current.force_push_branch.clone());
           meta.task = task.map(|task| TaskSpec {
             goal: task.goal,
             repo_path: task.repo_path,
@@ -1933,7 +2112,9 @@ impl Store {
       self.refresh_tree_index_input(session_id)?;
     }
     if carried.is_some() {
-      self.ensure_prompt_changed_fact_locked(&guard, session_id, &moved, PromptScope::Subtree).await?;
+      self
+        .ensure_prompt_changed_fact_locked(&guard, session_id, &moved, PromptScope::Subtree)
+        .await?;
     }
     if let Some(parent) = &reparent {
       let event = task_reparent::reparented_event(
@@ -1954,7 +2135,9 @@ impl Store {
       self.apply_prompt_change(&guard, session_id, PromptScope::Node, body.as_deref()).await?;
     }
     self.notify_task_tree_changed(session_id).await;
-    self.read_metadata_fresh(session_id)?.ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
+    self
+      .read_metadata_fresh(session_id)?
+      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
   }
 
   /// Swap one prompt scope's reference and land its fact. An interrupted earlier edit (metadata ahead of its fact) is
@@ -1990,7 +2173,11 @@ impl Store {
   }
 
   /// The structural blockers of one node: its unprocessed task inputs, then its unfinished runs.
-  fn structural_blockers(&self, session_id: &str, guards: &dyn StructuralBlockers) -> StoreResult<Vec<String>> {
+  fn structural_blockers(
+    &self,
+    session_id: &str,
+    guards: &dyn StructuralBlockers,
+  ) -> StoreResult<Vec<String>> {
     let mut blockers = guards.pending_input_blockers(session_id)?;
     blockers.extend(self.run_blockers(session_id)?.into_iter().map(|blocker| blocker.reason));
     Ok(blockers)
@@ -2031,7 +2218,8 @@ impl Store {
         }
       }
     }
-    let subtree = std::iter::once(session_id.to_string()).chain(descendant_ids(self, index, session_id)?);
+    let subtree =
+      std::iter::once(session_id.to_string()).chain(descendant_ids(self, index, session_id)?);
     for node in subtree {
       for blocker in self.structural_blockers(&node, guards)? {
         blockers.push(format!("{node}: {blocker}"));
@@ -2051,7 +2239,8 @@ impl Store {
     new_session_id: &str,
   ) -> StoreResult<bool> {
     self.require_control_guard(guard)?;
-    let moved = self.sequence_binding_mover.move_bindings(source_session_id, new_session_id).await?;
+    let moved =
+      self.sequence_binding_mover.move_bindings(source_session_id, new_session_id).await?;
     if !moved {
       return Ok(false);
     }
@@ -2068,7 +2257,8 @@ impl Store {
       .iter()
       .find(|field| field.name == TASK_SCHEDULE_SLOTS)
       .ok_or_else(|| StoreError::new(format!("cron has no field {TASK_SCHEDULE_SLOTS:?}")))?;
-    let selected = vec![(field.name, source.extra.get(field.name).unwrap_or(&field.default).clone())];
+    let selected =
+      vec![(field.name, source.extra.get(field.name).unwrap_or(&field.default).clone())];
     let updated = self
       .mutate_fresh(new_session_id, false, true, move |meta| {
         for (name, value) in selected {
@@ -2108,7 +2298,11 @@ impl Store {
   }
 
   /// Append an event to the current successor-chain tail while holding that session’s lock.
-  pub async fn deliver_to_successor(&self, session_id: &str, mut event: Value) -> StoreResult<Option<String>> {
+  pub async fn deliver_to_successor(
+    &self,
+    session_id: &str,
+    mut event: Value,
+  ) -> StoreResult<Option<String>> {
     for _ in 0..=SUCCESSOR_HOP_LIMIT {
       let Some(tail) = self.resolve_successor_chain(session_id)?.last().cloned() else {
         tracing::error!(session_id, "deliver_to_successor_origin_missing");
@@ -2161,7 +2355,9 @@ impl Store {
     let cache = self.activity_cache.lock().expect("activity cache mutex is not poisoned");
     cache
       .get(session_id)
-      .filter(|cached| cached.session_records_generation == session_gen && cached.identity == identity)
+      .filter(|cached| {
+        cached.session_records_generation == session_gen && cached.identity == identity
+      })
       .map(|cached| cached.activity.clone())
   }
 
@@ -2191,7 +2387,11 @@ impl Store {
   ///
   /// The walk collects the run facts newest first and folds them oldest first, so the last fact of each kind wins as
   /// [`RunFacts::observe`] requires.
-  fn run_facts_at(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<Arc<RunFacts>> {
+  fn run_facts_at(
+    &self,
+    session_id: &str,
+    identity: Option<FileIdentity>,
+  ) -> StoreResult<Arc<RunFacts>> {
     let cached = self
       .run_facts_by_session
       .lock()
@@ -2211,8 +2411,10 @@ impl Store {
     let mut unnamed = UnnamedPass::new("run_facts_at");
     let oldest_first = newest_first.iter().rev();
     for event in oldest_first {
-      unnamed
-        .note_type(event.get("type").and_then(CompactValue::as_str), event.get("id").and_then(CompactValue::as_str));
+      unnamed.note_type(
+        event.get("type").and_then(CompactValue::as_str),
+        event.get("id").and_then(CompactValue::as_str),
+      );
       facts.observe(event);
     }
     let facts = Arc::new(facts);
@@ -2265,12 +2467,17 @@ impl Store {
       THINKING_SINCE.to_string(),
       self.busy_since(session_id).map_or(Value::Null, |since| json!(since.to_isoformat_text())),
     );
-    object.insert("archived".to_string(), Value::Bool(reads.archived(&index, session_id, &mut HashMap::new())?));
+    object.insert(
+      "archived".to_string(),
+      Value::Bool(reads.archived(&index, session_id, &mut HashMap::new())?),
+    );
 
     let mut ancestors = Vec::new();
     for ancestor_id in ancestor_ids(&index, session_id)? {
-      let ancestor =
-        index.metas.get(&ancestor_id).ok_or_else(|| StoreError::not_found(format!("task {ancestor_id} not found")))?;
+      let ancestor = index
+        .metas
+        .get(&ancestor_id)
+        .ok_or_else(|| StoreError::not_found(format!("task {ancestor_id} not found")))?;
       ancestors.push(json!({"id": ancestor.id, "name": ancestor.name}));
     }
     object.insert("ancestors".to_string(), Value::Array(ancestors));
@@ -2319,7 +2526,9 @@ impl Store {
   /// expose it.
   #[cfg(any(test, feature = "test-hooks"))]
   pub fn expire_tree_index_for_test(&self) {
-    if let Some(cached) = self.task_tree_index.lock().expect("task tree index mutex is not poisoned").cached.as_mut() {
+    if let Some(cached) =
+      self.task_tree_index.lock().expect("task tree index mutex is not poisoned").cached.as_mut()
+    {
       cached.built_at = Instant::now() - TREE_INDEX_TTL - Duration::from_secs(1);
     }
   }
@@ -2347,7 +2556,10 @@ impl Store {
             return if existing.id == meta.id {
               Ok(())
             } else {
-              Err(StoreError::new(format!("task create target {} contains another id", final_dir.display())))
+              Err(StoreError::new(format!(
+                "task create target {} contains another id",
+                final_dir.display()
+              )))
             };
           }
           Err(path_error(&final_dir, rename_error))
@@ -2380,7 +2592,8 @@ impl Store {
         count_session_dirs(&sessions_dir)?
       }
     };
-    fsutil::atomic_write_text(&counter, &(number + 1).to_string()).map_err(|error| path_error(&counter, error))?;
+    fsutil::atomic_write_text(&counter, &(number + 1).to_string())
+      .map_err(|error| path_error(&counter, error))?;
     Ok(format!("Session {number}"))
   }
 }
@@ -2443,7 +2656,10 @@ pub(crate) fn tree_input_values(
   relative.extend_from_slice(layout::DATA_DIR_NAME.as_bytes());
   relative.push(b'/');
   relative.extend_from_slice(layout::CHAT_EVENTS_FILE_NAME.as_bytes());
-  Ok(TreeInputValues { metadata, history: FileIdentity::read_at_cstr(sessions_dir, terminated(relative))? })
+  Ok(TreeInputValues {
+    metadata,
+    history: FileIdentity::read_at_cstr(sessions_dir, terminated(relative))?,
+  })
 }
 
 /// The path buffer as the C string a stat call reads: `path` holds no NUL byte, and this one ends it.
@@ -2458,7 +2674,11 @@ pub(crate) fn read_tree_input(
   relative: &mut Vec<u8>,
 ) -> StoreResult<TreeIndexInput> {
   let values = tree_input_values(sessions_dir, session_id, relative)?;
-  Ok(TreeIndexInput { session_id: session_id.to_string(), metadata: values.metadata, history: values.history })
+  Ok(TreeIndexInput {
+    session_id: session_id.to_string(),
+    metadata: values.metadata,
+    history: values.history,
+  })
 }
 
 /// One completed index walk: the index and the sessions directory's identity, read before its names.
@@ -2695,7 +2915,12 @@ pub(crate) fn lifecycle_state_of(event: &ChatEvent) -> Option<TaskState> {
     ChatEventType::ToolProgress => None,
     ChatEventType::Untyped => None,
     ChatEventType::Unnamed(name) => {
-      log_unnamed("lifecycle_state_of", "event type", &name, event.get("id").and_then(CompactValue::as_str));
+      log_unnamed(
+        "lifecycle_state_of",
+        "event type",
+        &name,
+        event.get("id").and_then(CompactValue::as_str),
+      );
       None
     }
   }
@@ -2731,7 +2956,8 @@ pub(crate) fn descendant_ids_until(
   if !index.metas.contains_key(session_id) {
     return Err(StoreError::not_found(format!("task {session_id} not found")));
   }
-  let children_of = |parent: &str| index.children.get(&Some(parent.to_string())).cloned().unwrap_or_default();
+  let children_of =
+    |parent: &str| index.children.get(&Some(parent.to_string())).cloned().unwrap_or_default();
   let mut stack = children_of(session_id);
   // A leaf answers with no descendants, so it never pays for the walk's cycle set and output buffer.
   if stack.is_empty() {
@@ -2844,7 +3070,10 @@ fn fold_task_facts_from(
       }
       ChatEventType::TaskClosed => {
         if let Some(request_id) = request_id {
-          facts.first_close_by_request.entry(request_id.to_string()).or_insert_with(|| events[index].clone());
+          facts
+            .first_close_by_request
+            .entry(request_id.to_string())
+            .or_insert_with(|| events[index].clone());
         }
       }
       ChatEventType::DiscordReply => {}
@@ -2945,8 +3174,8 @@ fn fold_task_facts_from(
         unnamed.note("event type", name, event.get("id").and_then(CompactValue::as_str));
       }
     }
-    let repeated_id =
-      event.get("id").and_then(CompactValue::as_str).is_some() && !facts.events_by_id.insert(events[index].clone());
+    let repeated_id = event.get("id").and_then(CompactValue::as_str).is_some()
+      && !facts.events_by_id.insert(events[index].clone());
     if repeated_id && !replays_lifecycle_fact(&facts.events_by_id, event) {
       continue;
     }
@@ -2999,7 +3228,8 @@ fn fold_task_facts_from(
       ChatEventType::RunDelivery => {}
       ChatEventType::RunFinished => {
         if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
-          let outcome = event.get("outcome").and_then(CompactValue::as_str).unwrap_or("None").to_string();
+          let outcome =
+            event.get("outcome").and_then(CompactValue::as_str).unwrap_or("None").to_string();
           if event.get("outcome").and_then(CompactValue::as_str) == Some("None") {
             facts.run_outcome_string_none_ids.insert(run_id.to_string());
           } else {
@@ -3008,9 +3238,12 @@ fn fold_task_facts_from(
           facts.run_outcomes.insert(run_id.to_string(), outcome.clone());
           facts.run_finish_positions.entry(run_id.to_string()).or_insert(position);
           if outcome == RunOutcomeKind::Success.as_str()
-            && let Some(input_ids) = event.get(event_types::INPUT_EVENT_IDS).and_then(CompactValue::as_array)
+            && let Some(input_ids) =
+              event.get(event_types::INPUT_EVENT_IDS).and_then(CompactValue::as_array)
           {
-            facts.confirmed_input_ids.extend(input_ids.iter().filter_map(CompactValue::as_str).map(str::to_string));
+            facts
+              .confirmed_input_ids
+              .extend(input_ids.iter().filter_map(CompactValue::as_str).map(str::to_string));
           }
         }
       }
@@ -3063,8 +3296,11 @@ fn fold_task_facts_from(
         }
       }
       ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => {
-        if let Some(input_ids) = event.get(event_types::INPUT_IDS).and_then(CompactValue::as_array) {
-          facts.confirmed_input_ids.extend(input_ids.iter().filter_map(CompactValue::as_str).map(str::to_string));
+        if let Some(input_ids) = event.get(event_types::INPUT_IDS).and_then(CompactValue::as_array)
+        {
+          facts
+            .confirmed_input_ids
+            .extend(input_ids.iter().filter_map(CompactValue::as_str).map(str::to_string));
         }
       }
       ChatEventType::TaskReopened => {
@@ -3160,14 +3396,16 @@ fn imported_pending_input_ids(event: &ChatEvent) -> StoreResult<Vec<&str>> {
   pending
     .iter()
     .map(|entry| {
-      entry.get(event_types::INPUT_ID).and_then(CompactValue::as_str).filter(|value| !value.is_empty()).ok_or_else(
-        || {
+      entry
+        .get(event_types::INPUT_ID)
+        .and_then(CompactValue::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
           StoreError::new(format!(
             "task_imported event {:?} lists a pending input without a stable input_id",
             event.get("id")
           ))
-        },
-      )
+        })
     })
     .collect()
 }
@@ -3189,7 +3427,14 @@ pub(crate) fn fold_node_facts_from(
   let mut unnamed = UnnamedPass::new("fold_node_facts_from");
   let mut task_error = None;
   if let Ok(task) = &mut facts.task {
-    match fold_task_facts_from(session_id, task, events, offset, should_stop, run_facts.as_deref_mut()) {
+    match fold_task_facts_from(
+      session_id,
+      task,
+      events,
+      offset,
+      should_stop,
+      run_facts.as_deref_mut(),
+    ) {
       Ok(true) => return Ok(true),
       Ok(false) => return Ok(false),
       Err(error) => task_error = Some(error.to_string()),
@@ -3207,8 +3452,10 @@ pub(crate) fn fold_node_facts_from(
     }
     if let Some(run_facts) = run_facts.as_deref_mut() {
       let record = event.as_ref();
-      unnamed
-        .note_type(record.get("type").and_then(CompactValue::as_str), record.get("id").and_then(CompactValue::as_str));
+      unnamed.note_type(
+        record.get("type").and_then(CompactValue::as_str),
+        record.get("id").and_then(CompactValue::as_str),
+      );
       run_facts.observe(record);
     }
   }
@@ -3216,7 +3463,10 @@ pub(crate) fn fold_node_facts_from(
 }
 
 /// The newest `prompt_changed` fact of `scope` in `events`.
-pub(crate) fn newest_prompt_change(events: &[SharedChatEvent], scope: PromptScope) -> Option<SharedChatEvent> {
+pub(crate) fn newest_prompt_change(
+  events: &[SharedChatEvent],
+  scope: PromptScope,
+) -> Option<SharedChatEvent> {
   events
     .iter()
     .rev()
@@ -3275,8 +3525,10 @@ fn observe_run_facts(
       return Ok(false);
     }
     let record = event.as_ref();
-    unnamed
-      .note_type(record.get("type").and_then(CompactValue::as_str), record.get("id").and_then(CompactValue::as_str));
+    unnamed.note_type(
+      record.get("type").and_then(CompactValue::as_str),
+      record.get("id").and_then(CompactValue::as_str),
+    );
     facts.observe(record);
   }
   Ok(!should_stop())
@@ -3391,7 +3643,8 @@ fn admits_input(event: &ChatEvent) -> bool {
 /// The hash of a task spec's serialized form. A delegation whose request id names an existing child compares it with
 /// the child's stored spec.
 pub fn task_spec_hash(task: &TaskSpec) -> StoreResult<String> {
-  let serialized = serde_json::to_string(task).map_err(|error| StoreError::new(error.to_string()))?;
+  let serialized =
+    serde_json::to_string(task).map_err(|error| StoreError::new(error.to_string()))?;
   Ok(sha256_hex(&serialized))
 }
 
@@ -3419,7 +3672,9 @@ fn set_registered_slot_values(
       return Err(StoreError::new(format!("no owner registered the key {name:?}")));
     }
     if matches > 1 {
-      return Err(StoreError::new(format!("metadata slot key {name:?} is registered more than once")));
+      return Err(StoreError::new(format!(
+        "metadata slot key {name:?} is registered more than once"
+      )));
     }
     meta.set_extra(name, value);
   }
@@ -3439,8 +3694,9 @@ fn default_task_name(task: &TaskSpec, profile: TaskProfile) -> Option<String> {
 
 /// The heading rule: up to three leading whitespace characters, one to six marks, then whitespace or the line's end.
 /// Rust's regex `\s` is Unicode-aware, so a non-ASCII whitespace character counts too.
-static MARKDOWN_HEADING: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"^\s{0,3}#{1,6}(\s|$)").expect("the markdown heading pattern compiles"));
+static MARKDOWN_HEADING: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^\s{0,3}#{1,6}(\s|$)").expect("the markdown heading pattern compiles")
+});
 
 fn is_markdown_heading(line: &str) -> bool {
   MARKDOWN_HEADING.is_match(line)
@@ -3468,7 +3724,12 @@ const STAGING_SUFFIX: &str = ".tmp";
 
 /// The unpublished create's staging directory name.
 fn staging_dir_name(task_id: &str) -> String {
-  format!("{STAGING_PREFIX}{}-{}-{}{STAGING_SUFFIX}", task_id, std::process::id(), Uuid::new_v4().simple())
+  format!(
+    "{STAGING_PREFIX}{}-{}-{}{STAGING_SUFFIX}",
+    task_id,
+    std::process::id(),
+    Uuid::new_v4().simple()
+  )
 }
 
 /// Whether `name` is an unpublished create's staging directory, which a listing of the sessions directory skips.

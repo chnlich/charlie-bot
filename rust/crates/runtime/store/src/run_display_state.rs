@@ -57,7 +57,9 @@ mod tests {
 
   #[test]
   fn the_persisted_spelling_names_its_state_and_liveness() {
-    for word in ["queued", "running", "attention", "stopped", "withheld", "success", "failed", "interrupted"] {
+    for word in
+      ["queued", "running", "attention", "stopped", "withheld", "success", "failed", "interrupted"]
+    {
       let state = RunDisplayState::parse(word).expect("a persisted spelling names its state");
       assert_eq!(state.as_str(), word);
       assert_eq!(state.is_live(), matches!(word, "queued" | "running"));

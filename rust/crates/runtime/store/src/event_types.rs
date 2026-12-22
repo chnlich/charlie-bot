@@ -57,7 +57,9 @@ impl FileIdentity {
   pub(crate) fn keeps_prefix_of(current: Option<Self>, captured: Option<Self>) -> bool {
     match (current, captured) {
       (None, None) => true,
-      (Some(current), Some(captured)) => current.inode == captured.inode && current.size >= captured.size,
+      (Some(current), Some(captured)) => {
+        current.inode == captured.inode && current.size >= captured.size
+      }
       _ => false,
     }
   }

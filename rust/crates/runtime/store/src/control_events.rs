@@ -121,7 +121,8 @@ pub fn replay_request_event<'a, E: EventFields + 'a>(
   content: &str,
   fields: Option<&Value>,
 ) -> StoreResult<Option<Value>> {
-  let Some(existing) = events.find(|event| event.field("id").and_then(EventFields::as_str_field) == Some(event_id))
+  let Some(existing) =
+    events.find(|event| event.field("id").and_then(EventFields::as_str_field) == Some(event_id))
   else {
     return Ok(None);
   };
@@ -129,7 +130,9 @@ pub fn replay_request_event<'a, E: EventFields + 'a>(
   let extra_fields_match = match fields {
     None => true,
     Some(fields) => {
-      let fields = fields.as_object().ok_or_else(|| StoreError::invalid("request event fields must be an object"))?;
+      let fields = fields
+        .as_object()
+        .ok_or_else(|| StoreError::invalid("request event fields must be an object"))?;
       let existing_fields = existing.as_object().expect("stored request events are objects");
       let existing_extra_fields = existing_fields
         .iter()
@@ -152,7 +155,11 @@ pub fn replay_request_event<'a, E: EventFields + 'a>(
 }
 
 /// The stable report id for one source event delivered to one recipient.
-pub fn stable_child_report_id(child_session_id: &str, source_event_id: &str, recipient_session_id: &str) -> String {
+pub fn stable_child_report_id(
+  child_session_id: &str,
+  source_event_id: &str,
+  recipient_session_id: &str,
+) -> String {
   stable_id(&format!("child-report:{child_session_id}:{source_event_id}:{recipient_session_id}"))
 }
 
@@ -188,9 +195,15 @@ pub fn build_control_event(
   payload: impl IntoIterator<Item = (String, Value)>,
 ) -> Value {
   let mut event = Map::new();
-  event.insert("id".to_string(), Value::String(event_id.map_or_else(|| Uuid::new_v4().to_string(), str::to_string)));
+  event.insert(
+    "id".to_string(),
+    Value::String(event_id.map_or_else(|| Uuid::new_v4().to_string(), str::to_string)),
+  );
   event.insert("type".to_string(), Value::String(event_type.to_string()));
-  event.insert("timestamp".to_string(), Value::String(timestamp.unwrap_or_else(UtcDateTime::now).to_isoformat_text()));
+  event.insert(
+    "timestamp".to_string(),
+    Value::String(timestamp.unwrap_or_else(UtcDateTime::now).to_isoformat_text()),
+  );
   event.insert(ACTOR_FIELD.to_string(), Value::String(actor.to_string()));
   event.insert(SOURCE_SESSION_ID_FIELD.to_string(), Value::String(source_session_id.to_string()));
   for (key, value) in payload {
@@ -221,7 +234,10 @@ pub fn build_task_created_event(
         crate::metadata::TASK_PARENT_ID_FIELD.to_string(),
         task_parent_id.map_or(Value::Null, |value| Value::String(value.to_string())),
       ),
-      (TASK_SPEC_HASH_FIELD.to_string(), task_spec_hash.map_or(Value::Null, |value| Value::String(value.to_string()))),
+      (
+        TASK_SPEC_HASH_FIELD.to_string(),
+        task_spec_hash.map_or(Value::Null, |value| Value::String(value.to_string())),
+      ),
     ],
   )
 }
@@ -314,12 +330,18 @@ mod tests {
 
   #[test]
   fn stable_turn_launch_event_id_matches_the_uuid5_namespace() {
-    assert_eq!(stable_turn_launch_event_id("run-a", "reason"), "49a20cae-8223-5a11-bf89-46aa225aa122");
+    assert_eq!(
+      stable_turn_launch_event_id("run-a", "reason"),
+      "49a20cae-8223-5a11-bf89-46aa225aa122"
+    );
   }
 
   #[test]
   fn stable_run_error_notice_id_matches_the_uuid5_namespace() {
-    assert_eq!(stable_run_error_notice_id("session-a", "run-a"), "84dc4408-0076-553f-80d9-e9b5fd81183d");
+    assert_eq!(
+      stable_run_error_notice_id("session-a", "run-a"),
+      "84dc4408-0076-553f-80d9-e9b5fd81183d"
+    );
   }
 
   #[test]

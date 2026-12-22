@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use crate::chat_event_type::{ChatEventType, UnnamedPass};
 use crate::event_text::event_str;
 use crate::input_receipts;
-use crate::undelivered::{Opener, counts_at_end, opens_claude_turn, opens_interval, received_by_turn};
+use crate::undelivered::{
+  Opener, counts_at_end, opens_claude_turn, opens_interval, received_by_turn,
+};
 use crate::{StoreError, StoreResult};
 
 const ATTACHED_FILES_MARKER: &str = "\n\n[Attached files]\n";
@@ -22,14 +24,18 @@ pub struct NormalizedUserMessage {
 }
 
 /// A persisted user event, normalized for the chat renderer.
-pub fn normalize_user_message_event<E: EventFields>(event: &E) -> StoreResult<NormalizedUserMessage> {
+pub fn normalize_user_message_event<E: EventFields>(
+  event: &E,
+) -> StoreResult<NormalizedUserMessage> {
   let files = serialize_uploaded_files(event.field(event_types::UPLOADED_FILES))?;
   if !files.is_empty() {
     let content = event.field("content").map_or_else(|| json!(""), E::to_owned_value);
     return Ok(NormalizedUserMessage { content, uploaded_files: files });
   }
   let content_text = match event.field("content") {
-    Some(content) => content.as_str_field().ok_or_else(|| StoreError::new("user event content must be a string"))?,
+    Some(content) => content
+      .as_str_field()
+      .ok_or_else(|| StoreError::new("user event content must be a string"))?,
     None => "",
   };
   let (content, uploaded_files) = strip_attached_files_block(content_text);
@@ -42,7 +48,8 @@ pub fn serialize_uploaded_files<E: EventFields>(files: Option<&E>) -> StoreResul
   if !event_types::is_truthy(files) {
     return Ok(Vec::new());
   }
-  let files = files.array_items().ok_or_else(|| StoreError::new("uploaded_files must be an array"))?;
+  let files =
+    files.array_items().ok_or_else(|| StoreError::new("uploaded_files must be an array"))?;
   files
     .iter()
     .map(|file| {
@@ -110,7 +117,9 @@ pub enum Feed {
 /// The events with ordinary user inputs moved to the end of each completed attached-run interval. Each event is
 /// returned by reference with its source index and how the aggregator takes it, so the projection reads the cached
 /// events in place.
-pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreResult<Vec<(usize, &'a E, Feed)>> {
+pub fn stable_history_projection<'a, E: EventFields>(
+  events: &[&'a E],
+) -> StoreResult<Vec<(usize, &'a E, Feed)>> {
   let (complete_intervals, _) = interval_scan(events.iter().copied());
   // The deferred rows of each interval: its index, and whether the row is a plain user message that the aggregator
   // holds. A subagent's user row keeps the whole-event feed it always had.
@@ -119,11 +128,15 @@ pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreR
   let mut deferred_by_end: HashMap<usize, Vec<(usize, &'a E, bool)>> = HashMap::new();
   for (start, end) in complete_intervals {
     let mut deferred = Vec::new();
-    let window_events: Vec<(usize, &'a E)> = events.iter().copied().enumerate().take(end).skip(start + 1).collect();
+    let window_events: Vec<(usize, &'a E)> =
+      events.iter().copied().enumerate().take(end).skip(start + 1).collect();
     // A message that the run closing this interval received stays at its arrival, where the live feed put it.
     let closing = events[end];
     let closing_run_id = closing.field(event_types::RUN_ID).and_then(EventFields::as_str_field);
-    let delivered = input_receipts::delivered_input_ids(window_events.iter().map(|(_, event)| *event), closing_run_id);
+    let delivered = input_receipts::delivered_input_ids(
+      window_events.iter().map(|(_, event)| *event),
+      closing_run_id,
+    );
     let received = received_by_turn(closing, delivered);
     for (index, event) in window_events {
       if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::USER) {
@@ -133,15 +146,20 @@ pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreR
         continue;
       }
       let normalized = normalize_user_message_event(event)?;
-      let content =
-        normalized.content.as_str().ok_or_else(|| StoreError::new("user event content must be a string"))?;
+      let content = normalized
+        .content
+        .as_str()
+        .ok_or_else(|| StoreError::new("user event content must be a string"))?;
       if content.starts_with('/') {
         continue;
       }
       if input_receipts::user_input_id(event).is_some_and(|id| received.contains(&id)) {
         continue;
       }
-      let plain = event.field(event_types::PARENT_TOOL_USE_ID).filter(|value| event_types::is_truthy(*value)).is_none();
+      let plain = event
+        .field(event_types::PARENT_TOOL_USE_ID)
+        .filter(|value| event_types::is_truthy(*value))
+        .is_none();
       deferred_indices.insert(index);
       if plain {
         held_indices.insert(index);
@@ -170,11 +188,15 @@ pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreR
 }
 
 /// The length of the event prefix whose projected order cannot change after an append.
-pub fn stable_closed_prefix_len<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E>) -> usize {
+pub fn stable_closed_prefix_len<'a, E: EventFields + 'a>(
+  events: impl IntoIterator<Item = &'a E>,
+) -> usize {
   interval_scan(events).1
 }
 
-fn interval_scan<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E>) -> (Vec<(usize, usize)>, usize) {
+fn interval_scan<'a, E: EventFields + 'a>(
+  events: impl IntoIterator<Item = &'a E>,
+) -> (Vec<(usize, usize)>, usize) {
   let mut complete = Vec::new();
   let mut interval_start: Option<(usize, Opener)> = None;
   let mut closed = 0;
@@ -183,7 +205,9 @@ fn interval_scan<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E
   for (index, event) in indexed_events {
     let type_value = event.field("type");
     match ChatEventType::of(type_value.and_then(EventFields::as_str_field)) {
-      ChatEventType::Untyped | ChatEventType::SessionAttached if opens_interval(event) && interval_start.is_none() => {
+      ChatEventType::Untyped | ChatEventType::SessionAttached
+        if opens_interval(event) && interval_start.is_none() =>
+      {
         interval_start = Some((index, Opener::Attach));
       }
       ChatEventType::System if opens_claude_turn(event) && interval_start.is_none() => {
@@ -303,16 +327,30 @@ fn interval_scan<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E
 
 fn filename_from_path(path: &str) -> String {
   let normalized = path.replace('\\', "/");
-  normalized.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or(path).to_string()
+  normalized
+    .trim_end_matches('/')
+    .rsplit('/')
+    .next()
+    .filter(|name| !name.is_empty())
+    .unwrap_or(path)
+    .to_string()
 }
 
 /// The id a user event's message carries: the event's own id, or its legacy position when it has none.
 pub(crate) fn event_id_of<E: EventFields>(event: &E, index: usize) -> String {
-  event.field("id").filter(|value| is_truthy(*value)).map(event_str).unwrap_or_else(|| format!("legacy:{index}"))
+  event
+    .field("id")
+    .filter(|value| is_truthy(*value))
+    .map(event_str)
+    .unwrap_or_else(|| format!("legacy:{index}"))
 }
 
 /// The message a plain user event becomes in the chat: its normalized content, its attachments and its place.
-pub(crate) fn user_message<E: EventFields>(event: &E, index: usize, event_id: &str) -> StoreResult<Value> {
+pub(crate) fn user_message<E: EventFields>(
+  event: &E,
+  index: usize,
+  event_id: &str,
+) -> StoreResult<Value> {
   let normalized = normalize_user_message_event(event)?;
   let mut message = json!({
     "role": "user",
@@ -345,7 +383,10 @@ mod tests {
     });
     let normalized = normalize_user_message_event(&event).unwrap();
     assert_eq!(normalized.content, event["content"]);
-    assert_eq!(normalized.uploaded_files, vec![json!({"filename": "data.csv", "path": "/new/data.csv"})]);
+    assert_eq!(
+      normalized.uploaded_files,
+      vec![json!({"filename": "data.csv", "path": "/new/data.csv"})]
+    );
   }
 
   #[test]
@@ -384,7 +425,9 @@ mod tests {
     let uploads = [json!({"path": first}), json!({"path": second})];
     assert_eq!(
       build_agent_input_content("look at these", &uploads),
-      format!("look at these{ATTACHED_FILES_MARKER}{DEFAULT_ATTACHED_FILES_PROMPT}\n- {first}\n- {second}")
+      format!(
+        "look at these{ATTACHED_FILES_MARKER}{DEFAULT_ATTACHED_FILES_PROMPT}\n- {first}\n- {second}"
+      )
     );
   }
 

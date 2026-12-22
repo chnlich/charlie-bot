@@ -30,7 +30,10 @@ pub(crate) type IndexedChatEvents = Option<(Vec<(usize, ChatEvent)>, usize)>;
 
 impl Store {
   /// [`Self::load_chat_events_shared_sync`] with each event's global index, parallel to the returned list.
-  pub(crate) fn load_chat_events_shared_indexed_sync(&self, session_id: &str) -> StoreResult<IndexedEvents> {
+  pub(crate) fn load_chat_events_shared_indexed_sync(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<IndexedEvents> {
     let cache_entry = self.events_cache_entry(session_id);
     let mut cache = lock(&cache_entry, "session event cache mutex");
     self.load_chat_events_shared_locked(session_id, &mut cache)
@@ -38,7 +41,10 @@ impl Store {
 
   /// [`Self::load_chat_events_shared_sync`] with the index the log's next line takes, read under the same lock so the
   /// pair names one snapshot: `archive_offset` plus the live log's physical line count at that moment.
-  pub fn load_chat_events_shared_with_extent_sync(&self, session_id: &str) -> StoreResult<(IndexedEvents, usize)> {
+  pub fn load_chat_events_shared_with_extent_sync(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<(IndexedEvents, usize)> {
     let cache_entry = self.events_cache_entry(session_id);
     let mut cache = lock(&cache_entry, "session event cache mutex");
     let indexed = self.load_chat_events_shared_locked(session_id, &mut cache)?;
@@ -209,7 +215,10 @@ impl Store {
   }
 
   /// Read a live event file into the shared cache from Tokio's blocking pool, with each event's global index.
-  pub(crate) async fn load_chat_events_shared_async(&self, session_id: &str) -> StoreResult<IndexedEvents> {
+  pub(crate) async fn load_chat_events_shared_async(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<IndexedEvents> {
     let cache_entry = self.events_cache_entry(session_id);
     let path = self.chat_events_path(session_id);
     let generation = self.next_events_cache_generation.fetch_add(1, Ordering::Relaxed);
@@ -221,7 +230,11 @@ impl Store {
     let (events, indices, read_bytes) = tokio::task::spawn_blocking(move || {
       let mut cache = lock(&cache_entry, "session event cache mutex");
       if let Some(cached) = cache.as_ref() {
-        return Ok::<_, StoreError>((Arc::clone(&cached.events), Arc::clone(&cached.indices), None));
+        return Ok::<_, StoreError>((
+          Arc::clone(&cached.events),
+          Arc::clone(&cached.indices),
+          None,
+        ));
       }
       #[cfg(test)]
       if let Some(hook) = read_hook {
@@ -259,7 +272,10 @@ impl Store {
 /// The events stay in stored form — no `event_index` stamp — so fact folds can share the cached payloads
 /// without carrying the read-time index into facts, checkpoints or forked logs. The parallel `indices` vec
 /// carries `index_base + line` for index-space consumers instead.
-fn split_indexed_events(indexed: Vec<(usize, ChatEvent)>, index_base: usize) -> (Vec<SharedChatEvent>, Vec<usize>) {
+fn split_indexed_events(
+  indexed: Vec<(usize, ChatEvent)>,
+  index_base: usize,
+) -> (Vec<SharedChatEvent>, Vec<usize>) {
   let mut events = Vec::with_capacity(indexed.len());
   let mut indices = Vec::with_capacity(indexed.len());
   for (line, event) in indexed {

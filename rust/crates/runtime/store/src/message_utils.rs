@@ -41,22 +41,41 @@ pub fn build_agent_message_event(text: &str, provenance: MessageProvenance) -> C
 
 impl Store {
   /// The agent-relay event for the target session's event log.
-  pub fn build_agent_message_event(&self, _session_id: &str, text: &str, provenance: MessageProvenance) -> ChatEvent {
+  pub fn build_agent_message_event(
+    &self,
+    _session_id: &str,
+    text: &str,
+    provenance: MessageProvenance,
+  ) -> ChatEvent {
     build_agent_message_event(text, provenance)
   }
 
   /// The messages rendered from `events` with this store's feature renderers.
   pub fn events_to_messages(&self, events: &[ChatEvent]) -> StoreResult<Vec<Value>> {
-    projection::events_to_messages(events, 0, self.event_renderers.clone(), self.config().backends.clone())
+    projection::events_to_messages(
+      events,
+      0,
+      self.event_renderers.clone(),
+      self.config().backends.clone(),
+    )
   }
 
   /// The messages rendered from a shared event-cache slice without copying event payloads.
   pub fn events_to_messages_shared(&self, events: &[SharedChatEvent]) -> StoreResult<Vec<Value>> {
-    projection::events_to_messages(events, 0, self.event_renderers.clone(), self.config().backends.clone())
+    projection::events_to_messages(
+      events,
+      0,
+      self.event_renderers.clone(),
+      self.config().backends.clone(),
+    )
   }
 
   /// The messages rendered from `events` in the global event-index space with this store's feature renderers.
-  pub fn events_to_messages_at(&self, events: &[ChatEvent], event_index_offset: usize) -> StoreResult<Vec<Value>> {
+  pub fn events_to_messages_at(
+    &self,
+    events: &[ChatEvent],
+    event_index_offset: usize,
+  ) -> StoreResult<Vec<Value>> {
     projection::events_to_messages(
       events,
       event_index_offset,
@@ -67,7 +86,12 @@ impl Store {
 
   /// The message view rendered from `events` with this store's feature renderers, with the live draft preserved.
   pub fn events_to_view(&self, events: &[ChatEvent]) -> StoreResult<(Vec<Value>, Option<Value>)> {
-    projection::events_to_view(events, 0, self.event_renderers.clone(), self.config().backends.clone())
+    projection::events_to_view(
+      events,
+      0,
+      self.event_renderers.clone(),
+      self.config().backends.clone(),
+    )
   }
 
   /// The message view rendered from `events` at the supplied global event-index offset.
@@ -76,7 +100,12 @@ impl Store {
     events: &[ChatEvent],
     event_index_offset: usize,
   ) -> StoreResult<(Vec<Value>, Option<Value>)> {
-    projection::events_to_view(events, event_index_offset, self.event_renderers.clone(), self.config().backends.clone())
+    projection::events_to_view(
+      events,
+      event_index_offset,
+      self.event_renderers.clone(),
+      self.config().backends.clone(),
+    )
   }
 
   /// The message projection over `events`, built with this store's feature renderers. Events number by fed
@@ -97,7 +126,10 @@ impl Store {
 
   /// The session named `session_id`, or the error carrying the route's 404 detail.
   pub async fn require_session(&self, session_id: &str) -> StoreResult<SessionMetadata> {
-    self.get_session(session_id).await?.ok_or_else(|| StoreError::not_found(SESSION_NOT_FOUND_DETAIL))
+    self
+      .get_session(session_id)
+      .await?
+      .ok_or_else(|| StoreError::not_found(SESSION_NOT_FOUND_DETAIL))
   }
 }
 
@@ -105,13 +137,18 @@ impl Store {
 mod tests {
   use super::*;
   use crate::store::test_support::compact_events;
-  use crate::store::test_support::{assistant_text_event, make_test_store, queued_user_reorder_events};
+  use crate::store::test_support::{
+    assistant_text_event, make_test_store, queued_user_reorder_events,
+  };
 
   #[test]
   fn agent_message_event_carries_only_the_cross_session_provenance() {
     let event = build_agent_message_event(
       "Hello from the survey.",
-      MessageProvenance { from_session: "source".to_string(), from_session_name: "Survey".to_string() },
+      MessageProvenance {
+        from_session: "source".to_string(),
+        from_session_name: "Survey".to_string(),
+      },
     );
     assert_eq!(event["type"].as_str(), Some("agent_message"));
     assert_eq!(event["content"].as_str(), Some("Hello from the survey."));
@@ -173,10 +210,17 @@ mod tests {
     )
     .unwrap();
 
-    let roles: Vec<&str> = messages.iter().map(|message| message["role"].as_str().unwrap()).collect();
-    assert_eq!(roles, ["user", "assistant", "user", "assistant", "separator", "assistant", "separator"]);
+    let roles: Vec<&str> =
+      messages.iter().map(|message| message["role"].as_str().unwrap()).collect();
+    assert_eq!(
+      roles,
+      ["user", "assistant", "user", "assistant", "separator", "assistant", "separator"]
+    );
     let ids: Vec<&str> = messages.iter().map(|message| message["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["legacy:0", "legacy:1", "legacy:2", "legacy:3", "legacy:4", "legacy:5", "legacy:6"]);
+    assert_eq!(
+      ids,
+      ["legacy:0", "legacy:1", "legacy:2", "legacy:3", "legacy:4", "legacy:5", "legacy:6"]
+    );
     assert!(messages[4]["thinking_seconds"].is_null());
     assert_eq!(messages[6]["thinking_seconds"], 7);
     assert_eq!(view_messages, messages);
@@ -204,7 +248,8 @@ mod tests {
 
     assert_eq!(view_messages, messages);
     assert!(pending.is_none());
-    let roles: Vec<&str> = messages.iter().map(|message| message["role"].as_str().unwrap()).collect();
+    let roles: Vec<&str> =
+      messages.iter().map(|message| message["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["assistant", "separator", "user", "assistant", "separator"]);
     let ids: Vec<&str> = messages.iter().map(|message| message["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["assistant-1", "done-1", "queued-user", "assistant-2", "done-2"]);

@@ -16,8 +16,17 @@ const CUT_SCAN_LIMIT: usize = 1_000;
 
 impl Store {
   /// The start of the window `[start, end)` moved back so that no delivery row in it names a user row before it.
-  pub fn receipt_safe_window_start(&self, session_id: &str, start: usize, end: usize) -> StoreResult<usize> {
-    receipt_safe_start(|from, to| Ok(self.load_chat_events_range_indexed(session_id, from, to)?.0), start, end)
+  pub fn receipt_safe_window_start(
+    &self,
+    session_id: &str,
+    start: usize,
+    end: usize,
+  ) -> StoreResult<usize> {
+    receipt_safe_start(
+      |from, to| Ok(self.load_chat_events_range_indexed(session_id, from, to)?.0),
+      start,
+      end,
+    )
   }
 }
 
@@ -52,7 +61,9 @@ where
   loop {
     let suffix_start = indices.partition_point(|index| *index < cut);
     let missing = unmatched_delivery_ids(&span[suffix_start..]);
-    let found = span[..suffix_start].iter().position(|event| user_row_id(event).is_some_and(|id| missing.contains(id)));
+    let found = span[..suffix_start]
+      .iter()
+      .position(|event| user_row_id(event).is_some_and(|id| missing.contains(id)));
     match found {
       Some(position) => {
         let next = indices[position];
@@ -71,7 +82,9 @@ fn unmatched_delivery_ids(events: &[ChatEvent]) -> HashSet<&str> {
   let mut missing: HashSet<&str> = events
     .iter()
     .filter(|event| event_type(event) == Some(event_types::INPUT_DELIVERED))
-    .filter_map(|event| event.field(event_types::INPUT_EVENT_ID).and_then(EventFields::as_str_field))
+    .filter_map(|event| {
+      event.field(event_types::INPUT_EVENT_ID).and_then(EventFields::as_str_field)
+    })
     .collect();
   for event in events {
     if let Some(id) = user_row_id(event) {
@@ -162,7 +175,10 @@ mod tests {
     while end > 0 {
       let start = end.saturating_sub(limit);
       let cut = receipt_safe_start(|from, to| Ok(events[from..to].to_vec()), start, end).unwrap();
-      pages.push(events_to_messages(&events[cut..end], cut, HashMap::new(), BackendsConfig::default()).unwrap());
+      pages.push(
+        events_to_messages(&events[cut..end], cut, HashMap::new(), BackendsConfig::default())
+          .unwrap(),
+      );
       end = cut;
     }
     pages.into_iter().rev().flatten().collect()
@@ -190,7 +206,9 @@ mod tests {
   fn scan_above_the_window_start_is_bounded() {
     for (distance, cut) in [(CUT_SCAN_LIMIT, 0), (CUT_SCAN_LIMIT + 1, CUT_SCAN_LIMIT + 1)] {
       let mut values = vec![user("u-held", "held")];
-      values.extend((1..distance).map(|n| json!({"type": "session_attached", "session_id": format!("s-{n}")})));
+      values.extend(
+        (1..distance).map(|n| json!({"type": "session_attached", "session_id": format!("s-{n}")})),
+      );
       values.push(delivered("u-held"));
       values.push(assistant_event("answer", "s-answer"));
       let events = stamped(compact_events(&values));
@@ -206,7 +224,10 @@ mod tests {
       )
       .unwrap();
       assert_eq!(got, cut, "a user row {distance} events above the start");
-      assert!(reads.iter().all(|from| *from >= start - CUT_SCAN_LIMIT), "no read starts above the bound");
+      assert!(
+        reads.iter().all(|from| *from >= start - CUT_SCAN_LIMIT),
+        "no read starts above the bound"
+      );
     }
   }
 }

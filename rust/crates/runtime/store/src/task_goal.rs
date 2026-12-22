@@ -41,7 +41,10 @@ pub fn goal_form_breaks(text: &str) -> GoalFormBreaks {
   GoalFormBreaks {
     empty: text.trim().is_empty(),
     lines: text.chars().any(|character| {
-      matches!(character, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+      matches!(
+        character,
+        '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+      )
     }),
     heading: opens_with_markdown_heading(text),
     length: text.chars().count() > GOAL_MAX_CHARS,
@@ -103,8 +106,7 @@ pub fn goal_of_task(task: Option<&TaskSpec>) -> Option<String> {
 /// Why an agent's manager create fails the Goal contract, or `None` when the task text gives a Goal that passes the
 /// Goal form.
 pub fn agent_manager_goal_error(task: Option<&TaskSpec>) -> Option<String> {
-  const HOW: &str =
-    "give the task text a `## Goal` section whose body is one line of at most 200 characters with no Markdown heading";
+  const HOW: &str = "give the task text a `## Goal` section whose body is one line of at most 200 characters with no Markdown heading";
   match goal_of_task(task) {
     None => Some(format!("a manager session created by an agent needs a Goal; {HOW}")),
     Some(goal) => goal_form_error(&goal).map(|error| {
@@ -132,9 +134,14 @@ pub fn goal_text(task_text: &str) -> Option<String> {
 /// The body of the `## Goal` section: the lines after its heading up to the next `## ` heading.
 fn goal_section(text: &str) -> Option<String> {
   let lines: Vec<&str> = text.lines().collect();
-  let start =
-    lines.iter().position(|line| line.strip_prefix("## ").is_some_and(|name| name.trim_end() == GOAL_HEADING))? + 1;
-  let end = lines[start..].iter().position(|line| line.starts_with("## ")).map_or(lines.len(), |offset| start + offset);
+  let start = lines.iter().position(|line| {
+    line.strip_prefix("## ").is_some_and(|name| name.trim_end() == GOAL_HEADING)
+  })?
+    + 1;
+  let end = lines[start..]
+    .iter()
+    .position(|line| line.starts_with("## "))
+    .map_or(lines.len(), |offset| start + offset);
   Some(lines[start..end].join("\n"))
 }
 
@@ -191,19 +198,29 @@ mod tests {
       assert!(goal_form_error(empty).is_some_and(|error| error.contains("no text")), "{empty:?}");
     }
     for multiline in ["one\ntwo", "one\rtwo", "one\u{2028}two"] {
-      assert!(goal_form_error(multiline).is_some_and(|error| error.contains("line break")), "{multiline:?}");
+      assert!(
+        goal_form_error(multiline).is_some_and(|error| error.contains("line break")),
+        "{multiline:?}"
+      );
     }
   }
 
   #[test]
   fn the_goal_form_names_each_failed_condition() {
-    let error = goal_form_error("## Goal\nShip it.\nKeep it.").expect("a heading and several lines fail");
+    let error =
+      goal_form_error("## Goal\nShip it.\nKeep it.").expect("a heading and several lines fail");
     assert!(error.contains("line break"), "{error}");
     assert!(error.contains("a Markdown heading"), "{error}");
-    assert!(goal_form_error(&"x".repeat(GOAL_MAX_CHARS + 1)).is_some_and(|e| e.contains("201 characters")),);
-    let all = goal_form_error(&format!("## Head\n{}", "x".repeat(GOAL_MAX_CHARS + 1))).expect("every condition fails");
     assert!(
-      all.contains("line break") && all.contains("a Markdown heading") && all.contains("209 characters"),
+      goal_form_error(&"x".repeat(GOAL_MAX_CHARS + 1))
+        .is_some_and(|e| e.contains("201 characters")),
+    );
+    let all = goal_form_error(&format!("## Head\n{}", "x".repeat(GOAL_MAX_CHARS + 1)))
+      .expect("every condition fails");
+    assert!(
+      all.contains("line break")
+        && all.contains("a Markdown heading")
+        && all.contains("209 characters"),
       "{all}"
     );
   }
@@ -211,7 +228,10 @@ mod tests {
   #[test]
   fn the_shape_failure_ignores_the_length_condition() {
     let long_line = "x".repeat(GOAL_MAX_CHARS + 1);
-    assert!(!goal_form_breaks(&long_line).fails_for_shape(), "a long one-line goal fails only on length");
+    assert!(
+      !goal_form_breaks(&long_line).fails_for_shape(),
+      "a long one-line goal fails only on length"
+    );
     assert!(goal_form_breaks("one\ntwo").fails_for_shape());
     assert!(goal_form_breaks("## Head").fails_for_shape());
     assert!(!goal_form_breaks("    # indented code").heading, "four spaces open a code block");

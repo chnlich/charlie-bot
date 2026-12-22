@@ -54,7 +54,12 @@ impl Store {
       }
     };
     let current_dir = FileIdentity::read(&self.cfg.sessions_dir())?;
-    let sweep = self.sweep_tree_inputs(&cached.inputs, recorded_dir.as_ref(), current_dir.as_ref(), cursor)?;
+    let sweep = self.sweep_tree_inputs(
+      &cached.inputs,
+      recorded_dir.as_ref(),
+      current_dir.as_ref(),
+      cursor,
+    )?;
     if !sweep.moved.is_empty() && !self.incremental_tree_index {
       return Ok(false);
     }
@@ -71,7 +76,9 @@ impl Store {
     let mut guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
     let slot = &mut *guard;
     let current = self.task_tree_generation.load(Ordering::Acquire) == generation;
-    let Some(entry) = slot.cached.as_mut().filter(|entry| current && entry.generation == generation) else {
+    let Some(entry) =
+      slot.cached.as_mut().filter(|entry| current && entry.generation == generation)
+    else {
       return Ok(false);
     };
     // A newer state the cache now holds (an own-write mark, an in-place refresh or another build) is kept, unmerged.
@@ -109,7 +116,8 @@ impl Store {
     if current_dir != recorded_dir {
       let names = session_dir_names(&sessions_dir)?;
       let listed: HashSet<&str> = names.iter().map(String::as_str).collect();
-      let recorded: HashSet<&str> = expected.iter().map(|input| input.session_id.as_str()).collect();
+      let recorded: HashSet<&str> =
+        expected.iter().map(|input| input.session_id.as_str()).collect();
       moved.extend(listed.symmetric_difference(&recorded).map(|name| name.to_string()));
     }
     if expected.is_empty() {
@@ -179,8 +187,13 @@ mod tests {
     let generation = store.task_tree_generation.load(AtomicOrdering::Acquire);
 
     store.incremental_tree_index = false;
-    let mut log = fs::OpenOptions::new().create(true).append(true).open(store.chat_events_path(&a.id)).unwrap();
-    log.write_all(b"{\"id\":\"external-append\",\"type\":\"user\",\"content\":\"outside the server\"}\n").unwrap();
+    let mut log =
+      fs::OpenOptions::new().create(true).append(true).open(store.chat_events_path(&a.id)).unwrap();
+    log
+      .write_all(
+        b"{\"id\":\"external-append\",\"type\":\"user\",\"content\":\"outside the server\"}\n",
+      )
+      .unwrap();
     drop(log);
     assert!(
       !store.renew_stale_tree_index(generation).unwrap(),
@@ -209,11 +222,19 @@ mod tests {
       let store = Arc::clone(&store);
       thread::spawn(move || store.tree_index_until(&mut || false))
     };
-    wait_for("the reader to answer or wait", || reader.is_finished() || store.tree_index_flight.waiters() > 0);
+    wait_for("the reader to answer or wait", || {
+      reader.is_finished() || store.tree_index_flight.waiters() > 0
+    });
     assert_eq!(store.tree_index_flight.waiters(), 0, "the reader does not wait for the merge");
     let during = reader.join().unwrap().unwrap().unwrap();
-    assert!(Arc::ptr_eq(&during, &before), "the reader gets the snapshot the merge has not replaced");
-    assert!(!store.task_tree_index.lock().unwrap().has_pending_marks(), "the merge sets no pending mark");
+    assert!(
+      Arc::ptr_eq(&during, &before),
+      "the reader gets the snapshot the merge has not replaced"
+    );
+    assert!(
+      !store.task_tree_index.lock().unwrap().has_pending_marks(),
+      "the merge sets no pending mark"
+    );
 
     released.store(true, AtomicOrdering::Release);
     wait_for("the merge to publish", || !store.tree_index_flight.in_flight());
@@ -235,7 +256,8 @@ mod tests {
     let before = served_index(&store);
     let generation = store.task_tree_generation.load(AtomicOrdering::Acquire);
     // With two sessions the first renewal's slice is the first session in id order, the one that moves.
-    let (moved, own) = if a.id < b.id { (a.id.clone(), b.id.clone()) } else { (b.id.clone(), a.id.clone()) };
+    let (moved, own) =
+      if a.id < b.id { (a.id.clone(), b.id.clone()) } else { (b.id.clone(), a.id.clone()) };
     rename_on_disk(&store, &moved, "renamed by another process");
     store.enable_tree_index_background_refresh();
     let (reached, released) = hold_merge(&store);
@@ -255,13 +277,28 @@ mod tests {
 
     released.store(true, AtomicOrdering::Release);
     wait_for("the merge to publish", || !store.tree_index_flight.in_flight());
-    let published = store.cached_tree_index_at(generation).expect("the renewal keeps the cache at its generation");
+    let published = store
+      .cached_tree_index_at(generation)
+      .expect("the renewal keeps the cache at its generation");
     assert!(!Arc::ptr_eq(&published, &before), "the renewal publishes its merged copy");
-    assert!(store.task_tree_index.lock().unwrap().dirty_tree_sessions.contains(&own), "the publish keeps the own mark");
+    assert!(
+      store.task_tree_index.lock().unwrap().dirty_tree_sessions.contains(&own),
+      "the publish keeps the own mark"
+    );
     let served = served_index(&store);
-    assert_eq!(store.task_tree_index_build_count(), 1, "neither the merge nor the own write builds");
-    assert_eq!(served.metas[&own].name, "renamed by an own write", "the next read merges the own write");
-    assert_eq!(served.metas[&moved].name, "renamed by another process", "the sweep's merge is published too");
+    assert_eq!(
+      store.task_tree_index_build_count(),
+      1,
+      "neither the merge nor the own write builds"
+    );
+    assert_eq!(
+      served.metas[&own].name, "renamed by an own write",
+      "the next read merges the own write"
+    );
+    assert_eq!(
+      served.metas[&moved].name, "renamed by another process",
+      "the sweep's merge is published too"
+    );
     assert_matches_cold_build(&store, &served);
   }
 }

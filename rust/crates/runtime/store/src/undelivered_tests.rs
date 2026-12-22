@@ -15,7 +15,9 @@ use crate::store::test_support::compact_events;
 
 fn renderers() -> HashMap<String, Arc<dyn EventRenderer>> {
   let web_reply: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
-    Ok(Some(json!({"role": "web_reply", "content": event.get("content").cloned().unwrap_or(Value::Null)})))
+    Ok(Some(
+      json!({"role": "web_reply", "content": event.get("content").cloned().unwrap_or(Value::Null)}),
+    ))
   });
   HashMap::from([("web_reply".to_string(), web_reply)])
 }
@@ -54,10 +56,18 @@ fn done(run_id: &str) -> Value {
 /// and receives `late` in every shape. B's delivery row comes after A ends, as a run takes its input only after the
 /// run before it has ended.
 fn shapes(start: fn() -> Value) -> Vec<(&'static str, Vec<Value>, Vec<&'static str>)> {
-  let b_receives_late = || vec![start(), delivered_by("late", "run-2"), reply("reply-b"), done("run-2")];
+  let b_receives_late =
+    || vec![start(), delivered_by("late", "run-2"), reply("reply-b"), done("run-2")];
   let settled = vec!["ask", "reply-a", "late", "reply-b"];
-  let mut mid_work =
-    vec![user("ask"), start(), output("1"), user("late"), output("2"), reply("reply-a"), done("run-1")];
+  let mut mid_work = vec![
+    user("ask"),
+    start(),
+    output("1"),
+    user("late"),
+    output("2"),
+    reply("reply-a"),
+    done("run-1"),
+  ];
   mid_work.extend(b_receives_late());
   let mut with_other_receipts = vec![
     user("ask"),
@@ -71,9 +81,11 @@ fn shapes(start: fn() -> Value) -> Vec<(&'static str, Vec<Value>, Vec<&'static s
     done("run-1"),
   ];
   with_other_receipts.extend(b_receives_late());
-  let mut after_last_output = vec![user("ask"), start(), output("1"), reply("reply-a"), user("late"), done("run-1")];
+  let mut after_last_output =
+    vec![user("ask"), start(), output("1"), reply("reply-a"), user("late"), done("run-1")];
   after_last_output.extend(b_receives_late());
-  let mut before_output = vec![user("ask"), start(), user("late"), output("1"), reply("reply-a"), done("run-1")];
+  let mut before_output =
+    vec![user("ask"), start(), user("late"), output("1"), reply("reply-a"), done("run-1")];
   before_output.extend(b_receives_late());
   let mut before_output_with_receipt = vec![
     user("ask"),
@@ -119,8 +131,13 @@ fn page_load(events: &[Value]) -> Vec<Value> {
 
 /// The frames of the live feed, in the order the append path broadcasts them.
 fn live_frames(events: &[Value]) -> Vec<Value> {
-  let mut aggregator = MessageAggregator::with_renderers(0, false, renderers(), BackendsConfig::default());
-  events.iter().enumerate().flat_map(|(index, event)| aggregator.feed_at_absolute(event, index).unwrap()).collect()
+  let mut aggregator =
+    MessageAggregator::with_renderers(0, false, renderers(), BackendsConfig::default());
+  events
+    .iter()
+    .enumerate()
+    .flat_map(|(index, event)| aggregator.feed_at_absolute(event, index).unwrap())
+    .collect()
 }
 
 /// The messages of the live feed: each frame applied in the order the append path broadcasts it.
@@ -146,7 +163,11 @@ fn live_messages(events: &[Value]) -> Vec<Value> {
 }
 
 fn moved_ids(events: &[Value]) -> Vec<Value> {
-  live_frames(events).iter().filter(|frame| frame["type"] == "message_move").map(|frame| frame["id"].clone()).collect()
+  live_frames(events)
+    .iter()
+    .filter(|frame| frame["type"] == "message_move")
+    .map(|frame| frame["id"].clone())
+    .collect()
 }
 
 /// The user rows, the replies and the separator of a page load or a live feed, in order.
@@ -155,7 +176,11 @@ fn placed_rows(messages: &[Value]) -> Vec<Value> {
 }
 
 fn for_you_ids(messages: &[Value]) -> Vec<Value> {
-  messages.iter().filter(|message| is_for_you_row(message)).map(|message| message["id"].clone()).collect()
+  messages
+    .iter()
+    .filter(|message| is_for_you_row(message))
+    .map(|message| message["id"].clone())
+    .collect()
 }
 
 /// Asserts that the live feed and a page load give the same placed rows and For You rows, and returns the For You ids
@@ -163,8 +188,16 @@ fn for_you_ids(messages: &[Value]) -> Vec<Value> {
 fn same_on_both_paths(events: &[Value]) -> Vec<Value> {
   let loaded = page_load(events);
   let live = live_messages(events);
-  assert_eq!(placed_rows(&loaded), placed_rows(&live), "the live feed and a page load place the rows alike");
-  assert_eq!(for_you_ids(&loaded), for_you_ids(&live), "the live feed and a page load give the For You rows alike");
+  assert_eq!(
+    placed_rows(&loaded),
+    placed_rows(&live),
+    "the live feed and a page load place the rows alike"
+  );
+  assert_eq!(
+    for_you_ids(&loaded),
+    for_you_ids(&live),
+    "the live feed and a page load give the For You rows alike"
+  );
   for_you_ids(&loaded)
 }
 
@@ -227,7 +260,14 @@ fn a_second_attach_row_in_a_turn_does_not_restart_its_interval() {
 
 #[test]
 fn a_claude_turn_without_a_run_id_keeps_its_order() {
-  let events = vec![user("ask"), init(), user("late"), output("1"), reply("reply-a"), json!({"type": "master_done"})];
+  let events = vec![
+    user("ask"),
+    init(),
+    user("late"),
+    output("1"),
+    reply("reply-a"),
+    json!({"type": "master_done"}),
+  ];
   assert_eq!(same_on_both_paths(&events), ids(&["ask", "late", "reply-a"]));
   assert!(moved_ids(&events).is_empty());
 }

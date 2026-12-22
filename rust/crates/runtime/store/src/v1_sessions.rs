@@ -20,7 +20,9 @@ pub fn count_v1_sessions(sessions_dir: &Path) -> Result<usize, String> {
     return Ok(0);
   }
   let entries = fs::read_dir(sessions_dir)
-    .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>())
+    .and_then(|entries| {
+      entries.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>()
+    })
     .map_err(|error| format!("{}: {error}", sessions_dir.display()))?;
   let mut count = 0;
   for is_v1 in parallel_walk::map(&entries, |session_dir| is_v1_session(session_dir)) {
@@ -44,11 +46,14 @@ fn is_v1_session(session_dir: &Path) -> Result<bool, String> {
     Err(error) => {
       return Err(match error {
         MetadataReadError::Io(error) => format!("{}: {error}", path.display()),
-        MetadataReadError::Json(message) => format!("{} is not valid JSON: {message}", path.display()),
+        MetadataReadError::Json(message) => {
+          format!("{} is not valid JSON: {message}", path.display())
+        }
       });
     }
   };
-  let object = metadata.as_object().ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+  let object =
+    metadata.as_object().ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
   Ok(object.get("profile").is_none_or(Value::is_null))
 }
 
@@ -91,8 +96,11 @@ mod tests {
     let legacy = home.path().join("sessions/old");
     fs::create_dir_all(&legacy).unwrap();
     fs::write(legacy.join("metadata.json"), r#"{"id":"old","name":"old"}"#).unwrap();
-    let cfg =
-      charliebot_core::config::load_config(home.path(), &charliebot_core::config::ConfigSchema::default()).unwrap();
+    let cfg = charliebot_core::config::load_config(
+      home.path(),
+      &charliebot_core::config::ConfigSchema::default(),
+    )
+    .unwrap();
 
     let error = require_no_v1_sessions(&cfg).unwrap_err();
 

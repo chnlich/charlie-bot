@@ -312,7 +312,9 @@ impl CompactValue {
       Self::Bool(flag) => Value::Bool(*flag),
       Self::PosInt(unsigned) => Value::from(*unsigned),
       Self::NegInt(signed) => Value::from(*signed),
-      Self::Float(float) => Value::Number(Number::from_f64(*float).expect("a parsed JSON float is finite")),
+      Self::Float(float) => {
+        Value::Number(Number::from_f64(*float).expect("a parsed JSON float is finite"))
+      }
       Self::Str(text) => Value::String(text.to_string()),
       Self::Array(items) => Value::Array(items.iter().map(Self::to_value).collect()),
       Self::Object(entries) => {
@@ -407,7 +409,9 @@ impl CompactValue {
   /// Remove one object field, keeping the other entries' order. Returns whether the field was present.
   pub fn remove(&mut self, name: &str) -> bool {
     let Self::Object(entries) = self else { return false };
-    let Some(position) = entries.iter().position(|entry| entry.key.as_str() == name) else { return false };
+    let Some(position) = entries.iter().position(|entry| entry.key.as_str() == name) else {
+      return false;
+    };
     let mut kept = std::mem::take(entries).into_vec();
     kept.remove(position);
     *entries = kept.into_boxed_slice();
@@ -562,7 +566,8 @@ pub fn compact_capacity_bytes(value: &CompactValue) -> usize {
   match value {
     CompactValue::Str(text) => text.len(),
     CompactValue::Array(items) => {
-      items.len() * std::mem::size_of::<CompactValue>() + items.iter().map(compact_capacity_bytes).sum::<usize>()
+      items.len() * std::mem::size_of::<CompactValue>()
+        + items.iter().map(compact_capacity_bytes).sum::<usize>()
     }
     CompactValue::Object(entries) => {
       entries.len() * std::mem::size_of::<ObjectEntry>()
@@ -597,14 +602,19 @@ mod tests {
 
   #[test]
   fn from_value_keeps_order_numbers_and_strings() {
-    let value = json!({"b": 1, "a": -2, "pi": 0.5, "s": "x", "n": null, "flag": true, "list": [1, "y"]});
+    let value =
+      json!({"b": 1, "a": -2, "pi": 0.5, "s": "x", "n": null, "flag": true, "list": [1, "y"]});
     let compact = CompactValue::from_value(&value);
     let CompactValue::Object(entries) = &compact else { panic!("object expected") };
     let names: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
     assert_eq!(names, ["b", "a", "pi", "s", "n", "flag", "list"]);
     assert_eq!(compact["a"], CompactValue::NegInt(-2));
     assert_eq!(compact["pi"], CompactValue::Float(0.5));
-    assert_eq!(compact["missing"], CompactValue::Null, "a missing key reads as Null, like serde_json");
+    assert_eq!(
+      compact["missing"],
+      CompactValue::Null,
+      "a missing key reads as Null, like serde_json"
+    );
     assert_eq!(compact["list"][1], CompactValue::Str("y".into()));
     assert_eq!(compact.to_value(), value, "the round trip keeps every field");
   }
@@ -633,11 +643,14 @@ mod tests {
       "event_index": 7, "content": "the question text", "parts": ["a", "b"],
     });
     let compact = CompactValue::from_value(&value);
-    let string_bytes = ["user", "evt-1", "2026-10-23T00:00:00Z", "sess", "the question text", "a", "b"]
-      .iter()
-      .map(|text| text.len())
-      .sum::<usize>();
-    let expected = 7 * std::mem::size_of::<ObjectEntry>() + 2 * std::mem::size_of::<CompactValue>() + string_bytes;
+    let string_bytes =
+      ["user", "evt-1", "2026-10-23T00:00:00Z", "sess", "the question text", "a", "b"]
+        .iter()
+        .map(|text| text.len())
+        .sum::<usize>();
+    let expected = 7 * std::mem::size_of::<ObjectEntry>()
+      + 2 * std::mem::size_of::<CompactValue>()
+      + string_bytes;
     assert_eq!(
       compact_capacity_bytes(&compact),
       expected,

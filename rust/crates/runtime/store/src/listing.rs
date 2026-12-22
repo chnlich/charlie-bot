@@ -13,7 +13,9 @@ use serde_json::{Map, Value};
 
 use crate::archive_cursor::ArchiveCursor;
 use crate::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
-use crate::store::{CachedListing, CachedMetadata, CachedSortedListing, CachedSubtreeRoots, DirNames};
+use crate::store::{
+  CachedListing, CachedMetadata, CachedSortedListing, CachedSubtreeRoots, DirNames,
+};
 use crate::{Store, StoreResult};
 
 /// One read-only view of session metadata and the sequence fields derived for its rows.
@@ -116,7 +118,8 @@ fn remember_filtered_listing(
   rows: Arc<Vec<Arc<SessionMetadata>>>,
 ) {
   let address = std::ptr::from_ref(store) as usize;
-  let mut memo = FILTERED_LISTING_MEMO.lock().expect("the filtered listing memo mutex is not poisoned");
+  let mut memo =
+    FILTERED_LISTING_MEMO.lock().expect("the filtered listing memo mutex is not poisoned");
   memo.retain(|entry| entry.store != address || entry.status != status || entry.starred != starred);
   memo.push(CachedFilteredListing { store: address, status, starred, sorted, derived, rows });
   if memo.len() > FILTERED_LISTING_MEMO_LIMIT {
@@ -131,8 +134,18 @@ impl Store {
   /// signature and a [`LISTINGS_SWEEP_INTERVAL`] clock. A metadata write through this store moves the revision, and a
   /// created or removed session directory moves the root's signature, so both walk again on the next call. The sweep
   /// bounds an out-of-band edit to the cache entry's expiry plus one interval.
-  pub fn load_session_metas(&self, status: Option<SessionStatus>) -> StoreResult<Vec<SessionMetadata>> {
-    Ok(self.load_session_metas_versioned(status)?.0.iter().map(|meta| meta.as_ref().clone()).collect())
+  pub fn load_session_metas(
+    &self,
+    status: Option<SessionStatus>,
+  ) -> StoreResult<Vec<SessionMetadata>> {
+    Ok(
+      self
+        .load_session_metas_versioned(status)?
+        .0
+        .iter()
+        .map(|meta| meta.as_ref().clone())
+        .collect(),
+    )
   }
 
   /// Read metadata rows with the identity of the memoized corpus that supplied them.
@@ -171,7 +184,8 @@ impl Store {
     // The signature is read before the walk, so a directory created during the walk moves it past the memo's.
     let root_signature = stat_signature(&root);
     if let Some(signature) = root_signature
-      && let Some(hit) = self.listings_memo.lock().expect("listings memo mutex is not poisoned").get(&status)
+      && let Some(hit) =
+        self.listings_memo.lock().expect("listings memo mutex is not poisoned").get(&status)
       && hit.revision == self.listings_revision.load(Ordering::Acquire)
       && hit.at.elapsed() < LISTINGS_SWEEP_INTERVAL
       && hit.root == signature
@@ -231,8 +245,13 @@ impl Store {
     let generation = self.next_listing_generation.fetch_add(1, Ordering::AcqRel);
     let rows: Arc<Vec<Arc<SessionMetadata>>> = Arc::new(rows);
     if let Some(root) = root_signature {
-      let listing = CachedListing { revision, generation, at: Instant::now(), root, rows: Arc::clone(&rows) };
-      self.listings_memo.lock().expect("listings memo mutex is not poisoned").insert(status, listing);
+      let listing =
+        CachedListing { revision, generation, at: Instant::now(), root, rows: Arc::clone(&rows) };
+      self
+        .listings_memo
+        .lock()
+        .expect("listings memo mutex is not poisoned")
+        .insert(status, listing);
     }
     Ok((rows, generation))
   }
@@ -242,9 +261,14 @@ impl Store {
   /// The key is the sessions root's `(mtime_ns, size)` and nothing else. A create or delete moves the signature, so
   /// an unchanged signature proves the name list unchanged and no time bound is needed. A hit costs one stat instead
   /// of a scandir plus one `file_type` per entry, which the production copy pays about 6,000 times per listing walk.
-  fn session_dir_names(&self, root: &Path, signature: Option<(i64, i64)>) -> StoreResult<Option<Arc<Vec<String>>>> {
+  fn session_dir_names(
+    &self,
+    root: &Path,
+    signature: Option<(i64, i64)>,
+  ) -> StoreResult<Option<Arc<Vec<String>>>> {
     if let Some(signature) = signature
-      && let Some(memo) = self.dir_names_memo.lock().expect("dir names memo mutex is not poisoned").as_ref()
+      && let Some(memo) =
+        self.dir_names_memo.lock().expect("dir names memo mutex is not poisoned").as_ref()
       && memo.signature == signature
     {
       return Ok(Some(Arc::clone(&memo.names)));
@@ -301,7 +325,10 @@ impl Store {
   /// A row refresh names the rows it merges, so it asks about those ids instead of building one id string per listed
   /// session. A controller that answers nothing for these ids returns no entry, which the refresh reads as a row with
   /// no controller fields.
-  pub fn sequence_listing_fields_for(&self, ids: &[String]) -> StoreResult<HashMap<String, Map<String, Value>>> {
+  pub fn sequence_listing_fields_for(
+    &self,
+    ids: &[String],
+  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
     self.sequence_listing.listing_fields(ids, UtcDateTime::now())
   }
 
@@ -321,7 +348,8 @@ impl Store {
     let sorted = self.sorted_corpus(status, snapshot);
     let derived = self.derived_archived_ids()?;
     let kept = scheduled.is_none() && status != Some(SessionStatus::Archived);
-    if kept && let Some(rows) = filtered_listing_memo_hit(self, status, starred, &sorted, &derived) {
+    if kept && let Some(rows) = filtered_listing_memo_hit(self, status, starred, &sorted, &derived)
+    {
       return Ok(rows.as_ref().clone());
     }
     let mut rows = self.apply_derived_archive_shared(sorted.as_slice(), &derived, status)?;
@@ -364,7 +392,8 @@ impl Store {
 
   /// Read rows of one stored status without projecting sequence fields.
   pub fn list_sessions_readonly(&self, status: SessionStatus) -> StoreResult<Vec<SessionMetadata>> {
-    let mut rows = self.apply_derived_archive(self.load_session_metas(Some(status))?, Some(status))?;
+    let mut rows =
+      self.apply_derived_archive(self.load_session_metas(Some(status))?, Some(status))?;
     rows.sort_by_key(|row| Reverse(row.updated_at));
     Ok(rows)
   }
@@ -398,11 +427,15 @@ impl Store {
   /// so a hit costs one stat and two `Arc` clones.
   pub fn subtree_roots_shared(&self) -> StoreResult<SharedSubtreeRoots> {
     let (rows, _) = self.load_session_metas_snapshot_versioned(None)?;
-    let mut cached = self.subtree_roots_cache.lock().expect("subtree roots cache mutex is not poisoned");
+    let mut cached =
+      self.subtree_roots_cache.lock().expect("subtree roots cache mutex is not poisoned");
     if let Some(snapshot) = cached.as_ref()
       && Arc::ptr_eq(&snapshot.metadata_snapshot, &rows)
     {
-      return Ok(SharedSubtreeRoots { sequence: Arc::clone(&snapshot.sequence), views: Arc::clone(&snapshot.views) });
+      return Ok(SharedSubtreeRoots {
+        sequence: Arc::clone(&snapshot.sequence),
+        views: Arc::clone(&snapshot.views),
+      });
     }
     let sequence = Arc::new(self.sequence_listing.sequence_subtree_roots(rows.as_slice())?);
     let views = Arc::new(self.sequence_listing.view_subtree_roots(rows.as_slice())?);
@@ -460,8 +493,10 @@ impl Store {
     cursor: Option<&ArchiveCursor>,
   ) -> StoreResult<ArchivedPage> {
     let limit = limit.clamp(1, 500);
-    let mut metas = self
-      .apply_derived_archive(self.load_session_metas(Some(SessionStatus::Archived))?, Some(SessionStatus::Archived))?;
+    let mut metas = self.apply_derived_archive(
+      self.load_session_metas(Some(SessionStatus::Archived))?,
+      Some(SessionStatus::Archived),
+    )?;
     let subtree: HashSet<String> = self.sequence_subtree_roots()?.keys().cloned().collect();
     metas.retain(|meta| !subtree.contains(&meta.id));
 
@@ -469,8 +504,10 @@ impl Store {
     for meta in &metas {
       *group_counts.entry(meta.group.clone().filter(|value| !value.is_empty())).or_default() += 1;
     }
-    let mut groups: Vec<(Option<String>, usize)> =
-      group_counts.iter().filter_map(|(name, count)| name.clone().map(|name| (Some(name), *count))).collect();
+    let mut groups: Vec<(Option<String>, usize)> = group_counts
+      .iter()
+      .filter_map(|(name, count)| name.clone().map(|name| (Some(name), *count)))
+      .collect();
     groups.sort_by(|left, right| left.0.cmp(&right.0));
     if let Some(count) = group_counts.get(&None) {
       groups.push((None, *count));
@@ -484,7 +521,9 @@ impl Store {
         Some(name) => meta.group.as_deref() == Some(name),
       })
       .collect();
-    rows.sort_by(|left, right| right.updated_at.cmp(&left.updated_at).then_with(|| right.id.cmp(&left.id)));
+    rows.sort_by(|left, right| {
+      right.updated_at.cmp(&left.updated_at).then_with(|| right.id.cmp(&left.id))
+    });
     if let Some(cursor) = cursor {
       rows.retain(|meta| {
         meta.updated_at < cursor.updated_at
@@ -504,7 +543,10 @@ impl Store {
   }
 
   /// Collect unarchived task ancestors needed to render an archived page as a tree.
-  pub async fn archived_context_rows(&self, rows: &[SessionMetadata]) -> StoreResult<Vec<SessionMetadata>> {
+  pub async fn archived_context_rows(
+    &self,
+    rows: &[SessionMetadata],
+  ) -> StoreResult<Vec<SessionMetadata>> {
     let present: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
     let derived: HashSet<String> = self.derived_archived_ids()?.iter().cloned().collect();
     let mut out = Vec::new();
@@ -538,9 +580,16 @@ impl Store {
       return Ok(snapshot.iter().map(Arc::clone).collect());
     }
     if status == Some(SessionStatus::Active) {
-      return Ok(snapshot.iter().filter(|meta| !derived.contains(meta.id.as_str())).map(Arc::clone).collect());
+      return Ok(
+        snapshot
+          .iter()
+          .filter(|meta| !derived.contains(meta.id.as_str()))
+          .map(Arc::clone)
+          .collect(),
+      );
     }
-    let mut rows = Vec::with_capacity(snapshot.len() + if status.is_none() { derived.len() } else { 0 });
+    let mut rows =
+      Vec::with_capacity(snapshot.len() + if status.is_none() { derived.len() } else { 0 });
     for meta in snapshot {
       if derived.contains(meta.id.as_str()) {
         let mut copy = meta.as_ref().clone();
@@ -595,7 +644,10 @@ impl Store {
 fn stat_signature(path: &Path) -> Option<(i64, i64)> {
   use std::os::unix::fs::MetadataExt;
   let metadata = fs::metadata(path).ok()?;
-  Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64, metadata.size() as i64))
+  Some((
+    timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64,
+    metadata.size() as i64,
+  ))
 }
 
 #[cfg(test)]
@@ -610,7 +662,11 @@ mod tests {
 
   struct Labels;
   impl crate::AccountLabelKeeper for Labels {
-    fn record_account_label(&self, meta: &mut SessionMetadata, label: Option<&str>) -> StoreResult<bool> {
+    fn record_account_label(
+      &self,
+      meta: &mut SessionMetadata,
+      label: Option<&str>,
+    ) -> StoreResult<bool> {
       let value = label.map_or(Value::Null, |label| Value::String(label.to_string()));
       if meta.extra("claude_account") == Some(&value) {
         return Ok(false);
@@ -626,7 +682,11 @@ mod tests {
 
   struct Anchors;
   impl crate::AnchorFieldReconciler for Anchors {
-    fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
+    fn reconcile(
+      &self,
+      disk: &SessionMetadata,
+      attempted: &mut SessionMetadata,
+    ) -> StoreResult<()> {
       attempted.cc_session_id.clone_from(&disk.cc_session_id);
       attempted.native_backend.clone_from(&disk.native_backend);
       Ok(())
@@ -645,10 +705,16 @@ mod tests {
     ) -> StoreResult<HashMap<String, serde_json::Map<String, Value>>> {
       Ok(HashMap::new())
     }
-    fn sequence_subtree_roots(&self, _: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+    fn sequence_subtree_roots(
+      &self,
+      _: &[Arc<SessionMetadata>],
+    ) -> StoreResult<HashMap<String, String>> {
       Ok(HashMap::new())
     }
-    fn view_subtree_roots(&self, _: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, HashMap<String, String>>> {
+    fn view_subtree_roots(
+      &self,
+      _: &[Arc<SessionMetadata>],
+    ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
       Ok(HashMap::new())
     }
   }
@@ -665,11 +731,17 @@ mod tests {
     ) -> StoreResult<HashMap<String, serde_json::Map<String, Value>>> {
       Ok(HashMap::new())
     }
-    fn sequence_subtree_roots(&self, _: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+    fn sequence_subtree_roots(
+      &self,
+      _: &[Arc<SessionMetadata>],
+    ) -> StoreResult<HashMap<String, String>> {
       self.0.fetch_add(1, Ordering::Relaxed);
       Ok(HashMap::new())
     }
-    fn view_subtree_roots(&self, _: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, HashMap<String, String>>> {
+    fn view_subtree_roots(
+      &self,
+      _: &[Arc<SessionMetadata>],
+    ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
       self.0.fetch_add(1, Ordering::Relaxed);
       Ok(HashMap::new())
     }
@@ -688,7 +760,9 @@ mod tests {
   }
 
   fn test_store(home: &std::path::Path) -> Store {
-    let cfg = charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default()).unwrap();
+    let cfg =
+      charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
+        .unwrap();
     Store::new(
       cfg,
       slots(),
@@ -705,7 +779,9 @@ mod tests {
   }
 
   fn counting_store(home: &std::path::Path) -> (Store, Arc<AtomicUsize>) {
-    let cfg = charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default()).unwrap();
+    let cfg =
+      charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
+        .unwrap();
     let builds = Arc::new(AtomicUsize::new(0));
     let store = Store::new(
       cfg,
@@ -723,7 +799,13 @@ mod tests {
     (store, builds)
   }
 
-  fn write_metadata(store: &Store, id: &str, status: SessionStatus, updated_at: &str, group: Option<&str>) {
+  fn write_metadata(
+    store: &Store,
+    id: &str,
+    status: SessionStatus,
+    updated_at: &str,
+    group: Option<&str>,
+  ) {
     let mut meta = SessionMetadata::new(id, id, TaskProfile::Manager);
     meta.status = status;
     meta.updated_at = UtcDateTime::parse(updated_at).unwrap();
@@ -742,16 +824,24 @@ mod tests {
     write_metadata(&store, "alpha", SessionStatus::Active, "2025-02-01T00:00:00Z", None);
     write_metadata(&store, "beta", SessionStatus::Active, "2025-02-02T00:00:00Z", None);
     let names = |store: &Store| {
-      let mut rows: Vec<(String, String)> =
-        store.load_session_metas(None).unwrap().into_iter().map(|meta| (meta.id, meta.name)).collect();
+      let mut rows: Vec<(String, String)> = store
+        .load_session_metas(None)
+        .unwrap()
+        .into_iter()
+        .map(|meta| (meta.id, meta.name))
+        .collect();
       rows.sort();
       rows
     };
-    assert_eq!(names(&store), [("alpha".to_string(), "alpha".to_string()), ("beta".to_string(), "beta".to_string())]);
+    assert_eq!(
+      names(&store),
+      [("alpha".to_string(), "alpha".to_string()), ("beta".to_string(), "beta".to_string())]
+    );
 
     // An out-of-band edit moves no key, so the memoized rows answer even after the entry's cache window.
     let edited = SessionMetadata::new("alpha", "alpha renamed", TaskProfile::Manager);
-    std::fs::write(store.metadata_path("alpha"), edited.to_json_string(&store.slots, true)).unwrap();
+    std::fs::write(store.metadata_path("alpha"), edited.to_json_string(&store.slots, true))
+      .unwrap();
     store.metadata_cache.lock().unwrap().get_mut("alpha").unwrap().at =
       Instant::now() - crate::store::METADATA_CACHE_TTL - Duration::from_secs(1);
     assert_eq!(names(&store)[0].1, "alpha");
@@ -792,7 +882,11 @@ mod tests {
     // A new session directory moves the root's signature, so the next walk rescans.
     write_metadata(&store, "beta", SessionStatus::Active, "2025-02-02T00:00:00Z", None);
     assert_eq!(store.load_session_metas(None).unwrap().len(), 2);
-    assert_eq!(store.directory_scans.load(Ordering::Relaxed), scans + 1, "a new directory moves the key");
+    assert_eq!(
+      store.directory_scans.load(Ordering::Relaxed),
+      scans + 1,
+      "a new directory moves the key"
+    );
   }
 
   /// A listing's newest-first order is kept while its corpus holds. A write that moves a row must reach the next
@@ -816,7 +910,11 @@ mod tests {
     let mut alpha = store.get_session("alpha").await.unwrap().unwrap();
     alpha.updated_at = UtcDateTime::parse("2025-02-03T00:00:00Z").unwrap();
     store.save_metadata_locked(&mut alpha, false).unwrap();
-    assert_eq!(ids(&store), ["alpha", "beta"], "a store write refreshes the corpus the order memo keys on");
+    assert_eq!(
+      ids(&store),
+      ["alpha", "beta"],
+      "a store write refreshes the corpus the order memo keys on"
+    );
   }
 
   /// A kept starred listing answers the store's current rows: a write that stars a session reaches the next
@@ -827,14 +925,23 @@ mod tests {
     let store = test_store(home.path());
     write_metadata(&store, "alpha", SessionStatus::Active, "2025-02-01T00:00:00Z", None);
     let starred_ids = |store: &Store| -> Vec<String> {
-      store.list_session_rows(None, Some(true), None).unwrap().iter().map(|row| row.id.clone()).collect()
+      store
+        .list_session_rows(None, Some(true), None)
+        .unwrap()
+        .iter()
+        .map(|row| row.id.clone())
+        .collect()
     };
     assert!(starred_ids(&store).is_empty());
 
     let mut alpha = store.get_session("alpha").await.unwrap().unwrap();
     alpha.starred = true;
     store.save_metadata_locked(&mut alpha, false).unwrap();
-    assert_eq!(starred_ids(&store), ["alpha"], "a store write refreshes the rows the starred filter names");
+    assert_eq!(
+      starred_ids(&store),
+      ["alpha"],
+      "a store write refreshes the rows the starred filter names"
+    );
   }
 
   /// A memo hit serves its memoized rows read-only, so a listing clones no metadata. The corpus must hand out
@@ -882,8 +989,12 @@ mod tests {
     store.subtree_roots_shared().unwrap();
     let (corpus, _) = store.load_session_metas_snapshot_versioned(None).unwrap();
     let cached = store.subtree_roots_cache.lock().unwrap();
-    let snapshot = cached.as_ref().expect("the first read caches the maps with the corpus they came from");
-    assert!(Arc::ptr_eq(&snapshot.metadata_snapshot, &corpus), "a rebuild keys on the memoized corpus, not a copy");
+    let snapshot =
+      cached.as_ref().expect("the first read caches the maps with the corpus they came from");
+    assert!(
+      Arc::ptr_eq(&snapshot.metadata_snapshot, &corpus),
+      "a rebuild keys on the memoized corpus, not a copy"
+    );
   }
 
   /// The listing skips the malformed file while a single-session read fails loudly with the file's path.
@@ -900,11 +1011,16 @@ mod tests {
     std::fs::create_dir_all(empty_path.parent().unwrap()).unwrap();
     std::fs::write(&empty_path, "   ").unwrap();
 
-    let mut ids: Vec<String> = store.load_session_metas(None).unwrap().into_iter().map(|meta| meta.id).collect();
+    let mut ids: Vec<String> =
+      store.load_session_metas(None).unwrap().into_iter().map(|meta| meta.id).collect();
     ids.sort();
     assert_eq!(ids.iter().map(String::as_str).collect::<Vec<_>>(), ["good-a", "good-b"]);
-    let archived: Vec<String> =
-      store.load_session_metas(Some(SessionStatus::Archived)).unwrap().into_iter().map(|meta| meta.id).collect();
+    let archived: Vec<String> = store
+      .load_session_metas(Some(SessionStatus::Archived))
+      .unwrap()
+      .into_iter()
+      .map(|meta| meta.id)
+      .collect();
     assert_eq!(archived.iter().map(String::as_str).collect::<Vec<_>>(), ["good-b"]);
 
     let error = store.get_session("corrupt").await.unwrap_err().to_string();
@@ -918,7 +1034,10 @@ mod tests {
       .map(|row| (row.session_id, row.value["name"].as_str().unwrap().to_string()))
       .collect();
     raw.sort();
-    assert_eq!(raw, [("good-a".to_string(), "good-a".to_string()), ("good-b".to_string(), "good-b".to_string())]);
+    assert_eq!(
+      raw,
+      [("good-a".to_string(), "good-a".to_string()), ("good-b".to_string(), "good-b".to_string())]
+    );
   }
 
   /// A single-session read of a profile-less metadata file fails loudly, naming the file and restore command.
@@ -928,7 +1047,11 @@ mod tests {
     let store = test_store(home.path());
     let path = store.metadata_path("missing-profile");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, r#"{"id": "missing-profile", "name": "old session", "schema_version": 1}"#).unwrap();
+    std::fs::write(
+      &path,
+      r#"{"id": "missing-profile", "name": "old session", "schema_version": 1}"#,
+    )
+    .unwrap();
     let error = store.get_session("missing-profile").await.unwrap_err().to_string();
     assert!(error.contains(path.to_str().unwrap()), "{error}");
     assert!(error.contains("the conversion script was deleted"), "{error}");
@@ -944,19 +1067,31 @@ mod tests {
     let ids: Vec<String> = (0..5)
       .map(|index| {
         let id = format!("s{index}");
-        write_metadata(&store, &id, SessionStatus::Archived, &format!("2026-08-01T12:{:02}:00Z", index), None);
+        write_metadata(
+          &store,
+          &id,
+          SessionStatus::Archived,
+          &format!("2026-08-01T12:{:02}:00Z", index),
+          None,
+        );
         id
       })
       .collect();
 
     let first = store.list_archived_page(None, 2, None).unwrap();
-    assert_eq!(first.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [&ids[4], &ids[3]]);
+    assert_eq!(
+      first.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+      [&ids[4], &ids[3]]
+    );
     assert!(first.has_more);
     assert_eq!(first.next_before.as_deref(), Some("2026-08-01T12:03:00+00:00"));
     assert_eq!(first.next_before_id.as_deref(), Some(ids[3].as_str()));
 
     let second = store.list_archived_page(None, 2, cursor_after(&first).as_ref()).unwrap();
-    assert_eq!(second.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [&ids[2], &ids[1]]);
+    assert_eq!(
+      second.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+      [&ids[2], &ids[1]]
+    );
     assert!(second.has_more);
 
     let third = store.list_archived_page(None, 2, cursor_after(&second).as_ref()).unwrap();
@@ -979,10 +1114,12 @@ mod tests {
       (Some("2026-08-01T12:00:00+8:00"), Some("x")),
       (Some("2026-08-01T12:00:00"), Some("x")),
     ] {
-      let error = ArchiveCursor::parse(before, before_id).expect_err("a bad archive cursor must refuse");
+      let error =
+        ArchiveCursor::parse(before, before_id).expect_err("a bad archive cursor must refuse");
       assert_eq!(error.status_code(), Some(400), "{error}");
     }
-    let half = ArchiveCursor::parse(Some("2026-08-01T12:00:00+00:00"), None).expect_err("half a cursor must refuse");
+    let half = ArchiveCursor::parse(Some("2026-08-01T12:00:00+00:00"), None)
+      .expect_err("half a cursor must refuse");
     assert!(half.to_string().contains("both or neither"), "{half}");
   }
 
@@ -994,16 +1131,33 @@ mod tests {
     write_metadata(&store, "live-a", SessionStatus::Active, "2025-02-04T00:00:00Z", None);
     write_metadata(&store, "live-b", SessionStatus::Active, "2025-02-05T00:00:00Z", Some("Alpha"));
     write_metadata(&store, "archived-a", SessionStatus::Archived, "2025-02-01T00:00:00Z", None);
-    write_metadata(&store, "archived-b", SessionStatus::Archived, "2025-02-02T00:00:00Z", Some("Beta"));
+    write_metadata(
+      &store,
+      "archived-b",
+      SessionStatus::Archived,
+      "2025-02-02T00:00:00Z",
+      Some("Beta"),
+    );
 
-    let mut active: Vec<String> =
-      store.load_session_metas(Some(SessionStatus::Active)).unwrap().into_iter().map(|meta| meta.id).collect();
+    let mut active: Vec<String> = store
+      .load_session_metas(Some(SessionStatus::Active))
+      .unwrap()
+      .into_iter()
+      .map(|meta| meta.id)
+      .collect();
     active.sort();
     assert_eq!(active.iter().map(String::as_str).collect::<Vec<_>>(), ["live-a", "live-b"]);
-    let mut archived: Vec<String> =
-      store.load_session_metas(Some(SessionStatus::Archived)).unwrap().into_iter().map(|meta| meta.id).collect();
+    let mut archived: Vec<String> = store
+      .load_session_metas(Some(SessionStatus::Archived))
+      .unwrap()
+      .into_iter()
+      .map(|meta| meta.id)
+      .collect();
     archived.sort();
-    assert_eq!(archived.iter().map(String::as_str).collect::<Vec<_>>(), ["archived-a", "archived-b"]);
+    assert_eq!(
+      archived.iter().map(String::as_str).collect::<Vec<_>>(),
+      ["archived-a", "archived-b"]
+    );
     assert_eq!(store.list_group_names().unwrap(), ["Alpha", "Beta"]);
   }
 
@@ -1014,7 +1168,10 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     write_metadata(&store, "non-empty", SessionStatus::Active, "2025-02-01T00:00:00Z", None);
-    store.append_chat_event("non-empty", json!({"type": "user", "content": "hello"})).await.unwrap();
+    store
+      .append_chat_event("non-empty", json!({"type": "user", "content": "hello"}))
+      .await
+      .unwrap();
     let session_dir = store.session_dir("non-empty");
     let events_path = store.chat_events_path("non-empty");
 
@@ -1022,9 +1179,16 @@ mod tests {
     assert_eq!(archived.status, SessionStatus::Archived);
     assert!(session_dir.exists());
     assert!(events_path.exists());
-    assert_eq!(store.get_session("non-empty").await.unwrap().unwrap().status, SessionStatus::Archived);
-    let archived_ids: Vec<String> =
-      store.load_session_metas(Some(SessionStatus::Archived)).unwrap().into_iter().map(|meta| meta.id).collect();
+    assert_eq!(
+      store.get_session("non-empty").await.unwrap().unwrap().status,
+      SessionStatus::Archived
+    );
+    let archived_ids: Vec<String> = store
+      .load_session_metas(Some(SessionStatus::Archived))
+      .unwrap()
+      .into_iter()
+      .map(|meta| meta.id)
+      .collect();
     assert_eq!(archived_ids, ["non-empty"]);
   }
 
@@ -1043,7 +1207,8 @@ mod tests {
 
     let loaded = store.get_session("pinned").await.unwrap().unwrap();
     assert_eq!(loaded.backend, "claude-fable-sub");
-    let listed: Vec<String> = store.load_session_metas(None).unwrap().into_iter().map(|meta| meta.id).collect();
+    let listed: Vec<String> =
+      store.load_session_metas(None).unwrap().into_iter().map(|meta| meta.id).collect();
     assert_eq!(listed, ["pinned"]);
     let events = store.load_chat_events_sync("pinned").unwrap();
     assert_eq!(events.len(), 1);

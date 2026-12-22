@@ -66,7 +66,9 @@ pub fn parse(spec: &str) -> Result<Option<Vec<TestCondition<'_>>>, String> {
       continue;
     }
     let refuse = |reason: &str| {
-      format!("## {TEST_CONDITIONS_HEADING} line {number} {reason}: {line}. Accepted forms: {ACCEPTED_FORMS}")
+      format!(
+        "## {TEST_CONDITIONS_HEADING} line {number} {reason}: {line}. Accepted forms: {ACCEPTED_FORMS}"
+      )
     };
     let Some(body) = line.strip_prefix("- ") else {
       return Err(refuse("is in none of the accepted forms"));
@@ -104,7 +106,9 @@ pub fn lists_conditions(spec: &str) -> Result<bool, String> {
 fn section_lines(spec: &str) -> Option<(usize, Vec<(usize, &str)>)> {
   let mut lines = spec.lines().enumerate();
   let (heading, _) = lines.by_ref().find(|(_, line)| {
-    line.strip_prefix("## ").is_some_and(|name| name.trim_end_matches([' ', '\t']) == TEST_CONDITIONS_HEADING)
+    line
+      .strip_prefix("## ")
+      .is_some_and(|name| name.trim_end_matches([' ', '\t']) == TEST_CONDITIONS_HEADING)
   })?;
   let body = lines
     .take_while(|(_, line)| !(line.starts_with("## ") && line.len() > 3))
@@ -117,7 +121,8 @@ fn section_lines(spec: &str) -> Option<(usize, Vec<(usize, &str)>)> {
 fn split_source(body: &str) -> Option<(&str, &str)> {
   body.match_indices(" | ").find_map(|(index, _)| {
     let source = &body[index + 3..];
-    let is_source = source == "own" || source.starts_with("requester: 「") || source.starts_with("current: ");
+    let is_source =
+      source == "own" || source.starts_with("requester: 「") || source.starts_with("current: ");
     is_source.then_some((&body[..index], source))
   })
 }
@@ -133,7 +138,9 @@ fn parse_source(source: &str) -> Result<Source<'_>, String> {
     return Err("names no source in an accepted form".to_string());
   };
   let Some((quote, session_id, kind)) = parse_requester_quote(tail) else {
-    return Err("requester source must read 「<verbatim words>」 (session <id>, <kind>)".to_string());
+    return Err(
+      "requester source must read 「<verbatim words>」 (session <id>, <kind>)".to_string(),
+    );
   };
   if quote.is_empty() {
     return Err("requester quote is empty".to_string());
@@ -152,7 +159,9 @@ fn parse_current(path: &str) -> Result<CurrentRef<'_>, String> {
     return Ok(CurrentRef::Absolute(path));
   }
   match path.split_once(':') {
-    Some((branch, path)) if !branch.is_empty() && !path.is_empty() => Ok(CurrentRef::Branch { branch, path }),
+    Some((branch, path)) if !branch.is_empty() && !path.is_empty() => {
+      Ok(CurrentRef::Branch { branch, path })
+    }
     _ => Err("current source must be an absolute path or <branch>:<path>".to_string()),
   }
 }
@@ -198,12 +207,20 @@ mod tests {
     assert_eq!(conditions.len(), 4);
     assert_eq!(
       conditions[0].source,
-      Source::Requester { quote: "扣 2 个基点", session_id: SESSION, kind: RequesterKind::User }
+      Source::Requester {
+        quote: "扣 2 个基点", session_id: SESSION, kind: RequesterKind::User
+      }
     );
     assert_eq!(conditions[1].source, Source::Current(CurrentRef::Absolute("/srv/code/rank.py")));
-    assert_eq!(conditions[2].source, Source::Current(CurrentRef::Branch { branch: "main", path: "src/universe.py" }));
+    assert_eq!(
+      conditions[2].source,
+      Source::Current(CurrentRef::Branch { branch: "main", path: "src/universe.py" })
+    );
     assert_eq!(conditions[3].source, Source::Own);
-    assert_eq!(conditions.iter().map(|condition| condition.line).collect::<Vec<_>>(), [7, 8, 9, 10]);
+    assert_eq!(
+      conditions.iter().map(|condition| condition.line).collect::<Vec<_>>(),
+      [7, 8, 9, 10]
+    );
   }
 
   #[test]
@@ -251,7 +268,8 @@ mod tests {
 
   #[test]
   fn an_unknown_requester_kind_is_refused() {
-    let error = parse(&spec(&format!("- fee | requester: 「扣费」 (session {SESSION}, friend)"))).unwrap_err();
+    let error = parse(&spec(&format!("- fee | requester: 「扣费」 (session {SESSION}, friend)")))
+      .unwrap_err();
     assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("requester kind"), "{error}");
   }

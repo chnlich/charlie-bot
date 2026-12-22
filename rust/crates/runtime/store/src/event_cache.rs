@@ -58,21 +58,26 @@ impl Store {
   pub(crate) fn evict_cached_events(&self, session_id: &str, cache: &mut Option<CachedChatEvents>) {
     lock(&self.event_cache_ledger, "event cache ledger mutex").forget(session_id);
     let released = cache.take();
-    let evicted = released.as_ref().and_then(|cached| match FileIdentity::read(&self.chat_events_path(session_id)) {
-      Ok(identity) => {
-        identity.map(|identity| (cached.generation, cached.events.len(), identity, Arc::clone(&cached.identity)))
-      }
-      Err(error) => {
-        // The next read of this node reads the file again and returns the error.
-        tracing::warn!(session_id = %session_id, error = %error, "node_state_seal_skipped");
-        None
+    let evicted = released.as_ref().and_then(|cached| {
+      match FileIdentity::read(&self.chat_events_path(session_id)) {
+        Ok(identity) => identity.map(|identity| {
+          (cached.generation, cached.events.len(), identity, Arc::clone(&cached.identity))
+        }),
+        Err(error) => {
+          // The next read of this node reads the file again and returns the error.
+          tracing::warn!(session_id = %session_id, error = %error, "node_state_seal_skipped");
+          None
+        }
       }
     });
     if let Some(cached) = &released {
       lock(&self.run_facts_memo, "run facts memo mutex").release_events(&cached.identity);
     }
     self.seal_node_state(session_id, evicted.clone());
-    self.seal_node_facts(session_id, evicted.map(|(generation, covered, identity, _)| (generation, covered, identity)));
+    self.seal_node_facts(
+      session_id,
+      evicted.map(|(generation, covered, identity, _)| (generation, covered, identity)),
+    );
   }
 
   /// Evict one session's cached list unless another thread holds its entry, which means the session is in use.

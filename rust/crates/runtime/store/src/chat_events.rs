@@ -140,7 +140,9 @@ pub fn read_lines(path: &Path, rule: LineRule) -> Result<LogLines, LogReadError>
         _ => strict_text(path, bytes)?,
       };
       let lines = split_whole(&text, rule);
-      Ok(Box::new(lines.into_iter().enumerate().map(|(index, text)| Ok(LogLine { number: index + 1, text }))))
+      Ok(Box::new(
+        lines.into_iter().enumerate().map(|(index, text)| Ok(LogLine { number: index + 1, text })),
+      ))
     }
   }
 }
@@ -182,7 +184,9 @@ fn split_whole(text: &str, rule: LineRule) -> Vec<String> {
       let normalized = universal_newlines(text);
       normalized.split_terminator('\n').map(str::to_string).collect()
     }
-    LineRule::PerLine => unreachable!("the per-line rule reads the file one line at a time, not as one text"),
+    LineRule::PerLine => {
+      unreachable!("the per-line rule reads the file one line at a time, not as one text")
+    }
   }
 }
 
@@ -229,7 +233,11 @@ pub fn archive_files(session_dir: &Path) -> io::Result<Vec<PathBuf>> {
 /// The chat event logs of a session in reading order: each archive in file-name order, then the live log when it is
 /// a file. A `data/archives` that is not a directory holds no archives. The live log still counts.
 pub fn session_log_paths(session_dir: &Path) -> io::Result<Vec<PathBuf>> {
-  let mut paths = if layout::archives_dir(session_dir).is_dir() { archive_files(session_dir)? } else { Vec::new() };
+  let mut paths = if layout::archives_dir(session_dir).is_dir() {
+    archive_files(session_dir)?
+  } else {
+    Vec::new()
+  };
   let live = layout::chat_events_path(session_dir);
   if live.is_file() {
     paths.push(live);
@@ -246,9 +254,14 @@ pub fn events_containing_text(
   texts: &[&str],
   mut before_line: impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<Value>> {
-  anyhow::ensure!(texts.iter().all(|text| !text.is_empty()), "an empty text would match every line of a log");
-  let finders: Vec<Finder<'static>> =
-    texts.iter().map(|text| Finder::new(ndjson::encode_string_body(text).as_bytes()).into_owned()).collect();
+  anyhow::ensure!(
+    texts.iter().all(|text| !text.is_empty()),
+    "an empty text would match every line of a log"
+  );
+  let finders: Vec<Finder<'static>> = texts
+    .iter()
+    .map(|text| Finder::new(ndjson::encode_string_body(text).as_bytes()).into_owned())
+    .collect();
   let mut events = Vec::new();
   for session_dir in session_dirs {
     for path in session_log_paths(session_dir)? {
@@ -273,7 +286,10 @@ pub fn append_event(path: &Path, event: &Value) -> StoreResult<usize> {
 /// The first value that `find` maps out of an event, walking the chat-events log at `path` in file order. The read
 /// stops at the line that matches. A missing file has no events, a blank or unparsable line is skipped, and a line
 /// that parses to something other than a JSON object fails the read.
-pub fn find_in_log<T>(path: &Path, find: impl FnMut(&Value) -> Option<T>) -> StoreResult<Option<T>> {
+pub fn find_in_log<T>(
+  path: &Path,
+  find: impl FnMut(&Value) -> Option<T>,
+) -> StoreResult<Option<T>> {
   let file = match File::open(path) {
     Ok(file) => file,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -290,9 +306,9 @@ fn find_in_lines<T>(
   let mut line = Vec::new();
   loop {
     line.clear();
-    let read = reader
-      .read_until(b'\n', &mut line)
-      .map_err(|error| StoreError::new(format!("reading chat events {}: {error}", path.display())))?;
+    let read = reader.read_until(b'\n', &mut line).map_err(|error| {
+      StoreError::new(format!("reading chat events {}: {error}", path.display()))
+    })?;
     if read == 0 {
       return Ok(None);
     }
@@ -307,7 +323,10 @@ fn find_in_lines<T>(
       }
     };
     if !event.is_object() {
-      return Err(StoreError::new(format!("{}: chat event line is not a JSON object", path.display())));
+      return Err(StoreError::new(format!(
+        "{}: chat event line is not a JSON object",
+        path.display()
+      )));
     }
     if let Some(found) = find(&event) {
       return Ok(Some(found));
@@ -325,8 +344,8 @@ mod tests {
   use crate::metadata::UtcDateTime;
 
   use super::{
-    LineRule, LogLine, LogReadError, decode_line, event_timestamp, events_containing_text, find_in_lines,
-    is_chat_events_archive,
+    LineRule, LogLine, LogReadError, decode_line, event_timestamp, events_containing_text,
+    find_in_lines, is_chat_events_archive,
   };
 
   /// A reader that counts the bytes it consumes, so the test can prove the walk stops at the matching line.
@@ -410,7 +429,10 @@ mod tests {
     let mut lines = super::read_lines(&path, LineRule::PerLine).unwrap();
     assert_eq!(lines.next().unwrap().unwrap().text, "{\"a\":1}");
     let error = lines.next().unwrap().unwrap_err();
-    assert!(matches!(error, LogReadError::Line { number: 2, .. }), "the second line fails: {error:?}");
+    assert!(
+      matches!(error, LogReadError::Line { number: 2, .. }),
+      "the second line fails: {error:?}"
+    );
   }
 
   #[test]
@@ -572,7 +594,11 @@ mod tests {
 "#
       .as_slice(),
     ] {
-      assert_eq!(decode_line(line).unwrap(), parse_line_compact(line).unwrap().to_value(), "{line:?}");
+      assert_eq!(
+        decode_line(line).unwrap(),
+        parse_line_compact(line).unwrap().to_value(),
+        "{line:?}"
+      );
     }
     // The difference of today.
     assert!(decode_line(b"{\"text\": \"ok\xff\"}").is_err());
@@ -589,8 +615,11 @@ mod tests {
     let session = tempfile::tempdir().unwrap();
     let archives = layout::archives_dir(session.path());
     std::fs::create_dir_all(&archives).unwrap();
-    std::fs::write(archives.join("chat_events.20261201.jsonl"), "{\"type\": \"user\", \"content\": \"早先读意图\"}\n")
-      .unwrap();
+    std::fs::write(
+      archives.join("chat_events.20261201.jsonl"),
+      "{\"type\": \"user\", \"content\": \"早先读意图\"}\n",
+    )
+    .unwrap();
     let live = layout::chat_events_path(session.path());
     std::fs::create_dir_all(live.parent().unwrap()).unwrap();
     std::fs::write(
@@ -613,7 +642,12 @@ mod tests {
     );
     assert_eq!(lines_read, 3, "each line is read once, archives and live log together");
     assert!(events_containing_text(&dirs, &["不存在"], || Ok(())).unwrap().is_empty());
-    assert!(events_containing_text(&dirs, &[""], || Ok(())).is_err(), "an empty text matches every line");
-    assert!(events_containing_text(&dirs, &["读意图"], || anyhow::bail!("past the deadline")).is_err());
+    assert!(
+      events_containing_text(&dirs, &[""], || Ok(())).is_err(),
+      "an empty text matches every line"
+    );
+    assert!(
+      events_containing_text(&dirs, &["读意图"], || anyhow::bail!("past the deadline")).is_err()
+    );
   }
 }

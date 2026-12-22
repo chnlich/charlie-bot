@@ -19,9 +19,10 @@ use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
 use charliebot_store::run_records::terminal_outcome;
 use charliebot_store::session_fork::{CloseReportRedelivery, ReplacedSourceArchive};
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, ControlGuard, CreateTask, EmptyRuntimeEventHooks, RetryRunFields,
-  RunBlocker, RunKind, RunOrder, RunOutcome, RunOutcomeKind, RunPage, RunRecord, SequenceArchiveHook,
-  SequenceBindingMover, SequenceListingFields, StopResult, Store, StoreError, StoreHookFuture, StoreHooks, TaskCaller,
+  AccountLabelKeeper, AnchorFieldReconciler, ControlGuard, CreateTask, EmptyRuntimeEventHooks,
+  RetryRunFields, RunBlocker, RunKind, RunOrder, RunOutcome, RunOutcomeKind, RunPage, RunRecord,
+  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, StopResult, Store, StoreError,
+  StoreHookFuture, StoreHooks, TaskCaller,
 };
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
@@ -49,7 +50,8 @@ const RUN_RETRY_OPS: &[&str] = &["retry", "retry_spec", "retry_manager_turn"];
 const RETRY_TASK_SPEC: &str = "synthetic retry task spec";
 const GOLDEN_STORE_FIXTURE: &str = include_str!("fixtures/store_ops_golden.json");
 const GOLDEN_MESSAGE_FIXTURE: &str = include_str!("fixtures/message_aggregator_golden.json");
-const GOLDEN_PLAIN_TOOL_ROWS_FIXTURE: &str = include_str!("fixtures/aggregator_plain_tool_rows_golden.json");
+const GOLDEN_PLAIN_TOOL_ROWS_FIXTURE: &str =
+  include_str!("fixtures/aggregator_plain_tool_rows_golden.json");
 const OPS: &[&str] = &[
   "persist_cc_session_id",
   "persist_native_backend",
@@ -127,7 +129,12 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
         }
         "persist_native_anchor_provenance" => {
           rust_store
-            .persist_native_anchor_provenance(SESSION_ID, "new-prompt-hash", "new-backend", Some("new-model"))
+            .persist_native_anchor_provenance(
+              SESSION_ID,
+              "new-prompt-hash",
+              "new-backend",
+              Some("new-model"),
+            )
             .await
             .unwrap();
         }
@@ -138,7 +145,9 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
             Some("new-account")
           );
         }
-        "update_thinking_state" => rust_store.update_thinking_state(SESSION_ID, fixed).await.unwrap(),
+        "update_thinking_state" => {
+          rust_store.update_thinking_state(SESSION_ID, fixed).await.unwrap()
+        }
         "mark_unread" => {
           assert!(rust_store.mark_unread(SESSION_ID).await.unwrap().unwrap().has_unread);
         }
@@ -191,7 +200,14 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
       );
     }
     if *operation != "delete_session_permanently" {
-      assert!(rust_store.read_metadata_fresh(SESSION_ID).unwrap().unwrap().extra("left_by_deleted_package").is_some());
+      assert!(
+        rust_store
+          .read_metadata_fresh(SESSION_ID)
+          .unwrap()
+          .unwrap()
+          .extra("left_by_deleted_package")
+          .is_some()
+      );
       if *operation == "event_append" {
         assert_eq!(
           fs::read(rust_store.chat_events_path(SESSION_ID)).unwrap(),
@@ -213,8 +229,10 @@ async fn keep_a_resource_class_key_from_an_older_session_file() {
   // fields. Rust reads it into the unknown keys and writes the same bytes back.
   let root = tempfile::tempdir().unwrap();
   run_golden_helper("prepare_old_resource_class", root.path(), &[]);
-  let python_bytes =
-    fs::read(root.path().join("python-home").join("sessions").join(SESSION_ID).join("metadata.json")).unwrap();
+  let python_bytes = fs::read(
+    root.path().join("python-home").join("sessions").join(SESSION_ID).join("metadata.json"),
+  )
+  .unwrap();
   let rust_store = make_store(&root.path().join("rust-home"));
   fs::create_dir_all(rust_store.session_dir(SESSION_ID)).unwrap();
   fs::write(rust_store.metadata_path(SESSION_ID), &python_bytes).unwrap();
@@ -232,8 +250,11 @@ async fn archive_updates_global_indexes_and_control_appends_require_the_store_gu
   let root = tempfile::tempdir().unwrap();
   let home = root.path().join("archive-home");
   let store = make_store(&home);
-  let metadata =
-    SessionMetadata::new(SESSION_ID, "synthetic session", charliebot_store::metadata::TaskProfile::Manager);
+  let metadata = SessionMetadata::new(
+    SESSION_ID,
+    "synthetic session",
+    charliebot_store::metadata::TaskProfile::Manager,
+  );
   let metadata_path = store.metadata_path(SESSION_ID);
   fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
   fs::write(&metadata_path, metadata.to_json_string(&slots(), true)).unwrap();
@@ -252,31 +273,58 @@ async fn archive_updates_global_indexes_and_control_appends_require_the_store_gu
   assert!(archive.ends_with("chat_events.2025-W06.jsonl"));
   assert_eq!(store.read_metadata_fresh(SESSION_ID).unwrap().unwrap().archive_offset, 1);
   let all = store.load_all_facts(SESSION_ID).unwrap();
-  assert_eq!(all.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(), ["old", "new"]);
-  let range: Vec<Value> =
-    store.load_chat_events_range(SESSION_ID, 0, 1).unwrap().0.iter().map(|event| event.to_value()).collect();
+  assert_eq!(
+    all.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(),
+    ["old", "new"]
+  );
+  let range: Vec<Value> = store
+    .load_chat_events_range(SESSION_ID, 0, 1)
+    .unwrap()
+    .0
+    .iter()
+    .map(|event| event.to_value())
+    .collect();
   assert_eq!(
     range,
     [json!({
       "type": "user", "id": "old", "timestamp": "2025-02-01T00:00:00Z"
     })]
   );
-  assert_eq!(store.load_chat_events_range(SESSION_ID, 1, 2).unwrap().0[0]["id"].as_str(), Some("new"));
-  assert_eq!(store.find_event_by_id(SESSION_ID, "old").unwrap().unwrap()["id"].as_str(), Some("old"));
+  assert_eq!(
+    store.load_chat_events_range(SESSION_ID, 1, 2).unwrap().0[0]["id"].as_str(),
+    Some("new")
+  );
+  assert_eq!(
+    store.find_event_by_id(SESSION_ID, "old").unwrap().unwrap()["id"].as_str(),
+    Some("old")
+  );
 
   let guard = store.control_lock().await;
-  let event = store.append_control_fact(&guard, SESSION_ID, json!({"type": "task_closed"})).await.unwrap();
+  let event =
+    store.append_control_fact(&guard, SESSION_ID, json!({"type": "task_closed"})).await.unwrap();
   assert!(event["id"].is_string());
   let mut values = Map::new();
   values.insert("slack_fixture_ts".to_string(), json!("locked-update"));
   store.update_slot_fields_locked(&guard, SESSION_ID, "slack", values).await.unwrap();
-  assert!(tokio::time::timeout(std::time::Duration::from_millis(10), store.control_lock()).await.is_err());
+  assert!(
+    tokio::time::timeout(std::time::Duration::from_millis(10), store.control_lock()).await.is_err()
+  );
   let other_store = make_store(&root.path().join("other-home"));
   let foreign_guard = other_store.control_lock().await;
-  assert!(store.append_control_fact(&foreign_guard, SESSION_ID, json!({"type": "task_closed"})).await.is_err());
+  assert!(
+    store
+      .append_control_fact(&foreign_guard, SESSION_ID, json!({"type": "task_closed"}))
+      .await
+      .is_err()
+  );
   let mut foreign_values = Map::new();
   foreign_values.insert("slack_fixture_ts".to_string(), json!("foreign-update"));
-  assert!(store.update_slot_fields_locked(&foreign_guard, SESSION_ID, "slack", foreign_values).await.is_err());
+  assert!(
+    store
+      .update_slot_fields_locked(&foreign_guard, SESSION_ID, "slack", foreign_values)
+      .await
+      .is_err()
+  );
 }
 
 fn live_log_path(home: &Path) -> PathBuf {
@@ -284,7 +332,12 @@ fn live_log_path(home: &Path) -> PathBuf {
 }
 
 fn archive_log_path(home: &Path) -> PathBuf {
-  home.join("sessions").join(SESSION_ID).join("data").join("archives").join("chat_events.2025-W06.jsonl")
+  home
+    .join("sessions")
+    .join(SESSION_ID)
+    .join("data")
+    .join("archives")
+    .join("chat_events.2025-W06.jsonl")
 }
 
 fn read_optional(path: &Path) -> Option<Vec<u8>> {
@@ -385,7 +438,8 @@ async fn archive_events_before_matches_archive_old_chat_events_sync() {
   let names: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
   run_golden_helper("archive_cases", root.path(), &names);
   let python: Value =
-    serde_json::from_str(&fs::read_to_string(root.path().join("archive-cases.json")).unwrap()).unwrap();
+    serde_json::from_str(&fs::read_to_string(root.path().join("archive-cases.json")).unwrap())
+      .unwrap();
 
   for (name, live) in cases {
     let python_home = root.path().join(name).join("python-home");
@@ -397,7 +451,8 @@ async fn archive_events_before_matches_archive_old_chat_events_sync() {
     let rust_failed = result.is_err();
     let rust_live = fs::read(live_log_path(&rust_home)).unwrap();
     let rust_archive = read_optional(&archive_log_path(&rust_home));
-    let rust_count = rust_archive.as_ref().map_or(0, |bytes| bytes.iter().filter(|byte| **byte == b'\n').count());
+    let rust_count =
+      rust_archive.as_ref().map_or(0, |bytes| bytes.iter().filter(|byte| **byte == b'\n').count());
     if let Some((archived, live_bytes, archive_bytes)) = index_preserving_outcome(name, live) {
       assert!(!rust_failed, "{name}: the index-preserving rewrite does not fail");
       assert_eq!(rust_count, archived, "{name}: archived count");
@@ -421,9 +476,16 @@ async fn archive_events_before_matches_archive_old_chat_events_sync() {
     if rust_failed {
       assert_eq!(rust_live, live, "{name}: a failed archive leaves the live log unchanged");
       assert!(rust_archive.is_none(), "{name}: a failed archive writes no archive file");
-      assert_eq!(fs::read(store.metadata_path(SESSION_ID)).unwrap(), metadata_before, "{name}: archive_offset");
+      assert_eq!(
+        fs::read(store.metadata_path(SESSION_ID)).unwrap(),
+        metadata_before,
+        "{name}: archive_offset"
+      );
     } else {
-      assert_eq!(store.read_metadata_fresh(SESSION_ID).unwrap().unwrap().archive_offset, rust_count as i64);
+      assert_eq!(
+        store.read_metadata_fresh(SESSION_ID).unwrap().unwrap().archive_offset,
+        rust_count as i64
+      );
     }
   }
 }
@@ -433,10 +495,30 @@ fn listing_filters_status_and_builds_stable_archived_pages() {
   let root = tempfile::tempdir().unwrap();
   let store = make_store(root.path());
   for (id, status, group, updated_at) in [
-    ("session-a", charliebot_store::metadata::SessionStatus::Archived, Some("Alpha"), "2025-02-01T00:00:00Z"),
-    ("session-b", charliebot_store::metadata::SessionStatus::Archived, None, "2025-02-02T00:00:00Z"),
-    ("session-c", charliebot_store::metadata::SessionStatus::Archived, Some("Beta"), "2025-02-03T00:00:00Z"),
-    ("session-d", charliebot_store::metadata::SessionStatus::Active, Some("Alpha"), "2025-02-04T00:00:00Z"),
+    (
+      "session-a",
+      charliebot_store::metadata::SessionStatus::Archived,
+      Some("Alpha"),
+      "2025-02-01T00:00:00Z",
+    ),
+    (
+      "session-b",
+      charliebot_store::metadata::SessionStatus::Archived,
+      None,
+      "2025-02-02T00:00:00Z",
+    ),
+    (
+      "session-c",
+      charliebot_store::metadata::SessionStatus::Archived,
+      Some("Beta"),
+      "2025-02-03T00:00:00Z",
+    ),
+    (
+      "session-d",
+      charliebot_store::metadata::SessionStatus::Active,
+      Some("Alpha"),
+      "2025-02-04T00:00:00Z",
+    ),
   ] {
     let mut meta = SessionMetadata::new(id, id, charliebot_store::metadata::TaskProfile::Manager);
     meta.status = status;
@@ -447,18 +529,31 @@ fn listing_filters_status_and_builds_stable_archived_pages() {
     fs::write(path, meta.to_json_string(&slots(), true)).unwrap();
   }
 
-  let listed = store.list_sessions(Some(charliebot_store::metadata::SessionStatus::Archived), None, None).unwrap();
+  let listed = store
+    .list_sessions(Some(charliebot_store::metadata::SessionStatus::Archived), None, None)
+    .unwrap();
   assert_eq!(listed.rows.len(), 3);
-  assert!(listed.rows.iter().all(|row| row.status == charliebot_store::metadata::SessionStatus::Archived));
+  assert!(
+    listed.rows.iter().all(|row| row.status == charliebot_store::metadata::SessionStatus::Archived)
+  );
   assert_eq!(store.list_sessions(None, None, Some(true)).unwrap().rows.len(), 0);
   assert_eq!(store.list_sessions(None, None, Some(false)).unwrap().rows.len(), 4);
   assert_eq!(store.list_group_names().unwrap(), ["Alpha", "Beta"]);
 
   let first = store.list_archived_page(None, 2, None).unwrap();
   assert!(first.has_more);
-  assert_eq!(first.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["session-c", "session-b"]);
-  assert_eq!(first.groups, [(Some("Alpha".to_string()), 1), (Some("Beta".to_string()), 1), (None, 1)]);
-  let cursor = charliebot_store::ArchiveCursor::parse(first.next_before.as_deref(), first.next_before_id.as_deref());
+  assert_eq!(
+    first.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+    ["session-c", "session-b"]
+  );
+  assert_eq!(
+    first.groups,
+    [(Some("Alpha".to_string()), 1), (Some("Beta".to_string()), 1), (None, 1)]
+  );
+  let cursor = charliebot_store::ArchiveCursor::parse(
+    first.next_before.as_deref(),
+    first.next_before_id.as_deref(),
+  );
   let next = store.list_archived_page(None, 2, cursor.unwrap().as_ref()).unwrap();
   assert_eq!(next.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["session-a"]);
   assert!(!next.has_more);
@@ -481,20 +576,28 @@ async fn run_operations_share_record_and_fact_bytes() {
     let python_store = make_store(&python_home);
     let run_id = match operation {
       "register" => "run-register".to_string(),
-      _ if is_retry => charliebot_store::control_events::stable_run_id(RUN_SESSION_ID, "retry-request"),
+      _ if is_retry => {
+        charliebot_store::control_events::stable_run_id(RUN_SESSION_ID, "retry-request")
+      }
       _ => "run-a".to_string(),
     };
-    let python_run = python_store.read_run_sync(RUN_SESSION_ID, &run_id).unwrap().unwrap_or_else(|| {
-      panic!(
-        "recorded Python run {run_id} is absent at {}; files: {:?}",
-        operation_root.display(),
-        fs::read_dir(operation_root.join("python-result/sessions").join(RUN_SESSION_ID).join("data/runs"))
+    let python_run =
+      python_store.read_run_sync(RUN_SESSION_ID, &run_id).unwrap().unwrap_or_else(|| {
+        panic!(
+          "recorded Python run {run_id} is absent at {}; files: {:?}",
+          operation_root.display(),
+          fs::read_dir(
+            operation_root.join("python-result/sessions").join(RUN_SESSION_ID).join("data/runs")
+          )
           .unwrap()
           .map(|entry| entry.unwrap().file_name())
           .collect::<Vec<_>>()
-      )
-    });
-    assert_eq!(python_store.list_run_records_sync(RUN_SESSION_ID).unwrap().len(), if is_retry { 2 } else { 1 });
+        )
+      });
+    assert_eq!(
+      python_store.list_run_records_sync(RUN_SESSION_ID).unwrap().len(),
+      if is_retry { 2 } else { 1 }
+    );
 
     let shared_home = operation_root.join("shared-home");
     if shared_home.exists() {
@@ -543,14 +646,28 @@ async fn run_operations_share_record_and_fact_bytes() {
         let fields = retry_fields(&previous, input_event_ids);
         let guard = store.control_lock().await;
         let retried = store
-          .create_retry_run_locked(&guard, RUN_SESSION_ID, "retry-request", &previous.id, task_spec, fields.clone())
+          .create_retry_run_locked(
+            &guard,
+            RUN_SESSION_ID,
+            "retry-request",
+            &previous.id,
+            task_spec,
+            fields.clone(),
+          )
           .await
           .unwrap();
         assert_eq!(retried.id, run_id);
         assert_eq!(retried.retry_of_run_id.as_deref(), Some("run-previous"));
         assert_eq!(
           store
-            .create_retry_run_locked(&guard, RUN_SESSION_ID, "retry-request", &previous.id, task_spec, fields)
+            .create_retry_run_locked(
+              &guard,
+              RUN_SESSION_ID,
+              "retry-request",
+              &previous.id,
+              task_spec,
+              fields
+            )
             .await
             .unwrap(),
           retried
@@ -590,7 +707,9 @@ async fn run_operations_share_record_and_fact_bytes() {
 
     assert_eq!(
       store.records_generation(),
-      if is_retry || matches!(operation, "register" | "launch" | "observation" | "finish" | "repeat_finish") {
+      if is_retry
+        || matches!(operation, "register" | "launch" | "observation" | "finish" | "repeat_finish")
+      {
         1
       } else {
         0
@@ -634,7 +753,10 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
     assert_eq!(task_root.profile, charliebot_store::metadata::TaskProfile::Manager);
     assert_eq!(store.child_ids(&task_root.id).unwrap().len(), 3);
     assert_eq!(store.task_state("synthetic-task-worker").unwrap(), "open");
-    assert_eq!(store.last_ended_run_id("synthetic-task-worker").unwrap().as_deref(), Some("synthetic-failed-run"));
+    assert_eq!(
+      store.last_ended_run_id("synthetic-task-worker").unwrap().as_deref(),
+      Some("synthetic-failed-run")
+    );
   }
 
   let reverse_home = root.path().join("rust-created-home");
@@ -683,7 +805,8 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
     group: None,
     session_id: None,
   };
-  let child = rust_seed.create_task(child_request.clone(), TaskCaller::System, Map::new()).await.unwrap();
+  let child =
+    rust_seed.create_task(child_request.clone(), TaskCaller::System, Map::new()).await.unwrap();
   let child_event_count = rust_seed.load_chat_events_sync(&child.id).unwrap().len();
   let replay = rust_seed
     .create_task(
@@ -707,7 +830,10 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
   let guard = rust_seed.control_lock().await;
   let mut slot_values = Map::new();
   slot_values.insert("slack_fixture_ts".to_string(), json!("updated-fixture"));
-  rust_seed.update_task_slot_fields_locked(&guard, "synthetic-task-worker", "slack", slot_values).await.unwrap();
+  rust_seed
+    .update_task_slot_fields_locked(&guard, "synthetic-task-worker", "slack", slot_values)
+    .await
+    .unwrap();
   drop(guard);
   assert!(
     rust_completion
@@ -723,7 +849,10 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
   );
   let guard = rust_seed.control_lock().await;
   assert!(
-    rust_seed.rebind_elone_bindings_locked(&guard, "synthetic-elone-source", "synthetic-elone-new").await.unwrap()
+    rust_seed
+      .rebind_elone_bindings_locked(&guard, "synthetic-elone-source", "synthetic-elone-new")
+      .await
+      .unwrap()
   );
   drop(guard);
 
@@ -750,7 +879,11 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
   rust_seed.invalidate_tree_index();
   assert_eq!(rust_seed.task_state("synthetic-task-worker").unwrap(), "archived");
   assert_eq!(
-    rust_seed.read_metadata_fresh("synthetic-task-worker").unwrap().unwrap().extra("slack_fixture_ts"),
+    rust_seed
+      .read_metadata_fresh("synthetic-task-worker")
+      .unwrap()
+      .unwrap()
+      .extra("slack_fixture_ts"),
     Some(&json!("updated-fixture"))
   );
 }
@@ -819,9 +952,13 @@ async fn archive_a_subtree_into_the_same_fact_bytes() {
     )
     .await
     .unwrap();
-  assert_eq!(archived, ["synthetic-archive-root", "synthetic-archive-mid", "synthetic-archive-leaf"]);
+  assert_eq!(
+    archived,
+    ["synthetic-archive-root", "synthetic-archive-mid", "synthetic-archive-leaf"]
+  );
   let leaf_facts =
-    fs::read_to_string(rust_home.join("sessions/synthetic-archive-leaf/data/chat_events.jsonl")).unwrap();
+    fs::read_to_string(rust_home.join("sessions/synthetic-archive-leaf/data/chat_events.jsonl"))
+      .unwrap();
   assert!(leaf_facts.contains("\"archived_with\": \"synthetic-archive-root\""));
   assert_eq!(
     normalized_files(&python_home),
@@ -937,7 +1074,8 @@ async fn fork_and_elone_write_the_same_session_files_at_every_index() {
   let base_sessions = session_names(&base);
   run_golden_helper("fork_cases", root.path(), &[]);
   let python_outcomes: BTreeMap<String, Value> =
-    serde_json::from_str(&fs::read_to_string(root.path().join("fork-outcomes.json")).unwrap()).unwrap();
+    serde_json::from_str(&fs::read_to_string(root.path().join("fork-outcomes.json")).unwrap())
+      .unwrap();
 
   for (name, operation, event_index) in FORK_CASES {
     let python_home = root.path().join(format!("python-{name}"));
@@ -948,17 +1086,32 @@ async fn fork_and_elone_write_the_same_session_files_at_every_index() {
       store.fork_session(FORK_ROOT_ID, event_index, Some("synthetic")).await.map(|_| ())
     } else {
       let index = event_index.expect("an elone case names an index");
-      store.elone_session(FORK_ROOT_ID, index, Some("synthetic"), &NoRedelivery, &NoRedelivery).await.map(|_| ())
+      store
+        .elone_session(FORK_ROOT_ID, index, Some("synthetic"), &NoRedelivery, &NoRedelivery)
+        .await
+        .map(|_| ())
     };
     let rust_refused = match rust {
       Ok(()) => false,
       Err(StoreError::Invalid(_)) => true,
       Err(error) => panic!("{name}: unexpected store error {error:?}"),
     };
-    assert_eq!(python_outcomes[name]["outcome"] == "refused", rust_refused, "{name}: refusal differs");
+    assert_eq!(
+      python_outcomes[name]["outcome"] == "refused",
+      rust_refused,
+      "{name}: refusal differs"
+    );
     let created = usize::from(!rust_refused);
-    assert_eq!(fresh_sessions(&python_home, &base_sessions).len(), created, "{name}: python session dirs");
-    assert_eq!(fresh_sessions(&rust_home, &base_sessions).len(), created, "{name}: rust session dirs");
+    assert_eq!(
+      fresh_sessions(&python_home, &base_sessions).len(),
+      created,
+      "{name}: python session dirs"
+    );
+    assert_eq!(
+      fresh_sessions(&rust_home, &base_sessions).len(),
+      created,
+      "{name}: rust session dirs"
+    );
     let expected_checkpoints = if operation == "elone" && !rust_refused {
       &["sessions/synthetic-fork-root/data/fact_checkpoint.v7.json"][..]
     } else {
@@ -983,11 +1136,15 @@ fn force_push_grant_is_written_only_when_set_and_changes_the_spec_hash() {
   assert_eq!(before.force_push_branch, None);
   assert!(serde_json::to_value(&before).unwrap().get("force_push_branch").is_none());
 
-  let granted = TaskSpec { force_push_branch: Some("sync/example-main".to_string()), ..before.clone() };
+  let granted =
+    TaskSpec { force_push_branch: Some("sync/example-main".to_string()), ..before.clone() };
   let granted_json = serde_json::to_value(&granted).unwrap();
   assert_eq!(granted_json["force_push_branch"], "sync/example-main");
   assert_eq!(serde_json::from_value::<TaskSpec>(granted_json).unwrap(), granted);
-  assert_ne!(charliebot_store::task_spec_hash(&before).unwrap(), charliebot_store::task_spec_hash(&granted).unwrap());
+  assert_ne!(
+    charliebot_store::task_spec_hash(&before).unwrap(),
+    charliebot_store::task_spec_hash(&granted).unwrap()
+  );
 }
 
 #[tokio::test]
@@ -1071,11 +1228,18 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
     claimed_at: None,
     held_since: None,
   };
-  store.register_run_locked(&guard, &child.id, record, Some(&serde_json::to_string(&spec).unwrap())).await.unwrap();
+  store
+    .register_run_locked(&guard, &child.id, record, Some(&serde_json::to_string(&spec).unwrap()))
+    .await
+    .unwrap();
   drop(guard);
 
-  let run_dir = shared_home.join("sessions").join(&child.id).join("data/runs/synthetic-delegate-run");
-  assert_eq!(fs::read_to_string(run_dir.join("task_spec.md")).unwrap(), serde_json::to_string(&spec).unwrap());
+  let run_dir =
+    shared_home.join("sessions").join(&child.id).join("data/runs/synthetic-delegate-run");
+  assert_eq!(
+    fs::read_to_string(run_dir.join("task_spec.md")).unwrap(),
+    serde_json::to_string(&spec).unwrap()
+  );
   let created = store
     .load_chat_events_sync(&child.id)
     .unwrap()
@@ -1094,11 +1258,19 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
     for (path, python_bytes) in &python_files {
       if rust_files.get(path) != Some(python_bytes) {
         let rust_bytes = rust_files.get(path).map(Vec::as_slice).unwrap_or_default();
-        let index = python_bytes.iter().zip(rust_bytes).position(|(python, rust)| python != rust).unwrap_or(0);
+        let index = python_bytes
+          .iter()
+          .zip(rust_bytes)
+          .position(|(python, rust)| python != rust)
+          .unwrap_or(0);
         eprintln!(
           "first differing file {path:?}, offset {index}: python {:?}; rust {:?}",
-          String::from_utf8_lossy(&python_bytes[index.saturating_sub(80)..(index + 160).min(python_bytes.len())]),
-          String::from_utf8_lossy(&rust_bytes[index.saturating_sub(80)..(index + 160).min(rust_bytes.len())]),
+          String::from_utf8_lossy(
+            &python_bytes[index.saturating_sub(80)..(index + 160).min(python_bytes.len())]
+          ),
+          String::from_utf8_lossy(
+            &rust_bytes[index.saturating_sub(80)..(index + 160).min(rust_bytes.len())]
+          ),
         );
       }
     }
@@ -1111,9 +1283,14 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
 async fn task_gate_matches_recorded_cases_and_the_parity_fixture_tree() {
   let root = tempfile::tempdir().unwrap();
   let cases = materialize_gate_cases();
-  fs::write(root.path().join("gate-cases.json"), serde_json::to_vec(&json!({"cases": cases})).unwrap()).unwrap();
+  fs::write(
+    root.path().join("gate-cases.json"),
+    serde_json::to_vec(&json!({"cases": cases})).unwrap(),
+  )
+  .unwrap();
   run_golden_helper("gate_parity", root.path(), &[]);
-  let expected: Value = serde_json::from_slice(&fs::read(root.path().join("gate-results.json")).unwrap()).unwrap();
+  let expected: Value =
+    serde_json::from_slice(&fs::read(root.path().join("gate-results.json")).unwrap()).unwrap();
   let store = make_store(&root.path().join("gate-cases-home"));
   for case in &cases {
     let name = case["name"].as_str().unwrap();
@@ -1190,9 +1367,14 @@ async fn task_gate_matches_recorded_cases_and_the_parity_fixture_tree() {
   copy_tree(&fixture_home.join("sessions"), &rust_fixture_home.join("sessions"));
   let fixture_store = make_store(&rust_fixture_home);
   let fixture_sessions: Vec<String> =
-    fs::read_to_string(root.path().join("parity-fixture-sessions.txt")).unwrap().lines().map(str::to_string).collect();
+    fs::read_to_string(root.path().join("parity-fixture-sessions.txt"))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect();
   let fixture_expected: Value =
-    serde_json::from_slice(&fs::read(root.path().join("parity-gate-results.json")).unwrap()).unwrap();
+    serde_json::from_slice(&fs::read(root.path().join("parity-gate-results.json")).unwrap())
+      .unwrap();
   assert!(!fixture_sessions.is_empty());
   for session_id in fixture_sessions {
     let actual = match fixture_store.check_task_authorization(&session_id) {
@@ -1213,13 +1395,19 @@ async fn stop_checks_process_identity_and_reconciles_after_the_fact_is_durable()
   let pid = mismatched.pid;
   let actual_start = mismatched.pid_start.clone();
   register_process_run(&store, "run-mismatch", pid, "forged-start").await;
-  let stop_error = store.request_stop(RUN_SESSION_ID, "run-mismatch", "mismatch-stop").await.unwrap_err();
+  let stop_error =
+    store.request_stop(RUN_SESSION_ID, "run-mismatch", "mismatch-stop").await.unwrap_err();
   let remained_alive = mismatched.try_wait().is_none();
   assert!(stop_error.to_string().contains("identity mismatch"));
   assert!(remained_alive);
-  assert!(store.load_all_facts(RUN_SESSION_ID).unwrap().iter().any(|event| event["type"].as_str()
-    == Some("run_stop_requested")
-    && event["run_id"].as_str() == Some("run-mismatch")));
+  assert!(
+    store
+      .load_all_facts(RUN_SESSION_ID)
+      .unwrap()
+      .iter()
+      .any(|event| event["type"].as_str() == Some("run_stop_requested")
+        && event["run_id"].as_str() == Some("run-mismatch"))
+  );
   assert_ne!(actual_start, "forged-start");
 
   let mut reconciled = isolated_sleep(root.path(), "30");
@@ -1232,7 +1420,10 @@ async fn stop_checks_process_identity_and_reconciles_after_the_fact_is_durable()
     RUN_SESSION_ID,
     Some("reconcile-stop-event"),
     Some(UtcDateTime::now()),
-    [("request_id".to_string(), json!("reconcile-stop")), ("run_id".to_string(), json!("run-reconcile"))],
+    [
+      ("request_id".to_string(), json!("reconcile-stop")),
+      ("run_id".to_string(), json!("run-reconcile")),
+    ],
   );
   let guard = store.control_lock().await;
   store.append_control_fact(&guard, RUN_SESSION_ID, event).await.unwrap();
@@ -1254,19 +1445,30 @@ async fn stop_request_overrides_a_later_successful_finish() {
   let root = tempfile::tempdir().unwrap();
   let store = make_store(root.path());
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-stop-finish", RunKind::Work), None).await.unwrap();
+  store
+    .register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-stop-finish", RunKind::Work), None)
+    .await
+    .unwrap();
   drop(guard);
 
   store.request_stop(RUN_SESSION_ID, "run-stop-finish", "cancel:request").await.unwrap();
   let guard = store.control_lock().await;
   store
-    .record_finish_locked(&guard, RUN_SESSION_ID, "run-stop-finish", RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(
+      &guard,
+      RUN_SESSION_ID,
+      "run-stop-finish",
+      RunOutcome::new(RunOutcomeKind::Success),
+    )
     .await
     .unwrap();
   drop(guard);
 
   let events = store.load_all_facts(RUN_SESSION_ID).unwrap();
-  assert_eq!(terminal_outcome(&events, "run-stop-finish").unwrap(), Some(RunOutcomeKind::Interrupted));
+  assert_eq!(
+    terminal_outcome(&events, "run-stop-finish").unwrap(),
+    Some(RunOutcomeKind::Interrupted)
+  );
 }
 
 // A later finish fills only an empty ended_at, so the stopper's interrupted record without an exit code stays.
@@ -1275,29 +1477,46 @@ async fn stopped_run_keeps_its_null_exit_code_after_a_late_process_finish() {
   let root = tempfile::tempdir().unwrap();
   let store = make_store(root.path());
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-late-exit", RunKind::Work), None).await.unwrap();
+  store
+    .register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-late-exit", RunKind::Work), None)
+    .await
+    .unwrap();
   let stop_event = charliebot_store::control_events::build_control_event(
     "run_stop_requested",
     charliebot_store::control_events::ACTOR_SYSTEM,
     RUN_SESSION_ID,
     Some("run-late-exit-stop-event"),
     Some(UtcDateTime::now()),
-    [("request_id".to_string(), json!("cancel:late-exit")), ("run_id".to_string(), json!("run-late-exit"))],
+    [
+      ("request_id".to_string(), json!("cancel:late-exit")),
+      ("run_id".to_string(), json!("run-late-exit")),
+    ],
   );
   store.append_control_fact(&guard, RUN_SESSION_ID, stop_event).await.unwrap();
   store
-    .record_finish_locked(&guard, RUN_SESSION_ID, "run-late-exit", RunOutcome::new(RunOutcomeKind::Interrupted))
+    .record_finish_locked(
+      &guard,
+      RUN_SESSION_ID,
+      "run-late-exit",
+      RunOutcome::new(RunOutcomeKind::Interrupted),
+    )
     .await
     .unwrap();
   let mut process_finish = RunOutcome::new(RunOutcomeKind::Failed);
   process_finish.exit_code = Some(-15);
-  store.record_finish_locked(&guard, RUN_SESSION_ID, "run-late-exit", process_finish).await.unwrap();
+  store
+    .record_finish_locked(&guard, RUN_SESSION_ID, "run-late-exit", process_finish)
+    .await
+    .unwrap();
   drop(guard);
 
   let run = store.read_run_sync(RUN_SESSION_ID, "run-late-exit").unwrap().unwrap();
   let events = store.load_all_facts(RUN_SESSION_ID).unwrap();
   assert_eq!(run.exit_code, None);
-  assert_eq!(terminal_outcome(&events, "run-late-exit").unwrap(), Some(RunOutcomeKind::Interrupted));
+  assert_eq!(
+    terminal_outcome(&events, "run-late-exit").unwrap(),
+    Some(RunOutcomeKind::Interrupted)
+  );
 }
 
 #[tokio::test]
@@ -1310,12 +1529,18 @@ async fn stop_escalates_to_sigkill_when_the_process_ignores_sigterm() {
   let pid_start = process.pid_start.clone();
   let guard = store.control_lock().await;
   store
-    .register_run_locked(&guard, RUN_SESSION_ID, launched_process_run("run-ignore-term", pid, &pid_start), None)
+    .register_run_locked(
+      &guard,
+      RUN_SESSION_ID,
+      launched_process_run("run-ignore-term", pid, &pid_start),
+      None,
+    )
     .await
     .unwrap();
   drop(guard);
 
-  let result = store.request_stop(RUN_SESSION_ID, "run-ignore-term", "stop-escalate").await.unwrap();
+  let result =
+    store.request_stop(RUN_SESSION_ID, "run-ignore-term", "stop-escalate").await.unwrap();
   assert_eq!(result.outcome, Some(RunOutcomeKind::Interrupted));
   assert!(process.try_wait().is_some());
 }
@@ -1332,7 +1557,12 @@ async fn stop_refuses_a_process_that_is_not_its_own_group_leader() {
   assert_ne!(process_group_id, pid as i32);
   let guard = store.control_lock().await;
   store
-    .register_run_locked(&guard, RUN_SESSION_ID, launched_process_run("run-wrong-group", pid, &pid_start), None)
+    .register_run_locked(
+      &guard,
+      RUN_SESSION_ID,
+      launched_process_run("run-wrong-group", pid, &pid_start),
+      None,
+    )
     .await
     .unwrap();
   drop(guard);
@@ -1353,12 +1583,18 @@ async fn a_user_stop_leaves_a_process_of_another_home_running() {
   let pid_start = process.pid_start.clone();
   let guard = store.control_lock().await;
   store
-    .register_run_locked(&guard, RUN_SESSION_ID, launched_process_run("run-other-home", pid, &pid_start), None)
+    .register_run_locked(
+      &guard,
+      RUN_SESSION_ID,
+      launched_process_run("run-other-home", pid, &pid_start),
+      None,
+    )
     .await
     .unwrap();
   drop(guard);
 
-  let result = store.request_stop(RUN_SESSION_ID, "run-other-home", "stop-other-home").await.unwrap();
+  let result =
+    store.request_stop(RUN_SESSION_ID, "run-other-home", "stop-other-home").await.unwrap();
   assert_eq!(result.outcome, None);
   assert!(process.try_wait().is_none(), "a process of another home must stay running");
   let events = store.load_all_facts(RUN_SESSION_ID).unwrap();
@@ -1376,12 +1612,20 @@ async fn a_user_stop_does_not_escalate_to_sigkill_on_a_process_of_another_home()
   let pid_start = process.pid_start.clone();
   let guard = store.control_lock().await;
   store
-    .register_run_locked(&guard, RUN_SESSION_ID, launched_process_run("run-other-home-term", pid, &pid_start), None)
+    .register_run_locked(
+      &guard,
+      RUN_SESSION_ID,
+      launched_process_run("run-other-home-term", pid, &pid_start),
+      None,
+    )
     .await
     .unwrap();
   drop(guard);
 
-  let result = store.request_stop(RUN_SESSION_ID, "run-other-home-term", "stop-other-home-term").await.unwrap();
+  let result = store
+    .request_stop(RUN_SESSION_ID, "run-other-home-term", "stop-other-home-term")
+    .await
+    .unwrap();
   assert_eq!(result.outcome, None);
   assert!(process.try_wait().is_none(), "a process of another home must stay running");
   let events = store.load_all_facts(RUN_SESSION_ID).unwrap();
@@ -1401,12 +1645,18 @@ async fn a_user_stop_ends_a_run_whose_environment_names_its_home_through_a_symli
   let pid_start = process.pid_start.clone();
   let guard = store.control_lock().await;
   store
-    .register_run_locked(&guard, RUN_SESSION_ID, launched_process_run("run-symlink-home", pid, &pid_start), None)
+    .register_run_locked(
+      &guard,
+      RUN_SESSION_ID,
+      launched_process_run("run-symlink-home", pid, &pid_start),
+      None,
+    )
     .await
     .unwrap();
   drop(guard);
 
-  let result = store.request_stop(RUN_SESSION_ID, "run-symlink-home", "stop-symlink-home").await.unwrap();
+  let result =
+    store.request_stop(RUN_SESSION_ID, "run-symlink-home", "stop-symlink-home").await.unwrap();
   assert_eq!(result.outcome, Some(RunOutcomeKind::Interrupted));
   assert!(process.try_wait().is_some());
 }
@@ -1417,27 +1667,47 @@ async fn launch_refuses_a_durable_stop_and_preserves_the_first_start_time() {
   let root = tempfile::tempdir().unwrap();
   let store = make_store(root.path());
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-launch", RunKind::Work), None).await.unwrap();
+  store
+    .register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-launch", RunKind::Work), None)
+    .await
+    .unwrap();
   drop(guard);
 
-  let first = store.record_launch(RUN_SESSION_ID, "run-launch", 111111, "first-start").await.unwrap();
-  let replacement = store.record_launch(RUN_SESSION_ID, "run-launch", 222222, "second-start").await.unwrap();
+  let first =
+    store.record_launch(RUN_SESSION_ID, "run-launch", 111111, "first-start").await.unwrap();
+  let replacement =
+    store.record_launch(RUN_SESSION_ID, "run-launch", 222222, "second-start").await.unwrap();
   assert_eq!(replacement.started_at, first.started_at);
-  assert_eq!((replacement.pid, replacement.pid_start.as_deref()), (Some(222222), Some("second-start")));
+  assert_eq!(
+    (replacement.pid, replacement.pid_start.as_deref()),
+    (Some(222222), Some("second-start"))
+  );
 
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-queued-stop", RunKind::Work), None).await.unwrap();
+  store
+    .register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-queued-stop", RunKind::Work), None)
+    .await
+    .unwrap();
   drop(guard);
   store.request_stop(RUN_SESSION_ID, "run-queued-stop", "queued-stop").await.unwrap();
-  let error = store.record_launch(RUN_SESSION_ID, "run-queued-stop", 333333, "third-start").await.unwrap_err();
+  let error = store
+    .record_launch(RUN_SESSION_ID, "run-queued-stop", 333333, "third-start")
+    .await
+    .unwrap_err();
   assert!(matches!(error, StoreError::LaunchStopped(_)), "{error:?}");
   assert!(error.to_string().contains("has a stop request"));
   let queued = store.read_run_sync(RUN_SESSION_ID, "run-queued-stop").unwrap().unwrap();
   assert_eq!((queued.pid, queued.pid_start), (None, None));
   // The refusal records the stop: the run ends as interrupted, and a repeated launch is refused the same way.
   let facts = store.node_state(RUN_SESSION_ID).unwrap();
-  assert_eq!(facts.runs.terminal_outcome("run-queued-stop").unwrap(), Some(RunOutcomeKind::Interrupted));
-  let repeated = store.record_launch(RUN_SESSION_ID, "run-queued-stop", 444444, "fourth-start").await.unwrap_err();
+  assert_eq!(
+    facts.runs.terminal_outcome("run-queued-stop").unwrap(),
+    Some(RunOutcomeKind::Interrupted)
+  );
+  let repeated = store
+    .record_launch(RUN_SESSION_ID, "run-queued-stop", 444444, "fourth-start")
+    .await
+    .unwrap_err();
   assert!(matches!(repeated, StoreError::LaunchStopped(_)), "{repeated:?}");
   let queued = store.read_run_sync(RUN_SESSION_ID, "run-queued-stop").unwrap().unwrap();
   assert_eq!((queued.pid, queued.pid_start), (None, None));
@@ -1449,9 +1719,17 @@ async fn a_late_stop_keeps_a_finished_runs_outcome_and_a_repeat_finish_keeps_its
   let root = tempfile::tempdir().unwrap();
   let store = make_store(root.path());
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-done", RunKind::Work), None).await.unwrap();
   store
-    .record_finish_locked(&guard, RUN_SESSION_ID, "run-done", RunOutcome::new(RunOutcomeKind::Success))
+    .register_run_locked(&guard, RUN_SESSION_ID, empty_run("run-done", RunKind::Work), None)
+    .await
+    .unwrap();
+  store
+    .record_finish_locked(
+      &guard,
+      RUN_SESSION_ID,
+      "run-done",
+      RunOutcome::new(RunOutcomeKind::Success),
+    )
     .await
     .unwrap();
   drop(guard);
@@ -1459,7 +1737,11 @@ async fn a_late_stop_keeps_a_finished_runs_outcome_and_a_repeat_finish_keeps_its
   let stop = store.request_stop(RUN_SESSION_ID, "run-done", "late-stop").await.unwrap();
   assert_eq!(
     stop,
-    StopResult { run_id: "run-done".to_string(), stop_requested: false, outcome: Some(RunOutcomeKind::Success) }
+    StopResult {
+      run_id: "run-done".to_string(),
+      stop_requested: false,
+      outcome: Some(RunOutcomeKind::Success)
+    }
   );
   assert!(
     !store
@@ -1472,7 +1754,8 @@ async fn a_late_stop_keeps_a_finished_runs_outcome_and_a_repeat_finish_keeps_its
   let guard = store.control_lock().await;
   let mut repeat = RunOutcome::new(RunOutcomeKind::Failed);
   repeat.exit_code = Some(3);
-  let repaired = store.record_finish_locked(&guard, RUN_SESSION_ID, "run-done", repeat).await.unwrap();
+  let repaired =
+    store.record_finish_locked(&guard, RUN_SESSION_ID, "run-done", repeat).await.unwrap();
   assert_eq!((repaired.exit_code, repaired.ended_at.is_some()), (None, true));
 }
 
@@ -1487,17 +1770,26 @@ async fn run_pages_walk_the_launch_order_and_refuse_a_malformed_cursor() {
   let mut cursor: Option<String> = None;
   let mut pages = Vec::new();
   loop {
-    let page = store.list_runs_page_sync(RUN_SESSION_ID, cursor.as_deref(), 2, RunOrder::Ascending).unwrap();
+    let page =
+      store.list_runs_page_sync(RUN_SESSION_ID, cursor.as_deref(), 2, RunOrder::Ascending).unwrap();
     pages.push(page.items.into_iter().map(|run| run.id).collect::<Vec<_>>());
     match page.next_cursor {
       Some(next) => cursor = Some(next),
       None => break,
     }
   }
-  let expected: Vec<Vec<&str>> =
-    vec![vec!["queued-0", "queued-1"], vec!["run-0", "run-1"], vec!["run-2", "run-3"], vec!["run-4"]];
+  let expected: Vec<Vec<&str>> = vec![
+    vec!["queued-0", "queued-1"],
+    vec!["run-0", "run-1"],
+    vec!["run-2", "run-3"],
+    vec!["run-4"],
+  ];
   assert_eq!(pages, expected);
-  assert!(store.list_runs_page_sync(RUN_SESSION_ID, Some("not-a-cursor"), 2, RunOrder::Ascending).is_err());
+  assert!(
+    store
+      .list_runs_page_sync(RUN_SESSION_ID, Some("not-a-cursor"), 2, RunOrder::Ascending)
+      .is_err()
+  );
 }
 
 #[tokio::test]
@@ -1527,7 +1819,8 @@ async fn terminal_outcome_is_the_last_finish_fact() {
   finish_run(&store, "run-two-finishes", None).await;
   append_finish_fact(&store, "run-two-finishes", "2026-01-01T00:05:00Z", "failed").await;
 
-  let (python, rust) = read_on_copies(root.path(), &seed_home, "terminal_outcome", read_terminal_outcome);
+  let (python, rust) =
+    read_on_copies(root.path(), &seed_home, "terminal_outcome", read_terminal_outcome);
   assert_eq!(python, rust);
   assert_eq!(rust["terminal_outcome"], "failed");
 }
@@ -1546,7 +1839,9 @@ async fn descending_run_pages_and_cross_order_cursor_refusals_match_recorded() {
   assert_eq!(python, rust);
   assert_eq!(rust["descending"]["ids"], json!(["run-4", "run-3"]));
   assert_eq!(rust["descending_next"]["ids"], json!(["run-2", "run-1"]));
-  assert!(rust["refused_ascending_cursor"].as_str().unwrap().contains("minted for ascending order"));
+  assert!(
+    rust["refused_ascending_cursor"].as_str().unwrap().contains("minted for ascending order")
+  );
 }
 
 #[tokio::test]
@@ -1595,7 +1890,10 @@ async fn run_blockers_name_each_run_that_blocks_a_structural_change() {
   live.wait().unwrap();
   assert_eq!(
     active,
-    vec![RunBlocker { run_id: "run-active".to_string(), reason: "run run-active is active".to_string() }]
+    vec![RunBlocker {
+      run_id: "run-active".to_string(),
+      reason: "run run-active is active".to_string()
+    }]
   );
   assert_eq!(
     unresolved,
@@ -1771,7 +2069,8 @@ impl GuardedProcess {
 
 impl Drop for GuardedProcess {
   fn drop(&mut self) {
-    let identity_matches = proc_identity::read_pid_stat(self.pid).is_some_and(|stat| stat.pid_start == self.pid_start);
+    let identity_matches =
+      proc_identity::read_pid_stat(self.pid).is_some_and(|stat| stat.pid_start == self.pid_start);
     if identity_matches && self.process_group_id == self.pid as i32 {
       let _ = killpg(Pid::from_raw(self.process_group_id), Signal::SIGKILL);
     } else if identity_matches {
@@ -1803,7 +2102,8 @@ fn launched_process_run(run_id: &str, pid: u32, pid_start: &str) -> RunRecord {
 
 /// Build the completion owner over one test store, with the dispatch backend its close facts deliver through.
 fn make_completion(store: Arc<Store>, home: &Path) -> Arc<TaskCompletion> {
-  let features = charliebot_services::test_home::features_over_store(home, store, Arc::new(RuntimeHooks::new()));
+  let features =
+    charliebot_services::test_home::features_over_store(home, store, Arc::new(RuntimeHooks::new()));
   TaskCompletion::with_dispatcher(features).0
 }
 
@@ -1813,7 +2113,10 @@ fn make_store(home: &Path) -> Store {
 
 fn make_store_with_task_schedule_slots(home: &Path) -> Store {
   let mut slots = slots();
-  let cron = slots.iter_mut().find(|slot| slot.owner == "cron").expect("the test store registers the cron slot");
+  let cron = slots
+    .iter_mut()
+    .find(|slot| slot.owner == "cron")
+    .expect("the test store registers the cron slot");
   cron.fields = vec![
     SlotField { name: "scheduled_task", default: Value::Null },
     SlotField { name: TASK_SCHEDULE_SLOTS, default: Value::Null },
@@ -1823,7 +2126,9 @@ fn make_store_with_task_schedule_slots(home: &Path) -> Store {
 
 fn make_store_with_slots(home: &Path, slots: Vec<MetadataSlot>) -> Store {
   fs::create_dir_all(home).unwrap();
-  let cfg = charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default()).unwrap();
+  let cfg =
+    charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
+      .unwrap();
   let account_labels: Arc<dyn AccountLabelKeeper> = Arc::new(TestAccountLabelKeeper);
   let anchor_reconciler: Arc<dyn AnchorFieldReconciler> =
     Arc::new(TestAnchorReconciler { account_labels: Arc::clone(&account_labels) });
@@ -1907,7 +2212,11 @@ fn slots() -> Vec<MetadataSlot> {
 struct TestAccountLabelKeeper;
 
 impl AccountLabelKeeper for TestAccountLabelKeeper {
-  fn record_account_label(&self, meta: &mut SessionMetadata, label: Option<&str>) -> Result<bool, StoreError> {
+  fn record_account_label(
+    &self,
+    meta: &mut SessionMetadata,
+    label: Option<&str>,
+  ) -> Result<bool, StoreError> {
     let value = label.map_or(Value::Null, |label| Value::String(label.to_string()));
     if meta.extra("claude_account") == Some(&value) {
       return Ok(false);
@@ -1926,7 +2235,11 @@ struct TestAnchorReconciler {
 }
 
 impl AnchorFieldReconciler for TestAnchorReconciler {
-  fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> Result<(), StoreError> {
+  fn reconcile(
+    &self,
+    disk: &SessionMetadata,
+    attempted: &mut SessionMetadata,
+  ) -> Result<(), StoreError> {
     attempted.cc_session_id.clone_from(&disk.cc_session_id);
     attempted.native_backend.clone_from(&disk.native_backend);
     let label = self.account_labels.account_label(disk);
@@ -1950,7 +2263,11 @@ impl SequenceArchiveHook for TestSequenceArchive {
 struct TestSequenceBindingMover;
 
 impl SequenceBindingMover for TestSequenceBindingMover {
-  fn move_bindings<'a>(&'a self, _source_session_id: &'a str, _new_session_id: &'a str) -> StoreHookFuture<'a, bool> {
+  fn move_bindings<'a>(
+    &'a self,
+    _source_session_id: &'a str,
+    _new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool> {
     Box::pin(async { Ok(true) })
   }
 }
@@ -1968,7 +2285,10 @@ impl SequenceListingFields for TestSequenceListing {
     Ok(HashMap::new())
   }
 
-  fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> Result<HashMap<String, String>, StoreError> {
+  fn sequence_subtree_roots(
+    &self,
+    _metas: &[Arc<SessionMetadata>],
+  ) -> Result<HashMap<String, String>, StoreError> {
     Ok(HashMap::new())
   }
 
@@ -1984,7 +2304,12 @@ fn run_golden_helper(mode: &str, root: &Path, extra: &[&str]) {
   run_golden_helper_with_checkpoints(mode, root, extra, &[]);
 }
 
-fn run_golden_helper_with_checkpoints(mode: &str, root: &Path, extra: &[&str], expected_checkpoints: &[&str]) {
+fn run_golden_helper_with_checkpoints(
+  mode: &str,
+  root: &Path,
+  extra: &[&str],
+  expected_checkpoints: &[&str],
+) {
   let mut args = vec![mode];
   args.extend_from_slice(extra);
   let _ = run_golden_helper_args_with_checkpoints(root, &args, expected_checkpoints);
@@ -2001,7 +2326,11 @@ fn run_golden_helper_args(root: &Path, args: &[&str]) -> String {
   run_golden_helper_args_with_checkpoints(root, args, &[])
 }
 
-fn run_golden_helper_args_with_checkpoints(root: &Path, args: &[&str], expected_checkpoints: &[&str]) -> String {
+fn run_golden_helper_args_with_checkpoints(
+  root: &Path,
+  args: &[&str],
+  expected_checkpoints: &[&str],
+) -> String {
   let fixture: Value = serde_json::from_str(GOLDEN_STORE_FIXTURE).unwrap();
   assert_eq!(fixture["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
   let calls = fixture["calls"].as_array().unwrap();
@@ -2009,7 +2338,13 @@ fn run_golden_helper_args_with_checkpoints(root: &Path, args: &[&str], expected_
     .iter()
     .filter(|call| {
       call["mode"] == args[0]
-        && call["extra_args"].as_array().unwrap().iter().map(Value::as_str).collect::<Option<Vec<_>>>().unwrap()
+        && call["extra_args"]
+          .as_array()
+          .unwrap()
+          .iter()
+          .map(Value::as_str)
+          .collect::<Option<Vec<_>>>()
+          .unwrap()
           == args[1..]
     })
     .collect::<Vec<_>>();
@@ -2043,7 +2378,10 @@ fn materialize_fixture_text(text: &str, root: &Path) -> String {
     .replace("$TMPROOT", &root.to_string_lossy())
     .replace("$SYNTHETIC_ROOT/repo", "/home/synthetic/repo")
     .replace("$SYNTHETIC_ROOT", &root.join("synthetic-root").to_string_lossy())
-    .replace("$REPO", &PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap().to_string_lossy())
+    .replace(
+      "$REPO",
+      &PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap().to_string_lossy(),
+    )
     .replace("$HOME", &root.join("home").to_string_lossy())
     .replace("$TIME_LOG", "2026-10-27 14:00:00")
     .replace("$RUN_LOG", "/tmp/run.raw")
@@ -2077,7 +2415,8 @@ fn decode_hex(value: &str) -> Vec<u8> {
 fn assert_recorded_tree(root: &Path, expected_files: &[Value], expected_checkpoints: &[&str]) {
   fn normalize_content(text: &str) -> Vec<u8> {
     let uuid = Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap();
-    let timestamp = Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})").unwrap();
+    let timestamp =
+      Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})").unwrap();
     let mut ids = HashMap::<String, String>::new();
     let normalized = uuid.replace_all(text, |captures: &regex::Captures<'_>| {
       let value = captures.get(0).unwrap().as_str();
@@ -2115,8 +2454,10 @@ fn assert_recorded_tree(root: &Path, expected_files: &[Value], expected_checkpoi
   if actual != expected {
     let mismatch = actual.iter().zip(&expected).position(|(actual, expected)| actual != expected);
     let index = mismatch.unwrap_or_else(|| actual.len().min(expected.len()));
-    let actual_entry = actual.get(index).map(|(path, bytes)| (path, String::from_utf8_lossy(bytes)));
-    let expected_entry = expected.get(index).map(|(path, bytes)| (path, String::from_utf8_lossy(bytes)));
+    let actual_entry =
+      actual.get(index).map(|(path, bytes)| (path, String::from_utf8_lossy(bytes)));
+    let expected_entry =
+      expected.get(index).map(|(path, bytes)| (path, String::from_utf8_lossy(bytes)));
     panic!(
       "Rust store tree differs from the recorded Python helper output: files {}/{}, first mismatch at {index}; actual={actual_entry:?}, expected={expected_entry:?}",
       actual.len(),
@@ -2126,7 +2467,12 @@ fn assert_recorded_tree(root: &Path, expected_files: &[Value], expected_checkpoi
 }
 
 /// Copy one seeded home to a reference copy and a Rust copy, then read each copy through its own implementation.
-fn read_on_copies(root: &Path, seed_home: &Path, case: &str, rust_read: fn(&Store) -> Value) -> (Value, Value) {
+fn read_on_copies(
+  root: &Path,
+  seed_home: &Path,
+  case: &str,
+  rust_read: fn(&Store) -> Value,
+) -> (Value, Value) {
   let case_root = root.join(case);
   copy_tree(seed_home, &case_root.join("python-home"));
   copy_tree(seed_home, &case_root.join("rust-home"));
@@ -2136,15 +2482,20 @@ fn read_on_copies(root: &Path, seed_home: &Path, case: &str, rust_read: fn(&Stor
 
 fn read_pages(store: &Store) -> Value {
   let ascending = store.list_runs_page_sync(RUN_SESSION_ID, None, 2, RunOrder::Ascending).unwrap();
-  let descending = store.list_runs_page_sync(RUN_SESSION_ID, None, 2, RunOrder::Descending).unwrap();
-  let descending_next =
-    store.list_runs_page_sync(RUN_SESSION_ID, descending.next_cursor.as_deref(), 2, RunOrder::Descending).unwrap();
+  let descending =
+    store.list_runs_page_sync(RUN_SESSION_ID, None, 2, RunOrder::Descending).unwrap();
+  let descending_next = store
+    .list_runs_page_sync(RUN_SESSION_ID, descending.next_cursor.as_deref(), 2, RunOrder::Descending)
+    .unwrap();
   let empty_started_at_cursor = raw_run_cursor(&json!({ "s": "", "i": "queued-0" }));
-  let empty_started_at =
-    store.list_runs_page_sync(RUN_SESSION_ID, Some(&empty_started_at_cursor), 2, RunOrder::Ascending).unwrap();
-  let truthy_order_cursor = raw_run_cursor(&json!({ "s": "2026-01-01T00:04:00+00:00", "i": "run-4", "d": "false" }));
-  let truthy_order_flag =
-    store.list_runs_page_sync(RUN_SESSION_ID, Some(&truthy_order_cursor), 2, RunOrder::Descending).unwrap();
+  let empty_started_at = store
+    .list_runs_page_sync(RUN_SESSION_ID, Some(&empty_started_at_cursor), 2, RunOrder::Ascending)
+    .unwrap();
+  let truthy_order_cursor =
+    raw_run_cursor(&json!({ "s": "2026-01-01T00:04:00+00:00", "i": "run-4", "d": "false" }));
+  let truthy_order_flag = store
+    .list_runs_page_sync(RUN_SESSION_ID, Some(&truthy_order_cursor), 2, RunOrder::Descending)
+    .unwrap();
   json!({
     "ascending": page_json(&ascending),
     "descending": page_json(&descending),
@@ -2188,8 +2539,12 @@ fn read_terminal_outcome(store: &Store) -> Value {
 }
 
 fn read_blockers(store: &Store) -> Value {
-  let reasons =
-    store.run_blockers(RUN_SESSION_ID).unwrap().into_iter().map(|blocker| blocker.reason).collect::<Vec<_>>();
+  let reasons = store
+    .run_blockers(RUN_SESSION_ID)
+    .unwrap()
+    .into_iter()
+    .map(|blocker| blocker.reason)
+    .collect::<Vec<_>>();
   json!({ "blockers": reasons })
 }
 
@@ -2201,10 +2556,12 @@ fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
     static UUID: OnceLock<Regex> = OnceLock::new();
     static TIMESTAMP: OnceLock<Regex> = OnceLock::new();
-    let uuid =
-      UUID.get_or_init(|| Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap());
-    let timestamp = TIMESTAMP
-      .get_or_init(|| Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})").unwrap());
+    let uuid = UUID.get_or_init(|| {
+      Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap()
+    });
+    let timestamp = TIMESTAMP.get_or_init(|| {
+      Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})").unwrap()
+    });
     let mut ids = HashMap::<String, String>::new();
     let with_ids = uuid.replace_all(text, |captures: &regex::Captures<'_>| {
       let value = captures.get(0).unwrap().as_str();
@@ -2247,14 +2604,18 @@ fn normalized_files_with_expected_checkpoints(
   let expected = expected_checkpoints.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
   let actual = files
     .keys()
-    .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(is_fact_checkpoint_file_name))
+    .filter(|path| {
+      path.file_name().and_then(|name| name.to_str()).is_some_and(is_fact_checkpoint_file_name)
+    })
     .cloned()
     .collect::<BTreeSet<_>>();
   assert_eq!(actual, expected, "Rust wrote the expected fact checkpoint paths");
   for path in expected {
     let bytes = files.remove(&path).expect("the expected fact checkpoint is present");
-    let header_end = bytes.iter().position(|byte| *byte == b'\n').expect("the checkpoint has a header line");
-    let header: Value = serde_json::from_slice(&bytes[..header_end]).expect("the checkpoint header is JSON");
+    let header_end =
+      bytes.iter().position(|byte| *byte == b'\n').expect("the checkpoint has a header line");
+    let header: Value =
+      serde_json::from_slice(&bytes[..header_end]).expect("the checkpoint header is JSON");
     assert!(header["archived"].as_u64().is_some(), "the checkpoint records its archived prefix");
     assert!(header["covered"].as_u64().is_some(), "the checkpoint records its covered live prefix");
     assert!(header["offset"].as_u64().is_some(), "the checkpoint records its live-log offset");
@@ -2266,7 +2627,11 @@ fn normalized_files_with_expected_checkpoints(
     .collect::<Vec<_>>();
   for path in conclusions {
     let run_parent = path.parent().and_then(Path::parent).and_then(Path::file_name);
-    assert_eq!(run_parent.and_then(|name| name.to_str()), Some("runs"), "the conclusion sits in a run directory");
+    assert_eq!(
+      run_parent.and_then(|name| name.to_str()),
+      Some("runs"),
+      "the conclusion sits in a run directory"
+    );
     files.remove(&path);
   }
   files
@@ -2299,7 +2664,8 @@ fn materialize_gate_cases() -> Vec<Value> {
       }
       let start = case["start"].as_str().unwrap();
       case["start"] = Value::String(ids[start].clone());
-      case["node_ids"] = json!({"root": ids["root"], "child": ids["child"], "grandchild": ids["grandchild"]});
+      case["node_ids"] =
+        json!({"root": ids["root"], "child": ids["child"], "grandchild": ids["grandchild"]});
       case
     })
     .collect()
@@ -2581,7 +2947,10 @@ fn assert_run_files_equal(python_home: &Path, rust_home: &Path, run_id: &str, op
   let python_dir = python_home.join(&relative);
   let rust_dir = rust_home.join(relative);
   let python_metadata = normalize_model(&python_dir.join("metadata.json"));
-  assert!(!python_metadata.contains("\"claimed_at\""), "the recorded Python run predates claimed_at: {operation}");
+  assert!(
+    !python_metadata.contains("\"claimed_at\""),
+    "the recorded Python run predates claimed_at: {operation}"
+  );
   assert!(
     !python_metadata.contains("\"charliebot_home\""),
     "the recorded Python run predates charliebot_home: {operation}"
@@ -2614,8 +2983,11 @@ fn without_fields_the_reference_predates(text: &[u8]) -> Vec<u8> {
     .flatten()
     .copied()
     .collect();
-  let stored_home = regex::bytes::Regex::new(r#",\n[ \t]*"charliebot_home": "[^"\n]*"(\n[ \t]*\})"#).unwrap();
-  stored_home.replace_all(&without_predated, |captures: &regex::bytes::Captures<'_>| captures[1].to_vec()).into_owned()
+  let stored_home =
+    regex::bytes::Regex::new(r#",\n[ \t]*"charliebot_home": "[^"\n]*"(\n[ \t]*\})"#).unwrap();
+  stored_home
+    .replace_all(&without_predated, |captures: &regex::bytes::Captures<'_>| captures[1].to_vec())
+    .into_owned()
 }
 
 fn normalize_model(path: &Path) -> String {
@@ -2653,7 +3025,8 @@ fn normalize_facts(path: &Path) -> Vec<String> {
 }
 
 fn write_session_metadata(home: &Path, session_id: &str, archive_offset: i64) {
-  let mut meta = SessionMetadata::new(session_id, "seed", charliebot_store::metadata::TaskProfile::Manager);
+  let mut meta =
+    SessionMetadata::new(session_id, "seed", charliebot_store::metadata::TaskProfile::Manager);
   meta.archive_offset = archive_offset;
   let path = home.join("sessions").join(session_id).join("metadata.json");
   fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2679,7 +3052,9 @@ async fn range_read_matches_when_archive_offset_is_positive_and_lines_are_blank_
   fs::create_dir_all(&archive_dir).unwrap();
   let mut archive_body = String::new();
   for index in 0..6 {
-    archive_body.push_str(&format!("{{\"id\": \"old-{index}\", \"timestamp\": \"2025-02-01T00:00:00+00:00\"}}\n"));
+    archive_body.push_str(&format!(
+      "{{\"id\": \"old-{index}\", \"timestamp\": \"2025-02-01T00:00:00+00:00\"}}\n"
+    ));
   }
   fs::write(archive_dir.join("chat_events.2025-W06.jsonl"), archive_body).unwrap();
   fs::write(
@@ -2740,20 +3115,27 @@ async fn listing_and_raw_scan_skip_a_malformed_metadata_file() {
   copy_tree(&base, &case_dir.join("python-home"));
   copy_tree(&base, &case_dir.join("rust-home"));
   run_golden_helper("parity:listing_raw_scan", &case_dir, &[SESSION_ID]);
-  let expected: Value = serde_json::from_str(&fs::read_to_string(case_dir.join("expected.json")).unwrap()).unwrap();
+  let expected: Value =
+    serde_json::from_str(&fs::read_to_string(case_dir.join("expected.json")).unwrap()).unwrap();
 
   let store = make_store(&case_dir.join("rust-home"));
-  let mut listed_ids: Vec<String> = store.load_session_metas(None).unwrap().into_iter().map(|meta| meta.id).collect();
+  let mut listed_ids: Vec<String> =
+    store.load_session_metas(None).unwrap().into_iter().map(|meta| meta.id).collect();
   listed_ids.sort();
-  let mut python_ids: Vec<&str> = expected["listed"].as_object().unwrap().keys().map(String::as_str).collect();
+  let mut python_ids: Vec<&str> =
+    expected["listed"].as_object().unwrap().keys().map(String::as_str).collect();
   python_ids.sort();
   assert_eq!(listed_ids.iter().map(String::as_str).collect::<Vec<_>>(), python_ids);
   for meta in store.load_session_metas(None).unwrap() {
     assert_eq!(expected["listed"][meta.id.as_str()]["name"], meta.name.as_str());
-    assert_eq!(expected["listed"][meta.id.as_str()]["status"], serde_json::to_value(meta.status).unwrap());
+    assert_eq!(
+      expected["listed"][meta.id.as_str()]["status"],
+      serde_json::to_value(meta.status).unwrap()
+    );
   }
 
-  let mut raw: Vec<String> = store.raw_metadata_scan().unwrap().into_iter().map(|row| row.session_id).collect();
+  let mut raw: Vec<String> =
+    store.raw_metadata_scan().unwrap().into_iter().map(|row| row.session_id).collect();
   raw.sort();
   assert_eq!(json!(raw), expected["raw"]);
 }
@@ -2789,7 +3171,10 @@ async fn load_all_facts_matches_fact_history_over_a_stale_archive_file() {
 
   let store = make_store(&case_dir.join("rust-home"));
   let facts = store.load_all_facts(SESSION_ID).unwrap();
-  assert_eq!(Value::Array(facts.iter().map(|event| event.to_value()).collect()), Value::Array(expected));
+  assert_eq!(
+    Value::Array(facts.iter().map(|event| event.to_value()).collect()),
+    Value::Array(expected)
+  );
 }
 
 /// Every content and metadata shape that the aggregator iterates must feed the Rust code too.
@@ -2879,8 +3264,11 @@ fn message_aggregator_accepts_every_recorded_shape() {
     },
     {"type": "context_compacted", "trigger": "auto", "compact_metadata": {"pre_tokens": true, "post_tokens": 1000}},
   ]);
-  let mut aggregator =
-    charliebot_store::aggregator::MessageAggregator::new(0, true, charliebot_core::config::BackendsConfig::default());
+  let mut aggregator = charliebot_store::aggregator::MessageAggregator::new(
+    0,
+    true,
+    charliebot_core::config::BackendsConfig::default(),
+  );
   let mut rust_frames = Vec::new();
   for event in events.as_array().unwrap() {
     rust_frames.extend(aggregator.feed(event).unwrap());
@@ -2985,8 +3373,11 @@ fn extend_streamed(held: &str, append: &str, end: Option<u64>) -> String {
 fn message_aggregator_keeps_plain_tool_row_frames() {
   let fixture: Value = serde_json::from_str(GOLDEN_PLAIN_TOOL_ROWS_FIXTURE).unwrap();
   assert_eq!(fixture["base_commit"], "6784c2b3036646c3a90ddfea094dc1f8934d9f48");
-  let mut aggregator =
-    charliebot_store::aggregator::MessageAggregator::new(0, true, charliebot_core::config::BackendsConfig::default());
+  let mut aggregator = charliebot_store::aggregator::MessageAggregator::new(
+    0,
+    true,
+    charliebot_core::config::BackendsConfig::default(),
+  );
   let mut frames = Vec::new();
   for event in fixture["request"].as_array().unwrap() {
     frames.extend(aggregator.feed(event).unwrap());
@@ -3004,7 +3395,9 @@ fn sleep_stub(directory: &Path, name: &str, home: &Path) -> (Child, PathBuf) {
     .to_owned();
   let binary = directory.join(name);
   charliebot_shell_harness::copy_file(Path::new(source), &binary);
-  let child = charliebot_shell_harness::spawn(Command::new(&binary).arg("300").env(CHARLIEBOT_HOME_ENV, home));
+  let child = charliebot_shell_harness::spawn(
+    Command::new(&binary).arg("300").env(CHARLIEBOT_HOME_ENV, home),
+  );
   (child, binary)
 }
 
@@ -3023,14 +3416,18 @@ async fn delete_session_permanently_ends_the_session_browsers_before_the_cgroup_
   fs::create_dir_all(&cgroup).unwrap();
   let (mut browser, _) = sleep_stub(root.path(), "chrome", &home);
   let (mut bystander, _) = sleep_stub(root.path(), "sleeper", &home);
-  fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id())).unwrap();
+  fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id()))
+    .unwrap();
 
   {
     let _base_guard = charliebot_core::cgroup::use_test_cgroup_base_dir(base);
     assert!(store.delete_session_permanently(SESSION_ID).await.unwrap());
   }
 
-  assert!(browser.try_wait().unwrap().is_some(), "the chrome stub ended before the delete returned");
+  assert!(
+    browser.try_wait().unwrap().is_some(),
+    "the chrome stub ended before the delete returned"
+  );
   assert!(bystander.try_wait().unwrap().is_none(), "the plain sleep stays");
   bystander.kill().unwrap();
   bystander.wait().unwrap();

@@ -269,8 +269,8 @@ fi
 source="${@: -2:1}"
 destination="${@: -1}"
 case "$source" in
-  */remote-exec.pl|*/remote-exec.room.pl|*/remote-exec.sweep.pl)
-    # The sync copies the program with its make-room and sweep modules to the host's probe home, which the make-room
+  */remote-exec.pl|*/remote-exec.room.pl|*/remote-exec.sweep.pl|*/remote-exec.namespace.pl)
+    # The sync copies the program with its modules to the host's probe home, which the make-room
     # request runs in, and to the shared stand-in home when the test sets one.
     host="${destination%%:*}"
     probe_base="${FAKE_PROBE_ROOT:?}/$host/scripts/remote-run"
@@ -4152,7 +4152,7 @@ fn a_running_remote_driver_holds_its_tree_lock_and_names_its_tree() {
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut driver = spawn_remote_exec(&env, &encoded);
-  let child_pid = wait_for_pid_file(&pid_file);
+  let child_pid = wait_for_command_child(&pid_file, &driver);
   let driver_cmdline =
     fs::read(format!("/proc/{}/cmdline", driver.id())).expect("read driver command line");
   assert!(
@@ -4194,7 +4194,7 @@ fn a_gone_root_sweep_keeps_a_running_driver_and_its_tree() {
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut driver = spawn_remote_exec(&env, &encoded);
-  let child_pid = wait_for_pid_file(&pid_file);
+  let child_pid = wait_for_command_child(&pid_file, &driver);
 
   let run = sweep_tree(&env, &tree, "gone", "1", false);
 
@@ -5240,9 +5240,9 @@ fn run_scope_probe(env: &Env, argv: &[&str]) -> (harness::Run, std::process::Chi
   (run_remote_exec(env, &encoded), outside)
 }
 
-/// Asserts the scope probe's contract: the command's kill of the outside process reports EPERM (1) while the scope
-/// is on and success (0) on a kernel whose runner printed the scope-off line; the command's own child always dies;
-/// and the outside process stays alive either way.
+/// Asserts the scope probe's contract: the command's kill of the outside process fails (1) under the signal scope and
+/// under the PID namespace, and reports success (0) on a host whose runner printed the scope-off line; the command's
+/// own child always dies; and the outside process stays alive either way.
 fn assert_scope_probe(run: &harness::Run, outside: &mut std::process::Child) {
   assert_eq!(run.code, 0, "{}", run.describe());
   let scope_off = run.stderr.contains("the signal scope is off");
@@ -5332,6 +5332,27 @@ fn wait_for_pid_file(path: &Path) -> u32 {
   }
 }
 
+/// The host pid of the process that the command named in `path`. A command in the runner's PID namespace writes its
+/// pid in that namespace, so this looks for it among the runner's descendants, whose `NSpid` line ends with it.
+fn wait_for_command_child(path: &Path, runner: &std::process::Child) -> u32 {
+  let written = wait_for_pid_file(path).to_string();
+  let mut pending = vec![runner.id()];
+  while let Some(pid) = pending.pop() {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let innermost = status
+      .lines()
+      .find_map(|line| line.strip_prefix("NSpid:"))
+      .and_then(|ids| ids.split_whitespace().last());
+    if innermost == Some(written.as_str()) {
+      return pid;
+    }
+    let children =
+      fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    pending.extend(children.split_whitespace().filter_map(|child| child.parse::<u32>().ok()));
+  }
+  panic!("no descendant of the runner has the pid {written} that the command wrote");
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_command_gets_a_short_tmpdir_and_its_own_exit_code() {
@@ -5343,6 +5364,25 @@ fn a_command_gets_a_short_tmpdir_and_its_own_exit_code() {
   assert_eq!(run.code, 42, "{}", run.describe());
   assert!(run.stdout.starts_with("/dev/shm/r"), "{}", run.describe());
   assert!(run.stdout.len() <= 25, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn only_the_host_pid_namespace_removes_a_temp_dir_whose_owner_it_cannot_see() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let env = remote_exec_env(&sandbox);
+  // No process has a pid this high, as a child PID namespace sees the owner of another run's directory.
+  let other = PathBuf::from(format!("/dev/shm/r7{:07x}-1", std::process::id()));
+  fs::create_dir(&other).expect("the ownerless temp dir");
+
+  let run = run_remote_exec(&env, &payload(".", "", &["true"]));
+
+  let kept = other.exists();
+  let _ = fs::remove_dir(&other);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let namespace = fs::read_link("/proc/self/ns/pid").expect("read the PID namespace");
+  assert_eq!(kept, namespace != Path::new("pid:[4026531836]"), "{}", run.describe());
 }
 
 #[test]
@@ -5385,7 +5425,7 @@ fn a_signal_to_remote_exec_stops_the_command_tree() {
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut remote_exec = spawn_remote_exec(&env, &encoded);
-  let child_pid = wait_for_pid_file(&pid_file);
+  let child_pid = wait_for_command_child(&pid_file, &remote_exec);
 
   signal::kill(Pid::from_raw(remote_exec.id() as i32), Signal::SIGTERM)
     .expect("signal remote-exec");
@@ -5415,7 +5455,7 @@ fn a_closed_ssh_output_channel_stops_the_command_tree() {
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut remote_exec = spawn_remote_exec(&env, &encoded);
-  let child_pid = wait_for_pid_file(&pid_file);
+  let child_pid = wait_for_command_child(&pid_file, &remote_exec);
   drop(remote_exec.stdout.take());
 
   let status = remote_exec.wait().expect("wait for remote-exec after SSH loss");
@@ -5472,7 +5512,7 @@ fn a_scoped_python_cannot_signal_a_process_it_did_not_start() {
   let env = remote_exec_env(&sandbox);
   let probe = "import os, signal, subprocess, sys\n\
     try:\n    os.kill(int(sys.argv[1]), signal.SIGCONT)\n    print('outside=0')\n\
-    except PermissionError:\n    print('outside=1')\n\
+    except (PermissionError, ProcessLookupError):\n    print('outside=1')\n\
     except OSError as error:\n    print('outside=%d' % error.errno)\n\
     child = subprocess.Popen(['sleep', '30'])\n\
     child.send_signal(signal.SIGTERM)\n\

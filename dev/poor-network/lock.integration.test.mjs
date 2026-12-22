@@ -395,7 +395,10 @@ test('a lock-off side names the live holder, not the exited flock helper', { tim
     const helpers = heldLockPids(lock);
     assert.equal(helpers.length, 1, `expected one held lock, found ${helpers.length}`);
     assert.notEqual(helpers[0], holder.pid, '/proc/locks names the holder, not its flock helper');
-    assert.equal(fs.existsSync(`/proc/${helpers[0]}`), false, 'the flock helper is still alive');
+    // In a PID namespace the taker stays alive, so that /proc/locks keeps listing the lock.
+    if (fs.readlinkSync('/proc/self/ns/pid') === 'pid:[4026531836]') {
+      assert.equal(fs.existsSync(`/proc/${helpers[0]}`), false, 'the flock helper is still alive');
+    }
 
     // A second take queues behind the holder; a queued process is a waiter, never the record's holder.
     waiter = spawn('flock', ['-w', '60', lock, 'true'], { env: scratchEnv(home), stdio: 'ignore' });
@@ -498,8 +501,9 @@ test(
 // the holder's pid, waits for the holder so it is reaped when it exits, and a TERM to the parent ends
 // the holder too.
 const HOLDER = `#!/usr/bin/env bash
-# $1 the lock file, $2 the marker the holder touches once it holds the lock, $3 the file that names the holder's pid.
-bash -c 'exec 9>"$1"; flock 9 && touch "$2"; exec sleep 600' _ "$1" "$2" &
+# $1 the lock file, $2 the marker the holder touches once it holds the lock, $3 the file that names the holder's pid,
+# $4 the lock module, which takes the lock as the bench's holders do.
+bash -c 'source "$3"; exec 9>"$1"; bench_lock_fd_take 9 600 && touch "$2"; exec sleep 600' _ "$1" "$2" "$4" &
 holder=$!
 trap 'kill "$holder" 2>/dev/null; exit 0' TERM
 printf '%s\\n' "$holder" >"$3"
@@ -564,7 +568,7 @@ bench_lock_holder
 function startHolder(home, dir, name, holderScript) {
   const marker = path.join(dir, `${name}.taken`);
   const pidFile = path.join(dir, `${name}.pid`);
-  const parent = spawn('bash', [holderScript, path.join(home, LOCK_FILE), marker, pidFile], {
+  const parent = spawn('bash', [holderScript, path.join(home, LOCK_FILE), marker, pidFile, LOCK], {
     env: scratchEnv(home),
     stdio: 'ignore',
   });

@@ -82,7 +82,7 @@ bench_run_lock_run() {
 bench_lock_hold() {
   mkdir -p "$(dirname "$BENCH_LOCK_FILE")" || return $?
   exec 9>"$BENCH_LOCK_FILE"
-  flock -w "$1" -E "$BENCH_LOCK_TIMEOUT_EXIT" 9
+  bench_lock_fd_take 9 "$1"
 }
 
 # bench_lock_path: print the lock file's path, creating its directory. A holder that opens the file itself (bench.mjs)
@@ -96,7 +96,33 @@ bench_lock_path() {
 # description, not to this flock process, so it stays held after flock exits, until the holder releases it or closes the
 # descriptor's last copy. Returns BENCH_LOCK_TIMEOUT_EXIT when the wait runs out.
 bench_lock_fd_take() {
-  flock -w "$2" -E "$BENCH_LOCK_TIMEOUT_EXIT" "$1"
+  # 4026531836 is the inode the kernel gives the host's own PID namespace.
+  if [[ $(readlink /proc/self/ns/pid) == 'pid:[4026531836]' ]]; then
+    flock -w "$2" -E "$BENCH_LOCK_TIMEOUT_EXIT" "$1"
+    return
+  fi
+  # Inside a PID namespace (remote-run starts a command in one on a kernel below Landlock ABI 6), /proc/locks omits a
+  # lock, and the queue behind it, once the process that took it has exited. The taker there stays alive: it closes its
+  # copy of the descriptor, so it holds nothing, and it ends when /proc/locks no longer lists its lock.
+  local status
+  read -r status < <(exec perl -MTime::HiRes=alarm -e '
+    my ($fd, $wait, $timeout_status) = @ARGV;
+    open my $lock, "+<&=", $fd or die "bench lock: cannot open descriptor $fd: $!\n";
+    $SIG{ALRM} = sub { print "$timeout_status\n"; exit };
+    alarm $wait if $wait > 0;
+    flock $lock, $wait > 0 ? 2 : 6 or do { print $wait > 0 ? "1\n" : "$timeout_status\n"; exit };
+    alarm 0;
+    close $lock;
+    print "0\n";
+    open STDOUT, ">", "/dev/null";
+    open STDERR, ">", "/dev/null";
+    while (1) {
+      open my $locks, "<", "/proc/locks" or last;
+      grep(/ FLOCK .* $$ /, <$locks>) or last;
+      select undef, undef, undef, 0.05;
+    }
+  ' "$1" "$2" "$BENCH_LOCK_TIMEOUT_EXIT")
+  return "${status:-1}"
 }
 
 # bench_lock_fd_release <fd>: release the bench lock held through an open descriptor.

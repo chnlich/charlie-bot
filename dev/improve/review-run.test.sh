@@ -5,8 +5,8 @@
 #
 # The launcher starts its review as a round job, so the test makes a round cgroup as a round does and runs the launcher
 # under it. The review is a stub `charliebot` that the test puts first on PATH: it records its arguments, working
-# directory, cgroup and git transport, then does what FAKE_MODE names. A stub `gh` answers the head sha that start
-# reads, from the file GH_HEAD_FILE names. The cases cover each review end, a
+# directory, cgroup and git transport, then does what FAKE_MODE names. A stub `gh` answers the head sha and body
+# that start reads, from the files GH_HEAD_FILE and GH_BODY_FILE name. The cases cover each review end, a
 # second review in one evidence directory, the wait limit, an ended record, a
 # keeper group kill, a start-call group kill, and starts outside a round cgroup.
 # Test files stay under mktemp, and the round cgroup is removed on exit.
@@ -111,12 +111,12 @@ case $FAKE_MODE in
 esac
 STUB
 chmod +x -- "$TMP/bin/charliebot"
-# The stub gh: start reads the pull request's head with exactly this call, and answers the sha in GH_HEAD_FILE.
+# The stub gh: start reads the pull request's head and body with exactly this call.
 cat >"$TMP/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-[[ $* == 'pr view 7 --repo github.com/example/charlie-bot --json headRefOid --jq .headRefOid' ]] \
+[[ $* == 'pr view 7 --repo github.com/example/charlie-bot --json headRefOid,body' ]] \
   || { printf 'gh stub: unexpected arguments: %s\n' "$*" >&2; exit 1; }
-cat -- "$GH_HEAD_FILE"
+jq -n --arg head "$(cat -- "$GH_HEAD_FILE")" --rawfile body "$GH_BODY_FILE" '{headRefOid: $head, body: $body}'
 STUB
 chmod +x -- "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
@@ -124,6 +124,8 @@ HEAD_A=1111111111111111111111111111111111111111
 HEAD_B=2222222222222222222222222222222222222222
 export GH_HEAD_FILE=$TMP/gh-head
 printf '%s\n' "$HEAD_A" >"$GH_HEAD_FILE"
+export GH_BODY_FILE=$TMP/gh-body
+printf 'Demo: demo-home.png\nAfter: `after.png`\n' >"$GH_BODY_FILE"
 
 export IMPROVE_LAUNCH_DIR=$TMP/launch
 mkdir -p -- "$IMPROVE_LAUNCH_DIR/review"
@@ -250,6 +252,7 @@ want_argv=$(printf '%s\n' backend run --launch "$IMPROVE_LAUNCH_DIR/review" --ta
 [[ $(head -n 1 -- "$scratch/task.md") == '# Code review task' ]] || die 'the task file lacks the review prompt'
 grep -qx 'PR: 7' "$scratch/task.md" || die 'the task file does not name the pull request'
 grep -qxF "EVIDENCE: $real_evidence" "$scratch/task.md" || die 'the task file does not name the evidence directory'
+grep -qxF "IMAGE: $real_evidence/demo-home.png" "$scratch/task.md" || die 'the task file does not list the images of the body'
 grep -q 'ConnectTimeout=10' "$case_dir/git-ssh" && grep -q 'ServerAliveInterval=15' "$case_dir/git-ssh" \
   || die "the review's git transport has no timeout: $(<"$case_dir/git-ssh")"
 case_name='a verdict, started again in the same scratch directory'

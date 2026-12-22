@@ -89,14 +89,30 @@ IMPROVE_LAUNCH_DIR=$case_dir/launch "$BUILDER" "$case_dir/rerun.md" 7
 expect_file "$case_dir/rerun.md" "$case_dir/expected-review.md" "the rerun of a note with the section"
 
 # Case 2: the evidence line sits between the section and the PR line, and the PR line stays last.
-IMPROVE_LAUNCH_DIR=$case_dir/launch "$BUILDER" "$case_dir/evidence.md" 7 "$TMP_ROOT/evidence/20261129T0000Z"
+cat >"$case_dir/body.md" <<'EOF'
+Demo: demo-home.png
+- Before: `before.png`, after: evidence/after.png.
+- Again: after.png
+EOF
+IMPROVE_LAUNCH_DIR=$case_dir/launch "$BUILDER" "$case_dir/evidence.md" 7 "$TMP_ROOT/evidence/20261129T0000Z" \
+  "$case_dir/body.md"
 {
   cat -- "$PROMPT"
   printf '\n%s\n' "$SECTION"
   printf 'EVIDENCE: %s\n' "$TMP_ROOT/evidence/20261129T0000Z"
+  for image in after.png before.png demo-home.png; do
+    printf 'IMAGE: %s/%s\n' "$TMP_ROOT/evidence/20261129T0000Z" "$image"
+  done
   printf 'PR: 7\n'
 } >"$case_dir/expected-evidence.md"
 expect_file "$case_dir/evidence.md" "$case_dir/expected-evidence.md" "a review with screenshots and the section"
+
+# A body that names no image adds no line.
+printf 'No screenshots.\n' >"$case_dir/plain.md"
+IMPROVE_LAUNCH_DIR=$case_dir/launch "$BUILDER" "$case_dir/no-image.md" 7 "$TMP_ROOT/evidence/x" "$case_dir/plain.md"
+{ cat -- "$PROMPT"; printf '\n%s\n' "$SECTION"; printf 'EVIDENCE: %s\nPR: 7\n' "$TMP_ROOT/evidence/x"; } \
+  >"$case_dir/expected-no-image.md"
+expect_file "$case_dir/no-image.md" "$case_dir/expected-no-image.md" "a review of a body without an image"
 
 # Case 3: a note without the section. The module prints nothing and sends no file, and the review file is the prompt
 # with the PR line, as the round wrote it before the section existed.

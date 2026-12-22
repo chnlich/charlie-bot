@@ -2,12 +2,15 @@
 //! non-reply event-log
 //! sizes of a mid-size run follow the production shape. Every finished turn ends with a separator.
 //! Each test writes its own output into a sandbox it owns. Release tests serve the generator against a trial server.
+//!
+//! The review task builder, `dev/improve/review-task.sh`, lists the images that the merge's check reads for.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use charliebot_shell_harness::{self as harness, Sandbox};
+use charliebot_tasks::web_screenshots::named_screenshots;
 
 fn mock_home() -> PathBuf {
   harness::built_binary("mock-home")
@@ -257,4 +260,28 @@ fn test_generate_default_home_writes_cron_tasks_that_bind_manager_sessions() {
       assert_eq!(metadata["profile"], "manager", "{name} binds a manager");
     }
   }
+}
+
+#[test]
+fn the_review_task_lists_each_image_that_the_merge_requires_a_read_of() {
+  let sandbox = Sandbox::new();
+  let launch = sandbox.dir("launch");
+  let evidence = sandbox.dir("evidence");
+  let body = "Demo: /tmp/demo-home.png, mock.html\n\
+              - Before: `a-before.png` | ![after](https://example.invalid/x/a-after.png?raw=1).\n\
+              - Again: evidence/a-before.png... not-an-image.pngx Upper.PNG caf\u{e9}-b.png\n";
+  let body_file = sandbox.root().join("body.md");
+  fs::write(&body_file, body).expect("the body file");
+  let task = sandbox.root().join("task.md");
+  let mut env = sandbox.env();
+  env.insert("IMPROVE_LAUNCH_DIR".to_string(), launch.display().to_string());
+  let mut command = harness::command(harness::repo_root().join("dev/improve/review-task.sh"), &env);
+  command.arg(&task).arg("7").arg(&evidence).arg(&body_file);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+
+  let prefix = format!("IMAGE: {}/", evidence.display());
+  let text = fs::read_to_string(&task).expect("the task file");
+  let listed: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix(&prefix)).collect();
+  assert_eq!(listed, named_screenshots(body));
 }

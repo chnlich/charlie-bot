@@ -144,6 +144,11 @@ fn user(team: &str, restricted: bool) -> Value {
   json!({"team_id": team, "is_restricted": restricted, "is_ultra_restricted": false})
 }
 
+/// `text` as an English reply is posted in the test operator's name.
+pub(super) fn english_marked(text: &str) -> String {
+  fixed_text::marked(text, Language::English, OPERATOR_NAME)
+}
+
 pub(super) fn message(channel: &str, ts: &str, sender: &str, text: &str) -> Value {
   json!({"type": "message", "channel": channel, "ts": ts, "user": sender, "text": text})
 }
@@ -603,7 +608,7 @@ fn reference_ts() -> SlackTs {
   REFERENCE_TS.parse().expect("the reference ts is Slack's")
 }
 
-/// The as-of time of the reference message: its time plus the auto-reply's delay.
+/// An as-of time ten minutes after the reference message. The fixtures' newer sources are later than it.
 fn reference_as_of() -> SlackTs {
   reference_ts().plus_secs(600)
 }
@@ -655,6 +660,16 @@ impl Script {
 
   pub(super) fn answering(check_passes: bool) -> Script {
     Script { check_passes, ..Self::PUBLIC_ANSWER }
+  }
+
+  /// An answer to one part of the message, with the rest left for the operator.
+  pub(super) fn answering_a_part() -> Script {
+    Script { left_for_operator: true, ..Self::PUBLIC_ANSWER }
+  }
+
+  /// A writer that cites nothing, so the message is handed to the operator.
+  pub(super) fn handing_over() -> Script {
+    Script { cites: None, ..Self::PUBLIC_ANSWER }
   }
 }
 
@@ -836,12 +851,7 @@ async fn an_ai_reply_in_the_operators_name_is_not_labelled_as_the_operators_word
   let mut slack = sources_world("");
   slack.messages = vec![
     message("C_TEST_OPEN", "1765809900.000100", OPERATOR, "I wrote this."),
-    message(
-      "C_TEST_OPEN",
-      "1765809950.000100",
-      OPERATOR,
-      &fixed_text::marked("A machine wrote this."),
-    ),
+    message("C_TEST_OPEN", "1765809950.000100", OPERATOR, &english_marked("A machine wrote this.")),
     message("C_TEST_OPEN", REFERENCE_TS, COLLEAGUE, "Where are the release notes?"),
   ];
   let slack = Arc::new(slack);
@@ -854,8 +864,10 @@ async fn an_ai_reply_in_the_operators_name_is_not_labelled_as_the_operators_word
   let calls = host.record.calls();
   let conversation = json_block(&calls[0].prompt, "CONVERSATION").to_string();
   assert!(conversation.contains("operator: I wrote this."), "{conversation}");
+  // The block is JSON, so the post's line breaks are escaped in it.
+  let post = serde_json::to_string(&english_marked("A machine wrote this.")).expect("a string");
   assert!(
-    conversation.contains(&format!("{OPERATOR}: {}", fixed_text::marked("A machine wrote this."))),
+    conversation.contains(&format!("{OPERATOR}: {}", post.trim_matches('"'))),
     "{conversation}"
   );
 }
@@ -947,7 +959,7 @@ async fn a_refused_draft_is_handed_to_the_operator_with_the_fixed_reply() {
   assert!(matches!(decision.kind, Kind::NeedsOperator));
   assert!(matches!(decision.skip_reason, Some(SkipReason::CheckFailed)));
   assert!(decision.sources.is_empty());
-  let expected = fixed_text::marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
+  let expected = english_marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
   assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
 }
 
@@ -990,7 +1002,7 @@ async fn a_refused_draft_is_written_once_more_with_its_reasons_and_goes_out_if_t
   assert_eq!(refused["draft"], "The release notes are in the test wiki for every cluster.");
   assert_eq!(refused["reasons"], json!(["the checker failed its rule 8"]));
   assert!(matches!(decision.kind, Kind::Answer), "the repaired reply passes the checks");
-  let expected = fixed_text::marked("The release notes are in the test wiki.");
+  let expected = english_marked("The release notes are in the test wiki.");
   assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
 }
 
@@ -1002,7 +1014,7 @@ async fn a_reply_that_cites_no_material_is_handed_to_the_operator_unchecked() {
   assert!(matches!(decision.kind, Kind::NeedsOperator));
   assert!(matches!(decision.skip_reason, Some(SkipReason::NeedsOperator)));
   assert!(decision.sources.is_empty());
-  let expected = fixed_text::marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
+  let expected = english_marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
   assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
   assert!(
     calls.iter().all(|call| !call.system.starts_with(SLACK_AUTO_REPLY_CHECK)),
@@ -1015,13 +1027,11 @@ async fn a_fixed_sentence_is_written_in_the_language_of_the_message() {
   let hand_over = Script { cites: None, ..Script::answering(true) };
   let chinese = "发布说明在哪里？";
   let english = "Where are the release notes?";
-  let cases = [
-    (chinese, fixed_text::hand_over(Language::Chinese, OPERATOR_NAME)),
-    (english, fixed_text::hand_over(Language::English, OPERATOR_NAME)),
-  ];
-  for (text, sentence) in cases {
+  let cases = [(chinese, Language::Chinese), (english, Language::English)];
+  for (text, language) in cases {
     let (decision, _) = decide_burst(&[text], hand_over).await;
-    let expected = fixed_text::marked(&sentence);
+    let sentence = fixed_text::hand_over(language, OPERATOR_NAME);
+    let expected = fixed_text::marked(&sentence, language, OPERATOR_NAME);
     assert_eq!(decision.reply.as_deref(), Some(expected.as_str()), "{text}");
   }
 }
@@ -1069,7 +1079,7 @@ async fn an_answer_to_one_part_goes_out_and_the_rest_waits_for_the_operator() {
     assert!(matches!(decision.skip_reason, Some(SkipReason::NeedsOperator)), "{kind}");
     assert_eq!(decision.sources.len(), 1, "{kind}");
     let rest = fixed_text::rest_over(Language::English, OPERATOR_NAME);
-    let expected = fixed_text::marked(&format!("{}\n{rest}", script.reply));
+    let expected = english_marked(&format!("{}\n{rest}", script.reply));
     assert_eq!(decision.reply.as_deref(), Some(expected.as_str()), "{kind}");
   }
 }
@@ -1110,7 +1120,7 @@ async fn a_writer_answer_with_no_reply_is_handed_to_the_operator_unchecked() {
     assert!(matches!(decision.skip_reason, Some(SkipReason::NeedsOperator)));
     assert!(!decision.job_info_missing);
     assert!(decision.sources.is_empty());
-    let expected = fixed_text::marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
+    let expected = english_marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
     assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
     writer_call(&calls);
     assert!(
@@ -1227,7 +1237,7 @@ async fn an_ai_reply_in_search_results_never_reaches_the_material() {
     &open,
     "1765800150.000100",
     OPERATOR,
-    &fixed_text::marked(&format!("{AI_SEARCH_MARK} release notes")),
+    &english_marked(&format!("{AI_SEARCH_MARK} release notes")),
   ));
   let slack = Arc::new(slack);
   let github = Arc::new(github_world());
@@ -1391,7 +1401,7 @@ async fn a_report_that_the_operators_link_is_broken_is_handed_over() {
   );
   assert!(matches!(decision.skip_reason, Some(SkipReason::CheckFailed)));
   let hand_over = fixed_text::hand_over(Language::English, OPERATOR_NAME);
-  assert_eq!(decision.reply.as_deref(), Some(fixed_text::marked(&hand_over).as_str()));
+  assert_eq!(decision.reply.as_deref(), Some(english_marked(&hand_over).as_str()));
 }
 
 #[tokio::test]
@@ -1411,11 +1421,7 @@ async fn a_reply_names_no_private_repository_or_file_and_a_refused_draft_is_hand
       assert!(matches!(decision.kind, Kind::Answer), "{reply} names a readable repository");
     } else {
       let hand_over = fixed_text::hand_over(Language::English, OPERATOR_NAME);
-      assert_eq!(
-        decision.reply.as_deref(),
-        Some(fixed_text::marked(&hand_over).as_str()),
-        "{reply}"
-      );
+      assert_eq!(decision.reply.as_deref(), Some(english_marked(&hand_over).as_str()), "{reply}");
       assert!(matches!(decision.skip_reason, Some(SkipReason::CheckFailed)), "{reply}");
     }
   }
@@ -1460,7 +1466,7 @@ async fn a_private_name_in_any_spelling_is_refused_unless_the_cited_text_holds_i
     ("private-tool", "The release notes are in the private-tool wiki."),
     ("privatetool", "The release notes are in the privatetool wiki."),
   ];
-  let hand_over = fixed_text::marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
+  let hand_over = english_marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
   for (spelling, reply) in cases {
     // A public post that holds the name in this spelling and that the writer may cite.
     let spelled_post = format!("SPELLED_MARK release notes are in the {spelling} wiki");
@@ -1686,8 +1692,8 @@ async fn backfill_writes_one_line_per_burst_and_sends_nothing() {
   assert_eq!(dm["asker"], COLLEAGUE);
   assert_eq!(dm["ts"], "1765800060.000300", "a burst is keyed by its last message");
   assert_eq!(
-    dm["as_of"], "1765800660.000300",
-    "the as-of time is the last message plus ten minutes"
+    dm["as_of"], "1765801860.000300",
+    "the as-of time is the last message plus 30 minutes"
   );
   // The DM's questions have no shared source at the as-of time: the staging posts that follow are
   // newer, and the asker's own messages are never a source. The burst is handed over.
@@ -2100,7 +2106,7 @@ async fn a_burst_that_runs_past_its_first_read_is_settled_before_it_is_recorded(
   let record = assert_one_record(&fixture, &texts.join("\n"), 4000);
   assert_eq!(
     record["as_of"],
-    at(4600),
+    at(5800),
     "the as-of time is the settled last message plus the delay"
   );
 }

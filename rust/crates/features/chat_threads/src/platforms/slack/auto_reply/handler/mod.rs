@@ -1,6 +1,6 @@
 //! The Slack auto-reply's cron handler. Every run finds the messages sent to the operator, decides each burst that is due,
 //! and writes the result to the one session that an enabled cron task binds to [`HANDLER`]. The task's `enabled` flag is
-//! the switch: with no enabled task, a run searches nothing. A burst is due 10 minutes after its last message. Up to 60
+//! the switch: with no enabled task, a run searches nothing. A burst is due 30 minutes after its last message. Up to 60
 //! minutes after it, a decided burst goes out by itself where the config allows; up to 24 hours after it, the decision is
 //! a draft only; after that the burst is ignored.
 

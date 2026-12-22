@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use super::burst::{
-  BURST_GAP_SECS, MAX_TRACE_WINDOW_SECS, MessageGone, ReachesWindowStart, TRACE_WINDOW_SECS,
-  burst_end, burst_start, check_window_start,
+  MAX_TRACE_WINDOW_SECS, MessageGone, ReachesWindowStart, TRACE_WINDOW_SECS, WAIT_SECS, burst_end,
+  burst_start, check_window_start,
 };
 use super::message::{self, MessageRef};
 use super::reader::SlackReader;
@@ -161,8 +161,8 @@ async fn read_within(
 }
 
 /// The burst of `reference` with its last message settled: no message of the burst can still arrive after the as-of time
-/// used. The first read is at `first_as_of`; a burst that ends within the gap of that time is read again with the as-of
-/// time moved to its last message plus the gap, until the last message is settled. A burst that moves on is read again
+/// used. The first read is at `first_as_of`; a burst that ends within the wait of that time is read again with the as-of
+/// time moved to its last message plus the wait, until the last message is settled. A burst that moves on is read again
 /// from the same reference, so its record holds the messages it has at the settled as-of time.
 pub async fn read_settled(
   slack: &SlackReader,
@@ -174,10 +174,10 @@ pub async fn read_settled(
     let Some(burst) = read(slack, reference, as_of).await? else {
       return Ok(None);
     };
-    if !as_of.within_secs_after(burst.last.ts, BURST_GAP_SECS) {
+    if !as_of.within_secs_after(burst.last.ts, WAIT_SECS) {
       return Ok(Some(burst));
     }
-    as_of = burst.last.ts.plus_secs(BURST_GAP_SECS);
+    as_of = burst.last.ts.plus_secs(WAIT_SECS);
   }
 }
 

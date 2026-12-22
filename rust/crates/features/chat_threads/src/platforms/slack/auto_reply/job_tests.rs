@@ -177,7 +177,8 @@ fn assert_hands_over(decision: &Decision, calls: &[ScriptedCall], language: Lang
   assert!(matches!(decision.kind, Kind::NeedsOperator));
   assert!(decision.job_info_missing);
   assert!(decision.sources.is_empty());
-  let expected = fixed_text::marked(&fixed_text::hand_over(language, OPERATOR_NAME));
+  let expected =
+    fixed_text::marked(&fixed_text::hand_over(language, OPERATOR_NAME), language, OPERATOR_NAME);
   assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
   assert!(
     calls.iter().all(|call| !call.system.starts_with(SLACK_AUTO_REPLY_WRITE)),

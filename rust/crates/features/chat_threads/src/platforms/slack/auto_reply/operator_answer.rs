@@ -2,7 +2,8 @@
 //! operator after the burst's last message, within a week, where the burst's place can hold one: a top-level burst's
 //! answer stands in the direct message or group direct message, at the top level of a channel only when it names the
 //! asker, or in the thread of any of the burst's top-level messages; a thread burst's answer stands in that thread. An
-//! AI reply is not an answer. The automatic reply finds its own earlier post among every operator post in the place.
+//! AI reply is not an answer. The automatic reply also takes any emoji of the operator's on a message of the burst as an
+//! answer. The automatic reply finds its own earlier post among every operator post in the place.
 
 use anyhow::Result;
 use serde_json::Value;
@@ -15,6 +16,16 @@ use super::ts::SlackTs;
 
 /// How long after a burst's last message its operator's first answer is looked for, in seconds.
 const ANSWER_WINDOW_SECS: i64 = 7 * 24 * 3600;
+
+/// Whether the operator has put an emoji on any message of `burst`, as the burst was read.
+pub fn reacted(operator: &str, burst: &Burst) -> Result<bool> {
+  for (_, message) in &burst.messages {
+    if message::has_reaction_of(message, operator)? {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
 
 /// The operator's first answer to `burst`: its time and text. An automatic reply is not an answer.
 pub async fn first_answer(

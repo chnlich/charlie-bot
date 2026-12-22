@@ -9,6 +9,7 @@ use charliebot_store::control_events::ACTOR_SYSTEM;
 use serde_json::{Value, json};
 use tokio::time::{Duration, timeout};
 
+use super::super::burst::{MessageGone, WAIT_SECS};
 use super::super::burst_read::{self, Burst};
 use super::super::decision::{Decision, Kind, SkipReason};
 use super::super::fixed_text::{self, Language};
@@ -22,7 +23,7 @@ use super::guard;
 use super::log::{self, Key, Log, Outcome, Record, SkippedRow};
 use super::place;
 use super::policy::{
-  DUE_AFTER_SECS, IGNORE_AFTER_SECS, INTERIM_AFTER_SECS, NO_REPLY_ROW_AFTER_SECS, SEND_WITHIN_SECS,
+  IGNORE_AFTER_SECS, INTERIM_AFTER_SECS, NO_REPLY_ROW_AFTER_SECS, SEND_WITHIN_SECS,
 };
 use super::posts;
 
@@ -30,8 +31,7 @@ use super::posts;
 /// the run began; a record it holds is never lost, so a skip made on it is safe.
 pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Result<Option<String>> {
   let trigger_ts = message::ts(trigger)?;
-  if run.now.secs_since(trigger_ts) < DUE_AFTER_SECS || run.age_now(trigger_ts)? > IGNORE_AFTER_SECS
-  {
+  if run.now.secs_since(trigger_ts) < WAIT_SECS || run.age_now(trigger_ts)? > IGNORE_AFTER_SECS {
     return Ok(None);
   }
   // A bot's post is no question. The search hit names its author, so the trigger costs no read.
@@ -52,7 +52,7 @@ pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Resu
     Err(error) => return unread_row(run, trigger, channel, trigger_ts, error).await,
   };
   let age = run.now.secs_since(burst.last.ts);
-  if !(DUE_AFTER_SECS..=IGNORE_AFTER_SECS).contains(&age) {
+  if !(WAIT_SECS..=IGNORE_AFTER_SECS).contains(&age) {
     return Ok(None);
   }
   let Some(_claim) = guard::claim(run.session, &burst.channel, burst.last.ts) else {
@@ -137,7 +137,7 @@ async fn retry_unsent(
 async fn decide_and_write(run: &Run<'_>, burst: &Burst) -> Result<Option<String>> {
   let slack = run.pipeline.slack();
   let place = place::of(&slack.channel(&burst.channel).await?)?;
-  if operator_answer::first_answer(slack, run.pipeline.operator_id(), burst).await?.is_some() {
+  if answered(run, burst, burst).await? {
     return answered_row(run, burst, place).await.map(Some);
   }
   let language = fixed_text::language_of(&burst.text()?);
@@ -148,14 +148,32 @@ async fn decide_and_write(run: &Run<'_>, burst: &Burst) -> Result<Option<String>
   if read_again.last.ts != burst.last.ts {
     bail!("the burst moved between its reads: it now ends at {}", read_again.last.ts);
   }
-  // The operator may have answered while the decision ran; such a burst gets neither a draft nor a record.
-  if operator_answer::first_answer(slack, run.pipeline.operator_id(), burst).await?.is_some() {
+  // The operator may have answered while the decision ran; such a burst gets neither a draft nor a record. An emoji
+  // shows only in a new read of the burst. A burst whose message is gone by now gets neither too.
+  let fresh = match burst_read::read(slack, &burst.last, run.now).await {
+    Err(error) if error.is::<MessageGone>() => None,
+    read => read?,
+  };
+  let Some(fresh) = fresh else {
+    return Ok(None);
+  };
+  if answered(run, burst, &fresh).await? {
     return Ok(None);
   }
   match decision.reply.clone() {
     Some(reply) => register_and_send(run, burst, place, &decision, reply).await.map(Some),
     None => skipped_row(run, burst, place, &decision).await.map(Some),
   }
+}
+
+/// Whether the operator has answered `burst`, by a post after it or by an emoji on a message of `read`, the newest read
+/// of the burst.
+async fn answered(run: &Run<'_>, burst: &Burst, read: &Burst) -> Result<bool> {
+  let operator = run.pipeline.operator_id();
+  Ok(
+    operator_answer::reacted(operator, read)?
+      || operator_answer::first_answer(run.pipeline.slack(), operator, burst).await?.is_some(),
+  )
 }
 
 /// The decision of a burst. Within an hour of the burst's last message, the interim sentence goes out once when the

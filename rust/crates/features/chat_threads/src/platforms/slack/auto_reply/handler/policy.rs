@@ -1,11 +1,11 @@
-//! The cron handler's name and its time windows, in seconds.
+//! The cron handler's name and its time windows, in seconds. A burst is due `WAIT_SECS` after its last message.
+
+use super::super::burst::WAIT_SECS;
 
 /// The cron handler's name: the name a cron task file gives in its handler field.
 pub const HANDLER: &str = charliebot_core::cron_handler::SLACK_AUTO_REPLY;
-/// A burst is due this many seconds after its last message.
-pub(super) const DUE_AFTER_SECS: i64 = 600;
 /// The interim sentence is posted when the answer is not ready this many seconds after the burst's last message.
-pub(super) const INTERIM_AFTER_SECS: i64 = 900;
+pub(super) const INTERIM_AFTER_SECS: i64 = WAIT_SECS + 5 * 60;
 /// A decided burst goes out by itself up to this many seconds after its last message; later it is only a draft.
 pub(super) const SEND_WITHIN_SECS: i64 = 3600;
 /// After this many seconds without a decision, the burst gets one row that says no reply could be written.

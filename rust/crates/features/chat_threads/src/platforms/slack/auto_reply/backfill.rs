@@ -16,7 +16,7 @@ use chrono_tz::Tz;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::burst::{AS_OF_DELAY_SECS, TRACE_WINDOW_SECS};
+use super::burst::{TRACE_WINDOW_SECS, WAIT_SECS};
 use super::burst_read;
 use super::decision::Decision;
 use super::message;
@@ -168,7 +168,7 @@ async fn decide_trigger(
   if !handled.insert((channel.clone(), last.ts.to_string())) {
     return Ok(Outcome::AlreadyDecided);
   }
-  let as_of = last.ts.plus_secs(AS_OF_DELAY_SECS);
+  let as_of = last.ts.plus_secs(WAIT_SECS);
   let Some(decided) = pipeline.decide(&last, as_of, Timing::Backfill).await? else {
     bail!("the burst's last message {} is a bot's post", last.ts);
   };

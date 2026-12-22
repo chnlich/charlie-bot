@@ -2525,10 +2525,20 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   },
 ];
 
-/// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event
-/// names a request path writes. A site reads the owner's const, so a reworded phrase reaches every site at once.
+/// The phrases that one crate owns: the response detail sentences that a route answers with, the log event names a
+/// request path writes, and the hook commands that a launch registers. A site reads the owner's const, so a reworded phrase reaches every site at once.
 /// Each row matches its phrase whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
+  OwnerRow {
+    name: "charliebot scan-guard",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::foreground::SCAN_GUARD_COMMAND`; every backend registers the scan guard hook by it.",
+  },
+  OwnerRow {
+    name: "charliebot kill-guard",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::foreground::KILL_GUARD_COMMAND`; every backend registers the kill guard hook by it.",
+  },
   OwnerRow {
     name: "Field required",
     owner: "infra/compat",

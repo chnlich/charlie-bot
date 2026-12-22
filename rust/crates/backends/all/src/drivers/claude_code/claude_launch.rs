@@ -123,10 +123,14 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
       hooks.push(json!({"type": "command", "command": "charliebot wait-guard"}));
     }
     if guards.scan_guard {
-      hooks.push(json!({"type": "command", "command": "charliebot scan-guard"}));
+      hooks.push(
+        json!({"type": "command", "command": charliebot_agents::foreground::SCAN_GUARD_COMMAND}),
+      );
     }
     if guards.kill_guard {
-      hooks.push(json!({"type": "command", "command": "charliebot kill-guard"}));
+      hooks.push(
+        json!({"type": "command", "command": charliebot_agents::foreground::KILL_GUARD_COMMAND}),
+      );
     }
   }
   hooks.push(json!({"type": "command", "command": charliebot_agents::foreground::HOOK_COMMAND}));
@@ -136,7 +140,7 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
     vec![json!({"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks})];
   if guards.is_some_and(|guards| guards.scan_guard) {
     entries.push(json!({"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
-      {"type": "command", "command": "charliebot scan-guard"}
+      {"type": "command", "command": charliebot_agents::foreground::SCAN_GUARD_COMMAND}
     ]}));
   }
   event_hooks

@@ -1048,7 +1048,7 @@ fn server_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 
 /// Release `hold` once the let-go has aborted the launches (`launches_let_go_for_test`). The let-go waits for a held
 /// launch to end, so the release cannot wait for the let-go to finish. A release by clock could come before the abort
-/// under load, and a launch released first runs on to its spawn, which loses the cut.
+/// under load, and a launch released first is not cut by the let-go.
 fn release_after_let_go(hold: &'static Hold, adapter: Arc<TaskExecutionAdapter>) -> JoinHandle<()> {
   std::thread::spawn(move || {
     let deadline = Instant::now() + TEST_DEADLINE;
@@ -1102,9 +1102,12 @@ async fn dispatched_worker(backend_type: &str, script: &str, after_let_go: bool)
   Ok(DispatchedWorker { stack, manager_id, worker_id, run_id: run_id.to_string() })
 }
 
-/// Stop the server the way SIGINT does after its services stop: the let-go step, then the runtime's drop. The hold is
-/// released once the let-go has aborted the launches, which the let-go's own wait on a held launch needs.
+/// Stop the server the way SIGINT does: the signal cancels the startup stop, and after the services stop come the
+/// let-go step and the runtime's drop. The hold is released once the let-go has aborted the launches, which the let-go's
+/// own wait on a held launch needs. The released launch sees the abort only at an await that is not yet ready, so the
+/// cancelled startup stop is what keeps it from starting its agent when every await up to the start is ready.
 fn stop_server(runtime: tokio::runtime::Runtime, stack: &Stack, hold: &'static Hold) -> anyhow::Result<()> {
+  stack.features.services.startup_stop.cancel();
   let releaser = release_after_let_go(hold, stack.adapter.clone());
   runtime.block_on(recovery::let_go_step(Arc::clone(&stack.adapter)))?;
   drop(runtime);
@@ -1171,9 +1174,9 @@ async fn boot_after_cut(
   Ok(next)
 }
 
-/// A launch that the server's stop cuts before its agent starts, while the launch is still inside one poll. A cancelled
-/// launch runs none of its failure paths, so the run keeps no process, no end and no terminal fact, and its task stays
-/// open. The next boot's dispatch launches the same run (`reconcile_node` step 4).
+/// A launch that the server's stop cuts before its agent starts, while the launch is still inside one poll. The let-go
+/// cancels it, or the runner refuses the start once the stop began. Either way the run keeps no process, no end and no
+/// terminal fact, and its task stays open. The next boot's dispatch launches the same run (`reconcile_node` step 4).
 #[test]
 #[ignore = "integration"]
 fn a_launch_the_stop_cuts_before_its_agent_starts_runs_at_the_next_boot() -> anyhow::Result<()> {

@@ -5524,16 +5524,31 @@ fn head_commit(project: &Path) -> String {
   String::from_utf8(output.stdout).expect("the commit id is UTF-8").trim().to_string()
 }
 
-/// The environment of a bench run: the bench holds the first listed host's bench lock, so the run is pinned to it.
+/// The environment of a bench run: the caller names its build host and turns failover off.
 fn bench_run_env(sandbox: &Sandbox) -> Env {
   let mut env = run_env(sandbox, CONFIG);
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-host".to_string());
   env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
   env
 }
 
+/// Runs `command` under each partial pin and expects a refusal that names both variables, before any remote call.
+fn assert_unnamed_host_is_refused(sandbox: &Sandbox, project: &Path, command: &[&str]) {
+  for dropped in ["REMOTE_RUN_BUILD_HOST", "ENABLE_BUILD_HOST_FAILOVER"] {
+    let mut env = bench_run_env(sandbox);
+    env.remove(dropped);
+    let run = run_runner(&env, project, command);
+    assert_eq!(run.code, 2, "without {dropped}: {}", run.describe());
+    for name in ["REMOTE_RUN_BUILD_HOST", "ENABLE_BUILD_HOST_FAILOVER=0"] {
+      assert!(run.stderr.contains(name), "without {dropped}: {}", run.describe());
+    }
+  }
+  assert_eq!(ssh_log(sandbox), "", "a refused bench run made a remote call");
+}
+
 #[test]
 #[ignore = "integration"]
-fn a_poor_network_bench_run_that_could_move_to_another_host_is_refused_before_any_remote_call() {
+fn a_poor_network_bench_run_that_names_no_build_host_is_refused_before_any_remote_call() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
@@ -5541,26 +5556,27 @@ fn a_poor_network_bench_run_that_could_move_to_another_host_is_refused_before_an
   let current_lock = fs::read_to_string(harness::repo_root().join("dev/poor-network/lock.sh"))
     .expect("read the poor-network lock file of this checkout");
   let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", &current_lock)]);
-  let env = run_env(&sandbox, CONFIG);
-  let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
-  assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("ENABLE_BUILD_HOST_FAILOVER=0"), "{}", run.describe());
-  assert_eq!(ssh_log(&sandbox), "", "the refused bench run made a remote call");
+  assert_unnamed_host_is_refused(
+    &sandbox,
+    &project,
+    &["dev/poor-network/run.sh", "--side", "after"],
+  );
+  let run = run_runner(&run_env(&sandbox, CONFIG), &project, &["echo", "remote"]);
+  assert_eq!(run.code, 0, "a command that is not a bench needs no pin: {}", run.describe());
 }
 
 #[test]
 #[ignore = "integration"]
-fn a_remote_wake_bench_run_that_could_move_to_another_host_is_refused_before_any_remote_call() {
+fn a_remote_wake_bench_run_needs_a_named_build_host() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(&sandbox);
   let project = committed_project(&sandbox, &[("dev/remote-wake/run.sh", "exit 0\n")]);
-  let env = run_env(&sandbox, CONFIG);
-  let run = run_runner(&env, &project, &["bash", "dev/remote-wake/run.sh", "--before", "a"]);
-  assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("ENABLE_BUILD_HOST_FAILOVER=0"), "{}", run.describe());
-  assert_eq!(ssh_log(&sandbox), "", "the refused bench run made a remote call");
+  let command = ["bash", "dev/remote-wake/run.sh", "--before", "a"];
+  assert_unnamed_host_is_refused(&sandbox, &project, &command);
+  let run = run_runner(&bench_run_env(&sandbox), &project, &command);
+  assert_eq!(run.code, 0, "{}", run.describe());
 }
 
 /// A bench run that host3 refuses for disk after cleaning: it exits 87 with the bench reason and the stop text, prints no
@@ -5573,6 +5589,7 @@ fn a_bench_run_refused_for_disk_names_no_rerun_host() {
     .expect("read the poor-network lock file of this checkout");
   let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", &current_lock)]);
   let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-a".to_string());
   env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
   let removable = short_host_with_one_removable_build(&sandbox, "build-a");
   let run = run_runner(

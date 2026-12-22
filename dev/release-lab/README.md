@@ -14,11 +14,11 @@ measurement unless the caller entry sets `ENABLE_RELEASE_LAB_SERVER_LIFECYCLE=1`
 ## Host pin and comparability
 
 The measurement's value is longitudinal comparison on one machine. `remote-run` can otherwise select a different build
-host between calls, so the documented release-lab usage pins it:
+host between calls, so the documented release-lab usage pins it. Name the bench host yourself; do not take it from
+`--pick-host`, which prints the first listed host that qualifies:
 
 ```bash
-REMOTE_RUN_BUILD_HOST=$(dev/remote-run/run.sh --pick-host) &&
-  export REMOTE_RUN_BUILD_HOST ENABLE_BUILD_HOST_FAILOVER=0
+export REMOTE_RUN_BUILD_HOST='<listed alias>' ENABLE_BUILD_HOST_FAILOVER=0
 ```
 
 Export the pin before building or measuring, and keep the same value for the whole comparison series; do not re-pick a

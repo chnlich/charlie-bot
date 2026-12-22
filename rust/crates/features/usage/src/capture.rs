@@ -32,6 +32,7 @@ use crate::capture_cache::split_captured;
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
+use crate::page_snapshot;
 use crate::run_fields::{
   CHARLIE_BOT_SOURCE, LiveSessions, Verdict, admitted, as_object, backend_source, backend_verdict,
   bare_model, cache_write_1h_of_counts, count, is_type, last_result, metadata_read_error, run_id,
@@ -59,7 +60,7 @@ pub fn capture_usage(
     bail!("no usage source is registered: the entry point must call registrations.register_all()");
   }
   let captured = ledger.captured_sigs(host)?;
-  ledger.batch(|ledger| {
+  page_snapshot::batch_storing_snapshot(ledger, host, |ledger| {
     let mut written = Vec::new();
     for source in sources {
       let Some(implementation) = source.implementation.as_ref() else {

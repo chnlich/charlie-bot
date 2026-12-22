@@ -19,6 +19,8 @@ mod ndjson;
 mod page;
 mod page_memo;
 mod page_rows;
+mod page_snapshot;
+mod page_snapshot_service;
 mod poller;
 mod quota_line;
 mod rebuild;
@@ -56,7 +58,10 @@ mod tests {
       registry.template_globals().map(|(name, global)| (name, global.scope)).collect::<Vec<_>>();
     assert_eq!(globals, [("ext_usage_initial", TemplateGlobalScope::Live)]);
     let services = registry.services_in(Phase::Ready);
-    assert_eq!(services.iter().map(|service| service.name()).collect::<Vec<_>>(), ["ext_usage"]);
+    assert_eq!(
+      services.iter().map(|service| service.name()).collect::<Vec<_>>(),
+      ["ext_usage", "usage_page_snapshot"]
+    );
     assert!(registry.services_in(Phase::Early).is_empty());
     let cards = registry.home_cards();
     assert_eq!(cards.len(), 1);

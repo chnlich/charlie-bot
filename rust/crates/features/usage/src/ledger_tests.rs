@@ -375,7 +375,7 @@ fn open_swaps_five_changed_sum_triggers_and_reprices_aggregate() {
   let mut actual = ledger
     .conn
     .prepare(
-      "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name <> 'usage_agg_purge_empty'",
+      "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'usage_agg_after_%'",
     )
     .unwrap()
     .query_map([], |row| row.get::<_, String>(0))
@@ -450,8 +450,11 @@ fn snapshot(conn: &Connection) -> [Vec<Vec<rusqlite::types::Value>>; 3] {
 }
 
 fn trigger_sqls(conn: &Connection) -> BTreeMap<String, String> {
-  let mut statement =
-    conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").unwrap();
+  let mut statement = conn
+    .prepare(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'usage_agg_%'",
+    )
+    .unwrap();
   let rows = statement
     .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
     .unwrap();
@@ -1418,4 +1421,59 @@ fn a_stamp_without_a_date_counts_but_bounds_no_window() {
   // 06:30Z on 10-26 is the Sunday 10-25 in Los Angeles.
   assert_eq!((rows[0].first.as_str(), rows[0].last.as_str()), ("2026-10-25", "2026-10-25"));
   assert_served_on_the_table(&mut ledger);
+}
+
+/// A capture's write transaction outgrows its page cache and writes to the database file before it commits. A read
+/// that runs meanwhile gets the last commit, without a wait.
+#[test]
+fn a_read_beside_a_spilled_write_returns_the_last_commit() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("ledger.sqlite3");
+  let mut reader = UsageLedger::open(&path).unwrap();
+  reader
+    .record_file(HOST, "/logs/a.jsonl", "sig-a", &[record("rec-1", RecordKind::Native, &[])])
+    .unwrap();
+  reader.connection().busy_timeout(Duration::from_millis(100)).unwrap();
+  let week = Week::containing(jiff::Timestamp::now()).unwrap();
+
+  let writer = Connection::open(&path).unwrap();
+  writer
+    .execute_batch(
+      "PRAGMA cache_size = 1; BEGIN IMMEDIATE;
+       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+       INSERT INTO usage (record_id, kind, source, model, account, host, ts, in_fresh, cache_write, cache_read,
+                          in_unsplit, output, origin, captured_at)
+       SELECT 'spill-' || i, 'native', 'src-a', 'model-a', 'acct-a', 'host-a', '2026-01-10T08:00:00+00:00', 1, 0, 0,
+              0, 1, hex(randomblob(200)), '2026-01-10T08:00:00+00:00' FROM n;",
+    )
+    .unwrap();
+
+  assert_eq!(reader.read_page(week, HOST).unwrap().rows[0].calls, 1);
+  // The page opens its ledger writable.
+  let mut opened = UsageLedger::open(&path).unwrap();
+  assert_eq!(opened.read_page(week, HOST).unwrap().rows[0].calls, 1);
+  writer.execute_batch("COMMIT").unwrap();
+  assert_eq!(reader.read_page(week, HOST).unwrap().rows[0].calls, 2001);
+}
+
+/// A capture reads the ledger before it writes. Another connection's write between the two waits for the capture, so
+/// the capture's own write still goes through.
+#[test]
+fn a_batch_that_reads_first_still_writes_beside_another_writer() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(&path).unwrap();
+  let other = Connection::open(&path).unwrap();
+  other.busy_timeout(Duration::ZERO).unwrap();
+
+  ledger
+    .batch(|ledger| {
+      ledger.captured_sigs(HOST)?;
+      let beside =
+        other.execute_batch("INSERT INTO ledger_meta (key, value) VALUES ('beside', '1')");
+      assert!(beside.is_err(), "the batch holds the write lock");
+      ledger.mark_capture_finished(HOST)
+    })
+    .unwrap();
+  assert!(ledger.last_capture_at(HOST).unwrap().is_some());
 }

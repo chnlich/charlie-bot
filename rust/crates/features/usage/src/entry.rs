@@ -11,17 +11,19 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::capture::capture_into_default_ledger;
+use crate::page_snapshot_service::PageSnapshotRefresh;
 use crate::poller::ExtUsagePoller;
 use crate::{api, backend_ids, gemini_daily_alert, initial_strip, page};
 
 /// `register`: the `/api` router of `ext_usage`, the page router, the live `ext_usage_initial` template global, the
-/// `ext_usage` service in phase Ready, the home card, the `usage_ledger` and `gemini_daily_alert`
+/// `ext_usage` and `usage_page_snapshot` services in phase Ready, the home card, the `usage_ledger` and `gemini_daily_alert`
 /// scheduled handlers, then the `backend_ids` startup check.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
   registry.router(page::routes, page::matches)?;
   registry.template_global("ext_usage_initial", initial_strip::ext_usage_initial)?;
   registry.service(Arc::new(ExtUsagePoller::default()))?;
+  registry.service(Arc::new(PageSnapshotRefresh))?;
   registry.home_card(HomeCard {
     name: "Token usage by model",
     url: "/token-usage",

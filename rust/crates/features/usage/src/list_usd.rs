@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use anyhow::Context;
 use charliebot_core::list_price::{self, PriceError, TokenCounts};
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 
 use crate::calendar::Week;
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
@@ -25,7 +26,7 @@ const NO_LIST_PRICE_EVENT: &str = "usage_model_without_list_price";
 pub(crate) type UsdFigure = Result<f64, PriceError>;
 
 /// Rows kept out of a window's total: how many, and their USD at the rate that prices them.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Listed {
   pub rows: i64,
   pub usd: f64,
@@ -54,7 +55,7 @@ pub(crate) enum Why {
 }
 
 /// The rows one window keeps out of its total, by why, and the rows of each model with no list price.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Unlisted {
   pub unknown_split: Listed,
   pub tiered_whole: Listed,
@@ -100,6 +101,17 @@ impl UsdMap {
   /// The figure of `source`, `model` and `account` in this window, or `None` when the window holds no row of them.
   pub(crate) fn figure(&self, source: &str, model: &str, account: &str) -> Option<&UsdFigure> {
     self.models.get(source)?.get(model)?.get(account)
+  }
+
+  /// Every figure of the window, as (source, model, account, figure).
+  pub(crate) fn figures(&self) -> impl Iterator<Item = (&str, &str, &str, &UsdFigure)> {
+    self.models.iter().flat_map(|(source, models)| {
+      models.iter().flat_map(move |(model, accounts)| {
+        accounts
+          .iter()
+          .map(move |(account, figure)| (source.as_str(), model.as_str(), account.as_str(), figure))
+      })
+    })
   }
 
   /// The slot of `source`, `model` and `account`, created at zero dollars when it is new.
@@ -247,13 +259,14 @@ fn kept_whole_records(conn: &Connection) -> anyhow::Result<HashSet<String>> {
   Ok(kept)
 }
 
-/// Prices every counted row once and adds each row's figure to the windows it falls in.
+/// Prices every counted row once and adds each row's figure to the windows it falls in. Returns the figures and the
+/// number of rows priced.
 pub(crate) fn price_page(
   conn: &Connection,
   week: &Week,
   previous: &Week,
   to_date: &Week,
-) -> anyhow::Result<WindowUsd> {
+) -> anyhow::Result<(WindowUsd, u64)> {
   let windows = [
     Bounds { lo: None, hi: None },
     Bounds::of_week(week),
@@ -265,7 +278,9 @@ pub(crate) fn price_page(
   let mut unpriced_models = BTreeSet::new();
   let mut statement = conn.prepare(&sql::priced_rows_sql())?;
   let mut rows = statement.query([])?;
+  let mut priced = 0;
   while let Some(row) = rows.next()? {
+    priced += 1;
     let counted = CountedRow {
       record_id: row.get(0)?,
       source: row.get(1)?,
@@ -309,7 +324,7 @@ pub(crate) fn price_page(
     tracing::warn!(model = %model, "{}", NO_LIST_PRICE_EVENT);
   }
   let [all, week, previous, to_date] = maps;
-  Ok(WindowUsd { all, week, previous, to_date })
+  Ok((WindowUsd { all, week, previous, to_date }, priced))
 }
 
 #[cfg(test)]

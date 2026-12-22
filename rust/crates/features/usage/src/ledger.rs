@@ -8,7 +8,8 @@ use charliebot_services::usage::{
   RecordKind, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageRecord,
 };
 use rusqlite::types::{Type, Value};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Params, Row, params};
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -20,7 +21,7 @@ use crate::sql;
 
 const LOCK_WAIT_SECONDS: u64 = 30;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LedgerAccount {
   pub name: String,
   pub calls: i64,
@@ -34,6 +35,7 @@ pub struct LedgerAccount {
 
 /// What one render of the usage page reads, every part from one read transaction. It holds the all-time rows and the
 /// native starts, the last calendar week and the week before it, this week up to the last capture, and the last capture.
+#[derive(Clone)]
 pub struct PageSnapshot {
   pub rows: Vec<LedgerRow>,
   pub native_starts: BTreeMap<String, String>,
@@ -44,9 +46,11 @@ pub struct PageSnapshot {
   pub to_date_rows: Vec<LedgerRow>,
   pub last_capture: Option<OffsetDateTime>,
   pub(crate) usd: WindowUsd,
+  /// The counted rows the list-price pass read.
+  pub(crate) rows_priced: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LedgerRow {
   pub source: String,
   pub model: String,
@@ -269,7 +273,36 @@ impl UsageLedger {
     let mut ledger = Self { path, conn };
     ledger.add_cache_write_1h_column()?;
     ledger.refresh_agg_triggers()?;
+    // After the column migration, which can rebuild the usage table and drop its triggers with it.
+    ledger.conn.execute_batch(&sql::snapshot_trigger_sql())?;
+    ledger.enter_wal()?;
     Ok(ledger)
+  }
+
+  /// Puts the ledger in WAL mode, so a reader sees the last commit while a capture writes. The mode change needs
+  /// every other connection idle. It does not wait for them, because a page request opens the ledger here: a busy
+  /// ledger stays in its present mode, and a later open tries again.
+  fn enter_wal(&self) -> anyhow::Result<()> {
+    self.conn.busy_timeout(Duration::ZERO)?;
+    let mode = self.conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0));
+    self.conn.busy_timeout(Duration::from_secs(LOCK_WAIT_SECONDS))?;
+    match mode {
+      // An in-memory ledger has no file to put a log beside.
+      Ok(mode) if mode == "wal" || mode == "memory" => {}
+      Ok(mode) => {
+        tracing::warn!(path = %self.path.display(), mode = %mode, "usage_ledger_wal_not_entered");
+      }
+      Err(error)
+        if matches!(
+          error.sqlite_error_code(),
+          Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+        ) =>
+      {
+        tracing::warn!(path = %self.path.display(), error = %error, "usage_ledger_wal_not_entered");
+      }
+      Err(error) => return Err(error.into()),
+    }
+    Ok(())
   }
 
   /// Gives the usage table a nullable `cache_write_1h` column. Rows a ledger holds before the column keep their split
@@ -453,16 +486,22 @@ impl UsageLedger {
     Ok(())
   }
 
-  /// Runs `capture` in one savepoint and releases it whether `capture` succeeds or fails, so the writes it made before
-  /// an error stay in the ledger. A capture that repeats skips the files already recorded under their signatures, so
-  /// those rows are not counted twice.
+  /// Runs `capture` in one transaction, or in a savepoint of the caller's, and commits it whether `capture` succeeds or
+  /// fails, so the writes it made before an error stay in the ledger. A capture that repeats skips the files already
+  /// recorded under their signatures, so those rows are not counted twice. The transaction takes the write lock when it
+  /// begins: in WAL mode, one that reads first cannot write after another connection commits.
   pub fn batch<T>(
     &mut self,
     capture: impl FnOnce(&mut Self) -> anyhow::Result<T>,
   ) -> anyhow::Result<T> {
-    self.conn.execute_batch("SAVEPOINT usage_capture_batch")?;
+    let (begin, end) = if self.conn.is_autocommit() {
+      ("BEGIN IMMEDIATE", "COMMIT")
+    } else {
+      ("SAVEPOINT usage_capture_batch", "RELEASE usage_capture_batch")
+    };
+    self.conn.execute_batch(begin)?;
     let result = capture(self);
-    self.conn.execute_batch("RELEASE usage_capture_batch")?;
+    self.conn.execute_batch(end)?;
     result
   }
 
@@ -512,15 +551,17 @@ impl UsageLedger {
     rows_from_accs(self.all_time_accs(aggregate_serves)?)
   }
 
-  /// Everything one usage page render reads, from one read transaction. `this_week` is the calendar week the render
-  /// falls in; the last week and the week before it are its predecessors. The aggregate's readiness decides the path
-  /// of every read in it: the all-time rows and the weeks both take the aggregate when it serves, and the table
+  /// Everything one usage page render reads, from one read transaction: the caller's, when it holds one, else its
+  /// own. It writes nothing, so it never waits for another writer. `this_week` is the calendar week the render falls
+  /// in; the last week and the week before it are its predecessors. The aggregate's readiness decides the path of
+  /// every read in it: the all-time rows and the weeks both take the aggregate when it serves, and the table
   /// otherwise.
   pub fn read_page(&mut self, this_week: Week, host: &str) -> anyhow::Result<PageSnapshot> {
-    // A backfill writes, so it runs before the snapshot opens: a write cannot nest in the read transaction.
-    let aggregate_serves = self.aggregate_ready()?;
+    if !self.conn.is_autocommit() {
+      return self.read_in_snapshot(this_week, host);
+    }
     self.conn.execute_batch("BEGIN")?;
-    let outcome = self.read_in_snapshot(aggregate_serves, this_week, host);
+    let outcome = self.read_in_snapshot(this_week, host);
     let closed = self.conn.execute_batch(if outcome.is_ok() { "COMMIT" } else { "ROLLBACK" });
     match (outcome, closed) {
       (Ok(snapshot), Ok(())) => Ok(snapshot),
@@ -532,12 +573,8 @@ impl UsageLedger {
     }
   }
 
-  fn read_in_snapshot(
-    &self,
-    aggregate_serves: bool,
-    this_week: Week,
-    host: &str,
-  ) -> anyhow::Result<PageSnapshot> {
+  fn read_in_snapshot(&self, this_week: Week, host: &str) -> anyhow::Result<PageSnapshot> {
+    let aggregate_serves = self.aggregate_serves()?;
     let week = this_week.previous()?;
     let previous = week.previous()?;
     let (rows, native_starts) = rows_from_accs(self.all_time_accs(aggregate_serves)?)?;
@@ -545,7 +582,7 @@ impl UsageLedger {
     let last_capture = self.last_captured_row_at(host)?;
     let as_of = last_capture.map(calendar::instant_of).transpose()?;
     let to_date = this_week.to_date(as_of);
-    let usd = list_usd::price_page(&self.conn, &week, &previous, &to_date)?;
+    let (usd, rows_priced) = list_usd::price_page(&self.conn, &week, &previous, &to_date)?;
     Ok(PageSnapshot {
       rows,
       native_starts,
@@ -556,6 +593,7 @@ impl UsageLedger {
       to_date_rows: rows_from_accs(self.week_accs(aggregate_serves, to_date)?)?.0,
       last_capture,
       usd,
+      rows_priced,
     })
   }
 
@@ -603,20 +641,47 @@ impl UsageLedger {
   /// Whether the aggregate answers reads now. An aggregate that is not ready is backfilled here, and this read takes the
   /// table pass, as the first read after a backfill always has.
   fn aggregate_ready(&mut self) -> anyhow::Result<bool> {
-    let ready = self
-      .conn
-      .query_row("SELECT value FROM ledger_meta WHERE key = 'agg_backfilled'", [], |_| Ok(()))
-      .optional()?
-      .is_some();
+    if self.aggregate_serves()? {
+      return Ok(true);
+    }
+    self.conn.execute_batch("BEGIN IMMEDIATE")?;
+    if let Err(error) = self.backfill_agg() {
+      self.conn.execute_batch("ROLLBACK")?;
+      return Err(error);
+    }
+    self.conn.execute_batch("COMMIT")?;
+    Ok(false)
+  }
+
+  fn aggregate_backfilled(&self) -> anyhow::Result<bool> {
+    Ok(
+      self
+        .conn
+        .query_row("SELECT 1 FROM ledger_meta WHERE key = 'agg_backfilled'", [], |_| Ok(()))
+        .optional()?
+        .is_some(),
+    )
+  }
+
+  fn aggregate_serves(&self) -> anyhow::Result<bool> {
     let aggregate_table_empty =
       self.conn.query_row("SELECT 1 FROM usage_agg LIMIT 1", [], |_| Ok(())).optional()?.is_none();
     let usage_table_nonempty =
       self.conn.query_row("SELECT 1 FROM usage LIMIT 1", [], |_| Ok(())).optional()?.is_some();
-    if ready && !(aggregate_table_empty && usage_table_nonempty) {
-      return Ok(true);
+    Ok(self.aggregate_backfilled()? && !(aggregate_table_empty && usage_table_nonempty))
+  }
+
+  /// Fills the aggregate of a ledger that was never backfilled. The caller holds the write transaction.
+  pub(crate) fn backfill_agg(&self) -> anyhow::Result<()> {
+    if self.aggregate_backfilled()? {
+      return Ok(());
     }
-    self.backfill_agg()?;
-    Ok(false)
+    self.conn.execute_batch(sql::AGG_WIPE_SQL)?;
+    self.conn.execute_batch(sql::AGG_BACKFILL_SQL)?;
+    self.conn.execute_batch(
+      "INSERT INTO ledger_meta (key, value) VALUES ('agg_backfilled', '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+    )?;
+    Ok(())
   }
 
   /// The all-time accumulators: the aggregate with exact edge stamps when it serves, else the table's grouped pass.
@@ -706,38 +771,13 @@ impl UsageLedger {
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
   }
 
-  fn backfill_agg(&mut self) -> anyhow::Result<()> {
-    self.conn.execute_batch("BEGIN IMMEDIATE")?;
-    let result = (|| -> anyhow::Result<()> {
-      let ready = self
-        .conn
-        .query_row("SELECT value FROM ledger_meta WHERE key = 'agg_backfilled'", [], |_| Ok(()))
-        .optional()?
-        .is_some();
-      if !ready {
-        self.conn.execute_batch(sql::AGG_WIPE_SQL)?;
-        self.conn.execute_batch(sql::AGG_BACKFILL_SQL)?;
-        self.conn.execute_batch(
-          "INSERT INTO ledger_meta (key, value) VALUES ('agg_backfilled', '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
-        )?;
-      }
-      Ok(())
-    })();
-    if let Err(error) = result {
-      self.conn.execute_batch("ROLLBACK")?;
-      return Err(error);
-    }
-    self.conn.execute_batch("COMMIT")?;
-    Ok(())
-  }
-
   /// The connection this ledger reads and writes. The run split and the tests read through it.
   pub(crate) fn connection(&self) -> &Connection {
     &self.conn
   }
 }
 
-fn parse_capture_time(value: &str) -> anyhow::Result<OffsetDateTime> {
+pub(crate) fn parse_capture_time(value: &str) -> anyhow::Result<OffsetDateTime> {
   OffsetDateTime::parse(value, &Rfc3339)
     .map_err(|error| anyhow!("invalid ledger timestamp {value:?}: {error}"))
 }

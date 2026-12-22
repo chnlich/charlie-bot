@@ -5573,7 +5573,7 @@ async fn cold_read_every_backend_failed_reports_and_the_child_is_archived() -> a
 const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
 /// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset, as the ACP
 /// session/prompt error object carries it.
-const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
+const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds.","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
 /// The rejection of a daily quota reset 15 hours and 42 minutes after `now`, stated to the minute as devin states it, and
 /// the reset the run must record. The reset is built from the clock: the parser reads the year nearest the rejection's
 /// own clock, so a fixed date would read as elapsed once it has passed.
@@ -5683,6 +5683,16 @@ async fn launch_devin_error_worker(
   scripts: Vec<String>,
   calls: &[StagedDevinCall<'_>],
 ) -> anyhow::Result<DevinErrorRun> {
+  launch_error_worker_on(devin_option(), pool_chosen, scripts, calls).await
+}
+
+/// [`launch_devin_error_worker`] over `devin` as the pool's devin option.
+async fn launch_error_worker_on(
+  devin: BackendOption,
+  pool_chosen: bool,
+  scripts: Vec<String>,
+  calls: &[StagedDevinCall<'_>],
+) -> anyhow::Result<DevinErrorRun> {
   let root = tempfile::tempdir()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
@@ -5697,7 +5707,7 @@ async fn launch_devin_error_worker(
   let scripts = Scripts::new(scripts);
   let options = vec![
     BackendOption { model: "fake-model".to_string(), ..scripts.option(BACKEND_ID, BACKEND_TYPE) },
-    devin_option(),
+    devin,
     BackendOption { model: "fake-model".to_string(), ..scripts.option("fake2", BACKEND_TYPE) },
   ];
   let stack = Stack::start_with_package(
@@ -5915,6 +5925,35 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
   let until = recorded_until(&stack.pool, "devin")?.expect("the manager records Devin cooling");
   assert_eq!(UtcDateTime::from(until), UtcDateTime::from(reset));
   Ok(())
+}
+
+/// A subscription devin option runs under a login, as a configured devin model does, and its driver names no login on the
+/// run. The rate-limit rejection still holds the member out of the pool until the stated clock.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_clock() -> anyhow::Result<()> {
+  const REJECTION: &str = r#"{"code":-32010,"message":"Reached free model rate limit. Please switch to a different model. Your limit will reset in 9 hours 31 minutes (at 15:01 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
+  let devin = BackendOption { billing: Some(PoolBilling::Subscription), ..devin_option() };
+  let scripts = vec![result_script("settled"), result_script("manager noted")];
+  let run = launch_error_worker_on(
+    devin,
+    true,
+    scripts,
+    &[StagedDevinCall { error: REJECTION, exit_code: 1, succeeded: false }],
+  )
+  .await?;
+  assert_eq!(run.first.backend.as_deref(), Some("devin"));
+
+  let selector = run.stack.pool.selector(&run.stack.cfg);
+  let now = UtcDateTime::now();
+  let until =
+    selector.cooling_until("devin", &SelectionContext::new(now))?.expect("the rejection holds the devin member out");
+  assert_eq!((until.into_inner().hour(), until.into_inner().minute()), (15, 1));
+  let held = selector.member_state_reason("devin", &SelectionContext::new(now))?;
+  assert!(held.starts_with("quota_error, recovers at "), "{held}");
+  let next = selector.peek(ROTATION_POOL_ID, &SelectionContext::new(now))?.choice.expect("another member runs");
+  assert_eq!(next.option.id, "fake2");
+  settle_node(&run.stack, &run.worker_id).await
 }
 
 /// A worker pinned on devin records devin out and does not fail over: the exhausted run's report carries devin's exhausted

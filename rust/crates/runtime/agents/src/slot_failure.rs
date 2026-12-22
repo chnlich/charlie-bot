@@ -1,7 +1,8 @@
 //! Record a run's member failure against the slot that actually ran it.
 //!
-//! An explicit failing login identifies account-backed slots. Recording that slot leaves other logins eligible and
-//! shares account-wide quota through the provider's bucket mapping.
+//! The failing login identifies an account-backed slot: the one the run names, else the option's only login, since
+//! only a driver that moves runs between logins names one. Recording that slot leaves other logins eligible and shares
+//! account-wide quota through the provider's bucket mapping.
 
 use anyhow::anyhow;
 use charliebot_core::config::PoolBilling;
@@ -11,6 +12,7 @@ use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use crate::model_pool;
 use crate::quota_ledger::{CooldownReason, LedgerEntry};
 use crate::slot_selector::SlotSelector;
+use crate::temporary_unavailable::is_temporary_unavailable_error;
 
 /// Record `reason` against one already selected slot.
 pub fn record_slot_failure(
@@ -42,17 +44,23 @@ pub fn record_session_failure(
     .config()
     .get_backend_option(backend_id)
     .ok_or_else(|| anyhow!("backend '{backend_id}' names no backends.options entry"))?;
-  let account_backed = selector
+  let accounts = selector
     .provider_of(option)
-    .map(|provider| {
-      provider
-        .accounts_for_option(selector.config(), option)
-        .map(|accounts| !accounts.is_empty() || option.billing == Some(PoolBilling::Subscription))
-    })
-    .transpose()?
-    .unwrap_or(false);
+    .map(|provider| provider.accounts_for_option(selector.config(), option))
+    .transpose()?;
+  let account_backed = accounts.as_ref().is_some_and(|accounts| {
+    !accounts.is_empty() || option.billing == Some(PoolBilling::Subscription)
+  });
   let failed = if account_backed {
-    Slot { option_id: backend_id.to_string(), account_label: account_label.map(str::to_string) }
+    // A temporary failure says nothing about the login's quota, so it gets no login it did not name.
+    let only_login = accounts
+      .filter(|accounts| accounts.len() == 1 && !is_temporary_unavailable_error(detail))
+      .and_then(|mut accounts| accounts.pop())
+      .map(|account| account.label);
+    Slot {
+      option_id: backend_id.to_string(),
+      account_label: account_label.map(str::to_string).or(only_login),
+    }
   } else {
     model_pool::slot_for_session_member(selector, selector.config(), session, backend_id)?
   };

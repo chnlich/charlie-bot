@@ -3,7 +3,7 @@
 //! log, prompt snapshot and raw log are gone.
 
 use std::fs;
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -64,7 +64,7 @@ fn remove_run_entry(
   }
   let record = match read_run_record_file(&run_dir.join(RUN_METADATA_NAME)) {
     Ok(record) => record,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       return Ok(SessionPathRemoval::Kept(RemovalGuard::NoRunRecord));
     }
     Err(error) => {

@@ -135,7 +135,7 @@ function createTalkController(deps) {
       speaking: () => detector.speaking(),
       onAudible: () => {
         waiting.playedAt = deps.now();
-        addLine(text.log.page, `${waiting.text} ${table.sentences.confirm}`);
+        addLine(text.log.page, `${table.sentences.lead}${waiting.text} ${table.sentences.confirm}`);
       },
       onFail: (error) => failReadback(waiting, error),
     });
@@ -287,8 +287,13 @@ function createTalkController(deps) {
   // can no longer be sent. A call for words whose transcript the page already proposed changes nothing:
   // the person has heard that text, and a yes sends it.
   function onCall(record, call) {
-    unwritten = false;
     const answer = (result) => record.socket.send(talkResultFrame(call, result));
+    // A call that passes on a bare refusal changes nothing: the utterance's own end gives the notice.
+    if (call.name === TALK_SEND_TOOL && talkIsWord(String(call.args.text || ''), table.refusalWords)) {
+      answer({status: 'refused', reason: 'the person said no'});
+      return;
+    }
+    unwritten = false;
     if (record.pageProposed) {
       answer({status: 'the page has already taken these words'});
       return;
@@ -390,13 +395,21 @@ function createTalkController(deps) {
     else utterance.rewrite = addLine(utterance.source === 'user' ? text.log.you : text.log.page, line);
   }
 
-  // The person's words are judged whole, once their utterance has ended. A yes answers only the message that was waiting
+  // The person's words are judged whole, once their utterance has ended. A refusal drops the waiting message and the
+  // words that wait for a call. A yes answers only the message that was waiting
   // and already playing when the utterance started. Other words end the message that was waiting when they started, and
   // wait for a call unless one has answered them. Words said before an earlier utterance got its call join them.
   function onUserUtterance(record, utterance) {
     const said = utterance.text;
     const yes = talkIsWord(said, table.yesWords);
     unwritten = false;
+    if (talkIsWord(said, table.refusalWords)) {
+      unheard = null;
+      lastCut = null;
+      if (proposal) endProposal();
+      else notify('nothingTaken', {}, 'notice');
+      return;
+    }
     let ended = false;
     if (proposal && proposal === utterance.heard) {
       if (yes && utterance.answers) {
@@ -605,10 +618,11 @@ function createTalkController(deps) {
     else if (proposal && proposal.readback) proposal.readback.flush();
     // The model hears the person's speech and silence, not the room: steady road noise kept the model from starting a
     // reply, so a reading under noise went unread. The speech detector decides what the model hears.
-    const frame = talkFloatToPcm16Base64(detector.speaking() ? resampled : new Float32Array(resampled.length));
+    const silent = detector.silent();
+    const frame = talkFloatToPcm16Base64(silent ? new Float32Array(resampled.length) : resampled);
     const durationMs = (resampled.length * 1000) / TALK_MIC_RATE;
     if (conn && conn.ready) conn.socket.send(talkAudioFrame(frame));
-    else preBuffer.push(frame, durationMs, detector.speaking());
+    else preBuffer.push(frame, durationMs, !silent);
   }
 
   function startReading() {

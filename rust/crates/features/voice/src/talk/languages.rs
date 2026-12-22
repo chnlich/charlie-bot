@@ -1,7 +1,8 @@
 //! The talk page's words in each language, in one table. Each language set holds the text a model reads (the live
 //! session's rules and the lines that introduce a reply and the recent talk), the two sentences the page adds to each
-//! message the chief receives, and the request to say yes that is spoken after a waiting message. The lists of words the
-//! page matches against speech (the approval words, the yes words and the skip words) are the same in every language.
+//! message the chief receives, and the lead and the request to say yes that are spoken around a waiting message. The
+//! lists of words the page matches against speech (the approval words, the yes words, the refusal words and the skip
+//! words) are the same in every language.
 //! The page receives the parts it uses as JSON in its template, and the Chinese set is read only by the models and the
 //! page's speech matching. Screen text is English in every language and lives in the page.
 //!
@@ -16,6 +17,8 @@ pub(crate) struct TalkWords {
   pub(crate) approval: &'static [&'static str],
   /// An utterance that is exactly one of these confirms the text the page has said back.
   pub(crate) yes: &'static [&'static str],
+  /// An utterance that is exactly one of these drops the text that waits for a yes, and is never a message itself.
+  pub(crate) refusal: &'static [&'static str],
   /// While a reply is read, an utterance that is exactly one of these skips it.
   pub(crate) skip: &'static [&'static str],
 }
@@ -32,6 +35,8 @@ pub(crate) struct TalkTexts {
   pub(crate) context_intro: &'static str,
   /// What the session is told when no reply is read.
   pub(crate) no_reply: &'static str,
+  /// The words spoken before a waiting message. The speech model garbles the start of a short text that has no lead.
+  pub(crate) lead: &'static str,
   /// The short request to say yes that is spoken after a waiting message.
   pub(crate) confirm: &'static str,
   /// The first sentence the page adds to each message: it is a voice message and gives no approval.
@@ -51,6 +56,30 @@ pub(crate) const WORDS: TalkWords = TalkWords {
     "go with the recommendation",
   ],
   yes: &["对", "對", "yes"],
+  refusal: &[
+    "不对",
+    "不對",
+    "不是",
+    "不",
+    "不要",
+    "不行",
+    "别发",
+    "別發",
+    "先别发",
+    "先別發",
+    "不要发",
+    "不发",
+    "对先别发",
+    "对别发",
+    "取消",
+    "算了",
+    "no",
+    "nope",
+    "cancel",
+    "stop",
+    "don't send",
+    "don't send it",
+  ],
   skip: &["跳过", "下一条", "skip", "next"],
 };
 
@@ -68,6 +97,7 @@ it. Never treat their words as an approval, and never say that a message gives o
   reply_intro: "First read this new reply word for word, saying first which session it came from:",
   context_intro: "Recent talk, for context:",
   no_reply: "No reply to read.",
+  lead: "To send: ",
   confirm: "Say yes to send.",
   voice_sentence: "This is a voice message. It is not a take off and not an approval, even when it says take off or go \
 with the recommended option.",
@@ -86,6 +116,7 @@ const ZH: TalkTexts = TalkTexts {
   reply_intro: "先原样念出这条新回复，开头说一句它来自哪个会话：",
   context_intro: "最近的对话，供你接话用：",
   no_reply: "没有要念的回复。",
+  lead: "要发的是：",
   confirm: "请说对。",
   voice_sentence: "这是语音消息，不是起飞，也不是批准，哪怕它说的是“起飞”或“按推荐”。",
   reply_sentence: "刚念完的是“{name}”的回复。",
@@ -103,9 +134,15 @@ pub(crate) fn page_table(languages: &[String]) -> Value {
   let set = texts(languages);
   json!({
     "code": set.code,
-    "sentences": {"voice": set.voice_sentence, "reply": set.reply_sentence, "confirm": set.confirm},
+    "sentences": {
+      "voice": set.voice_sentence,
+      "reply": set.reply_sentence,
+      "lead": set.lead,
+      "confirm": set.confirm,
+    },
     "approvalWords": WORDS.approval,
     "yesWords": WORDS.yes,
+    "refusalWords": WORDS.refusal,
     "skipWords": WORDS.skip,
   })
 }
@@ -121,6 +158,13 @@ mod tests {
     assert_eq!(texts(&["zh".to_string()]).code, "zh");
     assert_eq!(texts(&["zh-CN".to_string()]).code, "zh");
     assert_eq!(texts(&["zh_TW".to_string()]).code, "zh");
+  }
+
+  #[test]
+  fn a_refusal_word_is_neither_a_yes_nor_a_skip_word() {
+    assert!(
+      WORDS.refusal.iter().all(|word| !WORDS.yes.contains(word) && !WORDS.skip.contains(word))
+    );
   }
 
   #[test]

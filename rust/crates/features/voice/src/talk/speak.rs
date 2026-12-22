@@ -1,6 +1,6 @@
 //! `POST /api/voice/talk/speak`: the speech of a message that waits for a yes. The body's `text` is the message as the
-//! page holds it; the server adds the short request to say yes and has `voice.talk.speech_model` at
-//! `voice.talk.endpoint` say the two, so the words the person hears come from no model that may change them. The answer
+//! page holds it; the server adds the lead before it and the short request to say yes after it, and has `voice.talk.speech_model` at
+//! `voice.talk.endpoint` say the three, so the words the person hears come from no model that may change them. The answer
 //! is raw PCM (16 bit, little-endian, mono, 24 kHz), sent on as the model makes it. A failure before the first audio
 //! answers 502 with its cause; a failure after it aborts the body, so the page never takes a cut-off sentence for a
 //! whole one. The key travels only in the request header, and every error text leaves through [`scrub`].
@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use super::languages;
+use super::languages::{self, TalkTexts};
 use super::live_shared::{scrub, talk_key};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 
@@ -75,10 +75,15 @@ async fn open(features: &FeatureContext, text: &str) -> Result<Speech, (StatusCo
     ));
   };
   let key = talk_key(features, talk)?;
-  let confirm = languages::texts(&settings.languages).confirm;
-  synthesize(&talk.endpoint, model, &key, &format!("{text}\n{confirm}"))
+  let spoken = spoken_text(languages::texts(&settings.languages), text);
+  synthesize(&talk.endpoint, model, &key, &spoken)
     .await
     .map_err(|message| (StatusCode::BAD_GATEWAY, scrub(&message, &key)))
+}
+
+/// What the speech model says for the waiting message `text`.
+fn spoken_text(set: &TalkTexts, text: &str) -> String {
+  format!("{}{text}\n{}", set.lead, set.confirm)
 }
 
 fn check_text(text: &str) -> Result<(), (StatusCode, String)> {
@@ -297,6 +302,16 @@ mod tests {
     let error = speech.next(GAP_TIMEOUT).await.expect_err("a cut-off sentence fails");
     assert!(error.contains("ended before"), "{error}");
     handle.join().expect("the stub finished");
+  }
+
+  #[test]
+  fn the_speech_leads_into_the_text() {
+    for language in ["zh", "en"] {
+      let set = languages::texts(&[language.to_string()]);
+      let spoken = spoken_text(set, "synthetic");
+      assert!(spoken.starts_with(&format!("{}synthetic\n", set.lead)), "{spoken}");
+      assert!(!set.lead.is_empty());
+    }
   }
 
   #[test]

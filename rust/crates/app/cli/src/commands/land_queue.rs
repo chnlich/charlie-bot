@@ -31,6 +31,7 @@ use charliebot_core::config;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::land::{LandState, QueueEnd};
 use charliebot_tasks::land_queue::merge::{Acquired, GitHubDraftState, MergeGate};
+use charliebot_tasks::land_queue::reexec::ReleaseReplaced;
 use charliebot_tasks::land_queue::{self, Cadence, Owner, QueueOrder, Site, WAKE_MAX_WAIT_SECS};
 use charliebot_tasks::landing_caller;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -252,7 +253,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
 /// re-executes the release that `current` names, with the same arguments: the queue entry keeps its place, and the
 /// process keeps its pid under the wake's `timeout`. `exec` returns only when the re-execution fails.
 fn queue_error(error: anyhow::Error, what: &str) -> CliExit {
-  match error.downcast::<charliebot_tasks::land_queue::reexec::ReleaseReplaced>() {
+  match error.downcast::<ReleaseReplaced>() {
     Ok(replaced) => {
       let failure = replaced.exec();
       CliExit::error(format!("re-executing {} failed: {failure}", replaced.program.display()))

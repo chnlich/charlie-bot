@@ -484,7 +484,7 @@ fn test_a_skipped_required_check_passes_the_gate() {
   let checks = required_check_names()
     .iter()
     .map(|name| {
-      let conclusion = if name == "key-file-growth" { "skipped" } else { "success" };
+      let conclusion = if name == "frontend-test" { "skipped" } else { "success" };
       synthetic_check(name, "completed", Some(conclusion))
     })
     .collect();
@@ -752,7 +752,7 @@ fn test_a_required_check_with_no_run_refuses_and_names_the_checks_page() {
   let mut behavior = world.gh_defaults();
   let checks = required_check_names()
     .iter()
-    .filter(|name| name.as_str() != "contract-check")
+    .filter(|name| name.as_str() != "rust-test")
     .map(|name| synthetic_check(name, "completed", Some("success")))
     .collect();
   behavior.check_runs = vec![check_runs_json(checks)];
@@ -766,7 +766,7 @@ fn test_a_required_check_with_no_run_refuses_and_names_the_checks_page() {
   assert!(
     run
       .stderr
-      .contains(&format!("required check contract-check has no passing run on {}", world.on_main)),
+      .contains(&format!("required check rust-test has no passing run on {}", world.on_main)),
     "{}",
     run.describe()
   );
@@ -783,7 +783,7 @@ fn test_absent_rows_are_pending_while_a_workflow_run_is_open() {
   let names = required_check_names();
   let waiting: Vec<serde_json::Value> = names
     .iter()
-    .filter(|name| name.as_str() != "contract-check")
+    .filter(|name| name.as_str() != "rust-test")
     .map(|name| synthetic_check(name, "completed", Some("success")))
     .collect();
   let arrived: Vec<serde_json::Value> =
@@ -815,7 +815,7 @@ fn test_absent_rows_are_pending_before_the_first_workflow_run() {
   let names = required_check_names();
   let waiting: Vec<serde_json::Value> = names
     .iter()
-    .filter(|name| name.as_str() != "contract-check")
+    .filter(|name| name.as_str() != "rust-test")
     .map(|name| synthetic_check(name, "completed", Some("success")))
     .collect();
   let arrived: Vec<serde_json::Value> =
@@ -846,7 +846,7 @@ fn test_a_red_row_refuses_at_once_while_rows_are_pending() {
   let names = required_check_names();
   let red: Vec<serde_json::Value> = names
     .iter()
-    .filter(|name| name.as_str() != "contract-check")
+    .filter(|name| name.as_str() != "rust-test")
     .map(|name| {
       if name.as_str() == "rust-lint" {
         synthetic_check(name, "completed", Some("failure"))

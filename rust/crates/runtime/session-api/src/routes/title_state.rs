@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use lru::LruCache;
+use uuid::Uuid;
 
 use crate::sidebar::DerivedSidebarMap;
 
@@ -26,7 +27,7 @@ const TITLE_STATES_KEPT: usize = 128;
 static NEXT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// This process's boot id: a random value per process, without a hyphen, so the first hyphen in a token ends it.
-static BOOT_ID: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().simple().to_string());
+static BOOT_ID: LazyLock<String> = LazyLock::new(|| Uuid::new_v4().simple().to_string());
 
 static TITLE_STATES: LazyLock<Mutex<LruCache<u64, Arc<DerivedSidebarMap>>>> = LazyLock::new(|| {
   let limit = NonZeroUsize::new(TITLE_STATES_KEPT).expect("the title state limit is nonzero");

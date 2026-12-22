@@ -19,6 +19,8 @@ commands live only in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
   over the 0.15 s gate, or over 0.1 s when the pull request's diff touches that test (`--touched-base`, see
   `dev/check-unit-test-time.mjs`), and fails when any doc-test runs (doc-tests carry no per-test time, so one that runs
   dodges the gate).
+  The `rust-test-junit` and `frontend-test-junit` artifacts hold the parallel run's report and the tests the time check
+  failed, which the landing gate compares with main's by test.
 - `rust-lint` runs clippy over all targets with warnings as errors, and the formatter check.
 
 The other CI jobs — the PR-contract check and the frontend suite, which runs the no-Python guard — run in the same

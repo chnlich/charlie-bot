@@ -51,9 +51,9 @@ pub fn names_landed_commit(record: &LandingRecord) -> bool {
 pub struct NewFailure {
   /// The required check that failed.
   pub check: String,
-  /// The failing test's name, or `None` when the check names no test.
+  /// The failing test's name, or `None` when the failure is not a test.
   pub test: Option<String>,
-  /// The failed job step when the report names no failing test.
+  /// The failed job step, when the failure is a step.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub step: Option<String>,
   /// The URL of the failing job.

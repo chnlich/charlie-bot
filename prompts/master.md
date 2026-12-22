@@ -98,7 +98,8 @@ A lead (a manager that keeps a line or coordinates workers) keeps its context fo
   returns its conclusions as small material; the judgment, conclusions and text of an understanding page or a plan are the
   lead's own, never a worker's.
 - Every repository write goes to a worker through `charliebot delegate`; its `--help` states the task types and how each one
-  lands. Small edits to host files go directly, and one final copy of each file stays.
+  lands. Small edits to host files go directly, and a coordinating session's go to a lead session (Split by decisions in
+  `prompts/task_manager.md`); one final copy of each file stays.
 - In a shared checkout, `git fetch` is the one git command that changes state and that a manager runs itself; the release session runs the release and switch scripts.
 - Repo content stays free of PII and secrets (`skills/charliebot/SKILL.md`, Repo-to-Host Content Split).
 

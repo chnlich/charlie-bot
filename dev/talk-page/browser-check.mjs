@@ -300,6 +300,34 @@ async function runPageA(chrome) {
   await page.send('Page.navigate', {url: 'about:blank'});
 }
 
+// A yes that sends nothing says so: with nothing waiting, and with a message that appeared after the yes had begun,
+// which stays waiting.
+async function runYesSentNothing(chrome) {
+  const page = await openTalk(chrome, 0);
+  await click(page, '#talk-toggle');
+  await waitFor(page, `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
+    'the live socket to send its connect frame');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  await waitFor(page, `${stateKey} === 'listening'`, 'the listening state');
+  const noticeIs = (key) => `document.getElementById('talk-notice').hidden === false
+    && document.getElementById('talk-notice').textContent === TALK_SCREEN.notice.${key}`;
+  await say(page, 'u1', 'user', 'Yes.');
+  await waitFor(page, noticeIs('yesSentNothing'), 'the sent-nothing line');
+  check('a yes with nothing waiting says it sent nothing', await page.evaluate(`window.__fake.chat.length === 0`));
+  await shot(page, 'yes-sent-nothing');
+
+  const [start, delta, stop] = transcript('u2', 'user', ['Yes.']);
+  for (const f of [start, delta, {event_type: 'function_call', name: 'send_to_chief',
+    arguments: {text: 'Re-run last night benchmark on another machine.'}, call_id: 'c1'}, stop]) {
+    await page.evaluate(`window.__emit(${JSON.stringify(f)}); true`);
+  }
+  await waitFor(page, noticeIs('yesStillWaiting'), 'the still-waiting line');
+  check('a yes begun before the message appeared sends nothing and leaves it waiting',
+    await page.evaluate(`window.__fake.chat.length === 0 && ${stateKey} === 'waiting'`));
+  await shot(page, 'yes-still-waiting');
+  await page.send('Page.navigate', {url: 'about:blank'});
+}
+
 // The yes is judged on the whole utterance: split words that only start like a yes send nothing.
 async function runYesFragments(chrome) {
   const cases = [['对'], ['对，先别发'], ['对', '，', '先别发'], ['对,', ' 先', ' 别发'], ['不', ' 对'], ['不对'], ['对', '不起'],
@@ -475,6 +503,7 @@ try {
   await runCleanReading(chrome);
   await runCleanRefused(chrome);
   await runNotSent(chrome);
+  await runYesSentNothing(chrome);
   await runYesFragments(chrome);
   await runLongLog(chrome);
 } finally {

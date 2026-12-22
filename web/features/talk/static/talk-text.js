@@ -31,6 +31,8 @@ const TALK_SCREEN = {
     refused: 'That message has an approval word, so it was not sent. Approve it on the screen after you park.',
     notSent: 'The message was not sent to the chief. Say it again to send it.',
     accepted: 'Sent to the chief.',
+    yesSentNothing: 'That yes sent nothing.',
+    yesStillWaiting: 'That yes sent nothing. A message is still waiting: say yes again to send it.',
     sendRetry: 'No network. The message will be sent when the connection returns.',
     resumed: 'Talk had stopped while the page was hidden. {unsent}Listening again.',
     skipped: 'Skipped. That session stays unread.',

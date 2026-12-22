@@ -313,6 +313,8 @@ function createTalkController(deps) {
       // Any other words end the waiting proposal: it was for the text said back, not for what the person says now.
       endProposal();
     }
+    // A yes that gets here sends nothing. A driver does not look at the screen, so it must sound unlike a send.
+    if (talkIsWord(said, table.yesWords)) notify(proposal ? 'yesStillWaiting' : 'yesSentNothing', {}, 'notice');
     if (talkIsWord(said, table.skipWords)) {
       skipReply(record);
       return;

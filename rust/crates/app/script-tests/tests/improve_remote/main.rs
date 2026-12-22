@@ -3657,6 +3657,62 @@ fn a_duplicate_codex_fire_leaves_the_live_login_and_removes_its_own_launch_direc
 
 #[test]
 #[ignore = "integration"]
+fn a_start_is_not_refused_by_a_child_shell_of_its_own_launch() {
+  let world = World::new();
+  // BASH_ENV runs inside the wrapper before its script, so the fork carries the wrapper's own command line. The child
+  // lives as long as the launch directory, which covers the clone sync.
+  let forked = world.sandbox.root().join("own-child-forked");
+  let hook = world.sandbox.root().join("own-child-hook.sh");
+  fs::write(
+    &hook,
+    r#"mapfile -d '' -t own <"/proc/$$/cmdline"
+if [[ ${own[1]-} == */remote-runner.sh && ${own[2]-} != --* ]]; then
+  ( launch=${own[1]%/*}
+    for (( i = 0; i < 1200; i++ )); do [[ -d $launch ]] || break; sleep 0.05; done ) </dev/null >/dev/null 2>&1 &
+  : >"$FAKE_OWN_CHILD_FORKED"
+fi
+"#,
+  )
+  .expect("the hook");
+  let mut env = world.env();
+  env.insert("FAKE_SSH_BASH_ENV".to_string(), hook.display().to_string());
+  env.insert("FAKE_OWN_CHILD_FORKED".to_string(), forked.display().to_string());
+
+  let run = world.run(&env);
+
+  assert!(forked.exists(), "the wrapper forked no child:\n{}", run.describe());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the round did not start:\n{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_wrapper_of_another_launch_of_the_direction_refuses_the_start() {
+  let world = World::new();
+  let launch_id = "20261103T120000Z-9-900";
+  let launch = world.remote_home.join("improve/launch").join(launch_id);
+  fs::create_dir_all(&launch).expect("the live wrapper's launch directory");
+  fs::write(launch.join("remote-runner.sh"), "#!/usr/bin/env bash\nsleep 30\n")
+    .expect("the wrapper script");
+  let mut env = harness::Env::new();
+  env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+  let mut command = harness::command("bash", &env);
+  command.arg(launch.join("remote-runner.sh")).args([launch_id, DIRECTION, "commit", "claude"]);
+  let mut wrapper = harness::spawn(&mut command);
+
+  let run = world.run(&world.env());
+
+  stop_live_round(&mut wrapper);
+  assert_eq!(run.code, 5, "{}", run.describe());
+  assert!(
+    stderr(&run).contains("so the direction clone keeps its checkout"),
+    "the clone sync did not refuse the wrapper:\n{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_start_removes_a_dead_launchs_member_credential_and_keeps_a_live_launchs() {
   let world = World::new();
   let dead = world.remote_home.join("improve/launch/20261001T000000Z-7-70");

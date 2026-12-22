@@ -428,9 +428,10 @@ other_inflight_files() {
   drop_round_origin
 }
 
-# Whether a live round of one direction runs anywhere on the host. The clone scan calls this for the
-# other directions, and the start's login sweep for its own. It also counts the wrapper, which runs
-# before its scope starts; the start itself reads the scope's own processes
+# Whether a live round of one direction, started by another launch, runs anywhere on the host. The clone scan calls
+# this for the other directions, and the clone sync and the start's login sweep for its own. A process of this launch
+# never counts: a subshell that the wrapper forks shows the wrapper's command line until it execs or ends. It also
+# counts the wrapper, which runs before its scope starts; the start itself reads the scope's own processes
 # (scope_list_holds_round), because only a process inside the scope can hold the unit.
 #
 # The evidence is the round's own: its leader, the `--in-scope` bash that the systemd-run call
@@ -454,11 +455,11 @@ round_is_live() {
     [[ ${arguments[1]} == "$HOME_DIR"/improve/launch/*/remote-runner.sh ]] || continue
     case ${arguments[2]} in
       # The leader: bash <launch dir>/remote-runner.sh --in-scope <launch id> <direction> <member kind>.
-      --in-scope) [[ ${arguments[4]} == "$live_direction" ]] || continue ;;
+      --in-scope) [[ ${arguments[3]} != "$launch_id" && ${arguments[4]} == "$live_direction" ]] || continue ;;
       # The --prepare form holds no direction and starts no scope.
       --prepare) continue ;;
       # The wrapper: bash <launch dir>/remote-runner.sh <launch id> <direction> <CLI commit> <member kind>.
-      *) [[ ${arguments[3]} == "$live_direction" ]] || continue ;;
+      *) [[ ${arguments[2]} != "$launch_id" && ${arguments[3]} == "$live_direction" ]] || continue ;;
     esac
     launch_dir=$(dirname -- "${arguments[1]}")
     [[ -d $launch_dir ]] || continue

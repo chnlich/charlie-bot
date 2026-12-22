@@ -18,15 +18,16 @@ const TALK_SCREEN = {
   button: {start: 'Start talking', end: 'End talk', retry: 'Try again'},
   start: {
     title: 'Talk to the chief',
-    parked: 'Use it only while parked until you have done the parked test.',
-    parkedConfirm: 'I tested this page while parked and it works.',
     chief: 'Chief session',
-    parkedNeeded: 'Confirm the parked test before you start.',
+  },
+  note: {
+    parked: 'Use it only while parked.',
   },
   notice: {
     tokenFailed: 'Could not open the voice session: {reason}. Retrying.',
     connectionDropped: 'The voice connection dropped. {unsent}The page keeps listening and connects again when you speak or a reply arrives.',
     micFailed: 'The microphone is not available: {reason}',
+    micBlocked: 'The browser blocked the microphone. Allow microphone access for this site in the browser settings, then start again.',
     refused: 'That message has an approval word, so it was not sent. Approve it on the screen after you park.',
     notSent: 'The message was not sent to the chief. Say it again to send it.',
     accepted: 'Sent to the chief.',

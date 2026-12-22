@@ -1,9 +1,8 @@
 // The talk tab's adapter: binds the controller to the #tab-talk panel of the session page, the microphone, the
 // speaker, the browser's storage and the page's visibility. The tab keeps the standalone page's safety contract —
-// the parked test, the exact yes, the send once — through the same modules; this file owns only the screen, the
-// entries and the mode state. The send target is the server's configured default session (window.TALK_SESSION),
-// fixed for the page's run: an entry opens that session first, and browsing other sessions never moves it.
-const TALK_PARKED_KEY = 'charliebot-talk-parked-confirmed';
+// the exact yes, the send once — through the same modules; this file owns only the screen, the entries and the
+// mode state. The send target is the server's configured default session (window.TALK_SESSION), fixed for the
+// page's run: an entry opens that session first, and browsing other sessions never moves it.
 // The session the talk opens and sends to: the server's configured default.
 const TALK_SESSION = window.TALK_SESSION;
 // The URL parameter that marks the talk mode while the tab is the visible one.
@@ -21,9 +20,6 @@ const TALK_CARD_COPY = {
   micAllowed: 'Allowed',
   micBlocked: 'Blocked',
   micAsked: 'Asked on start',
-  parkedTitle: 'Parked test',
-  parkedRequired: 'Required',
-  parkedConfirmed: 'Confirmed',
   chiefText: 'The server\'s default session.',
   chiefDefault: 'Default session',
   pendingRule: 'Say yes to send. Anything else keeps it unsent.',
@@ -47,11 +43,10 @@ const TALK_CARD_COPY = {
     pendingText: $('talk-pending-text'),
     pendingWho: $('talk-pending-who'),
     micStatus: $('talk-mic-status'),
-    parkedStatus: $('talk-parked-status'),
     chiefName: $('talk-chief-name'),
     chiefText: $('talk-chief-text'),
     chiefStatus: $('talk-chief-status'),
-    parked: $('talk-parked'),
+    parkedNote: $('talk-parked-note'),
   };
   const reportError = (error) => console.error(error);
 
@@ -81,16 +76,13 @@ const TALK_CARD_COPY = {
     return shown.id === TALK_SESSION && typeof shown.name === 'string' ? shown.name : '';
   }
 
-  // The start screen's cards name the configured session, the parked test and the microphone. The send target is
-  // the configured session whatever is open, so the start button waits only on the parked test.
+  // The start screen's cards name the configured session and the microphone. The send target is the configured
+  // session whatever is open.
   function refreshStartRows() {
     const name = chiefSessionName() || TALK_SESSION;
     screen.chiefName.textContent = name;
     screen.chiefText.textContent = TALK_CARD_COPY.chiefText;
     setStatusPill(screen.chiefStatus, TALK_CARD_COPY.chiefDefault, 'ok');
-    const parkedOk = screen.parked.checked;
-    setStatusPill(screen.parkedStatus,
-      parkedOk ? TALK_CARD_COPY.parkedConfirmed : TALK_CARD_COPY.parkedRequired, parkedOk ? 'ok' : 'warn');
   }
 
   // The microphone card reports what the browser's permission API says, read-only: the query never prompts. Where the
@@ -122,14 +114,11 @@ const TALK_CARD_COPY = {
 
   function fillStartScreen() {
     $('talk-title').textContent = text.start.title;
-    $('talk-parked-note').textContent = text.start.parked;
+    $('talk-parked-note').textContent = text.note.parked;
     $('talk-mic-title').textContent = TALK_CARD_COPY.micTitle;
     $('talk-mic-text').textContent = TALK_CARD_COPY.micText;
-    $('talk-parked-title').textContent = TALK_CARD_COPY.parkedTitle;
-    $('talk-parked-label').textContent = text.start.parkedConfirm;
     $('talk-chief-label').textContent = text.start.chief;
     $('talk-pending-rule').textContent = TALK_CARD_COPY.pendingRule;
-    screen.parked.checked = localStorage.getItem(TALK_PARKED_KEY) === '1';
     screen.pendingWho.textContent = text.log.you;
     screen.toggle.textContent = text.button.start;
     screen.retry.textContent = text.button.retry;
@@ -215,8 +204,22 @@ const TALK_CARD_COPY = {
     };
   }
 
+  // A context resume can answer a promise or nothing on older webkit, and can throw; a context that will not start
+  // costs only the sound, so the failure stays a warning and never stops the talk.
+  function resumeAudio(context) {
+    try {
+      Promise.resolve(context.resume())
+        .catch((error) => console.warn('talk: the audio context did not start', error));
+    } catch (error) {
+      console.warn('talk: the audio context did not start', error);
+    }
+  }
+
   function makeController() {
-    const context = new AudioContext({sampleRate: TALK_OUT_RATE});
+    // The entry tap's gesture unlocked this context already when the browser gates audio on one; the resume here
+    // covers a start from the button, and the one after the microphone opens covers a permission prompt's gesture.
+    const context = window.talkAudioContext || new AudioContext({sampleRate: TALK_OUT_RATE});
+    resumeAudio(context);
     audio = {context};
     return createTalkController({
       table: window.TALK_TABLE,
@@ -265,23 +268,33 @@ const TALK_CARD_COPY = {
     if (controller) controller.pause();
   }
 
-  // Starts the talk with the configured session as chief. An unconfirmed parked test is shown on the screen and
-  // stops the start, and so does a configured session whose open is known to have failed; a running talk makes a
-  // repeated start a no-op.
+  // Starts the talk with the configured session as chief. A configured session whose open is known to have failed
+  // refuses the start, and a microphone the browser blocks or the person refuses ends it on the start screen,
+  // which offers the one button to try again; a running talk makes a repeated start a no-op.
   async function start() {
     if (controller) return;
-    if (!screen.parked.checked) return showNotice(text.start.parkedNeeded);
     if (chiefOpenFailed) return showNotice(text.notice.chiefUnavailable);
-    localStorage.setItem(TALK_PARKED_KEY, '1');
+    // A notice left by an earlier start (a blocked microphone) does not describe this one.
+    hideNotice();
     controller = makeController();
     screen.start.hidden = true;
     screen.main.hidden = false;
+    // The parked line rides the actions strip, outside the live view's scroll: it stays on screen while the talk runs.
+    screen.parkedNote.hidden = false;
     screen.toggle.textContent = text.button.end;
     screen.toggle.disabled = false;
     timer = setInterval(() => controller.tick(), TALK_TICK_MS);
-    await controller.start(TALK_SESSION);
-    // A start that lands while the browser page is hidden pauses at once, as a visibilitychange would have.
-    if (document.visibilityState === 'hidden') controller.pause();
+    const started = await controller.start(TALK_SESSION);
+    // A start that lands while the browser page is hidden pauses at once, as a visibilitychange would have. An end
+    // during the microphone's wait already dropped the controller, so the check reads it again.
+    if (controller && document.visibilityState === 'hidden') controller.pause();
+    if (started === true) {
+      // The microphone's answer can carry a fresh gesture (the permission prompt's allow): the playback resumes on it.
+      resumeAudio(audio.context);
+    } else if (started === false) {
+      // The microphone refused or is blocked: no talk holds the screen, and its notice names the cause and the fix.
+      end();
+    }
   }
 
   function stopTimer() {
@@ -295,6 +308,7 @@ const TALK_CARD_COPY = {
     controller = null;
     screen.main.hidden = true;
     screen.start.hidden = false;
+    screen.parkedNote.hidden = true;
     screen.toggle.textContent = text.button.start;
     refreshStartRows();
   }
@@ -335,20 +349,27 @@ const TALK_CARD_COPY = {
     return openChief().then(() => SESSION_ID === TALK_SESSION);
   }
 
-  // An entry gesture — the header tab, the sidebar link or the home card — starts the talk by itself only when the
-  // parked test is confirmed and the microphone is already allowed; otherwise the start screen waits for the
-  // person. The route lands the configured session first, so the start never waits on the session list.
-  async function maybeAutoStart() {
-    if (controller) return;
-    if (localStorage.getItem(TALK_PARKED_KEY) !== '1') return;
-    let status;
+  // Whether the browser has already refused the microphone: only 'denied' keeps the start off; 'prompt' and
+  // 'granted' both start, and an API that cannot answer leaves the decision to the start's own request.
+  async function micDenied() {
+    if (typeof navigator === 'undefined' || typeof navigator.permissions?.query !== 'function') return false;
     try {
-      status = await navigator.permissions.query({name: 'microphone'});
+      return (await navigator.permissions.query({name: 'microphone'})).state === 'denied';
     } catch (error) {
       reportError(error);
+      return false;
+    }
+  }
+
+  // An entry gesture — the header tab, the sidebar link or the home card — starts the talk by itself; a browser
+  // that has not decided the microphone raises its own prompt at the start. The route lands the configured session
+  // first, so the start never waits on the session list.
+  async function maybeAutoStart() {
+    if (controller) return;
+    if (await micDenied()) {
+      showNotice(text.notice.micBlocked);
       return;
     }
-    if (status.state !== 'granted') return;
     // A Chat tap during the waits above hid the tab with no controller to pause: the microphone then stays off.
     if (!talkVisible || controller) return;
     start().catch((error) => {
@@ -377,7 +398,6 @@ const TALK_CARD_COPY = {
   screen.retry.addEventListener('click', () => {
     if (controller) controller.retry().catch(reportError);
   });
-  screen.parked.addEventListener('change', refreshStartRows);
   document.addEventListener('visibilitychange', () => {
     if (!controller) return;
     if (document.visibilityState === 'hidden') controller.pause();

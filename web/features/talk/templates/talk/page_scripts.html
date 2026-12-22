@@ -49,7 +49,32 @@
     document.addEventListener('charliebot:session-switched', again);
   }
 
+  // The tap that opens Talk is the user gesture browsers want before they let a page play sound or open the
+  // microphone: an AudioContext resumed inside it is the one the talk's playback reuses, so the start that follows
+  // the session open is not stuck behind a second tap. A call with no gesture (the boot's talk=1) leaves the
+  // context suspended until the start's own resume, which a permission prompt's gesture then allows.
+  function unlockTalkAudio() {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return;
+    if (!globalThis.talkAudioContext) {
+      try {
+        globalThis.talkAudioContext = new Ctor();
+      } catch (error) {
+        console.warn('talk: the entry audio context did not start', error);
+        return;
+      }
+    }
+    try {
+      globalThis.talkAudioContext.resume()
+        .catch((error) => console.warn('talk: the entry audio context did not start', error));
+    } catch (error) {
+      // A context this early call cannot start is retried by the start's own resume.
+      console.warn('talk: the entry audio context did not start', error);
+    }
+  }
+
   globalThis.openTalkTab = function (source) {
+    unlockTalkAudio();
     Promise.all([
       loadPageStyles('talk', ['/static/features/talk/talk.css']),
       loadPageScripts('talk', TALK_SCRIPTS),

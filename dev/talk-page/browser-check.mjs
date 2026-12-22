@@ -114,7 +114,7 @@ async function openSessionId() {
 }
 
 // The session page with the talk tab open on its start screen: `?talk=1` without a `from` is an entry that never
-// auto-starts, so every run presses the parked test and the toggle itself.
+// auto-starts, so every run presses the toggle itself.
 async function openTalk(chrome, tokenFails) {
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -170,16 +170,16 @@ async function runHome(chrome) {
 
 async function runPageA(chrome) {
   const page = await openTalk(chrome, 0);
-  await click(page, '#talk-parked');
   await shot(page, 'start');
-  check('the start screen names the parked rule', await page.evaluate(
-    `document.getElementById('talk-parked-note').textContent.includes('parked')`));
 
   await click(page, '#talk-toggle');
   await waitFor(page, `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
     'the live socket to send its connect frame');
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
   await waitFor(page, `${stateKey} === 'listening'`, 'the listening state');
+  check('the running screen keeps the parked line in view', await page.evaluate(
+    `document.getElementById('talk-parked-note').getClientRects().length > 0`
+      + ` && document.getElementById('talk-parked-note').textContent.includes('parked')`));
   check('a press on the start button opens one live session with text and context only',
     await page.evaluate(`JSON.stringify(Object.keys(window.__fake.lastTalkBody).sort()) === '["context","text"]' && window.__fake.tokens === 1`));
   await shot(page, 'listening');
@@ -331,8 +331,6 @@ async function runPageB(chrome) {
 // A fresh page with one reply: the reading state is shown with nothing earlier in the log.
 async function runCleanReading(chrome) {
   const page = await openTalk(chrome, 0);
-  // The parked test is kept in the browser, so an earlier page of this run may have confirmed it already.
-  if (!(await page.evaluate(`document.getElementById('talk-parked').checked`))) await click(page, '#talk-parked');
   await click(page, '#talk-toggle');
   await waitFor(page, `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
     'the live socket to send its connect frame');
@@ -359,8 +357,6 @@ async function runCleanReading(chrome) {
 // A fresh page where the model proposes a text with an approval word: the refused state, with nothing earlier in the log.
 async function runCleanRefused(chrome) {
   const page = await openTalk(chrome, 0);
-  // The parked test is kept in the browser, so an earlier page of this run may have confirmed it already.
-  if (!(await page.evaluate(`document.getElementById('talk-parked').checked`))) await click(page, '#talk-parked');
   await click(page, '#talk-toggle');
   await waitFor(page, `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
     'the live socket to send its connect frame');
@@ -385,8 +381,6 @@ async function runCleanRefused(chrome) {
 // yes has no proposal to send.
 async function runNotSent(chrome) {
   const page = await openTalk(chrome, 0);
-  // The parked test is kept in the browser, so an earlier page of this run may have confirmed it already.
-  if (!(await page.evaluate(`document.getElementById('talk-parked').checked`))) await click(page, '#talk-parked');
   await click(page, '#talk-toggle');
   await waitFor(page,
     `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,

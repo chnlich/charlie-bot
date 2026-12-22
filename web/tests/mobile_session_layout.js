@@ -588,18 +588,13 @@ test('the compact trigger expands to its full list and the Plans tab keeps the c
   }));
 
 // The Talk tab's two states with real-length content: the start screen's setup rows and the driving view's state
-// line, pending words and log. The texts mirror TALK_SCREEN's longest forms so the measurement covers what the page
-// shows in use.
+// line, pending words, log and parked line. The texts mirror TALK_SCREEN's longest forms so the measurement covers
+// what the page shows in use.
 const TALK_START_TEXT = `(() => {
   document.getElementById('talk-title').textContent = 'Talk to the chief';
-  document.getElementById('talk-parked-note').textContent = 'Use it only while parked until you have done the parked test.';
   document.getElementById('talk-mic-title').textContent = 'Microphone access';
   document.getElementById('talk-mic-text').textContent = 'The browser asks for microphone access in this page when the talk starts.';
   document.getElementById('talk-mic-status').textContent = 'Allowed';
-  document.getElementById('talk-parked-title').textContent = 'Parked test';
-  document.getElementById('talk-parked-label').textContent = 'I tested this page while parked and it works.';
-  document.getElementById('talk-parked-status').textContent = 'Required';
-  document.getElementById('talk-parked-status').classList.add('talk-card-status-warn');
   document.getElementById('talk-chief-label').textContent = 'Chief session';
   document.getElementById('talk-chief-name').textContent = ${JSON.stringify(SESSION_TITLE)};
   document.getElementById('talk-chief-text').textContent = "The server's default session.";
@@ -610,8 +605,7 @@ const TALK_START_TEXT = `(() => {
   document.getElementById('talk-pending-rule').textContent = 'Say yes to send. Anything else keeps it unsent.';
 })()`;
 
-// A session's name is the header's full name, which can run to many lines. The start screen keeps the parked test on
-// screen whatever the name's length; this text is that long case.
+// A session's name is the header's full name, which can run to many lines; this text is that long case.
 const LONG_SESSION_TITLE = `${SESSION_TITLE} `.repeat(20);
 const LONG_CHIEF_TEXT = `(() => {
   document.getElementById('talk-chief-name').textContent = ${JSON.stringify(LONG_SESSION_TITLE)};
@@ -642,6 +636,9 @@ const talkLiveText = (entries, stateText) => `(() => {
   }
   document.getElementById('talk-toggle').textContent = 'End talk';
   document.getElementById('talk-retry').hidden = false;
+  const parkedNote = document.getElementById('talk-parked-note');
+  parkedNote.hidden = false;
+  parkedNote.textContent = 'Use it only while parked.';
 })()`;
 
 const TALK_LIVE_TEXT = talkLiveText([
@@ -678,7 +675,6 @@ const TALK_LAYOUT_STATE = `(() => {
   const header = document.querySelector('main > header[data-session-header]');
   const toggle = document.getElementById('talk-toggle');
   const retry = document.getElementById('talk-retry');
-  const check = document.querySelector('#tab-talk .talk-check');
   const pending = document.getElementById('talk-pending');
   const state = document.getElementById('talk-state');
   const log = document.getElementById('talk-log');
@@ -697,17 +693,16 @@ const TALK_LAYOUT_STATE = `(() => {
     toggle: rect(toggle),
     toggleDisabled: toggle.disabled,
     retry: {...rect(retry), visible: visible(retry)},
-    check: rect(check),
-    checkInput: rect(document.getElementById('talk-parked')),
+    parkedNote: {...rect(document.getElementById('talk-parked-note')), visible: visible(document.getElementById('talk-parked-note'))},
     startBox: rect(document.getElementById('talk-start')),
     heroBox: rect(document.querySelector('#tab-talk .talk-hero')),
     setupBox: rect(document.querySelector('#tab-talk .talk-setup')),
     cards: cardEls.map((card) => rect(card)),
     // Content taller than its box scrolls inside the box; a card or the pending card must fit its own box.
     cardOverflow: cardEls.map((card) => card.scrollHeight - card.clientHeight),
-    // Each card's visible parts: its number badge, heading, session name, text, check row and status pill.
+    // Each card's visible parts: its number badge, heading, session name, text and status pill.
     cardParts: cardEls.map((card) => [...card.querySelectorAll(
-      '.talk-card-num, .talk-card-title, .talk-chief-name, .talk-card-text, .talk-check, .talk-card-status')]
+      '.talk-card-num, .talk-card-title, .talk-chief-name, .talk-card-text, .talk-card-status')]
       .filter((part) => visible(part) && part.getBoundingClientRect().height > 0)
       .map((part) => ({part: part.className, ...rect(part)}))),
     stateZone: rect(document.querySelector('#tab-talk .talk-state-zone')),
@@ -757,10 +752,11 @@ function assertTalkCardParts(state, label) {
   }
 }
 
-// The approved layout's contract: the start screen's three setup cards fill the space between the hero and the
-// actions with no dead band, and the driving view's pending card and log share the content area on every size.
+// The approved layout's contract: the start screen's two setup cards fill the space between the hero and the
+// actions with no dead band, and the driving view's pending card, log and parked line share the content area on
+// every size.
 function assertTalkCards(state, label) {
-  assert.equal(state.cards.length, 3, `the start screen does not show three setup cards at ${label}`);
+  assert.equal(state.cards.length, 2, `the start screen does not show two setup cards at ${label}`);
   assertTalkCardParts(state, label);
   const {setupBox, panelBox} = state;
   assert.ok(setupBox.height > 0, `the setup grid has no height at ${label}`);
@@ -789,7 +785,7 @@ function assertTalkCards(state, label) {
     }
   }
   if (wide) {
-    const [first, , last] = state.cards;
+    const [first, last] = state.cards;
     assert.ok(Math.abs(first.top - last.top) <= 8, `the wide setup cards are not in one row at ${label}`);
     assert.ok(last.right - first.left >= setupBox.width * 0.8,
       `the wide setup cards do not fill the width at ${label}`);
@@ -859,13 +855,20 @@ function assertTalkLayout(state, chatHeaderHeight, label, {startScreen = false} 
     `the Talk panel scrolls sideways at ${label}: ${state.panelScrollWidth}px in ${state.panelClientWidth}px`);
   assert.ok(state.toggle.height >= 30, `the talk toggle is ${state.toggle.height}px at ${label}`);
   if (startScreen) {
-    // The row is the parked checkbox's touch target; the contract is the 30px floor the other talk targets keep.
-    assert.ok(state.check.height >= 30, `the parked check row is ${state.check.height}px at ${label}`);
-    assert.ok(state.checkInput.top >= state.check.top - 1 && state.checkInput.bottom <= state.check.bottom + 1,
-      `the parked checkbox is clipped at ${label}`);
     assertTalkCards(state, label);
+    assert.equal(state.parkedNote.visible, false, `the parked line shows before the talk runs at ${label}`);
   } else {
     assertTalkContent(state, label);
+    // The parked line rides the actions strip while the talk runs, outside the live view's scroll: beside the
+    // button where the row holds them, one quiet line above it where the row wraps.
+    assert.equal(state.parkedNote.visible, true, `the parked line is hidden while the talk runs at ${label}`);
+    const parked = state.parkedNote;
+    const parkedClear = parked.right <= state.toggle.left + 1 || parked.left >= state.toggle.right + 1
+      || parked.bottom <= state.toggle.top + 1 || parked.top >= state.toggle.bottom - 1;
+    assert.ok(parked.height > 0 && parked.top >= state.actionsBox.top - 1
+      && parked.bottom <= state.actionsBox.bottom + 1 && parkedClear,
+    `the parked line leaves the actions strip or meets the button at ${label}: ${JSON.stringify(parked)} ` +
+    `actions ${JSON.stringify(state.actionsBox)} toggle ${JSON.stringify(state.toggle)}`);
   }
   assert.ok(state.stateFont >= 26, `the state line is ${state.stateFont}px at ${label}`);
 }
@@ -927,10 +930,11 @@ test('the Talk tab keeps the compact header, hides chat and fills its cards at e
         await paint(page);
         const longStart = await page.evaluate(TALK_LAYOUT_STATE);
         assertTalkCardParts(longStart, `${label} long start`);
-        // The start screen scrolls inside its own box; the parked row must stay in that box, not spill above its top.
-        assert.ok(longStart.check.top >= longStart.startBox.top && longStart.check.bottom <= longStart.startBox.bottom,
-          `the parked check row is outside the start screen with a long session name at ${label}: ` +
-          `${longStart.check.top}..${longStart.check.bottom} in ${longStart.startBox.top}..${longStart.startBox.bottom}`);
+        // The start screen scrolls inside its own box; the setup grid must stay in that box with a long session name.
+        assert.ok(longStart.setupBox.top >= longStart.startBox.top - 1
+          && longStart.setupBox.bottom <= longStart.startBox.bottom + 1,
+          `the setup grid is outside the start screen with a long session name at ${label}: ` +
+          `${longStart.setupBox.top}..${longStart.setupBox.bottom} in ${longStart.startBox.top}..${longStart.startBox.bottom}`);
 
         await page.evaluate(TALK_LIVE_TEXT);
         await paint(page);
@@ -971,8 +975,7 @@ test('the Talk log spreads two entries and scrolls overflow entries without clip
     }
   }));
 
-// The start screen's chief card holds a real-length ASCII session name at phone size without an inner scrollbar,
-// and the parked row keeps its 30px touch target.
+// The start screen's chief card holds a real-length ASCII session name at phone size without an inner scrollbar.
 test('the Talk start screen fits a real-length session name at phone size',
   {timeout: 120000}, mobileFixtureTest(getChrome, async () => {
     const size = {width: 411, height: 830, touch: true};

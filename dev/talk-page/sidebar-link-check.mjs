@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // The chat page's sidebar Talk link, in a headless Chrome, against a running CharlieBot server on a synthetic home.
 // The link sits left of the Workspace-Threads-Later-Archive tab row. A tap on it opens the session page's Talk tab
-// in place — the link's href stays a real URL so a middle-click lands on the same entry — and with the parked test
-// confirmed and the microphone allowed it starts by itself. The talk surface's voice endpoint, socket and
+// in place — the link's href stays a real URL so a middle-click lands on the same entry — and with the microphone
+// allowed it starts by itself, with no second tap. The talk surface's voice endpoint, socket and
 // microphone are the fakes of fake-voice.js, which leave the page's own socket and fetches alone, so no model call
 // is made.
 //
@@ -249,10 +249,8 @@ try {
     `document.getElementById('tab-chat').classList.contains('hidden')
       && new URLSearchParams(location.search).get('talk') === '1'`));
 
-  // The real tap: the page's own entry opens the Talk tab, which starts by itself when the microphone is allowed
-  // and the parked test is confirmed — no navigation, no second page.
-  // A user who has started the talk before has its parked test stored; the tap then starts by itself.
-  await page.evaluate(`localStorage.setItem('charliebot-talk-parked-confirmed', '1'); true`);
+  // The one-tap entry: a fresh page, one tap on the link, and the talk listens with no click in between — the
+  // microphone the fake grants is the whole gate now that the parked test is gone.
   await page.send('Page.navigate', {url: `${base}/`});
   await waitFor(page, TAB_ROW_READY, 'the chat page again');
   if (DRAWER) {

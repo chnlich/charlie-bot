@@ -1,5 +1,7 @@
 //! The names and order of landing-queue entries.
 
+use std::cmp::Ordering;
+
 use anyhow::Context as _;
 use time::OffsetDateTime;
 
@@ -99,8 +101,8 @@ pub(super) fn sort_entries(turn: Option<&Beat>, entries: &mut [(EntryName, Beat)
     let left_holds_turn = holder == Some(left.0.refname().as_str());
     let right_holds_turn = holder == Some(right.0.refname().as_str());
     match (left_holds_turn, right_holds_turn) {
-      (true, false) => std::cmp::Ordering::Less,
-      (false, true) => std::cmp::Ordering::Greater,
+      (true, false) => Ordering::Less,
+      (false, true) => Ordering::Greater,
       _ => left.0.cmp(&right.0),
     }
   });

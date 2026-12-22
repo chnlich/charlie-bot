@@ -18,6 +18,7 @@
 //! way. A result that cannot be read is never a pass.
 
 use anyhow::Context as _;
+use tokio::time::Instant;
 
 use super::applicability::{GateApplicability, gate_applicability};
 use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, RunsRead};
@@ -176,7 +177,7 @@ pub(super) async fn await_head_runs<R: LandRemote>(
   watch: Watch<'_>,
 ) -> anyhow::Result<Result<Vec<ObservedRun>, HeadGate>> {
   loop {
-    let round = tokio::time::Instant::now();
+    let round = Instant::now();
     let runs = match remote.observed_runs(ctx, sha).await? {
       RunsRead::Runs(runs) => pull_request_runs(runs),
       RunsRead::RateLimited { reset } => {
@@ -371,7 +372,7 @@ pub(super) async fn await_base<R: LandRemote>(
 ) -> anyhow::Result<BaseRead> {
   let expectation = expectation_at(ctx, base).await?;
   loop {
-    let round = tokio::time::Instant::now();
+    let round = Instant::now();
     let (pending, noted) = match remote.observed_runs(ctx, base).await? {
       RunsRead::Runs(runs) => {
         let read_jobs = |url: String| async move { remote.run_jobs(ctx, &url).await };

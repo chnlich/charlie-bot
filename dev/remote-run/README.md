@@ -343,7 +343,11 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
      `~/.pixi/bin`, and `~/.local/bin`.
 7. The command: cargo and cargo-capable uv commands take one of four build slots, get sccache and
    `CARGO_BUILD_JOBS=4`, and log their slot wait to `slot-waits.log`; every command runs under
-   `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint.
+   `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint, inside a
+   Landlock signal scope (ABI 6) that lets it signal only processes it started, with writes unrestricted;
+   a kernel below ABI 6 runs the command unscoped and the runner prints one line that says the scope is off.
+   Inside the scope `sudo` stops working, and `kill -0` and reads of `/proc/<pid>/exe`, `cwd` and `environ`
+   fail for processes outside it; processes the command starts are unaffected.
 8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's
    status follows the Exit codes table. A login link that stops it exits 86 and names the command's finished status;
    the command's changes stay on the build host.

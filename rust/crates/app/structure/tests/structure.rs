@@ -1070,11 +1070,6 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_services::usage::PANEL_RESERVED_PCT`.",
   },
   OwnerRow {
-    name: "cooldowns",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::PANEL_COOLDOWNS`.",
-  },
-  OwnerRow {
     name: "near_full",
     owner: "runtime/services",
     hint: "Use `charliebot_services::usage::BarTone::NearFull`.",
@@ -1985,6 +1980,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// config key or a reply field with no separator would slip past it. These must match an exact string literal outside
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
+  OwnerRow {
+    name: "cooldowns",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::PANEL_COOLDOWNS`.",
+  },
   OwnerRow {
     name: "ControlPath={}/%C",
     owner: "infra/core",

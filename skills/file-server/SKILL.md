@@ -6,8 +6,7 @@ version: 1.1.0
 
 # File Server
 
-Share files and directories with the user by generating links to the CharlieBot file server. The server serves any file on
-the host filesystem.
+Share files and directories with the user by generating links to the CharlieBot file server.
 
 ## URL Format
 
@@ -20,20 +19,17 @@ the host filesystem.
 legacy `/files` and `/file` spellings are unmounted and answer 404, so never write or repair a link onto them. The file
 server sits behind the access key, so an unauthenticated browser navigation gets the unlock form, not the file.
 
-A file path returns the file for download, with its MIME type detected. A directory path returns an HTML listing with
-clickable entries.
-
 ## Publish Lane
 
-Links that reach readers beyond the operator come from `charliebot publish <artifact-path>`. The command prints the
-published URL. Each publish gets a fresh 22-character random token, so a link cannot be guessed from the page name, and
-publishing the same file twice overwrites nothing. Publishing refuses unless the publish directory has an `index.html`,
-because without one the host's static server would list every link.
+Links that reach readers beyond the operator come from `charliebot publish <artifact-path>`, which prints the published
+URL. Each publish gets a fresh 22-character random token, so a link cannot be guessed from the page name, and publishing
+the same file twice overwrites nothing. Publishing refuses unless the publish directory has an `index.html`, because
+without one the host's static server would list every link.
 
 A host can publish through an external program instead: `publish.command` holds its argv. The program prints the reader URL
-as its one line of stdout and exits 0. When it exits non-zero, `charliebot publish` exits 1 and shows its stderr. The host
-skill that installs the program documents its lane options. A host configures one lane: `publish.command`, or the pair
-`publish.dir` and `publish.public_base_url`.
+as its one line of stdout and exits 0. When it exits non-zero, `charliebot publish` exits 1 and shows its stderr. A host
+configures one lane: `publish.command`, or the pair `publish.dir` and `publish.public_base_url`; the host skill that
+installs the program documents its lane options.
 
 Share external reader links only through `charliebot publish`. Slack, Discord, and Feishu replies that carry a file-server
 URL are refused with HTTP 422, which names the URL and the publish command. The one exception, a Slack conversation whose
@@ -42,9 +38,7 @@ remain for operator review and chat embeds.
 
 ## When to Use
 
-Whenever you present a file to the user (logs, traces, checkpoints, images, configs, and so on), generate its URL instead of
-dumping its contents into chat. This matters most for large files (traces, logs, pickles), binary files (images, model
-checkpoints), and directories the user may want to browse.
+Whenever you present a file to the user, generate its URL instead of dumping its contents into chat.
 
 ## Rules
 
@@ -77,11 +71,9 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
   推断 · 依据：..., 猜测 · ... and 没有核对. The page header's result sentences carry labels; its headline, kicker and
   meta chips are titles. A table takes one shared source label under it, or one label at the end of each row; a figure's
   label sits in its caption. A block that states no claim, such as the requester's restatement or a planned step, carries
-  `data-nolabel`. `charliebot artifact check` fails a statement without a label, a fact label without a source, an
-  inference without a basis, or a guess without its deciding text.
-- Sandboxing: chat embeds render through srcdoc with a sandbox attribute, which denies access to the parent window, cookies,
-  and storage. The plan panel viewer runs same-origin without a sandbox, because its in-frame comment tray needs
-  same-origin; plan artifact content is trusted master-authored output.
+  `data-nolabel`. `charliebot artifact check` enforces the labels.
+- Sandboxing: chat embeds render sandboxed through srcdoc; the plan panel viewer runs same-origin for its in-frame
+  comment tray, on trusted master-authored content.
 - Visually polished, and denser than markdown. Several artifacts per response are supported.
 
 ### Explain Follow-Ups
@@ -102,12 +94,12 @@ place. Version numbers are reserved for legs compared side by side.
   content of `main`, sits inside a fold, or whose words do not appear verbatim (whitespace aside) in the named session's
   events of that kind.
 - For debug, explain, plan, understanding, sitrep, and waiting pages, aim for an open-part height of 2000 px or less at
-  the 1280 px probe width. The 2000 px height is a soft target: a page over it passes the check with `ok`, and no height
-  blocks page sharing, plan registration, or `web status set`. Keep the requester's opening words and their restatement
-  (on a debug, explain, or understanding page), the conclusion, one drawn figure that shows the change, one worked
-  example the reader can check by hand, and every choice with its options, demos, recommendation, and tradeoff open.
-  On an explain page, the GRAMMAR comment of `prompts/explain_template.html` sets the figures and examples instead.
-- A delegated page spec states the 2000 px height as a soft target, never as a hard gate.
+  the 1280 px probe width — a soft target: a page over it passes the check with `ok`, and no height blocks page sharing,
+  plan registration, or `web status set`; a delegated page spec states it as a soft target, never a hard gate. Keep the
+  requester's opening words and their restatement (on a debug, explain, or understanding page), the conclusion, one
+  drawn figure that shows the change, one worked example the reader can check by hand, and every choice with its
+  options, demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR comment of
+  `prompts/explain_template.html` sets the figures and examples instead.
 - Use folding alone for an overage, and keep all page text and the template style verbatim. When a draft is over 2000 px,
   fold its secondary material; the three tallest open blocks that `charliebot artifact check` names are the first
   candidates. When only the required content stays open, stop folding, even above 2000 px. `charliebot artifact check`
@@ -143,27 +135,24 @@ sharing, plan registration and `web status set` enforce the assertions. The cold
 
 ### Source Check
 
-The Source Check covers every factual claim the user may rely on: a cause, a mechanism, a derived number (a sum, ratio, or
-difference the page computes), and a current system value, count, time, or status. It also checks the proposal premises in
-`source_check_spec.md` for every option and acceptance criterion. The cold read judges readability; the source check judges
-the facts.
+The Source Check judges the facts the user may rely on; the cold read judges readability. `source_check_spec.md` in this
+skill's directory is the task spec for the fact-check worker, and a plan page takes the verify round of the
+plan-approval skill in place of this check.
 
-- A plan page takes the verify round of the plan-approval skill in place of this check.
 - An understanding page, or a page with an open fork or a proposed option or acceptance criterion, is shared only after a
   separate read-only fact-check worker checks it and the author folds the findings in. Correct each claim, or give its
   sentence the `没有核对` (`Not checked`) label. When a premise fails, drop or rewrite the option or criterion, and
   check the rewritten premises before sharing.
 - Any other page starts its check in the same turn as its cold read, before sharing. The author corrects the page in
   place with the findings of both.
-- `source_check_spec.md` in this skill's directory is the task spec for the fact-check worker.
 
 ### Taste Check
 
-A page with an open decision (a `div.fork` without `p.resolved` or class `resolved`) or a line in its settled block
-(`details#settled`) reaches the user after its taste-match check has run; `taste_check_spec.md` in this directory is
-the worker contract. On a check that is not assertions-only, a manager's `artifact check` dispatches the taste-match
-check with the cold read — alone on a waiting page, whose cold read runs at `web status set`; a page whose cold read
-runs separately gets the same contract through a read-only verify delegation before delivery.
+A page with an open decision or a settled line reaches the user after its taste-match check has run;
+`taste_check_spec.md` in this directory is the worker contract. On a check that is not assertions-only, a manager's
+`artifact check` dispatches the taste-match check with the cold read — alone on a waiting page, whose cold read runs at
+`web status set`; a page whose cold read runs separately gets the same contract through a read-only verify delegation
+before delivery.
 
 - The gate refuses a page, a status update, or a publish whose open decisions or settled lines lack a completed
   verdict or leave a reported omission, settled precedent or settled line unaddressed; its message names the item.

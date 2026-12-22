@@ -1004,34 +1004,9 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT`.",
   },
   OwnerRow {
-    name: "storage_cool_dir_scan_failed",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::SWEEP_DIR_SCAN_FAILED_EVENT`.",
-  },
-  OwnerRow {
-    name: "storage_cool_file_stat_failed",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::SWEEP_FILE_STAT_FAILED_EVENT`.",
-  },
-  OwnerRow {
-    name: "storage_cool_file_delete_failed",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::SWEEP_FILE_DELETE_FAILED_EVENT`.",
-  },
-  OwnerRow {
     name: "ext_usage_poll_error",
     owner: "runtime/services",
     hint: "Use `charliebot_services::usage::POLL_ERROR_EVENT`; every usage source logs a failed fetch under that name.",
-  },
-  OwnerRow {
-    name: "claude-transcripts",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CLAUDE_TRANSCRIPTS_CATEGORY`.",
-  },
-  OwnerRow {
-    name: "codex-rollouts",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CODEX_ROLLOUTS_CATEGORY`.",
   },
   OwnerRow {
     name: "claude_session_id",

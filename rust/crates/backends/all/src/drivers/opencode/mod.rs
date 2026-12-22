@@ -11,7 +11,6 @@ pub(crate) mod server;
 mod sqlite;
 pub mod usage_logs;
 mod usage_quota;
-pub mod usage_sweep;
 
 #[cfg(test)]
 mod test_store;
@@ -49,11 +48,7 @@ pub(crate) mod tests {
       charliebot_services::backend::Env::new(),
     );
     register_backend_type(registry, host, ServerTimeouts::default())?;
-    register_source(
-      registry,
-      PathBuf::from("/synthetic/home/opencode/data/opencode/opencode.db"),
-      PathBuf::from("/synthetic/proc"),
-    )?;
+    register_source(registry, PathBuf::from("/synthetic/home/opencode/data/opencode/opencode.db"))?;
     registry.reading_limits(SNAPSHOT_READING_KIND, opencode_limits::snapshot_reading_limits)
   }
 
@@ -140,13 +135,7 @@ pub(crate) mod tests {
     assert!(!source.run_logs_only);
     assert_eq!(
       source.implementation.as_ref().unwrap().ops(),
-      UsageOps {
-        logs: true,
-        read: true,
-        live_cli_sessions: false,
-        quota_accounts: true,
-        sweep: true
-      }
+      UsageOps { logs: true, read: true, live_cli_sessions: false, quota_accounts: true }
     );
   }
 

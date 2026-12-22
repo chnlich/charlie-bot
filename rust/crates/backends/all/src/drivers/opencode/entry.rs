@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use charliebot_core::{home, proc_identity};
+use charliebot_core::home;
 use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
 use charliebot_services::usage::{
   NativeCacheRead, NativeInput, NativeScope, SNAPSHOT_READING_KIND, UsageSource,
@@ -36,11 +36,7 @@ fn register_with_host(
   timeouts: ServerTimeouts,
 ) -> Result<(), HookError> {
   register_backend_type(registry, host, timeouts)?;
-  register_source(
-    registry,
-    home::opencode_db().map_err(|error| HookError(error.to_string()))?,
-    PathBuf::from(proc_identity::PROC_ROOT),
-  )?;
+  register_source(registry, home::opencode_db().map_err(|error| HookError(error.to_string()))?)?;
   registry.reading_limits(SNAPSHOT_READING_KIND, opencode_limits::snapshot_reading_limits)
 }
 
@@ -75,16 +71,11 @@ pub(crate) fn register_backend_type(
 /// is the profile's `opencode_db()`, resolved once here.
 pub fn register_usage_source(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let db = home::opencode_db().map_err(|error| HookError(error.to_string()))?;
-  register_source(registry, db, PathBuf::from(proc_identity::PROC_ROOT))
+  register_source(registry, db)
 }
 
-/// The usage-source registration that [`register_usage_source`] performs, over an explicit database and process root
-/// for the writer count.
-pub(crate) fn register_source(
-  registry: &mut RuntimeHooks,
-  db: PathBuf,
-  proc_root: PathBuf,
-) -> Result<(), HookError> {
+/// The usage-source registration that [`register_usage_source`] performs, over an explicit database.
+pub(crate) fn register_source(registry: &mut RuntimeHooks, db: PathBuf) -> Result<(), HookError> {
   let quota_state = Arc::new(OpenCodeQuotaState::default());
   registry.account_provider(
     "opencode",
@@ -98,7 +89,7 @@ pub(crate) fn register_source(
     native_input: NativeInput::Inclusive,
     native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
-    implementation: Some(Arc::new(OpencodeLogs::new(db, proc_root, quota_state))),
+    implementation: Some(Arc::new(OpencodeLogs::new(db, quota_state))),
   })?;
   registry.attribute_backend_type("opencode", USAGE_SOURCE)
 }

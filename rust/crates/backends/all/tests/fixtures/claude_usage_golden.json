@@ -286,57 +286,6 @@
           ]
         }
       ]
-    },
-    "sweep": {
-      "dry_untouched": true,
-      "dry": {
-        "categories": [
-          {
-            "name": "claude-transcripts",
-            "unit": "dirs",
-            "count": 5,
-            "bytes": 105
-          }
-        ],
-        "exists": {
-          "cold": true,
-          "cold-thread": true,
-          "live": true,
-          "orphan-idle": true,
-          "orphan-fresh": true,
-          "no-metadata": true,
-          "worktree-live": true,
-          "worktree-gone": true,
-          "worktree-gone-fresh": true,
-          "trash": true,
-          "user-cwd": true,
-          "user-cwd-sessions-suffix": true
-        }
-      },
-      "real": {
-        "categories": [
-          {
-            "name": "claude-transcripts",
-            "unit": "dirs",
-            "count": 5,
-            "bytes": 105
-          }
-        ],
-        "exists": {
-          "cold": false,
-          "cold-thread": false,
-          "live": true,
-          "orphan-idle": false,
-          "orphan-fresh": true,
-          "no-metadata": true,
-          "worktree-live": true,
-          "worktree-gone": false,
-          "worktree-gone-fresh": true,
-          "trash": false,
-          "user-cwd": true,
-          "user-cwd-sessions-suffix": true
-        }
-      }
     }
   }
 }

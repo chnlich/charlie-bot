@@ -2,7 +2,7 @@
 //! its backend types to it. A source declares the operations it defines in [`UsageOps`], and the usage package calls
 //! only those that the source defines.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -119,19 +119,6 @@ pub const UNKNOWN_LIMIT_SHAPE_EVENT: &str = "ext_usage_unknown_limit_shape";
 /// The log event that an external usage source emits when one fetch fails. The usage poll loop and each source emit
 /// it, so one alert name covers every account.
 pub const POLL_ERROR_EVENT: &str = "ext_usage_poll_error";
-
-/// The log event a cold-storage sweep source emits when it cannot list one of its directories.
-pub const SWEEP_DIR_SCAN_FAILED_EVENT: &str = "storage_cool_dir_scan_failed";
-/// The log event a sweep source emits when it cannot read one file's metadata.
-pub const SWEEP_FILE_STAT_FAILED_EVENT: &str = "storage_cool_file_stat_failed";
-/// The log event a sweep source emits when it cannot remove one file.
-pub const SWEEP_FILE_DELETE_FAILED_EVENT: &str = "storage_cool_file_delete_failed";
-
-/// The cold-storage sweep category a source reports for Claude Code's transcript directories. The usage package looks
-/// the category up by this name when it logs the sweep.
-pub const CLAUDE_TRANSCRIPTS_CATEGORY: &str = "claude-transcripts";
-/// The cold-storage sweep category a source reports for Codex's rollout files.
-pub const CODEX_ROLLOUTS_CATEGORY: &str = "codex-rollouts";
 
 /// The utilization a source reports for a window: a percentage, or `None` when the value is absent or not a number.
 pub fn as_utilization(value: Option<&Value>) -> Option<f64> {
@@ -256,7 +243,6 @@ pub struct UsageOps {
   pub read: bool,
   pub live_cli_sessions: bool,
   pub quota_accounts: bool,
-  pub sweep: bool,
 }
 
 /// The signature a single-file usage source stores for its log: the file's `<mtime_ns>:<size>`.
@@ -299,11 +285,6 @@ pub trait UsageSourceImpl: Send + Sync {
   /// the config comes back as the same `Arc`, so its state (a 429 backoff, for one) survives between calls.
   fn quota_accounts(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
     undeclared("quota_accounts")
-  }
-
-  /// The source's part of the cold-storage sweep. It runs after the ledger capture.
-  fn sweep(&self, _scope: &SweepScope) -> anyhow::Result<SourceSweep> {
-    undeclared("sweep")
   }
 }
 
@@ -429,89 +410,6 @@ pub trait QuotaAccount: Send + Sync {
   /// does not hold. Panel emits pass a clone, so the stored entry is never written.
   fn annotate(&self, _entry: &mut Map<String, Value>, _now: UtcDateTime) -> anyhow::Result<()> {
     Ok(())
-  }
-}
-
-/// One output category of the sweep: what it freed, or what a dry run would free.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CategoryResult {
-  pub name: &'static str,
-  pub unit: &'static str,
-  pub count: u64,
-  pub bytes: u64,
-}
-
-/// The free pages a source's database holds, which a manual vacuum hands back. `name` labels the report line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FreelistResult {
-  pub name: &'static str,
-  pub bytes: u64,
-}
-
-/// What one source's `sweep` reports: its categories in report order, and its database's free pages, if any.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceSweep {
-  pub categories: Vec<CategoryResult>,
-  pub freelist: Option<FreelistResult>,
-}
-
-/// The metadata fields of one session that the sweep judges on. `cold` is the cold rule's verdict, and
-/// `cc_session_id` is the backend session id the session's metadata references.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionFacts {
-  pub id: String,
-  pub cold: bool,
-  pub cc_session_id: Option<String>,
-}
-
-/// Everything a source's `sweep` reads. `facts` maps a session id to its facts; `references` maps each backend session
-/// id that metadata references to the sessions that reference it. A record goes under one rule: every referencing
-/// session is cold, or nothing references it and its own idle clock is past `orphan_idle_days`.
-pub struct SweepScope {
-  pub cfg: Arc<CharlieBotConfig>,
-  pub now: UtcDateTime,
-  pub dry_run: bool,
-  /// The scoped session, or `None` for a whole-host run.
-  pub session_id: Option<String>,
-  pub facts: HashMap<String, SessionFacts>,
-  pub references: HashMap<String, Vec<SessionFacts>>,
-  pub orphan_idle_days: i64,
-  pub vacuum: bool,
-  pub force: bool,
-}
-
-impl SweepScope {
-  /// The referenced half of the rule: metadata references the record and every referencing session is cold.
-  pub fn referenced_and_cold(&self, backend_session: &str) -> bool {
-    self
-      .references
-      .get(backend_session)
-      .is_some_and(|owners| !owners.is_empty() && owners.iter().all(|owner| owner.cold))
-  }
-
-  /// The orphan half of the rule: the record's own idle clock has passed `orphan_idle_days`.
-  pub fn idle_past(&self, idle_since_epoch: f64) -> bool {
-    let now = self.now.into_inner().unix_timestamp_nanos() as f64 / 1e9;
-    now - idle_since_epoch >= (self.orphan_idle_days * 86400) as f64
-  }
-
-  /// Every backend session id the scoped session references. Empty for a whole-host run.
-  pub fn scoped_backend_sessions(&self) -> HashSet<String> {
-    let Some(session_id) = self.session_id.as_deref() else {
-      return HashSet::new();
-    };
-    let mut backend_sessions: HashSet<String> = self
-      .facts
-      .get(session_id)
-      .and_then(|owner| owner.cc_session_id.clone())
-      .into_iter()
-      .collect();
-    for (backend_session, owners) in &self.references {
-      if owners.iter().any(|reference| reference.id == session_id) {
-        backend_sessions.insert(backend_session.clone());
-      }
-    }
-    backend_sessions
   }
 }
 

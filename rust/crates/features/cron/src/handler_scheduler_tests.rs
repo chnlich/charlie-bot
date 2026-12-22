@@ -475,3 +475,52 @@ async fn a_due_fire_is_skipped_while_a_run_now_of_its_handler_runs() {
   scheduler.wait_for_handlers().await;
   assert_eq!(handler_result_count(&features, session_id), 1, "only the run-now posts a result");
 }
+
+/// A host file that still names a handler no feature registers — the leftover of a removed scheduled task — loads
+/// as an ordinary task: the snapshot lists it with no error, it binds a session and takes its schedule, and only its
+/// own fires fail, each logged `scheduler_task_error` with "Unknown handler", while a working handler's fires
+/// succeed.
+#[tokio::test]
+async fn a_task_naming_a_removed_handler_loads_and_only_its_own_fires_fail() {
+  let capture = LogCapture::default();
+  let _guard = capture.install();
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let leftover = write_task(
+    home.path(),
+    "storage-cool",
+    &json!({"cron":"17 * * * *","handler":"cool_storage","enabled":true,"timezone":"UTC"}),
+  );
+  let working = write_task(
+    home.path(),
+    "working-handler",
+    &json!({"cron":"17 * * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+
+  // The loader shows the leftover file as an ordinary task: it is in `tasks`, not `errors`.
+  let cfg = features.config.get().unwrap();
+  let snapshot = crate::loader::load_snapshot(&features, &cfg).unwrap();
+  assert!(snapshot.errors.is_empty(), "{:?}", snapshot.errors);
+  assert!(snapshot.tasks.iter().any(|task| task.name == "storage-cool"));
+
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
+  scheduler.wait_for_handlers().await;
+
+  // The leftover task bound its session like any other; its fire failed alone.
+  let leftover_binding: Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&leftover).unwrap()).unwrap();
+  assert!(leftover_binding["session_id"].is_string(), "{leftover_binding}");
+  let working_binding: Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&working).unwrap()).unwrap();
+  let working_session = working_binding["session_id"].as_str().unwrap();
+  wait_for_status(&features, working_session, "working-handler", "success").await;
+
+  let text = capture.text();
+  let line = text
+    .lines()
+    .find(|line| line.contains("scheduler_task_error") && line.contains("storage-cool"))
+    .expect("the leftover task's fire is logged");
+  assert!(line.contains("Unknown handler"), "{line}");
+  assert!(line.contains("cool_storage"), "{line}");
+}

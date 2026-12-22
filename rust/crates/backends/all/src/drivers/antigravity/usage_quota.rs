@@ -164,13 +164,7 @@ impl AntigravityUsageSource {
 
 impl UsageSourceImpl for AntigravityUsageSource {
   fn ops(&self) -> UsageOps {
-    UsageOps {
-      logs: false,
-      read: false,
-      live_cli_sessions: false,
-      quota_accounts: true,
-      sweep: false,
-    }
+    UsageOps { logs: false, read: false, live_cli_sessions: false, quota_accounts: true }
   }
 
   fn quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {

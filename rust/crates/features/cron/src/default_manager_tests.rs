@@ -22,7 +22,6 @@ use crate::test_support::{
 };
 use crate::turn::CronTurnContribution;
 
-const STORAGE_COOL: &str = "storage-cool";
 const MEMORY_CURATOR: &str = "memory-curator";
 
 fn scheduler_over(tasks: &Arc<TaskRuntime>) -> CronScheduler {
@@ -117,7 +116,7 @@ impl StructuralBlockers for BusyNodes {
 async fn startup_creates_the_manager_in_the_default_group_and_binds_default_tasks_under_it_once() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
-  let path = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, None);
+  let path = write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, true, None);
   let scheduler = scheduler_over(&tasks);
 
   scheduler.reconcile_default_manager().await.unwrap();
@@ -154,7 +153,7 @@ async fn a_tick_refreshes_a_late_backend_before_creating_the_manager() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let backend = features.config.get().unwrap().backends.new_session_backend().unwrap();
-  let task_path = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, false, None);
+  let task_path = write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, false, None);
   // Model a store built before the current config exposed its new-session backend.
   features.store.refresh_new_session_backend(None);
   let scheduler = scheduler_over(&tasks);
@@ -172,7 +171,7 @@ async fn a_disabled_builtin_with_an_open_root_binding_moves_under_the_manager() 
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let pre_bound = session_in(&features, "pre-bound-root", None, None).await;
-  write_task_with_unregistered_handler(home.path(), STORAGE_COOL, false, Some(&pre_bound.id));
+  write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, false, Some(&pre_bound.id));
   let scheduler = scheduler_over(&tasks);
 
   scheduler.reconcile_default_manager().await.unwrap();
@@ -229,7 +228,7 @@ async fn a_default_task_admitted_after_startup_binds_under_the_manager_on_the_ne
   let features = Arc::clone(&tasks.features);
   let scheduler = scheduler_over(&tasks);
   scheduler.reconcile_default_manager().await.unwrap();
-  let path = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, None);
+  let path = write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, true, None);
 
   scheduler.reconcile_default_manager().await.unwrap();
 
@@ -348,8 +347,17 @@ async fn an_upgrade_adopts_enabled_and_disabled_builtin_root_sessions_and_preser
   let under_other =
     session_in(&features, "under-other-manager", Some(&other_manager.id), None).await;
   let disabled = session_in(&features, "disabled-root", None, None).await;
-  let storage =
-    write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&ungrouped.id));
+  let triage = write_task(
+    home.path(),
+    "failure-triage",
+    &json!({
+      "cron": "30 4 * * *",
+      "prompt_file": "prompts/cron/failure_triage.md",
+      "enabled": true,
+      "session_id": ungrouped.id.clone(),
+      "timezone": "UTC"
+    }),
+  );
   let curator = write_task_with_unregistered_handler(
     home.path(),
     MEMORY_CURATOR,
@@ -389,7 +397,7 @@ async fn an_upgrade_adopts_enabled_and_disabled_builtin_root_sessions_and_preser
       "timezone": "UTC"
     }),
   );
-  let storage_before = std::fs::read_to_string(&storage).unwrap();
+  let triage_before = std::fs::read_to_string(&triage).unwrap();
   let curator_before = std::fs::read_to_string(&curator).unwrap();
 
   assert!(needs_reconcile(&tasks).await);
@@ -412,8 +420,8 @@ async fn an_upgrade_adopts_enabled_and_disabled_builtin_root_sessions_and_preser
     "a user task keeps a shared session in place"
   );
   assert_eq!(
-    std::fs::read_to_string(&storage).unwrap(),
-    storage_before,
+    std::fs::read_to_string(&triage).unwrap(),
+    triage_before,
     "the task file is not rewritten"
   );
   assert_eq!(
@@ -432,7 +440,7 @@ async fn an_archived_enabled_root_default_session_is_not_adopted_and_does_not_sp
   scheduler.reconcile_default_manager().await.unwrap();
   let archived = session_in(&features, "archived-root", None, None).await;
   archive_task(&features, &archived.id).await;
-  write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&archived.id));
+  write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, true, Some(&archived.id));
 
   assert!(!needs_reconcile(&tasks).await, "an archived session is not adoptable");
   scheduler.reconcile_default_manager().await.unwrap();
@@ -479,7 +487,7 @@ async fn a_user_archived_default_manager_is_not_unarchived_and_reconcile_still_r
   let scheduler = scheduler_over(&tasks);
   scheduler.reconcile_default_manager().await.unwrap();
   archive_task(&features, &default_manager_session_id()).await;
-  let path = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, None);
+  let path = write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, true, None);
 
   scheduler.reconcile_default_manager().await.unwrap();
 
@@ -504,14 +512,14 @@ async fn a_busy_adoption_is_refused_and_a_later_idle_reconcile_adopts_it() {
   let scheduler = scheduler_over(&tasks);
   scheduler.reconcile_default_manager().await.unwrap();
   let root = session_in(&features, "busy-root", None, None).await;
-  write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&root.id));
+  write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, true, Some(&root.id));
   let manager_id = default_manager_session_id();
   let cfg = features.config.get().unwrap();
   let task = loader::load_snapshot(&features, &cfg)
     .unwrap()
     .tasks
     .into_iter()
-    .find(|task| task.name == STORAGE_COOL)
+    .find(|task| task.name == MEMORY_CURATOR)
     .unwrap();
 
   default_manager::adopt(&features, &manager_id, &task, &Default::default(), &BusyNodes)

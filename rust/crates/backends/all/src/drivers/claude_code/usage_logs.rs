@@ -29,8 +29,8 @@ use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_services::log_vanished::LogVanished;
 use charliebot_services::usage::{
-  CLAUDE_CODE_SOURCE, QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord,
-  UsageSourceImpl, cache_write_1h_split, file_signature, timestamp_of,
+  CLAUDE_CODE_SOURCE, QuotaAccount, RecordKind, UsageOps, UsageRecord, UsageSourceImpl,
+  cache_write_1h_split, file_signature, timestamp_of,
 };
 use memchr::memmem;
 use serde_json::{Map, Value};
@@ -39,7 +39,6 @@ use walkdir::WalkDir;
 use super::claude_accounts::ClaudeAccountState;
 use super::login_dirs::{ClaudeHost, PROJECTS_DIR_NAME};
 use super::usage_quota::{QuotaAccounts, QuotaHttp};
-use super::usage_sweep;
 use crate::shared::usage_io;
 
 /// The usage source's name: the ledger's source value and the usage page's card title.
@@ -48,7 +47,7 @@ pub const USAGE_SOURCE: &str = CLAUDE_CODE_SOURCE;
 /// The byte marker of the lines this reader parses. A line without it is never parsed.
 const MARKER: &[u8] = b"\"usage\"";
 
-/// The `Claude Code` usage source: the transcripts of every login directory, with its quota accounts and its sweep.
+/// The `Claude Code` usage source: the transcripts of every login directory, with its quota accounts.
 pub struct ClaudeLogs {
   host: ClaudeHost,
   quota: QuotaAccounts,
@@ -71,7 +70,7 @@ impl ClaudeLogs {
 
 impl UsageSourceImpl for ClaudeLogs {
   fn ops(&self) -> UsageOps {
-    UsageOps { logs: true, read: true, live_cli_sessions: false, quota_accounts: true, sweep: true }
+    UsageOps { logs: true, read: true, live_cli_sessions: false, quota_accounts: true }
   }
 
   fn logs(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
@@ -97,10 +96,6 @@ impl UsageSourceImpl for ClaudeLogs {
 
   fn quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
     self.quota.derive(&self.host, cfg)
-  }
-
-  fn sweep(&self, scope: &SweepScope) -> anyhow::Result<SourceSweep> {
-    usage_sweep::sweep(&self.host, scope)
   }
 }
 

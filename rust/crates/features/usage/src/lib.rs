@@ -1,5 +1,5 @@
-//! The usage crate: the quota panel, the usage ledger capture, the token usage page, the cold-storage sweep and the
-//! `backend_ids` startup check. The home card stays registered.
+//! The usage crate: the quota panel, the usage ledger capture, the token usage page and the `backend_ids` startup
+//! check. The home card stays registered.
 
 mod acp_capture;
 mod api;
@@ -8,7 +8,6 @@ mod cache_write_1h_column;
 mod calendar;
 pub mod capture;
 mod capture_cache;
-pub mod cool_storage;
 mod count;
 mod entry;
 mod ext_usage;

@@ -349,7 +349,7 @@ fn sigint_stops_task_recovery_during_boot() {
   assert_boot_signal(Signal::SIGINT);
 }
 
-/// A start into an empty home seeds each default task's host file, storage-cool's included.
+/// A start into an empty home seeds each default task's host file.
 #[test]
 #[ignore = "integration"]
 fn startup_seeds_the_missing_default_cron_files() {
@@ -360,11 +360,11 @@ fn startup_seeds_the_missing_default_cron_files() {
   assert!(
     lines.iter().any(|line| {
       is_event(line, "cron_default_task_seeded")
-        && field_of(line, "task").as_deref() == Some("storage-cool")
+        && field_of(line, "task").as_deref() == Some("memory-curator")
     }),
-    "the start seeds the storage-cool host file: {lines:?}"
+    "the start seeds the memory-curator host file: {lines:?}"
   );
-  assert!(home.join("config.d/cron.d/storage-cool.yaml").is_file());
+  assert!(home.join("config.d/cron.d/memory-curator.yaml").is_file());
 
   send_signal(&server, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
@@ -388,8 +388,8 @@ fn startup_seeds_the_missing_default_cron_files() {
 }
 
 /// A fresh home whose config lacks the backend that the memory-curator default names starts: the
-/// entry is skipped with one warning that names it and the backend, the other default files are
-/// seeded, and the next boot starts too.
+/// entry is skipped with one warning that names it and the backend, the defaults that need no
+/// backend still seed, and the next boot starts too.
 #[test]
 #[ignore = "integration"]
 fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
@@ -409,7 +409,10 @@ fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
     !home.join("config.d/cron.d/memory-curator.yaml").exists(),
     "memory-curator is not seeded"
   );
-  assert!(home.join("config.d/cron.d/storage-cool.yaml").is_file());
+  assert!(
+    !home.join("config.d/cron.d/host-auth-login-check.yaml").exists(),
+    "the login check needs a login the config lacks"
+  );
 
   send_signal(&server, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);

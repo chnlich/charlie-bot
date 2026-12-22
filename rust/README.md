@@ -227,7 +227,7 @@ rust/
 - `taste` — the user's choice precedents: the append-only store, the `taste` CLI and the turn contribution
 - `terminal` — the `/ws/terminal` route and its per-profile tmux and PTY relay
 - `trace` — the Perfetto trace viewer and the merged-trace cache
-- `usage` — the quota panel, the usage ledger capture, the token usage page and the cold-storage sweep
+- `usage` — the quota panel, the usage ledger capture and the token usage page
 - `voice` — voice input: the live preview relay, the online upload transcription and the turn contribution
 - `web_reply` — the internal routes behind `charliebot web` and the page's web-reply surface
 - [`web_search`](crates/features/web_search/README.md) — the MCP web-search endpoint at `POST /api/web-search/mcp`

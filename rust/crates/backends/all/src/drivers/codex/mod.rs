@@ -19,7 +19,6 @@ mod translate;
 mod usage_fields;
 pub mod usage_logs;
 pub mod usage_quota;
-mod usage_sweep;
 
 pub use api::{PACKAGE, register, register_with_host};
 pub use backend::CodexBackend;

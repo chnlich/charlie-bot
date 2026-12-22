@@ -59,7 +59,7 @@ pub(super) fn select(
       if deadline.expired() {
         return Ok(ClassScan { candidates, kept, expired: true });
       }
-      let own = guards::check_entry(&real_root, &path, protected)?;
+      let own = guards::check_entry(&real_root, &path, protected, None)?;
       candidates.extend(aged(own, &real_root, hours, inputs.now)?);
     }
   }
@@ -74,7 +74,7 @@ pub(super) fn select(
         if deadline.expired() {
           return Ok(ClassScan { candidates, kept, expired: true });
         }
-        let own = guards::check_entry(&real_uv_root, &path, protected)?;
+        let own = guards::check_entry(&real_uv_root, &path, protected, None)?;
         candidates.extend(
           aged(own, &real_uv_root, hours, inputs.now)?
             .map(|candidate| Candidate { uv_cache: Some(real_uv_root.clone()), ..candidate }),
@@ -95,7 +95,7 @@ pub(super) fn select(
       if deadline.expired() {
         return Ok(ClassScan { candidates, kept, expired: true });
       }
-      let own = guards::check_entry(&real_chrome_root, &child.path, protected)?;
+      let own = guards::check_entry(&real_chrome_root, &child.path, protected, None)?;
       candidates.extend(aged(own, &real_chrome_root, hours, inputs.now)?);
     }
   }

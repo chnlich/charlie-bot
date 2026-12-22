@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use charliebot_core::event_types::COLD_READ_CHECK;
-use charliebot_core::reply::{OVER_BUDGET_FIELD, is_over_budget};
 use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
@@ -15,8 +14,9 @@ use serde_json::{Value, json};
 
 use crate::listener::reply::{self, stored_message_id};
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
+use crate::reply_event::reply_receipt;
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError, load_chat_events};
-use crate::thread_entry::file_links::{application_route_links, operator_only_note};
+use crate::thread_entry::file_links::application_route_links;
 use crate::thread_event::ThreadEventData;
 
 /// Whether a command-side reply needs a cold read and, when it does, the turn record the reader receives.
@@ -31,6 +31,10 @@ pub(crate) async fn check_reply_to_thread(
   let features = &handles.features;
   let platform = adapter.platform();
   let target = reply::reply_target(features, platform, session_id, thread).await?;
+  // No place yet: the post opens the operator's direct message, which holds no message from another person.
+  if target.origin.is_null() {
+    return Ok(json!({"read_required": false}));
+  }
   let key = target_key(platform, &target.origin)?;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let operator_only_links = application_route_links(text, config.server.port);
@@ -86,7 +90,7 @@ pub(crate) async fn check_reply_to_thread(
 
 /// The target key that scopes one reply's recorded reads to its platform thread.
 pub(crate) fn target_key(
-  platform: &crate::thread_base::ThreadPlatform,
+  platform: &ThreadPlatform,
   origin: &Value,
 ) -> Result<String, ThreadReplyError> {
   let thread_id = (platform.listener.thread_of)(origin).ok_or_else(|| {
@@ -133,26 +137,4 @@ fn check_records(
       })
       .collect(),
   )
-}
-
-pub(super) fn reply_receipt(
-  event: &Value,
-  operator_only_links: &[String],
-  platform: &ThreadPlatform,
-) -> Value {
-  let payload = event
-    .get(platform.reply_event_type)
-    .expect("a stored thread reply contains its platform payload");
-  let chars = payload
-    .get("chars")
-    .and_then(Value::as_u64)
-    .expect("a stored reply contains its character count");
-  json!({
-    "posted": true,
-    "text": event["content"],
-    "operator_only_note": operator_only_note(operator_only_links),
-    "chars": chars,
-    "chunks": payload["chunks"],
-    (OVER_BUDGET_FIELD): is_over_budget(chars as usize),
-  })
 }

@@ -48,30 +48,53 @@ pub(crate) fn in_use_paths(
   proc_root: &Path,
   memo: &RealpathMemo,
 ) -> Result<(HashSet<PathBuf>, UnreadableProcesses)> {
-  let (processes, unreadable, failed) = process_paths(proc_root, memo)?;
-  if !failed.is_empty() {
-    let mut pids: Vec<u32> = failed.into_iter().collect();
-    pids.sort_unstable();
-    let pids = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-    bail!("could not read open paths for process ids: {pids}");
-  }
-  let mut used = HashSet::new();
-  for candidate in candidates {
-    let resolved_candidate = memo.resolve(candidate.as_os_str().as_bytes());
-    let root = resolved_candidate.as_os_str().as_bytes();
-    if processes.iter().flat_map(|(_pid, held)| held).any(|held| is_within(held, root)) {
-      used.insert(candidate.clone());
-    }
-  }
+  let (held, unreadable) = HeldPaths::read(proc_root, memo)?;
+  let used = candidates
+    .iter()
+    .filter(|candidate| held.holds(&memo.resolve(candidate.as_os_str().as_bytes())))
+    .cloned()
+    .collect();
   Ok((used, unreadable))
 }
 
-/// Whether `held` is `root` or lies under it. Both are normalized absolute paths, so the component-wise `starts_with`
-/// is a byte prefix that ends at a `/`.
-fn is_within(held: &Path, root: &[u8]) -> bool {
-  let held = held.as_os_str().as_bytes();
-  held.starts_with(root)
-    && (held.len() == root.len() || root.ends_with(b"/") || held[root.len()] == b'/')
+/// The paths the processes of one read hold, each with all of its ancestors, so that asking whether a process holds a
+/// path or anything under it is one lookup.
+pub(crate) struct HeldPaths {
+  prefixes: HashSet<Box<[u8]>>,
+}
+
+impl HeldPaths {
+  /// Reads the process table. A process whose read fails is fatal; one the guard cannot inspect is returned.
+  pub(crate) fn read(proc_root: &Path, memo: &RealpathMemo) -> Result<(Self, UnreadableProcesses)> {
+    let (processes, unreadable, failed) = process_paths(proc_root, memo)?;
+    if !failed.is_empty() {
+      let mut pids: Vec<u32> = failed.into_iter().collect();
+      pids.sort_unstable();
+      let pids = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+      bail!("could not read open paths for process ids: {pids}");
+    }
+    Ok((Self::new(processes.iter().flat_map(|(_pid, held)| held)), unreadable))
+  }
+
+  fn new<'a>(held: impl IntoIterator<Item = &'a Arc<Path>>) -> Self {
+    let mut prefixes = HashSet::new();
+    for path in held {
+      for ancestor in path.ancestors() {
+        let ancestor = ancestor.as_os_str().as_bytes();
+        // An ancestor already present has all of its own ancestors present.
+        if prefixes.contains(ancestor) {
+          break;
+        }
+        prefixes.insert(ancestor.into());
+      }
+    }
+    Self { prefixes }
+  }
+
+  /// Whether a process holds `root` or a path under it. `root` is a normalized absolute path.
+  pub(crate) fn holds(&self, root: &Path) -> bool {
+    self.prefixes.contains(root.as_os_str().as_bytes())
+  }
 }
 
 /// The held paths of each same-uid process of one read, in process-table order; the processes the guard cannot read;
@@ -325,15 +348,49 @@ fn cmdline_paths(cmdline: &[u8], cwd: Option<&Path>, memo: &RealpathMemo) -> Vec
 #[cfg(test)]
 mod tests {
   use std::path::Path;
+  use std::sync::Arc;
+  use std::time::{Duration, Instant};
 
-  use super::is_within;
+  use serde_json::json;
+
+  use super::HeldPaths;
+  use crate::mention_index::MentionIndex;
+
+  /// Scanning every record string and held path for each candidate takes far longer than the bound at this size.
+  #[test]
+  fn test_fifty_thousand_candidates_are_looked_up_without_scanning_the_records_or_held_paths() {
+    let records = (0..60).map(|record| {
+      let lines: String =
+        (0..40).map(|line| format!("cd /srv/jobs/{record}/task-{line} && run\n")).collect();
+      json!({"command": lines})
+    });
+    let held: Vec<Arc<Path>> = (0..20_000)
+      .map(|file| Arc::from(Path::new(&format!("/srv/open/{}/file-{file}", file % 350))))
+      .collect();
+
+    let started = Instant::now();
+    let mentions = MentionIndex::new(records);
+    let held = HeldPaths::new(&held);
+    let found = (0..50_000)
+      .filter(|candidate| {
+        let path = format!("/srv/sessions/{}/data/runs/{candidate}/log", candidate % 500);
+        let named = mentions.first_naming(std::slice::from_ref(&path)).is_some();
+        named || held.holds(Path::new(&path))
+      })
+      .count();
+
+    assert_eq!(found, 0);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+  }
 
   #[test]
-  fn test_a_held_path_is_within_a_candidate_only_at_a_component_boundary() {
-    assert!(is_within(Path::new("/tmp/old"), b"/tmp/old"));
-    assert!(is_within(Path::new("/tmp/old/inner"), b"/tmp/old"));
-    assert!(!is_within(Path::new("/tmp/older"), b"/tmp/old"));
-    assert!(!is_within(Path::new("/tmp"), b"/tmp/old"));
-    assert!(is_within(Path::new("/tmp/old"), b"/"));
+  fn test_a_path_is_held_by_itself_or_a_descendant_at_a_component_boundary() {
+    let holds =
+      |held: &str, root: &str| HeldPaths::new(&[Arc::from(Path::new(held))]).holds(Path::new(root));
+    assert!(holds("/tmp/old", "/tmp/old"));
+    assert!(holds("/tmp/old/inner", "/tmp/old"));
+    assert!(!holds("/tmp/older", "/tmp/old"));
+    assert!(!holds("/tmp", "/tmp/old"));
+    assert!(holds("/tmp/old", "/"));
   }
 }

@@ -23,8 +23,13 @@
 # Every command the run starts, the preparation steps included, runs inside a Landlock signal scope (ABI 6): it can
 # signal only processes inside its own domain, which everything it starts inherits, so a command cannot end this
 # account's service manager, another run or an improve round on this host. Writes stay unrestricted. This program
-# itself stays outside the scope, so its descendant stop and its /proc reads of other processes still reach them. A
-# kernel below ABI 6 runs the command unscoped, and the runner prints one line that says the scope is off.
+# itself stays outside the scope, so its descendant stop and its /proc reads of other processes still reach them. On a
+# kernel below ABI 6 the run takes the PID-namespace form in remote-exec.namespace.pl; when `sudo -n` cannot create the
+# namespace, the command runs unprotected and the runner prints one line that says the scope is off and why.
+#
+# Each of those commands also runs at oom_score_adj 500, which everything it starts inherits, the sccache server
+# included: a host that runs out of memory ends them before this account's service manager. This program keeps its own
+# value. A command whose value cannot be raised does not start.
 #
 # A tree's owner record and the tree change together under the tree owner lock: a claim writes the record and
 # then creates the tree, and a sweep drops a record whose tree is missing or removes the tree and then its records.
@@ -56,6 +61,9 @@ my $SLOT_POLL_SECONDS = 0.5;
 my $OWNER_LOCK_POLL_SECONDS = 0.2;
 my $SLOT_WARN_AFTER_SECONDS = 5.0;
 my $SLOT_COUNT = 4;
+# The oom_score_adj of every process a command run starts: above this account's service manager (100), so a host that
+# runs out of memory ends the run's processes first.
+my $COMMAND_OOM_SCORE_ADJ = 500;
 my $SCCACHE_CACHE_SIZE = '50G';
 my $CARGO_BUILD_JOBS = '4';
 # TMPDIR lives on a tmpfs, where fsync returns at once. On a disk each fsync waits for the drive's flush, and a
@@ -84,10 +92,11 @@ my $LANDLOCK_SCOPE_SIGNAL = 2;
 my $LANDLOCK_SIGNAL_ABI = 6;
 my $PR_SET_NO_NEW_PRIVS = 38;
 
-my $shutdown_signal;    # The number of the first signal received, once received.
+our $shutdown_signal;   # The number of the first signal received, once received.
 my $signal_scope_on;    # The run's signal-scope decision: undef until signal_scope_on() decides, then 0 or 1.
 my $descendant_stop_failed = 0;
 our $base;              # The runner's state directory on this host, under $HOME. remote-exec.sweep.pl reads it.
+our $outer_lock;        # In a namespaced run, the state file whose lock the outer runner holds while it wants the run.
 
 sub fail {
   my ($code, $message) = @_;
@@ -742,7 +751,10 @@ sub claim_build_tree {
   write_last_use($name, now_seconds());
 }
 
+# True when the run has lost its caller: the SSH output channel closed, or, in a namespaced run, the outer runner
+# released its lock.
 sub caller_output_channel_closed {
+  return 1 if $outer_lock && flock $outer_lock, LOCK_SH | LOCK_NB;
   my $poll = IO::Poll->new();
   $poll->mask(\*STDOUT, POLLOUT);
   my $ready = $poll->poll(0);
@@ -767,7 +779,10 @@ sub temp_dir_in_use {
   return 0;
 }
 
+# Only the host's own PID namespace removes them: /proc in a child namespace hides the owners of other runs' live
+# directories, which /dev/shm still shows. 4026531836 is the inode of the host's own PID namespace.
 sub remove_stale_temp_dirs {
+  return if (readlink('/proc/self/ns/pid') // '') ne 'pid:[4026531836]';
   for my $entry (glob "$TEMP_ROOT$TEMP_PREFIX*") {
     next unless -d $entry && -o $entry;
     my ($owner_pid, $owner_start) = $entry =~ m{\A\Q$TEMP_ROOT$TEMP_PREFIX\E([0-9a-f]+)-([0-9a-f]+)\z} or next;
@@ -875,19 +890,32 @@ sub landlock_abi {
   return undef;
 }
 
-# Decides once per run whether the command children get the signal scope, and says so on stderr when they do not. The
-# runner calls this before it forks any command child, so the line prints once and every child inherits the decision.
+# Decides once per run whether the command children get the signal scope. The runner calls this before it forks any
+# command child, so every child inherits the decision.
 sub signal_scope_on {
   return $signal_scope_on if defined $signal_scope_on;
   my $abi = landlock_abi();
-  if (defined $abi && $abi >= $LANDLOCK_SIGNAL_ABI) {
-    $signal_scope_on = 1;
-  } else {
-    $signal_scope_on = 0;
-    my $why = defined $abi ? "Landlock ABI $abi is below $LANDLOCK_SIGNAL_ABI" : 'this kernel has no Landlock';
-    print STDERR "remote-exec: the signal scope is off: $why\n";
-  }
+  $signal_scope_on = defined $abi && $abi >= $LANDLOCK_SIGNAL_ABI ? 1 : 0;
   return $signal_scope_on;
+}
+
+# Loads the sibling file of this program's content digest, <name>.<module>.pl, into this package.
+sub load_module {
+  my ($module) = @_;
+  (my $path = abs_path($0)) =~ s/\.pl\z/.$module.pl/;
+  do $path or fail(2, "cannot load the $module module $path: " . ($@ || $!));
+}
+
+# For a run without the signal scope: true when it can take the PID-namespace form. Otherwise the line on stderr says
+# that the run is unprotected and why.
+sub namespace_form_available {
+  load_module('namespace');
+  my $refusal = namespace_refusal();
+  return 1 unless defined $refusal;
+  my $abi = landlock_abi();
+  my $why = defined $abi ? "Landlock ABI $abi is below $LANDLOCK_SIGNAL_ABI" : 'this kernel has no Landlock';
+  print STDERR "remote-exec: the signal scope is off: $why, and no PID namespace: $refusal\n";
+  return 0;
 }
 
 # Applies the signal scope to the calling process. Only a command child calls this: the restriction cannot be lifted,
@@ -907,6 +935,17 @@ sub apply_signal_scope {
     or fail(2, "landlock_restrict_self failed: $!");
 }
 
+# Raises the OOM score of the calling command child, which everything it starts inherits. The runner itself keeps its
+# value, so that it can still stop the command and remove its temporary directory. A failed write stops the child before
+# it runs $label.
+sub raise_oom_score {
+  my ($label) = @_;
+  my $path = '/proc/self/oom_score_adj';
+  my $file;
+  my $written = open($file, '>', $path) && print({$file} "$COMMAND_OOM_SCORE_ADJ\n") && close($file);
+  fail(2, "cannot raise oom_score_adj to $COMMAND_OOM_SCORE_ADJ, so $label did not start: $path: $!") unless $written;
+}
+
 # Runs one command under the signal scope and returns its standard output; its standard error goes to /dev/null, as
 # the query this replaces sent it. The scope's own failure stays on the runner's stderr.
 sub scoped_capture {
@@ -919,6 +958,7 @@ sub scoped_capture {
     open(STDOUT, '>&', $writer) or exit 127;
     close $writer;
     %ENV = %$env;
+    raise_oom_score($argv[0]);
     apply_signal_scope();
     open(STDERR, '>', '/dev/null');
     exec @argv or exit 127;
@@ -938,6 +978,7 @@ sub run_step {
   if ($pid == 0) {
     chdir $cwd or fail(2, "the $label step cannot enter $cwd: $!");
     %ENV = %$env;
+    raise_oom_score("the $label step");
     apply_signal_scope();
     exec @argv or fail(127, "cannot start the $label step: $!");
   }
@@ -1053,9 +1094,7 @@ sub main {
       if $mode eq '--sweep-batch' && @ARGV != 4;
     install_signal_handlers();
     $base = resolve_base();
-    # The sweep code is the sibling file of this program's content digest: <name>.sweep.pl.
-    (my $sweep_module = abs_path($0)) =~ s/\.pl\z/.sweep.pl/;
-    do $sweep_module or fail(2, "cannot load the sweep module $sweep_module: " . ($@ || $!));
+    load_module('sweep');
     if ($mode eq '--sweep-state') {
       sweep_state();
     } elsif ($mode eq '--sweep-list') {
@@ -1072,11 +1111,18 @@ sub main {
     shift @ARGV;
     install_signal_handlers();
     $base = resolve_base();
-    # The make-room code is the sibling file of this program's content digest: <name>.room.pl.
-    (my $room_module = abs_path($0)) =~ s/\.pl\z/.room.pl/;
-    do $room_module or fail(2, "cannot load the make-room module $room_module: " . ($@ || $!));
+    load_module('room');
     make_room($base, @ARGV);
     return 0;
+  }
+  if (@ARGV == 2 && $ARGV[0] eq '--namespaced') {
+    load_module('namespace');
+    install_signal_handlers();
+    prctl_or_die($PR_SET_CHILD_SUBREAPER, 1);
+    my @run = enter_namespaced_run($ARGV[1]);
+    $signal_scope_on = 0;    # The namespace is this run's protection.
+    $base = resolve_base();
+    return run_prepared(@run);
   }
   if (@ARGV && $ARGV[0] eq '--claim-tree') {
     fail(2, 'usage: remote-exec --claim-tree <caller host> <tree path> <base64 local root>') unless @ARGV == 4;
@@ -1115,11 +1161,18 @@ sub run_command_in_tree {
   my ($tree, $relative_dir, $python_version, $argv) = @_;
   my $cwd = $relative_dir eq '.' ? $tree : "$tree/$relative_dir";
   fail(2, "command directory does not exist: $cwd") unless -d $cwd;
-  signal_scope_on();
+  my $namespaced = !signal_scope_on() && namespace_form_available();
   return 128 + $SIGTERM_NUMBER if caller_output_channel_closed();
 
   remove_stale_temp_dirs();
   my $temp_dir = create_temp_dir();
+  my @run = ($tree, $cwd, $python_version, $argv, $temp_dir);
+  return $namespaced ? run_in_namespace(@run) : run_prepared(@run);
+}
+
+# Prepares the command's world, runs the command, stops what it left and returns the run's exit status.
+sub run_prepared {
+  my ($tree, $cwd, $python_version, $argv, $temp_dir) = @_;
   my $env = build_environment($python_version, $temp_dir);
 
   install_node_modules($env, $tree);
@@ -1181,6 +1234,7 @@ sub run_command_in_tree {
   if ($command_pid == 0) {
     chdir $cwd or fail(127, "cannot enter the command directory $cwd: $!");
     %ENV = %$env;
+    raise_oom_score('the command');
     apply_signal_scope();
     exec @command or fail(127, "cannot start the command: $!");
   }

@@ -6,6 +6,7 @@
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::CallClass;
+use charliebot_tasks::cold_read::ReplyTurn;
 use charliebot_tasks::cold_read_probe::{attempts_text, no_verdict_reason, read_probe};
 use charliebot_tasks::on_demand_context::{
   UNREAD_MATCHED_SOURCES_FIELD, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX,
@@ -86,7 +87,7 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
     &host.cfg.ui.known_terms,
   )?;
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
-  let reply_turn = cold_read::ReplyTurn {
+  let reply_turn = ReplyTurn {
     turn_text: &turn.turn_text,
     recent_replies: &turn.recent_replies,
     current_now: turn.current_now.as_deref(),

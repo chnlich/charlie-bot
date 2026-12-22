@@ -2119,6 +2119,24 @@ async fn a_reply_is_refused_as_operator_absent_and_posts_nothing() {
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 
+/// A session with no listener and no origin thread has no place to answer in. A platform without an operator
+/// direct-message place keeps the no-thread 409, and the reply posts nothing.
+#[tokio::test]
+async fn a_reply_with_no_place_is_refused_when_the_platform_has_no_operator_dm() {
+  let home = Home::new();
+  home.plain_session("s1").await;
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
+
+  let error =
+    post_reply_with_request_id(&adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("a place-less reply on a platform without a DM is refused");
+
+  assert_eq!(error.status, StatusCode::CONFLICT);
+  assert!(error.to_string().contains("Session has no Fakechat thread"), "{error}");
+  assert!(home.listener("c1-t1").is_none(), "no listener file is written");
+}
+
 /// A bot post the session stored after a summon is a message like any other to the reply's judgment: the thread holds
 /// it unread, so the reply is refused 412 before any answered-message check.
 #[tokio::test]
@@ -2192,6 +2210,7 @@ async fn a_whole_channel_reply_naming_a_message_in_a_thread_an_outsider_started_
     Some("reply-run"),
     None,
     &[],
+    None,
   )
   .await
   .expect("the reply naming the message posts");
@@ -2231,6 +2250,7 @@ async fn a_whole_channel_reply_is_refused_when_the_operator_is_absent() {
     Some("reply-run"),
     None,
     &[],
+    None,
   )
   .await
   .expect_err("a whole-channel reply without the operator is refused");

@@ -26,6 +26,7 @@ mod keys;
 pub(crate) mod observed;
 mod pkg_caches;
 mod priority;
+mod process_snapshot;
 mod rebuildable;
 mod rebuildable_files;
 pub mod records;
@@ -143,6 +144,10 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
     let mut candidates = Vec::new();
     let mut kept = scan.kept;
     for candidate in scan.candidates {
+      if deadline.expired() {
+        expired = true;
+        break;
+      }
       match references::naming(&records.references, std::slice::from_ref(&candidate)) {
         Some(record) => kept.push(Kept::of(class, &candidate.path, Guard::Reference, &record)),
         None => candidates.push(candidate),
@@ -157,7 +162,7 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
       in_use: Vec::new(),
       kept,
     });
-    if scan.expired {
+    if scan.expired || expired {
       expired = true;
       break;
     }
@@ -291,7 +296,7 @@ fn children_candidates(
       if !admits(&child.metadata) {
         continue;
       }
-      let own = guards::check_entry(&real_root, &child.path, protected)?;
+      let own = guards::check_entry(&real_root, &child.path, protected, None)?;
       let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };

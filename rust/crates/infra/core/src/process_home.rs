@@ -12,6 +12,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -99,7 +100,7 @@ fn home_owner_reading(
       Err(error) => return Err(error),
     };
     let fields = proc_identity::parse_stat_fields(&stat)
-      .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+      .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
     if fields.state == 'Z' {
       return Ok(HomeOwner::Zombie);
     }
@@ -166,7 +167,7 @@ pub fn is_same_home(named: &Path, home: &Path) -> io::Result<bool> {
 fn resolve_existing(path: &Path) -> io::Result<Option<PathBuf>> {
   match fs::canonicalize(path) {
     Ok(resolved) => Ok(Some(resolved)),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error),
   }
 }
@@ -190,7 +191,7 @@ pub fn may_signal_within(
 ) -> io::Result<bool> {
   let owner = match home_owner(pid, home, window) {
     Ok(owner) => owner,
-    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+    Err(error) if error.kind() == ErrorKind::PermissionDenied => {
       tracing::warn!(
         target: AGENTS_LOG_TARGET,
         pid,

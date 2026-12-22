@@ -2,6 +2,7 @@
 //! request is written after the previous response has appeared in the raw log, so the session id is known before the
 //! first prompt is written.
 
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -58,7 +59,8 @@ pub struct HandshakeSpec {
 }
 
 /// Runs the handshake on `stdin`, reading the responses from `raw_path`. The session id the agent answers with is set
-/// into `session`. A refused request or a process that exits before its answer ends the run with an error.
+/// into `session`. A refused request or a process that exits before its answer ends the run with an error. That exit
+/// closes the prompt's pipe, so its error is a broken pipe and `transport::unread_prompt` judges it by the exit code.
 pub async fn run(
   stdin: &mut (dyn AsyncWrite + Send + Unpin),
   raw_path: &Path,
@@ -148,7 +150,8 @@ async fn await_result(
         .with_context(|| format!("ACP agent answered request {id} without a result"));
     }
     if exited() {
-      bail!("ACP agent exited before it answered request {id}");
+      let message = format!("ACP agent exited before it answered request {id}");
+      return Err(io::Error::new(ErrorKind::BrokenPipe, message).into());
     }
     tokio::time::sleep(POLL_INTERVAL).await;
   }
@@ -208,6 +211,24 @@ mod tests {
     drop(stdin);
     server.await??;
     result
+  }
+
+  #[tokio::test]
+  async fn a_process_that_exits_before_its_answer_is_a_broken_pipe() {
+    let temp = tempfile::tempdir().unwrap();
+    let raw_path = temp.path().join("raw.log");
+    std::fs::write(&raw_path, "").unwrap();
+    let (mut stdin, _server) = tokio::io::duplex(4096);
+    let exited: ExitedProbe = Arc::new(|| true);
+    let spec = HandshakeSpec {
+      start: SessionStart::New,
+      cwd: temp.path().to_path_buf(),
+      setup: SessionSetup::SetModel { model: "gemini-3.8-flash-low".to_string() },
+    };
+    let session = Arc::new(Mutex::new(None));
+    let error = run(&mut stdin, &raw_path, &exited, &session, &spec).await.unwrap_err();
+    let io_error = error.downcast_ref::<std::io::Error>().expect("the error is an io error");
+    assert_eq!(io_error.kind(), std::io::ErrorKind::BrokenPipe);
   }
 
   fn session_response(models: Option<Value>) -> Value {

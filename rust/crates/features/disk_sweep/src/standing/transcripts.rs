@@ -198,7 +198,7 @@ fn unit_members(
   match layout {
     Layout::Claude => {
       for cwd in children(root)? {
-        guards::check_entry(real_root, &cwd.path, protected)?;
+        guards::check_entry(real_root, &cwd.path, protected, None)?;
         if !cwd.is_dir {
           continue;
         }
@@ -265,7 +265,7 @@ pub(super) fn admit(
 ) -> Result<Option<Vec<Candidate>>> {
   let mut owns = Vec::new();
   for member in members {
-    owns.push(guards::check_entry(real_root, member, protected)?);
+    owns.push(guards::check_entry(real_root, member, protected, None)?);
   }
   if judge.resume {
     let resumed = owns.iter().find_map(|own| {

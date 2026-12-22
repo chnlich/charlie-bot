@@ -11,6 +11,7 @@ use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::clock;
 use crate::listener::mention;
+use crate::listener::operator_dm;
 use crate::listener::place::split_key;
 use crate::listener::policy::is_new_message_subtype;
 use crate::listener::skip_log::{self, Refusal};
@@ -111,15 +112,26 @@ async fn accept_message(
     None => required_team_id(team_id)?,
   };
   let origin = message_origin(event, team_id)?;
-  let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
-    log_workspace_mismatch(features, event)?;
-    return Ok(None);
-  };
   let message = thread_message(event)?;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
+  let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
+    // An operator message in the operator's direct-message place that resolves to no place gets its one answer, or
+    // completes a direct-message start whose registration did not finish.
+    if let Some(session_id) =
+      operator_dm::answer_unreceived(&adapter, handles, &origin, &message).await?
+    {
+      return Ok(Some(session_id));
+    }
+    log_workspace_mismatch(features, event)?;
+    return Ok(None);
+  };
   if message.bot_id.is_none() && names_bot(&message.text, &bot_user_id(&client).await?) {
     return accept_mention_message(&adapter, handles, &target, &origin, &message).await;
+  }
+  // An operator's message in the session's operator-DM place reopens an archived session, as an `@` does.
+  if operator_dm::takes_reopen(&adapter, features, &target, &origin, &message).await? {
+    return operator_dm::land_reopened(&adapter, handles, &target, &origin, &message).await;
   }
   let landed = backfill::land_taken(&adapter, features, &target, &origin, &message).await?;
   if landed.is_none() {

@@ -10,12 +10,15 @@
 //! on this clock, and then makes its pass again. The total time that rate limits may hold one watch is bounded by
 //! `RATE_LIMIT_WAIT`, one primary quota window: a reset beyond that allowance ends the watch with `reason`.
 //!
-//! A required check that is queued waits for a runner, which is not CI time either. Each expected check run leaves out
-//! its queue span: from its queue time to its runner start, or, while it still waits, to the read that last saw it
-//! queued (`WatchClock::note`). A queued span covers only the time up to the last read that saw it, so the time after
+//! A required check that is queued waits for a runner, which is not CI time either. Each required check run, and each
+//! run of a job that a required check `needs`, leaves out its queue span: from its queue time to its runner start, or,
+//! while it still waits, to the read that last saw it queued. `WatchClock::note` records the spans, and the CI time
+//! can be read only with the `Noted` that it returns, so no watch reads the time without its latest runs counted. A
+//! watch whose bound is not `TIMEOUT_SECS` is a foreground call that must end in time, and it counts queue time.
+//! A queued span covers only the time up to the last read that saw it, so the time after
 //! that read counts as CI time, and a walk that stops reading a commit does not freeze the clock. The spans come from
-//! GitHub's data, so a restarted watch that reads the same runs leaves out the same spans; the rate-limit waits are not
-//! read back on a restart. While a required check still waits, the seconds in which some required check waits total at
+//! GitHub's data, so a restarted watch that reads the same runs leaves out the same spans; the rate-limit waits, and the
+//! spans of runs that a rerun replaced, are not read back on a restart. While a required check still waits, the seconds in which some required check waits total at
 //! most `QUEUE_WAIT`; past that the watch ends with `QueueExpired`, since the checks never got a runner. Once every
 //! check has its runner, a passed `QUEUE_WAIT` ends no watch, so the conclusion of each check decides the landing as
 //! usual: queued time changes no conclusion, and a red required check still ends the landing `ci-failed`.
@@ -27,11 +30,14 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use charliebot_core::text_repr::string_field;
+use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::time::Instant;
 
-use super::ci_gate::{Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, QUEUE_WAIT, RATE_LIMIT_WAIT, RunsRead};
+use super::ci_gate::{
+  Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, QUEUE_WAIT, RATE_LIMIT_WAIT, RunsRead, TIMEOUT_SECS,
+};
 
 /// A read that GitHub's rate limit refused. The read may be made again at `reset`, an epoch second.
 #[derive(Debug)]
@@ -78,7 +84,11 @@ impl Display for QueueExpired {
 
 impl std::error::Error for QueueExpired {}
 
-/// The queue span of one expected check run: its queue time to its runner start, or, while it still waits, to the
+/// Proof that a watch counted the runs it read, which `WatchClock::ci_elapsed` takes.
+#[derive(Clone, Copy)]
+pub(crate) struct Noted(());
+
+/// The queue span of one check run: its queue time to its runner start, or, while it still waits, to the
 /// read that saw it queued.
 struct QueueSpan {
   /// The check as `name (event) of commit`, which a watch that expires names.
@@ -105,41 +115,43 @@ pub(crate) async fn sleep_to_next_check(check_poll: Duration, round: Instant) {
   tokio::time::sleep(check_poll.saturating_sub(round.elapsed())).await;
 }
 
-/// The CI clock of one watch: its push time, the rate-limit waits it made, the queue spans of its expected check runs,
-/// the queue times of the jobs it has read, and the poll cadence.
+/// The CI clock of one watch: its push time, the rate-limit waits it made, the queue spans of the check runs it
+/// waits on, the queue times of the jobs it has read, and the poll cadence.
 pub(crate) struct WatchClock {
   pushed_at: OffsetDateTime,
   /// Each rate-limit wait, as the instant it began and its length.
   waits: Vec<(OffsetDateTime, Duration)>,
-  /// The queue span of each expected check run, by commit, workflow run `jobs_url` and check name. A read replaces a
-  /// commit's spans.
-  spans: HashMap<(String, String, String), QueueSpan>,
-  /// The queue time of each job, `created_at`, by workflow run `jobs_url` and job name. A job's queue time never
-  /// changes.
-  created: HashMap<String, HashMap<String, OffsetDateTime>>,
+  /// The queue span of each check run that waits or waited for a runner, by commit and check run id. A read replaces a
+  /// commit's open spans and keeps its closed ones, so a rerun does not count its predecessor's queue time.
+  spans: HashMap<(String, i64), QueueSpan>,
+  /// The queue time of each job, `created_at`, by job id, which is its check run id. A job's queue time never changes.
+  created: HashMap<i64, OffsetDateTime>,
   poll: Duration,
+  leaves_out_queue: bool,
 }
 
 impl WatchClock {
   /// A clock that counts from `pushed_at`, an RFC 3339 push time, and waits at least one `poll` on each rate limit.
-  pub(crate) fn start(pushed_at: &str, poll: Duration) -> anyhow::Result<Self> {
+  /// It leaves queue time out when the watch's bound `limit_secs` is `TIMEOUT_SECS`.
+  pub(crate) fn start(pushed_at: &str, poll: Duration, limit_secs: i64) -> anyhow::Result<Self> {
     Ok(Self {
       pushed_at: parse_time(pushed_at)?,
       waits: Vec::new(),
       spans: HashMap::new(),
       created: HashMap::new(),
       poll,
+      leaves_out_queue: limit_secs == TIMEOUT_SECS,
     })
   }
 
   /// The whole seconds of CI time since the push: the wall time less the seconds that rate limits held the reads and
   /// that a required check waited for a runner.
-  pub(crate) fn ci_elapsed(&self) -> i64 {
+  pub(crate) fn ci_elapsed(&self, _noted: Noted) -> i64 {
     self.ci_elapsed_at(OffsetDateTime::now_utc())
   }
 
   /// The CI time at `now`: the wall time since the push less the seconds that `left_out` covers by then.
-  pub(crate) fn ci_elapsed_at(&self, now: OffsetDateTime) -> i64 {
+  fn ci_elapsed_at(&self, now: OffsetDateTime) -> i64 {
     (now - self.pushed_at).whole_seconds() - self.left_out(now)
   }
 
@@ -188,13 +200,13 @@ impl WatchClock {
     }
   }
 
-  /// Records the queue spans of `sha`'s expected check runs as `runs` read them now. Fails with `QueueExpired` once the
-  /// queued time of the watch passes `QUEUE_WAIT` while a check still waits for a runner; a check that has its runner
-  /// is read as usual. A read replaces the spans of its commit, so a repeated read of the same runs changes nothing.
+  /// Records the queue spans of `sha`'s check runs that hold a required check up, as `runs` read them now. Fails with
+  /// `QueueExpired` once the queued time of the watch passes `QUEUE_WAIT` while a check still waits for a runner; a
+  /// check that has its runner is read as usual. A repeated read of the same runs changes nothing.
   ///
   /// A queued check's span starts at its `started_at`, which GitHub sets to the queue time while the check waits, and
   /// it is open until this read; a later read that sees the check started closes it at its runner start, and a read
-  /// that no longer lists the check drops it. A check that has started ran from its job's `created_at`, the queue
+  /// that no longer lists an open span drops it. A check that has started ran from its job's `created_at`, the queue
   /// time, to its `started_at`, the runner start. A check that started at or before the push waited outside the
   /// watch, so it needs no span and no job read. A job with no check run has no span either: its wait for a
   /// concurrency turn is CI time, which `TIMEOUT_SECS` bounds.
@@ -204,30 +216,32 @@ impl WatchClock {
     expectation: &Expectation,
     sha: &str,
     runs: &[ObservedRun],
-  ) -> anyhow::Result<()>
+  ) -> anyhow::Result<Noted>
   where
     F: Fn(String) -> Fut,
     Fut: Future<Output = anyhow::Result<PagedRead>>,
   {
+    if !self.leaves_out_queue {
+      return Ok(Noted(()));
+    }
     let read = OffsetDateTime::now_utc();
-    self.spans.retain(|(held, _, _), _| held != sha);
-    for run in runs.iter().filter(|run| expectation.expects(run) && run.id != NO_CHECK_RUN) {
-      let Some(jobs_url) = run.jobs_url.as_deref() else {
-        anyhow::bail!("{} of {sha} joins no workflow run", run.name);
-      };
+    self.spans.retain(|(held, _), span| held != sha || span.end.is_some());
+    for run in runs.iter().filter(|run| expectation.waits_for_runner(run) && run.id != NO_CHECK_RUN) {
       let started = run.started_at.as_deref().with_context(|| format!("{} of {sha} has no start time", run.name))?;
       let started = parse_time(started)?;
       let span = if run.queued {
         Some((started, None))
       } else if started > self.pushed_at {
-        Some((self.queued_at(&read_jobs, jobs_url, &run.name).await?, Some(started)))
+        let Some(jobs_url) = run.jobs_url.as_deref() else {
+          anyhow::bail!("{} of {sha} joins no workflow run", run.name);
+        };
+        Some((self.queued_at(&read_jobs, jobs_url, run).await?, Some(started)))
       } else {
         None
       };
       if let Some((start, end)) = span {
-        let label = span_label(run, sha);
-        let span = QueueSpan { label, start, end, read };
-        self.spans.insert((sha.to_string(), jobs_url.to_string(), run.name.clone()), span);
+        let span = QueueSpan { label: span_label(run, sha), start, end, read };
+        self.spans.insert((sha.to_string(), run.id), span);
       }
     }
     let now = OffsetDateTime::now_utc();
@@ -239,17 +253,22 @@ impl WatchClock {
       queued.sort();
       return Err(QueueExpired { queued, waited }.into());
     }
-    Ok(())
+    Ok(Noted(()))
   }
 
-  /// The queue time of job `name` of the workflow run at `jobs_url`. The jobs of a run are read once per watch, and a
-  /// job that the read lacks is an error.
-  async fn queued_at<F, Fut>(&mut self, read_jobs: &F, jobs_url: &str, name: &str) -> anyhow::Result<OffsetDateTime>
+  /// The queue time of the job of `run` in the workflow run at `jobs_url`. The jobs are read when the watch has not
+  /// seen the job yet, and a job that the read lacks is an error.
+  async fn queued_at<F, Fut>(
+    &mut self,
+    read_jobs: &F,
+    jobs_url: &str,
+    run: &ObservedRun,
+  ) -> anyhow::Result<OffsetDateTime>
   where
     F: Fn(String) -> Fut,
     Fut: Future<Output = anyhow::Result<PagedRead>>,
   {
-    if let Some(at) = self.created.get(jobs_url).and_then(|jobs| jobs.get(name)) {
+    if let Some(at) = self.created.get(&run.id) {
       return Ok(*at);
     }
     let jobs = match read_jobs(jobs_url.to_string()).await? {
@@ -258,19 +277,12 @@ impl WatchClock {
         return Err(RateLimited::new("the jobs of a workflow run".to_string(), reset)?.into());
       }
     };
-    let mut created = HashMap::new();
     for job in &jobs {
-      let job_name = string_field(job, "name").context("a job of a workflow run has no name")?;
-      let at = string_field(job, "created_at").with_context(|| format!("job {job_name} has no created_at"))?;
-      created.insert(job_name, parse_time(&at)?);
+      let id = job.get("id").and_then(Value::as_i64).context("a job of a workflow run has no id")?;
+      let at = string_field(job, "created_at").with_context(|| format!("job {id} has no created_at"))?;
+      self.created.insert(id, parse_time(&at)?);
     }
-    self.created.insert(jobs_url.to_string(), created);
-    self
-      .created
-      .get(jobs_url)
-      .and_then(|jobs| jobs.get(name))
-      .copied()
-      .with_context(|| format!("job {name} is not among the jobs at {jobs_url}"))
+    self.created.get(&run.id).copied().with_context(|| format!("job {} is not among the jobs at {jobs_url}", run.name))
   }
 }
 
@@ -388,7 +400,8 @@ mod tests {
 
   #[test]
   fn a_limit_is_waited_out_to_its_reset_and_left_out_of_the_ci_time() {
-    let mut clock = WatchClock::start(&seconds_ago(100), Duration::from_millis(5)).expect("the push time parses");
+    let mut clock =
+      WatchClock::start(&seconds_ago(100), Duration::from_millis(5), TIMEOUT_SECS).expect("the push time parses");
     let wait = clock.plan(OffsetDateTime::now_utc().unix_timestamp() + 30).expect("30 s is within the allowance");
     assert!((Duration::from_secs(29)..=Duration::from_secs(30)).contains(&wait), "{wait:?}");
     let (start, _) = clock.waits[0];
@@ -401,7 +414,8 @@ mod tests {
 
   #[test]
   fn a_limit_past_the_allowance_is_not_waited_for_and_counts_nothing() {
-    let mut clock = WatchClock::start(&seconds_ago(100), Duration::from_millis(5)).expect("the push time parses");
+    let mut clock =
+      WatchClock::start(&seconds_ago(100), Duration::from_millis(5), TIMEOUT_SECS).expect("the push time parses");
     let far = OffsetDateTime::now_utc().unix_timestamp() + 7200;
     assert_eq!(clock.plan(far), None);
     assert!(clock.plan(OffsetDateTime::now_utc().unix_timestamp() + 60).is_some(), "nothing was counted");
@@ -422,15 +436,16 @@ mod tests {
   #[test]
   fn a_rate_limit_inside_a_queue_span_is_left_out_once() {
     let now = OffsetDateTime::now_utc();
-    let mut clock = WatchClock::start(&seconds_ago(300), Duration::from_millis(5)).expect("the push time parses");
+    let mut clock =
+      WatchClock::start(&seconds_ago(300), Duration::from_millis(5), TIMEOUT_SECS).expect("the push time parses");
     clock.waits.push((now - time::Duration::seconds(200), Duration::from_secs(60)));
     let start = now - time::Duration::seconds(200);
     let label = String::from("Build (push) of sha");
-    let jobs_url = String::from("https://api.github.com/repos/o/r/actions/runs/1/jobs");
     let span = QueueSpan { label, start, end: None, read: now };
-    clock.spans.insert((String::from("sha"), jobs_url, String::from("Build")), span);
+    clock.spans.insert((String::from("sha"), 1), span);
     // 300 s of wall time, of which the queue span covers 200 s and the wait lies inside it: 100 s of CI time.
-    assert!((99..=101).contains(&clock.ci_elapsed()), "{}", clock.ci_elapsed());
+    let elapsed = clock.ci_elapsed(Noted(()));
+    assert!((99..=101).contains(&elapsed), "{elapsed}");
   }
 
   #[test]
@@ -441,11 +456,11 @@ mod tests {
       spans: HashMap::new(),
       created: HashMap::new(),
       poll: Duration::from_millis(5),
+      leaves_out_queue: true,
     };
-    let jobs_url = String::from("https://api.github.com/repos/o/r/actions/runs/1/jobs");
     let label = String::from("Build (push) of sha");
     let span = QueueSpan { label, start: at(100), end: None, read: at(200) };
-    clock.spans.insert((String::from("sha"), jobs_url, String::from("Build")), span);
+    clock.spans.insert((String::from("sha"), 1), span);
     // Queued from 100 s to its read at 200 s: at 300 s, 200 s of the 300 s are CI time.
     assert_eq!(clock.ci_elapsed_at(at(300)), 200);
     // No read sees the span after 200 s, so the 800 s after that read count: 900 s of CI time at 1000 s.

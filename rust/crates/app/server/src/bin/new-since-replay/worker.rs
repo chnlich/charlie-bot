@@ -22,6 +22,7 @@ use charliebot_store::metadata::{MetadataReadError, read_metadata_value};
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
   NATIVE_SESSION_ID_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF,
+  RUN_TASK_SPEC_NAME,
 };
 use charliebot_store::{CompactValue, SharedChatEvent};
 
@@ -160,7 +161,7 @@ fn stage_run_log(plain: &Path, staged: &Path) -> Result<(), String> {
 /// When the run came to exist, on the opens' clock: the task spec's write time — pinned when the run is
 /// reserved, before any launch — else the earliest file write in the directory, else 0.
 fn run_created_ts(run_dir: &Path) -> u64 {
-  let spec = run_dir.join("task_spec.md");
+  let spec = run_dir.join(RUN_TASK_SPEC_NAME);
   if let Ok(metadata) = fs::metadata(&spec) {
     return mtime_micros(&metadata);
   }

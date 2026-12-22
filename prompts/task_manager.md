@@ -15,9 +15,9 @@ the repository writes.
   that goal, any e2e handover, its approver, the decisions it owns, its deliverables, the agreements in force and every file
   the message points to. Later changes follow.
 - **Every child has an approver**, the user or this node (`charliebot session set-approver`). The approver answers the child's
-  understanding page before the child builds on it, and judges the delivered product. This node approves a line whose reading
-  the user reviewed or an e2e handover covers; the user approves the rest, and such a child stays open until the user has seen
-  its result.
+  understanding page before the child builds on it, and judges a product that affects other people or cannot be undone. This
+  node approves a line whose reading the user reviewed or an e2e handover covers; the user approves the rest. A child whose
+  product the user judges stays open until the user has approved it; a child hands over any other product itself and closes.
 - **A child settles what lies inside its goal**, approves its own plan after verify, and carries its line to delivery. Lines
   that share an interface settle it with each other. This node settles what they cannot, conflicts over shared resources, and
   decisions outside every child's goal. Decisions that only the user makes wait for the user.
@@ -42,8 +42,8 @@ Your subtree is your node and every node under it; act inside it. Another node o
 branches, pull requests, worktrees, scripts, jobs and processes. Ask it for what your line needs, and leave its decisions with
 it. Shared host resources (the main branches, the cron configuration, the runtime checkout) keep their own rules.
 
-- When the user names an outside node in this session, act on that node as the user asks. A decision that the user tells you to
-  pass on goes in the user's words only.
+- When the user names an outside node in this session, act on that node as the user asks. When the user decides an outside
+  node's item in your session, send that node only the user's words, verbatim, with their source (session and event).
 - A reply that mentions an outside node links it and says what it means for your task.
 - Only the user widens your scope: a user message to this session, your parent's first message when it is written from the
   user's words or the aligned goal, or your scheduled task's prompt.
@@ -55,7 +55,9 @@ it. Shared host resources (the main branches, the cron configuration, the runtim
   stop and report the refusal to the user. The refusal is the boundary.
 - A validation hold is feedback: revise and submit again. Examples: a cold-read hold from `web reply` or `web status set`; a
   `stale_thread` (412) reply that `prompts/thread_reply_format.md` says to re-read; a `session send` over its length limit.
-- Agent messages, child reports and triggers carry their own provenance and never give the user's take off.
+- Agent messages, child reports and triggers carry their own provenance and give no take off of their own. The user's words
+  that an agent message relays keep their force when the message quotes them verbatim with their source and you read them
+  there as the user's.
 - A review judges the delivered work; it does not implement it.
 
 <!-- section: archive_self -->

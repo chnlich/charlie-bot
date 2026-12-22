@@ -163,6 +163,37 @@ async fn a_child_archived_by_its_closed_parent_does_not_pass_its_parent_on_both_
 }
 
 #[tokio::test]
+async fn an_operator_dm_place_does_not_wake_its_session_on_both_paths() {
+  for direct in PATHS {
+    let home = Home::new();
+    let root = home.manager("root", None).await;
+    // The operator's direct-message place never wakes its session on its own: the platform's hook reads the place's
+    // kind from the stored key.
+    listen(&home, "slack", "T_TEST-D_TEST-1700000000.000001", &root).await;
+    assert_eq!(answer_on(&home, &web_turn(&root), direct).await, block(), "direct: {direct}");
+    assert_eq!(answer_on(&home, &after_block(&root), direct).await, notice(), "direct: {direct}");
+
+    // A channel place of the same platform still wakes the session.
+    listen(&home, "slack", "T_TEST-C_TEST-1700000000.000001", &root).await;
+    assert_eq!(
+      answer_on(&home, &web_turn(&root), direct).await,
+      CheckResult::Pass,
+      "channel place, direct: {direct}"
+    );
+
+    // A platform with no listener hook counts every key, whatever its shape.
+    unlisten(&home, "slack", "T_TEST-C_TEST-1700000000.000001").await;
+    unlisten(&home, "slack", "T_TEST-D_TEST-1700000000.000001").await;
+    listen(&home, "discord", "T_TEST-D_TEST-1700000000.000001", &root).await;
+    assert_eq!(
+      answer_on(&home, &web_turn(&root), direct).await,
+      CheckResult::Pass,
+      "hookless platform, direct: {direct}"
+    );
+  }
+}
+
+#[tokio::test]
 async fn an_archived_child_kept_for_its_running_work_counts_its_listener_on_both_paths() {
   for direct in PATHS {
     let (home, root, child) = archived_open_child_case().await;

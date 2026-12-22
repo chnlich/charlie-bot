@@ -230,6 +230,28 @@ pub trait ThreadAdapter: Send + Sync {
     })
   }
 
+  /// Open the operator's one-to-one direct-message place with the bot and post `text` as a new top-level message of
+  /// it, returning the place the message started (`OperatorDm`). None when the platform has no operator
+  /// direct-message place. A failed open or post is an error. Every step that can fail runs before the post, and a
+  /// failure after the post names the message.
+  fn open_operator_dm<'a>(
+    &'a self,
+    _text: &'a str,
+    _post_key: &'a str,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, Result<Option<OperatorDm>, ThreadReplyError>> {
+    Box::pin(async { Ok(None) })
+  }
+
+  /// Whether `address` names the operator's one-to-one direct-message place with the bot. A failed read is an error,
+  /// never answered as presence.
+  fn is_operator_dm<'a>(
+    &'a self,
+    _address: &'a Value,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async { Ok(false) })
+  }
+
   /// Upload the pictures a reply attaches, in order, and return one id per picture for `share_pictures`. A platform
   /// whose replies take no pictures refuses.
   fn upload_pictures<'a>(
@@ -277,6 +299,16 @@ pub trait ThreadAdapter: Send + Sync {
 
   /// The log fields naming the thread `address` points at, as one JSON object.
   fn log_fields(&self, address: &Value) -> Value;
+}
+
+/// The operator's direct-message place a reply opened (`ThreadAdapter::open_operator_dm`): the stored origin of the
+/// thread the root message started, and the root message's platform id, which the place's read point starts at.
+#[derive(Clone, Debug)]
+pub struct OperatorDm {
+  /// The stored origin of the direct-message thread.
+  pub origin: Value,
+  /// The root message's platform id.
+  pub root_id: String,
 }
 
 /// Who can read a file-server link a reply posts (`ThreadAdapter::link_audience`). `OperatorAndBot`: the place's members

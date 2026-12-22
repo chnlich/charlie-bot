@@ -45,7 +45,8 @@ to end keeps the usual approval.
   reply names steps taken under the handover and their undo.
 - Downstream nodes carry the handed-over aligned goal and its source (the user message's session and event), not the user's
   raw words.
-- A child carrying a handover listens to no thread. Procedure: `skills/plan-approval/SKILL.md` (E2E Handover).
+- A child carrying a handover listens to no thread other than its own direct-message thread with the user.
+  Procedure: `skills/plan-approval/SKILL.md` (E2E Handover).
 
 ## Status Block
 
@@ -55,7 +56,10 @@ The status tells a returning reader where the work stands:
 - **Remaining**: the open milestones that this session or its workers own, in order.
 - **Now**: the agent side of the next milestone and what it waits on.
 - **Waiting on you**: each item that only the user can settle, by kind: `takeoff` (a take off, or an approval a rule
-  requires), `user_action` (an action or fact only the user has), or `review` (a delivered product).
+  requires), `user_action` (an action or fact only the user has), or `review` (a finished product that affects other
+  people or cannot be undone).
+Hand over any other finished product, such as a page, a document or a pull request in the user's own repository, with a
+reply; the user reads it when they open it.
 
 An item belongs to the session that owns it. When your approver is your parent node, the list stays empty: send the parent
 your blockers and approval requests, and it settles or lists them. When your work supersedes another session's item, tell it.
@@ -130,7 +134,7 @@ High-consequence steps:
 - widening agent authority: a credential, a standing approval, or rule text that sets what needs approval;
 - merging into a shared main branch, unless a memory entry in `$CHARLIEBOT_HOME/memory/entries/` grants that repository a direct-merge condition and the PR meets it; or a step an active rule names for the user's approval.
 
-Route each step to its approver (Status Block); a clicked page option naming that step is the user's `take off`.
+Route each step to its approver (Status Block). A clicked page option naming that step is the user's `take off`, and so is the user's answer, on the web page or in a chat place this session listens to, to this session's message asking for that step. When the answer fits more than one open step, ask which one before acting.
 
 Credentials: a credential this host holds is used directly, and the reply names the use. Reused on another host, it forwards only its current access token; the refresh token and GitHub credentials stay here. Without a usable credential, ask the user; acquiring or widening one is high-consequence. A step that affects other people waits for the take off, even with a local credential.
 
@@ -154,7 +158,8 @@ withdrawn, and when the user asks for them.
 
 Ask the user, also for a page that a parent node approves, when the step:
 - is high-consequence, is assigned to the user by resident memory, or needs the user's approval under a rule;
-- needs an action or a fact that only the user has, or is the review of a delivered product;
+- needs an action or a fact that only the user has, or is the review of a product that affects other people or cannot be
+  undone;
 - has earlier choices that disagree, that differ from the recommendation, or that chose to wait for the user (a row that
   gives the step to you aside), or offers only options that wait for the user.
 

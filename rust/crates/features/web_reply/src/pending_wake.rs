@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use charliebot_core::event_types::{TURN_HOOKS, WEB_STATUS};
+use charliebot_core::event_types::{self, TURN_HOOKS, WEB_STATUS};
 use charliebot_services::FeatureContext;
 use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_services::turn::{CheckResult, TurnInput};
@@ -239,9 +239,23 @@ fn wake_found_direct(
   subtree_holds_wake_direct(features, &snapshot, session_id, &scheduled, &listened, steps)
 }
 
-/// The session ids that hold a chat listener, read from the listener files of the profile home.
+/// The session ids that hold a chat listener that can wake them, read from the listener files of the profile home. An
+/// operator's direct-message place never wakes its session on its own, so its file does not count; every other place
+/// does. The platform's hook reads the place's kind from the stored key alone.
 fn listening_sessions(features: &FeatureContext) -> anyhow::Result<HashSet<String>> {
-  Ok(listener_files::listening_sessions(&features.store.config().charliebot_home)?)
+  let home = &features.store.config().charliebot_home;
+  let mut sessions = HashSet::new();
+  for &platform in event_types::THREAD_PLATFORM_KEYS {
+    let hook =
+      features.hooks.listener_platforms().find(|(name, _)| *name == platform).map(|(_, hook)| hook);
+    for (key, file) in listener_files::list_listeners(home, platform)? {
+      if hook.as_ref().is_some_and(|hook| hook.operator_dm_place(&key)) {
+        continue;
+      }
+      sessions.insert(file.session_id);
+    }
+  }
+  Ok(sessions)
 }
 
 /// Whether the turn's stored status lists a Waiting on you item. A turn with no stored status lists none.

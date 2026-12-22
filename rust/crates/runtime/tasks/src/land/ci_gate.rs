@@ -51,8 +51,10 @@ pub(crate) struct ObservedRun {
   /// The event of the workflow run that holds the job, such as `push` or `pull_request`; `None` when no workflow run
   /// joins the check run.
   pub(crate) event: Option<String>,
-  /// The conclusion of the workflow run that holds the job: `cancelled` when a newer head or a merge cancelled the run,
-  /// `skipped` when a closed pull request started it, since its jobs all skip.
+  /// The conclusion of the workflow run that holds the job: `cancelled` when a newer head, a merge or a person cancelled
+  /// the run, or when a job reached its time limit and no job failed; `skipped` when a closed pull request started it,
+  /// since its jobs all skip. The head gate clears the `cancelled` of the time-limit case
+  /// (`job_rerun::clear_lone_cancellations`).
   pub(crate) run_conclusion: Option<String>,
   /// The workflow run's id, which names its artifacts.
   pub(crate) run_id: Option<i64>,
@@ -103,8 +105,8 @@ pub(crate) fn is_failure(conclusion: &str) -> bool {
   !is_green(conclusion)
 }
 
-/// Whether a run holds no verdict because GitHub cancelled it: a pull request run that concluded `cancelled`, as a newer
-/// head of its pull request or its merge cancels it, either as a whole (`run_conclusion`) or in the job itself. The gate
+/// Whether a run holds no verdict because GitHub cancelled it: a pull request run that concluded `cancelled`, in the job
+/// itself or in its workflow run (`run_conclusion`), as a newer head of its pull request or its merge cancels it. The gate
 /// neither reads it as red nor reads its artifacts, and it is no run of its check. `newest_pull_request_runs` drops a
 /// cancelled run that a newer run of its check replaces, and the head gate reports a newest cancelled run that no newer
 /// run replaces as unsettled. A cancelled push run is not superseded here: `replaced` gives it its own reading.
@@ -461,6 +463,18 @@ pub(crate) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) 
   read_paged(&run, cache, path, Some("jobs")).await
 }
 
+/// The annotations of the job of check run `check_run`, page by page; `RateLimited` when GitHub's rate limit holds the
+/// list.
+pub(crate) async fn job_annotations(
+  workdir: &Path,
+  cache: &EtagCache,
+  repo: &str,
+  check_run: i64,
+) -> anyhow::Result<PagedRead> {
+  let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
+  read_paged(&run, cache, &format!("repos/{repo}/check-runs/{check_run}/annotations"), None).await
+}
+
 /// The events a required check must have run on the commit: the two that land a commit's CI.
 const LANDING_EVENTS: [&str; 2] = ["push", "pull_request"];
 
@@ -539,6 +553,12 @@ impl Expectation {
   /// Whether a required check runs on the event of `run`, cancelled or not.
   pub(crate) fn requires(&self, run: &ObservedRun) -> bool {
     run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
+  }
+
+  /// Whether the queue time of `run` holds a required check up: an expected run, or a run of a job that a required check
+  /// `needs`, such as a shard whose summary job has no check run until the shards end.
+  pub(crate) fn waits_for_runner(&self, run: &ObservedRun) -> bool {
+    !superseded(run) && !replaced(run) && (self.requires(run) || self.is_dependency(&run.name))
   }
 
   /// Whether a run is one that the required checks expect: a required check's name on an expected event, and neither a

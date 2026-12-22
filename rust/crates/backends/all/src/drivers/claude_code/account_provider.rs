@@ -16,7 +16,7 @@ use charliebot_services::account_usage::{
   ALL_MODELS, AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
 };
 use charliebot_services::backend::Env;
-use charliebot_services::usage::PANEL_SCOPE_LABEL;
+use charliebot_services::usage::{CLAUDE_PROVIDER_ID, PANEL_SCOPE_LABEL};
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
@@ -58,10 +58,6 @@ pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
   Ok(())
 }
 
-/// The provider id of the Claude logins: the `provider` part of their quota bucket keys. The usage reader names the
-/// same provider in its panel and its logs, so it reads this constant too.
-pub(crate) const PROVIDER_ID: &str = "claude";
-
 /// The Claude Code logins, read from the state the Claude backend shares with its Auto reading and its pool.
 pub struct ClaudeAccounts {
   state: Arc<ClaudeAccountState>,
@@ -76,7 +72,7 @@ impl ClaudeAccounts {
 /// The bucket of one login's quota at one scope.
 pub(crate) fn account_bucket(login: &str, scope: &str) -> QuotaBucketKey {
   QuotaBucketKey::Account {
-    provider: PROVIDER_ID.to_string(),
+    provider: CLAUDE_PROVIDER_ID.to_string(),
     account: login.to_string(),
     scope: scope.to_string(),
   }
@@ -93,7 +89,7 @@ fn window_scope(window: &Value) -> String {
 
 impl AccountProvider for ClaudeAccounts {
   fn provider_id(&self) -> &'static str {
-    PROVIDER_ID
+    CLAUDE_PROVIDER_ID
   }
 
   fn recorded_label(&self, meta: &SessionMetadata) -> Option<String> {

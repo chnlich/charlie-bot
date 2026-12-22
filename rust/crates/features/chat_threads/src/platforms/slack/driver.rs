@@ -89,6 +89,11 @@ impl ChannelDriver for SlackDriver {
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
     listener_platform::is_operator(features, sender)
   }
+
+  /// A Slack direct-message channel id starts with `D`; the listener key's second field is the channel id.
+  fn operator_dm_key(key: &str) -> bool {
+    crate::listener::place::split_key(key, 3).is_some_and(|parts| parts[1].starts_with('D'))
+  }
 }
 
 /// The Slack thread the session answers in: its origin, or the thread its listener file names when it was attached.
@@ -154,6 +159,14 @@ mod tests {
     assert!(part.contains("C1") && part.contains("1700000000.000100"), "{part}");
     assert!(part.contains("操作者的提及形式是 `<@U0SYNTHETIC>`"), "{part}");
     assert!(!thread_contract_part(&origin, None).contains("提及形式"));
+  }
+
+  #[test]
+  fn the_operator_dm_key_is_a_thread_key_whose_channel_id_starts_with_d() {
+    assert!(SlackDriver::operator_dm_key("T_TEST-D_TEST-1700000000.000001"));
+    assert!(!SlackDriver::operator_dm_key("T_TEST-C_TEST-1700000000.000001"));
+    assert!(!SlackDriver::operator_dm_key("T_TEST-C_TEST"), "a channel key names no thread");
+    assert!(!SlackDriver::operator_dm_key("place-1"), "a key without the Slack shape is no place");
   }
 }
 

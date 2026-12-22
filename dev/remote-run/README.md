@@ -14,7 +14,7 @@ a host with the charliebot CLI.
 
 ## Invoke
 
-`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache, Node 24 with npm, four build slots, and `remote-exec.pl` with its module `remote-exec.room.pl`. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
+`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache, Node 24 with npm, four build slots, and `remote-exec.pl` with its modules. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
 
 ```sh
 cd <project directory>
@@ -52,6 +52,14 @@ that answers, with no room check and no cleaning, also when that host is below t
 host and says that no room check ran. A sweep that runs before each command (`ENABLE_HOURLY_TREE_SWEEP=0`) still
 removes trees as step 3 of "What one run does" describes.
 
+A command that needs room also wants 25,000 MiB of `MemAvailable` on its host; the probe that reads the tree's last use
+reads it too. A host below it is passed over, with a line that names the host, the measured MiB and the floor and with no
+build directory removed there, for a host that has both the memory and the disk floor. Memory only chooses between hosts:
+when no answering host has both, the hosts that were passed over are tried by the disk rule alone, one line says so, and
+memory never ends a run with 86 or 87. A pinned run (failover off) and a bench run stay on their host and report low
+memory there. A host whose answer has no readable value counts as unknown: one line says so, and it is not passed over.
+The memory floor has no setting, and `remote_run.min_free_gib: 0` leaves it on.
+
 For a command that needs room, the run tries the answering hosts in this order: the host where the run's tree was used last
 (`tree-last-use`), or the cleaning host when no host has the tree; then the other answering hosts in their listed order. A
 host that has no remote base yet is measured at its nearest existing directory. The tried host decides as follows:
@@ -61,6 +69,8 @@ host that has no remote base yet is measured at its nearest existing directory. 
 - Any other host only reports its free space. If the floor is free, the run goes there, with no removal on that host; if
   not, the next host is tried.
 
+The table's first five rows are the disk rule, for hosts that have the memory.
+
 | Tried first | Result there | Next host tried | Outcome |
 | --- | --- | --- | --- |
 | The tree's host, or the cleaning host | Floor free, or reached by cleaning | none | the run goes there |
@@ -68,6 +78,8 @@ host that has no remote base yet is measured at its nearest existing directory. 
 | Any other host | Floor free | none | the run goes there, and that host removes nothing |
 | Any other host | Short | the cleaning host | the cleaning host cleans to the floor, and the run goes there |
 | Every host | Short, not answering, or waiting for a login | none left | the run stops: 86 when a host waits for a login, otherwise 87 |
+| A host short of memory | Passed over, nothing removed | the next answering host | the run goes to the next host with both floors |
+| No host with both floors | Short of memory or disk | the passed-over hosts, by the disk rule | the first with the disk floor takes the run |
 
 A run with failover off is pinned, so it goes to one host alone: `ENABLE_BUILD_HOST_FAILOVER=0` alone keeps it on the first
 listed host, and `REMOTE_RUN_BUILD_HOST=<listed alias>` with `ENABLE_BUILD_HOST_FAILOVER=0`, both together, keeps it on that
@@ -84,7 +96,7 @@ stop text. A bench run (see "Benches") is the exception: it names no other host,
 `run.sh --pick-host [PATH]` prints one host by the same room rule, for a caller that must pin every later step to one host
 (the gate `dev/opening-coldread/run.sh` does). It tries the listed hosts in their listed order, not the order of
 `tree-last-use`: the first host that answers, has the executable file PATH when one is given, and has the floor free after
-its cleaning is printed. A host without the file is skipped with the file named, and a short host is skipped with its free
+its cleaning is printed. The memory rule above applies to it too. A host without the file is skipped with the file named, and a short host is skipped with its free
 space and the floor. PATH is a path the host's shell expands, such as `~/.local/bin/claude`. When no host qualifies, it
 stops with exit 86 or 87 and names each host with its reason. With `REMOTE_RUN_BUILD_HOST` set it prints that host without a
 check. It runs no command, no sweep and no sync; a short first listed host is cleaned as for a run that needs room:
@@ -104,8 +116,8 @@ retry the command.`; the 86 stop also prints the `/host-auth` page. A pinned run
 exits 87 without this stop text.
 
 `remote_run.min_free_gib` is an integer in GiB. The repository default is 100; each host sets its own value in its
-`config.yaml`. `0` turns the room steps off: every run then takes the first host that answers, with no probe, no cleaning
-and no room check. With `ENABLE_BUILD_HOST_FAILOVER=0`, the run stays on the first listed host, or on the host that
+`config.yaml`. `0` turns the disk steps off: no cleaning and no room check. A command without cargo then takes the first
+host that answers, and a command with cargo takes the first host that has the memory, else the first that answers. With `ENABLE_BUILD_HOST_FAILOVER=0`, the run stays on the first listed host, or on the host that
 `REMOTE_RUN_BUILD_HOST` names, whatever its free space. The other listed hosts are checked only to name a rerun when that
 run is refused, and a bench run names none (see "Build hosts" and "Benches").
 
@@ -151,7 +163,10 @@ lock=<0|1>`, whose free space is the projected one, whose `cut=1` means the budg
 no row to the log.
 
 Every build runs under `nice -n 19` on every listed host, so other users' processes on a shared host get the CPU
-first. The nice level limits CPU only, not memory or disk.
+first. The nice level limits CPU only, not memory or disk. Every process that a command run starts, the preparation
+steps and its sccache server included, also has `oom_score_adj` 500, so a host that runs out of memory ends them before
+the account's service manager (100). The runner's own process keeps its value and still stops the command and removes
+its temporary directory. A command whose value cannot be raised does not start.
 
 Each build host keeps its own state: its synced trees, tree-owner records, cargo slots and toolchain. A host that has not
 been set up stops a run that selects it, so set up each listed host with `setup.sh` before it is first needed.
@@ -177,10 +192,10 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | Value | Where it comes from | Meaning |
 |---|---|---|
 | `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
-| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on its pinned host, the first listed host or the one `REMOTE_RUN_BUILD_HOST` names: the perf benches need it (see "Benches"), and a pin needs it too (see "Build hosts"). Any other value stops every run with exit 2. |
+| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on its pinned host: a pin needs it (see "Build hosts"), and the perf benches need it with `REMOTE_RUN_BUILD_HOST` (see "Benches"). Any other value stops every run with exit 2. |
 | `REMOTE_RUN_BUILD_HOST` | the environment; default unset | A listed host that the run's first step uses in place of the first listed host: the cleaning host that removes build directories. With `ENABLE_BUILD_HOST_FAILOVER=0` as well, it is the host the run goes to (the pin, see "Build hosts"); alone it does not pin. A name that `remote_run.hosts` does not list stops every run with exit 2. `dev/opening-coldread/run.sh` takes the host of its runs from `run.sh --pick-host ~/.local/bin/claude`, which prints this name when it is set, and otherwise the first listed host that answers, has that claude file and has the floor free (see "Build hosts"); the gate then exports this name for its later steps. |
 | `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
-| `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` (the repository default) | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a build host before a command that needs room runs there. The cleaning host (the first listed) removes build directories to reach it (see "Cleaning"). `0` turns the room steps off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
+| `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` (the repository default) | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a build host before a command that needs room runs there. The cleaning host (the first listed) removes build directories to reach it (see "Cleaning"). `0` turns the disk steps off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
 | `POOR_NETWORK_CHROME` | the environment; no default | The Chrome that the poor-network bench drives, as a path on the build host (a wrapper that adds Chrome flags is one such path). A run passes it to the build host when the caller sets it, even when empty, which the bench refuses; unset, the build host's own discovery applies. |
@@ -236,8 +251,8 @@ the same name), `make-room-locks/<own tree name>.lock` for the lock that seriali
 build slot locks, `slot-waits.log` for the slot wait record, `build-dirs.log` for the cleaning log (see "Cleaning"),
 `cargo/` and `rustup/` for the toolchain,
 `bin/` for uv and sccache, `node/` for Node, `python/` and `cache/` for the uv and sccache
-caches, and one `remote-exec-<hash>.pl` with its `remote-exec-<hash>.room.pl` for each pair of runner programs a run has
-synced. A run executes the copy named for its own checkout's content hash.
+caches, and one `remote-exec-<hash>.pl` with its `.room.pl`, `.sweep.pl` and `.namespace.pl` modules for each set of runner
+programs a run has synced. A run executes the copy named for its own checkout's content hash.
 
 Every path that takes both locks takes `tree-owners.lock` first and a tree's activity lock after it: the claim, the
 cleaning and the sweep. The claim takes the activity lock without waiting, so a claim on a tree that a command holds
@@ -258,14 +273,14 @@ A module under `dev/` may ship `dev/<module>/remote-run-check.sh` for a command 
 `dev/remote-run/module-checks.sh` runs each such check on the tree the sync would upload, with the sync root, the tree's
 origin commit (empty when it has none), the run's directory relative to the sync root (`.` at the root) and the command.
 The runner names no module: each check decides for itself whether the command is its own, and passes every other
-command. A check that exits 0 lets the run go on. A check that exits 3 lets it go on too, and marks the run as holding the
-first listed host's bench lock, so a refusal of that run names no other host (see "Benches"). A check that exits with any
+command. A check that exits 0 lets the run go on. A check that exits 3 lets it go on too, and marks the run as holding its
+build host's bench lock, so a refusal of that run names no other host (see "Benches"). A check that exits with any
 other status stops the run with exit 2, after it prints its message. The checks come from the runner's own checkout, not from
 the synced tree, so an older tree meets the current check.
 
 Two checks run now, one for poor-network and one for remote-wake. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
 lock, which `e9ba1d6535` added, and it names that tree's commit and that commit. It reads `lock.sh` from the sync root,
-which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. Both checks refuse a bench run that does not pin the run to the first listed host (see "Benches").
+which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. Both checks refuse a bench run that does not pin the run to a named host (see "Benches").
 
 A check runs only in the runner that carries it. A run through an older checkout's own `dev/remote-run/run.sh` has no
 check, so start a run of a tree that predates `e9ba1d6535` with the runner of a current checkout, such as
@@ -345,8 +360,11 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    `CARGO_BUILD_JOBS=4` (each run has its own sccache server, see "The sccache servers"), and log their slot wait to
    `slot-waits.log`; every command runs under
    `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint, inside a
-   Landlock signal scope (ABI 6) that lets it signal only processes it started, with writes unrestricted;
-   a kernel below ABI 6 runs the command unscoped and the runner prints one line that says the scope is off.
+   Landlock signal scope (ABI 6) that lets it signal only processes it started, with writes unrestricted.
+   On a kernel below ABI 6, `sudo -n` puts the run in a new PID and mount namespace with its own `/proc` and drops back
+   to the caller with no capability; when that fails too, the command runs unprotected and one line names the reason.
+   The namespace hides every process outside the run from `/proc`, `ps` and `kill`, keeps the run's mounts private,
+   and, like the scope, stops `sudo`.
    Inside the scope `sudo` stops working, and `kill -0` and reads of `/proc/<pid>/exe`, `cwd` and `environ`
    fail for processes outside it; processes the command starts are unaffected.
 8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's
@@ -374,9 +392,9 @@ A server's scan also removes unfinished temp files, which can cost another serve
 
 ## Benches
 
-The perf benches hold the bench lock of the first listed host, so their runs must not move to another host.
-`dev/poor-network/run.sh` and `dev/remote-wake/run.sh` run with `ENABLE_BUILD_HOST_FAILOVER=0`, and their module checks
-refuse a run without it. `dev/opening-coldread/run.sh` picks its host with `--pick-host` under failover, then exports
+The perf benches hold the bench lock of the host their caller names, so their runs must not move off it.
+`dev/poor-network/run.sh` and `dev/remote-wake/run.sh` need `REMOTE_RUN_BUILD_HOST` and `ENABLE_BUILD_HOST_FAILOVER=0`;
+their module checks refuse a run without both. `dev/opening-coldread/run.sh` picks its host with `--pick-host` under failover, then exports
 `ENABLE_BUILD_HOST_FAILOVER=0` with that host, because its ssh, scp and rsync staging must reach the host that runs the
 command. The improve rounds run their checks on the improve host itself, without the runner, so this
 list does not reach them (`dev/improve/landing.md`, Step 4).
@@ -402,7 +420,7 @@ REMOTE_RUN_BUILD_HOST=$host ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh <
 Do not turn failover off for the whole task: the task's other runs keep moving to a host that has room. If a pinned run
 of the pair is refused, its output names the other listed host that passes its floor. Rerun both the base and the head
 there with the same pin, so the pair stays on one host (see "Build hosts"). The poor-network and remote-wake benches keep
-their own rule even as one side of a pair: they run on the first listed host only, with its bench lock, and a refusal of
+their own rule even as one side of a pair: they run on their named host only, with its bench lock, and a refusal of
 theirs names no other host.
 
 ## The hourly sweep

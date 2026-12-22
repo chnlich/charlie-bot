@@ -233,9 +233,11 @@ pub fn spawn(command: &mut Command) -> Child {
 /// inherits every descriptor it holds, and the inherited copy stays open until that fork execs. An inherited write
 /// descriptor on `to` makes an exec of `to` fail with ETXTBSY. The child holds its descriptor only until `cp` exits,
 /// and this process waits for that exit.
+///
+/// An existing file at `to` is removed, not truncated, so a file hard-linked to it keeps its bytes.
 pub fn copy_file(from: &Path, to: &Path) {
   let status = Command::new("cp")
-    .arg("-p")
+    .args(["-p", "--remove-destination"])
     .arg(from)
     .arg(to)
     .status()

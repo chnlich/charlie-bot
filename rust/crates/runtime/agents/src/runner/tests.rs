@@ -8,6 +8,7 @@ mod gated_final_stdout;
 mod midturn_stdin;
 #[path = "tests/runner_silence_tests.rs"]
 mod silence;
+mod unread_prompt;
 
 use super::*;
 

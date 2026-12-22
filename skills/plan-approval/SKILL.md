@@ -16,7 +16,7 @@ user-invocable: false
 Action Boundaries in `prompts/master.md` and the host's resident memory entries in `$CHARLIEBOT_HOME/memory` set the
 approval boundary of each step.
 Each line approves its own plan after verify. Its approver, named in its body, answers each understanding page that
-waits before work builds on it, and judges the delivery.
+waits before work builds on it, and judges a product that affects other people or cannot be undone.
 The approver is the user, or the parent node for a child whose reading the user has reviewed or that an e2e handover
 covers (`prompts/master.md`, `prompts/task_manager.md`).
 
@@ -143,8 +143,8 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
 
 - The full operator turn that receives an e2e handover creates a manager child for any work that needs turns after the
   current one. That turn may run in any session, including one tied to a thread with other people's messages. The child
-  listens to no thread, so its later rounds need no operator message, and it takes its direction from the operator's words
-  and the handover alone.
+  listens to no thread other than its own direct-message thread with the operator, so its later rounds need no operator
+  message, and it takes its direction from the operator's words and the handover alone.
 - Each manager carries the source user message and the handed-over goal in its Goal. Each child carries the same handover and
   source in its first message and its Goal.
 - Each manager's first reply states, in the reader's everyday words and not a fixed phrase: the goal, the expected

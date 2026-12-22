@@ -47,7 +47,7 @@ pub(super) fn select(
       if deadline.expired() {
         return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
       }
-      let own = guards::check_entry(&real_root, &marked.path, protected)?;
+      let own = guards::check_entry(&real_root, &marked.path, protected, None)?;
       let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };

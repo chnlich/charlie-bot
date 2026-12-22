@@ -80,6 +80,9 @@ const TWO_HOSTS_NO_FLOOR: &str = concat!(
 const ROOMY_KIB: u64 = 1024 * 1024 * 1024;
 /// Free space in KiB below the default floor: 45 GiB, a level that a build host's root can reach.
 const LOW_KIB: u64 = 45 * 1024 * 1024;
+/// MemAvailable in MiB above the runner's memory floor of 25,000 MiB, and below it.
+const ROOMY_MIB: u64 = 100_000;
+const LOW_MIB: u64 = 12_000;
 
 /// The fake ssh answers the runner's remote queries and plays the cases the connectivity check
 /// must tell apart. Its behavior comes from the environment, one case per variable. With
@@ -172,7 +175,8 @@ case "$last" in
     if [[ "$last" == *remote-run-probe* ]]; then
       # The probe runs in the host's probe home, and its df reports the free space that the test set for the host.
       probe_home="${FAKE_PROBE_ROOT:?}/$check_host"
-      FAKE_DF_KIB=$(cat -- "$probe_home/free-kib") HOME="$probe_home" eval "$last"
+      # The probe reads the host's memory from the file that the test set in its probe home.
+      FAKE_DF_KIB=$(cat -- "$probe_home/free-kib") HOME="$probe_home" eval "${last//\/proc\/meminfo/$probe_home/meminfo}"
       exit $?
     fi
     ;;
@@ -265,8 +269,8 @@ fi
 source="${@: -2:1}"
 destination="${@: -1}"
 case "$source" in
-  */remote-exec.pl|*/remote-exec.room.pl|*/remote-exec.sweep.pl)
-    # The sync copies the program with its make-room and sweep modules to the host's probe home, which the make-room
+  */remote-exec.pl|*/remote-exec.room.pl|*/remote-exec.sweep.pl|*/remote-exec.namespace.pl)
+    # The sync copies the program with its modules to the host's probe home, which the make-room
     # request runs in, and to the shared stand-in home when the test sets one.
     host="${destination%%:*}"
     probe_base="${FAKE_PROBE_ROOT:?}/$host/scripts/remote-run"
@@ -332,6 +336,7 @@ fn run_env(sandbox: &Sandbox, config: &str) -> Env {
   fs::write(home.join("config.yaml"), config).expect("write the config");
   for host in ["build-host", "build-a", "build-b"] {
     set_free_kib(sandbox, host, ROOMY_KIB);
+    set_available_mib(sandbox, host, ROOMY_MIB);
   }
   let mut env = sandbox.env();
   // A run started on a build host exports this variable into its test process (the build-host prelude), so the
@@ -355,6 +360,14 @@ fn set_free_kib(sandbox: &Sandbox, host: &str, kib: u64) {
   let home = sandbox.root().join("probe").join(host);
   fs::create_dir_all(&home).expect("the probe home");
   fs::write(home.join("free-kib"), format!("{kib}\n")).expect("the free space");
+}
+
+/// Sets the MemAvailable, in MiB, that the fake probe reads on `host`.
+fn set_available_mib(sandbox: &Sandbox, host: &str, mib: u64) {
+  let home = sandbox.root().join("probe").join(host);
+  fs::create_dir_all(&home).expect("the probe home");
+  fs::write(home.join("meminfo"), format!("MemAvailable: {} kB\n", mib * 1024))
+    .expect("the available memory");
 }
 
 /// The state base of `host`'s probe home, private as remote-exec.pl requires. Its trees, owner records and last-use
@@ -1528,7 +1541,6 @@ fn a_zero_floor_removes_nothing_and_asks_no_build_host_for_room() {
   assert!(build.exists(), "a zero floor removed a build directory: {}", run.describe());
   let log = ssh_log(&sandbox);
   assert!(!log.contains("--make-room"), "a zero floor asked for room: {log}");
-  assert!(!log.contains("remote-run-probe"), "a zero floor probed the hosts: {log}");
 }
 
 #[test]
@@ -4140,7 +4152,7 @@ fn a_running_remote_driver_holds_its_tree_lock_and_names_its_tree() {
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut driver = spawn_remote_exec(&env, &encoded);
-  let child_pid = wait_for_pid_file(&pid_file);
+  let child_pid = wait_for_command_child(&pid_file, &driver);
   let driver_cmdline =
     fs::read(format!("/proc/{}/cmdline", driver.id())).expect("read driver command line");
   assert!(
@@ -4182,7 +4194,7 @@ fn a_gone_root_sweep_keeps_a_running_driver_and_its_tree() {
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut driver = spawn_remote_exec(&env, &encoded);
-  let child_pid = wait_for_pid_file(&pid_file);
+  let child_pid = wait_for_command_child(&pid_file, &driver);
 
   let run = sweep_tree(&env, &tree, "gone", "1", false);
 
@@ -5228,9 +5240,9 @@ fn run_scope_probe(env: &Env, argv: &[&str]) -> (harness::Run, std::process::Chi
   (run_remote_exec(env, &encoded), outside)
 }
 
-/// Asserts the scope probe's contract: the command's kill of the outside process reports EPERM (1) while the scope
-/// is on and success (0) on a kernel whose runner printed the scope-off line; the command's own child always dies;
-/// and the outside process stays alive either way.
+/// Asserts the scope probe's contract: the command's kill of the outside process fails (1) under the signal scope and
+/// under the PID namespace, and reports success (0) on a host whose runner printed the scope-off line; the command's
+/// own child always dies; and the outside process stays alive either way.
 fn assert_scope_probe(run: &harness::Run, outside: &mut std::process::Child) {
   assert_eq!(run.code, 0, "{}", run.describe());
   let scope_off = run.stderr.contains("the signal scope is off");
@@ -5320,6 +5332,27 @@ fn wait_for_pid_file(path: &Path) -> u32 {
   }
 }
 
+/// The host pid of the process that the command named in `path`. A command in the runner's PID namespace writes its
+/// pid in that namespace, so this looks for it among the runner's descendants, whose `NSpid` line ends with it.
+fn wait_for_command_child(path: &Path, runner: &std::process::Child) -> u32 {
+  let written = wait_for_pid_file(path).to_string();
+  let mut pending = vec![runner.id()];
+  while let Some(pid) = pending.pop() {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let innermost = status
+      .lines()
+      .find_map(|line| line.strip_prefix("NSpid:"))
+      .and_then(|ids| ids.split_whitespace().last());
+    if innermost == Some(written.as_str()) {
+      return pid;
+    }
+    let children =
+      fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    pending.extend(children.split_whitespace().filter_map(|child| child.parse::<u32>().ok()));
+  }
+  panic!("no descendant of the runner has the pid {written} that the command wrote");
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_command_gets_a_short_tmpdir_and_its_own_exit_code() {
@@ -5331,6 +5364,25 @@ fn a_command_gets_a_short_tmpdir_and_its_own_exit_code() {
   assert_eq!(run.code, 42, "{}", run.describe());
   assert!(run.stdout.starts_with("/dev/shm/r"), "{}", run.describe());
   assert!(run.stdout.len() <= 25, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn only_the_host_pid_namespace_removes_a_temp_dir_whose_owner_it_cannot_see() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let env = remote_exec_env(&sandbox);
+  // No process has a pid this high, as a child PID namespace sees the owner of another run's directory.
+  let other = PathBuf::from(format!("/dev/shm/r7{:07x}-1", std::process::id()));
+  fs::create_dir(&other).expect("the ownerless temp dir");
+
+  let run = run_remote_exec(&env, &payload(".", "", &["true"]));
+
+  let kept = other.exists();
+  let _ = fs::remove_dir(&other);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let namespace = fs::read_link("/proc/self/ns/pid").expect("read the PID namespace");
+  assert_eq!(kept, namespace != Path::new("pid:[4026531836]"), "{}", run.describe());
 }
 
 #[test]
@@ -5373,7 +5425,7 @@ fn a_signal_to_remote_exec_stops_the_command_tree() {
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut remote_exec = spawn_remote_exec(&env, &encoded);
-  let child_pid = wait_for_pid_file(&pid_file);
+  let child_pid = wait_for_command_child(&pid_file, &remote_exec);
 
   signal::kill(Pid::from_raw(remote_exec.id() as i32), Signal::SIGTERM)
     .expect("signal remote-exec");
@@ -5403,7 +5455,7 @@ fn a_closed_ssh_output_channel_stops_the_command_tree() {
   let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
   let encoded = payload(".", "", &["sh", "-c", &command]);
   let mut remote_exec = spawn_remote_exec(&env, &encoded);
-  let child_pid = wait_for_pid_file(&pid_file);
+  let child_pid = wait_for_command_child(&pid_file, &remote_exec);
   drop(remote_exec.stdout.take());
 
   let status = remote_exec.wait().expect("wait for remote-exec after SSH loss");
@@ -5460,7 +5512,7 @@ fn a_scoped_python_cannot_signal_a_process_it_did_not_start() {
   let env = remote_exec_env(&sandbox);
   let probe = "import os, signal, subprocess, sys\n\
     try:\n    os.kill(int(sys.argv[1]), signal.SIGCONT)\n    print('outside=0')\n\
-    except PermissionError:\n    print('outside=1')\n\
+    except (PermissionError, ProcessLookupError):\n    print('outside=1')\n\
     except OSError as error:\n    print('outside=%d' % error.errno)\n\
     child = subprocess.Popen(['sleep', '30'])\n\
     child.send_signal(signal.SIGTERM)\n\
@@ -5512,16 +5564,31 @@ fn head_commit(project: &Path) -> String {
   String::from_utf8(output.stdout).expect("the commit id is UTF-8").trim().to_string()
 }
 
-/// The environment of a bench run: the bench holds the first listed host's bench lock, so the run is pinned to it.
+/// The environment of a bench run: the caller names its build host and turns failover off.
 fn bench_run_env(sandbox: &Sandbox) -> Env {
   let mut env = run_env(sandbox, CONFIG);
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-host".to_string());
   env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
   env
 }
 
+/// Runs `command` under each partial pin and expects a refusal that names both variables, before any remote call.
+fn assert_unnamed_host_is_refused(sandbox: &Sandbox, project: &Path, command: &[&str]) {
+  for dropped in ["REMOTE_RUN_BUILD_HOST", "ENABLE_BUILD_HOST_FAILOVER"] {
+    let mut env = bench_run_env(sandbox);
+    env.remove(dropped);
+    let run = run_runner(&env, project, command);
+    assert_eq!(run.code, 2, "without {dropped}: {}", run.describe());
+    for name in ["REMOTE_RUN_BUILD_HOST", "ENABLE_BUILD_HOST_FAILOVER=0"] {
+      assert!(run.stderr.contains(name), "without {dropped}: {}", run.describe());
+    }
+  }
+  assert_eq!(ssh_log(sandbox), "", "a refused bench run made a remote call");
+}
+
 #[test]
 #[ignore = "integration"]
-fn a_poor_network_bench_run_that_could_move_to_another_host_is_refused_before_any_remote_call() {
+fn a_poor_network_bench_run_that_names_no_build_host_is_refused_before_any_remote_call() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
@@ -5529,26 +5596,27 @@ fn a_poor_network_bench_run_that_could_move_to_another_host_is_refused_before_an
   let current_lock = fs::read_to_string(harness::repo_root().join("dev/poor-network/lock.sh"))
     .expect("read the poor-network lock file of this checkout");
   let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", &current_lock)]);
-  let env = run_env(&sandbox, CONFIG);
-  let run = run_runner(&env, &project, &["dev/poor-network/run.sh", "--side", "after"]);
-  assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("ENABLE_BUILD_HOST_FAILOVER=0"), "{}", run.describe());
-  assert_eq!(ssh_log(&sandbox), "", "the refused bench run made a remote call");
+  assert_unnamed_host_is_refused(
+    &sandbox,
+    &project,
+    &["dev/poor-network/run.sh", "--side", "after"],
+  );
+  let run = run_runner(&run_env(&sandbox, CONFIG), &project, &["echo", "remote"]);
+  assert_eq!(run.code, 0, "a command that is not a bench needs no pin: {}", run.describe());
 }
 
 #[test]
 #[ignore = "integration"]
-fn a_remote_wake_bench_run_that_could_move_to_another_host_is_refused_before_any_remote_call() {
+fn a_remote_wake_bench_run_needs_a_named_build_host() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(&sandbox);
   let project = committed_project(&sandbox, &[("dev/remote-wake/run.sh", "exit 0\n")]);
-  let env = run_env(&sandbox, CONFIG);
-  let run = run_runner(&env, &project, &["bash", "dev/remote-wake/run.sh", "--before", "a"]);
-  assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("ENABLE_BUILD_HOST_FAILOVER=0"), "{}", run.describe());
-  assert_eq!(ssh_log(&sandbox), "", "the refused bench run made a remote call");
+  let command = ["bash", "dev/remote-wake/run.sh", "--before", "a"];
+  assert_unnamed_host_is_refused(&sandbox, &project, &command);
+  let run = run_runner(&bench_run_env(&sandbox), &project, &command);
+  assert_eq!(run.code, 0, "{}", run.describe());
 }
 
 /// A bench run that host3 refuses for disk after cleaning: it exits 87 with the bench reason and the stop text, prints no
@@ -5561,6 +5629,7 @@ fn a_bench_run_refused_for_disk_names_no_rerun_host() {
     .expect("read the poor-network lock file of this checkout");
   let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", &current_lock)]);
   let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-a".to_string());
   env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
   let removable = short_host_with_one_removable_build(&sandbox, "build-a");
   let run = run_runner(
@@ -6173,4 +6242,127 @@ fn pick_host_names_each_host_without_the_executable_and_exits_87() {
   assert!(run.stderr.contains("build-a: no executable ~/.local/bin/claude"), "{}", run.describe());
   assert!(run.stderr.contains("build-b: no executable ~/.local/bin/claude"), "{}", run.describe());
   assert!(!ssh_log(&sandbox).contains("make-room"), "a host made room: {}", ssh_log(&sandbox));
+}
+
+/// Runs `arguments` through the runner on two listed hosts, with `available` MiB of memory on build-a and build-b and a
+/// removable build directory on build-a, which is short of disk.
+fn run_with_memory(
+  arguments: &[&str],
+  available: [u64; 2],
+  pinned: bool,
+) -> (Sandbox, harness::Run, PathBuf) {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  if pinned {
+    env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  }
+  let build = install_caller_tree(&sandbox, "build-a", "tree-a", now_epoch() - 30 * 3600);
+  set_shown_free(&sandbox, "build-a", 90 * GIB_KIB, 1);
+  set_available_mib(&sandbox, "build-a", available[0]);
+  set_available_mib(&sandbox, "build-b", available[1]);
+  let run = run_runner(&env, &project, arguments);
+  (sandbox, run, build)
+}
+
+const PASSED_OVER_A: &str =
+  "passed over build host build-a: MemAvailable 12000 MiB < floor 25000 MiB";
+const DISK_ALONE: &str = "the disk rule alone chooses";
+
+#[test]
+#[ignore = "integration"]
+fn a_first_host_short_of_memory_is_passed_over_and_not_cleaned() {
+  let (sandbox, run, build) = run_with_memory(&["cargo", "build"], [LOW_MIB, ROOMY_MIB], false);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains(PASSED_OVER_A), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
+  assert!(build.exists(), "the passed-over host was cleaned: {}", run.describe());
+  assert!(
+    !ssh_log(&sandbox).lines().any(|l| l.contains("build-a") && l.contains("--make-room")),
+    "build-a was asked for room: {}",
+    ssh_log(&sandbox)
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_tree_host_short_of_memory_is_passed_over() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  install_remote_tree(&sandbox, "build-b", &tree_name(&project));
+  set_available_mib(&sandbox, "build-b", LOW_MIB);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("passed over build host build-b"), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn hosts_all_short_of_memory_leave_the_choice_to_the_disk_rule() {
+  let (_sandbox, run, build) = run_with_memory(&["cargo", "build"], [LOW_MIB, LOW_MIB], false);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains(DISK_ALONE), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+  assert!(!build.exists(), "the disk rule did not clean the chosen host: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unreadable_memory_value_does_not_pass_a_host_over() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  fs::write(sandbox.root().join("probe/build-a/meminfo"), "MemTotal: 1 kB\n").expect("meminfo");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("cannot read MemAvailable of build host build-a"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pinned_run_short_of_memory_stays_and_reports_it() {
+  let (_sandbox, run, _build) = run_with_memory(&["cargo", "build"], [LOW_MIB, ROOMY_MIB], true);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("low on memory"), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn pick_host_passes_over_a_first_host_short_of_memory() {
+  let (_sandbox, run, build) = run_with_memory(&["--pick-host"], [LOW_MIB, ROOMY_MIB], false);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "build-b\n", "{}", run.describe());
+  assert!(run.stderr.contains(PASSED_OVER_A), "{}", run.describe());
+  assert!(build.exists(), "the passed-over host was cleaned: {}", run.describe());
+}
+
+/// The command and its grandchild run at oom_score_adj 500, and the runner, the command's parent, keeps the value it
+/// started with.
+#[test]
+#[ignore = "integration"]
+fn a_command_and_its_grandchild_run_at_the_command_oom_score() {
+  let sandbox = Sandbox::new();
+  let base = install_fake_build_home(&sandbox);
+  install_room_tree(&base, "tree-a", &sandbox.dir("local-a"), now_epoch());
+  let env = room_env(&sandbox, &sandbox.root().join("build-home"), 200, 0, &empty_hook(&sandbox));
+  let script = "cat /proc/$$/oom_score_adj; sh -c 'cat /proc/$$/oom_score_adj; true'; \
+                cat /proc/$PPID/oom_score_adj";
+  let run = spawn_driver(&env, &base.join("trees/tree-a"), "", &["sh", "-c", script])
+    .wait_with_output()
+    .expect("wait for the driver");
+  let own = fs::read_to_string("/proc/self/oom_score_adj").expect("the test's own score");
+  assert_eq!(
+    String::from_utf8_lossy(&run.stdout),
+    format!("500\n500\n{own}"),
+    "{}",
+    String::from_utf8_lossy(&run.stderr)
+  );
 }

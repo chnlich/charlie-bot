@@ -4,11 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CharlieBot Explain Template</title>
-<!-- KaTeX three-piece + view-time auto-render: a hand-composed page that copies
-     this head gets working math rendering for free (the four delimiter classes,
-     same config as the chat page's renderChatMath). Pages assembled by
-     `charliebot artifact wrap` ship pre-rendered KaTeX markup and simply leave
-     these scripts unused. -->
+<!-- KaTeX three-piece + view-time auto-render: a hand-composed page that copies this head
+     gets working math rendering (the four delimiter classes, same config as the chat
+     page's renderChatMath). Pages assembled by `charliebot artifact wrap` ship
+     pre-rendered KaTeX markup and leave these scripts unused. -->
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js"></script>
@@ -116,20 +115,17 @@
 
   <main>
 <!--
-      USAGE — read on from <body> for the grammar and a filled example. Write the page's body
-      content as a fragment and build the page with `charliebot artifact wrap <fragment>
-      --genre explain --output <path>`; wrap supplies this file's head, style and math rendering.
-      The genre and file name follow Artifact Genres (prompts/manager_workflows.md).
+      USAGE — read from <body> on. Write the page's body as a fragment and build the page with `charliebot artifact wrap
+      <fragment> --genre explain --output <path>`; wrap supplies this file's head, style and math
+      rendering. The genre and file name follow Artifact Genres (prompts/manager_workflows.md).
 
-      GRAMMAR — the section semantics of an explain page: the reader sees why the observed
-      behavior happens — where their model is right and where it stops, the missing mechanism, a
-      worked example they can check by hand, and what stays open. Headings are content names. A
-      page carries any subset of the five numbered sections that have content, or none, in this
-      order:
+      GRAMMAR — the reader sees why the observed behavior happens. Headings are content names. A page
+      carries any subset of the five numbered sections that have content, or none, in this order:
       1 affirm — where the reader's model is right and the exact step where it stops, with evidence.
-      2 mechanism — the missing mechanism, why before what. A page with steps gives each step one
-        drawn figure and text; a page without steps needs no figure. In a section that holds
-        steps, every p sits inside a div.step apart from one opening p.
+      2 mechanism — the missing mechanism, why before what. When code causes the behavior, show that
+        code, its place in the larger system, and a concrete example. A page with steps gives each
+        step one drawn figure and text; a page without steps needs no figure. In a section that
+        holds steps, every p sits inside a div.step apart from one opening p.
       3 worked example — the question's real values and each variable needed to check the result
         by hand; a page with steps carries one div.example.e2e and one div.example.contrast, each
         with a span.src and a label on every statement; a page without steps needs none.
@@ -155,21 +151,21 @@
 
     <section class="plan-section">
       <div class="triad">
-        <div class="row"><span class="k">You know</span><div>The farm buckets the tone radius into sixteen bins before the shader compiles, so the 47-minute run should have built at most sixteen compiled variants.<span class="lb fact dl-local">Fact · requester's message</span></div></div>
+        <div class="row"><span class="k">You know</span><div>The farm buckets the tone radius into sixteen bins before the shader compiles, so the run should have built at most sixteen compiled variants.<span class="lb fact dl-local">Fact · requester's message</span></div></div>
         <div class="row"><span class="k">You observe</span><div>The ramp job drew ~47 minutes of wall time, 68% of it in a compile stall, and recompiles never converged.<span class="lb fact dl-local">Fact · ramp job log, read-only</span></div></div>
-        <div class="row"><span class="k">Missing link</span><div>The compile cache keys on the joint value of every host quantity the frame depends on, not on the radius bin alone; binning collapses each dimension, not the product of dimensions.<span class="lb inf">Inference · basis: the frame guard re-checks raw values before the bin applies</span></div></div>
+        <div class="row"><span class="k">Missing link</span><div>The compile cache keys on the joint value of every host quantity a frame touches, not the radius bin; binning collapses each dimension, not their product.<span class="lb inf">Inference · basis: the frame guard re-checks raw values before the bin applies</span></div></div>
       </div>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">1</span> Where your model is right, and where it stops<span class="slot">affirm</span></h2>
-      <p><b>Binning solves a real problem.</b><span class="lb fact dl-local">Fact · shader_cache.py</span> The glow renderer builds a compiled shader per shape profile and caches by that profile's length.<span class="lb fact dl-local">Fact · shader_cache.py</span> Every frame's radius differs, so unbinned radii would force a fresh compile each step; the sixteen bins cap the shader-side cache.<span class="lb fact dl-local">Fact · shade_ops.py</span> That is the design's whole job, and it lives shader-side.<span class="lb inf">Inference · basis: the shader cache key holds the binned radius</span></p>
-      <p><b>Where the model stops:</b> the step "each dimension now has at most sixteen values, so the variant total is small" holds only while the cache key is one dimension.<span class="lb fact dl-local">Fact · shader_cache.py</span> The frame cache key is not one dimension, so the inference breaks.<span class="lb inf">Inference · basis: the frame guard records every raw value a frame touches</span></p>
+      <p><b>Binning solves a real problem.</b><span class="lb fact dl-local">Fact · shader_cache.py</span> The glow renderer builds a compiled shader per shape profile and caches by that profile's length.<span class="lb fact dl-local">Fact · shader_cache.py</span> Every frame's radius differs, so unbinned radii would force a fresh compile each step; the sixteen bins cap the shader-side cache.<span class="lb fact dl-local">Fact · shade_ops.py</span> That is the design's whole job, shader-side.<span class="lb inf">Inference · basis: the shader cache key holds the binned radius</span></p>
+      <p><b>Where the model stops:</b> "each dimension now has at most sixteen values, so the variant total is small" holds only while the cache key is one dimension.<span class="lb fact dl-local">Fact · shader_cache.py</span> The frame cache key is not one dimension, so the inference breaks.<span class="lb inf">Inference · basis: the frame guard records every raw value a frame touches</span></p>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">2</span> The missing mechanism: the frame cache keys on the joint state, not the bin<span class="slot">mechanism</span></h2>
-      <p>The frame cache checks raw values, not bins.<span class="lb fact dl-local">Fact · shader_cache.py</span> The sixteen bins protect only the shader cache, which sits later in the chain.<span class="lb fact dl-local">Fact · shade_ops.py</span> Two steps show why.<span class="lb inf">Inference · basis: the frame guard sits before the binner in the call chain</span></p>
+      <p>The frame cache checks raw values, not bins.<span class="lb fact dl-local">Fact · shader_cache.py</span> The sixteen bins protect only the shader cache, later in the chain.<span class="lb fact dl-local">Fact · shade_ops.py</span> Two steps show why.<span class="lb inf">Inference · basis: the frame guard sits before the binner in the call chain</span></p>
       <div class="step">
         <h3>The compiler records a guard for each raw value a frame touches</h3>
         <svg viewBox="0 0 900 100" width="100%" role="img" aria-label="Frame 41 records two guards on raw values">
@@ -187,7 +183,7 @@
             <text x="602" y="66">one failed guard recompiles the frame</text>
           </g>
         </svg>
-        <p>When the compiler builds one frame, it records every int, shape, and branch result it touches as a guard.<span class="lb fact dl-local">Fact · shader_cache.py</span> The next call re-checks each guard against the raw values that step actually carried.<span class="lb fact dl-local">Fact · shader_cache.py</span> If any guard fails, the whole frame recompiles.<span class="lb inf">Inference · basis: the replay of frame 41 in the ramp log</span></p>
+        <p>When the compiler builds one frame, it records every int, shape and branch result it touches as a guard.<span class="lb fact dl-local">Fact · shader_cache.py</span> The next call re-checks each guard against the raw values that step carried.<span class="lb fact dl-local">Fact · shader_cache.py</span> If any guard fails, the whole frame recompiles.<span class="lb inf">Inference · basis: the replay of frame 41 in the ramp log</span></p>
       </div>
       <div class="step">
         <h3>The bin comes after the frame guard, so the guard sees the raw radius</h3>
@@ -211,22 +207,7 @@
           </g>
         </svg>
         <p>The check happens before binning.<span class="lb fact dl-local">Fact · shade_ops.py</span> It compares not "is the bin the same" but "is the raw value still in the recorded band".<span class="lb fact dl-local">Fact · shader_cache.py</span></p>
-        <p data-nolabel><b>The real code, its place in the chain, and a hand-checkable case:</b></p>
-        <pre># shade_ops.py, the binner the reader names
-_BINS = (16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384,
-         32768, 65536, 131072, 262144, 524288)   # sixteen bins
-
-def bin_radius(r: int) -> int:
-    """Round the radius up to the nearest bin boundary."""
-    for b in _BINS:
-        if r &lt;= b:
-            return b
-    return _BINS[-1]
-
-# call site, inside the glow pass
-S_bucket = bin_radius(max_radius)   # returns a Python constant
-# S_bucket enters the shader cache key</pre>
-        <p>For a hand check, <code>max_radius = 300</code> maps to <code>S_bucket = 512</code>; <code>max_radius = 400</code> maps to the same shader bin, while a changed row count can still fail the frame guard before the bin is used.<span class="lb inf">Inference · basis: the binner rounds up, and the guard reads the raw value first</span></p>
+        <p>Hand check: <code>max_radius = 300</code> maps to <code>S_bucket = 512</code>; <code>max_radius = 400</code> maps to the same shader bin, while a changed row count can still fail the frame guard before the bin is used.<span class="lb inf">Inference · basis: the binner rounds up, and the guard reads the raw value first</span></p>
         <p class="muted">Binning sits after the frame guard and before the shader: it protects the shader cache, not the frame cache.<span class="lb inf">Inference · basis: the call chain in shade_ops.py</span></p>
       </div>
     </section>
@@ -242,7 +223,7 @@ S_bucket = bin_radius(max_radius)   # returns a Python constant
       </div>
       <div class="example contrast">
         <h3>Contrast: the same bin, and no recompile</h3>
-        <p>Frame 42 again, but with 14 rows and max_radius 301.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> Its bin is 512 and its radius is inside the recorded band, so every guard holds.<span class="lb inf">Inference · basis: the guard replay with 14 rows</span> The frame cache hits and nothing recompiles.<span class="lb inf">Inference · basis: the guard replay with 14 rows</span></p>
+        <p>Frame 42 again, but with 14 rows and max_radius 301.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> Its bin is 512 and its radius is inside the recorded band, so every guard holds and the frame cache hits.<span class="lb inf">Inference · basis: the guard replay with 14 rows</span></p>
         <p>The only change from the end-to-end case is the row count.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> A changed row count alone is enough to break a guard.<span class="lb inf">Inference · basis: the two guard replays differ only in row count</span></p>
         <p data-nolabel><span class="src">Source: logs/ramp_frames_41_42.log</span></p>
       </div>
@@ -250,7 +231,7 @@ S_bucket = bin_radius(max_radius)   # returns a Python constant
 
     <section class="plan-section">
       <h2><span class="n">4</span> Recomposing the reader's arithmetic<span class="slot">reconcile</span></h2>
-      <p>The "sixteen variants" account holds under a one-dimensional key.<span class="lb inf">Inference · basis: the frame guard keys on the joint state</span> Frame 42 shows the second key at work: its row count, not its bin, forced the recompile.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> Under the joint key, the three guarded quantities multiply: 4 row counts × 7 radius bands × 3 offset groups = 84 frame variants, each paid with a full frame recompile.<span class="lb inf">Inference · basis: the three guarded quantities are independent</span> The run logged about 76 recompile frames per node across the ramp, about 29 minutes of serial compilation per node, which is where "68% of the stall" lives.<span class="lb fact dl-local">Fact · ramp guard log, four nodes</span></p>
+      <p>The "sixteen variants" account holds under a one-dimensional key.<span class="lb inf">Inference · basis: the frame guard keys on the joint state</span> Frame 42 shows the second key at work: its row count, not its bin, forced the recompile.<span class="lb fact dl-local">Fact · ramp_frames_41_42.log</span> Under the joint key the three guarded quantities multiply: 4 row counts × 7 radius bands × 3 offset groups = 84 frame variants, each paid with a full frame recompile.<span class="lb inf">Inference · basis: the three guarded quantities are independent</span> The run logged about 76 recompile frames per node across the ramp, about 29 minutes of serial compilation per node — where "68% of the stall" lives.<span class="lb fact dl-local">Fact · ramp guard log, four nodes</span></p>
       <div class="callout"><p>The sixteen bins cap the shader-side variant count; the frame-side variant count is set by the guard product and the frame cache limit, and the two caps do not bound each other.<span class="lb inf">Inference · basis: the two caches key on different quantities</span></p></div>
     </section>
 
@@ -258,8 +239,8 @@ S_bucket = bin_radius(max_radius)   # returns a Python constant
       <h2><span class="n">5</span> What stays open, and where a new anomaly goes<span class="slot">boundaries</span></h2>
       <ul>
         <li>The offset-set driver's exact split line is unlocated; it needs a debug capture, routing back to the debugging genre.<span class="lb unk">Not checked</span></li>
-        <li>Attribution for the tensor-band variance is inferred, not confirmed.<span class="lb inf">Inference · basis: the variance follows the band pattern, not a direct capture</span></li>
-        <li>The recompile totals come from the guard log; they are the count of failed guard comparisons, not of recompile events.<span class="lb fact dl-local">Fact · ramp guard log, four nodes</span></li>
+        <li>Tensor-band variance attribution is inferred, not confirmed.<span class="lb inf">Inference · basis: the variance follows the band pattern, not a direct capture</span></li>
+        <li>Recompile totals come from the guard log: failed guard comparisons, not recompile events.<span class="lb fact dl-local">Fact · ramp guard log, four nodes</span></li>
       </ul>
     </section>
 

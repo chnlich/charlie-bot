@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# The build host list: the check of each listed host, the choice of the host a run uses by its tree and its room, and
-# the report of the hosts that were skipped.
+# The build host list: the check of each listed host, the choice of the host a run uses by its tree, its memory and its
+# room, and the report of the hosts that were skipped.
 #
 # Sourced by run.sh and setup.sh after common.sh and build-dirs.sh. REMOTE_RUN_HOSTS holds remote_run.hosts in the order
 # a run tries them, set by remote_run_read_config. A host whose check shows a Tailscale login link is skipped at once:
 # ssh-guard stops ssh at the link, so the run never waits on the approval. Any other failed check skips the host too. A
 # run stops only when no listed host remains.
+#
+# A command that needs room also needs REMOTE_RUN_MIN_AVAILABLE_MIB of MemAvailable on its host. A host below it is
+# passed over, with no build directory removed there, for a host that has both the memory and the disk floor. Memory
+# only chooses between hosts: when none has both, the disk rule alone chooses, and memory never stops a run. A pinned or
+# bench run stays on its host and reports low memory there.
 
 # ENABLE_BUILD_HOST_FAILOVER: 1 (or true, the default) lets a run move on to the next listed host. 0 (or false) limits
-# every run to the first listed host, which a bench that holds that host's bench lock needs. The switch is read once by
+# every run to REMOTE_RUN_FIRST_HOST, which a bench that holds that host's bench lock needs. The switch is read once by
 # run.sh; REMOTE_RUN_FAILOVER holds 1 or 0 after remote_run_read_failover.
 REMOTE_RUN_FAILOVER=1
-# 1 when a module check (module-checks.sh) reports that the run holds the bench lock of the first listed host. Such a run
+# The MemAvailable in MiB that a command which needs room wants on its build host.
+REMOTE_RUN_MIN_AVAILABLE_MIB=25000
+# 1 when a module check (module-checks.sh) reports that the run holds the bench lock of REMOTE_RUN_FIRST_HOST. Such a run
 # never moves, so a refused one names no other host.
 REMOTE_RUN_BENCH_LOCK=0
 # The hosts a run skipped, as "host<TAB>reason" lines, and the status the run stops with: 86 when any asked for a login.
@@ -22,6 +29,8 @@ REMOTE_RUN_CANDIDATES=()
 # What the probe of the host being chosen reported: the epoch of the run's tree's last use, 0 when it has none. Set by
 # remote_run_parse_probe.
 REMOTE_RUN_PROBE_LAST_USE=''
+# The host's MemAvailable in MiB from the same probe, empty when the host's answer has no readable value.
+REMOTE_RUN_PROBE_AVAILABLE_MIB=''
 
 remote_run_read_failover() {
   local value=${ENABLE_BUILD_HOST_FAILOVER-1}
@@ -121,7 +130,7 @@ remote_run_report_skipped() {
 # moves to another host itself: moving one run of a base/head pair would split the pair. So each other listed host is
 # checked the way a run checks it, read-only, and each that can take the run is named with the variable that pins to it;
 # the run then exits 87 without the end-the-run text. A login on the pinned host ends the run with 86 and no other host
-# is checked. A bench run (REMOTE_RUN_BENCH_LOCK) is pinned to the first listed host by its bench lock, so it names no
+# is checked. A bench run (REMOTE_RUN_BENCH_LOCK) is pinned to REMOTE_RUN_FIRST_HOST by its bench lock, so it names no
 # other host and no other host is checked for it: its stop names the skipped hosts, as a run with failover on does.
 remote_run_refuse() {
   local reason=$1 needs_room=$2 executable=$3 host status detail named=0 floor=$REMOTE_RUN_MIN_FREE_GIB
@@ -161,8 +170,8 @@ remote_run_refuse() {
   exit "$REMOTE_RUN_SKIP_STATUS"
 }
 
-# The hosts a run or a sweep may use, in order, into REMOTE_RUN_CANDIDATES: every listed host, or the first host alone
-# (REMOTE_RUN_FIRST_HOST) with failover off, so a pinned bench run does not sweep or check the other hosts either.
+# The hosts a run or a sweep may use, in order, into REMOTE_RUN_CANDIDATES: every listed host, or
+# REMOTE_RUN_FIRST_HOST alone with failover off, so a pinned bench run does not sweep or check the other hosts either.
 remote_run_candidate_hosts() {
   if (( REMOTE_RUN_FAILOVER )); then
     REMOTE_RUN_CANDIDATES=("${REMOTE_RUN_HOSTS[@]}")
@@ -171,26 +180,81 @@ remote_run_candidate_hosts() {
   fi
 }
 
-# The probe's remote command: prints "remote-run-probe <last use>". The last use is the epoch that the run's tree last
-# recorded, 0 when it has none. The base and the tree name were checked before this call, and they are embedded as they
-# are.
+# The probe's remote command: prints "remote-run-probe <last use> <available MiB>". The last use is the epoch that the
+# run's tree last recorded, 0 when it has none. The available MiB is MemAvailable of /proc/meminfo, "-" when it cannot be
+# read. The base and the tree name were checked before this call, and they are embedded as they are.
 remote_run_probe_command() {
   local base=$REMOTE_RUN_REMOTE_BASE tree=$REMOTE_RUN_TREE_NAME
   cat <<EOF
 u=0; [ -f "\$HOME/$base/tree-last-use/$tree" ] && u=\$(cat "\$HOME/$base/tree-last-use/$tree"); \
-echo "remote-run-probe \$u"
+m=\$(awk '\$1 == "MemAvailable:" && \$2 ~ /^[0-9]+\$/ { printf "%d", \$2 / 1024 }' /proc/meminfo); \
+echo "remote-run-probe \$u \${m:--}"
 EOF
 }
 
-# Reads the probe's answer from its output: the last line must be "remote-run-probe <epoch>". Any other output names a
-# host that cannot be measured, and the run stops on it rather than choosing it blind.
+# Reads the probe's answer from its output: the last line must be "remote-run-probe <epoch> <MiB or ->". Any other output
+# names a host that cannot be measured, and the run stops on it rather than choosing it blind.
 remote_run_parse_probe() {
   local host=$1 output=$2 last
   last=$(printf '%s\n' "$output" | tail -n 1)
-  if [[ ! "$last" =~ ^remote-run-probe\ ([0-9]+)$ ]]; then
+  if [[ ! "$last" =~ ^remote-run-probe\ ([0-9]+)\ ([0-9]+|-)$ ]]; then
     remote_run_fail "cannot read the probe of build host $host: $output"
   fi
   REMOTE_RUN_PROBE_LAST_USE=${BASH_REMATCH[1]}
+  REMOTE_RUN_PROBE_AVAILABLE_MIB=${BASH_REMATCH[2]#-}
+}
+
+# Whether $1 MiB available (empty for unknown) is below the memory floor.
+remote_run_is_short_of_memory() {
+  [[ -n "$1" ]] && (( $1 < REMOTE_RUN_MIN_AVAILABLE_MIB ))
+}
+
+# Reports the memory of host $1, with $2 MiB available, that a run which needs room is about to try. Returns 0 when the
+# run passes the host over for now. A host with unknown memory is not passed over, and a pinned or bench run stays.
+remote_run_pass_over_for_memory() {
+  local host=$1 available=$2
+  if [[ -z "$available" ]]; then
+    printf 'remote-run: cannot read MemAvailable of build host %s; it is not passed over\n' "$host" >&2
+    return 1
+  fi
+  remote_run_is_short_of_memory "$available" || return 1
+  if (( ! REMOTE_RUN_FAILOVER || REMOTE_RUN_BENCH_LOCK )); then
+    printf 'remote-run: build host %s is low on memory (MemAvailable %s MiB, floor %s MiB); the run stays on it\n' \
+      "$host" "$available" "$REMOTE_RUN_MIN_AVAILABLE_MIB" >&2
+    return 1
+  fi
+  printf 'remote-run: passed over build host %s: MemAvailable %s MiB < floor %s MiB\n' \
+    "$host" "$available" "$REMOTE_RUN_MIN_AVAILABLE_MIB" >&2
+}
+
+# Takes host $1 for a run that needs room when it has the disk floor $2 GiB, into REMOTE_RUN_HOST. With the floor at 0
+# no disk is measured and the host is taken. Returns 1 when the host is skipped (remote_run_room_step).
+remote_run_take_host() {
+  local host=$1 floor=$2
+  if (( floor == 0 )); then
+    REMOTE_RUN_HOST=$host
+    printf 'remote-run: using build host %s\n' "$host" >&2
+    return 0
+  fi
+  remote_run_room_step "$host" "$floor" || return 1
+  REMOTE_RUN_HOST=$host
+  printf 'remote-run: using build host %s (free %s GiB, floor %s GiB)\n' \
+    "$host" "$(( REMOTE_RUN_ROOM_FREE_KIB / 1048576 ))" "$floor" >&2
+}
+
+# Takes the first of the hosts in the arguments after the floor $1 that has the disk floor: the hosts that were passed
+# over for memory, tried once no other host took the run. Returns 1 when none takes it, or when there is none.
+remote_run_take_passed_over() {
+  local floor=$1 host
+  shift
+  (( $# )) || return 1
+  printf 'remote-run: no build host has both the memory and the disk floor; the disk rule alone chooses\n' >&2
+  for host in "$@"; do
+    if remote_run_take_host "$host" "$floor"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Whether a command needs room on its build host: a cargo command does, because its build writes the target directories.
@@ -253,24 +317,25 @@ remote_run_executable_step() {
 }
 
 # Chooses the build host for a run into REMOTE_RUN_HOST, for the command in the arguments. With remote_run.min_free_gib
-# at 0 the first host that answers the connectivity check is used, and nothing is measured. Otherwise every listed host
+# at 0 no disk is measured: a command without cargo takes the first host that answers the connectivity check, and a
+# command with cargo takes the first that has the memory, else the first that answered. Otherwise every listed host
 # answers the probe. A command without cargo needs no room, so no host gets a room check for it: it goes to the host
 # where its tree was used last, else to the first listed host that answered. Any other run needs room: the answering
 # hosts are tried in order, the host where its tree was used last first, else the first listed host. The first listed
 # host removes build directories to make room; the other hosts only report their free space. The first host with the
-# floor free takes the run. When no host answers, or none has the room, the run stops with 86 when a host asked for a
-# login and 87 otherwise; a pinned run's 87 names each other listed host that can take it, and a bench run's names none
-# (remote_run_refuse).
+# floor free takes the run. A host short of memory is tried only after every other (see the top of this file). When no
+# host answers, or none has the room, the run stops with 86 when a host asked for a login and 87 otherwise; a pinned
+# run's 87 names each other listed host that can take it, and a bench run's names none (remote_run_refuse).
 remote_run_select_host() {
   local host status output command index primary reason best=-1 best_use=0 floor=$REMOTE_RUN_MIN_FREE_GIB needs_room=0
-  local -a answered=() last_uses=() order=()
+  local -a answered=() last_uses=() available=() order=() passed_over=()
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
   if remote_run_command_needs_room "$@"; then
     needs_room=1
   fi
   remote_run_candidate_hosts
-  if (( floor == 0 )); then
+  if (( floor == 0 && needs_room == 0 )); then
     command=true
   else
     command=$(remote_run_probe_command)
@@ -279,11 +344,16 @@ remote_run_select_host() {
     REMOTE_RUN_HOST=$host
     if output=$(remote_run_check_host_run "$command"); then
       answered+=("$host")
-      if (( floor == 0 )); then
+      if (( floor == 0 && needs_room == 0 )); then
         break
       fi
       remote_run_parse_probe "$host" "$output"
       last_uses+=("$REMOTE_RUN_PROBE_LAST_USE")
+      available+=("$REMOTE_RUN_PROBE_AVAILABLE_MIB")
+      # With no disk floor the listed order alone ranks the hosts, so the first one with the memory ends the checks.
+      if (( floor == 0 )) && ! remote_run_is_short_of_memory "$REMOTE_RUN_PROBE_AVAILABLE_MIB"; then
+        break
+      fi
     else
       status=$?
       remote_run_skip_host "$host" "$status"
@@ -297,13 +367,13 @@ remote_run_select_host() {
     fi
     remote_run_refuse "$reason" "$needs_room" ''
   fi
-  if (( floor == 0 )); then
+  if (( floor == 0 && needs_room == 0 )); then
     REMOTE_RUN_HOST=${answered[0]}
     printf 'remote-run: using build host %s\n' "$REMOTE_RUN_HOST" >&2
     return 0
   fi
   for index in "${!answered[@]}"; do
-    if (( last_uses[index] > best_use )); then
+    if (( floor > 0 && last_uses[index] > best_use )); then
       best_use=${last_uses[index]}
       best=$index
     fi
@@ -329,13 +399,15 @@ remote_run_select_host() {
   done
   for index in "${order[@]}"; do
     host=${answered[index]}
-    if remote_run_room_step "$host" "$floor"; then
-      REMOTE_RUN_HOST=$host
-      printf 'remote-run: using build host %s (free %s GiB, floor %s GiB)\n' \
-        "$host" "$(( REMOTE_RUN_ROOM_FREE_KIB / 1048576 ))" "$floor" >&2
+    if remote_run_pass_over_for_memory "$host" "${available[index]}"; then
+      passed_over+=("$host")
+    elif remote_run_take_host "$host" "$floor"; then
       return 0
     fi
   done
+  if remote_run_take_passed_over "$floor" "${passed_over[@]}"; then
+    return 0
+  fi
   reason='no listed build host can take this build'
   if (( REMOTE_RUN_BENCH_LOCK && REMOTE_RUN_SKIP_STATUS != REMOTE_RUN_TAILSCALE_STATUS )); then
     reason="the bench host $REMOTE_RUN_FIRST_HOST is below its free-space floor, and the bench must run on that host"
@@ -346,14 +418,15 @@ remote_run_select_host() {
 # Chooses the build host that a gate run pins, for run.sh --pick-host, into REMOTE_RUN_HOST: the first host of
 # remote_run.hosts, in the listed order, that answers the connectivity check, has the executable file $1 when one is
 # given, and has the floor after its cleaning. Each host gets the executable and room steps of a run, so the rules have
-# one owner. The executable step comes before the room step, so no host is cleaned for a run it cannot take. Unlike a
-# run, the pick does not prefer the host where a tree was used last: the listed order is the rule. The candidates follow
-# ENABLE_BUILD_HOST_FAILOVER, as a run's do. A host named by REMOTE_RUN_BUILD_HOST wins without a check. With
-# remote_run.min_free_gib at 0 the first answering host that has the file is taken, as a run takes it. When no host
-# qualifies, the stop names each skipped host with its reason, and a pinned pick (failover off) also names each other
-# listed host that qualifies, for the rerun (remote_run_refuse).
+# one owner. The executable step comes before the room step, so no host is cleaned for a run it cannot take. A host short
+# of memory is tried only after every other, as in a run. Unlike a run, the pick does not prefer the host where a tree
+# was used last: the listed order is the rule. The candidates follow ENABLE_BUILD_HOST_FAILOVER, as a run's do. A host
+# named by REMOTE_RUN_BUILD_HOST wins without a check. With remote_run.min_free_gib at 0 no disk is measured, as for a
+# run. When no host qualifies, the stop names each skipped host with its reason, and a pinned pick (failover off) also
+# names each other listed host that qualifies, for the rerun (remote_run_refuse).
 remote_run_pick_host() {
-  local host status floor=$REMOTE_RUN_MIN_FREE_GIB executable=${1-} answered_any=0
+  local host status output command floor=$REMOTE_RUN_MIN_FREE_GIB executable=${1-} answered_any=0
+  local -a passed_over=()
   if [[ -n "${REMOTE_RUN_BUILD_HOST:-}" ]]; then
     REMOTE_RUN_HOST=$REMOTE_RUN_BUILD_HOST
     return 0
@@ -361,28 +434,30 @@ remote_run_pick_host() {
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
   remote_run_candidate_hosts
+  command=$(remote_run_probe_command)
   for host in "${REMOTE_RUN_CANDIDATES[@]}"; do
     REMOTE_RUN_HOST=$host
-    status=0
-    remote_run_check_host || status=$?
-    if (( status != 0 )); then
+    if output=$(remote_run_check_host_run "$command"); then
+      :
+    else
+      status=$?
       remote_run_skip_host "$host" "$status"
       continue
     fi
     answered_any=1
+    remote_run_parse_probe "$host" "$output"
     if [[ -n "$executable" ]] && ! remote_run_executable_step "$executable"; then
       continue
     fi
-    if (( floor == 0 )); then
-      printf 'remote-run: using build host %s\n' "$host" >&2
-      return 0
-    fi
-    if remote_run_room_step "$host" "$floor"; then
-      printf 'remote-run: using build host %s (free %s GiB, floor %s GiB)\n' \
-        "$host" "$(( REMOTE_RUN_ROOM_FREE_KIB / 1048576 ))" "$floor" >&2
+    if remote_run_pass_over_for_memory "$host" "$REMOTE_RUN_PROBE_AVAILABLE_MIB"; then
+      passed_over+=("$host")
+    elif remote_run_take_host "$host" "$floor"; then
       return 0
     fi
   done
+  if remote_run_take_passed_over "$floor" "${passed_over[@]}"; then
+    return 0
+  fi
   if (( answered_any )); then
     remote_run_refuse 'no listed build host can take this build' 1 "$executable"
   else

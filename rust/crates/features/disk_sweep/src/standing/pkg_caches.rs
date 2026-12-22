@@ -85,7 +85,7 @@ pub(super) fn select(
       if kept.contains(unit) {
         continue;
       }
-      let own = guards::check_entry(&real_root, unit, protected)?;
+      let own = guards::check_entry(&real_root, unit, protected, None)?;
       let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };

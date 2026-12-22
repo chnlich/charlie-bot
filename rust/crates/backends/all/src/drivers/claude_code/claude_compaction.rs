@@ -4,7 +4,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
 use std::time::Duration as StdDuration;
 
@@ -33,6 +33,7 @@ use charliebot_agents::transport::kill;
 use charliebot_agents::transport::spawn::{
   ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, spawn_with_setup,
 };
+use charliebot_agents::transport::unread_prompt;
 use charliebot_core::proc_status;
 
 use super::{
@@ -535,7 +536,14 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
   let pid = child.id().expect("spawned compaction process has a pid");
   let prompt = prompt.expect("a prompt spawn returns its prompt write");
   let (_, written) = prompt.finish().await;
-  written?;
+  // A CLI that closed its stdin is judged by its exit below.
+  let unread = match written {
+    Err(error) if error.kind() == ErrorKind::BrokenPipe => Some(error),
+    written => {
+      written?;
+      None
+    }
+  };
   let mut stdout = child.stdout.take().expect("compaction stdout is piped");
   let mut stderr = child.stderr.take().expect("compaction stderr is piped");
   let stdout_reader = tokio::spawn(async move {
@@ -555,6 +563,9 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
       child.wait().await?;
       stdout_reader.await.context("joining timed-out compaction stdout reader")??;
       stderr_reader.await.context("joining timed-out compaction stderr reader")??;
+      if let Some(error) = unread {
+        return Err(error.into());
+      }
       let error = format!("timed out after {} s", timeout_duration.as_secs());
       return fail(emit, &error, log_session_id, account_label, model, failure_trigger).await;
     }
@@ -563,6 +574,9 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
   let stderr = stderr_reader.await.context("joining compaction stderr reader")??;
   let after = count_compact_boundaries(&transcript)?;
   let exit_code = proc_status::code_of(status).expect("an exit status has a code or signal");
+  if let Some(error) = unread {
+    unread_prompt::judge(error, Some(exit_code))?;
+  }
   let mut outcome = judge(exit_code, &stdout, &baseline, before, after, family);
   if !outcome.ok {
     let stderr = String::from_utf8_lossy(&stderr);

@@ -58,4 +58,8 @@ impl<D: ChannelDriver> ListenerPlatform for ChannelListenerHook<D> {
   fn is_operator(&self, sender: &str) -> anyhow::Result<bool> {
     D::is_operator(&self.handles.get().features, sender)
   }
+
+  fn operator_dm_place(&self, key: &str) -> bool {
+    D::operator_dm_key(key)
+  }
 }

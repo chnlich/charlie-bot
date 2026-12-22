@@ -20,7 +20,7 @@ use crate::reply::WebReplyError;
 pub(crate) const TAKEOFF: &str = "takeoff";
 /// An action or a fact that only the user has.
 pub(crate) const USER_ACTION: &str = "user_action";
-/// The review of a delivered product.
+/// The review of a product that affects other people or cannot be undone.
 pub(crate) const REVIEW: &str = "review";
 /// The judgement of a decision that no user-only kind fits, such as a reversible wording or design choice.
 pub(crate) const OTHER: &str = "other";
@@ -54,7 +54,8 @@ pub(crate) fn refuse_non_user_only(items: &[WaitingItem]) -> Result<(), WebReply
     format!(
       "Status set refused; nothing was stored:\n{}\nEach Waiting on you item must have one of these kinds: \
        {TAKEOFF} (the take off of a high-consequence step, or an explicit user approval that a rule requires), \
-       {USER_ACTION} (an action or a fact only the user has), {REVIEW} (the review of a delivered product). Decide \
+       {USER_ACTION} (an action or a fact only the user has), {REVIEW} (the review of a product that affects other \
+       people or cannot be undone). Decide \
        each other item by your Goal, or send it to your parent node with `charliebot session send`.",
       refusals.join("\n")
     ),

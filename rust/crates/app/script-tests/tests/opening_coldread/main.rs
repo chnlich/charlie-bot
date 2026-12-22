@@ -28,7 +28,8 @@ const CREDENTIALS: &str = "aigw:\n  api_key: fake-aigw-key\naigw_charliebot_agen
 
 /// The stand-in ssh. It logs each call, fails for the hosts that FAKE_UNANSWERED_HOSTS names, and runs the remote command
 /// under the host's home, so `~` and the relative scratch paths resolve there. The make-room request reads the free
-/// space that the test set for the host (FAKE_FREE_ROOT).
+/// space that the test set for the host (FAKE_FREE_ROOT), and the pick's probe reads the host's memory from the `meminfo`
+/// file in its home in place of the test machine's.
 const FAKE_SSH: &str = r##"
 printf '%s\n' "$*" >>"${FAKE_SSH_LOG:?}"
 host="${*: -2:1}"
@@ -44,7 +45,7 @@ if [[ "$last" == *--make-room* ]]; then
   FAKE_DF_KIB=$(cat -- "${FAKE_FREE_ROOT:?}/$host") HOME="$FAKE_HOMES/$host" eval "$last"
   exit $?
 fi
-HOME="$FAKE_HOMES/$host" eval "$last"
+HOME="$FAKE_HOMES/$host" eval "${last//\/proc\/meminfo/$FAKE_HOMES/$host/meminfo}"
 "##;
 
 /// The stand-in scp: the source is the second-to-last argument and the destination `host:path` the last, which lands
@@ -163,6 +164,9 @@ fn fixture() -> Fixture {
     }
     fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).expect("the private state base");
     install_claude(&homes.join(host));
+    // 100,000 MiB, above the runner's memory floor.
+    fs::write(homes.join(host).join("meminfo"), "MemAvailable: 102400000 kB\n")
+      .expect("the host's memory");
     set_free_gib(&sandbox, host, ROOMY_GIB);
   }
   Fixture { sandbox, repo, charliebot_home, local_home, homes }
@@ -269,7 +273,7 @@ fn a_build_host_without_a_claude_login_is_picked_when_it_answers() {
   assert!(run.stdout.contains("on build-a"), "stage did not run on build-a: {}", run.describe());
   let log = ssh_log(&fx);
   assert!(
-    log.lines().next().is_some_and(|line| line.ends_with("build-a true")),
+    log.lines().next().is_some_and(|line| line.contains("build-a u=0;")),
     "the first ssh call was not the connectivity check of build-a: {log}"
   );
   assert!(!log.contains("build-b"), "build-b was called after build-a answered: {log}");
@@ -282,7 +286,7 @@ fn the_first_listed_host_that_does_not_answer_is_skipped_for_the_next() {
   let run = run_script(&fx, &run_env(&fx, "build-a build-b", "build-a"), "stage");
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stdout.contains("on build-b"), "stage did not run on build-b: {}", run.describe());
-  assert!(ssh_log(&fx).contains("build-a true"), "build-a was never checked: {}", ssh_log(&fx));
+  assert!(ssh_log(&fx).contains("build-a u=0;"), "build-a was never checked: {}", ssh_log(&fx));
 }
 
 #[test]
@@ -296,10 +300,7 @@ fn a_pinned_build_host_is_used_alone_without_a_connectivity_check() {
   assert!(run.stdout.contains("on build-b"), "{}", run.describe());
   let log = ssh_log(&fx);
   assert!(!log.contains("build-a"), "the pinned run reached build-a: {log}");
-  assert!(
-    !log.lines().any(|line| line.ends_with(" true")),
-    "the pinned run checked a host first: {log}"
-  );
+  assert!(!log.contains("remote-run-probe"), "the pinned run checked a host first: {log}");
 }
 
 #[test]
@@ -350,7 +351,7 @@ fn a_short_first_host_hands_the_stage_to_the_next_listed_host() {
   assert!(!scratch_of(&fx, "build-a").exists(), "stage reached build-a: {}", run.describe());
   let log = ssh_log(&fx);
   let allowed = |line: &str| {
-    line.ends_with(" true") || line.contains("test -x") || line.contains("--make-room")
+    line.contains("remote-run-probe") || line.contains("test -x") || line.contains("--make-room")
   };
   assert!(
     log.lines().filter(|line| line.contains("build-a")).all(allowed),

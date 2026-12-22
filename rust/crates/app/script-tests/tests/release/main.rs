@@ -231,7 +231,7 @@ fn preflight_refuses_a_commit_without_a_green_release_build_run(case: &str) {
         "7".to_string(),
         json!([{"name": "release-build", "conclusion": "failure"}]).to_string(),
       );
-      "CI has no successful push run of release-build"
+      "CI has no successful push or manual run of release-build"
     }
     "run-failed" => {
       behavior.runs = json!([{
@@ -282,7 +282,7 @@ fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_ci_runs() {
   world.assert_refused_and_wrote_nothing(&run);
   assert!(run.stderr.contains(gh_error), "{}", run.describe());
   assert!(
-    !run.stderr.contains("CI has no successful push run of release-build"),
+    !run.stderr.contains("CI has no successful push or manual run of release-build"),
     "{}",
     run.describe()
   );
@@ -418,6 +418,94 @@ fn test_all_cancelled_ci_runs_refuse_naming_the_conclusion() {
 
   world.assert_refused_and_wrote_nothing(&run);
   assert!(run.stderr.contains("concluded cancelled"), "{}", run.describe());
+}
+
+/// One ci.yml run of `sha` as `run list` reports it; a run with no conclusion is in progress.
+fn ci_run(sha: &str, id: i64, event: &str, conclusion: Option<&str>) -> serde_json::Value {
+  let status = if conclusion.is_some() { "completed" } else { "in_progress" };
+  json!({
+    "databaseId": id,
+    "event": event,
+    "headSha": sha,
+    "status": status,
+    "conclusion": conclusion,
+  })
+}
+
+/// A later push cancels the commit's push run, and the manual run of the same commit holds the artifact. Only run 7
+/// has a green release-build job, so a passing release resolved it.
+#[test]
+#[ignore = "integration"]
+fn test_a_successful_manual_run_releases_a_commit_whose_push_run_was_cancelled() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([
+    ci_run(&world.on_main, 9, "push", Some("cancelled")),
+    ci_run(&world.on_main, 7, "workflow_dispatch", Some("success")),
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_running_manual_run_is_waited_for_when_the_push_run_was_cancelled() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let cancelled = ci_run(&world.on_main, 9, "push", Some("cancelled"));
+  behavior.run_lists = vec![
+    json!([ci_run(&world.on_main, 7, "workflow_dispatch", None), cancelled.clone()]).to_string(),
+    json!([ci_run(&world.on_main, 7, "workflow_dispatch", Some("success")), cancelled]).to_string(),
+  ];
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run_list_calls(&world) >= 2, "the gate read the run list again");
+}
+
+/// A failed manual run that is the newest run not cancelled refuses, although an older push run succeeded.
+#[test]
+#[ignore = "integration"]
+fn test_a_failed_newest_manual_run_refuses_naming_it() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([
+    ci_run(&world.on_main, 11, "workflow_dispatch", Some("failure")),
+    ci_run(&world.on_main, 7, "push", Some("success")),
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains("ci.yml run 11 "), "{}", run.describe());
+}
+
+/// A pull_request run stays outside the gate: run 7 has a green release-build job, and the release still refuses on
+/// the cancelled push run.
+#[test]
+#[ignore = "integration"]
+fn test_a_successful_pull_request_run_does_not_release() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([
+    ci_run(&world.on_main, 9, "push", Some("cancelled")),
+    ci_run(&world.on_main, 7, "pull_request", Some("success")),
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains("ci.yml run 9 "), "{}", run.describe());
 }
 
 // ---- the required checks: every check green passes, a running one is waited for, a red, cancelled or missing one
@@ -5056,15 +5144,20 @@ fn test_trial_serve_accepts_a_port_holder_that_carries_its_own_pid_as_its_server
 
 /// A serve trial whose own server holds the listener the release helper handed it, while the trial's fd proof does not
 /// show that listener: an `ls` stub lists no fd table, and the first two owner reads of `ss -p` drop the pid. The
-/// holder is unnamed while the server starts, so the trial reads the port again, then names the server by its pid in
-/// the trial's tree and starts. This is the shape of the CAUSE that CI run 46371510371 and ux round 92064701 reported: the
-/// trial's own server, named as another process.
+/// server is still starting when each of the two reads begins, and it logs `server_ready` while the second one runs:
+/// the `ss` stub takes that read, lets the server become ready, and answers once the line is in the server's log. The
+/// trial reads the port again after both, then names the server by its pid in the trial's tree and starts. This is
+/// the shape of the CAUSE that CI run 46371510371 and ux round 92064701 reported: the trial's own server, named as
+/// another process.
 #[test]
 #[ignore = "integration"]
 fn test_trial_serve_passes_when_the_fd_proof_misses_its_own_server_holding_the_listener() {
   let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-  let world = ServeWorld::new();
+  let mut world = ServeWorld::new();
+  let ready_file = world.sandbox.root().join("server-may-be-ready");
+  world.env.insert("SERVE_HOLD_READY_FILE".to_string(), ready_file.display().to_string());
   let tree_root = world.tree_root();
+  let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
   let stub_release = world.sandbox.dir("stub-release");
   symlink(harness::built_binary("serve-hold-stub"), stub_release.join("charliebot-server"))
     .expect("the stub link");
@@ -5083,13 +5176,29 @@ exec /usr/bin/ls "$@"
     &format!(
       r#"case "$2" in
   -ltnpe)
-    echo call >> '{0}'
-    if [ "$(grep -c call '{0}')" -le 2 ]; then /usr/bin/ss "$@" | sed 's/pid=[0-9]*//'; exit 0; fi
+    echo call >> '{reads}'
+    read_number=$(grep -c call '{reads}')
+    if [ "$read_number" -le 2 ]; then
+      unnamed=$(/usr/bin/ss "$@" | sed 's/pid=[0-9]*//')
+      if [ "$read_number" -eq 2 ]; then
+        touch '{ready_file}'
+        tries=0
+        until grep -q ' server_ready ' '{server_log}'; do
+          tries=$((tries + 1))
+          [ "$tries" -le 600 ] || {{ echo 'the server never logged server_ready' >&2; exit 1; }}
+          sleep 0.05
+        done
+      fi
+      printf '%s\n' "$unnamed"
+      exit 0
+    fi
     ;;
 esac
 exec /usr/bin/ss "$@"
 "#,
-      owner_reads.display()
+      reads = owner_reads.display(),
+      ready_file = ready_file.display(),
+      server_log = server_log.display()
     ),
   );
   let marker = world.sandbox.root().join("command-ran");

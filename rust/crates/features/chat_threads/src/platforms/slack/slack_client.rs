@@ -162,6 +162,38 @@ impl SlackClient {
     checked_payload(response, CHAT_DELETE).await
   }
 
+  /// The direct-message channel the bot shares with `user`, opened or found by `conversations.open`: Slack answers
+  /// the existing channel when one exists, so the read creates nothing.
+  pub(crate) async fn open_dm(&self, user: &str) -> Result<String> {
+    let body = json!({(USERS): user});
+    let response = self.json_request(CONVERSATIONS_OPEN, &self.bot_token, body)?.send().await?;
+    let payload = checked_payload(response, CONVERSATIONS_OPEN).await?;
+    payload
+      .pointer("/channel/id")
+      .and_then(Value::as_str)
+      .map(str::to_string)
+      .with_context(|| format!("{CONVERSATIONS_OPEN} response has no channel id"))
+  }
+
+  /// A top-level post in `channel` that carries the session's post mark (`post_key`, `session_id`), so the place's
+  /// listener skips the session's own post and a retried start finds its root. Returns Slack's response payload,
+  /// whose `ts` is the message's id.
+  pub(crate) async fn post_marked_top_level(
+    &self,
+    channel: &str,
+    text: &str,
+    post_key: &str,
+    session_id: &str,
+  ) -> Result<Value> {
+    let body = json!({
+      (CHANNEL): channel,
+      (TEXT): text,
+      "metadata": {"event_type": "charliebot_post", "event_payload": {"key": post_key, "session_id": session_id}},
+    });
+    let response = self.json_request(CHAT_POST_MESSAGE, &self.bot_token, body)?.send().await?;
+    checked_payload(response, CHAT_POST_MESSAGE).await
+  }
+
   /// The message timestamp, from a POST of one bot DM.
   pub(crate) async fn post_dm(&self, channel: &str, text: &str) -> Result<String> {
     let body = json!({

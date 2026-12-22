@@ -1,5 +1,5 @@
-//! The external reference check: the records `disk_sweep.reference_command` prints, and the match of a candidate path
-//! against them.
+//! The external reference check: the records `disk_sweep.reference_command` prints, and the forms a record may write a
+//! path in. `mention_index` matches the two.
 
 use std::path::Path;
 use std::process::Command;
@@ -30,33 +30,6 @@ pub(crate) fn load(command: &str) -> Result<Vec<Value>> {
   }
 }
 
-/// Whether any string value in `records` names `path`, written as `~/…`, as its absolute path, or as its real path.
-pub(crate) fn names(records: &[Value], path: &Path) -> bool {
-  let forms = path_forms(path);
-  records.iter().any(|record| value_names(record, &forms))
-}
-
-/// Whether a string value in `value`, or in any value under it, names a path written in one of `forms`.
-pub(crate) fn value_names(value: &Value, forms: &[String]) -> bool {
-  match value {
-    Value::String(text) => forms.iter().any(|form| mentions(text, form)),
-    Value::Array(items) => items.iter().any(|item| value_names(item, forms)),
-    Value::Object(fields) => fields.values().any(|field| value_names(field, forms)),
-    Value::Null | Value::Bool(_) | Value::Number(_) => false,
-  }
-}
-
-/// Whether `form` occurs in `text` followed by the end of the text or by a character that cannot continue a path
-/// component. `wt-1` therefore does not match inside `wt-10`.
-fn mentions(text: &str, form: &str) -> bool {
-  text.match_indices(form).any(|(index, _)| {
-    text[index + form.len()..]
-      .chars()
-      .next()
-      .is_none_or(|next| !(next.is_alphanumeric() || next == '-' || next == '_'))
-  })
-}
-
 /// The forms a record may write `path` in: `~/…` when it lies under the home, then the absolute and the real path.
 pub(crate) fn path_forms(path: &Path) -> Vec<String> {
   let absolute = path.to_string_lossy().into_owned();
@@ -84,15 +57,17 @@ mod tests {
 
   use serde_json::json;
 
-  use super::names;
+  use super::path_forms;
+  use crate::mention_index::MentionIndex;
 
   #[test]
   fn test_home_relative_record_names_a_path_only_as_whole_components() {
     let home = std::env::var("HOME").expect("the test runs with HOME set");
     let candidate = PathBuf::from(home).join("scripts/zz-candidate");
-    let whole = [json!({"remote_workdir": "~/scripts/zz-candidate/repo-submit"})];
-    let sibling = [json!({"remote_workdir": "~/scripts/zz-candidate2"})];
-    assert!(names(&whole, &candidate));
-    assert!(!names(&sibling, &candidate));
+    let forms = path_forms(&candidate);
+    let whole = json!({"remote_workdir": "~/scripts/zz-candidate/repo-submit"});
+    let sibling = json!({"remote_workdir": "~/scripts/zz-candidate2"});
+    assert_eq!(MentionIndex::new([whole]).first_naming(&forms), Some(0));
+    assert_eq!(MentionIndex::new([sibling]).first_naming(&forms), None);
   }
 }

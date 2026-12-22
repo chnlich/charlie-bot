@@ -25,10 +25,10 @@ use charliebot_core::text_repr::is_truthy;
 use charliebot_core::timefmt::utc_now_iso;
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{
-  DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome, PANEL_FETCHED_AT, PANEL_PROVIDER,
-  PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
-  QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT, WEEKLY_WINDOW_MINUTES, as_utilization,
-  mark_expired_windows,
+  CLAUDE_PROVIDER_ID, DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome,
+  PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT,
+  WEEKLY_WINDOW_MINUTES, as_utilization, mark_expired_windows,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -46,7 +46,7 @@ use super::claude_accounts::{self, ClaudeAccountState};
 use super::claude_pool;
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use super::token_renewal::{CliRenewal, Renewal};
-use crate::drivers::claude_code::account_provider::{PROVIDER_ID, account_bucket};
+use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::usage_outage::UsageOutage;
 use crate::shared::quota::{PanelAccount, QuotaRound};
 use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
@@ -407,7 +407,7 @@ impl ClaudeQuotaAccount {
     Ok(
       self
         .ledger
-        .active_for_account(PROVIDER_ID, &self.label, now)?
+        .active_for_account(CLAUDE_PROVIDER_ID, &self.label, now)?
         .into_iter()
         .filter(|(_, hold)| hold.reason == CooldownReason::QuotaError)
         .filter_map(|(key, hold)| match key {
@@ -490,7 +490,7 @@ impl ClaudeQuotaAccount {
 }
 
 impl QuotaRound for ClaudeQuotaAccount {
-  const PROVIDER: &'static str = PROVIDER_ID;
+  const PROVIDER: &'static str = CLAUDE_PROVIDER_ID;
   const PROVIDER_LABEL: &'static str = PROVIDER_LABEL;
 
   fn label(&self) -> &str {
@@ -571,7 +571,7 @@ fn derive_login_dirs(
     if labels.contains(label) {
       tracing::error!(
         target: AGENTS_LOG_TARGET,
-        provider = PROVIDER_ID,
+        provider = CLAUDE_PROVIDER_ID,
         dir = %expanded.display(),
         label = label.as_str(),
         "ext_usage_account_label_collision_skip"
@@ -799,7 +799,7 @@ pub fn transform_response(
     Value::Array(windows.into_iter().map(|window| window.entry).collect()),
   );
   usage.insert(PANEL_FETCHED_AT.to_string(), json!(utc_now_iso()));
-  usage.insert(PANEL_PROVIDER.to_string(), json!(PROVIDER_ID));
+  usage.insert(PANEL_PROVIDER.to_string(), json!(CLAUDE_PROVIDER_ID));
   Ok(usage)
 }
 
@@ -925,7 +925,7 @@ fn warn_limit_shape(quota: &QuotaState, account: &str, slot: LimitSlot<'_>, reas
     match slot {
       LimitSlot::Name(slot) => tracing::warn!(
         target: AGENTS_LOG_TARGET,
-        provider = PROVIDER_ID,
+        provider = CLAUDE_PROVIDER_ID,
         account = account,
         slot = slot,
         reason = reason,
@@ -934,7 +934,7 @@ fn warn_limit_shape(quota: &QuotaState, account: &str, slot: LimitSlot<'_>, reas
       ),
       LimitSlot::Index(slot) => tracing::warn!(
         target: AGENTS_LOG_TARGET,
-        provider = PROVIDER_ID,
+        provider = CLAUDE_PROVIDER_ID,
         account = account,
         slot = slot,
         reason = reason,

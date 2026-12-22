@@ -1950,6 +1950,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "ControlPath={}/%C",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::ssh::control_path_option`; a reuser finds the master only under the same socket name.",
+  },
+  OwnerRow {
     name: "Bash",
     owner: "infra/core",
     hint: "Use `charliebot_core::event_types::SHELL_TOOL`; it names the shell tool in the Claude Code, Codex and \

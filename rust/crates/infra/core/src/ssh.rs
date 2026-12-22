@@ -52,13 +52,19 @@ pub fn ensure_control_dir(dir: &Path) -> io::Result<()> {
   }
 }
 
+/// The ssh option that names the ControlMaster socket under `control_dir`. A caller that reuses a master another call
+/// opened passes this same option, or ssh looks for the socket elsewhere.
+pub fn control_path_option(control_dir: &Path) -> String {
+  format!("ControlPath={}/%C", paths::display(control_dir))
+}
+
 /// The argv that runs `remote_argv` on `host`, reusing the ControlMaster sockets under `control_dir`.
 pub fn argv(host: &str, remote_argv: &[&str], control_dir: &Path) -> Vec<String> {
   let options = [
     "BatchMode=yes".to_string(),
     format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS}"),
     "ControlMaster=auto".to_string(),
-    format!("ControlPath={}/%C", paths::display(control_dir)),
+    control_path_option(control_dir),
     format!("ControlPersist={CONTROL_PERSIST_SECONDS}"),
   ];
   let mut argv = vec![SSH_PROGRAM.to_string()];

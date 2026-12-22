@@ -93,7 +93,10 @@ test('on a listening connection the model\'s own speech is never played or logge
   say();
   assert.deepEqual(h.server.spoken, ['昨晚的测速跑完了没有']);
   assert.equal(h.playback.plays, 1, 'only the page\'s own speech played');
-  assert.deepEqual(h.ui.lines, [['Talk', `昨晚的测速跑完了没有 ${TABLE.sentences.confirm}`]]);
+  assert.deepEqual(h.ui.lines, [['Talk', `${TABLE.sentences.lead}昨晚的测速跑完了没有 ${TABLE.sentences.confirm}`]]);
+  utterance(h.sockets[0], '对');
+  await settle();
+  assert.equal(h.server.chatCalls[0].body.content, `昨晚的测速跑完了没有\n${TABLE.sentences.voice}`, 'the lead is not sent');
 });
 
 test('speech stops the page\'s speech at once, and a yes said during or after it sends once', async () => {
@@ -582,14 +585,15 @@ test('a connection that opens after four seconds still gets the words said meanw
     await settle();
     for (let i = 0; i < 40; i++) {
       h.clock.t += CHUNK_MS;
-      h.mic.onChunk(new Float32Array(CHUNK_SAMPLES).fill(i ? 0.3 + i * 0.01 : 0), 16000);
+      // Each chunk is louder than the one before, by 6 dB and more within a second, so it is not steady noise.
+      h.mic.onChunk(new Float32Array(CHUNK_SAMPLES).fill(i ? 0.01 * 1.1 ** i : 0), 16000);
     }
     h.sockets[0].open();
     h.sockets[0].emit({event_type: 'interaction.connected', id: 'live-1'});
     const levels = h.sockets[0].sent.filter((frame) => frame.event_type === 'input.audio.append')
       .map((frame) => Buffer.from(frame.data, 'base64').readInt16LE(0));
     assert.equal(levels.length, 40);
-    // The first chunk sets the noise floor; the 30 loud ones after it are the words.
+    // The first chunk is silence; the 30 loud ones after it are the words.
     const words = levels.slice(1, 31);
     assert.ok(words.every((level, i) => level > (i ? words[i - 1] : 0)), words.join(' '));
   });
@@ -1455,10 +1459,53 @@ test('a yes begun before the message appeared says it is still waiting, and the 
 test('words that only contain a yes word give no notice', async () => {
   const h = build();
   await started(h);
-  for (const [i, said] of ['yes but not now', '对不起', '不对'].entries()) {
+  for (const [i, said] of ['yes but not now', '对不起', '不对劲'].entries()) {
     const heard = await heardAfter(h, () => utterance(h.sockets[0], said, `u${i}`));
     assert.deepEqual(heard, {cues: [], notices: []}, said);
   }
+});
+
+// A refusal is judged as a whole utterance. The model may pass it on through its call, before or after the utterance ends.
+test('a refusal ends the waiting message with one notice and one sound, and is never proposed', async () => {
+  for (const [said, call] of [['不对。', null], ['No.', 'before'], ['先别发', 'after'], ["Don't send it.", 'after']]) {
+    const h = build();
+    await started(h);
+    await proposal(h.sockets[0], 'Move it to another machine.');
+    speaking(h.sockets[0], [said]);
+    if (call === 'before') await proposal(h.sockets[0], said, 'c2');
+    ended(h.sockets[0]);
+    if (call === 'after') await proposal(h.sockets[0], said, 'c2');
+    await after(h, 7000);
+    utterance(h.sockets[0], 'Yes.', 'u2');
+    await settle();
+    assert.deepEqual(h.server.spoken, ['Move it to another machine.'], said);
+    assert.deepEqual(h.server.chatCalls, [], said);
+    assert.equal(h.ui.notices[0], noticeText(h, 'notSent'), said);
+    assert.deepEqual(h.cues, ['notice', 'notice'], `${said}: the refusal's sound, then the late yes's`);
+  }
+});
+
+test('a refusal with no message waiting says once that nothing was taken, whenever the model calls', async () => {
+  for (const call of ['before', 'after']) {
+    const h = build();
+    await started(h);
+    speaking(h.sockets[0], ['算了']);
+    if (call === 'before') await proposal(h.sockets[0], '算了');
+    ended(h.sockets[0]);
+    if (call === 'after') await proposal(h.sockets[0], '算了');
+    await after(h, 7000);
+    assert.deepEqual(h.server.spoken, [], call);
+    assert.deepEqual(h.ui.notices, [noticeText(h, 'nothingTaken')], call);
+    assert.deepEqual(h.cues, ['notice'], call);
+  }
+});
+
+test('a longer sentence that holds a refusal word is a message', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], '不对，是昨天的测速');
+  await after(h, 7000);
+  assert.deepEqual(h.server.spoken, ['不对，是昨天的测速']);
 });
 
 // A misheard yes reaches the page as one other word. Proposing it would ask the person to confirm a message nobody
@@ -1470,7 +1517,7 @@ async function after(h, ms) {
   await settle();
 }
 
-// Microphone chunks of loud or quiet audio, 100 ms each. The detector takes its noise floor from the first chunk.
+// Microphone chunks of loud or quiet audio, 100 ms each. The detector learns the noise floor from its quiet chunks.
 function sound(h, loud, chunks) {
   for (let i = 0; i < chunks; i++) {
     h.clock.t += CHUNK_MS;

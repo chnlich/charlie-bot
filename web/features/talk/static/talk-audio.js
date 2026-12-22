@@ -6,6 +6,10 @@ const TALK_OUT_RATE = 24000;
 // is TALK_SPEECH_RATIO times the floor, which is 6 dB above the steady noise of a car. The floor is the average of the
 // quiet chunks, so it settles on the noise and not on the speech.
 const TALK_SPEECH_RATIO = 2;
+// The noise is known once the level has stayed within TALK_SPEECH_RATIO for this many samples (one second). Running
+// speech varies by more than that in a second, so a person who speaks from the first chunk on is not taken for noise.
+// Until then the floor is the quietest chunk so far, and no audio counts as silence.
+const TALK_NOISE_KNOW_SAMPLES = TALK_MIC_RATE;
 // The floor's weight for each new quiet chunk, once the average has more than 1 / TALK_FLOOR_WEIGHT chunks: about two
 // seconds of chunks.
 const TALK_FLOOR_WEIGHT = 0.05;
@@ -82,28 +86,48 @@ function talkResample(samples, fromRate, toRate) {
 }
 
 // The speech detector. `feed` takes one chunk of microphone samples and the time it arrived, and answers 'start' when
-// speech begins, 'end' when it has been quiet for TALK_SPEECH_END_MS, and null otherwise.
+// speech begins, 'end' when it has been quiet for TALK_SPEECH_END_MS, and null otherwise. `silent` says whether the
+// last chunk can be taken for silence: the noise is known and nobody is speaking.
 function talkSpeechDetector() {
   let speaking = false;
-  // The first chunk only gives a provisional floor, since it may be speech; the quiet chunks after it give the floor.
-  let floor = null;
+  let floor = Infinity;
+  let noiseKnown = false;
+  // The newest chunks while the noise is unknown, as many as TALK_NOISE_KNOW_SAMPLES take.
+  let recent = [];
+  let recentSamples = 0;
   let quietCount = 0;
   let lastLoud = -Infinity;
   let startedAt = null;
   let loudSince = null;
   let loudMin = Infinity;
+
+  function learnNoise(rms, samples) {
+    recent.push({rms, samples});
+    recentSamples += samples;
+    while (recentSamples - recent[0].samples >= TALK_NOISE_KNOW_SAMPLES) recentSamples -= recent.shift().samples;
+    const levels = recent.map((chunk) => chunk.rms);
+    const steady = Math.max(...levels) < Math.max(Math.min(...levels) * TALK_SPEECH_RATIO, TALK_MIN_RMS);
+    if (recentSamples >= TALK_NOISE_KNOW_SAMPLES && steady) {
+      noiseKnown = true;
+      quietCount = levels.length;
+      floor = levels.reduce((total, level) => total + level, 0) / levels.length;
+      recent = [];
+    } else {
+      floor = Math.min(floor, rms);
+    }
+  }
+
   return {
     feed(samples, nowMs) {
       let sum = 0;
       for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
       const rms = Math.sqrt(sum / samples.length);
-      if (floor === null) {
-        floor = rms;
-        return null;
-      }
+      if (!noiseKnown) learnNoise(rms, samples.length);
       if (rms < Math.max(floor * TALK_SPEECH_RATIO, TALK_MIN_RMS)) {
-        quietCount += 1;
-        floor += Math.max(TALK_FLOOR_WEIGHT, 1 / quietCount) * (rms - floor);
+        if (noiseKnown) {
+          quietCount += 1;
+          floor += Math.max(TALK_FLOOR_WEIGHT, 1 / quietCount) * (rms - floor);
+        }
         loudSince = null;
         if (speaking && nowMs - lastLoud > TALK_SPEECH_END_MS) {
           speaking = false;
@@ -131,6 +155,9 @@ function talkSpeechDetector() {
     },
     speaking() {
       return speaking;
+    },
+    silent() {
+      return noiseKnown && !speaking;
     },
     // How long the speech now heard has been loud, from its first loud chunk to its last.
     loudMs() {

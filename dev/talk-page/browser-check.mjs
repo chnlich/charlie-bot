@@ -201,7 +201,8 @@ async function runPageA(chrome) {
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
     arguments: {text: said}, call_id: 'c1'})}); true`);
   await waitFor(page, `${stateKey} === 'waiting'`, 'the waiting state');
-  const spokenLine = `${said} ${await page.evaluate('window.TALK_TABLE.sentences.confirm')}`;
+  const spokenLine = await page.evaluate(
+    `window.TALK_TABLE.sentences.lead + ${JSON.stringify(said)} + ' ' + window.TALK_TABLE.sentences.confirm`);
   const logged = `[...document.querySelectorAll('#talk-log li')].map((li) => li.lastElementChild.textContent)`;
   await waitFor(page, `${logged}.includes(${JSON.stringify(spokenLine)})`, 'the speech of the waiting message');
   check('the page asks for the speech of the exact proposed text and logs what it said, not the model\'s words',

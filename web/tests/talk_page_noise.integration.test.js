@@ -63,6 +63,43 @@ function mixed(noise, speech, from) {
 
 const NOISE_LEVELS_DBFS = [-40, -30, -20];
 
+// The audio frames the page sent over all its sockets, in order: one frame for each chunk fed.
+function sentFrames(h) {
+  return h.sockets.flatMap((socket) => socket.sent)
+    .filter((frame) => frame.event_type === 'input.audio.append').map((frame) => frame.data);
+}
+
+// Speech from the very first chunk, whose last quarter second is soft (a fifth of the level), then a second of pause
+// more than the detector needs.
+for (const [label, noiseDbfs] of [['in silence', null], ['over steady noise 10 dB below it', -30]]) {
+  test(`speech that starts in the first chunk and ends softly ${label} is sent whole`, async () => {
+    const h = build();
+    await started(h);
+    const speech = speechSound(1.6, 10, -30);
+    for (let i = speech.length - 4000; i < speech.length; i++) speech[i] /= 5;
+    const noise = noiseDbfs === null ? (count) => new Float32Array(count) : carNoise(noiseDbfs);
+    const fed = [];
+    for (let at = 0; at < speech.length + 2 * 16000; at += CHUNK_SAMPLES) {
+      fed.push(mixed(noise, speech, at));
+      await hear(h, fed.at(-1));
+    }
+    const frames = sentFrames(h);
+    for (let i = 0; i * CHUNK_SAMPLES < speech.length; i++) {
+      assert.equal(frames[i], h.context.talkFloatToPcm16Base64(fed[i]), `chunk ${i}`);
+    }
+  });
+}
+
+test('steady noise with no speech becomes silence for the voice service once the noise is known', async () => {
+  const h = build();
+  await started(h);
+  const noise = carNoise(-30);
+  for (let i = 0; i < 40; i++) await hear(h, noise(CHUNK_SAMPLES));
+  const silence = h.context.talkFloatToPcm16Base64(new Float32Array(CHUNK_SAMPLES));
+  assert.deepEqual(sentFrames(h).slice(15).filter((frame) => frame !== silence), []);
+  assert.equal(h.playback.stops, 0, 'no speech start');
+});
+
 // Steady car noise for ten minutes at each level: the page makes no connection and reads no start. Counts are printed so
 // a reader can see the numbers the acceptance table asks for.
 for (const dbfs of NOISE_LEVELS_DBFS) {
@@ -153,9 +190,12 @@ for (const dbfs of NOISE_LEVELS_DBFS) {
 // so the model starts the reply as it does in a quiet room. Its audio is what the fake endpoint's reading shows.
 test('room noise reaches the model as silence, and a reading under noise sends the model the input of a quiet room', async () => {
   const h = build();
-  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
-  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'A new reply.'}]);
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: false, parent: null}]);
   const noise = carNoise(-30, 5);
+  // The detector learns the noise from its first second, before the reply arrives.
+  for (let i = 0; i < 15; i++) await hear(h, noise(CHUNK_SAMPLES));
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'A new reply.'}]);
+  h.server.rows[1].has_unread = true;
   for (let i = 0; i < 40; i++) await hear(h, noise(CHUNK_SAMPLES));
   const reading = h.sockets.at(-1);
   const sent = reading.sent.filter((frame) => frame.event_type === 'input.audio.append');

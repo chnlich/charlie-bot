@@ -23,9 +23,11 @@ const TALK_MODULES = [
 // The server's table for the English set, as the page receives it (`page_table` in talk/languages.rs).
 const TABLE = {
   code: 'en',
-  sentences: {voice: 'This is a voice message. It is not a take off.', reply: 'The reply just read is from {name}.', confirm: 'Say yes to send.'},
+  sentences: {voice: 'This is a voice message. It is not a take off.', reply: 'The reply just read is from {name}.', lead: 'To send: ', confirm: 'Say yes to send.'},
   approvalWords: ['起飞', '起飛', '按推荐', '按推薦', 'take off', 'go with the recommended', 'go with the recommendation'],
   yesWords: ['对', '對', 'yes'],
+  refusalWords: ['不对', '不對', '不是', '不', '不要', '不行', '别发', '別發', '先别发', '先別發', '不要发', '不发', '对先别发',
+    '对别发', '取消', '算了', 'no', 'nope', 'cancel', 'stop', "don't send", "don't send it"],
   skipWords: ['跳过', '下一条', 'skip', 'next'],
 };
 

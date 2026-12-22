@@ -95,10 +95,10 @@ enum ScreenshotsCommand {
   },
   /// Print each CSS window size, one `WIDTHxHEIGHT` per line.
   Sizes,
-  /// Pass when the live server resolves the View line: a `/?session=<id>` view names a session the server's known
-  /// state matches, and any other view answers 2xx. With --record, a session view is judged by the sessions that record
-  /// lists, and the server is not asked. The value is the path and query, starting with `/`, of a page on the
-  /// CharlieBot server; any other value is refused before the server is asked.
+  /// Pass when the live server resolves the View line: a `/?session=<id>` or `/sessions/<id>/events` view names a
+  /// session the server's known state matches, and any other view answers 2xx. With --record, a session view is judged
+  /// by the sessions that record lists, and the server is not asked. The value is the path and query, starting with
+  /// `/`, of a page on the CharlieBot server; any other value is refused before the server is asked.
   Resolve {
     /// The View line as a PR body writes it: `View: <path and query>`, or `View (not-found): <path and query>` for a
     /// session the server does not know.

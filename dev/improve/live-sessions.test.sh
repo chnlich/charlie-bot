@@ -204,6 +204,7 @@ check_view_lines_select_each_view_line() {
   case_name=view-lines-select-each-view-line
   printf '%s\n' 'Demo: a.png' 'View: /?session' 'View: /plans' 'View (not-found): /?session=abc' 'View: /?session=' \
     'View:   /?session=x  ' 'View: /?%73ession=abc' '  View: /?session=known' '  View (not-found): /?session=gone' \
+    'View: /sessions/abc/events' 'View: /sessions/abc/events?tab=x' 'View (not-found): /sessions/gone/events' \
     'View: https://view.example.invalid/host-auth' \
     >"$TMP_ROOT/body.md"
   selected=$(bash -c 'set -euo pipefail; source "$1"; live_session_view_lines "$2"' _ "$MODULE" \
@@ -213,6 +214,7 @@ check_view_lines_select_each_view_line() {
   }
   want=$(printf '%s\n' 'View: /?session' 'View: /plans' 'View (not-found): /?session=abc' 'View: /?session=' \
     'View:   /?session=x' 'View: /?%73ession=abc' 'View: /?session=known' 'View (not-found): /?session=gone' \
+    'View: /sessions/abc/events' 'View: /sessions/abc/events?tab=x' 'View (not-found): /sessions/gone/events' \
     'View: https://view.example.invalid/host-auth')
   if [[ $selected != "$want" ]]; then
     printf 'FAIL %s: the selector printed [%s], want [%s]\n' "$case_name" "$selected" "$want" >&2

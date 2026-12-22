@@ -119,16 +119,16 @@ output included, to `IMPROVE_SIDE_OUTPUT`, so no later side overwrites it. The r
 
 ### The View session
 
-A `/?session=<id>` View line opens on the live server after the release switch, so its session must be one the live
-server knows, unless the line carries the `View (not-found):` marker that `charliebot land --help` defines; a marked
-line's session must be one the live server does not know. The launcher reads the live server's task tree at launch
-and writes the sessions it lists to `live-sessions.tsv` in the launch directory; the runner keeps a copy in the
-round's evidence directory. The record is the launch's snapshot: a session the live server gains or loses after the
-launch is still judged as the launch read it. That record is the source of each View session the round names as
-known: a round picks a session with long real content from it and names the session's id; a marked line names an id
-the record does not list. `pr-create` and `pr-merge` refuse a web page PR whose View line does not judge as its
-marker says against the record, and one that names a session when the record is missing; a View line naming no
-session is not checked.
+A `/?session=<id>` or `/sessions/<id>/events` View line opens on the live server after the release switch, so its
+session must be one the live server knows, unless the line carries the `View (not-found):` marker that
+`charliebot land --help` defines; a marked line's session must be one the live server does not know. The launcher
+reads the live server's task tree at launch and writes the sessions it lists to `live-sessions.tsv` in the launch
+directory; the runner keeps a copy in the round's evidence directory. The record is the launch's snapshot: a session
+the live server gains or loses after the launch is still judged as the launch read it. That record is the source of
+each View session the round names as known: a round picks a session with long real content from it and names the
+session's id; a marked line names an id the record does not list. `pr-create` and `pr-merge` refuse a web page PR
+whose View line does not judge as its marker says against the record, and one that names a session when the record is
+missing; a View line naming no session is not checked.
 
 ### The shared mock home
 

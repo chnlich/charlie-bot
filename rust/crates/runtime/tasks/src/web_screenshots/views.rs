@@ -1,10 +1,10 @@
 //! The View lines of a web page change. A View line's value is the path and query, starting with `/`, of the page that
 //! opens the changed state on the live server. `check_view_form` refuses any other value before a reader asks the
-//! server. A `/?session=<id>` View line opens a session, and that session is read as the server reads it
-//! (`ViewLine::session`). The not-found marker, `View (not-found):`, names a session the server does not know, for a
-//! changed state that appears only for such a session. Every check of a session view goes through `check_session_view`,
-//! so the landing, the release switch's capture stage, the improve round's merge and the record check give the same
-//! answer.
+//! server. A `/?session=<id>` View line or a `/sessions/<id>/events` one opens a session, and that session is read as
+//! the server reads it (`ViewLine::session`). The not-found marker, `View (not-found):`, names a session the server
+//! does not know, for a changed state that appears only for such a session. Every check of a session view goes through
+//! `check_session_view`, so the landing, the release switch's capture stage, the improve round's merge and the record
+//! check give the same answer.
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
@@ -46,13 +46,18 @@ impl ViewLine {
     (!value.is_empty()).then(|| Self { value: value.to_string(), not_found })
   }
 
-  /// The session that the value opens: the last `session` parameter of a `/?` value, read as the server reads it. A
-  /// value with more than one `session` parameter is refused, because a page opens one session.
+  /// The session that the value opens: the `session` parameter of a `/?` value, or the id of a `/sessions/<id>/events`
+  /// value — the session's events page (`routes::pages`) — each read as the server reads it. A value that names more
+  /// than one session is refused, because a page opens one session.
   pub fn session(&self) -> anyhow::Result<Option<String>> {
-    let Some(query) = self.value.strip_prefix("/?") else {
-      return Ok(None);
-    };
-    let mut sessions = route::session_params(query);
+    let (path, query) = self.value.split_once('?').unwrap_or((self.value.as_str(), ""));
+    let mut sessions = Vec::new();
+    if path == "/" {
+      sessions.extend(route::session_params(query));
+    } else if let Some(id) = events_page_session(path) {
+      sessions.push(id.to_string());
+      sessions.extend(route::session_params(query));
+    }
     if sessions.len() > 1 {
       bail!(
         "the View line `{self}` names {} sessions, but a View line opens one session",
@@ -108,6 +113,13 @@ fn is_session_id(session: &str) -> bool {
     && session.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+/// The session id of a `/sessions/<id>/events` path — the session's events page, which `routes::pages` serves — with
+/// the query already split off. `None` for any other path.
+fn events_page_session(path: &str) -> Option<&str> {
+  let (id, page) = path.strip_prefix("/sessions/")?.split_once('/')?;
+  (page == "events" && !id.is_empty()).then_some(id)
+}
+
 /// Whether the live server knows `session`: its session route answers 2xx for a known session and 404 for an unknown
 /// one. Any other answer decides nothing, so it is refused.
 pub fn live_session_known(session: &str, status_of: &StatusOf) -> anyhow::Result<bool> {
@@ -159,7 +171,8 @@ pub fn check_view_sessions(
     Some(session) => check_session_view(view, &session, source, known),
     None if view.not_found => {
       bail!(
-        "the View line `{view}` carries the `{NOT_FOUND_VIEW_PREFIX}` marker, which names a `/?session=<id>` view"
+        "the View line `{view}` carries the `{NOT_FOUND_VIEW_PREFIX}` marker, which names a `/?session=<id>` or \
+         `/sessions/<id>/events` view"
       )
     }
     None => Ok(()),
@@ -229,4 +242,101 @@ pub fn check_view_in_record(view: &ViewLine, record: &Path) -> anyhow::Result<()
   let (read_at, sessions) = read_record(record)?;
   let source = format!("the live sessions record read at {read_at}");
   check_session_view(view, &session, &source, |session| Ok(sessions.contains(session)))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// The View line that `text` is, which the test writes.
+  fn line(text: &str) -> ViewLine {
+    ViewLine::parse(text).expect("the test writes a View line")
+  }
+
+  /// The live server's answers for a session it does not know: the page answers 200 for every id, and the session
+  /// route answers 404.
+  fn unknown_session_server(path: &str) -> anyhow::Result<u16> {
+    Ok(if path.starts_with("/api/sessions/") { 404 } else { 200 })
+  }
+
+  #[test]
+  fn an_events_view_resolves_through_its_path_sessions_route() {
+    let known_route = |path: &str| -> anyhow::Result<u16> {
+      assert_eq!(path, "/api/sessions/abc");
+      Ok(200)
+    };
+    check_view_resolves(&line("View: /sessions/abc/events"), &known_route)
+      .expect("a known session's events page resolves");
+    check_view_resolves(&line("View: /sessions/abc/events?tab=status"), &known_route)
+      .expect("the events page's query does not change its session");
+  }
+
+  #[test]
+  fn an_events_view_the_server_does_not_know_is_refused_whatever_the_page_answers() {
+    let refusal =
+      check_view_resolves(&line("View: /sessions/5f1c0d2e/events"), &unknown_session_server)
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("session 5f1c0d2e is not one"), "{refusal}");
+  }
+
+  #[test]
+  fn a_marked_events_view_the_server_does_not_know_resolves() {
+    check_view_resolves(
+      &line("View (not-found): /sessions/5f1c0d2e/events"),
+      &unknown_session_server,
+    )
+    .expect("a marked events view names a session the server does not know");
+  }
+
+  #[test]
+  fn the_session_of_a_view_value_is_the_query_parameter_or_the_events_path_id() {
+    let session =
+      |value: &str| line(&format!("View: {value}")).session().map_err(|e| e.to_string());
+    assert_eq!(session("/?session=abc").unwrap().as_deref(), Some("abc"));
+    assert_eq!(session("/sessions/abc/events").unwrap().as_deref(), Some("abc"));
+    assert_eq!(session("/sessions/abc/events?tab=x").unwrap().as_deref(), Some("abc"));
+    let refusal = session("/sessions/abc/events?session=def").unwrap_err();
+    assert!(refusal.contains("names 2 sessions"), "{refusal}");
+    for value in [
+      "/sessions/abc",
+      "/sessions/abc/events/",
+      "/sessions/abc/events/x",
+      "/sessions//events",
+      "/sessions/a/b/events",
+      "/x/sessions/abc/events",
+      "/sessions/abc/chat",
+    ] {
+      assert_eq!(session(value).unwrap(), None, "{value}");
+    }
+  }
+
+  #[test]
+  fn a_record_judges_an_events_view_by_its_path_session() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let record = dir.path().join("live-sessions.tsv");
+    std::fs::write(&record, "read_at\t2026-11-27T14:29:35Z\nabc\tsession name\n")
+      .expect("the record is written");
+    let judged =
+      |view: &str| check_view_in_record(&line(view), &record).map_err(|error| error.to_string());
+
+    judged("View: /sessions/abc/events")
+      .expect("a listed session's events page passes an unmarked view");
+    judged("View: /sessions/abc/events?tab=status")
+      .expect("the events page's query does not change its session");
+    judged("View (not-found): /sessions/zzz/events")
+      .expect("an unlisted session's events page passes the marked view");
+    let refusal = judged("View: /sessions/zzz/events").unwrap_err();
+    assert!(
+      refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"),
+      "{refusal}"
+    );
+    let refusal = judged("View (not-found): /sessions/abc/events").unwrap_err();
+    assert!(
+      refusal.contains("View (not-found)") && refusal.contains("session abc is one"),
+      "{refusal}"
+    );
+    let refusal = judged("View: /sessions/abc/events?session=zzz").unwrap_err();
+    assert!(refusal.contains("names 2 sessions"), "{refusal}");
+  }
 }

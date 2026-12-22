@@ -345,8 +345,11 @@ fn a_round_judges_a_session_view_by_the_live_sessions_record_without_the_server(
   let names = shot_names(2);
   let review = review_of(dir.path(), &names, &names);
   let body = fs::read_to_string(review.path().join("pr-body.md")).expect("the PR body is read");
-  fs::write(review.path().join("pr-body.md"), body.replace(VIEW_LINE, "View: /?session=known"))
-    .expect("the PR body is written");
+  fs::write(
+    review.path().join("pr-body.md"),
+    body.replace(VIEW_LINE, "View: /?session=known\nView: /sessions/known/events?tab=status"),
+  )
+  .expect("the PR body is written");
   let record = review.path().join("live-sessions.tsv");
   fs::write(&record, "read_at\t2026-12-10T00:00:00Z\nknown\tsession name\n")
     .expect("the record is written");
@@ -375,7 +378,7 @@ fn resolve_asks_the_live_server_with_its_credential_for_each_session_view() {
   let home = tempfile::tempdir().expect("a temporary profile home");
   // The stand-in knows session `known` only, and returns each request's header lines, which carry the credential.
   let (port, server) =
-    stand_in::serve(4, |path| if path == "/api/sessions/known" { 200 } else { 404 });
+    stand_in::serve(9, |path| if path == "/api/sessions/known" { 200 } else { 404 });
   fs::write(home.path().join("config.yaml"), format!("server:\n  port: {port}\n"))
     .expect("the config is written");
   fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: test-key\n")
@@ -394,6 +397,12 @@ fn resolve_asks_the_live_server_with_its_credential_for_each_session_view() {
   let unknown = resolve("View: /?session=unknown");
   let marked_unknown = resolve("View (not-found): /?session=unknown");
   let marked_known = resolve("View (not-found): /?session=known");
+  let events_known = resolve("View: /sessions/known/events");
+  let events_known_query = resolve("View: /sessions/known/events?tab=status");
+  let events_unknown = resolve("View: /sessions/unknown/events");
+  let marked_events_unknown = resolve("View (not-found): /sessions/unknown/events");
+  let marked_events_known = resolve("View (not-found): /sessions/known/events");
+  let two_sessions = resolve("View: /sessions/known/events?session=unknown");
 
   assert_eq!(known.status.code(), Some(0), "{}", text(&known));
   assert_eq!(unknown.status.code(), Some(1), "{}", text(&unknown));
@@ -401,6 +410,23 @@ fn resolve_asks_the_live_server_with_its_credential_for_each_session_view() {
   assert_eq!(marked_unknown.status.code(), Some(0), "{}", text(&marked_unknown));
   assert_eq!(marked_known.status.code(), Some(1), "{}", text(&marked_known));
   assert!(text(&marked_known).contains("View (not-found)"), "{}", text(&marked_known));
+  assert_eq!(events_known.status.code(), Some(0), "{}", text(&events_known));
+  assert_eq!(events_known_query.status.code(), Some(0), "{}", text(&events_known_query));
+  assert_eq!(events_unknown.status.code(), Some(1), "{}", text(&events_unknown));
+  assert!(
+    text(&events_unknown).contains("session unknown is not one"),
+    "{}",
+    text(&events_unknown)
+  );
+  assert_eq!(marked_events_unknown.status.code(), Some(0), "{}", text(&marked_events_unknown));
+  assert_eq!(marked_events_known.status.code(), Some(1), "{}", text(&marked_events_known));
+  assert!(
+    text(&marked_events_known).contains("View (not-found)"),
+    "{}",
+    text(&marked_events_known)
+  );
+  assert_eq!(two_sessions.status.code(), Some(1), "{}", text(&two_sessions));
+  assert!(text(&two_sessions).contains("names 2 sessions"), "{}", text(&two_sessions));
   for request in server.join().expect("the stand-in server finishes") {
     assert!(
       request.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bearer test-key")),

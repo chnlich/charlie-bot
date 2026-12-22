@@ -111,8 +111,8 @@ live_sessions_record() {
 
 # live_session_view_lines <body file>: print each View line of a PR body, with its leading and trailing space shed, in
 # the order the body names them. The landing's parser sheds the same space, so an indented line is checked here too.
-# Each line goes to the shared resolver, which owns the form of the value and parses a `/?` query's percent-encoded
-# `session` parameter, so no line is left out here.
+# Each line goes to the shared resolver, which owns the form of the value and parses the session it names — a `/?`
+# query's percent-encoded `session` parameter or a `/sessions/<id>/events` path — so no line is left out here.
 live_session_view_lines() {
   sed -n -E -e '/^[[:space:]]*View( \(not-found\))?:/p' -- "$1" \
     | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'

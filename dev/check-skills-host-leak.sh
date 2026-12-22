@@ -26,15 +26,25 @@ source "$script_dir/leak-patterns.sh"
 
 built_in_regex='[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}|/data/(checkpoints|datasets|home)/|/home/[^/[:space:]]+/|\.ts\.net\b|[a-z][a-z0-9-]{2,}\.slack\.com'
 
-# The built-in rule refuses every UUID except one: the session value of a View line, `View: /<path>?session=<id>` or
-# `View (not-found): /<path>?session=<id>`, or the same path with other query parameters before or after it. The
-# landing rule requires that line for a session-page change (AGENTS.md, Web UI Changes), and both readers take it as written:
-# github-post.sh pr-merge reads the lines that start with `View:` or `View (not-found):`, and land.rs reads the query's
-# `session=` pair. session_view_mask replaces that one value with a placeholder before the rule runs, so the same UUID
-# on the line's other parameters, on a View line in a diff's added text, or on any other line, still matches.
-session_view_mask='s/^(View( \(not-found\))?:[[:space:]]*\/[^[:space:]?]*\?([^[:space:]]*&)?session=)'
-session_view_mask+='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
-session_view_mask+='([&[:space:]]|$)/\1admitted-session-id\4/'
+# The built-in rule refuses every UUID except the session id of a View line. Two forms admit it: the chat view,
+# `View: /<path>?...session=<id>` — the `session=` value may sit among other query parameters — and the session's
+# events page, `View: /sessions/<id>/events`, each as `View:` or `View (not-found):` and each with or without a
+# query. The landing rule requires that line for a session-page change (AGENTS.md, Web UI Changes), and both readers
+# take it as written: github-post.sh pr-merge reads the lines that start with `View:` or `View (not-found):`, and
+# `charliebot land` judges the session through the tasks crate's ViewLine::session. session_view_mask replaces that
+# one value with a placeholder before the rule runs, so the same UUID on the line's other parameters, on a View line
+# in a diff's added text, or on any other line, still matches; on an events-path line only the path id is masked, so a
+# `session=` value in its query is still scanned.
+session_view_uuid='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+session_view_events='^View( \(not-found\))?:[[:space:]]*\/sessions\/'"$session_view_uuid"'\/events(\?|[[:space:]]|$)'
+# The query mask runs first, on lines that are not of the events form, so its address reads each line before the
+# events mask rewrites it; an events line's `session=` query value then stays scanned. The order is load-bearing.
+session_view_mask="/$session_view_events/!s/^(View( \(not-found\))?:[[:space:]]*\/[^[:space:]?]*\?([^[:space:]]*&)?session=)"
+session_view_mask+="$session_view_uuid"
+session_view_mask+='([&[:space:]]|$)/\1admitted-session-id\4/'$'\n'
+session_view_mask+="/$session_view_events/s/^(View( \(not-found\))?:[[:space:]]*\/sessions\/)"
+session_view_mask+="$session_view_uuid"
+session_view_mask+='/\1admitted-session-id/'
 
 # A credential value shorter than this is left out of the check. The shortest credential this profile home holds is 25
 # characters; values of 11 characters and fewer are region names, booleans, ports and short user names, which ordinary

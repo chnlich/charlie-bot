@@ -84,9 +84,12 @@ run_select "$payload" "$TMP_ROOT/missing" ENABLE_LIVE_SAMPLE=yes
 check "invalid switch: status 1" [ "$RUN_STATUS" -eq 1 ]
 check "invalid switch: names the switch" grep -q ENABLE_LIVE_SAMPLE <<<"$RUN_STDERR"
 
+# The sample script carries the executable bit its header documents, and runs directly.
+check "live-sample.sh is executable" [ -x "$SAMPLE" ]
+
 # The sample script with the switch off exits 0 and creates no evidence directory.
 off_status=0
-env -i PATH="$PATH" bash "$SAMPLE" "$TMP_ROOT/evidence-off" >/dev/null 2>&1 || off_status=$?
+env -i PATH="$PATH" "$SAMPLE" "$TMP_ROOT/evidence-off" >/dev/null 2>&1 || off_status=$?
 check "live-sample.sh with the switch unset: status 0" [ "$off_status" -eq 0 ]
 check "live-sample.sh with the switch unset: creates no evidence" [ ! -e "$TMP_ROOT/evidence-off" ]
 invalid_status=0

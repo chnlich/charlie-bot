@@ -1658,6 +1658,10 @@ fn a_session_id_passes_only_as_the_session_value_of_a_view_line() {
     format!("View: /?tab=status&session={SESSION_ID}"),
     format!("View (not-found): /?session={SESSION_ID}"),
     format!("View (not-found): /?tab=status&session={SESSION_ID}"),
+    format!("View: /sessions/{SESSION_ID}/events"),
+    format!("View: /sessions/{SESSION_ID}/events?tab=status"),
+    format!("View (not-found): /sessions/{SESSION_ID}/events"),
+    format!("View (not-found): /sessions/{SESSION_ID}/events?tab=status&x=1"),
   ] {
     let run = run_with_stdin(&mut scan, sandbox.root(), &format!("## Evidence\n{admitted}\n"));
     assert_eq!(run.code, 0, "{admitted}: {}", run.describe());
@@ -1683,6 +1687,35 @@ fn a_session_id_passes_only_as_the_session_value_of_a_view_line() {
     (format!("  View (not-found): /?session={SESSION_ID}\n"), "an indented marked View line"),
     (format!("View (not-found): /{SESSION_ID}\n"), "the marked path outside the query"),
     (format!("{SESSION_ID}\n"), "the id on a line of its own"),
+    (
+      format!("View: /sessions/{SESSION_ID}/events?session={OTHER_ID}\n"),
+      "a second UUID in the events view's query",
+    ),
+    (
+      format!("View: /sessions/{SESSION_ID}/events?other={OTHER_ID}\n"),
+      "a UUID in another parameter of the events view's query",
+    ),
+    (
+      format!("View: /sessions/{SESSION_ID}/events?session={SESSION_ID}\n"),
+      "the same id again in the events view's query",
+    ),
+    (format!("View: /sessions/{SESSION_ID}/chat\n"), "a session path that is not the events page"),
+    (format!("View: /sessions/{SESSION_ID}\n"), "a session path without a page"),
+    (format!("View: /sessions/{SESSION_ID}/events/\n"), "the events page with a trailing slash"),
+    (
+      format!("View: /sessions/{SESSION_ID}/eventsX\n"),
+      "an events path with a longer last segment",
+    ),
+    (format!("View: /x/sessions/{SESSION_ID}/events\n"), "a sessions path that is not at the root"),
+    (format!("  View: /sessions/{SESSION_ID}/events\n"), "an indented events View line"),
+    (
+      format!("View: https://example.invalid/sessions/{SESSION_ID}/events\n"),
+      "an events View value with a host",
+    ),
+    (
+      format!("View (not-found): /sessions/{SESSION_ID}/events?session={OTHER_ID}\n"),
+      "a second UUID in a marked events view's query",
+    ),
   ] {
     let run = run_with_stdin(&mut scan, sandbox.root(), &refused);
     assert_eq!(run.code, 1, "{why}: {}", run.describe());
@@ -5991,6 +6024,107 @@ fn a_web_pr_naming_a_listed_session_with_the_not_found_marker_is_refused_at_pr_c
 
 #[test]
 #[ignore = "integration"]
+fn a_web_pr_with_an_events_view_of_a_listed_session_is_sent_at_pr_create() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
+  let evidence = sandbox.dir("evidence");
+  let names = write_round_pair(&evidence);
+  let body = body_file(
+    &sandbox,
+    "body.md",
+    &body_naming(&names, &format!("\nView: /sessions/{LIVE_SESSION}/events?tab=status\n")),
+  );
+
+  let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_pr_with_an_events_view_of_an_unlisted_session_is_refused_at_pr_create() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
+  let evidence = sandbox.dir("evidence");
+  let names = write_round_pair(&evidence);
+  let body = body_file(
+    &sandbox,
+    "body.md",
+    &body_naming(&names, &format!("\nView: /sessions/{ABSENT_SESSION}/events\n")),
+  );
+
+  let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(ABSENT_SESSION), "the refusal names the session: {}", run.describe());
+  assert!(
+    run.stderr.contains(RECORD_READ_AT),
+    "the refusal names the record's read time: {}",
+    run.describe()
+  );
+  assert!(gh_log_lines(&gh_log).is_empty(), "nothing may be sent: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_pr_with_a_marked_events_view_of_an_unlisted_session_is_sent_at_pr_create() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
+  let evidence = sandbox.dir("evidence");
+  let names = write_round_pair(&evidence);
+  let body = body_file(
+    &sandbox,
+    "body.md",
+    &body_naming(&names, &format!("\nView (not-found): /sessions/{ABSENT_SESSION}/events\n")),
+  );
+
+  let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_pr_with_a_second_session_in_an_events_view_is_refused_at_pr_create() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  write_live_sessions(Path::new(&env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+  let clone = push_repo_changing(&sandbox, &env, WEB_PATH, "change\n");
+  let evidence = sandbox.dir("evidence");
+  let names = write_round_pair(&evidence);
+  let body = body_file(
+    &sandbox,
+    "body.md",
+    &body_naming(
+      &names,
+      &format!("\nView: /sessions/{LIVE_SESSION}/events?session={ABSENT_SESSION}\n"),
+    ),
+  );
+
+  let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
+
+  assert_eq!(run.code, 1, "the leak check refuses the second id first: {}", run.describe());
+  assert!(gh_log_lines(&gh_log).is_empty(), "nothing may be sent: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_pr_that_alters_no_web_page_is_sent_whatever_sessions_its_views_name() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
@@ -6130,6 +6264,102 @@ fn a_web_pr_naming_a_listed_session_with_the_not_found_marker_is_refused_at_pr_m
   assert!(
     run.stderr.contains("View (not-found)"),
     "the refusal names the marker: {}",
+    run.describe()
+  );
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_pr_with_an_events_view_of_a_listed_session_merges_at_pr_merge() {
+  let names = shot_names(2);
+  let body = body_naming(&names, &format!("\nView: /sessions/{LIVE_SESSION}/events?tab=status\n"));
+  let world = MergeWorld::new("web/static/ui.js\n", &body);
+  world.write_screenshots(2);
+  write_live_sessions(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+  let record = world.review_record(&names);
+
+  let run = world.merge(&[
+    "--evidence-dir",
+    world.evidence.to_str().unwrap(),
+    "--review-record",
+    record.to_str().unwrap(),
+    "5046",
+  ]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(world.merge_calls().len(), 1, "{}", run.describe());
+  let message = std::fs::read_to_string(&world.merge_body).expect("the squash message was written");
+  let view = format!("View: /sessions/{LIVE_SESSION}/events?tab=status");
+  assert!(
+    message.lines().any(|line| line == view),
+    "the squash message carries the events View line: {message}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_pr_with_an_events_view_of_an_unlisted_session_is_refused_at_pr_merge() {
+  let world =
+    MergeWorld::new("web/static/ui.js\n", &format!("View: /sessions/{ABSENT_SESSION}/events\n"));
+  write_live_sessions(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+
+  let run = world.merge(&["--evidence-dir", world.evidence.to_str().unwrap(), "5046"]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(ABSENT_SESSION), "the refusal names the session: {}", run.describe());
+  assert!(
+    run.stderr.contains(RECORD_READ_AT),
+    "the refusal names the record's read time: {}",
+    run.describe()
+  );
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_pr_with_a_marked_events_view_of_an_unlisted_session_merges_at_pr_merge() {
+  let names = shot_names(2);
+  let body =
+    body_naming(&names, &format!("\nView (not-found): /sessions/{ABSENT_SESSION}/events\n"));
+  let world = MergeWorld::new("web/static/ui.js\n", &body);
+  world.write_screenshots(2);
+  write_live_sessions(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+  let record = world.review_record(&names);
+
+  let run = world.merge(&[
+    "--evidence-dir",
+    world.evidence.to_str().unwrap(),
+    "--review-record",
+    record.to_str().unwrap(),
+    "5046",
+  ]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(world.merge_calls().len(), 1, "{}", run.describe());
+  let message = std::fs::read_to_string(&world.merge_body).expect("the squash message was written");
+  let marked = format!("View (not-found): /sessions/{ABSENT_SESSION}/events");
+  assert!(
+    message.lines().any(|line| line == marked),
+    "the squash message carries the marked events line: {message}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_pr_with_a_second_session_in_an_events_view_is_refused_at_pr_merge() {
+  let world = MergeWorld::new(
+    "web/static/ui.js\n",
+    &format!("View: /sessions/{LIVE_SESSION}/events?session={ABSENT_SESSION}\n"),
+  );
+  write_live_sessions(Path::new(&world.env["IMPROVE_LAUNCH_DIR"]), &[LIVE_SESSION]);
+
+  let run = world.merge(&["--evidence-dir", world.evidence.to_str().unwrap(), "5046"]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.contains("names 2 sessions"),
+    "the refusal names both sessions: {}",
     run.describe()
   );
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());

@@ -1561,6 +1561,121 @@ fn a_commit_message_marked_view_naming_a_session_the_live_server_knows_is_refuse
 
 #[test]
 #[ignore = "integration"]
+fn a_commit_message_events_view_naming_a_session_the_live_server_knows_lands_with_its_trailer() {
+  let venue = Venue::with_feature_message(
+    false,
+    "feature.txt",
+    "Open the tray",
+    "View: /sessions/tray/events?tab=status",
+  );
+  venue.live_server_knows(&["tray"]);
+
+  let output = venue.land_output();
+
+  assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+  let landed = git(&venue.origin, &["log", "-1", "--format=%B", "refs/heads/main"]);
+  assert!(
+    landed.lines().any(|line| line == "View: /sessions/tray/events?tab=status"),
+    "the landed commit carries the events View trailer: {landed}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_commit_message_events_view_naming_a_session_the_live_server_does_not_know_is_refused_before_the_push()
+ {
+  let venue = Venue::with_feature_message(
+    false,
+    "feature.txt",
+    "Open the tray",
+    "View: /sessions/unknown/events",
+  );
+  venue.live_server_knows(&["tray"]);
+
+  let output = venue.land_output();
+
+  assert_ne!(output.status.code(), Some(0));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("must name a session that the live server knows"), "stderr: {stderr}");
+  assert!(stderr.contains("session unknown is not one"), "stderr: {stderr}");
+  assert!(!venue.origin_has_task_branch());
+  assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_commit_message_marked_events_view_naming_a_session_the_live_server_does_not_know_lands_with_its_marker()
+ {
+  let venue = Venue::with_feature_message(
+    false,
+    "feature.txt",
+    "Open the tray",
+    "View (not-found): /sessions/unknown/events",
+  );
+  venue.live_server_knows(&["tray"]);
+
+  let output = venue.land_output();
+
+  assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+  let landed = git(&venue.origin, &["log", "-1", "--format=%B", "refs/heads/main"]);
+  assert!(
+    landed.lines().any(|line| line == "View (not-found): /sessions/unknown/events"),
+    "the landed commit carries the marked events View trailer: {landed}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_commit_message_events_view_naming_two_sessions_is_refused_before_the_push() {
+  let venue = Venue::with_feature_message(
+    false,
+    "feature.txt",
+    "Open the tray",
+    "View: /sessions/tray/events?session=other",
+  );
+  venue.live_server_knows(&["tray", "other"]);
+
+  let output = venue.land_output();
+
+  assert_ne!(output.status.code(), Some(0));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("names 2 sessions"), "stderr: {stderr}");
+  assert!(!venue.origin_has_task_branch());
+  assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_page_change_with_an_events_view_lands_and_carries_the_view_trailer() {
+  let mut venue = Venue::new(false);
+  let shots = web_change(&venue);
+  venue.review_run(Some(1));
+  let demo = demo_file(&shots);
+  venue.live_server_knows(&["tray"]);
+  let body = format!(
+    "Demo: {demo}\nView: /sessions/tray/events\n{}",
+    write_window_screenshots(&shots).join(" ")
+  );
+
+  let (code, record) = venue.land_with_args(&[
+    "--title",
+    "Open the choice tray",
+    "--body",
+    &body,
+    "--evidence-dir",
+    &evidence_arg(&shots),
+  ]);
+
+  assert_eq!(code, 0, "record: {record}");
+  let landed = git(&venue.origin, &["log", "-1", "--format=%B", "refs/heads/main"]);
+  assert!(
+    landed.lines().any(|line| line == "View: /sessions/tray/events"),
+    "the landed commit carries the events View trailer: {landed}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_web_page_change_naming_a_file_the_evidence_directory_lacks_is_refused_before_the_push() {
   let mut venue = Venue::new(false);
   let shots = web_change(&venue);

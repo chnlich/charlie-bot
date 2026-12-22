@@ -51,10 +51,10 @@
 //! directory check exempts each file that a `Demo:` line names from the window-size rule (`demo_names`). Such a file
 //! must still be a PNG at the top level, and it counts toward no window size.
 //!
-//! A view resolves on the live server when `check_view_resolves` passes it (`views`): a `/?session=<id>` view when the
-//! server knows the session, or, with the `View (not-found):` marker, when it does not; any other view on a 2xx answer.
-//! The landing refuses a session view that does not resolve so. The switch refuses each view that does not resolve,
-//! before it captures that view.
+//! A view resolves on the live server when `check_view_resolves` passes it (`views`): a `/?session=<id>` or
+//! `/sessions/<id>/events` view when the server knows the session, or, with the `View (not-found):` marker, when it
+//! does not; any other view on a 2xx answer. The landing refuses a session view that does not resolve so. The switch
+//! refuses each view that does not resolve, before it captures that view.
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
@@ -857,7 +857,10 @@ mod tests {
       "{refusal}"
     );
     let refusal = judged("View (not-found): /plans").unwrap_err();
-    assert!(refusal.contains("names a `/?session=<id>` view"), "{refusal}");
+    assert!(
+      refusal.contains("names a `/?session=<id>` or `/sessions/<id>/events` view"),
+      "{refusal}"
+    );
   }
 
   #[test]

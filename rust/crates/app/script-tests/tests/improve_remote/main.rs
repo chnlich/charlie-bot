@@ -477,12 +477,6 @@ fn a_prompt_with_two_settled_items_sections_stops_the_launch_before_any_send() {
 /// The skills bullet of the instructions a round receives (prompts/task_base.md renders it).
 const SKILLS_DISCOVERY: &str = "- Before you act, read the skills that match the repository or the task \
   (`~/.claude/skills/`, `~/.agents/skills/`).\n";
-/// The genre paths of the worker workflow (prompts/worker.md renders them).
-const WORKER_GENRES: &str = "Commit messages follow the commits-and-prs genre \
-  (~/.claude/skills/writing-style/genres/commits-and-prs.md): the first line names the effect, the body gives why, \
-  evidence, then how. Comments you add or rewrite follow the code genre \
-  (~/.claude/skills/writing-style/genres/code.md): they state current facts, and change history lives in commit \
-  messages.\n";
 /// A direction's prompt on standard input: its skill path is relative, and a git ref names a commit's tree.
 const TASK_BODY: &str =
   "Take one rule from `skills/writing-style/genres/code.md`, and read origin/main:skills/x too.\n";
@@ -531,21 +525,31 @@ fn the_launch_maps_the_skills_discovery_roots_to_the_round_skills_dir() {
 
 #[test]
 #[ignore = "integration"]
-fn the_launch_maps_the_worker_genre_paths_to_the_round_skills_dir() {
+fn the_launch_leaves_no_skill_read_outside_the_round_skills_dir_in_the_worker_prompts() {
   let world = World::new();
-  let (instructions, _) = launch_with_skill_roots(&world, WORKER_GENRES, PROMPT);
-  for path in [
-    "$IMPROVE_SKILLS_DIR/writing-style/genres/commits-and-prs.md",
-    "$IMPROVE_SKILLS_DIR/writing-style/genres/code.md",
-  ] {
-    assert!(instructions.contains(path), "the genre path did not map to {path}:\n{instructions}");
-  }
-  for root in STALE_ROOTS {
-    assert!(
-      !instructions.contains(root),
-      "the launch left {root} in the instructions:\n{instructions}"
-    );
-  }
+  let prompts: String = ["prompts/task_base.md", "prompts/worker.md"]
+    .iter()
+    .map(|file| fs::read_to_string(harness::repo_root().join(file)).expect("a worker prompt file"))
+    .collect();
+  let (instructions, _) = launch_with_skill_roots(&world, &prompts, PROMPT);
+  // The whole text stands as one command, so the round's own check reads every rooted skill path that it names.
+  let events = write_event_log(
+    &world,
+    "prompts.jsonl",
+    &[tool_call("Bash", json!({"command": instructions}))],
+  );
+  let run = skill_check(&round_skills_dir(&world), &[&events]);
+  assert_eq!(
+    run.code,
+    0,
+    "the instructions name a skill file that a round may not read:\n{}",
+    run.describe()
+  );
+  let guide = "$IMPROVE_SKILLS_DIR/writing-style/genres/model-text.md";
+  assert!(
+    instructions.contains(guide),
+    "the model-text guide did not map to {guide}:\n{instructions}"
+  );
 }
 
 #[test]

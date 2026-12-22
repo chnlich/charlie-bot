@@ -634,14 +634,16 @@ fi
 
 # The skill roots that a round's instructions file and prompt name map to $IMPROVE_SKILLS_DIR, the skills of the round's
 # kit, which the runner exports. These are a host's `~/.claude/skills` and `~/.agents/skills`, its
-# `$CHARLIEBOT_HOME/skills`, and a relative `skills/` at the start of a word. Git's `<ref>:skills/...` names a commit's
-# tree, so its text stays. This maps text only: a codex round's discovery of skills, which codex does on its own from
+# `$CHARLIEBOT_HOME/skills`, the checkout's `~/workspace/charlie-bot/skills` (prompts/task_base.md names it), and a
+# relative `skills/` at the start of a word. Git's `<ref>:skills/...` names a commit's tree, so its text stays. This
+# maps text only: a codex round's discovery of skills, which codex does on its own from
 # the host's roots, is confined by the runner's codex-skill-roots.sh. It reads standard input and writes standard
 # output, so a file and a stream both pass through.
 map_skill_roots() {
   sed -E \
     -e 's#~/\.(claude|agents)/skills#$IMPROVE_SKILLS_DIR#g' \
     -e 's#\$CHARLIEBOT_HOME/skills#$IMPROVE_SKILLS_DIR#g' \
+    -e 's#~/workspace/charlie-bot/skills#$IMPROVE_SKILLS_DIR#g' \
     -e 's#(^|[[:space:]`"(])skills/#\1$IMPROVE_SKILLS_DIR/#g'
 }
 

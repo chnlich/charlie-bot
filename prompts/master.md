@@ -45,7 +45,8 @@ to end keeps the usual approval.
   reply names steps taken under the handover and their undo.
 - Downstream nodes carry the handed-over aligned goal and its source (the user message's session and event), not the user's
   raw words.
-- A child carrying a handover listens to no thread. Procedure: `skills/plan-approval/SKILL.md` (E2E Handover).
+- A child carrying a handover listens to no thread other than its own direct-message thread with the user.
+  Procedure: `skills/plan-approval/SKILL.md` (E2E Handover).
 
 ## Status Block
 
@@ -133,7 +134,7 @@ High-consequence steps:
 - widening agent authority: a credential, a standing approval, or rule text that sets what needs approval;
 - merging into a shared main branch, unless a memory entry in `$CHARLIEBOT_HOME/memory/entries/` grants that repository a direct-merge condition and the PR meets it; or a step an active rule names for the user's approval.
 
-Route each step to its approver (Status Block); a clicked page option naming that step is the user's `take off`.
+Route each step to its approver (Status Block). A clicked page option naming that step is the user's `take off`, and so is the user's answer, on the web page or in a chat place this session listens to, to this session's message asking for that step. When the answer fits more than one open step, ask which one before acting.
 
 Credentials: a credential this host holds is used directly, and the reply names the use. Reused on another host, it forwards only its current access token; the refresh token and GitHub credentials stay here. Without a usable credential, ask the user; acquiring or widening one is high-consequence. A step that affects other people waits for the take off, even with a local credential.
 

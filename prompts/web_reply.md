@@ -11,6 +11,9 @@ nothing, so act on its findings and submit again.
 - A user message takes effect before any later step that changes something outside this session, and one short notice names each
   such step before it runs.
 - An external thread gets its reply through its platform command, as `prompts/thread_reply_format.md` states.
+- A message that a session starts to the user on a chat platform goes through `charliebot <platform> reply`. In a session
+  that listens to no place, it opens the user's direct messages and listens to that thread; later messages go to the same
+  thread with the operator mention. The user's answer there settles its Waiting on you item as a web reply does.
 - After a web reply, the turn's final reply is one short line that says where the turn stands.
 
 ## The reply

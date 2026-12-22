@@ -14,14 +14,15 @@ use super::text::{object_or_empty, text_of};
 use super::usage_fields;
 use crate::shared::usage_io;
 
+use charliebot_core::event_types::CODEX_EVENT_MSG;
+use charliebot_core::home::CODEX_ROLLOUT_PREFIX;
 /// The directory under the Codex home that holds the rollout files, named by `charliebot_core::home`.
 pub use charliebot_core::home::CODEX_SESSIONS_DIR_NAME;
 
-/// The rollout record-type names: `session_meta` opens a file, `turn_context` carries the model in force, and
-/// `event_msg` wraps the `token_count` payload the readers read.
+/// The rollout record-type names: `session_meta` opens a file, and `turn_context` carries the model in force.
+/// A [`CODEX_EVENT_MSG`] record wraps the `token_count` payload the readers read.
 pub const SESSION_META: &str = "session_meta";
 pub const TURN_CONTEXT: &str = "turn_context";
-pub const EVENT_MSG: &str = "event_msg";
 pub const TOKEN_COUNT: &str = "token_count";
 
 /// The latest usage of one rollout: the context reading and the cumulative totals that price the session.
@@ -37,7 +38,7 @@ pub struct RolloutUsage {
 pub fn token_count_payload(
   event: &Map<String, Value>,
 ) -> anyhow::Result<Option<&Map<String, Value>>> {
-  if text_of(event, "type") != Some(EVENT_MSG) {
+  if text_of(event, "type") != Some(CODEX_EVENT_MSG) {
     return Ok(None);
   }
   let payload = object_or_empty(event, "payload")?;
@@ -182,7 +183,7 @@ pub fn rollout_thread_id(name: &str) -> Option<String> {
 
 /// The name a rollout file is known by: `rollout-` and `.jsonl` removed.
 fn rollout_stem(name: &str) -> Option<&str> {
-  name.strip_prefix("rollout-").and_then(|rest| rest.strip_suffix(".jsonl"))
+  name.strip_prefix(CODEX_ROLLOUT_PREFIX).and_then(|rest| rest.strip_suffix(".jsonl"))
 }
 
 #[cfg(test)]
@@ -267,10 +268,11 @@ mod tests {
 
   #[test]
   fn truthy_non_object_payload_and_info_fail_instead_of_being_skipped() {
-    let payload = json!({"type": EVENT_MSG, "payload": ["truthy"]});
+    let payload = json!({"type": CODEX_EVENT_MSG, "payload": ["truthy"]});
     assert!(token_count_payload(payload.as_object().unwrap()).is_err());
 
-    let info = json!({"type": EVENT_MSG, "payload": {"type": TOKEN_COUNT, "info": ["truthy"]}});
+    let info =
+      json!({"type": CODEX_EVENT_MSG, "payload": {"type": TOKEN_COUNT, "info": ["truthy"]}});
     assert!(usage_of_event(info.as_object().unwrap()).is_err());
   }
 }

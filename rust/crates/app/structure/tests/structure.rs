@@ -1104,6 +1104,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::home::CODEX_HOME_DIR_NAME`.",
   },
   OwnerRow {
+    name: "rollout-",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::CODEX_ROLLOUT_PREFIX`; the Codex backend and the review reads both find \
+           rollout files by it.",
+  },
+  OwnerRow {
     name: "SKILL.md",
     owner: "infra/core",
     hint: "Use `charliebot_core::home::SKILL_FILE_NAME`.",

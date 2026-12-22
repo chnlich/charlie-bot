@@ -19,6 +19,7 @@ use super::*;
 
 mod concluded_wait;
 mod job_rerun;
+mod queue_time;
 mod unlisted_head;
 mod unstarted_jobs;
 
@@ -1169,7 +1170,7 @@ fn gated_repo_listing(root: &Path, branch: &str, required: Option<&str>) -> Path
   }
   fs::write(
     repo.join(".github/workflows/ci.yml"),
-    "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  rust-test: {}\n  lint:\n    name: Lint\n",
+    "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  shard: {}\n  rust-test:\n    needs: shard\n  lint:\n    name: Lint\n",
   )
   .expect("the workflow is written");
   git_ok(&repo, &["add", "."]);
@@ -1364,6 +1365,8 @@ struct QueueRemote {
   ready_prs: Mutex<Vec<String>>,
   /// The refusal each `ready_pr` call fails with once set: a non-transient error ends the write before main moves.
   ready_error: Mutex<Option<String>>,
+  /// The jobs that every jobs read lists.
+  jobs: Mutex<Vec<serde_json::Value>>,
 }
 
 /// The runs of a commit whose checks are all still running: every synthetic run with no conclusion.
@@ -1392,7 +1395,13 @@ impl QueueRemote {
       closed_prs: Mutex::new(Vec::new()),
       ready_prs: Mutex::new(Vec::new()),
       ready_error: Mutex::new(None),
+      jobs: Mutex::new(Vec::new()),
     }
+  }
+
+  /// Lists a job of check run `id`, queued at `created_at`, in every jobs read.
+  fn job_created(&self, id: i64, created_at: &str) {
+    self.jobs.lock().expect("the jobs lock").push(serde_json::json!({ "id": id, "created_at": created_at }));
   }
 
   /// Scripts the check-run reads of `sha`: each read takes the next run list, and the last one repeats. A run's url
@@ -1467,7 +1476,7 @@ impl LandRemote for QueueRemote {
   }
 
   async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<PagedRead> {
-    Ok(PagedRead::Items(Vec::new()))
+    Ok(PagedRead::Items(self.jobs.lock().expect("the jobs lock").clone()))
   }
 
   async fn failing_tests(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
@@ -5381,7 +5390,7 @@ async fn a_base_whose_push_run_was_cancelled_before_it_started_takes_the_verdict
   let later = advance_main(&outside).await;
   remote.script(&later, vec![synthetic_runs(&[synthetic_run("rust-test", "push", Some("success"))])]);
   let pushed_at = now_rfc3339();
-  let mut clock = watch_clock::WatchClock::start(&pushed_at, CADENCE.poll).expect("the clock starts");
+  let mut clock = watch_clock::WatchClock::start(&pushed_at, CADENCE.poll, TIMEOUT_SECS).expect("the clock starts");
   let watch = main_verdict::Watch { since: &pushed_at, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
   let read = head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
   assert!(matches!(read, head_gate::BaseRead::Settled(_)), "the base takes the later green verdict");

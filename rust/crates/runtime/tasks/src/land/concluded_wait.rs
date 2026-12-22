@@ -34,11 +34,11 @@ pub(crate) async fn await_concluded<R: LandRemote>(
 ) -> anyhow::Result<ConcludedWait> {
   loop {
     let round = Instant::now();
-    let pending = match main_verdict::concluded_main(remote, ctx, tip, head, Some(clock)).await {
+    let (pending, noted) = match main_verdict::concluded_main(remote, ctx, tip, head, Some(clock)).await {
       Ok(ConcludedMain::Found { commit, reds }) => {
         return Ok(ConcludedWait::Found { commit, reds });
       }
-      Ok(ConcludedMain::NoneConcluded { pending }) => pending,
+      Ok(ConcludedMain::NoneConcluded { pending, noted }) => (pending, noted),
       Err(error) => match error.downcast::<RateLimited>() {
         Ok(limited) => {
           if clock.wait_out(limited.reset).await {
@@ -52,7 +52,8 @@ pub(crate) async fn await_concluded<R: LandRemote>(
         }
       },
     };
-    if clock.ci_elapsed() > watch.limit_secs {
+    // A walk that read no commit's runs has no run to wait for: the pinned tip holds no required list.
+    if noted.is_none_or(|noted| clock.ci_elapsed(noted) > watch.limit_secs) {
       return Ok(ConcludedWait::Pending { pending });
     }
     watch_clock::sleep_to_next_check(watch.cadence.check_poll, round).await;

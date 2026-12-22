@@ -17,7 +17,7 @@ use super::failure_key::{JobFailures, TestId};
 use super::history;
 use super::record::NewFailure;
 use super::shared::{LandRemote, TaskLanding};
-use super::watch_clock::{self, WatchClock};
+use super::watch_clock::{self, Noted, WatchClock};
 use crate::land_queue::Cadence;
 
 /// One failure of a red run: the test that failed, or the failed step of a job that names no test.
@@ -219,8 +219,15 @@ pub(crate) const MAIN_WALK: usize = 10;
 /// The newest main commit whose runs have all concluded, with its red checks, or the pending runs of the tip when none
 /// of the walk has concluded.
 pub(crate) enum ConcludedMain {
-  Found { commit: String, reds: Reds },
-  NoneConcluded { pending: Vec<String> },
+  Found {
+    commit: String,
+    reds: Reds,
+  },
+  /// `noted` is `None` when the walk has no clock, or read no commit's runs.
+  NoneConcluded {
+    pending: Vec<String>,
+    noted: Option<Noted>,
+  },
 }
 
 /// Walks the first `MAIN_WALK` first-parent commits from `tip` for the newest one whose runs have all concluded. A commit
@@ -253,6 +260,7 @@ async fn concluded_walk<R: LandRemote>(
   complete: impl Fn(&Expectation, &[ObservedRun]) -> bool,
 ) -> anyhow::Result<ConcludedMain> {
   let mut passed: Option<Vec<String>> = None;
+  let mut noted = None;
   for commit in commits {
     if !has_required_checks(&ctx.worktree, commit).await? {
       break;
@@ -260,14 +268,14 @@ async fn concluded_walk<R: LandRemote>(
     let own = expectation_at(ctx, commit).await?;
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, commit).await?, commit)?;
     if let Some(clock) = clock.as_deref_mut() {
-      clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &own, commit, &runs).await?;
+      noted = Some(clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &own, commit, &runs).await?);
     }
     if complete(&own, &runs) {
       return Ok(ConcludedMain::Found { reds: reds(remote, ctx, head, &runs).await?, commit: commit.clone() });
     }
     passed.get_or_insert(own.pending_on_main(&runs));
   }
-  Ok(ConcludedMain::NoneConcluded { pending: passed.unwrap_or_default() })
+  Ok(ConcludedMain::NoneConcluded { pending: passed.unwrap_or_default(), noted })
 }
 
 /// The bound of a head's wait: the RFC 3339 time that the CI clock counts from, the cadence (its `check_poll` spaces the

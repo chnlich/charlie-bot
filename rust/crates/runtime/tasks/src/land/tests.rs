@@ -1563,7 +1563,7 @@ async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() 
     cadence: crate::land_queue::Cadence::PRODUCTION,
     limit_secs: super::ci_gate::TIMEOUT_SECS,
   };
-  let mut clock = WatchClock::start(watch.since, watch.cadence.poll).expect("the clock");
+  let mut clock = WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs).expect("the clock");
   let outcome = super::head_gate::await_head_runs(&remote, &ctx, sha, &expectation, &Reruns::new(), &mut clock, watch)
     .await
     .expect("the head's checks read");

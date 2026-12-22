@@ -541,6 +541,12 @@ impl Expectation {
     run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
   }
 
+  /// Whether the queue time of `run` holds a required check up: an expected run, or a run of a job that a required check
+  /// `needs`, such as a shard whose summary job has no check run until the shards end.
+  pub(crate) fn waits_for_runner(&self, run: &ObservedRun) -> bool {
+    !superseded(run) && !replaced(run) && (self.requires(run) || self.is_dependency(&run.name))
+  }
+
   /// Whether a run is one that the required checks expect: a required check's name on an expected event, and neither a
   /// superseded nor a replaced run.
   pub(crate) fn expects(&self, run: &ObservedRun) -> bool {

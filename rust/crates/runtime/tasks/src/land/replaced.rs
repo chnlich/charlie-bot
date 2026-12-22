@@ -12,7 +12,7 @@
 use super::ci_gate::{self, Expectation, ObservedRun};
 use super::history;
 use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
-use super::watch_clock;
+use super::watch_clock::{self, WatchClock};
 use crate::review_text;
 
 /// The verdict of a commit's replaced checks, read now.
@@ -32,17 +32,20 @@ pub(super) async fn settle<R: LandRemote>(
   commit: &str,
   expectation: &Expectation,
   runs: &[ObservedRun],
+  clock: &mut WatchClock,
 ) -> anyhow::Result<Settle> {
-  settle_checks(remote, ctx, commit, &expectation.replaced_on_main(runs)).await
+  settle_checks(remote, ctx, commit, expectation, &expectation.replaced_on_main(runs), clock).await
 }
 
 /// The verdict of each of `checks`, the checks whose push run `commit` replaced, read from the commits of main after
 /// it. A list of no checks settles at once and reads nothing from main.
-pub(super) async fn settle_checks<R: LandRemote>(
+async fn settle_checks<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   commit: &str,
+  expectation: &Expectation,
   checks: &[String],
+  clock: &mut WatchClock,
 ) -> anyhow::Result<Settle> {
   if checks.is_empty() {
     return Ok(Settle::Settled(Vec::new()));
@@ -54,7 +57,7 @@ pub(super) async fn settle_checks<R: LandRemote>(
   let mut verdicts = Vec::new();
   let mut pending = Vec::new();
   for check in checks {
-    match verdict_run(remote, ctx, &later, check).await? {
+    match verdict_run(remote, ctx, &later, check, expectation, clock).await? {
       Verdict::Found(run) => verdicts.push(run),
       Verdict::Waiting { commit } => {
         pending.push(format!("{check} (push) replaced, and its run on {commit} is still going"));
@@ -84,9 +87,12 @@ async fn verdict_run<R: LandRemote>(
   ctx: &TaskLanding,
   later: &[String],
   check: &str,
+  expectation: &Expectation,
+  clock: &mut WatchClock,
 ) -> anyhow::Result<Verdict> {
   for commit in later {
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, commit).await?, commit)?;
+    clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, commit, &runs).await?;
     let Some(run) = ci_gate::newest_push(&runs, check) else {
       continue;
     };
@@ -132,7 +138,7 @@ mod tests {
       run_id: Some(id),
       jobs_url: None,
       queued: false,
-      started_at: None,
+      started_at: Some("2000-01-01T00:00:00Z".to_string()),
       id,
       rerun: false,
     }
@@ -179,6 +185,22 @@ mod tests {
     TaskLanding::for_pull_request(Path::new("."), "acme/widgets", "main")
   }
 
+  fn expectation() -> Expectation {
+    let workflow = ci_gate::WorkflowJobs {
+      path: ".github/workflows/ci.yml".to_string(),
+      events: vec!["push".to_string()],
+      jobs: vec![CHECK.to_string()],
+      needs: std::collections::BTreeMap::new(),
+    };
+    Expectation::of(&[CHECK.to_string()], &[workflow]).expect("the expectation")
+  }
+
+  /// A clock that started now, so the runs, which started before it, cost no jobs read.
+  fn clock() -> WatchClock {
+    let pushed_at = crate::land::shared::now_rfc3339();
+    WatchClock::start(&pushed_at, std::time::Duration::from_millis(5), ci_gate::TIMEOUT_SECS).expect("the clock")
+  }
+
   fn later(commits: &[&str]) -> Vec<String> {
     commits.iter().map(|commit| commit.to_string()).collect()
   }
@@ -192,7 +214,9 @@ mod tests {
       ("c3".to_string(), vec![run(CHECK, "push", 3, Some("success"), Some("success"))]),
     ]));
     let Verdict::Found(run) =
-      verdict_run(&remote, &landing(), &later(&["c1", "c2", "c3"]), CHECK).await.expect("the walk reads the runs")
+      verdict_run(&remote, &landing(), &later(&["c1", "c2", "c3"]), CHECK, &expectation(), &mut clock())
+        .await
+        .expect("the walk reads the runs")
     else {
       panic!("the verdict is the run of c3");
     };
@@ -206,7 +230,9 @@ mod tests {
       ("c2".to_string(), vec![run(CHECK, "push", 2, None, None)]),
     ]));
     let Verdict::Waiting { commit, .. } =
-      verdict_run(&remote, &landing(), &later(&["c1", "c2"]), CHECK).await.expect("the walk reads the runs")
+      verdict_run(&remote, &landing(), &later(&["c1", "c2"]), CHECK, &expectation(), &mut clock())
+        .await
+        .expect("the walk reads the runs")
     else {
       panic!("the verdict waits on the run of c2");
     };

@@ -231,7 +231,7 @@ fn preflight_refuses_a_commit_without_a_green_release_build_run(case: &str) {
         "7".to_string(),
         json!([{"name": "release-build", "conclusion": "failure"}]).to_string(),
       );
-      "CI has no successful push run of release-build"
+      "CI has no successful push or manual run of release-build"
     }
     "run-failed" => {
       behavior.runs = json!([{
@@ -282,7 +282,7 @@ fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_ci_runs() {
   world.assert_refused_and_wrote_nothing(&run);
   assert!(run.stderr.contains(gh_error), "{}", run.describe());
   assert!(
-    !run.stderr.contains("CI has no successful push run of release-build"),
+    !run.stderr.contains("CI has no successful push or manual run of release-build"),
     "{}",
     run.describe()
   );
@@ -418,6 +418,94 @@ fn test_all_cancelled_ci_runs_refuse_naming_the_conclusion() {
 
   world.assert_refused_and_wrote_nothing(&run);
   assert!(run.stderr.contains("concluded cancelled"), "{}", run.describe());
+}
+
+/// One ci.yml run of `sha` as `run list` reports it; a run with no conclusion is in progress.
+fn ci_run(sha: &str, id: i64, event: &str, conclusion: Option<&str>) -> serde_json::Value {
+  let status = if conclusion.is_some() { "completed" } else { "in_progress" };
+  json!({
+    "databaseId": id,
+    "event": event,
+    "headSha": sha,
+    "status": status,
+    "conclusion": conclusion,
+  })
+}
+
+/// A later push cancels the commit's push run, and the manual run of the same commit holds the artifact. Only run 7
+/// has a green release-build job, so a passing release resolved it.
+#[test]
+#[ignore = "integration"]
+fn test_a_successful_manual_run_releases_a_commit_whose_push_run_was_cancelled() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([
+    ci_run(&world.on_main, 9, "push", Some("cancelled")),
+    ci_run(&world.on_main, 7, "workflow_dispatch", Some("success")),
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_running_manual_run_is_waited_for_when_the_push_run_was_cancelled() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let cancelled = ci_run(&world.on_main, 9, "push", Some("cancelled"));
+  behavior.run_lists = vec![
+    json!([ci_run(&world.on_main, 7, "workflow_dispatch", None), cancelled.clone()]).to_string(),
+    json!([ci_run(&world.on_main, 7, "workflow_dispatch", Some("success")), cancelled]).to_string(),
+  ];
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run_list_calls(&world) >= 2, "the gate read the run list again");
+}
+
+/// A failed manual run that is the newest run not cancelled refuses, although an older push run succeeded.
+#[test]
+#[ignore = "integration"]
+fn test_a_failed_newest_manual_run_refuses_naming_it() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([
+    ci_run(&world.on_main, 11, "workflow_dispatch", Some("failure")),
+    ci_run(&world.on_main, 7, "push", Some("success")),
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains("ci.yml run 11 "), "{}", run.describe());
+}
+
+/// A pull_request run stays outside the gate: run 7 has a green release-build job, and the release still refuses on
+/// the cancelled push run.
+#[test]
+#[ignore = "integration"]
+fn test_a_successful_pull_request_run_does_not_release() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([
+    ci_run(&world.on_main, 9, "push", Some("cancelled")),
+    ci_run(&world.on_main, 7, "pull_request", Some("success")),
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains("ci.yml run 9 "), "{}", run.describe());
 }
 
 // ---- the required checks: every check green passes, a running one is waited for, a red, cancelled or missing one

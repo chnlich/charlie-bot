@@ -168,6 +168,10 @@ const TALK_CARD_COPY = {
     item.append(who, body);
     screen.log.append(item);
     item.scrollIntoView({block: 'end'});
+    return (next) => {
+      body.textContent = next;
+      item.scrollIntoView({block: 'end'});
+    };
   }
 
   // The model's words and the page's fixed sounds: a rising pair for an accepted send, a short tone before a reply,

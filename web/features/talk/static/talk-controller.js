@@ -12,6 +12,9 @@ const TALK_USER_IDLE_MS = 1200;
 const TALK_READ_QUIET_MS = 1500;
 // A reading that makes no audio within this time is skipped, and its session stays unread.
 const TALK_READ_START_MS = 15000;
+// A socket with no `interaction.connected` within this time counts as dropped. A healthy answer takes under a second;
+// this leaves a slow phone network over ten times that, and each further failure waits longer before the next try.
+const TALK_CONNECT_MS = 10000;
 // The tool the model calls to propose a text to the chief.
 const TALK_SEND_TOOL = 'send_to_chief';
 // The close code the gateway sends when its pod moves. The page reconnects without a notice.
@@ -136,16 +139,22 @@ function createTalkController(deps) {
     if (failed.size !== before) showFailures();
   }
 
-  // One line of the talk log under its label, which the page shows and the next connection's context carries.
+  // One line of the talk log under its label, which the page shows and the next connection's context carries. Returns
+  // a function that replaces the line's words in both.
   function addLine(label, line) {
-    deps.ui.addLine(label, line);
-    lines.push(`${label}: ${line}`);
+    const rewrite = deps.ui.addLine(label, line);
+    const entry = {label, line};
+    lines.push(entry);
     if (lines.length > TALK_CONTEXT_LINES * 4) lines.splice(0, lines.length - TALK_CONTEXT_LINES * 4);
+    return (next) => {
+      entry.line = next;
+      rewrite(next);
+    };
   }
 
   // The context the next connection carries: the newest lines of the talk, and the notes the page has for the model.
   function contextText() {
-    const recent = lines.slice(-TALK_CONTEXT_LINES).join('\n');
+    const recent = lines.slice(-TALK_CONTEXT_LINES).map((entry) => `${entry.label}: ${entry.line}`).join('\n');
     const joined = [...notes, recent].filter(Boolean).join('\n');
     return joined.slice(-TALK_CONTEXT_CHARS);
   }
@@ -281,22 +290,49 @@ function createTalkController(deps) {
     notify('skipped', {}, null);
   }
 
-  function onUserText(record, utterance) {
-    addLine(text.log.you, utterance);
-    if (proposal && talkIsWord(utterance, table.yesWords)) {
-      const sent = proposal;
-      proposal = null;
-      confirm(sent);
-      return;
+  // One more piece of an utterance's words: the utterance has one line, which grows as they arrive.
+  function hearPiece(utterance, piece) {
+    utterance.text += piece;
+    const line = utterance.text.trim();
+    if (!line) return;
+    if (utterance.rewrite) utterance.rewrite(line);
+    else utterance.rewrite = addLine(utterance.source === 'user' ? text.log.you : text.log.page, line);
+  }
+
+  // The person's words are judged whole, once their utterance has ended. It answers only the proposal that was waiting
+  // when it started: one that arrived while the person spoke is neither confirmed nor ended.
+  function onUserUtterance(record, utterance) {
+    const said = utterance.text;
+    if (proposal && proposal === utterance.heard) {
+      if (talkIsWord(said, table.yesWords)) {
+        const sent = proposal;
+        proposal = null;
+        confirm(sent);
+        return;
+      }
+      // Any other words end the waiting proposal: it was for the text said back, not for what the person says now.
+      endProposal();
     }
-    // Any other words end the waiting proposal: it was for the text said back, not for what the person says now.
-    endProposal();
-    if (talkIsWord(utterance, table.skipWords)) {
+    if (talkIsWord(said, table.skipWords)) {
       skipReply(record);
       return;
     }
     // Other words end the exchange that cut a reply off, so a skip word said later skips nothing from that reply.
     lastCut = null;
+  }
+
+  // Whether the person has an utterance on this connection that has not ended yet.
+  function hearingUser(record) {
+    return [...record.utterances.values()].some((utterance) => utterance.source === 'user');
+  }
+
+  // A connection that failed: the notice with its sound, and the next try waits longer after each failure.
+  function failConnection(record) {
+    notify('connectionDropped', {unsent: unsentSentence(dropProposal())}, 'notice');
+    showState('offline', {reason: text.reason.unknown});
+    openAttempt += 1;
+    nextOpenAt = deps.now() + talkRetryDelay(openAttempt);
+    closeConnection(record);
   }
 
   function finishReading(record) {
@@ -310,7 +346,7 @@ function createTalkController(deps) {
 
   function onFrame(record, raw) {
     if (record !== conn) return;
-    const event = talkParseFrame(raw, record.sources);
+    const event = talkParseFrame(raw);
     if (!event) return;
     switch (event.type) {
       case 'connected':
@@ -339,24 +375,25 @@ function createTalkController(deps) {
       case 'interrupted':
         deps.playback.stop();
         return;
-      case 'turn':
-        record.muted = false;
+      case 'transcriptStart':
+        if (event.source === 'model') record.muted = false;
+        record.utterances.set(event.id, {source: event.source, text: '', rewrite: null, heard: proposal});
         return;
-      case 'transcript':
-        if (!event.text) return;
-        if (event.source === 'user') onUserText(record, event.text);
-        else addLine(text.log.page, event.text);
+      case 'transcriptDelta':
+        hearPiece(record.utterances.get(event.id), event.text);
         return;
+      case 'transcriptStop': {
+        const utterance = record.utterances.get(event.id);
+        record.utterances.delete(event.id);
+        if (utterance.source === 'user' && utterance.text.trim()) onUserUtterance(record, utterance);
+        return;
+      }
       case 'call':
         onCall(record, event);
         return;
       case 'error':
         reportError(new Error(`live session error: ${JSON.stringify(event.detail)}`));
-        notify('connectionDropped', {unsent: unsentSentence(dropProposal())}, 'notice');
-        showState('offline', {reason: text.reason.unknown});
-        openAttempt += 1;
-        nextOpenAt = deps.now() + talkRetryDelay(openAttempt);
-        closeConnection(record);
+        failConnection(record);
         return;
       case 'completed':
       case 'reconnect':
@@ -385,8 +422,8 @@ function createTalkController(deps) {
   // Opens one live session. A session with a token connects to the live service with the token in its URL; a session
   // without one connects to the server's relay, which holds the key. A reply makes the session read it first.
   async function openConnection(item) {
-    const record = {id: null, socket: null, ready: false, item, sources: new Map(), lastOutputAt: -Infinity,
-      heardOutput: false, readyAt: 0};
+    const record = {id: null, socket: null, ready: false, item, utterances: new Map(), lastOutputAt: -Infinity,
+      heardOutput: false, readyAt: 0, socketAt: 0};
     conn = record;
     let session;
     if (!item) restoreStored();
@@ -413,6 +450,7 @@ function createTalkController(deps) {
     const socket = deps.openSocket(target);
     socket.binaryType = 'arraybuffer';
     record.socket = socket;
+    record.socketAt = deps.now();
     socket.onopen = () => socket.send(talkConnectFrame(session.id));
     socket.onmessage = (event) => onFrame(record, event.data);
     socket.onclose = (event) => onClose(record, event.code);
@@ -462,10 +500,11 @@ function createTalkController(deps) {
     openFor(item);
   }
 
-  // Starts the next queued reply once the person has been quiet for TALK_USER_IDLE_MS and the page is not playing.
+  // Starts the next queued reply once the person has been quiet for TALK_USER_IDLE_MS, their utterance has ended and
+  // the page is not playing.
   function maybeStartReading(now) {
     const idle = now - lastSpeechAt > TALK_USER_IDLE_MS && !deps.playback.busy();
-    if (idle && !proposal && (!conn || (conn.ready && !conn.item)) && book.next() && now >= nextOpenAt) startReading();
+    if (idle && !proposal && (!conn || (conn.ready && !conn.item && !hearingUser(conn))) && book.next() && now >= nextOpenAt) startReading();
   }
 
   // Reads the open sessions and queues their new replies. Each session is read on its own: one that fails is named in
@@ -623,6 +662,7 @@ function createTalkController(deps) {
     tick() {
       if (mode !== 'listening') return;
       const now = deps.now();
+      if (conn && conn.socket && !conn.ready && now - conn.socketAt > TALK_CONNECT_MS) failConnection(conn);
       if (conn && conn.ready && !conn.item && now - Math.max(lastSpeechAt, conn.lastOutputAt, conn.readyAt) > TALK_QUIET_MS) {
         closeConnection(conn);
       }

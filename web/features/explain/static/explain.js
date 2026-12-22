@@ -198,7 +198,8 @@ async function loadExplainStatuses({sessionId, isCurrent}) {
     setActiveExplainStatuses(statuses);
     applyExplainStatusesToDom(document);
   } catch (err) {
-    console.error('Load explain statuses failed:', err);
+    // An abort means a session switch cancelled the read of the session it left.
+    if (err.name !== 'AbortError') console.error('Load explain statuses failed:', err);
   }
 }
 

@@ -226,6 +226,10 @@
         Load earlier events
       </button>
     </div>
+
+    <!-- A failed load states its outcome here, in the sticky block, so a press at any scroll position
+         shows it. -->
+    <div id="error-msg" class="hidden text-center px-4 py-2 border-b border-slate-800 text-red-400 text-sm"></div>
   </div>
 
   <!-- Event list -->
@@ -233,12 +237,11 @@
     <!-- populated by JS -->
   </div>
 
-  <!-- Loading / error states -->
+  <!-- Loading / empty states -->
   <div id="loading" class="flex items-center justify-center py-16 text-slate-400 text-sm gap-2">
     {{ icon('loading', 16, 'animate-spin') }}
     Loading events…
   </div>
-  <div id="error-msg" class="hidden text-center py-16 text-red-400 text-sm"></div>
   <div id="empty-msg" class="hidden text-center py-16 text-slate-400 text-sm">No events found.</div>
 
   {#- The icons this page's scripts name: the event rows' caret. Every other icon on the page is drawn
@@ -586,6 +589,8 @@
           throw new Error(`HTTP ${res.status}: ${res.statusText}`);
         }
         const earlier = parseEvents(await res.text());
+        // An earlier failure's line leaves before the anchor is read: it is part of the sticky block.
+        document.getElementById('error-msg').classList.add('hidden');
         // The anchor is read once the rows are about to be replaced, after the fetch. A scroll
         // made while the request was pending is part of the place a press keeps, not something
         // the compensation undoes.
@@ -603,7 +608,6 @@
             if (moved) window.scrollBy(0, moved);
           }
         }
-        document.getElementById('error-msg').classList.add('hidden');
       } catch (err) {
         const errEl = document.getElementById('error-msg');
         errEl.textContent = 'Failed to load earlier events: ' + err.message;

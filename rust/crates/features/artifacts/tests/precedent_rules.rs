@@ -48,42 +48,40 @@ fn assert_carries(text: &str, phrases: &[&str], place: &str) {
 }
 
 #[test]
-fn action_boundaries_settles_a_reversible_question_by_its_matching_rows_and_earlier_answers() {
+fn action_boundaries_decides_by_earlier_choices_and_asks_when_they_disagree() {
   let section = squeeze(&action_boundaries_section());
   assert_carries(
     &section,
     &[
-      "When a question is reversible",
-      "at least one matching row or earlier answer exists",
-      "every matching row and earlier answer points to one option",
-      "settle the question directly by that option",
+      "Decide by the user's earlier choices, then by the recommendation",
+      "earlier choices that disagree, that differ from the recommendation, or that chose to wait for the user",
     ],
     "Action Boundaries",
   );
 }
 
 #[test]
-fn action_boundaries_defines_a_row_and_an_earlier_answer_as_matching_a_question() {
+fn action_boundaries_defines_an_earlier_choice_as_a_matching_row_or_answer() {
   let section = squeeze(&action_boundaries_section());
   assert_carries(
     &section,
     &[
-      "An active row in the taste store matches a question when the row's situation contains the step that the question decides",
-      "An earlier answer matches a question when the user answered the same step on an earlier page of the line",
-      "in a resolved item marked `data-approver-answer` whose approver is the user",
+      "An earlier choice is an active taste row whose situation contains the step",
+      "the user's own answer to the step on an earlier page of the line",
+      "a resolved item marked `data-approver-answer` whose approver is the user",
     ],
     "Action Boundaries",
   );
 }
 
 #[test]
-fn action_boundaries_records_an_earlier_answer_and_keeps_a_parent_approved_user_question_open() {
+fn action_boundaries_records_an_earlier_answer_and_asks_on_a_parent_approved_page() {
   let section = squeeze(&action_boundaries_section());
   assert_carries(
     &section,
     &[
-      "When a page holds a question that an earlier answer settles, record it as the user's answer",
-      "When a parent node approves a page, an uncovered question that only the user makes stays open until the user answers it",
+      "as the user's answer when an earlier answer decided it",
+      "Ask the user, also for a page that a parent node approves, when the step:",
     ],
     "Action Boundaries",
   );
@@ -103,14 +101,13 @@ fn session_history_answers_a_question_about_past_work_from_the_precedents_before
 }
 
 #[test]
-fn a_should_not_be_a_question_row_falls_back_to_a_reversible_option_that_does_not_wait() {
+fn a_should_not_be_a_question_row_gives_the_step_to_the_agent() {
   let section = squeeze(&action_boundaries_section());
   assert_carries(
     &section,
     &[
-      "a pick entry whose answer starts with `This should not be a question`",
-      "its option waits for the user",
-      "choose a reversible option that does not wait for the user if one exists",
+      "A row whose answer starts with `This should not be a question` gives the step to you",
+      "choose a reversible option that proceeds at once",
     ],
     "Action Boundaries",
   );
@@ -122,25 +119,27 @@ fn the_settled_choice_names_its_t_id_in_the_reply_or_report() {
   assert_carries(
     &section,
     &[
-      "State the chosen option and each matching `T<id>` with its gloss (Naming) or the earlier answer",
-      "in one concise line in the reader's own everyday words",
-      "and not a fixed reply phrase",
+      "Tell the user what you chose and what it rests on",
+      "every matching `T<id>` with its gloss (Naming)",
+      "One line of everyday words, written for the case, is enough",
       "in the settled block (`details#settled`",
-      "otherwise in the session reply or report",
+      "elsewhere it goes in the reply or report",
     ],
     "Action Boundaries",
   );
 }
 
-/// The keep-with-user list holds three kinds, and each kind keeps its key words in the list.
+/// The ask-the-user list holds three kinds, and each kind keeps its key words in the list.
 #[test]
-fn the_keep_with_the_user_list_holds_its_three_kinds() {
+fn the_ask_the_user_list_holds_its_three_kinds() {
   let section = action_boundaries_section();
   let lines: Vec<&str> = section.lines().collect();
   let intro = lines
     .iter()
-    .position(|line| line.starts_with("When any of these holds, keep the question with the user:"))
-    .expect("the keep-with-the-user list has its introducing line");
+    .position(|line| {
+      line.starts_with("Ask the user, also for a page that a parent node approves, when the step:")
+    })
+    .expect("the ask-the-user list has its introducing line");
   let mut items: Vec<String> = Vec::new();
   let body_lines = lines[intro + 1..].iter().take_while(|line| !line.trim().is_empty());
   for line in body_lines {
@@ -154,21 +153,22 @@ fn the_keep_with_the_user_list_holds_its_three_kinds() {
   assert_eq!(items.len(), 3, "the list keeps three kinds, found: {items:#?}");
   let kinds: [&[&str]; 3] = [
     &[
-      "high-consequence step above",
-      "resident memory assigns to the user",
-      "explicit approval that a rule requires",
+      "is high-consequence",
+      "assigned to the user by resident memory",
+      "needs the user's approval under a rule",
     ],
-    &["only the user has", "the review of a delivered product", "Waiting on you"],
+    &["an action or a fact that only the user has", "the review of a delivered product"],
     &[
-      "matching active rows or earlier answers disagree",
-      "the recommended option departs from a matching row or earlier answer",
-      "no reversible non-waiting option exists for a `This should not be a question` entry",
-      "a matching row outside such an entry chose to wait for the user",
+      "earlier choices that disagree",
+      "differ from the recommendation",
+      "chose to wait for the user",
+      "gives the step to you aside",
+      "offers only options that wait for the user",
     ],
   ];
   let items_with_kinds = items.iter().zip(kinds);
   for (item, phrases) in items_with_kinds {
-    assert_carries(item, phrases, "the keep-with-the-user list");
+    assert_carries(item, phrases, "the ask-the-user list");
   }
 }
 
@@ -248,7 +248,11 @@ fn the_three_shorthand_kinds_are_defined_once_in_naming() {
 fn the_pointers_do_not_restate_the_contract() {
   for file in ["skills/plan-approval/SKILL.md", "prompts/web_reply.md"] {
     let text = squeeze(&repo_file(file));
-    for phrase in ["clearly matches its situation", "settle the question directly by that option"] {
+    for phrase in [
+      "clearly matches its situation",
+      "by the user's earlier choices",
+      "choose a reversible option that proceeds at once",
+    ] {
       assert!(
         !text.contains(phrase),
         "{file} restates the contract: `{phrase}` belongs only in prompts/master.md"

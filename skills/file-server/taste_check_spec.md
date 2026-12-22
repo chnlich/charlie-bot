@@ -13,7 +13,7 @@ An active row matches an item when the row's situation contains the step that th
 An active row bears on an item when the row decided another part of the same mechanism at the same point of the flow, as its situation, options and reason show together, in words of its own.
 An earlier answer matches an item when it answers the same step.
 An item takes the first of these categories that fits:
-- `stays-with-user`: the item meets a condition of Action Boundaries in `prompts/master.md` that keeps a question with the user;
+- `stays-with-user`: Action Boundaries in `prompts/master.md` asks the user about the step the item decides;
   or its matching rows and earlier answers point to different options;
   or the option that `{page}` recommends or settles departs from a matching row, a bearing row or an earlier answer.
 - `settled-by-taste`: at least one matching row or earlier answer exists, and all of them point to one option; a bearing row never settles an item.
@@ -21,7 +21,7 @@ An item takes the first of these categories that fits:
 - `uncovered`: no row or earlier answer matches the item.
 Each verdict follows the item's kind:
 - open decision: `mismatch` for `settled-by-taste` and `omitted-taste`; for `stays-with-user`, `confirmed` when `{page}` cites every matching active `T<id>` and every bearing active `T<id>` that the recommended or settled option departs from, else `mismatch`, or `mismatch-approval` when the mismatch invalidates a term of the plan's approval object, which the plan-approval skill defines as the sole authority;
-  for `uncovered`, `confirmed` when Action Boundaries in `prompts/master.md` keep the decision with the user, and `mismatch` when they let its step proceed directly: the page settles that decision on its recommendation.
+  for `uncovered`, `confirmed` when Action Boundaries in `prompts/master.md` ask the user about its step, and `mismatch` when they leave it to the agent: the page settles that decision on its recommendation.
 - settled line: `confirmed` for `settled-by-taste`; `mismatch` for every other category.
 ### Allowed Verdicts
 A verdict word that this table does not give for an item's kind and category is refused. `unverifiable` is in no row.

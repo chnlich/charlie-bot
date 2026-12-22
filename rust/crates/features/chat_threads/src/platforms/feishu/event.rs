@@ -1,6 +1,7 @@
 //! The `im.message.receive_v1` event: its parsing, and the verdict on each event. A person's `@` of the bot in a group is a
 //! summon, unless a listened place takes it. Every other group message, from a person or from an app, is a listened
-//! message: a listened place takes it, and nothing else does. Those drops are other event types and one-to-one chats.
+//! message: a listened place takes it, and nothing else does. A person's message in a one-to-one chat is a direct
+//! message, which `listener_intake` takes from the operator alone.
 //! Whether a summon's sender may summon is decided after this module, against `feishu.allowed_users`
 //! (`listener_intake`).
 
@@ -52,6 +53,8 @@ pub enum Inbound {
   Summon(Message),
   /// A group message that is not a summon: the listened place it reaches takes it, or nothing does.
   Listened(Message),
+  /// A person's message in a one-to-one chat with the bot.
+  Direct(Message),
   /// The event is not for the thread entrypoint.
   Drop(Drop),
 }
@@ -63,7 +66,7 @@ pub enum Drop {
   OtherEvent,
   /// The sender is neither a person nor an app.
   UnknownSender,
-  /// The message comes from a one-to-one chat.
+  /// The message comes from a chat of another kind, or from an app in a one-to-one chat.
   NotGroup,
 }
 
@@ -81,9 +84,11 @@ pub fn classify(event: &Value, bot_open_id: &str) -> anyhow::Result<Inbound> {
   };
   let sender_id = sender_id_of(sender, bot)?;
   let raw = body.get("message").context("the event has no message")?;
-  if text_at(raw, &["chat_type"])? != "group" {
-    return Ok(Inbound::Drop(Drop::NotGroup));
-  }
+  let direct = match text_at(raw, &["chat_type"])? {
+    "group" => false,
+    "p2p" if !bot => true,
+    _ => return Ok(Inbound::Drop(Drop::NotGroup)),
+  };
   let mentions = mentions_of(raw)?;
   let mentioned = mentions.iter().any(|mention| mention.open_id == bot_open_id);
   let message_type = text_at(raw, &[MESSAGE_TYPE])?;
@@ -102,6 +107,9 @@ pub fn classify(event: &Value, bot_open_id: &str) -> anyhow::Result<Inbound> {
     mentions,
     text,
   };
+  if direct {
+    return Ok(Inbound::Direct(message));
+  }
   if mentioned && !bot {
     return Ok(Inbound::Summon(message));
   }
@@ -308,8 +316,10 @@ mod tests {
   }
 
   #[test]
-  fn a_one_to_one_message_is_dropped_even_from_a_human() {
+  fn a_one_to_one_message_from_a_person_is_direct_and_from_an_app_is_dropped() {
     let inbound = classify(&event("user", HUMAN, "p2p", json!({})), BOT).unwrap();
+    assert!(matches!(inbound, Inbound::Direct(_)), "got {inbound:?}");
+    let inbound = classify(&event("app", BOT, "p2p", json!({})), BOT).unwrap();
     assert_eq!(inbound, Inbound::Drop(Drop::NotGroup));
   }
 

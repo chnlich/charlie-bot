@@ -26,6 +26,7 @@ clap.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 http.workspace = true
+indexmap.workspace = true
 percent-encoding.workspace = true
 prost.workspace = true
 regex.workspace = true

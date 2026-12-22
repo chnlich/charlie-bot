@@ -117,6 +117,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 serde_path_to_error = "0.1"
 serde_yaml = "0.9"
+indexmap = { version = "2", features = ["serde"] }
 shlex = "2"
 sha1 = "0.10"
 # The asm backends: SHA-256 intrinsics on aarch64 behind a runtime check with the soft path as fallback, and sha2-asm

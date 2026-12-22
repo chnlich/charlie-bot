@@ -90,7 +90,7 @@ async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response 
     &features,
     request,
     "feishu reply",
-    move |session_id, text, thread, request_id, run_started_at| async move {
+    move |session_id, text, thread, request_id, run_started_at, agent_session| async move {
       bot
         .post_reply_with_caller_context(
           &session_id,
@@ -98,6 +98,7 @@ async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response 
           thread.as_deref(),
           request_id.as_deref(),
           run_started_at.as_deref(),
+          agent_session.as_deref(),
         )
         .await
     },

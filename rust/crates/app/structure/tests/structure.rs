@@ -2012,6 +2012,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "ended_at",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::ENDED_AT_FIELD`, a field of a run record.",
+  },
+  OwnerRow {
     name: "sensitive",
     owner: "infra/core",
     hint: "Use `charliebot_core::auto_reply_row::RowReason::Sensitive`, a reason an `auto_reply_skipped` row stores.",

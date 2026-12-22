@@ -272,6 +272,30 @@ test('a yield whose retake outlasts the lock-wait budget throws with the holder'
   assert.equal(await waiter.closed, 0);
 });
 
+test(
+  'a budget that runs out beside an unreadable holder throws LockWaitTimeout with the reason',
+  { timeout: 30000 },
+  async () => {
+    // The holder scan finds no descriptor, as under a signal scope that the holder is outside of.
+    const hidden = fs.mkdtempSync(path.join(home, 'hidden-bin-'));
+    fs.writeFileSync(path.join(hidden, 'grep'), '#!/usr/bin/env bash\nexit 2\n', { mode: 0o755 });
+    const gate = await openGate(60000, { lockWaitSeconds: 1 });
+    await gate.take();
+    const waiter = queueWaiter(300, 'sleep 3', []);
+    await waitUntil(async () => (await gate.waiters()).length === 1);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${hidden}:${savedPath}`;
+    try {
+      const error = await gate.yieldIfWaited().catch((caught) => caught);
+      assert.ok(error instanceof LockWaitTimeout, `the yield throws a LockWaitTimeout, got ${error}`);
+      assert.match(error.message, /holder unreadable: bench lock: \/proc\/locks lists pid \d+ as the holder/);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    assert.equal(await waiter.closed, 0);
+  },
+);
+
 test('a step past its cap is stopped and runs once more; a second pass past the cap ends it as capped', async () => {
   const gate = await openGate(200);
   await gate.take();

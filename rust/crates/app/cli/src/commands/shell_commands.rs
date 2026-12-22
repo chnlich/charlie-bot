@@ -38,7 +38,11 @@ pub enum Invocation {
 /// text of a shell's `-c` argument or of `eval`. A wrapper argument that names one of `classified` is the command the
 /// wrapper runs, so the position is that command's, and the wrapper itself is not a position. The text's first line is
 /// line 1.
-pub fn invocations(text: &str, bodies: Bodies, classified: &[&str]) -> Result<Vec<Invocation>, String> {
+pub fn invocations(
+  text: &str,
+  bodies: Bodies,
+  classified: &[&str],
+) -> Result<Vec<Invocation>, String> {
   invocations_from(text, 1, bodies, classified)
 }
 
@@ -127,7 +131,10 @@ fn is_dynamic(text: &str) -> bool {
 /// killer, or a shell or `eval`, whose text is read as commands.
 fn is_classified(text: &str, classified: &[&str]) -> bool {
   let name = base_name(text);
-  killer_named(name).is_some() || classified.contains(&name) || name == "eval" || SHELLS.contains(&name)
+  killer_named(name).is_some()
+    || classified.contains(&name)
+    || name == "eval"
+    || SHELLS.contains(&name)
 }
 
 fn is_c_flag(text: &str) -> bool {

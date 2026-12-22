@@ -14,8 +14,7 @@ const TEST_PATH: &str = "/usr/bin:/bin";
 const AUTHOR_NAME: &str = "Memory Proposal Test";
 const AUTHOR_EMAIL: &str = "memory-proposal@example.test";
 const FIXED_DATE: &str = "2026-10-27T12:34:56+00:00";
-const MEMORY_TOPICS: &str =
-  "profile resident\ncommunication resident\nworkflow resident\nrulings resident\nhost resident\ncharliebot\n";
+const MEMORY_TOPICS: &str = "profile resident\ncommunication resident\nworkflow resident\nrulings resident\nhost resident\ncharliebot\n";
 
 struct Sandbox {
   _temp: TempDir,
@@ -120,7 +119,14 @@ impl Sandbox {
 
   fn git(&self, cwd: &Path, args: &[&str]) -> String {
     let output = self.git_output(cwd, args);
-    assert_eq!(output.code, 0, "git {} failed in {}: {}", args.join(" "), cwd.display(), output.stderr);
+    assert_eq!(
+      output.code,
+      0,
+      "git {} failed in {}: {}",
+      args.join(" "),
+      cwd.display(),
+      output.stderr
+    );
     output.stdout.trim().to_string()
   }
 
@@ -165,7 +171,9 @@ impl Sandbox {
       })
       .collect::<Vec<_>>()
       .join(" ");
-    format!("---\nscope: user\ntopic: profile\ntitle: {title}\naudience: master, worker\n---\n{body}")
+    format!(
+      "---\nscope: user\ntopic: profile\ntitle: {title}\naudience: master, worker\n---\n{body}"
+    )
   }
 
   fn proposal_commit(&self, store: &Path, relative: &Path, text: &str, message: &str) -> String {
@@ -247,11 +255,17 @@ fn fields(output: &str) -> Vec<(String, String)> {
 }
 
 fn field<'a>(fields: &'a [(String, String)], key: &str) -> &'a str {
-  fields.iter().find(|(name, _)| name == key).expect("the result has the requested field").1.as_str()
+  fields
+    .iter()
+    .find(|(name, _)| name == key)
+    .expect("the result has the requested field")
+    .1
+    .as_str()
 }
 
 fn write_file(path: &Path, text: &str) {
-  fs::create_dir_all(path.parent().expect("the file has a parent")).expect("the file's directory is created");
+  fs::create_dir_all(path.parent().expect("the file has a parent"))
+    .expect("the file's directory is created");
   fs::write(path, text).expect("the file is written");
 }
 
@@ -383,7 +397,10 @@ fn test_open_conflicting_base_keeps_branch_at_old_sha() {
   assert_eq!(result.code, 1);
   assert!(result.stderr.contains("conflicted"));
   assert_eq!(sandbox.git(&store, &["rev-parse", "proposal"]), pr_head);
-  assert_eq!(sandbox.git_output(&worktree, &["rev-parse", "-q", "--verify", "REBASE_HEAD"]).stdout.trim(), "");
+  assert_eq!(
+    sandbox.git_output(&worktree, &["rev-parse", "-q", "--verify", "REBASE_HEAD"]).stdout.trim(),
+    ""
+  );
   assert_eq!(sandbox.git(&worktree, &["status", "--porcelain"]), "");
 }
 
@@ -398,7 +415,13 @@ fn test_open_refuses_uncommitted_live_change_and_touches_nothing() {
   assert_eq!(result.code, 1);
   assert!(result.stderr.contains("uncommitted"));
   assert!(!Sandbox::proposal_worktree(&store).exists());
-  assert_eq!(sandbox.git_output(&store, &["rev-parse", "--verify", "-q", "refs/heads/proposal"]).stdout.trim(), "");
+  assert_eq!(
+    sandbox
+      .git_output(&store, &["rev-parse", "--verify", "-q", "refs/heads/proposal"])
+      .stdout
+      .trim(),
+    ""
+  );
 }
 
 #[test]
@@ -430,8 +453,17 @@ fn test_open_foreign_worktree_refuses_and_creates_no_branch() {
   let result = sandbox.run_cli(&["proposal", "open"]);
   assert_eq!(result.code, 1);
   assert!(result.stderr.contains("is a worktree on 'main', not 'proposal'"));
-  assert_eq!(sandbox.git_output(&store, &["rev-parse", "--verify", "-q", "refs/heads/proposal"]).stdout.trim(), "");
-  assert_eq!(fs::read_to_string(worktree.join("foreign.txt")).expect("the foreign file is readable"), "mine\n");
+  assert_eq!(
+    sandbox
+      .git_output(&store, &["rev-parse", "--verify", "-q", "refs/heads/proposal"])
+      .stdout
+      .trim(),
+    ""
+  );
+  assert_eq!(
+    fs::read_to_string(worktree.join("foreign.txt")).expect("the foreign file is readable"),
+    "mine\n"
+  );
 }
 
 #[test]
@@ -454,7 +486,10 @@ fn test_land_middle_commit_moves_live_head_and_keeps_the_rest() {
   let old_short = sandbox.git(&store, &["rev-parse", "--short", &old_base]);
   let middle_short = sandbox.git(&store, &["rev-parse", "--short", &middle]);
   assert_eq!(field(&fields, "landed"), format!("{old_short}..{middle_short}"));
-  assert_eq!(field(&fields, "diff_path"), format!("/diff?repo={}&base={old_base}&head={middle}", store.display()));
+  assert_eq!(
+    field(&fields, "diff_path"),
+    format!("/diff?repo={}&base={old_base}&head={middle}", store.display())
+  );
   assert_eq!(sandbox.git(&store, &["rev-parse", "HEAD"]), middle);
   assert_eq!(sandbox.git(&store, &["symbolic-ref", "--short", "HEAD"]), "main");
   assert_eq!(sandbox.git(&store, &["rev-list", "--count", &format!("{middle}..proposal")]), "1");
@@ -540,7 +575,10 @@ fn test_status_prints_every_field() {
     sandbox.git(&store, &["show", "--no-patch", "--date=short", "--format=%cd", &head])
   );
   assert_eq!(field(&fields, "dirty"), "no");
-  assert_eq!(field(&fields, "diff_path"), format!("/diff?repo={}&base=main&head={head}", store.display()));
+  assert_eq!(
+    field(&fields, "diff_path"),
+    format!("/diff?repo={}&base=main&head={head}", store.display())
+  );
 }
 
 #[test]
@@ -554,11 +592,17 @@ fn test_status_and_land_build_diff_path_through_one_function() {
   let status = sandbox.run_cli(&["proposal", "status"]);
   assert_eq!(status.code, 0, "{}", status.stderr);
   let status_fields = fields(&status.stdout);
-  assert_eq!(field(&status_fields, "diff_path"), format!("/diff?repo={}&base=main&head={last}", store.display()));
+  assert_eq!(
+    field(&status_fields, "diff_path"),
+    format!("/diff?repo={}&base=main&head={last}", store.display())
+  );
   let land = sandbox.run_cli(&["proposal", "land", middle.as_str()]);
   assert_eq!(land.code, 0, "{}", land.stderr);
   let land_fields = fields(&land.stdout);
-  assert_eq!(field(&land_fields, "diff_path"), format!("/diff?repo={}&base={old_base}&head={middle}", store.display()));
+  assert_eq!(
+    field(&land_fields, "diff_path"),
+    format!("/diff?repo={}&base={old_base}&head={middle}", store.display())
+  );
 }
 
 #[test]
@@ -589,7 +633,8 @@ fn test_status_dirty_dash_when_worktree_absent() {
     "add",
   );
   let worktree = Sandbox::proposal_worktree(&store);
-  sandbox.git(&store, &["worktree", "remove", worktree.to_str().expect("the worktree path is UTF-8")]);
+  sandbox
+    .git(&store, &["worktree", "remove", worktree.to_str().expect("the worktree path is UTF-8")]);
   let result = sandbox.run_cli(&["proposal", "status"]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   let fields = fields(&result.stdout);
@@ -638,7 +683,8 @@ fn test_commit_gate_refuses_direct_and_proposal_commits_that_name_a_backend() {
   let relative = "entries/profile/model-note.md";
   let text = Sandbox::entry_text("model-note", "runs on glm-5.3-flash\n");
   sandbox.run_cli(&["proposal", "open"]);
-  let hook = fs::read_to_string(store.join(".git/hooks/pre-commit")).expect("ensure_store installs the commit gate");
+  let hook = fs::read_to_string(store.join(".git/hooks/pre-commit"))
+    .expect("ensure_store installs the commit gate");
   assert!(hook.contains("backend check --staged"), "{hook}");
 
   write_file(&store.join(relative), &text);
@@ -661,8 +707,12 @@ fn test_commit_accepts_new_entry_file() {
   let store = sandbox.build_store();
   sandbox.run_cli(&["proposal", "open"]);
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join("entries/profile/new-entry.md"), &Sandbox::entry_text("new-entry", "body\n"));
-  let result = sandbox.commit("entries/profile/new-entry.md", "admit profile/new-entry (New Entry)", &[]);
+  write_file(
+    &worktree.join("entries/profile/new-entry.md"),
+    &Sandbox::entry_text("new-entry", "body\n"),
+  );
+  let result =
+    sandbox.commit("entries/profile/new-entry.md", "admit profile/new-entry (New Entry)", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   let fields = fields(&result.stdout);
   assert_eq!(field(&fields, "committed"), sandbox.git(&store, &["rev-parse", "proposal"]));
@@ -685,7 +735,11 @@ fn test_commit_accepts_existing_pr_entry_with_lines_appended() {
   write_file(&worktree.join(relative), &format!("{text}second line\n"));
   let result = sandbox.commit(relative, "second", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
-  assert!(fs::read_to_string(worktree.join(relative)).expect("the entry is readable").contains("second line"));
+  assert!(
+    fs::read_to_string(worktree.join(relative))
+      .expect("the entry is readable")
+      .contains("second line")
+  );
 }
 
 #[test]
@@ -699,8 +753,10 @@ fn test_commit_resolves_a_relative_message_file_against_the_caller_cwd() {
   write_file(&worktree.join(relative), &Sandbox::entry_text("relative-message", "body\n"));
   let caller = sandbox.root.join("caller");
   fs::create_dir_all(&caller).expect("the caller directory is created");
-  fs::write(caller.join("message.txt"), "admit via a relative message file\n").expect("the message file is written");
-  let result = sandbox.run_cli_from(&caller, &["proposal", "commit", relative, "--message-file", "message.txt"]);
+  fs::write(caller.join("message.txt"), "admit via a relative message file\n")
+    .expect("the message file is written");
+  let result = sandbox
+    .run_cli_from(&caller, &["proposal", "commit", relative, "--message-file", "message.txt"]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert_eq!(sandbox.head_message(&worktree).trim(), "admit via a relative message file");
 }
@@ -764,7 +820,12 @@ fn test_commit_refuses_deleted_pr_created_entry() {
   let store = sandbox.build_store();
   sandbox.run_cli(&["proposal", "open"]);
   let relative = "entries/profile/doomed.md";
-  sandbox.proposal_commit(&store, Path::new(relative), &Sandbox::entry_text("doomed", "keep me\n"), "first");
+  sandbox.proposal_commit(
+    &store,
+    Path::new(relative),
+    &Sandbox::entry_text("doomed", "keep me\n"),
+    "first",
+  );
   let worktree = Sandbox::proposal_worktree(&store);
   fs::remove_file(worktree.join(relative)).expect("the entry is removed from the worktree");
   let result = sandbox.commit(relative, "delete", &[]);
@@ -782,11 +843,18 @@ fn test_commit_refuses_a_new_sentence_over_25_words() {
   let relative = "entries/profile/long-sentence.md";
   let sentence = long_sentence();
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &Sandbox::entry_text("long-sentence", &format!("- {sentence}\n")));
+  write_file(
+    &worktree.join(relative),
+    &Sandbox::entry_text("long-sentence", &format!("- {sentence}\n")),
+  );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 1);
   assert!(result.stderr.contains("prose check failed:"), "{}", result.stderr);
-  assert!(result.stderr.contains(&format!("sentence over 25 words (30): {sentence}")), "{}", result.stderr);
+  assert!(
+    result.stderr.contains(&format!("sentence over 25 words (30): {sentence}")),
+    "{}",
+    result.stderr
+  );
   assert_eq!(sandbox.pr_commit_count(&store), 0);
 }
 
@@ -796,7 +864,8 @@ fn test_commit_ignores_an_unchanged_long_sentence_in_an_old_entry() {
   let sandbox = Sandbox::new();
   let store = sandbox.build_store();
   let relative = "entries/profile/legacy-long.md";
-  let (first, second) = long_sentence().split_once(" shows ").expect("the long sentence has a shows");
+  let (first, second) =
+    long_sentence().split_once(" shows ").expect("the long sentence has a shows");
   let base_text = Sandbox::entry_text("legacy-long", &format!("- {first}\n  shows {second}\n"));
   sandbox.live_commit(&store, Path::new(relative), &base_text, "base holds the long sentence");
   sandbox.run_cli(&["proposal", "open"]);
@@ -804,7 +873,11 @@ fn test_commit_ignores_an_unchanged_long_sentence_in_an_old_entry() {
   write_file(&worktree.join(relative), &format!("{base_text}- Short added line.\n"));
   let result = sandbox.commit(relative, "append", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
-  assert!(fs::read_to_string(worktree.join(relative)).expect("the entry is readable").contains("Short added line"));
+  assert!(
+    fs::read_to_string(worktree.join(relative))
+      .expect("the entry is readable")
+      .contains("Short added line")
+  );
 }
 
 #[test]
@@ -819,7 +892,11 @@ fn test_commit_refuses_a_new_sentence_with_a_semicolon() {
   write_file(&worktree.join(relative), &Sandbox::entry_text("semicolon", &format!("- {bullet}\n")));
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 1);
-  assert!(result.stderr.contains(&format!("semicolon joins clauses: {bullet}")), "{}", result.stderr);
+  assert!(
+    result.stderr.contains(&format!("semicolon joins clauses: {bullet}")),
+    "{}",
+    result.stderr
+  );
   assert_eq!(sandbox.pr_commit_count(&store), 0);
 }
 
@@ -831,7 +908,10 @@ fn test_commit_allows_a_semicolon_inside_backticks() {
   sandbox.run_cli(&["proposal", "open"]);
   let relative = "entries/profile/backtick-semicolon.md";
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &Sandbox::entry_text("backtick-semicolon", "- Run `a; b` twice.\n"));
+  write_file(
+    &worktree.join(relative),
+    &Sandbox::entry_text("backtick-semicolon", "- Run `a; b` twice.\n"),
+  );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert!(!result.stderr.contains("prose check"), "{}", result.stderr);
@@ -852,7 +932,11 @@ fn test_commit_refuses_a_long_sentence_in_the_lead() {
   );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 1);
-  assert!(result.stderr.contains(&format!("sentence over 25 words (30): {sentence}")), "{}", result.stderr);
+  assert!(
+    result.stderr.contains(&format!("sentence over 25 words (30): {sentence}")),
+    "{}",
+    result.stderr
+  );
   assert_eq!(sandbox.pr_commit_count(&store), 0);
 }
 
@@ -883,12 +967,20 @@ fn test_commit_refuses_a_long_sentence_in_an_entry_without_bullets() {
   sandbox.run_cli(&["proposal", "open"]);
   let relative = "entries/profile/no-bullets.md";
   let sentence = long_sentence();
-  let (first, second) = sentence.split_once(" so the diff ").expect("the long sentence has the split point");
+  let (first, second) =
+    sentence.split_once(" so the diff ").expect("the long sentence has the split point");
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &Sandbox::entry_text("no-bullets", &format!("{first}\nso the diff {second}\n")));
+  write_file(
+    &worktree.join(relative),
+    &Sandbox::entry_text("no-bullets", &format!("{first}\nso the diff {second}\n")),
+  );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 1);
-  assert!(result.stderr.contains(&format!("sentence over 25 words (30): {sentence}")), "{}", result.stderr);
+  assert!(
+    result.stderr.contains(&format!("sentence over 25 words (30): {sentence}")),
+    "{}",
+    result.stderr
+  );
   assert_eq!(sandbox.pr_commit_count(&store), 0);
 }
 
@@ -898,15 +990,23 @@ fn test_commit_ignores_an_unchanged_long_sentence_in_an_old_lead() {
   let sandbox = Sandbox::new();
   let store = sandbox.build_store();
   let relative = "entries/profile/legacy-lead.md";
-  let (first, second) = long_sentence().split_once(" shows ").expect("the long sentence has a shows");
-  let base_text = Sandbox::entry_text("legacy-lead", &format!("{first}\nshows {second}\n- Legacy bullet stands.\n"));
+  let (first, second) =
+    long_sentence().split_once(" shows ").expect("the long sentence has a shows");
+  let base_text = Sandbox::entry_text(
+    "legacy-lead",
+    &format!("{first}\nshows {second}\n- Legacy bullet stands.\n"),
+  );
   sandbox.live_commit(&store, Path::new(relative), &base_text, "base lead holds the long sentence");
   sandbox.run_cli(&["proposal", "open"]);
   let worktree = Sandbox::proposal_worktree(&store);
   write_file(&worktree.join(relative), &format!("{base_text}- Short added line.\n"));
   let result = sandbox.commit(relative, "append", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
-  assert!(fs::read_to_string(worktree.join(relative)).expect("the entry is readable").contains("Short added line"));
+  assert!(
+    fs::read_to_string(worktree.join(relative))
+      .expect("the entry is readable")
+      .contains("Short added line")
+  );
 }
 
 #[test]
@@ -939,12 +1039,18 @@ fn test_commit_reports_a_grown_body() {
   sandbox.live_commit(&store, Path::new(relative), &base_text, "base body of 11 lines");
   sandbox.run_cli(&["proposal", "open"]);
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &format!("{base_text}- New line one stands.\n- New line two stands.\n"));
+  write_file(
+    &worktree.join(relative),
+    &format!("{base_text}- New line one stands.\n- New line two stands.\n"),
+  );
   let result = sandbox.commit(relative, "grow", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert!(!result.stderr.contains("prose check failed:"), "{}", result.stderr);
   assert_eq!(field(&fields(&result.stdout), "body_lines"), "13");
-  assert_eq!(field(&fields(&result.stdout), "committed"), sandbox.git(&store, &["rev-parse", "proposal"]));
+  assert_eq!(
+    field(&fields(&result.stdout), "committed"),
+    sandbox.git(&store, &["rev-parse", "proposal"])
+  );
   assert_eq!(sandbox.pr_commit_count(&store), 1);
 }
 
@@ -956,18 +1062,28 @@ fn test_commit_and_lint_report_a_new_long_body() {
   sandbox.run_cli(&["proposal", "open"]);
   let relative = "entries/profile/long-body.md";
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &Sandbox::entry_text("long-body", &format!("\n{}\n", body_lines(20))));
+  write_file(
+    &worktree.join(relative),
+    &Sandbox::entry_text("long-body", &format!("\n{}\n", body_lines(20))),
+  );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert!(!result.stderr.contains("prose check failed:"), "{}", result.stderr);
   assert_eq!(field(&fields(&result.stdout), "body_lines"), "20");
-  assert_eq!(field(&fields(&result.stdout), "committed"), sandbox.git(&store, &["rev-parse", "proposal"]));
+  assert_eq!(
+    field(&fields(&result.stdout), "committed"),
+    sandbox.git(&store, &["rev-parse", "proposal"])
+  );
   assert_eq!(sandbox.pr_commit_count(&store), 1);
 
   let result = sandbox.run_cli(&["lint", "--dir", worktree.to_str().unwrap()]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert_eq!(result.stdout, "clean\n");
-  assert!(result.stderr.contains("body_lines: 2 entries, max 20 (entries/profile/long-body.md)"), "{}", result.stderr);
+  assert!(
+    result.stderr.contains("body_lines: 2 entries, max 20 (entries/profile/long-body.md)"),
+    "{}",
+    result.stderr
+  );
 
   let head = sandbox.git(&store, &["rev-parse", "proposal"]);
   let result = sandbox.run_cli(&["proposal", "land", &head]);
@@ -1014,7 +1130,10 @@ fn test_commit_reports_a_rewritten_long_body() {
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert!(!result.stderr.contains("prose check failed:"), "{}", result.stderr);
   assert_eq!(field(&fields(&result.stdout), "body_lines"), "15");
-  assert_eq!(field(&fields(&result.stdout), "committed"), sandbox.git(&store, &["rev-parse", "proposal"]));
+  assert_eq!(
+    field(&fields(&result.stdout), "committed"),
+    sandbox.git(&store, &["rev-parse", "proposal"])
+  );
   assert_eq!(sandbox.pr_commit_count(&store), 1);
 }
 
@@ -1032,7 +1151,9 @@ fn test_commit_refuses_a_body_line_over_120_columns() {
   assert_eq!(result.code, 1);
   assert!(result.stderr.contains("prose check failed:"), "{}", result.stderr);
   assert!(
-    result.stderr.contains(&format!("body line over 120 columns (121): {}", first_chars(&line, 60))),
+    result
+      .stderr
+      .contains(&format!("body line over 120 columns (121): {}", first_chars(&line, 60))),
     "{}",
     result.stderr
   );
@@ -1047,7 +1168,10 @@ fn test_commit_allows_a_body_line_of_exactly_120_columns() {
   sandbox.run_cli(&["proposal", "open"]);
   let relative = "entries/profile/at-the-limit.md";
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &Sandbox::entry_text("at-the-limit", &format!("- {}\n", "b".repeat(118))));
+  write_file(
+    &worktree.join(relative),
+    &Sandbox::entry_text("at-the-limit", &format!("- {}\n", "b".repeat(118))),
+  );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert!(!result.stderr.contains("prose check"), "{}", result.stderr);
@@ -1067,7 +1191,9 @@ fn test_commit_counts_a_cjk_character_as_two_columns() {
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 1);
   assert!(
-    result.stderr.contains(&format!("body line over 120 columns (122): {}", first_chars(&line, 60))),
+    result
+      .stderr
+      .contains(&format!("body line over 120 columns (122): {}", first_chars(&line, 60))),
     "{}",
     result.stderr
   );
@@ -1089,7 +1215,9 @@ fn test_commit_refuses_a_base_verbatim_line_over_120_columns() {
   let result = sandbox.commit(relative, "append", &[]);
   assert_eq!(result.code, 1);
   assert!(
-    result.stderr.contains(&format!("body line over 120 columns (121): {}", first_chars(&line, 60))),
+    result
+      .stderr
+      .contains(&format!("body line over 120 columns (121): {}", first_chars(&line, 60))),
     "{}",
     result.stderr
   );
@@ -1107,7 +1235,10 @@ fn test_commit_allows_a_wide_line_folded_into_continuation_lines() {
   let first = format!("- {}", words[..12].join(" "));
   let second = format!("  {}", words[12..].join(" "));
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &Sandbox::entry_text("folded-line", &format!("{first}\n{second}\n")));
+  write_file(
+    &worktree.join(relative),
+    &Sandbox::entry_text("folded-line", &format!("{first}\n{second}\n")),
+  );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert!(!result.stderr.contains("prose check"), "{}", result.stderr);
@@ -1147,7 +1278,10 @@ fn test_commit_reports_a_deletion_that_also_adds_a_line() {
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert!(!result.stderr.contains("prose check failed:"), "{}", result.stderr);
   assert_eq!(field(&fields(&result.stdout), "body_lines"), "50");
-  assert_eq!(field(&fields(&result.stdout), "committed"), sandbox.git(&store, &["rev-parse", "proposal"]));
+  assert_eq!(
+    field(&fields(&result.stdout), "committed"),
+    sandbox.git(&store, &["rev-parse", "proposal"])
+  );
   assert_eq!(sandbox.pr_commit_count(&store), 1);
 }
 
@@ -1197,7 +1331,8 @@ fn test_commit_refuses_a_prose_violation_even_with_replace_pr_lines() {
   let text = Sandbox::entry_text("flagged", "alpha bravo\n");
   sandbox.proposal_commit(&store, Path::new(relative), &text, "first");
   let worktree = Sandbox::proposal_worktree(&store);
-  let rewritten = Sandbox::entry_text("flagged", &format!("alpha CHARLIE\n- {}\n", long_sentence()));
+  let rewritten =
+    Sandbox::entry_text("flagged", &format!("alpha CHARLIE\n- {}\n", long_sentence()));
   write_file(&worktree.join(relative), &rewritten);
   let result = sandbox.commit(relative, "replace", &["--replace-pr-lines"]);
   assert_eq!(result.code, 1);
@@ -1242,7 +1377,10 @@ fn test_commit_warns_on_a_changed_title_with_a_negation_word() {
   );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
-  assert_eq!(result.stderr, format!("warning: {}\n", negation_warning("Not", "The Draft Is Not The Store")));
+  assert_eq!(
+    result.stderr,
+    format!("warning: {}\n", negation_warning("Not", "The Draft Is Not The Store"))
+  );
   assert!(sandbox.head_message(&worktree).contains("Negation warnings:"));
 }
 
@@ -1254,7 +1392,10 @@ fn test_commit_ignores_a_negation_word_inside_backticks() {
   sandbox.run_cli(&["proposal", "open"]);
   let relative = "entries/profile/backtick-negation.md";
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &Sandbox::entry_text("backtick-negation", "- Run `git not-a-flag` twice.\n"));
+  write_file(
+    &worktree.join(relative),
+    &Sandbox::entry_text("backtick-negation", "- Run `git not-a-flag` twice.\n"),
+  );
   let result = sandbox.commit(relative, "admit", &[]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   assert_eq!(result.stderr, "");
@@ -1293,7 +1434,10 @@ fn test_commit_warns_on_a_rewritten_pr_line_and_lists_both_trailer_sections() {
     "first",
   );
   let worktree = Sandbox::proposal_worktree(&store);
-  write_file(&worktree.join(relative), &Sandbox::entry_text("replaced-warned", &format!("{new_line}\n")));
+  write_file(
+    &worktree.join(relative),
+    &Sandbox::entry_text("replaced-warned", &format!("{new_line}\n")),
+  );
   let result = sandbox.commit(relative, "replace", &["--replace-pr-lines"]);
   assert_eq!(result.code, 0, "{}", result.stderr);
   let fields = fields(&result.stdout);

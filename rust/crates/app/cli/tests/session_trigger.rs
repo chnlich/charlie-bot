@@ -65,7 +65,11 @@ impl StubApi {
               let request = read_request(&mut stream);
               if !request.post {
                 // A refusal's version-skew probe: an answer that names no skew.
-                write_response(&mut stream, 200, &json!({ "sha": "cafe567", "started_at": FIRE_AT }));
+                write_response(
+                  &mut stream,
+                  200,
+                  &json!({ "sha": "cafe567", "started_at": FIRE_AT }),
+                );
                 continue;
               }
               bodies.lock().expect("the body lock").push(request.body.clone());
@@ -142,7 +146,8 @@ fn read_request(stream: &mut TcpStream) -> Request {
   let body = if length == 0 {
     Value::Null
   } else {
-    serde_json::from_slice(&buffer[body_start..body_start + length]).expect("the request body is JSON")
+    serde_json::from_slice(&buffer[body_start..body_start + length])
+      .expect("the request body is JSON")
   };
   let path = head.split_whitespace().nth(1).expect("the request line names a path").to_string();
   Request { post: head.starts_with("POST "), path, body }
@@ -162,7 +167,10 @@ fn write_response(stream: &mut TcpStream, status: u16, answer: &Value) {
     "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
     body.len()
   );
-  stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body)).expect("the response is written");
+  stream
+    .write_all(head.as_bytes())
+    .and_then(|()| stream.write_all(&body))
+    .expect("the response is written");
 }
 
 /// The registering double: it persists the trigger the way the server does, then answers.
@@ -179,7 +187,8 @@ fn registering(home: PathBuf) -> Handler {
       "created_at": "2026-10-08T00:00:00+00:00",
       "fire_at": FIRE_AT,
     });
-    fs::write(triggers.join("trig-1.json"), stored.to_string()).expect("the trigger file is written");
+    fs::write(triggers.join("trig-1.json"), stored.to_string())
+      .expect("the trigger file is written");
     Some((200, json!({ "trigger_id": "trig-1", "fire_at": FIRE_AT })))
   })
 }
@@ -210,12 +219,14 @@ impl Sandbox {
     fs::create_dir_all(&bin).expect("the bin directory is created");
     let session_cgroup = root.path().join("charliebot-sess-s1");
     fs::create_dir_all(&session_cgroup).expect("the session cgroup directory is created");
-    fs::write(session_cgroup.join("cgroup.procs"), "").expect("the session cgroup.procs is created");
+    fs::write(session_cgroup.join("cgroup.procs"), "")
+      .expect("the session cgroup.procs is created");
     Sandbox { root, home, bin, session_cgroup }
   }
 
   fn write_config(&self, port: u16) {
-    fs::write(self.home.join("config.yaml"), format!("server:\n  port: {port}\n")).expect("the config is written");
+    fs::write(self.home.join("config.yaml"), format!("server:\n  port: {port}\n"))
+      .expect("the config is written");
   }
 
   fn sessions_dir(&self) -> PathBuf {
@@ -262,12 +273,21 @@ impl Sandbox {
   fn run_cli_with(&self, command_args: &[&str], args: &[&str], vars: &[(&str, &OsStr)]) -> Run {
     let path = format!("{}:/usr/bin:/bin", self.bin.display());
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
-    command.args(command_args).args(args).current_dir(self.root.path()).env_clear().env("PATH", path);
+    command
+      .args(command_args)
+      .args(args)
+      .current_dir(self.root.path())
+      .env_clear()
+      .env("PATH", path);
     for (name, value) in vars {
       command.env(name, value);
     }
-    let mut child =
-      command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("the CLI starts");
+    let mut child = command
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .expect("the CLI starts");
     let code = wait_bounded(&mut child);
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -437,13 +457,15 @@ fn test_cmd_exit_3_writes_the_launch_record_and_the_exit_file() {
   let stub = StubApi::start(registering(sandbox.home.clone()));
   sandbox.write_config(stub.port);
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", "exit 3"]);
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", "exit 3"]);
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
   let out: Value = serde_json::from_str(&run.stdout).expect("stdout is JSON");
   let meta = only_launch_record(&sandbox);
   let _group = GroupGuard(pid_of(&meta));
-  let keys: BTreeSet<&str> = meta.as_object().expect("the record is an object").keys().map(String::as_str).collect();
+  let keys: BTreeSet<&str> =
+    meta.as_object().expect("the record is an object").keys().map(String::as_str).collect();
   let expected_keys = BTreeSet::from([
     "launch_id",
     "session_id",
@@ -464,7 +486,11 @@ fn test_cmd_exit_3_writes_the_launch_record_and_the_exit_file() {
   assert_eq!(meta["cmd"], "exit 3");
   assert!(meta["started_at"].as_str().expect("started_at is text").ends_with('Z'));
   assert_eq!(meta["trigger_id"], "trig-1");
-  let launch_dir = sandbox.sessions_dir().join("s1").join("launches").join(meta["launch_id"].as_str().expect("text"));
+  let launch_dir = sandbox
+    .sessions_dir()
+    .join("s1")
+    .join("launches")
+    .join(meta["launch_id"].as_str().expect("text"));
   assert_eq!(meta["log"], launch_dir.join("log").display().to_string());
   assert_eq!(meta["exit_file"], launch_dir.join("exit").display().to_string());
   // Stdout prints trigger_id, fire_at and the launch record's fields as one object.
@@ -539,8 +565,9 @@ async fn test_missing_cmd_wakes_as_watch_failed() {
   assert_eq!(wait_for_exit_code(Path::new(meta["exit_file"].as_str().expect("exit file"))), "127");
 
   let trigger_path = sandbox.home.join(SESSION_TRIGGERS).join("trig-1.json");
-  let mut stored: Value = serde_json::from_slice(&fs::read(&trigger_path).expect("read registered trigger"))
-    .expect("registered trigger is JSON");
+  let mut stored: Value =
+    serde_json::from_slice(&fs::read(&trigger_path).expect("read registered trigger"))
+      .expect("registered trigger is JSON");
   stored["fire_at"] = json!(
     (time::OffsetDateTime::now_utc() + time::Duration::seconds(60))
       .format(&time::format_description::well_known::Rfc3339)
@@ -565,7 +592,8 @@ async fn test_missing_cmd_wakes_as_watch_failed() {
   let content = events
     .iter()
     .find(|event| {
-      event.get("type").and_then(|value| value.as_str()) == Some(charliebot_core::event_types::SCHEDULED_TRIGGER)
+      event.get("type").and_then(|value| value.as_str())
+        == Some(charliebot_core::event_types::SCHEDULED_TRIGGER)
     })
     .and_then(|event| event.get("content"))
     .and_then(|value| value.as_str())
@@ -581,14 +609,19 @@ fn test_registered_target_carries_exit_file_and_log() {
   let stub = StubApi::start(registering(sandbox.home.clone()));
   sandbox.write_config(stub.port);
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", "exit 0"]);
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", "exit 0"]);
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
   let meta = only_launch_record(&sandbox);
   let _group = GroupGuard(pid_of(&meta));
   let bodies = stub.bodies();
-  let pid_start = bodies[0]["watch_targets"][0]["pid_start"].as_str().expect("the wrapper's start tick");
-  assert!(!pid_start.is_empty() && pid_start.bytes().all(|byte| byte.is_ascii_digit()), "pid_start: {pid_start}");
+  let pid_start =
+    bodies[0]["watch_targets"][0]["pid_start"].as_str().expect("the wrapper's start tick");
+  assert!(
+    !pid_start.is_empty() && pid_start.bytes().all(|byte| byte.is_ascii_digit()),
+    "pid_start: {pid_start}"
+  );
   assert_eq!(
     bodies[0]["watch_targets"],
     json!([{
@@ -614,11 +647,13 @@ fn test_rejected_registration_kills_the_process_group() {
   let marker = sandbox.root.path().join("started");
   let command = format!("touch {}; sleep 600", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
   assert!(run.stderr.contains(REJECTION), "stderr: {}", run.stderr);
-  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text")).expect("a pid");
+  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text"))
+    .expect("a pid");
   let _group = GroupGuard(pid);
   assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH), "the held wrapper is gone");
   assert!(!marker.exists(), "the command never ran");
@@ -636,10 +671,12 @@ fn test_other_server_refusal_starts_nothing() {
   let marker = sandbox.root.path().join("started");
   let command = format!("touch {}; sleep 600", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
-  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text")).expect("a pid");
+  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text"))
+    .expect("a pid");
   let _group = GroupGuard(pid);
   assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH), "the held wrapper is gone");
   assert!(!marker.exists(), "the command never ran");
@@ -656,11 +693,13 @@ fn test_failed_readback_kills_the_process_group() {
   let marker = sandbox.root.path().join("started");
   let command = format!("touch {}; sleep 600", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
   assert!(run.stderr.contains("readback"), "stderr: {}", run.stderr);
-  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text")).expect("a pid");
+  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text"))
+    .expect("a pid");
   let _group = GroupGuard(pid);
   assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH), "the held wrapper is gone");
   assert!(!marker.exists(), "the command never ran");
@@ -685,14 +724,18 @@ fn test_cmd_starts_only_after_the_registration_is_accepted() {
   sandbox.write_config(stub.port);
   let command = format!("touch {}", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
   let meta = only_launch_record(&sandbox);
   let _group = GroupGuard(pid_of(&meta));
   assert_eq!(wait_for_exit_code(Path::new(meta["exit_file"].as_str().expect("exit file"))), "0");
   assert!(marker.exists(), "the accepted command ran");
-  assert!(!started_at_arrival.load(Ordering::SeqCst), "no command had started when the registration arrived");
+  assert!(
+    !started_at_arrival.load(Ordering::SeqCst),
+    "no command had started when the registration arrived"
+  );
 }
 
 /// A stub `ssh` that runs its remote command in this shell, except a release (`echo go > ...`), which it refuses as a
@@ -714,18 +757,33 @@ fn test_release_refused_after_accept_aborts_the_wrapper_and_exits_3() {
   let marker = sandbox.root.path().join("started");
   let command = format!("touch {}", marker.display());
 
-  let run =
-    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--host", "neptune", "--cmd", &command]);
+  let run = sandbox.run(&[
+    "--session",
+    "s1",
+    "--max-wait",
+    "60",
+    "--message",
+    "m",
+    "--host",
+    "neptune",
+    "--cmd",
+    &command,
+  ]);
 
   assert_eq!(run.code, Some(3), "stderr: {}", run.stderr);
   assert!(run.stderr.contains("release refused"), "stderr: {}", run.stderr);
   assert_eq!(stub.bodies().len(), 1, "the registration was accepted before the release");
-  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text")).expect("a pid");
+  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text"))
+    .expect("a pid");
   let _group = GroupGuard(pid);
   assert!(!marker.exists(), "the command never ran");
   let runs = sandbox.root.path().join("charliebot_runs");
   if runs.is_dir() {
-    assert_eq!(fs::read_dir(&runs).expect("the runs directory reads").count(), 0, "the launch directory is removed");
+    assert_eq!(
+      fs::read_dir(&runs).expect("the runs directory reads").count(),
+      0,
+      "the launch directory is removed"
+    );
   }
 }
 
@@ -756,12 +814,15 @@ fn test_refused_session_cgroup_write_starts_nothing_and_posts_nothing() {
   let stub = StubApi::start(Box::new(accept_any));
   sandbox.write_config(stub.port);
   // A directory where `cgroup.procs` should be: the placement's write is refused.
-  fs::remove_file(sandbox.session_cgroup.join("cgroup.procs")).expect("the fake procs file is removed");
-  fs::create_dir(sandbox.session_cgroup.join("cgroup.procs")).expect("the blocking directory is created");
+  fs::remove_file(sandbox.session_cgroup.join("cgroup.procs"))
+    .expect("the fake procs file is removed");
+  fs::create_dir(sandbox.session_cgroup.join("cgroup.procs"))
+    .expect("the blocking directory is created");
   let marker = sandbox.root.path().join("started");
   let command = format!("touch {}", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
   assert!(run.stderr.contains("session cgroup"), "stderr: {}", run.stderr);
@@ -783,7 +844,8 @@ fn test_max_wait_past_the_watch_limit_exits_2_and_posts_nothing() {
   let marker = sandbox.root.path().join("started");
   let command = format!("touch {}", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "604801", "--message", "m", "--cmd", &command]);
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "604801", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
   assert!(run.stderr.contains("604800"), "stderr names the watch limit: {}", run.stderr);
@@ -826,7 +888,16 @@ fn test_a_watch_registers_a_wait_past_the_pure_delay_limit() {
   let stub = StubApi::start(Box::new(accept_any));
   sandbox.write_config(stub.port);
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "604800", "--message", "m", "--watch", "slurm:7"]);
+  let run = sandbox.run(&[
+    "--session",
+    "s1",
+    "--max-wait",
+    "604800",
+    "--message",
+    "m",
+    "--watch",
+    "slurm:7",
+  ]);
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
   assert_eq!(stub.bodies()[0]["delay_seconds"], 604800);
@@ -843,15 +914,18 @@ fn test_cancel_posts_the_run_session_route_and_prints_the_trigger() {
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
   assert_eq!(stub.paths(), ["/api/internal/triggers/s1/trig-1/cancel"]);
-  let printed: Value = serde_json::from_str(&run.stdout).expect("the cancel prints one JSON object");
+  let printed: Value =
+    serde_json::from_str(&run.stdout).expect("the cancel prints one JSON object");
   assert_eq!(printed, json!({ "trigger_id": "trig-1", "status": "cancelled" }));
 }
 
 #[test]
 #[ignore = "integration"]
 fn test_cancel_refusal_exits_1_with_the_server_reason() {
-  let refusals =
-    [(404, "Trigger not found"), (409, "trigger trig-1 is already fired: only a pending trigger can be cancelled")];
+  let refusals = [
+    (404, "Trigger not found"),
+    (409, "trigger trig-1 is already fired: only a pending trigger can be cancelled"),
+  ];
   for (status, reason) in refusals {
     let sandbox = Sandbox::new();
     let stub = StubApi::start(Box::new(move |_| Some((status, json!({ "detail": reason })))));
@@ -922,7 +996,11 @@ fn assert_names_state_sources(run: &Run, round: &RoundEnv) {
   let prompt = round.kit_dir.join("dev").join("improve").join(format!("{ROUND_DIRECTION}.md"));
   let evidence = round.home.join("improve").join(ROUND_DIRECTION).join("evidence");
   for path in [&round.launch_dir, &prompt, &evidence] {
-    assert!(message.contains(&path.display().to_string()), "the refusal does not name {}: {message}", path.display());
+    assert!(
+      message.contains(&path.display().to_string()),
+      "the refusal does not name {}: {message}",
+      path.display()
+    );
   }
 }
 
@@ -934,9 +1012,14 @@ fn test_round_refuses_at_once_and_calls_no_server() {
   let round = round_sandbox(&sandbox, &stub);
   let start = Instant::now();
 
-  let run = sandbox.run_with(&["--session", "s1", "--max-wait", "60", "--message", "m"], &round.vars());
+  let run =
+    sandbox.run_with(&["--session", "s1", "--max-wait", "60", "--message", "m"], &round.vars());
 
-  assert!(start.elapsed() < Duration::from_secs(5), "the round waited {:?} before it refused", start.elapsed());
+  assert!(
+    start.elapsed() < Duration::from_secs(5),
+    "the round waited {:?} before it refused",
+    start.elapsed()
+  );
   assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
   assert_names_state_sources(&run, &round);
   assert!(stub.bodies().is_empty(), "the round reached the server: {:?}", stub.bodies());
@@ -952,7 +1035,11 @@ fn test_round_refuses_another_server_verb_at_once() {
 
   let run = sandbox.run_cli_with(&["session", "tree"], &[], &round.vars());
 
-  assert!(start.elapsed() < Duration::from_secs(5), "the round waited {:?} before it refused", start.elapsed());
+  assert!(
+    start.elapsed() < Duration::from_secs(5),
+    "the round waited {:?} before it refused",
+    start.elapsed()
+  );
   assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
   assert_names_state_sources(&run, &round);
   assert_eq!(stub.request_count(), 0, "the round reached the server");
@@ -965,8 +1052,10 @@ fn test_round_refuses_cmd_before_it_starts_the_command() {
   let stub = StubApi::start(registering(sandbox.home.clone()));
   let round = round_sandbox(&sandbox, &stub);
 
-  let run = sandbox
-    .run_with(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", "touch started"], &round.vars());
+  let run = sandbox.run_with(
+    &["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", "touch started"],
+    &round.vars(),
+  );
 
   assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
   // A launch writes its record under the session directory before it starts the command: none was written.
@@ -989,7 +1078,11 @@ fn test_round_names_the_state_source_variable_it_lacks() {
 
     assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
     let error: Value = serde_json::from_str(&run.stderr).expect("stderr is a JSON error");
-    assert!(error["error"].as_str().expect("the error is a message").contains(name), "stderr: {}", run.stderr);
+    assert!(
+      error["error"].as_str().expect("the error is a message").contains(name),
+      "stderr: {}",
+      run.stderr
+    );
   }
   assert!(stub.bodies().is_empty(), "the round reached the server: {:?}", stub.bodies());
 }
@@ -1004,7 +1097,8 @@ fn test_round_runs_an_offline_command_beside_its_refusal() {
   let run = sandbox.run_cli_with(&["config", "get", "server"], &[], &round.vars());
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-  let server: Value = serde_json::from_str(&run.stdout).expect("stdout is the server section as JSON");
+  let server: Value =
+    serde_json::from_str(&run.stdout).expect("stdout is the server section as JSON");
   assert_eq!(server["port"], json!(stub.port));
 }
 
@@ -1126,14 +1220,24 @@ fn test_launch_remote_parses_the_wrapper_pid() {
   assert_eq!(argv[argv.len() - 3..argv.len() - 1], ["bash", "-c"]);
   assert!(wrapper.contains("mkfifo "), "{wrapper}");
   assert!(wrapper.contains("setsid bash -c"), "{wrapper}");
-  assert!(wrapper.contains(&format!("exec 3<> \"$HOME\"/charliebot_runs/{launch_id}/gate")), "{wrapper}");
+  assert!(
+    wrapper.contains(&format!("exec 3<> \"$HOME\"/charliebot_runs/{launch_id}/gate")),
+    "{wrapper}"
+  );
   assert!(wrapper.contains("read -r -t 30 release <&3"), "{wrapper}");
   assert!(wrapper.contains("echo $!"), "{wrapper}");
   assert!(wrapper.contains("cd /data && "), "{wrapper}");
-  assert!(wrapper.contains(&format!("< /dev/null > \"$HOME\"/charliebot_runs/{launch_id}/log 2>&1 & ")), "{wrapper}");
+  assert!(
+    wrapper.contains(&format!("< /dev/null > \"$HOME\"/charliebot_runs/{launch_id}/log 2>&1 & ")),
+    "{wrapper}"
+  );
   assert!(wrapper.contains("echo \"$HOME\" && "), "{wrapper}");
-  assert!(wrapper.contains(&format!("mkdir -p \"$HOME\"/charliebot_runs/{launch_id} && ")), "{wrapper}");
-  let exit_write = format!("(echo hi\n) </dev/null; echo $? > \"$HOME\"/charliebot_runs/{launch_id}/exit");
+  assert!(
+    wrapper.contains(&format!("mkdir -p \"$HOME\"/charliebot_runs/{launch_id} && ")),
+    "{wrapper}"
+  );
+  let exit_write =
+    format!("(echo hi\n) </dev/null; echo $? > \"$HOME\"/charliebot_runs/{launch_id}/exit");
   assert!(wrapper.contains(&exit_write), "{wrapper}");
   let bodies = stub.bodies();
   assert_eq!(
@@ -1182,7 +1286,12 @@ fn test_launch_remote_without_cwd_runs_in_the_login_directory() {
 #[ignore = "integration"]
 fn test_launch_remote_ssh_failure_raises() {
   let sandbox = Sandbox::new();
-  stub_ssh(&sandbox, "", "ssh: connect to host nonexistent.invalid port 22: Name or service not known\n", 255);
+  stub_ssh(
+    &sandbox,
+    "",
+    "ssh: connect to host nonexistent.invalid port 22: Name or service not known\n",
+    255,
+  );
   let stub = StubApi::start(Box::new(accept_any));
   sandbox.write_config(stub.port);
 
@@ -1258,7 +1367,9 @@ fn ssh_localhost_works() -> bool {
   loop {
     match child.try_wait() {
       Ok(Some(status)) => return status.success(),
-      Ok(None) if started.elapsed() < PROBE_TIMEOUT => std::thread::sleep(Duration::from_millis(10)),
+      Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
+        std::thread::sleep(Duration::from_millis(10))
+      }
       _ => {
         let _ = child.kill();
         let _ = child.wait();
@@ -1341,7 +1452,8 @@ fn test_launch_remote_wrapper_runs_the_command_under_a_local_stub_ssh() {
   let out: Value = serde_json::from_str(&run.stdout).expect("stdout is JSON");
   let _group = GroupGuard(pid_of(&out));
   // The stub shell runs with the test's HOME, so the run directory lands under the sandbox root.
-  let remote_dir = sandbox.root.path().join("charliebot_runs").join(out["launch_id"].as_str().expect("text"));
+  let remote_dir =
+    sandbox.root.path().join("charliebot_runs").join(out["launch_id"].as_str().expect("text"));
   assert_eq!(out["log"], remote_dir.join("log").display().to_string());
   let _cleanup = RemoteRunDir(remote_dir.clone());
   assert_eq!(wait_for_exit_code(&remote_dir.join("exit")), "0");
@@ -1378,7 +1490,8 @@ fn test_remote_cmd_longer_than_the_launch_timeout_registers_and_watches_its_end(
   let _group = GroupGuard(pid_of(&out));
   // The watched PID is the started command's wrapper, which is still running when the registration returns.
   assert!(kill(Pid::from_raw(pid_of(&out)), None).is_ok(), "the started wrapper is not running");
-  let remote_dir = sandbox.root.path().join("charliebot_runs").join(out["launch_id"].as_str().expect("text"));
+  let remote_dir =
+    sandbox.root.path().join("charliebot_runs").join(out["launch_id"].as_str().expect("text"));
   let _cleanup = RemoteRunDir(remote_dir.clone());
   let bodies = stub.bodies();
   assert_eq!(bodies[0]["watch_targets"][0]["exit_file"], out["exit_file"]);

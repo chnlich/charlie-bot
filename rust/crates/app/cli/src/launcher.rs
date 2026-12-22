@@ -69,7 +69,9 @@ impl Held {
   /// release is one bounded ssh run, and its failure is `Ssh`.
   pub fn release(&mut self) -> Result<(), LaunchError> {
     match &mut self.gate {
-      Gate::Pipe(stdin) => stdin.write_all(b"go\n").map_err(|error| LaunchError::Io(error.to_string())),
+      Gate::Pipe(stdin) => {
+        stdin.write_all(b"go\n").map_err(|error| LaunchError::Io(error.to_string()))
+      }
       Gate::Fifo { host, path } => {
         let command = format!("echo go > {}", shell_quote(path));
         ssh_checked(host.as_str(), &[command.as_str()]).map(|_| ())
@@ -153,11 +155,16 @@ pub fn launch_local(
     });
   }
   let mut child = command.spawn().map_err(|error| {
-    LaunchError::Io(format!("cannot start the --cmd wrapper in the session cgroup {}: {error}", procs.display()))
+    LaunchError::Io(format!(
+      "cannot start the --cmd wrapper in the session cgroup {}: {error}",
+      procs.display()
+    ))
   })?;
   let pid = i32::try_from(child.id()).expect("a pid fits pid_t");
   let pid_start = read_pid_stat(child.id())
-    .ok_or_else(|| LaunchError::Io(format!("cannot read the start tick of the --cmd wrapper {pid}")))?
+    .ok_or_else(|| {
+      LaunchError::Io(format!("cannot read the start tick of the --cmd wrapper {pid}"))
+    })?
     .pid_start;
   let gate = child.stdin.take().expect("the wrapper's stdin is piped");
   let held = Held {
@@ -194,13 +201,17 @@ pub fn launch_local(
 /// A remote run path as a shell word. The `$HOME` prefix stays a double-quoted variable, which the shell expands
 /// without word splitting; the rest is quoted by `shell_quote`.
 fn remote_shell_word(remote_path: &str) -> String {
-  let rest = remote_path.strip_prefix(REMOTE_HOME).expect("a remote run path starts with the remote home variable");
+  let rest = remote_path
+    .strip_prefix(REMOTE_HOME)
+    .expect("a remote run path starts with the remote home variable");
   format!("\"{REMOTE_HOME}\"{}", shell_quote(rest))
 }
 
 /// A remote run path with the remote home that the launch read back in place of `$HOME`.
 fn absolute_remote_path(remote_path: &str, remote_home: &str) -> String {
-  let rest = remote_path.strip_prefix(REMOTE_HOME).expect("a remote run path starts with the remote home variable");
+  let rest = remote_path
+    .strip_prefix(REMOTE_HOME)
+    .expect("a remote run path starts with the remote home variable");
   format!("{remote_home}{rest}")
 }
 
@@ -209,7 +220,9 @@ fn absolute_remote_path(remote_path: &str, remote_home: &str) -> String {
 /// included, are quoted.
 fn remote_dir_word(dir: &str) -> String {
   match dir.strip_prefix('~') {
-    Some(rest) if rest.is_empty() || rest.starts_with('/') => remote_shell_word(&format!("{REMOTE_HOME}{rest}")),
+    Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+      remote_shell_word(&format!("{REMOTE_HOME}{rest}"))
+    }
     _ => shell_quote(dir),
   }
 }
@@ -219,7 +232,12 @@ fn remote_dir_word(dir: &str) -> String {
 ///
 /// Without `cwd` the command runs in the ssh login directory. An ssh failure or an unparseable reply is `Ssh`. The
 /// command runs on `host`, so no local cgroup holds it and the local call cgroup's end does not reach it.
-pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) -> Result<Held, LaunchError> {
+pub fn launch_remote(
+  host: &str,
+  cmd: &str,
+  cwd: Option<&str>,
+  launch_id: &str,
+) -> Result<Held, LaunchError> {
   let remote_dir = format!("{REMOTE_RUNS_DIR}/{launch_id}");
   let remote_log = format!("{remote_dir}/log");
   let remote_exit = format!("{remote_dir}/exit");
@@ -235,8 +253,11 @@ pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) 
     "exec 3<> {gate_word}\nread -r -t {SSH_LAUNCH_TIMEOUT_SECONDS} release <&3 || exit 1\nexec 3>&-\nexec bash -lc {}",
     shell_quote(&inner)
   );
-  let background =
-    format!("setsid bash -c {} < /dev/null > {} 2>&1 &", shell_quote(&gated), remote_shell_word(&remote_log));
+  let background = format!(
+    "setsid bash -c {} < /dev/null > {} 2>&1 &",
+    shell_quote(&gated),
+    remote_shell_word(&remote_log)
+  );
   let cd = cwd.map_or(String::new(), |dir| format!("cd {} && ", remote_dir_word(dir)));
   // The remote shell echoes its home before the PID, so the launch can record absolute paths.
   let wrapper = format!(
@@ -248,7 +269,8 @@ pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) 
   let captured = ssh_checked(host, &["bash", "-c", quoted.as_str()])?;
   // The last three non-blank lines are the remote home, the PID from `cat` of the PID file after the `$!` write, and
   // the wrapper's start tick (field 22 of its stat file, counted after the command name).
-  let lines: Vec<&str> = captured.stdout.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+  let lines: Vec<&str> =
+    captured.stdout.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
   let parsed = match lines.as_slice() {
     [.., remote_home, pid, pid_start] => match (pid.parse::<i32>(), pid_start.parse::<u64>()) {
       (Ok(pid), Ok(tick)) => Some((*remote_home, pid, tick.to_string())),
@@ -270,7 +292,10 @@ pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) 
       log: absolute_remote_path(&remote_log, remote_home),
       exit_file: absolute_remote_path(&remote_exit, remote_home),
     },
-    gate: Gate::Fifo { host: host.to_string(), path: absolute_remote_path(&remote_gate, remote_home) },
+    gate: Gate::Fifo {
+      host: host.to_string(),
+      path: absolute_remote_path(&remote_gate, remote_home),
+    },
   })
 }
 
@@ -315,14 +340,21 @@ fn remote_argv(host: &str, args: &[&str]) -> Vec<String> {
 
 /// One bounded remote cleanup run. A timeout or a failed run is a warning on stderr that names `what`; a group that
 /// is already gone is not a failure.
-fn warn_on_cleanup_failure(host: &str, remote_command: &str, what: &str) -> Result<(), LaunchError> {
+fn warn_on_cleanup_failure(
+  host: &str,
+  remote_command: &str,
+  what: &str,
+) -> Result<(), LaunchError> {
   let io = |error: io::Error| LaunchError::Io(error.to_string());
   let argv = remote_argv(host, &[remote_command]);
   let captured = run_bounded(&argv).map_err(io)?;
   if captured.timed_out {
     eprintln!("warning: remote {what} timed out after {}s", SSH_LAUNCH_TIMEOUT.as_secs());
-  } else if !captured.status.success() && !captured.stderr.to_lowercase().contains("no such process") {
-    let code = proc_status::code_of(captured.status).expect("an exit status has a code or a signal");
+  } else if !captured.status.success()
+    && !captured.stderr.to_lowercase().contains("no such process")
+  {
+    let code =
+      proc_status::code_of(captured.status).expect("an exit status has a code or a signal");
     let stderr = captured.stderr.trim();
     eprintln!("warning: remote {what} exited {code}: {stderr}");
   }
@@ -337,11 +369,15 @@ fn ssh_checked(host: &str, args: &[&str]) -> Result<Captured, LaunchError> {
   let captured = run_bounded(&argv).map_err(io)?;
   if captured.timed_out {
     let stderr = captured.stderr.trim();
-    return Err(LaunchError::Ssh(format!("ssh to {host} timed out after {}s: {stderr}", SSH_LAUNCH_TIMEOUT.as_secs())));
+    return Err(LaunchError::Ssh(format!(
+      "ssh to {host} timed out after {}s: {stderr}",
+      SSH_LAUNCH_TIMEOUT.as_secs()
+    )));
   }
   if !captured.status.success() {
     let stderr = captured.stderr.trim();
-    let code = proc_status::code_of(captured.status).expect("an exit status has a code or a signal");
+    let code =
+      proc_status::code_of(captured.status).expect("an exit status has a code or a signal");
     return Err(LaunchError::Ssh(format!("ssh to {host} failed (rc={code}): {stderr}")));
   }
   Ok(captured)
@@ -357,7 +393,11 @@ struct Captured {
 
 /// Run `argv` with stdout and stderr captured, and kill it once it has run for `SSH_LAUNCH_TIMEOUT`.
 fn run_bounded(argv: &[String]) -> io::Result<Captured> {
-  let mut child = Command::new(&argv[0]).args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+  let mut child = Command::new(&argv[0])
+    .args(&argv[1..])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
   let stdout = drain(child.stdout.take().expect("stdout is piped"));
   let stderr = drain(child.stderr.take().expect("stderr is piped"));
   let started = Instant::now();
@@ -408,7 +448,11 @@ mod tests {
         Ok(_) | Err(Errno::ECHILD) => return,
         Err(error) => panic!("waiting for the wrapper failed: {error}"),
       }
-      assert!(started.elapsed() < Duration::from_secs(5), "the wrapper {} never exited", launch.pid);
+      assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the wrapper {} never exited",
+        launch.pid
+      );
       thread::sleep(Duration::from_millis(10));
     }
   }
@@ -426,9 +470,14 @@ mod tests {
 
   /// Start a local wrapper in `dir/launch` and release it: the command runs as an ordinary launch.
   fn local(dir: &Path, cmd: &str) -> Launch {
-    let mut held =
-      launch_local(cmd, dir, &dir.join("launch").join("log"), &dir.join("launch").join("exit"), &fake_procs(dir))
-        .expect("the wrapper starts");
+    let mut held = launch_local(
+      cmd,
+      dir,
+      &dir.join("launch").join("log"),
+      &dir.join("launch").join("exit"),
+      &fake_procs(dir),
+    )
+    .expect("the wrapper starts");
     held.release().expect("the release runs");
     held.launch
   }
@@ -454,7 +503,10 @@ mod tests {
     let out = std::fs::read_to_string(&launch.log).expect("the log reads");
     assert!(out.contains(&dir.path().display().to_string()), "{out}");
     assert!(out.contains("hello"), "{out}");
-    assert_eq!(std::fs::read_to_string(&launch.exit_file).expect("the exit file reads").trim(), "0");
+    assert_eq!(
+      std::fs::read_to_string(&launch.exit_file).expect("the exit file reads").trim(),
+      "0"
+    );
     abort_launch(&launch).expect("the cleanup abort runs");
   }
 
@@ -464,7 +516,10 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temp dir");
     let launch = local(dir.path(), "echo hi # trailing comment");
     wait_for_exit(&launch);
-    assert_eq!(std::fs::read_to_string(&launch.exit_file).expect("the exit file reads").trim(), "0");
+    assert_eq!(
+      std::fs::read_to_string(&launch.exit_file).expect("the exit file reads").trim(),
+      "0"
+    );
     assert_eq!(std::fs::read_to_string(&launch.log).expect("the log reads").trim(), "hi");
     abort_launch(&launch).expect("the cleanup abort runs");
   }
@@ -487,7 +542,10 @@ mod tests {
     held.release().expect("the release runs");
     wait_for_exit(&held.launch);
     assert!(marker.exists(), "the released command ran");
-    assert_eq!(std::fs::read_to_string(&held.launch.exit_file).expect("the exit file reads").trim(), "0");
+    assert_eq!(
+      std::fs::read_to_string(&held.launch.exit_file).expect("the exit file reads").trim(),
+      "0"
+    );
     abort_launch(&held.launch).expect("the cleanup abort runs");
   }
 
@@ -559,7 +617,9 @@ mod tests {
       &dir.path().join("exit"),
       &procs,
     );
-    let Err(LaunchError::Io(message)) = result else { panic!("the placement is refused: {result:?}") };
+    let Err(LaunchError::Io(message)) = result else {
+      panic!("the placement is refused: {result:?}")
+    };
     assert!(message.contains("session cgroup"), "{message}");
     assert!(!marker.exists(), "the command never ran");
   }
@@ -577,7 +637,14 @@ mod tests {
   fn remote_argv_opens_its_own_connection() {
     let argv = remote_argv("host3", &["bash", "-c", "true"]);
     assert!(argv.iter().all(|arg| !arg.contains("Control")), "no ControlMaster option: {argv:?}");
-    assert!(argv.contains(&"BatchMode=yes".to_string()), "the launcher's ssh never prompts: {argv:?}");
-    assert_eq!(argv.last().map(String::as_str), Some("true"), "the remote command is last: {argv:?}");
+    assert!(
+      argv.contains(&"BatchMode=yes".to_string()),
+      "the launcher's ssh never prompts: {argv:?}"
+    );
+    assert_eq!(
+      argv.last().map(String::as_str),
+      Some("true"),
+      "the remote command is last: {argv:?}"
+    );
   }
 }

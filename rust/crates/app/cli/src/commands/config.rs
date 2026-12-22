@@ -60,7 +60,9 @@ struct Failure {
 impl Failure {
   fn unknown_key(key: &str) -> Failure {
     Failure {
-      message: format!("error: unknown config key: {key} (not a CharlieBotConfig field or registered section)"),
+      message: format!(
+        "error: unknown config key: {key} (not a CharlieBotConfig field or registered section)"
+      ),
       code: 2,
     }
   }
@@ -154,7 +156,11 @@ fn render(key: &str, value: Option<Rendered>) -> Result<String, Failure> {
 }
 
 /// Resolve one key to its value. An unknown key is a usage error; a null value is unset.
-fn value(key: &str, cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<Option<Rendered>, Failure> {
+fn value(
+  key: &str,
+  cfg: &CharlieBotConfig,
+  registry: &RuntimeHooks,
+) -> Result<Option<Rendered>, Failure> {
   let rendered = match key {
     config::CHARLIEBOT_HOME_KEY => Rendered::Scalar(paths::display(&cfg.charliebot_home)),
     DEFAULT_HOME_KEY => Rendered::Scalar(paths::display(&home::default_charliebot_home())),
@@ -169,22 +175,25 @@ fn value(key: &str, cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<O
     RUNNER_HOSTS_KEY => host_lines_or_null(&cfg.remote_run.hosts),
     RUNNER_MIN_FREE_KEY => Rendered::Scalar(cfg.remote_run.min_free_gib.to_string()),
     RUNNER_BASE_KEY => Rendered::Scalar(cfg.remote_run.remote_base.clone()),
-    ORIGIN_READING_ENTRIES_KEY => {
-      Rendered::Json(json!(cfg.section::<DelegateConfig>(DELEGATE_CONFIG_SECTION).origin_reading_entries))
-    }
+    ORIGIN_READING_ENTRIES_KEY => Rendered::Json(json!(
+      cfg.section::<DelegateConfig>(DELEGATE_CONFIG_SECTION).origin_reading_entries
+    )),
     config::PATHS_KEY => Rendered::Json(serialize_section(&cfg.paths)?),
     config::BACKENDS_KEY => Rendered::Json(backends_json(cfg, registry).map_err(Failure::value)?),
     config::UI_KEY => Rendered::Json(serialize_section(&cfg.ui)?),
     config::TELEGRAM_KEY => Rendered::Json(serialize_section(&cfg.telegram)?),
     config::GITHUB_KEY => Rendered::Json(serialize_section(&cfg.github)?),
     LINEAR_KEY => Rendered::Json(serialize_section(&cfg.linear)?),
-    ACCOUNTS_SECTION_KEY => Rendered::Json(accounts::dump_accounts(&cfg.accounts).map_err(Failure::value)?),
+    ACCOUNTS_SECTION_KEY => {
+      Rendered::Json(accounts::dump_accounts(&cfg.accounts).map_err(Failure::value)?)
+    }
     _ => {
       let Some(section) = registry.config_sections().find(|section| section.key == key) else {
         return Err(Failure::unknown_key(key));
       };
-      let raw =
-        cfg.section_value(key).ok_or_else(|| Failure::value(format!("config section {key:?} was not parsed")))?;
+      let raw = cfg
+        .section_value(key)
+        .ok_or_else(|| Failure::value(format!("config section {key:?} was not parsed")))?;
       Rendered::Json((section.dump)(raw).map_err(Failure::value)?)
     }
   };
@@ -210,8 +219,12 @@ fn host_lines_or_null(hosts: &[String]) -> Rendered {
 /// `backends`, with each option rendered from its registered schema: the shared fields, then the type's own
 /// fields in declaration order, each present whether the entry set it or takes the field's default.
 fn backends_json(cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<Value, String> {
-  let options =
-    cfg.backends.options.iter().map(|option| option_json(option, registry)).collect::<Result<Vec<_>, _>>()?;
+  let options = cfg
+    .backends
+    .options
+    .iter()
+    .map(|option| option_json(option, registry))
+    .collect::<Result<Vec<_>, _>>()?;
   cfg.backends.dump_json(options).map_err(|error| error.to_string())
 }
 
@@ -227,14 +240,19 @@ fn option_json(option: &BackendOption, registry: &RuntimeHooks) -> Result<Value,
     config::OPTION_PROMPT_OVERLAY_KEY.to_string(),
     option.prompt_overlay.clone().map_or(Value::Null, Value::String),
   );
-  object
-    .insert(config::OPTION_BILLING_KEY.to_string(), option.billing.map_or(Value::Null, |billing| json!(billing.key())));
+  object.insert(
+    config::OPTION_BILLING_KEY.to_string(),
+    option.billing.map_or(Value::Null, |billing| json!(billing.key())),
+  );
   object.insert(config::OPTION_TYPE_KEY.to_string(), Value::String(option.backend_type.clone()));
   for field in schema {
     let value = match option.type_fields.get(field.name) {
       Some(raw) => option_field_json(raw, field.kind)?,
       None => field.default.json().ok_or_else(|| {
-        format!("backend {:?} omits the required {:?} option field {:?}", option.id, option.backend_type, field.name)
+        format!(
+          "backend {:?} omits the required {:?} option field {:?}",
+          option.id, option.backend_type, field.name
+        )
       })?,
     };
     object.insert(field.name.to_string(), value);
@@ -250,8 +268,12 @@ fn option_field_json(raw: &serde_yaml::Value, kind: OptionFieldKind) -> Result<V
     OptionFieldKind::AsIs => config::yaml_to_json(raw),
     // A `float` field: an integer entry prints as a float (`1` prints `1.0`).
     OptionFieldKind::Float => {
-      let number = raw.as_f64().ok_or_else(|| format!("expected a number, got {}", config::yaml_value_kind(raw)))?;
-      Number::from_f64(number).map(Value::Number).ok_or_else(|| "a non-finite number has no JSON form".to_string())
+      let number = raw
+        .as_f64()
+        .ok_or_else(|| format!("expected a number, got {}", config::yaml_value_kind(raw)))?;
+      Number::from_f64(number)
+        .map(Value::Number)
+        .ok_or_else(|| "a non-finite number has no JSON form".to_string())
     }
   }
 }
@@ -290,8 +312,10 @@ mod tests {
   fn backends_prints_the_recorded_value() {
     let stdout = run("backends").expect("backends prints");
     let printed: Value = serde_json::from_str(stdout.trim_end()).expect("one JSON value");
-    let expected_text = recorded(include_str!("../../tests/fixtures/config_get/backends_golden.txt"));
-    let expected: Value = serde_json::from_str(expected_text.trim_end()).expect("the recorded Python line is JSON");
+    let expected_text =
+      recorded(include_str!("../../tests/fixtures/config_get/backends_golden.txt"));
+    let expected: Value =
+      serde_json::from_str(expected_text.trim_end()).expect("the recorded Python line is JSON");
     assert_eq!(printed, expected);
     for key in ["pools", "calls", "routing", "options"] {
       assert!(printed.get(key).is_some(), "backends output lacks {key}");
@@ -301,15 +325,22 @@ mod tests {
   #[test]
   fn a_scalar_prints_as_str_prints_it() {
     let stdout = run("headless_chrome_bin").expect("the scalar prints");
-    assert_eq!(stdout, recorded(include_str!("../../tests/fixtures/config_get/headless_chrome_bin_golden.txt")));
+    assert_eq!(
+      stdout,
+      recorded(include_str!("../../tests/fixtures/config_get/headless_chrome_bin_golden.txt"))
+    );
   }
 
   #[test]
   fn a_model_keeps_its_null_optional_fields() {
     let stdout = run("telegram").expect("telegram prints");
-    let expected_text = recorded(include_str!("../../tests/fixtures/config_get/telegram_golden.txt"));
+    let expected_text =
+      recorded(include_str!("../../tests/fixtures/config_get/telegram_golden.txt"));
     assert_eq!(stdout, expected_text);
-    assert_eq!(serde_json::from_str::<Value>(stdout.trim_end()).unwrap(), json!({ "chat_id": null }));
+    assert_eq!(
+      serde_json::from_str::<Value>(stdout.trim_end()).unwrap(),
+      json!({ "chat_id": null })
+    );
   }
 
   #[test]
@@ -365,27 +396,43 @@ mod tests {
 
   #[test]
   fn the_guard_switch_prints_its_boolean_and_the_runner_keys_print_their_values() {
-    let yaml = "server:\n  enable_local_work_guard: false\nremote_run:\n  hosts: [build-a, build-b]\n";
+    let yaml =
+      "server:\n  enable_local_work_guard: false\nremote_run:\n  hosts: [build-a, build-b]\n";
     let (_home, registry, cfg) = load_yaml(yaml);
-    assert_eq!(get("server.enable_local_work_guard", &cfg, &registry).expect("the switch prints"), "false\n");
-    assert_eq!(get("remote_run.hosts", &cfg, &registry).expect("the hosts print"), "build-a\nbuild-b\n",);
+    assert_eq!(
+      get("server.enable_local_work_guard", &cfg, &registry).expect("the switch prints"),
+      "false\n"
+    );
+    assert_eq!(
+      get("remote_run.hosts", &cfg, &registry).expect("the hosts print"),
+      "build-a\nbuild-b\n",
+    );
     assert_eq!(
       get("remote_run.remote_base", &cfg, &registry).expect("the default base prints"),
       "scripts/remote-run\n",
     );
-    assert_eq!(get("remote_run.min_free_gib", &cfg, &registry).expect("the default floor prints"), "100\n");
+    assert_eq!(
+      get("remote_run.min_free_gib", &cfg, &registry).expect("the default floor prints"),
+      "100\n"
+    );
     let set = "remote_run:\n  hosts: [build-a]\n  min_free_gib: 250\n";
     let (_set_home, set_registry, set_cfg) = load_yaml(set);
-    assert_eq!(get("remote_run.min_free_gib", &set_cfg, &set_registry).expect("the set floor prints"), "250\n");
-    let printed: Value =
-      serde_json::from_str(get("remote_run", &cfg, &registry).expect("the section prints").trim_end()).unwrap();
+    assert_eq!(
+      get("remote_run.min_free_gib", &set_cfg, &set_registry).expect("the set floor prints"),
+      "250\n"
+    );
+    let printed: Value = serde_json::from_str(
+      get("remote_run", &cfg, &registry).expect("the section prints").trim_end(),
+    )
+    .unwrap();
     assert_eq!(
       printed,
       json!({ "hosts": ["build-a", "build-b"], "min_free_gib": 100, "remote_base": "scripts/remote-run" })
     );
     let unset = "server:\n  enable_local_work_guard: false\n";
     let (_unset_home, unset_registry, unset_cfg) = load_yaml(unset);
-    let failure = get("remote_run.hosts", &unset_cfg, &unset_registry).expect_err("an empty host list is null");
+    let failure =
+      get("remote_run.hosts", &unset_cfg, &unset_registry).expect_err("an empty host list is null");
     assert_eq!(failure.code, 1);
     assert_eq!(failure.message, "error: config key remote_run.hosts is unset");
   }
@@ -394,7 +441,10 @@ mod tests {
   fn delegate_origin_reading_entries_print_their_list() {
     let yaml = "delegate:\n  origin_reading_entries: [queue submit, record review]\n";
     let stdout = run_yaml(yaml, ORIGIN_READING_ENTRIES_KEY).expect("the entry list prints");
-    assert_eq!(serde_json::from_str::<Value>(stdout.trim_end()).unwrap(), json!(["queue submit", "record review"]));
+    assert_eq!(
+      serde_json::from_str::<Value>(stdout.trim_end()).unwrap(),
+      json!(["queue submit", "record review"])
+    );
     let section = run_yaml(yaml, "delegate").expect("the section prints");
     assert_eq!(
       serde_json::from_str::<Value>(section.trim_end()).unwrap(),
@@ -421,7 +471,8 @@ mod tests {
       "ui:\n  home_services:\n    - name: Svc\n      description: Desc\n      url: https://synthetic.example\n",
     );
     let (_home, registry, cfg) = load_yaml(yaml);
-    let server: Value = serde_json::from_str(get("server", &cfg, &registry).unwrap().trim_end()).unwrap();
+    let server: Value =
+      serde_json::from_str(get("server", &cfg, &registry).unwrap().trim_end()).unwrap();
     assert_eq!(
       server,
       json!({
@@ -435,7 +486,8 @@ mod tests {
         "public_url": null,
       })
     );
-    let paths_val: Value = serde_json::from_str(get("paths", &cfg, &registry).unwrap().trim_end()).unwrap();
+    let paths_val: Value =
+      serde_json::from_str(get("paths", &cfg, &registry).unwrap().trim_end()).unwrap();
     assert_eq!(
       paths_val,
       json!({

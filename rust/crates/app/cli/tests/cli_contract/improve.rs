@@ -12,7 +12,8 @@ const LOOP_CHILD: &str = "530758f0-0695-5e00-bdc5-befa3f1fdc6a";
 #[ignore = "integration"]
 fn test_improve_stop_cli_posts_to_stop_endpoint_and_prints_stopped() {
   let sandbox = Sandbox::new();
-  let stub = start_stub(&[json!({"status": 200, "body": {"status": "stopped", "session_id": "s1"}})]);
+  let stub =
+    start_stub(&[json!({"status": 200, "body": {"status": "stopped", "session_id": "s1"}})]);
   sandbox.configure(stub.port, "");
 
   let finished = run(&mut sandbox.charliebot(&["improve", "stop", "--session", "s1"]));
@@ -31,7 +32,8 @@ fn test_main_prints_readback_loop_and_child_when_the_response_is_lost() {
   sandbox.configure(stub.port, "");
   sandbox.write("goal.md", "optimize");
   // Loop 3 ran another goal; loop 7 is this request's loop, with its child session.
-  sandbox.write("home/sessions/s1/metadata.json", r#"{"id":"s1","name":"manager","profile":"manager"}"#);
+  sandbox
+    .write("home/sessions/s1/metadata.json", r#"{"id":"s1","name":"manager","profile":"manager"}"#);
   sandbox.write("home/sessions/s1/loops/3/goal.md", "a different goal");
   sandbox.write("home/sessions/s1/loops/7/goal.md", "optimize");
   sandbox.write(

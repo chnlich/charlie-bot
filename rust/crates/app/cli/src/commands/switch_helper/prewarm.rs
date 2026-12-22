@@ -20,12 +20,16 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   // This process has no other subscriber, so the store's warn lines reach the output through the line layer.
   logging::init();
   let [home] = exact::<1>(args)?;
-  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let config = registry.load_config(Path::new(&home)).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry =
+    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let config =
+    registry.load_config(Path::new(&home)).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let registry = Arc::new(registry);
   let store = Store::new(config, registry.metadata_slots(), registry.store_hooks())
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let counts = store.prewarm_fact_checkpoints(|| false).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let counts = store
+    .prewarm_fact_checkpoints(|| false)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
   println!(
     "built {} already built {} skipped {} failed {}",
     counts.built, counts.already_built, counts.skipped, counts.failed

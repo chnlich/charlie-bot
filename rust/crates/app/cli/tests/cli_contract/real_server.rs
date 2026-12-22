@@ -30,8 +30,8 @@ pub struct RealServer {
 pub fn start(handles: &Arc<Handles>, drop_from_filter: bool) -> RealServer {
   let counts = Arc::new(Counts::default());
   let counting = Arc::clone(&counts);
-  let app =
-    charliebot_session_api::routes(handles).layer(middleware::from_fn(move |mut request: Request, next: Next| {
+  let app = charliebot_session_api::routes(handles).layer(middleware::from_fn(
+    move |mut request: Request, next: Next| {
       let counts = Arc::clone(&counting);
       async move {
         counts.requests.fetch_add(1, Ordering::Relaxed);
@@ -43,12 +43,14 @@ pub fn start(handles: &Arc<Handles>, drop_from_filter: bool) -> RealServer {
         }
         next.run(request).await
       }
-    }));
+    },
+  ));
   let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port binds");
   let port = listener.local_addr().expect("the bound address").port();
   listener.set_nonblocking(true).expect("the listener is non-blocking");
   thread::spawn(move || {
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime starts");
+    let runtime =
+      tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime starts");
     runtime.block_on(async move {
       let listener = tokio::net::TcpListener::from_std(listener).expect("the listener registers");
       axum::serve(listener, app).await.expect("the server runs");
@@ -59,9 +61,19 @@ pub fn start(handles: &Arc<Handles>, drop_from_filter: bool) -> RealServer {
 
 /// The URI with its `from` parameter removed, the path and the other parameters kept.
 fn without_from(uri: &Uri) -> Uri {
-  let kept: Vec<&str> =
-    uri.query().unwrap_or("").split('&').filter(|pair| !pair.is_empty() && !pair.starts_with("from=")).collect();
-  let path_and_query =
-    if kept.is_empty() { uri.path().to_string() } else { format!("{}?{}", uri.path(), kept.join("&")) };
-  Uri::builder().path_and_query(path_and_query).build().expect("the path and query rebuild as a URI")
+  let kept: Vec<&str> = uri
+    .query()
+    .unwrap_or("")
+    .split('&')
+    .filter(|pair| !pair.is_empty() && !pair.starts_with("from="))
+    .collect();
+  let path_and_query = if kept.is_empty() {
+    uri.path().to_string()
+  } else {
+    format!("{}?{}", uri.path(), kept.join("&"))
+  };
+  Uri::builder()
+    .path_and_query(path_and_query)
+    .build()
+    .expect("the path and query rebuild as a URI")
 }

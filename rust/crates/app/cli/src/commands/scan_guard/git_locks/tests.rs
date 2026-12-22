@@ -19,7 +19,11 @@ fn process(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Op
 }
 
 /// The verdict for `command` run in `cwd` in a process with `env`.
-fn verdict_with(command: &str, cwd: &str, env: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
+fn verdict_with(
+  command: &str,
+  cwd: &str,
+  env: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<String> {
   check(command, cwd, env, roots).expect("the command is read")
 }
 
@@ -30,7 +34,10 @@ fn verdict_in(command: &str, cwd: &str) -> Option<String> {
 
 fn refused(command: &str) {
   let reason = verdict_in(command, CWD).unwrap_or_else(|| panic!("{command} is not refused"));
-  assert!(reason.contains("--no-optional-locks") && reason.contains("GIT_OPTIONAL_LOCKS=0"), "{command}: {reason}");
+  assert!(
+    reason.contains("--no-optional-locks") && reason.contains("GIT_OPTIONAL_LOCKS=0"),
+    "{command}: {reason}"
+  );
 }
 
 fn allowed(command: &str) {
@@ -81,7 +88,10 @@ fn no_workspace_dirs_means_no_refusal() {
 fn the_process_optional_locks_setting_applies_only_when_the_command_sets_no_value() {
   let locks_off = process(&[("GIT_OPTIONAL_LOCKS", "0")]);
   assert_eq!(verdict_with("git -C /synthetic/workspace/repo status", CWD, &locks_off), None);
-  assert!(verdict_with("GIT_OPTIONAL_LOCKS=1 git -C /synthetic/workspace/repo status", CWD, &locks_off).is_some());
+  assert!(
+    verdict_with("GIT_OPTIONAL_LOCKS=1 git -C /synthetic/workspace/repo status", CWD, &locks_off)
+      .is_some()
+  );
 }
 
 #[test]
@@ -92,7 +102,10 @@ fn an_inherited_git_dir_or_work_tree_inside_a_workspace_checkout_is_refused() {
   let work_tree = process(&[("GIT_WORK_TREE", "/synthetic/workspace/repo")]);
   assert!(verdict_with("git diff", CWD, &work_tree).is_some());
   assert!(verdict_with("git --no-optional-locks status", CWD, &git_dir).is_none());
-  assert_eq!(verdict_with("git status", CWD, &process(&[("GIT_DIR", "/synthetic/elsewhere/.git")])), None);
+  assert_eq!(
+    verdict_with("git status", CWD, &process(&[("GIT_DIR", "/synthetic/elsewhere/.git")])),
+    None
+  );
 }
 
 #[test]
@@ -110,7 +123,9 @@ fn a_work_tree_option_does_not_mask_an_inherited_git_dir() {
 #[test]
 fn a_git_dir_option_does_not_mask_an_inherited_work_tree() {
   let work_tree = process(&[("GIT_WORK_TREE", "/synthetic/workspace/repo")]);
-  assert!(verdict_with("git --git-dir=/synthetic/elsewhere/.git status", CWD, &work_tree).is_some());
+  assert!(
+    verdict_with("git --git-dir=/synthetic/elsewhere/.git status", CWD, &work_tree).is_some()
+  );
 }
 
 #[test]
@@ -152,7 +167,8 @@ fn a_relative_inherited_git_dir_resolves_from_cwd_outside_the_workspace() {
 #[test]
 fn relative_explicit_repository_paths_resolve_from_cwd() {
   for command in ["git --git-dir=repo/.git status", "git --work-tree=repo status"] {
-    let reason = verdict_with(command, WORKSPACE, &|_| None).expect("the explicit path names a workspace checkout");
+    let reason = verdict_with(command, WORKSPACE, &|_| None)
+      .expect("the explicit path names a workspace checkout");
     assert!(reason.contains("/synthetic/workspace/repo"), "{reason}");
   }
 }

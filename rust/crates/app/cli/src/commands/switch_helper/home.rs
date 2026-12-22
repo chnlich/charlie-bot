@@ -22,7 +22,8 @@ use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::run_logs::{self, RUN_EVENTS_NAME};
 use charliebot_store::run_records::{
-  ENDED_AT_FIELD, RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, RunOutcomeKind, STARTED_AT_FIELD, read_run_metadata,
+  ENDED_AT_FIELD, RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, RunOutcomeKind, STARTED_AT_FIELD,
+  read_run_metadata,
 };
 use serde_json::{Map, Value};
 
@@ -101,7 +102,8 @@ fn alive(args: &[OsString]) -> Result<(), CliExit> {
 /// path.
 pub(crate) fn reattach(args: &[OsString]) -> Result<(), CliExit> {
   let [repo, sha, backend_type] = exact::<3>(args)?;
-  let (state, detail) = scan::read_registration(Path::new(&repo), &sha, &backend_type).map_err(failed)?;
+  let (state, detail) =
+    scan::read_registration(Path::new(&repo), &sha, &backend_type).map_err(failed)?;
   match state {
     ReattachState::Unknown => Err(CliExit::error(detail)),
     ReattachState::Enabled | ReattachState::Disabled => {
@@ -145,9 +147,10 @@ struct RunFacts {
 /// The run's record and its facts, read from the session's archive files and then its live event log.
 fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
   let metadata_path = layout::runs_dir(session).join(run_id).join(RUN_METADATA_NAME);
-  let metadata =
-    read_run_metadata(&metadata_path).map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
-  let manager_turn = metadata.get("kind").and_then(Value::as_str) == Some(RunKind::ManagerTurn.as_str());
+  let metadata = read_run_metadata(&metadata_path)
+    .map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
+  let manager_turn =
+    metadata.get("kind").and_then(Value::as_str) == Some(RunKind::ManagerTurn.as_str());
   let mut outcome = Outcome::default();
   for archive in chat_events::archive_files(session).map_err(failed)? {
     for line in chat_events::read_lines(&archive, LineRule::Universal).map_err(failed)? {
@@ -163,7 +166,8 @@ fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
     drain(&text, &mut consumed, &mut line_number, &mut outcome, &live, run_id);
     if manager_turn && !outcome.recorded {
       // Startup queues manager-turn recovery in the background, so give its finish callback time to persist the fact.
-      wait_for_outcome(&live, &mut consumed, &mut line_number, &mut outcome, run_id).map_err(failed)?;
+      wait_for_outcome(&live, &mut consumed, &mut line_number, &mut outcome, run_id)
+        .map_err(failed)?;
     }
   }
   Ok(RunFacts { metadata, outcome })
@@ -182,8 +186,11 @@ fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
   let recorded = run_recorded(&session, &run_id);
   let failed_run = recorded && run_outcome(&session, &run_id)? == RunOutcomeKind::Failed.as_str();
-  let successor =
-    if failed_run && quota_rejected(&session, &run_id)? { successor_run(&session, &run_id)? } else { None };
+  let successor = if failed_run && quota_rejected(&session, &run_id)? {
+    successor_run(&session, &run_id)?
+  } else {
+    None
+  };
   match successor {
     Some((successor, _)) => println!("quota {successor}"),
     None => println!(),
@@ -220,8 +227,8 @@ fn closed_before_stop(session: &Path, run_id: &str, log: &Path) -> Result<bool, 
   let Some(stop_micros) = prior_record::old_server_stop_micros(log).map_err(failed)? else {
     return Ok(false);
   };
-  let ended =
-    UtcDateTime::parse(ended_at).map_err(|error| failed(format!("ended_at {ended_at} of run {run_id}: {error}")))?;
+  let ended = UtcDateTime::parse(ended_at)
+    .map_err(|error| failed(format!("ended_at {ended_at} of run {run_id}: {error}")))?;
   Ok(ended.into_inner().unix_timestamp_nanos() / 1000 < i128::from(stop_micros))
 }
 
@@ -234,8 +241,11 @@ fn closed_before_stop(session: &Path, run_id: &str, log: &Path) -> Result<bool, 
 fn interrupted_after_stop(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id, log] = exact::<4>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
-  let successor =
-    if run_recorded(&session, &run_id) { continued_after_stop(&session, &run_id, Path::new(&log))? } else { None };
+  let successor = if run_recorded(&session, &run_id) {
+    continued_after_stop(&session, &run_id, Path::new(&log))?
+  } else {
+    None
+  };
   match successor {
     Some(successor) => println!("{successor}"),
     None => println!(),
@@ -246,7 +256,11 @@ fn interrupted_after_stop(args: &[OsString]) -> Result<(), CliExit> {
 /// Whether the recorded run's own end accounts for it under `interrupted-after-stop`: its outcome is interrupted, its
 /// end is after the stop that LOG holds, its recorded process has ended, and its session's one started retry began
 /// after that end. See `interrupted_after_stop`.
-fn continued_after_stop(session: &Path, run_id: &str, log: &Path) -> Result<Option<String>, CliExit> {
+fn continued_after_stop(
+  session: &Path,
+  run_id: &str,
+  log: &Path,
+) -> Result<Option<String>, CliExit> {
   let facts = run_facts(session, run_id)?;
   if facts.outcome.text() != RunOutcomeKind::Interrupted.as_str() {
     return Ok(None);
@@ -254,8 +268,8 @@ fn continued_after_stop(session: &Path, run_id: &str, log: &Path) -> Result<Opti
   let Some(ended_at) = facts.metadata.get(ENDED_AT_FIELD).and_then(Value::as_str) else {
     return Ok(None);
   };
-  let ended =
-    UtcDateTime::parse(ended_at).map_err(|error| failed(format!("ended_at {ended_at} of run {run_id}: {error}")))?;
+  let ended = UtcDateTime::parse(ended_at)
+    .map_err(|error| failed(format!("ended_at {ended_at} of run {run_id}: {error}")))?;
   let Some(stop_micros) = prior_record::old_server_stop_micros(log).map_err(failed)? else {
     return Ok(None);
   };
@@ -276,9 +290,10 @@ fn continued_after_stop(session: &Path, run_id: &str, log: &Path) -> Result<Opti
 /// Whether the process instance the run's record names still runs: its pid and start tick match a live, non-zombie
 /// process. A record that names no process instance is not alive.
 fn run_process_alive(metadata: &Value) -> bool {
-  let (Some(pid), Some(pid_start)) =
-    (metadata.get("pid").and_then(Value::as_u64), metadata.get(PID_START_FIELD).and_then(Value::as_str))
-  else {
+  let (Some(pid), Some(pid_start)) = (
+    metadata.get("pid").and_then(Value::as_u64),
+    metadata.get(PID_START_FIELD).and_then(Value::as_str),
+  ) else {
     return false;
   };
   u32::try_from(pid).is_ok_and(|pid| is_same_process(pid, pid_start))
@@ -302,7 +317,9 @@ fn quota_rejected(session: &Path, run_id: &str) -> Result<bool, CliExit> {
       continue;
     }
     match chat_events::decode_line(line) {
-      Ok(event) if event.get("type").and_then(Value::as_str) == Some(event_types::RATE_LIMIT_EVENT) => {
+      Ok(event)
+        if event.get("type").and_then(Value::as_str) == Some(event_types::RATE_LIMIT_EVENT) =>
+      {
         last_status = event
           .get(event_types::RATE_LIMIT_INFO)
           .and_then(|info| info.get(event_types::RATE_LIMIT_STATUS))
@@ -327,8 +344,8 @@ fn successor_run(session: &Path, run_id: &str) -> Result<Option<(String, String)
     if !metadata_path.is_file() {
       continue;
     }
-    let metadata =
-      read_run_metadata(&metadata_path).map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
+    let metadata = read_run_metadata(&metadata_path)
+      .map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
     let retries = metadata.get(RETRY_OF_RUN_ID_FIELD).and_then(Value::as_str) == Some(run_id);
     let started = metadata.get(STARTED_AT_FIELD);
     if retries && started.is_some_and(|started| !started.is_null()) {
@@ -346,7 +363,14 @@ fn successor_run(session: &Path, run_id: &str) -> Result<Option<(String, String)
 
 /// The complete live lines after `consumed`, with `consumed` advanced past them. A line still being written has no
 /// newline and stays unread, as the live log's own reader requires.
-fn drain(text: &str, consumed: &mut usize, line_number: &mut usize, outcome: &mut Outcome, path: &Path, run_id: &str) {
+fn drain(
+  text: &str,
+  consumed: &mut usize,
+  line_number: &mut usize,
+  outcome: &mut Outcome,
+  path: &Path,
+  run_id: &str,
+) {
   for line in chat_events::take_complete_lines(text, consumed, line_number) {
     outcome.read(&line.text, line.number, path, run_id);
   }
@@ -435,7 +459,8 @@ mod tests {
   /// One config.yaml text parsed the way `switches` reads it.
   fn read_yaml(text: &str) -> Value {
     let home = tempfile::tempdir().expect("a temp dir");
-    std::fs::write(home.path().join(config::CONFIG_FILENAME), text).expect("write the fixture config");
+    std::fs::write(home.path().join(config::CONFIG_FILENAME), text)
+      .expect("write the fixture config");
     read_config(home.path()).expect("the fixture config reads")
   }
 
@@ -445,7 +470,12 @@ mod tests {
     let mut outcome = Outcome::default();
     outcome.read(r#"{"type": "run_finished", "run_id": "r", "outcome": "failed"}"#, 1, path, "r");
     outcome.read(r#"{"type": "run_finished", "run_id": "r", "outcome": "success"}"#, 2, path, "r");
-    outcome.read(r#"{"type": "run_finished", "run_id": "other", "outcome": "failed"}"#, 3, path, "r");
+    outcome.read(
+      r#"{"type": "run_finished", "run_id": "other", "outcome": "failed"}"#,
+      3,
+      path,
+      "r",
+    );
     assert!(outcome.recorded);
     assert_eq!(outcome.text(), "success");
 
@@ -465,7 +495,10 @@ mod tests {
                     {\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}\n";
     let compressed = zstd::stream::encode_all(rejected.as_bytes(), 3).expect("compress the log");
     fs::write(run.join("events.jsonl.zst"), compressed).expect("the compacted log");
-    assert!(quota_rejected(&session, "run").expect("the read"), "the compacted log holds the rejection");
+    assert!(
+      quota_rejected(&session, "run").expect("the read"),
+      "the compacted log holds the rejection"
+    );
 
     let allowed = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}\n\
                    {\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\"}}\n";

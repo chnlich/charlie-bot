@@ -105,10 +105,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
           ),
       ),
   );
-  let matches = match command
-    .clone()
-    .try_get_matches_from(std::iter::once(OsString::from("charliebot land")).chain(args.iter().cloned()))
-  {
+  let matches = match command.clone().try_get_matches_from(
+    std::iter::once(OsString::from("charliebot land")).chain(args.iter().cloned()),
+  ) {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
@@ -122,8 +121,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   };
   options.validate().map_err(|error| CliExit::error(format!("{error:#}")))?;
   if let Some(path) = matches.get_one::<String>("body-file") {
-    let body = std::fs::read_to_string(path)
-      .map_err(|error| CliExit::error(format!("cannot read --body-file {}: {error}", Path::new(path).display())))?;
+    let body = std::fs::read_to_string(path).map_err(|error| {
+      CliExit::error(format!("cannot read --body-file {}: {error}", Path::new(path).display()))
+    })?;
     if body.trim().is_empty() {
       return Err(CliExit::error("--body-file must not be empty"));
     }
@@ -132,20 +132,27 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let task = matches.get_one::<String>("task").map(String::as_str);
   let session_id = resolve::resolve_from_env(task)?;
   let home = charliebot_home_or_exit()?;
-  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry =
+    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   if let Some(token) = options.caller_run_token.as_deref() {
     refuse_ended_run(&registry, &home, token)?;
   }
-  let runtime = Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| CliExit::error(format!("tokio runtime failed to start: {}", exit::source_chain(&error))))?;
-  match runtime.block_on(charliebot_tasks::branch_delivery::deliver(&registry, &home, &session_id, &options)) {
+  let runtime = Builder::new_current_thread().enable_all().build().map_err(|error| {
+    CliExit::error(format!("tokio runtime failed to start: {}", exit::source_chain(&error)))
+  })?;
+  match runtime.block_on(charliebot_tasks::branch_delivery::deliver(
+    &registry,
+    &home,
+    &session_id,
+    &options,
+  )) {
     Ok(record) => {
       let exit_code = LandState::try_from(record.state.as_str())
         .map_err(|error| CliExit::error(format!("landing record holds an unknown state: {error}")))?
         .exit_code();
-      json_out::print_result(&serde_json::to_value(&record).map_err(|error| CliExit::error(error.to_string()))?);
+      json_out::print_result(
+        &serde_json::to_value(&record).map_err(|error| CliExit::error(error.to_string()))?,
+      );
       if exit_code != 0 {
         std::process::exit(exit_code);
       }

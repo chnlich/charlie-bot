@@ -20,7 +20,9 @@ mod tests;
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
   match check(command, cwd) {
     Ok(reason) => reason,
-    Err(error) => Some(format!("local_push guard could not check this command, so it refuses it: {error}")),
+    Err(error) => {
+      Some(format!("local_push guard could not check this command, so it refuses it: {error}"))
+    }
   }
 }
 
@@ -41,7 +43,8 @@ fn check(command: &str, cwd: &str) -> Result<Option<String>, String> {
     if plan.dry_run {
       continue;
     }
-    let Some(repo) = absolute(&plan.remote, &call.dir).filter(|repo| Path::new(repo).is_dir()) else {
+    let Some(repo) = absolute(&plan.remote, &call.dir).filter(|repo| Path::new(repo).is_dir())
+    else {
       continue;
     };
     let repo = Path::new(&repo);

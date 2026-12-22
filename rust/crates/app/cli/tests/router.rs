@@ -65,7 +65,13 @@ impl FakeJev {
         serve(stream, &thread_requests, &thread_authorizations, &thread_replies);
       }
     });
-    FakeJev { url: format!("http://127.0.0.1:{port}/v1/systemone"), port, requests, authorizations, stop }
+    FakeJev {
+      url: format!("http://127.0.0.1:{port}/v1/systemone"),
+      port,
+      requests,
+      authorizations,
+      stop,
+    }
   }
 
   fn requests(&self) -> Vec<Value> {
@@ -116,7 +122,10 @@ fn serve(
     }
     body.extend_from_slice(&chunk[..read]);
   }
-  requests.lock().unwrap().push(serde_json::from_slice(&body).expect("the router sends one JSON object"));
+  requests
+    .lock()
+    .unwrap()
+    .push(serde_json::from_slice(&body).expect("the router sends one JSON object"));
   authorizations.lock().unwrap().push(
     head
       .lines()
@@ -129,7 +138,8 @@ fn serve(
       })
       .unwrap_or_default(),
   );
-  let (status, reply) = replies.lock().unwrap().pop_front().expect("the test scripted one reply per request");
+  let (status, reply) =
+    replies.lock().unwrap().pop_front().expect("the test scripted one reply per request");
   let reply_body = serde_json::to_vec(&reply).unwrap();
   let response = format!(
     "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -155,11 +165,15 @@ fn rules_text(url: &str) -> String {
 
 /// The live `config.yaml`: the backend options the rules may name, and the rotate pool `POOL` over them.
 fn write_config(home: &Path) {
-  let options: String =
-    STRONG.iter().map(|id| format!("    - {{id: {id}, label: {id}, type: codex, model: synthetic-model}}\n")).collect();
+  let options: String = STRONG
+    .iter()
+    .map(|id| format!("    - {{id: {id}, label: {id}, type: codex, model: synthetic-model}}\n"))
+    .collect();
   let members = STRONG.join(", ");
-  let pools = format!("  pools:\n    - {{id: {POOL}, label: {POOL}, rule: rotate, members: [{members}]}}\n");
-  std::fs::write(home.join("config.yaml"), format!("backends:\n  options:\n{options}{pools}")).unwrap();
+  let pools =
+    format!("  pools:\n    - {{id: {POOL}, label: {POOL}, rule: rotate, members: [{members}]}}\n");
+  std::fs::write(home.join("config.yaml"), format!("backends:\n  options:\n{options}{pools}"))
+    .unwrap();
 }
 
 /// Run the built binary once with `router` and `arguments` as argv; returns `(exit code, stdout, stderr)`.
@@ -209,7 +223,10 @@ fn router_end_to_end_prints_one_answer_and_reports_failures_through_the_built_bi
     assert_eq!(code, 0, "stderr: {stderr}");
     assert_eq!(
       stdout,
-      format!("{{\"routed\": true, \"backends\": [\"{}\"], \"reason\": \"context p=0.86\"}}\n", STRONG[0])
+      format!(
+        "{{\"routed\": true, \"backends\": [\"{}\"], \"reason\": \"context p=0.86\"}}\n",
+        STRONG[0]
+      )
     );
     assert_eq!(stderr, "");
     let requests = jev.requests();

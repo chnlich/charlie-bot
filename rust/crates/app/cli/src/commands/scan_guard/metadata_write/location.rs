@@ -34,7 +34,11 @@ pub(in crate::commands::scan_guard) struct Roots {
 
 /// `text` expanded (`~`, `$HOME`, `${HOME}`, `$CHARLIEBOT_HOME`, `${CHARLIEBOT_HOME}`), joined to `dir` when relative,
 /// and normalized. `None` when the text names no known path: it holds another expansion or a substitution.
-pub(in crate::commands::scan_guard) fn resolve(text: &str, dir: Option<&str>, roots: &Roots) -> Option<String> {
+pub(in crate::commands::scan_guard) fn resolve(
+  text: &str,
+  dir: Option<&str>,
+  roots: &Roots,
+) -> Option<String> {
   let expanded = expand(text, roots)?;
   let joined = if expanded.starts_with('/') { expanded } else { format!("{}/{}", dir?, expanded) };
   Some(normalize(&joined))
@@ -67,7 +71,9 @@ pub(super) fn expand(text: &str, roots: &Roots) -> Option<String> {
       let end = braced.find('}')?;
       (&braced[..end], end + 3)
     } else {
-      let name_len = rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len() - 1);
+      let name_len = rest[1..]
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len() - 1);
       (&rest[1..1 + name_len], name_len + 1)
     };
     let value = match name {

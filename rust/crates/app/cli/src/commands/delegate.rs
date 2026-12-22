@@ -13,7 +13,9 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
-use charliebot_store::metadata::{REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line};
+use charliebot_store::metadata::{
+  REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line,
+};
 use charliebot_store::requester_quotes::{RequesterKind, quote_in_events, session_chat_events};
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
@@ -143,8 +145,14 @@ const LONG_OPTIONS: [&str; 11] = [
   "force-push-branch",
 ];
 
-const TASK_SPEC_REQUIRED_HEADINGS: [&str; 6] =
-  ["Goal", "Source Files", "Required Behavior", "Acceptance Tests", "Reviewer Checklist", "Out of Scope"];
+const TASK_SPEC_REQUIRED_HEADINGS: [&str; 6] = [
+  "Goal",
+  "Source Files",
+  "Required Behavior",
+  "Acceptance Tests",
+  "Reviewer Checklist",
+  "Out of Scope",
+];
 
 #[derive(Parser)]
 #[command(name = "delegate", about = "Delegate a task to a CharlieBot worker agent", after_help = delegate_epilog())]
@@ -226,7 +234,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = DelegateCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    DelegateCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
 
   if unknown_args.iter().any(|argument| argument.starts_with("--reviewer-")) {
     parser_error(
@@ -256,8 +265,11 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 
   let task_type = cli.task_type.as_deref().unwrap_or(StoreTaskType::Implement.as_str());
-  let task_type_kind = StoreTaskType::from_name(task_type).expect("clap restricts task_type to the store's names");
-  if let Err(message) = validate_repo_and_branch(task_type, cli.repo.as_deref(), cli.base_branch.as_deref()) {
+  let task_type_kind =
+    StoreTaskType::from_name(task_type).expect("clap restricts task_type to the store's names");
+  if let Err(message) =
+    validate_repo_and_branch(task_type, cli.repo.as_deref(), cli.base_branch.as_deref())
+  {
     parser_error(&mut command, ErrorKind::ValueValidation, message);
   }
   if task_type != StoreTaskType::Verify.as_str()
@@ -266,7 +278,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     args::validate_repo_path(&mut command, repo);
   }
 
-  let task_spec_file = cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
+  let task_spec_file =
+    cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
   let home = charliebot_home_or_exit()?;
   check_task_spec_file_path(Path::new(task_spec_file), &home)?;
   let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
@@ -287,8 +300,12 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     cli.base_branch.as_deref(),
   )
   .map_err(CliExit::usage)?;
-  delegate_sources::check_source_files(&task_spec, cli.repo.as_deref().map(Path::new), &[home.as_path()])
-    .map_err(source_check_exit)?;
+  delegate_sources::check_source_files(
+    &task_spec,
+    cli.repo.as_deref().map(Path::new),
+    &[home.as_path()],
+  )
+  .map_err(source_check_exit)?;
   if cli.repo.is_none() && task_type_kind == StoreTaskType::Implement {
     delegate_sources::check_repo_less_implement(&task_spec, &profile.paths.workspace_dirs)
       .map_err(source_check_exit)?;
@@ -298,7 +315,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
   validate_requester_words(&task_spec, &home)?;
 
-  let keep_worktree = cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;
+  let keep_worktree =
+    cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;
   let request = SpawnRequest {
     session_id: &session_id,
     description: &task_spec,
@@ -333,7 +351,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
       readback_request_id.as_deref(),
     ))
   };
-  let result: Value = client::post_typed(task_routes::DELEGATE_PATH, &request, Some(Box::new(readback)), &[])?;
+  let result: Value =
+    client::post_typed(task_routes::DELEGATE_PATH, &request, Some(Box::new(readback)), &[])?;
   if expected_outputs.is_empty() {
     eprintln!("expected outputs: (none)");
   } else {
@@ -369,7 +388,9 @@ fn required_non_empty_id<'a>(result: &'a Value, field: &str) -> Result<&'a str, 
 fn print_spawned(result: &Value) -> Result<(), CliExit> {
   let session_id = required_non_empty_id(result, "session_id")?;
   let run_id = required_non_empty_id(result, event_types::RUN_ID)?;
-  eprintln!("Worker spawned in the background; the completion summary arrives as an async wake-up.");
+  eprintln!(
+    "Worker spawned in the background; the completion summary arrives as an async wake-up."
+  );
   let mut output = Map::new();
   output.insert("session_id".to_string(), json!(session_id));
   output.insert(event_types::RUN_ID.to_string(), json!(run_id));
@@ -427,7 +448,11 @@ fn parser_error(command: &mut clap::Command, kind: ErrorKind, message: impl Disp
   command.error(kind, message).exit()
 }
 
-fn validate_repo_and_branch(task_type: &str, repo: Option<&str>, base_branch: Option<&str>) -> Result<(), String> {
+fn validate_repo_and_branch(
+  task_type: &str,
+  repo: Option<&str>,
+  base_branch: Option<&str>,
+) -> Result<(), String> {
   if task_type == StoreTaskType::Verify.as_str() {
     if repo.is_some() {
       return Err("--repo is forbidden when --task-type verify".to_string());
@@ -463,7 +488,8 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
     .position(|line| is_heading(line, "Source Files"))
     .expect("the required Source Files heading was found");
   let mut saw_source_entry = false;
-  let source_entries = lines.iter().skip(source_start + 1).take_while(|line| !is_next_heading(line));
+  let source_entries =
+    lines.iter().skip(source_start + 1).take_while(|line| !is_next_heading(line));
   for line in source_entries {
     let stripped = line.trim();
     if !stripped.starts_with("- ") {
@@ -490,7 +516,9 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
     )));
   }
   if !saw_source_entry {
-    return Err(CliExit::usage("task spec Source Files section must list source files or - (none)"));
+    return Err(CliExit::usage(
+      "task spec Source Files section must list source files or - (none)",
+    ));
   }
   lint_task_spec_code(content)?;
   Ok(())
@@ -574,7 +602,9 @@ fn lint_task_spec_code(content: &str) -> Result<(), CliExit> {
     }
   }
   if let Some((_, _, opened)) = fence {
-    return Err(CliExit::usage(format!("task spec code fence opened at line {opened} is never closed")));
+    return Err(CliExit::usage(format!(
+      "task spec code fence opened at line {opened} is never closed"
+    )));
   }
   if let Some((_, opened)) = span {
     return Err(code_span_error(opened));
@@ -619,7 +649,8 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
     return Ok(());
   };
   let mut quotes = Vec::new();
-  let requester_lines = lines.iter().skip(start + 1).take_while(|line| !is_next_heading(line)).map(|line| line.trim());
+  let requester_lines =
+    lines.iter().skip(start + 1).take_while(|line| !is_next_heading(line)).map(|line| line.trim());
   for line in requester_lines {
     if line.is_empty() {
       continue;
@@ -646,7 +677,8 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
   let mut logs: BTreeMap<&str, Option<Vec<Value>>> = BTreeMap::new();
   for quote in &quotes {
     if !logs.contains_key(quote.session_id) {
-      let events = session_chat_events(home, quote.session_id).map_err(|error| CliExit::error(format!("{error:#}")))?;
+      let events = session_chat_events(home, quote.session_id)
+        .map_err(|error| CliExit::error(format!("{error:#}")))?;
       logs.insert(quote.session_id, events);
     }
   }
@@ -659,7 +691,12 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
       }
       Some(_) => format!("no {} event of the session contains it", quote.kind.name()),
     };
-    failures.push(format!("- 「{}」 (session {}, {}): {reason}", quote.quote, quote.session_id, quote.kind.name()));
+    failures.push(format!(
+      "- 「{}」 (session {}, {}): {reason}",
+      quote.quote,
+      quote.session_id,
+      quote.kind.name()
+    ));
   }
   if failures.is_empty() {
     return Ok(());
@@ -716,13 +753,20 @@ mod tests {
     }
     assert!(!help.contains("--context-work"), "--context-work is still named in help");
     assert!(help.contains("Requester Words"), "Requester Words is missing from help");
-    assert!(help.contains("`host:path` is refused"), "the remote-output refusal is missing from help");
+    assert!(
+      help.contains("`host:path` is refused"),
+      "the remote-output refusal is missing from help"
+    );
     assert!(
       help.contains(charliebot_tasks::expected_outputs::ACCEPTED_FORMS),
       "the accepted forms are missing from help"
     );
-    for choice in [StoreTaskType::Implement, StoreTaskType::QuickEdit, StoreTaskType::ScriptRun, StoreTaskType::Verify]
-    {
+    for choice in [
+      StoreTaskType::Implement,
+      StoreTaskType::QuickEdit,
+      StoreTaskType::ScriptRun,
+      StoreTaskType::Verify,
+    ] {
       assert!(help.contains(choice.as_str()), "{} is missing from help", choice.as_str());
     }
     for section in [
@@ -743,7 +787,10 @@ mod tests {
   fn a_task_spec_file_outside_the_profile_home_on_tmpfs_is_refused() {
     let home = tempfile::tempdir().unwrap();
     let outside = tempfile::Builder::new().prefix("task-spec-").tempdir().unwrap();
-    assert!(charliebot_core::paths::tmpfs_outside(outside.path(), &[]), "TMPDIR must resolve under a tmpfs root");
+    assert!(
+      charliebot_core::paths::tmpfs_outside(outside.path(), &[]),
+      "TMPDIR must resolve under a tmpfs root"
+    );
     let inside_path = home.path().join("sessions/s1/task.md");
     let outside_path = outside.path().join("task.md");
 
@@ -779,20 +826,26 @@ mod tests {
   fn a_requester_check_over_a_line_that_is_not_utf8_names_the_file_and_line() {
     let session_id = "11111111-2222-4333-8444-555555555555";
     let home = home_with_chat_log(session_id, b"{\"type\": \"user\"}\n\xff\xfe\n");
-    let error =
-      validate_requester_words(&requester_spec(session_id), home.path()).expect_err("the bad line fails the check");
+    let error = validate_requester_words(&requester_spec(session_id), home.path())
+      .expect_err("the bad line fails the check");
     let text = error.body.to_string();
-    assert!(text.contains("chat_events.jsonl: line 2"), "the error names the file and line: {text}");
+    assert!(
+      text.contains("chat_events.jsonl: line 2"),
+      "the error names the file and line: {text}"
+    );
   }
 
   #[test]
   fn a_requester_check_over_a_half_json_line_names_the_file_and_line() {
     let session_id = "11111111-2222-4333-8444-555555555555";
     let home = home_with_chat_log(session_id, b"{\"type\": \"user\"}\n{\"type\": \"us\n");
-    let error =
-      validate_requester_words(&requester_spec(session_id), home.path()).expect_err("the half line fails the check");
+    let error = validate_requester_words(&requester_spec(session_id), home.path())
+      .expect_err("the half line fails the check");
     let text = error.body.to_string();
-    assert!(text.contains("chat_events.jsonl: line 2: not a JSON event"), "the error names the file and line: {text}");
+    assert!(
+      text.contains("chat_events.jsonl: line 2: not a JSON event"),
+      "the error names the file and line: {text}"
+    );
   }
 
   #[test]
@@ -802,28 +855,36 @@ mod tests {
     let error = validate_requester_words(&requester_spec(session_id), home.path())
       .expect_err("the non-object line fails the check");
     let text = error.body.to_string();
-    assert!(text.contains("chat_events.jsonl: line 2: not a JSON object"), "the error names the file and line: {text}");
+    assert!(
+      text.contains("chat_events.jsonl: line 2: not a JSON object"),
+      "the error names the file and line: {text}"
+    );
   }
 
   #[test]
   fn a_requester_check_skips_a_blank_line_and_finds_the_quote_after_it() {
     let session_id = "11111111-2222-4333-8444-555555555555";
-    let home = home_with_chat_log(session_id, b"  \n{\"type\": \"user\", \"content\": \"quote\"}\n");
+    let home =
+      home_with_chat_log(session_id, b"  \n{\"type\": \"user\", \"content\": \"quote\"}\n");
 
-    validate_requester_words(&requester_spec(session_id), home.path()).expect("the blank line is skipped");
+    validate_requester_words(&requester_spec(session_id), home.path())
+      .expect("the blank line is skipped");
   }
 
   #[test]
   fn requester_line_splits_at_the_last_session_tag() {
     let session = "11111111-2222-4333-8444-555555555555";
-    assert_eq!(parse_requester_line(&format!("- 「a」b」 (session {session}, user)")), Some(("a」b", session, "user")));
+    assert_eq!(
+      parse_requester_line(&format!("- 「a」b」 (session {session}, user)")),
+      Some(("a」b", session, "user"))
+    );
     assert_eq!(parse_requester_line("- 「a」 (session 11111111)"), None);
   }
 
   #[test]
   fn test_main_repo_task_types_take_repo_and_base_branch_together() {
-    let task_types =
-      [StoreTaskType::Implement, StoreTaskType::QuickEdit, StoreTaskType::ScriptRun].map(StoreTaskType::as_str);
+    let task_types = [StoreTaskType::Implement, StoreTaskType::QuickEdit, StoreTaskType::ScriptRun]
+      .map(StoreTaskType::as_str);
     for task_type in task_types {
       for (repo, base_branch) in [(Some("/repo"), None), (None, Some("main"))] {
         let error = validate_repo_and_branch(task_type, repo, base_branch).unwrap_err();
@@ -837,7 +898,8 @@ mod tests {
 
   #[test]
   fn verify_refuses_an_empty_source_files_section() {
-    let error = validate_task_spec_markdown(SOURCE_FILES_SPEC, StoreTaskType::Verify.as_str()).unwrap_err();
+    let error =
+      validate_task_spec_markdown(SOURCE_FILES_SPEC, StoreTaskType::Verify.as_str()).unwrap_err();
     assert!(error.body["error"].as_str().unwrap().contains("Source Files"), "{error:?}");
   }
 
@@ -852,13 +914,17 @@ mod tests {
   fn verify_refuses_a_missing_source_files_heading() {
     let spec = SOURCE_FILES_SPEC.replace("## Source Files\n", "");
     let error = validate_task_spec_markdown(&spec, StoreTaskType::Verify.as_str()).unwrap_err();
-    assert!(error.body["error"].as_str().unwrap().contains("missing required headings"), "{error:?}");
+    assert!(
+      error.body["error"].as_str().unwrap().contains("missing required headings"),
+      "{error:?}"
+    );
   }
 
   #[test]
   fn a_non_verify_spec_keeps_accepting_none_only_sources() {
     let spec = SOURCE_FILES_SPEC.replace("## Source Files\n", "## Source Files\n\n- (none)\n");
-    validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).expect("- (none) stays legal off verify");
+    validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str())
+      .expect("- (none) stays legal off verify");
   }
 
   fn coded_spec(body: &str) -> String {
@@ -872,28 +938,38 @@ mod tests {
     let spec = coded_spec(
       "Run `cargo test` and `` `literal` `` spans.\n\n```rust\nfn main() { `not a span` }\n```\n\n~~~text\ntildues ~ inside\n~~~",
     );
-    validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).expect("balanced markdown passes");
+    validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str())
+      .expect("balanced markdown passes");
   }
 
   #[test]
   fn an_unclosed_fence_is_refused() {
     let spec = coded_spec("Before.\n\n```\nfn main() {}\n## still inside the fence");
     let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
-    assert!(error.body["error"].as_str().unwrap().contains("code fence opened at line"), "{error:?}");
+    assert!(
+      error.body["error"].as_str().unwrap().contains("code fence opened at line"),
+      "{error:?}"
+    );
   }
 
   #[test]
   fn an_unclosed_inline_span_is_refused() {
     let spec = coded_spec("Use `cargo test now.\n\n## Next");
     let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
-    assert!(error.body["error"].as_str().unwrap().contains("inline code span opened at line"), "{error:?}");
+    assert!(
+      error.body["error"].as_str().unwrap().contains("inline code span opened at line"),
+      "{error:?}"
+    );
   }
 
   #[test]
   fn an_inline_span_does_not_close_in_the_next_section() {
     let spec = coded_spec("Use `cargo test\n## Another section\n`.");
     let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
-    assert!(error.body["error"].as_str().unwrap().contains("inline code span opened at line"), "{error:?}");
+    assert!(
+      error.body["error"].as_str().unwrap().contains("inline code span opened at line"),
+      "{error:?}"
+    );
   }
 
   #[test]
@@ -906,7 +982,8 @@ mod tests {
   #[test]
   fn backticks_inside_a_fence_do_not_count() {
     let spec = coded_spec("```\n`unclosed` and ``` inside\n```\nAfter `ok`.");
-    validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).expect("fence content is literal");
+    validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str())
+      .expect("fence content is literal");
   }
 
   #[test]
@@ -935,7 +1012,8 @@ mod tests {
       assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     }
     fn spec(source: &Path) -> String {
-      SOURCE_FILES_SPEC.replace("## Source Files\n", &format!("## Source Files\n- {}\n", source.display()))
+      SOURCE_FILES_SPEC
+        .replace("## Source Files\n", &format!("## Source Files\n- {}\n", source.display()))
     }
 
     let tmp = tempfile::tempdir().unwrap();
@@ -959,26 +1037,43 @@ mod tests {
     let worktree_link = tmp.path().join("linked-worktree");
     symlink(&worktree, &worktree_link).unwrap();
 
-    for (path, copy) in
-      [(&repo, &repo), (&worktree, &worktree), (&clone, &clone), (&link, &clone), (&worktree_link, &worktree)]
-    {
+    for (path, copy) in [
+      (&repo, &repo),
+      (&worktree, &worktree),
+      (&clone, &clone),
+      (&link, &clone),
+      (&worktree_link, &worktree),
+    ] {
       let source = path.join("src/code.rs");
       let task = spec(&source);
       validate_task_spec_markdown(&task, StoreTaskType::Implement.as_str()).unwrap();
-      let message = delegate_sources::check_source_files(&task, Some(&repo), &[tmp.path()]).unwrap_err().to_string();
+      let message = delegate_sources::check_source_files(&task, Some(&repo), &[tmp.path()])
+        .unwrap_err()
+        .to_string();
       assert!(message.contains(copy.to_str().unwrap()), "{message}");
       assert!(message.contains("src/code.rs"), "{message}");
     }
     let host_file = tmp.path().join("LESSONS.md");
     fs::write(&host_file, "reference").unwrap();
     delegate_sources::check_source_files(&spec(&host_file), Some(&repo), &[tmp.path()]).unwrap();
-    let body_path = SOURCE_FILES_SPEC
-      .replace("## Source Files\n", "## Source Files\n- (none)\n")
-      .replace("## Required Behavior\n", &format!("## Required Behavior\n- {}\n", clone.join("src/code.rs").display()));
+    let body_path =
+      SOURCE_FILES_SPEC.replace("## Source Files\n", "## Source Files\n- (none)\n").replace(
+        "## Required Behavior\n",
+        &format!("## Required Behavior\n- {}\n", clone.join("src/code.rs").display()),
+      );
     delegate_sources::check_source_files(&body_path, Some(&repo), &[tmp.path()]).unwrap();
-    validate_task_spec_markdown(&spec(&clone.join("src/code.rs")), StoreTaskType::Implement.as_str()).unwrap();
+    validate_task_spec_markdown(
+      &spec(&clone.join("src/code.rs")),
+      StoreTaskType::Implement.as_str(),
+    )
+    .unwrap();
     git(&clone, &["remote", "remove", "origin"]);
-    delegate_sources::check_source_files(&spec(&clone.join("src/code.rs")), Some(&repo), &[tmp.path()]).unwrap();
+    delegate_sources::check_source_files(
+      &spec(&clone.join("src/code.rs")),
+      Some(&repo),
+      &[tmp.path()],
+    )
+    .unwrap();
   }
 
   #[test]

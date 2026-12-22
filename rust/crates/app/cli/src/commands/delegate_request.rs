@@ -4,7 +4,8 @@
 
 use charliebot_core::event_types::{DELEGATE_INVOCATION, REQUEST_ID};
 use charliebot_store::metadata::{
-  BACKEND_FIELD, BASE_BRANCH_FIELD, FORCE_PUSH_BRANCH_FIELD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, TASK_TYPE_FIELD,
+  BACKEND_FIELD, BASE_BRANCH_FIELD, FORCE_PUSH_BRANCH_FIELD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD,
+  TASK_TYPE_FIELD,
 };
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};

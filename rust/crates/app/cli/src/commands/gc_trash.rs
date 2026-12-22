@@ -56,7 +56,12 @@ fn run(trash_path: &Path, yes: bool) -> Result<(), CliExit> {
 
   let total: u64 = entries.iter().map(|entry| entry.size_bytes).sum();
   for entry in &entries {
-    println!("{}  age={}d  size={}", entry.path.display(), format_f(entry.age_days, 1), format_size(entry.size_bytes));
+    println!(
+      "{}  age={}d  size={}",
+      entry.path.display(),
+      format_f(entry.age_days, 1),
+      format_size(entry.size_bytes)
+    );
   }
   println!(
     "\n{} {}, {} total in {}",

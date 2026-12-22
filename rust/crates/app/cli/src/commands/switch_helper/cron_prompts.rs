@@ -25,7 +25,8 @@ use super::common::{exact, failed};
 /// `cron-prompts CRON_DIR CLONE COMMIT`: the gate. See the module comment for its output and exit code.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let [dir, clone, commit] = exact::<3>(args)?;
-  let missing = missing_prompt_files(Path::new(&dir), Path::new(&clone), &commit).map_err(failed)?;
+  let missing =
+    missing_prompt_files(Path::new(&dir), Path::new(&clone), &commit).map_err(failed)?;
   if missing.is_empty() {
     return Ok(());
   }
@@ -81,14 +82,16 @@ fn prompt_file_pointers(text: &str) -> Vec<String> {
   static KEY: OnceLock<Regex> = OnceLock::new();
   static COMMENT: OnceLock<Regex> = OnceLock::new();
   let key = KEY.get_or_init(|| {
-    Regex::new(r"^[[:space:]]*(?:-[[:space:]]+)?prompt_file:[[:space:]]*(.*)$").expect("the key pattern")
+    Regex::new(r"^[[:space:]]*(?:-[[:space:]]+)?prompt_file:[[:space:]]*(.*)$")
+      .expect("the key pattern")
   });
   let comment = COMMENT.get_or_init(|| Regex::new(r"[[:space:]]+#.*$").expect("comment"));
   text
     .lines()
     .filter_map(|line| {
       let value = key.captures(line)?.get(1)?.as_str();
-      let unquoted: String = value.chars().filter(|character| *character != '\'' && *character != '"').collect();
+      let unquoted: String =
+        value.chars().filter(|character| *character != '\'' && *character != '"').collect();
       let value = comment.replace(&unquoted, "");
       let value = value.trim_end_matches(|character: char| character.is_ascii_whitespace());
       (!value.is_empty()).then(|| value.to_string())
@@ -124,14 +127,23 @@ mod tests {
       "name: x\nprompt_file: 'prompts/cron/a.md'  # the task's own\nsteps:\n  - name: s\n",
       "    prompt_file: \"prompts/cron/b.md\"\n    nothing: here\n  - prompt_file:   \n",
     );
-    assert_eq!(prompt_file_pointers(text), vec!["prompts/cron/a.md".to_string(), "prompts/cron/b.md".to_string()]);
+    assert_eq!(
+      prompt_file_pointers(text),
+      vec!["prompts/cron/a.md".to_string(), "prompts/cron/b.md".to_string()]
+    );
   }
 
   #[test]
   fn a_pointer_resolves_into_the_clone_or_is_outside_it() {
     let clone = Path::new("/srv/clone");
-    assert_eq!(repo_path_of_pointer("/srv/clone/prompts/a.md", clone).unwrap(), Some("prompts/a.md".to_string()));
-    assert_eq!(repo_path_of_pointer("./prompts/a.md", clone).unwrap(), Some("prompts/a.md".to_string()));
+    assert_eq!(
+      repo_path_of_pointer("/srv/clone/prompts/a.md", clone).unwrap(),
+      Some("prompts/a.md".to_string())
+    );
+    assert_eq!(
+      repo_path_of_pointer("./prompts/a.md", clone).unwrap(),
+      Some("prompts/a.md".to_string())
+    );
     assert_eq!(repo_path_of_pointer("/elsewhere/a.md", clone).unwrap(), None);
   }
 }

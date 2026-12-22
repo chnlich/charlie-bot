@@ -47,7 +47,8 @@ const GIT_FLAG_OPTIONS: &[&str] = &[
 
 /// The global options of `git` that take the next word as their value. `-C` is read apart from these, since it moves
 /// the directory.
-const GIT_VALUE_OPTIONS: &[&str] = &["-c", "--config-env", "--git-dir", "--namespace", "--work-tree"];
+const GIT_VALUE_OPTIONS: &[&str] =
+  &["-c", "--config-env", "--git-dir", "--namespace", "--work-tree"];
 
 /// The `git worktree add` options that take no value, as short letters that may be bundled (`-fq`) and as long names.
 const ADD_FLAG_LETTERS: &str = "fdq";
@@ -93,12 +94,18 @@ impl Target {
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
   match check(command, cwd, configured_root) {
     Ok(reason) => reason,
-    Err(error) => Some(format!("worktree_add guard could not check this command, so it refuses it: {error}")),
+    Err(error) => {
+      Some(format!("worktree_add guard could not check this command, so it refuses it: {error}"))
+    }
   }
 }
 
 /// The verdict for `command` run in `cwd`. The root is read only when the command runs `git worktree add`.
-fn check(command: &str, cwd: &str, root: impl FnOnce() -> Result<String, String>) -> Result<Option<String>, String> {
+fn check(
+  command: &str,
+  cwd: &str,
+  root: impl FnOnce() -> Result<String, String>,
+) -> Result<Option<String>, String> {
   let mut targets = Vec::new();
   collect_targets(command, cwd, &mut targets)?;
   if targets.is_empty() {
@@ -111,7 +118,8 @@ fn check(command: &str, cwd: &str, root: impl FnOnce() -> Result<String, String>
 /// The worktree root: `paths.worktree_dir` from the profile home's `config.yaml`, read on its own, with `~` expanded.
 fn configured_root() -> Result<String, String> {
   let home = charliebot_home_dir().map_err(|error| error.to_string())?;
-  let value = load_section(&home, &ConfigSection::of::<PathsConfig>(&[])).map_err(|error| error.to_string())?;
+  let value = load_section(&home, &ConfigSection::of::<PathsConfig>(&[]))
+    .map_err(|error| error.to_string())?;
   let config = value.downcast_ref::<PathsConfig>().expect("the paths section parses as its model");
   Ok(paths::expanduser(&config.worktree_dir))
 }
@@ -145,11 +153,16 @@ fn collect_targets(text: &str, dir: &str, targets: &mut Vec<Target>) -> Result<(
 
 /// Adds the targets of one simple command, and then moves `dir` when the command is a `cd`. A command that moves the
 /// directory in a way this guard does not read leaves it unknown.
-fn collect_command(command: &Command, dir: &mut String, targets: &mut Vec<Target>) -> Result<(), String> {
+fn collect_command(
+  command: &Command,
+  dir: &mut String,
+  targets: &mut Vec<Target>,
+) -> Result<(), String> {
   let here = dir.clone();
   let invocation = words::unwrap(&command.words)?;
   let argv = invocation.argv.as_slice();
-  let command_dir = invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
+  let command_dir =
+    invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
   let replaced = xargs_replaces(&invocation.stages);
   if let Some(target) = git_worktree_add(argv, &command_dir)? {
     targets.push(if replaced { Target::Unreadable } else { target });
@@ -157,7 +170,8 @@ fn collect_command(command: &Command, dir: &mut String, targets: &mut Vec<Target
   if let Some(text) = words::nested_text(argv) {
     let mut nested = Vec::new();
     collect_targets(&text, &command_dir, &mut nested)?;
-    targets.extend(nested.into_iter().map(|target| if replaced { Target::Unreadable } else { target }));
+    targets
+      .extend(nested.into_iter().map(|target| if replaced { Target::Unreadable } else { target }));
   }
   let Some(first) = argv.first() else {
     return Ok(());
@@ -204,7 +218,9 @@ const XARGS_REPLACE_OPTIONS: &[&str] = &["-I", "-i", "-J", "--replace"];
 fn xargs_replaces(stages: &[Vec<String>]) -> bool {
   stages.iter().any(|stage| {
     stage.first().is_some_and(|first| base_name(first) == "xargs")
-      && stage.iter().any(|word| XARGS_REPLACE_OPTIONS.iter().any(|option| word.starts_with(option)))
+      && stage
+        .iter()
+        .any(|word| XARGS_REPLACE_OPTIONS.iter().any(|option| word.starts_with(option)))
   })
 }
 
@@ -227,7 +243,9 @@ fn git_worktree_add(argv: &[String], dir: &str) -> Result<Option<Target>, String
       2
     } else if GIT_VALUE_OPTIONS.contains(&word.as_str()) {
       2
-    } else if GIT_FLAG_OPTIONS.contains(&word.as_str()) || (word.starts_with("--") && word.contains('=')) {
+    } else if GIT_FLAG_OPTIONS.contains(&word.as_str())
+      || (word.starts_with("--") && word.contains('='))
+    {
       1
     } else {
       break;
@@ -237,7 +255,8 @@ fn git_worktree_add(argv: &[String], dir: &str) -> Result<Option<Target>, String
     return Ok(None);
   };
   if subcommand != "worktree" || argv.get(index + 1).map(String::as_str) != Some("add") {
-    let adds_worktree = argv[index..].windows(2).any(|pair| pair[0] == "worktree" && pair[1] == "add");
+    let adds_worktree =
+      argv[index..].windows(2).any(|pair| pair[0] == "worktree" && pair[1] == "add");
     if subcommand.starts_with('-') && adds_worktree {
       return Err(format!("the guard does not read the git option {subcommand}"));
     }

@@ -38,16 +38,28 @@ fn a_cache_or_environment_variable_under_a_tmpfs_root_is_refused() {
     let reason = refused(&format!("{name}=/tmp/synthetic-cache uv sync"));
     assert!(reason.contains("/tmp/synthetic-cache"), "{name}: {reason}");
   }
-  assert!(refused("UV_CACHE_DIR=/dev/shm/synthetic-cache uv sync").contains("/dev/shm/synthetic-cache"));
-  assert!(refused("PIP_CACHE_DIR=/run/shm/synthetic-cache pip install x").contains("/run/shm/synthetic-cache"));
+  assert!(
+    refused("UV_CACHE_DIR=/dev/shm/synthetic-cache uv sync").contains("/dev/shm/synthetic-cache")
+  );
+  assert!(
+    refused("PIP_CACHE_DIR=/run/shm/synthetic-cache pip install x")
+      .contains("/run/shm/synthetic-cache")
+  );
 }
 
 #[test]
 fn an_assignment_that_is_exported_bare_or_given_to_env_is_refused() {
-  assert!(refused("export UV_PROJECT_ENVIRONMENT=/tmp/synthetic-env").contains("/tmp/synthetic-env"));
+  assert!(
+    refused("export UV_PROJECT_ENVIRONMENT=/tmp/synthetic-env").contains("/tmp/synthetic-env")
+  );
   assert!(refused("UV_CACHE_DIR=/tmp/synthetic-cache").contains("/tmp/synthetic-cache"));
-  assert!(refused("env VIRTUAL_ENV=/run/shm/synthetic-env python -c 1").contains("/run/shm/synthetic-env"));
-  assert!(refused("nohup env UV_CACHE_DIR=/tmp/synthetic-cache uv sync").contains("/tmp/synthetic-cache"));
+  assert!(
+    refused("env VIRTUAL_ENV=/run/shm/synthetic-env python -c 1")
+      .contains("/run/shm/synthetic-env")
+  );
+  assert!(
+    refused("nohup env UV_CACHE_DIR=/tmp/synthetic-cache uv sync").contains("/tmp/synthetic-cache")
+  );
 }
 
 #[test]
@@ -61,9 +73,13 @@ fn tmpdir_and_a_cache_under_home_pass() {
 #[test]
 fn a_virtualenv_creator_with_a_tmpfs_target_is_refused() {
   assert!(refused("uv venv /tmp/synthetic-venv").contains("/tmp/synthetic-venv"));
-  assert!(refused("uv venv --python 3.12 /dev/shm/synthetic-venv").contains("/dev/shm/synthetic-venv"));
+  assert!(
+    refused("uv venv --python 3.12 /dev/shm/synthetic-venv").contains("/dev/shm/synthetic-venv")
+  );
   assert!(refused("python3 -m venv /tmp/synthetic-venv").contains("/tmp/synthetic-venv"));
-  assert!(refused("python3 -m virtualenv /run/shm/synthetic-venv").contains("/run/shm/synthetic-venv"));
+  assert!(
+    refused("python3 -m virtualenv /run/shm/synthetic-venv").contains("/run/shm/synthetic-venv")
+  );
   assert!(refused("virtualenv /tmp/synthetic-venv").contains("/tmp/synthetic-venv"));
   assert!(refused("pyvenv /tmp/synthetic-venv").contains("/tmp/synthetic-venv"));
   assert!(refused_in("uv venv", "/tmp/synthetic-work").contains("/tmp/synthetic-work/.venv"));
@@ -75,12 +91,19 @@ fn a_virtualenv_creator_with_a_tmpfs_target_is_refused() {
 #[test]
 fn a_relative_venv_target_under_a_tmp_directory_is_refused() {
   assert!(refused("cd /tmp/synthetic-work && uv venv .venv").contains("/tmp/synthetic-work/.venv"));
-  assert!(refused("cd /tmp/synthetic-work && python3 -m venv env").contains("/tmp/synthetic-work/env"));
+  assert!(
+    refused("cd /tmp/synthetic-work && python3 -m venv env").contains("/tmp/synthetic-work/env")
+  );
   assert!(refused_in("uv venv", "/tmp/synthetic-work").contains("/tmp/synthetic-work/.venv"));
   allowed_in("uv venv .venv", CWD);
   allowed("cd /home/user/project && uv venv .venv");
-  assert!(refused("env -C /tmp/synthetic-work uv venv .venv").contains("/tmp/synthetic-work/.venv"));
-  assert!(refused("env --chdir=/dev/shm/synthetic-work uv venv .venv").contains("/dev/shm/synthetic-work/.venv"));
+  assert!(
+    refused("env -C /tmp/synthetic-work uv venv .venv").contains("/tmp/synthetic-work/.venv")
+  );
+  assert!(
+    refused("env --chdir=/dev/shm/synthetic-work uv venv .venv")
+      .contains("/dev/shm/synthetic-work/.venv")
+  );
   allowed("env -C /home/user/project uv venv .venv");
 }
 
@@ -88,19 +111,31 @@ fn a_relative_venv_target_under_a_tmp_directory_is_refused() {
 fn subshell_directory_changes_do_not_leak_to_the_parent_or_a_sibling() {
   allowed("(cd /tmp/synthetic-work && echo done); uv venv .venv");
   allowed("(cd /tmp/synthetic-work); (uv venv .venv)");
-  assert!(refused("cd /tmp/synthetic-work && (uv venv .venv)").contains("/tmp/synthetic-work/.venv"));
+  assert!(
+    refused("cd /tmp/synthetic-work && (uv venv .venv)").contains("/tmp/synthetic-work/.venv")
+  );
 }
 
 #[test]
 fn a_package_cache_or_target_flag_under_a_tmpfs_root_is_refused() {
   assert!(refused("uv --cache-dir /tmp/synthetic-cache sync").contains("/tmp/synthetic-cache"));
-  assert!(refused("uv run --cache-dir=/tmp/synthetic-cache pytest").contains("/tmp/synthetic-cache"));
+  assert!(
+    refused("uv run --cache-dir=/tmp/synthetic-cache pytest").contains("/tmp/synthetic-cache")
+  );
   assert!(refused("uv pip install --target /tmp/synthetic-lib pkg").contains("/tmp/synthetic-lib"));
   assert!(refused("pip install --target /tmp/synthetic-lib pkg").contains("/tmp/synthetic-lib"));
   assert!(refused("pip3 install -t /tmp/synthetic-lib pkg").contains("/tmp/synthetic-lib"));
-  assert!(refused("pip --cache-dir=/dev/shm/synthetic-cache install x").contains("/dev/shm/synthetic-cache"));
-  assert!(refused("pip install --prefix /run/shm/synthetic-prefix x").contains("/run/shm/synthetic-prefix"));
-  assert!(refused("python3 -m pip install --root /tmp/synthetic-root x").contains("/tmp/synthetic-root"));
+  assert!(
+    refused("pip --cache-dir=/dev/shm/synthetic-cache install x")
+      .contains("/dev/shm/synthetic-cache")
+  );
+  assert!(
+    refused("pip install --prefix /run/shm/synthetic-prefix x")
+      .contains("/run/shm/synthetic-prefix")
+  );
+  assert!(
+    refused("python3 -m pip install --root /tmp/synthetic-root x").contains("/tmp/synthetic-root")
+  );
 }
 
 #[test]
@@ -128,12 +163,21 @@ fn a_mkdir_of_a_venv_or_cache_directory_under_tmpfs_is_refused_but_pytest_caches
 
 #[test]
 fn running_a_program_of_a_tmpfs_venv_is_refused() {
-  assert!(refused("/tmp/synthetic-venv/bin/python -m pytest").contains("/tmp/synthetic-venv/bin/python"));
+  assert!(
+    refused("/tmp/synthetic-venv/bin/python -m pytest").contains("/tmp/synthetic-venv/bin/python")
+  );
   assert!(refused("/tmp/x/.venv/bin/pip install a").contains("/tmp/x/.venv/bin/pip"));
-  assert!(refused("/dev/shm/synthetic-venv/bin/uv sync").contains("/dev/shm/synthetic-venv/bin/uv"));
+  assert!(
+    refused("/dev/shm/synthetic-venv/bin/uv sync").contains("/dev/shm/synthetic-venv/bin/uv")
+  );
   assert!(refused("cd /tmp/x && .venv/bin/pytest").contains("/tmp/x/.venv/bin/pytest"));
-  assert!(refused("source /tmp/synthetic-venv/bin/activate").contains("/tmp/synthetic-venv/bin/activate"));
-  assert!(refused(". /dev/shm/synthetic-venv/bin/activate").contains("/dev/shm/synthetic-venv/bin/activate"));
+  assert!(
+    refused("source /tmp/synthetic-venv/bin/activate").contains("/tmp/synthetic-venv/bin/activate")
+  );
+  assert!(
+    refused(". /dev/shm/synthetic-venv/bin/activate")
+      .contains("/dev/shm/synthetic-venv/bin/activate")
+  );
 }
 
 #[test]
@@ -151,7 +195,10 @@ fn inspecting_or_cleaning_a_tmpfs_venv_passes() {
 
 #[test]
 fn inline_code_that_creates_a_venv_under_tmpfs_is_refused() {
-  assert!(refused("python3 -c 'import venv; venv.create(\"/tmp/synthetic-env\")'").contains("/tmp/synthetic-env"));
+  assert!(
+    refused("python3 -c 'import venv; venv.create(\"/tmp/synthetic-env\")'")
+      .contains("/tmp/synthetic-env")
+  );
   assert!(
     refused("python3 -c 'import virtualenv; virtualenv.cli_run([\"/dev/shm/synthetic-env\"])'")
       .contains("/dev/shm/synthetic-env")
@@ -185,11 +232,25 @@ fn small_disposable_files_and_logs_under_tmp_pass() {
 
 #[test]
 fn wrappers_shells_ssh_and_option_texts_are_read() {
-  assert!(refused("timeout 60 uv --cache-dir /tmp/synthetic-cache sync").contains("/tmp/synthetic-cache"));
-  assert!(refused("bash -lc 'UV_CACHE_DIR=/tmp/synthetic-cache uv sync'").contains("/tmp/synthetic-cache"));
-  assert!(refused("run.sh -- bash -c 'UV_CACHE_DIR=/tmp/synthetic-cache uv x'").contains("/tmp/synthetic-cache"));
-  assert!(refused("tool --cmd 'UV_CACHE_DIR=/tmp/synthetic-cache uv sync'").contains("/tmp/synthetic-cache"));
-  assert!(refused("ssh build-host \"UV_CACHE_DIR=/tmp/synthetic-cache uv sync\"").contains("/tmp/synthetic-cache"));
+  assert!(
+    refused("timeout 60 uv --cache-dir /tmp/synthetic-cache sync").contains("/tmp/synthetic-cache")
+  );
+  assert!(
+    refused("bash -lc 'UV_CACHE_DIR=/tmp/synthetic-cache uv sync'")
+      .contains("/tmp/synthetic-cache")
+  );
+  assert!(
+    refused("run.sh -- bash -c 'UV_CACHE_DIR=/tmp/synthetic-cache uv x'")
+      .contains("/tmp/synthetic-cache")
+  );
+  assert!(
+    refused("tool --cmd 'UV_CACHE_DIR=/tmp/synthetic-cache uv sync'")
+      .contains("/tmp/synthetic-cache")
+  );
+  assert!(
+    refused("ssh build-host \"UV_CACHE_DIR=/tmp/synthetic-cache uv sync\"")
+      .contains("/tmp/synthetic-cache")
+  );
   assert!(refused("ssh build-host 'uv venv /tmp/synthetic-venv'").contains("/tmp/synthetic-venv"));
   allowed("ssh build-host 'df --human-readable /tmp/synthetic-work'");
   allowed("ssh build-host 'uv venv .venv'");

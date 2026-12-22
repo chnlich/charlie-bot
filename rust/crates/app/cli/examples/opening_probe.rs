@@ -33,8 +33,8 @@ use std::time::Instant;
 
 use charliebot_agents::cli_host::CliHost;
 use charliebot_tasks::{
-  cold_read, cold_read_answer, cold_read_boundaries, cold_read_coined, cold_read_opening, cold_read_opening_terms,
-  cold_read_segment, cold_read_shorthand, reader_vocabulary,
+  cold_read, cold_read_answer, cold_read_boundaries, cold_read_coined, cold_read_opening,
+  cold_read_opening_terms, cold_read_segment, cold_read_shorthand, reader_vocabulary,
 };
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -72,18 +72,29 @@ fn judge(page: &str, candidates_file: &str) -> anyhow::Result<()> {
   let file_name = Path::new(page).file_name().and_then(|name| name.to_str()).unwrap_or_default();
   let opening = cold_read_opening::page_opening(&page_text, file_name)?;
   let visible = cold_read::visible_text(opening)?;
-  let vocabulary =
-    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
-  let candidates: Vec<String> =
-    std::fs::read_to_string(candidates_file)?.lines().filter(|line| !line.is_empty()).map(str::to_string).collect();
-  let (system, questions) =
-    cold_read::row(cold_read::OPENING).expect("the opening row is registered").prompt_pair(&host.repo_root)?;
-  let prompt = cold_read_opening::judge_input(&visible, &vocabulary.opening_block, &candidates, &questions);
+  let vocabulary = reader_vocabulary::load(
+    &host.repo_root,
+    host.cfg.ui.user_name.as_deref(),
+    &host.cfg.ui.known_terms,
+  )?;
+  let candidates: Vec<String> = std::fs::read_to_string(candidates_file)?
+    .lines()
+    .filter(|line| !line.is_empty())
+    .map(str::to_string)
+    .collect();
+  let (system, questions) = cold_read::row(cold_read::OPENING)
+    .expect("the opening row is registered")
+    .prompt_pair(&host.repo_root)?;
+  let prompt =
+    cold_read_opening::judge_input(&visible, &vocabulary.opening_block, &candidates, &questions);
   let runtime = Builder::new_current_thread().enable_all().build()?;
   let started = Instant::now();
   let probe = runtime.block_on(cold_read::run_probe(&host, &prompt, &system))?;
   let secs = started.elapsed().as_secs_f64();
-  let verdict = probe.answer.as_deref().map(|answer| cold_read_opening_terms::failed_terms(answer, &candidates));
+  let verdict = probe
+    .answer
+    .as_deref()
+    .map(|answer| cold_read_opening_terms::failed_terms(answer, &candidates));
   let (failed, error) = match verdict {
     Some(Ok(failed)) => (Some(failed), None),
     Some(Err(error)) => (None, Some(format!("{error:#}"))),
@@ -144,16 +155,26 @@ fn code(page: &str, session_dir: &str) -> anyhow::Result<()> {
   let file_name = Path::new(page).file_name().and_then(|name| name.to_str()).unwrap_or_default();
   let opening = cold_read_opening::page_opening(&page_text, file_name)?;
   let cold_read::VisibleText { text: visible, code_spans } = cold_read::visible_page(opening)?;
-  let vocabulary =
-    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
+  let vocabulary = reader_vocabulary::load(
+    &host.repo_root,
+    host.cfg.ui.user_name.as_deref(),
+    &host.cfg.ui.known_terms,
+  )?;
   let mut session_dirs = vec![PathBuf::from(session_dir)];
-  session_dirs.extend(cold_read_opening_terms::linked_session_dirs(opening, &host.cfg.sessions_dir())?);
+  session_dirs
+    .extend(cold_read_opening_terms::linked_session_dirs(opening, &host.cfg.sessions_dir())?);
   let segments = cold_read_opening_terms::quoted_segments(&visible)?;
   let user_texts = cold_read_opening_terms::user_texts(&session_dirs, &segments, || Ok(()))?;
   let marked = cold_read_coined::marked_terms(opening)?;
   let fork_labels = cold_read_opening_terms::fork_labels(opening)?;
-  let selection =
-    cold_read_opening_terms::select(&visible, &code_spans, &vocabulary, &marked, &user_texts, &fork_labels)?;
+  let selection = cold_read_opening_terms::select(
+    &visible,
+    &code_spans,
+    &vocabulary,
+    &marked,
+    &user_texts,
+    &fork_labels,
+  )?;
   let findings: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   println!("{}", json!({"findings": findings, "candidates": selection.candidate_texts()}));
   Ok(())
@@ -164,8 +185,11 @@ fn hits(page: &str) -> anyhow::Result<()> {
   let page_text = std::fs::read_to_string(page)?;
   let file_name = Path::new(page).file_name().and_then(|name| name.to_str()).unwrap_or_default();
   let visible = cold_read::visible_text(cold_read_opening::page_opening(&page_text, file_name)?)?;
-  let vocabulary =
-    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
+  let vocabulary = reader_vocabulary::load(
+    &host.repo_root,
+    host.cfg.ui.user_name.as_deref(),
+    &host.cfg.ui.known_terms,
+  )?;
   for hit in cold_read_opening_terms::agent_work_hits(&visible, &vocabulary)? {
     println!("{}", json!({"term": hit.term, "text": hit.text, "start": hit.start}));
   }
@@ -173,10 +197,14 @@ fn hits(page: &str) -> anyhow::Result<()> {
 }
 
 fn logread(session_dir: &str, segments_file: &str) -> anyhow::Result<()> {
-  let segments: Vec<String> =
-    std::fs::read_to_string(segments_file)?.lines().filter(|line| !line.is_empty()).map(str::to_string).collect();
+  let segments: Vec<String> = std::fs::read_to_string(segments_file)?
+    .lines()
+    .filter(|line| !line.is_empty())
+    .map(str::to_string)
+    .collect();
   let started = Instant::now();
-  let user_texts = cold_read_opening_terms::user_texts(&[PathBuf::from(session_dir)], &segments, || Ok(()))?;
+  let user_texts =
+    cold_read_opening_terms::user_texts(&[PathBuf::from(session_dir)], &segments, || Ok(()))?;
   let secs = started.elapsed().as_secs_f64();
   println!("{}", json!({"segments": segments.len(), "user_texts": user_texts.len(), "secs": secs}));
   Ok(())
@@ -188,7 +216,10 @@ fn raw(prompt_file: &str) -> anyhow::Result<()> {
   let system = "You are a careful reader. Answer from the prompt alone.";
   let runtime = Builder::new_current_thread().enable_all().build()?;
   let probe = runtime.block_on(cold_read::run_probe(&host, &prompt, system))?;
-  println!("{}", json!({"answer": probe.answer, "backend": probe.backend_id, "attempts": probe.attempts}));
+  println!(
+    "{}",
+    json!({"answer": probe.answer, "backend": probe.backend_id, "attempts": probe.attempts})
+  );
   Ok(())
 }
 
@@ -212,7 +243,8 @@ fn row_probe(
   let verdict = probe.answer.as_deref().map(&verdict);
   // The prompt's size and both ends let a run show whether the input it was given carried the text it should have.
   let head: String = prompt.chars().take(60).collect();
-  let tail: String = prompt.chars().rev().take(60).collect::<Vec<char>>().into_iter().rev().collect();
+  let tail: String =
+    prompt.chars().rev().take(60).collect::<Vec<char>>().into_iter().rev().collect();
   println!(
     "{}",
     json!({"row": row, "secs": secs, "answer": probe.answer, "verdict": verdict, "backend": probe.backend_id, "attempts": probe.attempts,
@@ -223,7 +255,12 @@ fn row_probe(
 
 /// The reply check's input and verdict: its READER VOCABULARY, TURN RECORD, USER MESSAGE and SESSION GOAL blocks, and the
 /// findings of its questions. A `-` for the message or the Goal file leaves that block out, as a turn without one does.
-fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) -> anyhow::Result<()> {
+fn reply(
+  text_file: &str,
+  turn_file: &str,
+  message_file: &str,
+  goal_file: &str,
+) -> anyhow::Result<()> {
   let host = charliebot_cli::host::compose()?;
   let row = cold_read::row(cold_read::REPLY).expect("the reply row is registered");
   let (system, questions) = row.prompt_pair(&host.repo_root)?;
@@ -233,10 +270,14 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
   let goal = optional_file(goal_file)?;
   let asks_answer = user_message.is_some() || goal.is_some();
   let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root)?;
-  let questions = cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
+  let questions =
+    cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
   let numbers = cold_read::reply_probe_numbers(asks_answer);
-  let vocabulary =
-    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
+  let vocabulary = reader_vocabulary::load(
+    &host.repo_root,
+    host.cfg.ui.user_name.as_deref(),
+    &host.cfg.ui.known_terms,
+  )?;
   let rule = cold_read_shorthand::text_rule(&host, &text)?;
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
   let turn = cold_read::ReplyTurn {
@@ -247,7 +288,8 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
     goal: goal.as_deref(),
     unread_sources: &[],
   };
-  let prompt = cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &boundaries, turn, &questions)?;
+  let prompt =
+    cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &boundaries, turn, &questions)?;
   row_probe(&host, cold_read::REPLY, &prompt, &system, |answer| {
     parse_verdict(
       cold_read_answer::parse_numbered_readings(answer, &numbers)
@@ -286,9 +328,18 @@ fn ask(item_file: &str, linked_page: &str) -> anyhow::Result<()> {
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
   let rule = cold_read_shorthand::item_rule(&host, &item)?;
   let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui)?;
-  let prompt = cold_read::ask_probe_input(&item, linked.as_deref(), &vocabulary, &rule, &boundaries, &questions)?;
+  let prompt = cold_read::ask_probe_input(
+    &item,
+    linked.as_deref(),
+    &vocabulary,
+    &rule,
+    &boundaries,
+    &questions,
+  )?;
   row_probe(&host, cold_read::ASK, &prompt, &system, |answer| {
-    json!(answer.lines().map(str::trim).filter(|line| line.starts_with("KIND:")).collect::<Vec<_>>())
+    json!(
+      answer.lines().map(str::trim).filter(|line| line.starts_with("KIND:")).collect::<Vec<_>>()
+    )
   })
 }
 
@@ -306,7 +357,11 @@ fn settle(items_file: &str, turn_file: &str) -> anyhow::Result<()> {
       .lines()
       .filter_map(|line| {
         let rest = line.trim().trim_start_matches(|c: char| c.is_ascii_digit());
-        let word = rest.trim_start_matches(['.', ')', ':']).trim_start().split(|c: char| !c.is_alphabetic()).next()?;
+        let word = rest
+          .trim_start_matches(['.', ')', ':'])
+          .trim_start()
+          .split(|c: char| !c.is_alphabetic())
+          .next()?;
         let lower = word.to_ascii_lowercase();
         matches!(lower.as_str(), "settled" | "changed" | "open").then_some(lower)
       })
@@ -317,9 +372,13 @@ fn settle(items_file: &str, turn_file: &str) -> anyhow::Result<()> {
 
 /// The turn record of a session's live log: the events after its last `master_done`, through `turn_text`.
 fn turn(session_dir: &str) -> anyhow::Result<()> {
-  let log = std::fs::read_to_string(charliebot_store::layout::chat_events_path(Path::new(session_dir)))?;
-  let events: Vec<Value> =
-    log.lines().filter(|line| !line.trim().is_empty()).map(serde_json::from_str).collect::<Result<_, _>>()?;
+  let log =
+    std::fs::read_to_string(charliebot_store::layout::chat_events_path(Path::new(session_dir)))?;
+  let events: Vec<Value> = log
+    .lines()
+    .filter(|line| !line.trim().is_empty())
+    .map(serde_json::from_str)
+    .collect::<Result<_, _>>()?;
   let start = events
     .iter()
     .rposition(|event| event["type"] == charliebot_core::event_types::MASTER_DONE)
@@ -339,7 +398,12 @@ fn remaining(list_file: &str, waiting_file: &str, turn_file: &str) -> anyhow::Re
   let turn = std::fs::read_to_string(turn_file)?;
   let prompt = cold_read::remaining_probe_input(&list, None, &waiting, &turn, &questions);
   row_probe(&host, cold_read::REMAINING, &prompt, &system, |answer| {
-    json!(answer.split(|c: char| !c.is_alphabetic()).find(|word| !word.is_empty()).map(str::to_ascii_lowercase))
+    json!(
+      answer
+        .split(|c: char| !c.is_alphabetic())
+        .find(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+    )
   })
 }
 

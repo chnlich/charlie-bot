@@ -29,10 +29,14 @@ fn session_conclusion_answers_from_the_kept_conclusion_after_the_events_log_is_g
   charliebot_store::run_conclusion::write_run_conclusion(&run).unwrap();
   fs::remove_file(run.join(charliebot_store::run_records::RUN_EVENTS_NAME)).unwrap();
 
-  let res =
-    conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: Some("run-1".to_string()) })
-      .unwrap();
+  let res = conclusion_in_home(
+    home.path(),
+    &ConclusionArgs { session: child_id.to_string(), run: Some("run-1".to_string()) },
+  )
+  .unwrap();
   assert_eq!(res, "Conclusion kept at the run end");
-  let newest = conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: None }).unwrap();
+  let newest =
+    conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: None })
+      .unwrap();
   assert_eq!(newest, "Conclusion kept at the run end");
 }

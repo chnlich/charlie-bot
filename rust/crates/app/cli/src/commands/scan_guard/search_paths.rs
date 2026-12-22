@@ -24,7 +24,8 @@ const SEGMENT: &str = r#"(?s)(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[<>]&|&>|[<>]|[^|;
 
 /// A token of a command segment: a redirection operator, or a word with its quoted spans and escapes. A word ends at a
 /// redirection character, so `path>out` is a word and an operator.
-const TOKEN: &str = r#"(?s)(?P<op>\d*&?[<>]+&?)|(?P<word>(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\<>])+)"#;
+const TOKEN: &str =
+  r#"(?s)(?P<op>\d*&?[<>]+&?)|(?P<word>(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\<>])+)"#;
 
 /// A quoted span or an escape, which the input-redirection check reads as text.
 const QUOTED: &str = r#"(?s)"(?:[^"\\]|\\.)*"|'[^']*'|\\."#;
@@ -247,7 +248,12 @@ pub(super) fn find_operands_start(words: &[&str]) -> usize {
     index += match *word {
       "-H" | "-L" | "-P" => 1,
       "-D" => 2,
-      _ if word.strip_prefix("-O").is_some_and(|level| level.chars().all(|c| c.is_ascii_digit())) => 1,
+      _ if word
+        .strip_prefix("-O")
+        .is_some_and(|level| level.chars().all(|c| c.is_ascii_digit())) =>
+      {
+        1
+      }
       _ => break,
     };
   }
@@ -279,7 +285,12 @@ fn find_default_path(words: &[Word<'_>], index: usize) -> Option<(usize, &'stati
 
 /// A grep, rg or fd with no path gets the path `.`. A grep counts only with a recursive flag. An rg counts unless
 /// standard input feeds it.
-fn search_default_path(name: &str, args: &[Word<'_>], before: &str, segment: &str) -> Option<(usize, &'static str)> {
+fn search_default_path(
+  name: &str,
+  args: &[Word<'_>],
+  before: &str,
+  segment: &str,
+) -> Option<(usize, &'static str)> {
   let (flags, recursive_only) = match name {
     "grep" => (&GREP, true),
     "rg" if !reads_stdin(before, segment) => (&RG, false),
@@ -378,7 +389,8 @@ fn scan_options(args: &[Word<'_>], flags: &Flags) -> Scanned {
         value = args.get(index).map(|next| strip_quotes(next.text));
         index += 1;
       }
-      scanned.recursive |= flags.directories_long.contains(&name) && value.as_deref() == Some("recurse");
+      scanned.recursive |=
+        flags.directories_long.contains(&name) && value.as_deref() == Some("recurse");
     } else {
       let letters: Vec<char> = word.chars().skip(1).collect();
       for (position, letter) in letters.iter().enumerate() {
@@ -398,7 +410,8 @@ fn scan_options(args: &[Word<'_>], flags: &Flags) -> Scanned {
           } else {
             Some(attached)
           };
-          scanned.recursive |= flags.directories_short.contains(*letter) && value.as_deref() == Some("recurse");
+          scanned.recursive |=
+            flags.directories_short.contains(*letter) && value.as_deref() == Some("recurse");
           break;
         }
       }
@@ -447,7 +460,10 @@ mod tests {
     assert_eq!(with_cwd_paths("fd -e json -x cat"), "fd -e json . -x cat");
     assert_eq!(with_cwd_paths("fd foo -x cat ~/.charliebot"), "fd foo . -x cat ~/.charliebot");
     assert_eq!(with_cwd_paths("fd foo"), "fd foo .");
-    assert_eq!(with_cwd_paths(r#"echo "$(grep -r foo 2>/dev/null)""#), r#"echo "$(grep -r foo 2>/dev/null .)""#);
+    assert_eq!(
+      with_cwd_paths(r#"echo "$(grep -r foo 2>/dev/null)""#),
+      r#"echo "$(grep -r foo 2>/dev/null .)""#
+    );
     assert_eq!(with_cwd_paths(r#"echo "`grep -rl foo`""#), r#"echo "`grep -rl foo .`""#);
     assert_eq!(with_cwd_paths(r#"x="$(grep -rl foo)""#), r#"x="$(grep -rl foo .)""#);
     assert_eq!(with_cwd_paths(r#"echo "$(grep -rl "foo")""#), r#"echo "$(grep -rl "foo" .)""#);

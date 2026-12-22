@@ -67,7 +67,10 @@ fn access_key_writes_the_key_to_the_named_file_and_prints_nothing() {
   assert!(stdout.is_empty(), "access-key prints to stdout: {stdout:?}");
   assert!(stderr.is_empty(), "access-key prints to stderr: {stderr:?}");
   assert_eq!(fs::read_to_string(&file).expect("the key file"), format!("{ACCESS_KEY}\n"));
-  assert_eq!(fs::metadata(&file).expect("the key file's metadata").permissions().mode() & 0o777, 0o600);
+  assert_eq!(
+    fs::metadata(&file).expect("the key file's metadata").permissions().mode() & 0o777,
+    0o600
+  );
 }
 
 #[test]

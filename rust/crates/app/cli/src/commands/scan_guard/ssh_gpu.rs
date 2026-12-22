@@ -31,7 +31,9 @@ use crate::commands::shell_lexer::{self, Command};
 pub fn refusal(command: &str) -> Option<String> {
   match check(command) {
     Ok(refusal) => refusal,
-    Err(error) => Some(format!("ssh_gpu_guard could not check this command, so it refuses it: {error}")),
+    Err(error) => {
+      Some(format!("ssh_gpu_guard could not check this command, so it refuses it: {error}"))
+    }
   }
 }
 
@@ -52,7 +54,8 @@ pub(super) fn check_in_home(home: &Path, command: &str) -> Result<Option<String>
   let Some(config) = configured_guard(home)? else {
     return Ok(None);
   };
-  let refusal = config.refusal.as_deref().ok_or_else(|| format!("{CONFIG_SECTION}.refusal is unset"))?;
+  let refusal =
+    config.refusal.as_deref().ok_or_else(|| format!("{CONFIG_SECTION}.refusal is unset"))?;
   let guard = Guard { hosts: &config.hosts, launchers: &config.launchers };
   Ok(guard.check_text(command, None)?.map(|found| refusal_text(&found, refusal)))
 }
@@ -63,7 +66,10 @@ pub(super) fn check_in_home(home: &Path, command: &str) -> Result<Option<String>
 fn configured_guard(home: &Path) -> Result<Option<SshGpuGuardConfig>, String> {
   let section = ssh_gpu_guard::section();
   let value = load_section(home, &section).map_err(|error| error.to_string())?;
-  let guard = value.downcast_ref::<SshGpuGuardConfig>().expect("the ssh_gpu_guard section parses as its model").clone();
+  let guard = value
+    .downcast_ref::<SshGpuGuardConfig>()
+    .expect("the ssh_gpu_guard section parses as its model")
+    .clone();
   Ok((!guard.hosts.is_empty()).then_some(guard))
 }
 
@@ -132,7 +138,8 @@ impl Guard<'_> {
     {
       return Ok(Some(found));
     }
-    let runs_shell = invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name)));
+    let runs_shell =
+      invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name)));
     match command.stdin.as_deref() {
       Some(script) if runs_shell => self.check_text_with_env(script, host, &child_env),
       _ => Ok(None),
@@ -144,7 +151,9 @@ impl Guard<'_> {
     let Some((destination, remote)) = ssh_call(args)? else {
       return Ok(None);
     };
-    let Some(host) = self.hosts.iter().find(|host| host.eq_ignore_ascii_case(ssh_host(&destination))) else {
+    let Some(host) =
+      self.hosts.iter().find(|host| host.eq_ignore_ascii_case(ssh_host(&destination)))
+    else {
       return Ok(None);
     };
     let host = host.as_str();
@@ -154,7 +163,8 @@ impl Guard<'_> {
       let reversed = remote_commands.iter_mut().rev();
       for remote_command in reversed {
         let invocation = words::unwrap(&remote_command.words)?;
-        let runs_shell = invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name)));
+        let runs_shell =
+          invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name)));
         if runs_shell {
           remote_command.stdin = stdin.map(str::to_string);
           stdin_attached = true;
@@ -175,7 +185,12 @@ impl Guard<'_> {
 
   /// The GPU rules for one command on a configured host: a non-empty `CUDA_VISIBLE_DEVICES` assignment, and a GPU
   /// launcher in command position unless the same command clears the GPUs.
-  fn check_gpu(&self, invocation: &Invocation, host: &str, inherited_env: &[(String, String)]) -> Option<Found> {
+  fn check_gpu(
+    &self,
+    invocation: &Invocation,
+    host: &str,
+    inherited_env: &[(String, String)],
+  ) -> Option<Found> {
     let mut assignments = inherited_env.to_vec();
     assignments.extend(invocation.env.iter().cloned());
     assignments.extend(words::export_assignments(&invocation.argv));
@@ -185,6 +200,7 @@ impl Guard<'_> {
     if command::clears_gpus(&assignments) {
       return None;
     }
-    command::gpu_launch(&invocation.argv, self.launchers).map(|trigger| Found { host: host.to_string(), trigger })
+    command::gpu_launch(&invocation.argv, self.launchers)
+      .map(|trigger| Found { host: host.to_string(), trigger })
   }
 }

@@ -9,8 +9,9 @@ use super::support::{Sandbox, run};
 #[ignore = "integration"]
 fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() {
   let sandbox = Sandbox::new();
-  let stub =
-    start_stub(&[json!({"status": 200, "body": {"posted": true, "chars": 10, "chunks": 1, "over_budget": false}})]);
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"posted": true, "chars": 10, "chunks": 1, "over_budget": false}}),
+  ]);
   sandbox.configure(stub.port, "");
   sandbox.write("reply.md", "the answer");
   let reply = sandbox.root().join("reply.md");
@@ -37,7 +38,9 @@ fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() 
 #[ignore = "integration"]
 fn slack_ack_takes_each_id_and_its_thread() {
   let sandbox = Sandbox::new();
-  let stub = start_stub(&[json!({"status": 200, "body": {"acked": 2, "read_point_ts": "1700000001.000200"}})]);
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"acked": 2, "read_point_ts": "1700000001.000200"}}),
+  ]);
   sandbox.configure(stub.port, "");
 
   let finished = run(&mut sandbox.charliebot(&[

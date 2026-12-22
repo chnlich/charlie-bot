@@ -126,10 +126,14 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 /// `backend check`: print each site that no exemption keeps, one per line, and exit 1 when one is printed. The sites
 /// come from the same scan the gates run (`charliebot_backend_check::gate`).
 fn check_command(args: CheckArgs) -> Result<(), CliExit> {
-  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry =
+    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let home = charliebot_home_or_exit()?;
-  let (repo, hits) =
-    if args.staged { staged_sites(&registry, &home)? } else { scanned_sites(&registry, &home, args.paths)? };
+  let (repo, hits) = if args.staged {
+    staged_sites(&registry, &home)?
+  } else {
+    scanned_sites(&registry, &home, args.paths)?
+  };
   for hit in &hits {
     println!("{}", gate::describe(hit, repo.as_deref()));
   }
@@ -147,39 +151,53 @@ fn scanned_sites(
 ) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
   let (repo, paths) = if named.is_empty() {
     let repo = working_tree()?;
-    let paths =
-      charliebot_backend_check::default_paths(repo.as_deref(), home, charliebot_tasks::prompts::PROMPTS_DIR_NAME);
+    let paths = charliebot_backend_check::default_paths(
+      repo.as_deref(),
+      home,
+      charliebot_tasks::prompts::PROMPTS_DIR_NAME,
+    );
     if paths.is_empty() {
-      return Err(CliExit::usage("no repository and no profile machinery to scan; name the paths to scan"));
+      return Err(CliExit::usage(
+        "no repository and no profile machinery to scan; name the paths to scan",
+      ));
     }
     (repo, paths)
   } else {
-    let repo = gate::named_repo(&named, home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+    let repo =
+      gate::named_repo(&named, home).map_err(|error| CliExit::error(format!("{error:#}")))?;
     (repo, named)
   };
-  let roots = gate::roots(repo.as_deref(), home).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let vocab =
-    Vocabulary::load(registry, home, repo.as_deref()).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let hits = gate::open_hits(&vocab, &roots, &paths).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let roots =
+    gate::roots(repo.as_deref(), home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let vocab = Vocabulary::load(registry, home, repo.as_deref())
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let hits = gate::open_hits(&vocab, &roots, &paths)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
   Ok((roots.repo, hits))
 }
 
 /// The open sites of the lines the index adds under the memory store's entries, in the work tree the working directory
 /// is in, with that repository's canonical path: the store's commit gate.
-fn staged_sites(registry: &RuntimeHooks, home: &Path) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
-  let repo = working_tree()?.ok_or_else(|| CliExit::usage("--staged runs inside the memory store's git work tree"))?;
-  let roots = gate::roots(Some(repo.as_path()), home).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let vocab =
-    Vocabulary::load(registry, home, Some(repo.as_path())).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let hits = gate::staged_hits(&vocab, &roots, &repo, charliebot_core::home::MEMORY_ENTRIES_DIR_NAME)
+fn staged_sites(
+  registry: &RuntimeHooks,
+  home: &Path,
+) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
+  let repo = working_tree()?
+    .ok_or_else(|| CliExit::usage("--staged runs inside the memory store's git work tree"))?;
+  let roots = gate::roots(Some(repo.as_path()), home)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let vocab = Vocabulary::load(registry, home, Some(repo.as_path()))
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let hits =
+    gate::staged_hits(&vocab, &roots, &repo, charliebot_core::home::MEMORY_ENTRIES_DIR_NAME)
+      .map_err(|error| CliExit::error(format!("{error:#}")))?;
   Ok((roots.repo, hits))
 }
 
 /// The git work tree that the working directory is in, or `None` outside one.
 fn working_tree() -> Result<Option<PathBuf>, CliExit> {
-  let cwd =
-    std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
+  let cwd = std::env::current_dir()
+    .map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
   gate::work_tree(&cwd).map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
@@ -194,14 +212,19 @@ fn resolve_response(call: &Option<String>, backend: &Option<String>) -> Result<V
 }
 
 fn response_field(response: &Value, key: &str) -> Result<Value, CliExit> {
-  response.get(key).cloned().ok_or_else(|| CliExit::error(format!("the resolve answer has no {key} field: {response}")))
+  response
+    .get(key)
+    .cloned()
+    .ok_or_else(|| CliExit::error(format!("the resolve answer has no {key} field: {response}")))
 }
 
 fn optional_claude_config_dir(response: &Value) -> Result<Option<String>, CliExit> {
   match response.get(CLAUDE_CONFIG_DIR_FIELD) {
     None | Some(Value::Null) => Ok(None),
     Some(Value::String(dir)) => Ok(Some(dir.clone())),
-    Some(other) => Err(CliExit::error(format!("{CLAUDE_CONFIG_DIR_FIELD} must be a string, got {other}"))),
+    Some(other) => {
+      Err(CliExit::error(format!("{CLAUDE_CONFIG_DIR_FIELD} must be a string, got {other}")))
+    }
   }
 }
 
@@ -214,7 +237,9 @@ struct ResumeHandle<'a> {
 
 fn parse_resume_handle(text: &str) -> Result<ResumeHandle<'_>, CliExit> {
   match text.split_once(':') {
-    Some((option, session)) if !option.is_empty() && !session.is_empty() => Ok(ResumeHandle { text, option, session }),
+    Some((option, session)) if !option.is_empty() && !session.is_empty() => {
+      Ok(ResumeHandle { text, option, session })
+    }
     _ => Err(CliExit::usage(format!(
       "resume handle {text:?} is malformed: expected <option>:<session>, as a failed backend run prints it"
     ))),
@@ -228,10 +253,14 @@ fn resolve_handle_option(handle: &ResumeHandle) -> Result<Value, CliExit> {
 
 /// A failure of resolving a handle's option, with the handle named in its message and the server's exit code and hint
 /// kept.
-fn name_handle_in_failure(handle: &ResumeHandle, resolved: Result<Value, CliExit>) -> Result<Value, CliExit> {
+fn name_handle_in_failure(
+  handle: &ResumeHandle,
+  resolved: Result<Value, CliExit>,
+) -> Result<Value, CliExit> {
   resolved.map_err(|error| {
     let reason = reason_of(&error);
-    let mut body = json!({"error": format!("resume handle {} does not resolve: {reason}", handle.text)});
+    let mut body =
+      json!({"error": format!("resume handle {} does not resolve: {reason}", handle.text)});
     if let Some(hint) = error.body.get("hint") {
       body["hint"] = hint.clone();
     }
@@ -252,7 +281,11 @@ fn check_resume_option(handle: &ResumeHandle, option_id: &str) -> Result<(), Cli
 }
 
 fn reason_of(error: &CliExit) -> String {
-  error.body.get("error").and_then(Value::as_str).map_or_else(|| error.body.to_string(), str::to_string)
+  error
+    .body
+    .get("error")
+    .and_then(Value::as_str)
+    .map_or_else(|| error.body.to_string(), str::to_string)
 }
 
 fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
@@ -265,7 +298,9 @@ fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let handle = args.resume.as_deref().map(parse_resume_handle).transpose()?;
   let (resolved, login) = match (args.pick, &handle) {
     (RunPick { launch: Some(dir), .. }, _) => launch_record_and_login(&dir)?,
-    (RunPick { call: None, backend: None, .. }, Some(handle)) => (resolve_handle_option(handle)?, Env::new()),
+    (RunPick { call: None, backend: None, .. }, Some(handle)) => {
+      (resolve_handle_option(handle)?, Env::new())
+    }
     (RunPick { call: None, backend: None, .. }, None) => {
       return Err(CliExit::usage("name one of --call, --backend, --launch, or --resume"));
     }
@@ -277,11 +312,14 @@ fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   if let Some(handle) = &handle {
     check_resume_option(handle, &option.id)?;
   }
-  let cwd =
-    std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
+  let cwd = std::env::current_dir()
+    .map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
   let events_path = cwd.join(backend_run::RAW_EVENTS_FILE_NAME);
   let start = match handle {
-    Some(handle) => RunStart::Resume { session_id: handle.session.to_string(), run_id: Uuid::new_v4().to_string() },
+    Some(handle) => RunStart::Resume {
+      session_id: handle.session.to_string(),
+      run_id: Uuid::new_v4().to_string(),
+    },
     None => RunStart::New(new_identity()),
   };
   let runtime = run_runtime()?;
@@ -310,7 +348,11 @@ fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     },
     Some(code) => {
       let stderr = report.stderr_text.trim();
-      let reason = if stderr.is_empty() { format!("the backend exited with code {code}") } else { stderr.to_string() };
+      let reason = if stderr.is_empty() {
+        format!("the backend exited with code {code}")
+      } else {
+        stderr.to_string()
+      };
       Err(run_failure(&option, session, &reason))
     }
     None => Err(run_failure(&option, session, "no backend process started")),
@@ -319,7 +361,12 @@ fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
 
 /// `backend run --one-shot`: the answer of one one-shot on stdout. The one-shot keeps no session, so the stderr line
 /// names none.
-fn one_shot_command(pick: &RunPick, host: &CliHost, prompt: &str, system: &str) -> Result<(), CliExit> {
+fn one_shot_command(
+  pick: &RunPick,
+  host: &CliHost,
+  prompt: &str,
+  system: &str,
+) -> Result<(), CliExit> {
   let resolved = resolve_response(&pick.call, &pick.backend)?;
   let record = response_field(&resolved, "option")?;
   let claude_config_dir = optional_claude_config_dir(&resolved)?;
@@ -374,8 +421,9 @@ fn option_of(record: &Value, host: &CliHost) -> Result<BackendOption, CliExit> {
 fn launch_record_and_login(dir: &Path) -> Result<(Value, Env), CliExit> {
   let option_path = dir.join("option.json");
   let option_text = files::read_text_mode(&option_path)?;
-  let record: Value = serde_json::from_str(&option_text)
-    .map_err(|error| CliExit::error(format!("{} is not a JSON option record: {error}", option_path.display())))?;
+  let record: Value = serde_json::from_str(&option_text).map_err(|error| {
+    CliExit::error(format!("{} is not a JSON option record: {error}", option_path.display()))
+  })?;
   let login_path = dir.join("login");
   let login = read_login(&login_path)?;
   Ok((record, login))
@@ -384,12 +432,17 @@ fn launch_record_and_login(dir: &Path) -> Result<(Value, Env), CliExit> {
 fn read_login(path: &Path) -> Result<Env, CliExit> {
   use std::os::unix::fs::PermissionsExt;
   let mode = std::fs::metadata(path)
-    .map_err(|error| CliExit::error(format!("cannot read the login file {}: {error}", path.display())))?
+    .map_err(|error| {
+      CliExit::error(format!("cannot read the login file {}: {error}", path.display()))
+    })?
     .permissions()
     .mode()
     & 0o777;
   if mode != 0o600 {
-    return Err(CliExit::error(format!("the login file {} must have mode 600, not {mode:o}", path.display())));
+    return Err(CliExit::error(format!(
+      "the login file {} must have mode 600, not {mode:o}",
+      path.display()
+    )));
   }
   let text = files::read_text_mode(path)?;
   let mut login = Env::new();
@@ -478,7 +531,9 @@ mod tests {
       visible: true,
     };
     let message = reason_of(&run_failure(&option, "session-1", "the backend exited with code 1"));
-    let (_, printed) = message.rsplit_once("resume handle: ").expect("a failed run with a session prints its handle");
+    let (_, printed) = message
+      .rsplit_once("resume handle: ")
+      .expect("a failed run with a session prints its handle");
     let handle = parse_resume_handle(printed).unwrap();
     assert_eq!((handle.option, handle.session), ("synthetic-a", "session-1"));
   }

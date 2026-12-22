@@ -7,7 +7,10 @@ use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
 
 /// Serves `count` requests on a loopback port, and returns the port with the thread that serves them.
-pub fn serve(count: usize, status_of: impl Fn(&str) -> u16 + Send + 'static) -> (u16, JoinHandle<Vec<Vec<String>>>) {
+pub fn serve(
+  count: usize,
+  status_of: impl Fn(&str) -> u16 + Send + 'static,
+) -> (u16, JoinHandle<Vec<Vec<String>>>) {
   let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
   let port = listener.local_addr().expect("the port's address").port();
   let handle = thread::spawn(move || {
@@ -27,8 +30,11 @@ pub fn serve(count: usize, status_of: impl Fn(&str) -> u16 + Send + 'static) -> 
       let path = lines[0].split_whitespace().nth(1).expect("a request target").to_string();
       let status = status_of(&path);
       let reason = if status == 200 { "OK" } else { "Not Found" };
-      write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        .expect("the answer is sent");
+      write!(
+        stream,
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      )
+      .expect("the answer is sent");
       requests.push(lines);
     }
     requests

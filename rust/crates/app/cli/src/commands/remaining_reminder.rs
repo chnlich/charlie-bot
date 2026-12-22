@@ -34,37 +34,42 @@ pub fn reminder_for_tool(
   if !log_holds_remaining_read(session_dir)? {
     return Ok(None);
   }
-  let session_id = session_dir
-    .file_name()
-    .and_then(|name| name.to_str())
-    .map(str::to_string)
-    .ok_or_else(|| CliExit::usage(format!("session directory {} has no UTF-8 name", session_dir.display())))?;
-  let query = vec![("session_id".to_string(), session_id), (REMINDER_FIELD.to_string(), "1".to_string())];
+  let session_id =
+    session_dir.file_name().and_then(|name| name.to_str()).map(str::to_string).ok_or_else(
+      || CliExit::usage(format!("session directory {} has no UTF-8 name", session_dir.display())),
+    )?;
+  let query =
+    vec![("session_id".to_string(), session_id), (REMINDER_FIELD.to_string(), "1".to_string())];
   let answer = client::get(STATUS_PATH, Some(query))?;
   match answer.get(REMINDER_FIELD) {
     Some(Value::String(text)) => Ok(Some(text.clone())),
     Some(Value::Null) => Ok(None),
-    _ => Err(CliExit::usage(format!("the status answer must carry {REMINDER_FIELD} as a string or null"))),
+    _ => Err(CliExit::usage(format!(
+      "the status answer must carry {REMINDER_FIELD} as a string or null"
+    ))),
   }
 }
 
 /// Whether the call is a Bash call whose command runs `web status set`.
 fn runs_status_set(tool_name: &str, tool_input: &Map<String, Value>) -> bool {
-  tool_name == SHELL_TOOL && tool_input.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(SET_COMMAND))
+  tool_name == SHELL_TOOL
+    && tool_input.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(SET_COMMAND))
 }
 
 /// The session directory that holds `run_dir`.
 fn session_dir_of(run_dir: &Path) -> Result<&Path, CliExit> {
-  layout::session_dir_of_run(run_dir)
-    .ok_or_else(|| CliExit::usage(format!("run directory {} is not inside a session", run_dir.display())))
+  layout::session_dir_of_run(run_dir).ok_or_else(|| {
+    CliExit::usage(format!("run directory {} is not inside a session", run_dir.display()))
+  })
 }
 
 /// Whether one of the session's chat event logs holds a Remaining cold-read record. Only that record carries the digest
 /// field [`REMAINING_READ_FIELD`] names at the top of its event, so a session without one has no reminder to ask the
 /// server for.
 fn log_holds_remaining_read(session_dir: &Path) -> Result<bool, CliExit> {
-  let paths = session_log_paths(session_dir)
-    .map_err(|error| CliExit::usage(format!("could not list the event logs of {}: {error}", session_dir.display())))?;
+  let paths = session_log_paths(session_dir).map_err(|error| {
+    CliExit::usage(format!("could not list the event logs of {}: {error}", session_dir.display()))
+  })?;
   for path in paths {
     let found = find_in_log(&path, |event| event.get(REMAINING_READ_FIELD).map(|_| ()))
       .map_err(|error| CliExit::usage(format!("could not read {}: {error}", path.display())))?;
@@ -76,7 +81,11 @@ fn log_holds_remaining_read(session_dir: &Path) -> Result<bool, CliExit> {
 }
 
 /// The hook output with the reminder added as `additionalContext`. With no decision, the reminder alone is the output.
-pub fn with_reminder(decision: Option<Value>, reminder: Option<String>, hook_event: &str) -> Option<Value> {
+pub fn with_reminder(
+  decision: Option<Value>,
+  reminder: Option<String>,
+  hook_event: &str,
+) -> Option<Value> {
   let Some(reminder) = reminder else {
     return decision;
   };
@@ -99,7 +108,10 @@ mod tests {
 
   #[test]
   fn only_a_bash_call_that_runs_web_status_set_asks_the_server() {
-    assert!(runs_status_set(SHELL_TOOL, &bash("charliebot web status set --file s.json >/dev/null; echo $?")));
+    assert!(runs_status_set(
+      SHELL_TOOL,
+      &bash("charliebot web status set --file s.json >/dev/null; echo $?")
+    ));
     assert!(!runs_status_set(SHELL_TOOL, &bash("charliebot web status show")));
     assert!(!runs_status_set("Read", &bash("charliebot web status set")));
   }
@@ -115,9 +127,9 @@ mod tests {
 
   #[test]
   fn the_reminder_rides_a_withheld_output_beside_its_updated_tool_output() {
-    let withheld =
-      json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": {"stdout": "x"}}});
-    let output = with_reminder(Some(withheld), Some("reminder".to_string()), "PostToolUse").unwrap();
+    let withheld = json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": {"stdout": "x"}}});
+    let output =
+      with_reminder(Some(withheld), Some("reminder".to_string()), "PostToolUse").unwrap();
     assert_eq!(output["hookSpecificOutput"]["updatedToolOutput"], json!({"stdout": "x"}));
     assert_eq!(output["hookSpecificOutput"]["additionalContext"], json!("reminder"));
   }
@@ -138,10 +150,13 @@ mod tests {
     assert!(!log_holds_remaining_read(&session_dir).unwrap(), "a session with no event log");
 
     let log = layout::chat_events_path(&session_dir);
-    std::fs::write(&log, "{\"type\":\"user\",\"content\":\"hi\"}\n{\"type\":\"web_status\"}\n").unwrap();
+    std::fs::write(&log, "{\"type\":\"user\",\"content\":\"hi\"}\n{\"type\":\"web_status\"}\n")
+      .unwrap();
     assert!(!log_holds_remaining_read(&session_dir).unwrap(), "a log with no Remaining read");
 
-    let line = format!("{{\"type\":\"cold_read_check\",\"name\":\"remaining\",\"{REMAINING_READ_FIELD}\":\"d\"}}");
+    let line = format!(
+      "{{\"type\":\"cold_read_check\",\"name\":\"remaining\",\"{REMAINING_READ_FIELD}\":\"d\"}}"
+    );
     std::fs::write(&log, format!("{line}\n")).unwrap();
     assert!(log_holds_remaining_read(&session_dir).unwrap(), "a log with a Remaining read");
   }

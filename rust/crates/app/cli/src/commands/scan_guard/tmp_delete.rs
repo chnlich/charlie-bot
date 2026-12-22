@@ -28,7 +28,9 @@ const HOME_DIR: &str = "~";
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
   match check_text(command, cwd) {
     Ok(path) => path.map(|path| refusal_text(&path)),
-    Err(error) => Some(format!("tmp_delete guard could not check this command, so it refuses it: {error}")),
+    Err(error) => {
+      Some(format!("tmp_delete guard could not check this command, so it refuses it: {error}"))
+    }
   }
 }
 
@@ -52,7 +54,8 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
   let invocation = words::unwrap(&command.words)?;
   let argv = invocation.argv.as_slice();
   let here = dir.clone();
-  let command_dir = invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
+  let command_dir =
+    invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
   let Some(first) = argv.first() else {
     return Ok(None);
   };
@@ -161,7 +164,8 @@ fn has_glob(word: &str) -> bool {
 fn deleting_find(args: &[String], dir: &str) -> Option<String> {
   let mut index = 0;
   while let Some(arg) = args.get(index) {
-    let global = matches!(arg.as_str(), "-H" | "-L" | "-P") || arg.starts_with("-D") || arg.starts_with("-O");
+    let global =
+      matches!(arg.as_str(), "-H" | "-L" | "-P") || arg.starts_with("-D") || arg.starts_with("-O");
     if !global {
       break;
     }
@@ -178,7 +182,8 @@ fn deleting_find(args: &[String], dir: &str) -> Option<String> {
   let expression = &args[index..];
   let deletes = expression.iter().any(|arg| arg == "-delete");
   let exec_rm = expression.windows(2).any(|pair| {
-    matches!(pair[0].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") && base_name(pair[1].as_str()) == "rm"
+    matches!(pair[0].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")
+      && base_name(pair[1].as_str()) == "rm"
   });
   if !deletes && !exec_rm {
     return None;
@@ -195,7 +200,8 @@ fn option_texts(argv: &[String]) -> Vec<&str> {
   for (index, arg) in argv.iter().enumerate() {
     if arg == "--cmd" || arg == "--command" {
       texts.extend(argv.get(index + 1).map(String::as_str));
-    } else if let Some(text) = arg.strip_prefix("--cmd=").or_else(|| arg.strip_prefix("--command=")) {
+    } else if let Some(text) = arg.strip_prefix("--cmd=").or_else(|| arg.strip_prefix("--command="))
+    {
       texts.push(text);
     }
   }
@@ -209,7 +215,9 @@ fn tmpfs_path(word: &str, dir: &str) -> Option<String> {
 }
 
 fn under_tmpfs(path: &str) -> bool {
-  TMPFS_ROOTS.iter().any(|root| path == *root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/')))
+  TMPFS_ROOTS
+    .iter()
+    .any(|root| path == *root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/')))
 }
 
 #[cfg(test)]

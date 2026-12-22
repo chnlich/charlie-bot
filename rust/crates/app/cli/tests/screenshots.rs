@@ -42,7 +42,9 @@ const VIEW_LINE: &str = "View: /status";
 
 /// The names `evidence_dir(count)` writes, in its order.
 fn shot_names(count: usize) -> Vec<String> {
-  (0..window_sizes().len()).flat_map(|index| (0..count).map(move |copy| format!("shot-{index}-{copy}.png"))).collect()
+  (0..window_sizes().len())
+    .flat_map(|index| (0..count).map(move |copy| format!("shot-{index}-{copy}.png")))
+    .collect()
 }
 
 /// A review directory that holds a PR body naming each of `named` and a review record whose review read each of
@@ -52,7 +54,8 @@ fn review_of(evidence: &Path, named: &[String], reads: &[String]) -> TempDir {
   let names: String = named.iter().map(|name| format!("- {name}\n")).collect();
   let body = format!("Demo: {DEMO_NAME}\n{VIEW_LINE}\n{names}");
   // A web change's review reads the demo as well as each named screenshot.
-  let reads: Vec<String> = reads.iter().cloned().chain(std::iter::once(DEMO_NAME.to_string())).collect();
+  let reads: Vec<String> =
+    reads.iter().cloned().chain(std::iter::once(DEMO_NAME.to_string())).collect();
   fs::write(dir.path().join("pr-body.md"), body).expect("the PR body is written");
   let mut lines = Vec::new();
   let indexed_reads = reads.iter().enumerate();
@@ -68,7 +71,8 @@ fn review_of(evidence: &Path, named: &[String], reads: &[String]) -> TempDir {
     lines.push(call.to_string());
     lines.push(result.to_string());
   }
-  fs::write(dir.path().join("events.ndjson"), lines.join("\n") + "\n").expect("the review record is written");
+  fs::write(dir.path().join("events.ndjson"), lines.join("\n") + "\n")
+    .expect("the review record is written");
   dir
 }
 
@@ -119,11 +123,22 @@ fn git(repo: &Path, args: &[&str]) -> String {
   let output = Command::new("git")
     .arg("-C")
     .arg(repo)
-    .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false"])
+    .args([
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@example.invalid",
+      "-c",
+      "commit.gpgSign=false",
+    ])
     .args(args)
     .output()
     .expect("git runs");
-  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
 }
 
@@ -132,7 +147,8 @@ fn page_repository() -> (TempDir, String) {
   let dir = tempfile::tempdir().expect("a temporary directory");
   git(dir.path(), &["init", "-q"]);
   let file = dir.path().join(PAGE_PATH);
-  fs::create_dir_all(file.parent().expect("a file has a parent")).expect("the directory is created");
+  fs::create_dir_all(file.parent().expect("a file has a parent"))
+    .expect("the directory is created");
   fs::write(&file, PAGE).expect("the page source is written");
   git(dir.path(), &["add", "."]);
   git(dir.path(), &["commit", "-q", "-m", "base"]);
@@ -160,8 +176,11 @@ fn check_repo(repo: &Path, base: Option<&str>) -> Output {
 #[ignore = "integration"]
 fn a_change_that_touches_no_web_page_passes_without_a_directory() {
   let missing = PathBuf::from("/nonexistent/evidence");
-  let output =
-    check(&missing, "rust/crates/x/src/lib.rs\nprompts/master.md\nweb/tests/a.test.js\nweb/package.json\n", None);
+  let output = check(
+    &missing,
+    "rust/crates/x/src/lib.rs\nprompts/master.md\nweb/tests/a.test.js\nweb/package.json\n",
+    None,
+  );
 
   assert_eq!(output.status.code(), Some(0), "{}", text(&output));
   assert!(String::from_utf8_lossy(&output.stdout).is_empty());
@@ -176,7 +195,11 @@ fn a_web_page_change_whose_review_read_every_named_screenshot_passes_and_names_t
   let output = check(dir.path(), "web/static/app.js\n", Some(review.path()));
 
   assert_eq!(output.status.code(), Some(0), "{}", text(&output));
-  assert!(String::from_utf8_lossy(&output.stdout).contains("web page change: 1 path(s)"), "{}", text(&output));
+  assert!(
+    String::from_utf8_lossy(&output.stdout).contains("web page change: 1 path(s)"),
+    "{}",
+    text(&output)
+  );
 }
 
 #[test]
@@ -185,10 +208,15 @@ fn a_rust_page_source_without_a_base_is_a_web_page_change_that_names_itself() {
   let dir = evidence_dir(2);
   let names = shot_names(2);
   let review = review_of(dir.path(), &names, &names);
-  let output = check(dir.path(), "rust/crates/features/files/src/error_page.rs\n", Some(review.path()));
+  let output =
+    check(dir.path(), "rust/crates/features/files/src/error_page.rs\n", Some(review.path()));
 
   assert_eq!(output.status.code(), Some(0), "{}", text(&output));
-  assert!(String::from_utf8_lossy(&output.stdout).contains("web page change: 1 path(s)"), "{}", text(&output));
+  assert!(
+    String::from_utf8_lossy(&output.stdout).contains("web page change: 1 path(s)"),
+    "{}",
+    text(&output)
+  );
   assert!(text(&output).contains("no base revision was given"), "{}", text(&output));
 }
 
@@ -196,7 +224,10 @@ fn a_rust_page_source_without_a_base_is_a_web_page_change_that_names_itself() {
 #[ignore = "integration"]
 fn an_edit_inside_the_test_module_of_a_rust_page_source_passes_without_evidence() {
   let (repo, base) = page_repository();
-  commit_page(repo.path(), &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"));
+  commit_page(
+    repo.path(),
+    &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"),
+  );
 
   let output = check_repo(repo.path(), Some(base.as_str()));
 
@@ -232,7 +263,10 @@ fn a_test_gate_above_served_code_of_a_rust_page_source_needs_evidence() {
 #[ignore = "integration"]
 fn a_rust_page_edit_without_a_base_needs_evidence_and_names_the_reason() {
   let (repo, _base) = page_repository();
-  commit_page(repo.path(), &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"));
+  commit_page(
+    repo.path(),
+    &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"),
+  );
 
   let output = check_repo(repo.path(), None);
 
@@ -268,10 +302,12 @@ fn a_web_page_change_with_one_screenshot_of_each_size_exits_1() {
 #[ignore = "integration"]
 fn a_web_page_change_with_a_screenshot_of_the_wrong_height_exits_1() {
   let dir = evidence_dir(2);
-  let index = window_sizes().iter().position(|size| size.touch).expect("the list names a touch size");
+  let index =
+    window_sizes().iter().position(|size| size.touch).expect("the list names a touch size");
   let size = window_sizes()[index];
   write_png(dir.path(), "wrong.png", size.width, size.height * 2);
-  fs::remove_file(dir.path().join(format!("shot-{index}-0.png"))).expect("one real touch-size screenshot is removed");
+  fs::remove_file(dir.path().join(format!("shot-{index}-0.png")))
+    .expect("one real touch-size screenshot is removed");
   let mut names = shot_names(2);
   names.retain(|name| name != &format!("shot-{index}-0.png"));
   names.push("wrong.png".to_string());
@@ -312,7 +348,8 @@ fn a_round_judges_a_session_view_by_the_live_sessions_record_without_the_server(
   fs::write(review.path().join("pr-body.md"), body.replace(VIEW_LINE, "View: /?session=known"))
     .expect("the PR body is written");
   let record = review.path().join("live-sessions.tsv");
-  fs::write(&record, "read_at\t2026-12-10T00:00:00Z\nknown\tsession name\n").expect("the record is written");
+  fs::write(&record, "read_at\t2026-12-10T00:00:00Z\nknown\tsession name\n")
+    .expect("the record is written");
   let home = tempfile::tempdir().expect("a temporary profile home");
   let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
   command
@@ -337,8 +374,10 @@ fn a_round_judges_a_session_view_by_the_live_sessions_record_without_the_server(
 fn resolve_asks_the_live_server_with_its_credential_for_each_session_view() {
   let home = tempfile::tempdir().expect("a temporary profile home");
   // The stand-in knows session `known` only, and returns each request's header lines, which carry the credential.
-  let (port, server) = stand_in::serve(4, |path| if path == "/api/sessions/known" { 200 } else { 404 });
-  fs::write(home.path().join("config.yaml"), format!("server:\n  port: {port}\n")).expect("the config is written");
+  let (port, server) =
+    stand_in::serve(4, |path| if path == "/api/sessions/known" { 200 } else { 404 });
+  fs::write(home.path().join("config.yaml"), format!("server:\n  port: {port}\n"))
+    .expect("the config is written");
   fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: test-key\n")
     .expect("the credentials are written");
   let resolve = |view: &str| {
@@ -363,7 +402,10 @@ fn resolve_asks_the_live_server_with_its_credential_for_each_session_view() {
   assert_eq!(marked_known.status.code(), Some(1), "{}", text(&marked_known));
   assert!(text(&marked_known).contains("View (not-found)"), "{}", text(&marked_known));
   for request in server.join().expect("the stand-in server finishes") {
-    assert!(request.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bearer test-key")), "{request:?}");
+    assert!(
+      request.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bearer test-key")),
+      "{request:?}"
+    );
   }
 }
 
@@ -403,7 +445,10 @@ fn sizes_prints_every_window_size() {
 /// Runs the classification (no `--dir`) in `repo` against `base`, with the changed paths on stdin and `extra` arguments.
 fn classify_in(repo: &Path, base: &str, changed: &str, extra: &[&str]) -> Output {
   let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
-  command.current_dir(repo).args(["screenshots", "check", "--base", base, "--head", "HEAD"]).args(extra);
+  command
+    .current_dir(repo)
+    .args(["screenshots", "check", "--base", base, "--head", "HEAD"])
+    .args(extra);
   feed(command, changed)
 }
 
@@ -429,8 +474,11 @@ fn a_protected_file_that_counts_as_a_web_change_prints_both_lines() {
 
   assert_eq!(output.status.code(), Some(3), "{}", text(&output));
   let stdout = String::from_utf8_lossy(&output.stdout);
-  let web = stdout.find("web page change: 1 path(s)").unwrap_or_else(|| panic!("no web line: {stdout}"));
-  let protected = stdout.find("protected path: 1 path(s)").unwrap_or_else(|| panic!("no protected line: {stdout}"));
+  let web =
+    stdout.find("web page change: 1 path(s)").unwrap_or_else(|| panic!("no web line: {stdout}"));
+  let protected = stdout
+    .find("protected path: 1 path(s)")
+    .unwrap_or_else(|| panic!("no protected line: {stdout}"));
   assert!(web < protected, "{stdout}");
 }
 
@@ -461,7 +509,12 @@ fn a_logging_only_page_change_passes_only_when_confirmed() {
     text(&unconfirmed)
   );
 
-  let confirmed = classify_in(repo.path(), &base, &format!("{PAGE_PATH}\n"), &["--confirm-logging-only-web-change"]);
+  let confirmed = classify_in(
+    repo.path(),
+    &base,
+    &format!("{PAGE_PATH}\n"),
+    &["--confirm-logging-only-web-change"],
+  );
   assert_eq!(confirmed.status.code(), Some(0), "{}", text(&confirmed));
   assert!(
     String::from_utf8_lossy(&confirmed.stdout).contains("logging-only web page change: 1 path(s)"),

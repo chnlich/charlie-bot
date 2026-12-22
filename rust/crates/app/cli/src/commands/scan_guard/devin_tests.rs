@@ -27,7 +27,8 @@ impl Environment {
   fn set(project_dir: Option<&Path>, process_dir: Option<&Path>) -> Environment {
     let lock = ENVIRONMENT_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let previous_project = std::env::var_os("DEVIN_PROJECT_DIR");
-    let previous_dir = process_dir.map(|_| std::env::current_dir().expect("the test has a working directory"));
+    let previous_dir =
+      process_dir.map(|_| std::env::current_dir().expect("the test has a working directory"));
     // SAFETY: every case that sets this variable holds `ENVIRONMENT_LOCK`, so no two of them write it at once.
     unsafe {
       match project_dir {
@@ -59,13 +60,21 @@ impl Drop for Environment {
 
 /// Runs the hook on `event` under `project_dir` and the process directory `process_dir`. Returns the decision the hook
 /// wrote, or `None` when it let the call run, and the error message when the hook failed.
-fn hook(project_dir: Option<&Path>, process_dir: Option<&Path>, event: Value) -> Result<Option<Value>, String> {
+fn hook(
+  project_dir: Option<&Path>,
+  process_dir: Option<&Path>,
+  event: Value,
+) -> Result<Option<Value>, String> {
   let _environment = Environment::set(project_dir, process_dir);
   let mut output = Vec::new();
   if let Err(exit) = run(Cursor::new(event.to_string()), &mut output) {
     return Err(exit.body["error"].as_str().unwrap_or_default().to_string());
   }
-  Ok(if output.is_empty() { None } else { Some(serde_json::from_slice(&output).expect("the decision is JSON")) })
+  Ok(if output.is_empty() {
+    None
+  } else {
+    Some(serde_json::from_slice(&output).expect("the decision is JSON"))
+  })
 }
 
 /// The refusal reason of a case that must be refused.
@@ -78,7 +87,9 @@ fn refused(project_dir: Option<&Path>, process_dir: Option<&Path>, event: Value)
 }
 
 fn allowed(project_dir: Option<&Path>, process_dir: Option<&Path>, event: Value) {
-  if let Some(decision) = hook(project_dir, process_dir, event.clone()).expect("the hook reads the event") {
+  if let Some(decision) =
+    hook(project_dir, process_dir, event.clone()).expect("the hook reads the event")
+  {
     panic!("expected {event} to pass, refused with {decision}");
   }
 }
@@ -96,7 +107,10 @@ fn file(tool: &str, file_path: &str) -> Value {
 /// The real profile home's session store, as the metadata cases of this crate name it. The guard reads its path text
 /// only, so the store need not exist.
 fn real_store() -> String {
-  charliebot_core::home::charliebot_home_dir().expect("the store home resolves").display().to_string()
+  charliebot_core::home::charliebot_home_dir()
+    .expect("the store home resolves")
+    .display()
+    .to_string()
 }
 
 /// The real process home, which every `~/` case names through `HOME`.
@@ -164,7 +178,10 @@ fn devin_exec_ssh_gpu_launch_on_a_configured_host_is_refused() {
     "ssh_gpu_guard:\n  hosts: [gpu-node-01]\n  launchers: [train.entry]\n  refusal: Submit GPU jobs through the cluster queue.\n",
   )
   .unwrap();
-  let refusal = super::ssh_gpu::check_in_home(home.path(), "ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=0 python cal.py'");
+  let refusal = super::ssh_gpu::check_in_home(
+    home.path(),
+    "ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=0 python cal.py'",
+  );
   assert!(refusal.unwrap().is_some(), "the configured GPU host is refused");
 }
 
@@ -172,9 +189,10 @@ fn devin_exec_ssh_gpu_launch_on_a_configured_host_is_refused() {
 fn devin_write_and_edit_of_a_metadata_file_by_absolute_path_are_refused() {
   let store = real_store();
   for tool in ["write", "edit"] {
-    for path in
-      [format!("{store}/sessions/s1/metadata.json"), format!("{store}/sessions/s1/data/runs/r1/metadata.json")]
-    {
+    for path in [
+      format!("{store}/sessions/s1/metadata.json"),
+      format!("{store}/sessions/s1/data/runs/r1/metadata.json"),
+    ] {
       refused(Some(&real_session()), None, file(tool, &path));
     }
   }
@@ -184,7 +202,9 @@ fn devin_write_and_edit_of_a_metadata_file_by_absolute_path_are_refused() {
 fn devin_write_and_edit_of_a_metadata_file_by_relative_path_are_refused() {
   let session = real_session();
   for tool in ["write", "edit"] {
-    for path in ["metadata.json", "./metadata.json", "../s1/metadata.json", "data/runs/r1/metadata.json"] {
+    for path in
+      ["metadata.json", "./metadata.json", "../s1/metadata.json", "data/runs/r1/metadata.json"]
+    {
       refused(Some(&session), None, file(tool, path));
     }
   }
@@ -206,7 +226,8 @@ fn devin_write_and_edit_of_a_new_home_entry_by_absolute_and_relative_path_are_re
 }
 
 #[test]
-fn devin_write_to_a_new_home_entry_is_refused_from_the_process_directory_when_the_project_dir_is_unset() {
+fn devin_write_to_a_new_home_entry_is_refused_from_the_process_directory_when_the_project_dir_is_unset()
+ {
   let entry = new_home_entry();
   refused(None, Some(&real_home()), file("edit", &format!("{entry}/file.txt")));
 }
@@ -226,7 +247,8 @@ fn devin_calls_inside_the_worktree_and_non_guarded_tools_pass() {
 
 #[test]
 fn a_claude_code_bash_event_without_cwd_stays_fail_closed_even_with_the_devin_project_dir_set() {
-  let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}});
+  let event =
+    json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}});
   let error = hook(Some(&real_home()), None, event).unwrap_err();
   assert_eq!(error, "Bash hook input must include a string cwd");
 }
@@ -235,7 +257,15 @@ fn a_claude_code_bash_event_without_cwd_stays_fail_closed_even_with_the_devin_pr
 fn a_malformed_devin_event_fails_closed() {
   let home = real_home();
   let no_command = json!({"tool_name": "exec", "tool_input": {"timeout": 1000}});
-  assert!(hook(Some(&home), None, no_command).unwrap_err().contains("must include a string tool_input.command"));
+  assert!(
+    hook(Some(&home), None, no_command)
+      .unwrap_err()
+      .contains("must include a string tool_input.command")
+  );
   let no_path = json!({"tool_name": "write", "tool_input": {"content": "x"}});
-  assert!(hook(Some(&home), None, no_path).unwrap_err().contains("must include a string tool_input.file_path"));
+  assert!(
+    hook(Some(&home), None, no_path)
+      .unwrap_err()
+      .contains("must include a string tool_input.file_path")
+  );
 }

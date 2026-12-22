@@ -159,22 +159,26 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 /// The `check` verb: classifies the change, or judges its screenshots in the reading its flags name.
 fn check(options: CheckOptions) -> Result<(), CliExit> {
   let mut input = String::new();
-  std::io::stdin()
-    .read_to_string(&mut input)
-    .map_err(|error| CliExit::error(format!("cannot read the changed paths from stdin: {error}")))?;
-  let changed: Vec<String> = input.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
+  std::io::stdin().read_to_string(&mut input).map_err(|error| {
+    CliExit::error(format!("cannot read the changed paths from stdin: {error}"))
+  })?;
+  let changed: Vec<String> =
+    input.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
   if changed.is_empty() {
     return Err(CliExit::error(
       "the changed paths on stdin are empty; pipe in the change's changed paths, one per line, so the check classifies \
        them",
     ));
   }
-  let worktree =
-    std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
-  let runtime =
-    Builder::new_current_thread().enable_all().build().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let worktree = std::env::current_dir()
+    .map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
+  let runtime = Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let base = options.base.as_deref();
-  let pages = runtime.block_on(web_screenshots::web_page_paths(&worktree, base, &options.head, &changed));
+  let pages =
+    runtime.block_on(web_screenshots::web_page_paths(&worktree, base, &options.head, &changed));
   for page in &pages {
     if let Some(reason) = &page.undecided {
       eprintln!("{} counts as a web page change: {reason}", page.path);
@@ -271,8 +275,9 @@ fn check_round(
          agent.raw.ndjson",
       )
     })?;
-    let body = std::fs::read_to_string(pr_body)
-      .map_err(|error| CliExit::error(format!("cannot read the PR body {}: {error}", pr_body.display())))?;
+    let body = std::fs::read_to_string(pr_body).map_err(|error| {
+      CliExit::error(format!("cannot read the PR body {}: {error}", pr_body.display()))
+    })?;
     let format = if options.pre_review {
       ReviewImageReads::ReadTool { per_option: false }
     } else {
@@ -282,12 +287,19 @@ fn check_round(
         )
       })?;
       let home = charliebot_home_or_exit()?;
-      let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+      let registry =
+        charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
       web_screenshots::declared_reads_for_round(&registry, &home, review_backend)
         .map_err(|error| CliExit::error(format!("{error:#}")))?
     };
-    web_screenshots::judge_round(dir, &body, review_record, options.live_sessions.as_deref(), format)
-      .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    web_screenshots::judge_round(
+      dir,
+      &body,
+      review_record,
+      options.live_sessions.as_deref(),
+      format,
+    )
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
   }
   print_web_change(pages, exempt);
   Ok(())
@@ -303,20 +315,26 @@ fn check_landing(
   pages: &[WebPagePath],
   landing: &Path,
 ) -> Result<(), CliExit> {
-  let base = base.ok_or_else(|| CliExit::error("--landing needs --base, which names the change's diff"))?;
-  let text = std::fs::read_to_string(landing)
-    .map_err(|error| CliExit::error(format!("cannot read the landing record {}: {error}", landing.display())))?;
-  let record: LandingRecord = serde_json::from_str(&text).map_err(|error| {
-    CliExit::error(format!("the landing record {} is not a landing record: {error}", landing.display()))
+  let base =
+    base.ok_or_else(|| CliExit::error("--landing needs --base, which names the change's diff"))?;
+  let text = std::fs::read_to_string(landing).map_err(|error| {
+    CliExit::error(format!("cannot read the landing record {}: {error}", landing.display()))
   })?;
-  let check = record
-    .screenshot_check
-    .ok_or_else(|| CliExit::error(format!("the landing record {} holds no screenshot_check", landing.display())))?;
+  let record: LandingRecord = serde_json::from_str(&text).map_err(|error| {
+    CliExit::error(format!(
+      "the landing record {} is not a landing record: {error}",
+      landing.display()
+    ))
+  })?;
+  let check = record.screenshot_check.ok_or_else(|| {
+    CliExit::error(format!("the landing record {} holds no screenshot_check", landing.display()))
+  })?;
   if pages.is_empty() {
     return Ok(());
   }
   let home = charliebot_home_or_exit()?;
-  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry =
+    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let cfg = registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
   runtime
     .block_on(web_screenshots::judge_landing(worktree, base, head, pages, &check, &registry, &cfg))

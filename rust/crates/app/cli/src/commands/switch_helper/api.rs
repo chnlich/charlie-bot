@@ -17,12 +17,15 @@ use charliebot_core::paging;
 use charliebot_core::text_repr;
 use charliebot_store::layout;
 use charliebot_store::metadata::{
-  BASE_BRANCH_FIELD, KEEP_WORKTREE_FIELD, OBSERVATION_WORKTREE_PATH, REPO_PATH_FIELD, TASK_TYPE_FIELD, TaskType,
+  BASE_BRANCH_FIELD, KEEP_WORKTREE_FIELD, OBSERVATION_WORKTREE_PATH, REPO_PATH_FIELD,
+  TASK_TYPE_FIELD, TaskType,
 };
 use charliebot_store::projection::PENDING_DRAFT_FIELD;
 use charliebot_store::run_event_scan::parse_event_line;
 use charliebot_store::run_logs;
-use charliebot_store::run_records::{EventReadError, RUN_EVENTS_NAME, read_event_values, read_run_metadata};
+use charliebot_store::run_records::{
+  EventReadError, RUN_EVENTS_NAME, read_event_values, read_run_metadata,
+};
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
 
@@ -33,7 +36,9 @@ use crate::commands::helper_shared::read_json;
 pub fn json_field(args: &[OsString]) -> Result<(), CliExit> {
   let [body, name] = exact::<2>(args)?;
   let document = read_json(Path::new(&body)).map_err(failed)?;
-  let value = document.get(&name).ok_or_else(|| CliExit::error(format!("the response has no field {name:?}")))?;
+  let value = document
+    .get(&name)
+    .ok_or_else(|| CliExit::error(format!("the response has no field {name:?}")))?;
   println!("{}", text_repr::value_str(value));
   Ok(())
 }
@@ -44,7 +49,8 @@ pub fn newest_run_fields(args: &[OsString]) -> Result<(), CliExit> {
   let Some((body, fields)) = args.split_first() else {
     return Err(CliExit::usage(USAGE));
   };
-  let document = read_json(Path::new(body.to_str().ok_or_else(|| CliExit::usage(USAGE))?)).map_err(failed)?;
+  let document =
+    read_json(Path::new(body.to_str().ok_or_else(|| CliExit::usage(USAGE))?)).map_err(failed)?;
   let names = fields
     .iter()
     .map(|field| field.to_str().map(str::to_string).ok_or_else(|| CliExit::usage(USAGE)))
@@ -67,7 +73,9 @@ fn newest_run_values(page: &Value, fields: &[String]) -> Result<Vec<String>, Cli
       values.push(String::new());
       continue;
     };
-    let value = run.get(field).ok_or_else(|| CliExit::error(format!("the newest run has no field {field:?}")))?;
+    let value = run
+      .get(field)
+      .ok_or_else(|| CliExit::error(format!("the newest run has no field {field:?}")))?;
     values.push(if value.is_null() { String::new() } else { text_repr::value_str(value) });
   }
   Ok(values)
@@ -86,8 +94,9 @@ pub fn launch_has(args: &[OsString]) -> Result<(), CliExit> {
   let mut wanted = BTreeMap::new();
   for pair in pairs {
     let pair = pair.to_str().ok_or_else(|| CliExit::usage(USAGE))?;
-    let (key, value) =
-      pair.split_once('=').ok_or_else(|| CliExit::error(format!("the launch match {pair:?} is not KEY=VALUE")))?;
+    let (key, value) = pair
+      .split_once('=')
+      .ok_or_else(|| CliExit::error(format!("the launch match {pair:?} is not KEY=VALUE")))?;
     wanted.insert(key.to_string(), value.to_string());
   }
   let matched = matches(Path::new(path), event, &wanted).map_err(failed)?;
@@ -129,12 +138,18 @@ fn assistant_count(bootstrap: &Value) -> Result<usize, CliExit> {
     .and_then(Value::as_array)
     .ok_or_else(|| CliExit::error("the bootstrap has no messages list"))?;
   let count = messages.iter().try_fold(0usize, |count, message| {
-    let role = message.get("role").and_then(Value::as_str).ok_or_else(|| CliExit::error("a message has no role"))?;
+    let role = message
+      .get("role")
+      .and_then(Value::as_str)
+      .ok_or_else(|| CliExit::error("a message has no role"))?;
     Ok::<_, CliExit>(count + usize::from(role == "assistant"))
   })?;
   let draft = bootstrap.get(PENDING_DRAFT_FIELD).cloned().unwrap_or(Value::Null);
   let draft_counts = if text_repr::is_truthy(&draft) {
-    let role = draft.get("role").and_then(Value::as_str).ok_or_else(|| CliExit::error("the draft has no role"))?;
+    let role = draft
+      .get("role")
+      .and_then(Value::as_str)
+      .ok_or_else(|| CliExit::error("the draft has no role"))?;
     usize::from(role == "assistant")
   } else {
     0
@@ -155,12 +170,16 @@ pub fn run_states(args: &[OsString]) -> Result<(), CliExit> {
 
 /// The page's runs as `RUN_ID STATE` lines, refusing a page with a next cursor.
 fn run_state_lines(page: &Value) -> Result<Vec<String>, CliExit> {
-  let cursor = page.get(paging::NEXT_CURSOR).ok_or_else(|| CliExit::error("the runs page has no next_cursor"))?;
+  let cursor = page
+    .get(paging::NEXT_CURSOR)
+    .ok_or_else(|| CliExit::error("the runs page has no next_cursor"))?;
   if !cursor.is_null() {
     return Err(CliExit::error("the session has more than 500 runs"));
   }
-  let items =
-    page.get("items").and_then(Value::as_array).ok_or_else(|| CliExit::error("the runs page has no items list"))?;
+  let items = page
+    .get("items")
+    .and_then(Value::as_array)
+    .ok_or_else(|| CliExit::error("the runs page has no items list"))?;
   items
     .iter()
     .map(|run| {
@@ -216,8 +235,19 @@ pub fn run_error(args: &[OsString]) -> Result<(), CliExit> {
 
 /// The last error event's message, with its whitespace collapsed, and `None` when no error event exists.
 fn last_error_message(events: &[Value]) -> Option<String> {
-  let last = events.iter().rev().find(|event| event.get("type").and_then(Value::as_str) == Some(event_types::ERROR))?;
-  Some(last.get("message").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "))
+  let last = events
+    .iter()
+    .rev()
+    .find(|event| event.get("type").and_then(Value::as_str) == Some(event_types::ERROR))?;
+  Some(
+    last
+      .get("message")
+      .and_then(Value::as_str)
+      .unwrap_or("")
+      .split_whitespace()
+      .collect::<Vec<_>>()
+      .join(" "),
+  )
 }
 
 /// `run-first-command HOME SESSION RUN`: the run's first command as three fields joined by the unit separator (0x1f).
@@ -235,8 +265,8 @@ pub fn run_first_command(args: &[OsString]) -> Result<(), CliExit> {
     Err(error) => return Err(failed(format!("read {}: {error}", events_path.display()))),
   };
   let metadata_path = layout::metadata_path(&dir);
-  let metadata =
-    read_run_metadata(&metadata_path).map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
+  let metadata = read_run_metadata(&metadata_path)
+    .map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
   let backend = metadata
     .get("backend")
     .and_then(Value::as_str)
@@ -263,7 +293,9 @@ fn first_command(events: &[Value], fallback_cwd: Option<&str>) -> (String, Strin
   let mut tool_names: BTreeMap<String, String> = BTreeMap::new();
   for event in events {
     match event.get("type").and_then(Value::as_str) {
-      Some(event_types::SYSTEM) if cwd.is_none() && event.get("subtype").and_then(Value::as_str) == Some("init") => {
+      Some(event_types::SYSTEM)
+        if cwd.is_none() && event.get("subtype").and_then(Value::as_str) == Some("init") =>
+      {
         cwd = Some(event.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string());
       }
       Some(event_types::TOOL_USE) => {
@@ -273,7 +305,8 @@ fn first_command(events: &[Value], fallback_cwd: Option<&str>) -> (String, Strin
         let name = event.get("name").and_then(Value::as_str).unwrap_or_default();
         flat_shell_call |= matches!(name, event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL);
         if cwd.is_none()
-          && let Some(workdir) = event.pointer("/input/workdir").and_then(Value::as_str).filter(|dir| !dir.is_empty())
+          && let Some(workdir) =
+            event.pointer("/input/workdir").and_then(Value::as_str).filter(|dir| !dir.is_empty())
         {
           cwd = Some(workdir.to_string());
         }
@@ -314,7 +347,12 @@ fn first_command(events: &[Value], fallback_cwd: Option<&str>) -> (String, Strin
 }
 
 /// The kind of the first tool result it is given. Later results change nothing.
-fn record_first_result(kind: &mut Option<&'static str>, tool: &str, is_error: bool, has_output: bool) {
+fn record_first_result(
+  kind: &mut Option<&'static str>,
+  tool: &str,
+  is_error: bool,
+  has_output: bool,
+) {
   if kind.is_none() {
     let shell = matches!(tool, event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL);
     *kind = Some(match (shell, is_error, has_output) {
@@ -335,7 +373,10 @@ fn is_error(result: &Value) -> bool {
 /// content carries none.
 fn has_output(result: &Value) -> bool {
   let is_text = |block: &Value| {
-    block.as_str().or_else(|| block.get("text").and_then(Value::as_str)).is_some_and(|text| !text.trim().is_empty())
+    block
+      .as_str()
+      .or_else(|| block.get("text").and_then(Value::as_str))
+      .is_some_and(|text| !text.trim().is_empty())
   };
   match result.get("content") {
     Some(Value::Array(blocks)) => blocks.iter().any(is_text),
@@ -346,7 +387,10 @@ fn has_output(result: &Value) -> bool {
 
 /// The content blocks of an event's message, and empty when the message holds no list.
 fn content_blocks(event: &Value) -> &[Value] {
-  event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+  event
+    .pointer(event_types::MESSAGE_CONTENT_POINTER)
+    .and_then(Value::as_array)
+    .map_or(&[], Vec::as_slice)
 }
 
 #[cfg(test)]
@@ -357,8 +401,11 @@ mod tests {
   #[test]
   fn the_newest_run_fields_keep_null_empty_and_missing_runs_empty() {
     let page = json!({"items": [{"id": "r1", "state": "running", "worktree_path": null}]});
-    let values = newest_run_values(&page, &["id".to_string(), "state".to_string(), "worktree_path".to_string()])
-      .expect("the fields");
+    let values = newest_run_values(
+      &page,
+      &["id".to_string(), "state".to_string(), "worktree_path".to_string()],
+    )
+    .expect("the fields");
     assert_eq!(values, ["r1", "running", ""]);
 
     let empty = json!({"items": []});
@@ -372,7 +419,10 @@ mod tests {
       "pending_draft": {"role": "assistant"},
     });
     assert_eq!(assistant_count(&bootstrap).expect("the count"), 2);
-    assert_eq!(assistant_count(&json!({"messages": [], "pending_draft": null})).expect("the count"), 0);
+    assert_eq!(
+      assistant_count(&json!({"messages": [], "pending_draft": null})).expect("the count"),
+      0
+    );
   }
 
   #[test]
@@ -387,19 +437,28 @@ mod tests {
     let none = BTreeMap::new();
     assert!(matches(&dir, "server_ready", &none).expect("the log reads"));
     assert!(
-      matches(&dir, "task_recovery_resume", &BTreeMap::from([("run_id".to_string(), "r".to_string())]))
-        .expect("the log reads")
+      matches(
+        &dir,
+        "task_recovery_resume",
+        &BTreeMap::from([("run_id".to_string(), "r".to_string())])
+      )
+      .expect("the log reads")
     );
     assert!(
-      !matches(&dir, "task_recovery_resume", &BTreeMap::from([("run_id".to_string(), "x".to_string())]))
-        .expect("the log reads")
+      !matches(
+        &dir,
+        "task_recovery_resume",
+        &BTreeMap::from([("run_id".to_string(), "x".to_string())])
+      )
+      .expect("the log reads")
     );
     assert!(!matches(&dir, "tsk", &none).expect("the log reads"));
   }
 
   #[test]
   fn a_text_launch_line_matches_by_event_and_quoted_fields_and_skips_a_partial_line() {
-    let dir = std::env::temp_dir().join(format!("switch-helper-launch-text-{}", std::process::id()));
+    let dir =
+      std::env::temp_dir().join(format!("switch-helper-launch-text-{}", std::process::id()));
     fs::write(
       &dir,
       concat!(
@@ -423,15 +482,16 @@ mod tests {
 
   #[test]
   fn a_next_cursor_refuses_the_run_states() {
-    let error = run_state_lines(&json!({"items": [], "next_cursor": "more"})).expect_err("the refusal");
+    let error =
+      run_state_lines(&json!({"items": [], "next_cursor": "more"})).expect_err("the refusal");
     assert_eq!(error.code, 1);
   }
 
   #[test]
   fn the_last_error_message_collapses_whitespace() {
-    let text =
-      "{\"type\": \"error\", \"message\": \"first\"}\n{\"type\": \"error\", \"message\": \"  boxed \\n  text \"}\n";
-    let events: Vec<Value> = text.lines().map(|line| decode_event_line(line).expect("the events")).collect();
+    let text = "{\"type\": \"error\", \"message\": \"first\"}\n{\"type\": \"error\", \"message\": \"  boxed \\n  text \"}\n";
+    let events: Vec<Value> =
+      text.lines().map(|line| decode_event_line(line).expect("the events")).collect();
     assert_eq!(last_error_message(&events).as_deref(), Some("boxed text"));
     assert_eq!(last_error_message(&[]), None);
   }
@@ -451,7 +511,10 @@ mod tests {
     ]);
     assert_eq!(first_command(&events, None), ("/wt/task-1".to_string(), "command-ok".to_string()));
     // The worktree fallback never reaches a claude log: it holds no flat shell call.
-    assert_eq!(first_command(&events, Some("/wt/fallback")), ("/wt/task-1".to_string(), "command-ok".to_string()));
+    assert_eq!(
+      first_command(&events, Some("/wt/fallback")),
+      ("/wt/task-1".to_string(), "command-ok".to_string())
+    );
   }
 
   #[test]
@@ -467,7 +530,10 @@ mod tests {
     ]);
     assert_eq!(first_command(&events, None), ("/wt/task-1".to_string(), "command-ok".to_string()));
     // A workdir input is stronger evidence than the run's worktree fallback.
-    assert_eq!(first_command(&events, Some("/wt/fallback")), ("/wt/task-1".to_string(), "command-ok".to_string()));
+    assert_eq!(
+      first_command(&events, Some("/wt/fallback")),
+      ("/wt/task-1".to_string(), "command-ok".to_string())
+    );
   }
 
   #[test]
@@ -479,7 +545,10 @@ mod tests {
       r#"{"type":"tool_use","id":"call-1","name":"exec","input":{"command":"git rev-parse --short HEAD","timeout":1000}}"#,
       r#"{"type":"tool_result","tool_use_id":"call-1","tool_name":"exec","content":"b9a8346660","is_error":false}"#,
     ]);
-    assert_eq!(first_command(&events, Some("/wt/task-1")), ("/wt/task-1".to_string(), "command-ok".to_string()));
+    assert_eq!(
+      first_command(&events, Some("/wt/task-1")),
+      ("/wt/task-1".to_string(), "command-ok".to_string())
+    );
     // With no fallback the log still reports its kind, and an empty cwd.
     assert_eq!(first_command(&events, None), (String::new(), "command-ok".to_string()));
   }
@@ -488,9 +557,9 @@ mod tests {
   fn the_first_tool_result_decides_the_kind_and_a_later_one_changes_nothing() {
     let init = r#"{"type":"system","subtype":"init","cwd":"/wt"}"#;
     let read = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r1","name":"Read","input":{}}]}}"#;
-    let read_result =
-      r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r1","content":"x"}]}}"#;
-    let failed_bash = r#"{"type":"tool_result","tool_name":"Bash","content":"fatal","is_error":true}"#;
+    let read_result = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r1","content":"x"}]}}"#;
+    let failed_bash =
+      r#"{"type":"tool_result","tool_name":"Bash","content":"fatal","is_error":true}"#;
     let bash_ok = r#"{"type":"tool_result","tool_name":"Bash","content":"abc"}"#;
 
     let kind = |lines: &[&str]| first_command(&events_of(lines), None).1;
@@ -502,7 +571,8 @@ mod tests {
     let blank = r#"{"type":"tool_result","tool_name":"Bash","content":" \n"}"#;
     let empty_list = r#"{"type":"tool_result","tool_name":"Bash","content":[]}"#;
     let no_content = r#"{"type":"tool_result","tool_name":"Bash"}"#;
-    let text_block = r#"{"type":"tool_result","tool_name":"Bash","content":[{"type":"text","text":"abc"}]}"#;
+    let text_block =
+      r#"{"type":"tool_result","tool_name":"Bash","content":[{"type":"text","text":"abc"}]}"#;
     assert_eq!(kind(&[init, blank]), "command-no-output");
     assert_eq!(kind(&[init, empty_list]), "command-no-output");
     assert_eq!(kind(&[init, no_content]), "command-no-output");
@@ -514,7 +584,8 @@ mod tests {
     // another tool is not a command.
     let exec = r#"{"type":"tool_use","name":"exec","input":{"command":"ls"}}"#;
     let exec_blank = r#"{"type":"tool_result","tool_name":"exec","content":""}"#;
-    let exec_failed = r#"{"type":"tool_result","tool_name":"exec","content":"boom","is_error":true}"#;
+    let exec_failed =
+      r#"{"type":"tool_result","tool_name":"exec","content":"boom","is_error":true}"#;
     let exec_ok = r#"{"type":"tool_result","tool_name":"exec","content":"abc"}"#;
     let write = r#"{"type":"tool_use","name":"write","input":{"path":"f"}}"#;
     let write_result = r#"{"type":"tool_result","tool_name":"write","content":"wrote f"}"#;

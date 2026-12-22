@@ -31,7 +31,8 @@ pub(super) fn resolve_linear_language(
   let host = host_language.map(|language| match language {
     LinearWriteLanguage::En => (LinearLanguage::En, LanguageSource::Host),
   });
-  let Some(session_id) = session_id.map(str::trim).filter(|session_id| !session_id.is_empty()) else {
+  let Some(session_id) = session_id.map(str::trim).filter(|session_id| !session_id.is_empty())
+  else {
     return Ok(host);
   };
   validate_path_component(session_id, "session id")?;
@@ -48,12 +49,19 @@ pub(super) fn resolve_linear_language(
     let session_dir = config::sessions_dir_in(home).join(&session_id);
     let metadata_path = layout::metadata_path(&session_dir);
     let metadata = metadata::read_session_metadata(&metadata_path)
-      .map_err(|error| CliExit::error(format!("could not read {}: {error}", metadata_path.display())))?
+      .map_err(|error| {
+        CliExit::error(format!("could not read {}: {error}", metadata_path.display()))
+      })?
       .ok_or_else(|| {
-        CliExit::error(format!("could not read {}: metadata is missing or empty", metadata_path.display()))
+        CliExit::error(format!(
+          "could not read {}: metadata is missing or empty",
+          metadata_path.display()
+        ))
       })?;
 
-    if let Some(prompt_ref) = metadata.subtree_prompt_ref.filter(|prompt_ref| !prompt_ref.is_empty()) {
+    if let Some(prompt_ref) =
+      metadata.subtree_prompt_ref.filter(|prompt_ref| !prompt_ref.is_empty())
+    {
       validate_path_component(&prompt_ref, "subtree prompt reference")?;
       prompt_refs.push(prompt_ref);
     }
@@ -68,8 +76,9 @@ pub(super) fn resolve_linear_language(
   let mut resolved = host;
   for prompt_ref in prompt_refs.into_iter().rev() {
     let prompt_path = home.join(home::PROMPT_BODIES_DIR_NAME).join(format!("{prompt_ref}.md"));
-    let prompt_body = std::fs::read_to_string(&prompt_path)
-      .map_err(|error| CliExit::error(format!("could not read {}: {error}", prompt_path.display())))?;
+    let prompt_body = std::fs::read_to_string(&prompt_path).map_err(|error| {
+      CliExit::error(format!("could not read {}: {error}", prompt_path.display()))
+    })?;
     if let Some(declared) = parse_linear_language_directive(&prompt_body, &prompt_path)? {
       resolved = Some((declared, LanguageSource::Subtree));
     }
@@ -85,12 +94,17 @@ fn validate_path_component(value: &str, label: &str) -> Result<(), CliExit> {
     || value.contains('\\')
     || !matches!(components.as_slice(), [Component::Normal(_)])
   {
-    return Err(CliExit::error(format!("invalid {label} {value:?}: path traversal is not allowed")));
+    return Err(CliExit::error(format!(
+      "invalid {label} {value:?}: path traversal is not allowed"
+    )));
   }
   Ok(())
 }
 
-fn parse_linear_language_directive(text: &str, prompt_path: &Path) -> Result<Option<LinearLanguage>, CliExit> {
+fn parse_linear_language_directive(
+  text: &str,
+  prompt_path: &Path,
+) -> Result<Option<LinearLanguage>, CliExit> {
   let mut language = None;
   for line in text.lines() {
     let Some((name, value)) = line.trim().split_once(':') else {
@@ -106,11 +120,17 @@ fn parse_linear_language_directive(text: &str, prompt_path: &Path) -> Result<Opt
     } else if value.eq_ignore_ascii_case("zh") {
       LinearLanguage::Zh
     } else {
-      return Err(CliExit::error(format!("invalid Linear-Language value {value:?} in {}", prompt_path.display())));
+      return Err(CliExit::error(format!(
+        "invalid Linear-Language value {value:?} in {}",
+        prompt_path.display()
+      )));
     };
 
     if language.is_some_and(|existing| existing != declared) {
-      return Err(CliExit::error(format!("conflicting Linear-Language declarations in {}", prompt_path.display())));
+      return Err(CliExit::error(format!(
+        "conflicting Linear-Language declarations in {}",
+        prompt_path.display()
+      )));
     }
     language = Some(declared);
   }
@@ -123,9 +143,15 @@ mod tests {
   use serde_json::json;
 
   const EN_HOST: Option<LinearWriteLanguage> = Some(LinearWriteLanguage::En);
-  const HOST_EN: Option<(LinearLanguage, LanguageSource)> = Some((LinearLanguage::En, LanguageSource::Host));
+  const HOST_EN: Option<(LinearLanguage, LanguageSource)> =
+    Some((LinearLanguage::En, LanguageSource::Host));
 
-  fn write_metadata(home: &Path, session_id: &str, parent_id: Option<&str>, prompt_ref: Option<&str>) {
+  fn write_metadata(
+    home: &Path,
+    session_id: &str,
+    parent_id: Option<&str>,
+    prompt_ref: Option<&str>,
+  ) {
     let session_dir = config::sessions_dir_in(home).join(session_id);
     std::fs::create_dir_all(&session_dir).unwrap();
     let value = json!({
@@ -145,7 +171,10 @@ mod tests {
     std::fs::write(directory.join(format!("{prompt_ref}.md")), text).unwrap();
   }
 
-  fn assert_error(result: Result<Option<(LinearLanguage, LanguageSource)>, CliExit>, expected: &str) {
+  fn assert_error(
+    result: Result<Option<(LinearLanguage, LanguageSource)>, CliExit>,
+    expected: &str,
+  ) {
     let error = result.unwrap_err();
     assert_eq!(error.code, 1);
     assert!(serde_json::to_string(&error.body).unwrap().contains(expected));
@@ -245,7 +274,10 @@ mod tests {
     let conflict_home = tempfile::tempdir().unwrap();
     write_metadata(conflict_home.path(), "leaf", None, Some("rule"));
     write_prompt(conflict_home.path(), "rule", "Linear-Language: zh\nLinear-Language: en\n");
-    assert_error(resolve_linear_language(conflict_home.path(), Some("leaf"), None), "conflicting Linear-Language");
+    assert_error(
+      resolve_linear_language(conflict_home.path(), Some("leaf"), None),
+      "conflicting Linear-Language",
+    );
 
     let ancestor_home = tempfile::tempdir().unwrap();
     write_metadata(ancestor_home.path(), "root", None, Some("root-rule"));
@@ -262,13 +294,19 @@ mod tests {
 
     let missing_ancestor_home = tempfile::tempdir().unwrap();
     write_metadata(missing_ancestor_home.path(), "leaf", Some("missing-root"), None);
-    assert_error(resolve_linear_language(missing_ancestor_home.path(), Some("leaf"), None), "metadata");
+    assert_error(
+      resolve_linear_language(missing_ancestor_home.path(), Some("leaf"), None),
+      "metadata",
+    );
 
     let corrupt_home = tempfile::tempdir().unwrap();
     let session_dir = config::sessions_dir_in(corrupt_home.path()).join("broken");
     std::fs::create_dir_all(&session_dir).unwrap();
     std::fs::write(layout::metadata_path(&session_dir), "{").unwrap();
-    assert_error(resolve_linear_language(corrupt_home.path(), Some("broken"), None), "invalid session metadata");
+    assert_error(
+      resolve_linear_language(corrupt_home.path(), Some("broken"), None),
+      "invalid session metadata",
+    );
 
     let body_home = tempfile::tempdir().unwrap();
     write_metadata(body_home.path(), "leaf", None, Some("missing-rule"));
@@ -277,13 +315,21 @@ mod tests {
     let unreadable_metadata_home = tempfile::tempdir().unwrap();
     let session_dir = config::sessions_dir_in(unreadable_metadata_home.path()).join("unreadable");
     std::fs::create_dir_all(layout::metadata_path(&session_dir)).unwrap();
-    assert_error(resolve_linear_language(unreadable_metadata_home.path(), Some("unreadable"), None), "could not read");
+    assert_error(
+      resolve_linear_language(unreadable_metadata_home.path(), Some("unreadable"), None),
+      "could not read",
+    );
 
     let unreadable_body_home = tempfile::tempdir().unwrap();
     write_metadata(unreadable_body_home.path(), "leaf", None, Some("unreadable-rule"));
-    std::fs::create_dir_all(unreadable_body_home.path().join(home::PROMPT_BODIES_DIR_NAME).join("unreadable-rule.md"))
-      .unwrap();
-    assert_error(resolve_linear_language(unreadable_body_home.path(), Some("leaf"), None), "unreadable-rule.md");
+    std::fs::create_dir_all(
+      unreadable_body_home.path().join(home::PROMPT_BODIES_DIR_NAME).join("unreadable-rule.md"),
+    )
+    .unwrap();
+    assert_error(
+      resolve_linear_language(unreadable_body_home.path(), Some("leaf"), None),
+      "unreadable-rule.md",
+    );
   }
 
   #[test]
@@ -295,7 +341,10 @@ mod tests {
 
     let input_home = tempfile::tempdir().unwrap();
     for unsafe_id in ["../outside", "a/b", r"a\b", ".."] {
-      assert_error(resolve_linear_language(input_home.path(), Some(unsafe_id), None), "path traversal");
+      assert_error(
+        resolve_linear_language(input_home.path(), Some(unsafe_id), None),
+        "path traversal",
+      );
     }
 
     let parent_home = tempfile::tempdir().unwrap();

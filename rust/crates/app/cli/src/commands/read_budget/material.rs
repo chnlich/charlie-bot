@@ -64,7 +64,11 @@ impl Splitter {
     self.end_word();
     let heredoc = std::mem::take(&mut self.heredoc);
     if !self.words.is_empty() {
-      self.segments.push(Segment { words: std::mem::take(&mut self.words), piped_in: self.piped, heredoc });
+      self.segments.push(Segment {
+        words: std::mem::take(&mut self.words),
+        piped_in: self.piped,
+        heredoc,
+      });
     }
   }
 
@@ -79,7 +83,10 @@ impl Splitter {
 /// an exempt read's output bring no material, so they are dropped. `is_read` names the CharlieBot calls that are exempt
 /// reads. A call whose every command is dropped keeps all its commands, so it is judged as written. `None` when the
 /// call is not modelled: a subshell, a substitution, a backtick or an unclosed quote.
-pub(super) fn material_commands(command: &str, is_read: fn(&[String]) -> bool) -> Option<Vec<Command>> {
+pub(super) fn material_commands(
+  command: &str,
+  is_read: fn(&[String]) -> bool,
+) -> Option<Vec<Command>> {
   let commands = commands(command)?;
   let mut source_is_read = false;
   let drops: Vec<bool> = commands
@@ -97,14 +104,17 @@ pub(super) fn material_commands(command: &str, is_read: fn(&[String]) -> bool) -
   if drops.iter().all(|drop| *drop) {
     return Some(commands);
   }
-  Some(commands.into_iter().zip(drops).filter(|(_, drop)| !drop).map(|(command, _)| command).collect())
+  Some(
+    commands.into_iter().zip(drops).filter(|(_, drop)| !drop).map(|(command, _)| command).collect(),
+  )
 }
 
 /// Each command of the call with its redirects read: its words, whether its output is shown, and whether it is
 /// modelled.
 fn commands(command: &str) -> Option<Vec<Command>> {
   let segments = command_segments(command)?;
-  let piped_out: Vec<bool> = segments.iter().skip(1).map(|segment| segment.piped_in).chain([false]).collect();
+  let piped_out: Vec<bool> =
+    segments.iter().skip(1).map(|segment| segment.piped_in).chain([false]).collect();
   Some(
     segments
       .into_iter()
@@ -128,7 +138,8 @@ fn is_stdin_filter(words: &[String]) -> bool {
   let Some((program, args)) = words.split_first() else {
     return false;
   };
-  let (flags, values, operands): (&[&str], &[&str], RangeInclusive<usize>) = match program.as_str() {
+  let (flags, values, operands): (&[&str], &[&str], RangeInclusive<usize>) = match program.as_str()
+  {
     "head" | "tail" => (&["-q"], &["-c", "-n"], 0..=0),
     "wc" => (&["-L", "-c", "-l", "-m", "-w"], &[], 0..=0),
     "cut" => (&["-s"], &["-b", "-c", "-d", "-f"], 0..=0),
@@ -164,7 +175,9 @@ fn is_stdin_filter(words: &[String]) -> bool {
 /// Whether an argument is the line count of `head` or `tail` in its shorthand form (`-5`, the same as `-n 5`).
 fn is_line_count_shorthand(program: &str, arg: &str) -> bool {
   matches!(program, "head" | "tail")
-    && arg.strip_prefix('-').is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    && arg
+      .strip_prefix('-')
+      .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Where a stream of a command goes: the tool's captured stdout, the tool's captured stderr, or a file or `/dev/null`.
@@ -177,7 +190,8 @@ enum Stream {
 
 fn redirect_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
-  PATTERN.get_or_init(|| Regex::new(r"^(\d*|&)(>>?|<)(&?)(.*)$").expect("the redirect pattern is valid"))
+  PATTERN
+    .get_or_init(|| Regex::new(r"^(\d*|&)(>>?|<)(&?)(.*)$").expect("the redirect pattern is valid"))
 }
 
 /// A command's words without its redirects, whether the tool shows its output, and whether the hook models its
@@ -210,7 +224,9 @@ fn split_redirects(words: &[Word], heredoc: bool) -> (Vec<String>, bool, bool) {
     let standard: Vec<usize> = match &captures[1] {
       "" => vec![1],
       "&" => vec![1, 2],
-      digits => digits.parse::<usize>().ok().filter(|fd| (1..=2).contains(fd)).into_iter().collect(),
+      digits => {
+        digits.parse::<usize>().ok().filter(|fd| (1..=2).contains(fd)).into_iter().collect()
+      }
     };
     if &captures[3] != "&" {
       for fd in standard {
@@ -291,7 +307,11 @@ fn command_segments(command: &str) -> Option<Vec<Segment>> {
       // `2>&1` and `&>file` are redirections, not a background operator.
       '&' if next == Some('>') || (i > 0 && chars[i - 1] == '>') => splitter.text.push(c),
       '&' => splitter.separator(false),
-      '<' if next == Some('<') && chars.get(i + 2) != Some(&'<') && (i == 0 || chars[i - 1] != '<') => {
+      '<'
+        if next == Some('<')
+          && chars.get(i + 2) != Some(&'<')
+          && (i == 0 || chars[i - 1] != '<') =>
+      {
         let delimiter = heredoc_delimiter(&chars, i + 2);
         if delimiter.is_empty() {
           return None;
@@ -336,7 +356,9 @@ fn heredoc_delimiter(chars: &[char], start: usize) -> String {
   }
   chars[j..]
     .iter()
-    .take_while(|&&c| !c.is_whitespace() && !matches!(c, '\'' | '"' | ';' | '&' | '|' | '<' | '>' | '(' | ')'))
+    .take_while(|&&c| {
+      !c.is_whitespace() && !matches!(c, '\'' | '"' | ';' | '&' | '|' | '<' | '>' | '(' | ')')
+    })
     .collect()
 }
 
@@ -345,8 +367,10 @@ fn heredoc_delimiter(chars: &[char], start: usize) -> String {
 fn skip_heredoc_body(chars: &[char], start: usize, delimiter: &str) -> usize {
   let mut line_start = start;
   while line_start < chars.len() {
-    let line_end =
-      chars[line_start..].iter().position(|&c| c == '\n').map_or(chars.len(), |offset| line_start + offset);
+    let line_end = chars[line_start..]
+      .iter()
+      .position(|&c| c == '\n')
+      .map_or(chars.len(), |offset| line_start + offset);
     let line: String = chars[line_start..line_end].iter().collect();
     line_start = line_end + 1;
     if line.trim() == delimiter {

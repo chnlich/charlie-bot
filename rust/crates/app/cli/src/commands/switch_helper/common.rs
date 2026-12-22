@@ -20,9 +20,13 @@ pub(crate) const USAGE: &str = "usage: charliebot switch-helper <name> [args...]
 
 /// Exactly `N` positional arguments, as text. Any other count, or an argument that is not UTF-8, is a usage error.
 pub(crate) fn exact<const N: usize>(args: &[OsString]) -> Result<[String; N], CliExit> {
-  let texts =
-    args.iter().map(|arg| arg.to_str().ok_or_else(|| CliExit::usage(USAGE))).collect::<Result<Vec<&str>, _>>()?;
-  exact_count::<N, _>(texts.as_slice()).map(|words| words.map(str::to_string)).ok_or_else(|| CliExit::usage(USAGE))
+  let texts = args
+    .iter()
+    .map(|arg| arg.to_str().ok_or_else(|| CliExit::usage(USAGE)))
+    .collect::<Result<Vec<&str>, _>>()?;
+  exact_count::<N, _>(texts.as_slice())
+    .map(|words| words.map(str::to_string))
+    .ok_or_else(|| CliExit::usage(USAGE))
 }
 
 /// The failure of a helper's work: a broken file or a bad record exits 1.

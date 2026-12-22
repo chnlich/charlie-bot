@@ -13,7 +13,9 @@ use anyhow::Context;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::config;
 use charliebot_store::layout;
-use charliebot_store::run_conclusion::{CONCLUSION_FILE_NAME, read_run_conclusion, write_run_conclusion};
+use charliebot_store::run_conclusion::{
+  CONCLUSION_FILE_NAME, read_run_conclusion, write_run_conclusion,
+};
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RUN_METADATA_NAME, read_run_record_file};
 
@@ -132,7 +134,8 @@ mod tests {
   fn backfill_keeps_recoverable_conclusions_and_names_the_unrecoverable_runs() {
     let home = tempfile::tempdir().unwrap();
     let from_events = write_run(home.path(), "run-events", true);
-    let assistant = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#;
+    let assistant =
+      r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#;
     fs::write(from_events.join(RUN_EVENTS_NAME), format!("{assistant}\n")).unwrap();
     let gone = write_run(home.path(), "run-gone", true);
     let kept = write_run(home.path(), "run-kept", true);
@@ -141,7 +144,10 @@ mod tests {
 
     let report = backfill_in_home(home.path()).unwrap();
 
-    assert_eq!(report, BackfillReport { written: 1, kept: 1, skipped: Vec::new(), unrecoverable: vec![gone] });
+    assert_eq!(
+      report,
+      BackfillReport { written: 1, kept: 1, skipped: Vec::new(), unrecoverable: vec![gone] }
+    );
     assert_eq!(fs::read_to_string(from_events.join(CONCLUSION_FILE_NAME)).unwrap(), "Done.");
   }
 
@@ -149,9 +155,11 @@ mod tests {
   fn backfill_skips_a_run_directory_with_no_record_and_continues_past_it() {
     let home = tempfile::tempdir().unwrap();
     let recoverable = write_run(home.path(), "run-events", true);
-    let assistant = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#;
+    let assistant =
+      r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#;
     fs::write(recoverable.join(RUN_EVENTS_NAME), format!("{assistant}\n")).unwrap();
-    let orphan = layout::runs_dir(&config::sessions_dir_in(home.path()).join("s-1")).join("run-orphan");
+    let orphan =
+      layout::runs_dir(&config::sessions_dir_in(home.path()).join("s-1")).join("run-orphan");
     fs::create_dir_all(&orphan).unwrap();
     fs::write(orphan.join(RUN_EVENTS_NAME), format!("{assistant}\n")).unwrap();
 
@@ -168,7 +176,8 @@ mod tests {
   fn the_verb_output_names_the_unrecoverable_runs_and_ends_with_the_counts() {
     let home = tempfile::tempdir().unwrap();
     let recoverable = write_run(home.path(), "run-events", true);
-    let assistant = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#;
+    let assistant =
+      r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#;
     fs::write(recoverable.join(RUN_EVENTS_NAME), format!("{assistant}\n")).unwrap();
     let gone = write_run(home.path(), "run-gone", true);
 
@@ -177,7 +186,10 @@ mod tests {
     let expected_line = format!("no conclusion survives for {}\n", gone.display());
     assert!(output.contains(&expected_line), "{output}");
     assert!(!output.contains(&recoverable.display().to_string()), "{output}");
-    assert!(output.ends_with("written 1, already present 0, skipped 0, unrecoverable 1\n"), "{output}");
+    assert!(
+      output.ends_with("written 1, already present 0, skipped 0, unrecoverable 1\n"),
+      "{output}"
+    );
     assert_eq!(fs::read_to_string(recoverable.join(CONCLUSION_FILE_NAME)).unwrap(), "Done.");
     assert!(!gone.join(CONCLUSION_FILE_NAME).exists());
   }

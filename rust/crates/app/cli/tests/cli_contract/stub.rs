@@ -86,7 +86,9 @@ pub fn start_stub(responses: &[Value]) -> StubServer {
           if let Some(request) = read_request(&mut stream) {
             thread_requests.lock().unwrap().push(request);
             match scripted.pop_front() {
-              Some(ScriptedResponse::Answer { status, body }) => write_response(&mut stream, status, &body),
+              Some(ScriptedResponse::Answer { status, body }) => {
+                write_response(&mut stream, status, &body)
+              }
               Some(ScriptedResponse::DropAfterRequest) => {}
               None => write_response(
                 &mut stream,
@@ -136,8 +138,10 @@ fn read_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
       headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
     }
   }
-  let header_value = |name: &str| headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
-  let content_length = header_value("content-length").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
+  let header_value =
+    |name: &str| headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+  let content_length =
+    header_value("content-length").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
   let body_start = header_end + 4;
   while buffer.len() < body_start + content_length {
     let read = stream.read(&mut chunk).ok()?;

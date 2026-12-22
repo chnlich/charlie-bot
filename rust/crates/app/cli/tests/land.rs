@@ -10,9 +10,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use charliebot_core::release_start::RELEASES_DIR_ENV;
-use charliebot_core::run_token::{self, RUN_IDENTITY_UNKNOWN_DETAIL, RUN_TOKEN_ENV, RunTokenClaims};
+use charliebot_core::run_token::{
+  self, RUN_IDENTITY_UNKNOWN_DETAIL, RUN_TOKEN_ENV, RunTokenClaims,
+};
 use charliebot_store::layout;
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, read_session_metadata};
+use charliebot_store::metadata::{
+  SessionMetadata, TaskProfile, TaskSpec, TaskType, read_session_metadata,
+};
 use charliebot_tasks::push_guard_env::{HOOKS_DIR, HOOKS_PATH_KEY, write_hooks};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -92,8 +96,7 @@ const FIX_ROUND_LIMIT: i64 = 2;
 /// The configured review backend that the review run names in its metadata. A landing reads the record's format from
 /// the backend type this option declares (`cc-claude` reads images through its Read tool).
 const REVIEW_OPTION: &str = "review-claude";
-const REVIEW_BACKENDS_CONFIG: &str =
-  "backends:\n  options:\n    - {id: review-claude, label: Review, type: cc-claude, model: review-model}\n";
+const REVIEW_BACKENDS_CONFIG: &str = "backends:\n  options:\n    - {id: review-claude, label: Review, type: cc-claude, model: review-model}\n";
 /// The operator access key the credentials hold; it signs the run token the review run's land calls carry.
 const ACCESS_KEY: &str = "test-key";
 
@@ -215,12 +218,19 @@ impl Venue {
 
   /// *origin_url* is the URL the repository names for origin; the bare origin stands in for its host.
   fn with_origin(origin_url: &str, with_ci: bool, file: &str, subject: &str, body: &str) -> Venue {
-    let declaration = if with_ci { GateDeclaration::WorkflowAndList } else { GateDeclaration::None };
+    let declaration =
+      if with_ci { GateDeclaration::WorkflowAndList } else { GateDeclaration::None };
     Self::with_declaration(origin_url, declaration, file, subject, body)
   }
 
   /// *declaration* is what the base commit declares for the CI gate, with the repository's origin at *origin_url*.
-  fn with_declaration(origin_url: &str, declaration: GateDeclaration, file: &str, subject: &str, body: &str) -> Venue {
+  fn with_declaration(
+    origin_url: &str,
+    declaration: GateDeclaration,
+    file: &str,
+    subject: &str,
+    body: &str,
+  ) -> Venue {
     let root = tempfile::tempdir().expect("a temporary directory");
     let origin = root.path().join("owner").join("repo.git");
     fs::create_dir_all(&origin).expect("the origin directory is created");
@@ -232,14 +242,19 @@ impl Venue {
     git(&repo, &["config", "user.name", "Synthetic"]);
     git(&repo, &["config", "user.email", "synthetic@example.test"]);
     if declaration != GateDeclaration::None {
-      fs::create_dir_all(repo.join(".github/workflows")).expect("the workflows directory is created");
-      fs::write(repo.join(".github/workflows/ci.yml"), "on:\n  pull_request:\njobs:\n  rust-test: {}\n")
-        .expect("the workflow is written");
+      fs::create_dir_all(repo.join(".github/workflows"))
+        .expect("the workflows directory is created");
+      fs::write(
+        repo.join(".github/workflows/ci.yml"),
+        "on:\n  pull_request:\njobs:\n  rust-test: {}\n",
+      )
+      .expect("the workflow is written");
       git(&repo, &["add", ".github"]);
     }
     if declaration == GateDeclaration::WorkflowAndList {
       fs::create_dir(repo.join("dev")).expect("the dev directory is created");
-      fs::write(repo.join("dev/required-checks.txt"), "rust-test\n").expect("the required checks are written");
+      fs::write(repo.join("dev/required-checks.txt"), "rust-test\n")
+        .expect("the required checks are written");
       git(&repo, &["add", "dev"]);
     }
     commit(&repo, "base.txt");
@@ -248,21 +263,34 @@ impl Venue {
     git(&repo, &["push", "-q", "origin", "main"]);
 
     let worktree = root.path().join("worktree");
-    git(&repo, &["worktree", "add", "-q", "-b", TASK_BRANCH, worktree.to_str().expect("the path is UTF-8"), "main"]);
+    git(
+      &repo,
+      &[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        TASK_BRANCH,
+        worktree.to_str().expect("the path is UTF-8"),
+        "main",
+      ],
+    );
     commit_with_message(&worktree, file, subject, body);
 
     let home = root.path().join("home");
     let session_dir = home.join("sessions").join(TASK_SESSION);
     let run_dir = session_dir.join("data").join("runs").join(TASK_RUN);
     fs::create_dir_all(&run_dir).expect("the run directory is created");
-    let mut metadata = SessionMetadata::new(TASK_SESSION, "land a synthetic task", TaskProfile::Worker);
+    let mut metadata =
+      SessionMetadata::new(TASK_SESSION, "land a synthetic task", TaskProfile::Worker);
     metadata.task = Some(TaskSpec {
       goal: "land a synthetic task".to_string(),
       repo_path: Some(repo.display().to_string()),
       base_branch: Some("main".to_string()),
       ..TaskSpec::default()
     });
-    fs::write(session_dir.join("metadata.json"), metadata.to_json_string(&[], false)).expect("the metadata is written");
+    fs::write(session_dir.join("metadata.json"), metadata.to_json_string(&[], false))
+      .expect("the metadata is written");
     let run = json!({
       "id": TASK_RUN,
       "session_id": TASK_SESSION,
@@ -314,7 +342,11 @@ impl Venue {
       .env("GIT_CONFIG_NOSYSTEM", "1")
       .output()
       .expect("the gh stand-in runs");
-    assert!(output.status.success(), "gh {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+      output.status.success(),
+      "gh {args:?} failed: {}",
+      String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8(output.stdout).expect("gh prints UTF-8").trim().to_string()
   }
 
@@ -408,7 +440,8 @@ impl Venue {
 
   /// The task-branch calls the stand-in logged, one verb per line.
   fn task_branch_calls(&self) -> String {
-    fs::read_to_string(self.gh_state.join("task-branch-calls")).expect("the task-branch calls are logged")
+    fs::read_to_string(self.gh_state.join("task-branch-calls"))
+      .expect("the task-branch calls are logged")
   }
 
   /// Run `charliebot land --task` from the task worktree; returns the process output.
@@ -420,11 +453,18 @@ impl Venue {
   /// landing's session check reads that server. A landing makes one session check per `/?session=` View line at its
   /// first call.
   fn live_server_knows(&self, sessions: &[&str]) {
-    let routes: Vec<String> = sessions.iter().map(|session| format!("/api/sessions/{session}")).collect();
+    let routes: Vec<String> =
+      sessions.iter().map(|session| format!("/api/sessions/{session}")).collect();
     let (port, _server) =
-      stand_in::serve(2, move |path| if routes.iter().any(|route| route == path) { 200 } else { 404 });
-    fs::write(self.home.join("config.yaml"), format!("server:\n  port: {port}\n{REVIEW_BACKENDS_CONFIG}"))
-      .expect("the config is written");
+      stand_in::serve(
+        2,
+        move |path| if routes.iter().any(|route| route == path) { 200 } else { 404 },
+      );
+    fs::write(
+      self.home.join("config.yaml"),
+      format!("server:\n  port: {port}\n{REVIEW_BACKENDS_CONFIG}"),
+    )
+    .expect("the config is written");
     fs::write(self.home.join("credentials.yaml"), "charliebot:\n  access_key: test-key\n")
       .expect("the credentials are written");
   }
@@ -434,7 +474,8 @@ impl Venue {
   /// a review run exist.
   fn write_review_reads(&self) {
     let shots = self.home.join("shots");
-    let run_dir = self.home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(REVIEW_RUN);
+    let run_dir =
+      self.home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(REVIEW_RUN);
     if !shots.is_dir() || !run_dir.is_dir() {
       return;
     }
@@ -460,7 +501,8 @@ impl Venue {
         .to_string(),
       );
     }
-    fs::write(run_dir.join("agent.raw.ndjson"), lines.join("\n") + "\n").expect("the review reads are written");
+    fs::write(run_dir.join("agent.raw.ndjson"), lines.join("\n") + "\n")
+      .expect("the review reads are written");
   }
 
   /// Runs `charliebot land --task`. A landing that registers its wake returns `waiting`; the wake then runs the
@@ -485,7 +527,8 @@ impl Venue {
       command.env(RUN_TOKEN_ENV, token);
     }
     let output = command.output().expect("charliebot land runs");
-    let waiting = serde_json::from_slice::<Value>(&output.stdout).is_ok_and(|record| record["state"] == "waiting");
+    let waiting = serde_json::from_slice::<Value>(&output.stdout)
+      .is_ok_and(|record| record["state"] == "waiting");
     if !waiting {
       return output;
     }
@@ -505,7 +548,8 @@ impl Venue {
   }
 
   fn review_run_record(&mut self, work_commits: Option<u64>, review_start: bool) {
-    let run_dir = self.home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(REVIEW_RUN);
+    let run_dir =
+      self.home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(REVIEW_RUN);
     fs::create_dir_all(&run_dir).expect("the review run directory is created");
     let mut run = json!({
       "id": REVIEW_RUN,
@@ -524,7 +568,8 @@ impl Venue {
     if review_start {
       run["review_start_sha"] = json!(git(&self.worktree, &["rev-parse", "HEAD"]));
     }
-    fs::write(run_dir.join("metadata.json"), run.to_string()).expect("the review run record is written");
+    fs::write(run_dir.join("metadata.json"), run.to_string())
+      .expect("the review run record is written");
     self.act_as(REVIEW_RUN);
   }
 
@@ -543,8 +588,11 @@ impl Venue {
       "queue_ref": null,
       "fix_rounds": fix_rounds,
     });
-    fs::write(self.home.join("sessions").join(TASK_SESSION).join("landing.json"), record.to_string())
-      .expect("the landing record is written");
+    fs::write(
+      self.home.join("sessions").join(TASK_SESSION).join("landing.json"),
+      record.to_string(),
+    )
+    .expect("the landing record is written");
   }
 
   /// Makes the land calls that follow run as the task's work run: its run token rides in their environment.
@@ -574,17 +622,25 @@ impl Venue {
   /// Makes the calls that follow run as *run_id* of the task. The token is signed with the access key the credentials
   /// hold, as the server signs a run's token.
   fn act_as(&mut self, run_id: &str) {
-    fs::write(self.home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-      .expect("the credentials are written");
-    let claims =
-      RunTokenClaims { session_id: TASK_SESSION.to_string(), run_id: run_id.to_string(), agent: "worker".to_string() };
-    self.caller_token = Some(run_token::sign_run_token(&claims, ACCESS_KEY).expect("the run token signs"));
+    fs::write(
+      self.home.join("credentials.yaml"),
+      format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+    )
+    .expect("the credentials are written");
+    let claims = RunTokenClaims {
+      session_id: TASK_SESSION.to_string(),
+      run_id: run_id.to_string(),
+      agent: "worker".to_string(),
+    };
+    self.caller_token =
+      Some(run_token::sign_run_token(&claims, ACCESS_KEY).expect("the run token signs"));
   }
 
   /// Sets the task type of the task's record, which the caller check reads.
   fn set_task_type(&self, task_type: TaskType) {
     let path = self.home.join("sessions").join(TASK_SESSION).join("metadata.json");
-    let mut metadata = read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
+    let mut metadata =
+      read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
     metadata.task.as_mut().expect("the task records its spec").task_type = Some(task_type);
     fs::write(&path, metadata.to_json_string(&[], false)).expect("the metadata is written");
   }
@@ -600,7 +656,11 @@ impl Venue {
     assert_eq!(self.origin_tip("main"), main_tip, "the refused call moves no base branch");
     assert!(!self.origin_has_task_branch(), "the refused call pushes no task branch");
     assert_eq!(self.origin_land_queue_refs(), "", "the refused call pushes no land-queue ref");
-    assert!(self.gh_calls().is_empty(), "the refused call makes no GitHub request: {}", self.gh_calls());
+    assert!(
+      self.gh_calls().is_empty(),
+      "the refused call makes no GitHub request: {}",
+      self.gh_calls()
+    );
     assert!(!self.trigger_log.exists(), "the refused call registers no trigger");
   }
 
@@ -703,13 +763,21 @@ impl Venue {
 #[test]
 #[ignore = "integration"]
 fn landing_marks_its_draft_pr_ready_before_main_merges_it() {
-  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  let venue = Venue::with_feature_message(
+    true,
+    "feature.txt",
+    "Add routing support",
+    "Keep callers on a stable path.",
+  );
 
   let (code, record) = venue.land();
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
-  assert_eq!(venue.pr_text(), ("Add routing support".to_string(), "Keep callers on a stable path.".to_string()));
+  assert_eq!(
+    venue.pr_text(),
+    ("Add routing support".to_string(), "Keep callers on a stable path.".to_string())
+  );
   let calls = venue.gh_calls();
   let create = calls
     .lines()
@@ -717,8 +785,14 @@ fn landing_marks_its_draft_pr_ready_before_main_merges_it() {
     .unwrap_or_else(|| panic!("the landing creates a PR: {calls}"));
   assert!(create.contains("--draft"), "the created PR is a draft: {create}");
   assert_eq!(venue.pr_state(), "MERGED");
-  assert_eq!(fs::read_to_string(venue.gh_state.join("prs/1/draft")).expect("the PR draft state reads"), "false");
-  assert!(calls.lines().any(|call| call == "pr ready 1 --repo owner/repo"), "the PR is marked ready: {calls}");
+  assert_eq!(
+    fs::read_to_string(venue.gh_state.join("prs/1/draft")).expect("the PR draft state reads"),
+    "false"
+  );
+  assert!(
+    calls.lines().any(|call| call == "pr ready 1 --repo owner/repo"),
+    "the PR is marked ready: {calls}"
+  );
 }
 
 /// GitHub answers the first two `gh pr ready` calls with its GraphQL server error. The queued landing tries the call again
@@ -726,19 +800,30 @@ fn landing_marks_its_draft_pr_ready_before_main_merges_it() {
 #[test]
 #[ignore = "integration"]
 fn a_server_error_on_marking_the_pr_ready_is_tried_again_and_the_change_lands_once() {
-  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  let venue = Venue::with_feature_message(
+    true,
+    "feature.txt",
+    "Add routing support",
+    "Keep callers on a stable path.",
+  );
   fs::write(venue.gh_state.join("fail-pr-ready"), "2").expect("the injected failures are staged");
 
   let (code, record) = venue.land();
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
-  assert_eq!(fs::read_to_string(venue.gh_state.join("fail-pr-ready")).expect("the failure count reads"), "0");
+  assert_eq!(
+    fs::read_to_string(venue.gh_state.join("fail-pr-ready")).expect("the failure count reads"),
+    "0"
+  );
   let calls = venue.gh_calls();
   let ready = calls.lines().filter(|call| call.starts_with("pr ready ")).count();
   assert_eq!(ready, 3, "two failed tries and the one that sets the draft state:\n{calls}");
   assert_eq!(venue.pr_state(), "MERGED");
-  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+  assert_eq!(
+    venue.origin_tip("main"),
+    record["sha"].as_str().expect("the record names the landed sha")
+  );
 }
 
 /// GitHub answers the first two `gh pr list` calls with its GraphQL server error. The landing's draft-PR step tries the
@@ -746,19 +831,30 @@ fn a_server_error_on_marking_the_pr_ready_is_tried_again_and_the_change_lands_on
 #[test]
 #[ignore = "integration"]
 fn a_server_error_on_listing_the_task_prs_is_tried_again_and_the_change_lands_once() {
-  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  let venue = Venue::with_feature_message(
+    true,
+    "feature.txt",
+    "Add routing support",
+    "Keep callers on a stable path.",
+  );
   fs::write(venue.gh_state.join("fail-pr-list"), "2").expect("the injected failures are staged");
 
   let (code, record) = venue.land();
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
-  assert_eq!(fs::read_to_string(venue.gh_state.join("fail-pr-list")).expect("the failure count reads"), "0");
+  assert_eq!(
+    fs::read_to_string(venue.gh_state.join("fail-pr-list")).expect("the failure count reads"),
+    "0"
+  );
   let calls = venue.gh_calls();
   let creates = calls.lines().filter(|call| call.starts_with("pr create ")).count();
   assert_eq!(creates, 1, "one PR is created:\n{calls}");
   assert_eq!(venue.pr_state(), "MERGED");
-  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+  assert_eq!(
+    venue.origin_tip("main"),
+    record["sha"].as_str().expect("the record names the landed sha")
+  );
 }
 
 /// The landing's push to main takes effect, and its answer is lost to a dropped connection. The landing reads main back,
@@ -766,7 +862,12 @@ fn a_server_error_on_listing_the_task_prs_is_tried_again_and_the_change_lands_on
 #[test]
 #[ignore = "integration"]
 fn a_main_push_whose_answer_was_lost_is_not_written_again() {
-  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  let venue = Venue::with_feature_message(
+    true,
+    "feature.txt",
+    "Add routing support",
+    "Keep callers on a stable path.",
+  );
   venue.lose_the_next_main_push_answer();
 
   let (code, record) = venue.land();
@@ -774,9 +875,13 @@ fn a_main_push_whose_answer_was_lost_is_not_written_again() {
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
   assert!(!venue.gh_state.join("lose-main-push").exists(), "the lost answer was injected");
-  let pushes = fs::read_to_string(venue.gh_state.join("main-pushes")).expect("the pushes to main are logged");
+  let pushes =
+    fs::read_to_string(venue.gh_state.join("main-pushes")).expect("the pushes to main are logged");
   assert_eq!(pushes.lines().count(), 1, "one push to main:\n{pushes}");
-  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+  assert_eq!(
+    venue.origin_tip("main"),
+    record["sha"].as_str().expect("the record names the landed sha")
+  );
   assert_eq!(venue.pr_state(), "MERGED");
 }
 
@@ -785,19 +890,33 @@ fn a_main_push_whose_answer_was_lost_is_not_written_again() {
 #[test]
 #[ignore = "integration"]
 fn a_timed_out_fetch_of_the_task_branch_is_tried_again_and_the_change_lands() {
-  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  let venue = Venue::with_feature_message(
+    true,
+    "feature.txt",
+    "Add routing support",
+    "Keep callers on a stable path.",
+  );
   venue.open_worker_pr_with_text("Add routing support", "Keep callers on a stable path.");
-  git(&venue.worktree, &["commit", "-q", "--amend", "-m", "Add routing support.\n\nKeep callers on a stable path."]);
+  git(
+    &venue.worktree,
+    &["commit", "-q", "--amend", "-m", "Add routing support.\n\nKeep callers on a stable path."],
+  );
   venue.inject_task_branch_timeout("fetch");
 
   let (code, record) = venue.land();
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
-  assert!(!venue.gh_state.join("fail-task-branch-call").exists(), "the timed-out fetch was injected");
+  assert!(
+    !venue.gh_state.join("fail-task-branch-call").exists(),
+    "the timed-out fetch was injected"
+  );
   let calls = venue.task_branch_calls();
   assert!(calls.starts_with("ls-remote\nfetch\nls-remote\nfetch\npush\n"), "{calls}");
-  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+  assert_eq!(
+    venue.origin_tip("main"),
+    record["sha"].as_str().expect("the record names the landed sha")
+  );
   assert_eq!(venue.pr_state(), "MERGED");
 }
 
@@ -806,17 +925,28 @@ fn a_timed_out_fetch_of_the_task_branch_is_tried_again_and_the_change_lands() {
 #[test]
 #[ignore = "integration"]
 fn a_timed_out_task_branch_push_that_reached_origin_is_not_pushed_again() {
-  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  let venue = Venue::with_feature_message(
+    true,
+    "feature.txt",
+    "Add routing support",
+    "Keep callers on a stable path.",
+  );
   venue.inject_task_branch_timeout("push");
 
   let (code, record) = venue.land();
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
-  assert!(!venue.gh_state.join("fail-task-branch-call").exists(), "the timed-out push was injected");
+  assert!(
+    !venue.gh_state.join("fail-task-branch-call").exists(),
+    "the timed-out push was injected"
+  );
   let calls = venue.task_branch_calls();
   assert!(calls.starts_with("ls-remote\npush\nls-remote\n"), "{calls}");
-  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+  assert_eq!(
+    venue.origin_tip("main"),
+    record["sha"].as_str().expect("the record names the landed sha")
+  );
   assert_eq!(venue.pr_state(), "MERGED");
 }
 
@@ -829,12 +959,16 @@ fn explicit_title_and_body_file_override_the_commit_defaults() {
     .expect("the PR description is written");
   let body_file = body_file.display().to_string();
 
-  let (code, record) = venue.land_with_args(&["--title", "Reviewed routing change", "--body-file", &body_file]);
+  let (code, record) =
+    venue.land_with_args(&["--title", "Reviewed routing change", "--body-file", &body_file]);
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(
     venue.pr_text(),
-    ("Reviewed routing change".to_string(), "The reviewed change keeps the routing contract stable.\n".to_string())
+    (
+      "Reviewed routing change".to_string(),
+      "The reviewed change keeps the routing contract stable.\n".to_string()
+    )
   );
 }
 
@@ -861,14 +995,19 @@ fn several_commits_land_with_explicit_title_and_body_file() {
   let venue = Venue::new(true);
   commit_with_message(&venue.worktree, "second.txt", "Second change", "");
   let body_file = venue.home.join("several-commits.md");
-  fs::write(&body_file, "Both commits make one routing change.\n").expect("the PR description is written");
+  fs::write(&body_file, "Both commits make one routing change.\n")
+    .expect("the PR description is written");
   let body_file = body_file.display().to_string();
 
-  let (code, record) = venue.land_with_args(&["--title", "Routing change", "--body-file", &body_file]);
+  let (code, record) =
+    venue.land_with_args(&["--title", "Routing change", "--body-file", &body_file]);
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
-  assert_eq!(venue.pr_text(), ("Routing change".to_string(), "Both commits make one routing change.\n".to_string()));
+  assert_eq!(
+    venue.pr_text(),
+    ("Routing change".to_string(), "Both commits make one routing change.\n".to_string())
+  );
 }
 
 #[test]
@@ -882,9 +1021,13 @@ fn an_ended_run_token_is_refused_before_any_write() {
   let output = venue.land_output();
 
   assert_eq!(output.status.code(), Some(1), "stdout: {}", String::from_utf8_lossy(&output.stdout));
-  let body: Value = serde_json::from_slice(&output.stderr).expect("the refusal is one JSON object on stderr");
+  let body: Value =
+    serde_json::from_slice(&output.stderr).expect("the refusal is one JSON object on stderr");
   assert_eq!(body["error"], RUN_IDENTITY_UNKNOWN_DETAIL, "body: {body}");
-  assert!(body["hint"].as_str().is_some_and(|hint| !hint.is_empty()), "the refusal carries the hint: {body}");
+  assert!(
+    body["hint"].as_str().is_some_and(|hint| !hint.is_empty()),
+    "the refusal carries the hint: {body}"
+  );
   venue.assert_nothing_landed(&main_tip);
 }
 
@@ -912,16 +1055,22 @@ fn several_commits_land_as_one_commit_whose_tree_is_the_branch_head() {
   let base = git(&venue.origin, &["rev-parse", "refs/heads/main"]);
   let head_tree = git(&venue.worktree, &["rev-parse", "HEAD^{tree}"]);
   let body_file = venue.home.join("several-commits.md");
-  fs::write(&body_file, "Both commits make one routing change.\n").expect("the PR description is written");
+  fs::write(&body_file, "Both commits make one routing change.\n")
+    .expect("the PR description is written");
   let body_file = body_file.display().to_string();
 
-  let (code, record) = venue.land_with_args(&["--title", "Routing change", "--body-file", &body_file]);
+  let (code, record) =
+    venue.land_with_args(&["--title", "Routing change", "--body-file", &body_file]);
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed-no-ci");
   let main = git(&venue.origin, &["rev-parse", "refs/heads/main"]);
   assert_eq!(record["sha"].as_str(), Some(main.as_str()), "the record names the commit main holds");
-  assert_eq!(git(&venue.origin, &["rev-parse", "refs/heads/main^"]), base, "main gains one commit over its base");
+  assert_eq!(
+    git(&venue.origin, &["rev-parse", "refs/heads/main^"]),
+    base,
+    "main gains one commit over its base"
+  );
   assert_eq!(
     git(&venue.origin, &["rev-parse", "refs/heads/main^{tree}"]),
     head_tree,
@@ -1037,7 +1186,8 @@ fn a_merge_branch_whose_base_moved_onto_its_file_is_refused_naming_the_file() {
 
 #[test]
 #[ignore = "integration"]
-fn a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_first_commit_once() {
+fn a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_first_commit_once()
+{
   let mut venue = Venue::with_feature_message(
     false,
     "web/static/js/tray.js",
@@ -1067,7 +1217,11 @@ fn a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_
   assert_eq!(code, 0, "record: {record}");
   let landed = git(&venue.origin, &["log", "-1", "--format=%B", "refs/heads/main"]);
   for view in ["View: /diff?repo=charlie-bot&head=tray", "View: /?session=tray"] {
-    assert_eq!(landed.lines().filter(|line| *line == view).count(), 1, "{view} appears once in: {landed}");
+    assert_eq!(
+      landed.lines().filter(|line| *line == view).count(),
+      1,
+      "{view} appears once in: {landed}"
+    );
   }
 }
 
@@ -1145,7 +1299,13 @@ fn ungated_landing_accepts_but_does_not_use_explicit_pr_text() {
 #[test]
 #[ignore = "integration"]
 fn a_landing_in_a_repo_with_a_workflow_and_no_required_list_reads_no_check_run() {
-  let venue = Venue::with_declaration(GITHUB_ORIGIN, GateDeclaration::WorkflowOnly, "feature.txt", "feature.txt", "");
+  let venue = Venue::with_declaration(
+    GITHUB_ORIGIN,
+    GateDeclaration::WorkflowOnly,
+    "feature.txt",
+    "feature.txt",
+    "",
+  );
 
   let (code, record) = venue.land();
 
@@ -1158,22 +1318,43 @@ fn a_landing_in_a_repo_with_a_workflow_and_no_required_list_reads_no_check_run()
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_in_a_repo_with_a_workflow_and_no_required_list_reads_no_check_run() {
-  let venue = Venue::with_declaration(GITHUB_ORIGIN, GateDeclaration::WorkflowOnly, "feature.txt", "feature.txt", "");
+  let venue = Venue::with_declaration(
+    GITHUB_ORIGIN,
+    GateDeclaration::WorkflowOnly,
+    "feature.txt",
+    "feature.txt",
+    "",
+  );
   let head = venue.open_worker_pr();
   let marker = venue.home.join("merged");
   let merge_cmd = format!("touch {}", marker.display());
 
-  let merged =
-    venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]);
+  let merged = venue.run_as_caller(&[
+    "land",
+    "queue",
+    "pr-merge",
+    "--pr",
+    "1",
+    "--sha",
+    &head,
+    "--merge-cmd",
+    &merge_cmd,
+  ]);
 
-  assert_eq!(merged.status.code(), Some(0), "the PR merges: {}", String::from_utf8_lossy(&merged.stderr));
+  assert_eq!(
+    merged.status.code(),
+    Some(0),
+    "the PR merges: {}",
+    String::from_utf8_lossy(&merged.stderr)
+  );
   assert!(marker.exists(), "the merge command ran");
   assert!(!venue.gh_calls().contains("check-runs"), "no check run is read: {}", venue.gh_calls());
 }
 
 /// Writes the demo file a passing body names into the evidence directory `shots`, and returns its file name.
 fn demo_file(shots: &Path) -> String {
-  fs::write(shots.join("demo.html"), "<html>the approved tray demo</html>").expect("the demo is written");
+  fs::write(shots.join("demo.html"), "<html>the approved tray demo</html>")
+    .expect("the demo is written");
   "demo.html".to_string()
 }
 
@@ -1185,13 +1366,17 @@ fn a_web_page_change_without_a_demo_line_is_refused() {
   venue.review_run(Some(1));
   let body = format!("View: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
 
-  let output = venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
+  let output =
+    venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(stderr.contains("Demo"), "stderr: {stderr}");
   for size in charliebot_tasks::web_screenshots::window_sizes() {
-    assert!(stderr.contains(&size.to_string()), "the refusal names the window size {size}: {stderr}");
+    assert!(
+      stderr.contains(&size.to_string()),
+      "the refusal names the window size {size}: {stderr}"
+    );
   }
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
@@ -1206,7 +1391,8 @@ fn a_web_page_change_without_a_view_line_is_refused() {
   let demo = demo_file(&shots);
   let body = format!("Demo: {demo}\n{}", write_window_screenshots(&shots).join(" "));
 
-  let output = venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
+  let output =
+    venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1229,12 +1415,16 @@ fn a_web_page_change_with_a_missing_required_size_is_refused_even_with_supplemen
   named.push(write_screenshot(&shots, "review-3840x1080.png", 3840, 1080));
   let body = format!("Demo: {demo}\nView: /?session=tray\n{}", named.join(" "));
 
-  let output = venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
+  let output =
+    venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
   let missing = charliebot_tasks::web_screenshots::window_sizes()[0];
-  assert!(stderr.contains(&format!("needs 1 at {missing}")), "the refusal names the missing required size: {stderr}");
+  assert!(
+    stderr.contains(&format!("needs 1 at {missing}")),
+    "the refusal names the missing required size: {stderr}"
+  );
   assert!(!stderr.contains("sizes outside the set"), "supplementary sizes are accepted: {stderr}");
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
@@ -1248,7 +1438,8 @@ fn a_web_page_change_lands_with_demo_view_and_each_window_size_and_carries_the_v
   venue.review_run(Some(1));
   let demo = demo_file(&shots);
   venue.live_server_knows(&["tray"]);
-  let body = format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
+  let body =
+    format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
 
   // The branch holds two commits, so the landing needs the title its one squash commit takes.
   let (code, record) = venue.land_with_args(&[
@@ -1277,9 +1468,13 @@ fn a_web_page_change_naming_a_session_the_live_server_does_not_know_is_refused_b
   venue.review_run(Some(1));
   let demo = demo_file(&shots);
   venue.live_server_knows(&["tray"]);
-  let body = format!("Demo: {demo}\nView: /?session=unknown\n{}", write_window_screenshots(&shots).join(" "));
+  let body = format!(
+    "Demo: {demo}\nView: /?session=unknown\n{}",
+    write_window_screenshots(&shots).join(" ")
+  );
 
-  let output = venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
+  let output =
+    venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1292,7 +1487,8 @@ fn a_web_page_change_naming_a_session_the_live_server_does_not_know_is_refused_b
 #[test]
 #[ignore = "integration"]
 fn a_commit_message_view_with_an_empty_session_id_is_refused_before_the_push() {
-  let venue = Venue::with_feature_message(false, "feature.txt", "Open the tray", "View: /?session=");
+  let venue =
+    Venue::with_feature_message(false, "feature.txt", "Open the tray", "View: /?session=");
 
   let output = venue.land_output();
 
@@ -1305,8 +1501,10 @@ fn a_commit_message_view_with_an_empty_session_id_is_refused_before_the_push() {
 
 #[test]
 #[ignore = "integration"]
-fn a_commit_message_view_naming_a_session_the_live_server_does_not_know_is_refused_before_the_push() {
-  let venue = Venue::with_feature_message(false, "feature.txt", "Open the tray", "View: /?session=unknown");
+fn a_commit_message_view_naming_a_session_the_live_server_does_not_know_is_refused_before_the_push()
+{
+  let venue =
+    Venue::with_feature_message(false, "feature.txt", "Open the tray", "View: /?session=unknown");
   venue.live_server_knows(&["tray"]);
 
   let output = venue.land_output();
@@ -1321,8 +1519,14 @@ fn a_commit_message_view_naming_a_session_the_live_server_does_not_know_is_refus
 
 #[test]
 #[ignore = "integration"]
-fn a_commit_message_marked_view_naming_a_session_the_live_server_does_not_know_lands_with_its_marker() {
-  let venue = Venue::with_feature_message(false, "feature.txt", "Open the tray", "View (not-found): /?session=unknown");
+fn a_commit_message_marked_view_naming_a_session_the_live_server_does_not_know_lands_with_its_marker()
+ {
+  let venue = Venue::with_feature_message(
+    false,
+    "feature.txt",
+    "Open the tray",
+    "View (not-found): /?session=unknown",
+  );
   venue.live_server_knows(&["tray"]);
 
   let output = venue.land_output();
@@ -1337,8 +1541,14 @@ fn a_commit_message_marked_view_naming_a_session_the_live_server_does_not_know_l
 
 #[test]
 #[ignore = "integration"]
-fn a_commit_message_marked_view_naming_a_session_the_live_server_knows_is_refused_before_the_push() {
-  let venue = Venue::with_feature_message(false, "feature.txt", "Open the tray", "View (not-found): /?session=tray");
+fn a_commit_message_marked_view_naming_a_session_the_live_server_knows_is_refused_before_the_push()
+{
+  let venue = Venue::with_feature_message(
+    false,
+    "feature.txt",
+    "Open the tray",
+    "View (not-found): /?session=tray",
+  );
   venue.live_server_knows(&["tray"]);
 
   let output = venue.land_output();
@@ -1360,7 +1570,8 @@ fn a_web_page_change_naming_a_file_the_evidence_directory_lacks_is_refused_befor
   named.push("missing-review.png".to_string());
   let body = format!("Demo: {demo}\nView: /?session=tray\n{}", named.join(" "));
 
-  let output = venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
+  let output =
+    venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1376,7 +1587,8 @@ fn a_web_page_change_without_an_evidence_directory_is_refused_before_the_push() 
   let shots = web_change(&venue);
   venue.review_run(Some(1));
   let demo = demo_file(&shots);
-  let body = format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
+  let body =
+    format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
 
   let output = venue.land_output_with_args(&["--body", &body]);
 
@@ -1393,16 +1605,22 @@ fn a_web_page_change_without_an_evidence_directory_is_refused_before_the_push() 
 fn a_branch_delivery_publishes_the_task_branch_and_leaves_the_base_unmoved() {
   let mut venue = Venue::new(true);
   let path = venue.home.join("sessions").join(TASK_SESSION).join("metadata.json");
-  let mut metadata = read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
+  let mut metadata =
+    read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
   let task = metadata.task.as_mut().expect("the task records its spec");
-  (task.task_type, task.goal) = (Some(TaskType::Implement), "## Goal\nShip.\n\n## Delivery\n- branch\n".to_string());
+  (task.task_type, task.goal) =
+    (Some(TaskType::Implement), "## Goal\nShip.\n\n## Delivery\n- branch\n".to_string());
   fs::write(&path, metadata.to_json_string(&[], false)).expect("the metadata is written");
   venue.review_run(Some(1));
   let main_tip = venue.origin_tip("main");
 
   let (code, record) = venue.land();
 
-  assert_eq!((code, record["state"].as_str()), (0, Some("approved-not-landed")), "record: {record}");
+  assert_eq!(
+    (code, record["state"].as_str()),
+    (0, Some("approved-not-landed")),
+    "record: {record}"
+  );
   assert_eq!(venue.origin_tip("main"), main_tip, "the base branch does not move");
   assert_eq!(Some(venue.origin_tip(TASK_BRANCH).as_str()), record["sha"].as_str());
   assert!(venue.gh_calls().is_empty(), "a branch delivery opens no PR: {}", venue.gh_calls());
@@ -1412,8 +1630,12 @@ fn a_branch_delivery_publishes_the_task_branch_and_leaves_the_base_unmoved() {
 #[test]
 #[ignore = "integration"]
 fn a_change_to_web_tests_lands_without_demo_view_or_screenshots() {
-  let venue =
-    Venue::with_feature_message(false, "web/tests/websocket_reconnect_poke.test.js", "Cover the reconnect poke", "");
+  let venue = Venue::with_feature_message(
+    false,
+    "web/tests/websocket_reconnect_poke.test.js",
+    "Cover the reconnect poke",
+    "",
+  );
 
   let (code, record) = venue.land();
 
@@ -1447,7 +1669,8 @@ fn a_rebased_landing_closes_the_pr_whose_head_it_never_pushed() {
     "the ungated landing leaves the task branch where the worker left it"
   );
   assert_eq!(venue.pr_state(), "CLOSED");
-  let comment = fs::read_to_string(venue.gh_state.join("prs/1/comment")).expect("the close leaves a comment");
+  let comment =
+    fs::read_to_string(venue.gh_state.join("prs/1/comment")).expect("the close leaves a comment");
   assert!(comment.contains(&landed), "the closing comment names the landed sha: {comment}");
 }
 
@@ -1457,7 +1680,8 @@ fn a_rebased_landing_closes_the_pr_whose_head_it_never_pushed() {
 #[ignore = "integration"]
 fn a_landing_on_a_non_github_origin_lands_and_calls_no_gh() {
   let venue = Venue::with_origin(GITEE_ORIGIN, false, "feature.txt", "feature.txt", "");
-  fs::write(venue.stub_bin.join("gh"), FAILING_GH_STUB).expect("the failing gh stand-in is written");
+  fs::write(venue.stub_bin.join("gh"), FAILING_GH_STUB)
+    .expect("the failing gh stand-in is written");
   git(&venue.worktree, &["push", "-q", "origin", TASK_BRANCH]);
 
   let (code, record) = venue.land();
@@ -1484,7 +1708,10 @@ fn a_gated_landing_that_main_overtakes_ends_with_its_pr_closed() {
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed");
-  assert_eq!(record["rebase_retries"], 1, "main moved once between the branch push and the base push");
+  assert_eq!(
+    record["rebase_retries"], 1,
+    "main moved once between the branch push and the base push"
+  );
   let landed = record["sha"].as_str().expect("the record names the landed sha").to_string();
   assert_eq!(venue.origin_tip("main"), landed);
   assert_eq!(
@@ -1493,7 +1720,8 @@ fn a_gated_landing_that_main_overtakes_ends_with_its_pr_closed() {
     "the rebased write leaves the task branch where the first push left it"
   );
   assert_eq!(venue.pr_state(), "CLOSED");
-  let comment = fs::read_to_string(venue.gh_state.join("prs/1/comment")).expect("the close leaves a comment");
+  let comment =
+    fs::read_to_string(venue.gh_state.join("prs/1/comment")).expect("the close leaves a comment");
   assert!(comment.contains(&landed), "the closing comment names the landed sha: {comment}");
 }
 
@@ -1525,14 +1753,18 @@ fn a_hook_refused_base_push_fails_on_the_first_round_with_the_hooks_message() {
   let stderr = String::from_utf8_lossy(&output.stderr);
   // The CharlieBot repository without the App token command prints its status line, before the JSON error.
   let json_error = stderr.lines().last().expect("the failure prints a JSON error");
-  let parsed = serde_json::from_str::<Value>(json_error).expect("the failure's last stderr line is a JSON error");
+  let parsed = serde_json::from_str::<Value>(json_error)
+    .expect("the failure's last stderr line is a JSON error");
   let error = parsed["error"].as_str().expect("the error is a string").to_string();
   assert!(error.contains("push to main is restricted"), "error: {error}");
   assert!(!error.contains("kept moving"), "error: {error}");
   // The queue pushes its turn and entry refs through the same hook; the refusal is for main, which is pushed once.
   let calls = fs::read_to_string(&hook_calls).expect("the hook recorded the pushes");
   let main_pushes = calls.lines().filter(|remote_ref| *remote_ref == "refs/heads/main").count();
-  assert_eq!(main_pushes, 1, "the landing pushes main once, and the refusal is not retried: {calls}");
+  assert_eq!(
+    main_pushes, 1,
+    "the landing pushes main once, and the refusal is not retried: {calls}"
+  );
 }
 
 #[test]
@@ -1560,7 +1792,8 @@ fn the_help_says_which_base_the_ci_gate_covers() {
 
   assert_eq!(output.status.code(), Some(0));
   // clap wraps the summary at the terminal width, so the phrases are matched on one line.
-  let help = String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+  let help =
+    String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
   assert!(help.contains("the default branch"), "the help names the gated base: {help}");
   assert!(help.contains("open no PR"), "the help says an ungated base opens no PR: {help}");
   assert!(help.contains("landed-no-ci"), "the help names the ungated record state: {help}");
@@ -1576,7 +1809,8 @@ fn the_help_names_every_protected_web_change_path() {
 
   assert_eq!(output.status.code(), Some(0));
   // clap wraps the summary at the terminal width; a path holds no space, so it stays whole on one line.
-  let help = String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+  let help =
+    String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
   let entries = charliebot_tasks::web_screenshots::protected::PROTECTED_PATHS;
   for entry in entries.iter().filter(|entry| entry.counts_as_web) {
     assert!(help.contains(entry.path), "the help names the web change path {}: {help}", entry.path);
@@ -1587,11 +1821,20 @@ fn the_help_names_every_protected_web_change_path() {
 /// nothing on origin.
 fn assert_refused_before_push(venue: &Venue) -> String {
   let output = venue.land_output();
-  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
+  assert_ne!(
+    output.status.code(),
+    Some(0),
+    "the land call is refused: {}",
+    String::from_utf8_lossy(&output.stdout)
+  );
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(stderr.contains(TASK_RUN), "the refusal names the work run it refuses for: {stderr}");
   assert!(!venue.origin_has_task_branch(), "the refused call pushes no task branch");
-  assert!(venue.gh_calls().is_empty(), "the refused call makes no GitHub request: {}", venue.gh_calls());
+  assert!(
+    venue.gh_calls().is_empty(),
+    "the refused call makes no GitHub request: {}",
+    venue.gh_calls()
+  );
   stderr.into_owned()
 }
 
@@ -1602,7 +1845,10 @@ fn a_review_run_whose_work_run_delivered_no_commit_is_refused_before_any_push() 
   venue.review_run(Some(0));
 
   let stderr = assert_refused_before_push(&venue);
-  assert!(stderr.contains("delivered no commit"), "the refusal names the missing work commit: {stderr}");
+  assert!(
+    stderr.contains("delivered no commit"),
+    "the refusal names the missing work commit: {stderr}"
+  );
   assert!(stderr.contains("re-dispatch"), "the refusal names the next step: {stderr}");
 }
 
@@ -1649,7 +1895,8 @@ fn assert_moved_head(output: &std::process::Output, state: &str, start: &str, mo
     "the moved head is recorded for a review: {}",
     String::from_utf8_lossy(&output.stderr)
   );
-  let record: Value = serde_json::from_slice(&output.stdout).expect("the landing record is on stdout");
+  let record: Value =
+    serde_json::from_slice(&output.stdout).expect("the landing record is on stdout");
   assert_eq!(record["state"], state, "{record}");
   assert_eq!(record["sha"], moved, "the record names the moved head");
   assert!(
@@ -1703,9 +1950,11 @@ fn a_review_run_records_a_head_amended_after_the_review_started_for_review() {
 fn a_branch_delivery_records_a_head_that_moved_after_the_review_started_before_the_push() {
   let mut venue = Venue::new(false);
   let path = venue.home.join("sessions").join(TASK_SESSION).join("metadata.json");
-  let mut metadata = read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
+  let mut metadata =
+    read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
   let task = metadata.task.as_mut().expect("the task records its spec");
-  (task.task_type, task.goal) = (Some(TaskType::Implement), "## Goal\nShip.\n\n## Delivery\n- branch\n".to_string());
+  (task.task_type, task.goal) =
+    (Some(TaskType::Implement), "## Goal\nShip.\n\n## Delivery\n- branch\n".to_string());
   fs::write(&path, metadata.to_json_string(&[], false)).expect("the metadata is written");
   venue.review_run(Some(1));
   let start = git(&venue.worktree, &["rev-parse", "HEAD"]);
@@ -1717,7 +1966,11 @@ fn a_branch_delivery_records_a_head_that_moved_after_the_review_started_before_t
   assert_moved_head(&output, "review-needed", &start, &moved);
   assert_eq!(venue.origin_tip("main"), main_tip, "the base branch does not move");
   assert!(!venue.origin_has_task_branch(), "the recorded head pushes no task branch");
-  assert!(venue.gh_calls().is_empty(), "the recorded head makes no GitHub request: {}", venue.gh_calls());
+  assert!(
+    venue.gh_calls().is_empty(),
+    "the recorded head makes no GitHub request: {}",
+    venue.gh_calls()
+  );
   assert!(!venue.trigger_log.exists(), "the recorded head registers no trigger");
 }
 
@@ -1734,8 +1987,12 @@ fn a_repair_past_the_last_fix_round_lands_as_usual() {
   commit_with_message(&venue.worktree, "repair.txt", "Repair the blocking defect", "");
   let main_tip = venue.origin_tip("main");
 
-  let (code, record) =
-    venue.land_with_args(&["--title", "Land the change and its repair", "--body", "Both commits make one change."]);
+  let (code, record) = venue.land_with_args(&[
+    "--title",
+    "Land the change and its repair",
+    "--body",
+    "Both commits make one change.",
+  ]);
 
   assert_eq!(code, 0, "the moved head lands as usual: {record}");
   assert_eq!(record["state"], "landed-no-ci");
@@ -1754,8 +2011,12 @@ fn a_moved_head_on_a_retired_review_record_lands_as_usual() {
   commit_with_message(&venue.worktree, "repair.txt", "Repair in the last review", "");
   let main_tip = venue.origin_tip("main");
 
-  let (code, record) =
-    venue.land_with_args(&["--title", "Land the change and its repair", "--body", "Both commits make one change."]);
+  let (code, record) = venue.land_with_args(&[
+    "--title",
+    "Land the change and its repair",
+    "--body",
+    "Both commits make one change.",
+  ]);
 
   assert_eq!(code, 0, "the moved head lands as usual: {record}");
   assert_eq!(record["state"], "landed-no-ci");
@@ -1771,7 +2032,10 @@ fn a_queued_landing_run_for_a_sha_the_record_does_not_name_is_refused() {
   venue.review_run(Some(1));
   let waiting = venue.run_as_caller(&["land"]);
   let record: Value = serde_json::from_slice(&waiting.stdout).unwrap_or_else(|error| {
-    panic!("the land call prints its waiting record: {error}; stderr: {}", String::from_utf8_lossy(&waiting.stderr))
+    panic!(
+      "the land call prints its waiting record: {error}; stderr: {}",
+      String::from_utf8_lossy(&waiting.stderr)
+    )
   });
   assert_eq!(record["state"], "waiting", "the land call queues its wake: {record}");
   let recorded = record["sha"].as_str().expect("the record names the queued head").to_string();
@@ -1780,7 +2044,12 @@ fn a_queued_landing_run_for_a_sha_the_record_does_not_name_is_refused() {
 
   let output = venue.run_as_caller(&["land", "queue", "run", "--sha", &other]);
 
-  assert_ne!(output.status.code(), Some(0), "the queue run is refused: {}", String::from_utf8_lossy(&output.stdout));
+  assert_ne!(
+    output.status.code(),
+    Some(0),
+    "the queue run is refused: {}",
+    String::from_utf8_lossy(&output.stdout)
+  );
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(stderr.contains(&recorded), "the refusal names the recorded head: {stderr}");
   assert!(stderr.contains(&other), "the refusal names the called sha: {stderr}");
@@ -1793,7 +2062,8 @@ fn a_queued_landing_run_for_a_sha_the_record_does_not_name_is_refused() {
 /// The landing record of the venue's task session, as `landing.json` holds it.
 fn land_record_of(venue: &Venue) -> Value {
   let path = venue.home.join("sessions").join(TASK_SESSION).join("landing.json");
-  serde_json::from_str(&fs::read_to_string(path).expect("the landing record is written")).expect("the record parses")
+  serde_json::from_str(&fs::read_to_string(path).expect("the landing record is written"))
+    .expect("the record parses")
 }
 
 #[test]
@@ -1831,7 +2101,17 @@ fn an_implement_work_run_cannot_run_a_queued_landing_or_a_queued_merge() {
 
   let outputs = [
     venue.run_as_caller(&["land", "queue", "run", "--sha", &head]),
-    venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]),
+    venue.run_as_caller(&[
+      "land",
+      "queue",
+      "pr-merge",
+      "--pr",
+      "1",
+      "--sha",
+      &head,
+      "--merge-cmd",
+      &merge_cmd,
+    ]),
     venue.run_as_caller(&[
       "land",
       "queue",
@@ -1846,7 +2126,12 @@ fn an_implement_work_run_cannot_run_a_queued_landing_or_a_queued_merge() {
   ];
 
   for output in outputs {
-    assert_ne!(output.status.code(), Some(0), "the queue verb is refused: {}", String::from_utf8_lossy(&output.stdout));
+    assert_ne!(
+      output.status.code(),
+      Some(0),
+      "the queue verb is refused: {}",
+      String::from_utf8_lossy(&output.stdout)
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(TASK_RUN), "the refusal names the work run: {stderr}");
   }
@@ -1863,7 +2148,8 @@ fn a_pr_merge_of_a_draft_pr_is_refused_and_a_ready_pr_merges() {
   fs::write(&draft, "true").expect("the draft state is written");
   let marker = venue.home.join("merged");
   let merge_cmd = format!("touch {}", marker.display());
-  let merge_args = ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd];
+  let merge_args =
+    ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd];
 
   let refused = venue.run_as_caller(&merge_args);
 
@@ -1877,12 +2163,21 @@ fn a_pr_merge_of_a_draft_pr_is_refused_and_a_ready_pr_merges() {
   assert!(stderr.contains("PR 1 is a draft"), "the refusal names the draft: {stderr}");
   assert!(!marker.exists(), "no merge command ran");
   assert_eq!(venue.pr_state(), "OPEN", "the draft PR stays open");
-  assert_eq!(venue.origin_land_queue_refs(), "", "the refused call takes no turn and queues nothing");
+  assert_eq!(
+    venue.origin_land_queue_refs(),
+    "",
+    "the refused call takes no turn and queues nothing"
+  );
 
   fs::write(&draft, "false").expect("the ready state is written");
   let merged = venue.run_as_caller(&merge_args);
 
-  assert_eq!(merged.status.code(), Some(0), "the ready PR merges: {}", String::from_utf8_lossy(&merged.stderr));
+  assert_eq!(
+    merged.status.code(),
+    Some(0),
+    "the ready PR merges: {}",
+    String::from_utf8_lossy(&merged.stderr)
+  );
   assert!(marker.exists(), "the merge command ran for the ready PR");
 }
 
@@ -1902,7 +2197,8 @@ fn a_pr_that_turns_draft_while_queued_is_refused_by_its_wake() {
     release_holder.display(),
     holder_finished.display()
   );
-  let holder_args = ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &holder_command];
+  let holder_args =
+    ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &holder_command];
   let mut holder = venue.caller_command(&holder_args).spawn().expect("the holder command starts");
   let started_by = Instant::now() + Duration::from_secs(10);
   while !holder_started.exists() {
@@ -1914,7 +2210,8 @@ fn a_pr_that_turns_draft_while_queued_is_refused_by_its_wake() {
   }
 
   let queued_command = format!("touch {}", venue.home.join("draft-merge-ran").display());
-  let queued_args = ["land", "queue", "pr-merge", "--pr", "2", "--sha", &head, "--merge-cmd", &queued_command];
+  let queued_args =
+    ["land", "queue", "pr-merge", "--pr", "2", "--sha", &head, "--merge-cmd", &queued_command];
   let queued = venue.run_as_caller(&queued_args);
   assert_eq!(
     queued.status.code(),
@@ -1924,7 +2221,10 @@ fn a_pr_that_turns_draft_while_queued_is_refused_by_its_wake() {
   );
   fs::write(venue.gh_state.join("prs/2/draft"), "true").expect("the queued PR becomes a draft");
   fs::write(&release_holder, "release").expect("the turn holder is released");
-  assert!(holder.wait().expect("the holder exits").success(), "the earlier merge command completes");
+  assert!(
+    holder.wait().expect("the holder exits").success(),
+    "the earlier merge command completes"
+  );
 
   let wake = venue.run_wake();
   assert_ne!(
@@ -1940,7 +2240,8 @@ fn a_pr_that_turns_draft_while_queued_is_refused_by_its_wake() {
   assert_eq!(venue.pr_state(), "OPEN", "the draft PR stays open");
   assert_eq!(venue.origin_land_queue_refs(), "", "the refused wake releases the queued entry");
   let calls = venue.gh_calls();
-  let draft_reads = calls.lines().filter(|call| call.starts_with("pr view 2 ") && call.contains("isDraft")).count();
+  let draft_reads =
+    calls.lines().filter(|call| call.starts_with("pr view 2 ") && call.contains("isDraft")).count();
   assert!(draft_reads >= 2, "the draft state is read at queue entry and wake: {calls}");
 }
 
@@ -1972,7 +2273,8 @@ fn a_queued_merge_run_that_outlives_a_switch_re_executes_on_the_release_that_cur
     release_holder.display(),
     holder_finished.display()
   );
-  let holder_args = ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &holder_command];
+  let holder_args =
+    ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &holder_command];
   let mut holder = venue.caller_command(&holder_args).spawn().expect("the holder command starts");
   let started_by = Instant::now() + Duration::from_secs(10);
   while !holder_started.exists() {
@@ -1984,7 +2286,8 @@ fn a_queued_merge_run_that_outlives_a_switch_re_executes_on_the_release_that_cur
   }
 
   let queued_command = format!("touch {}", venue.home.join("queued-merge-ran").display());
-  let queued_args = ["land", "queue", "pr-merge", "--pr", "2", "--sha", &head, "--merge-cmd", &queued_command];
+  let queued_args =
+    ["land", "queue", "pr-merge", "--pr", "2", "--sha", &head, "--merge-cmd", &queued_command];
   let queued = venue.run_as_caller(&queued_args);
   assert_eq!(
     queued.status.code(),
@@ -1994,7 +2297,17 @@ fn a_queued_merge_run_that_outlives_a_switch_re_executes_on_the_release_that_cur
   );
 
   // The run that the queue's wake starts, launched from the release that `current` names.
-  let wait_args = ["land", "queue", "run", "--pr-merge", "2", "--repo", "owner/repo", "--merge-cmd", &queued_command];
+  let wait_args = [
+    "land",
+    "queue",
+    "run",
+    "--pr-merge",
+    "2",
+    "--repo",
+    "owner/repo",
+    "--merge-cmd",
+    &queued_command,
+  ];
   let mut waiter = venue
     .command_for(&current.join("charliebot"), &wait_args)
     .env(RELEASES_DIR_ENV, &releases)
@@ -2009,8 +2322,15 @@ fn a_queued_merge_run_that_outlives_a_switch_re_executes_on_the_release_that_cur
   fs::rename(&staged, &current).expect("current moves to the second release");
   let switched_by = Instant::now() + Duration::from_secs(120);
   while exe_of(pid) != second_exe {
-    assert!(waiter.try_wait().expect("the queued run's status reads").is_none(), "the queued run is still alive");
-    assert!(Instant::now() < switched_by, "the queued run re-executes on the second release: {:?}", exe_of(pid));
+    assert!(
+      waiter.try_wait().expect("the queued run's status reads").is_none(),
+      "the queued run is still alive"
+    );
+    assert!(
+      Instant::now() < switched_by,
+      "the queued run re-executes on the second release: {:?}",
+      exe_of(pid)
+    );
     std::thread::sleep(Duration::from_millis(100));
   }
   assert_eq!(pid, waiter.id(), "the re-execution keeps the pid that the wake's timeout bounds");
@@ -2028,7 +2348,10 @@ fn a_queued_merge_run_that_outlives_a_switch_re_executes_on_the_release_that_cur
 
   assert!(status.success(), "the queued run completes after the switch: {status}");
   assert!(holder_finished.exists(), "the earlier merge released its turn");
-  assert!(venue.home.join("queued-merge-ran").exists(), "the queued merge command runs on the second release");
+  assert!(
+    venue.home.join("queued-merge-ran").exists(),
+    "the queued merge command runs on the second release"
+  );
   assert_eq!(venue.origin_land_queue_refs(), "", "the completed merge releases its queued entry");
 }
 
@@ -2106,12 +2429,30 @@ fn a_quick_edit_run_merges_its_pr_through_the_push_guard() {
   let marker = venue.home.join("merged");
   let merge_cmd = format!("touch {}", marker.display());
 
-  let output =
-    venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]);
+  let output = venue.run_as_caller(&[
+    "land",
+    "queue",
+    "pr-merge",
+    "--pr",
+    "1",
+    "--sha",
+    &head,
+    "--merge-cmd",
+    &merge_cmd,
+  ]);
 
-  assert_eq!(output.status.code(), Some(0), "the quick-edit merge runs: {}", String::from_utf8_lossy(&output.stderr));
+  assert_eq!(
+    output.status.code(),
+    Some(0),
+    "the quick-edit merge runs: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   assert!(marker.exists(), "the merge command ran");
-  assert_eq!(venue.origin_land_queue_refs(), "", "the merge leaves no turn or queue entry on origin");
+  assert_eq!(
+    venue.origin_land_queue_refs(),
+    "",
+    "the merge leaves no turn or queue entry on origin"
+  );
 }
 
 #[test]
@@ -2128,11 +2469,24 @@ fn a_quick_edit_merge_whose_command_fails_leaves_no_queue_ref() {
   // fails after the turn is on origin, and the merge must release the turn.
   let merge_cmd = format!("git push -q origin HEAD:refs/heads/main && touch {}", marker.display());
 
-  let output =
-    venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]);
+  let output = venue.run_as_caller(&[
+    "land",
+    "queue",
+    "pr-merge",
+    "--pr",
+    "1",
+    "--sha",
+    &head,
+    "--merge-cmd",
+    &merge_cmd,
+  ]);
 
   assert_ne!(output.status.code(), Some(0), "the failed merge command fails the merge");
   assert!(!marker.exists(), "the merge command did not finish");
   assert_eq!(venue.origin_tip("main"), main_tip, "the refused push moves no base branch");
-  assert_eq!(venue.origin_land_queue_refs(), "", "the failed merge leaves no turn or queue entry on origin");
+  assert_eq!(
+    venue.origin_land_queue_refs(),
+    "",
+    "the failed merge leaves no turn or queue entry on origin"
+  );
 }

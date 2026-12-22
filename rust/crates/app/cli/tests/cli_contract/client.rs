@@ -16,8 +16,15 @@ fn test_bearer_header_carries_the_operator_key_on_a_session_send() {
   sandbox.write("home/credentials.yaml", "charliebot:\n  access_key: secret\n");
 
   let message = session_message_file(&sandbox, "caller-id", "relay this");
-  let finished =
-    run(&mut sandbox.charliebot(&["session", "send", "target-id", "--file", &message, "--session", "caller-id"]));
+  let finished = run(&mut sandbox.charliebot(&[
+    "session",
+    "send",
+    "target-id",
+    "--file",
+    &message,
+    "--session",
+    "caller-id",
+  ]));
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   assert_eq!(stub.routes(), ["POST /api/internal/session-message"]);
@@ -70,7 +77,15 @@ fn test_session_flag_that_agrees_with_the_cwd_session_is_accepted() {
 
   let finished = run(
     sandbox
-      .charliebot(&["session", "send", "target-id", "--file", &message, "--session", "same-session"])
+      .charliebot(&[
+        "session",
+        "send",
+        "target-id",
+        "--file",
+        &message,
+        "--session",
+        "same-session",
+      ])
       .current_dir(&cwd),
   );
 

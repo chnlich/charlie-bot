@@ -22,12 +22,13 @@ pub const SHELLS: &[&str] = &["bash", "dash", "ksh", "sh", "zsh"];
 
 /// The wrappers that run the command named by one of their arguments.
 pub const WRAPPERS: &[&str] = &[
-  "builtin", "command", "env", "exec", "ionice", "nice", "nohup", "setsid", "stdbuf", "sudo", "time", "timeout",
-  "watch", "xargs",
+  "builtin", "command", "env", "exec", "ionice", "nice", "nohup", "setsid", "stdbuf", "sudo",
+  "time", "timeout", "watch", "xargs",
 ];
 
 /// The reserved words that can stand before a command word.
-const KEYWORDS: &[&str] = &["!", "{", "}", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"];
+const KEYWORDS: &[&str] =
+  &["!", "{", "}", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"];
 
 /// How a heredoc body reads: as text, or, when a shell or `ssh` runs it, as a script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,7 +109,8 @@ fn runs_script(words: &[String]) -> bool {
     return false;
   };
   let name = &words[start];
-  runner(name) || (WRAPPERS.contains(&base_name(name)) && words[start + 1..].iter().any(|word| runner(word)))
+  runner(name)
+    || (WRAPPERS.contains(&base_name(name)) && words[start + 1..].iter().any(|word| runner(word)))
 }
 
 /// What the next finished word is for: a command word, a redirection's target, or a here-string that becomes stdin.
@@ -181,7 +183,12 @@ struct Reader {
 impl Reader {
   fn new(text: &str, first_line: usize, bodies: Bodies) -> Self {
     let chars: Vec<char> = text.chars().collect();
-    let newlines = chars.iter().enumerate().filter(|(_, character)| **character == '\n').map(|(at, _)| at).collect();
+    let newlines = chars
+      .iter()
+      .enumerate()
+      .filter(|(_, character)| **character == '\n')
+      .map(|(at, _)| at)
+      .collect();
     Reader {
       chars,
       newlines,
@@ -249,7 +256,10 @@ impl Reader {
 
   /// Runs `inner` — a descent into a nested command list or expansion — with the word-expansion mark cleared, and
   /// restores the mark after: the nested words track marks of their own.
-  fn nested_flag<T>(&mut self, inner: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+  fn nested_flag<T>(
+    &mut self,
+    inner: impl FnOnce(&mut Self) -> Result<T, String>,
+  ) -> Result<T, String> {
     let saved = mem::replace(&mut self.word_expansion, false);
     let result = inner(self);
     self.word_expansion = saved;
@@ -518,7 +528,9 @@ impl Reader {
         Some('\\') => {
           self.bump();
         }
-        Some('$') if self.peek() == Some('(') => self.nested_flag(|reader| reader.read_dollar_paren())?,
+        Some('$') if self.peek() == Some('(') => {
+          self.nested_flag(|reader| reader.read_dollar_paren())?
+        }
         Some('$') if self.peek() == Some('{') => {
           self.nested_flag(|reader| reader.read_parameter_expansion())?;
         }
@@ -596,7 +608,11 @@ impl Reader {
     if !self.arms.pattern && finished == "case" && after_keywords(&words.words) {
       self.saw_case = true;
     }
-    if self.arms.open > 0 && !self.arms.separated && finished == "esac" && after_keywords(&words.words) {
+    if self.arms.open > 0
+      && !self.arms.separated
+      && finished == "esac"
+      && after_keywords(&words.words)
+    {
       self.arms.open -= 1;
       self.arms.pattern = false;
       return;
@@ -619,13 +635,23 @@ impl Reader {
 
   /// A redirection operator and its target. A descriptor number before the operator, such as `2>`, is part of the
   /// operator, so it is not a command word.
-  fn redirect(&mut self, first: char, word: &mut Option<String>, words: &mut Simple) -> Result<(), String> {
-    if word.as_ref().is_some_and(|text| !text.is_empty() && text.chars().all(|digit| digit.is_ascii_digit())) {
+  fn redirect(
+    &mut self,
+    first: char,
+    word: &mut Option<String>,
+    words: &mut Simple,
+  ) -> Result<(), String> {
+    if word
+      .as_ref()
+      .is_some_and(|text| !text.is_empty() && text.chars().all(|digit| digit.is_ascii_digit()))
+    {
       *word = None;
     }
     self.finish_word(word, words);
     let mut operator = first.to_string();
-    while let Some(next) = self.peek().filter(|character| matches!(*character, '<' | '>' | '&' | '|')) {
+    while let Some(next) =
+      self.peek().filter(|character| matches!(*character, '<' | '>' | '&' | '|'))
+    {
       operator.push(next);
       self.bump();
     }
@@ -647,7 +673,12 @@ impl Reader {
     }
   }
 
-  fn read_heredoc_opener(&mut self, strips_tabs: bool, runs_script: bool, owner: usize) -> Result<(), String> {
+  fn read_heredoc_opener(
+    &mut self,
+    strips_tabs: bool,
+    runs_script: bool,
+    owner: usize,
+  ) -> Result<(), String> {
     while matches!(self.peek(), Some(' ' | '\t')) {
       self.bump();
     }
@@ -685,11 +716,14 @@ impl Reader {
       let mut body = String::new();
       while self.pos < self.chars.len() {
         let start = self.pos;
-        let end =
-          self.chars[start..].iter().position(|&character| character == '\n').map_or(self.chars.len(), |at| start + at);
+        let end = self.chars[start..]
+          .iter()
+          .position(|&character| character == '\n')
+          .map_or(self.chars.len(), |at| start + at);
         let line: String = self.chars[start..end].iter().collect();
         self.pos = end + 1;
-        let candidate = if heredoc.strips_tabs { line.trim_start_matches('\t') } else { line.as_str() };
+        let candidate =
+          if heredoc.strips_tabs { line.trim_start_matches('\t') } else { line.as_str() };
         if candidate == heredoc.delimiter.as_str() {
           break;
         }
@@ -862,7 +896,13 @@ mod tests {
   fn chains_and_pipes_split_commands_and_redirections_are_dropped() {
     assert_eq!(
       words("free -g | head -2; cd ~/dir && nohup run.sh > a.log 2>&1 < /dev/null & echo started"),
-      [vec!["free", "-g"], vec!["head", "-2"], vec!["cd", "~/dir"], vec!["nohup", "run.sh"], vec!["echo", "started"],]
+      [
+        vec!["free", "-g"],
+        vec!["head", "-2"],
+        vec!["cd", "~/dir"],
+        vec!["nohup", "run.sh"],
+        vec!["echo", "started"],
+      ]
     );
   }
 
@@ -881,8 +921,10 @@ mod tests {
 
   #[test]
   fn a_quoted_heredoc_is_data_on_its_command_and_does_not_run_substitutions() {
-    let found =
-      commands("cat > /tmp/x.py <<'EOF'\nprint('$(ssh h x)')\nCUDA_VISIBLE_DEVICES=0\nEOF\necho ok\n").expect("reads");
+    let found = commands(
+      "cat > /tmp/x.py <<'EOF'\nprint('$(ssh h x)')\nCUDA_VISIBLE_DEVICES=0\nEOF\necho ok\n",
+    )
+    .expect("reads");
     assert_eq!(found.len(), 2);
     assert_eq!(found[0].words, ["cat"]);
     assert_eq!(found[0].stdin.as_deref(), Some("print('$(ssh h x)')\nCUDA_VISIBLE_DEVICES=0\n"));
@@ -898,8 +940,10 @@ mod tests {
 
   #[test]
   fn a_heredoc_operator_with_a_dash_and_a_here_string_set_stdin() {
-    let found =
-      commands("ssh h bash -s <<-'EOF'\n\tCUDA_VISIBLE_DEVICES=0 run\n\tEOF\nssh h <<< 'python x'\n").expect("reads");
+    let found = commands(
+      "ssh h bash -s <<-'EOF'\n\tCUDA_VISIBLE_DEVICES=0 run\n\tEOF\nssh h <<< 'python x'\n",
+    )
+    .expect("reads");
     assert_eq!(found[0].stdin.as_deref(), Some("CUDA_VISIBLE_DEVICES=0 run\n"));
     assert_eq!(found[1].stdin.as_deref(), Some("python x"));
   }
@@ -907,13 +951,18 @@ mod tests {
   #[test]
   fn case_arms_keep_every_body_and_substitution() {
     assert_eq!(
-      words("case $(echo value) in (a|b) echo first ;;& c) case $y in x) echo nested ;; esac ;& *) echo last;; esac"),
+      words(
+        "case $(echo value) in (a|b) echo first ;;& c) case $y in x) echo nested ;; esac ;& *) echo last;; esac"
+      ),
       [vec!["echo", "value"], vec!["echo", "first"], vec!["echo", "nested"], vec!["echo", "last"]]
     );
     assert!(commands("case $x in a) ;; esac; echo ok)").is_err());
     assert!(commands("echo ok)").is_err());
     assert!(commands("case $x in a) echo ok").is_err());
-    assert_eq!(words("echo $(case $x in a) echo ok;; esac)"), [vec!["echo", "ok"], vec!["echo", "\u{2}"]]);
+    assert_eq!(
+      words("echo $(case $x in a) echo ok;; esac)"),
+      [vec!["echo", "ok"], vec!["echo", "\u{2}"]]
+    );
   }
 
   #[test]

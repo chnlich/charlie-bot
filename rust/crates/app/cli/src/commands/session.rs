@@ -20,8 +20,8 @@ use crate::commands::session_dialog;
 use crate::commands::session_pending_triggers::{self, PendingTriggersArgs};
 use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
 use crate::commands::session_requests::{
-  AcknowledgeRequest, CancelRequest, CreateRequest, GroupRequest, ReparentRequest, RetryRequest, SendRequest,
-  SetApproverRequest,
+  AcknowledgeRequest, CancelRequest, CreateRequest, GroupRequest, ReparentRequest, RetryRequest,
+  SendRequest, SetApproverRequest,
 };
 use crate::commands::session_task_object::create_task_object;
 use crate::commands::session_trigger;
@@ -282,7 +282,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     let trigger = matches.subcommand_matches("trigger").expect("the trigger verb matched");
     return session_trigger::run(trigger);
   }
-  let cli = SessionCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    SessionCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   match cli.command {
     SessionCommand::Create(args) => create(&args),
     SessionCommand::Tree(args) => tree(&args),
@@ -318,8 +319,10 @@ fn create(args: &CreateArgs) -> Result<(), CliExit> {
     request_id: None,
   };
   if v2 {
-    let parent =
-      args.parent.as_deref().ok_or_else(|| CliExit::usage("v2 task create requires both --parent and --profile"))?;
+    let parent = args
+      .parent
+      .as_deref()
+      .ok_or_else(|| CliExit::usage("v2 task create requires both --parent and --profile"))?;
     let profile = args
       .profile
       .as_deref()
@@ -335,12 +338,14 @@ fn create(args: &CreateArgs) -> Result<(), CliExit> {
     request.task = create_task_object(task_file, args.approver.as_deref())?;
     request.parent = Some(parent);
     request.profile = Some(profile);
-    request.request_id = Some(args.request_id.clone().unwrap_or_else(control_events::new_request_id));
+    request.request_id =
+      Some(args.request_id.clone().unwrap_or_else(control_events::new_request_id));
   }
   let mut result: Value = client::post_typed(session_routes::SESSIONS_PATH, &request, None, &[])?;
   if let Some(group) = &args.group {
-    let id =
-      field(&result, "id")?.as_str().ok_or_else(|| CliExit::error("the create response's id is not a string"))?;
+    let id = field(&result, "id")?
+      .as_str()
+      .ok_or_else(|| CliExit::error("the create response's id is not a string"))?;
     result = client::post_typed(
       &route::fill(session_routes::SESSION_GROUP_PATH, &[id]),
       &GroupRequest { group: group.as_str() },
@@ -355,7 +360,10 @@ fn create(args: &CreateArgs) -> Result<(), CliExit> {
 fn tree(args: &TreeArgs) -> Result<(), CliExit> {
   let mut params = vec![
     (LIMIT.to_string(), args.limit.to_string()),
-    (session_routes::SESSION_TREE_INCLUDE_ARCHIVED_QUERY.to_string(), args.include_archived.to_string()),
+    (
+      session_routes::SESSION_TREE_INCLUDE_ARCHIVED_QUERY.to_string(),
+      args.include_archived.to_string(),
+    ),
   ];
   if let Some(root) = &args.root {
     params.push((session_routes::SESSION_TREE_PARENT_ID_QUERY.to_string(), root.clone()));
@@ -389,7 +397,9 @@ fn archive(args: &ArchiveArgs) -> Result<(), CliExit> {
       let text = files::read_required_text_file("--result-file", result_file)?;
       match parse_json("--result-file", &text)? {
         Value::Object(body) => body,
-        _ => return Err(CliExit::usage("--result-file must carry the archive request's JSON object")),
+        _ => {
+          return Err(CliExit::usage("--result-file must carry the archive request's JSON object"));
+        }
       }
     }
     None => Map::new(),
@@ -424,8 +434,13 @@ fn archive(args: &ArchiveArgs) -> Result<(), CliExit> {
 }
 
 fn acknowledge(args: &AcknowledgeArgs) -> Result<(), CliExit> {
-  let input_ids: Vec<String> =
-    args.input_ids.split(',').map(str::trim).filter(|part| !part.is_empty()).map(str::to_string).collect();
+  let input_ids: Vec<String> = args
+    .input_ids
+    .split(',')
+    .map(str::trim)
+    .filter(|part| !part.is_empty())
+    .map(str::to_string)
+    .collect();
   if input_ids.is_empty() {
     return Err(CliExit::usage("--input-ids must name at least one input event id"));
   }
@@ -468,7 +483,8 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
     std::process::exit(1);
   }
 
-  let stopped_runs = result.get(STOPPED_RUNS_FIELD).and_then(Value::as_array).cloned().unwrap_or_default();
+  let stopped_runs =
+    result.get(STOPPED_RUNS_FIELD).and_then(Value::as_array).cloned().unwrap_or_default();
   let unresolved: Vec<&Value> =
     stopped_runs.iter().filter(|item| item.get("outcome").is_none_or(Value::is_null)).collect();
   if unresolved.is_empty() {
@@ -477,7 +493,9 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
   let run_ids: Vec<&str> = unresolved
     .iter()
     .map(|item| {
-      field(item, event_types::RUN_ID)?.as_str().ok_or_else(|| CliExit::error("a stopped run's run_id is not a string"))
+      field(item, event_types::RUN_ID)?
+        .as_str()
+        .ok_or_else(|| CliExit::error("a stopped run's run_id is not a string"))
     })
     .collect::<Result<_, _>>()?;
   let mut run_rows: Map<String, Value> = Map::new();
@@ -487,10 +505,15 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
     if let Some(cursor) = &cursor {
       params.push(("cursor".to_string(), cursor.clone()));
     }
-    let page = client::get(&route::fill(session_routes::SESSION_RUNS_PATH, &[args.session_id.as_str()]), Some(params))?;
+    let page = client::get(
+      &route::fill(session_routes::SESSION_RUNS_PATH, &[args.session_id.as_str()]),
+      Some(params),
+    )?;
     let item_rows = field(&page, "items")?.as_array().cloned().unwrap_or_default();
     for row in item_rows {
-      let id = field(&row, "id")?.as_str().ok_or_else(|| CliExit::error("a run row's id is not a string"))?;
+      let id = field(&row, "id")?
+        .as_str()
+        .ok_or_else(|| CliExit::error("a run row's id is not a string"))?;
       if run_ids.contains(&id) {
         run_rows.insert(id.to_string(), row);
       }
@@ -502,7 +525,9 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
   }
   let mut lines = String::new();
   for run_id in &run_ids {
-    let row = run_rows.get(*run_id).ok_or_else(|| CliExit::error(format!("the runs listing lacks run {run_id}")))?;
+    let row = run_rows
+      .get(*run_id)
+      .ok_or_else(|| CliExit::error(format!("the runs listing lacks run {run_id}")))?;
     let pid = text_repr::value_str(field(row, "pid")?);
     lines.push_str(&format!("run {run_id} pid {pid} did not exit\n"));
   }
@@ -527,7 +552,9 @@ fn reparent(args: &ReparentArgs) -> Result<(), CliExit> {
   let parent_id = args.parent.clone();
   let caller_session_id = std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty());
   let sent_at = UtcDateTime::now();
-  let readback = move || find_local_task_reparent(&home, &task_id, &parent_id, caller_session_id.as_deref(), sent_at);
+  let readback = move || {
+    find_local_task_reparent(&home, &task_id, &parent_id, caller_session_id.as_deref(), sent_at)
+  };
   let result: Value = client::patch_typed(
     &route::fill(session_routes::SESSION_PATH, &[args.session_id.as_str()]),
     &ReparentRequest { parent: &args.parent },
@@ -546,12 +573,18 @@ fn send(args: &SendArgs) -> Result<(), CliExit> {
     files::read_reply_text(&args.file)?
   } else {
     let home = charliebot_home_or_exit()?;
-    let resolved = charliebot_tasks::session_input::check(&args.file, &session_id, &home).map_err(CliExit::error)?;
+    let resolved = charliebot_tasks::session_input::check(&args.file, &session_id, &home)
+      .map_err(CliExit::error)?;
     files::read_required_text_path("--file", &resolved)?
   };
-  let request = SendRequest { target_session_id: &args.target, content: &content, no_wake: args.no_wake };
-  let result: Value =
-    client::post_typed(task_routes::SESSION_MESSAGE_PATH, &request, None, &[(422, EXIT_SEND_REFUSED)])?;
+  let request =
+    SendRequest { target_session_id: &args.target, content: &content, no_wake: args.no_wake };
+  let result: Value = client::post_typed(
+    task_routes::SESSION_MESSAGE_PATH,
+    &request,
+    None,
+    &[(422, EXIT_SEND_REFUSED)],
+  )?;
   json_out::print_result(&result);
   Ok(())
 }
@@ -580,12 +613,18 @@ pub(super) fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<S
   if let Some(run_id) = &args.run {
     let run_dir = runs_dir.join(run_id);
     if !run_dir.is_dir() {
-      return Err(CliExit::usage(format!("run {run_id} does not exist in session {}", args.session)));
+      return Err(CliExit::usage(format!(
+        "run {run_id} does not exist in session {}",
+        args.session
+      )));
     }
     if let Some(text) = extract_run_conclusion(&run_dir)? {
       return Ok(text);
     }
-    return Err(CliExit::usage(format!("no conclusion found for run {run_id} in session {}", args.session)));
+    return Err(CliExit::usage(format!(
+      "no conclusion found for run {run_id} in session {}",
+      args.session
+    )));
   }
 
   let entries = match std::fs::read_dir(&runs_dir) {
@@ -598,7 +637,8 @@ pub(super) fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<S
 
   let mut ended_runs: Vec<(RunRecord, PathBuf)> = Vec::new();
   for entry in entries {
-    let entry = entry.map_err(|error| CliExit::error(format!("reading {}: {error}", runs_dir.display())))?;
+    let entry =
+      entry.map_err(|error| CliExit::error(format!("reading {}: {error}", runs_dir.display())))?;
     let path = entry.path();
     if !path.is_dir() {
       continue;
@@ -612,7 +652,8 @@ pub(super) fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<S
   }
 
   // The store's canonical run order, newest first.
-  ended_runs.sort_by_key(|(record, _)| Reverse(charliebot_store::run_records::run_sort_key(record)));
+  ended_runs
+    .sort_by_key(|(record, _)| Reverse(charliebot_store::run_records::run_sort_key(record)));
 
   for (_record, run_dir) in ended_runs {
     if let Some(text) = extract_run_conclusion(&run_dir)? {
@@ -624,7 +665,8 @@ pub(super) fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<S
 }
 
 fn extract_run_conclusion(run_dir: &Path) -> Result<Option<String>, CliExit> {
-  charliebot_store::run_conclusion::read_run_conclusion(run_dir).map_err(|error| CliExit::error(format!("{error:#}")))
+  charliebot_store::run_conclusion::read_run_conclusion(run_dir)
+    .map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
 fn print_conclusion(text: &str) {
@@ -652,10 +694,13 @@ mod tests {
   fn home_with_session(metadata: &Value, events: &[Value]) -> TempDir {
     let home = tempfile::tempdir().expect("a temp home");
     let session_dir = config::sessions_dir_in(home.path()).join(TASK_ID);
-    fs::create_dir_all(layout::data_dir(&session_dir)).expect("the session's data directory is created");
-    fs::write(layout::metadata_path(&session_dir), metadata.to_string()).expect("the metadata is written");
+    fs::create_dir_all(layout::data_dir(&session_dir))
+      .expect("the session's data directory is created");
+    fs::write(layout::metadata_path(&session_dir), metadata.to_string())
+      .expect("the metadata is written");
     let lines: Vec<String> = events.iter().map(Value::to_string).collect();
-    fs::write(layout::chat_events_path(&session_dir), lines.join("\n") + "\n").expect("the events are written");
+    fs::write(layout::chat_events_path(&session_dir), lines.join("\n") + "\n")
+      .expect("the events are written");
     home
   }
 
@@ -691,8 +736,11 @@ mod tests {
       .lines()
       .map(|line| serde_json::from_str::<Value>(line).unwrap())
       .collect::<Vec<_>>();
-    let mut aggregator =
-      charliebot_store::MessageAggregator::new(0, false, charliebot_core::config::BackendsConfig::default());
+    let mut aggregator = charliebot_store::MessageAggregator::new(
+      0,
+      false,
+      charliebot_core::config::BackendsConfig::default(),
+    );
     let mut messages = Vec::new();
     for event in &events {
       for frame in aggregator.feed(event).unwrap() {
@@ -727,14 +775,17 @@ mod tests {
 
     assert_eq!(
       readback,
-      Ok(Some(json!({"session_id": TASK_ID, "request_id": REQUEST_ID, "status": "pending_run_finish"})))
+      Ok(Some(
+        json!({"session_id": TASK_ID, "request_id": REQUEST_ID, "status": "pending_run_finish"})
+      ))
     );
   }
 
   #[test]
   fn a_lost_archive_of_a_thread_session_reads_the_user_view_pending_answer() {
     let mut meta = metadata("user");
-    meta["slack_origin"] = json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"});
+    meta["slack_origin"] =
+      json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"});
     let home = home_with_session(&meta, &[close_requested()]);
 
     let readback = find_local_task_close(home.path(), TASK_ID, REQUEST_ID);
@@ -752,14 +803,17 @@ mod tests {
 
     assert_eq!(
       readback,
-      Ok(Some(json!({"session_id": TASK_ID, "task_state": "completed", "closed_event_id": closed_id})))
+      Ok(Some(
+        json!({"session_id": TASK_ID, "task_state": "completed", "closed_event_id": closed_id})
+      ))
     );
   }
 
   /// Append one raw line to the session's live chat log, as a torn write would leave it.
   fn append_raw_event_line(home: &TempDir, bytes: &[u8]) {
     let events_path = layout::chat_events_path(&config::sessions_dir_in(home.path()).join(TASK_ID));
-    let mut file = fs::OpenOptions::new().append(true).open(&events_path).expect("the live log opens");
+    let mut file =
+      fs::OpenOptions::new().append(true).open(&events_path).expect("the live log opens");
     std::io::Write::write_all(&mut file, bytes).expect("the raw line is appended");
   }
 
@@ -768,10 +822,14 @@ mod tests {
     let home = home_with_session(&metadata("user"), &[close_requested()]);
     append_raw_event_line(&home, b"{\"type\": \"task_clo\n");
 
-    let error = find_local_task_close(home.path(), TASK_ID, REQUEST_ID).expect_err("the torn line stops the readback");
+    let error = find_local_task_close(home.path(), TASK_ID, REQUEST_ID)
+      .expect_err("the torn line stops the readback");
 
     let text = error.body.to_string();
-    assert!(text.contains("chat_events.jsonl: line 2"), "the error names the file and line: {text}");
+    assert!(
+      text.contains("chat_events.jsonl: line 2"),
+      "the error names the file and line: {text}"
+    );
   }
 
   #[test]
@@ -779,10 +837,14 @@ mod tests {
     let home = home_with_session(&metadata("user"), &[close_requested()]);
     append_raw_event_line(&home, b"\xff\xfe\n");
 
-    let error = find_local_task_close(home.path(), TASK_ID, REQUEST_ID).expect_err("the bad line stops the readback");
+    let error = find_local_task_close(home.path(), TASK_ID, REQUEST_ID)
+      .expect_err("the bad line stops the readback");
 
     let text = error.body.to_string();
-    assert!(text.contains("chat_events.jsonl: line 2"), "the error names the file and line: {text}");
+    assert!(
+      text.contains("chat_events.jsonl: line 2"),
+      "the error names the file and line: {text}"
+    );
   }
 
   #[test]
@@ -790,11 +852,15 @@ mod tests {
     let home = home_with_session(&metadata("user"), &[close_requested()]);
     append_raw_event_line(&home, b"[1, 2]\n");
 
-    let error = find_local_task_reparent(home.path(), TASK_ID, "parent-1", None, UtcDateTime::now())
-      .expect_err("the non-object line stops the readback");
+    let error =
+      find_local_task_reparent(home.path(), TASK_ID, "parent-1", None, UtcDateTime::now())
+        .expect_err("the non-object line stops the readback");
 
     let text = error.body.to_string();
-    assert!(text.contains("chat_events.jsonl: line 2 is not a JSON object"), "the error names the line: {text}");
+    assert!(
+      text.contains("chat_events.jsonl: line 2 is not a JSON object"),
+      "the error names the line: {text}"
+    );
   }
 
   #[test]
@@ -808,7 +874,9 @@ mod tests {
 
     assert_eq!(
       readback,
-      Ok(Some(json!({"session_id": TASK_ID, "task_state": "completed", "closed_event_id": closed_id})))
+      Ok(Some(
+        json!({"session_id": TASK_ID, "task_state": "completed", "closed_event_id": closed_id})
+      ))
     );
   }
 
@@ -838,12 +906,18 @@ mod tests {
     let with_thinking = home_with_run_log(&chat_events, &[thinking, result.clone()]);
     let without_thinking = home_with_run_log(&chat_events, &[result]);
 
-    let with_log =
-      fs::read(config::sessions_dir_in(with_thinking.path()).join(TASK_ID).join("data/runs/run-1/events.jsonl"))
-        .unwrap();
-    let without_log =
-      fs::read(config::sessions_dir_in(without_thinking.path()).join(TASK_ID).join("data/runs/run-1/events.jsonl"))
-        .unwrap();
+    let with_log = fs::read(
+      config::sessions_dir_in(with_thinking.path())
+        .join(TASK_ID)
+        .join("data/runs/run-1/events.jsonl"),
+    )
+    .unwrap();
+    let without_log = fs::read(
+      config::sessions_dir_in(without_thinking.path())
+        .join(TASK_ID)
+        .join("data/runs/run-1/events.jsonl"),
+    )
+    .unwrap();
     assert_ne!(with_log, without_log, "the run-log variants differ");
 
     let with_outputs = conversation_outputs(with_thinking.path());
@@ -932,7 +1006,9 @@ mod tests {
 
     // Without --run, the newest ended run by start time with a conclusion is run-1, not run-3, which is
     // the newest by id.
-    let newest = conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: None }).unwrap();
+    let newest =
+      conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: None })
+        .unwrap();
     assert_eq!(newest, "# Report 1\nWorker finished.");
 
     // Fixture 4: run with none of the three -> exits 2
@@ -940,7 +1016,8 @@ mod tests {
     fs::create_dir_all(&run4).unwrap();
     fs::write(
       run4.join(charliebot_store::run_records::RUN_METADATA_NAME),
-      json!({ "id": "run-4", "session_id": child_id, "ended_at": "2026-11-10T04:00:00Z" }).to_string(),
+      json!({ "id": "run-4", "session_id": child_id, "ended_at": "2026-11-10T04:00:00Z" })
+        .to_string(),
     )
     .unwrap();
     fs::write(
@@ -960,8 +1037,11 @@ mod tests {
     let empty_session = "empty-session";
     let empty_dir = config::sessions_dir_in(home.path()).join(empty_session);
     fs::create_dir_all(layout::runs_dir(&empty_dir)).unwrap();
-    let err2 =
-      conclusion_in_home(home.path(), &ConclusionArgs { session: empty_session.to_string(), run: None }).unwrap_err();
+    let err2 = conclusion_in_home(
+      home.path(),
+      &ConclusionArgs { session: empty_session.to_string(), run: None },
+    )
+    .unwrap_err();
     assert_eq!(err2.code, 2);
   }
 
@@ -974,12 +1054,15 @@ mod tests {
     fs::create_dir_all(&run_dir).unwrap();
     fs::write(
       run_dir.join(charliebot_store::run_records::RUN_METADATA_NAME),
-      json!({ "id": "run-child", "session_id": child_id, "ended_at": "2026-11-10T01:00:00Z" }).to_string(),
+      json!({ "id": "run-child", "session_id": child_id, "ended_at": "2026-11-10T01:00:00Z" })
+        .to_string(),
     )
     .unwrap();
     fs::write(run_dir.join("report.md"), "Task completed successfully").unwrap();
 
-    let res = conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: None }).unwrap();
+    let res =
+      conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: None })
+        .unwrap();
     assert_eq!(res, "Task completed successfully");
   }
 

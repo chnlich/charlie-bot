@@ -11,14 +11,20 @@ use super::support::{CHECKOUT, Sandbox, run};
 /// Write a config whose pool `pool_id` holds `members`, each a `cc-claude` option, with every call routed through it.
 fn configure_pool(sandbox: &Sandbox, port: u16, pool_id: &str, members: &[&str]) {
   let mut extra = String::from("backends:\n  pools:\n");
-  extra += &format!("    - {{id: {pool_id}, label: Pool, rule: rotate, members: [{}]}}\n", members.join(", "));
+  extra += &format!(
+    "    - {{id: {pool_id}, label: Pool, rule: rotate, members: [{}]}}\n",
+    members.join(", ")
+  );
   extra += "  calls:\n";
-  for call in ["worker", "improve", "verify", "review", "cold_read", "probe", "autoname", "triage"] {
+  for call in ["worker", "improve", "verify", "review", "cold_read", "probe", "autoname", "triage"]
+  {
     extra += &format!("    {call}: {pool_id}\n");
   }
   extra += "  options:\n";
   for member in members {
-    extra += &format!("    - id: {member}\n      label: {member}\n      type: cc-claude\n      model: {member}-test\n");
+    extra += &format!(
+      "    - id: {member}\n      label: {member}\n      type: cc-claude\n      model: {member}-test\n"
+    );
   }
   sandbox.configure(port, &extra);
 }
@@ -57,7 +63,11 @@ fn test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_
     "bin/claude",
     "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' 'No. The item hands its review to the parent.' 'OWNERSHIP: item 1: the next step after its wait belongs to the parent session.'\n",
   );
-  let status = write_session_file(&sandbox, "status.json", r#"{"remaining": ["Hand the review to the parent"]}"#);
+  let status = write_session_file(
+    &sandbox,
+    "status.json",
+    r#"{"remaining": ["Hand the review to the parent"]}"#,
+  );
 
   let finished = run(&mut web(
     &sandbox,
@@ -67,7 +77,11 @@ fn test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_
   assert_eq!(finished.code, 3, "{}", finished.stderr);
   assert_eq!(
     stub.routes(),
-    ["POST /api/internal/web/status/unread", "GET /api/internal/web/status", "POST /api/internal/web/cold-read-check",]
+    [
+      "POST /api/internal/web/status/unread",
+      "GET /api/internal/web/status",
+      "POST /api/internal/web/cold-read-check",
+    ]
   );
   let sent = stub.sent();
   assert_eq!(sent[2].body["backend"], "claude-light");
@@ -140,11 +154,16 @@ fn test_the_cli_status_set_posts_the_file_and_prints_the_stored_status_as_one_js
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   assert_eq!(finished.stdout.lines().count(), 1, "{}", finished.stdout);
-  let stored: Value = serde_json::from_str(finished.stdout.trim()).expect("the stored status is JSON");
+  let stored: Value =
+    serde_json::from_str(finished.stdout.trim()).expect("the stored status is JSON");
   assert_eq!(stored["goal"], "g");
   assert_eq!(
     stub.routes(),
-    ["POST /api/internal/web/status/unread", "POST /api/internal/web/status", "GET /api/internal/web/status"]
+    [
+      "POST /api/internal/web/status/unread",
+      "POST /api/internal/web/status",
+      "GET /api/internal/web/status"
+    ]
   );
   let sent = stub.sent();
   assert_eq!(sent[1].body["session_id"], "abc");
@@ -160,7 +179,8 @@ fn test_the_cli_status_set_prints_each_backend_error_and_records_no_failed_item(
   ]}})]);
   sandbox.configure(stub.port, "");
   configure_pool(&sandbox, stub.port, "pool", &["claude-a", "claude-b"]);
-  sandbox.write_executable("bin/claude", "#!/bin/sh\n/bin/cat > /dev/null\necho boom >&2\nexit 1\n");
+  sandbox
+    .write_executable("bin/claude", "#!/bin/sh\n/bin/cat > /dev/null\necho boom >&2\nexit 1\n");
   let status = write_session_file(
     &sandbox,
     "status.json",
@@ -197,12 +217,21 @@ fn test_the_cli_web_reply_missing_a_decision_fact_is_sent_back() {
   );
   let reply = write_session_file(&sandbox, "reply.md", "建议部署方案 A。回复「B」则改为等待。");
 
-  let finished =
-    run(&mut web(&sandbox, &["web", "reply", "--file", reply.to_str().expect("a UTF-8 path"), "--session", "abc"]));
+  let finished = run(&mut web(
+    &sandbox,
+    &["web", "reply", "--file", reply.to_str().expect("a UTF-8 path"), "--session", "abc"],
+  ));
 
   assert_eq!(finished.code, 3, "{}", finished.stderr);
-  assert!(finished.stdout.contains("The cost of waiting under option B is not stated"), "{}", finished.stdout);
-  assert_eq!(stub.routes(), ["POST /api/internal/web/reply/unread", "POST /api/internal/web/cold-read-check"]);
+  assert!(
+    finished.stdout.contains("The cost of waiting under option B is not stated"),
+    "{}",
+    finished.stdout
+  );
+  assert_eq!(
+    stub.routes(),
+    ["POST /api/internal/web/reply/unread", "POST /api/internal/web/cold-read-check"]
+  );
   let sent = stub.sent();
   assert_eq!(sent[0].body["text"], "建议部署方案 A。回复「B」则改为等待。");
   assert_eq!(sent[1].body["findings"], json!(["The cost of waiting under option B is not stated"]));
@@ -231,7 +260,10 @@ fn test_the_cli_web_reply_second_submission_of_sent_back_reply_posts() {
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   let answer: Value = serde_json::from_str(&finished.stdout).expect("the answer is JSON");
   assert_eq!(answer["posted"], true);
-  assert_eq!(stub.routes(), ["POST /api/internal/web/reply/unread", "POST /api/internal/web/reply"]);
+  assert_eq!(
+    stub.routes(),
+    ["POST /api/internal/web/reply/unread", "POST /api/internal/web/reply"]
+  );
   let sent = stub.sent();
   assert_eq!(sent[1].body["text"], "已合并 a6799847a 修复状态折叠。");
 }
@@ -248,7 +280,15 @@ fn test_session_scoped_file_commands_refuse_outside_files_and_missing_session_di
 
   let outside_result = run(&mut web(
     &sandbox,
-    &["web", "status", "set", "--file", outside.to_str().expect("a UTF-8 path"), "--session", "abc"],
+    &[
+      "web",
+      "status",
+      "set",
+      "--file",
+      outside.to_str().expect("a UTF-8 path"),
+      "--session",
+      "abc",
+    ],
   ));
 
   assert_ne!(outside_result.code, 0, "{}", outside_result.stderr);
@@ -257,7 +297,15 @@ fn test_session_scoped_file_commands_refuse_outside_files_and_missing_session_di
 
   let missing_result = run(&mut web(
     &sandbox,
-    &["web", "status", "set", "--file", outside.to_str().expect("a UTF-8 path"), "--session", "missing-session"],
+    &[
+      "web",
+      "status",
+      "set",
+      "--file",
+      outside.to_str().expect("a UTF-8 path"),
+      "--session",
+      "missing-session",
+    ],
   ));
 
   assert_ne!(missing_result.code, 0, "{}", missing_result.stderr);

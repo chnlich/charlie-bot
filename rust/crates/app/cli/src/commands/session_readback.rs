@@ -8,7 +8,9 @@ use std::path::Path;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::{config, event_types, text_repr};
 use charliebot_store::chat_events::{self, LineRule, LogLine, LogLines, LogReadError};
-use charliebot_store::metadata::{TASK_PARENT_ID_FIELD, TASK_STATE, UtcDateTime, read_session_metadata};
+use charliebot_store::metadata::{
+  TASK_PARENT_ID_FIELD, TASK_STATE, UtcDateTime, read_session_metadata,
+};
 use charliebot_store::{CALLER_SESSION_ID_FIELD, control_events, layout};
 use charliebot_tasks::completion::{CLOSED_EVENT_ID_FIELD, pending_archive_answer};
 use serde_json::{Map, Value, json};
@@ -19,14 +21,21 @@ use serde_json::{Map, Value, json};
 /// because a skipped line could be this request's own fact. The closed fact outranks the
 /// deferral. A deferral answers as the server's archive answer does, which names the approver from
 /// the session's metadata; metadata that does not decode fails loud rather than choosing an approver.
-pub(super) fn find_local_task_close(home: &Path, task_id: &str, request_id: &str) -> Result<Option<Value>, CliExit> {
+pub(super) fn find_local_task_close(
+  home: &Path,
+  task_id: &str,
+  request_id: &str,
+) -> Result<Option<Value>, CliExit> {
   let session_dir = config::sessions_dir_in(home).join(task_id);
   match scan_task_close(&layout::chat_events_path(&session_dir), task_id, request_id)? {
     Some(LocalClose::Closed(closed)) => Ok(Some(closed)),
     Some(LocalClose::Requested) => {
       let metadata_path = layout::metadata_path(&session_dir);
       let meta = read_session_metadata(&metadata_path).map_err(|error| {
-        CliExit::error(format!("cannot read the task's approver from {}: {error}", metadata_path.display()))
+        CliExit::error(format!(
+          "cannot read the task's approver from {}: {error}",
+          metadata_path.display()
+        ))
       })?;
       Ok(Some(pending_archive_answer(meta.as_ref(), task_id, request_id)))
     }
@@ -42,7 +51,11 @@ enum LocalClose {
 
 /// Scan the events in file order. A closed fact returns at once, so it outranks a deferral written
 /// before or after it, and a line after it is never read.
-fn scan_task_close(events_path: &Path, task_id: &str, request_id: &str) -> Result<Option<LocalClose>, CliExit> {
+fn scan_task_close(
+  events_path: &Path,
+  task_id: &str,
+  request_id: &str,
+) -> Result<Option<LocalClose>, CliExit> {
   let closed_id = control_events::stable_close_event_id(task_id, request_id);
   let mut requested = false;
   let Some(lines) = open_live_log(events_path)? else { return Ok(None) };
@@ -114,20 +127,31 @@ fn open_live_log(events_path: &Path) -> Result<Option<LogLines>, CliExit> {
   match chat_events::read_chat_lines(events_path, LineRule::PerLine) {
     Ok(lines) => Ok(Some(lines)),
     Err(LogReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(LogReadError::Io(error)) => Err(CliExit::error(format!("read {}: {error}", events_path.display()))),
+    Err(LogReadError::Io(error)) => {
+      Err(CliExit::error(format!("read {}: {error}", events_path.display())))
+    }
     Err(error @ LogReadError::Line { .. }) => Err(CliExit::error(error.to_string())),
   }
 }
 
 /// One line of a session's live chat log as a JSON object. A line that cannot be read, or is not a JSON object, stops
 /// the readback, naming the file and the physical line.
-fn log_object(events_path: &Path, line: Result<LogLine, LogReadError>) -> Result<Map<String, Value>, CliExit> {
+fn log_object(
+  events_path: &Path,
+  line: Result<LogLine, LogReadError>,
+) -> Result<Map<String, Value>, CliExit> {
   let line = line.map_err(|error| CliExit::error(error.to_string()))?;
   match line.decode() {
     Ok(Value::Object(object)) => Ok(object),
-    Ok(_) => Err(CliExit::error(format!("{}: line {} is not a JSON object", events_path.display(), line.number))),
-    Err(error) => {
-      Err(CliExit::error(format!("{}: line {} is not a JSON object: {error}", events_path.display(), line.number)))
-    }
+    Ok(_) => Err(CliExit::error(format!(
+      "{}: line {} is not a JSON object",
+      events_path.display(),
+      line.number
+    ))),
+    Err(error) => Err(CliExit::error(format!(
+      "{}: line {} is not a JSON object: {error}",
+      events_path.display(),
+      line.number
+    ))),
   }
 }

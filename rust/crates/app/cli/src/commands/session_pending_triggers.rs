@@ -38,8 +38,10 @@ fn pending_in_home(home: &Path, session_id: &str) -> Result<Vec<PendingTrigger>,
   if !session_dir.is_dir() {
     return Err(CliExit::usage(format!("session {session_id} does not exist")));
   }
-  let mut pending = trigger_files::read_trigger_files(layout::triggers_dir(&session_dir))
-    .map_err(|error| CliExit::error(format!("read the triggers of session {session_id}: {error:#}")))?;
+  let mut pending =
+    trigger_files::read_trigger_files(layout::triggers_dir(&session_dir)).map_err(|error| {
+      CliExit::error(format!("read the triggers of session {session_id}: {error:#}"))
+    })?;
   pending.retain(|trigger| trigger.status == TriggerStatus::Pending);
   // A stable sort keeps the records' file-name order among equal deadlines.
   pending.sort_by_key(|trigger| trigger.fire_at);
@@ -52,7 +54,12 @@ mod tests {
 
   use super::*;
 
-  fn trigger(session_id: &str, label: &str, fire_at: &str, status: TriggerStatus) -> PendingTrigger {
+  fn trigger(
+    session_id: &str,
+    label: &str,
+    fire_at: &str,
+    status: TriggerStatus,
+  ) -> PendingTrigger {
     PendingTrigger {
       id: trigger_files::fresh_uuid(),
       session_id: session_id.to_string(),
@@ -72,7 +79,10 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let session_dir = config::sessions_dir_in(home.path()).join("child");
     std::fs::create_dir_all(&session_dir).unwrap();
-    assert!(pending_in_home(home.path(), "child").unwrap().is_empty(), "a session with no trigger directory");
+    assert!(
+      pending_in_home(home.path(), "child").unwrap().is_empty(),
+      "a session with no trigger directory"
+    );
 
     for (label, fire_at, status) in [
       ("late", "2026-11-19T12:00:00Z", TriggerStatus::Pending),
@@ -80,10 +90,14 @@ mod tests {
       ("early", "2026-11-19T10:00:00Z", TriggerStatus::Pending),
       ("cancelled", "2026-11-19T09:40:00Z", TriggerStatus::Cancelled),
     ] {
-      trigger_files::write_trigger(&session_dir, &trigger("child", label, fire_at, status)).unwrap();
+      trigger_files::write_trigger(&session_dir, &trigger("child", label, fire_at, status))
+        .unwrap();
     }
-    let labels: Vec<String> =
-      pending_in_home(home.path(), "child").unwrap().into_iter().map(|trigger| trigger.message).collect();
+    let labels: Vec<String> = pending_in_home(home.path(), "child")
+      .unwrap()
+      .into_iter()
+      .map(|trigger| trigger.message)
+      .collect();
     assert_eq!(labels, ["early", "late"]);
   }
 

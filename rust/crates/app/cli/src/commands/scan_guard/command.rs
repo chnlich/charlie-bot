@@ -53,7 +53,8 @@ const UV_RUN_ARG_OPTIONS: &[&str] = &[
 ];
 
 /// The options of `sudo` that take a separate argument.
-const SUDO_ARG_OPTIONS: &[&str] = &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U", "--user", "--group"];
+const SUDO_ARG_OPTIONS: &[&str] =
+  &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U", "--user", "--group"];
 
 /// The long options of `systemd-run` that take a separate argument when written without `=`.
 const SYSTEMD_RUN_LONG_ARG_OPTIONS: &[&str] = &[
@@ -158,7 +159,9 @@ fn unwrap_wrapper(
       }
       from(skip_options(args, &[]), 1)
     }
-    "uv" if args.first().is_some_and(|word| word == "run") => from(skip_options(&args[1..], UV_RUN_ARG_OPTIONS), 0),
+    "uv" if args.first().is_some_and(|word| word == "run") => {
+      from(skip_options(&args[1..], UV_RUN_ARG_OPTIONS), 0)
+    }
     "env" => return env_wrapper(args, env, chdir).map(Some),
     name if name == RUN_BINARY => return systemd_run(args, env).map(Some),
     _ => return Ok(None),
@@ -199,7 +202,9 @@ fn env_wrapper(
         index += 1;
       }
       _ if arg.starts_with("-u") => index += 1,
-      _ if let Some(directory) = arg.strip_prefix("-C").filter(|directory| !directory.is_empty()) => {
+      _ if let Some(directory) =
+        arg.strip_prefix("-C").filter(|directory| !directory.is_empty()) =>
+      {
         chdir.push(directory.to_string());
         index += 1;
       }
@@ -245,7 +250,9 @@ fn systemd_run(args: &[String], env: &mut Vec<(String, String)>) -> Result<Vec<S
           }
         };
         env.extend(assignment(&value));
-      } else if inline.is_none() && SYSTEMD_RUN_LONG_ARG_OPTIONS.contains(&format!("--{name}").as_str()) {
+      } else if inline.is_none()
+        && SYSTEMD_RUN_LONG_ARG_OPTIONS.contains(&format!("--{name}").as_str())
+      {
         index += 2;
       } else {
         index += 1;
@@ -332,13 +339,18 @@ pub fn nested_text(argv: &[String]) -> Option<String> {
   if !SHELLS.contains(&name) {
     return None;
   }
-  let flag = argv.iter().skip(1).position(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c'))?;
+  let flag = argv
+    .iter()
+    .skip(1)
+    .position(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c'))?;
   argv.get(flag + 2).cloned()
 }
 
 /// Whether a command word runs a Python interpreter, such as `python` or `python3.11`.
 pub(super) fn is_python(name: &str) -> bool {
-  name.strip_prefix("python").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
+  name
+    .strip_prefix("python")
+    .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 /// The module that `python -m` runs, with the arguments after it. A `-c` text or a script path runs no module.
@@ -477,15 +489,22 @@ mod tests {
     assert_eq!(found.argv, ["/venv/bin/python", "-I", "cal.py"]);
     assert_eq!(
       found.env,
-      [("CUDA_VISIBLE_DEVICES".to_string(), "0".to_string()), ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string())]
+      [
+        ("CUDA_VISIBLE_DEVICES".to_string(), "0".to_string()),
+        ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string())
+      ]
     );
   }
 
   #[test]
   fn timeout_skips_its_duration_and_systemd_run_reads_its_setenv() {
-    assert_eq!(invocation("timeout 60 ssh -o BatchMode=yes h x").argv, ["ssh", "-o", "BatchMode=yes", "h", "x"]);
-    let found =
-      invocation("systemd-run --user --scope -q -p MemoryHigh=40G --setenv CUDA_VISIBLE_DEVICES=GPU-abc bash -c x");
+    assert_eq!(
+      invocation("timeout 60 ssh -o BatchMode=yes h x").argv,
+      ["ssh", "-o", "BatchMode=yes", "h", "x"]
+    );
+    let found = invocation(
+      "systemd-run --user --scope -q -p MemoryHigh=40G --setenv CUDA_VISIBLE_DEVICES=GPU-abc bash -c x",
+    );
     assert_eq!(found.argv, ["bash", "-c", "x"]);
     assert_eq!(found.env, [("CUDA_VISIBLE_DEVICES".to_string(), "GPU-abc".to_string())]);
     assert_eq!(invocation("systemd-run --user --setenv=CUDA_VISIBLE_DEVICES=0 bash").env[0].1, "0");
@@ -501,7 +520,10 @@ mod tests {
   #[test]
   fn export_assignments_are_the_assignment_arguments_of_export() {
     let argv = words("export CUDA_VISIBLE_DEVICES=0,1");
-    assert_eq!(export_assignments(&argv), [("CUDA_VISIBLE_DEVICES".to_string(), "0,1".to_string())]);
+    assert_eq!(
+      export_assignments(&argv),
+      [("CUDA_VISIBLE_DEVICES".to_string(), "0,1".to_string())]
+    );
     assert!(export_assignments(&words("grep CUDA_VISIBLE_DEVICES=0 run.log")).is_empty());
   }
 

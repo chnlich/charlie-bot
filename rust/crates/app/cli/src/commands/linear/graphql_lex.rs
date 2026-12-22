@@ -42,7 +42,8 @@ impl<'a> GraphqlCursor<'a> {
   fn skip_ignored(&mut self) {
     loop {
       let bytes = self.src.as_bytes();
-      while self.pos < bytes.len() && matches!(bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n' | b',') {
+      while self.pos < bytes.len() && matches!(bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n' | b',')
+      {
         self.pos += 1;
       }
       if self.pos < bytes.len() && bytes[self.pos] == b'#' {
@@ -117,7 +118,9 @@ impl<'a> GraphqlCursor<'a> {
   fn read_name_str(&mut self) -> Option<String> {
     let start = self.pos;
     let bytes = self.src.as_bytes();
-    while self.pos < bytes.len() && matches!(bytes[self.pos], b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9') {
+    while self.pos < bytes.len()
+      && matches!(bytes[self.pos], b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9')
+    {
       self.pos += 1;
     }
     (self.pos > start).then(|| self.src[start..self.pos].to_string())

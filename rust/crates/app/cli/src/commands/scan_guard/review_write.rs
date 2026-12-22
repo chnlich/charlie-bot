@@ -21,8 +21,7 @@ use serde_json::Value;
 use super::metadata_write::{self, Roots, WriteRule, normalize, resolve};
 
 /// The refusal for a command the boundary cannot read.
-const UNREADABLE: &str =
-  "scan-guard could not read this command well enough to check it for a write outside the review run's boundary";
+const UNREADABLE: &str = "scan-guard could not read this command well enough to check it for a write outside the review run's boundary";
 
 /// The allowed write roots of one review run, each realpath-resolved so a `..` or symlink cannot step outside them.
 struct Boundary {
@@ -50,9 +49,9 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
     Err(VarError::NotPresent) => return Ok(None),
     Err(error) => return Err(format!("{RUN_TOKEN_ENV} is not valid text: {error}")),
   };
-  let home = explicit_charliebot_home()
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| format!("{CHARLIEBOT_HOME_ENV} is not set, so the review write boundary cannot find its run"))?;
+  let home = explicit_charliebot_home().map_err(|error| error.to_string())?.ok_or_else(|| {
+    format!("{CHARLIEBOT_HOME_ENV} is not set, so the review write boundary cannot find its run")
+  })?;
   check(event, &home, &token)
 }
 
@@ -90,7 +89,11 @@ impl Boundary {
     let entries = expected_outputs::declared_entries(&declaring, task, &allowed)
       .map_err(|error| format!("{error:#}"))?
       .unwrap_or_default();
-    let outputs = entries.iter().filter(|entry| !entry.starts_with("ref:")).map(|entry| normalize(entry)).collect();
+    let outputs = entries
+      .iter()
+      .filter(|entry| !entry.starts_with("ref:"))
+      .map(|entry| normalize(entry))
+      .collect();
     Ok(Self {
       worktree_text: worktree.to_string(),
       worktree: realpath(Path::new(worktree)),
@@ -144,8 +147,10 @@ fn declaring_run(session_dir: &Path, run: &RunRecord) -> Result<RunRecord, Strin
   if run.kind != RunKind::Review {
     return Ok(run.clone());
   }
-  let work_run_id =
-    run.review_of_run_id.as_deref().ok_or_else(|| format!("review run {} names no work run", run.id))?;
+  let work_run_id = run
+    .review_of_run_id
+    .as_deref()
+    .ok_or_else(|| format!("review run {} names no work run", run.id))?;
   let path = layout::runs_dir(session_dir).join(work_run_id).join(run_records::RUN_METADATA_NAME);
   run_records::read_run_record_file(&path)
     .map_err(|error| format!("reading the reviewed run record {}: {error}", path.display()))
@@ -203,7 +208,8 @@ mod tests {
     fn broken_review() -> Fixture {
       let fixture = Fixture::new("- (none)\n");
       let record_path = fixture.run_dir(REVIEW_RUN).join(run_records::RUN_METADATA_NAME);
-      let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&record_path).unwrap()).unwrap();
+      let mut record: Value =
+        serde_json::from_str(&std::fs::read_to_string(&record_path).unwrap()).unwrap();
       record["review_of_run_id"] = json!("missing-run");
       std::fs::write(&record_path, record.to_string()).unwrap();
       fixture
@@ -226,7 +232,8 @@ mod tests {
       let outside = root.join("out");
       let dangling = Path::new("/var/tmp").join(root.file_name().unwrap());
       std::os::unix::fs::symlink(&dangling, &outside).unwrap();
-      std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {KEY}\n")).unwrap();
+      std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {KEY}\n"))
+        .unwrap();
       let session_dir = home.join("sessions").join(SESSION);
       let declared = session_dir.join("declared");
       let runs = session_dir.join("data").join("runs");
@@ -234,7 +241,8 @@ mod tests {
       std::fs::create_dir_all(runs.join(REVIEW_RUN)).unwrap();
       std::fs::create_dir_all(&declared).unwrap();
       let spec = home.join("task-spec.md");
-      std::fs::write(&spec, format!("## Goal\nreview fixture\n\n## Expected Outputs\n{outputs}")).unwrap();
+      std::fs::write(&spec, format!("## Goal\nreview fixture\n\n## Expected Outputs\n{outputs}"))
+        .unwrap();
       let mut caller_record = json!({"id": REVIEW_RUN, "session_id": SESSION, "kind": kind});
       if let Some(work_run) = review_of {
         caller_record["review_of_run_id"] = json!(work_run);
@@ -255,7 +263,8 @@ mod tests {
         (REVIEW_RUN, caller_record),
       ];
       for (run, record) in records {
-        std::fs::write(runs.join(run).join(run_records::RUN_METADATA_NAME), record.to_string()).unwrap();
+        std::fs::write(runs.join(run).join(run_records::RUN_METADATA_NAME), record.to_string())
+          .unwrap();
       }
       std::fs::write(
         layout::metadata_path(&session_dir),
@@ -263,11 +272,23 @@ mod tests {
       )
       .unwrap();
       let token = run_token::sign_run_token(
-        &RunTokenClaims { session_id: SESSION.to_string(), run_id: REVIEW_RUN.to_string(), agent: "reviewer".into() },
+        &RunTokenClaims {
+          session_id: SESSION.to_string(),
+          run_id: REVIEW_RUN.to_string(),
+          agent: "reviewer".into(),
+        },
         KEY,
       )
       .unwrap();
-      Fixture { _home_dir: home_dir, _root_dir: root_dir, home, worktree: worktree_path, outside, declared, token }
+      Fixture {
+        _home_dir: home_dir,
+        _root_dir: root_dir,
+        home,
+        worktree: worktree_path,
+        outside,
+        declared,
+        token,
+      }
     }
 
     /// Rewrite the work run's pinned spec, which `declared_entries` reads on each check.
@@ -281,9 +302,12 @@ mod tests {
 
     /// Set the session task's `repo_path`, the repository whose tmpfs-rooted outputs the boundary admits.
     fn set_task_repo(&self, repo: &Path) {
-      let metadata =
-        json!({"name": "synthetic", "profile": "worker", "task": {"repo_path": repo.display().to_string()}});
-      std::fs::write(layout::metadata_path(&self.home.join("sessions").join(SESSION)), metadata.to_string()).unwrap();
+      let metadata = json!({"name": "synthetic", "profile": "worker", "task": {"repo_path": repo.display().to_string()}});
+      std::fs::write(
+        layout::metadata_path(&self.home.join("sessions").join(SESSION)),
+        metadata.to_string(),
+      )
+      .unwrap();
     }
 
     fn check(&self, event: &Value) -> Result<Option<String>, String> {
@@ -319,7 +343,8 @@ mod tests {
 
     /// Assert a Bash command passes the boundary.
     fn bash_allowed(&self, command: &str) {
-      self.allowed(&json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/work"}));
+      self
+        .allowed(&json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/work"}));
     }
 
     /// The refusal reason of a Bash command that must be refused.
@@ -368,13 +393,17 @@ mod tests {
       assert!(reason.contains("review run"), "{reason}");
       assert!(reason.contains(&target), "{reason}");
     }
-    fixture.check(&Fixture::file_event("NotebookEdit", "notebook_path", &target)).unwrap().expect("refused");
+    fixture
+      .check(&Fixture::file_event("NotebookEdit", "notebook_path", &target))
+      .unwrap()
+      .expect("refused");
     for tool in ["write", "edit"] {
       let event = json!({"tool_name": tool, "tool_input": {"file_path": target}});
       assert!(fixture.check(&event).unwrap().is_some(), "{tool}");
     }
     let patch = format!("*** Begin Patch\n*** Add File: {target}\n+x\n*** End Patch");
-    let event = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": "/work"});
+    let event =
+      json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": "/work"});
     assert!(fixture.check(&event).unwrap().is_some());
     for command in [
       format!("echo x > {target}"),
@@ -418,7 +447,11 @@ mod tests {
   #[test]
   fn tmp_dev_null_the_run_directory_and_declared_outputs_pass() {
     let fixture = Fixture::new("- (none)\n");
-    fixture.declare(&format!("- {}/report.md\n- {}/glob-*.json\n", fixture.declared(), fixture.declared()));
+    fixture.declare(&format!(
+      "- {}/report.md\n- {}/glob-*.json\n",
+      fixture.declared(),
+      fixture.declared()
+    ));
     fixture.bash_allowed("echo x > /tmp/review-check.txt");
     fixture.bash_allowed("echo x > /dev/null");
     fixture.bash_allowed(&format!("echo x > {}/notes.md", fixture.run_dir(REVIEW_RUN).display()));
@@ -442,7 +475,11 @@ mod tests {
     let work = Fixture::work();
     work.allowed(&Fixture::file_event("Write", "file_path", &format!("{}/file.txt", work.out())));
     let review = Fixture::review_without_worktree();
-    review.allowed(&Fixture::file_event("Write", "file_path", &format!("{}/file.txt", review.out())));
+    review.allowed(&Fixture::file_event(
+      "Write",
+      "file_path",
+      &format!("{}/file.txt", review.out()),
+    ));
   }
 
   #[test]
@@ -458,12 +495,19 @@ mod tests {
     let fixture = Fixture::new("- (none)\n");
     fixture.declare("- /tmp/unrelated-outside.txt\n");
     let event = Fixture::file_event("Write", "file_path", "/tmp/unrelated-outside.txt");
-    assert!(fixture.check(&event).is_err(), "an unallowed tmpfs output never enters the write allowlist");
+    assert!(
+      fixture.check(&event).is_err(),
+      "an unallowed tmpfs output never enters the write allowlist"
+    );
 
     let home = fixture.home.display();
     fixture.declare(&format!("- {home}/report.md\n- {}/report.md\n", fixture.declared()));
     fixture.allowed(&Fixture::file_event("Write", "file_path", &format!("{home}/report.md")));
-    fixture.allowed(&Fixture::file_event("Write", "file_path", &format!("{}/report.md", fixture.declared())));
+    fixture.allowed(&Fixture::file_event(
+      "Write",
+      "file_path",
+      &format!("{}/report.md", fixture.declared()),
+    ));
   }
 
   #[test]
@@ -475,13 +519,20 @@ mod tests {
     let fixture = Fixture::new("- (none)\n");
     fixture.declare(&format!("- {}\n", report.display()));
     // Without the task's repo_path the repository's tmpfs output is an unallowed tmpfs root.
-    assert!(fixture.check(&Fixture::file_event("Write", "file_path", &report.display().to_string())).is_err());
+    assert!(
+      fixture
+        .check(&Fixture::file_event("Write", "file_path", &report.display().to_string()))
+        .is_err()
+    );
 
     fixture.set_task_repo(&repo_path);
     fixture.allowed(&Fixture::file_event("Write", "file_path", &report.display().to_string()));
 
     fixture.declare(&format!("- {}\n- /tmp/unrelated-outside.txt\n", report.display()));
     let event = Fixture::file_event("Write", "file_path", "/tmp/unrelated-outside.txt");
-    assert!(fixture.check(&event).is_err(), "an unrelated /tmp output stays refused beside a repo_path output");
+    assert!(
+      fixture.check(&event).is_err(),
+      "an unrelated /tmp output stays refused beside a repo_path output"
+    );
   }
 }

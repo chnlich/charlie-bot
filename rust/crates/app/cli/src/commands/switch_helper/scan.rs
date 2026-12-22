@@ -15,9 +15,13 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
 use charliebot_core::proc_identity::{PID_START_FIELD, is_same_process};
 use charliebot_core::text_repr;
-use charliebot_improve::command::{active_lock_path_in, loop_dir_in, read_active_lock_loop_id, read_loop_controller};
+use charliebot_improve::command::{
+  active_lock_path_in, loop_dir_in, read_active_lock_loop_id, read_loop_controller,
+};
 use charliebot_store::layout;
-use charliebot_store::run_records::{ENDED_AT_FIELD, RUN_METADATA_NAME, STARTED_AT_FIELD, read_run_metadata};
+use charliebot_store::run_records::{
+  ENDED_AT_FIELD, RUN_METADATA_NAME, STARTED_AT_FIELD, read_run_metadata,
+};
 use regex::Regex;
 use serde_json::Value;
 
@@ -65,8 +69,9 @@ static REGISTRATION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The `restart_reattach` value at the start of a registration's own line.
-static REATTACH: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"(?m)^\s*restart_reattach:\s*(true|false)\s*,?\s*$").expect("the re-attach pattern"));
+static REATTACH: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"(?m)^\s*restart_reattach:\s*(true|false)\s*,?\s*$").expect("the re-attach pattern")
+});
 
 /// `scan HOME REPO RUNNING_IMPL TARGET_SHA`: one `live` line per live run, one `block` line per refusal.
 pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
@@ -90,7 +95,8 @@ pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
       if !metadata.is_file() {
         continue;
       }
-      let run = read_run_metadata(&metadata).map_err(|error| failed(metadata_read_failure(&metadata, error)))?;
+      let run = read_run_metadata(&metadata)
+        .map_err(|error| failed(metadata_read_failure(&metadata, error)))?;
       if matches!(run.get(ENDED_AT_FIELD), Some(value) if !value.is_null()) {
         continue;
       }
@@ -139,7 +145,9 @@ pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
       continue;
     }
     let loop_id = read_active_lock_loop_id(&lock).map_err(failed)?;
-    let Some(controller) = read_loop_controller(&loop_dir_in(&home, session_id, loop_id)).map_err(failed)? else {
+    let Some(controller) =
+      read_loop_controller(&loop_dir_in(&home, session_id, loop_id)).map_err(failed)?
+    else {
       return Err(failed(format!(
         "the active lock of session {session_id} names loop {loop_id}, whose state file is missing"
       )));
@@ -171,9 +179,14 @@ fn backend_types(home: &Path) -> Result<HashMap<String, String>, CliExit> {
     .ok_or_else(|| CliExit::error("config.yaml has no backends.options"))?;
   let mut types = HashMap::new();
   for option in options {
-    let id = option.get("id").and_then(Value::as_str).ok_or_else(|| CliExit::error("a backend option has no id"))?;
-    let backend_type =
-      option.get("type").and_then(Value::as_str).ok_or_else(|| CliExit::error("a backend option has no type"))?;
+    let id = option
+      .get("id")
+      .and_then(Value::as_str)
+      .ok_or_else(|| CliExit::error("a backend option has no id"))?;
+    let backend_type = option
+      .get("type")
+      .and_then(Value::as_str)
+      .ok_or_else(|| CliExit::error("a backend option has no type"))?;
     types.insert(id.to_string(), backend_type.to_string());
   }
   Ok(types)
@@ -200,7 +213,10 @@ fn live_run(run: &Value, boot: i64) -> Result<Option<(u32, String, Value)>> {
 
 /// One run record's required text field.
 fn text_field<'a>(run: &'a Value, name: &str) -> Result<&'a str, CliExit> {
-  run.get(name).and_then(Value::as_str).ok_or_else(|| CliExit::error(format!("a run record has no {name}")))
+  run
+    .get(name)
+    .and_then(Value::as_str)
+    .ok_or_else(|| CliExit::error(format!("a run record has no {name}")))
 }
 
 /// The directories under `path` in file-name order. A missing directory holds none.
@@ -311,8 +327,10 @@ fn mod_rs_backends(all_files: &[String]) -> Vec<BackendFiles> {
 fn crate_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
   let mut crates: BTreeMap<String, Vec<String>> = BTreeMap::new();
   for path in all_files {
-    let rest =
-      path.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('/')).expect("ls-tree lists paths under the prefix");
+    let rest = path
+      .strip_prefix(prefix)
+      .and_then(|rest| rest.strip_prefix('/'))
+      .expect("ls-tree lists paths under the prefix");
     let Some((krate, inner)) = rest.split_once('/') else {
       continue;
     };
@@ -322,7 +340,12 @@ fn crate_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
   }
   crates
     .into_iter()
-    .map(|(name, registrations)| BackendFiles { name, layout: Layout::CrateSrc, registrations, siblings: Vec::new() })
+    .map(|(name, registrations)| BackendFiles {
+      name,
+      layout: Layout::CrateSrc,
+      registrations,
+      siblings: Vec::new(),
+    })
     .collect()
 }
 
@@ -331,8 +354,10 @@ fn crate_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
 fn driver_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
   let mut drivers: BTreeMap<String, Vec<String>> = BTreeMap::new();
   for path in all_files {
-    let rest =
-      path.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('/')).expect("ls-tree lists paths under the prefix");
+    let rest = path
+      .strip_prefix(prefix)
+      .and_then(|rest| rest.strip_prefix('/'))
+      .expect("ls-tree lists paths under the prefix");
     let Some((driver, _)) = rest.split_once('/') else {
       continue;
     };
@@ -340,7 +365,12 @@ fn driver_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
   }
   drivers
     .into_iter()
-    .map(|(name, registrations)| BackendFiles { name, layout: Layout::Driver, registrations, siblings: Vec::new() })
+    .map(|(name, registrations)| BackendFiles {
+      name,
+      layout: Layout::Driver,
+      registrations,
+      siblings: Vec::new(),
+    })
     .collect()
 }
 
@@ -384,8 +414,13 @@ fn read_build_registrations(repo: &Path, sha: &str) -> Result<Result<BuildRegist
           declared_name(name, &[])
         } else {
           if others.is_none() {
-            let paths: Vec<String> =
-              backend.registrations.iter().filter(|path| *path != file).chain(&backend.siblings).cloned().collect();
+            let paths: Vec<String> = backend
+              .registrations
+              .iter()
+              .filter(|path| *path != file)
+              .chain(&backend.siblings)
+              .cloned()
+              .collect();
             others = Some(read_sources(repo, sha, &paths)?);
           }
           let mut sources: Vec<&str> = vec![&*source];
@@ -398,13 +433,18 @@ fn read_build_registrations(repo: &Path, sha: &str) -> Result<Result<BuildRegist
         resolved += 1;
         let reattach = match REATTACH.captures(&capture["body"]) {
           Some(value) => {
-            let state = if &value[1] == "true" { ReattachState::Enabled } else { ReattachState::Disabled };
+            let state =
+              if &value[1] == "true" { ReattachState::Enabled } else { ReattachState::Disabled };
             (state, file.clone())
           }
-          None => (ReattachState::Unknown, format!("{file} in build {sha} has no restart_reattach value")),
+          None => {
+            (ReattachState::Unknown, format!("{file} in build {sha} has no restart_reattach value"))
+          }
         };
         if let Some((_, first)) = registrations.get(&declared) {
-          return Ok(Err(format!("backend type {declared} is registered twice in build {sha}: {first} and {file}")));
+          return Ok(Err(format!(
+            "backend type {declared} is registered twice in build {sha}: {first} and {file}"
+          )));
         }
         registrations.insert(declared, reattach);
       }
@@ -437,14 +477,20 @@ impl Registrations {
   }
 
   /// The declaration of `backend_type` in build `sha`, read from that build's tree once per build.
-  pub fn lookup(&mut self, repo: &Path, sha: &str, backend_type: &str) -> Result<(ReattachState, String)> {
+  pub fn lookup(
+    &mut self,
+    repo: &Path,
+    sha: &str,
+    backend_type: &str,
+  ) -> Result<(ReattachState, String)> {
     self.warm(repo, sha)?;
     match self.cache.get(sha).expect("entry inserted") {
       Ok(registrations) => match registrations.get(backend_type) {
         Some(found) => Ok(found.clone()),
-        None => {
-          Ok((ReattachState::Unknown, format!("build {sha} has no registration for backend type {backend_type}")))
-        }
+        None => Ok((
+          ReattachState::Unknown,
+          format!("build {sha} has no registration for backend type {backend_type}"),
+        )),
       },
       Err(error) => Ok((ReattachState::Unknown, error.clone())),
     }
@@ -452,7 +498,11 @@ impl Registrations {
 }
 
 /// One build's registration, read without checking out or changing its source tree.
-pub fn read_registration(repo: &Path, sha: &str, backend_type: &str) -> Result<(ReattachState, String)> {
+pub fn read_registration(
+  repo: &Path,
+  sha: &str,
+  backend_type: &str,
+) -> Result<(ReattachState, String)> {
   Registrations::default().lookup(repo, sha, backend_type)
 }
 
@@ -512,7 +562,8 @@ mod tests {
 
   #[test]
   fn a_registration_carries_its_type_and_re_attach_value() {
-    let source = "type_name: \"antigravity\",\n  traits: BackendTraits {\n    restart_reattach: false,\n  },";
+    let source =
+      "type_name: \"antigravity\",\n  traits: BackendTraits {\n    restart_reattach: false,\n  },";
     let registration = REGISTRATION.captures(source).expect("the registration");
     assert_eq!(&registration["name"], "\"antigravity\"");
     assert_eq!(&REATTACH.captures(&registration["body"]).expect("the value")[1], "false");
@@ -547,12 +598,17 @@ mod tests {
     let root = dir.path();
     for (path, text) in files {
       let file = root.join(path);
-      fs::create_dir_all(file.parent().expect("a file has a directory")).expect("the file's directory");
+      fs::create_dir_all(file.parent().expect("a file has a directory"))
+        .expect("the file's directory");
       fs::write(&file, text).expect("the source file");
     }
     let run = |args: &[&str]| {
       let output = git(root, args).expect("git runs");
-      assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+      assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+      );
     };
     run(&["init", "-q"]);
     run(&["add", "-A"]);
@@ -581,8 +637,10 @@ mod tests {
   #[ignore = "integration"]
   fn a_registration_in_a_crate_source_file_other_than_lib_rs_reads_as_in_lib_rs() {
     for restart_reattach in [true, false] {
-      let (lib_dir, lib_sha) =
-        repo_with_files(&[(CRATE_LIB, format!("{DECLARATION}{}", registration_source(restart_reattach)))]);
+      let (lib_dir, lib_sha) = repo_with_files(&[(
+        CRATE_LIB,
+        format!("{DECLARATION}{}", registration_source(restart_reattach)),
+      )]);
       let (api_dir, api_sha) = repo_with_files(&[
         (CRATE_LIB, format!("{DECLARATION}mod api;\npub use api::*;\n")),
         (CRATE_API, registration_source(restart_reattach)),
@@ -590,7 +648,8 @@ mod tests {
       ]);
       let in_lib = read_registration(lib_dir.path(), &lib_sha, "fake-type").expect("lookup").0;
       let in_api = read_registration(api_dir.path(), &api_sha, "fake-type").expect("lookup").0;
-      let expected = if restart_reattach { ReattachState::Enabled } else { ReattachState::Disabled };
+      let expected =
+        if restart_reattach { ReattachState::Enabled } else { ReattachState::Disabled };
       assert_eq!(in_lib, expected);
       assert_eq!(in_api, in_lib);
     }
@@ -616,7 +675,10 @@ mod tests {
   #[ignore = "integration"]
   fn a_registration_in_a_merged_driver_directory_reads_as_that_driver() {
     let (dir, sha) = repo_with_files(&[
-      ("rust/crates/backends/all/src/drivers/fake/mod.rs", format!("{DECLARATION}mod api;\npub use api::*;\n")),
+      (
+        "rust/crates/backends/all/src/drivers/fake/mod.rs",
+        format!("{DECLARATION}mod api;\npub use api::*;\n"),
+      ),
       ("rust/crates/backends/all/src/drivers/fake/api.rs", registration_source(false)),
     ]);
     let (state, detail) = read_registration(dir.path(), &sha, "fake-type").expect("lookup");
@@ -647,7 +709,8 @@ mod tests {
     assert!(!types.is_empty(), "expected registered backend types");
     let mut registrations = Registrations::default();
     for backend_type in types {
-      let (state, detail) = registrations.lookup(&repo, "HEAD", backend_type).expect("lookup succeeds");
+      let (state, detail) =
+        registrations.lookup(&repo, "HEAD", backend_type).expect("lookup succeeds");
       assert!(
         state != ReattachState::Unknown,
         "backend type {backend_type} declaration could not be resolved from tree HEAD: {detail}"
@@ -660,7 +723,8 @@ mod tests {
   fn genuinely_missing_backend_type_fails_closed() {
     let repo = repo_root();
     let mut registrations = Registrations::default();
-    let (state, detail) = registrations.lookup(&repo, "HEAD", "nonexistent-backend-type").expect("lookup succeeds");
+    let (state, detail) =
+      registrations.lookup(&repo, "HEAD", "nonexistent-backend-type").expect("lookup succeeds");
     assert_eq!(state, ReattachState::Unknown);
     assert!(
       detail.contains("has no registration for backend type nonexistent-backend-type"),

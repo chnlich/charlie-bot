@@ -21,7 +21,8 @@ fn test_arguments_after_double_dash_reach_the_program_unchanged() {
       page = page.display(),
     ),
   );
-  sandbox.write("home/config.yaml", &format!("publish:\n  command:\n    - {}\n", publisher.display()));
+  sandbox
+    .write("home/config.yaml", &format!("publish:\n  command:\n    - {}\n", publisher.display()));
 
   let finished = run(&mut sandbox.charliebot(&[
     "publish",
@@ -52,6 +53,9 @@ fn test_home_without_a_publish_section_exits_one_naming_publish_dir() {
   assert_eq!(finished.code, 1, "{}", finished.stderr);
   assert!(finished.stdout.is_empty(), "{}", finished.stdout);
   let refusal = finished.stderr_json();
-  assert!(refusal["error"].as_str().expect("an error message").contains("publish.dir"), "{refusal}");
+  assert!(
+    refusal["error"].as_str().expect("an error message").contains("publish.dir"),
+    "{refusal}"
+  );
   assert!(stub.sent().is_empty(), "the refusal sends no request");
 }

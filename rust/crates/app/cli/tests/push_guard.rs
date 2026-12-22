@@ -9,7 +9,9 @@ use std::process::{Command, Output, Stdio};
 use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType};
 use charliebot_tasks::land_queue::TURN_REF;
-use charliebot_tasks::push_guard_env::{HOOKS_DIR, LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET, write_hooks};
+use charliebot_tasks::push_guard_env::{
+  HOOKS_DIR, LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET, write_hooks,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -31,12 +33,17 @@ fn git(dir: &Path, args: &[&str]) -> String {
     .args(args)
     .output()
     .expect("git runs");
-  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
 }
 
 fn write_executable(path: &Path, text: &str) {
-  fs::create_dir_all(path.parent().expect("a hook has a parent directory")).expect("the hook directory is created");
+  fs::create_dir_all(path.parent().expect("a hook has a parent directory"))
+    .expect("the hook directory is created");
   charliebot_shell_harness::write_executable(path, text);
 }
 
@@ -74,7 +81,18 @@ impl Venue {
     git(&repo, &["push", "-q", "origin", "main"]);
 
     let worktree = root.path().join("worktree");
-    git(&repo, &["worktree", "add", "-q", "-b", TASK_BRANCH, worktree.to_str().expect("the path is UTF-8"), "main"]);
+    git(
+      &repo,
+      &[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        TASK_BRANCH,
+        worktree.to_str().expect("the path is UTF-8"),
+        "main",
+      ],
+    );
     fs::write(worktree.join("task.txt"), "task\n").expect("the task file is written");
     git(&worktree, &["add", "task.txt"]);
     git(&worktree, &["commit", "-q", "-m", "task"]);
@@ -97,7 +115,8 @@ impl Venue {
     let venue = Venue { root, origin, repo, worktree, home, token };
     venue.set_task_type(TaskType::Implement);
     venue.set_run_kind("work");
-    write_hooks(&venue.hooks_dir(), Path::new(env!("CARGO_BIN_EXE_charliebot"))).expect("the wrappers are written");
+    write_hooks(&venue.hooks_dir(), Path::new(env!("CARGO_BIN_EXE_charliebot")))
+      .expect("the wrappers are written");
     venue
   }
 
@@ -160,7 +179,8 @@ impl Venue {
     if let Some(tip) = start_tip {
       run["force_push_start_sha"] = json!(tip);
     }
-    fs::write(self.run_dir().join("metadata.json"), run.to_string()).expect("the run record is written");
+    fs::write(self.run_dir().join("metadata.json"), run.to_string())
+      .expect("the run record is written");
   }
 
   /// Creates `name` on origin at the worktree's `HEAD` with plain git, outside the guard, as the remote holds it when a
@@ -208,12 +228,19 @@ impl Venue {
 
   /// A `git push` to origin that carries the landing queue's marker, as `Site::push` makes the queue's own writes.
   fn queue_push(&self, refspec: &[&str]) -> Output {
-    self.push_command("origin", refspec).env(LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET).output().expect("git push runs")
+    self
+      .push_command("origin", refspec)
+      .env(LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET)
+      .output()
+      .expect("git push runs")
   }
 
   /// The turn and the queue refs on origin, one line per ref; empty when the queue holds none.
   fn origin_queue_refs(&self) -> String {
-    git(&self.origin, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/land-turn", "refs/land-queue"])
+    git(
+      &self.origin,
+      &["for-each-ref", "--format=%(objectname) %(refname)", "refs/land-turn", "refs/land-queue"],
+    )
   }
 
   /// A `git commit` command in the worktree that carries the run identity and the wrapper's `core.hooksPath` entry.
@@ -441,7 +468,11 @@ fn a_run_without_the_grant_refuses_a_force_push_of_the_same_branch() {
   let lease = format!("--force-with-lease={GRANTED_REF}:{start}");
   let output = venue.push("origin", &[&lease, &format!("HEAD:{GRANTED_REF}")]);
   assert!(!output.status.success(), "the force push was allowed");
-  assert!(stderr(&output).contains("only the run's own task branch may be pushed"), "{}", stderr(&output));
+  assert!(
+    stderr(&output).contains("only the run's own task branch may be pushed"),
+    "{}",
+    stderr(&output)
+  );
   assert!(!stderr(&output).contains("force-push grant"), "{}", stderr(&output));
   let output = venue.push("origin", &["--force", &format!("HEAD:{GRANTED_REF}")]);
   assert!(!output.status.success(), "the plain force push was allowed");
@@ -585,13 +616,19 @@ fn a_missing_or_invalid_run_token_refuses_the_push() {
 fn the_original_pre_push_hook_receives_the_full_stdin() {
   let venue = Venue::new();
   let log = venue.root.path().join("hook-stdin.log");
-  write_executable(&venue.repo.join(".git/hooks/pre-push"), &format!("#!/bin/sh\ncat > {}\n", log.display()));
+  write_executable(
+    &venue.repo.join(".git/hooks/pre-push"),
+    &format!("#!/bin/sh\ncat > {}\n", log.display()),
+  );
 
   let own = format!("refs/heads/{TASK_BRANCH}");
   let sha = venue.worktree_sha();
   let output = venue.push("origin", &[&own]);
   assert!(output.status.success(), "{}", stderr(&output));
-  assert_eq!(fs::read_to_string(&log).expect("the hook wrote its stdin"), format!("{own} {sha} {own} {ZERO_SHA}\n"));
+  assert_eq!(
+    fs::read_to_string(&log).expect("the hook wrote its stdin"),
+    format!("{own} {sha} {own} {ZERO_SHA}\n")
+  );
 }
 
 #[test]
@@ -697,7 +734,10 @@ fn a_review_run_is_not_injected_and_forwards_to_the_original_hook() {
 #[ignore = "integration"]
 fn a_repository_hook_path_that_names_the_wrapper_does_not_loop() {
   let venue = Venue::new();
-  git(&venue.repo, &["config", "core.hooksPath", venue.hooks_dir().to_str().expect("the path is UTF-8")]);
+  git(
+    &venue.repo,
+    &["config", "core.hooksPath", venue.hooks_dir().to_str().expect("the path is UTF-8")],
+  );
 
   let own = format!("refs/heads/{TASK_BRANCH}");
   let output = venue.push("origin", &[&own]);
@@ -751,7 +791,10 @@ fn a_commit_msg_hook_receives_the_message_file_and_its_refusal_blocks_the_commit
   let log = venue.root.path().join("commit-msg.log");
   write_executable(
     &hooks.join("commit-msg"),
-    &format!("#!/bin/sh\n{{ echo \"arg=$1\"; echo \"body=$(head -1 \"$1\")\"; }} > {}\nexit 5\n", log.display()),
+    &format!(
+      "#!/bin/sh\n{{ echo \"arg=$1\"; echo \"body=$(head -1 \"$1\")\"; }} > {}\nexit 5\n",
+      log.display()
+    ),
   );
   git(&venue.repo, &["config", "core.hooksPath", "repo-hooks"]);
 
@@ -759,7 +802,10 @@ fn a_commit_msg_hook_receives_the_message_file_and_its_refusal_blocks_the_commit
   let output = venue.commit("the refused message");
   assert!(!output.status.success(), "the commit was allowed");
   let recorded = fs::read_to_string(&log).expect("the hook wrote its record");
-  let arg = recorded.lines().find_map(|line| line.strip_prefix("arg=")).expect("the hook recorded its argument");
+  let arg = recorded
+    .lines()
+    .find_map(|line| line.strip_prefix("arg="))
+    .expect("the hook recorded its argument");
   assert!(arg.ends_with("COMMIT_EDITMSG"), "{recorded}");
   assert!(recorded.contains("body=the refused message"), "{recorded}");
   assert_eq!(venue.head_subject(), "task");
@@ -795,7 +841,10 @@ fn passing_commit_hooks_let_the_commit_through_and_keep_the_other_config_entries
       ran.display()
     ),
   );
-  write_executable(&hooks.join("commit-msg"), &format!("#!/bin/sh\necho \"commit-msg $1\" >> {}\n", ran.display()));
+  write_executable(
+    &hooks.join("commit-msg"),
+    &format!("#!/bin/sh\necho \"commit-msg $1\" >> {}\n", ran.display()),
+  );
   git(&venue.repo, &["config", "core.hooksPath", "repo-hooks"]);
 
   venue.stage("commit.txt", "commit\n");
@@ -854,7 +903,10 @@ fn a_commit_without_repository_hooks_passes() {
 #[ignore = "integration"]
 fn a_hook_path_that_names_the_wrapper_does_not_loop_for_commit_hooks() {
   let venue = Venue::new();
-  git(&venue.repo, &["config", "core.hooksPath", venue.hooks_dir().to_str().expect("the path is UTF-8")]);
+  git(
+    &venue.repo,
+    &["config", "core.hooksPath", venue.hooks_dir().to_str().expect("the path is UTF-8")],
+  );
 
   venue.stage("commit.txt", "commit\n");
   let output = venue.commit("through the wrapper path");
@@ -894,22 +946,37 @@ fn a_script_run_refuses_every_commit_before_the_repository_hooks_run() {
   let venue = Venue::new();
   venue.set_task_type(TaskType::ScriptRun);
   let ran = venue.root.path().join("script-run-hook-ran");
-  write_executable(&venue.repo.join(".git/hooks/pre-commit"), &format!("#!/bin/sh\necho ran >> {}\n", ran.display()));
-  write_executable(&venue.repo.join(".git/hooks/commit-msg"), &format!("#!/bin/sh\necho ran >> {}\n", ran.display()));
+  write_executable(
+    &venue.repo.join(".git/hooks/pre-commit"),
+    &format!("#!/bin/sh\necho ran >> {}\n", ran.display()),
+  );
+  write_executable(
+    &venue.repo.join(".git/hooks/commit-msg"),
+    &format!("#!/bin/sh\necho ran >> {}\n", ran.display()),
+  );
 
   let head = venue.worktree_sha();
   venue.stage("commit.txt", "commit\n");
   let output = venue.commit("a script-run commit");
   assert!(!output.status.success(), "the script-run commit was allowed");
-  assert!(stderr(&output).contains("script-run task must not create commits"), "{}", stderr(&output));
+  assert!(
+    stderr(&output).contains("script-run task must not create commits"),
+    "{}",
+    stderr(&output)
+  );
   assert_eq!(venue.worktree_sha(), head);
   assert!(!ran.exists(), "a repository hook ran for a refused commit");
 
   let message_file = venue.root.path().join("script-run-message.txt");
   fs::write(&message_file, "a script-run commit\n").expect("the message file is written");
-  let output = venue.wrapper_command("commit-msg").arg(&message_file).output().expect("the wrapper runs");
+  let output =
+    venue.wrapper_command("commit-msg").arg(&message_file).output().expect("the wrapper runs");
   assert!(!output.status.success(), "the script-run commit-msg was allowed");
-  assert!(stderr(&output).contains("script-run task must not create commits"), "{}", stderr(&output));
+  assert!(
+    stderr(&output).contains("script-run task must not create commits"),
+    "{}",
+    stderr(&output)
+  );
   assert!(!ran.exists(), "a repository hook ran for a refused commit message");
 }
 
@@ -930,7 +997,11 @@ fn a_script_run_refuses_a_merge_commit() {
     .output()
     .expect("git merge runs");
   assert!(!output.status.success(), "the script-run merge commit was allowed");
-  assert!(stderr(&output).contains("script-run task must not create commits"), "{}", stderr(&output));
+  assert!(
+    stderr(&output).contains("script-run task must not create commits"),
+    "{}",
+    stderr(&output)
+  );
   assert_eq!(venue.worktree_sha(), head);
 }
 
@@ -952,10 +1023,16 @@ fn a_script_run_commit_in_the_memory_repository_forwards_to_its_own_hook() {
   fs::write(memory.join("note.md"), "memory\n").expect("the memory note is written");
   git(&memory, &["add", "note.md"]);
 
-  let output = venue.guarded_git(&memory, &["commit", "-q", "-m", "memory note"]).output().expect("git commit runs");
+  let output = venue
+    .guarded_git(&memory, &["commit", "-q", "-m", "memory note"])
+    .output()
+    .expect("git commit runs");
   assert!(output.status.success(), "{}", stderr(&output));
   assert_eq!(git(&memory, &["log", "-1", "--format=%s"]), "memory note");
-  assert_eq!(fs::read_to_string(&ran).expect("the memory hook wrote its record"), "memory-pre-commit\n");
+  assert_eq!(
+    fs::read_to_string(&ran).expect("the memory hook wrote its record"),
+    "memory-pre-commit\n"
+  );
 }
 
 #[test]
@@ -964,7 +1041,10 @@ fn a_quick_edit_commit_passes_and_forwards_the_repository_hook() {
   let venue = Venue::new();
   venue.set_task_type(TaskType::QuickEdit);
   let ran = venue.root.path().join("quick-edit-hook-ran");
-  write_executable(&venue.repo.join(".git/hooks/pre-commit"), &format!("#!/bin/sh\necho ran >> {}\n", ran.display()));
+  write_executable(
+    &venue.repo.join(".git/hooks/pre-commit"),
+    &format!("#!/bin/sh\necho ran >> {}\n", ran.display()),
+  );
 
   venue.stage("commit.txt", "commit\n");
   let output = venue.commit("a quick edit");

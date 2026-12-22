@@ -7,8 +7,7 @@ use std::path::Path;
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 
-const OK_LINE: &str =
-  "OK: backend disallows Monitor,ScheduleWakeup,CronCreate,CronDelete,CronList,Workflow,SendMessage,RemoteTrigger";
+const OK_LINE: &str = "OK: backend disallows Monitor,ScheduleWakeup,CronCreate,CronDelete,CronList,Workflow,SendMessage,RemoteTrigger";
 const CRON_BANNER: &str = "==> Seeding default cron tasks";
 const CLAUDE_BANNER: &str = "==> Checking Claude Code backend tools";
 
@@ -16,7 +15,10 @@ const CLAUDE_BANNER: &str = "==> Checking Claude Code backend tools";
 fn run_setup(sandbox: &Sandbox, home: &Path, dry_run: bool) -> Run {
   let mut env: Env = sandbox.env();
   env.insert(charliebot_core::home::CHARLIEBOT_HOME_ENV.to_string(), home.display().to_string());
-  env.insert(charliebot_core::repo_root::REPO_ROOT_ENV.to_string(), harness::repo_root().display().to_string());
+  env.insert(
+    charliebot_core::repo_root::REPO_ROOT_ENV.to_string(),
+    harness::repo_root().display().to_string(),
+  );
   let mut command = harness::command(env!("CARGO_BIN_EXE_charliebot"), &env);
   command.arg("setup");
   if dry_run {
@@ -26,7 +28,10 @@ fn run_setup(sandbox: &Sandbox, home: &Path, dry_run: bool) -> Run {
 }
 
 fn banner_position(lines: &[&str], banner: &str) -> usize {
-  lines.iter().position(|line| *line == banner).unwrap_or_else(|| panic!("{banner} did not run: {lines:?}"))
+  lines
+    .iter()
+    .position(|line| *line == banner)
+    .unwrap_or_else(|| panic!("{banner} did not run: {lines:?}"))
 }
 
 /// The home layout block's status lines, after the banner.
@@ -49,7 +54,11 @@ fn the_packages_register_the_cron_and_claude_code_steps_in_that_order() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let lines: Vec<&str> = run.stdout.lines().collect();
-  assert!(banner_position(&lines, CRON_BANNER) < banner_position(&lines, CLAUDE_BANNER), "{}", run.stdout);
+  assert!(
+    banner_position(&lines, CRON_BANNER) < banner_position(&lines, CLAUDE_BANNER),
+    "{}",
+    run.stdout
+  );
   assert!(lines.contains(&OK_LINE), "{}", run.stdout);
 }
 
@@ -64,16 +73,27 @@ fn the_runner_calls_each_step_in_registration_order_with_the_dry_run_flag() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let lines: Vec<&str> = run.stdout.lines().collect();
-  assert!(banner_position(&lines, CRON_BANNER) < banner_position(&lines, CLAUDE_BANNER), "{}", run.stdout);
+  assert!(
+    banner_position(&lines, CRON_BANNER) < banner_position(&lines, CLAUDE_BANNER),
+    "{}",
+    run.stdout
+  );
   assert!(lines.contains(&OK_LINE), "{}", run.stdout);
   // A dry run writes nothing: the home layout step has not created config.yaml, and the cron seed created no
   // per-job host file.
   assert!(!home.join("config.yaml").exists());
   assert!(!home.join("config.d").exists());
-  assert_eq!(home_statuses(&lines), ["exists", "would-create", "would-create", "would-create", "would-create"]);
+  assert_eq!(
+    home_statuses(&lines),
+    ["exists", "would-create", "would-create", "would-create", "would-create"]
+  );
   assert!(lines.contains(&"  cron memory-curator: would-create"), "{}", run.stdout);
   // No host cron file exists yet, so the effective task list is empty.
-  assert!(lines.contains(&"  effective scheduled tasks:") && lines.contains(&"    (none)"), "{}", run.stdout);
+  assert!(
+    lines.contains(&"  effective scheduled tasks:") && lines.contains(&"    (none)"),
+    "{}",
+    run.stdout
+  );
 }
 
 /// `test_the_runner_calls_each_step_in_registration_order_with_the_dry_run_flag` (no flag): the same order, and
@@ -87,21 +107,35 @@ fn the_runner_calls_each_step_in_registration_order_and_writes_the_scratch_home_
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let lines: Vec<&str> = run.stdout.lines().collect();
-  assert!(banner_position(&lines, CRON_BANNER) < banner_position(&lines, CLAUDE_BANNER), "{}", run.stdout);
+  assert!(
+    banner_position(&lines, CRON_BANNER) < banner_position(&lines, CLAUDE_BANNER),
+    "{}",
+    run.stdout
+  );
   assert!(lines.contains(&OK_LINE), "{}", run.stdout);
   // The layout lands in the scratch home, seeded from the checkout's templates.
   assert!(home.join("config.yaml").is_file());
   assert!(home.join("credentials.yaml").is_file());
-  let credentials = std::fs::metadata(home.join("credentials.yaml")).expect("the seeded credentials file");
-  assert_eq!(credentials.permissions().mode() & 0o7777, 0o600, "the seeded credentials file is owner-only");
+  let credentials =
+    std::fs::metadata(home.join("credentials.yaml")).expect("the seeded credentials file");
+  assert_eq!(
+    credentials.permissions().mode() & 0o7777,
+    0o600,
+    "the seeded credentials file is owner-only"
+  );
   assert!(home.join("sessions").is_dir());
   assert_eq!(home_statuses(&lines), ["exists", "created", "created", "created", "created"]);
   // The cron seed created one host file per default entry, and the same run lists them as effective tasks.
   assert!(home.join("config.d/cron.d/memory-curator.yaml").is_file());
-  assert!(!home.join("config.d/cron.d/proactive-agent.yaml").exists(), "proactive-agent is no default cron task");
+  assert!(
+    !home.join("config.d/cron.d/proactive-agent.yaml").exists(),
+    "proactive-agent is no default cron task"
+  );
   assert!(lines.contains(&"  cron memory-curator: created"), "{}", run.stdout);
-  let effective =
-    lines.iter().position(|line| *line == "  effective scheduled tasks:").expect("the effective task list");
+  let effective = lines
+    .iter()
+    .position(|line| *line == "  effective scheduled tasks:")
+    .expect("the effective task list");
   let curator = lines[effective..]
     .iter()
     .find(|line| line.starts_with("    - memory-curator | cron=27 6 * * * | tz="))
@@ -117,10 +151,12 @@ fn an_unreadable_default_prompt_fails_the_setup_before_any_write() {
   let sandbox = Sandbox::new();
   let repo = sandbox.dir("repo");
   let configs = sandbox.dir("repo/configs");
-  let defaults = std::fs::read_to_string(harness::repo_root().join("configs/cron.default.yaml")).expect("the defaults");
+  let defaults = std::fs::read_to_string(harness::repo_root().join("configs/cron.default.yaml"))
+    .expect("the defaults");
   std::fs::write(configs.join("cron.default.yaml"), defaults).expect("write the defaults");
   let prompt_dir = sandbox.dir("repo/prompts/cron/memory_curator");
-  std::fs::write(prompt_dir.join("memory_reviewer.md"), "Synthetic prompt\n").expect("write the reviewer prompt");
+  std::fs::write(prompt_dir.join("memory_reviewer.md"), "Synthetic prompt\n")
+    .expect("write the reviewer prompt");
   // memory_selector.md stays missing, so the first entry fails validation.
 
   let home = sandbox.dir("home");
@@ -145,8 +181,8 @@ fn the_seeded_host_files_match_the_recorded_bytes() {
   let run = run_setup(&sandbox, &home, false);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let seeded =
-    std::fs::read_to_string(home.join("config.d/cron.d/memory-curator.yaml")).expect("read the seeded memory-curator");
+  let seeded = std::fs::read_to_string(home.join("config.d/cron.d/memory-curator.yaml"))
+    .expect("read the seeded memory-curator");
   assert_eq!(
     seeded,
     include_str!("fixtures/setup_seed/memory-curator_golden.yaml"),

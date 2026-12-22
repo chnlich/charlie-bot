@@ -48,14 +48,19 @@ fn full_load_error(home: &Path) -> String {
     .env("CHARLIEBOT_HOME", home)
     .output()
     .expect("the charliebot binary runs");
-  let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+  let text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
   assert!(!output.status.success(), "the full load accepted the fixture: {text}");
   text
 }
 
 /// The reason the hook refuses `command` under `home`, or `None` when the hook lets it run.
 fn hook_reason(home: &Path, command: &str) -> Option<String> {
-  let event = json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": CWD}).to_string();
+  let event =
+    json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": CWD}).to_string();
   let mut child = Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .args(["scan-guard"])
     .env("CHARLIEBOT_HOME", home)
@@ -65,7 +70,12 @@ fn hook_reason(home: &Path, command: &str) -> Option<String> {
     .stderr(Stdio::piped())
     .spawn()
     .expect("the charliebot binary starts");
-  child.stdin.take().expect("stdin is piped").write_all(event.as_bytes()).expect("the hook event is written");
+  child
+    .stdin
+    .take()
+    .expect("stdin is piped")
+    .write_all(event.as_bytes())
+    .expect("the hook event is written");
   let output = child.wait_with_output().expect("the hook finishes");
   assert!(output.status.success(), "the hook failed: {}", String::from_utf8_lossy(&output.stderr));
   if output.stdout.is_empty() {
@@ -80,7 +90,10 @@ fn hook_reason(home: &Path, command: &str) -> Option<String> {
 fn a_host_auth_defect_refuses_no_command_of_the_ssh_guard_or_the_tmpfs_guard() {
   let home = home_with(&format!("{HOST_AUTH_R1H}{GUARD_SECTION}"));
   let load_error = full_load_error(home.path());
-  assert!(load_error.contains("browser_logins[0].readback_command") && load_error.contains("R1h"), "{load_error}");
+  assert!(
+    load_error.contains("browser_logins[0].readback_command") && load_error.contains("R1h"),
+    "{load_error}"
+  );
 
   assert_eq!(hook_reason(home.path(), "ls -la"), None);
   assert_eq!(hook_reason(home.path(), &format!("ssh {OTHER_HOST} uptime")), None);
@@ -94,7 +107,8 @@ fn a_host_auth_defect_refuses_no_command_of_the_ssh_guard_or_the_tmpfs_guard() {
 
 #[test]
 fn the_worktree_root_is_read_from_the_paths_section_alone() {
-  let home = home_with(&format!("{HOST_AUTH_R1H}paths:\n  worktree_dir: /synthetic/worktree-root\n"));
+  let home =
+    home_with(&format!("{HOST_AUTH_R1H}paths:\n  worktree_dir: /synthetic/worktree-root\n"));
   let reason = hook_reason(home.path(), "git worktree add /synthetic/elsewhere/wt")
     .expect("a worktree outside the configured root is refused");
   assert!(reason.contains("/synthetic/worktree-root"), "{reason}");

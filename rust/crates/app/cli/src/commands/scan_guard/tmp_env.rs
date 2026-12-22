@@ -76,7 +76,9 @@ pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
   }
   match check_text(command, cwd) {
     Ok(path) => path.map(|path| refusal_text(&path)),
-    Err(error) => Some(format!("tmp_env guard could not check this command, so it refuses it: {error}")),
+    Err(error) => {
+      Some(format!("tmp_env guard could not check this command, so it refuses it: {error}"))
+    }
   }
 }
 
@@ -102,7 +104,8 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
   let invocation = words::unwrap(&command.words)?;
   let argv = invocation.argv.as_slice();
   let here = dir.clone();
-  let command_dir = invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
+  let command_dir =
+    invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
   let assignments = invocation.env.iter().cloned().chain(words::export_assignments(argv));
   for (name, value) in assignments {
     if CACHE_ENV_NAMES.contains(&name.as_str())
@@ -205,7 +208,8 @@ pub(super) fn option_texts(argv: &[String]) -> Vec<&str> {
   for (index, arg) in indexed {
     if arg == "--cmd" || arg == "--command" {
       texts.extend(argv.get(index + 1).map(String::as_str));
-    } else if let Some(text) = arg.strip_prefix("--cmd=").or_else(|| arg.strip_prefix("--command=")) {
+    } else if let Some(text) = arg.strip_prefix("--cmd=").or_else(|| arg.strip_prefix("--command="))
+    {
       texts.push(text);
     }
   }
@@ -226,7 +230,9 @@ pub(super) fn tool_call(argv: &[String]) -> Option<(&str, &[String])> {
 fn creates_venv(argv: &[String], dir: &str) -> Option<String> {
   let (tool, args) = tool_call(argv)?;
   let found = match tool {
-    "uv" if args.first().is_some_and(|word| word == "venv") => operands(&args[1..], VENV_ARG_OPTIONS),
+    "uv" if args.first().is_some_and(|word| word == "venv") => {
+      operands(&args[1..], VENV_ARG_OPTIONS)
+    }
     "pyvenv" | "virtualenv" | "venv" => operands(args, VENV_ARG_OPTIONS),
     _ => return None,
   };
@@ -248,7 +254,10 @@ fn package_dir_flag(stages: &[Vec<String>], dir: &str) -> Option<String> {
     };
     let args = words::uv_run_options(stage).unwrap_or(args);
     (0..args.len()).find_map(|at| {
-      options.iter().find_map(|option| option_value(args, at, option)).and_then(|value| tmpfs_path(value, dir))
+      options
+        .iter()
+        .find_map(|option| option_value(args, at, option))
+        .and_then(|value| tmpfs_path(value, dir))
     })
   })
 }
@@ -277,7 +286,10 @@ fn links_venv(argv: &[String], dir: &str) -> Option<String> {
   }
   let found = operands(args, LN_ARG_OPTIONS);
   let tmp_at = found.iter().position(|operand| tmpfs_path(operand, dir).is_some())?;
-  let names_venv = found.iter().enumerate().any(|(at, operand)| at != tmp_at && base_name(operand).ends_with("venv"));
+  let names_venv = found
+    .iter()
+    .enumerate()
+    .any(|(at, operand)| at != tmp_at && base_name(operand).ends_with("venv"));
   if names_venv { tmpfs_path(found[tmp_at], dir) } else { None }
 }
 
@@ -290,7 +302,8 @@ fn makes_cache_dir(argv: &[String], dir: &str) -> Option<String> {
   operands(args, MKDIR_ARG_OPTIONS).into_iter().find_map(|operand| {
     let path = tmpfs_path(operand, dir)?;
     let name = base_name(&path);
-    let refused = !name.contains("pytest") && CACHE_DIR_SUFFIXES.iter().any(|suffix| name.ends_with(suffix));
+    let refused =
+      !name.contains("pytest") && CACHE_DIR_SUFFIXES.iter().any(|suffix| name.ends_with(suffix));
     refused.then_some(path)
   })
 }
@@ -312,11 +325,15 @@ fn runs_tmp_venv(argv: &[String], dir: &str) -> Option<String> {
 /// passes `names`.
 fn venv_program(path: &str, names: fn(&str) -> bool) -> bool {
   let parts: Vec<&str> = path.split('/').collect();
-  parts.windows(3).any(|window| window[0].contains("venv") && window[1] == "bin" && names(window[2]))
+  parts
+    .windows(3)
+    .any(|window| window[0].contains("venv") && window[1] == "bin" && names(window[2]))
 }
 
 fn is_interpreter(name: &str) -> bool {
-  name.starts_with("python") || name.starts_with("pip") || matches!(name, "uv" | "pytest" | "virtualenv")
+  name.starts_with("python")
+    || name.starts_with("pip")
+    || matches!(name, "uv" | "pytest" | "virtualenv")
 }
 
 fn is_activate(name: &str) -> bool {
@@ -343,7 +360,10 @@ fn inline_call_path(code: &str, call: &str, cli_args: bool, dir: &str) -> Option
       first_argument(list, ']')?
     } else {
       let first = first_argument(arguments, ')')?;
-      first.split_once('=').filter(|(name, _)| name.trim() == "env_dir").map_or(first, |(_, value)| value)
+      first
+        .split_once('=')
+        .filter(|(name, _)| name.trim() == "env_dir")
+        .map_or(first, |(_, value)| value)
     };
     let path = string_literal(argument)?;
     tmpfs_path(path, dir)
@@ -375,7 +395,8 @@ fn call_arguments<'a>(code: &'a str, call: &str) -> Vec<&'a str> {
       } else if character == '\\' {
         escaped = true;
       } else if character == delimiter
-        && (!triple || chars.get(index + 1) == Some(&delimiter) && chars.get(index + 2) == Some(&delimiter))
+        && (!triple
+          || chars.get(index + 1) == Some(&delimiter) && chars.get(index + 2) == Some(&delimiter))
       {
         if triple {
           index += 2;
@@ -401,8 +422,10 @@ fn call_arguments<'a>(code: &'a str, call: &str) -> Vec<&'a str> {
       continue;
     }
     let offset = offsets[index];
-    let identifier_before =
-      code[..offset].chars().next_back().is_some_and(|previous| previous == '_' || previous.is_ascii_alphanumeric());
+    let identifier_before = code[..offset]
+      .chars()
+      .next_back()
+      .is_some_and(|previous| previous == '_' || previous.is_ascii_alphanumeric());
     if !identifier_before && code[offset..].starts_with(call) {
       let start = offset + call.len();
       if let Some(arguments) = first_argument(&code[start..], ')') {
@@ -493,7 +516,11 @@ pub(super) fn resolve(word: &str, dir: &str) -> Option<String> {
   if word.is_empty() || word.contains(['$', SUBSTITUTION]) {
     return None;
   }
-  let joined = if word.starts_with('/') || word.starts_with('~') { word.to_string() } else { format!("{dir}/{word}") };
+  let joined = if word.starts_with('/') || word.starts_with('~') {
+    word.to_string()
+  } else {
+    format!("{dir}/{word}")
+  };
   Some(normalize(&joined))
 }
 
@@ -516,5 +543,7 @@ pub(super) fn normalize(path: &str) -> String {
 }
 
 fn under_tmpfs(path: &str) -> bool {
-  TMPFS_ROOTS.iter().any(|root| path == *root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/')))
+  TMPFS_ROOTS
+    .iter()
+    .any(|root| path == *root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/')))
 }

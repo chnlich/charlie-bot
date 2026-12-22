@@ -16,8 +16,8 @@ use super::common::exact;
 /// names nothing. A removal that fails prints its step as `step cleanup failed: <git command>` and exits 1.
 pub fn remove(args: &[OsString]) -> Result<(), CliExit> {
   let [repo, worktree, branch] = exact::<3>(args)?;
-  let step =
-    remove_worktree_and_branch(&repo, &worktree, &branch).map_err(|error| CliExit::error(error.to_string()))?;
+  let step = remove_worktree_and_branch(&repo, &worktree, &branch)
+    .map_err(|error| CliExit::error(error.to_string()))?;
   if let Some(failed) = step {
     println!("step cleanup failed: {failed}");
     exit(1);

@@ -41,7 +41,9 @@ fn probe_backend(config: &Value, config_path: &str) -> std::result::Result<Strin
     .and_then(Value::as_str)
     .filter(|id| !id.is_empty());
   let Some(probe) = probe else {
-    return Err(format!("backends.calls.probe is unset in {config_path}; the switch check sessions need it"));
+    return Err(format!(
+      "backends.calls.probe is unset in {config_path}; the switch check sessions need it"
+    ));
   };
   let mut ids = BTreeSet::new();
   if let Some(Value::Object(entries)) = backends {
@@ -96,7 +98,8 @@ mod tests {
     }});
     assert_eq!(probe_backend(&config, "home/config.yaml"), Ok("claude-code-probe".to_string()));
 
-    let unknown = json!({"backends": {"options": [{"id": "other"}], "calls": {"probe": "missing"}}});
+    let unknown =
+      json!({"backends": {"options": [{"id": "other"}], "calls": {"probe": "missing"}}});
     assert_eq!(
       probe_backend(&unknown, "home/config.yaml"),
       Err(
@@ -108,7 +111,10 @@ mod tests {
     let unset = json!({"backends": {"options": [{"id": "other"}]}});
     assert_eq!(
       probe_backend(&unset, "home/config.yaml"),
-      Err("backends.calls.probe is unset in home/config.yaml; the switch check sessions need it".to_string())
+      Err(
+        "backends.calls.probe is unset in home/config.yaml; the switch check sessions need it"
+          .to_string()
+      )
     );
   }
 }

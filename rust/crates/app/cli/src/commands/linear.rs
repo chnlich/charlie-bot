@@ -53,18 +53,23 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   match cli.command {
     LinearCommand::Request(args) => {
       let request_body = read_request(args.file.as_deref())?;
-      let home = home::charliebot_home_dir().map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, None))?;
+      let home = home::charliebot_home_dir()
+        .map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, None))?;
       let session_id = match std::env::var_os(SESSION_ID_ENV) {
         Some(value) => {
-          let value =
-            value.into_string().map_err(|_| CliExit::error(format!("{SESSION_ID_ENV} is not valid UTF-8")))?;
+          let value = value
+            .into_string()
+            .map_err(|_| CliExit::error(format!("{SESSION_ID_ENV} is not valid UTF-8")))?;
           let value = value.trim();
           (!value.is_empty()).then(|| value.to_string())
         }
         None => None,
       };
-      let response = execute_graphql(&request_body, GRAPHQL_ENDPOINT, &home, session_id.as_deref())?;
-      std::io::stdout().write_all(&response).map_err(|_| CliExit::error("could not write the Linear response"))?;
+      let response =
+        execute_graphql(&request_body, GRAPHQL_ENDPOINT, &home, session_id.as_deref())?;
+      std::io::stdout()
+        .write_all(&response)
+        .map_err(|_| CliExit::error("could not write the Linear response"))?;
       Ok(())
     }
   }
@@ -76,7 +81,9 @@ fn read_request(file: Option<&Path>) -> Result<Vec<u8>, CliExit> {
     Some(path) => File::open(path)
       .and_then(|mut input| input.read_to_end(&mut body))
       .map_err(|_| CliExit::usage("could not read the request body"))?,
-    None => std::io::stdin().read_to_end(&mut body).map_err(|_| CliExit::usage("could not read the request body"))?,
+    None => std::io::stdin()
+      .read_to_end(&mut body)
+      .map_err(|_| CliExit::usage("could not read the request body"))?,
   };
   Ok(body)
 }
@@ -95,10 +102,17 @@ fn validate_request_body(body: &[u8]) -> Result<Value, CliExit> {
 }
 
 fn invalid_request_body() -> CliExit {
-  CliExit::usage("request body must be a JSON object with a string query and an optional variables object")
+  CliExit::usage(
+    "request body must be a JSON object with a string query and an optional variables object",
+  )
 }
 
-fn execute_graphql(body: &[u8], endpoint: &str, home: &Path, session_id: Option<&str>) -> Result<Vec<u8>, CliExit> {
+fn execute_graphql(
+  body: &[u8],
+  endpoint: &str,
+  home: &Path,
+  session_id: Option<&str>,
+) -> Result<Vec<u8>, CliExit> {
   execute_graphql_with_window(body, endpoint, home, session_id, COMMENT_DEDUP_WINDOW)
 }
 
@@ -111,10 +125,15 @@ fn execute_graphql_with_window(
 ) -> Result<Vec<u8>, CliExit> {
   let request_value = validate_request_body(body)?;
   let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
-  let host_language =
-    registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))?.linear.write_language;
+  let host_language = registry
+    .load_config(home)
+    .map_err(|error| CliExit::error(error.to_string()))?
+    .linear
+    .write_language;
   match subtree_language::resolve_linear_language(home, session_id, host_language)? {
-    Some((LinearLanguage::En, source)) => english_text::refuse_cjk_in_write(&request_value, source)?,
+    Some((LinearLanguage::En, source)) => {
+      english_text::refuse_cjk_in_write(&request_value, source)?
+    }
     Some((LinearLanguage::Zh, _)) | None => {}
   }
   let api_key = read_api_key(home)?;
@@ -136,17 +155,27 @@ fn execute_graphql_with_window(
       .await
       .map_err(|error| response_failure(None, "request failed", Some(&error), &api_key))?;
     let status = response.status().as_u16();
-    let response_body = response
-      .bytes()
-      .await
-      .map_err(|error| response_failure(Some(status), "response body read failed", Some(&error), &api_key))?;
+    let response_body = response.bytes().await.map_err(|error| {
+      response_failure(Some(status), "response body read failed", Some(&error), &api_key)
+    })?;
     if status != 200 {
-      return Err(response_failure(Some(status), &String::from_utf8_lossy(&response_body), None, &api_key));
+      return Err(response_failure(
+        Some(status),
+        &String::from_utf8_lossy(&response_body),
+        None,
+        &api_key,
+      ));
     }
-    let value: Value = serde_json::from_slice(&response_body)
-      .map_err(|_| response_failure(Some(status), &String::from_utf8_lossy(&response_body), None, &api_key))?;
+    let value: Value = serde_json::from_slice(&response_body).map_err(|_| {
+      response_failure(Some(status), &String::from_utf8_lossy(&response_body), None, &api_key)
+    })?;
     if value.as_object().is_some_and(|object| object.contains_key("errors")) {
-      return Err(response_failure(Some(status), &String::from_utf8_lossy(&response_body), None, &api_key));
+      return Err(response_failure(
+        Some(status),
+        &String::from_utf8_lossy(&response_body),
+        None,
+        &api_key,
+      ));
     }
     Ok((response_body.to_vec(), value))
   })?;
@@ -158,8 +187,8 @@ fn execute_graphql_with_window(
 
 fn read_api_key(home: &Path) -> Result<String, CliExit> {
   let path = home.join(config::CREDENTIALS_FILENAME);
-  let loaded =
-    credentials::load_credentials(home).map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, Some(&path)))?;
+  let loaded = credentials::load_credentials(home)
+    .map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, Some(&path)))?;
   loaded
     .require("linear", credentials::API_KEY_FIELD)
     .map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, Some(&path)))
@@ -190,12 +219,17 @@ mod tests {
   use charliebot_cli_common::test_support::LoopbackServer;
 
   const API_KEY: &str = "synthetic-linear-key";
-  const REQUEST_BODY: &[u8] = br#"{"query":"query { viewer { id } }","variables":{"id":"synthetic-id"}}"#;
+  const REQUEST_BODY: &[u8] =
+    br#"{"query":"query { viewer { id } }","variables":{"id":"synthetic-id"}}"#;
 
   fn credentials_home(key: Option<&str>) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     if let Some(key) = key {
-      std::fs::write(home.path().join(config::CREDENTIALS_FILENAME), format!("linear:\n  api_key: {key}\n")).unwrap();
+      std::fs::write(
+        home.path().join(config::CREDENTIALS_FILENAME),
+        format!("linear:\n  api_key: {key}\n"),
+      )
+      .unwrap();
     }
     home
   }
@@ -203,11 +237,17 @@ mod tests {
   /// A home whose host config sets `linear.write_language: en`, with the credentials that `key` names.
   fn english_host_home(key: Option<&str>) -> tempfile::TempDir {
     let home = credentials_home(key);
-    std::fs::write(home.path().join(config::CONFIG_FILENAME), "linear:\n  write_language: en\n").unwrap();
+    std::fs::write(home.path().join(config::CONFIG_FILENAME), "linear:\n  write_language: en\n")
+      .unwrap();
     home
   }
 
-  fn write_session_metadata(home: &Path, session_id: &str, parent_id: Option<&str>, prompt_ref: Option<&str>) {
+  fn write_session_metadata(
+    home: &Path,
+    session_id: &str,
+    parent_id: Option<&str>,
+    prompt_ref: Option<&str>,
+  ) {
     let session_dir = config::sessions_dir_in(home).join(session_id);
     std::fs::create_dir_all(&session_dir).unwrap();
     let metadata = json!({
@@ -218,7 +258,8 @@ mod tests {
       "task_parent_id": parent_id,
       "subtree_prompt_ref": prompt_ref
     });
-    std::fs::write(charliebot_store::layout::metadata_path(&session_dir), metadata.to_string()).unwrap();
+    std::fs::write(charliebot_store::layout::metadata_path(&session_dir), metadata.to_string())
+      .unwrap();
   }
 
   fn install_zh_subtree_rule(home: &Path) {
@@ -308,13 +349,16 @@ mod tests {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let error =
-      execute_graphql(REQUEST_BODY, &format!("http://127.0.0.1:{port}/graphql"), home.path(), None).unwrap_err();
+      execute_graphql(REQUEST_BODY, &format!("http://127.0.0.1:{port}/graphql"), home.path(), None)
+        .unwrap_err();
     assert_eq!(error.code, 1);
     assert!(error.body["error"].as_str().is_some_and(|cause| !cause.is_empty()));
     assert_no_key(&error_text(&error));
 
     let missing_home = credentials_home(None);
-    let error = execute_graphql(REQUEST_BODY, "http://127.0.0.1:1/graphql", missing_home.path(), None).unwrap_err();
+    let error =
+      execute_graphql(REQUEST_BODY, "http://127.0.0.1:1/graphql", missing_home.path(), None)
+        .unwrap_err();
     assert_eq!(error.code, 3);
     assert_no_key(&error_text(&error));
     assert!(error_text(&error).contains("credentials.linear.api_key"));
@@ -325,7 +369,9 @@ mod tests {
   fn invalid_request_bodies_exit_two_without_echoing_input() {
     let home = credentials_home(None);
     let invalid = format!("{{not-json {API_KEY}");
-    let error = execute_graphql(invalid.as_bytes(), "http://127.0.0.1:1/graphql", home.path(), None).unwrap_err();
+    let error =
+      execute_graphql(invalid.as_bytes(), "http://127.0.0.1:1/graphql", home.path(), None)
+        .unwrap_err();
 
     assert_eq!(error.code, 2);
     assert_no_key(&error_text(&error));
@@ -337,7 +383,9 @@ mod tests {
     let path = temp.path().join("request.json");
     std::fs::write(&path, REQUEST_BODY).unwrap();
     assert_eq!(read_request(Some(&path)).unwrap(), REQUEST_BODY);
-    assert!(validate_request_body(br#"{"query":"query { viewer { id } }","variables":[]}"#).is_err());
+    assert!(
+      validate_request_body(br#"{"query":"query { viewer { id } }","variables":[]}"#).is_err()
+    );
   }
 
   #[test]
@@ -352,13 +400,28 @@ mod tests {
 
     // Without a dedup window (Duration::ZERO), two consecutive posts hit the server twice.
     let unguarded_home = credentials_home(Some(API_KEY));
-    let unguarded_server = LoopbackServer::start(vec![(200, ok_one.clone()), (200, ok_two.clone())]);
+    let unguarded_server =
+      LoopbackServer::start(vec![(200, ok_one.clone()), (200, ok_two.clone())]);
     let unguarded_endpoint = format!("{}/graphql", unguarded_server.base());
     assert!(
-      execute_graphql_with_window(payload, &unguarded_endpoint, unguarded_home.path(), None, Duration::ZERO).is_ok()
+      execute_graphql_with_window(
+        payload,
+        &unguarded_endpoint,
+        unguarded_home.path(),
+        None,
+        Duration::ZERO
+      )
+      .is_ok()
     );
     assert!(
-      execute_graphql_with_window(payload, &unguarded_endpoint, unguarded_home.path(), None, Duration::ZERO).is_ok()
+      execute_graphql_with_window(
+        payload,
+        &unguarded_endpoint,
+        unguarded_home.path(),
+        None,
+        Duration::ZERO
+      )
+      .is_ok()
     );
     let _ = unguarded_server.next_request();
     let _ = unguarded_server.next_request();
@@ -418,7 +481,8 @@ mod tests {
     let ok_1 = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-1"}}}}"#.to_vec();
     let ok_2 = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-2"}}}}"#.to_vec();
     let ok_3 = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-3"}}}}"#.to_vec();
-    let server = LoopbackServer::start(vec![(200, archived_err), (200, ok_1), (200, ok_2), (200, ok_3)]);
+    let server =
+      LoopbackServer::start(vec![(200, archived_err), (200, ok_1), (200, ok_2), (200, ok_3)]);
     let endpoint = format!("{}/graphql", server.base());
 
     let req_issue1_a = br#"{"query":"mutation { commentCreate(input: {issueId: \"issue-1\", body: \"body A\"}) { success comment { id } } }"}"#;
@@ -497,14 +561,21 @@ mod tests {
     let endpoint = format!("{}/graphql", server.base());
     let req = br#"{"query":"mutation { commentCreate(input: {issueId: \"id-1\", body: \"same\"}) { success } }"}"#;
 
-    assert!(execute_graphql_with_window(req, &endpoint, home.path(), None, Duration::from_secs(60)).is_ok());
+    assert!(
+      execute_graphql_with_window(req, &endpoint, home.path(), None, Duration::from_secs(60))
+        .is_ok()
+    );
     // Rewrite the ledger entry with an expired timestamp to verify real-key expiry without sleeping.
     let ledger_path = state.join("linear_recent_comments.json");
-    let mut entries: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&ledger_path).unwrap()).unwrap();
+    let mut entries: Vec<Value> =
+      serde_json::from_str(&std::fs::read_to_string(&ledger_path).unwrap()).unwrap();
     entries[0]["posted_at_ms"] = serde_json::json!(1);
     std::fs::write(&ledger_path, serde_json::to_string(&entries).unwrap()).unwrap();
 
-    assert!(execute_graphql_with_window(req, &endpoint, home.path(), None, Duration::from_secs(60)).is_ok());
+    assert!(
+      execute_graphql_with_window(req, &endpoint, home.path(), None, Duration::from_secs(60))
+        .is_ok()
+    );
     let _ = server.next_request();
     let _ = server.next_request();
     assert!(server.no_request());
@@ -526,7 +597,10 @@ mod tests {
     for body in refused {
       let error = execute_graphql(body.as_bytes(), &endpoint, home.path(), None).unwrap_err();
       assert_eq!(error.code, 2);
-      assert!(error_text(&error).contains("linear.write_language"), "the refusal names the host setting");
+      assert!(
+        error_text(&error).contains("linear.write_language"),
+        "the refusal names the host setting"
+      );
     }
     assert!(server.no_request(), "a refused write must not reach Linear");
   }
@@ -541,7 +615,8 @@ mod tests {
     for session_id in [None, Some(""), Some("child")] {
       let server = LoopbackServer::start(vec![]);
       let endpoint = format!("{}/graphql", server.base());
-      let error = execute_graphql(request.as_bytes(), &endpoint, home.path(), session_id).unwrap_err();
+      let error =
+        execute_graphql(request.as_bytes(), &endpoint, home.path(), session_id).unwrap_err();
       assert_eq!(error.code, 2);
       assert!(server.no_request());
     }
@@ -554,7 +629,8 @@ mod tests {
     std::fs::write(prompt_dir.join("child-rule.md"), "Linear-Language: en\n").unwrap();
     let server = LoopbackServer::start(vec![]);
     let endpoint = format!("{}/graphql", server.base());
-    let error = execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).unwrap_err();
+    let error =
+      execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).unwrap_err();
     assert_eq!(error.code, 2);
     assert!(server.no_request());
   }
@@ -571,9 +647,14 @@ mod tests {
     let endpoint = format!("{}/graphql", server.base());
     let request = r#"{"query":"mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }","variables":{"input":{"teamId":"team-1","title":"中文标题"}}}"#;
 
-    let error = execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).unwrap_err();
+    let error =
+      execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).unwrap_err();
     assert_eq!(error.code, 2);
-    assert!(error_text(&error).contains("a subtree rule declares Linear-Language: en"), "{}", error_text(&error));
+    assert!(
+      error_text(&error).contains("a subtree rule declares Linear-Language: en"),
+      "{}",
+      error_text(&error)
+    );
     assert!(server.no_request(), "a refused write must not reach Linear");
   }
 
@@ -584,7 +665,10 @@ mod tests {
     let responses = vec![
       (200, br#"{"data":{"issueCreate":{"success":true}}}"#.to_vec()),
       (200, br#"{"data":{"issueUpdate":{"success":true}}}"#.to_vec()),
-      (200, br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"comment-1"}}}}"#.to_vec()),
+      (
+        200,
+        br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"comment-1"}}}}"#.to_vec(),
+      ),
     ];
     let server = LoopbackServer::start(responses);
     let endpoint = format!("{}/graphql", server.base());
@@ -605,14 +689,16 @@ mod tests {
   fn zh_subtree_rule_keeps_chinese_comment_deduplication() {
     let home = credentials_home(Some(API_KEY));
     install_zh_child_override(home.path());
-    let response = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"comment-1"}}}}"#.to_vec();
+    let response =
+      br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"comment-1"}}}}"#.to_vec();
     let server = LoopbackServer::start(vec![(200, response)]);
     let endpoint = format!("{}/graphql", server.base());
     let request = r#"{"query":"mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }","variables":{"input":{"issueId":"issue-1","body":"中文评论"}}}"#;
 
     assert!(execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).is_ok());
     let _ = server.next_request();
-    let duplicate = execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).unwrap_err();
+    let duplicate =
+      execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).unwrap_err();
     assert_eq!(duplicate.code, 1);
     assert!(server.no_request());
   }
@@ -620,7 +706,8 @@ mod tests {
   #[test]
   fn english_writes_and_cjk_reads_pass_the_english_check() {
     let home = english_host_home(Some(API_KEY));
-    let comment_ok = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-1"}}}}"#.to_vec();
+    let comment_ok =
+      br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-1"}}}}"#.to_vec();
     let search_ok = br#"{"data":{"searchIssues":{"nodes":[]}}}"#.to_vec();
     let server = LoopbackServer::start(vec![(200, comment_ok.clone()), (200, search_ok.clone())]);
     let endpoint = format!("{}/graphql", server.base());
@@ -628,7 +715,10 @@ mod tests {
     let cjk_read = r#"{"query":"query($term: String!) { searchIssues(term: $term, first: 5) { nodes { id } } }","variables":{"term":"中文"}}"#;
 
     assert_eq!(execute_graphql(english_write, &endpoint, home.path(), None).unwrap(), comment_ok);
-    assert_eq!(execute_graphql(cjk_read.as_bytes(), &endpoint, home.path(), None).unwrap(), search_ok);
+    assert_eq!(
+      execute_graphql(cjk_read.as_bytes(), &endpoint, home.path(), None).unwrap(),
+      search_ok
+    );
     let _ = server.next_request();
     let _ = server.next_request();
     assert!(server.no_request());
@@ -637,12 +727,16 @@ mod tests {
   #[test]
   fn cjk_writes_pass_when_the_host_sets_no_language() {
     let home = credentials_home(Some(API_KEY));
-    let comment_ok = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-1"}}}}"#.to_vec();
+    let comment_ok =
+      br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-1"}}}}"#.to_vec();
     let server = LoopbackServer::start(vec![(200, comment_ok.clone())]);
     let endpoint = format!("{}/graphql", server.base());
     let cjk_comment = r#"{"query":"mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }","variables":{"input":{"issueId":"issue-1","body":"中文评论"}}}"#;
 
-    assert_eq!(execute_graphql(cjk_comment.as_bytes(), &endpoint, home.path(), None).unwrap(), comment_ok);
+    assert_eq!(
+      execute_graphql(cjk_comment.as_bytes(), &endpoint, home.path(), None).unwrap(),
+      comment_ok
+    );
     assert_authorized(server.next_request().as_bytes());
     assert!(server.no_request());
   }
@@ -650,7 +744,8 @@ mod tests {
   #[test]
   fn an_unknown_host_language_fails_the_request_before_credentials_or_http() {
     let home = credentials_home(Some(API_KEY));
-    std::fs::write(home.path().join(config::CONFIG_FILENAME), "linear:\n  write_language: fr\n").unwrap();
+    std::fs::write(home.path().join(config::CONFIG_FILENAME), "linear:\n  write_language: fr\n")
+      .unwrap();
     let server = LoopbackServer::start(vec![]);
     let endpoint = format!("{}/graphql", server.base());
 

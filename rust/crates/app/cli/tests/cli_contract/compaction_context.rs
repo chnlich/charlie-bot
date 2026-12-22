@@ -7,7 +7,13 @@ use super::support::{Sandbox, run};
 fn test_missing_session_log_exits_nonzero_with_stderr_reason() {
   let sandbox = Sandbox::new();
 
-  let finished = run(&mut sandbox.charliebot(&["compaction-context", "--session", "missing-session", "--slot", "1"]));
+  let finished = run(&mut sandbox.charliebot(&[
+    "compaction-context",
+    "--session",
+    "missing-session",
+    "--slot",
+    "1",
+  ]));
 
   assert_eq!(finished.code, 1, "{}", finished.stderr);
   assert!(finished.stdout.is_empty(), "{}", finished.stdout);

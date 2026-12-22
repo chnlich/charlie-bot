@@ -65,14 +65,19 @@ fn systemd_run_with_a_bash_c_text_and_a_cuda_value_is_refused() {
 
 #[test]
 fn systemd_run_setenv_forms_are_refused() {
-  refused("ssh gpu-node-01 'systemd-run --user --scope --setenv=CUDA_VISIBLE_DEVICES=0 python x.py'");
-  refused("ssh gpu-node-01 'systemd-run --user --scope --setenv CUDA_VISIBLE_DEVICES=GPU-abc python x.py'");
+  refused(
+    "ssh gpu-node-01 'systemd-run --user --scope --setenv=CUDA_VISIBLE_DEVICES=0 python x.py'",
+  );
+  refused(
+    "ssh gpu-node-01 'systemd-run --user --scope --setenv CUDA_VISIBLE_DEVICES=GPU-abc python x.py'",
+  );
 }
 
 #[test]
 fn an_export_and_a_bash_s_heredoc_with_a_cuda_value_are_refused() {
   refused("ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=0,1; python run.py'");
-  let found = refused("ssh gpu-node-01 bash -s <<'EOF'\nCUDA_VISIBLE_DEVICES=0 python run.py\nEOF\n");
+  let found =
+    refused("ssh gpu-node-01 bash -s <<'EOF'\nCUDA_VISIBLE_DEVICES=0 python run.py\nEOF\n");
   assert_eq!(found.trigger, "CUDA_VISIBLE_DEVICES=0");
 }
 
@@ -96,11 +101,19 @@ fn an_earlier_empty_assignment_does_not_mask_a_later_cuda_value() {
 #[test]
 fn an_explicit_cpu_environment_carries_through_nested_shells() {
   allowed("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES= bash -c \"torchrun train.py\"'");
-  allowed("ssh gpu-node-01 'systemd-run --setenv=CUDA_VISIBLE_DEVICES= bash -c \"python -m train.entry cfg\"'");
-  refused("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES= bash -c \"CUDA_VISIBLE_DEVICES=0 python run.py\"'");
+  allowed(
+    "ssh gpu-node-01 'systemd-run --setenv=CUDA_VISIBLE_DEVICES= bash -c \"python -m train.entry cfg\"'",
+  );
+  refused(
+    "ssh gpu-node-01 'CUDA_VISIBLE_DEVICES= bash -c \"CUDA_VISIBLE_DEVICES=0 python run.py\"'",
+  );
   allowed("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES= bash -s' <<'EOF'\ntorchrun train.py\nEOF\n");
-  refused("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES= bash -s' <<'EOF'\nCUDA_VISIBLE_DEVICES=0 python run.py\nEOF\n");
-  allowed("ssh gpu-node-01 'echo ready && CUDA_VISIBLE_DEVICES= bash -s' <<'EOF'\ntorchrun train.py\nEOF\n");
+  refused(
+    "ssh gpu-node-01 'CUDA_VISIBLE_DEVICES= bash -s' <<'EOF'\nCUDA_VISIBLE_DEVICES=0 python run.py\nEOF\n",
+  );
+  allowed(
+    "ssh gpu-node-01 'echo ready && CUDA_VISIBLE_DEVICES= bash -s' <<'EOF'\ntorchrun train.py\nEOF\n",
+  );
 }
 
 #[test]
@@ -110,7 +123,9 @@ fn nvidia_smi_and_the_queue_and_cpu_runs_pass() {
   allowed("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=\"\" python check.py'");
   allowed("ssh gpu-node-01 \"CUDA_VISIBLE_DEVICES='' python check.py\"");
   allowed("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=-1 python check.py'");
-  allowed("ssh gpu-node-01 'job-queue submit --command \"CUDA_VISIBLE_DEVICES=0 python train.py\"'");
+  allowed(
+    "ssh gpu-node-01 'job-queue submit --command \"CUDA_VISIBLE_DEVICES=0 python train.py\"'",
+  );
   allowed("ssh gpu-node-01 'grep CUDA_VISIBLE_DEVICES=0 run.log'");
   allowed("ssh gpu-node-01 'echo CUDA_VISIBLE_DEVICES=0'");
   allowed("ssh gpu-node-01 'python3 -c \"import json; print(1)\"'");
@@ -137,9 +152,13 @@ fn case_arm_commands_are_checked_on_both_sides_of_ssh() {
   refused(
     "ssh gpu-node-01 'case $x in a) echo ok;; b) case $y in c) CUDA_VISIBLE_DEVICES=0 python run.py;; esac;; esac'",
   );
-  refused("for x in a; do case $x in a) ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=0 python run.py';; esac; done");
+  refused(
+    "for x in a; do case $x in a) ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=0 python run.py';; esac; done",
+  );
   refused("ssh gpu-node-01 'case $x in a) echo ok ;;& b) torchrun run.py ;& c) echo ok;; esac'");
-  refused("ssh gpu-node-01 'case $x in a) n=$((n+$(CUDA_VISIBLE_DEVICES=0 python run.py)));; esac'");
+  refused(
+    "ssh gpu-node-01 'case $x in a) n=$((n+$(CUDA_VISIBLE_DEVICES=0 python run.py)));; esac'",
+  );
 }
 
 #[test]
@@ -163,7 +182,8 @@ fn benign_case_constructs_pass() {
 fn an_unparsable_remote_text_is_an_error_not_a_pass() {
   let hosts = [HOST.to_string()];
   let guard = Guard { hosts: &hosts, launchers: &[] };
-  let error = guard.check_text("ssh gpu-node-01 'echo \"open", None).expect_err("the text does not read");
+  let error =
+    guard.check_text("ssh gpu-node-01 'echo \"open", None).expect_err("the text does not read");
   assert!(error.contains("never closed"), "{error}");
 }
 

@@ -26,7 +26,8 @@ pub(super) fn xattr_verb(args: &[String]) -> Result<i32, String> {
 /// Reads the extended attribute `name` of `path`. A missing attribute and any other `getxattr` failure each return a
 /// line that names its case.
 fn read_value(path: &Path, name: &str) -> Result<Vec<u8>, String> {
-  let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
+  let c_path = CString::new(path.as_os_str().as_bytes())
+    .map_err(|error| format!("{}: {error}", path.display()))?;
   let c_name = CString::new(name).map_err(|error| format!("{name}: {error}"))?;
   // SAFETY: both strings are NUL-terminated and outlive the call. A null buffer with size 0 asks only for the length.
   let length = unsafe { libc::getxattr(c_path.as_ptr(), c_name.as_ptr(), std::ptr::null_mut(), 0) };
@@ -36,7 +37,9 @@ fn read_value(path: &Path, name: &str) -> Result<Vec<u8>, String> {
   let mut value = vec![0u8; length as usize];
   // SAFETY: both strings are NUL-terminated and outlive the call, and `value` is valid for `value.len()` bytes, the
   // most that getxattr writes into it.
-  let read = unsafe { libc::getxattr(c_path.as_ptr(), c_name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+  let read = unsafe {
+    libc::getxattr(c_path.as_ptr(), c_name.as_ptr(), value.as_mut_ptr().cast(), value.len())
+  };
   if read < 0 {
     return Err(failure(path, name, io::Error::last_os_error()));
   }
@@ -68,7 +71,9 @@ mod tests {
     let c_path = CString::new(path.as_os_str().as_bytes()).expect("a path without NUL");
     let c_name = CString::new(name).expect("an attribute name without NUL");
     // SAFETY: both strings are NUL-terminated and outlive the call, and `value` is valid for its length.
-    let set = unsafe { libc::setxattr(c_path.as_ptr(), c_name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+    let set = unsafe {
+      libc::setxattr(c_path.as_ptr(), c_name.as_ptr(), value.as_ptr().cast(), value.len(), 0)
+    };
     if set == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
   }
 
@@ -100,9 +105,13 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let Some(path) = file_with_attribute(&dir, b"1") else { return };
 
-    let message = read_value(&path, "user.charliebot-xattr-verb-absent").expect_err("a missing attribute fails");
+    let message = read_value(&path, "user.charliebot-xattr-verb-absent")
+      .expect_err("a missing attribute fails");
 
-    assert!(message.starts_with("missing attribute: user.charliebot-xattr-verb-absent on "), "{message}");
+    assert!(
+      message.starts_with("missing attribute: user.charliebot-xattr-verb-absent on "),
+      "{message}"
+    );
   }
 
   #[test]
@@ -111,6 +120,9 @@ mod tests {
 
     let message = read_value(path, TEST_ATTRIBUTE).expect_err("a path that does not exist fails");
 
-    assert!(message.starts_with(&format!("getxattr {TEST_ATTRIBUTE} on /nonexistent/")), "{message}");
+    assert!(
+      message.starts_with(&format!("getxattr {TEST_ATTRIBUTE} on /nonexistent/")),
+      "{message}"
+    );
   }
 }

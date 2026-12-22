@@ -20,10 +20,13 @@ fn run_id(line: &str) -> &str {
 /// appears twice in the scan is printed once. Prints nothing when RUNS_FILE holds every live run.
 pub fn missing(args: &[OsString]) -> Result<(), CliExit> {
   let [runs_file] = exact::<1>(args)?;
-  let runs = fs::read_to_string(&runs_file).map_err(|error| failed(format!("read {runs_file}: {error}")))?;
+  let runs =
+    fs::read_to_string(&runs_file).map_err(|error| failed(format!("read {runs_file}: {error}")))?;
   let mut seen: HashSet<&str> = runs.lines().map(run_id).collect();
   let mut scan = String::new();
-  io::stdin().read_to_string(&mut scan).map_err(|error| failed(format!("read the scan: {error}")))?;
+  io::stdin()
+    .read_to_string(&mut scan)
+    .map_err(|error| failed(format!("read the scan: {error}")))?;
   for line in scan.lines() {
     if line.split('\t').next() == Some("live") && seen.insert(run_id(line)) {
       println!("{line}");

@@ -14,8 +14,7 @@ use serde_json::Value;
 use super::metadata_write::{self, Roots, WriteRule, resolve};
 
 /// The refusal for a command the guard cannot read.
-const UNREADABLE: &str =
-  "scan-guard could not read this command well enough to check it for a write to a registered plan version";
+const UNREADABLE: &str = "scan-guard could not read this command well enough to check it for a write to a registered plan version";
 
 /// The refusal for a write to a registered plan version file. The version stays as it is; the new text goes to a new
 /// file that `plan amend` or `plan present` registers.
@@ -63,7 +62,10 @@ fn session_refusal(session_dir: &Path, target: &Path) -> Option<String> {
   match plans::read_session_plans(session_dir) {
     Ok(None) => None,
     Ok(Some(plans)) => {
-      let bound = plans.iter().flat_map(version_files).any(|file| paths::realpath(&session_dir.join(file)) == target);
+      let bound = plans
+        .iter()
+        .flat_map(version_files)
+        .any(|file| paths::realpath(&session_dir.join(file)) == target);
       bound.then(|| REGISTERED_REASON.to_string())
     }
     Err(error) => Some(format!("{UNREADABLE_REGISTRY_REASON}: {error:#}")),

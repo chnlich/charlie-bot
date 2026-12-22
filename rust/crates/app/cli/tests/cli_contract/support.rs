@@ -28,7 +28,8 @@ impl Sandbox {
     // The running release: the link `scripts/switch-server.sh` makes before a release starts.
     let releases = sandbox.root().join("releases");
     fs::create_dir_all(&releases).expect("the releases directory");
-    std::os::unix::fs::symlink("sha-running", releases.join("current")).expect("the running release link");
+    std::os::unix::fs::symlink("sha-running", releases.join("current"))
+      .expect("the running release link");
     // The agent gh wrapper and ssh guard that the CLI's host builder looks for in the checkout.
     sandbox.write_executable("repo/rust/crates/runtime/agents/gh_wrapper/gh", "#!/bin/sh\n");
     sandbox.write_executable("repo/rust/crates/runtime/agents/ssh_guard/ssh", "#!/bin/sh\n");
@@ -53,7 +54,8 @@ impl Sandbox {
   /// Write an executable script under the sandbox root: a stub agent CLI or a publisher.
   pub fn write_executable(&self, relative: &str, script: &str) {
     let path = self.root().join(relative);
-    fs::create_dir_all(path.parent().expect("a file has a parent")).expect("the script's directory");
+    fs::create_dir_all(path.parent().expect("a file has a parent"))
+      .expect("the script's directory");
     charliebot_shell_harness::write_executable(&path, script);
   }
 
@@ -123,14 +125,30 @@ fn run_with_input(command: &mut Command, input: Option<&str>) -> Finished {
   command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
   let mut child = command.spawn().expect("the CLI process starts");
   if let Some(text) = input {
-    child.stdin.take().expect("stdin is piped").write_all(text.as_bytes()).expect("the stdin text is written");
+    child
+      .stdin
+      .take()
+      .expect("stdin is piped")
+      .write_all(text.as_bytes())
+      .expect("the stdin text is written");
   }
-  let status = wait_bounded(&mut child)
-    .unwrap_or_else(|| panic!("the CLI process ran past {} s and was killed", PROCESS_TIMEOUT.as_secs()));
+  let status = wait_bounded(&mut child).unwrap_or_else(|| {
+    panic!("the CLI process ran past {} s and was killed", PROCESS_TIMEOUT.as_secs())
+  });
   let mut stdout = String::new();
-  child.stdout.take().expect("stdout is piped").read_to_string(&mut stdout).expect("the CLI's stdout");
+  child
+    .stdout
+    .take()
+    .expect("stdout is piped")
+    .read_to_string(&mut stdout)
+    .expect("the CLI's stdout");
   let mut stderr = String::new();
-  child.stderr.take().expect("stderr is piped").read_to_string(&mut stderr).expect("the CLI's stderr");
+  child
+    .stderr
+    .take()
+    .expect("stderr is piped")
+    .read_to_string(&mut stderr)
+    .expect("the CLI's stderr");
   let code = status.code().expect("the CLI exited from a signal");
   Finished { code, stdout, stderr }
 }

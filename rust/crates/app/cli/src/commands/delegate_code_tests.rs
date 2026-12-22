@@ -5,8 +5,11 @@ use super::lint_task_spec_code;
 
 #[test]
 fn a_backslash_inside_an_inline_span_is_literal() {
-  for content in ["Use `\\` for continuation and `x`.", "`C:\\` and `<<\\EOF` keep their backslashes."] {
-    lint_task_spec_code(content).expect("a backslash inside a span does not escape the closing backtick");
+  for content in
+    ["Use `\\` for continuation and `x`.", "`C:\\` and `<<\\EOF` keep their backslashes."]
+  {
+    lint_task_spec_code(content)
+      .expect("a backslash inside a span does not escape the closing backtick");
   }
 }
 
@@ -18,7 +21,8 @@ fn an_escaped_backtick_outside_a_span_opens_none() {
 
 #[test]
 fn an_indented_line_does_not_hide_a_closing_backtick() {
-  lint_task_spec_code("Open `one\n    two` end.").expect("an indented continuation still closes the open span");
+  lint_task_spec_code("Open `one\n    two` end.")
+    .expect("an indented continuation still closes the open span");
 }
 
 #[test]

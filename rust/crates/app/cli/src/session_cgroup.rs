@@ -29,7 +29,8 @@ pub fn procs_from_env() -> io::Result<PathBuf> {
 
 /// The C string of the `cgroup.procs` path, built before the fork so the pre-exec step allocates nothing.
 pub fn procs_cstring(procs: &Path) -> io::Result<CString> {
-  CString::new(procs.as_os_str().as_bytes()).map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
+  CString::new(procs.as_os_str().as_bytes())
+    .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
 }
 
 /// Child side, between fork and exec: move the calling process into the cgroup whose `cgroup.procs` is `procs`.
@@ -37,7 +38,8 @@ pub fn procs_cstring(procs: &Path) -> io::Result<CString> {
 /// Only syscalls run here, with no allocation, because the forked child of a multithreaded parent may use only
 /// async-signal-safe calls.
 pub fn move_self_before_exec(procs: &CStr) -> io::Result<()> {
-  let fd = open(procs, OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
+  let fd =
+    open(procs, OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
   let mut digits = [0u8; 12];
   let mut start = digits.len();
   let mut value = getpid().as_raw().unsigned_abs();

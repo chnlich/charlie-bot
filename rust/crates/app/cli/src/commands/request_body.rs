@@ -6,7 +6,11 @@ use serde::Serialize;
 use serde::ser::SerializeMap;
 
 /// Writes `key` with the field's value, or nothing when the field is `None`.
-pub fn entry_if_some<M: SerializeMap, T: Serialize>(map: &mut M, key: &str, value: &Option<T>) -> Result<(), M::Error> {
+pub fn entry_if_some<M: SerializeMap, T: Serialize>(
+  map: &mut M,
+  key: &str,
+  value: &Option<T>,
+) -> Result<(), M::Error> {
   match value {
     Some(value) => map.serialize_entry(key, value),
     None => Ok(()),

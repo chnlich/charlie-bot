@@ -112,8 +112,12 @@ mod tests {
 
   #[test]
   fn each_rename_is_the_key_the_server_constant_names() {
-    let send = to_value(SendRequest { target_session_id: "s", content: "c", no_wake: true }).unwrap();
-    assert_eq!(keys(&send), [task_routes::SESSION_MESSAGE_TARGET_SESSION_ID_FIELD, "content", event_types::NO_WAKE]);
+    let send =
+      to_value(SendRequest { target_session_id: "s", content: "c", no_wake: true }).unwrap();
+    assert_eq!(
+      keys(&send),
+      [task_routes::SESSION_MESSAGE_TARGET_SESSION_ID_FIELD, "content", event_types::NO_WAKE]
+    );
     let reparent = to_value(ReparentRequest { parent: "p" }).unwrap();
     assert_eq!(keys(&reparent), [charliebot_store::metadata::TASK_PARENT_ID_FIELD]);
     let retry = to_value(RetryRequest { request_id: "r".to_string(), run_id: "run" }).unwrap();
@@ -121,7 +125,8 @@ mod tests {
     let approver = to_value(SetApproverRequest { approver: "user" }).unwrap();
     assert_eq!(keys(&approver), [charliebot_store::metadata::APPROVER_FIELD]);
     let acknowledge =
-      to_value(AcknowledgeRequest { request_id: "r".to_string(), input_ids: vec![], note: "" }).unwrap();
+      to_value(AcknowledgeRequest { request_id: "r".to_string(), input_ids: vec![], note: "" })
+        .unwrap();
     assert_eq!(keys(&acknowledge), [event_types::REQUEST_ID, event_types::INPUT_IDS, "note"]);
   }
 }

@@ -29,7 +29,10 @@ use clap::Parser;
 const OPEN_STATE: &str = "open";
 
 #[derive(Parser)]
-#[command(name = "closed-task-roots", about = "List the local roots whose task sessions are all closed")]
+#[command(
+  name = "closed-task-roots",
+  about = "List the local roots whose task sessions are all closed"
+)]
 struct ClosedTaskRootsCli {}
 
 /// Parse the arguments and print the closed roots. Parser errors print and exit on their own: help exits 0, a usage
@@ -41,12 +44,15 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if !sessions_dir_exists(&sessions)? {
     return Ok(());
   }
-  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry =
+    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let config = registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let registry = Arc::new(registry);
   let store = Store::new(config, registry.metadata_slots(), registry.store_hooks())
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  for root in closed_roots(&store, &sessions).map_err(|error| CliExit::error(format!("{error:#}")))? {
+  for root in
+    closed_roots(&store, &sessions).map_err(|error| CliExit::error(format!("{error:#}")))?
+  {
     println!("{root}");
   }
   Ok(())
@@ -75,8 +81,11 @@ fn closed_roots(store: &Store, sessions: &Path) -> anyhow::Result<Vec<String>> {
     if !session_is_listed(store, &session_id) {
       continue;
     }
-    let roots: Vec<String> =
-      store.list_run_records_sync(&session_id)?.into_iter().filter_map(|run| run.worktree_path).collect();
+    let roots: Vec<String> = store
+      .list_run_records_sync(&session_id)?
+      .into_iter()
+      .filter_map(|run| run.worktree_path)
+      .collect();
     if roots.is_empty() {
       continue;
     }
@@ -97,7 +106,9 @@ fn session_is_listed(store: &Store, session_id: &str) -> bool {
   match store.get_session_cached_or_read_sync(session_id) {
     Ok(metadata) => metadata.is_some(),
     Err(error) => {
-      eprintln!("charliebot closed-task-roots: session {session_id} drops out of the listing: {error}");
+      eprintln!(
+        "charliebot closed-task-roots: session {session_id} drops out of the listing: {error}"
+      );
       false
     }
   }
@@ -106,13 +117,17 @@ fn session_is_listed(store: &Store, session_id: &str) -> bool {
 /// The root as the runner records it: its canonical spelling, or the recorded spelling when it no longer exists. The
 /// runner's gone rule covers a tree whose root no longer exists.
 fn root_key(root: &str) -> String {
-  fs::canonicalize(root).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| root.to_string())
+  fs::canonicalize(root)
+    .map(|path| path.to_string_lossy().into_owned())
+    .unwrap_or_else(|_| root.to_string())
 }
 
 /// A newline in a root stops the verb, because the runner reads one root per line.
 fn refuse_newlines(roots: &[String]) -> anyhow::Result<()> {
   match roots.iter().find(|root| root.contains('\n')) {
-    Some(root) => anyhow::bail!("a run's worktree path has a newline and cannot be listed: {root:?}"),
+    Some(root) => {
+      anyhow::bail!("a run's worktree path has a newline and cannot be listed: {root:?}")
+    }
     None => Ok(()),
   }
 }
@@ -171,7 +186,8 @@ mod tests {
 
   #[test]
   fn a_newline_in_a_root_stops_the_listing() {
-    let error = refuse_newlines(&["/roots/one\n/roots/two".to_string()]).expect_err("a newline is refused");
+    let error =
+      refuse_newlines(&["/roots/one\n/roots/two".to_string()]).expect_err("a newline is refused");
 
     assert!(error.to_string().contains("newline"), "{error}");
   }
@@ -182,7 +198,8 @@ mod tests {
     let run_dir = layout::runs_dir(&session_dir).join(format!("run-{id}"));
     fs::create_dir_all(&run_dir).expect("the run directory");
     let metadata = json!({"id": id, "name": id, "profile": "worker", "schema_version": 2});
-    fs::write(layout::metadata_path(&session_dir), metadata.to_string()).expect("the session metadata");
+    fs::write(layout::metadata_path(&session_dir), metadata.to_string())
+      .expect("the session metadata");
     let run = json!({"id": format!("run-{id}"), "session_id": id, "worktree_path": root});
     fs::write(run_dir.join(RUN_METADATA_NAME), run.to_string()).expect("the run metadata");
     let events = match outcome {
@@ -208,7 +225,8 @@ mod tests {
   #[test]
   fn the_store_lists_a_root_only_when_every_session_that_ran_in_it_closed() {
     let home = tempfile::tempdir().expect("a temp home");
-    fs::write(home.path().join("config.yaml"), "server:\n  enable_local_work_guard: false\n").expect("the config");
+    fs::write(home.path().join("config.yaml"), "server:\n  enable_local_work_guard: false\n")
+      .expect("the config");
     let sessions = [
       ("00000000-0000-4000-8000-000000000001", "/roots/finished", Some("completed")),
       ("00000000-0000-4000-8000-000000000002", "/roots/archived", Some("archived")),
@@ -226,7 +244,8 @@ mod tests {
     fs::write(layout::metadata_path(&broken_dir), "{").expect("the broken metadata");
     let store = open_store(home.path());
 
-    let roots = closed_roots(&store, &config::sessions_dir_in(home.path())).expect("the closed roots");
+    let roots =
+      closed_roots(&store, &config::sessions_dir_in(home.path())).expect("the closed roots");
 
     assert_eq!(roots, ["/roots/archived", "/roots/finished"]);
   }
@@ -236,17 +255,25 @@ mod tests {
   #[test]
   fn an_unlisted_session_with_unreadable_run_metadata_does_not_stop_the_listing() {
     let home = tempfile::tempdir().expect("a temp home");
-    fs::write(home.path().join("config.yaml"), "server:\n  enable_local_work_guard: false\n").expect("the config");
-    write_session(home.path(), "00000000-0000-4000-8000-000000000001", "/roots/finished", Some("completed"));
+    fs::write(home.path().join("config.yaml"), "server:\n  enable_local_work_guard: false\n")
+      .expect("the config");
+    write_session(
+      home.path(),
+      "00000000-0000-4000-8000-000000000001",
+      "/roots/finished",
+      Some("completed"),
+    );
     let unlisted = "00000000-0000-4000-8000-000000000002";
     write_session(home.path(), unlisted, "/roots/unlisted", None);
     let unlisted_dir = config::sessions_dir_in(home.path()).join(unlisted);
     fs::write(layout::metadata_path(&unlisted_dir), "{").expect("the broken metadata");
-    let run_path = layout::runs_dir(&unlisted_dir).join(format!("run-{unlisted}")).join(RUN_METADATA_NAME);
+    let run_path =
+      layout::runs_dir(&unlisted_dir).join(format!("run-{unlisted}")).join(RUN_METADATA_NAME);
     fs::write(run_path, "{").expect("the broken run metadata");
     let store = open_store(home.path());
 
-    let roots = closed_roots(&store, &config::sessions_dir_in(home.path())).expect("the closed roots");
+    let roots =
+      closed_roots(&store, &config::sessions_dir_in(home.path())).expect("the closed roots");
 
     assert_eq!(roots, ["/roots/finished"]);
   }

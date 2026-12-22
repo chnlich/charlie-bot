@@ -37,7 +37,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 /// message on stderr.
 fn run(dry_run: bool) -> Result<(), String> {
   let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
-  let repo = RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
+  let repo =
+    RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let home_dir = home::charliebot_home_dir().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(&home_dir).map_err(|error| error.to_string())?;
 
@@ -46,7 +47,11 @@ fn run(dry_run: bool) -> Result<(), String> {
   // The provisioning seeds config.yaml on a fresh home; the steps read the config the layout now holds,
   // reloaded after provisioning so the cron listing sees the written file. A dry run
   // writes nothing, so its config is the one it loaded.
-  let cfg = if dry_run { cfg } else { registry.load_config(&home_dir).map_err(|error| error.to_string())? };
+  let cfg = if dry_run {
+    cfg
+  } else {
+    registry.load_config(&home_dir).map_err(|error| error.to_string())?
+  };
   charliebot_core::instance_zone::install(&cfg.timezone);
   charliebot_cron::seed::setup_step(&cfg, &repo, dry_run)?;
   charliebot_backends::drivers::claude_code::setup_check::setup_step()?;
@@ -65,7 +70,11 @@ fn provision_home(cfg: &CharlieBotConfig, repo: &Path, dry_run: bool) -> Result<
     ("dir", home::display_dir(charliebot_core::config::SESSIONS_DIR_NAME), cfg.sessions_dir()),
     ("dir", home::display_dir(charliebot_core::config::CONFIG_D_DIR_NAME), cfg.config_d_dir()),
     ("file", home::display_path(charliebot_core::config::CONFIG_FILENAME), cfg.config_file()),
-    ("file", home::display_path(charliebot_core::config::CREDENTIALS_FILENAME), cfg.credentials_file()),
+    (
+      "file",
+      home::display_path(charliebot_core::config::CREDENTIALS_FILENAME),
+      cfg.credentials_file(),
+    ),
   ];
   let existed_before: Vec<bool> = home_items.iter().map(|(_, _, path)| path.exists()).collect();
   if !dry_run {

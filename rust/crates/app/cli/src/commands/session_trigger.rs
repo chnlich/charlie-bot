@@ -60,8 +60,12 @@ impl WatchSpec {
   fn to_json(&self) -> Value {
     match self {
       WatchSpec::LocalPid { pid } => json!({ "kind": LOCAL_PID_KIND, "pid": pid }),
-      WatchSpec::RemotePid { host, pid } => json!({ "kind": REMOTE_PID_KIND, "host": host, "pid": pid }),
-      WatchSpec::SlurmJob { host: None, job_id } => json!({ "kind": SLURM_JOB_KIND, (triggers::JOB_ID_FIELD): job_id }),
+      WatchSpec::RemotePid { host, pid } => {
+        json!({ "kind": REMOTE_PID_KIND, "host": host, "pid": pid })
+      }
+      WatchSpec::SlurmJob { host: None, job_id } => {
+        json!({ "kind": SLURM_JOB_KIND, (triggers::JOB_ID_FIELD): job_id })
+      }
       WatchSpec::SlurmJob { host: Some(host), job_id } => {
         json!({ "kind": SLURM_JOB_KIND, "host": host, (triggers::JOB_ID_FIELD): job_id })
       }
@@ -78,8 +82,12 @@ impl WatchSpec {
     }
     let (kind, pid, job_id, host) = match self {
       WatchSpec::LocalPid { pid } => (LOCAL_PID_KIND, Some(*pid), None, None),
-      WatchSpec::RemotePid { host, pid } => (REMOTE_PID_KIND, Some(*pid), None, Some(host.as_str())),
-      WatchSpec::SlurmJob { host, job_id } => (SLURM_JOB_KIND, None, Some(*job_id), host.as_deref()),
+      WatchSpec::RemotePid { host, pid } => {
+        (REMOTE_PID_KIND, Some(*pid), None, Some(host.as_str()))
+      }
+      WatchSpec::SlurmJob { host, job_id } => {
+        (SLURM_JOB_KIND, None, Some(*job_id), host.as_deref())
+      }
       WatchSpec::Login { .. } => unreachable!("a login target matched above"),
     };
     if stored.get("kind").and_then(Value::as_str) != Some(kind) {
@@ -88,7 +96,9 @@ impl WatchSpec {
     if pid.is_some_and(|pid| stored.get("pid").and_then(Value::as_i64) != Some(pid)) {
       return false;
     }
-    if job_id.is_some_and(|job_id| stored.get(triggers::JOB_ID_FIELD).and_then(Value::as_i64) != Some(job_id)) {
+    if job_id.is_some_and(|job_id| {
+      stored.get(triggers::JOB_ID_FIELD).and_then(Value::as_i64) != Some(job_id)
+    }) {
       return false;
     }
     match host {
@@ -133,13 +143,17 @@ impl TriggerKey {
       if stored.get("message").and_then(Value::as_str) != Some(self.message.as_str()) {
         continue;
       }
-      let stored_targets =
-        stored.get(triggers::WATCH_TARGETS_FIELD).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+      let stored_targets = stored
+        .get(triggers::WATCH_TARGETS_FIELD)
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
       if stored_targets.len() != self.watch_targets.len() {
         continue;
       }
-      let all_matched =
-        self.watch_targets.iter().all(|requested| stored_targets.iter().any(|target| requested.matches_stored(target)));
+      let all_matched = self
+        .watch_targets
+        .iter()
+        .all(|requested| stored_targets.iter().any(|target| requested.matches_stored(target)));
       if all_matched {
         candidates.push(stored);
       }
@@ -150,7 +164,9 @@ impl TriggerKey {
       .filter_map(|stored| Some((stored.get("created_at")?.as_str()?, stored)))
       .max_by_key(|(created_at, _)| *created_at)
       .map(|(_, stored)| stored)?;
-    Some(json!({ (triggers::TRIGGER_ID_FIELD): newest.get("id")?, (FIRE_AT_FIELD): newest.get(FIRE_AT_FIELD)? }))
+    Some(
+      json!({ (triggers::TRIGGER_ID_FIELD): newest.get("id")?, (FIRE_AT_FIELD): newest.get(FIRE_AT_FIELD)? }),
+    )
   }
 }
 
@@ -278,9 +294,15 @@ to a file and exits; the trigger wakes the session, and the woken run reads the 
 
 /// The `cancel` subcommand: one trigger id.
 fn cancel_command() -> Command {
-  Command::new("cancel").about("Cancel one of this session's pending triggers by id").long_about(CANCEL_LONG_ABOUT).arg(
-    Arg::new("trigger-id").value_name("TRIGGER_ID").required(true).help("The trigger_id that registration printed"),
-  )
+  Command::new("cancel")
+    .about("Cancel one of this session's pending triggers by id")
+    .long_about(CANCEL_LONG_ABOUT)
+    .arg(
+      Arg::new("trigger-id")
+        .value_name("TRIGGER_ID")
+        .required(true)
+        .help("The trigger_id that registration printed"),
+    )
 }
 
 /// The `cancel` help. The cancel is the server's: it stops the wake, and it ends the `--cmd` command of the trigger.
@@ -308,10 +330,14 @@ pub fn run(matches: &ArgMatches) -> Result<(), CliExit> {
     ));
   }
   if args.host.is_some() && args.cmd.is_none() {
-    return Err(CliExit::usage("--host requires --cmd: it names the host the started command runs on"));
+    return Err(CliExit::usage(
+      "--host requires --cmd: it names the host the started command runs on",
+    ));
   }
   if args.cwd.is_some() && args.cmd.is_none() {
-    return Err(CliExit::usage("--cwd requires --cmd: it names the started command's working directory"));
+    return Err(CliExit::usage(
+      "--cwd requires --cmd: it names the started command's working directory",
+    ));
   }
   // The parser admits the watch limit. A pure delay has the shorter one, which only the whole flag set can tell.
   let watched = args.cmd.is_some() || args.watch.is_some();
@@ -341,7 +367,8 @@ fn register_watch(sessions_dir: &Path, session_id: &str, args: &Args) -> Result<
     message: &args.message,
     watch_targets: args.watch.as_ref().map(|watch| watch.iter().map(WatchSpec::to_json).collect()),
   };
-  let key = TriggerKey { session_id: session_id.to_string(), message: args.message.clone(), watch_targets };
+  let key =
+    TriggerKey { session_id: session_id.to_string(), message: args.message.clone(), watch_targets };
   let result = post_registration(&request, &key, sessions_dir)?;
   json_out::print_result(&result);
   Ok(())
@@ -350,7 +377,12 @@ fn register_watch(sessions_dir: &Path, session_id: &str, args: &Args) -> Result<
 /// Start `--cmd` held at its gate and register its wake on the held wrapper's PID. The server accepts the registration
 /// before the command runs. A refused or unverified registration aborts the held wrapper before any release. A release
 /// that fails aborts it too, which leaves no command running.
-fn start_and_register(sessions_dir: &Path, session_id: &str, args: &Args, cmd: &str) -> Result<(), CliExit> {
+fn start_and_register(
+  sessions_dir: &Path,
+  session_id: &str,
+  args: &Args,
+  cmd: &str,
+) -> Result<(), CliExit> {
   let started_at = OffsetDateTime::now_utc();
   let started_text = timefmt::isoformat(started_at).replace("+00:00", "Z");
   let launch_id = launcher::mint_launch_id(started_at);
@@ -364,13 +396,19 @@ fn start_and_register(sessions_dir: &Path, session_id: &str, args: &Args, cmd: &
       let launch_dir = launch_dir(sessions_dir, session_id, &launch_id);
       // Resolved before the start: a session without its cgroup path starts nothing.
       let procs = session_cgroup::procs_from_env().map_err(io_failure)?;
-      let held =
-        launcher::launch_local(cmd, Path::new(&cwd), &launch_dir.join("log"), &launch_dir.join("exit"), &procs)
-          .map_err(launch_failure)?;
+      let held = launcher::launch_local(
+        cmd,
+        Path::new(&cwd),
+        &launch_dir.join("log"),
+        &launch_dir.join("exit"),
+        &procs,
+      )
+      .map_err(launch_failure)?;
       (held, cwd)
     }
     Some(host) => {
-      let held = launcher::launch_remote(host, cmd, args.cwd.as_deref(), &launch_id).map_err(launch_failure)?;
+      let held = launcher::launch_remote(host, cmd, args.cwd.as_deref(), &launch_id)
+        .map_err(launch_failure)?;
       // The record's "~" names the ssh login directory: without --cwd no local path describes it.
       (held, args.cwd.clone().filter(|dir| !dir.is_empty()).unwrap_or_else(|| "~".to_string()))
     }
@@ -402,7 +440,8 @@ fn start_and_register(sessions_dir: &Path, session_id: &str, args: &Args, cmd: &
   let Value::Object(record) = record else { unreachable!("the record literal is an object") };
   let dir = launch_dir(sessions_dir, session_id, &launch_id);
   fs::create_dir_all(&dir).map_err(io_failure)?;
-  let record_text = text_repr::json_dumps(&Value::Object(record.clone()), &text_repr::COMPACT_ASCII_JSON);
+  let record_text =
+    text_repr::json_dumps(&Value::Object(record.clone()), &text_repr::COMPACT_ASCII_JSON);
   fs::write(launch_record_path(&dir), format!("{record_text}\n")).map_err(io_failure)?;
 
   // The output object: trigger_id and fire_at first, then the record's fields (its trigger_id keeps the first slot).
@@ -420,12 +459,16 @@ fn start_and_register(sessions_dir: &Path, session_id: &str, args: &Args, cmd: &
 fn cancel_trigger(matches: &ArgMatches) -> Result<(), CliExit> {
   base_url::refuse_in_round()?;
   let session_id = resolve::resolve_from_env(None)?;
-  let trigger_id = matches.get_one::<String>("trigger-id").expect("clap requires the trigger id").clone();
+  let trigger_id =
+    matches.get_one::<String>("trigger-id").expect("clap requires the trigger id").clone();
   let sessions_dir = config::sessions_dir_in(&charliebot_home_or_exit()?);
-  let endpoint = route::fill(triggers::CANCEL_TRIGGER_PATH, &[session_id.as_str(), trigger_id.as_str()]);
+  let endpoint =
+    route::fill(triggers::CANCEL_TRIGGER_PATH, &[session_id.as_str(), trigger_id.as_str()]);
   let record = trigger_files::trigger_path(&sessions_dir.join(&session_id), &trigger_id);
   client::post(&endpoint, json!({}), Some(Box::new(move || Ok(cancelled_on_disk(&record)))), &[])?;
-  json_out::print_result(&json!({ (triggers::TRIGGER_ID_FIELD): trigger_id, "status": "cancelled" }));
+  json_out::print_result(
+    &json!({ (triggers::TRIGGER_ID_FIELD): trigger_id, "status": "cancelled" }),
+  );
   Ok(())
 }
 
@@ -443,7 +486,11 @@ fn cancelled_on_disk(record: &Path) -> Option<Value> {
 }
 
 /// The registration POST under the client contract: a 422 exits 2, and a sent-but-lost call reads back.
-fn post_registration(payload: &TriggerRequest<'_>, key: &TriggerKey, sessions_dir: &Path) -> Result<Value, CliExit> {
+fn post_registration(
+  payload: &TriggerRequest<'_>,
+  key: &TriggerKey,
+  sessions_dir: &Path,
+) -> Result<Value, CliExit> {
   let readback_key = key.clone();
   let readback_dir = sessions_dir.to_path_buf();
   client::post_typed(
@@ -477,7 +524,9 @@ fn register_held(
   let result = post_registration(&request, &key, sessions_dir)
     .map_err(|failure| CliExit::contract(failure.body, EXIT_VERIFY_REJECTED))?;
   if key.readback(sessions_dir).is_none() {
-    return Err(CliExit::usage("registration rejected: no pending trigger watching the started pid on readback"));
+    return Err(CliExit::usage(
+      "registration rejected: no pending trigger watching the started pid on readback",
+    ));
   }
   let trigger_id = response_field(&result, triggers::TRIGGER_ID_FIELD)?.clone();
   let fire_at = response_field(&result, FIRE_AT_FIELD)?.clone();
@@ -547,8 +596,9 @@ fn response_field<'a>(response: &'a Value, key: &str) -> Result<&'a Value, CliEx
 /// Refuses a wait past the watch limit here, before `--cmd` starts anything the registration would have to kill.
 /// `run` refuses a pure delay past its shorter limit.
 fn parse_max_wait(text: &str) -> Result<i64, String> {
-  let seconds = int_text::int_value(text)
-    .ok_or_else(|| format!("argument --max-wait: invalid int value: {}", text_repr::str_repr(text)))?;
+  let seconds = int_text::int_value(text).ok_or_else(|| {
+    format!("argument --max-wait: invalid int value: {}", text_repr::str_repr(text))
+  })?;
   if seconds > triggers::MAX_WATCH_WAIT_SECONDS {
     return Err(format!(
       "argument --max-wait: {seconds} exceeds the {} second limit",
@@ -577,11 +627,17 @@ fn parse_watch_target(raw: &str) -> Result<WatchSpec, String> {
     return Ok(WatchSpec::LocalPid { pid: positive_int(raw, raw, "pid")? });
   };
   if scheme == "slurm" {
-    return Ok(WatchSpec::SlurmJob { host: None, job_id: positive_int(rest, raw, "slurm job id")? });
+    return Ok(WatchSpec::SlurmJob {
+      host: None,
+      job_id: positive_int(rest, raw, "slurm job id")?,
+    });
   }
   if scheme == "login" {
     if rest.is_empty() {
-      return Err(format!("--watch login name must be non-empty (got {})", text_repr::str_repr(raw)));
+      return Err(format!(
+        "--watch login name must be non-empty (got {})",
+        text_repr::str_repr(raw)
+      ));
     }
     return Ok(WatchSpec::Login { name: rest.to_string() });
   }
@@ -616,7 +672,10 @@ mod tests {
       parse_watch_target("neptune:12345"),
       Ok(WatchSpec::RemotePid { host: "neptune".to_string(), pid: 12345 })
     );
-    assert_eq!(parse_watch_target("slurm:98765"), Ok(WatchSpec::SlurmJob { host: None, job_id: 98765 }));
+    assert_eq!(
+      parse_watch_target("slurm:98765"),
+      Ok(WatchSpec::SlurmJob { host: None, job_id: 98765 })
+    );
     assert_eq!(
       parse_watch_target("neptune:slurm:98765"),
       Ok(WatchSpec::SlurmJob { host: Some("neptune".to_string()), job_id: 98765 })
@@ -645,12 +704,23 @@ mod tests {
 
   #[test]
   fn cancel_takes_one_trigger_id_and_refuses_registration_flags() {
-    let matches = command().try_get_matches_from(["trigger", "cancel", "tr-1"]).expect("cancel parses");
+    let matches =
+      command().try_get_matches_from(["trigger", "cancel", "tr-1"]).expect("cancel parses");
     let (name, cancel) = matches.subcommand().expect("cancel is the subcommand");
     assert_eq!(name, "cancel");
     assert_eq!(cancel.get_one::<String>("trigger-id").map(String::as_str), Some("tr-1"));
     assert!(
-      command().try_get_matches_from(["trigger", "--max-wait", "60", "--message", "wake", "cancel", "tr-1"]).is_err(),
+      command()
+        .try_get_matches_from([
+          "trigger",
+          "--max-wait",
+          "60",
+          "--message",
+          "wake",
+          "cancel",
+          "tr-1"
+        ])
+        .is_err(),
       "a cancel next to registration flags is refused, not silently ignored"
     );
     assert!(

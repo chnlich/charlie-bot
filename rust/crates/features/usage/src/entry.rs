@@ -12,10 +12,10 @@ use serde_json::{Map, Value};
 
 use crate::capture::capture_into_default_ledger;
 use crate::poller::ExtUsagePoller;
-use crate::{api, backend_ids, cool_storage, gemini_daily_alert, initial_strip, page};
+use crate::{api, backend_ids, gemini_daily_alert, initial_strip, page};
 
 /// `register`: the `/api` router of `ext_usage`, the page router, the live `ext_usage_initial` template global, the
-/// `ext_usage` service in phase Ready, the home card, the `usage_ledger`, `cool_storage` and `gemini_daily_alert`
+/// `ext_usage` service in phase Ready, the home card, the `usage_ledger` and `gemini_daily_alert`
 /// scheduled handlers, then the `backend_ids` startup check.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
@@ -28,7 +28,6 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     description: "Tokens per model across every agent log on this host.",
   })?;
   registry.scheduled_handler("usage_ledger", run_usage_ledger)?;
-  registry.scheduled_handler("cool_storage", cool_storage::run_handler)?;
   registry.scheduled_handler("gemini_daily_alert", gemini_daily_alert::run_gemini_daily_alert)?;
   registry.startup_check("backend_ids", backend_ids::check_backend_ids)
 }

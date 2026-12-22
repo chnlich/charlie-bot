@@ -21,13 +21,7 @@ struct FixtureSource {
 
 impl UsageSourceImpl for FixtureSource {
   fn ops(&self) -> UsageOps {
-    UsageOps {
-      logs: true,
-      read: true,
-      live_cli_sessions: self.codex_rule,
-      quota_accounts: false,
-      sweep: false,
-    }
+    UsageOps { logs: true, read: true, live_cli_sessions: self.codex_rule, quota_accounts: false }
   }
 
   fn logs(&self, _config: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {

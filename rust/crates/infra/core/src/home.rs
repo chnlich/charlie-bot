@@ -213,7 +213,7 @@ fn explicit_home(raw: &str) -> Result<Option<PathBuf>, HomeError> {
   resolve_home(raw).map(Some)
 }
 
-/// The opencode 2.0 database, `<store>/data/opencode/opencode.db`: read by the usage source, vacuumed by its sweep.
+/// The opencode 2.0 database, `<store>/data/opencode/opencode.db`: read by the usage source.
 pub fn opencode_db() -> Result<PathBuf, HomeError> {
   Ok(opencode_db_in(&charliebot_home_dir()?))
 }

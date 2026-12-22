@@ -127,9 +127,16 @@ fn the_token_usage_page_answers_a_version_19_serve_home_and_the_check_reads_it_b
     .file_name()
     .into_string()
     .expect("a session id is UTF-8");
-  for name in ["memory-curator", "storage-cool"] {
+  let defaults = [
+    ("memory-curator", "handler: disk_sweep"),
+    ("usage-ledger", "handler: usage_ledger"),
+    ("run_log_compaction", "handler: run_log_compaction"),
+    ("taste-extract", "prompt_file: prompts/cron/taste_extract/prompt.md"),
+    ("disk-cleanup", "handler: disk_sweep"),
+  ];
+  for (name, source) in defaults {
     let body = format!(
-      "cron: \"27 6 * * *\"\ntimezone: local\nhandler: cool_storage\nenabled: false\nsession_id: {bound}\n"
+      "cron: \"0 0 * * *\"\ntimezone: local\n{source}\nenabled: false\nsession_id: {bound}\n"
     );
     fs::write(cron.join(format!("{name}.yaml")), body).expect("the default task file is written");
   }

@@ -2859,14 +2859,11 @@ fn test_trial_serve_view_seed_binds_the_seeded_defaults_to_its_first_session() {
     "a view seed's manifest lists no cron fixture: {manifest}"
   );
   let bound = manifest["sessions"][0]["id"].as_str().expect("the seed's first session");
-  for task in ["memory-curator", "storage-cool"] {
-    let text =
-      fs::read_to_string(copied.join(format!("{task}.yaml"))).expect("a default task file");
-    assert!(
-      text.lines().any(|line| line == format!("session_id: {bound}")),
-      "{task} binds the seed session: {text}"
-    );
-  }
+  let text = fs::read_to_string(copied.join("memory-curator.yaml")).expect("a default task file");
+  assert!(
+    text.lines().any(|line| line == format!("session_id: {bound}")),
+    "memory-curator binds the seed session: {text}"
+  );
 }
 
 /// The command that reads the chat page's status. `/?session=` is the chat shell: it renders without redirecting to a
@@ -3580,7 +3577,7 @@ fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_start
     assert_eq!(flags, ["enabled: false"], "{}:\n{text}", path.display());
     names.push(path.file_stem().expect("a task name").to_string_lossy().into_owned());
   }
-  for task in ["memory-curator", "storage-cool", "mock-yearly-review"] {
+  for task in ["memory-curator", "mock-yearly-review"] {
     assert!(
       names.iter().any(|name| name == task),
       "{task} is a cron task of the trial home: {names:?}"
@@ -3591,14 +3588,11 @@ fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_start
     serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
       .expect("the manifest JSON");
   let bound = manifest["cron_tasks"][0]["session_id"].as_str().expect("a bound session");
-  for task in ["memory-curator", "storage-cool"] {
-    let text =
-      fs::read_to_string(copied.join(format!("{task}.yaml"))).expect("a default task file");
-    assert!(
-      text.lines().any(|line| line == format!("session_id: {bound}")),
-      "{task} binds the seed session: {text}"
-    );
-  }
+  let text = fs::read_to_string(copied.join("memory-curator.yaml")).expect("a default task file");
+  assert!(
+    text.lines().any(|line| line == format!("session_id: {bound}")),
+    "memory-curator binds the seed session: {text}"
+  );
   // The server logs each default it seeds at its start. None was seeded, so the trial's files predated the start.
   // The evidence directory holds the trial's own directory and, for a seed with a usage ledger, the week shift file.
   let trial_evidence = fs::read_dir(world.sandbox.dir("evidence"))

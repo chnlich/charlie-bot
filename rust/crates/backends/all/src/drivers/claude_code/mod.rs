@@ -40,7 +40,6 @@ pub mod turn_contribution;
 pub mod usage_logs;
 mod usage_outage;
 pub mod usage_quota;
-pub mod usage_sweep;
 
 #[path = "claude_code.rs"]
 mod backend;
@@ -78,13 +77,7 @@ mod tests {
     assert!(!source.run_logs_only);
     assert_eq!(
       source.implementation.as_ref().unwrap().ops(),
-      UsageOps {
-        logs: true,
-        read: true,
-        live_cli_sessions: false,
-        quota_accounts: true,
-        sweep: true
-      }
+      UsageOps { logs: true, read: true, live_cli_sessions: false, quota_accounts: true }
     );
   }
 

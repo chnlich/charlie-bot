@@ -90,8 +90,7 @@ pub fn capture_local(
   capture_usage(ledger, &host_name()?, &config.sessions_dir(), config, registry)
 }
 
-/// The capture both scheduled handlers run: this host's sources into the default ledger. The cold-storage sweep runs it
-/// before any deletion, so a failure here stops the sweep.
+/// The capture the usage-ledger scheduled handler runs: this host's sources into the default ledger.
 pub(crate) fn capture_into_default_ledger(
   config: &CharlieBotConfig,
   registry: &RuntimeHooks,

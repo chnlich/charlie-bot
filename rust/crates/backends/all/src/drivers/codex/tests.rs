@@ -78,7 +78,7 @@ fn registration_matches_the_backend_and_usage_source() {
   assert!(!source.run_logs_only);
   assert_eq!(
     source.implementation.as_ref().unwrap().ops(),
-    UsageOps { logs: true, read: true, live_cli_sessions: true, quota_accounts: true, sweep: true }
+    UsageOps { logs: true, read: true, live_cli_sessions: true, quota_accounts: true }
   );
 }
 

@@ -1,25 +1,20 @@
 //! The Claude Code usage source checked against its recorded reference output: the transcript
-//! read, the usage-panel transform, and the cold-storage sweep. The Rust side runs on synthetic inputs under its own
+//! read and the usage-panel transform. The Rust side runs on synthetic inputs under its own
 //! temporary root, and its results must equal the recorded ones.
 
-use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
 
+use charliebot_backends::drivers::claude_code::ClaudeHost;
 use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
 use charliebot_backends::drivers::claude_code::token_renewal::CliRenewal;
 use charliebot_backends::drivers::claude_code::usage_logs::ClaudeLogs;
 use charliebot_backends::drivers::claude_code::usage_quota::{self, QuotaHttp, QuotaState};
-use charliebot_backends::drivers::claude_code::{ClaudeHost, usage_sweep};
 use charliebot_compat::http_client::{self, Settings};
-use charliebot_core::config::CharlieBotConfig;
-use charliebot_services::RuntimeHooks;
-use charliebot_services::usage::{SessionFacts, SourceSweep, SweepScope, UsageSourceImpl};
-use charliebot_store::metadata::UtcDateTime;
-use serde_json::{Map, Value, json};
+use charliebot_services::usage::UsageSourceImpl;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 #[path = "support/usage_record.rs"]
@@ -47,13 +42,6 @@ const NON_OBJECT_USAGE: &str =
 /// A line cut off before its newline: the scan skips it in both implementations.
 const TRAILING_FRAGMENT: &str =
   r#"{"uuid":"u10","message":{"id":"msg_h","model":"claude-fable-5-1","usage":{"output_tokens":2}"#;
-
-const SID_COLD: &str = "11111111-2222-4333-8444-555555555555";
-const SID_LIVE: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-const SID_NO_METADATA: &str = "99999999-8888-4777-8666-555555555555";
-const SID_ORPHAN: &str = "22222222-3333-4444-8555-666666666666";
-const SID_FRESH: &str = "33333333-4444-4555-8666-777777777777";
-const TID: &str = "f0e1d2c3-a4b5-4c6d-8e7f-0a1b2c3d4e5f";
 
 fn golden_reference(mode: &str, data: &Value) -> Value {
   let fixture: Value = serde_json::from_str(GOLDEN_FIXTURE).unwrap();
@@ -229,175 +217,4 @@ fn transform_matches_the_usage_panel_on_synthetic_responses() {
     );
   }
   eprintln!("claude usage transform matrix: {} responses", cases.len());
-}
-
-const SWEEP_NOW: &str = "2026-10-18T12:00:00Z";
-
-/// One synthetic tree, as the reference builds it: every transcript directory by name, with its sessions, worktrees
-/// and trashed worktrees. Each transcript carries `age_days` of idleness.
-fn sweep_spec() -> Value {
-  json!({
-    "now": SWEEP_NOW,
-    "orphan_idle_days": 14,
-    "sessions": [
-      {"id": SID_COLD, "cold": true},
-      {"id": SID_LIVE, "cold": false},
-    ],
-    "session_dirs": [SID_COLD, SID_LIVE, SID_NO_METADATA],
-    "worktrees": ["wt-live"],
-    "trashed": ["wt-trashed"],
-    "transcripts": [
-      {"name": "cold", "tree": "default", "cwd": format!("home/sessions/{SID_COLD}"), "age_days": 1},
-      {"name": "cold-thread", "tree": "config", "cwd": format!("home/sessions/{SID_COLD}/threads/{TID}"), "age_days": 1},
-      {"name": "live", "tree": "default", "cwd": format!("home/sessions/{SID_LIVE}"), "age_days": 30},
-      {"name": "orphan-idle", "tree": "config", "cwd": format!("home/sessions/{SID_ORPHAN}"), "age_days": 30},
-      {"name": "orphan-fresh", "tree": "default", "cwd": format!("home/sessions/{SID_FRESH}"), "age_days": 1},
-      {"name": "no-metadata", "tree": "default", "cwd": format!("home/sessions/{SID_NO_METADATA}"), "age_days": 30},
-      {"name": "worktree-live", "tree": "default", "cwd": "worktrees/wt-live", "age_days": 30},
-      {"name": "worktree-gone", "tree": "config", "cwd": "worktrees/wt-gone", "age_days": 30},
-      {"name": "worktree-gone-fresh", "tree": "config", "cwd": "worktrees/wt-fresh", "age_days": 1},
-      {"name": "trash", "tree": "default", "cwd": "worktrees/.trash/wt-trashed", "age_days": 30},
-      {"name": "user-cwd", "tree": "default", "cwd": "user/dev", "age_days": 30},
-      {"name": "user-cwd-sessions-suffix", "tree": "config", "cwd": "user/sessions-x", "age_days": 30},
-    ],
-  })
-}
-
-/// Builds the spec's tree under `root`: returns each transcript directory by entry name.
-fn build_sweep_tree(root: &Path, spec: &Value) -> BTreeMap<String, PathBuf> {
-  let now =
-    UtcDateTime::parse(spec["now"].as_str().unwrap()).unwrap().into_inner().unix_timestamp();
-  for sid in spec["session_dirs"].as_array().unwrap() {
-    fs::create_dir_all(root.join("home/sessions").join(sid.as_str().unwrap())).unwrap();
-  }
-  for name in spec["worktrees"].as_array().unwrap() {
-    fs::create_dir_all(root.join("worktrees").join(name.as_str().unwrap())).unwrap();
-  }
-  for name in spec["trashed"].as_array().unwrap() {
-    fs::create_dir_all(root.join("worktrees/.trash").join(name.as_str().unwrap())).unwrap();
-  }
-  let mut directories = BTreeMap::new();
-  for entry in spec["transcripts"].as_array().unwrap() {
-    let projects = match entry["tree"].as_str().unwrap() {
-      "default" => root.join(".claude/projects"),
-      "config" => root.join("claude-home/projects"),
-      other => panic!("unknown transcript tree {other:?}"),
-    };
-    let cwd = root.join(entry["cwd"].as_str().unwrap());
-    let directory = projects.join(usage_sweep::claude_project_dir_name(&cwd));
-    let stamp =
-      UNIX_EPOCH + Duration::from_secs((now - entry["age_days"].as_i64().unwrap() * 86400) as u64);
-    for (relative, body) in
-      [("transcript.jsonl", "claude-transcript"), ("subagents/agent.jsonl", "sub!")]
-    {
-      let path = directory.join(relative);
-      fs::create_dir_all(path.parent().unwrap()).unwrap();
-      fs::write(&path, body).unwrap();
-      fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
-    }
-    directories.insert(entry["name"].as_str().unwrap().to_string(), directory);
-  }
-  directories
-}
-
-fn tree_bytes(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-  let mut tree = BTreeMap::new();
-  let mut stack = vec![root.to_path_buf()];
-  while let Some(dir) = stack.pop() {
-    for entry in fs::read_dir(&dir).unwrap() {
-      let path = entry.unwrap().path();
-      if path.is_dir() {
-        stack.push(path);
-      } else {
-        tree.insert(path.strip_prefix(root).unwrap().to_path_buf(), fs::read(&path).unwrap());
-      }
-    }
-  }
-  tree
-}
-
-fn load_config(root: &Path) -> CharlieBotConfig {
-  let home = root.join("home");
-  fs::create_dir_all(&home).unwrap();
-  fs::write(
-    home.join("config.yaml"),
-    format!("paths:\n  worktree_dir: '{}'\n", root.join("worktrees").display()),
-  )
-  .unwrap();
-  let mut registry = RuntimeHooks::new();
-  registry
-    .install_package("backends.claude_code", |hooks| {
-      charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
-    })
-    .unwrap();
-  registry.load_config(&home).unwrap()
-}
-
-fn sweep_scope(cfg: &Arc<CharlieBotConfig>, spec: &Value, dry_run: bool) -> SweepScope {
-  let facts = spec["sessions"]
-    .as_array()
-    .unwrap()
-    .iter()
-    .map(|session| {
-      let id = session["id"].as_str().unwrap().to_string();
-      let facts = SessionFacts {
-        id: id.clone(),
-        cold: session["cold"].as_bool().unwrap(),
-        cc_session_id: None,
-      };
-      (id, facts)
-    })
-    .collect::<HashMap<_, _>>();
-  SweepScope {
-    cfg: Arc::clone(cfg),
-    now: UtcDateTime::parse(spec["now"].as_str().unwrap()).unwrap(),
-    dry_run,
-    session_id: None,
-    facts,
-    references: HashMap::new(),
-    orphan_idle_days: spec["orphan_idle_days"].as_i64().unwrap(),
-    vacuum: false,
-    force: false,
-  }
-}
-
-fn sweep_summary(sweep: &SourceSweep, directories: &BTreeMap<String, PathBuf>) -> Value {
-  json!({
-    "categories": sweep
-      .categories
-      .iter()
-      .map(|category| json!({"name": category.name, "unit": category.unit, "count": category.count, "bytes": category.bytes}))
-      .collect::<Vec<_>>(),
-    "exists": directories.iter().map(|(name, directory)| (name.clone(), json!(directory.is_dir()))).collect::<Map<_, _>>(),
-  })
-}
-
-#[test]
-fn sweep_matches_the_sweep_dry_and_real_on_the_same_spec() {
-  let spec = sweep_spec();
-  let rust_root = TempDir::new().unwrap();
-  let host = ClaudeHost {
-    home: rust_root.path().to_path_buf(),
-    claude_config_dir: rust_root.path().join("claude-home"),
-  };
-  let directories = build_sweep_tree(rust_root.path(), &spec);
-  let cfg = Arc::new(load_config(rust_root.path()));
-
-  let before = tree_bytes(rust_root.path());
-  let dry = usage_sweep::sweep(&host, &sweep_scope(&cfg, &spec, true)).unwrap();
-  let dry_summary = sweep_summary(&dry, &directories);
-  let dry_untouched = tree_bytes(rust_root.path()) == before;
-  let real = usage_sweep::sweep(&host, &sweep_scope(&cfg, &spec, false)).unwrap();
-  let rust = json!({"dry_untouched": dry_untouched, "dry": dry_summary, "real": sweep_summary(&real, &directories)});
-
-  let python_root = TempDir::new().unwrap();
-  let python = golden_reference("sweep", &json!({"root": python_root.path(), "spec": spec}));
-
-  assert_eq!(rust, python);
-  assert_eq!(rust["dry_untouched"], json!(true));
-  let deleted = rust["real"]["categories"][0]["count"].as_u64().unwrap();
-  eprintln!(
-    "claude usage sweep matrix: {} transcript directories, {deleted} deleted in the real run",
-    spec["transcripts"].as_array().unwrap().len()
-  );
 }

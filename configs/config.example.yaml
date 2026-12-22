@@ -4,8 +4,10 @@
 # setup.sh copies this file to $CHARLIEBOT_HOME/config.yaml when that file does not
 # exist, and the server startup path (init_charliebot_home) seeds it too if still
 # missing. Every uncommented field below sits at its schema default, except the
-# backend list. That list's schema default is empty, and an empty list fails
-# server startup (require_backends), so the example carries a working list.
+# backend list and the disk_sweep section. The backend list's schema default is
+# empty, and an empty list fails server startup (require_backends), so the example
+# carries a working list. The disk_sweep section turns on the run_files class, so
+# the default disk-cleanup task has a class to run on a fresh instance.
 # Edit per host, and never commit your filled-in config.yaml.
 #
 # Unknown keys fail startup — at the top level and inside every section.
@@ -336,8 +338,16 @@ telegram:
   chat_id:
 
 
-# disk_sweep:
-#   # A shell command that prints a JSON array of active records. The disk sweep keeps every candidate path that
-#   # any string value in a record names. A failing command or non-array output fails the whole sweep before it
-#   # removes anything.
-#   reference_command: "my-active-jobs ls --json"
+# Disk sweep: the classes the daily disk-cleanup task selects from. run_files
+# removes the run files of sessions closed more than its days ago (30 when
+# unset); every class that names roots stays off until the operator lists it.
+# protected names the paths no class may select, and run_deadline_seconds
+# bounds one run. A reference_command, a shell command that prints a JSON array
+# of active records, keeps every candidate path that any string value in a
+# record names; a failing command or non-array output fails the whole sweep
+# before it removes anything.
+disk_sweep:
+  run_deadline_seconds: 2400
+  protected: []
+  classes:
+    run_files: {}

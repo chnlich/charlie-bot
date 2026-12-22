@@ -19,7 +19,7 @@ use crate::draft::DraftPlatformFactory;
 use crate::route_claims::RouteClaims;
 use crate::sequence::{SequenceBinding, SequenceController};
 use crate::sidebar::SidebarContribution;
-use crate::usage::{QuotaAccount, SourceSweep, SweepScope, UsageSource};
+use crate::usage::{QuotaAccount, UsageSource};
 use anyhow::bail;
 use axum::Router;
 use charliebot_core::RepoRoot;
@@ -974,17 +974,6 @@ impl RuntimeHooks {
       }
     }
     Ok(accounts)
-  }
-
-  /// The sweep of every source that declares `sweep`, in source registration order.
-  pub fn sweep_all(&self, scope: &SweepScope) -> anyhow::Result<Vec<SourceSweep>> {
-    self
-      .usage_sources
-      .values()
-      .filter_map(|source| source.implementation.as_ref())
-      .filter(|implementation| implementation.ops().sweep)
-      .map(|implementation| implementation.sweep(scope))
-      .collect()
   }
 }
 

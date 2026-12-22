@@ -244,6 +244,34 @@ impl FeishuClient {
       .await
   }
 
+  /// The plain reply to `message_id`, which opens no topic (`POST .../messages/:id/reply`). `uuid` as in
+  /// `reply_in_thread`.
+  pub async fn reply(&self, message_id: &str, text: &str, uuid: &str) -> anyhow::Result<Value> {
+    let body =
+      json!({"msg_type": "text", "content": json!({"text": text}).to_string(), "uuid": uuid});
+    self
+      .call(
+        Method::POST,
+        &format!("{MESSAGES_PATH}/{}/reply", path_segment(message_id)?),
+        &[],
+        Some(body),
+      )
+      .await
+  }
+
+  /// A new message to the user `open_id` in their one-to-one chat with the bot
+  /// (`POST /open-apis/im/v1/messages?receive_id_type=open_id`). The answer names the message and its `chat_id`.
+  pub async fn send_to_user(&self, open_id: &str, text: &str, uuid: &str) -> anyhow::Result<Value> {
+    let body = json!({
+      "receive_id": open_id,
+      "msg_type": "text",
+      "content": json!({"text": text}).to_string(),
+      "uuid": uuid,
+    });
+    let query = [("receive_id_type", "open_id".to_string())];
+    self.call(Method::POST, MESSAGES_PATH, &query, Some(body)).await
+  }
+
   /// One page of a thread's messages, oldest first (`container_id_type=thread`).
   pub async fn thread_messages(
     &self,

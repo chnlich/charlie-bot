@@ -4,7 +4,6 @@
 //! `listener_intake::route_inbound`), and the Open API answers the stub serves. Create times that the backfill window reads are
 //! the current time (`recent_millis`); an old topic's composite is a fixed 2023 time, which the window does not reach.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,6 +20,7 @@ use charliebot_compat::http_client;
 use charliebot_core::test_support::LogCapture;
 use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
@@ -129,7 +129,7 @@ fn client(stub: &Stub) -> FeishuClient {
 
 /// Routes one event as the long connection does: classified against the bot, then routed to the shared core.
 async fn route(home: &Home, stub: &Stub, payload: &Value) -> Option<String> {
-  route_inner(home, stub, payload, &BTreeMap::new()).await.expect("the event routes")
+  route_inner(home, stub, payload, &IndexMap::new()).await.expect("the event routes")
 }
 
 /// The same route with `allowed` as the operator map the unlistened-summon gate reads, keeping the route's error.
@@ -137,7 +137,7 @@ async fn route_inner(
   home: &Home,
   stub: &Stub,
   payload: &Value,
-  allowed: &BTreeMap<String, String>,
+  allowed: &IndexMap<String, String>,
 ) -> anyhow::Result<Option<String>> {
   let inbound = event::classify(payload, BOT_OPEN).expect("the event classifies");
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
@@ -148,8 +148,8 @@ async fn route_inner(
 }
 
 /// The operator map the unlistened-summon gate reads: the one listed person's open_id.
-fn allowed_users() -> BTreeMap<String, String> {
-  BTreeMap::from([(ALLOWED_USER.to_string(), "Owner".to_string())])
+fn allowed_users() -> IndexMap<String, String> {
+  IndexMap::from([(ALLOWED_USER.to_string(), "Owner".to_string())])
 }
 
 /// A stub that answers every Open API call with an empty success.

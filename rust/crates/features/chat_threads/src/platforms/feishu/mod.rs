@@ -22,6 +22,9 @@ mod listener_platform;
 mod members;
 mod mentions;
 pub mod metadata;
+mod operator_dm;
+#[cfg(test)]
+mod operator_dm_tests;
 mod owners;
 mod package;
 mod read_view;

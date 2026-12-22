@@ -539,7 +539,7 @@ async fn a_refused_reply_is_released_by_the_read_and_the_resend_posts() {
   };
 
   let refused = bot
-    .post_reply_with_caller_context(&session_id, "the answer", None, None, None)
+    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None)
     .await
     .unwrap_err();
   assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED);
@@ -548,7 +548,10 @@ async fn a_refused_reply_is_released_by_the_read_and_the_resend_posts() {
   let readback = bot.read_thread(&session_id, 10).await.unwrap();
   assert_eq!(readback["more_unread"], 0);
 
-  bot.post_reply_with_caller_context(&session_id, "the answer", None, None, None).await.unwrap();
+  bot
+    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None)
+    .await
+    .unwrap();
   assert!(posted(&stub), "the resend posts after the read");
 }
 
@@ -585,7 +588,7 @@ async fn a_top_level_summons_first_reply_passes_the_gate() {
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
   bot
-    .post_reply_with_caller_context(&session_id, "the answer", None, None, None)
+    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None)
     .await
     .expect("the first reply to a top-level summon passes the gate");
 
@@ -622,7 +625,7 @@ async fn an_answered_summon_missing_from_the_topic_read_is_refused_by_name() {
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
   let refused = bot
-    .post_reply_with_caller_context(&session_id, "the answer", None, None, None)
+    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None)
     .await
     .unwrap_err();
 

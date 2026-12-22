@@ -26,6 +26,7 @@ use crate::platforms::feishu::client::{FeishuClient, PAGE_SIZE};
 use crate::platforms::feishu::config::FeishuConfig;
 use crate::platforms::feishu::fields::{BOT, BOT_NAME, CHAT_ID, MEMBERS, MESSAGE_ID, ROOT_ID};
 use crate::platforms::feishu::metadata::FeishuOrigin;
+use crate::platforms::feishu::operator_dm;
 use crate::platforms::feishu::package::NAME;
 use crate::platforms::feishu::read_view::{bot_name, message_view};
 use crate::platforms::feishu::thread_contract::FEISHU;
@@ -76,18 +77,16 @@ impl Bot {
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let client = self.client().map_err(ThreadReplyError::failure)?;
-    let directory = self.read_directory(&client, &origin.chat_id, allowed).await?;
+    let chat_id = operator_dm::api_chat_id(&origin.chat_id);
+    let directory = self.read_directory(&client, chat_id, allowed).await?;
     let adapter = Arc::new(FeishuThreadAdapter::new(self.clone()));
-    let thread_messages = adapter
-      .thread_messages(&origin.root_id, origin.thread_id.as_deref())
-      .await
-      .map_err(api_failure)?;
+    let thread_messages = adapter.conversation(&origin).await.map_err(api_failure)?;
     for message in &thread_messages {
-      require_thread_message_group(message, &origin.chat_id)?;
+      require_thread_message_group(message, chat_id)?;
     }
     let root = adapter.root_message(&origin, &thread_messages).await.map_err(api_failure)?;
     if let Some(root) = &root {
-      require_thread_message_group(root, &origin.chat_id)?;
+      require_thread_message_group(root, chat_id)?;
     }
     let pending = self.pending_summon_ids(session_id).await?;
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
@@ -150,20 +149,21 @@ impl Bot {
       thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
     let origin: FeishuOrigin =
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
+    let chat_id = operator_dm::api_chat_id(&origin.chat_id);
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let client = self.client().map_err(ThreadReplyError::failure)?;
-    let directory = self.read_directory(&client, &origin.chat_id, allowed).await?;
+    let directory = self.read_directory(&client, chat_id, allowed).await?;
     let mut messages = Vec::with_capacity(limit);
     let mut page_token = page.map(str::to_string);
     let next_page = loop {
       let page_size = (limit - messages.len()).min(PAGE_SIZE);
       let page = client
-        .chat_messages(&origin.chat_id, page_size, page_token.as_deref())
+        .chat_messages(chat_id, page_size, page_token.as_deref())
         .await
         .map_err(api_failure)?;
       for item in &page.items {
-        require_item_group(item, &origin.chat_id)?;
+        require_item_group(item, chat_id)?;
       }
       messages.extend(
         page
@@ -206,10 +206,11 @@ impl Bot {
       thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
     let origin: FeishuOrigin =
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
+    let chat_id = operator_dm::api_chat_id(&origin.chat_id);
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let client = self.client().map_err(ThreadReplyError::failure)?;
-    let directory = self.read_directory(&client, &origin.chat_id, allowed).await?;
+    let directory = self.read_directory(&client, chat_id, allowed).await?;
     let cursor = page
       .map(|token| decode_topic_page_cursor(token, thread_id))
       .transpose()?
@@ -223,7 +224,7 @@ impl Bot {
     let mut messages = Vec::with_capacity(limit);
     if let Some(message_id) = cursor.buffered_message_id {
       let item = client.message(&message_id).await.map_err(api_failure)?;
-      require_item_group(&item, &origin.chat_id)?;
+      require_item_group(&item, chat_id)?;
       messages.push(thread_message(&item).map_err(ThreadReplyError::failure)?);
     }
     let mut first_page = page.is_none();
@@ -234,7 +235,7 @@ impl Bot {
         .await
         .map_err(api_failure)?;
       for item in &response.items {
-        require_item_group(item, &origin.chat_id)?;
+        require_item_group(item, chat_id)?;
       }
       if first_page {
         let root_id = response
@@ -255,7 +256,7 @@ impl Bot {
             .any(|item| item.get(MESSAGE_ID).and_then(Value::as_str) == Some(root_id))
         {
           let root = client.message(root_id).await.map_err(api_failure)?;
-          require_item_group(&root, &origin.chat_id)?;
+          require_item_group(&root, chat_id)?;
           messages.push(thread_message(&root).map_err(ThreadReplyError::failure)?);
         }
         first_page = false;
@@ -428,6 +429,7 @@ impl Bot {
       thread_entry::require_thread_session(&FEISHU, &self.handles.features, session_id).await?;
     let origin: FeishuOrigin =
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
+    let chat_id = operator_dm::api_chat_id(&origin.chat_id);
     let om_id = message_id_of(message_id).map_err(|error| {
       ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
     })?;
@@ -437,7 +439,7 @@ impl Bot {
     })?;
     let client = self.client().map_err(ThreadReplyError::failure)?;
     let message = client.message(om_id).await.map_err(api_failure)?;
-    require_item_group(&message, &origin.chat_id)?;
+    require_item_group(&message, chat_id)?;
     let bytes = client.download_resource(om_id, file_key, kind).await.map_err(api_failure)?;
     std::fs::write(&target, &bytes).map_err(|error| {
       ThreadReplyError::failure(format!("could not write {}: {error}", target.display()))

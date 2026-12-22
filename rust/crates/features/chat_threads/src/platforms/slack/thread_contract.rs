@@ -95,6 +95,6 @@ fn reply_rules(mention: Option<&str>) -> String {
 }
 
 /// The form that mentions the user `user_id` in the platform's text.
-fn slack_mention(user_id: &str) -> String {
+pub(crate) fn slack_mention(user_id: &str) -> String {
   format!("<@{user_id}>")
 }

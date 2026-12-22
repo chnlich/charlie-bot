@@ -108,7 +108,7 @@ fn every_other_post_is_sent_once() {
   let dm = r#"{"channel":"D_OPERATOR","text":"hi"}"#;
   let cases = [
     (DM, "chat.postMessage", dm, false),
-    (DM, "chat.postMessage", r#"{"channel":"C_ROOM","text":"hi"}"#, true),
+    (DM, "chat.postMessage", r#"{"channel":"C_ROOM","text":"<@U_OPERATOR> hi"}"#, true),
     (DM, "chat.postMessage", r#"{"channel":"D_PERSON","text":"hi"}"#, true),
     (DM, "chat.update", dm, true),
     (r#"{"ok":false,"error":"missing_scope"}"#, "chat.postMessage", dm, true),

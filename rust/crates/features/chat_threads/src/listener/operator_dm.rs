@@ -275,7 +275,7 @@ pub async fn takes_reopen(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &FeatureContext,
   target: &Target,
-  origin: &serde_json::Value,
+  origin: &Value,
   message: &ThreadMessage,
 ) -> Result<bool, ThreadReplyError> {
   let platform = adapter.platform();
@@ -300,7 +300,7 @@ pub async fn land_reopened(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   target: &Target,
-  origin: &serde_json::Value,
+  origin: &Value,
   message: &ThreadMessage,
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
@@ -335,7 +335,7 @@ pub async fn land_reopened(
 pub async fn answer_unreceived(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  origin: &serde_json::Value,
+  origin: &Value,
   message: &ThreadMessage,
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
@@ -376,7 +376,7 @@ pub async fn answer_unreceived(
 async fn pending_dm(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
-  origin: &serde_json::Value,
+  origin: &Value,
   messages: &[ThreadMessage],
 ) -> Result<Option<(OperatorDm, String)>, ThreadReplyError> {
   let platform = adapter.platform();
@@ -410,7 +410,7 @@ async fn take_pending(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   target: &Target,
-  origin: &serde_json::Value,
+  origin: &Value,
   message: &ThreadMessage,
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;

@@ -2,6 +2,7 @@
 //! channel thread's reply is left as it was. The fake keeps every post in the one thread list
 //! `conversations.replies` serves and answers `conversations.members` of a DM with `missing_scope`.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -235,6 +236,7 @@ async fn a_first_message_that_cannot_be_deleted_keeps_its_place_and_says_so() {
 
 #[tokio::test]
 async fn a_failure_after_the_post_names_the_message_and_keeps_its_place() {
+  let _delays = crate::test_support::keyed_post_retry_delays_for_test([Duration::ZERO; 2]);
   let dm = fresh_dm().await;
   dm.api.reject_post_key("long#2");
 
@@ -266,13 +268,25 @@ async fn an_answer_during_a_withdrawal_registers_no_place_for_the_deleted_messag
     .expect("the DM opens")
     .expect("Slack has an operator DM");
   // The start holds the session lock while it takes its root back.
-  let start = thread_entry::session_lock_for("s-dm").lock_owned().await;
+  let lock = thread_entry::session_lock_for("s-dm");
+  let start = Arc::clone(&lock).lock_owned().await;
+  let holders = Arc::strong_count(&lock);
   let id = dm.message_id(1);
 
-  let answer =
-    dm.deliver("D_TEST", Sender::Operator, &id, "an early answer", Some(&opened.root_id));
+  let answered = Cell::new(false);
+  let answer = async {
+    dm.deliver("D_TEST", Sender::Operator, &id, "an early answer", Some(&opened.root_id)).await;
+    answered.set(true);
+  };
   let withdrawal = async {
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Waiting for the lock, the answer holds one more clone of it. An answer that ended without it registered early.
+    tokio::time::timeout(Duration::from_secs(5), async {
+      while Arc::strong_count(&lock) == holders && !answered.get() {
+        tokio::task::yield_now().await;
+      }
+    })
+    .await
+    .expect("the answer neither waited for the session lock nor finished within 5 s");
     dm.api.set_thread_messages(Vec::new());
     drop(start);
   };

@@ -3578,3 +3578,21 @@ fn the_messages_at_1849_32_and_1850_05_make_two_turns() {
   assert!(late > at("2026-12-03T18:49:42Z"), "18:50:05 comes after the first batch fired");
   assert_eq!(fire_at(late, late), at("2026-12-03T18:50:15Z"), "18:50:05 opens the second batch");
 }
+
+#[tokio::test]
+async fn an_ack_succeeds_in_a_clone_whose_history_holds_a_finished_turn() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  home.launch_run("s1", "source-run", &["source-input"], &UtcDateTime::now().to_str());
+  home.append("s1", json!({"type": event_types::MASTER_DONE, "run_id": "source-run"})).await;
+  let clone = home.features.store.fork_session("s1", None, None).await.expect("the clone forks");
+  home.unlisten(&origin()).await;
+  home.listen_on(&FAKECHAT, &clone.id, &origin(), None).await;
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("99", "a")]);
+
+  let readback = ack_messages(&adapter, &home.handles, &clone.id, None, &["99".to_string()])
+    .await
+    .expect("the ack answers");
+
+  assert_eq!(readback, json!({"acked": 1, "read_point_id": "99"}));
+}

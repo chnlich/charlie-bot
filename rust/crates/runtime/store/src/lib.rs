@@ -31,6 +31,7 @@ mod event_cache;
 mod event_cache_ledger;
 #[cfg(test)]
 mod event_cache_tests;
+mod event_origin;
 mod event_state;
 mod event_text;
 mod event_types;

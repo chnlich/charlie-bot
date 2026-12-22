@@ -10,15 +10,17 @@
 //! module. The web reply package, the chat-thread core, and the Discord and Feishu reads are the callers.
 
 use std::borrow::Borrow;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, MASTER_DONE, RUN_FINISHED, RUN_ID};
 use charliebot_core::logging::STORE_LOG_TARGET;
 
+use crate::event_origin;
 use crate::event_types::ChatEvent;
 use crate::input_receipts::master_done_input_event_ids;
 use crate::metadata::UtcDateTime;
-use crate::run_records::{RunKind, RunRecord};
+use crate::run_records::{RunKind, RunRecord, run_not_found_in_task_text};
 use crate::{CompactValue, Store, StoreError, StoreResult};
 
 /// One input a turn received, with the moment it was received.
@@ -206,43 +208,42 @@ pub fn running_receipt_history(store: &Store, session_id: &str) -> StoreResult<R
 /// The input ids that the session's finished manager turns received. Each `master_done` contributes its input ids,
 /// united with the receipts of the run it names. Each `run_finished` of a finished manager turn contributes its input
 /// ids, united with the input ids on the run record. Either event written without a run id contributes its recorded
-/// input ids alone, and a `run_finished` of another run kind contributes nothing.
+/// input ids alone, and a `run_finished` of another run kind contributes nothing. An event copied from another session
+/// is judged by the run record of the session that wrote it (`event_origin`). `events` is the session's log or a suffix
+/// of it.
 pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
   store: &Store,
   session_id: &str,
   events: &[E],
 ) -> StoreResult<HashSet<String>> {
-  let runs: HashMap<String, RunRecord> =
+  let own_runs: HashMap<String, RunRecord> =
     store.list_run_records_sync(session_id)?.into_iter().map(|run| (run.id.clone(), run)).collect();
+  let mut copied_runs: HashMap<&str, RunRecord> = HashMap::new();
   let mut received = HashSet::new();
-  for event in events {
+  for (event, writer) in events.iter().zip(event_origin::writers(session_id, events)?) {
     let event: &ChatEvent = event.borrow();
-    match event_type(event) {
-      Some(MASTER_DONE) => {
-        received.extend(master_done_input_event_ids(event));
-        let Some(run_id) = event.get(RUN_ID).and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty()) else {
-          continue;
-        };
-        let run = runs
-          .get(run_id)
-          .ok_or_else(|| StoreError::not_found(format!("run {run_id} not found in task {session_id}")))?;
-        received.extend(receipts(run, events)?.into_iter().map(|receipt| receipt.input_event_id));
+    let kind = event_type(event);
+    if !matches!(kind, Some(MASTER_DONE | RUN_FINISHED)) {
+      continue;
+    }
+    let Some(run_id) = event.get(RUN_ID).and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty()) else {
+      received.extend(master_done_input_event_ids(event));
+      continue;
+    };
+    let run = if writer == session_id {
+      own_runs.get(run_id).ok_or_else(|| StoreError::not_found(run_not_found_in_task_text(run_id, session_id)))?
+    } else {
+      match copied_runs.entry(run_id) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(event_origin::copied_run(store, writer, run_id)?),
       }
-      Some(RUN_FINISHED) => {
-        let Some(run_id) = event.get(RUN_ID).and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty()) else {
-          received.extend(master_done_input_event_ids(event));
-          continue;
-        };
-        let run = runs
-          .get(run_id)
-          .ok_or_else(|| StoreError::not_found(format!("run {run_id} not found in task {session_id}")))?;
-        if run.kind != RunKind::ManagerTurn {
-          continue;
-        }
-        received.extend(master_done_input_event_ids(event));
-        received.extend(run.input_event_ids.iter().cloned());
-      }
-      _ => {}
+    };
+    if kind == Some(MASTER_DONE) {
+      received.extend(master_done_input_event_ids(event));
+      received.extend(receipts(run, events)?.into_iter().map(|receipt| receipt.input_event_id));
+    } else if run.kind == RunKind::ManagerTurn {
+      received.extend(master_done_input_event_ids(event));
+      received.extend(run.input_event_ids.iter().cloned());
     }
   }
   Ok(received)

@@ -96,6 +96,238 @@ function loadVoiceInput() {
   ]);
 }
 
+const VOICE_SAMPLE_RATE = 16000;
+const VOICE_MAX_SAMPLES = 5 * 60 * VOICE_SAMPLE_RATE; // the server's recording cap
+
+// The run id of one recording: eight lowercase hex characters, the suffix the
+// server keeps every file of the run under. One draw of Math.random is enough —
+// the id is not a secret and only has to stay unique among the recordings of
+// one session.
+function newVoiceRunId() {
+  return Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0');
+}
+
+function newVoiceStartup(clickedAt) {
+  return {
+    clickedAt,
+    reached: 'mic_opening',
+    end: null,
+    error: null,
+    stopMs: null,
+    textMs: null,
+    chunkSentMs: [],
+    partialShownMs: [],
+    partialSamples: [],
+    micOpenMs: null,
+    graphReadyMs: null,
+    audioContextSettledState: null,
+    audioContextResume: null,
+    audioContextState: null,
+    audioContextRate: null,
+    trackReadyState: null,
+    trackMuted: null,
+    firstFrameMs: null,
+    firstSoundMs: null,
+    frames: 0,
+    micPermission: null,
+    sent: false,
+  };
+}
+
+// Milliseconds from the click, on the page's monotonic clock, which no clock
+// adjustment moves.
+function voiceStartupElapsed(run) {
+  return Math.max(0, Math.round(performance.now() - run.startup.clickedAt));
+}
+
+// The body of one voice_startup line: the run's startup record plus the audio
+// and microphone state at this moment. Devices rides only once the collection
+// has settled, and the send never waits for it.
+function voiceStartupBody(run) {
+  const startup = run.startup;
+  const context = run.audioContext;
+  const track = run.stream ? run.stream.getAudioTracks()[0] : null;
+  return {
+    run_id: run.runId,
+    backend: run.backend.id,
+    reached: startup.reached,
+    end: startup.end,
+    error: startup.error,
+    mic_open_ms: startup.micOpenMs,
+    graph_ready_ms: startup.graphReadyMs,
+    first_frame_ms: startup.firstFrameMs,
+    first_sound_ms: startup.firstSoundMs,
+    end_ms: voiceStartupElapsed(run),
+    stop_ms: startup.stopMs,
+    text_ms: startup.textMs,
+    chunk_sent_ms: startup.chunkSentMs,
+    partial_shown_ms: startup.partialShownMs,
+    partial_samples: startup.partialSamples,
+    frames: startup.frames,
+    samples: Math.min(run.totalSamples, VOICE_MAX_SAMPLES),
+    audio_context_state: startup.audioContextState || (context ? context.state : null),
+    audio_context_rate: startup.audioContextRate || (context ? context.sampleRate : null),
+    audio_context_settled_state: startup.audioContextSettledState,
+    audio_context_resume: startup.audioContextResume,
+    mic_permission: startup.micPermission,
+    track_ready_state: startup.trackReadyState || (track ? track.readyState : null),
+    track_muted: startup.trackMuted === null ? (track ? track.muted : null) : startup.trackMuted,
+    devices: run.devices,
+    user_agent: navigator.userAgent,
+    client_ts: new Date().toISOString(),
+  };
+}
+
+// The one send: the record's flag makes every call after the first a no-op, so
+// each run writes exactly one line. Keepalive lets a page-close report outlive
+// the page, and only a report from a live page names its own failure.
+function sendVoiceStartup(run, end) {
+  const startup = run.startup;
+  if (startup.sent) return;
+  startup.sent = true;
+  if (startup.end === null || end === 'page_closed') startup.end = end;
+  const report = end !== 'page_closed';
+  fetch(`/api/voice/${encodeURIComponent(run.sessionId)}/startup`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(voiceStartupBody(run)),
+    keepalive: true,
+    credentials: 'same-origin',
+  }).then((response) => {
+    if (report && !response.ok) console.error('Voice startup report failed:', response.status);
+  }).catch((err) => {
+    if (report) console.error('Voice startup report failed:', err);
+  });
+}
+
+const VOICE_NO_SOUND = 'No sound came from the microphone. Click the microphone again to retry.';
+
+// A failed startup step's error text: its name when that name says something
+// (NotAllowedError), else its message.
+function voiceStartupErrorText(err) {
+  const message = err && err.message ? err.message : String(err);
+  const name = err && err.name ? err.name : '';
+  return name && name !== 'Error' ? name + ': ' + message : message;
+}
+
+const VOICE_STARTUP_BOUND_MS = 10000;
+const VOICE_CONTEXT_RESUME_BOUND_MS = 2000;
+const VOICE_RESUME_INTERVAL_MS = 250;
+
+async function resumeVoiceContext(context) {
+  try {
+    await context.resume();
+  } catch (error) {
+    console.warn('Voice audio engine resume failed:', error);
+  }
+}
+
+// The browser can suspend the engine again as soon as it resumes. Space attempts
+// apart and use the engine state, since resume() itself may never settle.
+function watchVoiceContext(request) {
+  const context = request.audioContext;
+  let lastAttempt = -Infinity;
+  let retry = null;
+  let bound = null;
+  let onRunning = null;
+  const attempt = () => {
+    retry = null;
+    if (context.state === 'running') return;
+    lastAttempt = performance.now();
+    resumeVoiceContext(context);
+  };
+  const changed = () => {
+    if (context.state === 'running') {
+      clearTimeout(retry);
+      clearTimeout(bound);
+      retry = bound = null;
+      if (lastAttempt !== -Infinity) request.startup.audioContextResume = 'started';
+      onRunning?.();
+      onRunning = null;
+      return;
+    }
+    if (bound !== null || retry !== null) return;
+    // The two-second wait applies once both startup branches have settled.
+    // Until then the click deadline owns the wait, including permission prompts.
+    if (request.onFailure) {
+      bound = setTimeout(() => {
+        if (context.state === 'running') return changed();
+        request.startup.audioContextResume = 'timed_out';
+        request.onFailure();
+      }, VOICE_CONTEXT_RESUME_BOUND_MS);
+    }
+    const delay = lastAttempt + VOICE_RESUME_INTERVAL_MS - performance.now();
+    if (delay > 0) retry = setTimeout(attempt, delay);
+    else attempt();
+  };
+  request.waitForRunning = () => new Promise((resolve) => {
+    onRunning = resolve;
+    clearTimeout(retry);
+    retry = null;
+    changed();
+  });
+  context.addEventListener('statechange', changed);
+  request.stopWatching = () => {
+    request.stopDeadline();
+    context.removeEventListener('statechange', changed);
+    clearTimeout(retry);
+    clearTimeout(bound);
+    onRunning?.();
+    onRunning = null;
+  };
+}
+
+function watchVoiceStartup(request) {
+  let timer;
+  let prompt = null;
+  const expire = () => {
+    if (request.cancelled || timer === null) return;
+    if (request.runStarted) {
+      expireVoiceStartup(request);
+      return;
+    }
+    request.startup.error = 'voice module did not load';
+    sendVoiceStartup({...request, runId: newVoiceRunId(), totalSamples: 0, devices: null}, 'startup_error');
+    cancelPendingVoiceInput();
+    showToast(VOICE_NO_SOUND, true, {aboveComposer: true});
+  };
+  const arm = (delay) => { timer = setTimeout(expire, delay); };
+  const finishPrompt = () => {
+    if (!prompt) return;
+    prompt.onchange = null;
+    prompt = null;
+    setVoiceButtonState('starting');
+    arm(VOICE_STARTUP_BOUND_MS);
+  };
+  request.stopDeadline = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (prompt) prompt.onchange = null;
+    prompt = null;
+  };
+  request.micSettled = () => {
+    request.micDone = true;
+    finishPrompt();
+  };
+  arm(Math.max(0, VOICE_STARTUP_BOUND_MS - (performance.now() - request.clickedAt)));
+  if (!navigator.permissions?.query) return;
+  navigator.permissions.query({name: 'microphone'}).then((status) => {
+    if (request.cancelled || timer === null) return;
+    request.startup.micPermission = status.state;
+    if (status.state !== 'prompt' || request.micDone) return;
+    prompt = status;
+    clearTimeout(timer);
+    timer = null;
+    status.onchange = () => {
+      request.startup.micPermission = status.state;
+      if (status.state !== 'prompt') finishPrompt();
+    };
+    const button = document.getElementById('voice-btn');
+    button.title = 'Allow the microphone in Chrome’s prompt';
+    button.setAttribute('aria-label', button.title);
+  }).catch((error) => console.warn('Voice microphone permission query failed:', error));
+}
+
 function openVoiceInput() {
   if (voiceInputStartPending) return;
   if (voiceInputBusy) {
@@ -122,18 +354,16 @@ function openVoiceInput() {
     return;
   }
 
+  const clickedAt = performance.now();
   const request = {
-    clickedAt: performance.now(),
+    clickedAt,
     sessionId: SESSION_ID,
     backend: choice.entry,
-    micOpenMs: null,
-    micPermission: null,
+    startup: newVoiceStartup(clickedAt),
     stream: null,
+    micDone: false,
     micResultPromise: null,
     audioContext: null,
-    moduleReady: false,
-    contextReady: false,
-    error: null,
     runStarted: false,
     cancelled: false,
   };
@@ -142,50 +372,18 @@ function openVoiceInput() {
 
   const fail = (error) => {
     if (voiceInputStartPending !== request) return;
-    voiceInputStartPending = null;
-    request.cancelled = true;
-    request.stream?.getTracks().forEach((track) => track.stop());
-    request.audioContext?.close().catch((closeError) => console.error('Voice audio engine close failed:', closeError));
-    setVoiceButtonState('idle');
-    updateVoiceMicTitle();
-    const message = error && error.message ? error.message : String(error);
-    showToast('Voice input failed: ' + message, true);
+    cancelPendingVoiceInput();
+    showToast('Voice input failed: ' + voiceStartupErrorText(error), true);
   };
-  const startWhenReady = () => {
-    if (request.cancelled || voiceInputStartPending !== request) return;
-    if (request.error) {
-      fail(request.error);
-      return;
-    }
-    if (!request.moduleReady || !request.contextReady) return;
-    request.runStarted = true;
-    voiceInputStartPending = null;
-    toggleVoice(request).catch((error) => {
-      voiceInputBusy = false;
-      setVoiceButtonState('idle');
-      updateVoiceMicTitle();
-      handleVoiceInputLoadError(error);
-    });
-  };
-
   try {
     request.audioContext = new AudioContextCtor();
   } catch (error) {
-    request.error = error;
     fail(error);
     return;
   }
-  try {
-    const resume = request.audioContext.resume();
-    request.contextReady = true;
-    startWhenReady();
-    Promise.resolve(resume).catch((error) => console.warn('Voice audio engine resume failed:', error));
-  } catch (error) {
-    request.contextReady = true;
-    request.resumeError = error;
-    console.warn('Voice audio engine resume failed:', error);
-    startWhenReady();
-  }
+  watchVoiceStartup(request);
+  watchVoiceContext(request);
+  resumeVoiceContext(request.audioContext);
   let micPromise;
   try {
     micPromise = navigator.mediaDevices.getUserMedia({
@@ -195,33 +393,23 @@ function openVoiceInput() {
     micPromise = Promise.reject(error);
   }
   request.micResultPromise = Promise.resolve(micPromise).then((stream) => {
-    if (request.cancelled || (!request.runStarted && voiceInputStartPending !== request)) {
+    if (request.cancelled) {
       stream.getTracks().forEach((track) => track.stop());
       return {cancelled: true};
     }
+    request.micSettled();
     request.stream = stream;
-    request.micOpenMs = Math.max(0, Math.round(performance.now() - request.clickedAt));
+    request.startup.micOpenMs = voiceStartupElapsed(request);
     return {stream};
-  }, (error) => ({error}));
-  if (navigator.permissions && typeof navigator.permissions.query === 'function') {
-    navigator.permissions.query({name: 'microphone'}).then((status) => {
-      request.micPermission = status.state;
-      if (activeVoiceRun && activeVoiceRun.startup.clickedAt === request.clickedAt) {
-        activeVoiceRun.startup.micPermission = status.state;
-      }
-      if (status.state === 'prompt' && (voiceInputStartPending === request ||
-          (request.runStarted && activeVoiceRun && activeVoiceRun.startRequest === request))) {
-        const button = document.getElementById('voice-btn');
-        if (button && button.dataset.state === 'starting') {
-          button.title = 'Allow the microphone in Chrome’s prompt';
-          button.setAttribute('aria-label', 'Allow the microphone in Chrome’s prompt');
-        }
-      }
-    }).catch((error) => console.warn('Voice microphone permission query failed:', error));
-  }
+  }, (error) => {
+    request.micSettled();
+    return {error};
+  });
   loadVoiceInput().then(() => {
-    request.moduleReady = true;
-    startWhenReady();
+    if (voiceInputStartPending !== request) return;
+    request.runStarted = true;
+    voiceInputStartPending = null;
+    toggleVoice(request).catch(handleVoiceInputLoadError);
   }, fail);
 }
 
@@ -235,6 +423,9 @@ function cancelPendingVoiceInput() {
   if (!request) return;
   voiceInputStartPending = null;
   request.cancelled = true;
+  request.stopWatching?.();
+  setVoiceButtonState('idle');
+  updateVoiceMicTitle();
   request.stream?.getTracks().forEach((track) => track.stop());
   request.audioContext?.close().catch((error) => console.error('Voice audio engine close failed:', error));
 }

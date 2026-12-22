@@ -35,16 +35,10 @@
 // recording and returns the full text. No request goes out mid-recording.
 let activeVoiceRun = null;
 
-const VOICE_SAMPLE_RATE = 16000;
 const VOICE_CHUNK_SAMPLES = 2048; // 128 ms of audio per worklet chunk
-const VOICE_MAX_SAMPLES = 5 * 60 * VOICE_SAMPLE_RATE; // the server's recording cap
 // The upload-phase budget: past it the request aborts into the retry state. The
 // decode wait after the body is sent is unbounded but visible ("Decoding...").
 const VOICE_UPLOAD_TIMEOUT_MS = 60 * 1000;
-// The longest wait for a suspended audio engine to start after both startup
-// branches settle. The resume promise can stay pending forever, so this timer
-// ends the wait.
-const VOICE_CONTEXT_RESUME_BOUND_MS = 2 * 1000;
 // The send gate's message while a transcription window (upload + decode) is open.
 const VOICE_TRANSCRIBE_IN_FLIGHT_MESSAGE = 'Please wait for the voice transcription to finish';
 // The preview relay's final budget after the end frame: a base plus 20 ms per
@@ -208,10 +202,6 @@ async function toggleVoice(startRequest) {
 function newVoiceRun(sessionId, backend, startRequest) {
   return {
     sessionId,
-    // The run id the browser makes at the click. The startup report, the relay
-    // socket and the upload all carry it, so the server keeps every file of
-    // this recording under one stem. That stem is set in the voice crate's
-    // `recordings.rs`.
     runId: newVoiceRunId(),
     startRequest,
     stream: null,
@@ -241,20 +231,12 @@ function newVoiceRun(sessionId, backend, startRequest) {
     backend,
     devicesPromise: null,
     devices: null,
-    startup: newVoiceStartup(startRequest),
+    startup: startRequest.startup,
     relaySocket: null,
     relayFinalResolve: null,
     relayWaitTimer: null,
     relayFailure: null,
   };
-}
-
-// The run id of one recording: eight lowercase hex characters, the suffix the
-// server keeps every file of the run under. One draw of Math.random is enough —
-// the id is not a secret and only has to stay unique among the recordings of
-// one session.
-function newVoiceRunId() {
-  return Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0');
 }
 
 async function startRecording(startRequest) {
@@ -264,8 +246,6 @@ async function startRecording(startRequest) {
   voiceInputBusy = true;
   run.stream = startRequest.stream;
   run.audioContext = startRequest.audioContext;
-  run.startup.micOpenMs = startRequest.micOpenMs;
-  run.startup.micPermission = startRequest.micPermission;
   // Amber from the click on: the mic is not delivering real sound yet, so the
   // user must not speak. Red is the speak cue and lights once the ready gate
   // in handleVoiceWorkletMessage holds.
@@ -280,7 +260,6 @@ async function startRecording(startRequest) {
     if (result.error) throw result.error;
     if (result.cancelled) return;
     run.stream = result.stream;
-    run.startup.micOpenMs = startRequest.micOpenMs;
     // The recording's device facts: collection starts here, at recording
     // start, without delaying it — the end frame and the upload await the
     // settled object instead. The startup report reads the value only once
@@ -308,14 +287,13 @@ async function startRecording(startRequest) {
       return;
     }
 
-    // Both branches have settled: record the engine's state, then resume it once
-    // if it is still suspended. A timed-out resume throws into the catch below.
+    startRequest.onFailure = () => voiceRecoveryFailed(run);
     run.startup.audioContextSettledState = run.audioContext.state;
-    if (run.audioContext.state === 'running') {
-      run.startup.audioContextResume = 'not_needed';
-    } else {
-      await tagVoiceStartupError(run, 'graph', resumeVoiceContext(run));
+    if (run.audioContext.state !== 'running') {
+      await startRequest.waitForRunning();
+      if (activeVoiceRun !== run) return;
     }
+    run.startup.audioContextResume ??= 'not_needed';
 
     run.sourceNode = run.audioContext.createMediaStreamSource(run.stream);
     run.workletNode = new AudioWorkletNode(run.audioContext, 'voice-capture', {
@@ -354,35 +332,35 @@ async function startRecording(startRequest) {
   }
 }
 
-// Resumes a suspended audio engine for at most VOICE_CONTEXT_RESUME_BOUND_MS.
-// The engine's state after the wait decides the outcome, so a resume that never
-// settles and one that settles with the engine still suspended both time out.
-async function resumeVoiceContext(run) {
-  const context = run.audioContext;
-  let timer = null;
-  let stateChangeHandler = null;
-  const running = new Promise((resolve) => {
-    stateChangeHandler = () => {
-      if (context.state === 'running') resolve();
-    };
-    context.addEventListener('statechange', stateChangeHandler);
-    if (context.state === 'running') resolve();
-  });
-  const bound = new Promise((resolve) => {
-    timer = setTimeout(resolve, VOICE_CONTEXT_RESUME_BOUND_MS);
-  });
-  try {
-    context.resume().catch((err) => console.error('Voice audio engine resume failed:', err));
-    await Promise.race([running, bound]);
-  } finally {
-    clearTimeout(timer);
-    context.removeEventListener('statechange', stateChangeHandler);
+function expireVoiceStartup(request) {
+  const run = activeVoiceRun;
+  if (!run || run.startRequest !== request || run.signalReady) return;
+  const startup = run.startup;
+  if (run.audioContext.state !== 'running') {
+    startup.audioContextResume = 'timed_out';
+    startup.error = 'graph: the audio engine did not start';
+  } else if (!run.stream) {
+    startup.error = 'microphone did not open';
+  } else if (startup.graphReadyMs === null) {
+    startup.error = 'worklet did not load';
+  } else if (!startup.frames) {
+    startup.error = 'no chunks from microphone';
+  } else {
+    startup.error = run.firstSoundIndex === null ? 'all chunks zero' : 'sound did not continue';
   }
-  if (context.state !== 'running') {
-    run.startup.audioContextResume = 'timed_out';
-    throw new Error('the audio engine did not start');
+  releaseVoiceRun(run, 'startup_error');
+  showToast(VOICE_NO_SOUND, true, {aboveComposer: true});
+}
+
+function voiceRecoveryFailed(run) {
+  if (activeVoiceRun !== run || run.stopping) return;
+  if (!run.signalReady) {
+    expireVoiceStartup(run.startRequest);
+    return;
   }
-  run.startup.audioContextResume = 'started';
+  run.startup.error = 'audio engine did not resume';
+  showToast('The microphone stopped. Transcribing the recording so far.', true, {aboveComposer: true});
+  stopRecording(run, 'stop');
 }
 
 // --- Recording devices ------------------------------------------------------
@@ -434,47 +412,6 @@ function voiceOutputDeviceLabel(listed, deviceId) {
 // terminal result. Its flag makes later exits no-ops, so a session switch or
 // page close after completion adds no second line. The server writes one line.
 
-function newVoiceStartup(startRequest) {
-  return {
-    clickedAt: startRequest.clickedAt,
-    reached: 'mic_opening',
-    end: null,
-    error: null,
-    stopMs: null,
-    textMs: null,
-    chunkSentMs: [],
-    partialShownMs: [],
-    partialSamples: [],
-    micOpenMs: null,
-    graphReadyMs: null,
-    audioContextSettledState: null,
-    audioContextResume: null,
-    audioContextState: null,
-    audioContextRate: null,
-    trackReadyState: null,
-    trackMuted: null,
-    firstFrameMs: null,
-    firstSoundMs: null,
-    frames: 0,
-    micPermission: startRequest.micPermission,
-    sent: false,
-  };
-}
-
-// Milliseconds from the click, on the page's monotonic clock, which no clock
-// adjustment moves.
-function voiceStartupElapsed(run) {
-  return Math.max(0, Math.round(performance.now() - run.startup.clickedAt));
-}
-
-// A failed startup step's error text: its name when that name says something
-// (NotAllowedError), else its message.
-function voiceStartupErrorText(err) {
-  const message = err && err.message ? err.message : String(err);
-  const name = err && err.name ? err.name : '';
-  return name && name !== 'Error' ? name + ': ' + message : message;
-}
-
 // Tags a startup branch's first rejection with the step it came from, so the
 // catch reports `mic: ...` or `graph: ...` without waiting for both branches.
 function tagVoiceStartupError(run, step, promise) {
@@ -484,70 +421,13 @@ function tagVoiceStartupError(run, step, promise) {
   });
 }
 
-// The body of one voice_startup line: the run's startup record plus the audio
-// and microphone state at this moment. Devices rides only once the collection
-// has settled, and the send never waits for it.
-function voiceStartupBody(run) {
-  const startup = run.startup;
-  const context = run.audioContext;
-  const track = run.stream ? run.stream.getAudioTracks()[0] : null;
-  return {
-    run_id: run.runId,
-    backend: run.backend.id,
-    reached: startup.reached,
-    end: startup.end,
-    error: startup.error,
-    mic_open_ms: startup.micOpenMs,
-    graph_ready_ms: startup.graphReadyMs,
-    first_frame_ms: startup.firstFrameMs,
-    first_sound_ms: startup.firstSoundMs,
-    end_ms: voiceStartupElapsed(run),
-    stop_ms: startup.stopMs,
-    text_ms: startup.textMs,
-    chunk_sent_ms: startup.chunkSentMs,
-    partial_shown_ms: startup.partialShownMs,
-    partial_samples: startup.partialSamples,
-    frames: startup.frames,
-    samples: Math.min(run.totalSamples, VOICE_MAX_SAMPLES),
-    audio_context_state: startup.audioContextState || (context ? context.state : null),
-    audio_context_rate: startup.audioContextRate || (context ? context.sampleRate : null),
-    audio_context_settled_state: startup.audioContextSettledState,
-    audio_context_resume: startup.audioContextResume,
-    mic_permission: startup.micPermission,
-    track_ready_state: startup.trackReadyState || (track ? track.readyState : null),
-    track_muted: startup.trackMuted === null ? (track ? track.muted : null) : startup.trackMuted,
-    devices: run.devices,
-    user_agent: navigator.userAgent,
-    client_ts: new Date().toISOString(),
-  };
-}
-
-// The one send: the record's flag makes every call after the first a no-op, so
-// each run writes exactly one line. Keepalive lets a page-close report outlive
-// the page, and only a report from a live page names its own failure.
-function sendVoiceStartup(run, end) {
-  const startup = run.startup;
-  if (startup.sent) return;
-  startup.sent = true;
-  if (startup.end === null || end === 'page_closed') startup.end = end;
-  const report = end !== 'page_closed';
-  fetch(`/api/voice/${encodeURIComponent(run.sessionId)}/startup`, {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify(voiceStartupBody(run)),
-    keepalive: true,
-    credentials: 'same-origin',
-  }).then((response) => {
-    if (report && !response.ok) console.error('Voice startup report failed:', response.status);
-  }).catch((err) => {
-    if (report) console.error('Voice startup report failed:', err);
-  });
-}
-
 // A page close, reload or navigation during a run: the report goes out from
 // this handler so keepalive can carry it after the document is gone.
 function onVoicePageHide() {
-  if (activeVoiceRun) sendVoiceStartup(activeVoiceRun, 'page_closed');
+  const run = activeVoiceRun;
+  if (!run) return;
+  sendVoiceStartup(run, 'page_closed');
+  if (!run.signalReady && run.startup.stopMs === null) releaseVoiceRun(run, 'page_closed');
 }
 
 // Whether the chunk's last VOICE_READY_TAIL_SAMPLES hold a non-zero sample:
@@ -611,6 +491,7 @@ function handleVoiceWorkletMessage(run, event) {
           run.totalSamples - run.firstSoundIndex >= VOICE_READY_SOUND_SAMPLES &&
           voiceChunkEndsInSound(samples)) {
         run.signalReady = true;
+        run.startRequest.stopDeadline();
         run.startup.reached = 'ready';
         setVoiceButtonState(VOICE_BUTTON_STATE.RECORDING);
         showVoiceHint(run, voiceReadyHint(run));
@@ -634,20 +515,24 @@ function flushVoiceWorklet(run) {
   if (!run.workletNode) return Promise.resolve();
   const id = ++run.flushId;
   return new Promise((resolve) => {
-    run.flushResolvers.set(id, resolve);
-    run.workletNode.port.postMessage({type: 'flush', id});
-    setTimeout(() => {
+    run.flushResolvers.set(id, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    const timer = setTimeout(() => {
       const pending = run.flushResolvers.get(id);
       if (pending) {
         run.flushResolvers.delete(id);
         pending();
       }
     }, 500);
+    run.workletNode.port.postMessage({type: 'flush', id});
   });
 }
 
 async function stopRecording(run, end) {
   if (!run.recording) return;
+  run.startRequest.stopWatching();
   run.recording = false;
   run.stopping = true;
   run.startup.stopMs = voiceStartupElapsed(run);

@@ -69,7 +69,7 @@ class FakeVoiceXhr {
 function makeVoiceRun(h, sessionId) {
   return h.context.newVoiceRun(sessionId, h.context.VOICE_BACKENDS[0], {
     clickedAt: 0,
-    micPermission: null,
+    startup: h.context.newVoiceStartup(0),
   });
 }
 

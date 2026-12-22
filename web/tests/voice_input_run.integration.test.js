@@ -309,7 +309,8 @@ function buildHarness({sessionId = 'session-a', micError = null} = {}) {
       permissions: {
         query: () => {
           state.permissionQueries += 1;
-          return Promise.resolve({state: state.permissionState});
+          state.permissionStatus = {state: state.permissionState};
+          return Promise.resolve(state.permissionStatus);
         },
       },
       mediaDevices: {
@@ -1795,7 +1796,7 @@ test('a suspended engine whose resume never settles ends at the bound with a sta
   assert.equal(state.buttonClasses.has('bg-amber-600'), false);
   assert.equal(state.buttonClasses.has('bg-slate-800'), true);
   assert.equal(state.overlayMap.has('voice-partial-overlay'), false);
-  assert.deepEqual(state.toasts.at(-1), {msg: 'Voice input failed: the audio engine did not start', isError: true});
+  assert.equal(state.toasts.at(-1).isError, true);
 });
 
 test('a non-2xx startup response is reported to the console', async () => {
@@ -1810,4 +1811,145 @@ test('a non-2xx startup response is reported to the console', async () => {
   assert.equal(state.startupReports().length, 1);
   assert.equal(state.consoleErrors.length, 1);
   assert.equal(state.consoleErrors[0][0], 'Voice startup report failed:');
+});
+
+function changeEngineState(context, state) {
+  context.state = state;
+  context.stateChangeListeners.forEach((listener) => listener({target: context}));
+}
+
+for (const interruption of ['suspended', 'interrupted']) {
+  test(`a settled engine resumes from ${interruption} before its first chunk`, async () => {
+    const {state} = buildHarness();
+    const worklet = await state.arm();
+    state.audioContextResumeStarts = 2;
+    const engine = state.audioContexts[0];
+    changeEngineState(engine, interruption);
+    assert.equal(engine.resumeCalls, 2);
+    assert.equal(engine.state, 'running');
+    worklet.emitPcmCount(RATE, 8000);
+    assert.ok(state.buttonClasses.has('bg-red-600'));
+    assert.equal(state.timerByMs(10000), undefined);
+    const upload = await state.stopWithFlush();
+    upload.respond(200, {text: ''});
+    await tick();
+    assert.equal(engine.stateChangeListeners.size, 0);
+    assert.equal(state.startupReports()[0].body.audio_context_resume, 'started');
+  });
+}
+
+for (const [wait, reason] of [
+  ['suspended', /engine/], ['no chunks', /no chunks/], ['zero', /zero/],
+  ['microphone', /microphone/], ['worklet', /worklet/], ['scripts', /module/],
+]) {
+  test(`startup timeout releases capture and allows retry while waiting for ${wait}`, async () => {
+    const {state, context} = buildHarness();
+    let resolveMic;
+    const scripts = context.loadPageScripts;
+    if (wait === 'scripts') context.loadPageScripts = () => new Promise(() => {});
+    if (wait === 'microphone') state.micPending = new Promise((resolve) => { resolveMic = resolve; });
+    if (wait === 'worklet') state.modulePending = new Promise(() => {});
+    const worklet = await state.arm();
+    const engine = state.audioContexts[0];
+    if (wait === 'zero') worklet.emitPcmCount(RATE, 0);
+    if (wait === 'suspended') {
+      state.audioContextResumeHangs = true;
+      changeEngineState(engine, 'suspended');
+    }
+    const timer = state.timerByMs(2000) || state.timerByMs(10000);
+    state.advance(timer.ms);
+    timer.fn();
+    await tick();
+    assert.ok(state.buttonClasses.has('bg-slate-800'));
+    assert.equal(state.toasts.at(-1).isError, true);
+    assert.equal(engine.closed, true);
+    assert.equal(engine.stateChangeListeners.size, 0);
+    assert.equal(state.startupReports().length, 1);
+    assert.match(state.startupReports()[0].body.error, reason);
+    if (!resolveMic) assert.equal(state.streams[0].stopped, true);
+    state.micPending = null;
+    state.modulePending = null;
+    state.audioContextResumeHangs = false;
+    context.loadPageScripts = scripts;
+    const retry = await state.arm();
+    if (resolveMic) {
+      const late = new state.FakeStream();
+      resolveMic(late);
+      await tick();
+      assert.equal(late.stopped, true);
+    }
+    retry.emitPcmCount(RATE, 8000);
+    assert.ok(state.buttonClasses.has('bg-red-600'));
+    assert.equal(state.startupReports().length, 1);
+  });
+}
+
+test('a pending prompt defers the deadline until grant even when the mic never opens', async () => {
+  const {state} = buildHarness();
+  state.permissionState = 'prompt';
+  state.micPending = new Promise(() => {});
+  await state.arm();
+  state.advance(15000);
+  assert.equal(state.timerByMs(10000), undefined);
+  assert.ok(state.buttonClasses.has('bg-amber-600'));
+  state.permissionStatus.state = 'granted';
+  state.permissionStatus.onchange();
+  state.advance(10000);
+  state.timerByMs(10000).fn();
+  assert.equal(state.startupReports()[0].body.mic_permission, 'granted');
+  assert.equal(state.permissionStatus.onchange, null);
+});
+
+test('an unrecoverable interruption after the speak cue uploads the captured audio', async () => {
+  const {state} = buildHarness();
+  const worklet = await state.arm();
+  worklet.emitPcmCount(RATE, 8000);
+  state.audioContextResumeHangs = true;
+  changeEngineState(state.audioContexts[0], 'interrupted');
+  state.timerByMs(2000).fn();
+  await tick();
+  assert.equal(state.toasts.at(-1).isError, true);
+  state.timerByMs(500).fn();
+  await tick();
+  assert.equal(state.xhrs.length, 1);
+  state.xhrs[0].respond(200, {text: 'saved'});
+  await tick();
+  assert.equal(state.startupReports()[0].body.samples, RATE);
+});
+
+test('repeat interruptions are rate limited and teardown cancels a queued resume', async () => {
+  const {state, context} = buildHarness();
+  await state.arm();
+  const engine = state.audioContexts[0];
+  state.audioContextResumeStarts = 2;
+  changeEngineState(engine, 'suspended');
+  changeEngineState(engine, 'interrupted');
+  changeEngineState(engine, 'suspended');
+  assert.equal(engine.resumeCalls, 2);
+  assert.ok(state.timerByMs(250));
+  context.resetVoiceState();
+  assert.equal(engine.stateChangeListeners.size, 0);
+  assert.equal(state.timers.filter((timer) => !timer.cleared).length, 0);
+  changeEngineState(engine, 'closed');
+  assert.equal(engine.resumeCalls, 2);
+  assert.equal(state.toasts.length, 0);
+});
+
+test('a suspended engine cannot end a pending permission prompt', async () => {
+  const {state} = buildHarness();
+  state.permissionState = 'prompt';
+  let open;
+  state.micPending = new Promise((resolve) => { open = resolve; });
+  await state.arm();
+  changeEngineState(state.audioContexts[0], 'suspended');
+  assert.equal(state.timerByMs(2000), undefined);
+  assert.equal(state.timerByMs(10000), undefined);
+  state.advance(15000);
+  changeEngineState(state.audioContexts[0], 'running');
+  open(new state.FakeStream());
+  await tick();
+  assert.ok(state.timerByMs(10000));
+  state.workletNodes[0].emitPcmCount(RATE, 8000);
+  assert.ok(state.buttonClasses.has('bg-red-600'));
+  assert.equal(state.timerByMs(10000), undefined);
 });

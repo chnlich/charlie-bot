@@ -294,7 +294,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         &questions,
       )
       .map_err(anyhow_exit)?;
-      let probe = read_probe(host, CallClass::Probe, &probe_prompt, &system_prompt, |answer| {
+      let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, |answer| {
         ask_rounds::holds(item, answer, &vocabulary.known_terms)
       })
       .map_err(anyhow_exit)?;
@@ -351,9 +351,18 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       }
       None => cold_read::settle_probe_input(&Value::Array(settle.clone()), &turn_text, &questions),
     };
+    // The read that also covers the Remaining list is one call. It contains the settle check, so it runs on that
+    // check's class.
     let probe = match &remaining {
-      Some(_) => remaining_rounds::read_remaining_probe(host, &probe_prompt, &system_prompt),
-      None => block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt)),
+      Some(_) => remaining_rounds::read_remaining_probe(
+        host,
+        CallClass::ColdRead,
+        &probe_prompt,
+        &system_prompt,
+      ),
+      None => {
+        block_on(cold_read::run_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt))
+      }
     }
     .map_err(anyhow_exit)?;
     let Some(backend) = probe.backend_id else {
@@ -400,8 +409,9 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       &turn_text,
       &questions,
     );
-    let probe = remaining_rounds::read_remaining_probe(host, &probe_prompt, &system_prompt)
-      .map_err(anyhow_exit)?;
+    let probe =
+      remaining_rounds::read_remaining_probe(host, CallClass::Probe, &probe_prompt, &system_prompt)
+        .map_err(anyhow_exit)?;
     let Some(backend) = probe.backend_id else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");

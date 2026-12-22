@@ -42,7 +42,7 @@ use crate::platforms::slack::config::{NAME, SlackConfig};
 use crate::platforms::slack::slack_client::API_BASE;
 use crate::platforms::slack::token::{TokenKind, token};
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+const CLASSIFY_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(180);
 /// The most public Slack matches one reply's material carries, over all its searches.
 const MAX_SLACK_MATERIAL: usize = 10;
@@ -251,7 +251,7 @@ impl<'a> Pipeline<'a> {
     let conversation = material.rendered()?;
     let place = place_of(&channel);
     let mut classified = calls::classify(
-      &self.probe(),
+      &self.classifier(),
       self.operator_name(),
       &choices,
       &burst_text,
@@ -676,8 +676,8 @@ impl<'a> Pipeline<'a> {
     }
   }
 
-  fn probe(&self) -> ToolLessCall<'_> {
-    self.call(CallClass::Probe, PROBE_TIMEOUT)
+  fn classifier(&self) -> ToolLessCall<'_> {
+    self.call(CallClass::ColdRead, CLASSIFY_TIMEOUT)
   }
 
   fn writer(&self) -> ToolLessCall<'_> {

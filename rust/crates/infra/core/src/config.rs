@@ -650,9 +650,12 @@ pub enum CallClass {
   Verify,
   /// The model or pool that runs the reviewer of a worker's output.
   Review,
-  /// The model or pool that runs cold-read tasks. `session` runs each one on the backend of the session that starts it.
+  /// The model or pool that runs cold-read tasks and every one-shot text check outside `Probe`'s. `session` runs each
+  /// task on the backend of the session that starts it; a one-shot check names no `session`. Unset, a check fails with
+  /// `no cold_read backend resolvable: backends.calls.cold_read is unset`.
   ColdRead,
-  /// The model or pool that runs the probe call. Unset, the probe call fails with
+  /// The model or pool that runs the checks of the Now line and the Remaining list, the server switch's check sessions
+  /// and the improve launcher's serve trial. Unset, a check fails with
   /// `no probe backend resolvable: backends.calls.probe is unset`.
   Probe,
   /// The model or pool that names a manager session after its round finishes. Unset, the session keeps the name it was

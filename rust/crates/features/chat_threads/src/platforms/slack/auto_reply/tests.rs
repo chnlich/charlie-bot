@@ -54,9 +54,9 @@ const MENTION_TS: &str = "1765810000.000100";
 pub(super) const OPTIONS: &[(&str, &str)] =
   &[("writer-model", TOOL_LESS_TYPE), ("probe-model", TOOL_LESS_TYPE)];
 pub(super) const POOLS: &[(&str, &[&str])] =
-  &[("thread", &["writer-model"]), ("probe", &["probe-model"])];
+  &[("thread", &["writer-model"]), ("cold_read", &["probe-model"])];
 pub(super) const CALLS: &[(CallClass, &str)] =
-  &[(CallClass::Thread, "thread"), (CallClass::Probe, "probe")];
+  &[(CallClass::Thread, "thread"), (CallClass::ColdRead, "cold_read")];
 
 /// Text the writer may use: a public Slack match, a code result of a public-or-internal repository, and an issue
 /// that the message links from an internal repository.
@@ -1272,7 +1272,8 @@ async fn material_that_forges_a_delimiter_stays_inside_its_item() {
 }
 
 #[tokio::test]
-async fn the_classifier_runs_on_the_probe_pool_and_the_writer_and_the_checker_on_the_thread_pool() {
+async fn the_classifier_runs_on_the_cold_read_pool_and_the_writer_and_the_checker_on_the_thread_pool()
+ {
   let home = tempfile::tempdir().expect("a scratch home");
   let slack = Arc::new(sources_world(HOSTILE_MESSAGES[0]));
   let github = Arc::new(github_world());
@@ -1299,14 +1300,14 @@ async fn every_model_call_of_a_hostile_message_goes_through_the_tool_less_call()
   let github = Arc::new(github_world());
   let slack_base = serve_slack(&slack).await;
   let github_base = serve_github(&github).await;
-  // A tool-capable member leads the probe pool: the tool-less call refuses it before it is built.
+  // A tool-capable member leads the cold_read pool: the tool-less call refuses it before it is built.
   let options = [
     ("capable-model", TOOL_CAPABLE_TYPE),
     ("probe-model", TOOL_LESS_TYPE),
     ("writer-model", TOOL_LESS_TYPE),
   ];
   let pools: [(&str, &[&str]); 2] =
-    [("thread", &["writer-model"]), ("probe", &["capable-model", "probe-model"])];
+    [("thread", &["writer-model"]), ("cold_read", &["capable-model", "probe-model"])];
   let host =
     scripted_host(home.path(), &options, &pools, CALLS, responder(Script::answering(true)));
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
@@ -1329,7 +1330,7 @@ fn replying(reply: &'static str) -> Arc<Responder> {
   responder(Script { reply, ..Script::answering(true) })
 }
 
-/// The small model's answer to a message: it names nothing waited for, and only on the probe pool. The writer's pool answers
+/// The small model's answer to a message: it names nothing waited for, and only on the cold_read pool. The writer's pool answers
 /// from `script`.
 fn small_model_says_nothing(script: Script) -> Arc<Responder> {
   Arc::new(move |call: &ScriptedCall| {

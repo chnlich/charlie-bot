@@ -105,7 +105,8 @@ fn judge(page: &str, candidates_file: &str) -> anyhow::Result<()> {
     cold_read_opening::judge_input(&visible, &vocabulary.opening_block, &candidates, &questions);
   let runtime = Builder::new_current_thread().enable_all().build()?;
   let started = Instant::now();
-  let probe = runtime.block_on(cold_read::run_probe(&host, &prompt, &system))?;
+  let probe =
+    runtime.block_on(cold_read::run_probe(&host, CallClass::ColdRead, &prompt, &system))?;
   let secs = started.elapsed().as_secs_f64();
   let verdict = probe
     .answer
@@ -231,7 +232,7 @@ fn raw(prompt_file: &str) -> anyhow::Result<()> {
   let prompt = std::fs::read_to_string(prompt_file)?;
   let system = "You are a careful reader. Answer from the prompt alone.";
   let runtime = Builder::new_current_thread().enable_all().build()?;
-  let probe = runtime.block_on(cold_read::run_probe(&host, &prompt, system))?;
+  let probe = runtime.block_on(cold_read::run_probe(&host, CallClass::Probe, &prompt, system))?;
   println!(
     "{}",
     json!({"answer": probe.answer, "backend": probe.backend_id, "attempts": probe.attempts})
@@ -247,6 +248,7 @@ fn read_json(path: &str) -> anyhow::Result<Value> {
 /// of the answer, or `null` for a row whose answer has none.
 fn row_probe(
   host: &CliHost,
+  call_class: CallClass,
   row: &str,
   prompt: &str,
   system: &str,
@@ -254,7 +256,7 @@ fn row_probe(
 ) -> anyhow::Result<()> {
   let runtime = Builder::new_current_thread().enable_all().build()?;
   let started = Instant::now();
-  let probe = runtime.block_on(cold_read::run_probe(host, prompt, system))?;
+  let probe = runtime.block_on(cold_read::run_probe(host, call_class, prompt, system))?;
   let secs = started.elapsed().as_secs_f64();
   let verdict = probe.answer.as_deref().map(&verdict);
   // The prompt's size and both ends let a run show whether the input it was given carried the text it should have.
@@ -306,7 +308,7 @@ fn reply(
   };
   let prompt =
     cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &boundaries, turn, &questions)?;
-  row_probe(&host, cold_read::REPLY, &prompt, &system, |answer| {
+  row_probe(&host, CallClass::ColdRead, cold_read::REPLY, &prompt, &system, |answer| {
     parse_verdict(
       cold_read_answer::parse_numbered_readings(answer, &numbers)
         .and_then(|readings| cold_read_answer::findings_of(&readings, answer)),
@@ -328,7 +330,7 @@ fn now(text_file: &str) -> anyhow::Result<()> {
   let rule = cold_read_shorthand::text_rule(&host, &text)?;
   let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui)?;
   let prompt = cold_read::text_probe_input(&text, &vocabulary, &rule, &questions)?;
-  row_probe(&host, cold_read::NOW, &prompt, &system, |answer| {
+  row_probe(&host, CallClass::Probe, cold_read::NOW, &prompt, &system, |answer| {
     parse_verdict(cold_read_answer::parse_questions(answer, cold_read::NOW_QUESTION_COUNT))
   })
 }
@@ -352,7 +354,7 @@ fn ask(item_file: &str, linked_page: &str) -> anyhow::Result<()> {
     &boundaries,
     &questions,
   )?;
-  row_probe(&host, cold_read::ASK, &prompt, &system, |answer| {
+  row_probe(&host, CallClass::ColdRead, cold_read::ASK, &prompt, &system, |answer| {
     json!(
       answer.lines().map(str::trim).filter(|line| line.starts_with("KIND:")).collect::<Vec<_>>()
     )
@@ -368,7 +370,7 @@ fn settle(items_file: &str, turn_file: &str) -> anyhow::Result<()> {
   let items = read_json(items_file)?;
   let turn = std::fs::read_to_string(turn_file)?;
   let prompt = cold_read::settle_probe_input(&items, &turn, &questions);
-  row_probe(&host, cold_read::SETTLE, &prompt, &system, |answer| {
+  row_probe(&host, CallClass::ColdRead, cold_read::SETTLE, &prompt, &system, |answer| {
     let words: Vec<String> = answer
       .lines()
       .filter_map(|line| {
@@ -496,7 +498,7 @@ fn remaining(list_file: &str, waiting_file: &str, turn_file: &str) -> anyhow::Re
   let waiting = read_json(waiting_file)?;
   let turn = std::fs::read_to_string(turn_file)?;
   let prompt = cold_read::remaining_probe_input(&list, None, &waiting, &turn, &questions);
-  row_probe(&host, cold_read::REMAINING, &prompt, &system, |answer| {
+  row_probe(&host, CallClass::Probe, cold_read::REMAINING, &prompt, &system, |answer| {
     json!(
       answer
         .split(|c: char| !c.is_alphabetic())

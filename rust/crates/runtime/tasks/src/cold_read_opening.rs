@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use charliebot_agents::cli_host::CliHost;
 use charliebot_core::artifact_genre::Genre;
+use charliebot_core::config::CallClass;
 use charliebot_html::{EventKind, VOID_TAGS, parse_with};
 use tokio::runtime::Builder;
 
@@ -363,7 +364,8 @@ async fn ask(
   budget: &ReadBudget,
 ) -> anyhow::Result<(String, CallTrace)> {
   let started = Instant::now();
-  let probe = cold_read::run_probe_within(host, prompt, system_prompt, budget).await?;
+  let probe =
+    cold_read::run_probe_within(host, CallClass::ColdRead, prompt, system_prompt, budget).await?;
   let trace = CallTrace {
     name,
     secs: started.elapsed().as_secs_f64(),

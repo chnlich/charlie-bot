@@ -689,10 +689,12 @@ pub fn without_gateway_env(env: &Env) -> Env {
 
 /// The one-shot environment of an entry whose account directory is `claude_config_dir`: the base environment without
 /// the gateway variables, with the request variables of every Claude Code launch, on that account directory, so a
-/// one-shot answers from the account its runs use.
+/// one-shot answers from the account its runs use. Prompt caching is off: a one-shot's prompt is read once, and Claude
+/// Code (2.1.355) otherwise writes all of it to the 1-hour cache at twice the input price.
 pub fn one_shot_env_from(claude_config_dir: Option<&str>, base_env: &Env) -> anyhow::Result<Env> {
   let mut env = without_gateway_env(base_env);
   claude_launch::insert_request_env(&mut env);
+  env.insert("DISABLE_PROMPT_CACHING".to_string(), "1".to_string());
   insert_config_dir(claude_config_dir, &mut env)?;
   Ok(env)
 }

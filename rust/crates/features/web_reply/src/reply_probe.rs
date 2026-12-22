@@ -108,7 +108,7 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
     let answer = cold_read_links::restore_link_fields(text, answer)?;
     reply_rounds::read_findings(&answer, &numbers, page_genre, &vocabulary.known_terms)
   };
-  let probe = read_probe(host, CallClass::Probe, &probe_prompt, &system_prompt, findings_of)?;
+  let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, findings_of)?;
   let Some(backend) = probe.backend_id else {
     return Ok(ReplyRead::NoVerdict(format!(
       "could not start a reader; attempts: {}",

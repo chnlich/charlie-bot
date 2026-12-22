@@ -11,6 +11,7 @@ use charliebot_agents::cli_host::CliHost;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::response::field;
+use charliebot_core::config::CallClass;
 use charliebot_services::FeatureContext;
 use charliebot_tasks::cold_read;
 use charliebot_tasks::cold_read_probe::block_on;
@@ -138,7 +139,7 @@ pub(crate) fn check_now(
     })?;
   let answer = match verdict_read(round.replay.as_ref(), || {
     now_read::read(host, now, |budget, prompt, system_prompt| {
-      block_on(cold_read::run_probe_within(host, prompt, system_prompt, budget))
+      block_on(cold_read::run_probe_within(host, CallClass::Probe, prompt, system_prompt, budget))
         .map_err(anyhow_exit)
     })
   })? {

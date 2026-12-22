@@ -502,6 +502,16 @@ fn one_shot_environment_carries_the_request_variables_of_every_launch() {
   assert_eq!(env["PATH"], "/synthetic/bin");
 }
 
+/// A one-shot turns prompt caching off, and a session run of the same option keeps the environment's own setting.
+#[test]
+fn only_the_one_shot_turns_prompt_caching_off() {
+  let base = Env::from([("PATH".to_string(), "/synthetic/bin".to_string())]);
+  let one_shot = one_shot_env_from(None, &base).unwrap();
+  assert_eq!(one_shot.get("DISABLE_PROMPT_CACHING").map(String::as_str), Some("1"));
+  let session = default_backend(LaunchArgs::default()).prepare_env(base).unwrap();
+  assert!(!session.contains_key("DISABLE_PROMPT_CACHING"), "{session:?}");
+}
+
 #[test]
 fn reading_limits_use_host_window_and_drop_unknown_compact_reserve() {
   let source = Env::from([

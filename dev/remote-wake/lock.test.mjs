@@ -38,9 +38,10 @@ function lockSettings(module, home) {
 const POOR_NETWORK_HOLD = 'source "$1"; bench_lock bash "$2" "$4" "$3"';
 const REMOTE_WAKE_HOLD = 'source "$1"; remote_wake_lock || exit $?; bash "$2" "$4" "$3"';
 
+// The bench lock of an attempt is a scratch file: lock.sh otherwise takes the host's lock, whatever HOME is.
 function attempt(home, script, module, body, log, label) {
   const child = spawn('bash', ['-c', script, 'bash', module, body, log, label], {
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, HOME: home, BENCH_LOCK_FILE: path.join(home, 'bench.lock') },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   return { child, exited: once(child, 'exit') };

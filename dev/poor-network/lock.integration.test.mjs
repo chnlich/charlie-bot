@@ -1519,6 +1519,23 @@ test(
       assert.match(refused.stderr, /the run lock was not taken within 1 s; /);
       assert.match(refused.stderr, unreadable);
 
+      // In a PID namespace /proc/locks leaves out a lock whose owner is outside it, so the lookup finds no holder.
+      const unlisted = path.join(dir, 'unlisted-bin');
+      fs.mkdirSync(unlisted);
+      const realCat = execFileSync('bash', ['-c', 'command -v cat'], { encoding: 'utf8' }).trim();
+      fs.writeFileSync(
+        path.join(unlisted, 'cat'),
+        `#!/usr/bin/env bash\n[[ $1 == /proc/locks ]] || exec ${realCat} "$@"\n`,
+        { mode: 0o755 },
+      );
+      const silent = spawnSync('bash', [...fixture.runArgs, '--seed-only', '--lock-wait', '1'], {
+        env: fixture.env({ PATH: `${unlisted}:${path.join(dir, 'bin')}:${process.env.PATH}` }),
+        encoding: 'utf8',
+        timeout: 60000,
+      });
+      assert.equal(silent.status, 75, `${silent.stdout}\n${silent.stderr}`);
+      assert.match(silent.stderr, /the run lock was not taken within 1 s; the holder is not visible from here/);
+
       run = spawn('bash', [...fixture.runArgs, '--seed-only', '--lock-wait', '120'], {
         env,
         detached: true,

@@ -44,7 +44,7 @@
 #              stage leaves the new units installed while the live server keeps running; the restore step is in that
 #              script's header;
 #   install    the release directory is built under a temporary name, with the commit's served trees (web, prompts and
-#              skills) and the markdown files of dev/improve beside the binaries, and renamed to <commit>;
+#              skills) and the markdown files of dev/improve and dev/cron beside the binaries, and renamed to <commit>;
 #   prune      keeps the KEPT_VERSIONS most recently installed version directories, the one just installed among
 #              them, and the one `current` names; deletes the other version directories and prints each deletion to
 #              the prune log. A deleted version re-releases with `scripts/release.sh <commit>` while CI keeps its
@@ -59,7 +59,7 @@
 # after the switch, which switches back when the failure is the server's.
 #
 # The release directory holds charliebot-server and charliebot from the same CI build, release.log with each stage's
-# verdict, the served trees of the commit (web/, prompts/ and skills/, and the markdown files of dev/improve/), and
+# verdict, the served trees of the commit (web/, prompts/ and skills/, and the markdown files of dev/improve/ and dev/cron/), and
 # sha256sums.txt over all of them. It also holds charliebot-prod, a link to charliebot-server: scripts/start-server.sh
 # runs the production server through it. The server reads its pages, prompt documents, skill files and cron prompt
 # files from those trees (see charliebot_core::served_tree). It does not change the current link.
@@ -78,10 +78,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # The top-level trees that the server reads from its release directory, each at its repository path. The lookup in
 # charliebot_core::served_tree takes a tree from the release only when the release holds it, so these three travel
-# together. The served directory dev/improve travels as its markdown files only (SERVED_PROMPT_DIR): its programs
-# stay in the checkout. The Rust list in charliebot_core::served_tree::SERVED_DIRS names the same directories.
+# together. The served directories dev/improve and dev/cron travel as their markdown files only (SERVED_PROMPT_DIRS):
+# programs stay in the checkout. The Rust list in charliebot_core::served_tree::SERVED_DIRS names the same directories.
 readonly SERVED_TREES=(web prompts skills)
-readonly SERVED_PROMPT_DIR=dev/improve
+readonly SERVED_PROMPT_DIRS=(dev/improve dev/cron)
 . "$SCRIPT_DIR/home-paths.sh"
 readonly RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
 readonly HOME_DIR="$CHARLIEBOT_PROFILE_HOME"
@@ -238,8 +238,16 @@ stage_install() {
   fi
   # The commit's served trees, which the server reads from this directory: the pages and feature assets that the
   # binary's inline script table was built from, the prompt documents, the skill files and the cron prompt files of
-  # dev/improve, so a checkout of the runtime clone does not change them until the next switch.
-  if ! git -C "$REPO_ROOT" archive "$COMMIT" "${SERVED_TREES[@]}" ":(glob)$SERVED_PROMPT_DIR/**/*.md" \
+  # dev/improve and dev/cron, so a checkout of the runtime clone does not change them until the next switch.
+  # A commit from before a directory existed lacks it, and git archive refuses a pathspec that matches nothing.
+  local listed prompt_dirs
+  if ! listed="$(git -C "$REPO_ROOT" ls-tree --name-only "$COMMIT" -- "${SERVED_PROMPT_DIRS[@]}")"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  mapfile -t prompt_dirs <<< "$listed"
+  local markdown=("${prompt_dirs[@]/#/:(glob)}")
+  if ! git -C "$REPO_ROOT" archive "$COMMIT" "${SERVED_TREES[@]}" "${markdown[@]/%//**/*.md}" \
     | tar -x -C "$tmp" -f -; then
     rm -rf "$tmp"
     return 1
@@ -254,10 +262,10 @@ stage_install() {
     rm -rf "$tmp"
     return 1
   }
-  # The checksums cover the binaries, the log and every file of the served trees and the dev/improve markdown, so the
+  # The checksums cover the binaries, the log and every file of the served trees and of that markdown, so the
   # switch's check refuses a release whose served files changed after the install.
   if ! (cd "$tmp" && sha256sum charliebot charliebot-server release.log > sha256sums.txt \
-    && { find "${SERVED_TREES[@]}" -type f -print0; find "$SERVED_PROMPT_DIR" -type f -name '*.md' -print0; } \
+    && { find "${SERVED_TREES[@]}" -type f -print0; find "${prompt_dirs[@]}" -type f -name '*.md' -print0; } \
     | LC_ALL=C sort -z | xargs -0 -r sha256sum >> sha256sums.txt); then
     rm -rf "$tmp"
     return 1

@@ -4,7 +4,7 @@
 - Google Code Style, 2-space indentation. Rust width is 100 columns (`rust/rustfmt.toml`); other code keeps 120.
   A crate with a legacy `rustfmt.toml` is migrated by deleting it and formatting that crate.
 - `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` (from `rust/`) gate the Rust code.
-- `scripts/` holds what a CharlieBot operator runs on their own host; repo maintenance tools and the improve cron prompts
+- `scripts/` holds what a CharlieBot operator runs on their own host; repo maintenance tools and the improve and development cron prompts
   live in `dev/`.
 - Keep key files small (`dev/check-key-file-growth.sh`).
 
@@ -29,8 +29,8 @@ A change to what a page shows or serves goes through `implement` and lands with 
 `dev/improve/github-post.sh pr-merge`; `charliebot land --help` gives the evidence format and the exemptions. A
 quick-edit that would alter a page stops and reports that.
 - Before you commit, capture each changed state (open trays, menus and dialogs too) at every size in
-  `dev/window-sizes.json`, filled with the longest real content the page shows in use, the whole screen with every
-  related change applied. Keep the files out of the commit.
+  `dev/window-sizes.json`, in the input mode the file gives that size (touch or desktop), filled with the longest real
+  content the page shows in use, the whole screen with every related change applied. Keep the files out of the commit.
 - As reviewer, compare each screenshot with the approved demo (in an improve round, with the round's before screenshot).
   Refuse the landing on overlap, clipping, a missing control or a missing screenshot.
 

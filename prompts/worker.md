@@ -69,7 +69,7 @@ every created, modified and deleted absolute path, plus the result of each accep
 <!-- section: task_spec_source_files_common -->
 ## Task Spec Source Files
 - Read every source file the task spec lists before editing.
-- The task spec governs this run's scope and division of labor and supersedes historical or reference material, general role cards, source files and skills; harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential and deletion rules) and active project rules, approval boundaries included, still bind.
+- The task spec governs this run's scope and division of labor and supersedes general role cards, historical or reference source files, and skills; harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential and deletion rules) and active project rules, approval boundaries included, still bind.
 - When the task spec contradicts a harness hard boundary, contradicts an active project rule without a rule-owner ruling, or pairs two co-equal active rules that govern the same step in opposite ways without a rule-owner ruling, stop and report the conflict instead of inventing a merged requirement.
 <!-- section: task_spec_source_files_repo_less -->
 - Source Files entries name the host paths this task works on; there is no repository checkout and no worktree.

@@ -102,13 +102,14 @@
 # The probe turn runs after the readback, in a session of its own. That session and every session the delegation check
 # opens name the backend `backends.calls.probe` of the home's config, so none falls back to the `new_session` backend
 # the server would otherwise give them; the preflight refuses a config that names no such backend before it stops
-# anything. The probe session is created with `status_checks` false, so its turn owes no status command. The probe
-# passes once its run ends success with an assistant message, within PROBE_WAIT_S of the turn's start. A run
-# that records its answer and then ends success closes by itself, so the probe does not stop it. A run that ends
-# otherwise, that ends success with no assistant message, or that does not end within the wait, fails the probe. The
-# archive then stops every run of the session that has not ended, and repeats the stop and the archive while the server
-# answers 409: a follow-up run, such as the web reply nudge, can start after the turn. It reads run states and message
-# roles only, so the model's text cannot fail a healthy server.
+# anything. The probe session is created with `status_checks` false, so its turn owes no status command. Its message
+# carries the request id `switch-server-probe:<session>`, and with both the server sends the turn no web follow-up
+# prompt, so the run ends after the model's answer. The probe passes once its run ends success with an assistant
+# message, within PROBE_WAIT_S of the turn's start. A run that records its answer and then ends success closes by
+# itself, so the probe does not stop it. A run that ends otherwise, that ends success with no assistant message, or
+# that does not end within the wait, fails the probe. The archive then stops every run of the session that has not
+# ended, and repeats the stop and the archive while the server answers 409: a follow-up run can start after the turn.
+# It reads run states and message roles only, so the model's text cannot fail a healthy server.
 #
 # The delegation check runs after the probe turn. The probe proves that the server answers. The check proves that the
 # server creates a worktree on a repository and that the worker's shell runs there and returns output, which the probe
@@ -869,7 +870,8 @@ probe_turn() {
   CHECK_RUN=""
   CHECK_STATE=""
   require_probe_backend || return 1
-  # The probe session turns its status checks off: the switch archives it after its one reply.
+  # The probe session turns its status checks off: the switch archives it after its one reply. The server's web
+  # follow-ups stand down for it on that setting and the message's request id (probe_run_stages).
   check_api "$CHECK_END" POST /api/sessions/ \
     "{\"name\":\"switch probe\",\"backend\":$(json_quote "$CHECK_BACKEND"),\"status_checks\":false}"
   [ "$API_STATUS" = 200 ] || {

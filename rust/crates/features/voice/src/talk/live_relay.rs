@@ -2,7 +2,8 @@
 //! the live service's. The server opens the live socket with the gateway key in its `Authorization` header and copies
 //! frames both ways, unchanged, until one side closes; a close passes its code on to the other side. The server has one
 //! login, so one relay is open at a time: a new relay closes the open one on both sides, then opens its own. Each relay
-//! ends `TOKEN_LIFETIME` after it opens. The key leaves through no frame, close reason or log line: refusals carry
+//! ends `TOKEN_LIFETIME` after it opens. The two directions are copied independently, and each send and close has a
+//! time bound, so a side that reads nothing cannot hold the relay open. The key leaves through no frame, close reason or log line: refusals carry
 //! fixed reasons, and error text is scrubbed before it is logged.
 
 use std::fmt::Display;
@@ -23,6 +24,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::live_shared::{TOKEN_LIFETIME, live_url, scrub, talk_key};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
@@ -43,6 +45,12 @@ const REPLACED: &str = "a newer talk relay replaced this one";
 const LIVE_FAILED: &str = "the live service did not open";
 const LIVE_LOST: &str = "the live service failed";
 const TIME_UP: &str = "the relay time is up";
+/// The longest one frame may take to send. A phone on the road can pass nothing for several seconds and recover, so the
+/// bound is well above that; a side that takes no frame for this long is lost, and the relay ends.
+const SEND_BOUND: Duration = Duration::from_secs(30);
+/// The longest a close may take. A healthy side answers well within it, and the person whose new relay waits for this
+/// one is not held noticeably longer than that.
+const CLOSE_BOUND: Duration = Duration::from_secs(2);
 
 /// The relay slot. The server has one login, so one open relay is one per logged-in user. A relay that arrives ends the
 /// newest relay, then waits until that relay has closed both its sockets, and only then opens its own.
@@ -187,15 +195,19 @@ pub(crate) async fn bridge(
     seconds = opened.elapsed().as_secs(),
     "talk_relay_closed"
   );
-  // The page's close goes first: the live side's close waits for the live service's reply, and the page should not wait
-  // on it.
-  match ender {
-    Ender::Page => flush_phone(&mut out).await,
-    Ender::Live | Ender::Relay => close_phone(&mut out, &close).await,
-  }
-  if ender != Ender::Live {
-    close_live(&sender, &close, key).await;
-  }
+  // Both closes run at once: neither side waits on the other's.
+  let close_page = async {
+    match ender {
+      Ender::Page => flush_phone(&mut out).await,
+      Ender::Live | Ender::Relay => close_phone(&mut out, &close).await,
+    }
+  };
+  let close_service = async {
+    if ender != Ender::Live {
+      close_live(&sender, &close, key).await;
+    }
+  };
+  tokio::join!(close_page, close_service);
   drop(turn);
 }
 
@@ -211,8 +223,8 @@ enum Ender {
   Relay,
 }
 
-/// Copies frames both ways until a side closes, `lifetime` passes or `replaced` fires. Returns the close to pass on and
-/// the side that ended the relay.
+/// Copies frames both ways until a side closes or stops taking frames, `lifetime` passes or `replaced` fires. Returns
+/// the close to pass on and the side that ended the relay.
 async fn pump(
   out: &mut SplitSink<WebSocket, Message>,
   incoming: &mut SplitStream<WebSocket>,
@@ -222,48 +234,69 @@ async fn pump(
   key: &str,
   replaced: &mut oneshot::Receiver<()>,
 ) -> (Close, Ender) {
-  let expiry = tokio::time::sleep(lifetime);
-  tokio::pin!(expiry);
+  tokio::select! {
+    end = copy_to_live(incoming, sender, key) => end,
+    end = copy_to_phone(out, receiver, key) => end,
+    () = tokio::time::sleep(lifetime) => (Close::new(CLOSE_NORMAL, TIME_UP), Ender::Relay),
+    _ = replaced => (Close::new(CLOSE_NORMAL, REPLACED), Ender::Relay),
+  }
+}
+
+/// Copies the page's frames to the live socket, in order, until the relay has to end.
+async fn copy_to_live(
+  incoming: &mut SplitStream<WebSocket>,
+  sender: &Sender,
+  key: &str,
+) -> (Close, Ender) {
   loop {
-    tokio::select! {
-      frame = incoming.next() => match frame {
-        Some(Ok(Message::Text(text))) => {
-          if let Err(error) = sender.send(LiveMessage::Text(text.to_string())).await {
-            return (live_lost(&error, key), Ender::Live);
-          }
-        }
-        Some(Ok(Message::Binary(bytes))) => {
-          if let Err(error) = sender.send(LiveMessage::Binary(bytes.to_vec())).await {
-            return (live_lost(&error, key), Ender::Live);
-          }
-        }
-        Some(Ok(Message::Close(frame))) => return (close_from_phone(frame), Ender::Page),
-        Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-        Some(Err(error)) => {
-          tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_read_failed");
-          return (Close::none(), Ender::Relay);
-        }
-        None => return (Close::none(), Ender::Relay),
-      },
-      message = receiver.recv() => match message {
-        Some(Ok(LiveMessage::Text(text))) => {
-          if let Err(error) = out.send(Message::Text(text.into())).await {
-            tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_write_failed");
-            return (Close::none(), Ender::Relay);
-          }
-        }
-        Some(Ok(LiveMessage::Binary(bytes))) => {
-          if let Err(error) = out.send(Message::Binary(bytes.into())).await {
-            tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_write_failed");
-            return (Close::none(), Ender::Relay);
-          }
-        }
-        Some(Ok(LiveMessage::Close(frame))) => return (close_from_live(frame, key), Ender::Live),
-        Some(Err(error)) => return (live_lost(&error, key), Ender::Live),
-        None => return (Close::new(CLOSE_INTERNAL, LIVE_LOST), Ender::Live),
-      },
-      () = &mut expiry => return (Close::new(CLOSE_NORMAL, TIME_UP), Ender::Relay),
-      _ = &mut *replaced => return (Close::new(CLOSE_NORMAL, REPLACED), Ender::Relay),
+    let message = match incoming.next().await {
+      Some(Ok(Message::Text(text))) => LiveMessage::Text(text.to_string()),
+      Some(Ok(Message::Binary(bytes))) => LiveMessage::Binary(bytes.to_vec()),
+      Some(Ok(Message::Close(frame))) => return (close_from_phone(frame), Ender::Page),
+      Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+      Some(Err(error)) => {
+        tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_read_failed");
+        return (Close::none(), Ender::Relay);
+      }
+      None => return (Close::none(), Ender::Relay),
+    };
+    match timeout(SEND_BOUND, sender.send(message)).await {
+      Ok(Ok(())) => {}
+      Ok(Err(error)) => {
+        // A send fails once the live socket has closed. The other direction then reads that close and passes its code
+        // on, so it gets the time to do so.
+        tokio::time::sleep(CLOSE_BOUND).await;
+        return (live_lost(&error, key), Ender::Live);
+      }
+      Err(elapsed) => return (live_lost(&elapsed, key), Ender::Relay),
+    }
+  }
+}
+
+/// Copies the live socket's frames to the page, in order, until the relay has to end.
+async fn copy_to_phone(
+  out: &mut SplitSink<WebSocket, Message>,
+  receiver: &mut Receiver,
+  key: &str,
+) -> (Close, Ender) {
+  loop {
+    let message = match receiver.recv().await {
+      Some(Ok(LiveMessage::Text(text))) => Message::Text(text.into()),
+      Some(Ok(LiveMessage::Binary(bytes))) => Message::Binary(bytes.into()),
+      Some(Ok(LiveMessage::Close(frame))) => return (close_from_live(frame, key), Ender::Live),
+      Some(Err(error)) => return (live_lost(&error, key), Ender::Live),
+      None => return (Close::new(CLOSE_INTERNAL, LIVE_LOST), Ender::Live),
+    };
+    match timeout(SEND_BOUND, out.send(message)).await {
+      Ok(Ok(())) => {}
+      Ok(Err(error)) => {
+        tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_write_failed");
+        return (Close::none(), Ender::Relay);
+      }
+      Err(_) => {
+        tracing::warn!(target: VOICE_LOG_TARGET, "talk_relay_phone_reads_nothing");
+        return (Close::none(), Ender::Relay);
+      }
     }
   }
 }
@@ -275,26 +308,39 @@ async fn refuse(socket: WebSocket, reason: &str) {
 }
 
 async fn close_phone(out: &mut SplitSink<WebSocket, Message>, close: &Close) {
-  if let Err(error) = out.send(close.to_phone()).await {
-    tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_close_failed");
+  match timeout(CLOSE_BOUND, out.send(close.to_phone())).await {
+    Ok(Ok(())) => {}
+    Ok(Err(error)) => {
+      tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_close_failed");
+    }
+    Err(_) => tracing::debug!(target: VOICE_LOG_TARGET, "talk_relay_phone_close_timed_out"),
   }
 }
 
 /// Flushes the page socket after the page's own close. The socket queued its close reply, with the page's code, when
 /// the close arrived; a close of ours would fail once the socket is closing, and the reply would never leave.
 async fn flush_phone(out: &mut SplitSink<WebSocket, Message>) {
-  if let Err(error) = out.flush().await {
-    tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_close_failed");
+  match timeout(CLOSE_BOUND, out.flush()).await {
+    Ok(Ok(())) => {}
+    Ok(Err(error)) => {
+      tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_close_failed");
+    }
+    Err(_) => tracing::debug!(target: VOICE_LOG_TARGET, "talk_relay_phone_close_timed_out"),
   }
 }
 
+/// Closes the live socket. A socket that does not finish in time is dropped with its `Sender`.
 async fn close_live(sender: &Sender, close: &Close, key: &str) {
-  if let Err(error) = sender.send(close.to_live()).await {
-    tracing::debug!(
-      target: VOICE_LOG_TARGET,
-      error = %scrub(&error.to_string(), key),
-      "talk_relay_live_close_failed"
-    );
+  match timeout(CLOSE_BOUND, sender.send(close.to_live())).await {
+    Ok(Ok(())) => {}
+    Ok(Err(error)) => {
+      tracing::debug!(
+        target: VOICE_LOG_TARGET,
+        error = %scrub(&error.to_string(), key),
+        "talk_relay_live_close_failed"
+      );
+    }
+    Err(_) => tracing::debug!(target: VOICE_LOG_TARGET, "talk_relay_live_close_timed_out"),
   }
 }
 
@@ -520,6 +566,82 @@ mod tests {
     third.send(TestMessage::Text("third".into())).await.expect("the third page sends");
     let received = timeout(third_live.next()).await.expect("a frame").expect("a frame");
     assert_eq!(received, TestMessage::Text("third".into()));
+  }
+
+  #[tokio::test]
+  async fn a_live_burst_passes_while_the_page_sends_and_both_keep_their_order() {
+    const FRAMES: u32 = 400;
+    fn frame(index: u32) -> TestMessage {
+      let mut bytes = vec![0; 32 * 1024];
+      bytes[..4].copy_from_slice(&index.to_be_bytes());
+      TestMessage::Binary(bytes.into())
+    }
+    async fn exchange<S>(socket: WebSocketStream<S>)
+    where
+      S: AsyncRead + AsyncWrite + Unpin,
+    {
+      let (mut sink, mut stream) = socket.split();
+      let send = async {
+        for index in 0..FRAMES {
+          sink.send(frame(index)).await.expect("send a frame");
+        }
+      };
+      let receive = async {
+        for index in 0..FRAMES {
+          let received = stream.next().await.expect("a frame").expect("a frame");
+          assert!(received == frame(index), "frame {index} is out of order");
+        }
+      };
+      tokio::join!(send, receive);
+    }
+
+    let (listener, live) = live_server().await;
+    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let (phone, _) = timeout(connect_async(page)).await.expect("the page connects");
+    let (live_socket, _) = accept_live(&listener).await;
+    timeout(async { tokio::join!(exchange(phone), exchange(live_socket)) }).await;
+  }
+
+  /// Sends large frames into `socket` until its peer is gone, so a side that reads nothing fills every buffer.
+  fn flood(mut socket: impl futures_util::Sink<TestMessage> + Send + Unpin + 'static) {
+    tokio::spawn(async move {
+      while socket.send(TestMessage::Binary(vec![0; 1024 * 1024].into())).await.is_ok() {}
+    });
+  }
+
+  /// Time for a flood to fill the buffers between its sender and the side that reads nothing.
+  const FILL: Duration = Duration::from_millis(500);
+
+  #[tokio::test]
+  async fn a_new_relay_takes_over_from_a_page_that_reads_nothing() {
+    let log = LogCapture::default();
+    let _capture = log.install();
+    let (listener, live) = live_server().await;
+    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let (_stuck_phone, _) = timeout(connect_async(&page)).await.expect("the first page connects");
+    let (first_live, _) = accept_live(&listener).await;
+    flood(first_live);
+    tokio::time::sleep(FILL).await;
+
+    let (_second, _) = timeout(connect_async(&page)).await.expect("the second page connects");
+    let _second_live = accept_live(&listener).await;
+    assert!(log.text().contains("talk_relay_closed"), "the stuck relay logs its close");
+  }
+
+  #[tokio::test]
+  async fn a_new_relay_takes_over_from_a_live_side_that_reads_nothing() {
+    let log = LogCapture::default();
+    let _capture = log.install();
+    let (listener, live) = live_server().await;
+    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let (phone, _) = timeout(connect_async(&page)).await.expect("the first page connects");
+    let _stuck_live = accept_live(&listener).await;
+    flood(phone);
+    tokio::time::sleep(FILL).await;
+
+    let (_second, _) = timeout(connect_async(&page)).await.expect("the second page connects");
+    let _second_live = accept_live(&listener).await;
+    assert!(log.text().contains("talk_relay_closed"), "the stuck relay logs its close");
   }
 
   #[tokio::test]

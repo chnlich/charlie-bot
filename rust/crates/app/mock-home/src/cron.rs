@@ -25,12 +25,12 @@ const FIXTURE: [FixtureTask; 5] = [
   FixtureTask {
     name: "mock-yearly-review",
     session: 0,
-    body: "prompt_file: prompts/cron/failure_triage.md\nmode: master\nenabled: true\n",
+    body: "prompt_file: dev/cron/failure_triage.md\nmode: master\nenabled: true\n",
   },
   FixtureTask {
     name: "mock-paused-review",
     session: 0,
-    body: "prompt_file: prompts/cron/failure_triage.md\nmode: master\nenabled: false\n",
+    body: "prompt_file: dev/cron/failure_triage.md\nmode: master\nenabled: false\n",
   },
   FixtureTask {
     name: "mock-default-review",

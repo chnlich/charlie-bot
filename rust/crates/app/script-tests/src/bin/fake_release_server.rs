@@ -439,6 +439,7 @@ impl Server {
       if request_id_missing(request) {
         return Ok((422, json!({"detail": "request_id is required"})));
       }
+      self.log_request_id(request)?;
       if self.behavior.message_status != ACCEPTED {
         return Ok((self.behavior.message_status, json!({"detail": "message refused"})));
       }
@@ -515,6 +516,16 @@ impl Server {
       .map_or(String::new(), |value| format!(" {}={value}", event_types::STATUS_CHECKS));
     let mut log = OpenOptions::new().create(true).append(true).open(self.dir.join("bodies.log"))?;
     writeln!(log, "{kind} {backend}{checks}")
+  }
+
+  /// The request's `request_id`, appended to `request_ids.log`, one per line. The probe's turn-end checks stand down
+  /// on the marker this id carries, so a test reads it to hold the switch's message to that contract.
+  fn log_request_id(&self, request: &Value) -> io::Result<()> {
+    let request_id =
+      request.get(event_types::REQUEST_ID).and_then(Value::as_str).unwrap_or("unset");
+    let mut log =
+      OpenOptions::new().create(true).append(true).open(self.dir.join("request_ids.log"))?;
+    writeln!(log, "{request_id}")
   }
 
   /// Whether the behavior leaves this request unanswered. The first `unanswered_count` requests to its route are, and

@@ -2,7 +2,7 @@
 //! directory when the release holds the served directory that the path lies under, and from the checkout otherwise.
 //!
 //! scripts/release.sh installs a commit's `web/`, `prompts/` and `skills/` trees, and the markdown files of
-//! `dev/improve/`, beside its binaries, at the repository's own paths, under checksums. A server that runs from such a
+//! `dev/improve/` and `dev/cron/`, beside its binaries, at the repository's own paths, under checksums. A server that runs from such a
 //! release directory reads each of those paths from it, so a checkout or a pull in the runtime clone leaves what the
 //! server reads as it is until the next switch. The decision is made per served directory: a release that holds only
 //! `web/`, as an older release.sh installs it, serves its web files from the release and its prompts from the checkout.
@@ -11,8 +11,9 @@
 use std::path::{Path, PathBuf};
 
 /// The repository directories that a release serves. A path under one of them is read from the release when the
-/// release holds that directory. `dev/improve` serves its markdown files only: the programs in it stay in the checkout.
-pub const SERVED_DIRS: [&str; 4] = ["web", "prompts", "skills", "dev/improve"];
+/// release holds that directory. `dev/improve` and `dev/cron` serve their markdown files only: the programs stay in the
+/// checkout.
+pub const SERVED_DIRS: [&str; 5] = ["web", "prompts", "skills", "dev/improve", "dev/cron"];
 
 /// The served directory that holds the repository path `repo_path`, or `None` when no served directory holds it. A
 /// leading `./` names the same path as the path without it.
@@ -47,6 +48,7 @@ mod tests {
     assert_eq!(served_dir_of("./prompts/cron/tenx_project/prompt.md"), Some("prompts"));
     assert_eq!(served_dir_of("dev/improve/rewrite-scan-perf.md"), Some("dev/improve"));
     assert_eq!(served_dir_of("./dev/improve/rewrite-scan-perf.md"), Some("dev/improve"));
+    assert_eq!(served_dir_of("dev/cron/tenx_project/prompt.md"), Some("dev/cron"));
     assert_eq!(served_dir_of("dev/check-key-file-growth.sh"), None);
     assert_eq!(served_dir_of("./dev/check-key-file-growth.sh"), None);
     assert_eq!(served_dir_of("dev/improve.md"), None);
@@ -75,8 +77,8 @@ mod tests {
 
   #[test]
   fn a_release_holding_every_served_directory_serves_all_of_them() {
-    let release = directory_with(&["prompts", "skills", "web", "dev/improve"]);
-    let checkout = directory_with(&["prompts", "skills", "web", "dev/improve"]);
+    let release = directory_with(&["prompts", "skills", "web", "dev/improve", "dev/cron"]);
+    let checkout = directory_with(&["prompts", "skills", "web", "dev/improve", "dev/cron"]);
 
     for dir in SERVED_DIRS {
       assert_eq!(served_root(release.path(), checkout.path(), dir), release.path(), "{dir}");

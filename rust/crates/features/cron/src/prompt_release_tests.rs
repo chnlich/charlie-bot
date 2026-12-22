@@ -158,3 +158,24 @@ fn a_prompt_file_that_the_served_root_lacks_fails_naming_the_release_path_it_rea
   let loaded: Vec<&str> = snapshot.tasks.iter().map(|task| task.name.as_str()).collect();
   assert_eq!(loaded, ["direction"], "the task that names only the checkout's file still loads");
 }
+
+#[test]
+fn a_release_serves_a_development_cron_prompt_under_dev_cron() {
+  const DEV_PROMPT: &str = "dev/cron/tenx_project/prompt.md";
+  let release = tempfile::tempdir().expect("a release");
+  write_repo_file(release.path(), DEV_PROMPT, "release prompt\n");
+  let checkout = tempfile::tempdir().expect("a checkout");
+  write_repo_file(checkout.path(), DEV_PROMPT, "checkout prompt\n");
+  let cron = tempfile::tempdir().expect("a cron directory");
+  std::fs::write(
+    cron.path().join("tenx-project.yaml"),
+    format!("cron: 0 9 * * *\nprompt_file: {DEV_PROMPT}\n"),
+  )
+  .expect("the task file");
+  let repo = checkout_at(checkout.path()).with_release_dir(release.path().to_path_buf());
+
+  let snapshot = load_snapshot_for_paths(cron.path(), &repo, &[]).expect("the snapshot");
+
+  assert!(snapshot.errors.is_empty(), "{:?}", snapshot.errors);
+  assert_eq!(prompts_of(&snapshot, "tenx-project"), ["release prompt\n"]);
+}

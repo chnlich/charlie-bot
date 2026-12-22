@@ -52,7 +52,7 @@ pub(crate) fn instruction(texts: &TalkTexts, reply: &str, context: &str) -> Stri
 }
 
 const TOOL_DESCRIPTION: &str = "Propose one message to the chief session: the words you read back to the person. The \
-page sends it only after the person says yes.";
+page sends it only after the person says yes. Never call it for that yes.";
 
 /// The tools the session is opened with.
 fn tools() -> Value {

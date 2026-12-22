@@ -415,6 +415,37 @@ async function runPageB(chrome) {
   await page.send('Page.navigate', {url: 'about:blank'});
 }
 
+// The voice service refuses the first connection while the person speaks: the page connects again by itself, and the one
+// sentence is read back without a second utterance.
+async function runRefusedFirst(chrome) {
+  const page = await openTalk(chrome, 0);
+  await click(page, '#talk-toggle');
+  await waitFor(page, `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
+    'the live socket to send its connect frame');
+  // The page hears a second of quiet before the sentence.
+  await sleep(1000);
+  await page.evaluate('window.__voice().then(() => true)');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'error', error: {message: 'synthetic refusal'}})}); true`);
+  await waitFor(page, `${stateKey} === 'connecting'`, 'the connecting state after the refusal');
+  check('a refused first connection shows connecting with no notice', await page.evaluate(
+    `document.getElementById('talk-notice').hidden === true`));
+  await shot(page, 'connecting');
+  await waitFor(page, `window.__fake.sockets === 2 && window.__fake.socket.frames.some((f) => f.event_type === 'interaction.connect')`,
+    'the second connection to send its connect frame');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  const loud = await page.evaluate(`window.__fake.socket.frames.filter((f) => f.event_type === 'input.audio.append'
+    && [...atob(f.data)].some((c) => c.charCodeAt(0) !== 0)).length`);
+  check('the second connection gets the audio of the sentence', loud > 0, `${loud} frames with sound`);
+  const said = 'Re-run last night benchmark on another machine.';
+  for (const f of transcript('u1', 'user', said)) await page.evaluate(`window.__emit(${JSON.stringify(f)}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
+    arguments: {text: said}, call_id: 'c1'})}); true`);
+  await waitFor(page, `window.__fake.spoken.includes(${JSON.stringify(said)}) && ${stateKey} === 'waiting'`,
+    'the sentence to be read back');
+  check('after a refused first connection the sentence is read back without a second utterance', true);
+  await page.send('Page.navigate', {url: 'about:blank'});
+}
+
 // A fresh page with one reply: the reading state is shown with nothing earlier in the log.
 async function runCleanReading(chrome) {
   const page = await openTalk(chrome, 0);
@@ -506,6 +537,7 @@ try {
   await runPageA(chrome);
   await runPageB(chrome);
   await runPageC(chrome);
+  await runRefusedFirst(chrome);
   await runCleanReading(chrome);
   await runCleanRefused(chrome);
   await runNotSent(chrome);
@@ -516,11 +548,11 @@ try {
   if (chrome) await stopChrome(chrome);
   fs.rmSync(profileDir, {recursive: true, force: true});
 }
-// The failed token is injected on purpose, and the page logs it as an error; any other error fails the run.
-const SYNTHETIC = ['synthetic token failure', 'synthetic read failure'];
+// The failures are injected on purpose, and the page logs them as errors; any other error fails the run.
+const SYNTHETIC = ['synthetic token failure', 'synthetic read failure', 'synthetic refusal'];
 const injected = consoleErrors.filter((line) => SYNTHETIC.some((text) => line.includes(text)));
 const unexpected = consoleErrors.filter((line) => !SYNTHETIC.some((text) => line.includes(text)));
-check('no uncaught exception or console error on the page, other than the injected token failure', unexpected.length === 0,
+check('no uncaught exception or console error on the page, other than the injected failures', unexpected.length === 0,
   unexpected.join(' | '));
 fs.writeFileSync(path.join(outDir, `results-${VIEW.width}x${VIEW.height}.json`),
   JSON.stringify({base, view: VIEW, touch: TOUCH, shots, checks, consoleErrors: unexpected,

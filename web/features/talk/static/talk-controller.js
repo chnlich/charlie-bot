@@ -17,6 +17,8 @@ const TALK_READ_START_MS = 15000;
 // A socket with no `interaction.connected` within this time counts as dropped. A healthy answer takes under a second;
 // this leaves a slow phone network over ten times that, and each further failure waits longer before the next try.
 const TALK_CONNECT_MS = 10000;
+// How long the page keeps the words said while no connection is ready, and retries for them, from the first attempt.
+const TALK_GIVE_UP_MS = 20000;
 // A waiting message whose speech has not begun within this time is dropped, since the person has not heard it.
 const TALK_SAY_START_MS = 10000;
 // The quiet after the person's words that the model has for its call, before the page proposes their transcript. The
@@ -45,8 +47,12 @@ function createTalkController(deps) {
   const table = deps.table;
   const book = createReplyBook();
   const detector = talkSpeechDetector();
-  // Words said while a connection opens are kept for as long as one attempt may take.
-  const preBuffer = talkPreBuffer(TALK_CONNECT_MS);
+  // Words said while no connection is ready are kept for as long as the page retries for them.
+  const preBuffer = talkPreBuffer(TALK_GIVE_UP_MS);
+  // Set while the person's speech waits for a ready connection, with the time of the first attempt for it.
+  let pending = null;
+  // Set when the waiting words were dropped, so the rest of that speech is not kept for a later connection.
+  let wordsDropped = false;
   const names = new Map();
   const lines = [];
   let mode = 'idle';
@@ -122,6 +128,56 @@ function createTalkController(deps) {
       if (record) record.utterances.clear();
     }
     return words;
+  }
+
+  // The words that wait for a connection are given up: none of their audio goes to a later one.
+  function forgetPending() {
+    pending = null;
+    unwritten = false;
+    countedSpeechAt = speechStartedAt;
+    preBuffer.drain();
+    wordsDropped = true;
+  }
+
+  // Whether this connection's end is retried: it carries no reply, never got ready, and the person's words wait for it.
+  function retries(record) {
+    return !record.ready && !record.item && pending !== null;
+  }
+
+  function delayNextOpen() {
+    openAttempt += 1;
+    nextOpenAt = deps.now() + talkRetryDelay(openAttempt);
+  }
+
+  // Ends one attempt for the waiting words, which stay buffered; the timer opens the next one. A restored message is
+  // restored again by that attempt.
+  function retryLater(record) {
+    conn = null;
+    dropProposal();
+    if (record.socket) record.socket.close();
+    delayNextOpen();
+    showState('connecting');
+  }
+
+  // No connection got ready in time: one notice, and the next speech opens one at once.
+  function giveUp() {
+    const record = conn;
+    const unsent = [dropWords(record), dropProposal()].includes(true);
+    conn = null;
+    if (record && record.socket) record.socket.close();
+    forgetPending();
+    openAttempt = 0;
+    nextOpenAt = 0;
+    notify('connectionDropped', {unsent: unsentSentence(unsent)}, 'notice');
+    showState('offline', {reason: text.reason.unknown});
+  }
+
+  // The speech that just began has no ready connection: its words wait for one.
+  function awaitConnection(now) {
+    pending ??= {since: conn ? conn.openedAt : now};
+    if (conn) return;
+    if (now >= nextOpenAt) openFor(null);
+    else showState('connecting');
   }
 
   // Says the waiting message back. A yes answers it only once its speech has begun to play.
@@ -445,13 +501,17 @@ function createTalkController(deps) {
     return [...record.utterances.values()].some((utterance) => utterance.source === 'user');
   }
 
-  // A connection that failed: the notice with its sound, and the next try waits longer after each failure.
+  // A connection that failed: the notice with its sound, and the next try waits longer after each failure. An attempt
+  // for waiting words is retried without a notice.
   function failConnection(record) {
+    if (retries(record)) {
+      retryLater(record);
+      return;
+    }
     const unsent = [dropWords(record), dropProposal()].includes(true);
     notify('connectionDropped', {unsent: unsentSentence(unsent)}, 'notice');
     showState('offline', {reason: text.reason.unknown});
-    openAttempt += 1;
-    nextOpenAt = deps.now() + talkRetryDelay(openAttempt);
+    delayNextOpen();
     closeConnection(record);
   }
 
@@ -473,6 +533,7 @@ function createTalkController(deps) {
         record.ready = true;
         record.readyAt = deps.now();
         openAttempt = 0;
+        pending = null;
         for (const frame of preBuffer.drain()) record.socket.send(talkAudioFrame(frame));
         if (record.item) {
           deps.cue('read');
@@ -522,7 +583,8 @@ function createTalkController(deps) {
         return;
       case 'completed':
       case 'reconnect':
-        closeConnection(record);
+        if (retries(record)) retryLater(record);
+        else closeConnection(record);
         return;
       default:
         return;
@@ -534,6 +596,10 @@ function createTalkController(deps) {
   // acts only on the current connection.
   function onClose(record, code) {
     if (record !== conn) return;
+    if (retries(record)) {
+      retryLater(record);
+      return;
+    }
     if (code === TALK_RESTART_CODE) {
       if (record.item) cutReading(record);
       else closeConnection(record);
@@ -549,7 +615,7 @@ function createTalkController(deps) {
   // without one connects to the server's relay, which holds the key. A reply makes the session read it first.
   async function openConnection(item) {
     const record = {id: null, socket: null, ready: false, item, listening: !item, utterances: new Map(), lastOutputAt: -Infinity,
-      heardOutput: false, readyAt: 0, socketAt: 0, pageProposed: false};
+      heardOutput: false, openedAt: deps.now(), readyAt: 0, socketAt: 0, pageProposed: false};
     conn = record;
     let session;
     if (!item) restoreStored();
@@ -557,13 +623,21 @@ function createTalkController(deps) {
     try {
       session = await talkCreateSession(deps.fetchFn, item ? `${item.name}: ${item.text}` : '', context);
     } catch (error) {
-      // A connection that never opened ends its waiting proposal too: nothing said that text back.
-      if (conn === record) conn = null;
-      proposal = null;
+      // An attempt that was already ended (a timeout, an end of the talk) has nothing left to report.
+      if (conn !== record) return;
       reportError(error);
+      // A 4xx answer is a refusal that a retry cannot cure.
+      const refused = error.status >= 400 && error.status < 500;
+      if (!refused && retries(record)) {
+        retryLater(record);
+        return;
+      }
+      // A connection that never opened ends its waiting proposal too: nothing said that text back.
+      conn = null;
+      proposal = null;
+      if (pending) forgetPending();
       notify('tokenFailed', {reason: error.message}, 'notice');
-      openAttempt += 1;
-      nextOpenAt = deps.now() + talkRetryDelay(openAttempt);
+      delayNextOpen();
       showState('offline', {reason: error.message});
       return;
     }
@@ -604,11 +678,12 @@ function createTalkController(deps) {
     if (event === 'start') {
       lastSpeechAt = now;
       speechStartedAt = now;
+      wordsDropped = false;
       deps.playback.stop();
       // Speech cuts the message's speech off once it plays; before that the speech waits for quiet.
       if (proposal && proposal.playedAt !== null) proposal.readback.stop();
       if (conn && conn.item) cutReading(conn);
-      if (!conn && now >= nextOpenAt) openFor(null);
+      if (!(conn && conn.ready)) awaitConnection(now);
     }
     if (detector.loudMs() >= TALK_WORDS_MS && countedSpeechAt !== speechStartedAt) {
       countedSpeechAt = speechStartedAt;
@@ -622,7 +697,7 @@ function createTalkController(deps) {
     const frame = talkFloatToPcm16Base64(silent ? new Float32Array(resampled.length) : resampled);
     const durationMs = (resampled.length * 1000) / TALK_MIC_RATE;
     if (conn && conn.ready) conn.socket.send(talkAudioFrame(frame));
-    else preBuffer.push(frame, durationMs, !silent);
+    else preBuffer.push(frame, durationMs, !silent && !wordsDropped);
   }
 
   function startReading() {
@@ -637,7 +712,7 @@ function createTalkController(deps) {
   function maybeStartReading(now) {
     const idle = now - lastSpeechAt > TALK_USER_IDLE_MS && !deps.playback.busy();
     const free = !conn || (conn.ready && !conn.item && !hearingUser(conn) && !unwritten);
-    if (idle && !proposal && !unheard && free && book.next() && now >= nextOpenAt) startReading();
+    if (idle && !pending && !proposal && !unheard && free && book.next() && now >= nextOpenAt) startReading();
   }
 
   // Reads the open sessions and queues their new replies. Each session is read on its own: one that fails is named in
@@ -746,6 +821,9 @@ function createTalkController(deps) {
     stop() {
       mode = 'idle';
       if (conn) closeConnection(conn);
+      // Words that wait between two attempts have no connection whose close would report them.
+      else if (dropWords(null)) notify('notSent', {}, 'notice');
+      pending = null;
       unwritten = false;
       deps.mic.stop();
       preBuffer.drain();
@@ -760,6 +838,7 @@ function createTalkController(deps) {
       mode = 'paused';
       unsentWhileHidden = [dropWords(conn), dropProposal()].includes(true);
       if (conn) closeConnection(conn);
+      pending = null;
       deps.mic.stop();
       preBuffer.drain();
       deps.playback.stop();
@@ -797,7 +876,12 @@ function createTalkController(deps) {
     tick() {
       if (mode !== 'listening') return;
       const now = deps.now();
-      if (conn && conn.socket && !conn.ready && now - conn.socketAt > TALK_CONNECT_MS) failConnection(conn);
+      if (pending && now - pending.since >= TALK_GIVE_UP_MS) giveUp();
+      // The wait runs from the socket's opening, or from the session request while that has no answer.
+      if (conn && !conn.ready && now - (conn.socket ? conn.socketAt : conn.openedAt) > TALK_CONNECT_MS) {
+        failConnection(conn);
+      }
+      if (pending && !conn && now >= nextOpenAt) openFor(null);
       const notYetSaid = Boolean(proposal && proposal.readback && proposal.playedAt === null);
       if (notYetSaid && now - proposal.saidAt > TALK_SAY_START_MS) {
         failReadback(proposal, new Error('the speech did not begin in time'));
@@ -834,7 +918,7 @@ function createTalkController(deps) {
       if (mode !== 'listening') return;
       nextOpenAt = 0;
       openAttempt = 0;
-      openFor(book.next());
+      openFor(pending ? null : book.next());
     },
 
     // Read-only views for the tests and the page's status line.

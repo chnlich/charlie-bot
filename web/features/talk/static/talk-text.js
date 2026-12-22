@@ -5,6 +5,7 @@ const TALK_SCREEN = {
   state: {
     idle: 'Not listening',
     starting: 'Starting',
+    connecting: 'Connecting',
     listening: 'Listening',
     reading: 'Reading a reply from {name}',
     waiting: 'Waiting for your yes',

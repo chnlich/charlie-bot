@@ -1589,3 +1589,139 @@ test('a skip word with no reply to skip says that nothing was taken', async () =
   assert.equal(h.ui.notice, noticeText(h, 'nothingTaken'));
   assert.deepEqual(h.cues, ['notice']);
 });
+
+// A talk whose quiet connection has closed, so the next speech opens one.
+async function quietClosed() {
+  const h = build();
+  await started(h);
+  h.clock.t += 8500;
+  await h.controller.tick();
+  return h;
+}
+
+// Feeds one 100 ms chunk per level. The first byte pair of each sent frame tells which chunk it was.
+async function chunks(h, levels) {
+  for (const level of levels) {
+    h.clock.t += CHUNK_MS;
+    h.mic.onChunk(new Float32Array(CHUNK_SAMPLES).fill(level), 16000);
+  }
+  await settle();
+}
+
+async function wait(h, ms) {
+  h.clock.t += ms;
+  h.controller.tick();
+  await settle();
+}
+
+function sentLevels(socket) {
+  return socket.sent.filter((frame) => frame.event_type === 'input.audio.append')
+    .map((frame) => Math.round(Buffer.from(frame.data, 'base64').readInt16LE(0) / 327.67));
+}
+
+function refuseSocket(socket) {
+  socket.open();
+  socket.emit({event_type: 'error', error: {message: 'another client is already connected'}});
+}
+
+async function connect(socket) {
+  socket.open();
+  socket.emit({event_type: 'interaction.connected', id: 'live'});
+  await settle();
+}
+
+const FIRST_WORDS = [0, 0.1, 0.2, 0.3];
+const LATER_WORDS = [0.4, 0.5];
+const ALL_WORDS = [0, 10, 20, 30, 40, 50];
+
+test('words said while a connection opens survive a refusal, a close and no answer, and arrive once and in order',
+  async () => {
+    const failures = {
+      refusal: async (h) => refuseSocket(h.sockets[1]),
+      close: async (h) => h.sockets[1].close(1006),
+      restartClose: async (h) => h.sockets[1].close(1012),
+      noAnswer: async (h) => wait(h, 10100),
+    };
+    for (const [name, fail] of Object.entries(failures)) {
+      const h = await quietClosed();
+      await chunks(h, FIRST_WORDS);
+      const notices = h.ui.notices.length;
+      await fail(h);
+      await settle();
+      assert.equal(h.ui.states.at(-1), 'connecting', name);
+      assert.equal(h.sockets[1].closed, true, name);
+      await chunks(h, LATER_WORDS);
+      await wait(h, 1100);
+      assert.equal(h.sockets.length, 3, `${name}: one new attempt, with no new speech`);
+      await connect(h.sockets[2]);
+      assert.deepEqual(sentLevels(h.sockets[2]), ALL_WORDS, name);
+      assert.deepEqual(sentLevels(h.sockets[1]), [], name);
+      assert.equal(h.ui.states.at(-1), 'listening', name);
+      assert.deepEqual([h.ui.notices.length, h.cues], [notices, []], name);
+    }
+  });
+
+test('a failed session request and two refusals in a row are retried with the same words', async () => {
+  const h = await quietClosed();
+  h.server.voiceFailure = 502;
+  await chunks(h, FIRST_WORDS);
+  h.server.voiceFailure = null;
+  await chunks(h, LATER_WORDS);
+  await wait(h, 1100);
+  refuseSocket(h.sockets[1]);
+  await wait(h, 2100);
+  refuseSocket(h.sockets[2]);
+  await wait(h, 4100);
+  assert.equal(h.sockets.length, 4);
+  await connect(h.sockets[3]);
+  assert.deepEqual(sentLevels(h.sockets[3]), ALL_WORDS);
+  assert.deepEqual(h.cues, []);
+});
+
+test('after 20 s without a ready connection one notice and one sound say the words were not sent, and they are dropped',
+  async () => {
+    const h = await quietClosed();
+    await chunks(h, [0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+    const notices = h.ui.notices.length;
+    for (let t = 0; t < 21000; t += 500) {
+      const socket = h.sockets.at(-1);
+      if (!socket.closed) refuseSocket(socket);
+      await wait(h, 500);
+    }
+    assert.deepEqual(h.cues, ['notice']);
+    assert.equal(h.ui.notices.length, notices + 1);
+    assert.ok(h.ui.notice.includes(noticeText(h, 'notSent')));
+    assert.equal(h.ui.states.at(-1), 'offline');
+    assert.ok(h.sockets.every((socket) => socket.closed));
+    const tried = h.sockets.length;
+    await wait(h, 30000);
+    assert.equal(h.sockets.length, tried, 'no retry after giving up');
+    // The first quiet chunks end the old speech, so the next loud one begins a new one.
+    await chunks(h, [0, 0, 0, 0, 0, 0, 0, 0, 0.7]);
+    assert.equal(h.sockets.length, tried + 1);
+    await connect(h.sockets.at(-1));
+    assert.ok(sentLevels(h.sockets.at(-1)).every((level) => level !== 50), 'the old words are not sent');
+  });
+
+test('ending the talk during the wait between attempts says the words were not sent, and nothing retries', async () => {
+  const h = await quietClosed();
+  await chunks(h, [0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+  refuseSocket(h.sockets[1]);
+  h.controller.stop();
+  await wait(h, 30000);
+  assert.equal(h.sockets.length, 2);
+  assert.deepEqual(h.cues, ['notice']);
+  assert.equal(h.ui.notice, noticeText(h, 'notSent'));
+});
+
+test('a 4xx answer to the session request gives its notice at once and is not retried', async () => {
+  const h = await quietClosed();
+  h.server.voiceFailure = 403;
+  await chunks(h, FIRST_WORDS);
+  assert.ok(h.ui.notice.includes(noticeText(h, 'tokenFailed')));
+  assert.deepEqual(h.cues, ['notice']);
+  const asked = h.reports.length;
+  await wait(h, 30000);
+  assert.equal(h.reports.length, asked);
+  assert.equal(h.sockets.length, 1);
+});

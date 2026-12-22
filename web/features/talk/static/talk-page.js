@@ -145,7 +145,7 @@ const TALK_CARD_COPY = {
     if (waiting) screen.pendingText.textContent = proposal.text;
   }
 
-  // A notice describes the state that raised it. It stays until the page talks again or recovers from offline, so a
+  // A notice describes the state that raised it. It stays until the page talks again or gets its connection back, so a
   // refusal does not stay on the screen through the next reply.
   function showState(line, key) {
     const previous = screen.state.dataset.key;
@@ -153,7 +153,7 @@ const TALK_CARD_COPY = {
     screen.state.dataset.key = key;
     screen.retry.hidden = key !== 'offline';
     syncPending(key);
-    if (key === 'reading' || key === 'waiting' || (key === 'listening' && previous === 'offline')) {
+    if (key === 'reading' || key === 'waiting' || (key === 'listening' && (previous === 'offline' || previous === 'connecting'))) {
       screen.notice.hidden = true;
     }
   }

@@ -1,5 +1,6 @@
 //! The title phase of the sidebar search over HTTP. The answer holds the sessions whose name holds the query, in the
-//! search columns the full answer uses, and reads no chat file.
+//! search columns the full answer uses. It runs no chat sweep. A worker among the rows reads its lifecycle state,
+//! through the task-tree index and its history's tail.
 
 use std::sync::Arc;
 
@@ -25,7 +26,8 @@ pub(super) async fn title_search(
   let store = Arc::clone(&features.store);
   let registry = Arc::clone(&features.hooks);
   let (rows, derived, sequence_fields) = match blocking_store(move || {
-    let rows = search::search_titles(&store, &query)?;
+    let mut rows = search::search_titles(&store, &query)?;
+    store.mark_archived_workers(&mut rows)?;
     let derived = sidebar::snapshot_sidebar_state(&store, &registry, &rows, SEARCH_ROW_FIELDS)?;
     let sequence_fields = store.sequence_listing_fields(&rows)?;
     Ok((rows, derived, sequence_fields))

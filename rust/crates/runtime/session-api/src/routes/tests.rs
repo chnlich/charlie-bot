@@ -623,6 +623,58 @@ async fn the_search_answer_is_the_27_column_form_with_boolean_flags_and_archived
   assert_eq!(body["status"][row_of("search-shape-active")], Value::Null);
 }
 
+/// The archived list and both search answers name the state of a cancelled archived worker, and of no other row.
+#[tokio::test]
+async fn only_a_cancelled_archived_worker_row_carries_its_task_state() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let rows = [
+    ("zqx-state-cancelled", TaskProfile::Worker, Some("cancelled")),
+    ("zqx-state-completed", TaskProfile::Worker, Some("completed")),
+    ("zqx-state-manager", TaskProfile::Manager, Some("cancelled")),
+    ("zqx-state-active", TaskProfile::Worker, None),
+  ];
+  for (name, profile, outcome) in rows {
+    let node = crate::test_support::create_node(&features.store, name, None, profile).await;
+    if let Some(outcome) = outcome {
+      let closed =
+        json!({"id": name, "type": "task_closed", "request_id": name, "outcome": outcome});
+      features.store.append_chat_event(&node.id, closed).await.unwrap();
+    }
+  }
+
+  let request = Request::builder().uri("/api/sessions/archived").body(Body::empty()).unwrap();
+  let response = list_archived(State(Arc::clone(&features)), request).await;
+  let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  let body: Value = serde_json::from_slice(&body).unwrap();
+  let listed: std::collections::BTreeMap<&str, Option<&str>> = body["sessions"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|row| (row["name"].as_str().unwrap(), row["task_state"].as_str()))
+    .collect();
+  let expected = std::collections::BTreeMap::from([
+    ("zqx-state-cancelled", Some("cancelled")),
+    ("zqx-state-completed", None),
+    ("zqx-state-manager", None),
+  ]);
+  assert_eq!(listed, expected);
+
+  for uri in ["/api/sessions/search?q=zqx-state&phase=titles", "/api/sessions/search?q=zqx-state"] {
+    let found = search_rows_by_name(&search_answer(&features, uri).await);
+    assert_eq!(found["zqx-state-cancelled"]["task_state"], json!("cancelled"), "{uri}");
+    assert_eq!(found["zqx-state-completed"]["status"], json!("archived"), "{uri}");
+    assert_eq!(
+      found["zqx-state-manager"]["status"],
+      Value::Null,
+      "{uri} a manager keeps its stored status"
+    );
+    for name in ["zqx-state-completed", "zqx-state-manager", "zqx-state-active"] {
+      assert_eq!(found[name]["task_state"], Value::Null, "{uri} {name}");
+    }
+  }
+}
+
 /// The `has_waiting_items` cells of a listing body in any shape: a row array, a column object, a row refresh's
 /// `sessions`, or the archived view's `sessions` array.
 fn waiting_cells(body: &Value) -> Vec<Value> {

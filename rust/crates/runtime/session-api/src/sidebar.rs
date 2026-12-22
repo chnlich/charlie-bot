@@ -17,7 +17,7 @@ use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
 use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, SessionMetadata,
-  SessionStatus, WORK_STATE,
+  SessionStatus, TASK_STATE, TaskProfile, WORK_STATE,
 };
 use charliebot_store::run_records::RUN_METADATA_NAME;
 use charliebot_store::sidebar_state::DerivedMapKey;
@@ -138,7 +138,7 @@ pub(crate) fn resolve_sidebar_state(
   for meta in sessions {
     if meta.status == SessionStatus::Archived {
       let waiting = include_waiting && archived_waiting(store, registry, &meta.id);
-      let entry = archived_row_fields(store, &meta.id, fields, &listeners, waiting);
+      let entry = archived_row_fields(store, meta, fields, &listeners, waiting);
       derived.insert(meta.id.clone(), Arc::new(entry));
     } else {
       active.push(Arc::clone(meta));
@@ -214,8 +214,8 @@ pub(crate) const SEARCH_ROW_FIELDS: SidebarFields =
   SidebarFields { running: true, trigger: true, plan: true, waiting: true };
 
 /// The derived fields of `sessions` from the stored probe snapshots and the trigger files, with no probe and no sweep,
-/// so a caller reads no session's history. A row that no probe has stored gets no active fields, and an archived row
-/// gets no waiting flag. The title phase answers with this state alone, and the full answer takes its title rows from
+/// so a caller loads no session's history; an archived worker's row reads only its history's tail. A row that no probe
+/// has stored gets no active fields, and an archived row gets no waiting flag. The title phase answers with this state alone, and the full answer takes its title rows from
 /// the state the title phase answered, so a title row carries the same marks in both answers.
 pub(crate) fn snapshot_sidebar_state(
   store: &Store,
@@ -229,7 +229,7 @@ pub(crate) fn snapshot_sidebar_state(
     .iter()
     .map(|meta| {
       let entry = if meta.status == SessionStatus::Archived {
-        archived_row_fields(store, &meta.id, fields, &listeners, false)
+        archived_row_fields(store, meta, fields, &listeners, false)
       } else {
         active_row_fields(&meta.id, fields, &listeners)
       };
@@ -305,12 +305,18 @@ fn active_row_fields(
 /// The fields of an archived row. Its waiting flag is the caller's, because reading it reads the session's history.
 fn archived_row_fields(
   store: &Store,
-  session_id: &str,
+  meta: &SessionMetadata,
   fields: SidebarFields,
   listeners: &HashMap<String, Value>,
   waiting: bool,
 ) -> Map<String, Value> {
+  let session_id = meta.id.as_str();
   let mut entry = Map::new();
+  if meta.profile == TaskProfile::Worker
+    && let Some(state) = cancelled_task_state(store, session_id)
+  {
+    entry.insert(TASK_STATE.to_string(), Value::String(state));
+  }
   if fields.running {
     entry.insert(HAS_RUNNING_TASKS.to_string(), Value::Bool(false));
   }
@@ -334,6 +340,18 @@ fn archived_row_fields(
   }
   insert_listener(&mut entry, listeners, session_id);
   entry
+}
+
+/// The task state of a cancelled session, or `None` for any other state. A state that cannot be read is logged and
+/// reads as not cancelled, so one damaged history does not fail the list.
+fn cancelled_task_state(store: &Store, session_id: &str) -> Option<String> {
+  match store.task_state_fast(session_id) {
+    Ok(state) => (state == "cancelled").then_some(state),
+    Err(error) => {
+      tracing::error!(session_id, error = %error, "sidebar_task_state_read_failed");
+      None
+    }
+  }
 }
 
 /// Whether any sidebar contribution reports a waiting item for the session. Reading one may read the session's history.

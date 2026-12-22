@@ -14,8 +14,8 @@ use charliebot_services::thread_origin::platform_of;
 use charliebot_store::metadata::{
   CREATED_AT_FIELD, HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT,
   PENDING_TRIGGER_COUNT, ROUND_RATINGS, RUN_BACKEND, SCHEDULE_ENABLED, SCHEDULE_FIELDS,
-  SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, THINKING_SINCE,
-  TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
+  SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, TASK_STATE,
+  THINKING_SINCE, TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
 };
 use charliebot_store::sidebar_state::{
   HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
@@ -1016,6 +1016,9 @@ pub(super) fn apply_sidebar_fields(
   }
   if let Some(listener) = derived.and_then(|entry| entry.get(LISTENER_FIELD)) {
     object.insert(LISTENER_FIELD.to_string(), listener.clone());
+  }
+  if let Some(state) = derived.and_then(|entry| entry.get(TASK_STATE)) {
+    object.insert(TASK_STATE.to_string(), state.clone());
   }
 }
 

@@ -18,6 +18,7 @@
   "retry": { "lucide": "rotate-ccw" },
   "subtasks-running": { "lucide": "loader" },
   "done": { "lucide": "check" },
+  "cancelled": { "lucide": "ban" },
   "failed": { "lucide": "circle-x" },
   "loading": { "lucide": "loader-circle" },
   "waiting": { "lucide": "hourglass" },

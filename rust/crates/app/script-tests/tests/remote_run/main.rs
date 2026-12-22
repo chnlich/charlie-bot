@@ -5249,6 +5249,53 @@ fn assert_scope_probe(run: &harness::Run, outside: &mut std::process::Child) {
   outside.wait().expect("reap the outside sleep");
 }
 
+/// A stand-in sccache with the real one's server rules: one server per address, started by the first client, compiling
+/// under the TMPDIR it started with, and without SCCACHE_SERVER_UDS one address for every run. A call marks its request
+/// open with the file `$1` and keeps it open until the file `$2` exists.
+const STAND_IN_SCCACHE: &str = r#"#!/usr/bin/env bash
+address=${SCCACHE_SERVER_UDS:-$HOME/shared-server}
+read -r pid server_tmp 2>/dev/null <"$address"
+if [[ ! -d /proc/${pid:-none} ]]; then
+  setsid sleep 60 >/dev/null 2>&1 </dev/null &
+  pid=$! server_tmp=$TMPDIR
+  echo "$pid $server_tmp" >"$address"
+fi
+touch "$HOME/$1"
+for _ in {1..100}; do [[ -e $HOME/$2 ]] && break; sleep 0.05; done
+[[ -e $HOME/$2 ]] || { echo "stand-in sccache: $2 never appeared" >&2; exit 1; }
+[[ -d /proc/$pid ]] || { echo 'stand-in sccache: the server shut down' >&2; exit 1; }
+mktemp -d "$server_tmp/sccache.XXXXXX" >/dev/null
+"#;
+
+#[test]
+#[ignore = "integration"]
+fn a_run_compiles_through_sccache_after_an_overlapping_earlier_run_ends() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let base = sandbox.root().join("scripts/remote-run");
+  harness::write_executable(&base.join("bin/sccache"), STAND_IN_SCCACHE);
+  // The stand-in cargo compiles once through the wrapper the runner set.
+  harness::write_executable(
+    &base.join("cargo/bin/cargo"),
+    "#!/usr/bin/env bash\n\"$RUSTC_WRAPPER\" \"$@\"\n",
+  );
+  // A run holds its tree's lock, so the overlapping run needs a second tree.
+  let other = base.join("trees/other");
+  std::fs::create_dir_all(&other).expect("the second tree");
+  let env = remote_exec_env(&sandbox);
+  let home = sandbox.root();
+
+  // The first run starts its server and ends once the second run's request is open.
+  let first = spawn_remote_exec(&env, &payload(".", "", &["cargo", "first-open", "second-open"]));
+  wait_for_file(&home.join("first-open"));
+  let second = spawn_driver(&env, &other, ".", &["cargo", "second-open", "first-ended"]);
+  let first = first.wait_with_output().expect("the first run ends");
+  assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+  std::fs::write(home.join("first-ended"), "").expect("mark the first run's end");
+  let second = second.wait_with_output().expect("the second run ends");
+  assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+}
+
 /// The child pid the command writes to `path`. The shell creates the file before `echo` writes the pid, so the pid
 /// counts as written only once the content ends with the newline that `echo` writes after it.
 fn wait_for_pid_file(path: &Path) -> u32 {

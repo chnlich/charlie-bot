@@ -93,7 +93,6 @@ export RUSTUP_HOME="$base/rustup"
 export UV_CACHE_DIR="$base/cache/uv"
 export SCCACHE_DIR="$base/cache/sccache"
 export SCCACHE_CACHE_SIZE=50G
-export SCCACHE_IDLE_TIMEOUT=0
 export PATH="$base/node/bin:$base/bin:$CARGO_HOME/bin:$HOME/.local/bin:$PATH"
 uv="$base/bin/uv"
 uv_archive="$base/uv-__UV_TRIPLE__-__UV_RELEASE__.tar.gz"

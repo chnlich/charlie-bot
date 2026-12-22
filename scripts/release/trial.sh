@@ -119,6 +119,7 @@ source "$SCRIPT_DIR/trial-synthetic-rewrap.sh"
 source "$SCRIPT_DIR/trial-serve-memory.sh"
 source "$SCRIPT_DIR/trial-oomd.sh"
 source "$SCRIPT_DIR/trial-command-path.sh"
+source "$SCRIPT_DIR/trial-signal.sh"
 source "$SCRIPT_DIR/free-floor.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
@@ -752,7 +753,7 @@ stop_server_pid() {
   fi
   state=$(process_state "$pid")
   if [[ -n $state && $state != *Z* ]]; then
-    if kill -TERM "$pid" 2>/dev/null; then
+    if signal_pid "$pid" TERM; then
       sent=1
       start_ms=$(date +%s%3N)
       while :; do
@@ -766,7 +767,7 @@ stop_server_pid() {
           stop_cause="server pid $pid did not exit within $SERVER_STOP_WAIT_MS ms of SIGTERM; the trial sent SIGKILL"
           printf 'SIGTERM check=%s pid=%s exceeded %s ms; sending SIGKILL\n' \
             "$check_number" "$pid" "$SERVER_STOP_WAIT_MS"
-          kill -KILL "$pid" 2>/dev/null || true
+          signal_pid "$pid" KILL || true
           break
         fi
         sleep 0.1
@@ -775,7 +776,7 @@ stop_server_pid() {
       killed=1
       stop_cause="SIGTERM to server pid $pid failed; the trial sent SIGKILL"
       printf 'SIGTERM check=%s pid=%s kill_failed=1; sending SIGKILL for cleanup\n' "$check_number" "$pid"
-      kill -KILL "$pid" 2>/dev/null || true
+      signal_pid "$pid" KILL || true
     fi
   else
     printf 'SIGTERM check=%s pid=%s was_not_running=1\n' "$check_number" "$pid"
@@ -984,7 +985,7 @@ cleanup_owned_cgroups() {
       [[ $pid =~ ^[0-9]+$ ]] || continue
       state=$(process_state "$pid")
       if [[ -n $state && $state != *Z* ]]; then
-        if ! kill -TERM "$pid" 2>/dev/null; then
+        if ! signal_pid "$pid" TERM; then
           fail=1
         fi
       fi
@@ -998,7 +999,7 @@ cleanup_owned_cgroups() {
       [[ $pid =~ ^[0-9]+$ ]] || continue
       state=$(process_state "$pid")
       if [[ -n $state && $state != *Z* ]]; then
-        if ! kill -KILL "$pid" 2>/dev/null; then
+        if ! signal_pid "$pid" KILL; then
           fail=1
         fi
       fi
@@ -1567,7 +1568,7 @@ stop_serve_scope() {
       [[ $pid =~ ^[0-9]+$ ]] || continue
       state=$(process_state "$pid")
       if [[ -n $state && $state != *Z* ]]; then
-        if ! kill -TERM "$pid" 2>/dev/null; then
+        if ! signal_pid "$pid" TERM; then
           state=$(process_state "$pid")
           [[ -z $state || $state == *Z* ]] || fail=1
         fi
@@ -1582,7 +1583,7 @@ stop_serve_scope() {
       [[ $pid =~ ^[0-9]+$ ]] || continue
       state=$(process_state "$pid")
       if [[ -n $state && $state != *Z* ]]; then
-        if ! kill -KILL "$pid" 2>/dev/null; then
+        if ! signal_pid "$pid" KILL; then
           state=$(process_state "$pid")
           [[ -z $state || $state == *Z* ]] || fail=1
         fi

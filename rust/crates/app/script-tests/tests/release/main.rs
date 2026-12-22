@@ -1855,6 +1855,7 @@ fn copy_trial_scripts(repo: &Path) {
     "trial-serve-memory.sh",
     "trial-oomd.sh",
     "trial-command-path.sh",
+    "trial-signal.sh",
     "free-floor.sh",
   ] {
     harness::copy_file(

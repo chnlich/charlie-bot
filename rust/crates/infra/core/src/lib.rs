@@ -4,6 +4,7 @@
 //! flags and headers parse.
 
 pub mod accounts;
+pub mod agent_kill;
 pub mod backend_types;
 pub mod cgroup;
 pub mod config;

@@ -12,7 +12,8 @@ const UNKNOWN_RUN_TOKEN: &str = "eyJhZ2VudCI6IndvcmtlciIsInJ1bl9pZCI6Im1pc3Npbmc
 /// A token for `unlaunched-run` of `query-session`: the run directory exists but the run has not launched.
 const UNLAUNCHED_TOKEN: &str = "eyJhZ2VudCI6IndvcmtlciIsInJ1bl9pZCI6InVubGF1bmNoZWQtcnVuIiwic2Vzc2lvbl9pZCI6InF1ZXJ5LXNlc3Npb24ifQ.-U6XklEhs1_pfU9_2DIN6HtS4AxEj_cVxK4vVO2ukME";
 
-const WORKER_ENTRY: &str = "---\nscope: user\ntopic: beta\naudience: worker\ntitle: Worker Entry\n---\nworker body\n";
+const WORKER_ENTRY: &str =
+  "---\nscope: user\ntopic: beta\naudience: worker\ntitle: Worker Entry\n---\nworker body\n";
 
 /// The operator key and one worker-audience entry on topic `beta`, which every query reads.
 fn write_store(sandbox: &Sandbox) {
@@ -24,7 +25,8 @@ fn write_store(sandbox: &Sandbox) {
 /// The worker session `query-session` with the run `run_id`, whose run metadata is `run_metadata`.
 fn write_worker_session(sandbox: &Sandbox, run_id: &str, run_metadata: &str, chat_events: &str) {
   sandbox.write("home/sessions/query-session/metadata.json", "{\"profile\":\"worker\"}\n");
-  sandbox.write(&format!("home/sessions/query-session/data/runs/{run_id}/metadata.json"), run_metadata);
+  sandbox
+    .write(&format!("home/sessions/query-session/data/runs/{run_id}/metadata.json"), run_metadata);
   sandbox.write("home/sessions/query-session/data/chat_events.jsonl", chat_events);
 }
 
@@ -98,7 +100,12 @@ fn test_active_run_token_fixes_the_audience() {
 fn test_ended_run_token_refuses() {
   let sandbox = Sandbox::new();
   write_store(&sandbox);
-  write_worker_session(&sandbox, "query-run", LAUNCHED_RUN, "{\"type\":\"run_finished\",\"run_id\":\"query-run\"}\n");
+  write_worker_session(
+    &sandbox,
+    "query-run",
+    LAUNCHED_RUN,
+    "{\"type\":\"run_finished\",\"run_id\":\"query-run\"}\n",
+  );
 
   let finished = query_with_token(&sandbox, ACTIVE_TOKEN, &[]);
 
@@ -126,7 +133,14 @@ fn proposal_commit(sandbox: &Sandbox, path: &str) -> Finished {
   sandbox.write("m", "a message\n");
   run(
     sandbox
-      .charliebot(&["memory", "proposal", "commit", path, "--message-file", message.to_str().expect("a UTF-8 path")])
+      .charliebot(&[
+        "memory",
+        "proposal",
+        "commit",
+        path,
+        "--message-file",
+        message.to_str().expect("a UTF-8 path"),
+      ])
       .env("GIT_CONFIG_NOSYSTEM", "1")
       .env("HOME", sandbox.root().join("git-home"))
       .env("PATH", "/usr/bin:/bin"),
@@ -154,5 +168,8 @@ fn test_commit_refuses_before_open() {
 
   assert_eq!(finished.code, 1, "{}", finished.stderr);
   assert!(finished.stdout.is_empty(), "{}", finished.stdout);
-  assert!(!sandbox.home().join("memory-proposal").exists(), "a refused commit creates no proposal worktree");
+  assert!(
+    !sandbox.home().join("memory-proposal").exists(),
+    "a refused commit creates no proposal worktree"
+  );
 }

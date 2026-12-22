@@ -65,7 +65,8 @@ const COMMANDS: [&str; 43] = [
 ];
 
 /// Commands that backend hooks and the transient guard call, rather than users.
-const INTERNAL_COMMANDS: [&str; 4] = ["foreground-call", "foreground-cap", GUARD_SUBCOMMAND, "push-guard"];
+const INTERNAL_COMMANDS: [&str; 4] =
+  ["foreground-call", "foreground-cap", GUARD_SUBCOMMAND, "push-guard"];
 
 fn public_commands() -> impl Iterator<Item = &'static str> {
   COMMANDS.iter().copied().filter(|command| !INTERNAL_COMMANDS.contains(command))
@@ -73,14 +74,18 @@ fn public_commands() -> impl Iterator<Item = &'static str> {
 
 fn main() {
   let mut argv = std::env::args_os();
-  let program = argv.next().map(|argv0| program_name(&argv0)).unwrap_or_else(|| "charliebot".to_string());
+  let program =
+    argv.next().map(|argv0| program_name(&argv0)).unwrap_or_else(|| "charliebot".to_string());
   let args: Vec<OsString> = argv.collect();
 
   if let Some(code) = charliebot_wiring::helper_entry::run(&args) {
     exit(code.into());
   }
 
-  if args.first().is_some_and(|arg| arg == charliebot_agents::transport::final_stdout::SUPERVISOR_ARG) {
+  if args
+    .first()
+    .is_some_and(|arg| arg == charliebot_agents::transport::final_stdout::SUPERVISOR_ARG)
+  {
     match charliebot_agents::transport::final_stdout::supervise(&args[1..]) {
       Ok(()) => exit(0),
       Err(error) => {

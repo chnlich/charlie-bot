@@ -141,10 +141,12 @@ pub(super) fn whole_call(expr: &str) -> Option<(String, String)> {
   let masked = mask(&chars);
   let open = masked.iter().rposition(|c| *c == '(')?;
   let before: String = masked[..open].iter().collect::<String>().trim_end().to_string();
-  let name_start =
-    before.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$')).map_or(0, |at| at + 1);
+  let name_start = before
+    .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'))
+    .map_or(0, |at| at + 1);
   let name: String = before[name_start..].chars().collect();
-  if name.is_empty() || !(name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')) {
+  if name.is_empty() || !(name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_'))
+  {
     return None;
   }
   // The `(` must belong to `name`, and nothing may follow its `)`.
@@ -185,11 +187,15 @@ pub(super) fn calls(masked: &[char]) -> Vec<CallSite> {
     }
     let start = index;
     while index < masked.len()
-      && (masked[index] == '_' || masked[index] == '$' || masked[index].is_ascii_alphanumeric() || masked[index] == '.')
+      && (masked[index] == '_'
+        || masked[index] == '$'
+        || masked[index].is_ascii_alphanumeric()
+        || masked[index] == '.')
     {
       index += 1;
     }
-    let name: String = masked[start..index].iter().collect::<String>().trim_end_matches('.').to_string();
+    let name: String =
+      masked[start..index].iter().collect::<String>().trim_end_matches('.').to_string();
     while index < masked.len() && masked[index].is_whitespace() {
       index += 1;
     }
@@ -246,7 +252,8 @@ pub(super) fn literal_full(expr: &str) -> Option<(String, char, bool)> {
   let chars: Vec<char> = expr.chars().collect();
   let mut index = 0;
   let mut saw_f = false;
-  while index < chars.len() && matches!(chars[index], 'r' | 'R' | 'b' | 'B' | 'f' | 'F' | 'u' | 'U') {
+  while index < chars.len() && matches!(chars[index], 'r' | 'R' | 'b' | 'B' | 'f' | 'F' | 'u' | 'U')
+  {
     saw_f |= matches!(chars[index], 'f' | 'F');
     index += 1;
   }
@@ -288,7 +295,8 @@ pub(super) fn literal(expr: &str) -> Option<String> {
   // The literal must be the whole expression.
   let chars: Vec<char> = expr.trim().chars().collect();
   let mut index = 0;
-  while index < chars.len() && matches!(chars[index], 'r' | 'R' | 'b' | 'B' | 'f' | 'F' | 'u' | 'U') {
+  while index < chars.len() && matches!(chars[index], 'r' | 'R' | 'b' | 'B' | 'f' | 'F' | 'u' | 'U')
+  {
     index += 1;
   }
   let quote = chars.get(index)?;
@@ -416,7 +424,9 @@ pub(super) fn bindings(code: &[char]) -> HashMap<String, String> {
     let (name, eq) = if matches!(name.as_str(), "const" | "let" | "var") {
       let name_start = cursor;
       while cursor < masked.len()
-        && (masked[cursor] == '_' || masked[cursor].is_ascii_alphanumeric() || masked[cursor] == '$')
+        && (masked[cursor] == '_'
+          || masked[cursor].is_ascii_alphanumeric()
+          || masked[cursor] == '$')
       {
         cursor += 1;
       }
@@ -486,15 +496,23 @@ pub(super) fn env_lookup(expr: &str, roots: &Roots) -> Option<String> {
 /// The variable name an environment-lookup expression reads.
 fn env_name(expr: &str) -> Option<&str> {
   let expr = expr.trim();
-  for prefix in ["os.environ.get(", "os.getenv(", "process.env[", "os.environ[", "ENV.fetch(", "ENV["] {
+  for prefix in
+    ["os.environ.get(", "os.getenv(", "process.env[", "os.environ[", "ENV.fetch(", "ENV["]
+  {
     if let Some(rest) = expr.strip_prefix(prefix) {
-      let inner = rest.trim_end_matches(')').trim_end_matches(']').trim().trim_matches(|c| c == '\'' || c == '"');
-      return (!inner.is_empty() && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(inner);
+      let inner = rest
+        .trim_end_matches(')')
+        .trim_end_matches(']')
+        .trim()
+        .trim_matches(|c| c == '\'' || c == '"');
+      return (!inner.is_empty() && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then_some(inner);
     }
   }
   if let Some(name) = expr.strip_prefix("process.env.") {
     let name = name.trim();
-    return (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(name);
+    return (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+      .then_some(name);
   }
   None
 }
@@ -524,8 +542,9 @@ pub(super) fn expandvars_text(text: &str, roots: &Roots) -> String {
         None => break,
       }
     } else {
-      let name_len =
-        rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(rest.len() - 1, |at| at + 1);
+      let name_len = rest[1..]
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(rest.len() - 1, |at| at + 1);
       (&rest[1..1 + name_len], name_len + 1)
     };
     let value = match name {

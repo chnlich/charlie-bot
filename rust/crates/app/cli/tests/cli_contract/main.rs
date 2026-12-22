@@ -73,12 +73,14 @@ fn delegate_refuses_repository_sources_before_posting() {
   symlink(&clone, &link).unwrap();
   let before_trees = git(&repo, &["worktree", "list", "--porcelain"]);
   let before_branches = git(&repo, &["branch", "--list"]);
-  let responses: [Value; 3] =
-    std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
+  let responses: [Value; 3] = std::array::from_fn(
+    |_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}),
+  );
   let stub = start_stub(&responses);
   fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
   let spec = home.join("task.md");
-  for (source, copy) in [(tree.join("code.rs"), &tree), (clone.join("code.rs"), &clone), (link.join("code.rs"), &clone)]
+  for (source, copy) in
+    [(tree.join("code.rs"), &tree), (clone.join("code.rs"), &clone), (link.join("code.rs"), &clone)]
   {
     fs::write(&spec, format!("## Goal\nTest\n## Source Files\n- {}\n## Required Behavior\nTest\n## Expected Outputs\n- (none)\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n", source.display())).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
@@ -118,11 +120,20 @@ fn delegate_refuses_repository_sources_before_posting() {
   ] {
     fs::write(&spec, format!("## Goal\nTest\n## Source Files\n- {source}\n## Required Behavior\n{body}\n## Expected Outputs\n- (none)\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n")).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
-    command.args(["delegate", "--session", "test", "--task-spec-file", spec.to_str().unwrap(), "--keep-worktree", "0"]);
+    command.args([
+      "delegate",
+      "--session",
+      "test",
+      "--task-spec-file",
+      spec.to_str().unwrap(),
+      "--keep-worktree",
+      "0",
+    ]);
     if with_repo {
       command.args(["--repo", repo.to_str().unwrap(), "--base-branch", "main"]);
     }
-    let output = command.env("CHARLIEBOT_HOME", &home).env_remove("CHARLIEBOT_SESSION_ID").output().unwrap();
+    let output =
+      command.env("CHARLIEBOT_HOME", &home).env_remove("CHARLIEBOT_SESSION_ID").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   }
   assert_eq!(stub.requests.lock().unwrap().len(), 3);
@@ -153,10 +164,15 @@ fn delegate_refuses_repo_less_implement_that_names_a_workspace_checkout() {
   fs::create_dir_all(&session_dir).unwrap();
   let host_file = home.join("LESSONS.md");
   fs::write(&host_file, "host reference").unwrap();
-  let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}})]);
+  let stub =
+    start_stub(&[json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}})]);
   fs::write(
     home.join("config.yaml"),
-    format!("server:\n  port: {}\npaths:\n  workspace_dirs:\n  - {}\n", stub.port, workspace.display()),
+    format!(
+      "server:\n  port: {}\npaths:\n  workspace_dirs:\n  - {}\n",
+      stub.port,
+      workspace.display()
+    ),
   )
   .unwrap();
   let spec = home.join("task.md");
@@ -169,7 +185,15 @@ fn delegate_refuses_repo_less_implement_that_names_a_workspace_checkout() {
     )
     .unwrap();
     Command::new(env!("CARGO_BIN_EXE_charliebot"))
-      .args(["delegate", "--session", "test", "--task-spec-file", spec.to_str().unwrap(), "--keep-worktree", "0"])
+      .args([
+        "delegate",
+        "--session",
+        "test",
+        "--task-spec-file",
+        spec.to_str().unwrap(),
+        "--keep-worktree",
+        "0",
+      ])
       .env("CHARLIEBOT_HOME", &home)
       .env_remove("CHARLIEBOT_SESSION_ID")
       .output()
@@ -252,9 +276,13 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   fs::create_dir_all(repo.join("rust/src")).unwrap();
   fs::write(repo.join("rust/src/lib.rs"), "pub fn library() {}\n").unwrap();
   git(&repo, &["add", "."]);
-  git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"]);
-  let responses: [Value; 3] =
-    std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
+  git(
+    &repo,
+    &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"],
+  );
+  let responses: [Value; 3] = std::array::from_fn(
+    |_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}),
+  );
   let stub = start_stub(&responses);
   fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
   let spec_file = home.join("task.md");
@@ -277,8 +305,10 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   };
 
   let accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS;
-  let refused =
-    [("examplehost:~/scripts/out.txt", false, accepted_forms), ("rust/src/lib.rs", true, "it is not an absolute path")];
+  let refused = [
+    ("examplehost:~/scripts/out.txt", false, accepted_forms),
+    ("rust/src/lib.rs", true, "it is not an absolute path"),
+  ];
   for (output_path, with_repo, reason) in refused {
     let output = run_delegate(output_path, with_repo);
     assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
@@ -301,7 +331,10 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   let output = run_delegate(&annotated, false);
   assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
   let stderr = String::from_utf8(output.stderr).unwrap();
-  assert!(stderr.contains(&format!("expected output '{annotated}' is not an accepted form")), "{stderr}");
+  assert!(
+    stderr.contains(&format!("expected output '{annotated}' is not an accepted form")),
+    "{stderr}"
+  );
   assert_eq!(stub.requests.lock().unwrap().len(), 2);
   stub.stop();
 }
@@ -316,14 +349,19 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   fs::create_dir(&home).unwrap();
   let repo = home.join("repo");
   fs::create_dir(&repo).unwrap();
-  let responses: [Value; 3] =
-    std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
+  let responses: [Value; 3] = std::array::from_fn(
+    |_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}),
+  );
   let stub = start_stub(&responses);
-  let configured = format!("server:\n  port: {}\ndelegate:\n  origin_reading_entries: [job-queue submit]\n", stub.port);
+  let configured = format!(
+    "server:\n  port: {}\ndelegate:\n  origin_reading_entries: [job-queue submit]\n",
+    stub.port
+  );
   fs::write(home.join("config.yaml"), &configured).unwrap();
 
   let incident = home.join("incident.md");
-  fs::write(&incident, include_str!("../fixtures/delegate_origin/incident_23568_task_spec.md")).unwrap();
+  fs::write(&incident, include_str!("../fixtures/delegate_origin/incident_23568_task_spec.md"))
+    .unwrap();
   // The incident text names no host path, so a repo-less dispatch of it is refused. This copy adds one and is the
   // repo-less case; the origin-reading ban applies only to a dispatch that names a repository.
   let host_incident = home.join("host_incident.md");
@@ -344,7 +382,15 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
 
   let run_delegate = |spec: &Path, with_repo: bool| {
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
-    command.args(["delegate", "--session", "test", "--task-spec-file", spec.to_str().unwrap(), "--keep-worktree", "0"]);
+    command.args([
+      "delegate",
+      "--session",
+      "test",
+      "--task-spec-file",
+      spec.to_str().unwrap(),
+      "--keep-worktree",
+      "0",
+    ]);
     if with_repo {
       command.args(["--repo", repo.to_str().unwrap(), "--base-branch", "main"]);
     }
@@ -409,7 +455,8 @@ fn changed_server_port_takes_effect_on_the_next_call() {
 #[ignore = "integration"]
 fn a_server_verb_in_a_home_without_a_config_names_the_file_before_any_request() {
   let sandbox = Sandbox::new();
-  let finished = run(sandbox.charliebot(&["web", "status", "confirm"]).env("CHARLIEBOT_SESSION_ID", "abc"));
+  let finished =
+    run(sandbox.charliebot(&["web", "status", "confirm"]).env("CHARLIEBOT_SESSION_ID", "abc"));
   assert_eq!(finished.code, 1, "stderr: {}", finished.stderr);
   let config = sandbox.home().join("config.yaml");
   assert!(finished.stderr.contains(&config.display().to_string()), "stderr: {}", finished.stderr);
@@ -442,7 +489,11 @@ mod authenticated_commands {
   fn home_for_port(port: u16) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), format!("server:\n  port: {port}\n")).unwrap();
-    std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n")).unwrap();
+    std::fs::write(
+      home.path().join("credentials.yaml"),
+      format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+    )
+    .unwrap();
     home
   }
 
@@ -453,7 +504,8 @@ mod authenticated_commands {
       format!("charliebot:\n  access_key: {ACCESS_KEY}\nlinear:\n  api_key: {LINEAR_API_KEY}\n"),
     )
     .unwrap();
-    std::fs::write(home.path().join("request.json"), r#"{"query":"query { viewer { id } }"}"#).unwrap();
+    std::fs::write(home.path().join("request.json"), r#"{"query":"query { viewer { id } }"}"#)
+      .unwrap();
     home
   }
 
@@ -558,11 +610,17 @@ mod authenticated_commands {
       let lowered = request_text.to_ascii_lowercase();
 
       assert!(lowered.contains(&format!("authorization: bearer {ACCESS_KEY}")));
-      assert!(request_text.starts_with("GET /absolute_filepath/synthetic/file.txt?download=1 HTTP/1.1\r\n"));
+      assert!(
+        request_text
+          .starts_with("GET /absolute_filepath/synthetic/file.txt?download=1 HTTP/1.1\r\n")
+      );
       assert_clean(&output, &[ACCESS_KEY]);
       if status == 200 {
         assert_eq!(output.status.code(), Some(0));
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), "200 /absolute_filepath/synthetic/file.txt?download=1\n");
+        assert_eq!(
+          String::from_utf8(output.stdout).unwrap(),
+          "200 /absolute_filepath/synthetic/file.txt?download=1\n"
+        );
       } else {
         assert_eq!(output.status.code(), Some(1));
         let error: Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -587,7 +645,11 @@ mod authenticated_commands {
     .unwrap();
     let (port, request_receiver, server) = start_stub(200, &[], None);
     let home = home_for_port(port);
-    let output = invoke_files(&home, "https://unrelated.example/a b/雪?encoded=%2F#fragment", Some(&run_token));
+    let output = invoke_files(
+      &home,
+      "https://unrelated.example/a b/雪?encoded=%2F#fragment",
+      Some(&run_token),
+    );
     let request = request_receiver.recv_timeout(Duration::from_secs(2)).unwrap();
     server.join().unwrap();
     let request_text = String::from_utf8(request).unwrap();
@@ -599,8 +661,14 @@ mod authenticated_commands {
       })
       .unwrap();
 
-    assert!(authorization == format!("Bearer {run_token}"), "the run token was not sent as the authorization header");
-    assert!(authorization != format!("Bearer {ACCESS_KEY}"), "the access key replaced the run token");
+    assert!(
+      authorization == format!("Bearer {run_token}"),
+      "the run token was not sent as the authorization header"
+    );
+    assert!(
+      authorization != format!("Bearer {ACCESS_KEY}"),
+      "the access key replaced the run token"
+    );
     assert!(request_text.starts_with("GET /a%20b/%E9%9B%AA?encoded=%2F HTTP/1.1\r\n"));
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "200 /a%20b/%E9%9B%AA?encoded=%2F\n");
@@ -627,7 +695,9 @@ mod authenticated_commands {
       let request_text = String::from_utf8(request).unwrap();
 
       assert!(request_text.starts_with(&format!("GET {expected} HTTP/1.1\r\n")));
-      assert!(request_text.to_ascii_lowercase().contains(&format!("authorization: bearer {ACCESS_KEY}")));
+      assert!(
+        request_text.to_ascii_lowercase().contains(&format!("authorization: bearer {ACCESS_KEY}"))
+      );
       assert_eq!(output.status.code(), Some(0));
       assert_clean(&output, &[ACCESS_KEY]);
     }
@@ -660,7 +730,8 @@ mod authenticated_commands {
   #[ignore = "integration"]
   fn files_probe_credential_load_failure_names_only_the_file() {
     let home = home_for_port(1);
-    std::fs::write(home.path().join("credentials.yaml"), format!("charliebot: [{ACCESS_KEY}]\n")).unwrap();
+    std::fs::write(home.path().join("credentials.yaml"), format!("charliebot: [{ACCESS_KEY}]\n"))
+      .unwrap();
     let output = invoke_files(&home, "/unreachable", None);
 
     assert_eq!(output.status.code(), Some(1));
@@ -668,7 +739,10 @@ mod authenticated_commands {
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(error["status"].is_null());
     assert_eq!(error["path"], "/unreachable");
-    assert!(error["error"].as_str().is_some_and(|cause| cause.contains("credentials.yaml")), "{error}");
+    assert!(
+      error["error"].as_str().is_some_and(|cause| cause.contains("credentials.yaml")),
+      "{error}"
+    );
     assert_clean(&output, &[ACCESS_KEY]);
   }
 
@@ -700,7 +774,11 @@ mod authenticated_commands {
       let (mut stream, _) = listener.accept().unwrap();
       let request = read_request_head(&mut stream);
       sender.send(request).unwrap();
-      stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\nConnection: keep-alive\r\n\r\n").unwrap();
+      stream
+        .write_all(
+          b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\nConnection: keep-alive\r\n\r\n",
+        )
+        .unwrap();
       stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
       let mut byte = [0_u8; 1];
       let _ = stream.read(&mut byte);
@@ -711,7 +789,9 @@ mod authenticated_commands {
     server.join().unwrap();
 
     assert!(
-      String::from_utf8_lossy(&request).to_ascii_lowercase().contains(&format!("authorization: bearer {ACCESS_KEY}"))
+      String::from_utf8_lossy(&request)
+        .to_ascii_lowercase()
+        .contains(&format!("authorization: bearer {ACCESS_KEY}"))
     );
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "200 /large-trace\n");

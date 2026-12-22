@@ -46,8 +46,9 @@ pub(super) fn git_call(argv: &[String], dir: &str) -> Option<GitCall> {
         _ => unreachable!(),
       }
       index += 2;
-    } else if let Some((option, value)) =
-      LOCATION_OPTIONS.iter().find_map(|option| word.strip_prefix(&format!("{option}=")).map(|value| (*option, value)))
+    } else if let Some((option, value)) = LOCATION_OPTIONS
+      .iter()
+      .find_map(|option| word.strip_prefix(&format!("{option}=")).map(|value| (*option, value)))
     {
       match option {
         "-C" => dir = tmp_env::cd_target(Some(value), &dir),

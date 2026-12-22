@@ -5,7 +5,8 @@
 use charliebot_core::git::READ_ONLY_SUBCOMMANDS;
 
 /// The Git options that take a separate value before the subcommand. Each one consumes the next word.
-const GLOBAL_VALUE_OPTIONS: &[&str] = &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"];
+const GLOBAL_VALUE_OPTIONS: &[&str] =
+  &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"];
 
 /// The options of `git branch` that change a branch, each one named by its exact spelling or short letter.
 const BRANCH_WRITE_OPTIONS: &[&str] = &[
@@ -90,8 +91,16 @@ const TAG_LIST_OPTIONS: &[&str] = &[
 ];
 
 /// The options of `git config` that write, unset or edit a value.
-const CONFIG_WRITE_OPTIONS: &[&str] =
-  &["--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e", "--remove-section", "--rename-section"];
+const CONFIG_WRITE_OPTIONS: &[&str] = &[
+  "--add",
+  "--unset",
+  "--unset-all",
+  "--replace-all",
+  "--edit",
+  "-e",
+  "--remove-section",
+  "--rename-section",
+];
 
 /// The options of `git config` that take a separate value, so the word after them is not a key or value.
 const CONFIG_VALUE_OPTIONS: &[&str] = &["-f", "--file", "--blob", "--type", "--default"];
@@ -113,7 +122,10 @@ pub fn writing_subcommand(args: &[String]) -> Option<String> {
     "branch" => ref_writes(rest, BRANCH_WRITE_OPTIONS, BRANCH_LIST_OPTIONS),
     "tag" => ref_writes(rest, TAG_WRITE_OPTIONS, TAG_LIST_OPTIONS),
     "config" => config_writes(rest),
-    "remote" => !matches!(rest.first().map(String::as_str), None | Some("show" | "get-url" | "-v" | "--verbose")),
+    "remote" => !matches!(
+      rest.first().map(String::as_str),
+      None | Some("show" | "get-url" | "-v" | "--verbose")
+    ),
     "reflog" => !matches!(rest.first().map(String::as_str), None | Some("show")),
     "worktree" => rest.first().map(String::as_str) != Some("list"),
     "stash" => !matches!(rest.first().map(String::as_str), Some("list" | "show")),

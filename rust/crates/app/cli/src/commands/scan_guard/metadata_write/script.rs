@@ -18,8 +18,9 @@ use super::rule::{CheckShell, WriteJudge, WriteRule};
 mod text;
 
 use self::text::{
-  CallSite, bindings, call_inner, calls, env_lookup, expanduser_text, expandvars_text, is_ident, literal, literal_full,
-  literals, mask, receiver_before, slice_text, split_args, split_top, whole_call,
+  CallSite, bindings, call_inner, calls, env_lookup, expanduser_text, expandvars_text, is_ident,
+  literal, literal_full, literals, mask, receiver_before, slice_text, split_args, split_top,
+  whole_call,
 };
 
 /// Which interpreter runs the script, which decides the write-call and shell-out spellings.
@@ -43,7 +44,9 @@ pub(super) fn script_text(argv: &[String], stdin: Option<&str>) -> Option<String
         if arg == "-c" {
           return argv.get(index + 1).cloned();
         }
-        if let Some(code) = arg.strip_prefix("-c").filter(|_| !arg.starts_with("--") && arg.len() > 2) {
+        if let Some(code) =
+          arg.strip_prefix("-c").filter(|_| !arg.starts_with("--") && arg.len() > 2)
+        {
           return Some(code.to_string());
         }
         if arg == "-m" || (!arg.starts_with('-') && arg != "-") {
@@ -201,8 +204,9 @@ fn call_reason(
   {
     return path_method_reason(&method, args, code, vars, dir, roots, judge);
   }
-  let qualified =
-    |prefixes: &[&str]| prefixes.iter().any(|prefix| name == *prefix || name.starts_with(&format!("{prefix}.")));
+  let qualified = |prefixes: &[&str]| {
+    prefixes.iter().any(|prefix| name == *prefix || name.starts_with(&format!("{prefix}.")))
+  };
   if qualified(&["os"]) {
     match last {
       "replace" | "rename" => return target_arg(args, 1, vars, dir, roots, judge),
@@ -215,9 +219,16 @@ fn call_reason(
     return copy_dst(args, vars, dir, roots, judge);
   }
   if qualified(&["io", "codecs"])
-    && matches!(last, "replace" | "rename" | "remove" | "unlink" | "move" | "copy" | "copyfile" | "copy2")
+    && matches!(
+      last,
+      "replace" | "rename" | "remove" | "unlink" | "move" | "copy" | "copyfile" | "copy2"
+    )
   {
-    let index = if matches!(last, "replace" | "rename" | "move" | "copy" | "copyfile" | "copy2") { 1 } else { 0 };
+    let index = if matches!(last, "replace" | "rename" | "move" | "copy" | "copyfile" | "copy2") {
+      1
+    } else {
+      0
+    };
     return target_arg(args, index, vars, dir, roots, judge);
   }
   // `open`: python `open(path, mode)`, ruby `File.open`/`IO.open`, perl's three-argument `open($fh, '>', path)`.
@@ -226,8 +237,8 @@ fn call_reason(
   }
   // Node's fs writes: distinctive names match bare or qualified.
   let node_arg = match last {
-    "writeFileSync" | "writeFile" | "appendFileSync" | "appendFile" | "createWriteStream" | "rmSync" | "rm"
-    | "rmdir" | "rmdirSync" | "unlinkSync" | "unlink" => Some(0),
+    "writeFileSync" | "writeFile" | "appendFileSync" | "appendFile" | "createWriteStream"
+    | "rmSync" | "rm" | "rmdir" | "rmdirSync" | "unlinkSync" | "unlink" => Some(0),
     "renameSync" | "rename" | "copyFile" | "copyFileSync" => Some(1),
     _ => None,
   };
@@ -237,10 +248,13 @@ fn call_reason(
   // Ruby's File/FileUtils/IO writes.
   if qualified(&["File", "FileUtils", "IO", "Pathname"]) {
     match last {
-      "write" | "binwrite" | "delete" | "unlink" | "truncate" | "rm_rf" | "remove_file" | "install" => {
+      "write" | "binwrite" | "delete" | "unlink" | "truncate" | "rm_rf" | "remove_file"
+      | "install" => {
         return target_arg(args, 0, vars, dir, roots, judge);
       }
-      "rename" | "mv" | "cp" | "copy" | "copy_file" => return target_arg(args, 1, vars, dir, roots, judge),
+      "rename" | "mv" | "cp" | "copy" | "copy_file" => {
+        return target_arg(args, 1, vars, dir, roots, judge);
+      }
       _ => {}
     }
   }
@@ -249,11 +263,17 @@ fn call_reason(
     return shell_arg(args, vars, dir, roots, depth, check_shell);
   }
   // Bare `move`/`copy`/`replace`/`rename`/`remove`/`unlink` from `from os/shutil import ...`.
-  if matches!(last, "replace" | "rename" | "move" | "copy" | "copyfile" | "copy2" | "remove" | "unlink")
-    && !name.contains('.')
+  if matches!(
+    last,
+    "replace" | "rename" | "move" | "copy" | "copyfile" | "copy2" | "remove" | "unlink"
+  ) && !name.contains('.')
     && let Some(reason) = target_arg(
       args,
-      if matches!(last, "replace" | "rename" | "move" | "copy" | "copyfile" | "copy2") { 1 } else { 0 },
+      if matches!(last, "replace" | "rename" | "move" | "copy" | "copyfile" | "copy2") {
+        1
+      } else {
+        0
+      },
       vars,
       dir,
       roots,
@@ -266,7 +286,17 @@ fn call_reason(
   if let Some((receiver, method)) = name.rsplit_once('.')
     && !matches!(
       receiver,
-      "os" | "shutil" | "io" | "codecs" | "fs" | "fsp" | "File" | "FileUtils" | "IO" | "Pathname" | "promises"
+      "os"
+        | "shutil"
+        | "io"
+        | "codecs"
+        | "fs"
+        | "fsp"
+        | "File"
+        | "FileUtils"
+        | "IO"
+        | "Pathname"
+        | "promises"
     )
   {
     return method_reason(method, receiver, args, code, vars, dir, roots, judge);
@@ -318,9 +348,13 @@ fn path_method_reason(
   let inner = split_args(args).into_iter().next()?;
   match method {
     // The receiver is the target.
-    "write_text" | "write_bytes" | "unlink" | "touch" | "mkdir" => eval_judged(&inner, code, vars, dir, roots, judge),
+    "write_text" | "write_bytes" | "unlink" | "touch" | "mkdir" => {
+      eval_judged(&inner, code, vars, dir, roots, judge)
+    }
     // The argument is the target.
-    "rename" | "replace" => split_args(args).get(1).and_then(|arg| eval_judged(arg, code, vars, dir, roots, judge)),
+    "rename" | "replace" => {
+      split_args(args).get(1).and_then(|arg| eval_judged(arg, code, vars, dir, roots, judge))
+    }
     _ => None,
   }
 }
@@ -384,9 +418,14 @@ fn open_reason(
   let parts = split_args(args);
   if dialect == Dialect::Perl {
     // `open($fh, '>', $path)`: the mode is arg 1, the target arg 2.
-    let writes =
-      parts.get(1).and_then(|arg| literal(arg)).is_some_and(|mode| mode.starts_with('>') || mode.starts_with('+'));
-    return writes.then(|| parts.get(2)).flatten().and_then(|arg| eval_judged(arg, &[], vars, dir, roots, judge));
+    let writes = parts
+      .get(1)
+      .and_then(|arg| literal(arg))
+      .is_some_and(|mode| mode.starts_with('>') || mode.starts_with('+'));
+    return writes
+      .then(|| parts.get(2))
+      .flatten()
+      .and_then(|arg| eval_judged(arg, &[], vars, dir, roots, judge));
   }
   let target = parts.first()?;
   let writes = parts.iter().skip(1).any(|arg| {
@@ -501,17 +540,25 @@ fn eval_text_depth(
     return eval_text_depth(&expr[1..expr.len() - 1], code, vars, dir, roots, depth + 1);
   }
   // `Path(...)`, `pathlib.Path(...)`, `os.fspath(...)`, `str(...)`, `os.path.expanduser/expandvars/abspath(...)`.
-  for wrapper in
-    ["pathlib.Path", "os.path.expanduser", "os.path.expandvars", "os.path.abspath", "os.fspath", "Path", "str"]
-  {
+  for wrapper in [
+    "pathlib.Path",
+    "os.path.expanduser",
+    "os.path.expandvars",
+    "os.path.abspath",
+    "os.fspath",
+    "Path",
+    "str",
+  ] {
     if let Some(inner) = call_inner(expr, wrapper) {
       let inner = eval_text_depth(&inner, code, vars, dir, roots, depth + 1)?;
       return match wrapper {
         "os.path.expanduser" => Some(expanduser_text(&inner, roots)),
         "os.path.expandvars" => Some(expandvars_text(&inner, roots)),
-        "os.path.abspath" => {
-          Some(if inner.starts_with('/') { normalize(&inner) } else { normalize(&format!("{}/{}", dir?, inner)) })
-        }
+        "os.path.abspath" => Some(if inner.starts_with('/') {
+          normalize(&inner)
+        } else {
+          normalize(&format!("{}/{}", dir?, inner))
+        }),
         _ => Some(inner),
       };
     }
@@ -533,7 +580,11 @@ fn eval_text_depth(
     return Some(value);
   }
   // `os.getcwd()`/`Path.cwd()`/`Path.home()` directory constants.
-  if expr == "os.getcwd()" || expr.ends_with(".getcwd()") || expr == "Path.cwd()" || expr.ends_with("Path.cwd()") {
+  if expr == "os.getcwd()"
+    || expr.ends_with(".getcwd()")
+    || expr == "Path.cwd()"
+    || expr.ends_with("Path.cwd()")
+  {
     return dir.map(str::to_string);
   }
   if expr == "Path.home()" || (expr.ends_with(".home()") && expr.contains("Path")) {
@@ -585,7 +636,8 @@ fn div_text(
   let mut base = eval_text_depth(parts[0].trim(), code, vars, dir, roots, depth + 1)?;
   for part in &parts[1..] {
     let text = eval_text_depth(part.trim(), code, vars, dir, roots, depth + 1)?;
-    base = if text.starts_with('/') { normalize(&text) } else { normalize(&format!("{base}/{text}")) };
+    base =
+      if text.starts_with('/') { normalize(&text) } else { normalize(&format!("{base}/{text}")) };
   }
   Some(base)
 }

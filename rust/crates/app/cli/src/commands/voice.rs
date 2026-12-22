@@ -42,12 +42,16 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 fn transcribe(file: &Path, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let home = charliebot_home_or_exit()?;
-  let credentials = credentials::load_credentials(&home).map_err(|error| CliExit::error(error.to_string()))?;
+  let credentials =
+    credentials::load_credentials(&home).map_err(|error| CliExit::error(error.to_string()))?;
   http::ensure_crypto_provider();
-  let runtime =
-    Builder::new_current_thread().enable_all().build().map_err(|error| CliExit::error(error.to_string()))?;
-  let transcript =
-    runtime.block_on(charliebot_voice::transcribe_file(file, &host.cfg, &credentials)).map_err(CliExit::error)?;
+  let runtime = Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .map_err(|error| CliExit::error(error.to_string()))?;
+  let transcript = runtime
+    .block_on(charliebot_voice::transcribe_file(file, &host.cfg, &credentials))
+    .map_err(CliExit::error)?;
   println!("{transcript}");
   Ok(())
 }

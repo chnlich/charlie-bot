@@ -21,8 +21,7 @@ const STOP_PATTERN: &str = concat!(
 );
 
 /// A switch's `stopping the old server` line, written before the switch signals the old server. Captures its timestamp.
-const SERVER_STOP_PATTERN: &str =
-  r"^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}) switch: stopping the old server, ";
+const SERVER_STOP_PATTERN: &str = r"^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}) switch: stopping the old server, ";
 
 /// A server log's launch line, which the launcher writes at each launch.
 const LAUNCH_PATTERN: &str =
@@ -72,7 +71,8 @@ pub fn new_server_logs(args: &[OsString]) -> Result<(), CliExit> {
 
 fn server_logs_after(dir: &Path, start: &str) -> Result<Vec<PathBuf>> {
   let end: u64 = Local::now().format("%Y%m%d%H%M%S").to_string().parse()?;
-  let start_second: u64 = start.get(..start.len().min(14)).unwrap_or(start).parse().context("the start stamp")?;
+  let start_second: u64 =
+    start.get(..start.len().min(14)).unwrap_or(start).parse().context("the start stamp")?;
   let mut servers = Vec::new();
   for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
     let path = entry?.path();

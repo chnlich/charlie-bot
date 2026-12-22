@@ -18,17 +18,26 @@ const REFUSED_IN_STORE: &[(&str, &str)] = &[
     "cd {home}/.charliebot && grep -rl foo --include=*.json 2>/dev/null | head",
     "cd {home}/.charliebot && grep -rl foo --include=*.json 2>/dev/null . | head",
   ),
-  ("cd {home}/.charliebot && rg -l foo 2>&1 >/dev/null", "cd {home}/.charliebot && rg -l foo 2>&1 >/dev/null ."),
+  (
+    "cd {home}/.charliebot && rg -l foo 2>&1 >/dev/null",
+    "cd {home}/.charliebot && rg -l foo 2>&1 >/dev/null .",
+  ),
   (
     "cd {home}/.charliebot && find -name foo 2>/dev/null | head",
     "cd {home}/.charliebot && find . -name foo 2>/dev/null | head",
   ),
-  ("cd {home}/.charliebot && grep -d recurse -l foo", "cd {home}/.charliebot && grep -d recurse -l foo ."),
+  (
+    "cd {home}/.charliebot && grep -d recurse -l foo",
+    "cd {home}/.charliebot && grep -d recurse -l foo .",
+  ),
   (
     "cd {home}/.charliebot && grep --directories=recurse -l foo",
     "cd {home}/.charliebot && grep --directories=recurse -l foo .",
   ),
-  ("cd {home}/.charliebot && grep -drecurse -l foo", "cd {home}/.charliebot && grep -drecurse -l foo ."),
+  (
+    "cd {home}/.charliebot && grep -drecurse -l foo",
+    "cd {home}/.charliebot && grep -drecurse -l foo .",
+  ),
   (
     "cd {home}/.charliebot && grep --dereference-recursive -l foo",
     "cd {home}/.charliebot && grep --dereference-recursive -l foo .",
@@ -63,7 +72,10 @@ const ACCEPTED_FROM_SMALL_CWD: &[(&str, &str)] = &[
     "cd {home}/workspace/charlie-bot/rust && grep -rl foo --include=*.rs",
     "cd {home}/workspace/charlie-bot/rust && grep -rl foo --include=*.rs .",
   ),
-  ("cd {home}/workspace/charlie-bot/rust && rg -l foo", "cd {home}/workspace/charlie-bot/rust && rg -l foo ."),
+  (
+    "cd {home}/workspace/charlie-bot/rust && rg -l foo",
+    "cd {home}/workspace/charlie-bot/rust && rg -l foo .",
+  ),
   (r#"echo "$(grep -r foo 2>/dev/null)""#, r#"echo "$(grep -r foo . 2>/dev/null)""#),
   (r#"echo "n: $(grep -rl foo | wc -l)""#, r#"echo "n: $(grep -rl foo . | wc -l)""#),
   ("echo \"`grep -rl foo`\"", "echo \"`grep -rl foo .`\""),
@@ -147,8 +159,11 @@ fn a_recursive_grep_that_names_the_store_is_refused_by_its_directories_flag() {
 
 #[test]
 fn a_find_whose_global_option_precedes_the_store_root_walks_the_store() {
-  for command in ["find -L {home}/.charliebot -name foo", "find -H {home}/.charliebot -name foo", "find -L . -name foo"]
-  {
+  for command in [
+    "find -L {home}/.charliebot -name foo",
+    "find -H {home}/.charliebot -name foo",
+    "find -L . -name foo",
+  ] {
     assert_eq!(verdict(command), vec![ScanForm::FindWalk], "{command}");
   }
 }

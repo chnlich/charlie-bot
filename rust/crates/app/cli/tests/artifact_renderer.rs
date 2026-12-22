@@ -78,7 +78,10 @@ fn run_check(page_source: &str, remove_probe_on_measurement: bool) -> CheckRun {
   let port = listener.local_addr().unwrap().port();
   let (server, measurements) = start_cdp_server(listener, remove_probe_on_measurement);
   write_fake_chrome(&fake_chrome, &browser_pid_path, &profile_path_path, port);
-  let config = format!("headless_chrome_bin: {}\n", serde_json::to_string(&fake_chrome.display().to_string()).unwrap());
+  let config = format!(
+    "headless_chrome_bin: {}\n",
+    serde_json::to_string(&fake_chrome.display().to_string()).unwrap()
+  );
   fs::write(home.join("config.yaml"), config).unwrap();
 
   let stdout_path = temporary.path().join("stdout.txt");
@@ -112,7 +115,8 @@ fn run_check(page_source: &str, remove_probe_on_measurement: bool) -> CheckRun {
   };
   server.join().unwrap();
 
-  let browser_pid = read_browser_pid(&browser_pid_path).expect("fake Chrome records its process id");
+  let browser_pid =
+    read_browser_pid(&browser_pid_path).expect("fake Chrome records its process id");
   let group_has_members = process_group_has_members(browser_pid);
   stop_process_group(browser_pid);
   let profile_path = fs::read_to_string(profile_path_path).unwrap();
@@ -180,14 +184,18 @@ fn stop_process_group(process_group: i32) {
   }
 }
 
-fn start_cdp_server(listener: TcpListener, remove_probe_on_measurement: bool) -> (JoinHandle<()>, Arc<AtomicUsize>) {
+fn start_cdp_server(
+  listener: TcpListener,
+  remove_probe_on_measurement: bool,
+) -> (JoinHandle<()>, Arc<AtomicUsize>) {
   let measurements = Arc::new(AtomicUsize::new(0));
   let server_measurements = Arc::clone(&measurements);
   let handle = thread::spawn(move || {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async move {
       let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-      let (stream, _) = tokio::time::timeout(CDP_ACCEPT_TIMEOUT, listener.accept()).await.unwrap().unwrap();
+      let (stream, _) =
+        tokio::time::timeout(CDP_ACCEPT_TIMEOUT, listener.accept()).await.unwrap().unwrap();
       let mut socket = accept_async(stream).await.unwrap();
       let mut probe_url = None;
       loop {

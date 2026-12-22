@@ -49,7 +49,10 @@ const INSTALL_HINT: &str = "uv tool install -e ~/workspace/charlie-code";
 const REINSTALL: &str = "reinstall charlie-code (uv tool install -e ~/workspace/charlie-code)";
 
 #[derive(Parser)]
-#[command(name = "preflight-charlie-code", about = "Preflight a backend option of the Charlie Code type")]
+#[command(
+  name = "preflight-charlie-code",
+  about = "Preflight a backend option of the Charlie Code type"
+)]
 struct PreflightCli {
   /// The backends.options id to preflight
   backend_id: String,
@@ -90,7 +93,11 @@ fn preflight(backend_id: &str) -> Result<(), String> {
 
   // Mechanism 2: the backend builds, so its binary resolves.
   let host = CliHost::from_process().map_err(|error| error.to_string())?;
-  let backend = match CharlieCodeFactory::new(host.clone()).build(Some(option), &cfg, LaunchArgs::default()) {
+  let backend = match CharlieCodeFactory::new(host.clone()).build(
+    Some(option),
+    &cfg,
+    LaunchArgs::default(),
+  ) {
     Ok(backend) => backend,
     Err(error) => {
       let text = format!("{error:#}");
@@ -122,14 +129,15 @@ fn preflight(backend_id: &str) -> Result<(), String> {
   }
 
   // Mechanism 5: the endpoint serves the configured model.
-  let fields =
-    CharlieCodeOption::from_fields(&option.type_fields).expect("mechanism 2 built this option, so its fields parse");
+  let fields = CharlieCodeOption::from_fields(&option.type_fields)
+    .expect("mechanism 2 built this option, so its fields parse");
   let api_base = fields.api_base.as_deref().unwrap_or_default().trim_end_matches('/').to_string();
   let url = format!("{api_base}/models");
   // The child env carries the key and the proxy the backend's runs use, so the request reaches the endpoint the
   // same way they do.
   let credential = fields.credential.as_deref().filter(|section| !section.is_empty());
-  let api_key = child_env.get(charliebot_backends::drivers::charlie_code::API_KEY_ENV).map(String::as_str);
+  let api_key =
+    child_env.get(charliebot_backends::drivers::charlie_code::API_KEY_ENV).map(String::as_str);
   let proxy_url = fields.proxy_url.as_deref().filter(|proxy| !proxy.is_empty());
   let no_proxy = child_env.get(charliebot_core::proxy_env::NO_PROXY).map(String::as_str);
   let served_ids = match fetch_served_models(&url, api_key, proxy_url, no_proxy) {
@@ -140,7 +148,9 @@ fn preflight(backend_id: &str) -> Result<(), String> {
     Err(ServedModelsError::AuthRefused(status)) => {
       let checked = match credential {
         Some(section) => format!("check the api_key in credentials.yaml section '{section}'"),
-        None => "the option names no credentials.yaml section, so the request carried no key".to_string(),
+        None => {
+          "the option names no credentials.yaml section, so the request carried no key".to_string()
+        }
       };
       return Err(format!("auth-refused: {url} refused the credential (HTTP {status}); {checked}"));
     }
@@ -150,7 +160,9 @@ fn preflight(backend_id: &str) -> Result<(), String> {
   if !served_ids.iter().any(|id| id == served_model) {
     // The list prints with quoted ids inside brackets.
     let listed = served_ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(", ");
-    return Err(format!("model-not-served: {url} lists [{listed}]; fix the model field or the endpoint"));
+    return Err(format!(
+      "model-not-served: {url} lists [{listed}]; fix the model field or the endpoint"
+    ));
   }
 
   println!("OK: {backend_id} -> {} serves {served_model} at {api_base}", bin.display());
@@ -181,9 +193,13 @@ fn run_help(bin: &Path, child_env: &Env) -> Result<String, String> {
     Ok(Some(status)) => status,
   };
   let mut help_text = String::new();
-  stdout.read_to_string(&mut help_text).map_err(|error| format!("binary-broken: {error}; {REINSTALL}"))?;
+  stdout
+    .read_to_string(&mut help_text)
+    .map_err(|error| format!("binary-broken: {error}; {REINSTALL}"))?;
   let mut stderr_text = String::new();
-  stderr.read_to_string(&mut stderr_text).map_err(|error| format!("binary-broken: {error}; {REINSTALL}"))?;
+  stderr
+    .read_to_string(&mut stderr_text)
+    .map_err(|error| format!("binary-broken: {error}; {REINSTALL}"))?;
   if !status.success() {
     let first_stderr = stderr_text.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
     return Err(format!("binary-broken: {first_stderr}; {REINSTALL}"));
@@ -220,20 +236,25 @@ fn fetch_served_models(
         .no_proxy(no_proxy.and_then(NoProxy::from_string));
       builder = builder.proxy(proxy);
     }
-    let client = builder.build().map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
+    let client =
+      builder.build().map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
     let mut request = client.get(url);
     if let Some(api_key) = api_key {
       request = request.bearer_auth(api_key);
     }
-    let response = request.send().await.map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
+    let response =
+      request.send().await.map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
     let status = response.status();
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
       return Err(ServedModelsError::AuthRefused(status));
     }
-    let response = response.error_for_status().map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
-    let body = response.bytes().await.map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
-    let payload: Value =
-      serde_json::from_slice(&body).map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
+    let response = response
+      .error_for_status()
+      .map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
+    let body =
+      response.bytes().await.map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
+    let payload: Value = serde_json::from_slice(&body)
+      .map_err(|error| ServedModelsError::Unreachable(error.to_string()))?;
     let entries = payload
       .get("data")
       .and_then(Value::as_array)

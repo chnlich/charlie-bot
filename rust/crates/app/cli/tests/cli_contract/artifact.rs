@@ -11,9 +11,10 @@ const TRIGGER: &str = "where are we?";
 /// sandbox's repo, so the shipped prompts are copied there.
 fn sandbox_with_manager_page(session: &str) -> Sandbox {
   let sandbox = Sandbox::new();
-  let template =
-    std::fs::read_to_string(format!("{CHECKOUT}/prompts/sitrep_template.html")).expect("the sitrep template");
-  let cold_read = std::fs::read_to_string(format!("{CHECKOUT}/prompts/cold_read.md")).expect("the cold-read prompt");
+  let template = std::fs::read_to_string(format!("{CHECKOUT}/prompts/sitrep_template.html"))
+    .expect("the sitrep template");
+  let cold_read = std::fs::read_to_string(format!("{CHECKOUT}/prompts/cold_read.md"))
+    .expect("the cold-read prompt");
   sandbox.write("home/page.html", &template);
   sandbox.write_executable("home/repo/rust/crates/runtime/agents/gh_wrapper/gh", "#!/bin/sh\n");
   sandbox.write_executable("home/repo/rust/crates/runtime/agents/ssh_guard/ssh", "#!/bin/sh\n");
@@ -67,8 +68,14 @@ fn test_cli_in_a_manager_session_delegates_the_cold_read() {
   assert_eq!(body["task_type"], "cold-read");
   assert_eq!(body["cold_read"]["genre"], "sitrep");
   assert_eq!(body["cold_read"]["trigger"], TRIGGER);
-  assert_eq!(body["cold_read"]["page_path"], sandbox.home().join("page.html").to_str().expect("a UTF-8 path"));
-  assert!(body["request_id"].as_str().expect("a request id").starts_with("cold-read:sess-manager-1:"), "{body}");
+  assert_eq!(
+    body["cold_read"]["page_path"],
+    sandbox.home().join("page.html").to_str().expect("a UTF-8 path")
+  );
+  assert!(
+    body["request_id"].as_str().expect("a request id").starts_with("cold-read:sess-manager-1:"),
+    "{body}"
+  );
 }
 
 #[test]

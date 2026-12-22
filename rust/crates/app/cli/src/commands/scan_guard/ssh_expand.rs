@@ -22,7 +22,9 @@ pub(super) fn refusal(command: &str) -> Option<String> {
   }
   match check_text(command) {
     Ok(reason) => reason,
-    Err(error) => Some(format!("ssh_expand guard could not check this command, so it refuses it: {error}")),
+    Err(error) => {
+      Some(format!("ssh_expand guard could not check this command, so it refuses it: {error}"))
+    }
   }
 }
 
@@ -89,7 +91,9 @@ fn check_command(command: &Command) -> Result<Option<String>, String> {
     }
   }
   match command.stdin.as_deref() {
-    Some(script) if argv.first().is_some_and(|word| words::SHELLS.contains(&base_name(word))) => check_text(script),
+    Some(script) if argv.first().is_some_and(|word| words::SHELLS.contains(&base_name(word))) => {
+      check_text(script)
+    }
     _ => Ok(None),
   }
 }

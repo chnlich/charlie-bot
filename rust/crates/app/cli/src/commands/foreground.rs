@@ -14,7 +14,8 @@ use charliebot_agents::foreground::call::{
 use charliebot_agents::foreground::guard::{CgroupGuardHost, run_guard};
 use charliebot_agents::foreground::hook::answer;
 use charliebot_agents::foreground::{
-  FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, REFUSAL_MARKER, SESSION_CGROUP_ENV, call_parent_dir, decode_hex,
+  FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, REFUSAL_MARKER, SESSION_CGROUP_ENV,
+  call_parent_dir, decode_hex,
 };
 use charliebot_cli_common::client::post;
 use charliebot_cli_common::exit::CliExit;
@@ -29,7 +30,10 @@ use super::hook_io;
 const HOOK_BLOCK_EXIT: i32 = 2;
 
 #[derive(Parser)]
-#[command(name = "foreground-call", about = "Run one agent shell command under the foreground deadline")]
+#[command(
+  name = "foreground-call",
+  about = "Run one agent shell command under the foreground deadline"
+)]
 struct CallCli {
   /// The shell command, hex-encoded as the `foreground-cap` hook writes it
   #[arg(long)]
@@ -66,7 +70,8 @@ pub fn cap_main() {
     Ok(event) => event,
     Err(error) => block(&format!("foreground-cap: {error}")),
   };
-  let session_cgroup_set = std::env::var_os(SESSION_CGROUP_ENV).is_some_and(|value| !value.is_empty());
+  let session_cgroup_set =
+    std::env::var_os(SESSION_CGROUP_ENV).is_some_and(|value| !value.is_empty());
   match answer(&event, session_cgroup_set) {
     Ok(Some(answer)) => {
       if let Err(error) = hook_io::write_line(&mut std::io::stdout().lock(), &answer) {
@@ -86,16 +91,21 @@ pub fn call_main(args: &[OsString]) {
     Ok(command) => command,
     Err(error) => refuse(&format!("foreground-call: {error}")),
   };
-  let session_cgroup = std::env::var_os(SESSION_CGROUP_ENV).filter(|value| !value.is_empty()).map(PathBuf::from);
+  let session_cgroup =
+    std::env::var_os(SESSION_CGROUP_ENV).filter(|value| !value.is_empty()).map(PathBuf::from);
   let session_id = match std::env::var_os(SESSION_ID_ENV) {
-    Some(value) if !value.is_empty() => {
-      Some(value.into_string().unwrap_or_else(|_| refuse(&format!("{SESSION_ID_ENV} is not valid UTF-8"))))
-    }
+    Some(value) if !value.is_empty() => Some(
+      value
+        .into_string()
+        .unwrap_or_else(|_| refuse(&format!("{SESSION_ID_ENV} is not valid UTF-8"))),
+    ),
     _ => None,
   };
   let guard_exe = match std::env::current_exe() {
     Ok(path) => path,
-    Err(error) => refuse(&format!("foreground-call: cannot locate the charliebot executable: {error}")),
+    Err(error) => {
+      refuse(&format!("foreground-call: cannot locate the charliebot executable: {error}"))
+    }
   };
   let spec = CallSpec {
     parent: call_parent_dir(session_cgroup),
@@ -131,7 +141,8 @@ fn report_guard_start_failure(message: &str) -> Result<(), CliExit> {
 /// `foreground-guard`: hold one call's deadline. Run by the guard unit that `foreground-call` starts.
 pub fn guard_main(args: &[OsString]) {
   let cli = parse::<GuardCli>(GUARD_SUBCOMMAND, args);
-  let call_id = call_id_from_cgroup(&cli.cgroup).unwrap_or_else(|error| fail(&format!("foreground-guard: {error}")));
+  let call_id = call_id_from_cgroup(&cli.cgroup)
+    .unwrap_or_else(|error| fail(&format!("foreground-guard: {error}")));
   let mut host = CgroupGuardHost::new(&cli.cgroup);
   let deadline = Duration::from_secs(cli.deadline_secs);
   let stop = Duration::from_secs(cli.stop_secs);
@@ -141,7 +152,8 @@ pub fn guard_main(args: &[OsString]) {
 }
 
 fn parse<T: Parser>(name: &str, args: &[OsString]) -> T {
-  let argv = std::iter::once(OsString::from(format!("charliebot {name}"))).chain(args.iter().cloned());
+  let argv =
+    std::iter::once(OsString::from(format!("charliebot {name}"))).chain(args.iter().cloned());
   match T::try_parse_from(argv) {
     Ok(cli) => cli,
     Err(error) => error.exit(),

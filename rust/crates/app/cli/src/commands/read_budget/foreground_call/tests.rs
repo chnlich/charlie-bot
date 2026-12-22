@@ -17,9 +17,11 @@ fn exemption(command: &str) -> Option<String> {
 #[test]
 fn a_lone_charliebot_write_or_status_read_passes_whole_in_both_forms() {
   let home = RunHome::new();
-  for command in
-    ["charliebot web reply --file x.md", "charliebot web status set --file x.json", "charliebot web status show"]
-  {
+  for command in [
+    "charliebot web reply --file x.md",
+    "charliebot web status set --file x.json",
+    "charliebot web status show",
+  ] {
     for written in [command.to_string(), call_command(command)] {
       let (result, output) = run_event(&home, &bash_event(written.clone(), "r".repeat(20_000)));
       result.unwrap();
@@ -35,13 +37,19 @@ fn a_lone_charliebot_write_or_status_read_passes_whole_in_both_forms() {
 #[test]
 fn a_compound_with_a_charliebot_write_is_ordinary_material_in_the_rewritten_form() {
   let home = RunHome::new();
-  let compounds =
-    ["cat a && charliebot web status set --file x.json", "charliebot web status set --file x.json; cat big.txt"];
+  let compounds = [
+    "cat a && charliebot web status set --file x.json",
+    "charliebot web status set --file x.json; cat big.txt",
+  ];
   for command in compounds {
-    let (result, output) = run_event(&home, &bash_event(call_command(command), "b".repeat(OUTPUT_LIMIT_CHARS + 1)));
+    let (result, output) =
+      run_event(&home, &bash_event(call_command(command), "b".repeat(OUTPUT_LIMIT_CHARS + 1)));
     let error = result.expect_err("a withheld MixedWrite fails the hook");
     assert_eq!(error.code, 2, "{command}");
-    assert!(error.body["error"].as_str().unwrap().contains("write's receipt"), "{command}: {error:?}");
+    assert!(
+      error.body["error"].as_str().unwrap().contains("write's receipt"),
+      "{command}: {error:?}"
+    );
     assert!(output.is_empty(), "{command}");
   }
   assert_eq!(home.state().withheld.len(), compounds.len());

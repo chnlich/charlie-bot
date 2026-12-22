@@ -52,7 +52,8 @@ fn valid_row() -> serde_json::Value {
 
 fn row_with_comment_item(item: u64) -> serde_json::Value {
   let mut row = valid_row();
-  row["situation"] = json!("a comment batch item: the comment batch answers several numbered items");
+  row["situation"] =
+    json!("a comment batch item: the comment batch answers several numbered items");
   row["source"]["comment_item"] = json!(item);
   row
 }
@@ -99,7 +100,8 @@ fn a_row_round_trips_through_add_query_index_and_mark() {
   assert!(index.starts_with("Taste index:"), "{index}");
   assert!(index.ends_with("work/code-review"), "{index}");
 
-  let output = sandbox.run(&["taste", "mark", "T1", "--covered-by", "memory:work/code-review/known-limits"]);
+  let output =
+    sandbox.run(&["taste", "mark", "T1", "--covered-by", "memory:work/code-review/known-limits"]);
   assert!(output.status.success(), "{}", stderr(&output));
   let output = sandbox.run(&["taste", "query", "--domain", "work/code-review"]);
   assert!(!output.status.success(), "a covered row leaves no active row");
@@ -137,9 +139,12 @@ fn two_comment_items_of_one_event_land_and_a_rerun_of_one_is_refused() {
 
   let output = sandbox.run(&["taste", "query", "--domain", "work/code-review", "--json"]);
   assert!(output.status.success(), "{}", stderr(&output));
-  let rows: Vec<serde_json::Value> =
-    stdout(&output).lines().map(|line| serde_json::from_str(line).expect("each queried row is JSON")).collect();
-  let items: Vec<Option<u64>> = rows.iter().map(|row| row["source"]["comment_item"].as_u64()).collect();
+  let rows: Vec<serde_json::Value> = stdout(&output)
+    .lines()
+    .map(|line| serde_json::from_str(line).expect("each queried row is JSON"))
+    .collect();
+  let items: Vec<Option<u64>> =
+    rows.iter().map(|row| row["source"]["comment_item"].as_u64()).collect();
   assert_eq!(items, [Some(3), Some(5)], "each row records its comment item: {rows:?}");
 }
 
@@ -184,8 +189,11 @@ fn not_a_question_pick_entry_candidates_and_records_one_choice_row_in_temp_home(
   let session_dir = charliebot_core::config::sessions_dir_in(&sandbox.home).join(session_id);
   let events_path = charliebot_store::layout::chat_events_path(&session_dir);
   fs::create_dir_all(events_path.parent().expect("events parent")).expect("data dir");
-  fs::write(session_dir.join(charliebot_core::metadata_slot::METADATA_FILE_NAME), r#"{"profile":"manager"}"#)
-    .expect("metadata");
+  fs::write(
+    session_dir.join(charliebot_core::metadata_slot::METADATA_FILE_NAME),
+    r#"{"profile":"manager"}"#,
+  )
+  .expect("metadata");
 
   let recommendation = "Deploy config change";
   let pick_answer = format!("This should not be a question → {recommendation}");
@@ -207,14 +215,26 @@ fn not_a_question_pick_entry_candidates_and_records_one_choice_row_in_temp_home(
   });
   fs::write(&events_path, format!("{web_reply}\n{pick_comment}\n")).expect("chat events");
 
-  let output = sandbox.run(&["taste", "candidates", "--since", "2026-11-22T00:00:00+00:00", "--sources", "comments"]);
+  let output = sandbox.run(&[
+    "taste",
+    "candidates",
+    "--since",
+    "2026-11-22T00:00:00+00:00",
+    "--sources",
+    "comments",
+  ]);
   assert!(output.status.success(), "{}", stderr(&output));
-  let candidates: Vec<serde_json::Value> =
-    stdout(&output).lines().map(|line| serde_json::from_str(line).expect("candidate JSON")).collect();
+  let candidates: Vec<serde_json::Value> = stdout(&output)
+    .lines()
+    .map(|line| serde_json::from_str(line).expect("candidate JSON"))
+    .collect();
   assert_eq!(candidates.len(), 1, "{candidates:?}");
   assert!(candidates[0]["text"].as_str().expect("candidate text").contains(&pick_answer));
   assert!(
-    candidates[0]["previous_web_reply"].as_str().expect("previous web reply").contains("Confirm take off to deploy.")
+    candidates[0]["previous_web_reply"]
+      .as_str()
+      .expect("previous web reply")
+      .contains("Confirm take off to deploy.")
   );
 
   let row_file = sandbox.row_file(&json!({
@@ -242,13 +262,17 @@ fn not_a_question_pick_entry_candidates_and_records_one_choice_row_in_temp_home(
 
   let output = sandbox.run(&["taste", "query", "--domain", "charliebot/approval-flow", "--json"]);
   assert!(output.status.success(), "{}", stderr(&output));
-  let rows: Vec<serde_json::Value> =
-    stdout(&output).lines().map(|line| serde_json::from_str(line).expect("queried row JSON")).collect();
+  let rows: Vec<serde_json::Value> = stdout(&output)
+    .lines()
+    .map(|line| serde_json::from_str(line).expect("queried row JSON"))
+    .collect();
   assert_eq!(rows.len(), 1, "high-consequence take-off step yields no extra row: {rows:?}");
   assert_eq!(rows[0]["kind"], "choice");
   assert_eq!(rows[0]["options"], json!([recommendation, "Hold change"]));
   assert_eq!(rows[0]["recommended"], recommendation);
   assert_eq!(rows[0]["chosen"], recommendation);
   assert_eq!(rows[0]["reason"], pick_answer);
-  assert!(rows[0]["reason"].as_str().expect("reason string").starts_with("This should not be a question"));
+  assert!(
+    rows[0]["reason"].as_str().expect("reason string").starts_with("This should not be a question")
+  );
 }

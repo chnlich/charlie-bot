@@ -7,7 +7,8 @@ use super::support::{Sandbox, run};
 fn test_relative_profile_home_is_rejected() {
   let sandbox = Sandbox::new();
 
-  let finished = run(sandbox.charliebot(&["google", "list"]).env("CHARLIEBOT_HOME", "relative/profile"));
+  let finished =
+    run(sandbox.charliebot(&["google", "list"]).env("CHARLIEBOT_HOME", "relative/profile"));
 
   assert_eq!(finished.code, 2, "{}", finished.stderr);
   assert!(finished.stdout.is_empty(), "{}", finished.stdout);

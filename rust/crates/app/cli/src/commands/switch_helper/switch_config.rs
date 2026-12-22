@@ -33,13 +33,15 @@ pub fn check(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn check_config(repo: &str, commit: &str, home: &Path, binary: &str) -> Result<(), String> {
-  let tree =
-    tempfile::tempdir().map_err(|error| format!("cannot create a directory for the export of {commit}: {error}"))?;
+  let tree = tempfile::tempdir()
+    .map_err(|error| format!("cannot create a directory for the export of {commit}: {error}"))?;
   let outcome = export_commit(repo, commit, tree.path())
     .map_err(|_| format!("cannot export {commit} from {repo}"))
     .and_then(|()| run_check_config(binary, home, tree.path()));
   let tree_path = tree.path().to_path_buf();
-  tree.close().map_err(|error| format!("cannot remove the export {}: {error}", tree_path.display()))?;
+  tree
+    .close()
+    .map_err(|error| format!("cannot remove the export {}: {error}", tree_path.display()))?;
   outcome
 }
 
@@ -51,7 +53,8 @@ fn export_commit(repo: &str, commit: &str, tree: &Path) -> Result<()> {
     .spawn()
     .context("run git archive")?;
   let pipe = archive.stdout.take().context("the git archive pipe")?;
-  let unpacked = Command::new("tar").arg("-x").arg("-C").arg(tree).stdin(pipe).status().context("run tar")?;
+  let unpacked =
+    Command::new("tar").arg("-x").arg("-C").arg(tree).stdin(pipe).status().context("run tar")?;
   let archived = archive.wait().context("wait for git archive")?;
   if !(archived.success() && unpacked.success()) {
     bail!("export of {commit} failed");
@@ -110,7 +113,8 @@ fn replace_config(source: &Path, home: &Path) -> Result<()> {
 /// Prints the view's path.
 pub fn view(args: &[OsString]) -> Result<(), CliExit> {
   let [config, home, work] = exact::<3>(args)?;
-  let target = target_home(Path::new(&config), Path::new(&home), Path::new(&work)).map_err(failed)?;
+  let target =
+    target_home(Path::new(&config), Path::new(&home), Path::new(&work)).map_err(failed)?;
   println!("{}", target.display());
   Ok(())
 }

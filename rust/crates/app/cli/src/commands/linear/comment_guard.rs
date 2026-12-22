@@ -67,7 +67,8 @@ impl PendingCommentGuard {
     }
 
     let dir = state_dir(home);
-    std::fs::create_dir_all(&dir).map_err(|error| CliExit::error(format!("could not create state dir: {error}")))?;
+    std::fs::create_dir_all(&dir)
+      .map_err(|error| CliExit::error(format!("could not create state dir: {error}")))?;
     let lock = lock_exclusive(&dir.join(LOCK_FILENAME))
       .map_err(|error| CliExit::error(format!("could not lock Linear comment ledger: {error}")))?;
 
@@ -100,8 +101,11 @@ impl PendingCommentGuard {
       if field_obj.get("success").and_then(Value::as_bool) == Some(false) {
         continue;
       }
-      let comment_id =
-        field_obj.get("comment").and_then(|comment| comment.get("id")).and_then(Value::as_str).map(str::to_string);
+      let comment_id = field_obj
+        .get("comment")
+        .and_then(|comment| comment.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
       self.entries.push(RecentComment {
         key: key.clone(),
         issue_id: target.issue_id.clone(),
@@ -111,10 +115,12 @@ impl PendingCommentGuard {
       added = true;
     }
     if added {
-      let serialized = serde_json::to_string(&self.entries)
-        .map_err(|error| CliExit::error(format!("could not serialize Linear comment ledger: {error}")))?;
-      atomic_write_text(&self.ledger_path, &format!("{serialized}\n"))
-        .map_err(|error| CliExit::error(format!("could not write Linear comment ledger: {error}")))?;
+      let serialized = serde_json::to_string(&self.entries).map_err(|error| {
+        CliExit::error(format!("could not serialize Linear comment ledger: {error}"))
+      })?;
+      atomic_write_text(&self.ledger_path, &format!("{serialized}\n")).map_err(|error| {
+        CliExit::error(format!("could not write Linear comment ledger: {error}"))
+      })?;
     }
     Ok(())
   }
@@ -133,9 +139,8 @@ fn unix_millis() -> Result<u64, CliExit> {
 
 fn load_ledger(path: &Path) -> Result<Vec<RecentComment>, CliExit> {
   match std::fs::read_to_string(path) {
-    Ok(raw) => {
-      serde_json::from_str(&raw).map_err(|error| CliExit::error(format!("could not parse {}: {error}", path.display())))
-    }
+    Ok(raw) => serde_json::from_str(&raw)
+      .map_err(|error| CliExit::error(format!("could not parse {}: {error}", path.display()))),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
     Err(error) => Err(CliExit::error(format!("could not read {}: {error}", path.display()))),
   }
@@ -211,7 +216,10 @@ pub(super) fn extract_comment_creates(request_value: &Value) -> Vec<CommentCreat
 }
 
 impl GraphqlCursor<'_> {
-  fn parse_comment_create_args(&mut self, variables: &Map<String, Value>) -> Option<(String, String)> {
+  fn parse_comment_create_args(
+    &mut self,
+    variables: &Map<String, Value>,
+  ) -> Option<(String, String)> {
     if self.next_token()? != Token::LParen {
       return None;
     }
@@ -250,7 +258,10 @@ impl GraphqlCursor<'_> {
     Some((issue_id?, body?))
   }
 
-  fn parse_input_object(&mut self, variables: &Map<String, Value>) -> Option<(Option<String>, Option<String>)> {
+  fn parse_input_object(
+    &mut self,
+    variables: &Map<String, Value>,
+  ) -> Option<(Option<String>, Option<String>)> {
     let mut issue_id = None;
     let mut body = None;
     while let Some(token) = self.next_token() {
@@ -273,7 +284,11 @@ impl GraphqlCursor<'_> {
     None
   }
 
-  fn resolve_string_token(&mut self, token: Token, variables: &Map<String, Value>) -> Option<String> {
+  fn resolve_string_token(
+    &mut self,
+    token: Token,
+    variables: &Map<String, Value>,
+  ) -> Option<String> {
     match token {
       Token::Str(text) => Some(text),
       Token::Var(var_name) => variables.get(&var_name).and_then(Value::as_str).map(str::to_string),

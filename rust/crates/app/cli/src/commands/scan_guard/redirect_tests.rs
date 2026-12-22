@@ -5,8 +5,16 @@
 use super::{ScanForm, scan_forms};
 
 /// The redirections a command writes beside its path. `{R}` in a template takes each of them in turn.
-const REDIRECTIONS: &[&str] =
-  &["2>/dev/null", "2>&1", "> out.txt", ">out.txt", "&> out.txt", "&>/dev/null", ">> out.txt", "< /dev/null"];
+const REDIRECTIONS: &[&str] = &[
+  "2>/dev/null",
+  "2>&1",
+  "> out.txt",
+  ">out.txt",
+  "&> out.txt",
+  "&>/dev/null",
+  ">> out.txt",
+  "< /dev/null",
+];
 
 /// Searches the guard refuses without a redirection. `{R}` takes each redirection, and `{home}` the test's home.
 const REFUSED: &[&str] = &[
@@ -75,7 +83,8 @@ fn the_incident_search_is_refused_with_its_redirection_and_pipe() {
     r#"cd {home}/.charliebot && grep -rl "text" --include=*.toml --include=*.json . 2>/dev/null | grep -v sessions | head"#
   );
   assert_eq!(scan_forms(&command, &home).unwrap(), vec![ScanForm::RunLogSearch], "{command}");
-  let probe = format!("cd {home}/.charliebot && grep -rl foo --include=*.json . 2>/dev/null | head");
+  let probe =
+    format!("cd {home}/.charliebot && grep -rl foo --include=*.json . 2>/dev/null | head");
   assert_eq!(scan_forms(&probe, &home).unwrap(), vec![ScanForm::RunLogSearch], "{probe}");
 }
 

@@ -77,7 +77,8 @@ const WITHHOLDABLE_TOOLS: [&str; 2] = [SHELL_TOOL, READ_TOOL];
 const PERSISTED_PREVIEW_CHARS: usize = 2000;
 
 /// The paths of rule and skill material, whose whole reads Direct Work keeps outside the per-output limit.
-const RULE_PATH: &str = r"(/skills/|(^|[\s:/])prompts/|SKILL\.md|LESSONS\.md|CLAUDE\.md|AGENTS\.md|\.claude/rules/)";
+const RULE_PATH: &str =
+  r"(/skills/|(^|[\s:/])prompts/|SKILL\.md|LESSONS\.md|CLAUDE\.md|AGENTS\.md|\.claude/rules/)";
 
 /// The file that states a session's effective rules, in its session directory. The markdown files it
 /// names in backticks, and the files they name in turn, are the session's own rule files.
@@ -99,7 +100,8 @@ const CHILD_REPORT: &str = r"/data/runs/[^/\s]+/(report|findings)\.md";
 /// trigger receipts, plans, decisions (taste, memory), page checks. The `session` verb counts every subcommand but
 /// `dialog` and `conclusion`, which read another session's record. The integration verbs read outside material, so
 /// they count.
-const COORDINATION_VERBS: [&str; 8] = ["artifact", "delegate", "improve", "memory", "plan", "publish", "taste", "web"];
+const COORDINATION_VERBS: [&str; 8] =
+  ["artifact", "delegate", "improve", "memory", "plan", "publish", "taste", "web"];
 const SESSION_VERB: &str = "session";
 const SESSION_DIALOG: &str = "dialog";
 const SESSION_CONCLUSION: &str = "conclusion";
@@ -144,7 +146,10 @@ const DECISION_NAME: &str = concat!(
 );
 
 #[derive(Parser)]
-#[command(name = "read-budget", about = "Withhold a manager turn's Bash or Read output over the per-output limit")]
+#[command(
+  name = "read-budget",
+  about = "Withhold a manager turn's Bash or Read output over the per-output limit"
+)]
 struct ReadBudgetCli {
   /// CharlieBot session id
   #[arg(long)]
@@ -191,7 +196,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = ReadBudgetCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli = ReadBudgetCli::from_arg_matches(&matches)
+    .expect("try_get_matches_from validated the arguments");
   let home = home::charliebot_home_dir()
     .map_err(|error| CliExit::usage(format!("could not resolve the CharlieBot home: {error}")))?;
   let run_dir = layout::runs_dir(&config::sessions_dir_in(&home).join(&cli.session)).join(&cli.run);
@@ -233,21 +239,25 @@ fn event_name(event: &Value) -> Result<&str, CliExit> {
 }
 
 /// One tool result: decide whether the model reads it whole or the hook withholds it.
-fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bool) -> Result<Option<Value>, CliExit> {
+fn tool_result(
+  event: &Value,
+  run_dir: &Path,
+  agent_tool: bool,
+  can_delegate: bool,
+) -> Result<Option<Value>, CliExit> {
   let hook_event = event_name(event)?;
   let failure = hook_event == claude_launch::POST_TOOL_USE_FAILURE_HOOK_EVENT;
-  let tool_name = event
-    .get(event_types::TOOL_NAME)
-    .and_then(Value::as_str)
-    .ok_or_else(|| CliExit::usage(format!("{hook_event} hook input must include a string tool_name")))?;
-  let tool_input = event
-    .get(event_types::TOOL_INPUT)
-    .and_then(Value::as_object)
-    .ok_or_else(|| CliExit::usage(format!("{hook_event} hook input must include an object tool_input")))?;
-  let tool_use_id = event
-    .get(event_types::TOOL_USE_ID)
-    .and_then(Value::as_str)
-    .ok_or_else(|| CliExit::usage(format!("{hook_event} hook input must include a string tool_use_id")))?;
+  let tool_name = event.get(event_types::TOOL_NAME).and_then(Value::as_str).ok_or_else(|| {
+    CliExit::usage(format!("{hook_event} hook input must include a string tool_name"))
+  })?;
+  let tool_input =
+    event.get(event_types::TOOL_INPUT).and_then(Value::as_object).ok_or_else(|| {
+      CliExit::usage(format!("{hook_event} hook input must include an object tool_input"))
+    })?;
+  let tool_use_id =
+    event.get(event_types::TOOL_USE_ID).and_then(Value::as_str).ok_or_else(|| {
+      CliExit::usage(format!("{hook_event} hook input must include a string tool_use_id"))
+    })?;
   let cwd = event.get("cwd").and_then(Value::as_str);
   let judged = judged_input(tool_name, tool_input)?;
   let reminder = remaining_reminder::reminder_for_tool(run_dir, tool_name, &judged)?;
@@ -259,10 +269,9 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
       .ok_or_else(|| CliExit::usage("PostToolUseFailure hook input must include a string error"))?;
     &string_response(error)
   } else {
-    event
-      .get("tool_response")
-      .and_then(Value::as_object)
-      .ok_or_else(|| CliExit::usage("PostToolUse hook input must include an object tool_response"))?
+    event.get("tool_response").and_then(Value::as_object).ok_or_else(|| {
+      CliExit::usage("PostToolUse hook input must include an object tool_response")
+    })?
   };
 
   let command = judged.get("command").and_then(Value::as_str);
@@ -275,9 +284,10 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
   update_state(run_dir, |state| {
     let persisted_path = persisted_output_path(tool_name, response);
     if let Some(path) = &persisted_path {
-      state
-        .persisted
-        .push(PersistedOutput { path: path.clone(), exempt: exempt_class(tool_name, &judged, cwd, &session_rules) });
+      state.persisted.push(PersistedOutput {
+        path: path.clone(),
+        exempt: exempt_class(tool_name, &judged, cwd, &session_rules),
+      });
     }
     let exempt = read_back_exemption(tool_name, &judged, state)
       .unwrap_or_else(|| exempt_class(tool_name, &judged, cwd, &session_rules));
@@ -349,7 +359,10 @@ fn withhold_decision(tool_name: &str, response: &Map<String, Value>, notice: &st
   } else if let Some(file) = map.get_mut("file").and_then(Value::as_object_mut) {
     file.insert("content".to_string(), json!(notice));
   }
-  hook_io::hook_output(claude_launch::POST_TOOL_USE_HOOK_EVENT, [("updatedToolOutput", Value::Object(map))])
+  hook_io::hook_output(
+    claude_launch::POST_TOOL_USE_HOOK_EVENT,
+    [("updatedToolOutput", Value::Object(map))],
+  )
 }
 
 /// The handoff sentence of a MixedWrite failure, with its leading space. Empty when the line can hand a read to nobody.
@@ -370,7 +383,8 @@ fn lead_handoff(agent_tool: bool, can_delegate: bool) -> &'static str {
 
 /// The session directory of a run directory: `sessions/<sid>/data/runs/<run>`.
 fn session_dir_of(run_dir: &Path) -> &Path {
-  layout::session_dir_of_run(run_dir).expect("a run directory lies under its session's data directory")
+  layout::session_dir_of_run(run_dir)
+    .expect("a run directory lies under its session's data directory")
 }
 
 /// The session's own rule files: existing markdown files named in backticks by its `CLAUDE.md` or by
@@ -382,12 +396,15 @@ fn session_rule_files(run_dir: &Path) -> Result<Vec<String>, CliExit> {
   let text = match std::fs::read_to_string(&path) {
     Ok(text) => text,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-    Err(error) => return Err(CliExit::usage(format!("could not read {}: {error}", path.display()))),
+    Err(error) => {
+      return Err(CliExit::usage(format!("could not read {}: {error}", path.display())));
+    }
   };
   let session_base = session_dir.to_string_lossy().into_owned();
   let mut rules: Vec<String> = Vec::new();
-  let canonical =
-    path.canonicalize().map_err(|error| CliExit::usage(format!("could not resolve {}: {error}", path.display())))?;
+  let canonical = path
+    .canonicalize()
+    .map_err(|error| CliExit::usage(format!("could not resolve {}: {error}", path.display())))?;
   let mut visited = HashSet::from([canonical]);
   let mut pending = vec![(path, text)];
   while let Some((source, text)) = pending.pop() {
@@ -399,12 +416,13 @@ fn session_rule_files(run_dir: &Path) -> Result<Vec<String>, CliExit> {
         && !rules.contains(&resolved)
       {
         let path = Path::new(&resolved);
-        let canonical = path
-          .canonicalize()
-          .map_err(|error| CliExit::usage(format!("could not resolve {}: {error}", path.display())))?;
+        let canonical = path.canonicalize().map_err(|error| {
+          CliExit::usage(format!("could not resolve {}: {error}", path.display()))
+        })?;
         if visited.insert(canonical) {
-          let text = std::fs::read_to_string(path)
-            .map_err(|error| CliExit::usage(format!("could not read {}: {error}", path.display())))?;
+          let text = std::fs::read_to_string(path).map_err(|error| {
+            CliExit::usage(format!("could not read {}: {error}", path.display()))
+          })?;
           pending.push((path.to_path_buf(), text));
         }
         rules.push(resolved);
@@ -416,7 +434,8 @@ fn session_rule_files(run_dir: &Path) -> Result<Vec<String>, CliExit> {
 
 /// Whether a path names one of the session's rule files. Only a markdown path can name one.
 fn is_session_rule_file(path: &str, cwd: Option<&str>, session_rules: &[String]) -> bool {
-  path.ends_with(".md") && resolve_token(path, cwd).is_some_and(|resolved| session_rules.contains(&resolved))
+  path.ends_with(".md")
+    && resolve_token(path, cwd).is_some_and(|resolved| session_rules.contains(&resolved))
 }
 
 /// The class of a Read: the path's own class, or a session rule file read whole. A read with `offset`
@@ -447,7 +466,8 @@ fn is_whole_cat_of_rule_file(command: &str, cwd: Option<&str>, session_rules: &[
     [cat, path] => {
       only.modelled
         && cat == "cat"
-        && (path_class(path, cwd) == Some("rule_skill") || is_session_rule_file(path, cwd, session_rules))
+        && (path_class(path, cwd) == Some("rule_skill")
+          || is_session_rule_file(path, cwd, session_rules))
     }
     _ => false,
   }
@@ -571,7 +591,8 @@ fn charlie_calls(command: &str) -> CharlieCalls {
   let Some(commands) = material::material_commands(command, is_exempt_read) else {
     return CharlieCalls::Other;
   };
-  let args: Vec<Option<&[String]>> = commands.iter().map(|command| charliebot_args(&command.words)).collect();
+  let args: Vec<Option<&[String]>> =
+    commands.iter().map(|command| charliebot_args(&command.words)).collect();
   let writes = args.iter().filter(|args| args.is_some_and(is_write_segment)).count();
   let coordination = args.iter().filter(|args| args.is_some_and(is_coordination_segment)).count();
   if commands.is_empty() {
@@ -605,14 +626,18 @@ fn is_assignment(word: &str) -> bool {
 /// Whether a CharlieBot call's arguments are a write verb. `--help` is not a write, whatever verb it follows.
 fn is_write_segment(args: &[String]) -> bool {
   !args.iter().any(|arg| arg == "--help" || arg == "-h")
-    && WRITE_VERBS.iter().any(|verb| args.len() >= verb.len() && verb.iter().zip(args).all(|(v, a)| *v == a.as_str()))
+    && WRITE_VERBS
+      .iter()
+      .any(|verb| args.len() >= verb.len() && verb.iter().zip(args).all(|(v, a)| *v == a.as_str()))
 }
 
 /// Whether a CharlieBot call's arguments are a coordination verb: the `session` verb with any subcommand but `dialog`
 /// and `conclusion`, or one of the other coordination verbs.
 fn is_coordination_segment(args: &[String]) -> bool {
   match args {
-    [verb, subcommand, ..] if verb == SESSION_VERB => subcommand != SESSION_DIALOG && subcommand != SESSION_CONCLUSION,
+    [verb, subcommand, ..] if verb == SESSION_VERB => {
+      subcommand != SESSION_DIALOG && subcommand != SESSION_CONCLUSION
+    }
     [verb, ..] => COORDINATION_VERBS.contains(&verb.as_str()),
     [] => false,
   }
@@ -623,7 +648,9 @@ fn is_coordination_segment(args: &[String]) -> bool {
 /// not hold. The test is per token: a glob or `$` in another token (a sed regex, an unrelated variable) does not
 /// change the command's class.
 fn names_unresolved_decision_path(text: &str) -> bool {
-  text.split_whitespace().any(|token| token.contains(['*', '?', '[', '$']) && decision_name_pattern().is_match(token))
+  text
+    .split_whitespace()
+    .any(|token| token.contains(['*', '?', '[', '$']) && decision_name_pattern().is_match(token))
 }
 
 /// Whether the command names a run log, `events.jsonl` or `agent.raw.ndjson`. Quotes and backslashes go
@@ -656,10 +683,12 @@ fn is_exempt_read(words: &[String]) -> bool {
 /// The class of a session read that is its own CharlieBot call: a child's conclusion, or `session dialog --from user`.
 fn session_read_class(args: &[String]) -> Option<&'static str> {
   match args {
-    [verb, subcommand, ..] if verb == SESSION_VERB && subcommand == SESSION_CONCLUSION => Some("child_conclusion"),
+    [verb, subcommand, ..] if verb == SESSION_VERB && subcommand == SESSION_CONCLUSION => {
+      Some("child_conclusion")
+    }
     [verb, subcommand, rest @ ..] if verb == SESSION_VERB && subcommand == SESSION_DIALOG => {
-      let from_user =
-        rest.windows(2).any(|w| w[0] == "--from" && w[1] == "user") || rest.iter().any(|a| a == "--from=user");
+      let from_user = rest.windows(2).any(|w| w[0] == "--from" && w[1] == "user")
+        || rest.iter().any(|a| a == "--from=user");
       from_user.then_some("user_words")
     }
     _ => None,
@@ -706,7 +735,8 @@ fn is_memo_path(path: &str, cwd: Option<&str>) -> bool {
   let Some(cwd) = cwd else {
     return false;
   };
-  resolve_token(path, Some(cwd)).is_some_and(|resolved| Path::new(&resolved) == layout::memo_path(Path::new(cwd)))
+  resolve_token(path, Some(cwd))
+    .is_some_and(|resolved| Path::new(&resolved) == layout::memo_path(Path::new(cwd)))
 }
 
 fn resolved_names(command: &str, cwd: Option<&str>) -> Vec<String> {
@@ -788,9 +818,13 @@ fn result_chars(tool_name: &str, response: &Map<String, Value>) -> usize {
     };
   }
   match response.get("type").and_then(Value::as_str).unwrap_or("") {
-    "text" => {
-      response.get("file").and_then(|file| file.get("content")).and_then(Value::as_str).unwrap_or("").chars().count()
-    }
+    "text" => response
+      .get("file")
+      .and_then(|file| file.get("content"))
+      .and_then(Value::as_str)
+      .unwrap_or("")
+      .chars()
+      .count(),
     "image" | "pdf" => 0,
     _ => map_leaves(response, None),
   }
@@ -858,7 +892,10 @@ fn leaves(value: &Value, key: Option<&str>) -> usize {
 }
 
 /// Read the state, apply one update under the exclusive lock, and write it back when it changed.
-fn update_state(run_dir: &Path, update: impl FnOnce(&mut BudgetState)) -> Result<BudgetState, CliExit> {
+fn update_state(
+  run_dir: &Path,
+  update: impl FnOnce(&mut BudgetState),
+) -> Result<BudgetState, CliExit> {
   let _lock = lock_state(run_dir)?;
   let path = run_dir.join(STATE_FILE_NAME);
   let mut state = read_state(&path)?;
@@ -886,7 +923,8 @@ fn read_state(path: &Path) -> Result<BudgetState, CliExit> {
 /// each one's update is then atomic.
 fn lock_state(run_dir: &Path) -> Result<ExclusiveLock, CliExit> {
   let path = run_dir.join(LOCK_FILE_NAME);
-  fsutil::lock_exclusive(&path).map_err(|error| CliExit::usage(format!("could not lock {}: {error}", path.display())))
+  fsutil::lock_exclusive(&path)
+    .map_err(|error| CliExit::usage(format!("could not lock {}: {error}", path.display())))
 }
 
 macro_rules! hook_pattern {
@@ -905,7 +943,10 @@ hook_pattern!(backticked_md_pattern, BACKTICKED_MD);
 hook_pattern!(shell_reader_pattern, SHELL_READERS);
 hook_pattern!(approval_resolved_pattern, r"/artifacts/(plan|understanding)_[^/]*\.html$");
 hook_pattern!(report_resolved_pattern, r"/data/runs/[^/]+/(report|findings)\.md$");
-hook_pattern!(named_pattern, r"((plan|understanding)_[^/]*\.html$|(report|findings)\.md$|memo\.md$)");
+hook_pattern!(
+  named_pattern,
+  r"((plan|understanding)_[^/]*\.html$|(report|findings)\.md$|memo\.md$)"
+);
 hook_pattern!(cd_pattern, r"^\s*cd\s+([^\s]+)\s*$");
 hook_pattern!(segment_split_pattern, r"&&|\|\||;|\n|\|");
 hook_pattern!(token_split_pattern, r#"[^\s'"'`|;&<>()=,]+"#);
@@ -935,8 +976,13 @@ mod tests {
   impl RunHome {
     pub(super) fn new() -> RunHome {
       let home = tempfile::tempdir().unwrap();
-      let run_dir =
-        home.path().join("sessions").join("synthetic-session").join("data").join("runs").join("synthetic-run");
+      let run_dir = home
+        .path()
+        .join("sessions")
+        .join("synthetic-session")
+        .join("data")
+        .join("runs")
+        .join("synthetic-run");
       std::fs::create_dir_all(&run_dir).unwrap();
       RunHome { _home: home, run_dir }
     }
@@ -981,7 +1027,11 @@ mod tests {
     })
   }
 
-  fn bash_event_with_cwd(command: impl Into<String>, stdout: impl Into<String>, cwd: &str) -> Value {
+  fn bash_event_with_cwd(
+    command: impl Into<String>,
+    stdout: impl Into<String>,
+    cwd: &str,
+  ) -> Value {
     json!({
       "hook_event_name": "PostToolUse",
       "tool_name": "Bash",
@@ -1025,11 +1075,13 @@ mod tests {
   #[test]
   fn a_bash_output_at_the_limit_passes_whole_and_prints_nothing() {
     let home = RunHome::new();
-    let (result, output) = run_event(&home, &bash_event("at-limit", "x".repeat(OUTPUT_LIMIT_CHARS)));
+    let (result, output) =
+      run_event(&home, &bash_event("at-limit", "x".repeat(OUTPUT_LIMIT_CHARS)));
     result.unwrap();
     assert!(output.is_empty());
     // The limit is per output: a second output of the same size, after the first, passes too.
-    let (result, output) = run_event(&home, &bash_event("at-limit-again", "x".repeat(OUTPUT_LIMIT_CHARS)));
+    let (result, output) =
+      run_event(&home, &bash_event("at-limit-again", "x".repeat(OUTPUT_LIMIT_CHARS)));
     result.unwrap();
     assert!(output.is_empty());
     assert!(home.state().withheld.is_empty());
@@ -1070,10 +1122,12 @@ mod tests {
   #[test]
   fn a_read_at_the_limit_passes_and_one_character_over_is_withheld() {
     let home = RunHome::new();
-    let (result, output) = run_event(&home, &read_event("/repo/notes/at.md", &"y".repeat(OUTPUT_LIMIT_CHARS)));
+    let (result, output) =
+      run_event(&home, &read_event("/repo/notes/at.md", &"y".repeat(OUTPUT_LIMIT_CHARS)));
     result.unwrap();
     assert!(output.is_empty());
-    let (result, output) = run_event(&home, &read_event("/repo/notes/over.md", &"y".repeat(OUTPUT_LIMIT_CHARS + 1)));
+    let (result, output) =
+      run_event(&home, &read_event("/repo/notes/over.md", &"y".repeat(OUTPUT_LIMIT_CHARS + 1)));
     result.unwrap();
     assert!(
       decision_of(&output)["hookSpecificOutput"]["updatedToolOutput"]["file"]["content"]
@@ -1090,7 +1144,8 @@ mod tests {
     let (result, output) = run_event(&home, &bash_event("zh-at", "中".repeat(OUTPUT_LIMIT_CHARS)));
     result.unwrap();
     assert!(output.is_empty());
-    let (result, output) = run_event(&home, &bash_event("zh-over", "中".repeat(OUTPUT_LIMIT_CHARS + 1)));
+    let (result, output) =
+      run_event(&home, &bash_event("zh-over", "中".repeat(OUTPUT_LIMIT_CHARS + 1)));
     result.unwrap();
     assert!(
       decision_of(&output)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
@@ -1116,7 +1171,8 @@ mod tests {
   #[test]
   fn an_exempt_read_of_a_skill_file_passes_at_any_size() {
     let home = RunHome::new();
-    let (result, output) = run_event(&home, &read_event("/repo/skills/charliebot/SKILL.md", &"y".repeat(20_000)));
+    let (result, output) =
+      run_event(&home, &read_event("/repo/skills/charliebot/SKILL.md", &"y".repeat(20_000)));
     result.unwrap();
     assert!(output.is_empty());
     assert!(home.state().withheld.is_empty());
@@ -1142,7 +1198,8 @@ mod tests {
   #[test]
   fn a_session_rule_file_read_whole_passes_at_any_size() {
     let home = RunHome::new();
-    let (line_rules, common_rules) = session_with_rules(&home, "The rules are `LINE_RULES` and `COMMON_RULES`.");
+    let (line_rules, common_rules) =
+      session_with_rules(&home, "The rules are `LINE_RULES` and `COMMON_RULES`.");
     let (result, output) = run_event(&home, &read_event(&line_rules, &"x".repeat(20_000)));
     result.unwrap();
     assert!(output.is_empty());
@@ -1176,7 +1233,8 @@ mod tests {
     assert_eq!(rules.len(), 4);
     assert!(!rules.contains(&memo.to_string_lossy().into_owned()));
     for path in [&b, &c, &d] {
-      let (result, output) = run_event(&home, &read_event(&path.to_string_lossy(), &"x".repeat(20_000)));
+      let (result, output) =
+        run_event(&home, &read_event(&path.to_string_lossy(), &"x".repeat(20_000)));
       result.unwrap();
       assert!(output.is_empty());
     }
@@ -1225,7 +1283,8 @@ mod tests {
     result.unwrap();
     assert!(!output.is_empty());
 
-    let (result, output) = run_event(&home, &bash_event("sed -n '1,5p' /repo/CLAUDE.md", "z".repeat(20_000)));
+    let (result, output) =
+      run_event(&home, &bash_event("sed -n '1,5p' /repo/CLAUDE.md", "z".repeat(20_000)));
     result.unwrap();
     assert!(!output.is_empty());
     assert_eq!(home.state().withheld.len(), 3);
@@ -1235,10 +1294,12 @@ mod tests {
   fn a_whole_cat_of_a_session_rule_file_passes_and_a_piped_one_is_withheld_over_the_limit() {
     let home = RunHome::new();
     let (line_rules, _) = session_with_rules(&home, "The rules are `LINE_RULES`.");
-    let (result, output) = run_event(&home, &bash_event(format!("cat {line_rules}"), "x".repeat(20_000)));
+    let (result, output) =
+      run_event(&home, &bash_event(format!("cat {line_rules}"), "x".repeat(20_000)));
     result.unwrap();
     assert!(output.is_empty());
-    let (result, output) = run_event(&home, &bash_event(format!("cat {line_rules} | head -5"), "x".repeat(20_000)));
+    let (result, output) =
+      run_event(&home, &bash_event(format!("cat {line_rules} | head -5"), "x".repeat(20_000)));
     result.unwrap();
     assert!(!output.is_empty());
   }
@@ -1249,7 +1310,8 @@ mod tests {
     session_with_rules(&home, "The rules are `skills/x/y.md` and nothing else.");
     let stray = home.session_dir().join("ledger.md");
     std::fs::write(&stray, "z".repeat(20_000)).unwrap();
-    let (result, output) = run_event(&home, &read_event(&stray.to_string_lossy(), &"z".repeat(20_000)));
+    let (result, output) =
+      run_event(&home, &read_event(&stray.to_string_lossy(), &"z".repeat(20_000)));
     result.unwrap();
     assert!(!output.is_empty());
   }
@@ -1334,7 +1396,8 @@ mod tests {
   #[test]
   fn a_session_start_event_is_accepted_and_passes_nothing() {
     let home = RunHome::new();
-    let event = json!({"hook_event_name": "SessionStart", "source": "compact", "session_id": "synthetic"});
+    let event =
+      json!({"hook_event_name": "SessionStart", "source": "compact", "session_id": "synthetic"});
     let (result, output) = run_event(&home, &event);
     result.unwrap();
     assert!(output.is_empty());
@@ -1347,8 +1410,7 @@ mod tests {
     let missing = RunHome::new();
     let run_dir = missing.run_dir.clone();
     std::fs::remove_dir(&missing.run_dir).unwrap();
-    let no_run_id =
-      json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {}, "tool_response": {}});
+    let no_run_id = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {}, "tool_response": {}});
     let cases: Vec<(Value, PathBuf, &str)> = vec![
       (json!({"no_event": true}), home.run_dir.clone(), "hook_event_name"),
       (json!({"hook_event_name": "PostToolUse"}), home.run_dir.clone(), "tool_name"),
@@ -1358,20 +1420,28 @@ mod tests {
     for (event, run_dir, needle) in cases {
       let mut output = Vec::new();
       let error =
-        run(&mut Cursor::new(event.to_string().into_bytes()), &run_dir, false, false, &mut output).unwrap_err();
+        run(&mut Cursor::new(event.to_string().into_bytes()), &run_dir, false, false, &mut output)
+          .unwrap_err();
       assert_eq!(error.code, 2, "{needle}");
       assert!(error.body["error"].as_str().unwrap().contains(needle), "{error:?}");
       assert!(output.is_empty());
     }
     let mut output = Vec::new();
-    let error = run(&mut Cursor::new(b"not json".to_vec()), &home.run_dir, false, false, &mut output).unwrap_err();
+    let error =
+      run(&mut Cursor::new(b"not json".to_vec()), &home.run_dir, false, false, &mut output)
+        .unwrap_err();
     assert_eq!(error.code, 2);
     assert!(error.body["error"].as_str().unwrap().starts_with("invalid hook JSON:"));
   }
 
   /// The observed shape of a persisted Bash response: the full stdout is truncated in the response
   /// while `persistedOutputPath` and `persistedOutputSize` name the saved full text.
-  fn persisted_bash_event(command: &str, stdout: &str, saved_path: &str, output_bytes: u64) -> Value {
+  fn persisted_bash_event(
+    command: &str,
+    stdout: &str,
+    saved_path: &str,
+    output_bytes: u64,
+  ) -> Value {
     let mut event = bash_event(command, stdout);
     let response = event.get_mut("tool_response").unwrap().as_object_mut().unwrap();
     response.insert("persistedOutputPath".to_string(), json!(saved_path));
@@ -1424,11 +1494,13 @@ mod tests {
     let home = RunHome::new();
     let saved = "/claude/projects/cwd/session/tool-results/bnf8vgdna.txt";
     let stdout = "x".repeat(20_000);
-    let (result, output) = run_event(&home, &persisted_bash_event("big-grep", &stdout, saved, 36_791));
+    let (result, output) =
+      run_event(&home, &persisted_bash_event("big-grep", &stdout, saved, 36_791));
     result.unwrap();
     assert!(output.is_empty());
     // The read-back of a non-exempt source is its own read: over the limit, it is withheld.
-    let (result, output) = run_event(&home, &read_event(saved, &"y".repeat(OUTPUT_LIMIT_CHARS + 1)));
+    let (result, output) =
+      run_event(&home, &read_event(saved, &"y".repeat(OUTPUT_LIMIT_CHARS + 1)));
     result.unwrap();
     let decision = decision_of(&output);
     assert_eq!(
@@ -1446,7 +1518,8 @@ mod tests {
     let saved = "/claude/projects/cwd/session/tool-results/b805t93n6.txt";
     let command = format!("python3 -c 'extract text' {plan}");
     let stdout = "x".repeat(20_000);
-    let (result, output) = run_event(&home, &persisted_bash_event(&command, &stdout, saved, 50_000));
+    let (result, output) =
+      run_event(&home, &persisted_bash_event(&command, &stdout, saved, 50_000));
     result.unwrap();
     assert!(output.is_empty(), "an exempt source is not withheld");
     assert_eq!(home.state().persisted[0].exempt.as_deref(), Some("approval_object"));
@@ -1479,7 +1552,11 @@ mod tests {
       ("Read", json!({"file_path": "/repo/CLAUDE.md"}), Some("rule_skill")),
       ("Read", json!({"file_path": plan}), Some("approval_object")),
       ("Read", json!({"file_path": "/repo/src/main.rs"}), None),
-      ("Read", json!({"file_path": "/home/sessions/s/data/runs/r/report.md"}), Some("child_conclusion")),
+      (
+        "Read",
+        json!({"file_path": "/home/sessions/s/data/runs/r/report.md"}),
+        Some("child_conclusion"),
+      ),
       ("Bash", json!({"command": "charliebot session tree --root s"}), Some("status_decision")),
       ("Bash", json!({"command": "charliebot session dialog s"}), None),
       ("Bash", json!({"command": "charliebot taste query --domain app"}), Some("status_decision")),
@@ -1493,14 +1570,19 @@ mod tests {
     ];
     for (tool_name, tool_input, expected) in cases {
       let input = tool_input.as_object().unwrap().clone();
-      assert_eq!(exempt_class(tool_name, &input, None, &[]).as_deref(), expected, "{tool_name} {tool_input}");
+      assert_eq!(
+        exempt_class(tool_name, &input, None, &[]).as_deref(),
+        expected,
+        "{tool_name} {tool_input}"
+      );
     }
   }
 
   /// The session memo is decision material: its read passes at any size, while a `session dialog` read is ordinary
   /// material and is withheld over the limit.
   #[test]
-  fn a_read_of_the_session_memo_passes_at_any_size_and_a_session_dialog_read_is_withheld_over_the_limit() {
+  fn a_read_of_the_session_memo_passes_at_any_size_and_a_session_dialog_read_is_withheld_over_the_limit()
+   {
     let home = RunHome::new();
     let session_dir = home.run_dir.ancestors().nth(3).unwrap().to_path_buf();
     let memo = layout::memo_path(&session_dir);
@@ -1519,7 +1601,11 @@ mod tests {
 
     let (result, output) = run_event(
       &home,
-      &bash_event_with_cwd("charliebot session dialog --turns 2", "d".repeat(OUTPUT_LIMIT_CHARS + 1), &cwd),
+      &bash_event_with_cwd(
+        "charliebot session dialog --turns 2",
+        "d".repeat(OUTPUT_LIMIT_CHARS + 1),
+        &cwd,
+      ),
     );
     result.unwrap();
     assert!(!output.is_empty(), "a session dialog read is withheld over the limit");
@@ -1583,10 +1669,16 @@ mod tests {
     let cwd_str = session_path.to_str().unwrap();
 
     // 1. Relative path `sed -n 1,9p artifacts/plan_x.html` (cwd is session dir) is exempt
-    assert_eq!(bash_class("sed -n 1,9p artifacts/plan_x.html", Some(cwd_str)), Some("approval_object"));
+    assert_eq!(
+      bash_class("sed -n 1,9p artifacts/plan_x.html", Some(cwd_str)),
+      Some("approval_object")
+    );
 
     // 2. `cd /x/artifacts && cat plan_y.html` (cwd in other place) is exempt
-    assert_eq!(bash_class("cd /x/artifacts && cat plan_y.html", Some("/other/cwd")), Some("approval_object"));
+    assert_eq!(
+      bash_class("cd /x/artifacts && cat plan_y.html", Some("/other/cwd")),
+      Some("approval_object")
+    );
 
     // 3. `cat tmp/plan_v1.html` is not exempt (tmp is not artifacts/)
     assert_eq!(bash_class("cat tmp/plan_v1.html", Some(cwd_str)), None);
@@ -1595,13 +1687,19 @@ mod tests {
     assert_eq!(bash_class("cat $d/report.md", Some(cwd_str)), None);
 
     // 5. `cd /s/data/runs/r && cat report.md` is exempt
-    assert_eq!(bash_class("cd /s/data/runs/r && cat report.md", Some(cwd_str)), Some("child_conclusion"));
+    assert_eq!(
+      bash_class("cd /s/data/runs/r && cat report.md", Some(cwd_str)),
+      Some("child_conclusion")
+    );
 
     // 6. `wc -c artifacts/understanding_x.html; ls specs` (specs exists on disk) is not exempt
     assert_eq!(bash_class("wc -c artifacts/understanding_x.html; ls specs", Some(cwd_str)), None);
 
     // 7. `charliebot session conclusion --session s` is exempt
-    assert_eq!(bash_class("charliebot session conclusion --session s", Some(cwd_str)), Some("child_conclusion"));
+    assert_eq!(
+      bash_class("charliebot session conclusion --session s", Some(cwd_str)),
+      Some("child_conclusion")
+    );
 
     // 8. A stdin-only filter narrows a conclusion read, which keeps its class.
     assert_eq!(
@@ -1610,7 +1708,10 @@ mod tests {
     );
 
     // 9. `charliebot session conclusion --session s; cat events.jsonl` is not exempt
-    assert_eq!(bash_class("charliebot session conclusion --session s; cat events.jsonl", Some(cwd_str)), None);
+    assert_eq!(
+      bash_class("charliebot session conclusion --session s; cat events.jsonl", Some(cwd_str)),
+      None
+    );
 
     // 10. `jq select(.type=="result")` is not exempt (old exemption deleted)
     assert_eq!(
@@ -1622,8 +1723,14 @@ mod tests {
     );
 
     // 11. `charliebot session dialog --from user` is exempt
-    assert_eq!(bash_class("charliebot session dialog --from user", Some(cwd_str)), Some("user_words"));
-    assert_eq!(bash_class("charliebot session dialog s --from user | head -n 20", Some(cwd_str)), Some("user_words"));
+    assert_eq!(
+      bash_class("charliebot session dialog --from user", Some(cwd_str)),
+      Some("user_words")
+    );
+    assert_eq!(
+      bash_class("charliebot session dialog s --from user | head -n 20", Some(cwd_str)),
+      Some("user_words")
+    );
 
     // 12. `charliebot session dialog --turns 5` is not exempt
     assert_eq!(bash_class("charliebot session dialog --turns 5", Some(cwd_str)), None);
@@ -1639,19 +1746,43 @@ mod tests {
     let cwd_str = session_path.to_str().unwrap();
 
     // A background list, a substitution, a redirection in: each runs a second read beside the exempt one.
-    assert_eq!(bash_class("charliebot session conclusion --session s & cat /abs/data/x.md", Some(cwd_str)), None);
-    assert_eq!(bash_class("charliebot session conclusion --session \"$(cat /abs/x)\"", Some(cwd_str)), None);
     assert_eq!(
-      bash_class("charliebot session dialog --from user | head -c 100 </abs/events.jsonl", Some(cwd_str)),
+      bash_class("charliebot session conclusion --session s & cat /abs/data/x.md", Some(cwd_str)),
+      None
+    );
+    assert_eq!(
+      bash_class("charliebot session conclusion --session \"$(cat /abs/x)\"", Some(cwd_str)),
+      None
+    );
+    assert_eq!(
+      bash_class(
+        "charliebot session dialog --from user | head -c 100 </abs/events.jsonl",
+        Some(cwd_str)
+      ),
       None
     );
     // A run log named beside a decision read, a child report or a rule file is not exempt, glob or not.
-    assert_eq!(bash_class("cat artifacts/plan_x.html; cat /abs/data/runs/*/events.jsonl", Some(cwd_str)), None);
-    assert_eq!(bash_class("cat /abs/data/runs/r/report.md; cat /abs/data/runs/r/events.jsonl", Some(cwd_str)), None);
-    assert_eq!(bash_class("cat /repo/CLAUDE.md; cat /abs/data/runs/r/agent.raw.ndjson", Some(cwd_str)), None);
+    assert_eq!(
+      bash_class("cat artifacts/plan_x.html; cat /abs/data/runs/*/events.jsonl", Some(cwd_str)),
+      None
+    );
+    assert_eq!(
+      bash_class(
+        "cat /abs/data/runs/r/report.md; cat /abs/data/runs/r/events.jsonl",
+        Some(cwd_str)
+      ),
+      None
+    );
+    assert_eq!(
+      bash_class("cat /repo/CLAUDE.md; cat /abs/data/runs/r/agent.raw.ndjson", Some(cwd_str)),
+      None
+    );
     assert_eq!(bash_class("cat artifacts/plan_x.html; cat ev\"\"ents.jsonl", Some(cwd_str)), None);
     // The plain standalone form still exempts.
-    assert_eq!(bash_class("charliebot session conclusion --session s", Some(cwd_str)), Some("child_conclusion"));
+    assert_eq!(
+      bash_class("charliebot session conclusion --session s", Some(cwd_str)),
+      Some("child_conclusion")
+    );
     assert_eq!(bash_class("cat artifacts/plan_x.html", Some(cwd_str)), Some("approval_object"));
   }
 
@@ -1706,7 +1837,10 @@ mod tests {
     assert_eq!(bash("cat artifacts/plan_*.html"), None);
     assert_eq!(bash("cat \"$D/artifacts/plan_x.html\""), None);
     // A glob in a sed regex beside a literal decision path keeps the class the command has without the glob.
-    assert_eq!(bash("sed 's/<[^>]*>//g' artifacts/plan_x.html").as_deref(), Some("approval_object"));
+    assert_eq!(
+      bash("sed 's/<[^>]*>//g' artifacts/plan_x.html").as_deref(),
+      Some("approval_object")
+    );
     // An unrelated `$NOTE` beside a literal decision path keeps the coordination class.
     assert_eq!(
       bash("charliebot plan amend --file artifacts/plan_x.html --note \"$NOTE\"").as_deref(),
@@ -1743,8 +1877,7 @@ mod tests {
     assert_eq!(bash_class(r10_cmd, Some(cwd_str)), Some("approval_object"));
 
     // R55: 5d3fbd02 raw material
-    let r55_cmd =
-      "ls ~/scripts/20261109_quota_reset_replay/; wc -c ~/scripts/report.md; grep -n '^#' ~/scripts/report.md";
+    let r55_cmd = "ls ~/scripts/20261109_quota_reset_replay/; wc -c ~/scripts/report.md; grep -n '^#' ~/scripts/report.md";
     assert_eq!(bash_class(r55_cmd, Some(cwd_str)), None);
 
     // 0ad72837: mixed command with existing specs/v6
@@ -1755,14 +1888,22 @@ mod tests {
     let home = RunHome::new();
 
     // R10 passes because it is exempt (approval_object), at any size
-    let (res, out) =
-      run_event_with_flags(&home, &bash_event_with_cwd(r10_cmd, "x".repeat(4_610), cwd_str), false, true);
+    let (res, out) = run_event_with_flags(
+      &home,
+      &bash_event_with_cwd(r10_cmd, "x".repeat(4_610), cwd_str),
+      false,
+      true,
+    );
     res.unwrap();
     assert!(out.is_empty(), "R10 is exempt and passes unwithheld");
 
     // R55: 1,487 characters are within the limit, so it passes
-    let (res, out) =
-      run_event_with_flags(&home, &bash_event_with_cwd(r55_cmd, "x".repeat(1_487), cwd_str), false, true);
+    let (res, out) = run_event_with_flags(
+      &home,
+      &bash_event_with_cwd(r55_cmd, "x".repeat(1_487), cwd_str),
+      false,
+      true,
+    );
     res.unwrap();
     assert!(out.is_empty(), "R55 is within the limit and passes unwithheld");
 
@@ -1806,7 +1947,8 @@ mod tests {
     let (result, output) = run_event(&home, &bash_event(command, "d".repeat(OUTPUT_LIMIT_CHARS)));
     result.unwrap();
     assert!(output.is_empty());
-    let (result, output) = run_event(&home, &bash_event(command, "d".repeat(OUTPUT_LIMIT_CHARS + 1)));
+    let (result, output) =
+      run_event(&home, &bash_event(command, "d".repeat(OUTPUT_LIMIT_CHARS + 1)));
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];

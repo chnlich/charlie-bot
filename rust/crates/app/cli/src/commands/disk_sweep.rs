@@ -13,7 +13,9 @@ use charliebot_core::home::release_logs_dir;
 use charliebot_core::proc_identity::PROC_ROOT;
 use charliebot_core::release_start;
 use charliebot_disk_sweep::config::{self, DiskSweepConfig};
-use charliebot_disk_sweep::release_retention::{RetentionRequest, apply_for_release, select_for_release};
+use charliebot_disk_sweep::release_retention::{
+  RetentionRequest, apply_for_release, select_for_release,
+};
 use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
 use charliebot_disk_sweep::standing::records::PathResult;
 use charliebot_disk_sweep::standing::{host_services, list_lines};
@@ -57,7 +59,8 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = DiskSweepCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    DiskSweepCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   match cli.verb {
     DiskSweepVerb::List => list(lazy_host),
     DiskSweepVerb::ReleaseLogs { apply } => release_logs(lazy_host, apply),
@@ -69,12 +72,22 @@ fn list(lazy_host: &LazyHost) -> Result<(), CliExit> {
   let roots = SweepRoots::from_config(&host.cfg);
   let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
   // `List` never calls the remover; the registry supplies it because the sweep's signature takes one.
-  let remove_worktree = host.registry.worktree_remover().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let remove_worktree =
+    host.registry.worktree_remover().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let session_remove = host.registry.session_path_remover();
-  let runtime =
-    Builder::new_current_thread().enable_all().build().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let runtime = Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let report = runtime
-    .block_on(run_sweep(roots, SweepMode::List, Utc::now(), deadline, remove_worktree, session_remove))
+    .block_on(run_sweep(
+      roots,
+      SweepMode::List,
+      Utc::now(),
+      deadline,
+      remove_worktree,
+      session_remove,
+    ))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   if let Some(reason) = &report.stopped {
     return Err(CliExit::error(format!("disk-sweep list stopped: {reason}")));
@@ -99,7 +112,10 @@ fn report_unreadable(verb: &str, unreadable: &UnreadableProcesses) {
 fn release_logs(lazy_host: &LazyHost, should_apply: bool) -> Result<(), CliExit> {
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let sweep_config = host.cfg.section::<DiskSweepConfig>(config::NAME);
-  let protected = sweep_config.protected.clone().ok_or_else(|| CliExit::error("disk_sweep.protected is missing"))?;
+  let protected = sweep_config
+    .protected
+    .clone()
+    .ok_or_else(|| CliExit::error("disk_sweep.protected is missing"))?;
   let log_root = match std::env::var_os("CHARLIEBOT_RELEASE_LOG_DIR") {
     Some(path) if !path.is_empty() => PathBuf::from(path),
     Some(_) => return Err(CliExit::error("CHARLIEBOT_RELEASE_LOG_DIR is empty")),
@@ -115,13 +131,16 @@ fn release_logs(lazy_host: &LazyHost, should_apply: bool) -> Result<(), CliExit>
     now: Utc::now(),
     proc_root: &proc_root,
   };
-  let selection =
-    select_for_release(&request).map_err(|error| CliExit::error(format!("disk-sweep release-logs: {error:#}")))?;
+  let selection = select_for_release(&request)
+    .map_err(|error| CliExit::error(format!("disk-sweep release-logs: {error:#}")))?;
   let mut stdout = io::stdout().lock();
   for line in list_lines(&selection.classes) {
-    writeln!(stdout, "{line}").map_err(|error| CliExit::error(format!("writing release log candidates: {error}")))?;
+    writeln!(stdout, "{line}")
+      .map_err(|error| CliExit::error(format!("writing release log candidates: {error}")))?;
   }
-  stdout.flush().map_err(|error| CliExit::error(format!("flushing release log candidates: {error}")))?;
+  stdout
+    .flush()
+    .map_err(|error| CliExit::error(format!("flushing release log candidates: {error}")))?;
   if !should_apply {
     report_unreadable("release-logs", &selection.unreadable);
     return Ok(());
@@ -147,9 +166,14 @@ fn release_logs(lazy_host: &LazyHost, should_apply: bool) -> Result<(), CliExit>
       failed.push(item.path.display().to_string());
     }
   }
-  stdout.flush().map_err(|error| CliExit::error(format!("flushing release log results: {error}")))?;
+  stdout
+    .flush()
+    .map_err(|error| CliExit::error(format!("flushing release log results: {error}")))?;
   if !failed.is_empty() {
-    return Err(CliExit::error(format!("disk-sweep release-logs failed to remove: {}", failed.join(", "))));
+    return Err(CliExit::error(format!(
+      "disk-sweep release-logs failed to remove: {}",
+      failed.join(", ")
+    )));
   }
   Ok(())
 }

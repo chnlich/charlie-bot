@@ -19,7 +19,10 @@ fn class(command: &str) -> Option<String> {
 #[test]
 fn the_status_flow_forms_are_exempt() {
   let cases = [
-    ("cd /charliebot/sessions/s && charliebot web status show | head -n 3", Some("status_decision")),
+    (
+      "cd /charliebot/sessions/s && charliebot web status show | head -n 3",
+      Some("status_decision"),
+    ),
     (
       "charliebot web status show > /dev/null && charliebot web status set --file tmp/status_1418.json",
       Some("write_outcome"),
@@ -45,7 +48,10 @@ fn decorations_that_bring_no_material_keep_the_class_of_the_read() {
     ("charliebot session dialog --from user | tail -n 5", Some("user_words")),
     ("charliebot session conclusion --session s | head -c 3000 | wc -c", Some("child_conclusion")),
     ("cat big.txt > /dev/null && charliebot web status show", Some("status_decision")),
-    ("charliebot web status show > /dev/null 2>&1; charliebot web status show", Some("status_decision")),
+    (
+      "charliebot web status show > /dev/null 2>&1; charliebot web status show",
+      Some("status_decision"),
+    ),
   ];
   for (command, expected) in cases {
     assert_eq!(class(command).as_deref(), expected, "{command}");
@@ -63,7 +69,11 @@ fn a_cd_prefix_keeps_the_class_of_a_path_read() {
   ];
   for (command, expected) in cases {
     let input = json!({"command": command}).as_object().unwrap().clone();
-    assert_eq!(exempt_class("Bash", &input, Some(session), &[]).as_deref(), Some(expected), "{command}");
+    assert_eq!(
+      exempt_class("Bash", &input, Some(session), &[]).as_deref(),
+      Some(expected),
+      "{command}"
+    );
   }
 }
 

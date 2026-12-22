@@ -8,7 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 use charliebot_backends::drivers::claude_code::claude_launch;
 use charliebot_core::event_types;
-use charliebot_core::hooks::{HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD};
+use charliebot_core::hooks::{
+  HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD,
+};
 use serde_json::{Map, Value, json};
 
 /// The variable the Devin CLI sets to its project directory. Devin's hook events carry no `cwd`, so it names the directory.
@@ -28,7 +30,10 @@ fn tool_name(event: &Value) -> &str {
 
 /// Whether `tool` is a Devin tool, whose hook events carry no `cwd`.
 fn is_devin_tool(tool: &str) -> bool {
-  matches!(tool, event_types::DEVIN_SHELL_TOOL | event_types::DEVIN_WRITE_TOOL | event_types::DEVIN_EDIT_TOOL)
+  matches!(
+    tool,
+    event_types::DEVIN_SHELL_TOOL | event_types::DEVIN_WRITE_TOOL | event_types::DEVIN_EDIT_TOOL
+  )
 }
 
 /// The command of a shell tool event, which Claude Code and Devin name differently. `None` for an event of another
@@ -41,7 +46,9 @@ pub fn bash_command(event: &Value) -> Result<Option<&str>, String> {
     .pointer(&format!("/{}/command", event_types::TOOL_INPUT))
     .and_then(Value::as_str)
     .map(Some)
-    .ok_or_else(|| format!("{} hook input must include a string tool_input.command", tool_name(event)))
+    .ok_or_else(|| {
+      format!("{} hook input must include a string tool_input.command", tool_name(event))
+    })
 }
 
 /// The working directory of a hook event. An event's string `cwd` names it. A Devin event without one takes
@@ -75,7 +82,10 @@ fn event_cwd_with(
     None | Some(Value::Null) => {}
     Some(Value::String(cwd)) if !cwd.is_empty() => return Ok(Some(cwd.clone())),
     Some(other) => {
-      return Err(format!("{} hook input cwd must be a non-empty string, got {other}", tool_name(event)));
+      return Err(format!(
+        "{} hook input cwd must be a non-empty string, got {other}",
+        tool_name(event)
+      ));
     }
   }
   let tool = tool_name(event);
@@ -83,12 +93,14 @@ fn event_cwd_with(
     return Ok(None);
   }
   if let Some(dir) = project_dir.filter(|dir| !dir.is_empty()) {
-    return dir
-      .into_string()
-      .map(Some)
-      .map_err(|_| format!("{DEVIN_PROJECT_DIR_ENV} is not valid UTF-8, so the {tool} hook has no working directory"));
+    return dir.into_string().map(Some).map_err(|_| {
+      format!(
+        "{DEVIN_PROJECT_DIR_ENV} is not valid UTF-8, so the {tool} hook has no working directory"
+      )
+    });
   }
-  let dir = process_dir().map_err(|error| format!("the process directory of the {tool} hook is unknown: {error}"))?;
+  let dir = process_dir()
+    .map_err(|error| format!("the process directory of the {tool} hook is unknown: {error}"))?;
   dir
     .into_os_string()
     .into_string()
@@ -100,7 +112,8 @@ fn event_cwd_with(
 /// taking one component back and never past the root. An absolute `path` is folded the same way. `None` for a `path`
 /// that is relative when `cwd` is absent, so the caller refuses it.
 pub fn absolute_file_path(path: &str, cwd: Option<&str>) -> Option<String> {
-  let joined = if Path::new(path).is_absolute() { PathBuf::from(path) } else { Path::new(cwd?).join(path) };
+  let joined =
+    if Path::new(path).is_absolute() { PathBuf::from(path) } else { Path::new(cwd?).join(path) };
   let mut folded = PathBuf::new();
   for component in joined.components() {
     match component {
@@ -117,7 +130,10 @@ pub fn absolute_file_path(path: &str, cwd: Option<&str>) -> Option<String> {
 }
 
 /// The `hookSpecificOutput` answer for `event_name`, with `fields` after its event name.
-pub fn hook_output(event_name: &str, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+pub fn hook_output(
+  event_name: &str,
+  fields: impl IntoIterator<Item = (&'static str, Value)>,
+) -> Value {
   let mut output = Map::new();
   output.insert(HOOK_EVENT_NAME_FIELD.to_string(), json!(event_name));
   output.extend(fields.into_iter().map(|(key, value)| (key.to_string(), value)));
@@ -187,9 +203,15 @@ mod tests {
   #[test]
   fn a_string_cwd_is_the_working_directory_whatever_the_tool() {
     let bash = event("Bash", json!({"cwd": "/repo"}));
-    assert_eq!(event_cwd_with(&bash, Some("/project".into()), no_process_dir).unwrap(), Some("/repo".to_string()));
+    assert_eq!(
+      event_cwd_with(&bash, Some("/project".into()), no_process_dir).unwrap(),
+      Some("/repo".to_string())
+    );
     let exec = event("exec", json!({"cwd": "/repo"}));
-    assert_eq!(event_cwd_with(&exec, Some("/project".into()), no_process_dir).unwrap(), Some("/repo".to_string()));
+    assert_eq!(
+      event_cwd_with(&exec, Some("/project".into()), no_process_dir).unwrap(),
+      Some("/repo".to_string())
+    );
   }
 
   #[test]
@@ -264,7 +286,10 @@ mod tests {
   #[test]
   fn absolute_file_path_folds_dot_and_dot_dot_and_never_climbs_past_the_root() {
     assert_eq!(absolute_file_path("./a/../b.txt", Some("/work")).unwrap(), "/work/b.txt");
-    assert_eq!(absolute_file_path("../new/file.txt", Some("/opt/tree/existing")).unwrap(), "/opt/tree/new/file.txt");
+    assert_eq!(
+      absolute_file_path("../new/file.txt", Some("/opt/tree/existing")).unwrap(),
+      "/opt/tree/new/file.txt"
+    );
     assert_eq!(absolute_file_path("../../../../x", Some("/")).unwrap(), "/x");
     assert_eq!(absolute_file_path("/a/./b/../c", None).unwrap(), "/a/c");
     assert_eq!(absolute_file_path("rel.txt", None), None);

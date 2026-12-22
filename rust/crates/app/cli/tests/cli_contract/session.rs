@@ -19,7 +19,13 @@ fn test_session_archive_readback_resolves_to_own_archived_fact_on_sent_but_lost(
      \"outcome\": \"archived\"}\n",
   );
 
-  let finished = run(&mut sandbox.charliebot(&["session", "archive", "sess-archive", "--request-id", "req-archive-1"]));
+  let finished = run(&mut sandbox.charliebot(&[
+    "session",
+    "archive",
+    "sess-archive",
+    "--request-id",
+    "req-archive-1",
+  ]));
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   let answer: Value = serde_json::from_str(&finished.stdout).expect("the answer is JSON");
@@ -142,14 +148,24 @@ fn test_cancel_with_unobserved_run_prints_pid_and_exits_nonzero() {
   ]);
   sandbox.configure(stub.port, "");
 
-  let finished =
-    run(&mut sandbox.charliebot(&["session", "cancel", "worker-1", "--reason", "stop", "--request-id", "cancel-1"]));
+  let finished = run(&mut sandbox.charliebot(&[
+    "session",
+    "cancel",
+    "worker-1",
+    "--reason",
+    "stop",
+    "--request-id",
+    "cancel-1",
+  ]));
 
   assert_eq!(finished.code, 1);
   assert!(finished.stderr.contains("12345"), "the pid is not named: {}", finished.stderr);
   let answer: Value = serde_json::from_str(&finished.stdout).expect("the answer is JSON");
   assert!(answer["stopped_runs"][0]["outcome"].is_null());
-  assert_eq!(stub.routes(), ["POST /api/sessions/worker-1/cancel", "GET /api/sessions/worker-1/runs"]);
+  assert_eq!(
+    stub.routes(),
+    ["POST /api/sessions/worker-1/cancel", "GET /api/sessions/worker-1/runs"]
+  );
   assert_eq!(stub.sent()[1].query, "limit=500");
 }
 
@@ -164,8 +180,15 @@ fn test_cli_session_send_maps_a_422_refusal_to_exit_2() {
   sandbox.configure(stub.port, "");
 
   let message = session_message_file(&sandbox, "caller-id", "the build is green");
-  let finished =
-    run(&mut sandbox.charliebot(&["session", "send", "target-id", "--file", &message, "--session", "caller-id"]));
+  let finished = run(&mut sandbox.charliebot(&[
+    "session",
+    "send",
+    "target-id",
+    "--file",
+    &message,
+    "--session",
+    "caller-id",
+  ]));
 
   assert_eq!(finished.code, 2, "{}", finished.stderr);
   assert!(finished.stdout.is_empty(), "{}", finished.stdout);
@@ -196,8 +219,15 @@ fn test_cli_session_send_refuses_message_and_takes_file_only() {
   assert!(stub.sent().is_empty(), "the refused --message reached the server: {:?}", stub.routes());
 
   let message = session_message_file(&sandbox, "caller-id", "the build is green");
-  let accepted =
-    run(&mut sandbox.charliebot(&["session", "send", "target-id", "--file", &message, "--session", "caller-id"]));
+  let accepted = run(&mut sandbox.charliebot(&[
+    "session",
+    "send",
+    "target-id",
+    "--file",
+    &message,
+    "--session",
+    "caller-id",
+  ]));
   assert_eq!(accepted.code, 0, "{}", accepted.stderr);
   assert_eq!(stub.sent()[0].body["content"], "the build is green");
 }
@@ -212,7 +242,15 @@ fn test_cli_session_send_file_dash_posts_the_exact_stdin_body() {
   // Quotes, `$`, backticks and a second line: the characters that `--message` on the command line used to alter.
   let body = "build \"green\" with $HOME and `date`\nsecond line\n";
   let finished = run_with_stdin(
-    &mut sandbox.charliebot(&["session", "send", "target-id", "--file", "-", "--session", "caller-id"]),
+    &mut sandbox.charliebot(&[
+      "session",
+      "send",
+      "target-id",
+      "--file",
+      "-",
+      "--session",
+      "caller-id",
+    ]),
     body,
   );
 
@@ -342,13 +380,18 @@ fn test_dialog_from_user_prints_the_answers_of_a_filtering_server() {
   sandbox.configure(stub.port, "");
   let session_dir = sandbox.directory("home/sessions/abc");
 
-  let finished = run(sandbox.charliebot(&["session", "dialog", "--from", "user"]).current_dir(&session_dir));
+  let finished =
+    run(sandbox.charliebot(&["session", "dialog", "--from", "user"]).current_dir(&session_dir));
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   assert_eq!(finished.stdout, user_dialog_expected());
   assert_eq!(
     stub.routes(),
-    ["GET /api/sessions/abc/bootstrap", "GET /api/sessions/abc/events", "GET /api/sessions/abc/events"]
+    [
+      "GET /api/sessions/abc/bootstrap",
+      "GET /api/sessions/abc/events",
+      "GET /api/sessions/abc/events"
+    ]
   );
   let sent = stub.sent();
   assert_eq!(sent[1].query, "before=1005&limit=200&from=user");
@@ -381,7 +424,8 @@ fn test_dialog_from_user_prints_the_same_dialog_from_a_server_without_the_filter
   sandbox.configure(stub.port, "");
   let session_dir = sandbox.directory("home/sessions/abc");
 
-  let finished = run(sandbox.charliebot(&["session", "dialog", "--from", "user"]).current_dir(&session_dir));
+  let finished =
+    run(sandbox.charliebot(&["session", "dialog", "--from", "user"]).current_dir(&session_dir));
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   assert_eq!(finished.stdout, user_dialog_expected());
@@ -451,7 +495,8 @@ async fn test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_
     .await
     .expect("the session is created");
   let log = features.store.chat_events_path(&session.id);
-  let lines: String = (0..DIALOG_LOG_EVENTS).map(|index| format!("{}\n", dialog_log_event(index))).collect();
+  let lines: String =
+    (0..DIALOG_LOG_EVENTS).map(|index| format!("{}\n", dialog_log_event(index))).collect();
   std::fs::write(&log, lines).expect("the dialog log is written");
 
   let filtering = real_server::start(&handles, false);
@@ -505,7 +550,8 @@ fn test_dialog_archived_session_starts_from_bootstrap_cursor() {
   sandbox.configure(stub.port, "");
   let session_dir = sandbox.directory("home/sessions/abc");
 
-  let finished = run(sandbox.charliebot(&["session", "dialog", "--session", "abc"]).current_dir(&session_dir));
+  let finished =
+    run(sandbox.charliebot(&["session", "dialog", "--session", "abc"]).current_dir(&session_dir));
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   let events: Vec<&str> = finished
@@ -517,7 +563,11 @@ fn test_dialog_archived_session_starts_from_bootstrap_cursor() {
   assert_eq!(events, ["1003", "1004", "1006", "1009"], "{}", finished.stdout);
   assert_eq!(
     stub.routes(),
-    ["GET /api/sessions/abc/bootstrap", "GET /api/sessions/abc/events", "GET /api/sessions/abc/events"]
+    [
+      "GET /api/sessions/abc/bootstrap",
+      "GET /api/sessions/abc/events",
+      "GET /api/sessions/abc/events"
+    ]
   );
   let sent = stub.sent();
   assert_eq!(sent[1].query, "before=1005&limit=200");

@@ -43,6 +43,9 @@ mod tests {
     })
     .unwrap();
     let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["session_id", triggers::DELAY_SECONDS_FIELD, "message", triggers::WATCH_TARGETS_FIELD]);
+    assert_eq!(
+      keys,
+      ["session_id", triggers::DELAY_SECONDS_FIELD, "message", triggers::WATCH_TARGETS_FIELD]
+    );
   }
 }

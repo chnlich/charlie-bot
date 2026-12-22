@@ -45,7 +45,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
 fn run<R: Read, W: Write>(input: R, output: &mut W, env: &impl Environment) -> Result<(), CliExit> {
   let in_round = improve_round::in_improve_round_in(env)?;
-  run_bash_guard(input, output, |_event, command| refusal_reason(command, in_round)).map_err(CliExit::error)
+  run_bash_guard(input, output, |_event, command| refusal_reason(command, in_round))
+    .map_err(CliExit::error)
 }
 
 /// The reason the guard refuses `command`, or `None` when the command runs. `in_round` is whether the process runs in
@@ -150,7 +151,9 @@ fn skip_repo_options(words: &[String], index: &mut usize) {
   while let Some(argument) = words.get(*index).map(String::as_str) {
     if argument == "--repo" || argument == "-R" {
       *index += 2;
-    } else if argument.starts_with("--repo=") || argument.strip_prefix("-R").is_some_and(|value| !value.is_empty()) {
+    } else if argument.starts_with("--repo=")
+      || argument.strip_prefix("-R").is_some_and(|value| !value.is_empty())
+    {
       *index += 1;
     } else {
       return;
@@ -174,7 +177,9 @@ fn is_true(value: &str) -> bool {
 /// no interval option polls at its default of 3 or 10 seconds, below the minimum.
 fn interval_accepted(arguments: &[String]) -> bool {
   let last = interval_values(arguments).last().copied().flatten();
-  last.and_then(|value| value.parse::<u64>().ok()).is_some_and(|seconds| seconds >= MIN_WATCH_INTERVAL_SECONDS)
+  last
+    .and_then(|value| value.parse::<u64>().ok())
+    .is_some_and(|seconds| seconds >= MIN_WATCH_INTERVAL_SECONDS)
 }
 
 /// The values of the interval options in a watch's arguments, in order. `None` marks an option with no value after it.
@@ -206,7 +211,10 @@ fn interval_values(arguments: &[String]) -> Vec<Option<&str>> {
 }
 
 fn is_trigger_command(command: &str) -> Result<bool, String> {
-  Ok(command.contains("charliebot") && trigger_command_pattern().is_match(command).map_err(regex_error)?)
+  Ok(
+    command.contains("charliebot")
+      && trigger_command_pattern().is_match(command).map_err(regex_error)?,
+  )
 }
 
 fn declared_wait_seconds(command: &str) -> Result<f64, String> {
@@ -218,7 +226,9 @@ fn declared_wait_seconds(command: &str) -> Result<f64, String> {
     for timeout in tail_pid_pattern().captures_iter(command) {
       let timeout = timeout.map_err(regex_error)?;
       wait = wait.max(match timeout.get(1) {
-        Some(seconds) => seconds.as_str().parse::<f64>().expect("timeout pattern contains an integer"),
+        Some(seconds) => {
+          seconds.as_str().parse::<f64>().expect("timeout pattern contains an integer")
+        }
         None => f64::INFINITY,
       });
     }
@@ -298,20 +308,24 @@ fn regex_error(error: fancy_regex::Error) -> String {
 
 fn trigger_command_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
-  PATTERN.get_or_init(|| Regex::new(r"charliebot\s+session\s+trigger").expect("session trigger pattern is valid"))
+  PATTERN.get_or_init(|| {
+    Regex::new(r"charliebot\s+session\s+trigger").expect("session trigger pattern is valid")
+  })
 }
 
 fn tail_pid_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
   PATTERN.get_or_init(|| {
-    Regex::new(r"(?:\btimeout\s+(\d+)\s+)?tail\s+(?:-f\s+)?--pid").expect("tail --pid pattern is valid")
+    Regex::new(r"(?:\btimeout\s+(\d+)\s+)?tail\s+(?:-f\s+)?--pid")
+      .expect("tail --pid pattern is valid")
   })
 }
 
 fn sleep_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
   PATTERN.get_or_init(|| {
-    Regex::new(r"\bsleep\s+(\d+(?:\.\d+)?)|time\.sleep\((\d+(?:\.\d+)?)\)").expect("sleep pattern is valid")
+    Regex::new(r"\bsleep\s+(\d+(?:\.\d+)?)|time\.sleep\((\d+(?:\.\d+)?)\)")
+      .expect("sleep pattern is valid")
   })
 }
 
@@ -375,13 +389,19 @@ mod tests {
     ("for i in $(seq 1 84); do curl x; sleep 10; done", true),
     ("(nohup x &); sleep 420", true),
     ("timeout 880 tail --pid=96106 -f /dev/null", true),
-    ("for i in 1 2 3 4 5 6; do out=$(timeout 40 charliebot web status show); sleep 10; done", false),
+    (
+      "for i in 1 2 3 4 5 6; do out=$(timeout 40 charliebot web status show); sleep 10; done",
+      false,
+    ),
     ("for i in 1 2 3 4 5 6 7; do x; sleep 10; done", true),
     ("while x; do sleep 30; done", true),
     ("timeout 60 bash -c 'until x; do sleep 2; done'", false),
     ("sleep 20; grep -l x f | while read f; do python3 -c 1; done", false),
     ("for i in 1 2 3; do git fetch && break; sleep 5; done", false),
-    ("charliebot session trigger --cmd 'while ! ok; do sleep 30; done' --max-wait 900 --message m", false),
+    (
+      "charliebot session trigger --cmd 'while ! ok; do sleep 30; done' --max-wait 900 --message m",
+      false,
+    ),
     ("for s in a b c; do echo $s; done; sleep 30", false),
     ("for i in range(85): time.sleep(10)", true),
     ("for i in range(1, 85): time.sleep(10)", true),
@@ -458,7 +478,8 @@ mod tests {
 
   #[test]
   fn bash_event_without_a_string_command_returns_a_stderr_cli_error() {
-    for input in [r#"{"tool_name":"Bash"}"#, r#"{"tool_name":"Bash","tool_input":{"command":61}}"#] {
+    for input in [r#"{"tool_name":"Bash"}"#, r#"{"tool_name":"Bash","tool_input":{"command":61}}"#]
+    {
       let (result, output) = run_input(input);
       let error = result.unwrap_err();
       assert_eq!(error.code, 1);
@@ -492,7 +513,8 @@ mod tests {
       ("IMPROVE_LAUNCH_DIR", "/injected-round/launch"),
       ("CHARLIEBOT_HOME", "/injected-home/improve/home"),
     ]);
-    let (result, output) = run_input_in(r#"{"tool_name":"Bash","tool_input":{"command":"sleep 61"}}"#, &env);
+    let (result, output) =
+      run_input_in(r#"{"tool_name":"Bash","tool_input":{"command":"sleep 61"}}"#, &env);
     result.unwrap();
     let actual: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(
@@ -566,7 +588,8 @@ mod tests {
   /// A session trigger declares no wait, so outside a round it carries a watch whose interval is accepted.
   #[test]
   fn session_trigger_carries_a_watch_with_an_accepted_interval_outside_a_round() {
-    let command = "charliebot session trigger --cmd 'gh run watch 1 --interval 120' --max-wait 900 --message m";
+    let command =
+      "charliebot session trigger --cmd 'gh run watch 1 --interval 120' --max-wait 900 --message m";
     assert_eq!(refusal_reason(command, false).unwrap(), None);
   }
 
@@ -592,9 +615,13 @@ mod tests {
 
   #[test]
   fn hook_refuses_a_watch_below_the_minimum_interval_with_the_interval_reason() {
-    let (result, output) = run_input(r#"{"tool_name":"Bash","tool_input":{"command":"gh run watch 123"}}"#);
+    let (result, output) =
+      run_input(r#"{"tool_name":"Bash","tool_input":{"command":"gh run watch 123"}}"#);
     result.unwrap();
     let actual: Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(actual["hookSpecificOutput"]["permissionDecisionReason"], WATCH_INTERVAL_DENY_REASON);
+    assert_eq!(
+      actual["hookSpecificOutput"]["permissionDecisionReason"],
+      WATCH_INTERVAL_DENY_REASON
+    );
   }
 }

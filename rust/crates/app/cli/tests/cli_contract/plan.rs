@@ -9,7 +9,8 @@ use super::support::{Sandbox, run};
 #[ignore = "integration"]
 fn test_plan_approve_posts_plan_id() {
   let sandbox = Sandbox::new();
-  let stub = start_stub(&[json!({"status": 200, "body": {"plan": 1, "v": 1, "state": "approved"}})]);
+  let stub =
+    start_stub(&[json!({"status": 200, "body": {"plan": 1, "v": 1, "state": "approved"}})]);
   sandbox.configure(stub.port, "");
   let session = sandbox.directory("home/sessions/abc");
 
@@ -30,7 +31,11 @@ fn test_plan_close_posts_completed() {
   sandbox.configure(stub.port, "");
   let session = sandbox.directory("home/sessions/abc");
 
-  let finished = run(sandbox.charliebot(&["plan", "close", "--plan", "1", "--as", "completed"]).current_dir(&session));
+  let finished = run(
+    sandbox
+      .charliebot(&["plan", "close", "--plan", "1", "--as", "completed"])
+      .current_dir(&session),
+  );
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   assert_eq!(stub.routes(), ["POST /api/internal/plan/close"]);

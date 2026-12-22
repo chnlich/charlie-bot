@@ -13,7 +13,10 @@ use super::subtree_language::LanguageSource;
 /// Refuses a mutation whose text holds a CJK character, and names the source of the English language. The character
 /// set is the Han, kana and Hangul ranges that core's product text already rejects (`ui_text::is_ui_text`), so Linear
 /// text and product text share one definition.
-pub(super) fn refuse_cjk_in_write(request_value: &Value, source: LanguageSource) -> Result<(), CliExit> {
+pub(super) fn refuse_cjk_in_write(
+  request_value: &Value,
+  source: LanguageSource,
+) -> Result<(), CliExit> {
   let Some(query) = request_value.get("query").and_then(Value::as_str) else {
     return Ok(());
   };

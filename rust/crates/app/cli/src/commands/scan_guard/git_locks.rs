@@ -10,7 +10,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::git::{
-  GIT_DIR_ENV, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, GIT_PROGRAM, GIT_WORK_TREE_ENV, READ_ONLY_SUBCOMMANDS,
+  GIT_DIR_ENV, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, GIT_PROGRAM, GIT_WORK_TREE_ENV,
+  READ_ONLY_SUBCOMMANDS,
 };
 
 use super::checkouts::{self, Roots, absolute, repository_path};
@@ -31,7 +32,9 @@ const REPOSITORY_INDEPENDENT_SUBCOMMANDS: &[&str] = &["version", "help"];
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
   match check(command, cwd, &checkouts::process_env, checkouts::roots) {
     Ok(reason) => reason,
-    Err(error) => Some(format!("git_locks guard could not check this command, so it refuses it: {error}")),
+    Err(error) => {
+      Some(format!("git_locks guard could not check this command, so it refuses it: {error}"))
+    }
   }
 }
 
@@ -77,8 +80,14 @@ fn check(
 
 /// Whether the command turns the optional locks off: its last `GIT_OPTIONAL_LOCKS` assignment, or else the process's.
 fn locks_off(env: &[(String, String)], process_env: &dyn Fn(&str) -> Option<OsString>) -> bool {
-  let set = env.iter().rev().find(|(name, _)| name == GIT_OPTIONAL_LOCKS_ENV).map(|(_, value)| OsString::from(value));
-  set.or_else(|| process_env(GIT_OPTIONAL_LOCKS_ENV)).is_some_and(|value| value == GIT_OPTIONAL_LOCKS_OFF)
+  let set = env
+    .iter()
+    .rev()
+    .find(|(name, _)| name == GIT_OPTIONAL_LOCKS_ENV)
+    .map(|(_, value)| OsString::from(value));
+  set
+    .or_else(|| process_env(GIT_OPTIONAL_LOCKS_ENV))
+    .is_some_and(|value| value == GIT_OPTIONAL_LOCKS_OFF)
 }
 
 /// The locations that a git call reads: its working directory, explicit repository paths, and each repository
@@ -96,8 +105,11 @@ fn locations_of(
         found.push(PathBuf::from(path));
       }
     } else {
-      let set = env.iter().rev().find(|(set, _)| set == name).map(|(_, value)| OsString::from(value));
-      if let Some(path) = set.or_else(|| process_env(name)).and_then(|value| repository_path(value, &call.dir)) {
+      let set =
+        env.iter().rev().find(|(set, _)| set == name).map(|(_, value)| OsString::from(value));
+      if let Some(path) =
+        set.or_else(|| process_env(name)).and_then(|value| repository_path(value, &call.dir))
+      {
         found.push(path);
       }
     }

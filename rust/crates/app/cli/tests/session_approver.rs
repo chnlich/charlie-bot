@@ -45,7 +45,9 @@ impl StubApi {
           match listener.accept() {
             Ok((mut stream, _)) => {
               stream.set_nonblocking(false).expect("the connection goes blocking");
-              stream.set_read_timeout(Some(Duration::from_secs(10))).expect("the read timeout is set");
+              stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("the read timeout is set");
               let request = read_request(&mut stream);
               let answer = json!({"id": request.path.rsplit('/').next(), "approver": request.body.get("approver")});
               requests.lock().expect("the request lock").push(request);
@@ -105,7 +107,8 @@ fn read_request(stream: &mut TcpStream) -> Recorded {
   let body = if length == 0 {
     Value::Null
   } else {
-    serde_json::from_slice(&buffer[body_start..body_start + length]).expect("the request body is JSON")
+    serde_json::from_slice(&buffer[body_start..body_start + length])
+      .expect("the request body is JSON")
   };
   Recorded { method, path, body }
 }
@@ -116,7 +119,10 @@ fn write_response(stream: &mut TcpStream, answer: &Value) {
     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
     body.len()
   );
-  stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body)).expect("the response is written");
+  stream
+    .write_all(head.as_bytes())
+    .and_then(|()| stream.write_all(&body))
+    .expect("the response is written");
 }
 
 /// A temp CHARLIEBOT_HOME whose config names the stub's port.
@@ -130,7 +136,8 @@ impl Sandbox {
     let root = tempfile::tempdir().expect("a temp root");
     let home = root.path().join("home");
     fs::create_dir_all(&home).expect("the home is created");
-    fs::write(home.join("config.yaml"), format!("server:\n  port: {port}\n")).expect("the config is written");
+    fs::write(home.join("config.yaml"), format!("server:\n  port: {port}\n"))
+      .expect("the config is written");
     Sandbox { root, home }
   }
 
@@ -159,7 +166,8 @@ fn create_refuses_group_with_parent_before_creating() {
   let stub = StubApi::start();
   let sandbox = Sandbox::new(stub.port);
 
-  let (code, stderr) = sandbox.run(&["create", "--parent", PARENT_ID, "--profile", "manager", "--group", "nested"]);
+  let (code, stderr) =
+    sandbox.run(&["create", "--parent", PARENT_ID, "--profile", "manager", "--group", "nested"]);
 
   assert_eq!(code, Some(2), "{stderr}");
   assert!(stderr.contains("--group"), "{stderr}");
@@ -212,7 +220,8 @@ fn create_sends_the_approver_inside_the_task_object() {
   let stub = StubApi::start();
   let sandbox = Sandbox::new(stub.port);
   let task_file = sandbox.root.path().join("task.json");
-  fs::write(&task_file, json!({"goal": "deliver the page"}).to_string()).expect("the task file is written");
+  fs::write(&task_file, json!({"goal": "deliver the page"}).to_string())
+    .expect("the task file is written");
   let task_file = task_file.to_str().expect("the task path is UTF-8");
 
   for approver in ["parent", "user"] {
@@ -237,7 +246,10 @@ fn create_sends_the_approver_inside_the_task_object() {
     assert_eq!(request.method, "POST");
     assert_eq!(request.body["task_parent_id"], PARENT_ID);
     assert_eq!(request.body["task"], json!({"goal": "deliver the page", "approver": approver}));
-    assert!(request.body.get("approver").is_none(), "the approver travels only inside the task object");
+    assert!(
+      request.body.get("approver").is_none(),
+      "the approver travels only inside the task object"
+    );
   }
 }
 
@@ -252,6 +264,9 @@ fn create_without_an_approver_sends_the_request_it_sent_before() {
   assert_eq!(code, Some(0), "{stderr}");
   let requests = stub.requests();
   assert_eq!(requests.len(), 1);
-  assert!(requests[0].body.get("task").is_none(), "no task file and no approver send no task object");
+  assert!(
+    requests[0].body.get("task").is_none(),
+    "no task file and no approver send no task object"
+  );
   assert!(requests[0].body.get("approver").is_none());
 }

@@ -73,9 +73,14 @@ const RECURSIVE_GREP: &str = r"grep\b[^|;&\n]*?\s(?:--recursive|--dereference-re
 /// The transport rotation numbers a stale raw log with a suffix, so the rotated example derives from the raw log name
 /// that `charliebot_store::run_records` owns.
 fn run_log_examples() -> Vec<String> {
-  let plain =
-    [RUN_EVENTS_NAME.to_string(), RAW_LOG_NAME.to_string(), format!("{RAW_LOG_NAME}.1"), STDERR_LOG_NAME.to_string()];
-  let compressed = plain.iter().map(|name| format!("{name}{COMPRESSED_SUFFIX}")).collect::<Vec<_>>();
+  let plain = [
+    RUN_EVENTS_NAME.to_string(),
+    RAW_LOG_NAME.to_string(),
+    format!("{RAW_LOG_NAME}.1"),
+    STDERR_LOG_NAME.to_string(),
+  ];
+  let compressed =
+    plain.iter().map(|name| format!("{name}{COMPRESSED_SUFFIX}")).collect::<Vec<_>>();
   compressed.into_iter().chain(plain).collect()
 }
 
@@ -225,8 +230,11 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
 /// its relative paths resolved against the hook's cwd, so `cd .. && find .` is the same search as its absolute form.
 fn scan_forms(command: &str, cwd: &str) -> Result<Vec<ScanForm>, String> {
   let shell = shell_text(command);
-  let resolved =
-    if needs_path_resolution(&shell) { resolve_paths(&shell, cwd, store_root_pattern()?) } else { shell.clone() };
+  let resolved = if needs_path_resolution(&shell) {
+    resolve_paths(&shell, cwd, store_root_pattern()?)
+  } else {
+    shell.clone()
+  };
   let mut forms = search_forms(&shell)?;
   if resolved != shell {
     for form in search_forms(&resolved)? {
@@ -308,7 +316,12 @@ fn search_forms(shell: &str) -> Result<Vec<ScanForm>, String> {
 /// on each side of the path, so joining with nothing would fuse the last word before the path with the first word
 /// after it: `--include=*.json` and `--include=*.toml` would read as one glob, `*.json--include=*.toml`.
 fn groups_text(captures: &Captures<'_>) -> String {
-  [1, 2].into_iter().filter_map(|index| captures.get(index)).map(|group| group.as_str()).collect::<Vec<_>>().join(" ")
+  [1, 2]
+    .into_iter()
+    .filter_map(|index| captures.get(index))
+    .map(|group| group.as_str())
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn glob_names(text: &str) -> Vec<String> {
@@ -350,7 +363,9 @@ fn wildcard_matches(pattern: &str, name: &str) -> bool {
   let mut last_star = None;
   let mut star_name_at = 0;
   while name_at < name.len() {
-    if pattern_at < pattern.len() && (pattern[pattern_at] == b'?' || pattern[pattern_at] == name[name_at]) {
+    if pattern_at < pattern.len()
+      && (pattern[pattern_at] == b'?' || pattern[pattern_at] == name[name_at])
+    {
       pattern_at += 1;
       name_at += 1;
     } else if pattern_at < pattern.len() && pattern[pattern_at] == b'*' {
@@ -448,8 +463,13 @@ fn without_prose(shell: &str) -> String {
     .replace_all(shell, |captures: &Captures<'_>| {
       let whole = captures.get(0).expect("group 0 is the whole match").as_str();
       let inner = captures.get(1).map_or("", |inner| inner.as_str());
-      let prose = inner.contains(|character: char| character.is_whitespace() || ";&|()<>".contains(character));
-      if prose && !inner.contains("$(") && !inner.contains('`') { " ".to_string() } else { whole.to_string() }
+      let prose = inner
+        .contains(|character: char| character.is_whitespace() || ";&|()<>".contains(character));
+      if prose && !inner.contains("$(") && !inner.contains('`') {
+        " ".to_string()
+      } else {
+        whole.to_string()
+      }
     })
     .into_owned()
 }
@@ -457,7 +477,10 @@ fn without_prose(shell: &str) -> String {
 /// A command segment whose first word, after its wrappers and options, is a reader.
 fn is_reader_segment(segment: &str) -> bool {
   let words: Vec<String> = segment.split_whitespace().map(strip_quotes).collect();
-  match words.iter().position(|word| !(WRAPPERS.contains(&word.as_str()) || is_option_or_count(word))) {
+  match words
+    .iter()
+    .position(|word| !(WRAPPERS.contains(&word.as_str()) || is_option_or_count(word)))
+  {
     Some(index) => READERS.contains(&words[index].as_str()),
     None => false,
   }
@@ -508,7 +531,8 @@ fn is_wild(component: &str) -> bool {
 /// digits or hyphens, which is how an agent spells a session id prefix. A prefix that short or shaped differently
 /// could match many sessions, so it stays a wildcard.
 fn names_one_session(component: &str) -> bool {
-  let prefix: String = component.chars().take_while(|character| !matches!(character, '*' | '?' | '[')).collect();
+  let prefix: String =
+    component.chars().take_while(|character| !matches!(character, '*' | '?' | '[')).collect();
   prefix.len() >= SESSION_PREFIX_MIN
     && prefix.chars().all(|character| character.is_ascii_hexdigit() || character == '-')
 }
@@ -556,7 +580,13 @@ fn store_or_parent_token() -> Result<String, String> {
 /// store, or `$(ls|find ... <store>)`.
 fn enumeration_token(store: &str) -> String {
   format!(
-    concat!(r"(?:", r"{store}/\*", r"|(?:^|[^\w/])\*/(?:{metadata}|{data}/)", r"|\$\((?:ls|find)\s[^)]*{store}", r")"),
+    concat!(
+      r"(?:",
+      r"{store}/\*",
+      r"|(?:^|[^\w/])\*/(?:{metadata}|{data}/)",
+      r"|\$\((?:ls|find)\s[^)]*{store}",
+      r")"
+    ),
     store = store,
     metadata = regex::escape(METADATA_FILE_NAME),
     data = regex::escape(DATA_DIR_NAME),
@@ -577,7 +607,10 @@ fn bounded_metadata_loops(shell: &str) -> Result<bool, String> {
     let list_end = captures.name("list").map_or(whole.end(), |list| list.end());
     let segment_start = shell[..whole.start()].rfind([';', '&', '\n']).map_or(0, |at| at + 1);
     let list = &shell[segment_start..list_end];
-    if !body.contains(METADATA_FILE_NAME) || !loop_body_is_builtin(body) || list_reads_below_pattern()?.is_match(list) {
+    if !body.contains(METADATA_FILE_NAME)
+      || !loop_body_is_builtin(body)
+      || list_reads_below_pattern()?.is_match(list)
+    {
       continue;
     }
     spans.push((whole.start(), whole.end()));
@@ -627,7 +660,10 @@ fn metadata_loop_pattern() -> Result<&'static Regex, String> {
   PATTERN
     .get_or_init(|| {
       Regex::new(&format!(
-        concat!(r"(?s)(?P<list>{enumeration}[^;\n]*)\|\s*while\s+read\b[^;]*;\s*do\b", r"(?P<body>.*?)[;&\n]\s*done\b"),
+        concat!(
+          r"(?s)(?P<list>{enumeration}[^;\n]*)\|\s*while\s+read\b[^;]*;\s*do\b",
+          r"(?P<body>.*?)[;&\n]\s*done\b"
+        ),
         enumeration = enumeration_token(&store_token()?)
       ))
       .map_err(parse_error)
@@ -641,7 +677,11 @@ fn metadata_loop_pattern() -> Result<&'static Regex, String> {
 fn loop_body_is_builtin(body: &str) -> bool {
   !body.contains('<')
     && body.split(LOOP_COMMAND_END).all(|command| {
-      match command.split_whitespace().map(|word| word.trim_start_matches('!')).find(|word| !word.is_empty()) {
+      match command
+        .split_whitespace()
+        .map(|word| word.trim_start_matches('!'))
+        .find(|word| !word.is_empty())
+      {
         Some(word) => LOOP_BUILTINS.contains(&word),
         None => true,
       }
@@ -650,7 +690,10 @@ fn loop_body_is_builtin(body: &str) -> bool {
 
 fn list_reads_below_pattern() -> Result<&'static Regex, String> {
   static PATTERN: OnceLock<Result<Regex, String>> = OnceLock::new();
-  PATTERN.get_or_init(|| Regex::new(LIST_READS_BELOW).map_err(parse_error)).as_ref().map_err(Clone::clone)
+  PATTERN
+    .get_or_init(|| Regex::new(LIST_READS_BELOW).map_err(parse_error))
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 /// (b) A search from `/`, `/home` or the home directory itself, with its arguments on both sides.
@@ -684,7 +727,10 @@ fn non_recursive_grep(captures: &Captures<'_>) -> Result<bool, String> {
 /// A recursive `grep` inside one command segment: `grep` with `-r`, `-R` or `--recursive` later in the segment.
 fn recursive_flag_pattern() -> Result<&'static Regex, String> {
   static PATTERN: OnceLock<Result<Regex, String>> = OnceLock::new();
-  PATTERN.get_or_init(|| Regex::new(RECURSIVE_GREP).map_err(parse_error)).as_ref().map_err(Clone::clone)
+  PATTERN
+    .get_or_init(|| Regex::new(RECURSIVE_GREP).map_err(parse_error))
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 /// Whether the search bounds its depth: find's `-maxdepth`, or rg's and fd's `--max-depth` (spaced or with `=`) and
@@ -699,7 +745,9 @@ fn depth_limited(search_text: &str) -> Result<bool, String> {
 fn depth_flag_pattern() -> Result<&'static Regex, String> {
   static PATTERN: OnceLock<Result<Regex, String>> = OnceLock::new();
   PATTERN
-    .get_or_init(|| Regex::new(concat!(r"(?:^|[^\w-])-d\s*\d", r"|--max-depth(?:\s+|=)\d")).map_err(parse_error))
+    .get_or_init(|| {
+      Regex::new(concat!(r"(?:^|[^\w-])-d\s*\d", r"|--max-depth(?:\s+|=)\d")).map_err(parse_error)
+    })
     .as_ref()
     .map_err(Clone::clone)
 }
@@ -710,7 +758,10 @@ fn run_log_search_pattern() -> Result<&'static Regex, String> {
   PATTERN
     .get_or_init(|| {
       Regex::new(&format!(
-        concat!(r"\b(?:rg|grep)\b([^|;&\n]*?)", r#"\s\"?(?:{store_or_parent})/?\"?(?:[\s);&|`]|$)([^|;&\n]*)"#),
+        concat!(
+          r"\b(?:rg|grep)\b([^|;&\n]*?)",
+          r#"\s\"?(?:{store_or_parent})/?\"?(?:[\s);&|`]|$)([^|;&\n]*)"#
+        ),
         store_or_parent = store_or_parent_token()?
       ))
       .map_err(parse_error)
@@ -745,13 +796,15 @@ fn find_word_pattern() -> &'static Regex {
 
 fn find_region_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
-  PATTERN.get_or_init(|| Regex::new(r"^(?:[^;&\n\\]|\\[^;\n])*").expect("find region pattern is valid"))
+  PATTERN
+    .get_or_init(|| Regex::new(r"^(?:[^;&\n\\]|\\[^;\n])*").expect("find region pattern is valid"))
 }
 
 /// A `find` that runs a command on each file it finds: `-exec`, or a pipe into `xargs`.
 fn per_file_command_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
-  PATTERN.get_or_init(|| Regex::new(r"-exec\b|\|\s*xargs\b").expect("per-file command pattern is valid"))
+  PATTERN
+    .get_or_init(|| Regex::new(r"-exec\b|\|\s*xargs\b").expect("per-file command pattern is valid"))
 }
 
 /// A double-quoted string that is prose: holds a space or a shell separator, so it is not one argument.
@@ -769,8 +822,10 @@ fn command_segment_pattern() -> &'static Regex {
 /// A file-name filter with its value: an exclusion (`-g '!...'`) matches none, so it names no glob.
 fn glob_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
-  PATTERN
-    .get_or_init(|| Regex::new(r#"(?:-g|--glob|--include)[ =]['"]?([^'" !][^'" ]*)"#).expect("glob pattern is valid"))
+  PATTERN.get_or_init(|| {
+    Regex::new(r#"(?:-g|--glob|--include)[ =]['"]?([^'" !][^'" ]*)"#)
+      .expect("glob pattern is valid")
+  })
 }
 
 #[cfg(test)]
@@ -795,7 +850,8 @@ mod tests {
   }
 
   fn hook_input(command: &str) -> String {
-    serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": home()}).to_string()
+    serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": home()})
+      .to_string()
   }
 
   fn home() -> String {
@@ -819,8 +875,7 @@ mod tests {
 
   #[test]
   fn store_search_cases_match_the_replay_table() {
-    let command =
-      r#"rg -o 'ur-[A-Za-z0-9._-]+' "$CHARLIEBOT_HOME/sessions" ~/.charlie-code/sessions 2>/dev/null | sort -u"#;
+    let command = r#"rg -o 'ur-[A-Za-z0-9._-]+' "$CHARLIEBOT_HOME/sessions" ~/.charlie-code/sessions 2>/dev/null | sort -u"#;
     let forms = scan_forms(command, &home()).unwrap();
     assert_eq!(forms.first(), Some(&ScanForm::RunLogSearch), "{command}");
   }
@@ -850,8 +905,10 @@ mod tests {
   #[test]
   fn the_rest_of_the_replay_table_matches_its_scan_forms() {
     let denied = [ScanForm::RunLogSearch, ScanForm::RunLogSearch];
-    let commands: [&str; 2] =
-      [r"rg -l X ~/.charliebot/sessions -g '*.jsonl'", r"rg -l X ~/.charliebot/sessions -g 'agent.raw.ndjson'"];
+    let commands: [&str; 2] = [
+      r"rg -l X ~/.charliebot/sessions -g '*.jsonl'",
+      r"rg -l X ~/.charliebot/sessions -g 'agent.raw.ndjson'",
+    ];
     let cases = commands.iter().zip(denied);
     for (command, expected) in cases {
       let forms = scan_forms(command, &home()).unwrap();
@@ -895,7 +952,10 @@ mod tests {
       r"rg -l -F X ~/.charliebot/sessions -g 'chat_events*.jsonl'",
       r"rg -l -F X ~/.charliebot/sessions -g '*.md'",
       "find / -maxdepth 4 -name X",
-      &format!(r"find / \( -path /proc -o -path {}/.charliebot/sessions \) -prune -o -name X -print", home()),
+      &format!(
+        r"find / \( -path /proc -o -path {}/.charliebot/sessions \) -prune -o -name X -print",
+        home()
+      ),
     ];
     for command in commands {
       assert!(scan_forms(command, &home()).unwrap().is_empty(), "{command}");
@@ -933,8 +993,10 @@ mod tests {
 
   #[test]
   fn unpruned_home_and_multi_root_searches_are_refused() {
-    let denied =
-      [r#"find ~ -path "*/sessions/*" -name metadata.json"#, "rg -l X / ~/.charliebot/sessions -g metadata.json"];
+    let denied = [
+      r#"find ~ -path "*/sessions/*" -name metadata.json"#,
+      "rg -l X / ~/.charliebot/sessions -g metadata.json",
+    ];
     for command in denied {
       assert!(!scan_forms(command, &home()).unwrap().is_empty(), "{command}");
     }
@@ -957,15 +1019,17 @@ mod tests {
   #[test]
   fn an_absolute_single_quoted_prune_path_keeps_its_prune() {
     let home = home();
-    let command =
-      format!(r"find / \( -path '/proc' -o -path '{home}/.charliebot/sessions' \) -prune -o -name X -print");
+    let command = format!(
+      r"find / \( -path '/proc' -o -path '{home}/.charliebot/sessions' \) -prune -o -name X -print"
+    );
     assert!(scan_forms(&command, &home).unwrap().is_empty(), "{command}");
   }
 
   #[test]
   fn quoted_prose_does_not_hide_a_store_search() {
     let home = home();
-    let command = format!(r"rg -l 'find / and replace' {home}/.charliebot/sessions -g metadata.json");
+    let command =
+      format!(r"rg -l 'find / and replace' {home}/.charliebot/sessions -g metadata.json");
     assert!(scan_forms(&command, &home).unwrap().is_empty(), "{command}");
   }
 
@@ -990,7 +1054,8 @@ mod tests {
   #[test]
   fn a_find_read_of_the_store_is_refused() {
     let home = home();
-    let command = format!("find {home}/.charliebot/sessions -name metadata.json -exec grep -l X {{}} +");
+    let command =
+      format!("find {home}/.charliebot/sessions -name metadata.json -exec grep -l X {{}} +");
     assert_eq!(scan_forms(&command, &home).unwrap(), vec![ScanForm::FindRead, ScanForm::FindWalk]);
   }
 
@@ -1021,10 +1086,19 @@ mod tests {
   fn run_log_globs_reach_the_compressed_names() {
     let home = home();
     let denied = [
-      (format!("cat {home}/.charliebot/sessions/*/data/runs/*/events.jsonl.zst"), ScanForm::RunLogGlob),
-      (format!("cat {home}/.charliebot/sessions/*/data/runs/*/agent.raw.ndjson.1.zst"), ScanForm::RunLogGlob),
+      (
+        format!("cat {home}/.charliebot/sessions/*/data/runs/*/events.jsonl.zst"),
+        ScanForm::RunLogGlob,
+      ),
+      (
+        format!("cat {home}/.charliebot/sessions/*/data/runs/*/agent.raw.ndjson.1.zst"),
+        ScanForm::RunLogGlob,
+      ),
       (format!("rg -l X {home}/.charliebot/sessions -g '*.zst'"), ScanForm::RunLogSearch),
-      (format!("rg -l X {home}/.charliebot/sessions -g 'agent.raw.ndjson.zst'"), ScanForm::RunLogSearch),
+      (
+        format!("rg -l X {home}/.charliebot/sessions -g 'agent.raw.ndjson.zst'"),
+        ScanForm::RunLogSearch,
+      ),
     ];
     for (command, expected) in denied {
       assert_eq!(scan_forms(&command, &home).unwrap().first(), Some(&expected), "{command}");
@@ -1076,7 +1150,9 @@ mod tests {
     let home = home();
     let denied = [
       // The same builtin body on a `for ... in */` list is the one-process-per-session shape.
-      format!("cd {home}/.charliebot/sessions && for id in */; do [ -f \"$id/metadata.json\" ] && echo \"$id\"; done"),
+      format!(
+        "cd {home}/.charliebot/sessions && for id in */; do [ -f \"$id/metadata.json\" ] && echo \"$id\"; done"
+      ),
       // A body that starts a process for every matched session.
       format!(
         "cd {home}/.charliebot/sessions && ls -d */ | while read -r id; do jq -r .name \"$id/metadata.json\"; done"
@@ -1145,9 +1221,15 @@ mod tests {
   fn relative_paths_resolve_against_the_hook_cwd_and_the_latest_cd() {
     // `cd ..` moves into the store, so the bare `.` is the store and the find walks it.
     let cwd = format!("{}/.charliebot/sessions/abc", home());
-    assert_eq!(scan_forms("cd .. && find . -name X", &cwd).unwrap().first(), Some(&ScanForm::FindWalk));
+    assert_eq!(
+      scan_forms("cd .. && find . -name X", &cwd).unwrap().first(),
+      Some(&ScanForm::FindWalk)
+    );
     // Three levels up from a home-level cwd is `/home`, which the rooted search refuses.
-    assert_eq!(scan_forms("find ../../../ -name X", "/home/a/b/c").unwrap().first(), Some(&ScanForm::RootedSearch));
+    assert_eq!(
+      scan_forms("find ../../../ -name X", "/home/a/b/c").unwrap().first(),
+      Some(&ScanForm::RootedSearch)
+    );
   }
 
   #[test]
@@ -1200,8 +1282,9 @@ mod tests {
 
   #[test]
   fn allowed_command_prints_nothing() {
-    let (result, output) =
-      run_input(&hook_input("charliebot session tree --root 28f1df1f --include-archived --limit 500"));
+    let (result, output) = run_input(&hook_input(
+      "charliebot session tree --root 28f1df1f --include-archived --limit 500",
+    ));
     result.unwrap();
     assert!(output.is_empty());
   }

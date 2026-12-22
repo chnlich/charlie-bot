@@ -23,7 +23,9 @@ fn stub_charlie_code(sandbox: &Sandbox, body: &str) -> PathBuf {
 }
 
 fn healthy_help_stub() -> String {
-  format!("if [ \"${{1:-}}\" = \"--help\" ]; then\n  printf '%s\\n' '{HELP_TEXT}'\n  exit 0\nfi\nexit 3\n")
+  format!(
+    "if [ \"${{1:-}}\" = \"--help\" ]; then\n  printf '%s\\n' '{HELP_TEXT}'\n  exit 0\nfi\nexit 3\n"
+  )
 }
 
 /// A scratch home whose config names one `charlie-code` option pointing at `api_base`.
@@ -46,7 +48,8 @@ const ENDPOINT_API_KEY: &str = "synthetic-endpoint-key";
 /// A scratch home whose option names the `synthetic-endpoint` credential section holding `api_key`.
 fn credentialed_config_home(sandbox: &Sandbox, api_base: &str, api_key: &str) -> PathBuf {
   let home = config_home(sandbox, api_base);
-  let mut config = std::fs::read_to_string(home.join("config.yaml")).expect("read the scratch config");
+  let mut config =
+    std::fs::read_to_string(home.join("config.yaml")).expect("read the scratch config");
   config.push_str("      credential: synthetic-endpoint\n");
   std::fs::write(home.join("config.yaml"), config).expect("write the credentialed config");
   std::fs::write(
@@ -63,7 +66,10 @@ fn run_preflight(sandbox: &Sandbox, home: &Path, backend_id: &str) -> Run {
   let mut env = sandbox.env();
   env.insert(charliebot_core::home::CHARLIEBOT_HOME_ENV.to_string(), home.display().to_string());
   env.insert("HOME".to_string(), sandbox.root().display().to_string());
-  env.insert("PATH".to_string(), format!("{}:/usr/local/bin:/usr/bin:/bin", sandbox.bin().display()));
+  env.insert(
+    "PATH".to_string(),
+    format!("{}:/usr/local/bin:/usr/bin:/bin", sandbox.bin().display()),
+  );
   let mut command = harness::command(env!("CARGO_BIN_EXE_charliebot"), &env);
   command.args(["preflight-charlie-code", backend_id]);
   harness::run(&mut command)
@@ -78,8 +84,10 @@ fn serve_models(body: &serde_json::Value) -> String {
     let Ok((mut stream, _)) = listener.accept() else { return };
     let mut request = [0u8; 1024];
     let _ = stream.read(&mut request);
-    let response =
-      format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let response = format!(
+      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+      body.len()
+    );
     let _ = stream.write_all(response.as_bytes());
   });
   format!("http://127.0.0.1:{port}/v1")
@@ -96,8 +104,11 @@ fn serve_models_requiring_key(key: &str, body: &serde_json::Value) -> String {
     let mut request = [0u8; 1024];
     let read = stream.read(&mut request).unwrap_or(0);
     let answered = String::from_utf8_lossy(&request[..read]).to_ascii_lowercase();
-    let (status, payload) =
-      if answered.contains(expected.as_str()) { ("200 OK", body.as_str()) } else { ("401 Unauthorized", "") };
+    let (status, payload) = if answered.contains(expected.as_str()) {
+      ("200 OK", body.as_str())
+    } else {
+      ("401 Unauthorized", "")
+    };
     let response = format!(
       "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
       payload.len()
@@ -228,7 +239,11 @@ fn an_unreachable_endpoint_is_reported() {
   let run = run_preflight(&sandbox, &home, "synthetic-cc");
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(run.stderr.starts_with("model-not-served: http://127.0.0.1:9/v1/models unreachable ("), "{}", run.stderr);
+  assert!(
+    run.stderr.starts_with("model-not-served: http://127.0.0.1:9/v1/models unreachable ("),
+    "{}",
+    run.stderr
+  );
 }
 
 #[test]
@@ -236,7 +251,8 @@ fn an_unreachable_endpoint_is_reported() {
 fn an_endpoint_without_the_model_is_reported() {
   let sandbox = Sandbox::new();
   stub_charlie_code(&sandbox, &healthy_help_stub());
-  let api_base = serve_models(&json!({"data": [{"id": "synthetic-other"}, {"id": "synthetic-second"}]}));
+  let api_base =
+    serve_models(&json!({"data": [{"id": "synthetic-other"}, {"id": "synthetic-second"}]}));
   let home = config_home(&sandbox, &api_base);
   let run = run_preflight(&sandbox, &home, "synthetic-cc");
 
@@ -255,7 +271,8 @@ fn an_endpoint_without_the_model_is_reported() {
 fn a_credentialed_option_authenticates_the_models_request() {
   let sandbox = Sandbox::new();
   stub_charlie_code(&sandbox, &healthy_help_stub());
-  let api_base = serve_models_requiring_key(ENDPOINT_API_KEY, &json!({"data": [{"id": "synthetic-model"}]}));
+  let api_base =
+    serve_models_requiring_key(ENDPOINT_API_KEY, &json!({"data": [{"id": "synthetic-model"}]}));
   let home = credentialed_config_home(&sandbox, &api_base, ENDPOINT_API_KEY);
   let run = run_preflight(&sandbox, &home, "synthetic-cc");
 
@@ -271,7 +288,10 @@ fn a_refused_credential_is_reported_as_an_auth_refusal() {
   let sandbox = Sandbox::new();
   stub_charlie_code(&sandbox, &healthy_help_stub());
   // The stub expects another key, so it refuses the one the option carries.
-  let api_base = serve_models_requiring_key("another-endpoint-key", &json!({"data": [{"id": "synthetic-model"}]}));
+  let api_base = serve_models_requiring_key(
+    "another-endpoint-key",
+    &json!({"data": [{"id": "synthetic-model"}]}),
+  );
   let home = credentialed_config_home(&sandbox, &api_base, ENDPOINT_API_KEY);
   let run = run_preflight(&sandbox, &home, "synthetic-cc");
 
@@ -292,7 +312,8 @@ fn an_option_without_a_credential_sends_no_key_and_says_so_on_refusal() {
   let sandbox = Sandbox::new();
   stub_charlie_code(&sandbox, &healthy_help_stub());
   // The stub refuses every request that does not bear its key, so a pass would mean a header was sent.
-  let api_base = serve_models_requiring_key(ENDPOINT_API_KEY, &json!({"data": [{"id": "synthetic-model"}]}));
+  let api_base =
+    serve_models_requiring_key(ENDPOINT_API_KEY, &json!({"data": [{"id": "synthetic-model"}]}));
   let home = config_home(&sandbox, &api_base);
   let run = run_preflight(&sandbox, &home, "synthetic-cc");
 
@@ -318,7 +339,10 @@ fn a_healthy_option_prints_the_ok_line() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stderr.is_empty(), "{}", run.stderr);
   // The endpoint serves the bare id: the litellm-style provider prefix is stripped at request time.
-  assert_eq!(run.stdout, format!("OK: synthetic-cc -> {} serves synthetic-model at {api_base}\n", stub.display()));
+  assert_eq!(
+    run.stdout,
+    format!("OK: synthetic-cc -> {} serves synthetic-model at {api_base}\n", stub.display())
+  );
 }
 
 #[test]
@@ -331,5 +355,9 @@ fn a_trailing_slash_on_the_endpoint_prints_the_rstripped_base() {
   let run = run_preflight(&sandbox, &home, "synthetic-cc");
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stdout.trim_end().ends_with(&format!("at {}", api_base.trim_end_matches('/'))), "{}", run.stdout);
+  assert!(
+    run.stdout.trim_end().ends_with(&format!("at {}", api_base.trim_end_matches('/'))),
+    "{}",
+    run.stdout
+  );
 }

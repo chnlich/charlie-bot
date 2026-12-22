@@ -50,9 +50,9 @@ const KILL_NAMES: [&str; 3] = ["pkill", "killall", "pgrep"];
 /// The signal names that `pkill` and `pgrep` accept as an option, with or without the `SIG` prefix. Such an option
 /// names the signal, so it is not a scope.
 const SIGNAL_NAMES: &[&str] = &[
-  "ABRT", "ALRM", "BUS", "CHLD", "CONT", "FPE", "HUP", "ILL", "INT", "IO", "IOT", "KILL", "PIPE", "POLL", "PROF",
-  "PWR", "QUIT", "RTMAX", "RTMIN", "SEGV", "STKFLT", "STOP", "SYS", "TERM", "TRAP", "TSTP", "TTIN", "TTOU", "URG",
-  "USR1", "USR2", "VTALRM", "WINCH", "XCPU", "XFSZ",
+  "ABRT", "ALRM", "BUS", "CHLD", "CONT", "FPE", "HUP", "ILL", "INT", "IO", "IOT", "KILL", "PIPE",
+  "POLL", "PROF", "PWR", "QUIT", "RTMAX", "RTMIN", "SEGV", "STKFLT", "STOP", "SYS", "TERM", "TRAP",
+  "TSTP", "TTIN", "TTOU", "URG", "USR1", "USR2", "VTALRM", "WINCH", "XCPU", "XFSZ",
 ];
 
 /// The short options of `pkill` and `pgrep` that take an argument. When one ends a cluster, the next word is its
@@ -93,7 +93,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
-  run_bash_guard(input, output, |_event, command| Ok(refuses(command).then_some(DENY_REASON))).map_err(CliExit::error)
+  run_bash_guard(input, output, |_event, command| Ok(refuses(command).then_some(DENY_REASON)))
+    .map_err(CliExit::error)
 }
 
 /// Whether a Bash command ends processes by name or pattern without a scope that limits them to the caller's
@@ -150,7 +151,9 @@ fn refuses_with_proc(command: &str, cmdline: impl Fn(u32) -> Option<String>) -> 
         kill_seen = true;
         let kill = kill_args(args);
         kill_armed |= kill.armed;
-        if kill.hits_all || (kill.armed && kill.pids.iter().any(|pid| is_user_systemd(cmdline(*pid)))) {
+        if kill.hits_all
+          || (kill.armed && kill.pids.iter().any(|pid| is_user_systemd(cmdline(*pid))))
+        {
           return true;
         }
       }
@@ -169,7 +172,10 @@ fn refuses_with_proc(command: &str, cmdline: impl Fn(u32) -> Option<String>) -> 
     // Behind a wrapper, a scan outside the remote command can give a remote `kill` its pids.
     refuses_with_proc(&remote.text, no_process)
       || (ssh_argument && unreadable_refused && remote::names_unknown_command(&remote.text))
-      || (ssh_argument && names_scan && sends_kill(&remote.text) && (remote.expanded || !holds_scan(&remote.text)))
+      || (ssh_argument
+        && names_scan
+        && sends_kill(&remote.text)
+        && (remote.expanded || !holds_scan(&remote.text)))
   })
 }
 
@@ -202,7 +208,8 @@ fn proc_cmdline(pid: u32) -> Option<String> {
 fn is_user_systemd(cmdline: Option<String>) -> bool {
   let Some(text) = cmdline else { return false };
   let mut args = text.split('\0').filter(|arg| !arg.is_empty());
-  args.next().is_some_and(|program| base_name(program) == "systemd") && args.any(|arg| arg == "--user")
+  args.next().is_some_and(|program| base_name(program) == "systemd")
+    && args.any(|arg| arg == "--user")
 }
 
 /// What one `kill` invocation can do, read from its arguments.
@@ -287,7 +294,8 @@ fn reads_parent_pid_text(command: &str) -> bool {
   let mut status_path = false;
   let mut ppid_field = false;
   for simple in &found {
-    for word in simple.words.iter().chain(simple.redirects.iter().map(|redirect| &redirect.target)) {
+    for word in simple.words.iter().chain(simple.redirects.iter().map(|redirect| &redirect.target))
+    {
       if reads_ppid_variable(word) {
         return true;
       }
@@ -312,9 +320,9 @@ fn reads_ppid_variable(word: &str) -> bool {
 fn is_proc_status_path(word: &str) -> bool {
   let Some(at) = word.find("proc/") else { return false };
   let rest = &word[at + "proc".len()..];
-  rest
-    .match_indices("/status")
-    .any(|(at, path)| !rest[at + path.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+  rest.match_indices("/status").any(|(at, path)| {
+    !rest[at + path.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+  })
 }
 
 /// Whether a `ps` invocation's output format selects the `ppid` column: an `-o`, bare `o`, `-O` or `--format`
@@ -328,7 +336,8 @@ fn ps_outputs_ppid(args: &[String]) -> bool {
       break;
     }
     if let Some(long) = arg.strip_prefix("--") {
-      let (name, attached) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value)));
+      let (name, attached) =
+        long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value)));
       if name == "format" {
         let format = match attached {
           Some(value) => Some(value),
@@ -473,7 +482,10 @@ fn ps_scoped(args: &[String]) -> bool {
       if letter == 'N' {
         deselected = true;
       }
-      if matches!(letter, 'A' | 'a' | 'd' | 'e' | 'r' | 'x' | 'C' | 'G' | 'U' | 'g' | 's' | 't' | 'u') {
+      if matches!(
+        letter,
+        'A' | 'a' | 'd' | 'e' | 'r' | 'x' | 'C' | 'G' | 'U' | 'g' | 's' | 't' | 'u'
+      ) {
         other_selection = true;
       }
       if matches!(letter, 'p' | 'q') {
@@ -558,7 +570,11 @@ fn classify_option(text: &str) -> OptionKind {
     match letter {
       'P' | 'g' | 's' => return OptionKind::Scope,
       letter if ARGUMENT_OPTIONS.contains(&letter) => {
-        return if chars.as_str().is_empty() { OptionKind::TakesNextArg } else { OptionKind::Other };
+        return if chars.as_str().is_empty() {
+          OptionKind::TakesNextArg
+        } else {
+          OptionKind::Other
+        };
       }
       _ => {}
     }
@@ -858,7 +874,9 @@ mod tests {
       4321 => Some("/usr/lib/systemd/systemd\0--user\0".to_string()),
       _ => None,
     };
-    for command in ["kill 4321", "kill -9 4321", "kill 1111 4321", "sudo kill -TERM 4321", "kill -s KILL 4321"] {
+    for command in
+      ["kill 4321", "kill -9 4321", "kill 1111 4321", "sudo kill -TERM 4321", "kill -s KILL 4321"]
+    {
       assert!(refuses_with_proc(command, reader), "{command}");
     }
   }
@@ -873,9 +891,15 @@ mod tests {
       4323 => Some("/usr/bin/bash\0-c\0x".to_string()),
       _ => None,
     };
-    for command in
-      ["kill 4322", "kill 4323", "kill 9999", "kill -0 4321", "kill $pid", "kill -- -4321", "kill -0 -- -4321"]
-    {
+    for command in [
+      "kill 4322",
+      "kill 4323",
+      "kill 9999",
+      "kill -0 4321",
+      "kill $pid",
+      "kill -- -4321",
+      "kill -0 -- -4321",
+    ] {
       assert!(!refuses_with_proc(command, reader), "{command}");
     }
   }
@@ -891,7 +915,8 @@ mod tests {
 
   #[test]
   fn hook_refuses_a_pkill_with_a_deny_decision() {
-    let (result, output) = run_input(r#"{"tool_name":"Bash","tool_input":{"command":"pkill -f x"}}"#);
+    let (result, output) =
+      run_input(r#"{"tool_name":"Bash","tool_input":{"command":"pkill -f x"}}"#);
     result.unwrap();
     let actual: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(actual["hookSpecificOutput"]["permissionDecision"], json!("deny"));
@@ -935,14 +960,16 @@ mod tests {
     let actual: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(actual["hookSpecificOutput"]["permissionDecision"], json!("deny"));
 
-    let (result, output) = run_input(r#"{"tool_name":"exec","tool_input":{"command":"pkill -P $$ -f example"}}"#);
+    let (result, output) =
+      run_input(r#"{"tool_name":"exec","tool_input":{"command":"pkill -P $$ -f example"}}"#);
     result.unwrap();
     assert!(output.is_empty());
   }
 
   #[test]
   fn hook_passes_a_scoped_match_and_other_tools() {
-    let (result, output) = run_input(r#"{"tool_name":"Bash","tool_input":{"command":"pkill -P $$ -f x"}}"#);
+    let (result, output) =
+      run_input(r#"{"tool_name":"Bash","tool_input":{"command":"pkill -P $$ -f x"}}"#);
     result.unwrap();
     assert!(output.is_empty());
     let (result, output) = run_input(r#"{"tool_name":"Read","tool_input":{}}"#);

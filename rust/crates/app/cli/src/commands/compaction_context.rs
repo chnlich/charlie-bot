@@ -27,7 +27,9 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::json_out;
 use charliebot_core::config;
 use charliebot_core::home;
-use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
+use charliebot_core::hooks::{
+  ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD,
+};
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::repo_root::{self, RepoRoot};
@@ -48,7 +50,10 @@ const MAX_PART_CHARS: usize = 9000;
 const MAX_PARTS: usize = claude_launch::COMPACTION_CONTEXT_SLOTS;
 
 #[derive(Parser)]
-#[command(name = "compaction-context", about = "Restore the session memo note and read skills after compaction")]
+#[command(
+  name = "compaction-context",
+  about = "Restore the session memo note and read skills after compaction"
+)]
 struct CompactionContextCli {
   /// CharlieBot session id; the skill mode requires it
   #[arg(long, required_unless_present = "memo_only")]
@@ -85,12 +90,14 @@ struct SkillText {
 /// a usage error exits 2.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let command = with_infer_long_args(CompactionContextCli::command());
-  let argv = std::iter::once(OsString::from("charliebot compaction-context")).chain(args.iter().cloned());
+  let argv =
+    std::iter::once(OsString::from("charliebot compaction-context")).chain(args.iter().cloned());
   let matches = match command.try_get_matches_from(argv) {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = CompactionContextCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli = CompactionContextCli::from_arg_matches(&matches)
+    .expect("try_get_matches_from validated the arguments");
   if cli.memo_only {
     print!("{}", json_out::render(&hook_json(SESSION_MEMO_NOTE), None));
     return Ok(());
@@ -106,12 +113,14 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
 fn run(session: &str, slot: i64) -> Result<(), String> {
   let home = home::charliebot_home_dir().map_err(|error| error.to_string())?;
-  let repo = RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
+  let repo =
+    RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let session_dir = config::sessions_dir_in(&home).join(session);
   let events_path = layout::chat_events_path(&session_dir);
   let (skills, unresolved) = load_skill_texts(&events_path, &home, &repo)?;
   let (parts, included, omitted) = context_parts(&skills)?;
-  let part = if slot <= parts.len() as i64 { parts[(slot - 1) as usize].clone() } else { String::new() };
+  let part =
+    if slot <= parts.len() as i64 { parts[(slot - 1) as usize].clone() } else { String::new() };
   if !part.is_empty() {
     print!("{}", json_out::render(&hook_json(&part), None));
   }
@@ -164,7 +173,13 @@ fn latest_skill_reads(events_path: &Path) -> Result<Vec<SkillRead>, String> {
     }
     for tool_use in read_events::tool_uses(&event) {
       for (name, named_path, command_cwd) in reads_from_tool(tool_use) {
-        let read = SkillRead { read_at: timestamp(&event)?, order: line.number, name, named_path, command_cwd };
+        let read = SkillRead {
+          read_at: timestamp(&event)?,
+          order: line.number,
+          name,
+          named_path,
+          command_cwd,
+        };
         match latest.iter_mut().find(|previous| previous.name == read.name) {
           Some(previous) => {
             if (read.read_at, read.order) > (previous.read_at, previous.order) {
@@ -237,7 +252,9 @@ fn skill_location_regex() -> &'static Regex {
 
 fn skill_name_regex() -> &'static Regex {
   static REGEX: OnceLock<Regex> = OnceLock::new();
-  REGEX.get_or_init(|| Regex::new("^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("the ported _SKILL_NAME expression is valid"))
+  REGEX.get_or_init(|| {
+    Regex::new("^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("the ported _SKILL_NAME expression is valid")
+  })
 }
 
 /// The `(.../skills/<name>)` locations one text names, latest-scan order: the directory group
@@ -266,7 +283,8 @@ fn command_cwd_regex() -> &'static Regex {
 /// The absolute `cd` target of a Bash command, `None` when the command does not open with one.
 fn command_cwd(command: &str) -> Option<PathBuf> {
   let captures = command_cwd_regex().captures(command).ok().flatten()?;
-  let raw_path = captures.name("path")?.as_str().trim_matches(|character| character == '\'' || character == '"');
+  let raw_path =
+    captures.name("path")?.as_str().trim_matches(|character| character == '\'' || character == '"');
   let expanded = paths::expanduser(&expandvars(raw_path));
   if Path::new(&expanded).is_absolute() { Some(PathBuf::from(expanded)) } else { None }
 }
@@ -292,7 +310,8 @@ fn expandvars(text: &str) -> String {
         rest = tail.strip_prefix('{').unwrap_or_default();
       }
     } else {
-      let name: String = tail.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+      let name: String =
+        tail.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
       if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
         out.push('$');
         rest = tail;
@@ -319,7 +338,9 @@ fn is_env_name(name: &str) -> bool {
 /// The error text of a chat log that could not be read: the OS error sentence with the failing path.
 fn log_read_error(events_path: &Path, error: LogReadError) -> String {
   match error {
-    LogReadError::Io(error) => charliebot_core::os_error::text(&error, &str_repr(&paths::display(events_path))),
+    LogReadError::Io(error) => {
+      charliebot_core::os_error::text(&error, &str_repr(&paths::display(events_path)))
+    }
     line @ LogReadError::Line { .. } => line.to_string(),
   }
 }
@@ -332,18 +353,25 @@ fn json_error(line: &str, error: &serde_json::Error) -> String {
   let message = error.to_string();
   let Some((text, location)) = message.rsplit_once(" at line ") else { return message };
   let Some((line_text, column_text)) = location.split_once(" column ") else { return message };
-  let (Ok(line_number), Ok(column)) = (line_text.parse::<usize>(), column_text.parse::<usize>()) else {
+  let (Ok(line_number), Ok(column)) = (line_text.parse::<usize>(), column_text.parse::<usize>())
+  else {
     return message;
   };
   if text.starts_with("EOF while parsing") {
     let char_index = char_index_of_byte(line, column);
-    return format!("Expecting value: line {line_number} column {} (char {char_index})", column + 1);
+    return format!(
+      "Expecting value: line {line_number} column {} (char {char_index})",
+      column + 1
+    );
   }
   if text == "expected ident" {
     // A word where a value belongs: serde consumed the literal's first byte, and this scanner
     // stops on it.
     let char_index = char_index_of_byte(line, column - 2);
-    return format!("Expecting value: line {line_number} column {} (char {char_index})", column - 1);
+    return format!(
+      "Expecting value: line {line_number} column {} (char {char_index})",
+      column - 1
+    );
   }
   let phrase = match text {
     "expected value" => "Expecting value",
@@ -353,7 +381,9 @@ fn json_error(line: &str, error: &serde_json::Error) -> String {
     "expected `,` or `}`" | "expected `,` or `]`" => "Expecting ',' delimiter",
     "trailing comma" => "Illegal trailing comma before end of object",
     "invalid escape" => "Invalid \\escape",
-    "control character (\\u0000-\\u001F) found while parsing a string" => "Invalid control character at",
+    "control character (\\u0000-\\u001F) found while parsing a string" => {
+      "Invalid control character at"
+    }
     other => return format!("{other} at line {line_number} column {column}"),
   };
   let char_index = char_index_of_byte(line, column - 1);
@@ -409,14 +439,18 @@ fn parse_iso_moment(raw: &str) -> Result<i64, String> {
     let (offset_hours, after_hours) = take_two_digits(&rest[1..]).ok_or_else(invalid)?;
     let (offset_minutes, after_minutes) = if let Some(after) = after_hours.strip_prefix(':') {
       take_two_digits(after).ok_or_else(invalid)?
-    } else if after_hours.len() >= 2 && after_hours.as_bytes()[..2].iter().all(|byte| byte.is_ascii_digit()) {
+    } else if after_hours.len() >= 2
+      && after_hours.as_bytes()[..2].iter().all(|byte| byte.is_ascii_digit())
+    {
       take_two_digits(after_hours).ok_or_else(invalid)?
     } else {
       (0, after_hours)
     };
     let (offset_secs, mut after_seconds) = if let Some(after) = after_minutes.strip_prefix(':') {
       take_two_digits(after).ok_or_else(invalid)?
-    } else if after_minutes.len() >= 2 && after_minutes.as_bytes()[..2].iter().all(|byte| byte.is_ascii_digit()) {
+    } else if after_minutes.len() >= 2
+      && after_minutes.as_bytes()[..2].iter().all(|byte| byte.is_ascii_digit())
+    {
       take_two_digits(after_minutes).ok_or_else(invalid)?
     } else {
       (0, after_minutes)
@@ -449,7 +483,9 @@ fn parse_iso_moment(raw: &str) -> Result<i64, String> {
   }
   let last_day = days_in_month(year, month);
   if !(1..=last_day).contains(&day) {
-    return Err(format!("day {day} must be in range 1..{last_day} for month {month} in year {year}"));
+    return Err(format!(
+      "day {day} must be in range 1..{last_day} for month {month} in year {year}"
+    ));
   }
   if hour > 24 {
     return Err(format!("hour must be in 0..23, not {hour}"));
@@ -471,7 +507,10 @@ fn parse_iso_moment(raw: &str) -> Result<i64, String> {
     return Err(format!("skill tool call timestamp is not timezone-aware: {raw}"));
   }
   let days = days_from_civil(year, month, day);
-  Ok((days * 86400 + hour * 3600 + minute * 60 + second) * 1_000_000 + micros - offset_seconds * 1_000_000)
+  Ok(
+    (days * 86400 + hour * 3600 + minute * 60 + second) * 1_000_000 + micros
+      - offset_seconds * 1_000_000,
+  )
 }
 
 /// The calendar date and the text after it: `YYYY-MM-DD` or `YYYYMMDD`.
@@ -507,7 +546,8 @@ fn take_two_digits(text: &str) -> Option<(i64, &str)> {
 /// One `[.,]<digits>` fraction, truncated to microseconds.
 fn take_fraction(text: &str) -> Option<(i64, &str)> {
   let digits_text = &text[1..];
-  let end = digits_text.bytes().position(|byte| !byte.is_ascii_digit()).unwrap_or(digits_text.len());
+  let end =
+    digits_text.bytes().position(|byte| !byte.is_ascii_digit()).unwrap_or(digits_text.len());
   if end == 0 {
     return None;
   }
@@ -569,7 +609,11 @@ fn timedelta_repr(total_seconds: i64, micros: u32) -> String {
 // The skill files and the part split
 // ---------------------------------------------------------------------------
 
-fn load_skill_texts(events_path: &Path, home: &Path, repo: &RepoRoot) -> Result<(Vec<SkillText>, Vec<String>), String> {
+fn load_skill_texts(
+  events_path: &Path,
+  home: &Path,
+  repo: &RepoRoot,
+) -> Result<(Vec<SkillText>, Vec<String>), String> {
   let mut skills = Vec::new();
   let mut unresolved = Vec::new();
   for read in latest_skill_reads(events_path)? {
@@ -613,13 +657,20 @@ fn is_file(path: &Path) -> bool {
 /// the error text the skill reader reports: an OS error names its errno and path as `os_error::text` writes them.
 fn read_text(path: &Path) -> Result<String, String> {
   spawner_prompt::read_text(path).map_err(|error| match error {
-    TextReadError::Io(error) => charliebot_core::os_error::text(&error, &str_repr(&paths::display(path))),
+    TextReadError::Io(error) => {
+      charliebot_core::os_error::text(&error, &str_repr(&paths::display(path)))
+    }
     TextReadError::Decode(message) => message,
   })
 }
 
 fn skill_block(skill: &SkillText) -> String {
-  let body = format!("Skill {} ({}), re-attached after compaction:\n{}", skill.name, skill.path.display(), skill.text);
+  let body = format!(
+    "Skill {} ({}), re-attached after compaction:\n{}",
+    skill.name,
+    skill.path.display(),
+    skill.text
+  );
   if body.ends_with('\n') { body } else { format!("{body}\n") }
 }
 
@@ -634,7 +685,8 @@ fn splitlines_keepends(text: &str) -> Vec<&str> {
         chars.next();
         2
       }
-      '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}' => 1,
+      '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}'
+      | '\u{2028}' | '\u{2029}' => 1,
       _ => continue,
     };
     lines.push(&text[start..index + length]);
@@ -658,14 +710,20 @@ fn partition(lead: &str, skills: &[&SkillText], omitted: &[&SkillText]) -> Optio
   let names = if skills.is_empty() {
     "none".to_string()
   } else {
-    skills.iter().map(|skill| format!("{} ({})", skill.name, skill.path.display())).collect::<Vec<_>>().join(", ")
+    skills
+      .iter()
+      .map(|skill| format!("{} ({})", skill.name, skill.path.display()))
+      .collect::<Vec<_>>()
+      .join(", ")
   };
   let mut lines = Vec::new();
   if !skills.is_empty() || !omitted.is_empty() {
     lines.push(format!("Re-attached skills: {names}\n"));
     if !omitted.is_empty() {
       lines.push("Skills left out because they do not fit:\n".to_string());
-      lines.extend(omitted.iter().map(|skill| format!("- {} ({})\n", skill.name, skill.path.display())));
+      lines.extend(
+        omitted.iter().map(|skill| format!("- {} ({})\n", skill.name, skill.path.display())),
+      );
     }
     for skill in skills {
       lines.extend(splitlines_keepends(&skill_block(skill)).into_iter().map(str::to_string));
@@ -744,13 +802,17 @@ fn context_parts(skills: &[SkillText]) -> Result<ContextParts, String> {
       included.push(skill.clone());
     }
   }
-  let mut parts = partition(&lead, &included.iter().collect::<Vec<_>>(), &omitted.iter().collect::<Vec<_>>());
+  let mut parts =
+    partition(&lead, &included.iter().collect::<Vec<_>>(), &omitted.iter().collect::<Vec<_>>());
   while parts.is_none() && !included.is_empty() {
     let last = included.pop().expect("included is not empty");
     omitted.push(last);
-    parts = partition(&lead, &included.iter().collect::<Vec<_>>(), &omitted.iter().collect::<Vec<_>>());
+    parts =
+      partition(&lead, &included.iter().collect::<Vec<_>>(), &omitted.iter().collect::<Vec<_>>());
   }
-  let parts = parts.ok_or_else(|| "the skill name and path list exceeds the 9,000-character first part".to_string())?;
+  let parts = parts.ok_or_else(|| {
+    "the skill name and path list exceeds the 9,000-character first part".to_string()
+  })?;
   Ok((parts, included, omitted))
 }
 
@@ -769,7 +831,8 @@ mod tests {
 
   fn write_events(path: &Path, events: &[Value]) {
     std::fs::create_dir_all(path.parent().expect("the events path has a parent")).unwrap();
-    let text: String = events.iter().map(|event| format!("{}\n", serde_json::to_string(event).unwrap())).collect();
+    let text: String =
+      events.iter().map(|event| format!("{}\n", serde_json::to_string(event).unwrap())).collect();
     std::fs::write(path, text).unwrap();
   }
 
@@ -781,8 +844,12 @@ mod tests {
   fn a_bad_line_in_the_skill_log_names_the_file_and_physical_line() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("chat_events.jsonl");
-    let valid =
-      serde_json::to_string(&tool_event("2026-01-01T00:00:00Z", "Bash", json!({ "command": "true" }))).unwrap();
+    let valid = serde_json::to_string(&tool_event(
+      "2026-01-01T00:00:00Z",
+      "Bash",
+      json!({ "command": "true" }),
+    ))
+    .unwrap();
     std::fs::write(&path, format!("{valid}\n{{\"type\": \n")).unwrap();
     let error = latest_skill_reads(&path).err().expect("the torn line fails the read");
     assert!(error.starts_with(&format!("{}: line 2: ", path.display())), "{error}");
@@ -803,7 +870,9 @@ mod tests {
     let bash_old = root.join("first").join("skills").join("bash-read").join("SKILL.md");
     let bash_current = root.join("current").join("skills").join("bash-read").join("SKILL.md");
     let read_path = root.join("reader").join("skills").join("read-tool").join("SKILL.md");
-    for directory in [bash_old.parent().unwrap(), bash_current.parent().unwrap(), read_path.parent().unwrap()] {
+    for directory in
+      [bash_old.parent().unwrap(), bash_current.parent().unwrap(), read_path.parent().unwrap()]
+    {
       std::fs::create_dir_all(directory).unwrap();
     }
     std::fs::write(&bash_old, "old Bash version\n").unwrap();
@@ -817,17 +886,26 @@ mod tests {
     std::fs::write(&skill_tool, "Skill tool text\n").unwrap();
     std::fs::write(&split_skill, "Split path text\n").unwrap();
 
-    let events_path = &home.join("sessions").join("session-a").join("data").join("chat_events.jsonl");
+    let events_path =
+      &home.join("sessions").join("session-a").join("data").join("chat_events.jsonl");
     write_events(
       events_path,
       &[
-        tool_event("2026-01-01T00:01:00Z", "Bash", json!({ "command": format!("cat {}", bash_old.display()) })),
+        tool_event(
+          "2026-01-01T00:01:00Z",
+          "Bash",
+          json!({ "command": format!("cat {}", bash_old.display()) }),
+        ),
         tool_event(
           "2026-01-01T00:02:00Z",
           "Bash",
           json!({ "command": format!("cd {} && cat skills/split-path/notes.md && echo SKILL.md", root.display()) }),
         ),
-        tool_event("2026-01-01T00:03:00Z", "Read", json!({ "file_path": read_path.display().to_string(), "limit": 1 })),
+        tool_event(
+          "2026-01-01T00:03:00Z",
+          "Read",
+          json!({ "file_path": read_path.display().to_string(), "limit": 1 }),
+        ),
         tool_event(
           "2026-01-01T00:04:00Z",
           "Bash",
@@ -847,9 +925,12 @@ mod tests {
       ],
     );
 
-    let (skills, unresolved) =
-      load_skill_texts(events_path, &home, &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap())
-        .unwrap();
+    let (skills, unresolved) = load_skill_texts(
+      events_path,
+      &home,
+      &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
+    )
+    .unwrap();
 
     assert!(unresolved.is_empty());
     let names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
@@ -867,7 +948,10 @@ mod tests {
     let rendered = json_out::render(&hook_json(SESSION_MEMO_NOTE), None);
     let parsed: Value = serde_json::from_str(&rendered).unwrap();
 
-    assert_eq!(parsed["hookSpecificOutput"]["hookEventName"], claude_launch::SESSION_START_HOOK_EVENT);
+    assert_eq!(
+      parsed["hookSpecificOutput"]["hookEventName"],
+      claude_launch::SESSION_START_HOOK_EVENT
+    );
     assert_eq!(parsed["hookSpecificOutput"]["additionalContext"], SESSION_MEMO_NOTE);
     assert_eq!(parsed["hookSpecificOutput"].as_object().unwrap().len(), 2);
     assert!(!rendered.contains("Re-attached skills"), "{rendered}");
@@ -911,7 +995,10 @@ mod tests {
     assert!(parts.iter().all(|part| part.ends_with('\n')));
     assert!(parts[0].contains(&format!("{}\n", "A".repeat(4499))));
     assert!(parts[1].contains(&format!("{}\n", "B".repeat(4499))));
-    assert_eq!(included.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), ["long-lines"]);
+    assert_eq!(
+      included.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(),
+      ["long-lines"]
+    );
     assert!(omitted.is_empty());
   }
 
@@ -963,18 +1050,30 @@ mod tests {
       let temp = tempfile::tempdir().unwrap();
       let home = temp.path().join("home");
       let repo = temp.path().join("repo");
-      let events_path = &home.join("sessions").join("session-pattern").join("data").join("chat_events.jsonl");
+      let events_path =
+        &home.join("sessions").join("session-pattern").join("data").join("chat_events.jsonl");
       write_events(
         events_path,
         &[
-          tool_event("2026-01-01T00:00:00Z", "Bash", json!({ "command": format!("cat {location}") })),
-          tool_event("2026-01-01T00:01:00Z", "Read", json!({ "file_path": format!("/repo/{location}") })),
+          tool_event(
+            "2026-01-01T00:00:00Z",
+            "Bash",
+            json!({ "command": format!("cat {location}") }),
+          ),
+          tool_event(
+            "2026-01-01T00:01:00Z",
+            "Read",
+            json!({ "file_path": format!("/repo/{location}") }),
+          ),
         ],
       );
 
-      let (skills, unresolved) =
-        load_skill_texts(events_path, &home, &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap())
-          .unwrap();
+      let (skills, unresolved) = load_skill_texts(
+        events_path,
+        &home,
+        &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
+      )
+      .unwrap();
 
       assert!(skills.is_empty(), "{location}");
       assert!(unresolved.is_empty(), "{location}");
@@ -990,18 +1089,27 @@ mod tests {
       let skill = repo.join("skills").join(name).join("SKILL.md");
       std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
       std::fs::write(&skill, "Plain name text\n").unwrap();
-      let events_path = &home.join("sessions").join("session-plain").join("data").join("chat_events.jsonl");
+      let events_path =
+        &home.join("sessions").join("session-plain").join("data").join("chat_events.jsonl");
       write_events(
         events_path,
-        &[tool_event("2026-01-01T00:00:00Z", "Read", json!({ "file_path": skill.display().to_string() }))],
+        &[tool_event(
+          "2026-01-01T00:00:00Z",
+          "Read",
+          json!({ "file_path": skill.display().to_string() }),
+        )],
       );
 
-      let (skills, unresolved) =
-        load_skill_texts(events_path, &home, &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap())
-          .unwrap();
+      let (skills, unresolved) = load_skill_texts(
+        events_path,
+        &home,
+        &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
+      )
+      .unwrap();
 
       assert!(unresolved.is_empty());
-      let read: Vec<(String, String)> = skills.iter().map(|skill| (skill.name.clone(), skill.text.clone())).collect();
+      let read: Vec<(String, String)> =
+        skills.iter().map(|skill| (skill.name.clone(), skill.text.clone())).collect();
       assert_eq!(read, [(name.to_string(), "Plain name text\n".to_string())]);
     }
   }

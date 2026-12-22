@@ -35,8 +35,8 @@ fn decode_call_line(command: &str) -> Result<Option<String>, CliExit> {
   let Some(hex) = call_line_hex(command) else {
     return Ok(None);
   };
-  let written =
-    decode_hex(hex).map_err(|error| CliExit::usage(format!("the foreground call line is not valid: {error}")))?;
+  let written = decode_hex(hex)
+    .map_err(|error| CliExit::usage(format!("the foreground call line is not valid: {error}")))?;
   Ok(Some(written))
 }
 

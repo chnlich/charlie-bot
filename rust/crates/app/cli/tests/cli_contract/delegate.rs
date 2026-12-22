@@ -41,7 +41,8 @@ fn test_main_posts_task_spec_file_to_delegate_endpoint() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}})]);
   sandbox.configure(stub.port, "");
-  let task_spec = SPEC.replace("## Expected Outputs\n- (none)", "## Expected Outputs\n- /synthetic/task-output.md");
+  let task_spec = SPEC
+    .replace("## Expected Outputs\n- (none)", "## Expected Outputs\n- /synthetic/task-output.md");
   sandbox.write("home/task_spec.md", &task_spec);
   let repo = sandbox.directory("home/repo");
   let spec = sandbox.home().join("task_spec.md");
@@ -66,7 +67,11 @@ fn test_main_posts_task_spec_file_to_delegate_endpoint() {
   let answer: Value = serde_json::from_str(&finished.stdout).expect("the answer is JSON");
   assert_eq!(answer["session_id"], "w1");
   assert_eq!(answer["run_id"], "r1");
-  assert!(finished.stderr.contains("expected outputs: [\"/synthetic/task-output.md\"]"), "{}", finished.stderr);
+  assert!(
+    finished.stderr.contains("expected outputs: [\"/synthetic/task-output.md\"]"),
+    "{}",
+    finished.stderr
+  );
   assert_eq!(stub.routes(), ["POST /api/internal/delegate"]);
   let sent = stub.sent();
   assert_eq!(sent[0].body["session_id"], "s1");
@@ -83,7 +88,10 @@ fn test_main_prints_readback_ids_when_the_response_is_lost() {
   let stub = start_stub(&[json!({"drop_after_request": true})]);
   sandbox.configure(stub.port, "");
   sandbox.write("home/task_spec.md", SPEC);
-  sandbox.write(&format!("home/sessions/{CHILD}/metadata.json"), &child_metadata(CHILD, "worker", SPEC, "implement"));
+  sandbox.write(
+    &format!("home/sessions/{CHILD}/metadata.json"),
+    &child_metadata(CHILD, "worker", SPEC, "implement"),
+  );
   sandbox.write(&format!("home/sessions/{CHILD}/data/runs/{WORK_RUN}/metadata.json"), "{}");
   let spec = sandbox.home().join("task_spec.md");
 
@@ -114,7 +122,12 @@ fn test_readback_returns_none_without_the_bound_child() {
   // A child of the same session with another goal: the request's own child does not exist.
   sandbox.write(
     "home/sessions/6bfc9146-a6a8-5cf8-893e-193d353340a8/metadata.json",
-    &child_metadata("6bfc9146-a6a8-5cf8-893e-193d353340a8", "other", "a different spec entirely", "quick-edit"),
+    &child_metadata(
+      "6bfc9146-a6a8-5cf8-893e-193d353340a8",
+      "other",
+      "a different spec entirely",
+      "quick-edit",
+    ),
   );
   let spec = sandbox.home().join("task_spec.md");
 
@@ -148,7 +161,10 @@ fn test_readback_returns_outcome_unknown_without_work_run() {
   sandbox.configure(stub.port, "");
   sandbox.write("home/task_spec.md", SPEC);
   // The request's own child exists, with the spec as its goal, but has started no work run.
-  sandbox.write(&format!("home/sessions/{CHILD}/metadata.json"), &child_metadata(CHILD, "worker", SPEC, "implement"));
+  sandbox.write(
+    &format!("home/sessions/{CHILD}/metadata.json"),
+    &child_metadata(CHILD, "worker", SPEC, "implement"),
+  );
   let spec = sandbox.home().join("task_spec.md");
 
   let finished = run(&mut sandbox.charliebot(&[
@@ -193,7 +209,8 @@ fn test_two_same_spec_siblings_readback_binds_to_request_identity() {
     &format!("home/sessions/{SIBLING_TWO}/metadata.json"),
     &child_metadata(SIBLING_TWO, "sibling two", SPEC_TWICE, "quick-edit"),
   );
-  sandbox.write(&format!("home/sessions/{SIBLING_TWO}/data/runs/{SIBLING_TWO_RUN}/metadata.json"), "{}");
+  sandbox
+    .write(&format!("home/sessions/{SIBLING_TWO}/data/runs/{SIBLING_TWO_RUN}/metadata.json"), "{}");
   let spec = sandbox.home().join("task_spec.md");
 
   let finished = run(&mut sandbox.charliebot(&[

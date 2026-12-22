@@ -51,7 +51,9 @@ impl TestSession {
   fn new(name: &str) -> Self {
     // A session cgroup is named by the first eight characters of its session id, so the tag that opens the id must differ
     // between the tests of this process.
-    let tag = name.bytes().fold(std::process::id(), |acc, byte| acc.wrapping_mul(31).wrapping_add(u32::from(byte)));
+    let tag = name
+      .bytes()
+      .fold(std::process::id(), |acc, byte| acc.wrapping_mul(31).wrapping_add(u32::from(byte)));
     let session_id = format!("{tag:08x}-fgtest-{name}");
     let config = SessionCgroupConfig {
       base_dir: system_cgroup_base_dir(),
@@ -61,7 +63,8 @@ impl TestSession {
       enable_cpu_weight: false,
       enable_io_weight: false,
     };
-    let dir = ensure_session_cgroup(&config, &session_id).expect("the agents slice holds a test session cgroup");
+    let dir = ensure_session_cgroup(&config, &session_id)
+      .expect("the agents slice holds a test session cgroup");
     let scratch = tempfile::tempdir().unwrap();
     let runtime = agent_runtime_dir(scratch.path());
     Self { dir, runtime, scratch }
@@ -72,7 +75,9 @@ impl TestSession {
     fs::read_dir(&self.dir)
       .unwrap()
       .map(|entry| entry.unwrap().path())
-      .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("call-")))
+      .filter(|path| {
+        path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("call-"))
+      })
       .collect()
   }
 }
@@ -98,7 +103,10 @@ impl Drop for TestSession {
 impl TestSession {
   fn dir_is_empty(&self) -> bool {
     let procs = fs::read_to_string(self.dir.join("cgroup.procs")).unwrap_or_default();
-    self.call_dirs().iter().all(|call| fs::read_to_string(call.join("cgroup.procs")).unwrap_or_default().is_empty())
+    self
+      .call_dirs()
+      .iter()
+      .all(|call| fs::read_to_string(call.join("cgroup.procs")).unwrap_or_default().is_empty())
       && procs.is_empty()
   }
 }
@@ -154,7 +162,10 @@ fn a_command_past_the_deadline_returns_its_partial_output_and_the_error_text() {
   assert_eq!(stdout(&output), "BEFORE\n");
   assert!(!stdout(&output).contains("AFTER"));
   assert_eq!(stderr(&output).trim_end(), deadline_text());
-  assert!(elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(20), "elapsed {elapsed:?}");
+  assert!(
+    elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(20),
+    "elapsed {elapsed:?}"
+  );
 }
 
 #[test]
@@ -166,7 +177,10 @@ fn a_child_that_ignores_sigterm_ends_by_cgroup_kill() {
   let elapsed = started.elapsed();
   assert_eq!(output.status.code(), Some(143), "stderr: {}", stderr(&output));
   assert_eq!(stderr(&output).trim_end(), deadline_text());
-  assert!(elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(25), "elapsed {elapsed:?}");
+  assert!(
+    elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(25),
+    "elapsed {elapsed:?}"
+  );
   // The entry returns when its child dies, which `cgroup.kill` causes; the guard then removes the call cgroup.
   wait_until(|| session.call_dirs().is_empty(), Duration::from_secs(10));
   assert!(session.call_dirs().is_empty(), "the guard removes the call cgroup after cgroup.kill");
@@ -206,8 +220,14 @@ fn the_deadline_holds_after_the_starting_process_is_killed() {
     thread::sleep(Duration::from_millis(100));
   }
   let elapsed = started.elapsed();
-  assert!(session.call_dirs().is_empty(), "the guard ends and removes the call after its starter died");
-  assert!(elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(30), "elapsed {elapsed:?}");
+  assert!(
+    session.call_dirs().is_empty(),
+    "the guard ends and removes the call after its starter died"
+  );
+  assert!(
+    elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(30),
+    "elapsed {elapsed:?}"
+  );
   assert!(!marker.exists(), "the command was ended before it reached its last step");
 }
 
@@ -218,7 +238,13 @@ fn a_call_over_the_session_memory_cap_is_killed_with_rc_137() {
   // 200 MiB touched page by page, against the 80 MiB session cap.
   let command = "python3 -I -c 'x=bytearray(200<<20)\nx[::4096]=b\"\\x01\"*len(x[::4096])\nprint(\"COMMITTED\")'";
   let output = run_call(&session, command);
-  assert_eq!(output.status.code(), Some(137), "stdout: {} stderr: {}", stdout(&output), stderr(&output));
+  assert_eq!(
+    output.status.code(),
+    Some(137),
+    "stdout: {} stderr: {}",
+    stdout(&output),
+    stderr(&output)
+  );
   assert!(!stdout(&output).contains("COMMITTED"));
 }
 
@@ -233,7 +259,8 @@ fn a_call_child_processes_stay_under_the_session_pids_cap() {
   );
   let output = run_call(&session, &command);
   assert_eq!(output.status.code(), Some(143), "stderr: {}", stderr(&output));
-  let counts = fs::read_to_string(count_file).expect("the command records its fork attempts before waiting");
+  let counts =
+    fs::read_to_string(count_file).expect("the command records its fork attempts before waiting");
   let mut counts = counts.split_whitespace().map(|count| count.parse::<usize>().unwrap());
   let started = counts.next().unwrap();
   let refused = counts.next().unwrap();
@@ -255,12 +282,14 @@ fn a_job_moved_into_the_session_cgroup_survives_the_deadline() {
   let output = run_call(&session, &command);
   assert_eq!(output.status.code(), Some(143), "stderr: {}", stderr(&output));
   let pid: u32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
-  let proc_cgroup = fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("the detached job still runs");
+  let proc_cgroup =
+    fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("the detached job still runs");
   assert!(
     proc_cgroup.trim_end().ends_with(session.dir.file_name().unwrap().to_str().unwrap()),
     "the detached job stays in the session cgroup, got {proc_cgroup:?}"
   );
-  nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL).unwrap();
+  nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL)
+    .unwrap();
 }
 
 #[test]
@@ -291,7 +320,8 @@ fn hook_rewrite(command: &str) -> String {
   hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
   let output = hook.wait_with_output().unwrap();
   assert!(output.status.success(), "stderr: {}", stderr(&output));
-  let answer: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the hook answers JSON");
+  let answer: serde_json::Value =
+    serde_json::from_slice(&output.stdout).expect("the hook answers JSON");
   answer["hookSpecificOutput"]["updatedInput"]["command"]
     .as_str()
     .expect("the answer rewrites the command into a string")
@@ -315,7 +345,13 @@ fn a_hook_rewritten_bash_call_runs_when_the_launch_names_no_session_cgroup() {
     .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
     .output()
     .unwrap();
-  assert_eq!(output.status.code(), Some(0), "stdout: {} stderr: {}", stdout(&output), stderr(&output));
+  assert_eq!(
+    output.status.code(),
+    Some(0),
+    "stdout: {} stderr: {}",
+    stdout(&output),
+    stderr(&output)
+  );
   assert_eq!(stdout(&output), "RAN\n");
 }
 
@@ -342,7 +378,10 @@ fn a_call_without_the_session_cgroup_variable_ends_at_its_deadline() {
   assert_eq!(output.status.code(), Some(143), "stderr: {}", stderr(&output));
   assert_eq!(stdout(&output), "BEFORE\n");
   assert_eq!(stderr(&output).trim_end(), deadline_text());
-  assert!(elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(25), "elapsed {elapsed:?}");
+  assert!(
+    elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(25),
+    "elapsed {elapsed:?}"
+  );
 }
 
 #[test]
@@ -367,9 +406,16 @@ fn a_call_whose_guard_cannot_start_never_runs() {
     .output()
     .unwrap();
   assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
-  assert!(stderr(&output).contains("did not start, so the command did not run"), "stderr: {}", stderr(&output));
+  assert!(
+    stderr(&output).contains("did not start, so the command did not run"),
+    "stderr: {}",
+    stderr(&output)
+  );
   assert!(!marker.exists());
-  assert!(session.call_dirs().is_empty(), "the call cgroup is removed when its guard does not start");
+  assert!(
+    session.call_dirs().is_empty(),
+    "the call cgroup is removed when its guard does not start"
+  );
 }
 
 #[test]
@@ -407,8 +453,12 @@ fn a_guard_start_failure_is_reported_to_the_server() {
     .output()
     .unwrap();
   assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
-  let request = received.recv_timeout(Duration::from_secs(30)).expect("the server receives the report");
-  assert!(request.starts_with("POST /api/internal/foreground-guard-start-failure "), "request: {request}");
+  let request =
+    received.recv_timeout(Duration::from_secs(30)).expect("the server receives the report");
+  assert!(
+    request.starts_with("POST /api/internal/foreground-guard-start-failure "),
+    "request: {request}"
+  );
   assert!(request.contains("did not start, so the command did not run"), "request: {request}");
 }
 

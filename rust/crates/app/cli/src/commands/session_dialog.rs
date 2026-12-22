@@ -19,15 +19,21 @@ use serde_json::Value;
 const DIALOG_PAGE_LIMIT: i64 = 200;
 
 /// The body style of a message's content: raw UTF-8, `, ` between items, `: ` after keys, no indent.
-const JSON_ENSURE_ASCII_FALSE: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ", ", key_separator: ": ", indent: None };
+const JSON_ENSURE_ASCII_FALSE: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// Prints the dialog of `session_id`: the last `turns` complete turns plus the turn in progress when `turns` is set,
 /// the real user messages and platform summons when `from_user`, and every message otherwise.
 pub(super) fn print(session_id: &str, turns: Option<i64>, from_user: bool) -> Result<(), CliExit> {
   // The bootstrap payload is the newest page the chat UI opens with; its oldest_message_ordinal is
   // the cursor backward paging starts from, in the events endpoint's own cursor space.
-  let boot = client::get(&route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[session_id]), None)?;
+  let boot =
+    client::get(&route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[session_id]), None)?;
   if from_user && turns.is_none() {
     return print_user_messages(session_id, &boot);
   }
@@ -47,14 +53,18 @@ fn print_user_messages(session_id: &str, boot: &Value) -> Result<(), CliExit> {
       Some(vec![
         ("before".to_string(), cursor.to_string()),
         (LIMIT.to_string(), DIALOG_PAGE_LIMIT.to_string()),
-        (session_routes::EVENTS_FROM_QUERY.to_string(), session_routes::EVENTS_FROM_USER.to_string()),
+        (
+          session_routes::EVENTS_FROM_QUERY.to_string(),
+          session_routes::EVENTS_FROM_USER.to_string(),
+        ),
       ]),
     )?;
     answers.push(dialog_messages(field(&page, "messages")?));
     cursor = cursor_field(&page, session_routes::NEXT_BEFORE_FIELD)?;
     has_more = text_repr::is_truthy(field(&page, session_routes::HAS_MORE_FIELD)?);
   }
-  let blocks: Vec<String> = answers.iter().rev().flatten().filter_map(format_message_block).collect();
+  let blocks: Vec<String> =
+    answers.iter().rev().flatten().filter_map(format_message_block).collect();
   if blocks.is_empty() {
     return Ok(());
   }
@@ -64,11 +74,22 @@ fn print_user_messages(session_id: &str, boot: &Value) -> Result<(), CliExit> {
 
 /// The messages of a page that the dialog shows.
 fn dialog_messages(messages: &Value) -> Vec<Value> {
-  messages.as_array().into_iter().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect()
+  messages
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter(|message| is_user_or_summon_message(message))
+    .cloned()
+    .collect()
 }
 
 /// Walks the pages back from the bootstrap cursor, one request per page, and prints the dialog from the oldest page.
-fn print_pages(session_id: &str, boot: &Value, turns: Option<i64>, from_user: bool) -> Result<(), CliExit> {
+fn print_pages(
+  session_id: &str,
+  boot: &Value,
+  turns: Option<i64>,
+  from_user: bool,
+) -> Result<(), CliExit> {
   let mut page_starts = vec![cursor_field(boot, session_routes::OLDEST_MESSAGE_ORDINAL_FIELD)?];
   let mut pages: Vec<Vec<Value>> = vec![messages_of(field(boot, "messages")?)];
   let mut cursor = page_starts[0];
@@ -81,7 +102,10 @@ fn print_pages(session_id: &str, boot: &Value, turns: Option<i64>, from_user: bo
   while has_more && turn_budget.is_none_or(|budget| (separators as i64) < budget) {
     let page = client::get(
       &route::fill(session_routes::SESSION_EVENTS_PATH, &[session_id]),
-      Some(vec![("before".to_string(), cursor.to_string()), (LIMIT.to_string(), DIALOG_PAGE_LIMIT.to_string())]),
+      Some(vec![
+        ("before".to_string(), cursor.to_string()),
+        (LIMIT.to_string(), DIALOG_PAGE_LIMIT.to_string()),
+      ]),
     )?;
     let messages = messages_of(field(&page, "messages")?);
     separators += count_separators(&messages);
@@ -98,7 +122,9 @@ fn print_pages(session_id: &str, boot: &Value, turns: Option<i64>, from_user: bo
     let separator_positions: Vec<usize> = ascending
       .iter()
       .enumerate()
-      .filter(|(_, message)| message.get("role").and_then(Value::as_str) == Some(event_types::SEPARATOR_ROLE))
+      .filter(|(_, message)| {
+        message.get("role").and_then(Value::as_str) == Some(event_types::SEPARATOR_ROLE)
+      })
       .map(|(index, _)| index)
       .collect();
     // Fewer than N+1 separators means the whole fetched history is N turns or less: print all of
@@ -125,7 +151,11 @@ fn print_pages(session_id: &str, boot: &Value, turns: Option<i64>, from_user: bo
       let Some(block) = format_message_block(message) else { continue };
       // The header's anchor is re-taken while the first block's event index is None.
       if first.as_ref().is_none_or(|(_, _, event_index)| event_index.is_null()) {
-        first = Some((*page_start, position, message.get(event_types::EVENT_INDEX).cloned().unwrap_or(Value::Null)));
+        first = Some((
+          *page_start,
+          position,
+          message.get(event_types::EVENT_INDEX).cloned().unwrap_or(Value::Null),
+        ));
       }
       blocks.push(block);
       printed += 1;
@@ -162,7 +192,8 @@ fn cursor_field(page: &Value, name: &str) -> Result<i64, CliExit> {
 /// `_earlier_unit`: the bootstrap session's `archive_offset` says which cursor space the pages
 /// use; without it the unit is a guess, so the command stops instead of printing one.
 fn earlier_unit(boot: &Value) -> Result<&'static str, CliExit> {
-  let offset = boot.get("session").and_then(|session| session.get(ARCHIVE_OFFSET)).and_then(Value::as_i64);
+  let offset =
+    boot.get("session").and_then(|session| session.get(ARCHIVE_OFFSET)).and_then(Value::as_i64);
   match offset {
     Some(offset) => Ok(if offset > 0 { "events" } else { "messages" }),
     None => Err(CliExit::error(
@@ -172,7 +203,12 @@ fn earlier_unit(boot: &Value) -> Result<&'static str, CliExit> {
 }
 
 fn count_separators(page: &[Value]) -> usize {
-  page.iter().filter(|message| message.get("role").and_then(Value::as_str) == Some(event_types::SEPARATOR_ROLE)).count()
+  page
+    .iter()
+    .filter(|message| {
+      message.get("role").and_then(Value::as_str) == Some(event_types::SEPARATOR_ROLE)
+    })
+    .count()
 }
 
 /// One block per chat message with a body or at least one tool call; `None` when the message has
@@ -193,12 +229,16 @@ pub(super) fn format_message_block(message: &Value) -> Option<String> {
     .filter(|timestamp| text_repr::is_truthy(timestamp))
     .map(text_repr::value_str)
     .unwrap_or_default();
-  let event_index = text_repr::value_str(message.get(event_types::EVENT_INDEX).unwrap_or(&Value::Null));
+  let event_index =
+    text_repr::value_str(message.get(event_types::EVENT_INDEX).unwrap_or(&Value::Null));
   // A chat platform message carries its sender's stored role on its platform block; the header prints it.
   let sender = event_types::THREAD_PLATFORM_KEYS
     .iter()
     .find_map(|platform| {
-      message.get(*platform)?.get(charliebot_chat_threads::listener::sender_role::SENDER_ROLE)?.as_str()
+      message
+        .get(*platform)?
+        .get(charliebot_chat_threads::listener::sender_role::SENDER_ROLE)?
+        .as_str()
     })
     .map(|role| format!(" · sender {role}"))
     .unwrap_or_default();

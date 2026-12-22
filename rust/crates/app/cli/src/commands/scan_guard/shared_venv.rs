@@ -25,7 +25,9 @@ const UV_PROJECT_OPTIONS: &[&str] = &["--directory", "--project"];
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
   match check(command, cwd, &checkouts::process_env, checkouts::roots) {
     Ok(reason) => reason,
-    Err(error) => Some(format!("shared_venv guard could not check this command, so it refuses it: {error}")),
+    Err(error) => {
+      Some(format!("shared_venv guard could not check this command, so it refuses it: {error}"))
+    }
   }
 }
 
@@ -111,7 +113,9 @@ fn project_dir(options: &[String], dir: &str) -> Option<String> {
     if UV_PROJECT_OPTIONS.contains(&option.as_str()) {
       named = Some(options.get(index)?.as_str());
       index += 1;
-    } else if let Some(value) = UV_PROJECT_OPTIONS.iter().find_map(|name| option.strip_prefix(&format!("{name}="))) {
+    } else if let Some(value) =
+      UV_PROJECT_OPTIONS.iter().find_map(|name| option.strip_prefix(&format!("{name}=")))
+    {
       named = Some(value);
     }
   }
@@ -140,12 +144,18 @@ fn created_venv_paths(argv: &[String], dir: &str) -> Vec<String> {
     return Vec::new();
   };
   let named = match tool {
-    "uv" if args.first().is_some_and(|word| word == "venv") => operands(&args[1..], VENV_ARG_OPTIONS),
+    "uv" if args.first().is_some_and(|word| word == "venv") => {
+      operands(&args[1..], VENV_ARG_OPTIONS)
+    }
     "pyvenv" | "virtualenv" | "venv" => operands(args, VENV_ARG_OPTIONS),
     _ => return Vec::new(),
   };
   if named.is_empty() {
-    return if tool == "uv" { absolute(VENV_DIR_NAME, dir).into_iter().collect() } else { Vec::new() };
+    return if tool == "uv" {
+      absolute(VENV_DIR_NAME, dir).into_iter().collect()
+    } else {
+      Vec::new()
+    };
   }
   named.into_iter().filter_map(|operand| absolute(operand, dir)).collect()
 }

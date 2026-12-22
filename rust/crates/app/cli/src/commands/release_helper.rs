@@ -67,7 +67,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     print_usage();
     exit(0);
   }
-  let rest: Vec<String> = args[1..].iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
+  let rest: Vec<String> =
+    args[1..].iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
   match dispatch(&name, &rest) {
     Ok(code) => exit(code),
     Err(message) => {
@@ -141,8 +142,11 @@ fn read_text_lossy(path: &str) -> Result<String, String> {
 
 /// Whether one page of a runs response holds a queued or running run, then that page's next cursor.
 fn run_page_fields(value: &Value) -> Result<(bool, String), String> {
-  let items = value.get("items").and_then(Value::as_array).ok_or("run response has no items list")?;
-  let active = items.iter().any(|item| RunDisplayState::parse(&run_state(item)).is_some_and(RunDisplayState::is_live));
+  let items =
+    value.get("items").and_then(Value::as_array).ok_or("run response has no items list")?;
+  let active = items
+    .iter()
+    .any(|item| RunDisplayState::parse(&run_state(item)).is_some_and(RunDisplayState::is_live));
   Ok((active, or_default(value.get(paging::NEXT_CURSOR))))
 }
 
@@ -187,7 +191,8 @@ fn timeout_error_line(text: &str) -> Option<String> {
 /// The chat event logs a delegation's error can be in: the manager's, then each session's, in name order.
 fn chat_event_paths(sessions: &Path, manager_id: &str) -> Result<Vec<PathBuf>, String> {
   let mut paths = vec![layout::chat_events_path(&sessions.join(manager_id))];
-  let mut own = if sessions.is_dir() { directory_entries(&sessions.to_string_lossy())? } else { Vec::new() };
+  let mut own =
+    if sessions.is_dir() { directory_entries(&sessions.to_string_lossy())? } else { Vec::new() };
   own.sort();
   paths.extend(own.iter().map(|directory| layout::chat_events_path(directory)));
   Ok(paths)
@@ -195,8 +200,8 @@ fn chat_event_paths(sessions: &Path, manager_id: &str) -> Result<Vec<PathBuf>, S
 
 /// The first git timeout that a chat event log names, read lossily.
 fn chat_timeout_text(path: &Path) -> Result<Option<String>, String> {
-  let lines =
-    chat_events::read_lines(path, LineRule::LossyLines).map_err(|error| format!("{}: {error}", path.display()))?;
+  let lines = chat_events::read_lines(path, LineRule::LossyLines)
+    .map_err(|error| format!("{}: {error}", path.display()))?;
   for line in lines {
     let line = line.map_err(|error| format!("{}: {error}", path.display()))?;
     if !line.text.contains("timed out after") {
@@ -246,7 +251,8 @@ fn delegation_error_text(sessions: &Path, manager_id: &str) -> Result<Option<Str
     if !seen.insert(path.clone()) || !path.is_file() {
       continue;
     }
-    let lines = run_records::read_event_lines_lossy(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let lines = run_records::read_event_lines_lossy(&path)
+      .map_err(|error| format!("{}: {error}", path.display()))?;
     for line in &lines {
       if !line.contains("timed out after") {
         continue;
@@ -348,8 +354,8 @@ fn yaml_document_json(path: &str) -> Result<Value, String> {
 /// The cpu and io session-weight switches of a live config, as the server reads them: an absent switch takes its
 /// default. The trial copies both into its config.
 fn session_weight_lines(config_path: &str) -> Result<[String; 2], String> {
-  let (cpu, io) =
-    config::session_weight_switches(&yaml_document_json(config_path)?).map_err(|error| error.to_string())?;
+  let (cpu, io) = config::session_weight_switches(&yaml_document_json(config_path)?)
+    .map_err(|error| error.to_string())?;
   Ok([cpu.to_string(), io.to_string()])
 }
 
@@ -384,8 +390,9 @@ fn stand_in_records(cron_defaults: &str, config_example: &str) -> Result<Vec<Val
   if ids.is_empty() {
     return Err(format!("the {STAND_IN_TASK} task in {cron_defaults} names no step backend"));
   }
-  let options: &[Value] =
-    example[config::BACKENDS_KEY][config::BACKENDS_OPTIONS_KEY].as_array().map_or(&[], Vec::as_slice);
+  let options: &[Value] = example[config::BACKENDS_KEY][config::BACKENDS_OPTIONS_KEY]
+    .as_array()
+    .map_or(&[], Vec::as_slice);
   ids
     .iter()
     .map(|id| {
@@ -428,10 +435,12 @@ fn endpoint_option(args: &[String]) -> Result<i32, String> {
   })?;
   let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(Path::new(home)).map_err(|error| error.to_string())?;
-  let (target, members) = call_resolve::call_target_members(&cfg, class).map_err(|error| error.to_string())?;
+  let (target, members) =
+    call_resolve::call_target_members(&cfg, class).map_err(|error| error.to_string())?;
   let subject = format!("backends.calls.{} target '{target}'", class.key());
   let answer = first_endpoint_member(&subject, &members, |member| {
-    client::post(RESOLVE_PATH, json!({ "backend": member }), None, &[]).map_err(|exit| cli_exit_message(&exit))
+    client::post(RESOLVE_PATH, json!({ "backend": member }), None, &[])
+      .map_err(|exit| cli_exit_message(&exit))
   })?;
   println!("{}", text_repr::json_dumps(&answer, &text_repr::DEFAULT_JSON));
   Ok(0)
@@ -453,12 +462,16 @@ fn first_endpoint_member(
         continue;
       }
     };
-    let api_base = answer.get("option").and_then(|option| option.get(config::API_BASE_KEY)).and_then(Value::as_str);
+    let api_base = answer
+      .get("option")
+      .and_then(|option| option.get(config::API_BASE_KEY))
+      .and_then(Value::as_str);
     if api_base.is_some_and(|api_base| !api_base.is_empty()) {
       return Ok(answer);
     }
   }
-  let failure = format!("{subject} has no member with an api_base; members: {}", members.join(", "));
+  let failure =
+    format!("{subject} has no member with an api_base; members: {}", members.join(", "));
   if resolve_errors.is_empty() {
     Err(failure)
   } else {
@@ -480,7 +493,9 @@ fn cli_exit_message(exit: &CliExit) -> String {
 
 /// `credentials.yaml`'s `section.api_key`, or `None` when the file has no such key.
 fn credential_api_key(credentials_path: &str, section: &str) -> Result<Option<String>, String> {
-  let home = Path::new(credentials_path).parent().ok_or_else(|| format!("{credentials_path} has no directory"))?;
+  let home = Path::new(credentials_path)
+    .parent()
+    .ok_or_else(|| format!("{credentials_path} has no directory"))?;
   let credentials = load_home_credentials(home).map_err(|error| error.to_string())?;
   Ok(credentials.get(section, credentials::API_KEY_FIELD).map(CredentialValue::value_str))
 }
@@ -557,7 +572,8 @@ fn self_test(args: &[String]) -> Result<i32, String> {
   fs::create_dir_all(layout::data_dir(&session)).map_err(|error| error.to_string())?;
   let line = json!({"id": "report-1", "type": event_types::CHILD_REPORT, "outcome": "failed",
     "summary": "run run-a failed: git worktree add timed out after 0.3s for charliebot/task-x\nsee the worker log"});
-  chat_events::append_event(&layout::chat_events_path(&session), &line).map_err(|error| error.to_string())?;
+  chat_events::append_event(&layout::chat_events_path(&session), &line)
+    .map_err(|error| error.to_string())?;
   let reported = delegation_error_text(sessions, "manager")?;
   let wanted = "run run-a failed: git worktree add timed out after 0.3s for charliebot/task-x";
   if reported.as_deref() != Some(wanted) {
@@ -650,7 +666,10 @@ mod tests {
     })
     .unwrap_err();
 
-    assert_eq!(error, "backends.calls.probe target 'fast' has no member with an api_base; members: a, b");
+    assert_eq!(
+      error,
+      "backends.calls.probe target 'fast' has no member with an api_base; members: a, b"
+    );
   }
 
   #[test]
@@ -664,7 +683,10 @@ mod tests {
       }),
       1,
     );
-    assert_eq!(cli_exit_message(&exit), "run token does not reference an active run: this process outlived its run");
+    assert_eq!(
+      cli_exit_message(&exit),
+      "run token does not reference an active run: this process outlived its run"
+    );
   }
 
   #[test]
@@ -682,12 +704,21 @@ mod tests {
       sweep_removed_names(&text).unwrap(),
       Some(vec!["charliebot-sess-aaaaaaaa".to_string(), "charliebot-sess-bbbbbbbb".to_string()])
     );
-    let encoded = r#"{"event": "session_cgroup_sweep_removed", "names": "[\"charliebot-sess-cccccccc\"]"}"#;
-    assert_eq!(sweep_removed_names(encoded).unwrap(), Some(vec!["charliebot-sess-cccccccc".to_string()]));
-    let listed = r#"{"event": "session_cgroup_sweep_removed", "names": ["charliebot-sess-dddddddd"]}"#;
-    assert_eq!(sweep_removed_names(listed).unwrap(), Some(vec!["charliebot-sess-dddddddd".to_string()]));
+    let encoded =
+      r#"{"event": "session_cgroup_sweep_removed", "names": "[\"charliebot-sess-cccccccc\"]"}"#;
     assert_eq!(
-      sweep_removed_names(&logline::render(STAMP, "info", CGROUP_LOCATION, "server_ready", &[])).unwrap(),
+      sweep_removed_names(encoded).unwrap(),
+      Some(vec!["charliebot-sess-cccccccc".to_string()])
+    );
+    let listed =
+      r#"{"event": "session_cgroup_sweep_removed", "names": ["charliebot-sess-dddddddd"]}"#;
+    assert_eq!(
+      sweep_removed_names(listed).unwrap(),
+      Some(vec!["charliebot-sess-dddddddd".to_string()])
+    );
+    assert_eq!(
+      sweep_removed_names(&logline::render(STAMP, "info", CGROUP_LOCATION, "server_ready", &[]))
+        .unwrap(),
       None
     );
   }
@@ -752,7 +783,10 @@ mod tests {
     let config = directory.path().join("config.yaml");
     fs::write(&config, "server:\n  enable_session_io_weight: false\n").unwrap();
 
-    assert_eq!(session_weight_lines(&config.to_string_lossy()).unwrap(), ["true".to_string(), "false".to_string()]);
+    assert_eq!(
+      session_weight_lines(&config.to_string_lossy()).unwrap(),
+      ["true".to_string(), "false".to_string()]
+    );
   }
 
   #[test]
@@ -770,7 +804,10 @@ mod tests {
     let credentials = directory.path().join("credentials.yaml");
     fs::write(&credentials, "upstream:\n  api_key: k-1\n").unwrap();
 
-    assert_eq!(credential_api_key(&credentials.to_string_lossy(), "upstream").unwrap(), Some("k-1".to_string()));
+    assert_eq!(
+      credential_api_key(&credentials.to_string_lossy(), "upstream").unwrap(),
+      Some("k-1".to_string())
+    );
     assert_eq!(credential_api_key(&credentials.to_string_lossy(), "missing").unwrap(), None);
   }
 

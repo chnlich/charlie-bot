@@ -4,7 +4,9 @@ use charliebot_core::ssh::SSH_PROGRAM;
 
 use crate::commands::scan_guard::command::{nested_text, ssh_call, unwrap};
 use crate::commands::shell_commands::{Invocation, invocations};
-use crate::commands::shell_lexer::{Bodies, SHELLS, SUBSTITUTION, WRAPPERS, base_name, command_start, commands};
+use crate::commands::shell_lexer::{
+  Bodies, SHELLS, SUBSTITUTION, WRAPPERS, base_name, command_start, commands,
+};
 
 /// The remote command of one `ssh` call.
 pub(super) struct Remote {
@@ -28,7 +30,8 @@ pub(super) fn remote_commands(text: &str) -> Vec<Remote> {
     let mut argv = invocation.argv.as_slice();
     // `unwrap` does not read every wrapper form that the shared reader does, such as `watch`, so behind a wrapper the
     // call starts at the first word that runs a text, as the shared reader finds it.
-    let wrapped = command_start(&command.words).is_some_and(|at| WRAPPERS.contains(&base_name(&command.words[at])));
+    let wrapped = command_start(&command.words)
+      .is_some_and(|at| WRAPPERS.contains(&base_name(&command.words[at])));
     if wrapped && !argv.first().is_some_and(|name| runs_text(name)) {
       let Some(at) = command.words.iter().position(|word| runs_text(word)) else { continue };
       argv = &command.words[at..];

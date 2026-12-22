@@ -38,7 +38,8 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = BackupCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    BackupCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   let BackupVerb::Restore { snapshot, target } = cli.verb;
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let cfg = &host.cfg;
@@ -46,7 +47,9 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     .section::<BackupConfig>(NAME)
     .settings(&cfg.charliebot_home)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  settings.restore(&cfg.charliebot_home, &snapshot, &target).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  settings
+    .restore(&cfg.charliebot_home, &snapshot, &target)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
   println!("Restored snapshot {snapshot} into {}", target.display());
   Ok(())
 }

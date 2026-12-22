@@ -23,8 +23,8 @@ use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_tasks::caller_identity::{self, CallerIdentity};
 use charliebot_tasks::push_guard;
 use charliebot_tasks::push_guard_env::{
-  CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, FORWARD_HOOKS, HOOKS_DIR, HOOKS_PATH_KEY, LAND_QUEUE_PUSH_ENV,
-  LAND_QUEUE_PUSH_SET,
+  CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, FORWARD_HOOKS, HOOKS_DIR, HOOKS_PATH_KEY,
+  LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET,
 };
 
 /// Run one hook invocation and exit with the code Git reads.
@@ -53,12 +53,18 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
     }
   };
   let mut input = Vec::new();
-  std::io::stdin().read_to_end(&mut input).map_err(|error| anyhow::anyhow!("reading the pre-push input: {error}"))?;
+  std::io::stdin()
+    .read_to_end(&mut input)
+    .map_err(|error| anyhow::anyhow!("reading the pre-push input: {error}"))?;
   let home = charliebot_home()?;
   let caller = verified_caller(&home)?;
-  let repo = std::env::current_dir().map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
-  let landing_queue = std::env::var(LAND_QUEUE_PUSH_ENV).is_ok_and(|value| value == LAND_QUEUE_PUSH_SET);
-  if let Some(refusal) = push_guard::refusal(&caller, &remote_name, &remote_url, &input, &repo, landing_queue)? {
+  let repo = std::env::current_dir()
+    .map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
+  let landing_queue =
+    std::env::var(LAND_QUEUE_PUSH_ENV).is_ok_and(|value| value == LAND_QUEUE_PUSH_SET);
+  if let Some(refusal) =
+    push_guard::refusal(&caller, &remote_name, &remote_url, &input, &repo, landing_queue)?
+  {
     eprintln!("{refusal}");
     return Ok(1);
   }
@@ -89,16 +95,17 @@ fn forward_entry(args: &[OsString]) -> anyhow::Result<i32> {
 
 /// The run that Git's hook serves, verified from `CHARLIEBOT_RUN_TOKEN`. A hook without a token cannot name its run.
 fn verified_caller(home: &Path) -> anyhow::Result<CallerIdentity> {
-  let token = std::env::var(RUN_TOKEN_ENV)
-    .map_err(|_| anyhow::anyhow!("{RUN_TOKEN_ENV} is not set, so push-guard cannot identify its run"))?;
+  let token = std::env::var(RUN_TOKEN_ENV).map_err(|_| {
+    anyhow::anyhow!("{RUN_TOKEN_ENV} is not set, so push-guard cannot identify its run")
+  })?;
   caller_identity::verify(home, &token)
 }
 
 /// The profile home `push-guard` needs to locate its wrapper hooks and its run record.
 fn charliebot_home() -> anyhow::Result<PathBuf> {
-  explicit_charliebot_home()
-    .map_err(|error| anyhow::anyhow!("{error}"))?
-    .ok_or_else(|| anyhow::anyhow!("{CHARLIEBOT_HOME_ENV} is not set, so push-guard cannot find its run data"))
+  explicit_charliebot_home().map_err(|error| anyhow::anyhow!("{error}"))?.ok_or_else(|| {
+    anyhow::anyhow!("{CHARLIEBOT_HOME_ENV} is not set, so push-guard cannot find its run data")
+  })
 }
 
 /// Run the repository's own `pre-push` hook, or pass when it has none, and return the hook's exit code.
@@ -106,13 +113,17 @@ fn forward(home: &Path, remote_name: &str, remote_url: &str, input: &[u8]) -> an
   let Some(hook) = forward_target(home, PRE_PUSH_HOOK)? else {
     return Ok(0);
   };
-  let mut stdin = tempfile::tempfile().map_err(|error| anyhow::anyhow!("opening the hook input buffer: {error}"))?;
+  let mut stdin = tempfile::tempfile()
+    .map_err(|error| anyhow::anyhow!("opening the hook input buffer: {error}"))?;
   stdin.write_all(input).map_err(|error| anyhow::anyhow!("buffering the hook input: {error}"))?;
-  stdin.seek(SeekFrom::Start(0)).map_err(|error| anyhow::anyhow!("rewinding the hook input: {error}"))?;
+  stdin
+    .seek(SeekFrom::Start(0))
+    .map_err(|error| anyhow::anyhow!("rewinding the hook input: {error}"))?;
   let mut command = Command::new(&hook);
   command.arg(remote_name).arg(remote_url).stdin(Stdio::from(stdin));
   strip_wrapper_entry(&mut command, home)?;
-  let status = command.status().map_err(|error| anyhow::anyhow!("running {}: {error}", hook.display()))?;
+  let status =
+    command.status().map_err(|error| anyhow::anyhow!("running {}: {error}", hook.display()))?;
   Ok(status.code().unwrap_or(1))
 }
 
@@ -125,7 +136,8 @@ fn forward_hook(home: &Path, hook_name: &str, args: &[OsString]) -> anyhow::Resu
   let mut command = Command::new(&hook);
   command.args(args);
   strip_wrapper_entry(&mut command, home)?;
-  let status = command.status().map_err(|error| anyhow::anyhow!("running {}: {error}", hook.display()))?;
+  let status =
+    command.status().map_err(|error| anyhow::anyhow!("running {}: {error}", hook.display()))?;
   Ok(status.code().unwrap_or(1))
 }
 
@@ -156,8 +168,9 @@ fn original_hook(hook_name: &str) -> anyhow::Result<Option<PathBuf>> {
 
 /// Whether `hook` resolves to the wrapper itself, which would run the guard in a loop.
 fn is_wrapper(hook: &Path, wrapper: &Path) -> anyhow::Result<bool> {
-  let hook = std::fs::canonicalize(hook)
-    .map_err(|error| anyhow::anyhow!("resolving the repository hook {}: {error}", hook.display()))?;
+  let hook = std::fs::canonicalize(hook).map_err(|error| {
+    anyhow::anyhow!("resolving the repository hook {}: {error}", hook.display())
+  })?;
   let wrapper = match std::fs::canonicalize(wrapper) {
     Ok(path) => path,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
@@ -177,9 +190,10 @@ fn local_config(key: &str) -> anyhow::Result<Option<String>> {
   match output.status.code() {
     Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim_end().to_string())),
     Some(1) => Ok(None),
-    _ => {
-      Err(anyhow::anyhow!("git config --local --get {key} failed: {}", String::from_utf8_lossy(&output.stderr).trim()))
-    }
+    _ => Err(anyhow::anyhow!(
+      "git config --local --get {key} failed: {}",
+      String::from_utf8_lossy(&output.stderr).trim()
+    )),
   }
 }
 
@@ -211,7 +225,8 @@ fn git_common_dir() -> anyhow::Result<PathBuf> {
   if path.is_absolute() {
     return Ok(path);
   }
-  let directory = std::env::current_dir().map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
+  let directory = std::env::current_dir()
+    .map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
   Ok(directory.join(path))
 }
 
@@ -221,12 +236,14 @@ fn strip_wrapper_entry(command: &mut Command, home: &Path) -> anyhow::Result<()>
   let Ok(raw_count) = std::env::var(CONFIG_COUNT) else {
     return Ok(());
   };
-  let count =
-    raw_count.parse::<usize>().map_err(|_| anyhow::anyhow!("{CONFIG_COUNT} is not a count: {raw_count:?}"))?;
+  let count = raw_count
+    .parse::<usize>()
+    .map_err(|_| anyhow::anyhow!("{CONFIG_COUNT} is not a count: {raw_count:?}"))?;
   let wrapper = home.join(HOOKS_DIR).to_string_lossy().into_owned();
   let Some(index) = (0..count).find(|index| {
     std::env::var(format!("{CONFIG_KEY_PREFIX}{index}")).ok().as_deref() == Some(HOOKS_PATH_KEY)
-      && std::env::var(format!("{CONFIG_VALUE_PREFIX}{index}")).ok().as_deref() == Some(wrapper.as_str())
+      && std::env::var(format!("{CONFIG_VALUE_PREFIX}{index}")).ok().as_deref()
+        == Some(wrapper.as_str())
   }) else {
     return Ok(());
   };

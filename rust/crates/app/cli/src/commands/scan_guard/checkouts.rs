@@ -24,17 +24,23 @@ pub(super) struct Roots {
 impl Roots {
   /// Whether `path` lies in a shared checkout: strictly under a workspace dir, and outside the task worktree dir.
   pub(super) fn is_shared(&self, path: &Path) -> bool {
-    self.workspaces.iter().any(|workspace| strictly_under(path, workspace)) && !within(path, &self.worktree)
+    self.workspaces.iter().any(|workspace| strictly_under(path, workspace))
+      && !within(path, &self.worktree)
   }
 }
 
 /// The `paths` roots of the profile home's `config.yaml`, read on their own.
 pub(super) fn roots() -> Result<Roots, String> {
   let home = charliebot_home_dir().map_err(|error| error.to_string())?;
-  let value = load_section(&home, &ConfigSection::of::<PathsConfig>(&[])).map_err(|error| error.to_string())?;
+  let value = load_section(&home, &ConfigSection::of::<PathsConfig>(&[]))
+    .map_err(|error| error.to_string())?;
   let config = value.downcast_ref::<PathsConfig>().expect("the paths section parses as its model");
   Ok(Roots {
-    workspaces: config.workspace_dirs.iter().map(|dir| tmp_env::normalize(&paths::expanduser(dir))).collect(),
+    workspaces: config
+      .workspace_dirs
+      .iter()
+      .map(|dir| tmp_env::normalize(&paths::expanduser(dir)))
+      .collect(),
     worktree: tmp_env::normalize(&paths::expanduser(&config.worktree_dir)),
   })
 }
@@ -55,7 +61,11 @@ pub(super) fn absolute(word: &str, dir: &str) -> Option<String> {
   if word.is_empty() || word.contains(['$', SUBSTITUTION]) {
     return None;
   }
-  let joined = if word.starts_with('/') || word.starts_with('~') { word.to_string() } else { format!("{dir}/{word}") };
+  let joined = if word.starts_with('/') || word.starts_with('~') {
+    word.to_string()
+  } else {
+    format!("{dir}/{word}")
+  };
   let expanded = paths::expanduser(&joined);
   expanded.starts_with('/').then(|| tmp_env::normalize(&expanded))
 }
@@ -88,7 +98,9 @@ fn fold(path: &Path) -> PathBuf {
 /// The text of a value that a command splices into a word. A value that is not UTF-8 cannot be spliced, so the command
 /// cannot be read, and the error names the variable.
 pub(super) fn utf8(name: &str, value: OsString) -> Result<String, String> {
-  value.into_string().map_err(|raw| format!("${name} is not UTF-8 ({raw:?}), so the command cannot be read"))
+  value
+    .into_string()
+    .map_err(|raw| format!("${name} is not UTF-8 ({raw:?}), so the command cannot be read"))
 }
 
 /// One simple command after its wrappers: the environment it runs with, its words, the directory it runs in, and each
@@ -111,7 +123,11 @@ pub(super) fn process_env(name: &str) -> Option<OsString> {
 /// have their `$NAME` and `${NAME}` references replaced by the value the shell gives them: an assignment earlier in
 /// `text`, then `process_env`. A reference with no value stays as written, so the path it forms is not known. A value
 /// that is not UTF-8 is an error, since it cannot be spliced into a word.
-pub(super) fn runs(text: &str, dir: &str, process_env: &dyn Fn(&str) -> Option<OsString>) -> Result<Vec<Run>, String> {
+pub(super) fn runs(
+  text: &str,
+  dir: &str,
+  process_env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Vec<Run>, String> {
   let mut found = Vec::new();
   // The variables the text assigns before each command: a bare `NAME=value` and an `export` both set them.
   let mut assigned: Vec<(String, String)> = Vec::new();
@@ -120,7 +136,8 @@ pub(super) fn runs(text: &str, dir: &str, process_env: &dyn Fn(&str) -> Option<O
   words::each_command_in_dir::<()>(text, dir, |command, dir| {
     let invocation = words::unwrap(&command.words)?;
     let here = dir.clone();
-    let value = |name: &str| lookup(&assigned, name).map(OsString::from).or_else(|| process_env(name));
+    let value =
+      |name: &str| lookup(&assigned, name).map(OsString::from).or_else(|| process_env(name));
     let argv = expand_all(&invocation.argv, &value)?;
     let chdir = expand_all(&invocation.chdir, &value)?;
     let prefix = invocation
@@ -128,8 +145,13 @@ pub(super) fn runs(text: &str, dir: &str, process_env: &dyn Fn(&str) -> Option<O
       .iter()
       .map(|(name, word)| Ok((name.clone(), expand(word, &value)?)))
       .collect::<Result<Vec<(String, String)>, String>>()?;
-    let stages = invocation.stages.iter().map(|stage| expand_all(stage, &value)).collect::<Result<Vec<_>, _>>()?;
-    let command_dir = chdir.iter().fold(here.clone(), |dir, target| tmp_env::cd_target(Some(target), &dir));
+    let stages = invocation
+      .stages
+      .iter()
+      .map(|stage| expand_all(stage, &value))
+      .collect::<Result<Vec<_>, _>>()?;
+    let command_dir =
+      chdir.iter().fold(here.clone(), |dir, target| tmp_env::cd_target(Some(target), &dir));
     let exports = words::export_assignments(&argv);
     assigned.extend(exports.iter().cloned());
     exported.extend(exports);

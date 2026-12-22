@@ -24,11 +24,15 @@ type CdSpan = (usize, usize, Option<String>);
 /// `<` or `>` keeps its quotes, so the redirection pass reads the character as text. A double-quoted string keeps its
 /// text with its separators neutralized, unless it spans lines or holds a command substitution or backtick.
 pub fn shell_text(command: &str) -> String {
-  let without_heredocs = if command.contains("<<") { mask_heredocs(command) } else { command.to_string() };
+  let without_heredocs =
+    if command.contains("<<") { mask_heredocs(command) } else { command.to_string() };
   let unwrapped = if without_heredocs.contains("-c") {
     bash_c_pattern()
       .replace_all(&without_heredocs, |captures: &Captures<'_>| {
-        captures.get(1).or_else(|| captures.get(2)).map_or_else(String::new, |text| text.as_str().to_string())
+        captures
+          .get(1)
+          .or_else(|| captures.get(2))
+          .map_or_else(String::new, |text| text.as_str().to_string())
       })
       .into_owned()
   } else {
@@ -62,8 +66,10 @@ fn neutralize_double_quoted(span: &str) -> String {
 }
 
 /// A redirection: an optional file descriptor, an operator, and the word it writes to or reads from.
-const REDIRECTION: &str =
-  concat!(r"(?:(?:^|\s)\d+)?(?:&>>|&>|>>|>&|>\||>|<>|<&|<<<?|<)", r#"[ \t]*(?:"[^"\n]*"|[^\s;&|()<>"]+)?"#,);
+const REDIRECTION: &str = concat!(
+  r"(?:(?:^|\s)\d+)?(?:&>>|&>|>>|>&|>\||>|<>|<&|<<<?|<)",
+  r#"[ \t]*(?:"[^"\n]*"|[^\s;&|()<>"]+)?"#,
+);
 
 /// The command with each redirection removed, target and all, and each one replaced by a space. A redirection is not
 /// an argument of the search it rides on, and its `&` would cut the search at a separator. A quoted span or an escaped
@@ -133,28 +139,34 @@ pub fn resolve_paths(shell: &str, cwd: &str, store_root: &Regex) -> String {
 }
 
 pub(super) fn needs_path_resolution(shell: &str) -> bool {
-  shell.split(|character: char| character.is_whitespace() || ";&|()<>`".contains(character)).any(|word| {
-    if word == "cd" {
-      return true;
-    }
-    let bare = word.trim_matches(['"', '\'']);
-    if bare.starts_with(['-', '?', '[', '!']) || bare.contains('=') || bare.contains("://") {
-      return false;
-    }
-    if bare.starts_with(['~', '/']) || (bare.starts_with('$') && bare.contains('/')) {
-      return false;
-    }
-    if bare.starts_with('*') && !bare.starts_with("*/") {
-      return false;
-    }
-    bare.contains('/') || matches!(bare, "." | ".." | DEFAULT_HOME_DIR_NAME | SESSIONS_DIR_NAME)
-  })
+  shell.split(|character: char| character.is_whitespace() || ";&|()<>`".contains(character)).any(
+    |word| {
+      if word == "cd" {
+        return true;
+      }
+      let bare = word.trim_matches(['"', '\'']);
+      if bare.starts_with(['-', '?', '[', '!']) || bare.contains('=') || bare.contains("://") {
+        return false;
+      }
+      if bare.starts_with(['~', '/']) || (bare.starts_with('$') && bare.contains('/')) {
+        return false;
+      }
+      if bare.starts_with('*') && !bare.starts_with("*/") {
+        return false;
+      }
+      bare.contains('/') || matches!(bare, "." | ".." | DEFAULT_HOME_DIR_NAME | SESSIONS_DIR_NAME)
+    },
+  )
 }
 
 /// A word without its quotes, resolved against the current directory, or `None` when the word names no path. A word
 /// that is only quotes names no path: a quoted `<` or `>` splits its argument into such words.
 fn resolve_word(bare: &str, current: &str, store_root: &Regex) -> Option<String> {
-  if bare.is_empty() || bare.starts_with(['-', '?', '[', '!']) || bare.contains('=') || bare.contains("://") {
+  if bare.is_empty()
+    || bare.starts_with(['-', '?', '[', '!'])
+    || bare.contains('=')
+    || bare.contains("://")
+  {
     return None;
   }
   if bare.starts_with('*') && !bare.starts_with("*/") {
@@ -241,7 +253,9 @@ fn cd_pattern() -> &'static Regex {
 /// A `<<EOF` heredoc opener, capturing the delimiter word its closing line starts with.
 fn heredoc_opener_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
-  PATTERN.get_or_init(|| Regex::new(r#"<<-?\s*['"]?(\w+)['"]?"#).expect("heredoc opener pattern is valid"))
+  PATTERN.get_or_init(|| {
+    Regex::new(r#"<<-?\s*['"]?(\w+)['"]?"#).expect("heredoc opener pattern is valid")
+  })
 }
 
 /// The command with each heredoc body dropped: the `<<EOF` opener stays, and the text from the following line
@@ -254,7 +268,8 @@ fn mask_heredocs(command: &str) -> String {
     if opener.start() < last {
       continue;
     }
-    let delimiter = captures.get(1).expect("the opener pattern carries the delimiter group").as_str();
+    let delimiter =
+      captures.get(1).expect("the opener pattern carries the delimiter group").as_str();
     let Some(line_end) = command[opener.end()..].find('\n').map(|at| opener.end() + at) else {
       break;
     };
@@ -271,7 +286,9 @@ fn mask_heredocs(command: &str) -> String {
 fn heredoc_close(command: &str, from: usize, delimiter: &str) -> Option<usize> {
   let closing = format!("\n{delimiter}");
   let mut search_from = from;
-  while let Some(end) = command[search_from..].find(&closing).map(|at| search_from + at + closing.len()) {
+  while let Some(end) =
+    command[search_from..].find(&closing).map(|at| search_from + at + closing.len())
+  {
     if command[end..].chars().next().is_none_or(|next| !next.is_alphanumeric() && next != '_') {
       return Some(end);
     }
@@ -309,7 +326,8 @@ fn quoted_or_redirection_pattern() -> &'static Regex {
 fn quoted_span_pattern() -> &'static Regex {
   static PATTERN: OnceLock<Regex> = OnceLock::new();
   PATTERN.get_or_init(|| {
-    Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|'([^'\s;|&`]*)'|'[^']*'"#).expect("quoted-span pattern is valid")
+    Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|'([^'\s;|&`]*)'|'[^']*'"#)
+      .expect("quoted-span pattern is valid")
   })
 }
 
@@ -319,7 +337,10 @@ mod tests {
 
   #[test]
   fn double_quoted_apostrophe_does_not_open_a_single_quote() {
-    assert_eq!(shell_text(r#"echo "session's note"; find ~/x -name y"#), r#"echo "session's note"; find ~/x -name y"#);
+    assert_eq!(
+      shell_text(r#"echo "session's note"; find ~/x -name y"#),
+      r#"echo "session's note"; find ~/x -name y"#
+    );
   }
 
   #[test]
@@ -330,7 +351,8 @@ mod tests {
   #[test]
   fn relative_paths_resolve_against_the_cwd_and_the_latest_cd() {
     let store_root = Regex::new(r"^/home/a/\.charliebot/sessions$").expect("test pattern is valid");
-    let resolved = resolve_paths("cd .. && find . -name X", "/home/a/.charliebot/sessions/abc", &store_root);
+    let resolved =
+      resolve_paths("cd .. && find . -name X", "/home/a/.charliebot/sessions/abc", &store_root);
     assert_eq!(resolved, "cd .. && find /home/a/.charliebot/sessions -name X");
     let resolved = resolve_paths("find ../../../ -name X", "/home/a/b/c", &store_root);
     assert_eq!(resolved, "find /home -name X");
@@ -339,7 +361,8 @@ mod tests {
   #[test]
   fn a_variable_word_keeps_the_quotes_around_it() {
     let store_root = Regex::new(r"^/home/a/\.charliebot/sessions$").expect("test pattern is valid");
-    let resolved = resolve_paths(r#"echo "== $f"; find . -name X"#, "/home/a/.charliebot/sessions", &store_root);
+    let resolved =
+      resolve_paths(r#"echo "== $f"; find . -name X"#, "/home/a/.charliebot/sessions", &store_root);
     assert_eq!(resolved, r#"echo "== $f"; find /home/a/.charliebot/sessions -name X"#);
   }
 }

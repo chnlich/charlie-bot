@@ -25,14 +25,23 @@ use serde_json::json;
 /// Refuses `token` when its run has ended: the server's detail and the ended-run hint, exit 1. The caller calls this
 /// before the landing writes anything. A live run passes. A token that does not verify, or names a run or session
 /// record that cannot be read, is an error, as the landing's caller check reports it.
-pub(super) fn refuse_ended_run(registry: &Arc<RuntimeHooks>, home: &Path, token: &str) -> Result<(), CliExit> {
+pub(super) fn refuse_ended_run(
+  registry: &Arc<RuntimeHooks>,
+  home: &Path,
+  token: &str,
+) -> Result<(), CliExit> {
   let caller = caller_identity::verify(home, token).map_err(landing_failed)?;
   let config = registry.load_config(home).map_err(landing_failed)?;
-  let store = Store::new(config, registry.metadata_slots(), registry.store_hooks()).map_err(landing_failed)?;
-  let refusal = store.run_identity_refusal(&caller.claims.session_id, &caller.claims.run_id).map_err(landing_failed)?;
+  let store = Store::new(config, registry.metadata_slots(), registry.store_hooks())
+    .map_err(landing_failed)?;
+  let refusal = store
+    .run_identity_refusal(&caller.claims.session_id, &caller.claims.run_id)
+    .map_err(landing_failed)?;
   match refusal.and_then(ended_run_hint) {
     None => Ok(()),
-    Some(hint) => Err(CliExit::contract(json!({ "error": RUN_IDENTITY_UNKNOWN_DETAIL, "hint": hint }), 1)),
+    Some(hint) => {
+      Err(CliExit::contract(json!({ "error": RUN_IDENTITY_UNKNOWN_DETAIL, "hint": hint }), 1))
+    }
   }
 }
 

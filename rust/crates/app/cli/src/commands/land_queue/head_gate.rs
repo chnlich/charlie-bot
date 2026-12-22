@@ -23,7 +23,8 @@ pub(super) fn queue_order(
     .map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")))?;
   let repairs = match gate {
     PrHeadGate::NotHeld => {
-      return land_queue::order_now().map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")));
+      return land_queue::order_now()
+        .map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")));
     }
     PrHeadGate::Clear { repairs } => repairs,
     PrHeadGate::Refused { new } => {

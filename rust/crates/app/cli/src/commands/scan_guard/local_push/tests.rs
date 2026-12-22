@@ -95,7 +95,9 @@ fn an_all_or_mirror_push_into_a_local_repository_with_a_checkout_is_refused() {
 fn a_wildcard_refspec_is_refused_when_it_names_a_checked_out_branch() {
   let (_dir, repo, _worktree) = repository();
   let cwd = repo.to_str().expect("utf-8 path");
-  for command in ["git push . 'refs/heads/*:refs/heads/*'", "git push . '*:*'", "git push . 'fea*:fea*'"] {
+  for command in
+    ["git push . 'refs/heads/*:refs/heads/*'", "git push . '*:*'", "git push . 'fea*:fea*'"]
+  {
     assert!(refusal(command, cwd).is_some(), "{command} is refused");
   }
   assert_eq!(refusal("git push . 'refs/heads/other/*:refs/heads/other/*'", cwd), None);

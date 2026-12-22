@@ -81,7 +81,10 @@ pub(crate) struct Limits {
 }
 
 #[derive(Parser)]
-#[command(name = "router", about = "Choose backends for one CharlieBot task: ask Jev which class of work it is")]
+#[command(
+  name = "router",
+  about = "Choose backends for one CharlieBot task: ask Jev which class of work it is"
+)]
 struct RouterCli {
   #[arg(
     long,
@@ -100,7 +103,8 @@ pub fn main(args: &[OsString]) {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = RouterCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    RouterCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   let mut raw = String::new();
   if let Err(error) = std::io::stdin().read_to_string(&mut raw) {
     eprintln!("router: {error}");
@@ -210,7 +214,12 @@ fn field_error(path_text: &str, field: &str, expectation: &str) -> String {
   format!("{path_text}: {field} must be {expectation}")
 }
 
-fn required_text(mapping: &Mapping, field: &str, path_text: &str, prefix: &str) -> Result<String, String> {
+fn required_text(
+  mapping: &Mapping,
+  field: &str,
+  path_text: &str,
+  prefix: &str,
+) -> Result<String, String> {
   match mapping.get(yaml_key(field)) {
     Some(YamlValue::String(text)) if !text.trim().is_empty() => Ok(text.trim().to_string()),
     _ => Err(field_error(path_text, &format!("{prefix}{field}"), "a non-empty string")),
@@ -219,12 +228,20 @@ fn required_text(mapping: &Mapping, field: &str, path_text: &str, prefix: &str) 
 
 /// Refuse a key the mapping does not define, so a misspelled or retired field cannot pass silently. `prefix` is the
 /// dotted path of the mapping with its trailing dot, or empty at the top level.
-fn reject_unknown_fields(mapping: &Mapping, known: &[&str], path_text: &str, prefix: &str) -> Result<(), String> {
+fn reject_unknown_fields(
+  mapping: &Mapping,
+  known: &[&str],
+  path_text: &str,
+  prefix: &str,
+) -> Result<(), String> {
   for key in mapping.keys() {
     match key.as_str() {
       Some(name) if known.contains(&name) => {}
       Some(name) => {
-        return Err(format!("{path_text}: {prefix}{name} is not a field here; the fields are {}", known.join(", ")));
+        return Err(format!(
+          "{path_text}: {prefix}{name} is not a field here; the fields are {}",
+          known.join(", ")
+        ));
       }
       None => return Err(format!("{path_text}: {prefix}keys must be text")),
     }
@@ -239,16 +256,21 @@ fn load_rules(path: &Path, backend_ids: &[String]) -> Result<RouterRules, String
   let text = match std::fs::read_to_string(path) {
     Ok(text) => text,
     Err(error) if error.kind() == ErrorKind::NotFound => {
-      return Err(format!("{path_text}: missing; the router reads its Jev address, classes and roles from it"));
+      return Err(format!(
+        "{path_text}: missing; the router reads its Jev address, classes and roles from it"
+      ));
     }
     Err(error) => return Err(format!("{path_text}: {error}")),
   };
-  let document: YamlValue = serde_yaml::from_str(&text).map_err(|error| format!("{path_text}: {error}"))?;
+  let document: YamlValue =
+    serde_yaml::from_str(&text).map_err(|error| format!("{path_text}: {error}"))?;
   let expectation = "a mapping with jev, instructions, classes and roles";
   let Some(document) = document.as_mapping() else {
     return Err(field_error(&path_text, "the document", expectation));
   };
-  if let Some(field) = OLD_FORM_FIELDS.iter().copied().find(|field| document.contains_key(yaml_key(field))) {
+  if let Some(field) =
+    OLD_FORM_FIELDS.iter().copied().find(|field| document.contains_key(yaml_key(field)))
+  {
     return Err(format!(
       "{path_text}: {field} is the old router form; write classes and roles instead (see configs/router.example.yaml)"
     ));
@@ -285,7 +307,11 @@ fn classes_of(
       return Err(field_error(path_text, "classes", "class names that are text"));
     };
     let YamlValue::Mapping(rule) = rule else {
-      return Err(field_error(path_text, &format!("classes.{name}"), "a mapping with when and run_on"));
+      return Err(field_error(
+        path_text,
+        &format!("classes.{name}"),
+        "a mapping with when and run_on",
+      ));
     };
     let prefix = format!("classes.{name}.");
     reject_unknown_fields(rule, CLASS_FIELDS, path_text, &prefix)?;
@@ -300,19 +326,26 @@ fn classes_of(
   Ok(rules)
 }
 
-fn run_on_of(rule: &Mapping, class: &str, backend_ids: &[String], path_text: &str) -> Result<RunOn, String> {
+fn run_on_of(
+  rule: &Mapping,
+  class: &str,
+  backend_ids: &[String],
+  path_text: &str,
+) -> Result<RunOn, String> {
   let field = format!("classes.{class}.run_on");
   let expectation = "session, or one backends.options or backends.pools id";
   match rule.get(yaml_key("run_on")) {
     Some(YamlValue::String(target)) if target == RUN_ON_SESSION => Ok(RunOn::Session),
-    Some(YamlValue::String(target)) if backend_ids.contains(target) => Ok(RunOn::Backend(target.clone())),
+    Some(YamlValue::String(target)) if backend_ids.contains(target) => {
+      Ok(RunOn::Backend(target.clone()))
+    }
     Some(YamlValue::String(target)) => Err(format!(
       "{path_text}: {field}: '{target}' is not a backends.options or backends.pools id; write session, one model id or \
        one pool id"
     )),
-    Some(YamlValue::Sequence(_)) => {
-      Err(format!("{path_text}: {field}: a list of backend ids is retired; write session, one model id or one pool id"))
-    }
+    Some(YamlValue::Sequence(_)) => Err(format!(
+      "{path_text}: {field}: a list of backend ids is retired; write session, one model id or one pool id"
+    )),
     _ => Err(field_error(path_text, &field, expectation)),
   }
 }
@@ -356,13 +389,16 @@ fn roles_of(
 /// Decode one stdin object. The text Jev reads is built and cut here, so the server and a calibration replay that send
 /// the same role and spec get the same Jev input.
 fn read_request(raw: &str) -> Result<RouteRequest, String> {
-  let document: Value = serde_json::from_str(raw).map_err(|error| format!("stdin: not one JSON object: {error}"))?;
+  let document: Value =
+    serde_json::from_str(raw).map_err(|error| format!("stdin: not one JSON object: {error}"))?;
   let Some(document) = document.as_object() else {
     return Err("stdin: the request must be one JSON object".to_string());
   };
   let role = match document.get(backend_pool::ROUTER_ROLE_FIELD) {
     Some(Value::String(role)) if !role.trim().is_empty() => role.clone(),
-    _ => return Err(format!("stdin.{}: must be a non-empty string", backend_pool::ROUTER_ROLE_FIELD)),
+    _ => {
+      return Err(format!("stdin.{}: must be a non-empty string", backend_pool::ROUTER_ROLE_FIELD));
+    }
   };
   let text = match document.get(backend_pool::ROUTER_TEXT_FIELD) {
     Some(Value::String(text)) => text,
@@ -379,9 +415,13 @@ fn read_request(raw: &str) -> Result<RouteRequest, String> {
   let mut candidate_ids = Vec::new();
   let indexed_candidates = candidates.iter().enumerate();
   for (index, candidate) in indexed_candidates {
-    let identifier = candidate.as_object().and_then(|candidate| candidate.get(backend_pool::ROUTER_CANDIDATE_ID_FIELD));
+    let identifier = candidate
+      .as_object()
+      .and_then(|candidate| candidate.get(backend_pool::ROUTER_CANDIDATE_ID_FIELD));
     match identifier {
-      Some(Value::String(identifier)) if !identifier.trim().is_empty() => candidate_ids.push(identifier.clone()),
+      Some(Value::String(identifier)) if !identifier.trim().is_empty() => {
+        candidate_ids.push(identifier.clone())
+      }
       _ => {
         return Err(format!(
           "stdin.{}[{index}].{}: must be a non-empty string",
@@ -394,7 +434,12 @@ fn read_request(raw: &str) -> Result<RouteRequest, String> {
   let session_backend = match document.get(backend_pool::ROUTER_SESSION_BACKEND_FIELD) {
     Some(Value::Null) => None,
     Some(Value::String(backend)) if !backend.trim().is_empty() => Some(backend.clone()),
-    _ => return Err(format!("stdin.{}: must be a backend id or null", backend_pool::ROUTER_SESSION_BACKEND_FIELD)),
+    _ => {
+      return Err(format!(
+        "stdin.{}: must be a backend id or null",
+        backend_pool::ROUTER_SESSION_BACKEND_FIELD
+      ));
+    }
   };
   Ok(RouteRequest { state: jev_state(&role, text), role, candidate_ids, session_backend })
 }
@@ -432,7 +477,11 @@ fn answer(
   sleep: &mut dyn FnMut(Duration),
 ) -> Result<RouterAnswer, String> {
   let Some(classes) = rules.roles.get(&request.role) else {
-    return Ok(RouterAnswer { routed: false, backends: Vec::new(), reason: format!("{} not routed", request.role) });
+    return Ok(RouterAnswer {
+      routed: false,
+      backends: Vec::new(),
+      reason: format!("{} not routed", request.role),
+    });
   };
   let (chosen, probability, retried_timeout) = if let [only] = classes.as_slice() {
     (only.as_str(), 1.0, false)
@@ -446,7 +495,8 @@ fn answer(
   let backend = match &rules.classes[chosen].run_on {
     RunOn::Backend(backend_id) if request.candidate_ids.contains(backend_id) => backend_id.clone(),
     RunOn::Backend(backend_id) => {
-      let reason = format!("{reason}; backend {backend_id} is not a candidate here; ran on the default path");
+      let reason =
+        format!("{reason}; backend {backend_id} is not a candidate here; ran on the default path");
       return Ok(RouterAnswer { routed: false, backends: Vec::new(), reason });
     }
     RunOn::Session => match &request.session_backend {
@@ -474,11 +524,15 @@ fn choose_class<'a>(
   sleep: &mut dyn FnMut(Duration),
 ) -> Result<(&'a str, f64, bool), String> {
   let loaded = credentials::load_credentials(home).map_err(|error| error.to_string())?;
-  let api_key = loaded.require(&rules.credential, credentials::API_KEY_FIELD).map_err(|error| error.to_string())?;
+  let api_key = loaded
+    .require(&rules.credential, credentials::API_KEY_FIELD)
+    .map_err(|error| error.to_string())?;
   let reply = post(&rules.url, &jev_body(rules, classes, state), &api_key, limits, sleep)?;
   let payload = &reply.payload;
-  let probabilities =
-    classes.iter().map(|class| class_probability(&rules.url, payload, class)).collect::<Result<Vec<f64>, String>>()?;
+  let probabilities = classes
+    .iter()
+    .map(|class| class_probability(&rules.url, payload, class))
+    .collect::<Result<Vec<f64>, String>>()?;
   let top = probabilities.iter().copied().fold(f64::NEG_INFINITY, f64::max);
   let tied: Vec<usize> = (0..classes.len()).filter(|&index| probabilities[index] == top).collect();
   if let [first, _, ..] = tied.as_slice() {
@@ -486,15 +540,20 @@ fn choose_class<'a>(
   }
   let choice = choice_of(&rules.url, payload)?;
   let Some(index) = classes.iter().position(|class| class == choice) else {
-    return Err(format!("{}: the answer's choice '{choice}' is not one of the role's classes", rules.url));
+    return Err(format!(
+      "{}: the answer's choice '{choice}' is not one of the role's classes",
+      rules.url
+    ));
   };
   Ok((classes[index].as_str(), probabilities[index], reply.retried_timeout))
 }
 
 /// Jev's choice request: one question with the role's classes as its criteria.
 fn jev_body(rules: &RouterRules, classes: &[String], state: &str) -> Value {
-  let criteria: Map<String, Value> =
-    classes.iter().map(|class| (class.clone(), Value::String(rules.classes[class].when.clone()))).collect();
+  let criteria: Map<String, Value> = classes
+    .iter()
+    .map(|class| (class.clone(), Value::String(rules.classes[class].when.clone())))
+    .collect();
   json!({
     "model": rules.model,
     "state": state,
@@ -532,8 +591,10 @@ fn post(
   limits: &Limits,
   sleep: &mut dyn FnMut(Duration),
 ) -> Result<JevReply, String> {
-  let runtime =
-    Builder::new_current_thread().enable_all().build().map_err(|error| format!("{url}: request failed: {error}"))?;
+  let runtime = Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .map_err(|error| format!("{url}: request failed: {error}"))?;
   runtime.block_on(async {
     // Redirects are not followed: an unexpected one surfaces as its status.
     let client = http_client::client_with(Policy::Reqwest { follow_redirects: false })
@@ -545,7 +606,9 @@ fn post(
         sleep(limits.rate_limit_wait);
         retried(&client, url, body, api_key, false, limits.retry_request_timeout).await
       }
-      Attempt::TimedOut(_) => retried(&client, url, body, api_key, true, limits.retry_request_timeout).await,
+      Attempt::TimedOut(_) => {
+        retried(&client, url, body, api_key, true, limits.retry_request_timeout).await
+      }
     }
   })
 }
@@ -561,7 +624,9 @@ async fn retried(
   request_timeout: Duration,
 ) -> Result<JevReply, String> {
   let cause = match one_attempt(client, url, body, api_key, request_timeout).await {
-    Attempt::Answered(payload) => return Ok(JevReply { payload, retried_timeout: absorbed_timeout }),
+    Attempt::Answered(payload) => {
+      return Ok(JevReply { payload, retried_timeout: absorbed_timeout });
+    }
     Attempt::Failed(cause) | Attempt::RateLimited(cause) | Attempt::TimedOut(cause) => cause,
   };
   Err(format!("{url}: the retry attempt failed: {cause}"))
@@ -569,7 +634,13 @@ async fn retried(
 
 /// One Jev request, bounded by `request_timeout`: send it, then read the body. A 429 and a timeout are reported apart
 /// from every other failure, so the caller can retry only those two.
-async fn one_attempt(client: &Client, url: &str, body: &Value, api_key: &str, request_timeout: Duration) -> Attempt {
+async fn one_attempt(
+  client: &Client,
+  url: &str,
+  body: &Value,
+  api_key: &str,
+  request_timeout: Duration,
+) -> Attempt {
   let request = client.post(url).bearer_auth(api_key).json(body).timeout(request_timeout);
   let response = match request.send().await {
     Ok(response) => response,
@@ -646,7 +717,10 @@ fn choice_of<'a>(url: &str, payload: &'a Value) -> Result<&'a str, String> {
     .and_then(|question| question.get("choice"))
     .and_then(Value::as_str)
     .ok_or_else(|| {
-      format!("{url}: the answer has no answers.{CHOICE_QUESTION}.choice text: {}", dumps_payload(payload))
+      format!(
+        "{url}: the answer has no answers.{CHOICE_QUESTION}.choice text: {}",
+        dumps_payload(payload)
+      )
     })
 }
 
@@ -669,8 +743,7 @@ mod tests {
   const DELTA: &str = "pool-delta";
   const SESSION: &str = "strong-alpha";
   const API_KEY: &str = "test-key";
-  const DEFAULT_ROLES: &str =
-    "roles:\n  implement: [routine, context]\n  quick-edit: [routine, context]\n  script-run: [routine, context]\n";
+  const DEFAULT_ROLES: &str = "roles:\n  implement: [routine, context]\n  quick-edit: [routine, context]\n  script-run: [routine, context]\n";
 
   /// The bounds of a call whose attempts answer: the production bound, which no answer reaches even under load, and a
   /// wait no test sleeps out for real.
@@ -772,8 +845,11 @@ mod tests {
     /// its request after the call returns, so a test that counts requests waits instead of reading at once.
     fn wait_for_requests(&self, count: usize) -> Vec<Value> {
       let requests = self.requests.0.lock().unwrap();
-      let (requests, _) =
-        self.requests.1.wait_timeout_while(requests, Duration::from_secs(1), |r| r.len() < count).unwrap();
+      let (requests, _) = self
+        .requests
+        .1
+        .wait_timeout_while(requests, Duration::from_secs(1), |r| r.len() < count)
+        .unwrap();
       requests.clone()
     }
 
@@ -803,7 +879,12 @@ mod tests {
   }
 
   /// One request = one connection: the stub answers with `Connection: close`.
-  fn serve(mut stream: TcpStream, shared: &Shared, scripted: Option<(u16, Value)>, delay: Duration) {
+  fn serve(
+    mut stream: TcpStream,
+    shared: &Shared,
+    scripted: Option<(u16, Value)>,
+    delay: Duration,
+  ) {
     let mut buffered = Vec::new();
     let header_end = loop {
       let mut chunk = [0u8; 4096];
@@ -887,7 +968,11 @@ mod tests {
   }
 
   fn write_credentials(home: &TestHome, section: &str) {
-    std::fs::write(home.home.join("credentials.yaml"), format!("{section}:\n  api_key: {API_KEY}\n")).unwrap();
+    std::fs::write(
+      home.home.join("credentials.yaml"),
+      format!("{section}:\n  api_key: {API_KEY}\n"),
+    )
+    .unwrap();
   }
 
   /// The live `config.yaml`: the codex options, and the rotate pools the rules may name over them.
@@ -897,9 +982,14 @@ mod tests {
       .map(|id| format!("    - {{id: {id}, label: {id}, type: codex, model: synthetic-model}}\n"))
       .collect();
     let members = STRONG.join(", ");
-    let item = |id: &str| format!("    - {{id: {id}, label: {id}, rule: rotate, members: [{members}]}}\n");
+    let item =
+      |id: &str| format!("    - {{id: {id}, label: {id}, rule: rotate, members: [{members}]}}\n");
     let pools = format!("  pools:\n{}{}", item(POOL), item(DELTA));
-    std::fs::write(home.home.join("config.yaml"), format!("backends:\n  options:\n{options}{pools}")).unwrap();
+    std::fs::write(
+      home.home.join("config.yaml"),
+      format!("backends:\n  options:\n{options}{pools}"),
+    )
+    .unwrap();
   }
 
   fn rules_text(url: &str, classes: &str, roles: &str) -> String {
@@ -919,8 +1009,10 @@ mod tests {
   }
 
   fn request(role: &str, text: &str, candidates: &[&str], session_backend: Option<&str>) -> String {
-    let entries: Vec<Value> =
-      candidates.iter().map(|identifier| json!({ "id": identifier, "cooling_until": null })).collect();
+    let entries: Vec<Value> = candidates
+      .iter()
+      .map(|identifier| json!({ "id": identifier, "cooling_until": null }))
+      .collect();
     serde_json::to_string(&json!({
       "role": role,
       "text": text,
@@ -941,7 +1033,12 @@ mod tests {
     Limits { request_timeout: TIMED_OUT_ATTEMPT_BOUND, ..test_limits() }
   }
 
-  fn run(home: &TestHome, payload: &str, jev: &FakeJev, replies: Vec<(u16, Value)>) -> Result<Value, String> {
+  fn run(
+    home: &TestHome,
+    payload: &str,
+    jev: &FakeJev,
+    replies: Vec<(u16, Value)>,
+  ) -> Result<Value, String> {
     run_with_limits(home, payload, jev, replies, &test_limits())
   }
 
@@ -954,7 +1051,9 @@ mod tests {
   ) -> Result<Value, String> {
     jev.replies.lock().unwrap().extend(replies);
     let mut pauses = Vec::new();
-    let result = route_in_home(&home.home, &home.rules_path(), payload, limits, &mut |pause| pauses.push(pause));
+    let result = route_in_home(&home.home, &home.rules_path(), payload, limits, &mut |pause| {
+      pauses.push(pause)
+    });
     if result.is_ok() {
       assert_eq!(pauses, Vec::<Duration>::new(), "a success path sleeps no rate-limit wait");
     }
@@ -968,10 +1067,14 @@ mod tests {
       let jev = FakeJev::start(Vec::new());
       write_rules(&home, &jev.url, &default_classes(), DEFAULT_ROLES);
 
-      let payload = request("implement", "Understand the caching layer.", &[STRONG[0], POOL], Some(SESSION));
+      let payload =
+        request("implement", "Understand the caching layer.", &[STRONG[0], POOL], Some(SESSION));
       let answer = run(&home, &payload, &jev, vec![jev_reply("context", 0.19, 0.81)]).unwrap();
 
-      assert_eq!(answer, json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.81" }));
+      assert_eq!(
+        answer,
+        json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.81" })
+      );
       let requests = jev.requests();
       assert_eq!(requests.len(), 1);
       let body = &requests[0];
@@ -995,7 +1098,8 @@ mod tests {
       let jev = FakeJev::start(Vec::new());
       write_rules(&home, &jev.url, &default_classes(), DEFAULT_ROLES);
 
-      let payload = request("implement", "Add a test for the parser.", &[STRONG[0], POOL], Some(SESSION));
+      let payload =
+        request("implement", "Add a test for the parser.", &[STRONG[0], POOL], Some(SESSION));
       let answer = run(&home, &payload, &jev, vec![jev_reply("routine", 0.88, 0.12)]).unwrap();
 
       assert_eq!(answer, json!({ "routed": true, "backends": [POOL], "reason": "routine p=0.88" }));
@@ -1017,7 +1121,10 @@ mod tests {
       let payload = request("implement", "Add a test for the parser.", &STRONG, Some(SESSION));
       let answer = run(&home, &payload, &jev, vec![jev_reply("routine", 0.88, 0.12)]).unwrap();
 
-      assert_eq!(answer, json!({ "routed": true, "backends": [STRONG[1]], "reason": "routine p=0.88" }));
+      assert_eq!(
+        answer,
+        json!({ "routed": true, "backends": [STRONG[1]], "reason": "routine p=0.88" })
+      );
     });
   }
 
@@ -1030,14 +1137,16 @@ mod tests {
         .iter()
         .map(|id| format!("    - {{id: {id}, label: {id}, type: codex, model: synthetic-model}}\n"))
         .collect();
-      std::fs::write(home.home.join("config.yaml"), format!("backends:\n  options:\n{options}")).unwrap();
+      std::fs::write(home.home.join("config.yaml"), format!("backends:\n  options:\n{options}"))
+        .unwrap();
       let jev = FakeJev::start(Vec::new());
       let classes = format!(
         "classes:\n  routine: {{when: \"{ROUTINE_RULE}\", run_on: pool}}\n  context: {{when: \"{CONTEXT_RULE}\", run_on: session}}\n"
       );
       write_rules(&home, &jev.url, &classes, DEFAULT_ROLES);
 
-      let payload = request("implement", "Add a test for the parser.", &[STRONG[0], "pool"], Some(SESSION));
+      let payload =
+        request("implement", "Add a test for the parser.", &[STRONG[0], "pool"], Some(SESSION));
       let error = run(&home, &payload, &jev, Vec::new()).unwrap_err();
 
       assert!(error.contains("classes.routine.run_on") && error.contains("'pool'"), "{error}");
@@ -1051,14 +1160,21 @@ mod tests {
       let home = TestHome::new();
       let jev = FakeJev::start(Vec::new());
       let routine = format!("  routine: {{when: \"{ROUTINE_RULE}\", run_on: {POOL}}}\n");
-      let classes =
-        format!("classes:\n{routine}  design: {{when: \"{DESIGN_RULE}\", run_on: [{}, {}]}}\n", STRONG[1], STRONG[0]);
+      let classes = format!(
+        "classes:\n{routine}  design: {{when: \"{DESIGN_RULE}\", run_on: [{}, {}]}}\n",
+        STRONG[1], STRONG[0]
+      );
       write_rules(&home, &jev.url, &classes, "roles:\n  implement: [routine, design]\n");
 
-      let payload = request("implement", "Design a new caching layer.", &[STRONG[0], POOL, STRONG[1]], None);
+      let payload =
+        request("implement", "Design a new caching layer.", &[STRONG[0], POOL, STRONG[1]], None);
       let error = run(&home, &payload, &jev, Vec::new()).unwrap_err();
 
-      assert!(error.contains("classes.design.run_on") && error.contains("a list of backend ids is retired"), "{error}");
+      assert!(
+        error.contains("classes.design.run_on")
+          && error.contains("a list of backend ids is retired"),
+        "{error}"
+      );
       assert!(error.contains("write session, one model id or one pool id"), "{error}");
     });
   }
@@ -1074,7 +1190,10 @@ mod tests {
       // Jev names routine, but context is listed first and ties at the top.
       let answer = run(&home, &payload, &jev, vec![jev_reply("routine", 0.5, 0.5)]).unwrap();
 
-      assert_eq!(answer, json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.50" }));
+      assert_eq!(
+        answer,
+        json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.50" })
+      );
     });
   }
 
@@ -1098,15 +1217,26 @@ mod tests {
     with_timeout(|| {
       let home = TestHome::new();
       let jev = FakeJev::start(Vec::new());
-      write_rules(&home, &jev.url, &default_classes(), "roles:\n  quick-edit: [context]\n  script-run: [routine]\n");
+      write_rules(
+        &home,
+        &jev.url,
+        &default_classes(),
+        "roles:\n  quick-edit: [context]\n  script-run: [routine]\n",
+      );
 
       let session = request("quick-edit", "Read the page.", &[STRONG[0], POOL], Some(SESSION));
       let session_answer = run(&home, &session, &jev, Vec::new()).unwrap();
       let pool = request("script-run", "Run the script.", &[STRONG[0], POOL], Some(SESSION));
       let pool_answer = run(&home, &pool, &jev, Vec::new()).unwrap();
 
-      assert_eq!(session_answer, json!({ "routed": true, "backends": [SESSION], "reason": "context p=1.00" }));
-      assert_eq!(pool_answer, json!({ "routed": true, "backends": [POOL], "reason": "routine p=1.00" }));
+      assert_eq!(
+        session_answer,
+        json!({ "routed": true, "backends": [SESSION], "reason": "context p=1.00" })
+      );
+      assert_eq!(
+        pool_answer,
+        json!({ "routed": true, "backends": [POOL], "reason": "routine p=1.00" })
+      );
       assert!(jev.requests().is_empty(), "a one-class role makes no call");
     });
   }
@@ -1170,7 +1300,8 @@ mod tests {
       let home = TestHome::new();
       let jev = FakeJev::start(Vec::new());
       let routine = format!("  routine: {{when: \"{ROUTINE_RULE}\", run_on: {POOL}}}\n");
-      let classes = format!("classes:\n{routine}  context: {{when: \"{CONTEXT_RULE}\", run_on: ghost-pool}}\n");
+      let classes =
+        format!("classes:\n{routine}  context: {{when: \"{CONTEXT_RULE}\", run_on: ghost-pool}}\n");
       write_rules(&home, &jev.url, &classes, DEFAULT_ROLES);
 
       let payload = request("implement", "Add a test for the parser.", &STRONG, None);
@@ -1195,7 +1326,10 @@ mod tests {
       jev.replies.lock().unwrap().push_back(jev_reply("context", 0.19, 0.81));
       let answer = route_in_home(&home.home, &rules, &payload, &test_limits(), &mut |_| {});
 
-      assert_eq!(answer.unwrap(), json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.81" }));
+      assert_eq!(
+        answer.unwrap(),
+        json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.81" })
+      );
       assert_eq!(jev.authorizations(), vec![format!("Bearer {API_KEY}")]);
     });
   }
@@ -1236,7 +1370,8 @@ mod tests {
       run(&home, &thread, &jev, vec![jev_reply("routine", 0.9, 0.1)]).unwrap();
 
       let thread_state = jev.requests()[0]["state"].as_str().unwrap().to_string();
-      let expected_tail: String = long_text.chars().skip(long_text.chars().count() - TEXT_LIMIT).collect();
+      let expected_tail: String =
+        long_text.chars().skip(long_text.chars().count() - TEXT_LIMIT).collect();
       assert_eq!(thread_state, expected_tail);
       assert_eq!(thread_state.chars().count(), TEXT_LIMIT);
     });
@@ -1254,7 +1389,10 @@ mod tests {
       let server_request = request("implement", spec, &STRONG, Some(SESSION));
       let answer = run(&home, &server_request, &jev, vec![jev_reply("context", 0.3, 0.7)]).unwrap();
 
-      assert_eq!(answer, json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.70" }));
+      assert_eq!(
+        answer,
+        json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.70" })
+      );
       let requests = jev.requests();
       assert_eq!(requests.len(), 1);
       assert_expected_spec_request(&requests[0], spec);
@@ -1273,11 +1411,16 @@ mod tests {
       // A calibration replay reads the same spec and role from another rules file under --config.
       let replay_dir = tempfile::tempdir().unwrap();
       let replay_rules = replay_dir.path().join("router.yaml");
-      std::fs::write(&replay_rules, rules_text(&jev.url, &default_classes(), DEFAULT_ROLES)).unwrap();
+      std::fs::write(&replay_rules, rules_text(&jev.url, &default_classes(), DEFAULT_ROLES))
+        .unwrap();
       jev.replies.lock().unwrap().push_back(jev_reply("context", 0.3, 0.7));
-      let answer = route_in_home(&home.home, &replay_rules, &request, &test_limits(), &mut |_| {}).unwrap();
+      let answer =
+        route_in_home(&home.home, &replay_rules, &request, &test_limits(), &mut |_| {}).unwrap();
 
-      assert_eq!(answer, json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.70" }));
+      assert_eq!(
+        answer,
+        json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.70" })
+      );
       let requests = jev.requests();
       assert_eq!(requests.len(), 1);
       assert_expected_spec_request(&requests[0], spec);
@@ -1308,7 +1451,8 @@ mod tests {
       let jev = FakeJev::start(Vec::new());
       write_rules(&home, &jev.url, &default_classes(), DEFAULT_ROLES);
 
-      let payload = json!({ "role": "implement", "text": "Add a test.", "candidates": [] }).to_string();
+      let payload =
+        json!({ "role": "implement", "text": "Add a test.", "candidates": [] }).to_string();
       let error = run(&home, &payload, &jev, Vec::new()).unwrap_err();
 
       assert!(error.contains("stdin.session_backend"), "{error}");
@@ -1335,7 +1479,10 @@ mod tests {
         recorded.lock().unwrap().push(pause)
       });
 
-      assert_eq!(result.unwrap(), json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.81" }));
+      assert_eq!(
+        result.unwrap(),
+        json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.81" })
+      );
       assert_eq!(jev.requests().len(), 2);
       assert_eq!(*pauses.lock().unwrap(), vec![limits.rate_limit_wait]);
     });
@@ -1436,7 +1583,11 @@ mod tests {
       assert!(error.contains("429"), "{error}");
       assert!(error.contains("still limited"), "{error}");
       assert!(error.contains("retry"), "{error}");
-      assert_eq!(jev.wait_for_requests(2).len(), 2, "the 429 after a timeout takes no second retry");
+      assert_eq!(
+        jev.wait_for_requests(2).len(),
+        2,
+        "the 429 after a timeout takes no second retry"
+      );
       assert_eq!(jev.unserved(), 0);
     });
   }
@@ -1449,7 +1600,8 @@ mod tests {
       write_rules(&home, &jev.url, &default_classes(), DEFAULT_ROLES);
 
       let payload = request("implement", "Add a test for the parser.", &STRONG, None);
-      let error = run(&home, &payload, &jev, vec![(500, json!({ "error": "gateway down" }))]).unwrap_err();
+      let error =
+        run(&home, &payload, &jev, vec![(500, json!({ "error": "gateway down" }))]).unwrap_err();
 
       assert!(error.contains("500"), "{error}");
       assert!(error.contains("gateway down"), "{error}");
@@ -1467,12 +1619,21 @@ mod tests {
       let url = format!("http://127.0.0.1:{port}/v1/systemone");
       write_rules(&home, &url, &default_classes(), DEFAULT_ROLES);
 
-      let payload = request("implement", "Understand the caching layer.", &[STRONG[0]], Some(SESSION));
-      let error = route_in_home(&home.home, &home.rules_path(), &payload, &test_limits(), &mut |_| {}).unwrap_err();
+      let payload =
+        request("implement", "Understand the caching layer.", &[STRONG[0]], Some(SESSION));
+      let error =
+        route_in_home(&home.home, &home.rules_path(), &payload, &test_limits(), &mut |_| {})
+          .unwrap_err();
 
       assert!(error.contains("request failed:"), "{error}");
-      assert!(error.contains(&format!("error sending request for url ({url})")), "the failure names the URL: {error}");
-      assert!(error.contains("Connection refused"), "the failure names the cause, not only the URL: {error}");
+      assert!(
+        error.contains(&format!("error sending request for url ({url})")),
+        "the failure names the URL: {error}"
+      );
+      assert!(
+        error.contains("Connection refused"),
+        "the failure names the cause, not only the URL: {error}"
+      );
     });
   }
 
@@ -1484,9 +1645,13 @@ mod tests {
       write_rules(&home, &jev.url, &default_classes(), DEFAULT_ROLES);
 
       let payload = request("implement", "Add a test for the parser.", &STRONG, Some(SESSION));
-      let error = run(&home, &payload, &jev, vec![(200, json!({ "answers": { "other": {} } }))]).unwrap_err();
+      let error =
+        run(&home, &payload, &jev, vec![(200, json!({ "answers": { "other": {} } }))]).unwrap_err();
 
-      assert!(error.contains("the answer has no answers.kind.probabilities.routine number"), "{error}");
+      assert!(
+        error.contains("the answer has no answers.kind.probabilities.routine number"),
+        "{error}"
+      );
     });
   }
 
@@ -1496,8 +1661,9 @@ mod tests {
       let home = TestHome::new();
       let jev_url = "http://127.0.0.1:9/v1/systemone";
       let routine = format!("  routine: {{when: \"{ROUTINE_RULE}\", run_on: {POOL}}}\n");
-      let classes =
-        |target: &str| format!("classes:\n{routine}  context: {{when: \"{CONTEXT_RULE}\", run_on: {target}}}\n");
+      let classes = |target: &str| {
+        format!("classes:\n{routine}  context: {{when: \"{CONTEXT_RULE}\", run_on: {target}}}\n")
+      };
       write_rules(&home, jev_url, &classes(POOL), DEFAULT_ROLES);
       let first = load_home_rules(&home.home, &home.rules_path()).unwrap();
       assert!(matches!(&first.classes["context"].run_on, RunOn::Backend(id) if id == POOL));
@@ -1513,10 +1679,12 @@ mod tests {
     with_timeout(|| {
       let home = TestHome::new();
       let path = home.rules_path();
-      std::fs::write(&path, "jev:\n  model: jev-test\n  credential: jev\nclasses: {}\nroles: {}\n").unwrap();
+      std::fs::write(&path, "jev:\n  model: jev-test\n  credential: jev\nclasses: {}\nroles: {}\n")
+        .unwrap();
 
       let payload = request("implement", "Add a test for the parser.", &STRONG, None);
-      let error = route_in_home(&home.home, &path, &payload, &test_limits(), &mut |_| {}).unwrap_err();
+      let error =
+        route_in_home(&home.home, &path, &payload, &test_limits(), &mut |_| {}).unwrap_err();
 
       assert!(error.contains(&paths::display(&path)), "{error}");
       assert!(error.contains("jev.url"), "{error}");
@@ -1531,7 +1699,8 @@ mod tests {
       std::fs::write(&path, "jev: [unclosed\n").unwrap();
 
       let payload = request("implement", "Add a test for the parser.", &STRONG, None);
-      let error = route_in_home(&home.home, &path, &payload, &test_limits(), &mut |_| {}).unwrap_err();
+      let error =
+        route_in_home(&home.home, &path, &payload, &test_limits(), &mut |_| {}).unwrap_err();
 
       assert!(error.contains(&paths::display(&path)), "{error}");
     });
@@ -1544,7 +1713,8 @@ mod tests {
       let path = home.rules_path();
 
       let payload = request("implement", "Add a test for the parser.", &STRONG, None);
-      let error = route_in_home(&home.home, &path, &payload, &test_limits(), &mut |_| {}).unwrap_err();
+      let error =
+        route_in_home(&home.home, &path, &payload, &test_limits(), &mut |_| {}).unwrap_err();
 
       assert!(error.contains(&paths::display(&path)), "{error}");
       assert!(error.contains("missing"), "{error}");
@@ -1571,7 +1741,8 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn the_example_rules_file_loads_with_the_loader() {
-    let example = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../configs/router.example.yaml"));
+    let example =
+      Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../configs/router.example.yaml"));
     let rules = load_rules(example, &["cheap".to_string(), "claude-opus-5".to_string()]).unwrap();
 
     assert_eq!(rules.roles["implement"], ["routine", "context", "operations"]);
@@ -1585,7 +1756,8 @@ mod tests {
 
   #[test]
   fn the_worst_case_stays_inside_the_callers_twenty_five_seconds() {
-    let worst_case = 2 * timeouts::ROUTER_JEV_REQUEST_TIMEOUT + timeouts::ROUTER_JEV_RATE_LIMIT_WAIT;
+    let worst_case =
+      2 * timeouts::ROUTER_JEV_REQUEST_TIMEOUT + timeouts::ROUTER_JEV_RATE_LIMIT_WAIT;
     assert!(worst_case < timeouts::ROUTER_TIMEOUT_SECONDS);
     assert_eq!(timeouts::ROUTER_JEV_REQUEST_TIMEOUT, 5);
   }

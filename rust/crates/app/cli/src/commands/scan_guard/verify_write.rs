@@ -22,7 +22,8 @@ use crate::commands::hook_io;
 use crate::commands::shell_lexer;
 
 /// The refusal for a command the boundary cannot read.
-const UNREADABLE: &str = "scan-guard could not read this command well enough to check it for a verify run's writes";
+const UNREADABLE: &str =
+  "scan-guard could not read this command well enough to check it for a verify run's writes";
 
 /// How deep a shell text may nest another shell text before the boundary refuses to read it.
 const MAX_SHELL_DEPTH: usize = 8;
@@ -39,9 +40,9 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
     Err(VarError::NotPresent) => return Ok(None),
     Err(error) => return Err(format!("{RUN_TOKEN_ENV} is not valid text: {error}")),
   };
-  let home = explicit_charliebot_home()
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| format!("{CHARLIEBOT_HOME_ENV} is not set, so the verify boundary cannot find its run"))?;
+  let home = explicit_charliebot_home().map_err(|error| error.to_string())?.ok_or_else(|| {
+    format!("{CHARLIEBOT_HOME_ENV} is not set, so the verify boundary cannot find its run")
+  })?;
   check(event, &home, &token)
 }
 
@@ -57,7 +58,9 @@ fn check(event: &Value, home: &Path, token: &str) -> Result<Option<String>, Stri
     return Ok(Some(reason));
   }
   match hook_io::bash_command(event)? {
-    Some(command) => Ok(git_refusal(command, 0).unwrap_or_else(|error| Some(format!("{UNREADABLE}: {error}")))),
+    Some(command) => {
+      Ok(git_refusal(command, 0).unwrap_or_else(|error| Some(format!("{UNREADABLE}: {error}"))))
+    }
     None => Ok(None),
   }
 }
@@ -69,8 +72,8 @@ fn judge(text: &str, dir: Option<&str>, roots: &Roots) -> Option<String> {
     return Some(file_refusal(text));
   };
   let resolved = realpath(Path::new(&path));
-  let allowed =
-    paths::is_within(&resolved, &realpath(Path::new("/tmp"))) || resolved == realpath(Path::new("/dev/null"));
+  let allowed = paths::is_within(&resolved, &realpath(Path::new("/tmp")))
+    || resolved == realpath(Path::new("/dev/null"));
   (!allowed).then(|| file_refusal(&path))
 }
 
@@ -156,7 +159,8 @@ mod tests {
       let dangling = Path::new("/var/tmp").join(outside_root.file_name().unwrap());
       let outside = outside_root.join("out");
       std::os::unix::fs::symlink(&dangling, &outside).unwrap();
-      std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {KEY}\n")).unwrap();
+      std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {KEY}\n"))
+        .unwrap();
       let session_dir = home.join("sessions").join(SESSION);
       let run_dir = layout::runs_dir(&session_dir).join(RUN);
       std::fs::create_dir_all(&run_dir).unwrap();
@@ -173,7 +177,11 @@ mod tests {
       }
       std::fs::write(layout::metadata_path(&session_dir), metadata.to_string()).unwrap();
       let token = run_token::sign_run_token(
-        &RunTokenClaims { session_id: SESSION.to_string(), run_id: RUN.to_string(), agent: "worker".into() },
+        &RunTokenClaims {
+          session_id: SESSION.to_string(),
+          run_id: RUN.to_string(),
+          agent: "worker".into(),
+        },
         KEY,
       )
       .unwrap();
@@ -215,7 +223,9 @@ mod tests {
     }
     fixture.refused(&Fixture::file_event("NotebookEdit", "notebook_path", &target));
     let patch = format!("*** Begin Patch\n*** Add File: {target}\n+x\n*** End Patch");
-    fixture.refused(&json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": "/work"}));
+    fixture.refused(
+      &json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": "/work"}),
+    );
     for command in [
       format!("echo x > {target}"),
       format!("tee {target}"),
@@ -300,7 +310,11 @@ mod tests {
   #[test]
   fn a_task_that_is_not_verify_passes_every_write_and_git_command() {
     let fixture = Fixture::implement();
-    fixture.allowed(&Fixture::file_event("Write", "file_path", &format!("{}/x.txt", fixture.outside.display())));
+    fixture.allowed(&Fixture::file_event(
+      "Write",
+      "file_path",
+      &format!("{}/x.txt", fixture.outside.display()),
+    ));
     fixture.allowed(&Fixture::bash("git fetch origin"));
   }
 

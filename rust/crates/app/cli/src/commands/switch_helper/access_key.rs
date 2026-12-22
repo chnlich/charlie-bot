@@ -20,7 +20,10 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let [home, file] = exact::<2>(args)?;
   let credentials = load_home_credentials(Path::new(&home)).map_err(failed)?;
   let Some(key) = credentials.access_key() else {
-    return Err(CliExit::error(format!("no charliebot.access_key in {}", paths::display(&credentials.path))));
+    return Err(CliExit::error(format!(
+      "no charliebot.access_key in {}",
+      paths::display(&credentials.path)
+    )));
   };
   let path = Path::new(&file);
   let mut out = OpenOptions::new()

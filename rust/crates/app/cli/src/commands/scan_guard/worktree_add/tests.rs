@@ -117,7 +117,8 @@ fn ordinary_shell_syntax_passes_and_a_heredoc_body_is_data() {
 
 #[test]
 fn a_command_the_guard_cannot_read_fails_closed() {
-  let unknown_option = check("git worktree add --no-such-option /synthetic/worktrees/x", CWD, || Ok(ROOT.to_string()));
+  let unknown_option =
+    check("git worktree add --no-such-option /synthetic/worktrees/x", CWD, || Ok(ROOT.to_string()));
   let error = unknown_option.expect_err("an unknown option is not read");
   assert!(error.contains("--no-such-option"), "{error}");
 

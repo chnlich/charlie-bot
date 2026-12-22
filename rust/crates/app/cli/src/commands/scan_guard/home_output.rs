@@ -14,7 +14,9 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
   let is_shell = matches!(tool, event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL);
   let field = match tool {
-    event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL | event_types::APPLY_PATCH_TOOL => "command",
+    event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL | event_types::APPLY_PATCH_TOOL => {
+      "command"
+    }
     event_types::WRITE_TOOL
     | event_types::EDIT_TOOL
     | event_types::MULTI_EDIT_TOOL
@@ -27,8 +29,10 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
     .pointer(&format!("/{}/{field}", event_types::TOOL_INPUT))
     .and_then(Value::as_str)
     .ok_or_else(|| format!("{tool} hook input must include a string tool_input.{field}"))?;
-  let home =
-    paths::process_home().ok_or_else(|| "the process home is not set".to_string())?.to_string_lossy().into_owned();
+  let home = paths::process_home()
+    .ok_or_else(|| "the process home is not set".to_string())?
+    .to_string_lossy()
+    .into_owned();
   if tool == event_types::APPLY_PATCH_TOOL {
     let cwd = hook_io::required_cwd(event)?;
     for line in input.lines() {
@@ -65,9 +69,10 @@ fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, Stri
     return check_path(input, home, false);
   }
   let prefix = format!(r"(?:~|\$HOME|\$\{{HOME\}}|{})/", regex::escape(home.trim_end_matches('/')));
-  let pattern = Regex::new(&prefix).map_err(|error| format!("invalid home path pattern: {error}"))?;
-  let punctuation =
-    Regex::new(r"[\p{P}&&[^\x00-\x7F]]").map_err(|error| format!("invalid punctuation pattern: {error}"))?;
+  let pattern =
+    Regex::new(&prefix).map_err(|error| format!("invalid home path pattern: {error}"))?;
+  let punctuation = Regex::new(r"[\p{P}&&[^\x00-\x7F]]")
+    .map_err(|error| format!("invalid punctuation pattern: {error}"))?;
   for found in pattern.find_iter(input) {
     let previous = input[..found.start()].chars().next_back();
     if let Some(previous) = previous
@@ -107,8 +112,9 @@ fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, Stri
           }
         }
       } else {
-        let variable =
-          character == '$' && quote != Some('\'') && characters.clone().next().is_some_and(is_shell_expansion_start);
+        let variable = character == '$'
+          && quote != Some('\'')
+          && characters.clone().next().is_some_and(is_shell_expansion_start);
         let wildcard = quote.is_none() && matches!(character, '*' | '?' | '[');
         if first_segment && (variable || wildcard) {
           dynamic_segment = true;
@@ -121,7 +127,11 @@ fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, Stri
     }
     let first_word = if quoted { path.split_whitespace().next().unwrap_or(&path) } else { &path };
     let reason = check_path(first_word, home, dynamic_segment)?;
-    let reason = if reason.is_some() && quoted && !dynamic_segment { check_path(&path, home, false)? } else { reason };
+    let reason = if reason.is_some() && quoted && !dynamic_segment {
+      check_path(&path, home, false)?
+    } else {
+      reason
+    };
     if let Some(reason) = reason {
       return Ok(Some(reason));
     }
@@ -135,8 +145,9 @@ fn is_shell_expansion_start(character: char) -> bool {
 
 fn check_path(path: &str, home: &str, dynamic_segment: bool) -> Result<Option<String>, String> {
   let absolute = format!("{}/", home.trim_end_matches('/'));
-  let Some(rest) =
-    ["~/", "$HOME/", "${HOME}/", absolute.as_str()].into_iter().find_map(|prefix| path.strip_prefix(prefix))
+  let Some(rest) = ["~/", "$HOME/", "${HOME}/", absolute.as_str()]
+    .into_iter()
+    .find_map(|prefix| path.strip_prefix(prefix))
   else {
     return Ok(None);
   };
@@ -178,33 +189,48 @@ mod tests {
         "command": format!("mkdir -p {path}")}, "cwd": home}))
       .unwrap();
       let reason = decision["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-      for expected in
-        [path.as_str(), "/tmp", "the scratch directory that the instance's own rules name", "session directory"]
-      {
+      for expected in [
+        path.as_str(),
+        "/tmp",
+        "the scratch directory that the instance's own rules name",
+        "session directory",
+      ] {
         assert!(reason.contains(expected));
       }
     }
     let filename = format!("~/charliebot-guard-test-{}.md", std::process::id());
-    for (tool, field) in
-      [("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")]
-    {
+    for (tool, field) in [
+      ("Write", "file_path"),
+      ("Edit", "file_path"),
+      ("MultiEdit", "file_path"),
+      ("NotebookEdit", "notebook_path"),
+    ] {
       let decision = hook(json!({"tool_name": tool, "tool_input": {(field): filename}})).unwrap();
       assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
     }
     let nested_filename = format!("~/charliebot-guard-test-{}/target/file.md", std::process::id());
-    let decision = hook(json!({"tool_name": "Write", "tool_input": {"file_path": nested_filename}})).unwrap();
+    let decision =
+      hook(json!({"tool_name": "Write", "tool_input": {"file_path": nested_filename}})).unwrap();
     assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
     let existing = format!("{home}/.cache/existing.md");
     assert!(hook(json!({"tool_name": "Write", "tool_input": {"file_path": existing}})).is_none());
     let patch = format!("*** Begin Patch\n*** Add File: {filename}\n+test\n*** End Patch");
-    let decision = hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home})).unwrap();
+    let decision =
+      hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home}))
+        .unwrap();
     assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
     let patch = "*** Begin Patch\n*** Add File: newfile.md\n+test\n*** End Patch";
-    assert!(hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home})).is_some());
+    assert!(
+      hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home}))
+        .is_some()
+    );
     let patch = format!(
       "*** Begin Patch\n*** Update File: {home}/.cache/old\n*** Move to: {filename}\n@@\n-a\n+b\n*** End Patch"
     );
-    assert!(hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home})).is_some());
+    assert!(
+      hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home}))
+        .is_some()
+    );
   }
 
   #[test]
@@ -222,9 +248,12 @@ mod tests {
       "${HOME}/scratch-r1203/target".to_string(),
     ] {
       let reason = check(&format!("mkdir -p {path}"), home, true).unwrap().unwrap();
-      for expected in
-        [path.as_str(), "/tmp", "the scratch directory that the instance's own rules name", "session directory"]
-      {
+      for expected in [
+        path.as_str(),
+        "/tmp",
+        "the scratch directory that the instance's own rules name",
+        "session directory",
+      ] {
         assert!(reason.contains(expected), "{reason}");
       }
     }
@@ -252,7 +281,8 @@ mod tests {
     for name in ["tools", "scripts"] {
       std::fs::create_dir(Path::new(home).join(name)).unwrap();
     }
-    let command = "cat <<'EOF'\n「~/tools）与「~/.local/opt/charliebot/releases」；~/scripts」\nEOF";
+    let command =
+      "cat <<'EOF'\n「~/tools）与「~/.local/opt/charliebot/releases」；~/scripts」\nEOF";
     assert!(check(command, home, true).unwrap().is_none());
     for punctuation in ['）', '」', '「', '；', '，', '。', '、', '“', '”'] {
       for command in [
@@ -263,7 +293,8 @@ mod tests {
         assert!(check(&command, home, true).unwrap().is_some(), "{command}");
       }
     }
-    for command in ["ls ~/new-entry next", "ls \"~/new-entry next\"", "ls ~/new-entry\u{3000}next"] {
+    for command in ["ls ~/new-entry next", "ls \"~/new-entry next\"", "ls ~/new-entry\u{3000}next"]
+    {
       assert!(check(command, home, true).unwrap().is_some(), "{command}");
     }
   }
@@ -287,8 +318,13 @@ mod tests {
     ] {
       assert!(check(command, home, true).unwrap().is_none(), "{command}");
     }
-    for command in ["du -sh ~/new-entry", "ls ~/new-entry ~/$p", "ls \"~/new-entry \\$p\"", "ls '~/$p'", "ls '~/[abc]'"]
-    {
+    for command in [
+      "du -sh ~/new-entry",
+      "ls ~/new-entry ~/$p",
+      "ls \"~/new-entry \\$p\"",
+      "ls '~/$p'",
+      "ls '~/[abc]'",
+    ] {
       assert!(check(command, home, true).unwrap().is_some(), "{command}");
     }
     assert!(check("~/$p", home, false).unwrap().is_some());

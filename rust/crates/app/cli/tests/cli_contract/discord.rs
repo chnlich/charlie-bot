@@ -30,8 +30,9 @@ fn test_plain_read_refuses_foreign_session_under_run_env() {
 #[ignore = "integration"]
 fn test_read_passes_before_and_limit_through() {
   let sandbox = Sandbox::new();
-  let stub =
-    start_stub(&[json!({"status": 200, "body": {"messages": [], "read_point_id": null, "more_older": false}})]);
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"messages": [], "read_point_id": null, "more_older": false}}),
+  ]);
   sandbox.configure(stub.port, "");
 
   let finished = run(&mut sandbox.charliebot(&[
@@ -57,8 +58,9 @@ fn test_read_passes_before_and_limit_through() {
 #[ignore = "integration"]
 fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() {
   let sandbox = Sandbox::new();
-  let stub =
-    start_stub(&[json!({"status": 200, "body": {"posted": true, "text": "the answer", "chars": 10, "chunks": 1}})]);
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"posted": true, "text": "the answer", "chars": 10, "chunks": 1}}),
+  ]);
   sandbox.configure(stub.port, "");
   sandbox.write("reply.md", "the answer");
   let reply = sandbox.root().join("reply.md");

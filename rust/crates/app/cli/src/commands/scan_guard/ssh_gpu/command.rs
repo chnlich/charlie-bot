@@ -28,7 +28,8 @@ fn pytest_selects_gpu(args: &[String]) -> bool {
 
 fn marker_selects_gpu(expression: &str) -> bool {
   let mut previous = "";
-  let tokens = expression.split(|c: char| c.is_whitespace() || c == '(' || c == ')').filter(|t| !t.is_empty());
+  let tokens =
+    expression.split(|c: char| c.is_whitespace() || c == '(' || c == ')').filter(|t| !t.is_empty());
   for token in tokens {
     if token == "gpu" && previous != "not" {
       return true;
@@ -124,15 +125,30 @@ mod tests {
   #[test]
   fn universal_and_configured_launchers_are_recognized_in_command_position() {
     let launchers = ["train.entry".to_string()];
-    assert_eq!(gpu_launch(&words("torchrun --nproc_per_node=2 t.py"), &launchers).as_deref(), Some("torchrun"));
-    assert_eq!(gpu_launch(&words("/venv/bin/torchrun t.py"), &launchers).as_deref(), Some("torchrun"));
+    assert_eq!(
+      gpu_launch(&words("torchrun --nproc_per_node=2 t.py"), &launchers).as_deref(),
+      Some("torchrun")
+    );
+    assert_eq!(
+      gpu_launch(&words("/venv/bin/torchrun t.py"), &launchers).as_deref(),
+      Some("torchrun")
+    );
     assert_eq!(
       gpu_launch(&words("python3 -m torch.distributed.run x"), &launchers).as_deref(),
       Some("python -m torch.distributed.run")
     );
-    assert_eq!(gpu_launch(&words("python -m train.entry cfg"), &launchers).as_deref(), Some("launcher train.entry"));
-    assert_eq!(gpu_launch(&words("train.entry cfg"), &launchers).as_deref(), Some("launcher train.entry"));
-    assert_eq!(gpu_launch(&words("/opt/bin/train.entry"), &launchers).as_deref(), Some("launcher train.entry"));
+    assert_eq!(
+      gpu_launch(&words("python -m train.entry cfg"), &launchers).as_deref(),
+      Some("launcher train.entry")
+    );
+    assert_eq!(
+      gpu_launch(&words("train.entry cfg"), &launchers).as_deref(),
+      Some("launcher train.entry")
+    );
+    assert_eq!(
+      gpu_launch(&words("/opt/bin/train.entry"), &launchers).as_deref(),
+      Some("launcher train.entry")
+    );
   }
 
   #[test]

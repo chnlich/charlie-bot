@@ -11,7 +11,10 @@ fn roots() -> Result<Roots, String> {
 
 fn refused(command: &str) {
   let reason = check(command, CWD, &|_| None, roots).expect("the command is read");
-  assert!(reason.unwrap_or_else(|| panic!("{command} is not refused")).contains("shared checkout"), "{command}");
+  assert!(
+    reason.unwrap_or_else(|| panic!("{command} is not refused")).contains("shared checkout"),
+    "{command}"
+  );
 }
 
 fn allowed(command: &str) {
@@ -41,8 +44,12 @@ fn an_implicit_uv_project_venv_in_a_shared_checkout_is_refused() {
   refused("cd /synthetic/workspace/repo && uv run --active pytest");
   // An option after the command belongs to the command, so uv still uses the checkout's venv.
   refused("cd /synthetic/workspace/repo && uv run pytest --project /synthetic/elsewhere");
-  refused("cd /synthetic/elsewhere && VIRTUAL_ENV=/synthetic/workspace/repo/.venv uv run --active pytest");
-  refused("cd /synthetic/workspace/repo && export UV_PROJECT_ENVIRONMENT=/synthetic/workspace/repo/env; uv run pytest");
+  refused(
+    "cd /synthetic/elsewhere && VIRTUAL_ENV=/synthetic/workspace/repo/.venv uv run --active pytest",
+  );
+  refused(
+    "cd /synthetic/workspace/repo && export UV_PROJECT_ENVIRONMENT=/synthetic/workspace/repo/env; uv run pytest",
+  );
 }
 
 #[test]
@@ -75,5 +82,8 @@ fn a_venv_path_with_a_shell_variable_is_read_through_the_command() {
 fn no_workspace_dirs_means_no_refusal() {
   let empty = || Ok(Roots { workspaces: Vec::new(), worktree: WORKTREE.to_string() });
   assert_eq!(check("uv venv /synthetic/workspace/repo/.venv", CWD, &|_| None, empty), Ok(None));
-  assert_eq!(check("cd /synthetic/workspace/repo && uv run pytest", CWD, &|_| None, empty), Ok(None));
+  assert_eq!(
+    check("cd /synthetic/workspace/repo && uv run pytest", CWD, &|_| None, empty),
+    Ok(None)
+  );
 }

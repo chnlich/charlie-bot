@@ -44,8 +44,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if !args.is_empty() {
     return Err(CliExit::usage("kill-check takes no arguments"));
   }
-  let cwd =
-    std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
+  let cwd = std::env::current_dir()
+    .map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
   let root = gate::work_tree(&cwd)
     .map_err(|error| CliExit::error(format!("{error:#}")))?
     .ok_or_else(|| CliExit::usage("kill-check runs inside a git work tree"))?;
@@ -116,7 +116,8 @@ fn scan_shell(path: &str, text: &str, refusals: &mut Vec<Refusal>) -> anyhow::Re
 }
 
 fn scan_rust(path: &str, text: &str, refusals: &mut Vec<Refusal>) -> anyhow::Result<()> {
-  let tokens: TokenStream = text.parse().map_err(|error| anyhow::anyhow!("{path} does not lex as Rust: {error}"))?;
+  let tokens: TokenStream =
+    text.parse().map_err(|error| anyhow::anyhow!("{path} does not lex as Rust: {error}"))?;
   scan_rust_tokens(path, tokens, refusals);
   Ok(())
 }
@@ -129,7 +130,8 @@ fn scan_rust_tokens(path: &str, stream: TokenStream, refusals: &mut Vec<Refusal>
   while at < items.len() {
     match &items[at] {
       TokenTree::Punct(hash) if hash.as_char() == '#' => {
-        let bracket = if matches!(items.get(at + 1), Some(TokenTree::Punct(bang)) if bang.as_char() == '!') {
+        let bracket = if matches!(items.get(at + 1), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+        {
           at + 2
         } else {
           at + 1
@@ -254,8 +256,7 @@ mod tests {
 
   #[test]
   fn a_rust_spawn_of_kill_is_refused_with_the_safe_form() {
-    let text =
-      "use std::process::Command;\n\nfn stop(pid: u32) {\n  Command::new(\"kill\")\n    .args([\"-TERM\"]);\n}\n";
+    let text = "use std::process::Command;\n\nfn stop(pid: u32) {\n  Command::new(\"kill\")\n    .args([\"-TERM\"]);\n}\n";
     let refusals = scan_text("rust/x.rs", text).unwrap();
     assert_eq!(lines(&refusals), [4]);
     assert!(refusals[0].message.contains("libc::kill"), "{}", refusals[0].message);
@@ -269,8 +270,7 @@ mod tests {
 
   #[test]
   fn a_spawn_of_another_program_and_a_libc_call_are_accepted() {
-    let text =
-      "fn stop(pid: i32) {\n  Command::new(\"true\").status().ok();\n  unsafe { libc::kill(pid, libc::SIGTERM) };\n}\n";
+    let text = "fn stop(pid: i32) {\n  Command::new(\"true\").status().ok();\n  unsafe { libc::kill(pid, libc::SIGTERM) };\n}\n";
     assert!(scan_text("rust/x.rs", text).unwrap().is_empty());
   }
 
@@ -328,7 +328,8 @@ mod tests {
 
   #[test]
   fn the_accepted_kill_forms_pass() {
-    let text = "kill -TERM -- -\"$pgid\"\nkill -0 \"$pid\"\nkill -TERM $$\nkill -l\nkill -s KILL -- -$$\n";
+    let text =
+      "kill -TERM -- -\"$pgid\"\nkill -0 \"$pid\"\nkill -TERM $$\nkill -l\nkill -s KILL -- -$$\n";
     assert!(scan_text("scripts/stop.sh", text).unwrap().is_empty());
   }
 

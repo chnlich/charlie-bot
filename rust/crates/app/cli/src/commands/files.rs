@@ -46,7 +46,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 fn probe(link: &str) -> Result<String, CliExit> {
   let path = path_and_query(link)?;
   let base = base_url::internal_base_url().map_err(|error| {
-    let cause = error.body["error"].as_str().expect("base URL errors carry an error message").to_string();
+    let cause =
+      error.body["error"].as_str().expect("base URL errors carry an error message").to_string();
     probe_failure(None, &path, Some(cause))
   })?;
   let auth_headers = headers::internal_api_auth_headers()
@@ -69,12 +70,18 @@ fn probe(link: &str) -> Result<String, CliExit> {
     for (name, value) in auth_headers {
       request = request.header(name, value);
     }
-    let response =
-      request.send().await.map_err(|error| probe_failure(None, &path, Some(exit::source_chain(&error))))?;
+    let response = request
+      .send()
+      .await
+      .map_err(|error| probe_failure(None, &path, Some(exit::source_chain(&error))))?;
     Ok::<u16, CliExit>(response.status().as_u16())
   })?;
 
-  if status == 200 { Ok(format!("200 {path}")) } else { Err(probe_failure(Some(status), &path, None)) }
+  if status == 200 {
+    Ok(format!("200 {path}"))
+  } else {
+    Err(probe_failure(Some(status), &path, None))
+  }
 }
 
 fn path_and_query(link: &str) -> Result<String, CliExit> {
@@ -82,7 +89,11 @@ fn path_and_query(link: &str) -> Result<String, CliExit> {
     Url::parse(&format!("http://localhost{link}"))
   } else {
     Url::parse(link).and_then(|url| {
-      if url.host_str().is_some() && !url.cannot_be_a_base() { Ok(url) } else { Err(ParseError::EmptyHost) }
+      if url.host_str().is_some() && !url.cannot_be_a_base() {
+        Ok(url)
+      } else {
+        Err(ParseError::EmptyHost)
+      }
     })
   }
   .map_err(|_| CliExit::usage("link must be a full URL or a server path starting with /"))?;
@@ -114,7 +125,10 @@ mod tests {
 
   #[test]
   fn a_server_path_keeps_escapes_and_encodes_browser_path_characters() {
-    assert_eq!(path_and_query("/files/a b/雪?encoded=%2F#fragment").unwrap(), "/files/a%20b/%E9%9B%AA?encoded=%2F");
+    assert_eq!(
+      path_and_query("/files/a b/雪?encoded=%2F#fragment").unwrap(),
+      "/files/a%20b/%E9%9B%AA?encoded=%2F"
+    );
   }
 
   #[test]

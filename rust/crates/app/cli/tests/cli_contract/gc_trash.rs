@@ -6,7 +6,10 @@ use super::support::{Sandbox, run};
 #[ignore = "integration"]
 fn test_gc_trash_dry_run_lists_but_deletes_nothing() {
   let sandbox = Sandbox::new();
-  sandbox.write("home/config.yaml", &format!("paths:\n  worktree_dir: {}\n", sandbox.root().join("wt").display()));
+  sandbox.write(
+    "home/config.yaml",
+    &format!("paths:\n  worktree_dir: {}\n", sandbox.root().join("wt").display()),
+  );
   sandbox.write("wt/.trash/charliebot-task-a/diff.txt", "content");
   sandbox.write("wt/.trash/charliebot-task-b/diff.txt", "content");
 

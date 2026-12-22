@@ -1084,7 +1084,13 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
       '--scenarios', 'open,foryou',
       '--seed-home', wrongSeedDir,
     ], {
-      env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, POOR_NETWORK_CHROME: chromeGood },
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        POOR_NETWORK_CHROME: chromeGood,
+        BENCH_LOCK_FILE: path.join(dir, 'pn-runs', '.bench.lock'),
+        BENCH_RUN_LOCK_FILE: path.join(dir, 'pn-runs', '.bench-run.lock'),
+      },
       encoding: 'utf8',
     });
     assert.equal(badSeed.status, 2, badSeed.stderr);
@@ -1474,3 +1480,69 @@ test('a run waits on the run lock and exits 75 while another run holds it', { ti
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test(
+  'run.sh waits for a run lock whose holder it cannot read, and starts when the lock is free',
+  { timeout: 150000 },
+  async () => {
+    const dir = scratch('pn-run-lock-unreadable-');
+    const held = path.join(dir, 'held');
+    const lock = path.join(dir, 'pn-runs', '.bench-run.lock');
+    let holderExited;
+    let run;
+    try {
+      const fixture = seedRunFixture(dir);
+      // The holder scan cannot read the holder's /proc fdinfo, as under a signal scope that the holder is outside of.
+      const hidden = path.join(dir, 'hidden-bin');
+      fs.mkdirSync(hidden);
+      const realGrep = execFileSync('bash', ['-c', 'command -v grep'], { encoding: 'utf8' }).trim();
+      fs.writeFileSync(
+        path.join(hidden, 'grep'),
+        `#!/usr/bin/env bash\nfor arg; do [[ $arg != /proc/*/fdinfo ]] || exit 2; done\nexec ${realGrep} "$@"\n`,
+        { mode: 0o755 },
+      );
+      const env = fixture.env({ PATH: `${hidden}:${path.join(dir, 'bin')}:${process.env.PATH}` });
+      const unreadable = /held by unreadable: bench lock: \/proc\/locks lists pid \d+ as the holder/;
+
+      fs.mkdirSync(path.dirname(lock), { recursive: true });
+      const hold = 'touch "$1"; while [[ ! -e "$1.release" ]]; do sleep 0.1; done';
+      const holder = spawn('flock', ['-o', lock, 'bash', '-c', hold, 'bash', held], { stdio: 'ignore' });
+      holderExited = once(holder, 'exit');
+      await waitFor(() => fs.existsSync(held));
+
+      const refused = spawnSync('bash', [...fixture.runArgs, '--seed-only', '--lock-wait', '1'], {
+        env,
+        encoding: 'utf8',
+        timeout: 60000,
+      });
+      assert.equal(refused.status, 75, `${refused.stdout}\n${refused.stderr}`);
+      assert.match(refused.stderr, /the run lock was not taken within 1 s; /);
+      assert.match(refused.stderr, unreadable);
+
+      run = spawn('bash', [...fixture.runArgs, '--seed-only', '--lock-wait', '120'], {
+        env,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '';
+      run.stdout.on('data', (chunk) => { output += chunk; });
+      run.stderr.on('data', (chunk) => { output += chunk; });
+      const exited = once(run, 'close');
+      await waitFor(() => output.includes('waiting up to') || run.exitCode !== null);
+      assert.match(output, unreadable);
+      assert.equal(fs.existsSync(fixture.sideLog), false, 'the run started a side beside the holder');
+      fs.writeFileSync(`${held}.release`, '');
+      await holderExited;
+      const [code] = await exited;
+      assert.equal(code, 0, output);
+      assert.equal(fs.existsSync(fixture.sideLog), true, 'the run did not start after the release');
+    } finally {
+      fs.writeFileSync(`${held}.release`, '');
+      await holderExited;
+      if (run && run.exitCode === null) {
+        process.kill(-run.pid, 'SIGKILL');
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

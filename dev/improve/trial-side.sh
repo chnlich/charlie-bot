@@ -282,23 +282,20 @@ if [[ -n $SIDE_COMMIT ]] && ! side_binary_check "$SIDE_COMMIT" "$SIDE_BINARY"; t
   exit 2
 fi
 
-# bench_lock_record <record file> <point>: append the bench lock's holder at one point of the side, start or end. A
-# failed holder read is recorded as an unreadable holder with the reader's reason, and the side goes on: a side beside
-# the bench lock never waits for the lock and never refuses to run because of its holder.
+# bench_lock_record <record file> <point>: append the bench lock's holder at one point of the side, start or end. An
+# unreadable holder is recorded with the reader's reason, and the side goes on: a side beside the bench lock never waits
+# for the lock and never refuses to run because of its holder.
 bench_lock_record() {
-  local holder reason
-  if holder=$(bench_lock_holder 2>&1); then
-    printf '%s side %s: bench lock holder %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "${holder:-none}" >>"$1" \
-      || return 1
-    # The status is explicit: a bare return in a function that a trap handler calls returns the status of the command
-    # that the trap interrupted, which a stop's interrupted wait makes 128 plus the signal number.
-    return 0
+  local holder
+  holder=$(bench_lock_holder_text)
+  if [[ $holder == unreadable:* ]]; then
+    printf 'improve trial side: the bench lock holder at the side %s is unreadable; recorded with its reason\n' "$2" >&2
   fi
-  # The holder read's reason arrives on stderr; a record line holds one line.
-  reason=${holder//$'\n'/ }
-  printf 'improve trial side: the bench lock holder at the side %s is unreadable; recorded with its reason\n' "$2" >&2
-  printf '%s side %s: bench lock holder unreadable: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" \
-    "${reason:-the holder read failed without a message}" >>"$1"
+  printf '%s side %s: bench lock holder %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "${holder:-none}" >>"$1" \
+    || return 1
+  # The status is explicit: a bare return in a function that a trap handler calls returns the status of the command
+  # that the trap interrupted, which a stop's interrupted wait makes 128 plus the signal number.
+  return 0
 }
 
 # open_side_record: for a serve trial, create its side record and export its output directory to the command.

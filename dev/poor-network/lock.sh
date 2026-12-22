@@ -246,6 +246,20 @@ bench_lock_holder() {
   done
 }
 
+# bench_lock_holder_text [file]: the holder as a caller writes it into a message or a record: bench_lock_holder's line,
+# nothing when no process holds the lock, or `unreadable: <reason>` on one line when the holder cannot be read, as when
+# a signal scope hides another process's /proc files. The status is 0 in all three cases, so a failed lookup never ends
+# a caller that only names the holder.
+bench_lock_holder_text() {
+  local holder reason
+  if holder=$(bench_lock_holder "$@" 2>&1); then
+    printf '%s\n' "$holder"
+    return 0
+  fi
+  reason=${holder//$'\n'/ }
+  printf 'unreadable: %s\n' "${reason:-the holder read failed without a message}"
+}
+
 # _bench_lock_holder_attempt <file> <attempt>: one lookup for bench_lock_holder. It prints the holder and returns 0, or
 # prints nothing and returns 0 when the lock is free. It returns 2 when the lock stays held and this lookup names no
 # holder, because the holder exited while its /proc files were read or the lock passed to a process the scan had

@@ -65,6 +65,8 @@
   form.input .ferr { flex-basis:100%; color:var(--bad); font-size:12px }
   .cap { color:var(--mut); font-size:12.5px; max-width:86ch; margin:12px 0 0 }
   .bar-actions { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:center; max-width:100% }
+  /* The row forms' top margin would push this button below the select's centre line. */
+  .bar-actions form { margin:0 }
   .pick { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:13px; color:var(--mut); max-width:100% }
   .pick select { font:inherit; font-size:13px; padding:6px 8px; max-width:100%; background:var(--panel2); color:var(--tx);
     border:1px solid var(--bd); border-radius:6px }

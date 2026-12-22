@@ -17,9 +17,12 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_store::StoreError;
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
-use crate::scheduler::CronScheduler;
-use crate::{agent_binding, config, loader, scheduler};
+use crate::config::{CreateBody, UpdateBody};
+use crate::loader::TaskFileWriteError;
+use crate::scheduler::{CronScheduler, RunError};
+use crate::{agent_binding, loader, scheduler};
 
 /// The task collection: `GET` lists the tasks, `POST` creates one.
 pub const TASKS_PATH: &str = "/api/cron/tasks";
@@ -88,7 +91,7 @@ async fn create_task(
     Ok(json) => json,
     Err(response) => return *response,
   };
-  let ValidatedJson(create) = match ValidatedJson::<config::CreateBody>::from_json(json) {
+  let ValidatedJson(create) = match ValidatedJson::<CreateBody>::from_json(json) {
     Ok(create) => create,
     Err(response) => return *response,
   };
@@ -174,7 +177,7 @@ async fn update_task(
     Ok(json) => json,
     Err(response) => return *response,
   };
-  let ValidatedJson(update) = match ValidatedJson::<config::UpdateBody>::from_json(json) {
+  let ValidatedJson(update) = match ValidatedJson::<UpdateBody>::from_json(json) {
     Ok(update) => update,
     Err(response) => return *response,
   };
@@ -223,7 +226,7 @@ async fn update_task(
   if update.enabled == Some(true)
     && let Some(session_id) = candidate_task.session_id.as_deref()
   {
-    let request_id = format!("cron-enable:{}", uuid::Uuid::new_v4());
+    let request_id = format!("cron-enable:{}", Uuid::new_v4());
     let sender = caller.claims().map(|claims| claims.session_id.as_str());
     if let Err(error) = route
       .0
@@ -283,23 +286,19 @@ async fn run_task(
       &json!({"type":event_types::TASK_TRIGGERED, "task":name, "session_id":result.session_id,
         "thread_id":result.thread_id}),
     ),
-    Err(scheduler::RunError::Missing(name)) => responses::http_exception_with_detail(
+    Err(RunError::Missing(name)) => responses::http_exception_with_detail(
       StatusCode::NOT_FOUND,
       &format!("No scheduled task named '{name}'"),
     ),
-    Err(scheduler::RunError::RoundInFlight { task, round }) => {
-      responses::http_exception_with_detail(
-        StatusCode::CONFLICT,
-        &format!("scheduled task '{task}' has a round still running in session '{round}'"),
-      )
-    }
-    Err(scheduler::RunError::HandlerInFlight { task, firing }) => {
-      responses::http_exception_with_detail(
-        StatusCode::CONFLICT,
-        &format!("scheduled task '{task}' has a handler run for {firing} still running"),
-      )
-    }
-    Err(scheduler::RunError::Failed(error)) => responses::internal_error("RuntimeError", error),
+    Err(RunError::RoundInFlight { task, round }) => responses::http_exception_with_detail(
+      StatusCode::CONFLICT,
+      &format!("scheduled task '{task}' has a round still running in session '{round}'"),
+    ),
+    Err(RunError::HandlerInFlight { task, firing }) => responses::http_exception_with_detail(
+      StatusCode::CONFLICT,
+      &format!("scheduled task '{task}' has a handler run for {firing} still running"),
+    ),
+    Err(RunError::Failed(error)) => responses::internal_error("RuntimeError", error),
   }
 }
 
@@ -313,7 +312,7 @@ fn restore_error(error: StoreError) -> Response {
 }
 
 /// The task file a create writes: the body's keys, with the defaults a create fills in.
-fn create_file_body(create: &config::CreateBody) -> Map<String, Value> {
+fn create_file_body(create: &CreateBody) -> Map<String, Value> {
   let Value::Object(mut body) = serde_json::to_value(create).expect("a create body serializes")
   else {
     unreachable!("a struct serializes to a JSON object")
@@ -329,7 +328,7 @@ fn create_file_body(create: &config::CreateBody) -> Map<String, Value> {
 
 /// The task file with the PATCH body applied. A `repo` of "" clears the repo, and a `session_id` that is null or ""
 /// clears the binding.
-fn apply_update(mut task: Map<String, Value>, request: &config::UpdateBody) -> Map<String, Value> {
+fn apply_update(mut task: Map<String, Value>, request: &UpdateBody) -> Map<String, Value> {
   let sent = [
     ("cron", request.cron.clone().map(Value::from)),
     ("prompt_file", request.prompt_file.clone().map(Value::from)),
@@ -367,8 +366,8 @@ fn read_yaml_mapping(path: &std::path::Path) -> Result<Map<String, Value>, Strin
 
 fn write_yaml(path: &std::path::Path, value: &Value) -> Result<(), String> {
   loader::write_task_file(path, value).map_err(|error| match error {
-    loader::TaskFileWriteError::Encode(error) => error.to_string(),
-    loader::TaskFileWriteError::Write(error) => format!("{}: {error}", path.display()),
+    TaskFileWriteError::Encode(error) => error.to_string(),
+    TaskFileWriteError::Write(error) => format!("{}: {error}", path.display()),
   })
 }
 

@@ -196,6 +196,10 @@ while IFS= read -r name; do
     FAKE_*) environment+=("$name=${!name}") ;;
   esac
 done < <(compgen -e)
+# FAKE_SSH_BASH_ENV names a startup file for the remote shells, which a test uses to act inside the runner's process.
+if [[ -n ${FAKE_SSH_BASH_ENV:-} ]]; then
+  environment+=("BASH_ENV=$FAKE_SSH_BASH_ENV")
+fi
 # A dropped connection carries the round's start: the call returns 255 once the trigger file appears, and the remote command
 # keeps running with its output and error going nowhere, as on a closed connection.
 if [[ -n ${SSH_DROP_START_AFTER:-} && $remote == *'remote-runner.sh '* && $remote != *' --'* ]]; then

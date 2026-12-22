@@ -268,6 +268,31 @@ pub(crate) async fn a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothi
   assert_eq!(fixture.posted()[0].text, text);
 }
 
+pub(crate) async fn a_named_thread_with_no_place_is_refused_and_opens_nothing<F: DmFixture>() {
+  let fixture = F::start().await;
+  fixture.home().plain_session("s-dm").await;
+
+  let refused = thread_entry::post_reply_to_thread(
+    &fixture.adapter(),
+    &fixture.home().handles,
+    "s-dm",
+    "hi",
+    Some(&fixture.message_id(1)),
+    Some("named"),
+    None,
+    &[],
+    None,
+  )
+  .await
+  .unwrap_err();
+
+  assert_eq!(refused.status, StatusCode::CONFLICT, "{refused}");
+  assert!(fixture.posted().is_empty());
+  let home = arrival::home_of(&fixture.home().features).unwrap();
+  let keys = charliebot_store::listener_files::listener_keys(&home, fixture.platform().name);
+  assert!(keys.unwrap().is_empty(), "no place registers");
+}
+
 pub(crate) async fn an_agent_starts_a_dm_only_for_its_own_session<F: DmFixture>() {
   let fixture = F::start().await;
   fixture.home().plain_session("s-dm").await;
@@ -302,6 +327,7 @@ macro_rules! operator_dm_scenarios {
       an_operator_message_with_no_place_gets_one_fixed_answer,
       a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothing,
       an_agent_starts_a_dm_only_for_its_own_session,
+      a_named_thread_with_no_place_is_refused_and_opens_nothing,
     );
   };
 }

@@ -232,7 +232,8 @@ pub trait ThreadAdapter: Send + Sync {
 
   /// Open the operator's one-to-one direct-message place with the bot and post `text` as a new top-level message of
   /// it, returning the place the message started (`OperatorDm`). None when the platform has no operator
-  /// direct-message place. A failed open or post is an error.
+  /// direct-message place. A failed open or post is an error. Every step that can fail runs before the post, and a
+  /// failure after the post names the message.
   fn open_operator_dm<'a>(
     &'a self,
     _text: &'a str,

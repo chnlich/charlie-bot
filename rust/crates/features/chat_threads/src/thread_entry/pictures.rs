@@ -10,6 +10,12 @@ use serde_json::{Value, json};
 
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 
+/// The refusal of a failed reply, and whether the reply's first message was deleted from the thread.
+pub(super) struct Refused {
+  pub error: ThreadReplyError,
+  pub first_deleted: bool,
+}
+
 /// The ids of the pictures uploaded for a reply, in order. Empty when the reply attaches none.
 pub(super) async fn upload(
   adapter: &Arc<dyn ThreadAdapter>,
@@ -29,7 +35,7 @@ pub(super) async fn share(
   address: &Value,
   file_ids: &[String],
   post_keys: &[String],
-) -> Result<Vec<String>, ThreadReplyError> {
+) -> Result<Vec<String>, Refused> {
   if file_ids.is_empty() {
     return Ok(Vec::new());
   }
@@ -48,9 +54,9 @@ pub(super) async fn refuse_chunk(
   post_keys: &[String],
   picture_ids: &[String],
   refusal: ThreadReplyError,
-) -> ThreadReplyError {
+) -> Refused {
   if picture_ids.is_empty() {
-    return refusal;
+    return Refused { error: refusal, first_deleted: false };
   }
   take_back(adapter, address, post_keys, refusal).await
 }
@@ -65,16 +71,19 @@ pub(super) fn add_links(readback: &mut Value, links: &[String]) {
 
 /// Deletes the posts `post_keys` names from the thread and returns `refusal` with what became of them: the reply's
 /// posts are gone from the thread, or each post whose delete failed, with its reason. A key with no message in the
-/// thread was never accepted, so it has nothing to take back.
+/// thread was never accepted, so it has nothing to take back. The last post goes first: deleting a thread's root can
+/// make the platform's listing of the thread fail.
 async fn take_back(
   adapter: &Arc<dyn ThreadAdapter>,
   address: &Value,
   post_keys: &[String],
   refusal: ThreadReplyError,
-) -> ThreadReplyError {
+) -> Refused {
   let mut stays = Vec::new();
-  for post_key in post_keys {
+  let mut first_deleted = true;
+  for (index, post_key) in post_keys.iter().enumerate().rev() {
     if let Err(error) = adapter.retract_post(address, post_key).await {
+      first_deleted &= index != 0;
       stays.push(format!("{post_key} ({error:#}) stays in the thread"));
     }
   }
@@ -86,5 +95,6 @@ async fn take_back(
     tracing::error!(%event, thread = %thread, stays = %stays.join("; "));
     format!("the posts of this reply could not all be taken back: {}", stays.join("; "))
   };
-  ThreadReplyError::refused(refusal.status, format!("{refusal}; {outcome}"))
+  let error = ThreadReplyError::refused(refusal.status, format!("{refusal}; {outcome}"));
+  Refused { error, first_deleted }
 }

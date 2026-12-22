@@ -312,6 +312,12 @@ impl ThreadAdapter for SlackThreadAdapter {
         ));
       };
       let client = self.client().map_err(ThreadReplyError::failure)?;
+      // Looked up before the post, so a failed lookup leaves nothing in the direct message.
+      let identity = client.bot_identity().await.map_err(ThreadReplyError::failure)?;
+      let team_id = identity
+        .get("team_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ThreadReplyError::failure("the Slack bot identity names no team_id"))?;
       let payload = client
         .post_marked_top_level(&channel, text, post_key, session_id)
         .await
@@ -321,12 +327,11 @@ impl ThreadAdapter for SlackThreadAdapter {
         .or_else(|| payload.pointer("/message/ts"))
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| ThreadReplyError::failure("the Slack direct-message post names no ts"))?;
-      let identity = client.bot_identity().await.map_err(ThreadReplyError::failure)?;
-      let team_id = identity
-        .get("team_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ThreadReplyError::failure("the Slack bot identity names no team_id"))?;
+        .ok_or_else(|| {
+          ThreadReplyError::failure(format!(
+            "the Slack direct message posted in channel {channel}, but the post names no ts"
+          ))
+        })?;
       Ok(Some(OperatorDm {
         origin: json!({"team_id": team_id, "channel_id": channel, (STORED_THREAD_TS): root_id}),
         root_id,

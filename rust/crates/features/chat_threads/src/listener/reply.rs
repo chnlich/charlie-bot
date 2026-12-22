@@ -133,6 +133,17 @@ pub async fn reply_target(
   // No listener and no origin thread: the reply opens the operator's direct-message place when the platform has one
   // (`post_reply_to_thread`); a platform without one keeps the 409 there.
   let Some(origin) = stored else {
+    // A named thread is never replaced by the direct message.
+    if thread.is_some() {
+      return Err(ThreadReplyError::refused(
+        StatusCode::CONFLICT,
+        format!(
+          "this session listens to no {} place, so it has no thread for --thread to name; run `{}` without --thread \
+           to start a direct message",
+          platform.display_name, platform.reply_command
+        ),
+      ));
+    }
     return Ok(ReplyTarget { origin: Value::Null, listener: None });
   };
   let thread_id = (platform.listener.thread_of)(&origin).ok_or_else(|| {

@@ -319,8 +319,10 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       let events = read_named_events(record.event_log.as_deref())?;
       let stderr = read_tail(&run_dir.join(STDERR_LOG_NAME), STDERR_TAIL_BYTES)?;
       let error_refs: Vec<&str> = events.errors.iter().map(String::as_str).collect();
-      let record_named = record.error.as_deref().and_then(record_named_cause);
-      let record_cause = record.error.as_deref().and_then(record_error_cause);
+      let record_named =
+        record.error.as_deref().and_then(|error| record_named_cause(error, &stderr));
+      let record_cause =
+        record.error.as_deref().and_then(|error| record_error_cause(error, &stderr));
       let cause = run_cause(
         extract_run_cause(
           &error_refs,

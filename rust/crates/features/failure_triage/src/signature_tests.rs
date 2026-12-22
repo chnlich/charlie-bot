@@ -1,11 +1,11 @@
 use super::*;
-use crate::record_cause::record_error_cause;
+use crate::record_cause::{record_error_cause, record_named_cause};
 
 #[test]
 fn unicode_case_folding_keeps_redaction_and_cause_matching() {
   assert_eq!(redact("api_Key=abcdefgh toKen=abcdefgh"), "api_Key=<redacted> toKen=<redacted>");
   assert_eq!(normalize("ſession_id=private"), "session_id=<session>");
-  assert_eq!(match_cause("trace\nKILLED by signal"), Some("KILLED by signal".to_string()));
+  assert_eq!(match_cause("trace\nKILLED by signal", &[]), Some("KILLED by signal".to_string()));
   assert_eq!(clean("docſ/providers"), "");
 }
 
@@ -153,13 +153,44 @@ fn the_no_cause_shapes_are_closed_and_distinct() {
 
 #[test]
 fn a_record_error_that_is_only_a_banner_a_notice_or_blank_names_no_cause() {
-  assert_eq!(record_error_cause("Provider List: https://docs.litellm.ai/docs/providers"), None);
-  assert_eq!(record_error_cause(SYNTHETIC_NOTICE), None);
-  assert_eq!(record_error_cause(" \n "), None);
+  assert_eq!(record_error_cause("Provider List: https://docs.litellm.ai/docs/providers", ""), None);
+  assert_eq!(record_error_cause(SYNTHETIC_NOTICE, ""), None);
+  assert_eq!(record_error_cause(" \n ", ""), None);
   let cause = record_error_cause(
     "pool 'claude-haiku' has no selectable member:\n- claude-haiku: quota exhausted",
+    "",
   );
   assert!(matches!(cause, Some(ExtractedCause::Cause { .. })), "{cause:?}");
+}
+
+#[test]
+fn a_record_error_that_is_only_the_cut_end_of_progress_lines_names_no_cause() {
+  // The record keeps the last 500 characters of the run's stderr. When the stderr holds progress lines alone and the
+  // cut falls inside one, the record's first line keeps only the end of that line, without its prefix.
+  let stderr = concat!(
+    "improve launch: review backend claude-code-gemini-flash (cc-anthropic-compatible)\n",
+    "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
+    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
+    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "inflight-files: dropped the claim of branch charliebot/task-1797956641-5fafaa17 ",
+    "(merged pull request #1234 at 2026-12-22T01:02:03Z): no commit of the branch is later than the merge\n",
+    "improve runner: the previous round still runs, so the direction clone keeps its checkout: ",
+    "/home/synthetic/improve/round-1\n",
+    "inflight-files: dropped the claim of worktree /home/synthetic/.charliebot/worktrees/charliebot-task-",
+    "1797956641-5fafaa17 (branch charliebot/task-1797956641-5fafaa17; the worktree stays on disk): ",
+    "no task record names it\n",
+  );
+  assert!(stderr.len() > 500, "{}", stderr.len());
+  let error = &stderr[stderr.len() - 500..];
+  assert!(!error.starts_with("inflight-files:"), "{error}");
+  assert_eq!(record_error_cause(error, stderr), None);
+  assert_eq!(record_named_cause(error, stderr), None);
+
+  // A single progress line longer than the cut leaves a one-line record error with the same end.
+  let line = format!("inflight-files: dropped the claim of {}", "x".repeat(520));
+  let error = &line[line.len() - 500..];
+  assert_eq!(record_named_cause(error, &line), None);
+  assert_eq!(record_error_cause(error, &line), None);
 }
 
 #[test]

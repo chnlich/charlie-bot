@@ -213,6 +213,129 @@ fn a_record_error_names_its_refusal_line_not_the_progress_line_above_it() {
   );
 }
 
+/// Run f03dd1df whose record error is the last 500 characters of a stderr that holds progress lines alone. The cut
+/// falls inside an `inflight-files:` line, so the record's first line keeps only the end of that line; it is still
+/// progress, and no cause remains.
+#[test]
+fn a_record_error_of_only_progress_lines_names_no_cause() {
+  let (_root, home, log_dir) = store_root();
+  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-e");
+  fs::create_dir_all(&run_dir).unwrap();
+  let stderr = concat!(
+    "improve launch: review backend claude-code-gemini-flash (cc-anthropic-compatible)\n",
+    "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
+    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
+    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "inflight-files: dropped the claim of branch charliebot/task-1797956641-5fafaa17 ",
+    "(merged pull request #1234 at 2026-12-22T01:02:03Z): no commit of the branch is later than the merge\n",
+    "improve runner: the previous round still runs, so the direction clone keeps its checkout: ",
+    "/home/synthetic/improve/round-1\n",
+    "inflight-files: dropped the claim of worktree /home/synthetic/.charliebot/worktrees/charliebot-task-",
+    "1797956641-5fafaa17 (branch charliebot/task-1797956641-5fafaa17; the worktree stays on disk): ",
+    "no task record names it\n",
+  );
+  let trimmed = stderr.trim_end();
+  let error = &trimmed[trimmed.len() - 500..];
+  assert!(!error.starts_with("inflight-files:"), "{error}");
+  let record = serde_json::json!({
+    "id": "run-e",
+    "kind": "work",
+    "backend": "claude-haiku-main",
+    "exit_code": -1,
+    "ended_at": "2026-12-18T06:21:12Z",
+    "error": error,
+  });
+  fs::write(run_dir.join("metadata.json"), record.to_string()).unwrap();
+  fs::write(run_dir.join("agent.stderr.log"), stderr).unwrap();
+  let signatures = scan(&home, &log_dir, "2026-12-11T00:00:00Z", "2026-12-19T00:00:00Z");
+  assert_eq!(signatures.len(), 1, "{signatures:?}");
+  assert_eq!(signatures[0].signature, "run:work:-1:no-cause:claude-haiku-main");
+}
+
+/// The same record with one sentence before the stderr text: the sentence names the cause and no part of the cut
+/// progress line does.
+#[test]
+fn a_sentence_before_the_cut_progress_lines_is_the_signature() {
+  let (_root, home, log_dir) = store_root();
+  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-f");
+  fs::create_dir_all(&run_dir).unwrap();
+  let stderr = concat!(
+    "improve launch: review backend claude-code-gemini-flash (cc-anthropic-compatible)\n",
+    "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
+    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
+    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "inflight-files: dropped the claim of branch charliebot/task-1797956641-5fafaa17 ",
+    "(merged pull request #1234 at 2026-12-22T01:02:03Z): no commit of the branch is later than the merge\n",
+    "improve runner: the previous round still runs, so the direction clone keeps its checkout: ",
+    "/home/synthetic/improve/round-1\n",
+    "inflight-files: dropped the claim of worktree /home/synthetic/.charliebot/worktrees/charliebot-task-",
+    "1797956641-5fafaa17 (branch charliebot/task-1797956641-5fafaa17; the worktree stays on disk): ",
+    "no task record names it\n",
+  );
+  let trimmed = stderr.trim_end();
+  let error = format!(
+    "the run's process ended before its exit was recorded\n{}",
+    &trimmed[trimmed.len() - 500..]
+  );
+  let record = serde_json::json!({
+    "id": "run-f",
+    "kind": "work",
+    "backend": "claude-haiku-main",
+    "exit_code": -1,
+    "ended_at": "2026-12-18T06:21:12Z",
+    "error": error,
+  });
+  fs::write(run_dir.join("metadata.json"), record.to_string()).unwrap();
+  fs::write(run_dir.join("agent.stderr.log"), stderr).unwrap();
+  let signatures = scan(&home, &log_dir, "2026-12-11T00:00:00Z", "2026-12-19T00:00:00Z");
+  assert_eq!(signatures.len(), 1, "{signatures:?}");
+  assert!(
+    signatures[0].signature.contains("process ended before its exit was recorded"),
+    "{signatures:?}"
+  );
+  assert!(!signatures[0].signature.contains("charliebot/task"), "{signatures:?}");
+  assert!(!signatures[0].signature.contains("inflight-files"), "{signatures:?}");
+}
+
+/// A record whose first line is the cut end of a failure line keeps that line as its cause: the match against the
+/// stderr tail's progress lines drops only progress lines.
+#[test]
+fn a_record_error_that_is_the_cut_end_of_a_failure_line_keeps_it_as_its_cause() {
+  let (_root, home, log_dir) = store_root();
+  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-g");
+  fs::create_dir_all(&run_dir).unwrap();
+  let failure = "zz-cut-marker-abcdefghijklmnopqrstuvwxyz the synthetic fixture build crashed while linking the \
+                 final binary and the launcher stopped waiting for its report";
+  let stderr = format!(
+    "{}\n{}\n{}\n{}\n{}\n",
+    "improve launch: review backend claude-code-gemini-flash (cc-anthropic-compatible)",
+    "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f",
+    failure,
+    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a (last \
+     updated 2026-11-17T13:34:20Z): its files make no claim",
+    "inflight-files: dropped the claim of worktree /home/synthetic/.charliebot/worktrees/charliebot-task-\
+     1797956641-5fafaa17 (branch charliebot/task-1797956641-5fafaa17; the worktree stays on disk): no task \
+     record names it",
+  );
+  let trimmed = stderr.trim_end();
+  let error = &trimmed[trimmed.len() - 500..];
+  assert!(error.starts_with("pqrstuvwxyz"), "{error}");
+  let record = serde_json::json!({
+    "id": "run-g",
+    "kind": "work",
+    "backend": "claude-haiku-main",
+    "exit_code": -1,
+    "ended_at": "2026-12-18T06:21:12Z",
+    "error": error,
+  });
+  fs::write(run_dir.join("metadata.json"), record.to_string()).unwrap();
+  fs::write(run_dir.join("agent.stderr.log"), stderr).unwrap();
+  let signatures = scan(&home, &log_dir, "2026-12-11T00:00:00Z", "2026-12-19T00:00:00Z");
+  assert_eq!(signatures.len(), 1, "{signatures:?}");
+  assert!(signatures[0].signature.contains("synthetic fixture build crashed"), "{signatures:?}");
+  assert!(!signatures[0].signature.contains("cut-marker"), "{signatures:?}");
+}
+
 /// Run 9f8f55d0 of a round that ended with exit 5. Its record error is the round's several lines, and its one error event
 /// mirrors its stderr tail. Its progress lines carry a 401 inside a task id and a worktree word, and the round-end exit
 /// line names the run.

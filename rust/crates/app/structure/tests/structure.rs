@@ -1798,6 +1798,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
            task routes' JSON bodies, and every client that sends a JSON body read it.",
   },
   OwnerRow { name: "application/msword", owner: "infra/compat", hint: MIME_HINT },
+  OwnerRow {
+    name: "application/octet-stream",
+    owner: "infra/compat",
+    hint: "Use `charliebot_compat::mimetypes_table::APPLICATION_OCTET_STREAM`; the table's binary rows and Slack's \
+           file upload read it.",
+  },
   OwnerRow { name: "application/pdf", owner: "infra/compat", hint: MIME_HINT },
   OwnerRow { name: "application/vnd.ms-powerpoint", owner: "infra/compat", hint: MIME_HINT },
   OwnerRow { name: "application/x-7z-compressed", owner: "infra/compat", hint: MIME_HINT },

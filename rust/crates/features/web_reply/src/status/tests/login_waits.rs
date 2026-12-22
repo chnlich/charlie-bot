@@ -12,6 +12,7 @@ const RANCHER_LINK: &str = "/host-auth#login:rancher";
 fn login_row(name: &str, state: RowState, approved_at: Option<&str>) -> HostLoginRow {
   HostLoginRow {
     name: name.to_string(),
+    label: name.to_string(),
     alias: Some(name.to_string()),
     state,
     detail: "Synthetic check output".to_string(),

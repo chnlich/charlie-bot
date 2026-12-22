@@ -304,6 +304,7 @@ mod tests {
   fn row(name: &str, state: RowState, approved: Option<&str>) -> HostLoginRow {
     HostLoginRow {
       name: name.to_string(),
+      label: name.to_string(),
       alias: Some(name.to_string()),
       state,
       detail: String::new(),

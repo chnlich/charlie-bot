@@ -112,11 +112,12 @@ impl RowState {
   }
 }
 
-/// One configured `/host-auth` login row as the cached state gives it, with no live probe: its name, the ssh host it is
-/// bound to, its cached state and detail, and the time its login was last approved.
+/// One configured `/host-auth` login row as the cached state gives it, with no live probe: its name, the text the page shows for
+/// it, the ssh host it is bound to, its cached state and detail, and the time its login was last approved.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostLoginRow {
   pub name: String,
+  pub label: String,
   pub alias: Option<String>,
   pub state: RowState,
   pub detail: String,

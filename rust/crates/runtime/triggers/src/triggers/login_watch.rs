@@ -9,7 +9,9 @@
 //!
 //! The derived reader gives one Waiting on you item per `needs_user` row that an open session's pending `login` watch
 //! holds. A watch on one login row ranks before a watch on several, and equals rank by registration time; the ranked
-//! first watcher holds the item, and the next takes over when it closes. Nothing is stored: the item is gone on the
+//! first watcher holds the item, and the next takes over when it closes. The item's text is the holder's trigger message;
+//! a holder that watches several logins gets `Log in to <label>`, and its message moves to a `Serves:` context line, so
+//! each row's item names its own login. Nothing is stored: the item is gone on the
 //! next read once no open watcher remains or the row stops needing the user.
 
 use std::collections::HashMap;
@@ -330,7 +332,14 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     let (holder, _) = &open[0];
     let mut others: Vec<&(Watcher, String)> = open[1..].iter().collect();
     others.sort_by_key(|(watcher, _)| watcher.created_at);
-    let mut context = format!("Readback: {}", needs_user[name.as_str()].detail);
+    let row = needs_user[name.as_str()];
+    let mut context = format!("Readback: {}", row.detail);
+    let text = if holder.login_count > 1 {
+      context.push_str(&format!("\nServes: {}", holder.message));
+      format!("Log in to {}", row.label)
+    } else {
+      holder.message.clone()
+    };
     if !others.is_empty() {
       context.push_str(&format!("\nAlso waiting ({}):", others.len()));
       for (watcher, name) in &others {
@@ -343,7 +352,7 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     }
     rows.push(OpenWaitingRow {
       session_id: holder.session_id.clone(),
-      text: holder.message.clone(),
+      text,
       context: Some(context),
       link: Some(login_row_link(&name)),
       since: holder.created_at,

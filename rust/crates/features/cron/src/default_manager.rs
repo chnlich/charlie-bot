@@ -3,7 +3,7 @@
 //!
 //! The reconcile is stateless and idempotent. The manager's id derives from a fixed request id, so every start finds
 //! the same session. A task is built-in when its name is listed in `configs/cron.default.yaml`, its handler is registered,
-//! or every prompt file it names is shipped under `prompts/cron/`. A built-in task with no session binds under the open
+//! or every prompt file it names is shipped under `prompts/cron/` or `dev/cron/`. A built-in task with no session binds under the open
 //! manager. Startup and tick also move an existing built-in task's open root session in no group or in the `CharlieBot`
 //! group under it, whether the task is enabled or disabled. A non-task chat session, a session shared with a non-built-in
 //! task, an archived session, a session in another group, and a session that already has a parent keep their place.
@@ -245,20 +245,28 @@ fn is_builtin_task(features: &FeatureContext, task: &ScheduledTaskConfig) -> any
   if prompt_paths.is_empty() {
     return Ok(false);
   }
-  let repo_cron_prompts = match std::fs::canonicalize(
-    features.services.repo_root.served_path(&prompt_doc_path("cron")),
-  ) {
-    Ok(path) => path,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-    Err(error) => return Err(error.into()),
-  };
+  let repo = &features.services.repo_root;
+  let mut shipped_dirs = Vec::new();
+  for dir in
+    [repo.served_path(&prompt_doc_path("cron")), repo.served_root(DEV_CRON_DIR).join(DEV_CRON_DIR)]
+  {
+    match std::fs::canonicalize(dir) {
+      Ok(path) => shipped_dirs.push(path),
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
+      Err(error) => return Err(error.into()),
+    }
+  }
   for prompt_path in prompt_paths {
-    if !std::fs::canonicalize(prompt_path)?.starts_with(&repo_cron_prompts) {
+    let prompt_path = std::fs::canonicalize(prompt_path)?;
+    if !shipped_dirs.iter().any(|dir| prompt_path.starts_with(dir)) {
       return Ok(false);
     }
   }
   Ok(true)
 }
+
+/// The repository directory of the cron prompts that serve CharlieBot development.
+const DEV_CRON_DIR: &str = "dev/cron";
 
 /// The sessions bound by non-built-in tasks, which an upgrade adoption must leave where they are.
 fn sessions_bound_by_non_builtin_tasks(

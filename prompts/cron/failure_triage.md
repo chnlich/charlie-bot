@@ -1,1 +1,1 @@
-Run one failure-triage batch under `~/workspace/charlie-bot/prompts/failure_triage.md`.
+../../dev/cron/failure_triage.md

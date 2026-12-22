@@ -45,7 +45,7 @@ failure. Any other argument prints the usage line and exits 2.
 
 - `CHARLIEBOT_REPO_ROOT` (required) names the charlie-bot checkout whose `configs/` the server serves. The server reads
   its served directories, `web/` (page templates, page packages `web/<kind>/<name>/static` and `templates`, and static
-  assets), `prompts/`, `skills/` and the markdown of `dev/improve/` (the cron prompt files), from the directory of the
+  assets), `prompts/`, `skills/` and the markdown of `dev/improve/` and `dev/cron/` (cron prompt files), from the directory of the
   running binary when that directory holds the directory, as a release directory does, and from the checkout otherwise.
   The binary exits 1 when the variable is unset or the `web/` tree it reads holds no `web/templates`.
 - `CHARLIEBOT_HOME` selects the profile home: unset or blank is `~/.charliebot`, otherwise an absolute or `~` path.

@@ -96,7 +96,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-          key: rust-integration
+          shared-key: rust-integration
           save-if: ${{ matrix.partition == 1 }}
 
       - name: Install cargo-nextest
@@ -356,39 +356,37 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends strace
 
-      # The kit's bash suites of the merge-safety checks. The replay reads the commits of PR 6129 and PR 6147, which the
-      # fetch depth of 0 above provides.
-      - name: Run dev/improve merge-safety suites
-        if: steps.selection.outputs.node_files != ''
+      # round-job, round-memory and review-run make cgroups and scopes under the user systemd manager, which the runner
+      # does not start.
+      - name: Start the user systemd manager
         run: |
-          for t in dev/improve/{commit-bin,evidence-copy,free-floor,freshness-check,inflight-files,inflight-owners,launch-parallel,\
-          live-sample,live-sessions,merge-safety,merge-safety-replay,merge-turn,round-merge}.test.sh; do bash "$t"; done
-          bash dev/improve/trial-synthetic-rewrap.test.sh
+          user_id=$(id -u)
+          sudo systemctl start "user@$user_id.service"
+          echo "XDG_RUNTIME_DIR=/run/user/$user_id" >> "$GITHUB_ENV"
 
-      # The direction clone's sync: the stale index.lock removal and the refusal for a lock a live git process uses. It
-      # runs against real clones in a temporary directory, so no selection gates it.
-      - name: Run dev/improve clone-check suite
-        run: bash dev/improve/clone-check.test.sh
+      # round-job.test.sh runs the call entry of the charliebot binary and the boundary binary. The cargo cache is the
+      # one that the Rust integration shards save.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
 
-      # The ux driver batch install: the manifest check, the install's refusals, and its restore after a failed rename.
-      # It runs on a temporary HOME, so no selection gates it.
-      - name: Run dev/improve driver-batch-install suite
-        run: bash dev/improve/driver-batch-install.test.sh
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          shared-key: rust-integration
+          save-if: false
 
-      # The launcher heartbeat of a round: a round stops once its launcher ends, by any route, and a dropped connection
-      # with a live launcher stops nothing (round-heartbeat.sh). It runs real processes, so no selection gates it.
-      - name: Run dev/improve launcher heartbeat suite
-        run: bash dev/improve/round-heartbeat.test.sh
+      - name: Build the binaries of the dev/improve shell tests
+        working-directory: rust
+        run: |
+          cargo build --locked -p charliebot-cli --bin charliebot -p charliebot-improve-sandbox --bin improve-sandbox
+          echo "CHARLIEBOT_BIN=$PWD/target/debug/charliebot" >> "$GITHUB_ENV"
+          echo "IMPROVE_SANDBOX_BIN=$PWD/target/debug/improve-sandbox" >> "$GITHUB_ENV"
 
-      # The round's agent turns: a round ends with its final report, and a turn that ends before it resumes the session
-      # (round-agent.sh), tested with stub agents.
-      - name: Run dev/improve round-agent suite
-        run: bash dev/improve/round-agent.test.sh
-
-      # The usage stub's switch: the default off setting, and the on setting that serves the fixed reading through the
-      # stub with its test CA. It runs the stub and curl for real, so no selection gates it.
-      - name: Run dev/improve usage-stub switch suite
-        run: bash dev/improve/usage-stub-env.test.sh
+      # Every dev/improve/*.test.sh file. The merge-safety replay reads the commits of PR 6129 and PR 6147, which the
+      # fetch depth of 0 above provides.
+      - name: Run dev/improve shell tests
+        run: dev/run-improve-shell-tests.sh "${{ steps.selection.outputs.node_files != '' }}"
 
       # The kit's browser suites run in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
       # Testing 156.0.8078.4. The step fails when the binary reports another version.

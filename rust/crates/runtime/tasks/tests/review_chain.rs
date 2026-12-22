@@ -4656,6 +4656,158 @@ async fn a_check_on_the_work_run_backend_says_so_beside_the_work_run_report() ->
   Ok(())
 }
 
+/// A manager and its script-run worker, whose spec lists one test condition. The worker's runs use `fake` with
+/// `work_script`, and the conditions check uses `fake2` with `check_script`.
+async fn listed_script_run(
+  work_script: &str,
+  check_script: &str,
+) -> anyhow::Result<(Stack, String, String)> {
+  let stack = Stack::start_with(
+    vec![script_option("fake", work_script), script_option("fake2", check_script)],
+    vec!["fake2".to_string()],
+  )
+  .await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let script_run =
+    TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(LISTED_SPEC, None) };
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  Ok((stack, manager.id, worker.id))
+}
+
+fn write_pending_trigger_record(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
+  let path = pending_trigger_path(stack, session_id);
+  fs::create_dir_all(path.parent().context("trigger directory exists")?)?;
+  fs::write(path, pending_trigger_record(session_id))?;
+  Ok(())
+}
+
+/// The fired trigger as the trigger owner hands it over: no pending record, and one input for the task. Returns the
+/// work run that the input starts.
+async fn fire_pending_trigger(
+  stack: &Stack,
+  session_id: &str,
+  earlier_run_ids: &HashSet<String>,
+) -> anyhow::Result<RunRecord> {
+  fs::remove_file(pending_trigger_path(stack, session_id))?;
+  stack
+    .dispatch
+    .admit_input(
+      session_id,
+      event_types::SCHEDULED_TRIGGER,
+      "the scripts finished",
+      "system",
+      json!({"input_id": "synthetic-fired-script-trigger"}),
+    )
+    .await?;
+  stack.dispatch.dispatch_pending(session_id).await?;
+  wait_for_new_run(stack, session_id, earlier_run_ids, RunKind::Work).await
+}
+
+fn check_runs(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<RunRecord>> {
+  Ok(
+    stack
+      .run_records(session_id)?
+      .into_iter()
+      .filter(|run| run.kind == RunKind::ConditionsCheck)
+      .collect(),
+  )
+}
+
+const MATCHING: &str = "CONDITIONS: all match";
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_script_run_that_waits_on_its_trigger_is_checked_after_the_next_work_run()
+-> anyhow::Result<()> {
+  let (stack, manager, worker) =
+    listed_script_run(&result_script("scripts ran"), &result_script(MATCHING)).await?;
+  write_pending_trigger_record(&stack, &worker)?;
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker, "run-work", LISTED_SPEC).await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker, "run-work").await?, RunOutcomeKind::Success);
+  stack.adapter.after_worker_run_for_test(&worker, "run-work", "success").await?;
+  assert!(check_runs(&stack, &worker)?.is_empty());
+  assert_eq!(stack.store().task_state(&worker)?, "open");
+  assert!(pending_trigger_path(&stack, &worker).is_file());
+
+  let next =
+    fire_pending_trigger(&stack, &worker, &HashSet::from(["run-work".to_string()])).await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker, &next.id).await?, RunOutcomeKind::Success);
+  wait_for_conditions_check(&stack, &guard, &worker, &next.id).await?;
+  wait_for_task_state(&stack, &worker, "completed").await?;
+  assert_eq!(check_runs(&stack, &worker)?.len(), 1);
+  let reports = wait_for_child_reports(&stack, &manager, 1).await?;
+  assert_eq!(reports[0]["outcome"], "completed");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_trigger_that_is_pending_when_the_check_ends_keeps_the_script_run_open()
+-> anyhow::Result<()> {
+  let control = tempfile::tempdir()?;
+  let (stack, manager, worker) = listed_script_run(
+    &result_script("scripts ran"),
+    &gate_script(control.path(), "CONDITIONS: mismatch"),
+  )
+  .await?;
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker, "run-work", LISTED_SPEC).await?;
+  wait_for_file(&control.path().join("started-1"), "the first check's start marker").await?;
+  write_pending_trigger_record(&stack, &worker)?;
+  fs::write(control.path().join("release-1"), "release")?;
+  let first = wait_for_conditions_check(&stack, &guard, &worker, "run-work").await?;
+  stack.adapter.after_worker_run_for_test(&worker, &first.id, "success").await?;
+  assert_eq!(stack.store().task_state(&worker)?, "open");
+  assert!(child_reports(&stack, &manager)?.is_empty());
+
+  let earlier = HashSet::from(["run-work".to_string()]);
+  let next = fire_pending_trigger(&stack, &worker, &earlier).await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker, &next.id).await?, RunOutcomeKind::Success);
+  wait_for_file(&control.path().join("started-2"), "the second check's start marker").await?;
+  fs::write(control.path().join("release-2"), "release")?;
+  wait_for_conditions_check(&stack, &guard, &worker, &next.id).await?;
+  let reports = wait_for_child_reports(&stack, &manager, 1).await?;
+  assert_eq!(reports[0]["outcome"], "blocked");
+  assert_eq!(check_runs(&stack, &worker)?.len(), 2);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn startup_recovery_checks_a_finished_script_run_only_without_a_pending_trigger()
+-> anyhow::Result<()> {
+  let (stack, manager, worker) =
+    listed_script_run(&result_script("unused"), &result_script(MATCHING)).await?;
+  stack.dispatch.set_executor(None);
+  write_pending_trigger_record(&stack, &worker)?;
+  // A work run that ended before the boot: its end is recorded, and none of its follow-up ran.
+  let record = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    ..synthetic_run(&worker, "run-work", RunKind::Work)
+  };
+  stack.register_with_task_spec(record, LISTED_SPEC).await?;
+  {
+    let guard = stack.store().control_lock().await;
+    let outcome = run_records::RunOutcome::new(RunOutcomeKind::Success);
+    stack.store().record_finish_locked(&guard, &worker, "run-work", outcome).await?;
+  }
+  stack.node_pass(&worker).await?;
+  assert!(check_runs(&stack, &worker)?.is_empty());
+  assert_eq!(stack.store().task_state(&worker)?, "open");
+
+  fs::remove_file(pending_trigger_path(&stack, &worker))?;
+  stack.node_pass(&worker).await?;
+  let guard = ProcessGroupGuard::new();
+  wait_for_conditions_check(&stack, &guard, &worker, "run-work").await?;
+  let reports = wait_for_child_reports(&stack, &manager, 1).await?;
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with(MATCHING), "{summary}");
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_script_run_that_lists_none_starts_no_conditions_check() -> anyhow::Result<()> {

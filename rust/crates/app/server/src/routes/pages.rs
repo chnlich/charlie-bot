@@ -24,8 +24,9 @@ use charliebot_core::timefmt::duration_millis;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::templating::{STATIC_ASSET_VERSION_KEY, TemplateGlobal, Templating};
 use charliebot_session_api::api as session_routes;
+use charliebot_session_api::detail::{self, PageBootstrap, PageBootstrapMemo};
+use charliebot_session_api::listing::{self, PageRowsMemo};
 use charliebot_session_api::page_phases::PagePhases;
-use charliebot_session_api::{detail, listing};
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_MODEL, RUN_BACKEND, SessionMetadata, THINKING_SINCE};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
@@ -81,13 +82,11 @@ const NO_SESSION_BOOTSTRAP: &str = "null";
 const NO_INITIAL_SESSIONS: &str = "null";
 
 /// The chat page's rendered row texts, reused across requests while a row's inputs are unchanged.
-static PAGE_ROWS_MEMO: LazyLock<listing::PageRowsMemo> =
-  LazyLock::new(listing::PageRowsMemo::default);
+static PAGE_ROWS_MEMO: LazyLock<PageRowsMemo> = LazyLock::new(PageRowsMemo::default);
 
 /// The session bootstraps the page built for its last few sessions, each reused while every payload input is
 /// unchanged.
-static PAGE_BOOTSTRAP_MEMO: LazyLock<detail::PageBootstrapMemo> =
-  LazyLock::new(detail::PageBootstrapMemo::default);
+static PAGE_BOOTSTRAP_MEMO: LazyLock<PageBootstrapMemo> = LazyLock::new(PageBootstrapMemo::default);
 
 /// The header a navigation preload carries. The offline shell worker reads the preload answer's `X-Asset-Version` to
 /// learn the server's build before it serves a stored shell, so the chat page answers a preload with no body and that
@@ -384,7 +383,7 @@ fn chat_page(
   phases.encoding = Some(encoding_name(encoding));
   let hostname = hostname()?;
   let build = |meta: Option<&SessionMetadata>,
-               bootstrap: Option<&detail::PageBootstrap>,
+               bootstrap: Option<&PageBootstrap>,
                load_errors: Vec<String>,
                phases: Option<&mut PagePhases>| {
     index_answer(
@@ -462,7 +461,7 @@ fn index_answer(
   shell: bool,
   session_not_found: bool,
   meta: Option<&SessionMetadata>,
-  bootstrap: Option<&detail::PageBootstrap>,
+  bootstrap: Option<&PageBootstrap>,
   sidebar_text: Arc<String>,
   load_errors: Vec<String>,
   phases: Option<&mut PagePhases>,

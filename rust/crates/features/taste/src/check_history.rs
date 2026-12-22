@@ -8,6 +8,7 @@ use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_store::{ChatEvent, Store, layout};
+use charliebot_tasks::completion::RUN_REF_PREFIX;
 use serde_json::Value;
 
 use crate::fork_tag::{self, Kind};
@@ -21,12 +22,13 @@ const THREAD_FIELD: &str = "thread_id";
 /// The report outcome of a child that finished its work.
 pub const COMPLETED: &str = "completed";
 
-/// A child's report of its delegation: how it ended, its summary, and when it was recorded (RFC 3339, absent only on a
-/// report the store did not stamp).
+/// A child's report of its delegation: how it ended, its summary, the run its `result_refs` names (a rerun's id differs
+/// from the delegation's), and when it was recorded (RFC 3339, absent only on a report the store did not stamp).
 #[derive(Debug, Clone)]
 pub struct ChildReport {
   pub outcome: String,
   pub summary: String,
+  pub run: Option<String>,
   pub timestamp: Option<String>,
 }
 
@@ -209,6 +211,13 @@ fn child_report(events: &[Value], child: &str) -> Option<ChildReport> {
   Some(ChildReport {
     outcome: report.get("outcome").and_then(Value::as_str).unwrap_or_default().to_owned(),
     summary: report.get("summary").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    run: report
+      .get(event_types::RESULT_REFS)
+      .and_then(Value::as_array)
+      .into_iter()
+      .flatten()
+      .find_map(|reference| reference.as_str()?.strip_prefix(RUN_REF_PREFIX))
+      .map(str::to_owned),
     timestamp: report.get("timestamp").and_then(Value::as_str).map(str::to_owned),
   })
 }

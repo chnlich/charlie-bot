@@ -28,7 +28,7 @@
         <div>
           <label for="cron-timezone" class="{{ cron_label_class }}">Timezone</label>
           <input id="cron-timezone" type="text" class="{{ cron_field_class }}"
-            placeholder="{{ instance_timezone }}" data-default-timezone="{{ instance_timezone }}" />
+            placeholder="{{ instance_timezone() }}" data-default-timezone="{{ instance_timezone() }}" />
         </div>
         <div id="cron-prompt-row">
           <label for="cron-prompt-file" class="{{ cron_label_class }}">Prompt file</label>

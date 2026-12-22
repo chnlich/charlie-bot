@@ -17,11 +17,12 @@ function listenerRowAttrs(s) {
 }
 
 // The Settings menu's listener item: Edit listener… names the place the row listens to, and Add listener… a row that
-// listens to none.
+// listens to none. With no chat platform configured the dialog takes no link, so only Edit, which removes, is offered.
 function listenerMenuItems(attrs, sessionId) {
   const current = attrs.listenerLabel
     ? {platform: attrs.listenerPlatform, label: attrs.listenerLabel, scope: attrs.listenerScope}
     : null;
+  if (!current && !document.getElementById('listener-modal').dataset.platforms) return [];
   return [{
     label: current ? 'Edit listener…' : 'Add listener…',
     onSelect: () => openListenerDialog({

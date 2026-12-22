@@ -3,10 +3,11 @@
     hidden while none is configured. The card shows the place the session listens to, with Remove beside it. The preview
     names the platform and scope the link carries, and Save attaches the place, moving it when another session holds it.
     Escape and a click on the backdrop close it. -#}
-{% set link_class = 'listener-link-field' if chat_link_platforms else 'listener-link-field hidden' %}
-{% set add_label = chat_link_platforms ~ ' channel or message link' if chat_link_platforms else '' %}
-{% set edit_label = 'Switch to another ' ~ chat_link_platforms ~ ' link' if chat_link_platforms else '' %}
-<div id="listener-modal" class="listener-modal hidden" data-platforms="{{ chat_link_platforms }}"
+{% set platforms = chat_link_platforms() %}
+{% set link_class = 'listener-link-field' if platforms else 'listener-link-field hidden' %}
+{% set add_label = platforms ~ ' channel or message link' if platforms else '' %}
+{% set edit_label = 'Switch to another ' ~ platforms ~ ' link' if platforms else '' %}
+<div id="listener-modal" class="listener-modal hidden" data-platforms="{{ platforms }}"
      onclick="closeListenerDialogOnBackdrop(event)">
   <div class="listener-box" role="dialog" aria-modal="true" aria-labelledby="listener-modal-title">
     <div class="listener-hdr">

@@ -1,7 +1,9 @@
 //! The `slack:` section: the operator allow-list for Slack summons. The `slack` section of `credentials.yaml` has the same
 //! name, and its readers are here too.
 
-use charliebot_core::config::{CharlieBotConfig, ConfigError, ConfigSection, SectionModel};
+use std::path::Path;
+
+use charliebot_core::config::{self, CharlieBotConfig, ConfigError, ConfigSection, SectionModel};
 use charliebot_core::credentials::{CredentialValue, Credentials};
 use charliebot_core::reply_to::Place;
 use serde::{Deserialize, Serialize};
@@ -51,6 +53,15 @@ impl Default for SlackConfig {
 
 fn default_auto_send_places() -> Vec<Place> {
   vec![Place::PublicChannel]
+}
+
+/// The profile's `slack:` section read from `<home>`, for a CLI process that loads no server config.
+pub(crate) fn read_section(home: &Path) -> anyhow::Result<SlackConfig> {
+  let raw = config::read_yaml_document(&home.join(config::CONFIG_FILENAME))?;
+  Ok(match raw.get(NAME) {
+    Some(section) => serde_json::from_value(serde_json::to_value(section)?)?,
+    None => SlackConfig::default(),
+  })
 }
 
 /// The places whose drafts the program may send by itself, read from the config as it is now.

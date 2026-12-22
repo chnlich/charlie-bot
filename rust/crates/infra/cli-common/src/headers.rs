@@ -41,7 +41,7 @@ pub fn internal_api_auth_headers() -> Result<Vec<(String, String)>, CliExit> {
 ///
 /// The value comes from the environment variable only: it names the process the server started,
 /// while the cwd only names a directory.
-fn caller_session() -> Option<String> {
+pub fn caller_session() -> Option<String> {
   std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty())
 }
 

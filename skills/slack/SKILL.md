@@ -44,7 +44,7 @@ Read messages, search conversations, and look up users in the configured Slack w
   hard-coding it. The channel whose `user` is the operator's own id is the operator's self-DM, where the bot cannot
   post.
 - A message that a session starts to the operator goes through `charliebot slack reply` (`prompts/web_reply.md`, When to
-  reply).
+  reply); a session's bot-token `chat.postMessage` into that DM is refused.
 - A one-person bot DM with another person opens or resumes through bot-token `conversations.open` with the recipient's user
   id in `users` (`im:write`); the bot posts to the returned channel, not one derived from the operator's self-DM.
 - A DM to another person that the operator must follow opens a group DM with that person and the operator: bot-token

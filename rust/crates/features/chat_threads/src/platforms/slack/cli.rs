@@ -27,7 +27,7 @@ use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, RequestArgs};
-use charliebot_cli_common::resolve;
+use charliebot_cli_common::{headers, resolve};
 use charliebot_core::{config, home, paths};
 use charliebot_tasks::cold_read_draft_card;
 use clap::{Args, Parser, Subcommand};
@@ -37,7 +37,8 @@ use serde_json::{Map, Value, json};
 use crate::listener::sender_role::SenderRole;
 use crate::platforms::slack::api::{ACK_PATH, PICTURES, REPLY_CHECK_PATH, REPLY_PATH, THREAD};
 use crate::platforms::slack::auto_reply::cli::{AutoReplyCommand, auto_reply};
-use crate::platforms::slack::config::{NAME as SLACK_SECTION, SlackConfig};
+use crate::platforms::slack::config as slack_config;
+use crate::platforms::slack::dm_post_guard;
 use crate::platforms::slack::download;
 use crate::platforms::slack::draft_answers::answers_of;
 use crate::platforms::slack::draft_target;
@@ -72,12 +73,12 @@ enum SlackCommand {
 }
 
 #[derive(Args)]
-struct RequestCommand {
+pub(super) struct RequestCommand {
   #[command(flatten)]
-  request: RequestArgs,
+  pub(super) request: RequestArgs,
   /// Which Slack token to authenticate with: the user token by default, the bot token with `bot`.
   #[arg(long, value_name = "KIND", default_value = "user", value_parser = ["user", "bot"])]
-  token: String,
+  pub(super) token: String,
 }
 
 #[derive(Args)]
@@ -197,10 +198,15 @@ fn prepare_draft(args: &DraftArgs) -> Result<(Value, String), CliExit> {
 fn run_request(args: &RequestCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
   let home_dir = home::charliebot_home_dir().map_err(|_| unavailable("slack", kind.key(), None))?;
-  run_request_at(&home_dir, args)
+  run_request_at(&home_dir, args, headers::caller_session().is_some())
 }
 
-fn run_request_at(home_dir: &Path, args: &RequestCommand) -> Result<(), CliExit> {
+/// `from_session` says that a CharlieBot session runs the command, whose post to the operator needs a listener.
+pub(super) fn run_request_at(
+  home_dir: &Path,
+  args: &RequestCommand,
+  from_session: bool,
+) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
   let path = home_dir.join(config::CREDENTIALS_FILENAME);
   let token =
@@ -208,7 +214,7 @@ fn run_request_at(home_dir: &Path, args: &RequestCommand) -> Result<(), CliExit>
   if token.trim().is_empty() {
     return Err(unavailable("slack", kind.key(), Some(&path)));
   }
-  let body = execute_request(&args.request, kind, &token)?;
+  let body = execute_request(&args.request, kind, &token, from_session.then_some(home_dir))?;
   request::write_stdout(&label_thread_replies(home_dir, &args.request.url, body)?)
 }
 
@@ -219,17 +225,8 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
   if !parsed.path().ends_with("/conversations.replies") {
     return Ok(body);
   }
-  let raw = config::read_yaml_document(&home_dir.join(config::CONFIG_FILENAME))
-    .map_err(|error| CliExit::error(error.to_string()))?;
-  let slack = match raw.get(SLACK_SECTION) {
-    Some(section) => {
-      let section =
-        serde_json::to_value(section).map_err(|error| CliExit::error(error.to_string()))?;
-      serde_json::from_value::<SlackConfig>(section)
-        .map_err(|error| CliExit::error(error.to_string()))?
-    }
-    None => SlackConfig::default(),
-  };
+  let slack =
+    slack_config::read_section(home_dir).map_err(|error| CliExit::error(error.to_string()))?;
   let mut payload: Value =
     serde_json::from_slice(&body).map_err(|error| CliExit::error(error.to_string()))?;
   if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
@@ -248,9 +245,20 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
   serde_json::to_vec(&payload).map_err(|error| CliExit::error(error.to_string()))
 }
 
-fn execute_request(args: &RequestArgs, kind: TokenKind, token: &str) -> Result<Vec<u8>, CliExit> {
+/// `session_home` is the profile home when a session is the caller.
+fn execute_request(
+  args: &RequestArgs,
+  kind: TokenKind,
+  token: &str,
+  session_home: Option<&Path>,
+) -> Result<Vec<u8>, CliExit> {
   let request = args.prepare()?;
   token::admit(kind, &args.url)?;
+  if kind == TokenKind::Bot
+    && let Some(home) = session_home
+  {
+    dm_post_guard::admit(home, &args.url, &request, token)?;
+  }
   let response = request::send(&request.bearer(token), &[token])?;
   if !(200..300).contains(&response.status) || slack_error(&response.body) {
     return Err(request::http_failure(response.status, &response.body, &[token]));
@@ -494,6 +502,7 @@ mod tests {
       &arguments(&format!("{url}/auth.test"), "user").request,
       TokenKind::User,
       &token,
+      None,
     )
     .unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
@@ -540,7 +549,7 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true}"#);
     let command = arguments(&format!("{url}/{method}"), "user");
 
-    run_request_at(home.path(), &command).unwrap();
+    run_request_at(home.path(), &command, false).unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
 
     assert!(request.starts_with(&format!("GET /api/{method} HTTP/1.1")), "{request}");
@@ -554,7 +563,7 @@ mod tests {
       let (url, address, receiver, server) = no_call_stub();
       let command = arguments(&format!("{url}/{method}"), "user");
 
-      let error = run_request_at(home.path(), &command).unwrap_err();
+      let error = run_request_at(home.path(), &command, false).unwrap_err();
       let text = error_text(&error);
 
       assert_eq!(error.code, 1);
@@ -571,7 +580,7 @@ mod tests {
     let (url, address, receiver, server) = no_call_stub();
     let command = arguments(&url, "user");
 
-    let error = run_request_at(home.path(), &command).unwrap_err();
+    let error = run_request_at(home.path(), &command, false).unwrap_err();
 
     assert_eq!(error.code, 1);
     assert!(error_text(&error).contains("not a Slack Web API method URL"));
@@ -585,7 +594,7 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true}"#);
     let command = arguments(&format!("{url}/chat.postMessage"), "bot");
 
-    run_request_at(home.path(), &command).unwrap();
+    run_request_at(home.path(), &command, false).unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
 
     assert!(request.starts_with("GET /api/chat.postMessage HTTP/1.1"));
@@ -598,7 +607,7 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true}"#);
 
     let token = token::token(home.path(), token_kind("bot")).unwrap();
-    execute_request(&arguments(&url, "bot").request, TokenKind::Bot, &token).unwrap();
+    execute_request(&arguments(&url, "bot").request, TokenKind::Bot, &token, None).unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
 
     assert_eq!(token, BOT_TOKEN);
@@ -614,6 +623,7 @@ mod tests {
       &arguments(&format!("{url}/search.messages"), "user").request,
       TokenKind::User,
       USER_TOKEN,
+      None,
     )
     .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
@@ -633,6 +643,7 @@ mod tests {
       &arguments(&format!("{url}/conversations.history"), "user").request,
       TokenKind::User,
       USER_TOKEN,
+      None,
     )
     .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
@@ -647,7 +658,7 @@ mod tests {
     let home = credentials_home("slack:\n  bot_token: synthetic-bot-token\n");
 
     let error =
-      run_request_at(home.path(), &arguments("http://127.0.0.1:1/api", "user")).unwrap_err();
+      run_request_at(home.path(), &arguments("http://127.0.0.1:1/api", "user"), false).unwrap_err();
 
     assert_eq!(error.code, 3);
     assert!(error_text(&error).contains("credentials.slack.user_token"));
@@ -662,6 +673,7 @@ mod tests {
       &arguments(&format!("{url}/users.list"), "user").request,
       TokenKind::User,
       USER_TOKEN,
+      None,
     )
     .unwrap();
     let _ = receiver.recv_timeout(TIMEOUT);
@@ -672,9 +684,13 @@ mod tests {
 
   #[test]
   fn usage_errors_exit_two_without_a_token() {
-    let error =
-      execute_request(&arguments("relative/path", "user").request, TokenKind::User, USER_TOKEN)
-        .unwrap_err();
+    let error = execute_request(
+      &arguments("relative/path", "user").request,
+      TokenKind::User,
+      USER_TOKEN,
+      None,
+    )
+    .unwrap_err();
     assert_eq!(error.code, 2);
     assert_no_token(&error_text(&error));
   }
@@ -820,7 +836,7 @@ mod tests {
     let (url, address, receiver, server) = no_call_stub();
     let command = arguments(&format!("{url}/files-pri/T-F/image.png"), "user");
 
-    let error = run_request_at(home.path(), &command).unwrap_err();
+    let error = run_request_at(home.path(), &command, false).unwrap_err();
 
     assert_eq!(error.code, 1);
     assert!(

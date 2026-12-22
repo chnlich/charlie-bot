@@ -92,7 +92,7 @@ pub fn admit(kind: TokenKind, url: &str) -> Result<(), CliExit> {
 }
 
 /// The Slack Web API method a request URL addresses: the path segment after `/api/`.
-fn slack_api_method(url: &str) -> Option<String> {
+pub(super) fn slack_api_method(url: &str) -> Option<String> {
   let parsed = Url::parse(url).ok()?;
   let segments: Vec<&str> =
     parsed.path().split('/').filter(|segment| !segment.is_empty()).collect();

@@ -6,6 +6,7 @@ pub mod auto_reply;
 pub mod cli;
 mod colleague;
 pub(crate) mod config;
+mod dm_post_guard;
 mod download;
 mod draft;
 mod draft_answers;

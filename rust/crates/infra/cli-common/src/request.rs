@@ -119,6 +119,11 @@ impl Request {
     self
   }
 
+  /// The body bytes this request sends.
+  pub fn body_bytes(&self) -> Option<&[u8]> {
+    self.body.as_deref()
+  }
+
   /// The request with the credential's bearer header. Nothing else carries the token out of the process.
   pub fn bearer(self, token: &str) -> Request {
     self.header(AUTHORIZATION, bearer_value(token))

@@ -26,9 +26,20 @@ use std::fs;
 use std::path::Path;
 
 impl TaskExecutionAdapter {
-  pub(super) async fn batch_only_context(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<String> {
-    let batch = self.features.store.chat_events_by_ids_in_history_order_sync(&meta.id, &run.input_event_ids)?;
-    let provenance = if batch.is_empty() { Map::new() } else { self.dispatch.child_report_provenances(&batch).await? };
+  pub(super) async fn batch_only_context(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> anyhow::Result<String> {
+    let batch = self
+      .features
+      .store
+      .chat_events_by_ids_in_history_order_sync(&meta.id, &run.input_event_ids)?;
+    let provenance = if batch.is_empty() {
+      Map::new()
+    } else {
+      self.dispatch.child_report_provenances(&batch).await?
+    };
     let (content, _) = compose_input_prompt(&self.features, meta, &batch, &provenance)?;
     if content.trim().is_empty() {
       // An outside stop's continuation of a run that claimed no chat events — a first work run's
@@ -61,7 +72,12 @@ impl TaskExecutionAdapter {
         break;
       }
     }
-    anyhow::ensure!(found_work_run, "review of run {}: it is not a work run of node {}", work_run.id, meta.id);
+    anyhow::ensure!(
+      found_work_run,
+      "review of run {}: it is not a work run of node {}",
+      work_run.id,
+      meta.id
+    );
     if claimed_ids.is_empty() {
       return Ok(String::new());
     }
@@ -74,10 +90,9 @@ impl TaskExecutionAdapter {
     let events = claimed_ids
       .iter()
       .map(|event_id| {
-        events_by_id
-          .get(event_id.as_str())
-          .map(|event| (*event).clone())
-          .ok_or_else(|| anyhow!("review input event {event_id} is missing from node {} history", meta.id))
+        events_by_id.get(event_id.as_str()).map(|event| (*event).clone()).ok_or_else(|| {
+          anyhow!("review input event {event_id} is missing from node {} history", meta.id)
+        })
       })
       .collect::<anyhow::Result<Vec<_>>>()?;
     let provenance = self.dispatch.child_report_provenances(&events).await?;
@@ -113,11 +128,16 @@ impl TaskExecutionAdapter {
       work_run.id
     );
     let meta = meta.expect("the task record was checked above");
-    let spec = review_text::review_spec_text(meta.task.as_ref().expect("the task record was checked above"))?;
-    let worker_log_path = self.features.store.run_dir(session_id, &work_run.id).join(run_records::RUN_EVENTS_NAME);
-    let worker_summary = review::extract_review_context(session_id, &work_run.id, &worker_log_path).await;
+    let spec = review_text::review_spec_text(
+      meta.task.as_ref().expect("the task record was checked above"),
+    )?;
+    let worker_log_path =
+      self.features.store.run_dir(session_id, &work_run.id).join(run_records::RUN_EVENTS_NAME);
+    let worker_summary =
+      review::extract_review_context(session_id, &work_run.id, &worker_log_path).await;
     let branch = work_run.branch_name.as_deref().expect("the review provenance was checked above");
-    let worktree = work_run.worktree_path.as_deref().expect("the review provenance was checked above");
+    let worktree =
+      work_run.worktree_path.as_deref().expect("the review provenance was checked above");
     let base = work_run.base_branch.as_deref().expect("the review provenance was checked above");
     let overlap = review_overlap::overlap_context(Path::new(worktree), branch, base).await;
     let mut context_lines = review_text::review_context_lines(
@@ -131,15 +151,25 @@ impl TaskExecutionAdapter {
       context_lines.insert(0, review_text::queued_moved_head_line(&head));
     }
     let work_commits = review_run.work_commits.ok_or_else(|| {
-      anyhow!("review run {} of a repo task records no work_commits; the review cannot pick its steps", review_run.id)
+      anyhow!(
+        "review run {} of a repo task records no work_commits; the review cannot pick its steps",
+        review_run.id
+      )
     })?;
     let landing = crate::land::read_landing_record(&self.features.store.session_dir(session_id))?;
-    let batch =
-      self.features.store.chat_events_by_ids_in_history_order_sync(session_id, &review_run.input_event_ids)?;
-    if let Some(note) = landing_result_input::landing_note(RunKind::Review, &batch, landing.as_ref()) {
+    let batch = self
+      .features
+      .store
+      .chat_events_by_ids_in_history_order_sync(session_id, &review_run.input_event_ids)?;
+    if let Some(note) =
+      landing_result_input::landing_note(RunKind::Review, &batch, landing.as_ref())
+    {
       context_lines.insert(0, note);
     }
-    let commits = ReviewCommits { work_commits, fix_rounds_left: crate::land::fix_rounds_left(landing.as_ref()) };
+    let commits = ReviewCommits {
+      work_commits,
+      fix_rounds_left: crate::land::fix_rounds_left(landing.as_ref()),
+    };
     Ok(prompts::review_task_context(
       branch,
       worktree,
@@ -164,9 +194,13 @@ impl TaskExecutionAdapter {
       work_run.id
     );
     let meta = meta.expect("the task record was checked above");
-    let spec = review_text::review_spec_text(meta.task.as_ref().expect("the task record was checked above"))?;
-    let worker_log_path = self.features.store.run_dir(session_id, &work_run.id).join(run_records::RUN_EVENTS_NAME);
-    let worker_summary = review::extract_review_context(session_id, &work_run.id, &worker_log_path).await;
+    let spec = review_text::review_spec_text(
+      meta.task.as_ref().expect("the task record was checked above"),
+    )?;
+    let worker_log_path =
+      self.features.store.run_dir(session_id, &work_run.id).join(run_records::RUN_EVENTS_NAME);
+    let worker_summary =
+      review::extract_review_context(session_id, &work_run.id, &worker_log_path).await;
     Ok(prompts::repo_less_review_task_context(
       &worker_log_path,
       &spec,
@@ -175,14 +209,32 @@ impl TaskExecutionAdapter {
     ))
   }
 
-  pub(super) async fn work_description(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<String> {
-    let spec_text =
-      meta.task.as_ref().map(|task| task.goal.as_str()).filter(|goal| !goal.trim().is_empty()).unwrap_or_default();
-    let batch = self.features.store.chat_events_by_ids_in_history_order_sync(&meta.id, &run.input_event_ids)?;
-    let provenance = if batch.is_empty() { Map::new() } else { self.dispatch.child_report_provenances(&batch).await? };
+  pub(super) async fn work_description(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> anyhow::Result<String> {
+    let spec_text = meta
+      .task
+      .as_ref()
+      .map(|task| task.goal.as_str())
+      .filter(|goal| !goal.trim().is_empty())
+      .unwrap_or_default();
+    let batch = self
+      .features
+      .store
+      .chat_events_by_ids_in_history_order_sync(&meta.id, &run.input_event_ids)?;
+    let provenance = if batch.is_empty() {
+      Map::new()
+    } else {
+      self.dispatch.child_report_provenances(&batch).await?
+    };
     let (content, _) = compose_input_prompt(&self.features, meta, &batch, &provenance)?;
-    let description =
-      [spec_text, content.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+    let description = [spec_text, content.as_str()]
+      .into_iter()
+      .filter(|part| !part.is_empty())
+      .collect::<Vec<_>>()
+      .join("\n\n");
     if description.trim().is_empty() {
       anyhow::bail!("run {} has no task spec and no input; nothing to execute", run.id);
     }
@@ -209,16 +261,22 @@ impl TaskExecutionAdapter {
     let task = meta.task.as_ref();
     let Some(task_repo) = task.and_then(|task| task.repo_path.as_deref()) else {
       parts.push(prompts::render_task_body(&checkout, &description)?);
-      return Ok(parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"));
+      return Ok(
+        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"),
+      );
     };
     if backend_runs_beyond_this_host(meta) {
       // The launcher decides where the process works, so this host prepares no worktree and the brief names none:
       // a path here would be a place that exists on this host only, and the round's protocol owns the real one.
       parts.push(prompts::render_task_body(&checkout, &description)?);
-      return Ok(parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"));
+      return Ok(
+        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"),
+      );
     }
-    let repo_path = fs::canonicalize(task_repo).with_context(|| format!("resolving repository {task_repo}"))?;
-    let mut base_branch = run.base_branch.clone().or_else(|| task.and_then(|task| task.base_branch.clone()));
+    let repo_path =
+      fs::canonicalize(task_repo).with_context(|| format!("resolving repository {task_repo}"))?;
+    let mut base_branch =
+      run.base_branch.clone().or_else(|| task.and_then(|task| task.base_branch.clone()));
     let mut branch_name = run.branch_name.clone();
     let mut worktree_path = run.worktree_path.clone();
     let mut start_point = None;
@@ -233,7 +291,8 @@ impl TaskExecutionAdapter {
     let base_branch = base_branch.context("worktree preparation returned no base branch")?;
     let branch_name = branch_name.context("worktree preparation returned no branch name")?;
     let worktree_path = worktree_path.context("worktree preparation returned no worktree path")?;
-    let origin = format!("`{base_branch}`") + &start_point.map_or_else(String::new, |point| format!(" @ `{point}`"));
+    let origin = format!("`{base_branch}`")
+      + &start_point.map_or_else(String::new, |point| format!(" @ `{point}`"));
     parts.push(prompts::render_worktree_bindings(
       &checkout,
       task_type,
@@ -252,19 +311,32 @@ impl TaskExecutionAdapter {
 
   /// The cold-read run's whole input: the page text, one blank line, then the questions. The launch records the page's
   /// sha256 on the run's evidence file first, so the report states what this run read (`_build_cold_read_context`).
-  pub(super) fn build_cold_read_context(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<String> {
+  pub(super) fn build_cold_read_context(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> anyhow::Result<String> {
     let cold = cold_spec(meta, &run.id)?;
-    let page_bytes = fs::read(&cold.page_path).with_context(|| format!("reading cold-read page {}", cold.page_path))?;
-    let evidence =
-      json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": cold_read::page_sha256(&page_bytes) });
-    let evidence_path = self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
-    fsutil::atomic_write_text(&evidence_path, &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON))?;
+    let page_bytes = fs::read(&cold.page_path)
+      .with_context(|| format!("reading cold-read page {}", cold.page_path))?;
+    let evidence = json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": cold_read::page_sha256(&page_bytes) });
+    let evidence_path =
+      self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
+    fsutil::atomic_write_text(
+      &evidence_path,
+      &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON),
+    )?;
     let checkout = self.features.services.repo_root.clone();
     let (_system_prompt, questions) = cold_read::load_texts(&checkout)?;
-    let page_text =
-      String::from_utf8(page_bytes).with_context(|| format!("decoding cold-read page {}", cold.page_path))?;
+    let page_text = String::from_utf8(page_bytes)
+      .with_context(|| format!("decoding cold-read page {}", cold.page_path))?;
     let config = self.features.config.get()?;
-    let rule = cold_read_shorthand::page_rule(&self.features.hooks, &config.charliebot_home, &checkout, &page_text)?;
+    let rule = cold_read_shorthand::page_rule(
+      &self.features.hooks,
+      &config.charliebot_home,
+      &checkout,
+      &page_text,
+    )?;
     let vocabulary = reader_vocabulary::probe_block(&checkout, &config.ui)?;
     cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, &cold.trigger)
   }

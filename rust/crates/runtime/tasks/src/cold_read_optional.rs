@@ -30,9 +30,14 @@ pub fn probe_input(item: &Value, questions: &str) -> String {
 }
 
 /// Runs the optional probe on one item within `budget`: the probe outcome, whose answer names each phrase the item quotes.
-pub async fn probe(host: &CliHost, item: &Value, budget: &ReadBudget) -> anyhow::Result<LightProbe> {
-  let (system_prompt, questions) =
-    cold_read::row(ASK_OPTIONAL).expect("the ask-optional row is registered").prompt_pair(&host.repo_root)?;
+pub async fn probe(
+  host: &CliHost,
+  item: &Value,
+  budget: &ReadBudget,
+) -> anyhow::Result<LightProbe> {
+  let (system_prompt, questions) = cold_read::row(ASK_OPTIONAL)
+    .expect("the ask-optional row is registered")
+    .prompt_pair(&host.repo_root)?;
   cold_read::run_probe_within(host, &probe_input(item, &questions), &system_prompt, budget).await
 }
 
@@ -60,8 +65,11 @@ mod tests {
   fn probe_input_carries_only_the_text_and_context_and_never_the_linked_page() {
     let page_dir = tempfile::tempdir().unwrap();
     let page_path = page_dir.path().join("linked-page.html");
-    std::fs::write(&page_path, r#"<html><body><p>Plan body.</p><div class="foot">不回复即照做</div></body></html>"#)
-      .unwrap();
+    std::fs::write(
+      &page_path,
+      r#"<html><body><p>Plan body.</p><div class="foot">不回复即照做</div></body></html>"#,
+    )
+    .unwrap();
     let link = format!("file://{}", page_path.display());
     let item = json!({
       "text": "Decide the release window.",
@@ -71,14 +79,18 @@ mod tests {
 
     let input = probe_input(&item, "questions");
 
-    let (fields, questions) = input.split_once("\n\n").expect("the fields come before the questions");
+    let (fields, questions) =
+      input.split_once("\n\n").expect("the fields come before the questions");
     assert_eq!(
       serde_json::from_str::<Value>(fields).unwrap(),
       json!({"text": "Decide the release window.", "context": "Options are now or later; now is recommended."})
     );
     assert_eq!(questions, "questions");
     assert!(std::fs::read_to_string(&page_path).unwrap().contains("不回复即照做"));
-    assert!(!input.contains(&link) && !input.contains("不回复即照做") && !input.contains("Plan body."), "{input}");
+    assert!(
+      !input.contains(&link) && !input.contains("不回复即照做") && !input.contains("Plan body."),
+      "{input}"
+    );
   }
 
   #[test]
@@ -90,7 +102,10 @@ mod tests {
   #[test]
   fn findings_are_the_phrases_the_answer_quotes_and_none_quotes_nothing() {
     assert!(findings("(1) none").unwrap().is_empty());
-    assert_eq!(findings("(1) 「可选」: the review is optional.").unwrap(), ["「可选」: the review is optional"]);
+    assert_eq!(
+      findings("(1) 「可选」: the review is optional.").unwrap(),
+      ["「可选」: the review is optional"]
+    );
     assert_eq!(findings("(1) optional").unwrap(), ["optional"]);
     assert_eq!(findings("(1) 不回复即照做").unwrap(), ["不回复即照做"]);
     assert_eq!(
@@ -115,7 +130,11 @@ mod tests {
   const CAPTURED: [(&str, &str, Gate); 14] = [
     ("p1-i1", include_str!("../tests/fixtures/optional_answers/answer-p1-i1.txt"), Gate::Pass),
     ("p1-i2", include_str!("../tests/fixtures/optional_answers/answer-p1-i2.txt"), Gate::Pass),
-    ("p1-i3", include_str!("../tests/fixtures/optional_answers/answer-p1-i3.txt"), Gate::Refuses("选方案 B")),
+    (
+      "p1-i3",
+      include_str!("../tests/fixtures/optional_answers/answer-p1-i3.txt"),
+      Gate::Refuses("选方案 B"),
+    ),
     ("p1-i4", include_str!("../tests/fixtures/optional_answers/answer-p1-i4.txt"), Gate::Pass),
     ("p1-i5", include_str!("../tests/fixtures/optional_answers/answer-p1-i5.txt"), Gate::Pass),
     ("p1-i6", include_str!("../tests/fixtures/optional_answers/answer-p1-i6.txt"), Gate::Pass),
@@ -126,7 +145,11 @@ mod tests {
     ),
     ("p2-i1", include_str!("../tests/fixtures/optional_answers/answer-p2-i1.txt"), Gate::Pass),
     ("p2-i2", include_str!("../tests/fixtures/optional_answers/answer-p2-i2.txt"), Gate::Pass),
-    ("p2-i3", include_str!("../tests/fixtures/optional_answers/answer-p2-i3.txt"), Gate::Refuses("选择方案 B")),
+    (
+      "p2-i3",
+      include_str!("../tests/fixtures/optional_answers/answer-p2-i3.txt"),
+      Gate::Refuses("选择方案 B"),
+    ),
     ("p2-i4", include_str!("../tests/fixtures/optional_answers/answer-p2-i4.txt"), Gate::Pass),
     ("p2-i5", include_str!("../tests/fixtures/optional_answers/answer-p2-i5.txt"), Gate::Pass),
     ("p2-i6", include_str!("../tests/fixtures/optional_answers/answer-p2-i6.txt"), Gate::Pass),
@@ -155,7 +178,9 @@ mod tests {
     let line = finding_line("Decide the release window.", "proceeds by default without a reply");
 
     assert!(
-      line.starts_with("FAIL Waiting on you (Decide the release window.): proceeds by default without a reply"),
+      line.starts_with(
+        "FAIL Waiting on you (Decide the release window.): proceeds by default without a reply"
+      ),
       "{line}"
     );
     assert!(line.ends_with(&format!("\"{OPTIONAL_TEST}\"")), "{line}");
@@ -164,9 +189,11 @@ mod tests {
   #[test]
   fn an_unnumbered_answer_is_the_answer_to_the_one_question() {
     assert!(
-      findings("None. Neither the text nor the context says the review is optional; keep is recommended.")
-        .unwrap()
-        .is_empty()
+      findings(
+        "None. Neither the text nor the context says the review is optional; keep is recommended."
+      )
+      .unwrap()
+      .is_empty()
     );
     assert_eq!(findings("The review is optional.").unwrap(), ["The review is optional"]);
     assert_eq!(findings("不回复即照做").unwrap(), ["不回复即照做"]);

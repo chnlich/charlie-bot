@@ -25,7 +25,11 @@ pub struct ReleaseReplaced {
 
 impl Display for ReleaseReplaced {
   fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-    write!(f, "this process runs a replaced release binary; re-executing {}", self.program.display())
+    write!(
+      f,
+      "this process runs a replaced release binary; re-executing {}",
+      self.program.display()
+    )
   }
 }
 
@@ -42,7 +46,9 @@ impl ReleaseReplaced {
 
 /// Fails with [`ReleaseReplaced`] when this process runs a release binary that `current` no longer names.
 pub fn checkpoint() -> anyhow::Result<()> {
-  match charliebot_core::running_release::replaced_binary().context("cannot check the running release")? {
+  match charliebot_core::running_release::replaced_binary()
+    .context("cannot check the running release")?
+  {
     Some(program) => Err(ReleaseReplaced { program }.into()),
     None => Ok(()),
   }

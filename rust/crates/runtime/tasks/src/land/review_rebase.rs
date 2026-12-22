@@ -93,7 +93,10 @@ pub(super) struct MovedHead {
 /// open. A repeat call on the head that the record already holds adds none either, whatever state holds the head: the
 /// round that record opened is still the one counted. Any other moved head opens one, and the record is
 /// `review-needed`.
-pub(super) fn moved_head(prev: Option<&LandingRecord>, head: &str) -> anyhow::Result<Option<MovedHead>> {
+pub(super) fn moved_head(
+  prev: Option<&LandingRecord>,
+  head: &str,
+) -> anyhow::Result<Option<MovedHead>> {
   let (rounds, prior_write) = chain_after(prev)?;
   let opened = prev.is_some_and(opens_round);
   let repeated = prev.is_some_and(|record| record.sha == head);
@@ -104,7 +107,12 @@ pub(super) fn moved_head(prev: Option<&LandingRecord>, head: &str) -> anyhow::Re
 /// Whether `head`'s tree is the clean rebase of the change that `reviewed` holds onto `head`'s base. The change is
 /// `reviewed` merged over its own merge base with `base_ref`, so a main that moved elsewhere leaves it as it was. A merge
 /// that conflicts has no clean rebase to equal.
-async fn rebase_keeps_changes(worktree: &Path, reviewed: &str, head: &str, base_ref: &str) -> anyhow::Result<bool> {
+async fn rebase_keeps_changes(
+  worktree: &Path,
+  reviewed: &str,
+  head: &str,
+  base_ref: &str,
+) -> anyhow::Result<bool> {
   let merge = merge_check::reviewed_onto_head_base(worktree, reviewed, head, base_ref).await?;
   if !merge.conflicted.is_empty() {
     return Ok(false);

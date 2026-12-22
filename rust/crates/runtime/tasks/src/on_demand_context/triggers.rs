@@ -145,8 +145,8 @@ const STOPWORDS: &[&str] = &[
 ];
 /// Acronyms of common technologies, which name no source.
 const GENERIC_ACRONYMS: &[&str] = &[
-  "API", "CLI", "CPU", "CSV", "DNS", "GPU", "HTML", "HTTP", "HTTPS", "JSON", "LLM", "PDF", "PNG", "RAM", "SQL", "SSH",
-  "SSL", "SVG", "TCP", "TLS", "UDP", "URL", "UTF", "YAML",
+  "API", "CLI", "CPU", "CSV", "DNS", "GPU", "HTML", "HTTP", "HTTPS", "JSON", "LLM", "PDF", "PNG",
+  "RAM", "SQL", "SSH", "SSL", "SVG", "TCP", "TLS", "UDP", "URL", "UTF", "YAML",
 ];
 /// The characters that end a clause. A capitalized word right after one of them opens a phrase, so it names an entity
 /// only when the slug also names it.
@@ -214,7 +214,9 @@ fn backticked_identifiers(text: &str) -> impl Iterator<Item = String> + '_ {
     .skip(1)
     .step_by(2)
     .flat_map(|span| {
-      span.split(|character: char| !(character.is_ascii_alphanumeric() || character == '-' || character == '_'))
+      span.split(|character: char| {
+        !(character.is_ascii_alphanumeric() || character == '-' || character == '_')
+      })
     })
     .map(|word| normalize(word.trim_matches('-')))
     .filter(|word| {
@@ -249,11 +251,17 @@ fn words_with_context(text: &str) -> Vec<(Option<char>, &str)> {
 }
 
 /// The triggers that one word of a title or description contributes.
-fn named_entities(word: &str, before: Option<char>, slug_segments: &BTreeSet<&str>, triggers: &mut BTreeSet<String>) {
+fn named_entities(
+  word: &str,
+  before: Option<char>,
+  slug_segments: &BTreeSet<&str>,
+  triggers: &mut BTreeSet<String>,
+) {
   let name = normalize(word);
   // A segment with both a letter and a digit names a tool or a cluster, as in `synth-k8s`, `relay3` or `probe0`.
   // Pure-number prefixes such as `30-minute` name nothing.
-  let identifier_segments: Vec<&str> = name.split('-').filter(|segment| has_letter_and_digit(segment)).collect();
+  let identifier_segments: Vec<&str> =
+    name.split('-').filter(|segment| has_letter_and_digit(segment)).collect();
   if !identifier_segments.is_empty() {
     push_usable(&name, triggers);
     for segment in identifier_segments {
@@ -261,7 +269,9 @@ fn named_entities(word: &str, before: Option<char>, slug_segments: &BTreeSet<&st
     }
   }
   // A word with an inner capital and a lower-case letter is a CamelCase or mixed-case name, as in `LanternLedger`.
-  if word.bytes().skip(1).any(|byte| byte.is_ascii_uppercase()) && word.bytes().any(|byte| byte.is_ascii_lowercase()) {
+  if word.bytes().skip(1).any(|byte| byte.is_ascii_uppercase())
+    && word.bytes().any(|byte| byte.is_ascii_lowercase())
+  {
     push_usable(&name, triggers);
   }
   // An all-uppercase segment is an acronym, as in `QMX` or `RPL`. The generic acronyms name no source.
@@ -287,7 +297,8 @@ fn push_usable(name: &str, triggers: &mut BTreeSet<String>) {
 }
 
 fn has_letter_and_digit(segment: &str) -> bool {
-  segment.bytes().any(|byte| byte.is_ascii_alphabetic()) && segment.bytes().any(|byte| byte.is_ascii_digit())
+  segment.bytes().any(|byte| byte.is_ascii_alphabetic())
+    && segment.bytes().any(|byte| byte.is_ascii_digit())
 }
 
 fn is_acronym(segment: &str) -> bool {

@@ -26,12 +26,16 @@ pub const ACCEPTED_FORMS: &str = concat!(
 pub const TURN_END_CHECK: &str = "expected-outputs";
 
 fn section_format() -> String {
-  format!("task spec requires ## Expected Outputs with one '- ' line per output, each one of: {ACCEPTED_FORMS}")
+  format!(
+    "task spec requires ## Expected Outputs with one '- ' line per output, each one of: {ACCEPTED_FORMS}"
+  )
 }
 
 /// Refuse one line. `reason` names the rule the line breaks, and the line is named so its author finds it.
 fn refused_line(text: &str, reason: &str) -> anyhow::Error {
-  anyhow!("expected output '{text}' is not an accepted form: {reason}; each line must be one of: {ACCEPTED_FORMS}")
+  anyhow!(
+    "expected output '{text}' is not an accepted form: {reason}; each line must be one of: {ACCEPTED_FORMS}"
+  )
 }
 
 /// A line that names a commit id. A state that holds only after landing is checked by Acceptance Tests, not here.
@@ -43,9 +47,9 @@ fn commit_id_refused(item: &str) -> anyhow::Error {
 }
 
 fn has_commit_id_suffix(reference: &str) -> bool {
-  reference
-    .rsplit_once('@')
-    .is_some_and(|(_, suffix)| (7..=64).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
+  reference.rsplit_once('@').is_some_and(|(_, suffix)| {
+    (7..=64).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+  })
 }
 
 /// Parse the declared outputs. A missing section is returned separately for tasks already in flight. Dispatch and the
@@ -65,7 +69,8 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
     if line.is_empty() {
       continue;
     }
-    let Some(entry) = line.strip_prefix("- ").map(str::trim).filter(|entry| !entry.is_empty()) else {
+    let Some(entry) = line.strip_prefix("- ").map(str::trim).filter(|entry| !entry.is_empty())
+    else {
       bail!(refused_line(line, "each line is a '- ' bullet that holds one entry"));
     };
     entries.push(parse_item(entry)?);
@@ -124,7 +129,10 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
     );
   }
   if item.contains("**") {
-    bail!(refused_line(item, "** recursive globs are not accepted; use explicit file paths or single-segment * globs"));
+    bail!(refused_line(
+      item,
+      "** recursive globs are not accepted; use explicit file paths or single-segment * globs"
+    ));
   }
   if !Path::new(item).is_absolute() {
     bail!(refused_line(item, "it is not an absolute path"));
@@ -139,12 +147,20 @@ pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
 }
 
 /// Require a valid declaration. A tmpfs output is admitted only inside `allowed` or the configured repository.
-pub fn validate_with_allowed(spec: &str, repo: Option<&str>, allowed: &[&Path]) -> anyhow::Result<()> {
+pub fn validate_with_allowed(
+  spec: &str,
+  repo: Option<&str>,
+  allowed: &[&Path],
+) -> anyhow::Result<()> {
   let entries = parse(spec)?.with_context(section_format)?;
   validate_entries(&entries, repo, allowed)
 }
 
-fn validate_entries(entries: &[String], repo: Option<&str>, allowed: &[&Path]) -> anyhow::Result<()> {
+fn validate_entries(
+  entries: &[String],
+  repo: Option<&str>,
+  allowed: &[&Path],
+) -> anyhow::Result<()> {
   refuse_tmpfs_entries(entries, repo, allowed)?;
   for entry in entries {
     refuse_directory(entry)?;
@@ -208,8 +224,8 @@ fn classify(path: &Path) -> Match {
 
 /// Refuse a bullet that names a directory: one that ends in `/`, or an absolute path that is a directory now.
 fn refuse_directory(entry: &str) -> anyhow::Result<()> {
-  let names_directory =
-    entry.ends_with('/') || (Path::new(entry).is_absolute() && classify(Path::new(entry)) == Match::Directory);
+  let names_directory = entry.ends_with('/')
+    || (Path::new(entry).is_absolute() && classify(Path::new(entry)) == Match::Directory);
   if names_directory {
     let dir = entry.trim_end_matches('/');
     bail!(
@@ -232,7 +248,9 @@ fn remote_host_prefix(entry: &str) -> Option<&str> {
   if !bytes.next().is_some_and(|byte| byte.is_ascii_alphanumeric()) {
     return None;
   }
-  bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')).then_some(host)
+  bytes
+    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    .then_some(host)
 }
 
 #[cfg(test)]
@@ -266,7 +284,9 @@ impl Unmet {
 pub async fn missing(entries: &[String], repo: Option<&Path>) -> anyhow::Result<Vec<Unmet>> {
   if entries.iter().any(|entry| entry.starts_with("ref:")) {
     let repo = repo.context("expected git references require a task repository")?;
-    let fetch = charliebot_core::git::output_async(repo, &["fetch", charliebot_core::git::REMOTE_NAME]).await?;
+    let fetch =
+      charliebot_core::git::output_async(repo, &["fetch", charliebot_core::git::REMOTE_NAME])
+        .await?;
     if !fetch.status.success() {
       bail!("git fetch failed: {}", String::from_utf8_lossy(&fetch.stderr));
     }
@@ -288,7 +308,9 @@ pub async fn missing(entries: &[String], repo: Option<&Path>) -> anyhow::Result<
             .any(|name| name == reference) => {}
         Some(2) => unmet.push(Unmet::Absent(entry.clone())),
         Some(0) => unmet.push(Unmet::Absent(entry.clone())),
-        _ => bail!("git ls-remote failed for {reference}: {}", String::from_utf8_lossy(&output.stderr)),
+        _ => {
+          bail!("git ls-remote failed for {reference}: {}", String::from_utf8_lossy(&output.stderr))
+        }
       }
     } else if !Path::new(entry).is_file() {
       let mut found = false;
@@ -401,7 +423,9 @@ pub async fn assess_additional_outputs(
       Ok(check) => {
         if check.declaration_missing {
           add_line(
-            format!("run {run_id}: task spec has no ## Expected Outputs section; treated as no declared outputs"),
+            format!(
+              "run {run_id}: task spec has no ## Expected Outputs section; treated as no declared outputs"
+            ),
             false,
           );
         }
@@ -409,7 +433,9 @@ pub async fn assess_additional_outputs(
           add_line(format!("run {run_id}: {}", unmet.line()), true);
         }
       }
-      Err(error) => add_line(format!("checking expected outputs failed for run {run_id}: {error:#}"), true),
+      Err(error) => {
+        add_line(format!("checking expected outputs failed for run {run_id}: {error:#}"), true)
+      }
     }
   }
   assessment
@@ -422,7 +448,10 @@ pub async fn assess_delivery(store: &Store, meta: &SessionMetadata, run: &RunRec
     Err(error) => {
       let blocker = format!("checking expected outputs or conclusion failed: {error:#}");
       Assessment {
-        summary: format!("{blocker}\n\ncharliebot session conclusion --session {} --run {}", meta.id, run.id),
+        summary: format!(
+          "{blocker}\n\ncharliebot session conclusion --session {} --run {}",
+          meta.id, run.id
+        ),
         blockers: vec![blocker],
       }
     }
@@ -457,7 +486,11 @@ pub async fn assess_automatic_delivery(
 }
 
 /// The outputs of run `run` that the close does not find, checked the way the close checks them.
-pub async fn unmet_for_run(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Vec<Unmet>> {
+pub async fn unmet_for_run(
+  store: &Store,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> anyhow::Result<Vec<Unmet>> {
   Ok(check_expected_outputs(store, meta, run).await?.unmet)
 }
 
@@ -471,7 +504,11 @@ pub fn handback_reason(unmet: &[Unmet]) -> String {
 }
 
 /// Inspect the outputs the run's declaring spec names and the run's own conclusion.
-pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Assessment> {
+pub async fn assess(
+  store: &Store,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> anyhow::Result<Assessment> {
   let run_dir = store.run_dir(&meta.id, &run.id);
   let checked = check_expected_outputs(store, meta, run).await;
   let conclusion = charliebot_store::run_conclusion::read_run_conclusion(&run_dir)?;
@@ -479,7 +516,10 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
   let mut blockers = match checked {
     Ok(check) => {
       if check.declaration_missing {
-        notes.push("task spec has no ## Expected Outputs section; treated as no declared outputs".to_string());
+        notes.push(
+          "task spec has no ## Expected Outputs section; treated as no declared outputs"
+            .to_string(),
+        );
       }
       let lines = check.unmet.iter().map(Unmet::line).collect::<Vec<_>>();
       if !lines.is_empty() {
@@ -492,7 +532,8 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
   };
   if run.kind == RunKind::Review && delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch {
     // The delegator reads this report, not the completion evidence, so the report states what the delivery left.
-    let base = meta.task.as_ref().and_then(|task| task.base_branch.as_deref()).unwrap_or("the base branch");
+    let base =
+      meta.task.as_ref().and_then(|task| task.base_branch.as_deref()).unwrap_or("the base branch");
     let (approved, reason) = crate::branch_delivery::review_approval(store, meta, run).await?;
     notes.push(match approved {
       Some(_) if reason.is_empty() => format!(
@@ -510,7 +551,8 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
       "Run conclusion is empty.".to_string()
     }
   };
-  let mut summary = format!("{paragraph}\n\ncharliebot session conclusion --session {} --run {}", meta.id, run.id);
+  let mut summary =
+    format!("{paragraph}\n\ncharliebot session conclusion --session {} --run {}", meta.id, run.id);
   if !notes.is_empty() {
     summary.push_str(&format!("\n\n{}", notes.join("\n")));
   }
@@ -535,11 +577,13 @@ fn declaring_run(store: &Store, session_id: &str, run: &RunRecord) -> anyhow::Re
   if run.kind != RunKind::Review {
     return Ok(run.clone());
   }
-  let work_run_id =
-    run.review_of_run_id.as_deref().with_context(|| format!("review run {} names no work run", run.id))?;
-  store
-    .read_run_sync(session_id, work_run_id)?
-    .with_context(|| format!("review run {} reviews run {work_run_id}, which is not a run of this task", run.id))
+  let work_run_id = run
+    .review_of_run_id
+    .as_deref()
+    .with_context(|| format!("review run {} names no work run", run.id))?;
+  store.read_run_sync(session_id, work_run_id)?.with_context(|| {
+    format!("review run {} reviews run {work_run_id}, which is not a run of this task", run.id)
+  })
 }
 
 /// The `## Expected Outputs` entries of the spec `run` answers to: the text of its pinned `task_spec_ref` file — a
@@ -553,10 +597,13 @@ pub fn declared_entries(
 ) -> anyhow::Result<Option<Vec<String>>> {
   let spec = match &run.task_spec_ref {
     Some(path) => {
-      let text = std::fs::read_to_string(path).with_context(|| format!("reading task spec {path}"))?;
+      let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading task spec {path}"))?;
       check_pinned_hash(run, path, &text)?;
       if text.trim_start().starts_with('{') {
-        serde_json::from_str::<TaskSpec>(&text).with_context(|| format!("parsing task spec {path}"))?.goal
+        serde_json::from_str::<TaskSpec>(&text)
+          .with_context(|| format!("parsing task spec {path}"))?
+          .goal
       } else {
         text
       }
@@ -591,12 +638,16 @@ fn check_pinned_hash(run: &RunRecord, path: &str, text: &str) -> anyhow::Result<
 /// `ref:` entries name git references, not paths, and never match. The review-run write boundary reads a declared
 /// output through this, the same entries the close checks.
 pub fn declares_path(entries: &[String], path: &str) -> bool {
-  entries
-    .iter()
-    .any(|entry| !entry.starts_with("ref:") && Pattern::new(entry).is_ok_and(|pattern| pattern.matches(path)))
+  entries.iter().any(|entry| {
+    !entry.starts_with("ref:") && Pattern::new(entry).is_ok_and(|pattern| pattern.matches(path))
+  })
 }
 
-async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<OutputCheck> {
+async fn check_expected_outputs(
+  store: &Store,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> anyhow::Result<OutputCheck> {
   let declaring = declaring_run(store, &meta.id, run)?;
   let session_dir = store.session_dir(&meta.id);
   let allowed = [session_dir.as_path(), store.config().charliebot_home.as_path()];
@@ -632,8 +683,12 @@ mod tests {
   fn prose_line_is_refused_at_dispatch_with_its_text_named() {
     // A colon after the first word is prose, not a `host:` prefix.
     for prose in ["The landed commit is complete.", "Note: the file is done."] {
-      let error = validate(&format!("## Expected Outputs\n- {prose}"), None).unwrap_err().to_string();
-      assert!(error.contains(&format!("expected output '{prose}' is not an accepted form")), "{error}");
+      let error =
+        validate(&format!("## Expected Outputs\n- {prose}"), None).unwrap_err().to_string();
+      assert!(
+        error.contains(&format!("expected output '{prose}' is not an accepted form")),
+        "{error}"
+      );
       assert!(error.contains(ACCEPTED_FORMS), "{error}");
     }
   }
@@ -645,8 +700,12 @@ mod tests {
       "/synthetic/out/report.md (first line: X). Extra sentence.",
       "/synthetic/out/report.md. Extra sentence.",
     ] {
-      let error = validate(&format!("## Expected Outputs\n- {line}"), None).unwrap_err().to_string();
-      assert!(error.contains(&format!("expected output '{line}' is not an accepted form")), "{error}");
+      let error =
+        validate(&format!("## Expected Outputs\n- {line}"), None).unwrap_err().to_string();
+      assert!(
+        error.contains(&format!("expected output '{line}' is not an accepted form")),
+        "{error}"
+      );
       assert!(error.contains(ACCEPTED_FORMS), "{error}");
     }
   }
@@ -661,7 +720,13 @@ mod tests {
     let output = output.to_str().unwrap().to_string();
     let pattern = format!("{}/*.md", glob::Pattern::escape(output_dir.to_str().unwrap()));
     let validate_in_root = |spec: &str| {
-      validate_for_task(spec, None, TaskType::Implement, Path::new("/synthetic/worktrees"), &[root.path()])
+      validate_for_task(
+        spec,
+        None,
+        TaskType::Implement,
+        Path::new("/synthetic/worktrees"),
+        &[root.path()],
+      )
     };
 
     for item in [
@@ -671,7 +736,8 @@ mod tests {
       format!("{output}（"),
       format!("{output}）"),
     ] {
-      let error = validate_in_root(&format!("## Expected Outputs\n- {item}")).unwrap_err().to_string();
+      let error =
+        validate_in_root(&format!("## Expected Outputs\n- {item}")).unwrap_err().to_string();
       assert!(error.contains("full-width parenthesis"), "{error}");
       assert!(error.contains("plain path without inline parenthetical notes"), "{error}");
     }
@@ -686,8 +752,12 @@ mod tests {
   #[test]
   fn unexpanded_variable_is_refused_at_dispatch_with_its_line_named() {
     for entry in ["$HOME/scripts/out.txt", "/synthetic/$RUN_ID/out.txt"] {
-      let error = validate(&format!("## Expected Outputs\n- {entry}"), None).unwrap_err().to_string();
-      assert!(error.contains(&format!("expected output '{entry}' is not an accepted form")), "{error}");
+      let error =
+        validate(&format!("## Expected Outputs\n- {entry}"), None).unwrap_err().to_string();
+      assert!(
+        error.contains(&format!("expected output '{entry}' is not an accepted form")),
+        "{error}"
+      );
       assert!(error.contains("unexpanded $VAR"), "{error}");
     }
   }
@@ -695,9 +765,12 @@ mod tests {
   #[test]
   fn relative_and_home_relative_entries_are_refused_at_dispatch_with_their_line_named() {
     for entry in ["artifacts/report.md", "~/scripts/probe/out.txt", "rust/src/lib.rs"] {
-      let error = validate(&format!("## Expected Outputs\n- {entry}"), None).unwrap_err().to_string();
+      let error =
+        validate(&format!("## Expected Outputs\n- {entry}"), None).unwrap_err().to_string();
       assert!(
-        error.contains(&format!("expected output '{entry}' is not an accepted form: it is not an absolute path")),
+        error.contains(&format!(
+          "expected output '{entry}' is not an accepted form: it is not an absolute path"
+        )),
         "{error}"
       );
     }
@@ -705,10 +778,19 @@ mod tests {
 
   #[test]
   fn a_line_with_a_space_is_refused_even_when_it_looks_like_a_path() {
-    for entry in ["/synthetic/report with spaces.md", "/synthetic/report (draft).md", "ref:refs/heads/main (commit)."] {
-      let error =
-        validate(&format!("## Expected Outputs\n- {entry}"), Some("/synthetic/repo")).unwrap_err().to_string();
-      assert!(error.contains(&format!("expected output '{entry}' is not an accepted form: it has a space")), "{error}");
+    for entry in [
+      "/synthetic/report with spaces.md",
+      "/synthetic/report (draft).md",
+      "ref:refs/heads/main (commit).",
+    ] {
+      let error = validate(&format!("## Expected Outputs\n- {entry}"), Some("/synthetic/repo"))
+        .unwrap_err()
+        .to_string();
+      assert!(
+        error
+          .contains(&format!("expected output '{entry}' is not an accepted form: it has a space")),
+        "{error}"
+      );
     }
   }
 
@@ -717,15 +799,24 @@ mod tests {
     validate("## Expected Outputs\n- /synthetic/report.md", None).unwrap();
     validate("## Expected Outputs\n- /synthetic/loops/*/iter_*.md", None).unwrap();
     validate("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
-    validate("## Expected Outputs\n- ref:refs/heads/feature@team", Some("/synthetic/repo")).unwrap();
+    validate("## Expected Outputs\n- ref:refs/heads/feature@team", Some("/synthetic/repo"))
+      .unwrap();
     validate("## Expected Outputs\n- (none)", None).unwrap();
-    assert_eq!(parse("## Expected Outputs\n- /synthetic/r.md\n").unwrap(), Some(vec!["/synthetic/r.md".to_string()]));
+    assert_eq!(
+      parse("## Expected Outputs\n- /synthetic/r.md\n").unwrap(),
+      Some(vec!["/synthetic/r.md".to_string()])
+    );
   }
 
   #[test]
   fn remote_paths_are_refused_with_the_accepted_forms() {
-    let error = validate("## Expected Outputs\n- examplehost:~/scripts/out.txt", None).unwrap_err().to_string();
-    assert!(error.contains("expected output 'examplehost:~/scripts/out.txt' is a remote path"), "{error}");
+    let error = validate("## Expected Outputs\n- examplehost:~/scripts/out.txt", None)
+      .unwrap_err()
+      .to_string();
+    assert!(
+      error.contains("expected output 'examplehost:~/scripts/out.txt' is a remote path"),
+      "{error}"
+    );
     assert!(error.contains(ACCEPTED_FORMS), "{error}");
     assert!(parse("## Expected Outputs\n- examplehost:scripts/out.txt").is_err());
     assert_eq!(
@@ -748,7 +839,13 @@ mod tests {
       "## Expected Outputs\n- {output} (finding id -> v2 location, one line each, plus the artifact check result)"
     );
     let validate_in_root = |spec: &str| {
-      validate_for_task(spec, None, TaskType::Implement, Path::new("/synthetic/worktrees"), &[root.path()])
+      validate_for_task(
+        spec,
+        None,
+        TaskType::Implement,
+        Path::new("/synthetic/worktrees"),
+        &[root.path()],
+      )
     };
     let error = validate_in_root(&noted).unwrap_err().to_string();
     assert!(error.contains("is not an accepted form"), "{error}");
@@ -760,16 +857,27 @@ mod tests {
 
   #[test]
   fn commit_id_after_a_target_is_refused() {
-    for line in ["origin/improve/CHN-860 = 2ff0d04", "/synthetic/out.md = 2ff0d04", "ref:refs/heads/x@2ff0d04"] {
-      let error = validate(&format!("## Expected Outputs\n- {line}"), Some("/synthetic/repo")).unwrap_err();
+    for line in [
+      "origin/improve/CHN-860 = 2ff0d04",
+      "/synthetic/out.md = 2ff0d04",
+      "ref:refs/heads/x@2ff0d04",
+    ] {
+      let error =
+        validate(&format!("## Expected Outputs\n- {line}"), Some("/synthetic/repo")).unwrap_err();
       assert!(error.to_string().contains("is not an accepted form"), "{line}: {error}");
     }
   }
 
   #[test]
   fn replay_23611_home_path_is_refused_and_an_absolute_probe_path_is_accepted() {
-    let error = validate("## Expected Outputs\n- ~/scripts/probe/out.txt", Some("/synthetic/repo")).unwrap_err();
-    assert!(error.to_string().contains("expected output '~/scripts/probe/out.txt' is not an accepted form"), "{error}");
+    let error = validate("## Expected Outputs\n- ~/scripts/probe/out.txt", Some("/synthetic/repo"))
+      .unwrap_err();
+    assert!(
+      error
+        .to_string()
+        .contains("expected output '~/scripts/probe/out.txt' is not an accepted form"),
+      "{error}"
+    );
     validate("## Expected Outputs\n- /synthetic/probe/out.txt", Some("/synthetic/repo")).unwrap();
   }
 
@@ -779,9 +887,12 @@ mod tests {
   fn verify_file_or_ref_output_is_refused_at_dispatch_and_none_is_accepted() {
     let file = "## Expected Outputs\n- /synthetic/verify/finding.md";
     let worktrees = Path::new("/synthetic/worktrees");
-    let error = validate_for_task(file, None, TaskType::Verify, worktrees, &[]).unwrap_err().to_string();
+    let error =
+      validate_for_task(file, None, TaskType::Verify, worktrees, &[]).unwrap_err().to_string();
     assert!(
-      error.contains("expected output '/synthetic/verify/finding.md' is refused for --task-type verify"),
+      error.contains(
+        "expected output '/synthetic/verify/finding.md' is refused for --task-type verify"
+      ),
       "{error}"
     );
     assert!(
@@ -794,13 +905,18 @@ mod tests {
       )
       .is_err()
     );
-    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify, worktrees, &[]).unwrap();
+    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify, worktrees, &[])
+      .unwrap();
     validate_for_task(file, None, TaskType::Implement, worktrees, &[]).unwrap();
   }
 
   #[test]
   fn replay_24378_implement_absolute_output_outside_the_worktree_is_accepted() {
-    validate("## Expected Outputs\n- /synthetic/outside-worktree/report.md", Some("/synthetic/repo")).unwrap();
+    validate(
+      "## Expected Outputs\n- /synthetic/outside-worktree/report.md",
+      Some("/synthetic/repo"),
+    )
+    .unwrap();
   }
 
   #[test]
@@ -811,10 +927,16 @@ mod tests {
     let run_dir = root.path().join("sessions/s1/data/runs/r1/report.md");
     let spec = |path: &Path| format!("## Expected Outputs\n- {}", path.display());
     let error =
-      validate_for_task(&spec(&inside), None, TaskType::Implement, &worktrees, &[root.path()]).unwrap_err().to_string();
+      validate_for_task(&spec(&inside), None, TaskType::Implement, &worktrees, &[root.path()])
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("is inside the task worktree directory"), "{error}");
-    assert!(error.contains("declare a path under the session directory or the run directory"), "{error}");
-    validate_for_task(&spec(&run_dir), None, TaskType::Implement, &worktrees, &[root.path()]).unwrap();
+    assert!(
+      error.contains("declare a path under the session directory or the run directory"),
+      "{error}"
+    );
+    validate_for_task(&spec(&run_dir), None, TaskType::Implement, &worktrees, &[root.path()])
+      .unwrap();
   }
 
   /// Only branches can be landed, so every other valid Git namespace is refused at dispatch.
@@ -827,13 +949,19 @@ mod tests {
       "ref:refs/pull/123/head",
       "ref:refs/land-queue/turn",
     ] {
-      let error = validate(&format!("## Expected Outputs\n- {line}"), Some("/synthetic/repo")).unwrap_err().to_string();
-      assert!(error.contains(&format!("expected output '{line}' is not an accepted form")), "{error}");
+      let error = validate(&format!("## Expected Outputs\n- {line}"), Some("/synthetic/repo"))
+        .unwrap_err()
+        .to_string();
+      assert!(
+        error.contains(&format!("expected output '{line}' is not an accepted form")),
+        "{error}"
+      );
       assert!(error.contains("only refs/heads/ names a branch"), "{error}");
       assert!(error.contains(ACCEPTED_FORMS), "{error}");
     }
     validate("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
-    validate("## Expected Outputs\n- ref:refs/heads/feature@team", Some("/synthetic/repo")).unwrap();
+    validate("## Expected Outputs\n- ref:refs/heads/feature@team", Some("/synthetic/repo"))
+      .unwrap();
   }
 
   #[test]
@@ -851,10 +979,19 @@ mod tests {
     let absent = format!("{root}/artifacts/missing*");
     let directory_glob = format!("{root}/artifacts/nested*");
     let directory = format!("{root}/artifacts/nested");
-    let entries = vec![format!("{root}/artifacts/*.txt"), absent.clone(), directory_glob.clone(), directory.clone()];
+    let entries = vec![
+      format!("{root}/artifacts/*.txt"),
+      absent.clone(),
+      directory_glob.clone(),
+      directory.clone(),
+    ];
     assert_eq!(
       missing(&entries, None).await.unwrap(),
-      [Unmet::Absent(absent), Unmet::DirectoriesOnly(directory_glob), Unmet::DirectoriesOnly(directory)]
+      [
+        Unmet::Absent(absent),
+        Unmet::DirectoriesOnly(directory_glob),
+        Unmet::DirectoriesOnly(directory)
+      ]
     );
   }
 
@@ -865,13 +1002,22 @@ mod tests {
     std::fs::create_dir(&dir).unwrap();
     let dir = dir.to_str().unwrap();
     let validate_in_root = |spec: &str| {
-      validate_for_task(spec, None, TaskType::Implement, Path::new("/synthetic/worktrees"), &[root.path()])
+      validate_for_task(
+        spec,
+        None,
+        TaskType::Implement,
+        Path::new("/synthetic/worktrees"),
+        &[root.path()],
+      )
     };
     for bullet in [dir.to_string(), format!("{dir}/")] {
-      let error = validate_in_root(&format!("## Expected Outputs\n- {bullet}")).unwrap_err().to_string();
+      let error =
+        validate_in_root(&format!("## Expected Outputs\n- {bullet}")).unwrap_err().to_string();
       assert!(error.contains(&format!("expected output '{bullet}' names a directory")), "{error}");
       assert!(
-        error.contains(&format!("Expected Outputs takes files: list a file or a glob such as '{dir}/*'")),
+        error.contains(&format!(
+          "Expected Outputs takes files: list a file or a glob such as '{dir}/*'"
+        )),
         "{error}"
       );
     }
@@ -908,7 +1054,8 @@ mod tests {
   #[ignore = "integration"]
   async fn references_are_checked_after_fetching_the_remote() {
     fn git(dir: &Path, args: &[&str]) {
-      let output = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+      let output =
+        std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
       assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
 
@@ -921,7 +1068,16 @@ mod tests {
     git(&repo, &["init"]);
     git(
       &repo,
-      &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "base"],
+      &[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+      ],
     );
     git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(&repo, &["push", "origin", "HEAD:refs/heads/main"]);
@@ -935,7 +1091,10 @@ mod tests {
 
   #[test]
   fn conclusion_paragraph_stops_on_crlf_and_whitespace_only_lines() {
-    assert_eq!(first_paragraph("First line\r\ncontinued\r\n  \r\nSecond paragraph."), "First line\ncontinued");
+    assert_eq!(
+      first_paragraph("First line\r\ncontinued\r\n  \r\nSecond paragraph."),
+      "First line\ncontinued"
+    );
   }
 
   #[test]
@@ -948,22 +1107,31 @@ mod tests {
     }
     let dir = tempfile::tempdir().unwrap();
     let spec = dir.path().join("spec.md");
-    std::fs::write(&spec, "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/report.md\n- ref:refs/heads/main\n")
-      .unwrap();
+    std::fs::write(
+      &spec,
+      "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/report.md\n- ref:refs/heads/main\n",
+    )
+    .unwrap();
     assert_eq!(
       declared_entries(&run(Some(spec.to_str().unwrap())), None, &[]).unwrap(),
       Some(vec!["/synthetic/out/report.md".to_string(), "ref:refs/heads/main".to_string()])
     );
 
     let json_spec = dir.path().join("spec.json");
-    std::fs::write(&json_spec, r###"{"goal": "## Expected Outputs\n- /synthetic/out/glob-*.txt"}"###).unwrap();
+    std::fs::write(
+      &json_spec,
+      r###"{"goal": "## Expected Outputs\n- /synthetic/out/glob-*.txt"}"###,
+    )
+    .unwrap();
     assert_eq!(
       declared_entries(&run(Some(json_spec.to_str().unwrap())), None, &[]).unwrap(),
       Some(vec!["/synthetic/out/glob-*.txt".to_string()])
     );
 
-    let session_task =
-      TaskSpec { goal: "## Expected Outputs\n- /synthetic/out/session.md".to_string(), ..Default::default() };
+    let session_task = TaskSpec {
+      goal: "## Expected Outputs\n- /synthetic/out/session.md".to_string(),
+      ..Default::default()
+    };
     assert_eq!(
       declared_entries(&run(None), Some(&session_task), &[]).unwrap(),
       Some(vec!["/synthetic/out/session.md".to_string()])
@@ -986,8 +1154,10 @@ mod tests {
     };
     let recorded = charliebot_core::text_repr::sha256_hex(pinned);
     assert!(declared_entries(&run(&recorded), None, &[]).unwrap().is_some());
-    std::fs::write(&spec, "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/elsewhere.md\n").unwrap();
-    let error = declared_entries(&run(&recorded), None, &[]).expect_err("an edited pinned spec fails");
+    std::fs::write(&spec, "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/elsewhere.md\n")
+      .unwrap();
+    let error =
+      declared_entries(&run(&recorded), None, &[]).expect_err("an edited pinned spec fails");
     assert!(error.to_string().contains("does not match the hash"), "{error}");
   }
 }

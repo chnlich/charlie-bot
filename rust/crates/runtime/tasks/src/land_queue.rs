@@ -95,14 +95,19 @@ pub struct Cadence {
 }
 
 impl Cadence {
-  pub const PRODUCTION: Cadence =
-    Cadence { poll: Duration::from_secs(30), check_poll: Duration::from_secs(30), beat: Duration::from_secs(60) };
+  pub const PRODUCTION: Cadence = Cadence {
+    poll: Duration::from_secs(30),
+    check_poll: Duration::from_secs(30),
+    beat: Duration::from_secs(60),
+  };
 
   /// The production cadence, with each interval shortened when a test override names it: the environment variables are
   /// the round-case tests' override, and no production caller sets them.
   pub fn from_env() -> Cadence {
     let overridden = |name: &str, default: Duration| match std::env::var(name) {
-      Ok(value) => Duration::from_millis(value.parse().unwrap_or_else(|error| panic!("{name}={value}: {error}"))),
+      Ok(value) => Duration::from_millis(
+        value.parse().unwrap_or_else(|error| panic!("{name}={value}: {error}")),
+      ),
       Err(std::env::VarError::NotPresent) => default,
       Err(error) => panic!("{name}: {error}"),
     };
@@ -166,7 +171,9 @@ pub enum Change {
 impl Change {
   pub fn refname(&self) -> &str {
     match self {
-      Self::Create { refname, .. } | Self::Move { refname, .. } | Self::Delete { refname, .. } => refname,
+      Self::Create { refname, .. } | Self::Move { refname, .. } | Self::Delete { refname, .. } => {
+        refname
+      }
     }
   }
 }
@@ -262,7 +269,8 @@ impl Site {
     if changes.iter().all(|change| is_queue_ref(change.refname())) {
       env.push((LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET));
     }
-    let (ok, _, err) = git::git_stdout_with_env(&self.worktree, &argv, &env, PUSH_TIMEOUT, "git push").await;
+    let (ok, _, err) =
+      git::git_stdout_with_env(&self.worktree, &argv, &env, PUSH_TIMEOUT, "git push").await;
     Ok(if ok { Pushed::Done } else { Pushed::Refused(err) })
   }
 
@@ -271,8 +279,9 @@ impl Site {
   async fn beats(&self) -> anyhow::Result<Vec<Beat>> {
     let mut last_error = String::new();
     for _ in 0..READ_ATTEMPTS {
-      let listed =
-        self.read_remote(&["ls-remote", REMOTE_NAME, TURN_REF, "refs/land-queue/*"], "git ls-remote").await?;
+      let listed = self
+        .read_remote(&["ls-remote", REMOTE_NAME, TURN_REF, "refs/land-queue/*"], "git ls-remote")
+        .await?;
       let refs: Vec<(String, String)> = listed
         .lines()
         .filter_map(|line| line.split_once('\t'))
@@ -283,7 +292,8 @@ impl Site {
       }
       let mut fetch = vec!["fetch", "--no-write-fetch-head", "--no-tags", "--quiet", REMOTE_NAME];
       fetch.extend(refs.iter().map(|(_, name)| name.as_str()));
-      let (ok, _, err) = git::git_stdout(&self.worktree, &fetch, self.read_limit, "git fetch queue").await;
+      let (ok, _, err) =
+        git::git_stdout(&self.worktree, &fetch, self.read_limit, "git fetch queue").await;
       if !ok {
         // A timeout is not retried here: a poll of the wait reads again, and a refusal of permission ends the read.
         if matches!(push_rejection_kind(&err), PushRejection::Auth | PushRejection::Timeout) {
@@ -318,8 +328,13 @@ impl Site {
   }
 
   async fn beat_of(&self, sha: &str, refname: &str) -> anyhow::Result<Option<Beat>> {
-    let (ok, shown, err) =
-      git::git_stdout(&self.worktree, &["show", "-s", "--format=%ct%x09%P%x09%s", sha], GIT_TIMEOUT, "git show").await;
+    let (ok, shown, err) = git::git_stdout(
+      &self.worktree,
+      &["show", "-s", "--format=%ct%x09%P%x09%s", sha],
+      GIT_TIMEOUT,
+      "git show",
+    )
+    .await;
     if !ok {
       if err == format!("fatal: bad object {sha}") {
         return Ok(None);
@@ -348,7 +363,11 @@ impl Site {
     let change = Change::Delete { refname: beat.refname.clone(), from: beat.sha.clone() };
     match self.push(&[change], &[]).await? {
       Pushed::Done => {
-        eprintln!("pruned {}: its heartbeat is {}s old, past the {DEAD_AFTER_SECS}s limit", beat.refname, beat.age(now))
+        eprintln!(
+          "pruned {}: its heartbeat is {}s old, past the {DEAD_AFTER_SECS}s limit",
+          beat.refname,
+          beat.age(now)
+        )
       }
       Pushed::Refused(err) => eprintln!("kept {}: it moved while it was read: {err}", beat.refname),
     }
@@ -380,7 +399,17 @@ impl Site {
     ];
     let output = charliebot_core::git::output_within(
       &self.worktree,
-      &["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign", EMPTY_TREE, "-p", parent, "-m", holder],
+      &[
+        "-c",
+        "commit.gpgsign=false",
+        "commit-tree",
+        "--no-gpg-sign",
+        EMPTY_TREE,
+        "-p",
+        parent,
+        "-m",
+        holder,
+      ],
       None,
       &identity,
       GIT_TIMEOUT,
@@ -443,7 +472,8 @@ impl Claim {
 
   /// The claim of an entry a read found, with the turn when the queue shows that entry holding it.
   fn from_beat(site: &Site, view: &QueueView, refname: &str, beat: &Beat) -> Claim {
-    let turn = view.turn.as_ref().filter(|turn| turn.holder == refname).map(|turn| turn.sha.clone());
+    let turn =
+      view.turn.as_ref().filter(|turn| turn.holder == refname).map(|turn| turn.sha.clone());
     Claim {
       site: site.clone(),
       holder: refname.to_string(),
@@ -457,7 +487,11 @@ impl Claim {
 
   /// Enters the queue as `name` for `parent`, or resumes the entry this owner already waits in: an entry for the same
   /// PR and owner keeps its place, and one that points at an older commit moves to `parent`.
-  pub async fn enter_or_resume(site: &Site, name: &EntryName, parent: &str) -> anyhow::Result<Claim> {
+  pub async fn enter_or_resume(
+    site: &Site,
+    name: &EntryName,
+    parent: &str,
+  ) -> anyhow::Result<Claim> {
     let view = site.read_keeping(keeps_owner(&name.owner)).await?;
     let Some((_, beat)) = view.entry_of(name.pr, &name.owner) else {
       return Claim::enter(site, name, parent).await;
@@ -477,7 +511,9 @@ impl Claim {
         beat_at: Instant::now(),
         refused: Vec::new(),
       }),
-      Pushed::Refused(err) => anyhow::bail!("could not resume the landing queue entry of {}: {err}", name.refname()),
+      Pushed::Refused(err) => {
+        anyhow::bail!("could not resume the landing queue entry of {}: {err}", name.refname())
+      }
     }
   }
 
@@ -505,7 +541,10 @@ impl Claim {
     if beat.refname == TURN_REF {
       self.turn.as_deref() == Some(beat.sha.as_str())
     } else {
-      self.entry.as_ref().is_some_and(|entry| entry.refname == beat.refname && entry.sha == beat.sha)
+      self
+        .entry
+        .as_ref()
+        .is_some_and(|entry| entry.refname == beat.refname && entry.sha == beat.sha)
     }
   }
 
@@ -529,8 +568,11 @@ impl Claim {
   /// The changes of the write that lands `new` on `main_ref` when `from` is the tip the head was tested on: main
   /// moves under its lease, and the turn and this claim's entry are deleted in the same atomic push.
   pub fn publish_changes(&self, main_ref: &str, from: &str, new: &str) -> Vec<Change> {
-    let mut changes =
-      vec![Change::Move { refname: main_ref.to_string(), from: from.to_string(), new: new.to_string() }];
+    let mut changes = vec![Change::Move {
+      refname: main_ref.to_string(),
+      from: from.to_string(),
+      new: new.to_string(),
+    }];
     changes.extend(self.held_deletes());
     changes
   }
@@ -546,7 +588,11 @@ impl Claim {
     let sha = self.site.commit_beat(&self.parent, &self.holder).await?;
     let mut changes = vec![Change::Create { refname: TURN_REF.to_string(), new: sha.clone() }];
     if let Some(entry) = &self.entry {
-      changes.push(Change::Move { refname: entry.refname.clone(), from: entry.sha.clone(), new: sha.clone() });
+      changes.push(Change::Move {
+        refname: entry.refname.clone(),
+        from: entry.sha.clone(),
+        new: sha.clone(),
+      });
     }
     match self.site.push(&changes, &[]).await? {
       Pushed::Done => {
@@ -576,10 +622,18 @@ impl Claim {
     let sha = self.site.commit_beat(parent, &self.holder).await?;
     let mut changes = Vec::new();
     if let Some(turn) = &self.turn {
-      changes.push(Change::Move { refname: TURN_REF.to_string(), from: turn.clone(), new: sha.clone() });
+      changes.push(Change::Move {
+        refname: TURN_REF.to_string(),
+        from: turn.clone(),
+        new: sha.clone(),
+      });
     }
     if let Some(entry) = &self.entry {
-      changes.push(Change::Move { refname: entry.refname.clone(), from: entry.sha.clone(), new: sha.clone() });
+      changes.push(Change::Move {
+        refname: entry.refname.clone(),
+        from: entry.sha.clone(),
+        new: sha.clone(),
+      });
     }
     if changes.is_empty() {
       return Ok(Pushed::Done);
@@ -618,7 +672,10 @@ impl Claim {
       let Pushed::Refused(refused) = self.beat(parent).await? else {
         return Ok(Renewal::Held);
       };
-      eprintln!("heartbeat of {} was refused (try {attempt} of {HEARTBEAT_ATTEMPTS}): {refused}", self.holder);
+      eprintln!(
+        "heartbeat of {} was refused (try {attempt} of {HEARTBEAT_ATTEMPTS}): {refused}",
+        self.holder
+      );
       self.refused.push(refused.clone());
       if attempt < HEARTBEAT_ATTEMPTS {
         tokio::time::sleep(HEARTBEAT_RETRY_PAUSE).await;
@@ -628,7 +685,10 @@ impl Claim {
     if !self.held_refs_hold().await? {
       return Ok(Renewal::Removed(err));
     }
-    eprintln!("heartbeat of {} keeps its refs at their sha; it tries again at the next poll", self.holder);
+    eprintln!(
+      "heartbeat of {} keeps its refs at their sha; it tries again at the next poll",
+      self.holder
+    );
     self.parent = parent.to_string();
     Ok(Renewal::Held)
   }
@@ -646,7 +706,10 @@ impl Claim {
     let site = self.site.clone();
     let parent = self.parent.clone();
     *self = Claim::enter(&site, &name, &parent).await?;
-    eprintln!("{} was removed while it waited ({removal}); re-entered at its original key", self.holder);
+    eprintln!(
+      "{} was removed while it waited ({removal}); re-entered at its original key",
+      self.holder
+    );
     Ok(())
   }
 
@@ -655,11 +718,11 @@ impl Claim {
   /// fails this check although its name is unchanged.
   async fn held_refs_hold(&self) -> anyhow::Result<bool> {
     let view = self.read_own().await?;
-    let turn_holds = self.turn.as_ref().is_none_or(|sha| view.turn.as_ref().is_some_and(|turn| &turn.sha == sha));
-    let entry_holds = self
-      .entry
-      .as_ref()
-      .is_none_or(|entry| view.entries.iter().any(|(_, beat)| beat.refname == entry.refname && beat.sha == entry.sha));
+    let turn_holds =
+      self.turn.as_ref().is_none_or(|sha| view.turn.as_ref().is_some_and(|turn| &turn.sha == sha));
+    let entry_holds = self.entry.as_ref().is_none_or(|entry| {
+      view.entries.iter().any(|(_, beat)| beat.refname == entry.refname && beat.sha == entry.sha)
+    });
     Ok(turn_holds && entry_holds)
   }
 
@@ -686,7 +749,8 @@ impl Claim {
         }
         Pushed::Refused(err) => {
           let view = self.site.read().await?;
-          let moved: Vec<&Change> = changes.iter().filter(|change| !self.is_held_in(&view, change)).collect();
+          let moved: Vec<&Change> =
+            changes.iter().filter(|change| !self.is_held_in(&view, change)).collect();
           if moved.is_empty() {
             anyhow::bail!("could not release the landing queue refs of {}: {err}", self.holder);
           }
@@ -731,7 +795,9 @@ impl Claim {
 pub fn keep_end<T>(released: anyhow::Result<()>, end: anyhow::Result<T>) -> anyhow::Result<T> {
   match (released, end) {
     (Ok(()), end) => end,
-    (Err(release), Err(error)) => Err(anyhow::anyhow!("{error:#}; its queue refs were not removed: {release:#}")),
+    (Err(release), Err(error)) => {
+      Err(anyhow::anyhow!("{error:#}; its queue refs were not removed: {release:#}"))
+    }
     (Err(release), Ok(_)) => Err(release),
   }
 }
@@ -763,7 +829,10 @@ pub async fn arm_landing(site: &Site, owner: &Owner, pr: u64, sha: &str) -> anyh
   {
     let change = Change::Delete { refname: name.refname(), from: beat.sha.clone() };
     if let Pushed::Refused(err) = site.push(&[change], &[]).await? {
-      anyhow::bail!("could not remove the entry of the replaced head of PR {pr}: {}: {err}", name.refname());
+      anyhow::bail!(
+        "could not remove the entry of the replaced head of PR {pr}: {}: {err}",
+        name.refname()
+      );
     }
   }
   let cmd = format!("timeout {LANDING_WAKE_MAX_WAIT_SECS} charliebot land queue run --sha {sha}");
@@ -804,13 +873,23 @@ pub fn pr_merge_wake_cmd(pr: u64, repo: &str, merge_cmd: &str) -> String {
 
 /// One field of PR `pr` on `repo`, as `gh pr view` reports it. A GraphQL rate limit is waited out to the reset that
 /// GitHub's `rate_limit` names for the GraphQL quota, and the read is made again.
-async fn pr_view_field(worktree: &Path, repo: &str, pr: u64, field: &str) -> anyhow::Result<String> {
+async fn pr_view_field(
+  worktree: &Path,
+  repo: &str,
+  pr: u64,
+  field: &str,
+) -> anyhow::Result<String> {
   let run = |args: Vec<String>| async move { run_gh(worktree, &args).await };
   pr_view_field_with(&run, repo, pr, field).await
 }
 
 /// `pr_view_field` over any `gh` runner.
-async fn pr_view_field_with<Run, Fut>(run: &Run, repo: &str, pr: u64, field: &str) -> anyhow::Result<String>
+async fn pr_view_field_with<Run, Fut>(
+  run: &Run,
+  repo: &str,
+  pr: u64,
+  field: &str,
+) -> anyhow::Result<String>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: std::future::Future<Output = anyhow::Result<crate::github_api::GhOutput>>,
@@ -879,7 +958,9 @@ pub async fn pr_is_draft(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result
   match pr_view_field(worktree, repo, pr, "isDraft").await?.as_str() {
     "true" => Ok(true),
     "false" => Ok(false),
-    other => anyhow::bail!("gh pr view {pr} of {repo} reported an unreadable draft state: {other:?}"),
+    other => {
+      anyhow::bail!("gh pr view {pr} of {repo} reported an unreadable draft state: {other:?}")
+    }
   }
 }
 
@@ -905,14 +986,19 @@ pub async fn check_passed_ms(worktree: &Path, repo: &str, sha: &str) -> anyhow::
     Some(completed_at) => {
       let at = OffsetDateTime::parse(&completed_at, &Rfc3339)
         .with_context(|| format!("a check run of {sha} has a bad completed_at {completed_at}"))?;
-      u64::try_from(at.unix_timestamp_nanos() / 1_000_000).context("a check run completed before 1970")
+      u64::try_from(at.unix_timestamp_nanos() / 1_000_000)
+        .context("a check run completed before 1970")
     }
     None => u64::try_from(now_secs() * 1000).context("the clock reads before 1970"),
   }
 }
 
 /// The check runs of `sha`, read again after a rate limit holding them lifts. The wait is bounded as a watch's is.
-async fn check_runs_waiting_out<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<Vec<serde_json::Value>>
+async fn check_runs_waiting_out<Run, Fut>(
+  run: &Run,
+  repo: &str,
+  sha: &str,
+) -> anyhow::Result<Vec<serde_json::Value>>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: std::future::Future<Output = anyhow::Result<crate::github_api::GhOutput>>,
@@ -922,18 +1008,28 @@ where
   loop {
     match read_check_runs(run, &cache, repo, sha).await? {
       PagedRead::Items(runs) => return Ok(runs),
-      PagedRead::RateLimited { reset } => waits.wait_out(&format!("the check runs of {sha}"), reset).await?,
+      PagedRead::RateLimited { reset } => {
+        waits.wait_out(&format!("the check runs of {sha}"), reset).await?
+      }
     }
   }
 }
 
 /// The `owner/repo` that the worktree's `origin` names.
 pub async fn origin_repo(worktree: &Path) -> anyhow::Result<String> {
-  let url = git_ok(worktree, &["remote", "get-url", REMOTE_NAME], GIT_TIMEOUT, "git remote get-url").await?;
-  crate::git::repo_from_remote_url(&url).ok_or_else(|| anyhow::anyhow!("origin's URL {url} names no owner/repo path"))
+  let url =
+    git_ok(worktree, &["remote", "get-url", REMOTE_NAME], GIT_TIMEOUT, "git remote get-url")
+      .await?;
+  crate::git::repo_from_remote_url(&url)
+    .ok_or_else(|| anyhow::anyhow!("origin's URL {url} names no owner/repo path"))
 }
 
-async fn git_ok(worktree: &Path, args: &[&str], timeout: Duration, label: &str) -> anyhow::Result<String> {
+async fn git_ok(
+  worktree: &Path,
+  args: &[&str],
+  timeout: Duration,
+  label: &str,
+) -> anyhow::Result<String> {
   let (ok, out, err) = git::git_stdout(worktree, args, timeout, label).await;
   if !ok {
     anyhow::bail!("{label} failed in {}: {err}", worktree.display());
@@ -951,7 +1047,10 @@ thread_local! {
 /// The owner key that a beat names: its ref's key for an entry, or its holder's key for the turn. None when the holder
 /// is a direct writer, which names no entry.
 fn owner_key_of(beat: &Beat) -> Option<String> {
-  EntryName::parse(&beat.refname).or_else(|_| EntryName::parse(&beat.holder)).ok().map(|name| name.owner)
+  EntryName::parse(&beat.refname)
+    .or_else(|_| EntryName::parse(&beat.holder))
+    .ok()
+    .map(|name| name.owner)
 }
 
 /// The keep rule of an owner's read: the owner's entry and the turn that names it stay on origin when their heartbeat
@@ -1010,13 +1109,25 @@ mod tests {
     let session = "5e551011-6f0a-4c1d-9b2e-0a1b2c3d4e5f";
     let token = owner_token(session).expect("a session id names a token");
     assert_eq!(token.len(), 16, "the token is 16 hex digits: {token}");
-    assert!(token.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)), "lowercase hex: {token}");
+    assert!(
+      token.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+      "lowercase hex: {token}"
+    );
     assert_eq!(owner_token(session).expect("the same id names the same token"), token);
-    let other = owner_token("0d0e1e2a-7b3c-4d4e-8f5a-6b7c8d9e0f1a").expect("a session id names a token");
+    let other =
+      owner_token("0d0e1e2a-7b3c-4d4e-8f5a-6b7c8d9e0f1a").expect("a session id names a token");
     let first = EntryName::new(1_795_000_000_000, 5530, &token);
     let second = EntryName::new(1_795_000_000_000, 5530, &other);
-    assert!(!first.refname().contains(session), "the entry names no session id: {}", first.refname());
-    assert_ne!(first.refname(), second.refname(), "two sessions with the same PR timing get distinct entries");
+    assert!(
+      !first.refname().contains(session),
+      "the entry names no session id: {}",
+      first.refname()
+    );
+    assert_ne!(
+      first.refname(),
+      second.refname(),
+      "two sessions with the same PR timing get distinct entries"
+    );
     assert_eq!(EntryName::parse(&first.refname()).expect("the entry parses"), first);
     assert!(owner_token("").is_err(), "an empty session id names no entry");
   }
@@ -1031,16 +1142,29 @@ mod tests {
 
   #[test]
   fn the_owner_check_accepts_its_own_token_and_refuses_another() {
-    let mine = owner_token("5e551011-6f0a-4c1d-9b2e-0a1b2c3d4e5f").expect("a session id names a token");
-    let theirs = owner_token("0d0e1e2a-7b3c-4d4e-8f5a-6b7c8d9e0f1a").expect("a session id names a token");
+    let mine =
+      owner_token("5e551011-6f0a-4c1d-9b2e-0a1b2c3d4e5f").expect("a session id names a token");
+    let theirs =
+      owner_token("0d0e1e2a-7b3c-4d4e-8f5a-6b7c8d9e0f1a").expect("a session id names a token");
     let entry = EntryName::new(1_795_000_000_000, 5530, &mine);
     let holder = entry.refname();
     assert!(turn_belongs_to(&holder, 5530, &mine), "the holder's own token accepts it");
     assert!(!turn_belongs_to(&holder, 5530, &theirs), "another session's token is refused");
-    assert!(!turn_belongs_to(&holder, 5531, &mine), "the same owner on another PR holds another turn");
-    assert!(!turn_belongs_to("direct pr 5530", 5530, &mine), "a direct writer's holder belongs to no owner");
-    let beat =
-      Beat { refname: holder.clone(), sha: "a".repeat(40), parent: "b".repeat(40), beat_at: 0, holder: holder.clone() };
+    assert!(
+      !turn_belongs_to(&holder, 5531, &mine),
+      "the same owner on another PR holds another turn"
+    );
+    assert!(
+      !turn_belongs_to("direct pr 5530", 5530, &mine),
+      "a direct writer's holder belongs to no owner"
+    );
+    let beat = Beat {
+      refname: holder.clone(),
+      sha: "a".repeat(40),
+      parent: "b".repeat(40),
+      beat_at: 0,
+      holder: holder.clone(),
+    };
     let view = QueueView { turn: None, entries: vec![(entry, beat)] };
     assert!(view.entry_of(5530, &mine).is_some(), "the owner finds its own entry");
     assert!(view.entry_of(5530, &theirs).is_none(), "another owner finds no entry of this one");
@@ -1057,7 +1181,10 @@ mod tests {
     };
     let first = EntryName::new(1, 10, "s1");
     let second = EntryName::new(2, 11, "s2");
-    let view = QueueView { turn: None, entries: vec![(first.clone(), beat(&first)), (second.clone(), beat(&second))] };
+    let view = QueueView {
+      turn: None,
+      entries: vec![(first.clone(), beat(&first)), (second.clone(), beat(&second))],
+    };
     assert!(may_take(&view, Some(&first.refname())));
     assert!(!may_take(&view, Some(&second.refname())));
     assert!(!may_take(&view, None), "a direct writer waits behind a waiting entry");
@@ -1105,16 +1232,25 @@ mod tests {
         GhOutput { success: false, stdout: stdout.into_bytes(), stderr: String::new() }
       } else {
         let body = r#"{"check_runs":[{"name":"rust-test","conclusion":"success","completed_at":"2026-11-10T03:00:00Z","check_suite":{"id":11}}]}"#;
-        GhOutput { success: true, stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes(), stderr: String::new() }
+        GhOutput {
+          success: true,
+          stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes(),
+          stderr: String::new(),
+        }
       };
       std::future::ready(Ok(answer))
     };
     let started = tokio::time::Instant::now();
-    let listed = check_runs_waiting_out(&run, "acme/widgets", "abc123").await.expect("the read waits out the limit");
+    let listed = check_runs_waiting_out(&run, "acme/widgets", "abc123")
+      .await
+      .expect("the read waits out the limit");
     assert_eq!(listed.len(), 1);
     assert_eq!(calls.get(), 2, "the read is made again after the reset");
     let waited = started.elapsed();
-    assert!(waited >= Duration::from_secs(30), "the second read came {waited:?} after the first, before the reset");
+    assert!(
+      waited >= Duration::from_secs(30),
+      "the second read came {waited:?} after the first, before the reset"
+    );
   }
 
   #[tokio::test(start_paused = true)]
@@ -1126,8 +1262,13 @@ mod tests {
     let run = |args: Vec<String>| {
       let answer = if args[0] == "api" {
         rate_limit_reads.set(rate_limit_reads.get() + 1);
-        let body = format!(r#"{{"resources":{{"core":{{"reset":1}},"graphql":{{"reset":{reset}}}}}}}"#);
-        GhOutput { success: true, stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes(), stderr: String::new() }
+        let body =
+          format!(r#"{{"resources":{{"core":{{"reset":1}},"graphql":{{"reset":{reset}}}}}}}"#);
+        GhOutput {
+          success: true,
+          stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes(),
+          stderr: String::new(),
+        }
       } else {
         let read = pr_reads.get();
         pr_reads.set(read + 1);
@@ -1141,12 +1282,17 @@ mod tests {
       std::future::ready(Ok(answer))
     };
     let started = tokio::time::Instant::now();
-    let head = pr_view_field_with(&run, "acme/widgets", 7, "headRefOid").await.expect("the read waits out the limit");
+    let head = pr_view_field_with(&run, "acme/widgets", 7, "headRefOid")
+      .await
+      .expect("the read waits out the limit");
     assert_eq!(head, "abc123");
     assert_eq!(rate_limit_reads.get(), 1, "the reset comes from rate_limit, once");
     assert_eq!(pr_reads.get(), 2, "the PR read is made again after the reset");
     let waited = started.elapsed();
-    assert!(waited >= Duration::from_secs(30), "the PR read came {waited:?} after the refusal, before the reset");
+    assert!(
+      waited >= Duration::from_secs(30),
+      "the PR read came {waited:?} after the refusal, before the reset"
+    );
   }
 
   #[tokio::test]
@@ -1155,7 +1301,8 @@ mod tests {
       let stderr = "Could not resolve to a PullRequest".to_string();
       std::future::ready(Ok(GhOutput { success: false, stdout: Vec::new(), stderr }))
     };
-    let error = pr_view_field_with(&run, "acme/widgets", 7, "headRefOid").await.unwrap_err().to_string();
+    let error =
+      pr_view_field_with(&run, "acme/widgets", 7, "headRefOid").await.unwrap_err().to_string();
     assert!(error.contains("Could not resolve"), "{error}");
   }
 }

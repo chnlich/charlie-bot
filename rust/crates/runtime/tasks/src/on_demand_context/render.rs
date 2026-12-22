@@ -43,7 +43,9 @@ pub fn render(items: &[&Item], words: &HashSet<String>) -> anyhow::Result<Render
   for item in items {
     match item.kind {
       Kind::RepoDoc => docs.push(*item),
-      Kind::Memory => memory.entry(item.topic.as_deref().unwrap_or_default()).or_default().push(*item),
+      Kind::Memory => {
+        memory.entry(item.topic.as_deref().unwrap_or_default()).or_default().push(*item)
+      }
       Kind::RepoSkill | Kind::GlobalSkill => skills.push(*item),
     }
   }
@@ -52,7 +54,9 @@ pub fn render(items: &[&Item], words: &HashSet<String>) -> anyhow::Result<Render
     out.document(item)?;
   }
   for (topic, mut entries) in memory {
-    entries.sort_by(|left, right| overlap(right, words).cmp(&overlap(left, words)).then(left.key.cmp(&right.key)));
+    entries.sort_by(|left, right| {
+      overlap(right, words).cmp(&overlap(left, words)).then(left.key.cmp(&right.key))
+    });
     out.memory_topic(topic, &entries)?;
   }
   for item in skills {
@@ -80,11 +84,14 @@ impl Output {
         return Ok(());
       }
     }
-    let path =
-      item.path.as_ref().with_context(|| format!("on-demand source {} has no path for its outline", item.key))?;
+    let path = item
+      .path
+      .as_ref()
+      .with_context(|| format!("on-demand source {} has no path for its outline", item.key))?;
     let pointer = [(item.key.clone(), Form::Pointer)];
     let outline = outline_lines(&item.text);
-    let counts: Vec<usize> = if outline.is_empty() { vec![0] } else { (1..=outline.len()).rev().collect() };
+    let counts: Vec<usize> =
+      if outline.is_empty() { vec![0] } else { (1..=outline.len()).rev().collect() };
     for count in counts {
       let section = outline_section(item, path, &outline[..count]);
       if self.fits(&section, &pointer)? {
@@ -105,7 +112,8 @@ impl Output {
     let mut overflow = Vec::new();
     for item in entries {
       let full = [(item.key.clone(), Form::Full)];
-      let section = format!("### Memory {topic}: {} ({})\n\n{}", item.title, item.key, item.text.trim_end());
+      let section =
+        format!("### Memory {topic}: {} ({})\n\n{}", item.title, item.key, item.text.trim_end());
       if item.bytes <= SINGLE_ITEM_INLINE_BYTES && self.fits(&section, &full)? {
         self.push(section, &full);
       } else {
@@ -117,7 +125,8 @@ impl Output {
         "### Memory {topic}: {} more entries\nQuery them with: charliebot memory query --topic {topic}\n",
         overflow.len()
       );
-      let pointers: Vec<(String, Form)> = overflow.into_iter().map(|key| (key, Form::Pointer)).collect();
+      let pointers: Vec<(String, Form)> =
+        overflow.into_iter().map(|key| (key, Form::Pointer)).collect();
       if self.fits(&section, &pointers)? {
         self.push(section, &pointers);
       }
@@ -160,8 +169,13 @@ fn assemble(sections: &[&str], delivered: &[(String, Form)]) -> anyhow::Result<R
 
 /// The section of a document that is not inlined: its title, key, size and path, then the given heading outline.
 fn outline_section(item: &Item, path: &Path, outline: &[String]) -> String {
-  let mut section =
-    format!("### {} ({})\nNot inlined: {} B. Path: {}\n", item.title, item.key, item.bytes, path.display());
+  let mut section = format!(
+    "### {} ({})\nNot inlined: {} B. Path: {}\n",
+    item.title,
+    item.key,
+    item.bytes,
+    path.display()
+  );
   if outline.is_empty() {
     section.push_str("Outline: no headings.\n");
   } else {
@@ -209,7 +223,12 @@ fn front_matter_end(text: &str) -> usize {
   if text.lines().next() != Some("---") {
     return 0;
   }
-  text.lines().enumerate().skip(1).find(|(_, line)| *line == "---").map_or(0, |(index, _)| index + 1)
+  text
+    .lines()
+    .enumerate()
+    .skip(1)
+    .find(|(_, line)| *line == "---")
+    .map_or(0, |(index, _)| index + 1)
 }
 
 /// The text of a line that is a `#`, `##` or `###` heading.

@@ -34,15 +34,19 @@ call `charliebot land` or `charliebot land queue`.",
 
 /// The note that a run of `kind` reads before its input when `events` holds a landing wake, or `None` otherwise. A work
 /// run gets the work-run note. A review run gets the landed note only when `record` is landed.
-pub(crate) fn landing_note(kind: RunKind, events: &[ChatEvent], record: Option<&LandingRecord>) -> Option<String> {
+pub(crate) fn landing_note(
+  kind: RunKind,
+  events: &[ChatEvent],
+  record: Option<&LandingRecord>,
+) -> Option<String> {
   if !events.iter().any(|event| is_landing_wake_event(&event.to_value())) {
     return None;
   }
   match kind {
     RunKind::Work => Some(WORK_RESULT_NOTE.to_string()),
-    RunKind::Review => {
-      record.filter(|record| matches!(record.state.as_str(), STATE_LANDED | STATE_LANDED_NO_CI)).map(landed_result_note)
-    }
+    RunKind::Review => record
+      .filter(|record| matches!(record.state.as_str(), STATE_LANDED | STATE_LANDED_NO_CI))
+      .map(landed_result_note),
     _ => None,
   }
 }
@@ -107,12 +111,20 @@ mod tests {
 
   #[test]
   fn a_landing_wake_gives_a_work_run_the_note_and_nothing_else_does() {
-    let landing = trigger_event("[Scheduled trigger fired | completed] land queue 0123456789ab (finished: a)");
+    let landing =
+      trigger_event("[Scheduled trigger fired | completed] land queue 0123456789ab (finished: a)");
     let pr_merge = trigger_event("[Scheduled trigger fired] land queue pr 5530");
-    let user = ChatEvent::from(json!({ "type": event_types::USER, "content": "land queue 0123456789ab" }));
-    let noted = with_landing_note(RunKind::Work, std::slice::from_ref(&landing), None, "prompt".to_string());
+    let user =
+      ChatEvent::from(json!({ "type": event_types::USER, "content": "land queue 0123456789ab" }));
+    let noted =
+      with_landing_note(RunKind::Work, std::slice::from_ref(&landing), None, "prompt".to_string());
     assert_eq!(noted, format!("{WORK_RESULT_NOTE}\n\nprompt"));
-    let review = with_landing_note(RunKind::Review, std::slice::from_ref(&landing), None, "prompt".to_string());
+    let review = with_landing_note(
+      RunKind::Review,
+      std::slice::from_ref(&landing),
+      None,
+      "prompt".to_string(),
+    );
     assert_eq!(review, "prompt");
     let pr = with_landing_note(RunKind::Work, &[pr_merge, user], None, "prompt".to_string());
     assert_eq!(pr, "prompt");
@@ -120,11 +132,21 @@ mod tests {
 
   #[test]
   fn a_review_woken_by_a_landed_record_is_told_its_state_and_sha() {
-    let landing = trigger_event("[Scheduled trigger fired | completed] land queue 0123456789ab (finished: a)");
+    let landing =
+      trigger_event("[Scheduled trigger fired | completed] land queue 0123456789ab (finished: a)");
     let events = std::slice::from_ref(&landing);
-    let landed = with_landing_note(RunKind::Review, events, Some(&record(STATE_LANDED)), "prompt".to_string());
-    assert!(landed.contains(SHA) && landed.contains(STATE_LANDED) && landed.ends_with("\n\nprompt"), "{landed}");
-    let queued = with_landing_note(RunKind::Review, events, Some(&record("review-needed")), "prompt".to_string());
+    let landed =
+      with_landing_note(RunKind::Review, events, Some(&record(STATE_LANDED)), "prompt".to_string());
+    assert!(
+      landed.contains(SHA) && landed.contains(STATE_LANDED) && landed.ends_with("\n\nprompt"),
+      "{landed}"
+    );
+    let queued = with_landing_note(
+      RunKind::Review,
+      events,
+      Some(&record("review-needed")),
+      "prompt".to_string(),
+    );
     assert_eq!(queued, "prompt");
   }
 }

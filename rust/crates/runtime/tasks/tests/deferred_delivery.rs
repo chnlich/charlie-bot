@@ -19,7 +19,9 @@ use serde_json::{Map, Value, json};
 
 /// A stack whose one backend option serves `scripts` in launch order, with the operator's access key on disk.
 async fn stack_with(scripts: &Scripts) -> anyhow::Result<Stack> {
-  let stack = Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let stack =
+    Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()])
+      .await?;
   stack.write_access_key()?;
   Ok(stack)
 }
@@ -75,20 +77,34 @@ async fn relay(
   if no_wake {
     body["no_wake"] = json!(true);
   }
-  post_internal_as_operator(&routes::routes(&stack.tasks), "/api/internal/session-message", body, Some(from)).await
+  post_internal_as_operator(
+    &routes::routes(&stack.tasks),
+    "/api/internal/session-message",
+    body,
+    Some(from),
+  )
+  .await
 }
 
 /// A `--no-wake` message that the route must queue.
 async fn queue(stack: &Stack, from: &str, to: &str, content: &str) -> anyhow::Result<()> {
   let (status, body) = relay(stack, from, to, content, true).await?;
-  anyhow::ensure!((status, &body) == (StatusCode::OK, &json!({"status": "queued"})), "the route queues it: {body}");
+  anyhow::ensure!(
+    (status, &body) == (StatusCode::OK, &json!({"status": "queued"})),
+    "the route queues it: {body}"
+  );
   Ok(())
 }
 
 /// The `agent_message` events admitted into `session_id`, in order.
 fn admitted(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<ChatEvent>> {
   let events = stack.run_events(session_id)?;
-  Ok(events.into_iter().filter(|event| event.to_value()["type"] == event_types::AGENT_MESSAGE).collect())
+  Ok(
+    events
+      .into_iter()
+      .filter(|event| event.to_value()["type"] == event_types::AGENT_MESSAGE)
+      .collect(),
+  )
 }
 
 fn id_of(event: &ChatEvent) -> String {
@@ -97,7 +113,13 @@ fn id_of(event: &ChatEvent) -> String {
 
 /// The manager turns of `session_id`, oldest first.
 fn turns(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<RunRecord>> {
-  Ok(stack.run_records(session_id)?.into_iter().filter(|run| run.kind == RunKind::ManagerTurn).collect())
+  Ok(
+    stack
+      .run_records(session_id)?
+      .into_iter()
+      .filter(|run| run.kind == RunKind::ManagerTurn)
+      .collect(),
+  )
 }
 
 /// Wait until `session_id` has `count` runs and each has its terminal fact.
@@ -120,7 +142,8 @@ async fn settle_turns(stack: &Stack, session_id: &str, count: usize) -> anyhow::
 
 /// The header the prompt gives a deferred message from `sender`.
 fn deferred_header(sender: &SessionMetadata, event: &ChatEvent) -> String {
-  let sent = event.to_value()["timestamp"].as_str().expect("an admitted event has a timestamp").to_string();
+  let sent =
+    event.to_value()["timestamp"].as_str().expect("an admitted event has a timestamp").to_string();
   format!("[Message from session {}, sent --no-wake at {sent}]", sender.name)
 }
 
@@ -140,12 +163,18 @@ async fn a_no_wake_message_waits_for_the_next_wake_and_rides_that_turn() -> anyh
   assert_eq!(held.len(), 1, "the message is stored");
   assert!(deferred_delivery::is_deferred(&held[0]));
   assert!(stack.dispatch.pending_inputs(&target.id)?.is_empty(), "a held input asks for no turn");
-  assert!(stack.dispatch.pending_input_blockers(&target.id)?.is_empty(), "a held input is not unfinished work");
+  assert!(
+    stack.dispatch.pending_input_blockers(&target.id)?.is_empty(),
+    "a held input is not unfinished work"
+  );
   assert_eq!(stack.dispatch.all_pending_inputs(&target.id)?.len(), 1);
   let decision = stack.dispatch.dispatch_pending(&target.id).await?;
   assert_eq!(decision["launch"], json!(false), "{decision}");
   stack.boot().await?;
-  assert!(stack.run_records(&target.id)?.is_empty(), "neither the send nor the boot sweep starts a turn");
+  assert!(
+    stack.run_records(&target.id)?.is_empty(),
+    "neither the send nor the boot sweep starts a turn"
+  );
 
   let (status, body) = relay(&stack, &sender.id, &target.id, "please rebase now", false).await?;
   assert_eq!((status, body), (StatusCode::OK, json!({"status": "accepted"})));
@@ -154,13 +183,19 @@ async fn a_no_wake_message_waits_for_the_next_wake_and_rides_that_turn() -> anyh
   let turns = turns(&stack, &target.id)?;
   assert_eq!(turns.len(), 1, "one turn carries both messages");
   for message in &messages {
-    assert!(turns[0].input_event_ids.contains(&id_of(message)), "the turn claims {}", id_of(message));
+    assert!(
+      turns[0].input_event_ids.contains(&id_of(message)),
+      "the turn claims {}",
+      id_of(message)
+    );
   }
   let builds = scripts.builds();
   assert_eq!(builds.len(), 1);
   let marked = format!("{} the build is green", deferred_header(&sender, &messages[0]));
   assert!(builds[0].prompt_contains(&marked), "the prompt marks the deferred message: {marked}");
-  assert!(builds[0].prompt_contains(&format!("[Message from session {}] please rebase now", sender.name)));
+  assert!(
+    builds[0].prompt_contains(&format!("[Message from session {}] please rebase now", sender.name))
+  );
   assert!(stack.dispatch.all_pending_inputs(&target.id)?.is_empty());
   stack.boot().await?;
   assert_eq!(stack.run_records(&target.id)?.len(), 1, "a later boot delivers nothing twice");
@@ -180,12 +215,19 @@ async fn several_no_wake_messages_are_delivered_in_order_in_one_turn() -> anyhow
   }
   assert!(stack.run_records(&target.id)?.is_empty());
 
-  stack.dispatch.admit_input(&target.id, event_types::USER, "what changed?", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&target.id, event_types::USER, "what changed?", "user", json!({}))
+    .await?;
   stack.dispatch.dispatch_pending(&target.id).await?;
   settle_turns(&stack, &target.id, 1).await?;
   let turns = turns(&stack, &target.id)?;
   assert_eq!(turns.len(), 1);
-  assert_eq!(turns[0].input_event_ids.len(), 4, "the turn claims the three notes and the user message");
+  assert_eq!(
+    turns[0].input_event_ids.len(),
+    4,
+    "the turn claims the three notes and the user message"
+  );
   let build = &scripts.builds()[0];
   let prompt = build.prompt.lock().unwrap().clone().expect("the turn was sent a prompt");
   let places: Vec<usize> = ["note one", "note two", "note three", "what changed?"]
@@ -200,7 +242,8 @@ async fn several_no_wake_messages_are_delivered_in_order_in_one_turn() -> anyhow
 /// next turn that another input starts claims it.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_no_wake_message_that_arrives_mid_turn_waits_for_the_next_turn_and_starts_none() -> anyhow::Result<()> {
+async fn a_no_wake_message_that_arrives_mid_turn_waits_for_the_next_turn_and_starts_none()
+-> anyhow::Result<()> {
   let slow = format!("sleep 1\n{}", result_script("first turn"));
   let scripts = Scripts::new(vec![slow, result_script("second turn")]);
   let stack = stack_with(&scripts).await?;
@@ -224,7 +267,11 @@ async fn a_no_wake_message_that_arrives_mid_turn_waits_for_the_next_turn_and_sta
   settle_turns(&stack, &target.id, 2).await?;
   let all = turns(&stack, &target.id)?;
   assert_eq!(all.len(), 2);
-  assert_eq!(all.iter().filter(|run| run.input_event_ids.contains(&note)).count(), 1, "the next turn claims it once");
+  assert_eq!(
+    all.iter().filter(|run| run.input_event_ids.contains(&note)).count(),
+    1,
+    "the next turn claims it once"
+  );
   assert!(scripts.builds()[1].prompt_contains("fyi while you work"));
   Ok(())
 }
@@ -233,16 +280,20 @@ async fn a_no_wake_message_that_arrives_mid_turn_waits_for_the_next_turn_and_sta
 /// on a later one. The next wake delivers the message once, and a further boot delivers nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_restart_neither_wakes_the_receiver_nor_delivers_the_message_twice() -> anyhow::Result<()> {
+async fn a_restart_neither_wakes_the_receiver_nor_delivers_the_message_twice() -> anyhow::Result<()>
+{
   let scripts = Scripts::new(vec![result_script("read after restart")]);
   let first = stack_with(&scripts).await?;
   let sender = node(&first, "sender", None, TaskProfile::Manager).await?;
   let target = node(&first, "target", None, TaskProfile::Manager).await?;
   queue(&first, &sender.id, &target.id, "survives the restart").await?;
 
-  let next =
-    Stack::start_on_home(first.home.clone(), vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.into()])
-      .await?;
+  let next = Stack::start_on_home(
+    first.home.clone(),
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.into()],
+  )
+  .await?;
   next.boot().await?;
   next.boot().await?;
   assert!(next.run_records(&target.id)?.is_empty(), "the boot sweep does not wake the receiver");
@@ -250,7 +301,10 @@ async fn a_restart_neither_wakes_the_receiver_nor_delivers_the_message_twice() -
   assert_eq!(held.len(), 1);
   assert!(deferred_delivery::is_deferred(&held[0]), "the stored event keeps its mark");
 
-  next.dispatch.admit_input(&target.id, event_types::USER, "anything new?", "user", json!({})).await?;
+  next
+    .dispatch
+    .admit_input(&target.id, event_types::USER, "anything new?", "user", json!({}))
+    .await?;
   next.dispatch.dispatch_pending(&target.id).await?;
   settle_turns(&next, &target.id, 1).await?;
   next.boot().await?;
@@ -276,8 +330,10 @@ async fn any_sender_may_send_no_wake() -> anyhow::Result<()> {
   for sender in [&parent, &sibling, &child, &worker] {
     queue(&stack, &sender.id, &target.id, &format!("note from {}", sender.name)).await?;
   }
-  let senders: Vec<Value> =
-    admitted(&stack, &target.id)?.iter().map(|event| event.to_value()["from_session"].clone()).collect();
+  let senders: Vec<Value> = admitted(&stack, &target.id)?
+    .iter()
+    .map(|event| event.to_value()["from_session"].clone())
+    .collect();
   assert_eq!(senders, [json!(parent.id), json!(sibling.id), json!(child.id), json!(worker.id)]);
   assert!(stack.run_records(&target.id)?.is_empty());
   Ok(())
@@ -288,7 +344,8 @@ async fn any_sender_may_send_no_wake() -> anyhow::Result<()> {
 /// its sender and its mark.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_receiver_archived_with_an_unread_no_wake_message_keeps_it_in_its_log() -> anyhow::Result<()> {
+async fn a_receiver_archived_with_an_unread_no_wake_message_keeps_it_in_its_log()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts).await?;
   let sender = node(&stack, "sender", None, TaskProfile::Manager).await?;
@@ -306,7 +363,11 @@ async fn a_receiver_archived_with_an_unread_no_wake_message_keeps_it_in_its_log(
       &ArchiveAuthority::Operator,
     )
     .await?;
-  assert_eq!(stack.store().task_state(&target.id)?, "archived", "the message does not block the archive");
+  assert_eq!(
+    stack.store().task_state(&target.id)?,
+    "archived",
+    "the message does not block the archive"
+  );
   stack.boot().await?;
 
   assert!(stack.run_records(&target.id)?.is_empty(), "no turn claimed the message");
@@ -333,24 +394,41 @@ async fn an_operator_archive_report_waits_for_the_parents_next_turn() -> anyhow:
 
   stack
     .completion
-    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &child.id,
+      Some("archive-child"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await?;
   stack.boot().await?;
-  assert!(stack.run_records(&parent.id)?.is_empty(), "the operator's archive starts no parent turn");
+  assert!(
+    stack.run_records(&parent.id)?.is_empty(),
+    "the operator's archive starts no parent turn"
+  );
   assert!(stack.dispatch.pending_inputs(&parent.id)?.is_empty(), "the report asks for no turn");
   let held = stack.dispatch.all_pending_inputs(&parent.id)?;
   assert_eq!(held.len(), 1, "the report waits in the parent's log");
   assert_eq!(held[0].to_value()["type"], event_types::CHILD_REPORT);
   assert!(deferred_delivery::is_deferred(&held[0]));
 
-  stack.dispatch.admit_input(&parent.id, event_types::USER, "what changed?", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&parent.id, event_types::USER, "what changed?", "user", json!({}))
+    .await?;
   stack.dispatch.dispatch_pending(&parent.id).await?;
   settle_turns(&stack, &parent.id, 1).await?;
   let turns = turns(&stack, &parent.id)?;
   assert_eq!(turns.len(), 1, "the next input starts one turn");
   assert!(turns[0].input_event_ids.contains(&id_of(&held[0])), "the turn claims the report");
-  let sent = held[0].to_value()["timestamp"].as_str().expect("a report has a timestamp").to_string();
+  let sent =
+    held[0].to_value()["timestamp"].as_str().expect("a report has a timestamp").to_string();
   let marked = format!("sent --no-wake at {sent} | outcome archived] archived by the user");
-  assert!(scripts.builds()[0].prompt_contains(&marked), "the prompt marks the deferred report: {marked}");
+  assert!(
+    scripts.builds()[0].prompt_contains(&marked),
+    "the prompt marks the deferred report: {marked}"
+  );
   Ok(())
 }

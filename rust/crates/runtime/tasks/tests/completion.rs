@@ -21,7 +21,9 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::SequenceCompletion;
 use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
-use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, terminal_outcome};
+use charliebot_store::run_records::{
+  RunKind, RunOutcome, RunOutcomeKind, RunRecord, terminal_outcome,
+};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::{CreateTask, StoreError, StoreResult, TaskCaller, layout};
 use charliebot_tasks::completion::ArchiveAuthority;
@@ -33,7 +35,9 @@ use charliebot_tasks::routes;
 use charliebot_tasks::session_archive::{interleave, point};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
-use charliebot_tasks::test_support::{FailingPendingTriggers, NoPendingTriggers, task_runtime_with_triggers};
+use charliebot_tasks::test_support::{
+  FailingPendingTriggers, NoPendingTriggers, task_runtime_with_triggers,
+};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
@@ -94,7 +98,13 @@ impl CompletionHarness {
     let features = Arc::clone(&base.features);
     let tasks = task_runtime_with_triggers(Arc::clone(&features), pending_triggers);
     tasks.dispatch.set_executor(None);
-    Self { base, features, completion: Arc::clone(&tasks.completion), dispatcher: Arc::clone(&tasks.dispatch), tasks }
+    Self {
+      base,
+      features,
+      completion: Arc::clone(&tasks.completion),
+      dispatcher: Arc::clone(&tasks.dispatch),
+      tasks,
+    }
   }
 
   async fn create_with_task(
@@ -129,11 +139,20 @@ impl CompletionHarness {
   async fn register_record(&self, run: RunRecord) {
     let guard = self.base.store.control_lock().await;
     let session_id = run.session_id.clone();
-    self.base.store.register_run_locked(&guard, &session_id, run, None).await.expect("run record is registered");
+    self
+      .base
+      .store
+      .register_run_locked(&guard, &session_id, run, None)
+      .await
+      .expect("run record is registered");
   }
 
   async fn finish(&self, session_id: &str, run_id: &str, outcome: RunOutcomeKind) {
-    self.dispatcher.finish_run(session_id, run_id, RunOutcome::new(outcome)).await.expect("run finish fact is written");
+    self
+      .dispatcher
+      .finish_run(session_id, run_id, RunOutcome::new(outcome))
+      .await
+      .expect("run finish fact is written");
   }
 
   async fn post(&self, path: &str, payload: Value) -> (StatusCode, Value) {
@@ -179,7 +198,8 @@ fn live_run(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
   let mut run = new_run(session_id, run_id);
   run.kind = kind;
   run.pid = Some(std::process::id());
-  run.pid_start = Some(proc_identity::read_pid_stat(std::process::id()).expect("test process exists").pid_start);
+  run.pid_start =
+    Some(proc_identity::read_pid_stat(std::process::id()).expect("test process exists").pid_start);
   run.started_at = Some(UtcDateTime::now());
   run
 }
@@ -202,7 +222,8 @@ fn create_request(
 ) -> CreateTask {
   // A worker's task text is its Goal source, so a worker request with none gets one named by its request id.
   let task = task.or_else(|| {
-    (profile == TaskProfile::Worker).then(|| TaskSpec { goal: request_id.to_string(), ..TaskSpec::default() })
+    (profile == TaskProfile::Worker)
+      .then(|| TaskSpec { goal: request_id.to_string(), ..TaskSpec::default() })
   });
   CreateTask {
     request_id: request_id.to_string(),
@@ -228,10 +249,19 @@ fn synthetic_git_repo(path: &Path) -> String {
   fs::write(path.join("result.txt"), "synthetic result\n").expect("synthetic file is written");
   assert!(git(path, &["add", "."]).status.success());
   assert!(git(path, &["commit", "-q", "-m", "synthetic result"]).status.success());
-  String::from_utf8(git(path, &["rev-parse", "HEAD"]).stdout).expect("synthetic git hash is UTF-8").trim().to_string()
+  String::from_utf8(git(path, &["rev-parse", "HEAD"]).stdout)
+    .expect("synthetic git hash is UTF-8")
+    .trim()
+    .to_string()
 }
 
-fn write_landing_record(h: &CompletionHarness, session_id: &str, state: &str, base: &str, sha: &str) {
+fn write_landing_record(
+  h: &CompletionHarness,
+  session_id: &str,
+  state: &str,
+  base: &str,
+  sha: &str,
+) {
   let path = h.base.store.session_dir(session_id).join("landing.json");
   let pushed_at = matches!(state, "landed" | "landed-no-ci").then_some("2026-01-01T00:00:00Z");
   fs::write(
@@ -263,14 +293,18 @@ fn write_landing_record(h: &CompletionHarness, session_id: &str, state: &str, ba
 async fn three_level_delivery_closes_workers_and_keeps_project_open() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
+  let manager =
+    h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
   let worker = h
     .create_with_task(
       "worker",
       Some(&manager.id),
       TaskProfile::Worker,
       "Worker",
-      TaskSpec { goal: "Worker task.\n\n## Expected Outputs\n- (none)\n".into(), ..TaskSpec::default() },
+      TaskSpec {
+        goal: "Worker task.\n\n## Expected Outputs\n- (none)\n".into(),
+        ..TaskSpec::default()
+      },
     )
     .await;
   let worker_run_dir = h.base.store.run_dir(&worker.id, "worker-run");
@@ -287,7 +321,8 @@ async fn three_level_delivery_closes_workers_and_keeps_project_open() {
   manager_run.kind = RunKind::ManagerTurn;
   h.register_record(manager_run).await;
   let guard = h.base.store.control_lock().await;
-  let claimed = h.dispatcher.claim_input_batch_locked(&guard, &manager.id, "manager-run", None).unwrap();
+  let claimed =
+    h.dispatcher.claim_input_batch_locked(&guard, &manager.id, "manager-run", None).unwrap();
   drop(guard);
   assert_eq!(claimed.len(), 1);
   h.finish(&manager.id, "manager-run", RunOutcomeKind::Success).await;
@@ -313,7 +348,8 @@ async fn three_level_delivery_closes_workers_and_keeps_project_open() {
   let reports = root_events
     .iter()
     .filter(|event| {
-      event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(manager.id.as_str())
+      event["type"] == event_types::CHILD_REPORT
+        && event["child_session_id"].as_str() == Some(manager.id.as_str())
     })
     .collect::<Vec<_>>();
   assert_eq!(reports.len(), 1);
@@ -349,15 +385,22 @@ async fn three_level_delivery_closes_workers_and_keeps_project_open() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn expected_output_incident_replays_gate_automatic_close() {
-  let fixture: Value = serde_json::from_str(include_str!("fixtures/expected_outputs_replay.json")).unwrap();
+  let fixture: Value =
+    serde_json::from_str(include_str!("fixtures/expected_outputs_replay.json")).unwrap();
   let h = CompletionHarness::new();
-  let parent = h.base.create_task("expected-output-replays", None, TaskProfile::Manager, "Replay parent").await;
+  let parent = h
+    .base
+    .create_task("expected-output-replays", None, TaskProfile::Manager, "Replay parent")
+    .await;
 
   for case in fixture["cases"].as_array().unwrap() {
     let name = case["name"].as_str().unwrap();
     let spec = case["task_spec"].as_str().unwrap();
-    let repo_refs =
-      spec.lines().filter_map(|line| line.trim().strip_prefix("- ref:")).map(str::trim).collect::<Vec<_>>();
+    let repo_refs = spec
+      .lines()
+      .filter_map(|line| line.trim().strip_prefix("- ref:"))
+      .map(str::trim)
+      .collect::<Vec<_>>();
     let repo = (!repo_refs.is_empty()).then(|| {
       let path = h.base._home.path().join(format!("repo-{name}"));
       let remote = h.base._home.path().join(format!("remote-{name}.git"));
@@ -374,7 +417,11 @@ async fn expected_output_incident_replays_gate_automatic_close() {
       assert!(git(&path, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]).status.success());
       if case["remote_ref_present"].as_bool().unwrap() {
         for reference in &repo_refs {
-          assert!(git(&path, &["push", "--quiet", "origin", &format!("HEAD:{reference}")]).status.success());
+          assert!(
+            git(&path, &["push", "--quiet", "origin", &format!("HEAD:{reference}")])
+              .status
+              .success()
+          );
         }
       }
       if case["remote_unavailable"].as_bool().unwrap() {
@@ -391,7 +438,8 @@ async fn expected_output_incident_replays_gate_automatic_close() {
         TaskSpec {
           goal: spec.to_string(),
           repo_path: repo.as_ref().map(|path| path.to_string_lossy().into_owned()),
-          task_type: (case["task_type"].as_str() == Some("script-run")).then_some(TaskType::ScriptRun),
+          task_type: (case["task_type"].as_str() == Some("script-run"))
+            .then_some(TaskType::ScriptRun),
           ..TaskSpec::default()
         },
       )
@@ -423,13 +471,17 @@ async fn expected_output_incident_replays_gate_automatic_close() {
       .unwrap()
       .into_iter()
       .find(|event| {
-        event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
+        event["type"] == event_types::CHILD_REPORT
+          && event["child_session_id"].as_str() == Some(task.id.as_str())
       })
       .unwrap();
     assert_eq!(report["outcome"].to_value(), case["expected_outcome"]);
     let summary = report["summary"].to_value();
     let summary = summary.as_str().unwrap();
-    assert!(summary.starts_with(case["expected_summary_prefix"].as_str().unwrap()), "{name}: {summary}");
+    assert!(
+      summary.starts_with(case["expected_summary_prefix"].as_str().unwrap()),
+      "{name}: {summary}"
+    );
     if case["expected_outcome"] == "completed" {
       let expected_summary = format!(
         "{}\n\ncharliebot session conclusion --session {} --run {run_id}",
@@ -442,32 +494,50 @@ async fn expected_output_incident_replays_gate_automatic_close() {
       let expected = expected.replace("{RUN_DIR}", &run_dir_text);
       assert!(summary.contains(&expected), "{name}: {summary}");
     }
-    assert!(summary.contains(&format!("charliebot session conclusion --session {} --run {run_id}", task.id)));
+    assert!(
+      summary
+        .contains(&format!("charliebot session conclusion --session {} --run {run_id}", task.id))
+    );
   }
 }
 
 #[tokio::test]
 async fn automatic_sequence_delivery_checks_outputs_from_every_run() {
   let h = CompletionHarness::new();
-  let parent = h.base.create_task("sequence-output-parent", None, TaskProfile::Manager, "Sequence parent").await;
+  let parent = h
+    .base
+    .create_task("sequence-output-parent", None, TaskProfile::Manager, "Sequence parent")
+    .await;
   let task = h
     .create_with_task(
       "sequence-output-child",
       Some(&parent.id),
       TaskProfile::Worker,
       "Sequence child",
-      TaskSpec { goal: "## Goal\nRun both steps.\n\n## Expected Outputs\n- (none)\n".into(), ..TaskSpec::default() },
+      TaskSpec {
+        goal: "## Goal\nRun both steps.\n\n## Expected Outputs\n- (none)\n".into(),
+        ..TaskSpec::default()
+      },
     )
     .await;
 
   for (run_id, output_spec, conclusion) in [
-    ("first-step", "## Goal\nFirst step.\n\n## Expected Outputs\n- {RUN_DIR}/artifacts/result.txt\n", None),
-    ("last-step", "## Goal\nLast step.\n\n## Expected Outputs\n- (none)\n", Some("Sequence completed.")),
+    (
+      "first-step",
+      "## Goal\nFirst step.\n\n## Expected Outputs\n- {RUN_DIR}/artifacts/result.txt\n",
+      None,
+    ),
+    (
+      "last-step",
+      "## Goal\nLast step.\n\n## Expected Outputs\n- (none)\n",
+      Some("Sequence completed."),
+    ),
   ] {
     let run_dir = h.base.store.run_dir(&task.id, run_id);
     fs::create_dir_all(&run_dir).unwrap();
     let task_spec_path = run_dir.join("task_spec.md");
-    fs::write(&task_spec_path, output_spec.replace("{RUN_DIR}", &run_dir.to_string_lossy())).unwrap();
+    fs::write(&task_spec_path, output_spec.replace("{RUN_DIR}", &run_dir.to_string_lossy()))
+      .unwrap();
     if let Some(conclusion) = conclusion {
       fs::write(run_dir.join("report.md"), conclusion).unwrap();
     }
@@ -478,9 +548,17 @@ async fn automatic_sequence_delivery_checks_outputs_from_every_run() {
     h.finish(&task.id, run_id, RunOutcomeKind::Success).await;
   }
 
-  let complete = evidence("sequence completed", &["run:first-step", "run:last-step"], &["last-step"]);
+  let complete =
+    evidence("sequence completed", &["run:first-step", "run:last-step"], &["last-step"]);
   h.completion
-    .evaluate_automatic_completion(&task.id, "last-step", None, None, Some("sequence-close"), Some(&complete))
+    .evaluate_automatic_completion(
+      &task.id,
+      "last-step",
+      None,
+      None,
+      Some("sequence-close"),
+      Some(&complete),
+    )
     .await
     .unwrap();
 
@@ -491,7 +569,8 @@ async fn automatic_sequence_delivery_checks_outputs_from_every_run() {
     .unwrap()
     .into_iter()
     .find(|event| {
-      event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
+      event["type"] == event_types::CHILD_REPORT
+        && event["child_session_id"].as_str() == Some(task.id.as_str())
     })
     .unwrap();
   assert_eq!(report["outcome"], "blocked");
@@ -507,7 +586,8 @@ async fn automatic_sequence_delivery_checks_outputs_from_every_run() {
 #[tokio::test]
 async fn automatic_close_reports_legacy_task_without_expected_outputs_section() {
   let h = CompletionHarness::new();
-  let parent = h.base.create_task("legacy-output-parent", None, TaskProfile::Manager, "Legacy parent").await;
+  let parent =
+    h.base.create_task("legacy-output-parent", None, TaskProfile::Manager, "Legacy parent").await;
   let task = h
     .create_with_task(
       "legacy-output-child",
@@ -531,19 +611,24 @@ async fn automatic_close_reports_legacy_task_without_expected_outputs_section() 
     .unwrap()
     .into_iter()
     .find(|event| {
-      event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
+      event["type"] == event_types::CHILD_REPORT
+        && event["child_session_id"].as_str() == Some(task.id.as_str())
     })
     .unwrap();
   assert_eq!(report["outcome"], "completed");
   let summary = report["summary"].as_str().unwrap();
   assert!(summary.starts_with("Worker completed."), "{summary}");
-  assert!(summary.contains("task spec has no ## Expected Outputs section; treated as no declared outputs"));
+  assert!(
+    summary
+      .contains("task spec has no ## Expected Outputs section; treated as no declared outputs")
+  );
 }
 
 #[tokio::test]
 async fn automatic_close_refuses_an_output_line_with_a_note_and_names_it() {
   let h = CompletionHarness::new();
-  let parent = h.base.create_task("annotated-output-parent", None, TaskProfile::Manager, "Parent").await;
+  let parent =
+    h.base.create_task("annotated-output-parent", None, TaskProfile::Manager, "Parent").await;
   let path = h.base._home.path().join("expected-report.md");
   fs::write(&path, "X\n").unwrap();
   let line = format!("{} (first line: X). Extra sentence.", path.to_str().unwrap());
@@ -572,12 +657,16 @@ async fn automatic_close_refuses_an_output_line_with_a_note_and_names_it() {
     .unwrap()
     .into_iter()
     .find(|event| {
-      event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
+      event["type"] == event_types::CHILD_REPORT
+        && event["child_session_id"].as_str() == Some(task.id.as_str())
     })
     .unwrap();
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().unwrap();
-  assert!(summary.contains(&format!("expected output '{line}' is not an accepted form")), "{summary}");
+  assert!(
+    summary.contains(&format!("expected output '{line}' is not an accepted form")),
+    "{summary}"
+  );
 }
 
 #[tokio::test]
@@ -585,13 +674,21 @@ async fn operator_archive_of_child_delivers_one_deferred_report_without_waking_p
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let child = h.base.create_task("child", Some(&root.id), TaskProfile::Manager, "Child").await;
-  let descendant = h.base.create_task("descendant", Some(&child.id), TaskProfile::Worker, "Descendant").await;
+  let descendant =
+    h.base.create_task("descendant", Some(&child.id), TaskProfile::Worker, "Descendant").await;
   let wakes = Arc::new(AtomicUsize::new(0));
   h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&wakes)))));
 
   let archived = h
     .completion
-    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &child.id,
+      Some("archive-child"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
 
@@ -634,8 +731,15 @@ async fn operator_archive_of_child_delivers_one_deferred_report_without_waking_p
     "the operator's report waits for the parent's next turn"
   );
   assert_eq!(wakes.load(Ordering::SeqCst), 0, "the operator's archive starts no parent turn");
-  assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty(), "the deferred report asks for no turn");
-  assert_eq!(h.dispatcher.all_pending_inputs(&root.id).unwrap().len(), 1, "the report stays in the parent's inputs");
+  assert!(
+    h.dispatcher.pending_inputs(&root.id).unwrap().is_empty(),
+    "the deferred report asks for no turn"
+  );
+  assert_eq!(
+    h.dispatcher.all_pending_inputs(&root.id).unwrap().len(),
+    1,
+    "the report stays in the parent's inputs"
+  );
 }
 
 #[tokio::test]
@@ -667,7 +771,11 @@ async fn agent_archive_of_child_still_wakes_the_parent() {
     .find(|event| event["type"] == event_types::CHILD_REPORT)
     .unwrap();
   assert_eq!(report["outcome"], "archived");
-  assert_eq!(report[event_types::NO_WAKE].to_value(), Value::Null, "an agent's archive report is not deferred");
+  assert_eq!(
+    report[event_types::NO_WAKE].to_value(),
+    Value::Null,
+    "an agent's archive report is not deferred"
+  );
   assert_eq!(wakes.load(Ordering::SeqCst), 1, "the parent is woken once for the agent's archive");
 }
 
@@ -677,8 +785,10 @@ async fn operator_cancel_of_children_defers_their_reports_for_a_manager_and_a_wo
   let h = CompletionHarness::new();
   let caller = CallerIdentity::Operator { session_id: None };
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager child").await;
-  let worker = h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker child").await;
+  let manager =
+    h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager child").await;
+  let worker =
+    h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker child").await;
   let wakes = Arc::new(AtomicUsize::new(0));
   h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&wakes)))));
 
@@ -697,7 +807,11 @@ async fn operator_cancel_of_children_defers_their_reports_for_a_manager_and_a_wo
   assert_eq!(reports.len(), 2, "each cancelled child reports once");
   for report in &reports {
     assert_eq!(report["outcome"], "cancelled");
-    assert_eq!(report[event_types::NO_WAKE], json!(true), "the operator's cancel report waits for the next turn");
+    assert_eq!(
+      report[event_types::NO_WAKE],
+      json!(true),
+      "the operator's cancel report waits for the next turn"
+    );
   }
   assert_eq!(wakes.load(Ordering::SeqCst), 0, "the operator's cancels start no parent turn");
   assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
@@ -727,7 +841,14 @@ async fn archived_parent_keeps_child_archive_report_as_history_without_waking() 
   h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&wakes)))));
 
   h.completion
-    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &child.id,
+      Some("archive-child"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
 
@@ -752,12 +873,24 @@ async fn archived_parent_keeps_child_archive_report_as_history_without_waking() 
     .as_str()
     .expect("the close fact id is a string")
     .to_string();
-  assert!(h.base.store.facts_of(&root.id).unwrap().delivered_reports.contains(&(child.id.clone(), child_close_id)));
+  assert!(
+    h.base
+      .store
+      .facts_of(&root.id)
+      .unwrap()
+      .delivered_reports
+      .contains(&(child.id.clone(), child_close_id))
+  );
   assert_eq!(h.base.store.task_state(&root.id).unwrap(), "archived");
   assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
   assert_eq!(wakes.load(Ordering::SeqCst), 0, "an archived parent wakes nobody");
   assert!(
-    h.base.store.load_all_facts(&root.id).unwrap().iter().all(|event| event["type"] != event_types::TASK_REOPENED)
+    h.base
+      .store
+      .load_all_facts(&root.id)
+      .unwrap()
+      .iter()
+      .all(|event| event["type"] != event_types::TASK_REOPENED)
   );
 }
 
@@ -765,7 +898,8 @@ async fn archived_parent_keeps_child_archive_report_as_history_without_waking() 
 async fn preexisting_close_request_closes_as_archived_and_reports_to_parent() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
+  let manager =
+    h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
   h.register_record(live_run(&manager.id, "run-manager", RunKind::ManagerTurn)).await;
   let request_id = "saved-before-archive-route";
   let request = control_events::build_control_event(
@@ -850,11 +984,20 @@ async fn implement_completion_requires_review_and_landing_evidence() {
   let meta = h.base.store.load_task_meta(&task.id).await.unwrap();
   let blockers = h
     .completion
-    .verified_evidence_blockers(&meta, &evidence("implementation", &["run:work-run"], &["work-run"]), None)
+    .verified_evidence_blockers(
+      &meta,
+      &evidence("implementation", &["run:work-run"], &["work-run"]),
+      None,
+    )
     .await
     .unwrap();
-  assert!(blockers.contains(&"implement completion requires a successful review run of this task".to_string()));
-  assert!(blockers.contains(&"implement completion requires target-branch landing evidence".to_string()));
+  assert!(
+    blockers
+      .contains(&"implement completion requires a successful review run of this task".to_string())
+  );
+  assert!(
+    blockers.contains(&"implement completion requires target-branch landing evidence".to_string())
+  );
 
   let mut review = new_run(&task.id, "review-run");
   review.kind = RunKind::Review;
@@ -868,7 +1011,14 @@ async fn implement_completion_requires_review_and_landing_evidence() {
   complete.review_run_ids = vec!["review-run".into()];
   assert_eq!(
     h.completion
-      .evaluate_automatic_completion(&task.id, "work-run", None, None, Some("valid-implement"), Some(&complete))
+      .evaluate_automatic_completion(
+        &task.id,
+        "work-run",
+        None,
+        None,
+        Some("valid-implement"),
+        Some(&complete)
+      )
       .await
       .unwrap()
       .0,
@@ -920,12 +1070,22 @@ async fn worker_automatic_close_with_noop_landing_ref_stays_open() {
   h.register_record(review).await;
   h.finish(&task.id, "review-run", RunOutcomeKind::Success).await;
 
-  let mut completion =
-    evidence("no-op landing", &["run:work-run", &format!("landed:main@{unchanged_base}")], &["work-run"]);
+  let mut completion = evidence(
+    "no-op landing",
+    &["run:work-run", &format!("landed:main@{unchanged_base}")],
+    &["work-run"],
+  );
   completion.review_run_ids = vec!["review-run".into()];
   let result = h
     .completion
-    .evaluate_automatic_completion(&task.id, "work-run", None, None, Some("forged-auto"), Some(&completion))
+    .evaluate_automatic_completion(
+      &task.id,
+      "work-run",
+      None,
+      None,
+      Some("forged-auto"),
+      Some(&completion),
+    )
     .await;
   assert!(
     matches!(result, Err(StoreError::Conflict(blockers)) if blockers.iter().any(|b| b.contains("the task has no landing record")))
@@ -944,10 +1104,16 @@ async fn branch_delivery_accepts_its_approved_record_while_the_base_stays_unchan
   fs::write(repo.join("branch-only.txt"), "approved task branch\n").unwrap();
   assert!(git(&repo, &["add", "-A"]).status.success());
   assert!(git(&repo, &["commit", "-q", "-m", "approved task branch"]).status.success());
-  let branch_sha = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout).unwrap().trim().to_string();
+  let branch_sha =
+    String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout).unwrap().trim().to_string();
   let origin = temp.path().join("origin.git");
-  let cloned = Command::new("git").args(["clone", "--bare"]).arg(&repo).arg(&origin).output().unwrap();
-  assert!(cloned.status.success(), "git clone --bare failed: {}", String::from_utf8_lossy(&cloned.stderr));
+  let cloned =
+    Command::new("git").args(["clone", "--bare"]).arg(&repo).arg(&origin).output().unwrap();
+  assert!(
+    cloned.status.success(),
+    "git clone --bare failed: {}",
+    String::from_utf8_lossy(&cloned.stderr)
+  );
   assert!(git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]).status.success());
 
   let task = h
@@ -957,7 +1123,10 @@ async fn branch_delivery_accepts_its_approved_record_while_the_base_stays_unchan
       TaskProfile::Worker,
       "Branch delivery",
       TaskSpec {
-        goal: format!("{}\n\n## Delivery\n- branch\n", task_spec_markdown("synthetic implementation")),
+        goal: format!(
+          "{}\n\n## Delivery\n- branch\n",
+          task_spec_markdown("synthetic implementation")
+        ),
         repo_path: Some(repo.to_string_lossy().into_owned()),
         base_branch: Some("main".into()),
         task_type: Some(TaskType::Implement),
@@ -989,7 +1158,10 @@ async fn branch_delivery_accepts_its_approved_record_while_the_base_stays_unchan
   let meta = h.base.store.load_task_meta(&task.id).await.unwrap();
   let blockers = h.completion.verified_evidence_blockers(&meta, &approved, None).await.unwrap();
   assert!(blockers.is_empty(), "a branch delivery's approval record verifies: {blockers:?}");
-  assert_eq!(String::from_utf8(git(&repo, &["rev-parse", "main"]).stdout).unwrap().trim(), base_sha);
+  assert_eq!(
+    String::from_utf8(git(&repo, &["rev-parse", "main"]).stdout).unwrap().trim(),
+    base_sha
+  );
 }
 
 #[tokio::test]
@@ -1059,7 +1231,8 @@ async fn saved_request_blocked_after_its_run_wakes_the_requester_once() {
       .0,
     202
   );
-  let child = h.base.create_task("late-child", Some(&task.id), TaskProfile::Worker, "Late child").await;
+  let child =
+    h.base.create_task("late-child", Some(&task.id), TaskProfile::Worker, "Late child").await;
   h.finish(&task.id, "owner-run", RunOutcomeKind::Success).await;
 
   let notice_id = control_events::stable_close_blocked_notice_id(&task.id, "close-after-finish");
@@ -1084,10 +1257,15 @@ async fn agent_cancels_only_its_own_direct_child() {
   let child = h.base.create_task("child", Some(&parent.id), TaskProfile::Worker, "Child").await;
   let unrelated = h.base.create_task("unrelated", None, TaskProfile::Worker, "Unrelated").await;
 
-  let closed = h.completion.cancel_task(&child.id, "agent-cancel", "obsolete", &agent(&parent.id, "parent-run")).await;
+  let closed = h
+    .completion
+    .cancel_task(&child.id, "agent-cancel", "obsolete", &agent(&parent.id, "parent-run"))
+    .await;
   assert_eq!(closed.unwrap()["session_id"], child.id);
-  let denied =
-    h.completion.cancel_task(&unrelated.id, "agent-cancel-2", "outside scope", &agent(&parent.id, "parent-run")).await;
+  let denied = h
+    .completion
+    .cancel_task(&unrelated.id, "agent-cancel-2", "outside scope", &agent(&parent.id, "parent-run"))
+    .await;
   assert!(
     matches!(denied, Err(StoreError::Forbidden(message)) if message == "an agent may only cancel a direct child of its own task")
   );
@@ -1104,11 +1282,13 @@ async fn worker_cancel_stops_queued_runs_and_keeps_manager_and_sequence_blockers
   let caller = CallerIdentity::Operator { session_id: None };
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   h.register_record(live_run(&manager.id, "manager-run", RunKind::ManagerTurn)).await;
-  let manager_result = h.completion.cancel_task(&manager.id, "cancel-manager", "stop", &caller).await;
+  let manager_result =
+    h.completion.cancel_task(&manager.id, "cancel-manager", "stop", &caller).await;
   assert!(matches!(manager_result, Err(StoreError::Conflict(_))));
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
 
-  let sequence = h.base.create_task("sequence", Some(&manager.id), TaskProfile::Worker, "Sequence").await;
+  let sequence =
+    h.base.create_task("sequence", Some(&manager.id), TaskProfile::Worker, "Sequence").await;
   let mut sequence_run = new_run(&sequence.id, "sequence-run");
   sequence_run.sequence_ref = Some(charliebot_store::run_records::SequenceRef {
     kind: "improve".to_string(),
@@ -1117,7 +1297,8 @@ async fn worker_cancel_stops_queued_runs_and_keeps_manager_and_sequence_blockers
   });
   h.register_record(sequence_run).await;
   let sequence_events = h.base.store.load_all_facts(&sequence.id).unwrap();
-  let sequence_result = h.completion.cancel_task(&sequence.id, "cancel-sequence", "stop", &caller).await;
+  let sequence_result =
+    h.completion.cancel_task(&sequence.id, "cancel-sequence", "stop", &caller).await;
   assert!(matches!(sequence_result, Err(StoreError::Conflict(_))));
   assert_eq!(h.base.store.load_all_facts(&sequence.id).unwrap(), sequence_events);
 
@@ -1127,9 +1308,14 @@ async fn worker_cancel_stops_queued_runs_and_keeps_manager_and_sequence_blockers
   assert!(result.is_ok(), "cancelling a worker should stop its queued run");
   let result = result.unwrap();
   assert_eq!(result["stopped_runs"], json!([{"run_id":"queued-run","outcome":"never_launched"}]));
-  assert_eq!(result["stopped_processes"], json!(0), "a worker without a session cgroup stops no process");
+  assert_eq!(
+    result["stopped_processes"],
+    json!(0),
+    "a worker without a session cgroup stops no process"
+  );
   assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "cancelled");
-  let replay = h.completion.cancel_task(&worker.id, "cancel-worker", "changed", &caller).await.unwrap();
+  let replay =
+    h.completion.cancel_task(&worker.id, "cancel-worker", "changed", &caller).await.unwrap();
   assert_eq!(replay, result);
 }
 
@@ -1178,7 +1364,9 @@ async fn cancel_by_the_manager_parent_records_close_and_child_report() {
     .load_all_facts(&parent.id)
     .unwrap()
     .into_iter()
-    .find(|event| event["type"] == event_types::CHILD_REPORT && event["child_event_id"] == close["id"])
+    .find(|event| {
+      event["type"] == event_types::CHILD_REPORT && event["child_event_id"] == close["id"]
+    })
     .unwrap();
   assert_eq!(report["outcome"], "cancelled");
 }
@@ -1187,9 +1375,12 @@ async fn cancel_by_the_manager_parent_records_close_and_child_report() {
 async fn manager_archive_of_a_subtree_task_archives_it_and_reports_to_its_parent() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
-  let target = h.base.create_task("target", Some(&manager.id), TaskProfile::Manager, "Target").await;
-  let grandchild = h.base.create_task("grandchild", Some(&target.id), TaskProfile::Worker, "Grandchild").await;
+  let manager =
+    h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
+  let target =
+    h.base.create_task("target", Some(&manager.id), TaskProfile::Manager, "Target").await;
+  let grandchild =
+    h.base.create_task("grandchild", Some(&target.id), TaskProfile::Worker, "Grandchild").await;
 
   let (status, payload) = h
     .completion
@@ -1227,7 +1418,9 @@ async fn manager_archive_of_a_subtree_task_archives_it_and_reports_to_its_parent
     .load_all_facts(&manager.id)
     .unwrap()
     .into_iter()
-    .find(|event| event["type"] == event_types::CHILD_REPORT && event["child_event_id"] == close["id"])
+    .find(|event| {
+      event["type"] == event_types::CHILD_REPORT && event["child_event_id"] == close["id"]
+    })
     .unwrap();
   assert_eq!(report["outcome"], "archived");
 }
@@ -1236,7 +1429,8 @@ async fn manager_archive_of_a_subtree_task_archives_it_and_reports_to_its_parent
 async fn manager_archive_of_another_task_needs_the_subtree_or_the_non_child_confirmation() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
+  let manager =
+    h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
   let worker = h.base.create_task("worker", Some(&manager.id), TaskProfile::Worker, "Worker").await;
   let outside = h.base.create_task("outside", None, TaskProfile::Manager, "Outside").await;
   let caller = agent(&manager.id, "manager-run");
@@ -1244,27 +1438,43 @@ async fn manager_archive_of_another_task_needs_the_subtree_or_the_non_child_conf
   // A worker caller may not archive any other task, with or without the confirmation.
   let worker_refusal = h
     .completion
-    .archive_task(&root.id, "worker-archive", &evidence("", &[], &[]), &agent(&worker.id, "worker-run"), true)
+    .archive_task(
+      &root.id,
+      "worker-archive",
+      &evidence("", &[], &[]),
+      &agent(&worker.id, "worker-run"),
+      true,
+    )
     .await;
   assert!(
     matches!(worker_refusal, Err(StoreError::Forbidden(message)) if message == "only a manager can archive another task")
   );
 
   // A manager refuses a task outside its subtree without the confirmation and changes nothing.
-  let outside_refusal =
-    h.completion.archive_task(&outside.id, "outside-archive", &evidence("", &[], &[]), &caller, false).await;
+  let outside_refusal = h
+    .completion
+    .archive_task(&outside.id, "outside-archive", &evidence("", &[], &[]), &caller, false)
+    .await;
   assert!(
     matches!(outside_refusal, Err(StoreError::Forbidden(ref message)) if message.contains("--archive-non-child")),
     "{outside_refusal:?}"
   );
   assert_eq!(h.base.store.task_state(&outside.id).unwrap(), "open");
   assert!(
-    !h.base.store.load_all_facts(&outside.id).unwrap().iter().any(|event| event["type"] == event_types::TASK_CLOSED)
+    !h.base
+      .store
+      .load_all_facts(&outside.id)
+      .unwrap()
+      .iter()
+      .any(|event| event["type"] == event_types::TASK_CLOSED)
   );
 
   // With the confirmation the archive lands; the close fact names the caller and defaults the summary to it.
-  let (status, payload) =
-    h.completion.archive_task(&outside.id, "outside-archive", &evidence("", &[], &[]), &caller, true).await.unwrap();
+  let (status, payload) = h
+    .completion
+    .archive_task(&outside.id, "outside-archive", &evidence("", &[], &[]), &caller, true)
+    .await
+    .unwrap();
   assert_eq!(status, 200);
   assert_eq!(payload, json!({"archived": [outside.id.clone()]}));
   let close = h
@@ -1284,13 +1494,20 @@ async fn manager_archive_of_another_task_needs_the_subtree_or_the_non_child_conf
 async fn agent_archive_of_a_subtree_with_an_unfinished_run_refuses_like_the_operator() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
+  let manager =
+    h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
   let target = h.base.create_task("target", Some(&manager.id), TaskProfile::Worker, "Target").await;
   register_run(&h.base, &target.id, "queued-run").await;
 
   let agent_refusal = h
     .completion
-    .archive_task(&target.id, "agent-blocked", &evidence("", &[], &[]), &agent(&manager.id, "manager-run"), false)
+    .archive_task(
+      &target.id,
+      "agent-blocked",
+      &evidence("", &[], &[]),
+      &agent(&manager.id, "manager-run"),
+      false,
+    )
     .await;
   let operator_refusal = h
     .completion
@@ -1303,7 +1520,8 @@ async fn agent_archive_of_a_subtree_with_an_unfinished_run_refuses_like_the_oper
       &ArchiveAuthority::Operator,
     )
     .await;
-  let (agent_refusal, operator_refusal) = (agent_refusal.unwrap_err(), operator_refusal.unwrap_err());
+  let (agent_refusal, operator_refusal) =
+    (agent_refusal.unwrap_err(), operator_refusal.unwrap_err());
   assert_eq!(agent_refusal.status_code(), Some(409));
   assert!(!agent_refusal.blockers().unwrap().is_empty());
   assert_eq!(agent_refusal.blockers(), operator_refusal.blockers());
@@ -1329,9 +1547,12 @@ async fn assert_own_run_archive(previous_outcome: Option<RunOutcomeKind>) {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let child = h.base.create_task("child", Some(&root.id), TaskProfile::Manager, "Child").await;
-  let blocked_manager = h.base.create_task("blocked-manager", Some(&root.id), TaskProfile::Manager, "Blocked").await;
+  let blocked_manager =
+    h.base.create_task("blocked-manager", Some(&root.id), TaskProfile::Manager, "Blocked").await;
   h.register_record(live_run(&blocked_manager.id, "blocked-owner-run", RunKind::ManagerTurn)).await;
-  h.base.create_task("open-child", Some(&blocked_manager.id), TaskProfile::Worker, "Open child").await;
+  h.base
+    .create_task("open-child", Some(&blocked_manager.id), TaskProfile::Worker, "Open child")
+    .await;
   if let Some(outcome) = previous_outcome {
     h.register_record(live_run(&child.id, "previous-turn", RunKind::ManagerTurn)).await;
     h.finish(&child.id, "previous-turn", outcome).await;
@@ -1349,7 +1570,9 @@ async fn assert_own_run_archive(previous_outcome: Option<RunOutcomeKind>) {
       false,
     )
     .await;
-  assert!(matches!(outside_subtree, Err(StoreError::Forbidden(message)) if message.contains("--archive-non-child")));
+  assert!(
+    matches!(outside_subtree, Err(StoreError::Forbidden(message)) if message.contains("--archive-non-child"))
+  );
 
   // An open descendant refuses the request before it is saved.
   let blocked = h
@@ -1441,7 +1664,14 @@ async fn agent_manager_child_creation_replays_without_takeoff() {
     .collect::<Vec<_>>();
   assert_eq!(created.len(), 1);
   assert_eq!(created[0]["actor"], ACTOR_AGENT);
-  assert!(h.base.store.load_all_facts(&root.id).unwrap().iter().all(|event| event["type"] != event_types::USER));
+  assert!(
+    h.base
+      .store
+      .load_all_facts(&root.id)
+      .unwrap()
+      .iter()
+      .all(|event| event["type"] != event_types::USER)
+  );
 }
 
 #[tokio::test]
@@ -1497,12 +1727,23 @@ async fn open_manager_chain_creates_workers_without_user_input_at_any_depth() {
   let worker = h
     .base
     .store
-    .create_task(worker_request, TaskCaller::Agent { session_id: grandchild.id.clone() }, Map::new())
+    .create_task(
+      worker_request,
+      TaskCaller::Agent { session_id: grandchild.id.clone() },
+      Map::new(),
+    )
     .await
     .unwrap();
   assert_eq!(worker.profile, TaskProfile::Worker);
   for session_id in [&root.id, &child.id, &grandchild.id] {
-    assert!(h.base.store.load_all_facts(session_id).unwrap().iter().all(|event| event["type"] != event_types::USER));
+    assert!(
+      h.base
+        .store
+        .load_all_facts(session_id)
+        .unwrap()
+        .iter()
+        .all(|event| event["type"] != event_types::USER)
+    );
   }
 }
 
@@ -1581,11 +1822,28 @@ async fn queued_retry_under_a_closed_root_is_refused_and_names_the_root() {
   h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&handoffs)))));
   let decision = h.dispatcher.dispatch_pending(&worker.id).await.unwrap();
   assert_eq!(decision["launch"], false);
-  assert_eq!(decision["reason"], format!("closed ancestor task(s): {}; input retained as history", root.id).as_str());
-  assert_eq!(handoffs.load(Ordering::SeqCst), 1, "the queued retry goes to its launch path, which withholds it");
-  assert!(h.base.store.node_state(&worker.id).unwrap().runs.terminal_outcome(&retry.id).unwrap().is_none());
+  assert_eq!(
+    decision["reason"],
+    format!("closed ancestor task(s): {}; input retained as history", root.id).as_str()
+  );
+  assert_eq!(
+    handoffs.load(Ordering::SeqCst),
+    1,
+    "the queued retry goes to its launch path, which withholds it"
+  );
+  assert!(
+    h.base
+      .store
+      .node_state(&worker.id)
+      .unwrap()
+      .runs
+      .terminal_outcome(&retry.id)
+      .unwrap()
+      .is_none()
+  );
 
-  let verify_root = h.base.create_task("verify-root", None, TaskProfile::Manager, "Verify root").await;
+  let verify_root =
+    h.base.create_task("verify-root", None, TaskProfile::Manager, "Verify root").await;
   assert!(h.base.store.check_task_authorization(&verify_root.id).is_ok());
   let verify = h
     .base
@@ -1683,7 +1941,11 @@ async fn profile_changing_agent_create_replay_keeps_the_original_product() {
     let worker_replay = h
       .base
       .store
-      .create_task(create_request("worker-original", Some(&root.id), profile, None), caller.clone(), Map::new())
+      .create_task(
+        create_request("worker-original", Some(&root.id), profile, None),
+        caller.clone(),
+        Map::new(),
+      )
       .await
       .unwrap();
     assert_eq!(worker_replay.id, worker.id);
@@ -1698,29 +1960,56 @@ async fn acknowledgement_replays_and_refuses_unknown_inputs() {
   let task = h.base.create_task("ack", None, TaskProfile::Worker, "Ack").await;
   let input = h
     .dispatcher
-    .admit_input(&task.id, event_types::USER, "handled out of band", ACTOR_USER, json!({"input_id":"input-one"}))
+    .admit_input(
+      &task.id,
+      event_types::USER,
+      "handled out of band",
+      ACTOR_USER,
+      json!({"input_id":"input-one"}),
+    )
     .await
     .unwrap();
   let caller = CallerIdentity::Operator { session_id: None };
   let first = h
     .completion
-    .acknowledge_inputs(&task.id, "ack-1", &[input["id"].as_str().unwrap().to_string()], "handled", &caller)
+    .acknowledge_inputs(
+      &task.id,
+      "ack-1",
+      &[input["id"].as_str().unwrap().to_string()],
+      "handled",
+      &caller,
+    )
     .await
     .unwrap();
   let replay = h
     .completion
-    .acknowledge_inputs(&task.id, "ack-1", &[input["id"].as_str().unwrap().to_string()], "changed", &caller)
+    .acknowledge_inputs(
+      &task.id,
+      "ack-1",
+      &[input["id"].as_str().unwrap().to_string()],
+      "changed",
+      &caller,
+    )
     .await
     .unwrap();
   assert_eq!(first, replay);
   let already = h
     .completion
-    .acknowledge_inputs(&task.id, "ack-2", &[input["id"].as_str().unwrap().to_string()], "handled", &caller)
+    .acknowledge_inputs(
+      &task.id,
+      "ack-2",
+      &[input["id"].as_str().unwrap().to_string()],
+      "handled",
+      &caller,
+    )
     .await
     .unwrap();
   assert_eq!(already["input_ids"], json!([]));
   assert_eq!(already["already_acknowledged"], json!([input["id"].to_value()]));
-  let unknown = h.completion.acknowledge_inputs(&task.id, "ack-3", &["missing-input".into()], "handled", &caller).await;
+  let unknown = h
+    .completion
+    .acknowledge_inputs(&task.id, "ack-3", &["missing-input".into()], "handled", &caller)
+    .await;
   assert!(
     matches!(unknown, Err(StoreError::Conflict(blockers)) if blockers == vec![format!("input(s) not pending for {}: missing-input", task.id)])
   );
@@ -1736,7 +2025,10 @@ async fn sequence_completion_requires_proven_run_and_empty_delivery_is_cancelled
       Some(&root.id),
       TaskProfile::Worker,
       "Proven",
-      TaskSpec { goal: "Proven sequence.\n\n## Expected Outputs\n- (none)\n".into(), ..TaskSpec::default() },
+      TaskSpec {
+        goal: "Proven sequence.\n\n## Expected Outputs\n- (none)\n".into(),
+        ..TaskSpec::default()
+      },
     )
     .await;
   let run_dir = h.base.store.run_dir(&proven.id, "run-iter-1");
@@ -1796,7 +2088,9 @@ async fn sequence_completion_requires_proven_run_and_empty_delivery_is_cancelled
     .load_all_facts(&root.id)
     .unwrap()
     .into_iter()
-    .find(|event| event["type"] == event_types::CHILD_REPORT && event["child_session_id"] == empty.id)
+    .find(|event| {
+      event["type"] == event_types::CHILD_REPORT && event["child_session_id"] == empty.id
+    })
     .unwrap();
   assert_eq!(empty_report["outcome"], "completed");
 }
@@ -1810,7 +2104,12 @@ async fn sequence_noncompleted_outcomes_record_evidence_as_content() {
   for (index, outcome) in numbered_outcomes {
     let child = h
       .base
-      .create_task(&format!("child-{index}"), Some(&root.id), TaskProfile::Worker, &format!("Child {index}"))
+      .create_task(
+        &format!("child-{index}"),
+        Some(&root.id),
+        TaskProfile::Worker,
+        &format!("Child {index}"),
+      )
       .await;
     let run_id = format!("run-{index}");
     register_run(&h.base, &child.id, &run_id).await;
@@ -1850,12 +2149,20 @@ async fn sequence_close_blocks_only_on_execution_not_pending_input() {
   let task = h.base.create_task("sequence", None, TaskProfile::Worker, "Sequence").await;
   register_run(&h.base, &task.id, "run-queued").await;
   h.dispatcher
-    .admit_input(&task.id, event_types::USER, "unconsumed note", ACTOR_USER, json!({"input_id":"pending-note"}))
+    .admit_input(
+      &task.id,
+      event_types::USER,
+      "unconsumed note",
+      ACTOR_USER,
+      json!({"input_id":"pending-note"}),
+    )
     .await
     .unwrap();
   let evidence = evidence("[Improve loop 1] blocked", &["loop:1"], &[]);
-  let blocked =
-    h.completion.close_sequence_child(&task.id, "sequence-close", SequenceCloseOutcome::Blocked, &evidence).await;
+  let blocked = h
+    .completion
+    .close_sequence_child(&task.id, "sequence-close", SequenceCloseOutcome::Blocked, &evidence)
+    .await;
   assert!(
     matches!(blocked, Err(StoreError::Conflict(blockers)) if blockers == vec!["run run-queued is queued (pending dispatch)".to_string()])
   );
@@ -1874,18 +2181,23 @@ async fn synthetic_sequence_controller_closes_after_its_live_iteration_finishes(
   let task = h.base.create_task("sequence-live", None, TaskProfile::Worker, "Sequence").await;
   h.register_record(iteration_run(&task.id, "iteration-run")).await;
   let sequence_completion: Arc<dyn SequenceCompletion> = h.completion.clone();
-  let completion_evidence = evidence("[Improve loop 1] controller failed", &["loop:1"], &["iteration-run"]);
+  let completion_evidence =
+    evidence("[Improve loop 1] controller failed", &["loop:1"], &["iteration-run"]);
   let evidence_json = serde_json::to_value(&completion_evidence).unwrap();
 
-  let refused = sequence_completion.close_sequence_child(&task.id, "loop-close", "failed", &evidence_json).await;
+  let refused = sequence_completion
+    .close_sequence_child(&task.id, "loop-close", "failed", &evidence_json)
+    .await;
   assert!(
     matches!(refused, Err(StoreError::Conflict(blockers)) if blockers.iter().any(|blocker| blocker.contains("iteration-run")))
   );
   assert_eq!(h.base.store.task_state(&task.id).unwrap(), "open");
 
   h.finish(&task.id, "iteration-run", RunOutcomeKind::Success).await;
-  let (status, closed) =
-    sequence_completion.close_sequence_child(&task.id, "loop-close", "failed", &evidence_json).await.unwrap();
+  let (status, closed) = sequence_completion
+    .close_sequence_child(&task.id, "loop-close", "failed", &evidence_json)
+    .await
+    .unwrap();
   assert_eq!(status, 200);
   assert_eq!(h.base.store.task_state(&task.id).unwrap(), "cancelled");
   let close = h
@@ -1958,12 +2270,22 @@ async fn sequence_close_replays_races_repeats_and_post_reopen_calls() {
     .unwrap();
   assert_eq!(replay.1["closed_event_id"], first.1["closed_event_id"]);
   h.completion
-    .restore_task(&child.id, "reopen-1", "operator retry", &CallerIdentity::Operator { session_id: None })
+    .restore_task(
+      &child.id,
+      "reopen-1",
+      "operator retry",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await
     .unwrap();
   let after_reopen = h
     .completion
-    .close_sequence_child(&child.id, "improve:1:close", SequenceCloseOutcome::Blocked, &completion_evidence)
+    .close_sequence_child(
+      &child.id,
+      "improve:1:close",
+      SequenceCloseOutcome::Blocked,
+      &completion_evidence,
+    )
     .await
     .unwrap();
   assert_eq!(after_reopen.1["closed_event_id"], first.1["closed_event_id"]);
@@ -1996,7 +2318,12 @@ async fn recovered_sequence_close_report_takes_the_sequence_outcome() {
   h.base.store.append_control_fact(&guard, &child.id, close).await.unwrap();
   drop(guard);
   assert!(
-    h.base.store.load_all_facts(&root.id).unwrap().iter().all(|event| event["type"] != event_types::CHILD_REPORT)
+    h.base
+      .store
+      .load_all_facts(&root.id)
+      .unwrap()
+      .iter()
+      .all(|event| event["type"] != event_types::CHILD_REPORT)
   );
   let delivered = h.dispatcher.recover_pending_reports(&child.id).await.unwrap();
   assert_eq!(delivered.len(), 1);
@@ -2009,26 +2336,53 @@ async fn close_clears_candidates_and_reopen_opens_a_fresh_boundary() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   h.dispatcher
-    .admit_input(&root.id, event_types::USER, "old input", ACTOR_USER, json!({"input_id":"old-input"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "old input",
+      ACTOR_USER,
+      json!({"input_id":"old-input"}),
+    )
     .await
     .unwrap();
   h.completion
-    .archive_subtree(&root.id, Some("archive-test"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &root.id,
+      Some("archive-test"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
   assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
   let restored = h
     .completion
-    .restore_task(&root.id, "restore-root", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+    .restore_task(
+      &root.id,
+      "restore-root",
+      "sidebar unarchive",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await
     .unwrap();
   assert_eq!(restored["restored"], json!([root.id]));
   h.dispatcher
-    .admit_input(&root.id, event_types::USER, "fresh input", ACTOR_USER, json!({"input_id":"fresh-input"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "fresh input",
+      ACTOR_USER,
+      json!({"input_id":"fresh-input"}),
+    )
     .await
     .unwrap();
   let pending = h.dispatcher.pending_inputs(&root.id).unwrap();
-  assert_eq!(pending.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(), ["fresh-input"]);
+  assert_eq!(
+    pending.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(),
+    ["fresh-input"]
+  );
 }
 
 #[tokio::test]
@@ -2037,14 +2391,27 @@ async fn restore_brings_archived_ancestor_chain_and_leaves_siblings() {
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let middle = h.base.create_task("middle", Some(&root.id), TaskProfile::Manager, "Middle").await;
   let leaf = h.base.create_task("leaf", Some(&middle.id), TaskProfile::Worker, "Leaf").await;
-  let sibling = h.base.create_task("sibling", Some(&middle.id), TaskProfile::Worker, "Sibling").await;
+  let sibling =
+    h.base.create_task("sibling", Some(&middle.id), TaskProfile::Worker, "Sibling").await;
   h.completion
-    .archive_subtree(&root.id, Some("archive-test"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &root.id,
+      Some("archive-test"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
   let restored = h
     .completion
-    .restore_task(&leaf.id, "restore-chain", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+    .restore_task(
+      &leaf.id,
+      "restore-chain",
+      "sidebar unarchive",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await
     .unwrap();
   assert_eq!(restored["restored"], json!([root.id, middle.id, leaf.id]));
@@ -2054,7 +2421,8 @@ async fn restore_brings_archived_ancestor_chain_and_leaves_siblings() {
   assert_eq!(h.base.store.task_state(&sibling.id).unwrap(), "archived");
   for node in [&root.id, &middle.id, &leaf.id] {
     let events = h.base.store.load_all_facts(node).unwrap();
-    let close_id = events.iter().find(|event| event["type"] == event_types::TASK_CLOSED).unwrap()["id"].clone();
+    let close_id =
+      events.iter().find(|event| event["type"] == event_types::TASK_CLOSED).unwrap()["id"].clone();
     let reopen = events.iter().find(|event| event["type"] == event_types::TASK_REOPENED).unwrap();
     assert_eq!(reopen["reason"], "sidebar unarchive");
     assert_eq!(reopen["closed_event_id"], close_id);
@@ -2067,7 +2435,12 @@ async fn restore_of_open_node_is_noop_and_operator_only() {
   let task = h.base.create_task("open", None, TaskProfile::Worker, "Open").await;
   assert_eq!(
     h.completion
-      .restore_task(&task.id, "no-op", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+      .restore_task(
+        &task.id,
+        "no-op",
+        "sidebar unarchive",
+        &CallerIdentity::Operator { session_id: None }
+      )
       .await
       .unwrap()["restored"],
     json!([])
@@ -2090,12 +2463,15 @@ async fn user_message_to_a_finished_worker_is_refused_over_the_chat_route() {
     .method(Method::POST)
     .uri(format!("/api/chat/{}/message", worker.id))
     .header(header::CONTENT_TYPE, "application/json")
-    .body(Body::from(json!({"content":"after the finish","request_id":"finished-user-send"}).to_string()))
+    .body(Body::from(
+      json!({"content":"after the finish","request_id":"finished-user-send"}).to_string(),
+    ))
     .unwrap();
   let response = routes::routes(&h.tasks).oneshot(request).await.unwrap();
   assert_eq!(response.status(), StatusCode::FORBIDDEN);
   let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-  let detail = serde_json::from_slice::<Value>(&body).unwrap()["detail"].as_str().unwrap().to_string();
+  let detail =
+    serde_json::from_slice::<Value>(&body).unwrap()["detail"].as_str().unwrap().to_string();
   assert!(detail.contains(&worker.id) && detail.contains("parent manager session"), "{detail}");
   assert!(h.dispatcher.pending_inputs(&worker.id).unwrap().is_empty());
   assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "completed");
@@ -2109,15 +2485,29 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
   let leaf = h.base.create_task("leaf", Some(&middle.id), TaskProfile::Worker, "Leaf").await;
   let old_input = h
     .dispatcher
-    .admit_input(&leaf.id, event_types::USER, "old input", ACTOR_USER, json!({"input_id":"old-input"}))
+    .admit_input(
+      &leaf.id,
+      event_types::USER,
+      "old input",
+      ACTOR_USER,
+      json!({"input_id":"old-input"}),
+    )
     .await
     .unwrap();
   h.completion
-    .archive_subtree(&root.id, Some("archive-test"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &root.id,
+      Some("archive-test"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
   let nodes = [&root.id, &middle.id, &leaf.id];
-  let mut subscriptions = nodes.map(|node| h.base.store.subscribe(&charliebot_store::session_channel(node)));
+  let mut subscriptions =
+    nodes.map(|node| h.base.store.subscribe(&charliebot_store::session_channel(node)));
 
   let refused = h
     .dispatcher
@@ -2133,7 +2523,13 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
 
   let input = h
     .dispatcher
-    .admit_input(&leaf.id, event_types::USER, "continue from here", ACTOR_USER, json!({"input_id":"new-input"}))
+    .admit_input(
+      &leaf.id,
+      event_types::USER,
+      "continue from here",
+      ACTOR_USER,
+      json!({"input_id":"new-input"}),
+    )
     .await
     .unwrap();
   assert_eq!(input["id"], "new-input");
@@ -2141,7 +2537,8 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
   for (node, subscription) in node_subscriptions {
     assert_eq!(h.base.store.task_state(node).unwrap(), "open");
     let events = h.base.store.load_all_facts(node).unwrap();
-    let reopens = events.iter().filter(|event| event["type"] == event_types::TASK_REOPENED).collect::<Vec<_>>();
+    let reopens =
+      events.iter().filter(|event| event["type"] == event_types::TASK_REOPENED).collect::<Vec<_>>();
     assert_eq!(reopens.len(), 1);
     assert_eq!(reopens[0]["reason"], "user message");
     let frame = tokio::time::timeout(std::time::Duration::from_secs(1), subscription.recv())
@@ -2153,26 +2550,43 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
     assert_eq!(frame["message"]["id"], reopens[0]["id"].to_value());
   }
   let pending = h.dispatcher.pending_inputs(&leaf.id).unwrap();
-  assert_eq!(pending.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new-input"]);
+  assert_eq!(
+    pending.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(),
+    ["new-input"]
+  );
   assert_ne!(old_input["id"], input["id"]);
 }
 
 #[tokio::test]
 async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input() {
   let h = CompletionHarness::new();
-  fs::write(h.base._home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-    .expect("synthetic credentials are written to test home");
+  fs::write(
+    h.base._home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .expect("synthetic credentials are written to test home");
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let middle = h.base.create_task("middle", Some(&root.id), TaskProfile::Manager, "Middle").await;
   let leaf = h.base.create_task("leaf", Some(&middle.id), TaskProfile::Worker, "Leaf").await;
   h.completion
-    .archive_subtree(&root.id, Some("archive-test"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &root.id,
+      Some("archive-test"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
   h.register_record(live_run(&middle.id, "manager-run", RunKind::ManagerTurn)).await;
 
   let token = run_token::sign_run_token(
-    &RunTokenClaims { session_id: middle.id.clone(), run_id: "manager-run".into(), agent: "synthetic".into() },
+    &RunTokenClaims {
+      session_id: middle.id.clone(),
+      run_id: "manager-run".into(),
+      agent: "synthetic".into(),
+    },
     ACCESS_KEY,
   )
   .unwrap();
@@ -2182,13 +2596,16 @@ async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input(
     .uri(format!("/api/chat/{}/message", leaf.id))
     .header(header::AUTHORIZATION, format!("Bearer {token}"))
     .header(header::CONTENT_TYPE, "application/json")
-    .body(Body::from(json!({"content":"keep going","request_id":"archived-agent-send"}).to_string()))
+    .body(Body::from(
+      json!({"content":"keep going","request_id":"archived-agent-send"}).to_string(),
+    ))
     .unwrap();
   let response = app.clone().oneshot(agent_request).await.unwrap();
   let status = response.status();
   let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
   assert_eq!(status, StatusCode::CONFLICT);
-  let detail = serde_json::from_slice::<Value>(&body).unwrap()["detail"].as_str().unwrap().to_string();
+  let detail =
+    serde_json::from_slice::<Value>(&body).unwrap()["detail"].as_str().unwrap().to_string();
   assert_eq!(
     detail,
     format!(
@@ -2205,7 +2622,9 @@ async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input(
     .method(Method::POST)
     .uri(format!("/api/chat/{}/message", leaf.id))
     .header(header::CONTENT_TYPE, "application/json")
-    .body(Body::from(json!({"content":"continue from here","request_id":"archived-user-send"}).to_string()))
+    .body(Body::from(
+      json!({"content":"continue from here","request_id":"archived-user-send"}).to_string(),
+    ))
     .unwrap();
   let response = app.oneshot(user_request).await.unwrap();
   let status = response.status();
@@ -2235,14 +2654,21 @@ async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input(
 #[ignore = "integration"]
 async fn archive_cancel_reopen_routes_and_scope() {
   let h = CompletionHarness::new();
-  fs::write(h.base._home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-    .expect("synthetic credentials are written to test home");
+  fs::write(
+    h.base._home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .expect("synthetic credentials are written to test home");
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let worker = h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
   let other = h.base.create_task("other", None, TaskProfile::Manager, "Other").await;
   h.register_record(live_run(&other.id, "agent-run", RunKind::ManagerTurn)).await;
   let token = run_token::sign_run_token(
-    &RunTokenClaims { session_id: other.id.clone(), run_id: "agent-run".into(), agent: "synthetic".into() },
+    &RunTokenClaims {
+      session_id: other.id.clone(),
+      run_id: "agent-run".into(),
+      agent: "synthetic".into(),
+    },
     ACCESS_KEY,
   )
   .unwrap();
@@ -2255,9 +2681,10 @@ async fn archive_cancel_reopen_routes_and_scope() {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {auth}"));
       }
       let request = match body {
-        Some(body) => {
-          builder.header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap()
-        }
+        Some(body) => builder
+          .header(header::CONTENT_TYPE, "application/json")
+          .body(Body::from(body.to_string()))
+          .unwrap(),
         None => builder.body(Body::empty()).unwrap(),
       };
       let response = app.oneshot(request).await.unwrap();
@@ -2269,24 +2696,37 @@ async fn archive_cancel_reopen_routes_and_scope() {
   };
 
   // An agent token may not archive a task outside its subtree without the non-child confirmation.
-  let (status, body) =
-    call(format!("/api/sessions/{}/archive", root.id), Some(token.clone()), Some(json!({"request_id": "wrong-task"})))
-      .await;
+  let (status, body) = call(
+    format!("/api/sessions/{}/archive", root.id),
+    Some(token.clone()),
+    Some(json!({"request_id": "wrong-task"})),
+  )
+  .await;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-  assert!(body["detail"].as_str().is_some_and(|detail| detail.contains("--archive-non-child")), "{}", body["detail"]);
+  assert!(
+    body["detail"].as_str().is_some_and(|detail| detail.contains("--archive-non-child")),
+    "{}",
+    body["detail"]
+  );
 
   // The operator archives the open subtree, descendants included.
-  let (status, body) =
-    call(format!("/api/sessions/{}/archive", root.id), None, Some(json!({"request_id": "archive-root"}))).await;
+  let (status, body) = call(
+    format!("/api/sessions/{}/archive", root.id),
+    None,
+    Some(json!({"request_id": "archive-root"})),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK, "{body}");
   assert_eq!(body, json!({"archived": [root.id.clone(), worker.id.clone()]}));
   assert_eq!(h.base.store.task_state(&root.id).unwrap(), "archived");
   assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "archived");
 
   // Unarchive is operator action too; an agent token cannot mutate.
-  let (status, _) = call(format!("/api/sessions/{}/unarchive", root.id), Some(token.clone()), None).await;
+  let (status, _) =
+    call(format!("/api/sessions/{}/unarchive", root.id), Some(token.clone()), None).await;
   assert_eq!(status, StatusCode::FORBIDDEN);
-  let (status, body) = call(format!("/api/sessions/{}/unarchive", root.id), None, Some(json!({}))).await;
+  let (status, body) =
+    call(format!("/api/sessions/{}/unarchive", root.id), None, Some(json!({}))).await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(body["restored"], json!([root.id.clone()]));
   assert_eq!(h.base.store.task_state(&root.id).unwrap(), "open");
@@ -2301,9 +2741,12 @@ async fn archive_cancel_reopen_routes_and_scope() {
   .await;
   assert_eq!(status, StatusCode::OK, "{body}");
   assert_eq!(body["task_state"], "cancelled");
-  let (status, _) =
-    call(format!("/api/sessions/{}/cancel", root.id), None, Some(json!({"request_id": "route-6", "reason": "again"})))
-      .await;
+  let (status, _) = call(
+    format!("/api/sessions/{}/cancel", root.id),
+    None,
+    Some(json!({"request_id": "route-6", "reason": "again"})),
+  )
+  .await;
   assert_eq!(status, StatusCode::CONFLICT);
 
   // With `non_child` in the body the same token archives a task outside its subtree, and the close fact
@@ -2331,11 +2774,21 @@ async fn archive_cancel_reopen_routes_and_scope() {
 #[tokio::test]
 async fn unarchive_route_restores_the_chain_and_reports_the_ids() {
   let h = CompletionHarness::new();
-  let archived_root = h.base.create_task("archived-root", None, TaskProfile::Manager, "Archived root").await;
-  let archived_branch =
-    h.base.create_task("archived-branch", Some(&archived_root.id), TaskProfile::Worker, "Archived branch").await;
-  let archived_sibling =
-    h.base.create_task("archived-sibling", Some(&archived_root.id), TaskProfile::Worker, "Archived sibling").await;
+  let archived_root =
+    h.base.create_task("archived-root", None, TaskProfile::Manager, "Archived root").await;
+  let archived_branch = h
+    .base
+    .create_task("archived-branch", Some(&archived_root.id), TaskProfile::Worker, "Archived branch")
+    .await;
+  let archived_sibling = h
+    .base
+    .create_task(
+      "archived-sibling",
+      Some(&archived_root.id),
+      TaskProfile::Worker,
+      "Archived sibling",
+    )
+    .await;
   h.completion
     .archive_subtree(
       &archived_root.id,
@@ -2347,7 +2800,8 @@ async fn unarchive_route_restores_the_chain_and_reports_the_ids() {
     )
     .await
     .unwrap();
-  let restored = h.post(&format!("/api/sessions/{}/unarchive", archived_branch.id), json!({})).await;
+  let restored =
+    h.post(&format!("/api/sessions/{}/unarchive", archived_branch.id), json!({})).await;
   assert_eq!(restored, (StatusCode::OK, json!({"restored":[archived_root.id,archived_branch.id]})));
   assert_eq!(h.base.store.task_state(&archived_root.id).unwrap(), "open");
   assert_eq!(h.base.store.task_state(&archived_branch.id).unwrap(), "open");
@@ -2357,17 +2811,25 @@ async fn unarchive_route_restores_the_chain_and_reports_the_ids() {
 #[tokio::test]
 async fn agent_cancel_route_checks_direct_child_scope_and_unarchive_is_operator_only() {
   let h = CompletionHarness::new();
-  fs::write(h.base._home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-    .expect("synthetic credentials are written to test home");
+  fs::write(
+    h.base._home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .expect("synthetic credentials are written to test home");
   let parent = h.base.create_task("parent", None, TaskProfile::Manager, "Parent").await;
   let child = h.base.create_task("child", Some(&parent.id), TaskProfile::Worker, "Child").await;
   register_run(&h.base, &child.id, "queued-run").await;
   let other = h.base.create_task("other", None, TaskProfile::Manager, "Other").await;
-  let foreign_child = h.base.create_task("foreign-child", Some(&other.id), TaskProfile::Worker, "Foreign child").await;
+  let foreign_child = h
+    .base
+    .create_task("foreign-child", Some(&other.id), TaskProfile::Worker, "Foreign child")
+    .await;
   h.register_record(live_run(&parent.id, "parent-run", RunKind::ManagerTurn)).await;
   h.register_record(live_run(&other.id, "other-run", RunKind::ManagerTurn)).await;
-  let archived_child =
-    h.base.create_task("archived-child", Some(&parent.id), TaskProfile::Worker, "Archived child").await;
+  let archived_child = h
+    .base
+    .create_task("archived-child", Some(&parent.id), TaskProfile::Worker, "Archived child")
+    .await;
   h.completion
     .archive_subtree(
       &archived_child.id,
@@ -2382,7 +2844,11 @@ async fn agent_cancel_route_checks_direct_child_scope_and_unarchive_is_operator_
 
   let token = |session_id: &str, run_id: &str| {
     run_token::sign_run_token(
-      &RunTokenClaims { session_id: session_id.into(), run_id: run_id.into(), agent: "synthetic".into() },
+      &RunTokenClaims {
+        session_id: session_id.into(),
+        run_id: run_id.into(),
+        agent: "synthetic".into(),
+      },
       ACCESS_KEY,
     )
     .unwrap()
@@ -2413,7 +2879,10 @@ async fn agent_cancel_route_checks_direct_child_scope_and_unarchive_is_operator_
   .await;
   assert_eq!(accepted.0, StatusCode::OK);
   assert_eq!(accepted.1["task_state"], "cancelled");
-  assert_eq!(accepted.1["stopped_runs"], json!([{"run_id":"queued-run","outcome":"never_launched"}]));
+  assert_eq!(
+    accepted.1["stopped_runs"],
+    json!([{"run_id":"queued-run","outcome":"never_launched"}])
+  );
   let denied = call_agent(
     format!("/api/sessions/{}/cancel", foreign_child.id),
     token(&parent.id, "parent-run"),
@@ -2422,9 +2891,12 @@ async fn agent_cancel_route_checks_direct_child_scope_and_unarchive_is_operator_
   .await;
   assert_eq!(denied.0, StatusCode::FORBIDDEN);
   assert_eq!(denied.1["detail"], "an agent may only cancel a direct child of its own task");
-  let restore_denied =
-    call_agent(format!("/api/sessions/{}/unarchive", archived_child.id), token(&parent.id, "parent-run"), json!({}))
-      .await;
+  let restore_denied = call_agent(
+    format!("/api/sessions/{}/unarchive", archived_child.id),
+    token(&parent.id, "parent-run"),
+    json!({}),
+  )
+  .await;
   assert_eq!(restore_denied.0, StatusCode::FORBIDDEN);
   assert_eq!(restore_denied.1["detail"], "unarchiving a task requires operator credentials");
 }
@@ -2433,8 +2905,11 @@ async fn agent_cancel_route_checks_direct_child_scope_and_unarchive_is_operator_
 #[ignore = "integration"]
 async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
   let h = CompletionHarness::new();
-  fs::write(h.base._home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-    .expect("synthetic credentials are written to test home");
+  fs::write(
+    h.base._home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .expect("synthetic credentials are written to test home");
   let parent = h.base.create_task("parent", None, TaskProfile::Manager, "Parent").await;
   h.register_record(live_run(&parent.id, "parent-run", RunKind::ManagerTurn)).await;
   let worker = h.base.create_task("worker", Some(&parent.id), TaskProfile::Worker, "Worker").await;
@@ -2452,7 +2927,11 @@ async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
   h.register_record(run).await;
 
   let token = run_token::sign_run_token(
-    &RunTokenClaims { session_id: parent.id.clone(), run_id: "parent-run".into(), agent: "synthetic".into() },
+    &RunTokenClaims {
+      session_id: parent.id.clone(),
+      run_id: "parent-run".into(),
+      agent: "synthetic".into(),
+    },
     ACCESS_KEY,
   )
   .unwrap();
@@ -2485,7 +2964,11 @@ async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
 
 /// A running copy of the system sleep binary named `name`, whose `/proc/<pid>/exe` file name is `name`. The fake
 /// session cgroup lists its pid, and the close's browser sweep reads that list.
-fn sleep_stub(directory: &Path, name: &str, home: &Path) -> (std::process::Child, std::path::PathBuf) {
+fn sleep_stub(
+  directory: &Path,
+  name: &str,
+  home: &Path,
+) -> (std::process::Child, std::path::PathBuf) {
   let source = ["/bin/sleep", "/usr/bin/sleep"]
     .iter()
     .find(|path| Path::new(path).is_file())
@@ -2493,7 +2976,9 @@ fn sleep_stub(directory: &Path, name: &str, home: &Path) -> (std::process::Child
     .to_owned();
   let binary = directory.join(name);
   charliebot_shell_harness::copy_file(Path::new(source), &binary);
-  let child = charliebot_shell_harness::spawn(Command::new(&binary).arg("300").env(CHARLIEBOT_HOME_ENV, home));
+  let child = charliebot_shell_harness::spawn(
+    Command::new(&binary).arg("300").env(CHARLIEBOT_HOME_ENV, home),
+  );
   (child, binary)
 }
 
@@ -2512,7 +2997,8 @@ async fn closing_a_task_starts_the_session_browser_sweep() {
   fs::create_dir_all(&cgroup).unwrap();
   let (mut browser, _) = sleep_stub(directory.path(), "chrome", h.base._home.path());
   let (mut bystander, _) = sleep_stub(directory.path(), "sleeper", h.base._home.path());
-  fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id())).unwrap();
+  fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id()))
+    .unwrap();
 
   {
     let _base_guard = charliebot_core::cgroup::use_test_cgroup_base_dir(base);
@@ -2540,7 +3026,8 @@ async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
   // tests cancel a "worker" under a "manager" against that base, so a fixed request id would put this test's process in
   // a cgroup their cancels empty. A fresh request id gives this test a cgroup no other test names.
   let worker_request = format!("worker-{}", uuid::Uuid::new_v4());
-  let worker = h.base.create_task(&worker_request, Some(&manager.id), TaskProfile::Worker, "Worker").await;
+  let worker =
+    h.base.create_task(&worker_request, Some(&manager.id), TaskProfile::Worker, "Worker").await;
   // The host's real session cgroup under the agents slice: the detached sleep is in its own process group, so no run
   // stop reaches it.
   let base = charliebot_core::cgroup::session_cgroup_base_dir();
@@ -2591,15 +3078,23 @@ async fn worker_cancel_reports_a_cgroup_it_cannot_empty_and_a_retry_finishes_the
   fs::write(&procs, format!("{}\n", stuck.id())).unwrap();
   let _base_guard = charliebot_core::cgroup::use_test_cgroup_base_dir(base);
 
-  let first = h
-    .completion
-    .cancel_task(&worker.id, "cancel-worker", "stop", &caller)
-    .await
-    .expect("the close is recorded, so a cgroup the stop cannot empty is answered with its failure");
-  assert_eq!(first["stopped_processes"], json!(null), "the count of processes signalled is unknown");
+  let first = h.completion.cancel_task(&worker.id, "cancel-worker", "stop", &caller).await.expect(
+    "the close is recorded, so a cgroup the stop cannot empty is answered with its failure",
+  );
+  assert_eq!(
+    first["stopped_processes"],
+    json!(null),
+    "the count of processes signalled is unknown"
+  );
   let failures = first["failures"].to_string();
-  assert!(failures.contains(&cgroup.display().to_string()), "the answer names the cgroup: {failures}");
-  assert!(failures.contains(&format!("[{}]", stuck.id())), "the answer names the pid left: {failures}");
+  assert!(
+    failures.contains(&cgroup.display().to_string()),
+    "the answer names the cgroup: {failures}"
+  );
+  assert!(
+    failures.contains(&format!("[{}]", stuck.id())),
+    "the answer names the pid left: {failures}"
+  );
   assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "cancelled", "the close stays recorded");
 
   // The process has left the cgroup by the retry, which repeats the request id: the replay finishes the stop.
@@ -2633,7 +3128,12 @@ impl DispatchExecutor for RunStartingExecutor {
       let guard = self.store.control_lock().await;
       self
         .store
-        .register_run_locked(&guard, session_id, live_run(session_id, &run_id, RunKind::ManagerTurn), None)
+        .register_run_locked(
+          &guard,
+          session_id,
+          live_run(session_id, &run_id, RunKind::ManagerTurn),
+          None,
+        )
         .await?;
       Ok(Some(run_id))
     })
@@ -2669,7 +3169,12 @@ fn child_report_count(h: &CompletionHarness, parent_id: &str) -> usize {
 }
 
 /// Archives `session_id` from its own live run, as the agent's `charliebot session archive` does.
-async fn archive_from_run(h: &CompletionHarness, session_id: &str, run_id: &str, request_id: &str) -> (usize, Value) {
+async fn archive_from_run(
+  h: &CompletionHarness,
+  session_id: &str,
+  run_id: &str,
+  request_id: &str,
+) -> (usize, Value) {
   h.completion
     .archive_task(
       session_id,
@@ -2689,7 +3194,8 @@ async fn user_approved_archive_waits_for_the_view_and_closes_when_the_view_clear
   // notice, and the view that clears the flag completes it and reports to the parent.
   let h = CompletionHarness::new();
   let parent = h.base.create_task("parent", None, TaskProfile::Manager, "Parent").await;
-  let manager = h.base.create_task("manager", Some(&parent.id), TaskProfile::Manager, "Manager").await;
+  let manager =
+    h.base.create_task("manager", Some(&parent.id), TaskProfile::Manager, "Manager").await;
   h.register_record(live_run(&manager.id, "owner-run", RunKind::ManagerTurn)).await;
   h.base.store.mark_unread(&manager.id).await.unwrap();
 
@@ -2724,7 +3230,12 @@ async fn a_user_reopen_voids_the_close_requests_saved_before_it() {
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
 
   h.completion
-    .restore_task(&manager.id, "reopen", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+    .restore_task(
+      &manager.id,
+      "reopen",
+      "sidebar unarchive",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await
     .unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
@@ -2733,13 +3244,21 @@ async fn a_user_reopen_voids_the_close_requests_saved_before_it() {
   h.base.store.mark_unread(&manager.id).await.unwrap();
   h.base.store.mark_read(&manager.id).await.unwrap();
   h.completion.recheck_after_user_view(&manager.id).await.unwrap();
-  assert_eq!(task_closed_count(&h, &manager.id), closes_after_reopen, "the read path writes no close");
+  assert_eq!(
+    task_closed_count(&h, &manager.id),
+    closes_after_reopen,
+    "the read path writes no close"
+  );
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
 
   h.register_record(live_run(&manager.id, "after-reopen-run", RunKind::ManagerTurn)).await;
   assert_eq!(archive_from_run(&h, &manager.id, "after-reopen-run", "after-reopen").await.0, 202);
   h.finish(&manager.id, "after-reopen-run", RunOutcomeKind::Success).await;
-  assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived", "a close request made after the reopen closes");
+  assert_eq!(
+    h.base.store.task_state(&manager.id).unwrap(),
+    "archived",
+    "a close request made after the reopen closes"
+  );
 }
 
 #[tokio::test]
@@ -2754,7 +3273,12 @@ async fn a_close_request_snapshot_cannot_close_after_a_user_restore() {
     let guard = h.base.store.control_lock().await;
     h.base
       .store
-      .record_finish_locked(&guard, &manager.id, "owner-run", RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(
+        &guard,
+        &manager.id,
+        "owner-run",
+        RunOutcome::new(RunOutcomeKind::Success),
+      )
       .await
       .unwrap();
   }
@@ -2780,7 +3304,12 @@ async fn a_close_request_snapshot_cannot_close_after_a_user_restore() {
         vec![session_id.clone()]
       );
       let restored = completion
-        .restore_task(&session_id, "restore-race", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+        .restore_task(
+          &session_id,
+          "restore-race",
+          "sidebar unarchive",
+          &CallerIdentity::Operator { session_id: None },
+        )
         .await
         .unwrap();
       assert_eq!(restored["restored"].as_array().map(Vec::len), Some(1));
@@ -2789,7 +3318,11 @@ async fn a_close_request_snapshot_cannot_close_after_a_user_restore() {
 
   h.completion.recheck_close_requests(&manager.id, "owner-run").await.unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
-  assert_eq!(task_closed_count(&h, &manager.id), 1, "the stale saved request writes no second close");
+  assert_eq!(
+    task_closed_count(&h, &manager.id),
+    1,
+    "the stale saved request writes no second close"
+  );
 }
 
 fn task_closed_count(h: &CompletionHarness, session_id: &str) -> usize {
@@ -2835,9 +3368,13 @@ async fn a_later_run_voids_a_pending_close_whatever_wakes_it() {
     assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "voided").await.0, 202, "{label}");
     h.finish(&manager.id, "owner-run", RunOutcomeKind::Success).await;
 
-    h.dispatcher.admit_input(&manager.id, event_type, "wake", actor, json!({"input_id": "wake-input"})).await.unwrap();
+    h.dispatcher
+      .admit_input(&manager.id, event_type, "wake", actor, json!({"input_id": "wake-input"}))
+      .await
+      .unwrap();
     h.dispatcher.dispatch_pending(&manager.id).await.unwrap();
-    let newest = h.base.store.newest_run_record_sync(&manager.id).unwrap().expect("the wake starts a run");
+    let newest =
+      h.base.store.newest_run_record_sync(&manager.id).unwrap().expect("the wake starts a run");
     assert_ne!(newest.id, "owner-run", "{label}");
     h.finish(&manager.id, &newest.id, RunOutcomeKind::Success).await;
 
@@ -2874,7 +3411,8 @@ async fn a_child_report_before_the_view_keeps_the_session_open() {
   let h = CompletionHarness::new();
   use_run_starting_executor(&h);
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
+  let manager =
+    h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
   h.register_record(live_run(&manager.id, "owner-run", RunKind::ManagerTurn)).await;
   h.base.store.mark_unread(&manager.id).await.unwrap();
   assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "before-report").await.0, 202);
@@ -2883,15 +3421,29 @@ async fn a_child_report_before_the_view_keeps_the_session_open() {
   let child = h.base.create_task("child", Some(&manager.id), TaskProfile::Manager, "Child").await;
 
   h.completion
-    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &child.id,
+      Some("archive-child"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
   h.dispatcher
-    .admit_input(&manager.id, event_types::USER, "what changed?", ACTOR_USER, json!({"input_id": "next-input"}))
+    .admit_input(
+      &manager.id,
+      event_types::USER,
+      "what changed?",
+      ACTOR_USER,
+      json!({"input_id": "next-input"}),
+    )
     .await
     .unwrap();
   h.dispatcher.dispatch_pending(&manager.id).await.unwrap();
-  let wake = h.base.store.newest_run_record_sync(&manager.id).unwrap().expect("the next input starts a run");
+  let wake =
+    h.base.store.newest_run_record_sync(&manager.id).unwrap().expect("the next input starts a run");
   assert_ne!(wake.id, "owner-run");
   h.finish(&manager.id, &wake.id, RunOutcomeKind::Success).await;
 
@@ -2917,7 +3469,10 @@ async fn create_slack_thread(h: &CompletionHarness, root_id: &str, request_id: &
         session_id: None,
       },
       TaskCaller::Operator,
-      Map::from_iter([("slack_origin".to_string(), json!({"team_id": "T", "channel_id": "C", "thread_ts": "1.0"}))]),
+      Map::from_iter([(
+        "slack_origin".to_string(),
+        json!({"team_id": "T", "channel_id": "C", "thread_ts": "1.0"}),
+      )]),
     )
     .await
     .expect("thread task node is created");
@@ -2974,7 +3529,11 @@ async fn an_unread_thread_session_waits_for_the_user_view() {
   assert_eq!(status, 202);
   assert_eq!(body, json!({"archived": [], "pending": "closes when the user opens this session"}));
   h.finish(&thread, "owner-run", RunOutcomeKind::Success).await;
-  assert_eq!(h.base.store.task_state(&thread).unwrap(), "open", "unread activity holds the archive");
+  assert_eq!(
+    h.base.store.task_state(&thread).unwrap(),
+    "open",
+    "unread activity holds the archive"
+  );
 
   h.base.store.mark_read(&thread).await.unwrap();
   h.completion.recheck_after_user_view(&thread).await.unwrap();
@@ -2991,7 +3550,14 @@ async fn a_read_after_an_operator_close_leaves_the_task_archived() {
   assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "superseded").await.0, 202);
   h.finish(&manager.id, "owner-run", RunOutcomeKind::Success).await;
   h.completion
-    .archive_subtree(&manager.id, Some("operator-close"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &manager.id,
+      Some("operator-close"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
 
@@ -3033,8 +3599,10 @@ async fn automatic_completion_of_a_closed_task_refuses_without_building_the_task
   h.finish(&task.id, "work-run", RunOutcomeKind::Success).await;
   assert_eq!(h.base.store.task_state(&task.id).unwrap(), "completed");
   let builds_before = h.base.store.task_tree_index_build_count();
-  let result =
-    h.completion.evaluate_automatic_completion(&task.id, "work-run", None, None, Some("second-close"), None).await;
+  let result = h
+    .completion
+    .evaluate_automatic_completion(&task.id, "work-run", None, None, Some("second-close"), None)
+    .await;
   assert!(
     matches!(result, Err(StoreError::Conflict(blockers)) if blockers == [format!("task {} is no longer open", task.id)])
   );
@@ -3079,8 +3647,12 @@ async fn finish_reported_run(h: &CompletionHarness, session_id: &str, run_id: &s
 async fn pending_trigger_pause_sends_the_parent_nothing_and_the_later_report_wakes_it() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let task = TaskSpec { goal: "Worker task.\n\n## Expected Outputs\n- (none)\n".into(), ..TaskSpec::default() };
-  let worker = h.create_with_task("worker", Some(&root.id), TaskProfile::Worker, "Worker", task).await;
+  let task = TaskSpec {
+    goal: "Worker task.\n\n## Expected Outputs\n- (none)\n".into(),
+    ..TaskSpec::default()
+  };
+  let worker =
+    h.create_with_task("worker", Some(&root.id), TaskProfile::Worker, "Worker", task).await;
   h.dispatcher.set_executor(Some(Arc::new(ScriptedExecutor::new(
     Arc::clone(&h.features.store),
     &h.dispatcher,
@@ -3093,9 +3665,15 @@ async fn pending_trigger_pause_sends_the_parent_nothing_and_the_later_report_wak
   assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "open");
   let inputs = [event_types::AGENT_MESSAGE, event_types::CHILD_REPORT];
   let received = h.base.store.load_all_facts(&root.id).unwrap();
-  assert!(!received.iter().any(|event| inputs.iter().any(|input| event["type"] == *input)), "{received:?}");
+  assert!(
+    !received.iter().any(|event| inputs.iter().any(|input| event["type"] == *input)),
+    "{received:?}"
+  );
   assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
-  assert!(h.base.store.list_run_records_sync(&root.id).unwrap().is_empty(), "the pause starts no turn of the parent");
+  assert!(
+    h.base.store.list_run_records_sync(&root.id).unwrap().is_empty(),
+    "the pause starts no turn of the parent"
+  );
   assert_eq!(h.base.store.session_detail(&worker.id).unwrap()["pending_trigger_count"], 1);
 
   fs::remove_dir_all(layout::triggers_dir(&h.base.store.session_dir(&worker.id))).unwrap();
@@ -3119,7 +3697,10 @@ async fn unprocessed_input_pauses_delivery() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let worker = h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
-  assert!(h.completion.pause_delivery(&worker.id, "run-1").unwrap().is_none(), "nothing pending, no pause");
+  assert!(
+    h.completion.pause_delivery(&worker.id, "run-1").unwrap().is_none(),
+    "nothing pending, no pause"
+  );
   let fields = json!({(event_types::FROM_SESSION): root.id});
   h.dispatcher
     .admit_input(&worker.id, event_types::AGENT_MESSAGE, "one more tweak", ACTOR_AGENT, fields)

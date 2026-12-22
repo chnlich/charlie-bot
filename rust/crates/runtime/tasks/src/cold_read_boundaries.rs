@@ -38,6 +38,9 @@ mod tests {
 
     let block = action_boundaries_block(&repo_root_at(repo.path())).expect("the block");
 
-    assert_eq!(block, "ACTION BOUNDARIES\n## Action Boundaries\nWait for a take off.\n- deleting data.");
+    assert_eq!(
+      block,
+      "ACTION BOUNDARIES\n## Action Boundaries\nWait for a take off.\n- deleting data."
+    );
   }
 }

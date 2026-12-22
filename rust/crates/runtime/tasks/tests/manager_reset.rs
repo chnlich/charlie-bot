@@ -15,7 +15,8 @@ use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
 use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use charliebot_tasks::session_anchors;
 use charliebot_tasks::test_support::recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, FIXED_INSTRUCTIONS_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, result_script,
+  BACKEND_ID, BACKEND_TYPE, FIXED_INSTRUCTIONS_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack,
+  result_script,
 };
 use charliebot_web_reply::status::set_status;
 use serde_json::{Value, json};
@@ -45,8 +46,14 @@ fn manager_task() -> TaskSpec {
 
 /// Hold a native id recorded under `prompt_hash` and produced by `native_backend`, as a first turn whose backend named
 /// its conversation leaves it.
-fn hold_native_anchor(stack: &Stack, session_id: &str, prompt_hash: &str, native_backend: &str) -> anyhow::Result<()> {
-  let mut meta = stack.store().read_metadata_fresh(session_id)?.expect("the manager session is recorded");
+fn hold_native_anchor(
+  stack: &Stack,
+  session_id: &str,
+  prompt_hash: &str,
+  native_backend: &str,
+) -> anyhow::Result<()> {
+  let mut meta =
+    stack.store().read_metadata_fresh(session_id)?.expect("the manager session is recorded");
   meta.cc_session_id = Some("native-old".to_string());
   meta.native_prompt_hash = Some(prompt_hash.to_string());
   meta.native_backend = Some(native_backend.to_string());
@@ -60,7 +67,11 @@ fn hold_native_anchor(stack: &Stack, session_id: &str, prompt_hash: &str, native
 }
 
 /// The id and launch text of the turn's manager run, once the run has written it. A run in `known` is an earlier turn.
-async fn wait_for_launch_text(stack: &Stack, session_id: &str, known: &[String]) -> anyhow::Result<(String, String)> {
+async fn wait_for_launch_text(
+  stack: &Stack,
+  session_id: &str,
+  known: &[String],
+) -> anyhow::Result<(String, String)> {
   let deadline = Instant::now() + TEST_DEADLINE;
   loop {
     for run in stack.run_records(session_id)? {
@@ -78,7 +89,12 @@ async fn wait_for_launch_text(stack: &Stack, session_id: &str, known: &[String])
 }
 
 /// Admit one user message, run the turn, and return the run's id and launch text once the run ends.
-async fn run_turn(stack: &Stack, session_id: &str, text: &str, known: &[String]) -> anyhow::Result<(String, String)> {
+async fn run_turn(
+  stack: &Stack,
+  session_id: &str,
+  text: &str,
+  known: &[String],
+) -> anyhow::Result<(String, String)> {
   stack.dispatch.admit_input(session_id, event_types::USER, text, "user", json!({})).await?;
   stack.dispatch.dispatch_pending(session_id).await?;
   let (run_id, prompt) = wait_for_launch_text(stack, session_id, known).await?;
@@ -96,12 +112,17 @@ fn saved_prompt(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result
 /// the session id, the second run's id and its launch prompt.
 type PackageRegistration = (&'static str, fn(&mut RuntimeHooks) -> Result<(), HookError>);
 
-async fn turns_around_a_goal_change(backend_type: &str) -> anyhow::Result<(Stack, Scripts, String, String, String)> {
+async fn turns_around_a_goal_change(
+  backend_type: &str,
+) -> anyhow::Result<(Stack, Scripts, String, String, String)> {
   let scripts = Scripts::new(vec![result_script("started"), result_script("continued")]);
   let web_reply: PackageRegistration = ("charliebot.web_reply", charliebot_web_reply::register);
-  let stack =
-    Stack::start_with_package(vec![scripts.option(BACKEND_ID, backend_type)], vec![BACKEND_ID.to_string()], web_reply)
-      .await?;
+  let stack = Stack::start_with_package(
+    vec![scripts.option(BACKEND_ID, backend_type)],
+    vec![BACKEND_ID.to_string()],
+    web_reply,
+  )
+  .await?;
   stack.write_access_key()?;
   let manager = stack.node("manager", None, TaskProfile::Manager, Some(manager_task())).await?;
   set_status(&stack.features, &manager.id, &json!({"goal": STATUS_GOAL}).to_string())
@@ -109,42 +130,71 @@ async fn turns_around_a_goal_change(backend_type: &str) -> anyhow::Result<(Stack
     .expect("the manager's status Goal is stored");
 
   let (first_run, _) = run_turn(&stack, &manager.id, "start the work", &[]).await?;
-  let first_hash = saved_prompt(&stack, &manager.id, &first_run)?["prompt_hash"].as_str().expect("a hash").to_string();
+  let first_hash = saved_prompt(&stack, &manager.id, &first_run)?["prompt_hash"]
+    .as_str()
+    .expect("a hash")
+    .to_string();
 
   set_status(&stack.features, &manager.id, &json!({"goal": REVISED_GOAL}).to_string())
     .await
     .expect("the manager's status Goal is revised");
   hold_native_anchor(&stack, &manager.id, &first_hash, BACKEND_ID)?;
-  let (run_id, prompt) = run_turn(&stack, &manager.id, "continue the work", std::slice::from_ref(&first_run)).await?;
+  let (run_id, prompt) =
+    run_turn(&stack, &manager.id, "continue the work", std::slice::from_ref(&first_run)).await?;
 
   let saved = saved_prompt(&stack, &manager.id, &run_id)?;
   assert_ne!(saved["prompt_hash"], json!(first_hash), "the Goal change changes the prompt hash");
   let blocks = saved["blocks"].as_array().expect("the snapshot lists its blocks");
-  assert_eq!(blocks.last().expect("the snapshot has blocks")["text"], format!("This session's Goal: {REVISED_GOAL}"));
-  let meta = stack.store().read_metadata_fresh(&manager.id)?.expect("the manager session is recorded");
-  assert_eq!(json!(meta.native_prompt_hash), saved["prompt_hash"], "the anchor records the launched hash");
+  assert_eq!(
+    blocks.last().expect("the snapshot has blocks")["text"],
+    format!("This session's Goal: {REVISED_GOAL}")
+  );
+  let meta =
+    stack.store().read_metadata_fresh(&manager.id)?.expect("the manager session is recorded");
+  assert_eq!(
+    json!(meta.native_prompt_hash),
+    saved["prompt_hash"],
+    "the anchor records the launched hash"
+  );
   Ok((stack, scripts, manager.id, run_id, prompt))
 }
 
 /// The measured case: a manager sets its Goal, which changes its prompt hash, and its next turn keeps the conversation.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_changed_own_goal_continues_the_conversation_under_a_note_that_names_the_goal_block() -> anyhow::Result<()> {
+async fn a_changed_own_goal_continues_the_conversation_under_a_note_that_names_the_goal_block()
+-> anyhow::Result<()> {
   let (stack, scripts, manager_id, _, prompt) = turns_around_a_goal_change(BACKEND_TYPE).await?;
 
   let note = "[Instructions changed: this session's managed instructions changed since your previous turn.\n\
               Changed or new: the Goal block.\n";
   assert!(prompt.starts_with(note), "{prompt}");
-  assert!(prompt.ends_with("follow the current text.]\n\n[User message]\ncontinue the work"), "{prompt}");
+  assert!(
+    prompt.ends_with("follow the current text.]\n\n[User message]\ncontinue the work"),
+    "{prompt}"
+  );
   assert!(!prompt.contains("Context reset"), "{prompt}");
 
   let builds = scripts.builds();
   assert_eq!(builds.len(), 2, "one process per turn");
-  assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-old"], "the second turn resumes the held conversation");
-  let instructions = builds[1].launch.instructions_content.as_deref().expect("the launch carries its instructions");
-  assert!(instructions.ends_with(&format!("This session's Goal: {REVISED_GOAL}")), "the launch delivers the new text");
-  let meta = stack.store().read_metadata_fresh(&manager_id)?.expect("the manager session is recorded");
-  assert_eq!(meta.cc_session_id.as_deref(), Some("native-old"), "the held conversation stays the anchor");
+  assert_eq!(
+    builds[1].launch.extra_flags,
+    ["--resume", "native-old"],
+    "the second turn resumes the held conversation"
+  );
+  let instructions =
+    builds[1].launch.instructions_content.as_deref().expect("the launch carries its instructions");
+  assert!(
+    instructions.ends_with(&format!("This session's Goal: {REVISED_GOAL}")),
+    "the launch delivers the new text"
+  );
+  let meta =
+    stack.store().read_metadata_fresh(&manager_id)?.expect("the manager session is recorded");
+  assert_eq!(
+    meta.cc_session_id.as_deref(),
+    Some("native-old"),
+    "the held conversation stays the anchor"
+  );
   Ok(())
 }
 
@@ -154,34 +204,47 @@ async fn a_changed_own_goal_continues_the_conversation_under_a_note_that_names_t
 #[ignore = "integration"]
 async fn a_changed_own_goal_starts_a_fresh_conversation_on_a_backend_that_keeps_its_first_instructions()
 -> anyhow::Result<()> {
-  let (_stack, scripts, _, _, prompt) = turns_around_a_goal_change(FIXED_INSTRUCTIONS_BACKEND_TYPE).await?;
+  let (_stack, scripts, _, _, prompt) =
+    turns_around_a_goal_change(FIXED_INSTRUCTIONS_BACKEND_TYPE).await?;
 
   assert!(prompt.starts_with("[Context reset: "), "{prompt}");
   let positions = [
     prompt.find("managed instructions or sources changed"),
     prompt.find("Before you respond, get oriented from your session status"),
   ];
-  let positions = positions.map(|position| position.unwrap_or_else(|| panic!("a note line is missing from {prompt}")));
+  let positions = positions
+    .map(|position| position.unwrap_or_else(|| panic!("a note line is missing from {prompt}")));
   assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}\n{prompt}");
   assert!(
     !prompt.contains(STATUS_GOAL) && !prompt.contains(REVISED_GOAL) && !prompt.contains(TASK_GOAL),
     "the reset note names no goal: {prompt}"
   );
   let builds = scripts.builds();
-  assert!(!builds[1].launch.extra_flags.iter().any(|flag| flag == "--resume"), "{:?}", builds[1].launch.extra_flags);
+  assert!(
+    !builds[1].launch.extra_flags.iter().any(|flag| flag == "--resume"),
+    "{:?}",
+    builds[1].launch.extra_flags
+  );
   Ok(())
 }
 
 /// A manager on the pool `ROTATION_POOL_ID`, whose one member is the fixture's backend, after its first turn launched.
 /// Returns the stack, its scripted launches, the session id and the first turn's run id.
-async fn pool_manager_after_first_turn(backend_type: &str) -> anyhow::Result<(Stack, Scripts, String, String)> {
+async fn pool_manager_after_first_turn(
+  backend_type: &str,
+) -> anyhow::Result<(Stack, Scripts, String, String)> {
   let scripts = Scripts::new(vec![result_script("started"), result_script("continued")]);
   let web_reply: PackageRegistration = ("charliebot.web_reply", charliebot_web_reply::register);
-  let stack =
-    Stack::start_with_package(vec![scripts.option(BACKEND_ID, backend_type)], vec![BACKEND_ID.to_string()], web_reply)
-      .await?;
+  let stack = Stack::start_with_package(
+    vec![scripts.option(BACKEND_ID, backend_type)],
+    vec![BACKEND_ID.to_string()],
+    web_reply,
+  )
+  .await?;
   stack.write_access_key()?;
-  let manager = stack.node_on("manager", None, TaskProfile::Manager, Some(manager_task()), ROTATION_POOL_ID).await?;
+  let manager = stack
+    .node_on("manager", None, TaskProfile::Manager, Some(manager_task()), ROTATION_POOL_ID)
+    .await?;
   let (first_run, _) = run_turn(&stack, &manager.id, "start the work", &[]).await?;
   Ok((stack, scripts, manager.id, first_run))
 }
@@ -190,13 +253,19 @@ async fn pool_manager_after_first_turn(backend_type: &str) -> anyhow::Result<(St
 /// with the handoff summary of the previous turn, which names that turn's directory.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_pool_member_that_left_the_pool_hands_its_previous_turn_to_the_fresh_conversation() -> anyhow::Result<()> {
-  let (stack, _scripts, manager_id, first_run) = pool_manager_after_first_turn(BACKEND_TYPE).await?;
+async fn a_pool_member_that_left_the_pool_hands_its_previous_turn_to_the_fresh_conversation()
+-> anyhow::Result<()> {
+  let (stack, _scripts, manager_id, first_run) =
+    pool_manager_after_first_turn(BACKEND_TYPE).await?;
   hold_native_anchor(&stack, &manager_id, "held-hash", "retired-member")?;
-  let (_, prompt) = run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
+  let (_, prompt) =
+    run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
 
   let previous_dir = stack.store().run_dir(&manager_id, &first_run);
-  assert!(prompt.contains(&previous_dir.display().to_string()), "the handoff names the previous turn: {prompt}");
+  assert!(
+    prompt.contains(&previous_dir.display().to_string()),
+    "the handoff names the previous turn: {prompt}"
+  );
   assert!(prompt.ends_with("[User message]\ncontinue the work"), "{prompt}");
   Ok(())
 }
@@ -205,13 +274,19 @@ async fn a_pool_member_that_left_the_pool_hands_its_previous_turn_to_the_fresh_c
 /// handoff summary of its previous turn.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_native_backend_now_a_pool_id_hands_its_previous_turn_to_the_fresh_conversation() -> anyhow::Result<()> {
-  let (stack, _scripts, manager_id, first_run) = pool_manager_after_first_turn(BACKEND_TYPE).await?;
+async fn a_native_backend_now_a_pool_id_hands_its_previous_turn_to_the_fresh_conversation()
+-> anyhow::Result<()> {
+  let (stack, _scripts, manager_id, first_run) =
+    pool_manager_after_first_turn(BACKEND_TYPE).await?;
   hold_native_anchor(&stack, &manager_id, "held-hash", ROTATION_POOL_ID)?;
-  let (_, prompt) = run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
+  let (_, prompt) =
+    run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
 
   let previous_dir = stack.store().run_dir(&manager_id, &first_run);
-  assert!(prompt.contains(&previous_dir.display().to_string()), "the handoff names the previous turn: {prompt}");
+  assert!(
+    prompt.contains(&previous_dir.display().to_string()),
+    "the handoff names the previous turn: {prompt}"
+  );
   Ok(())
 }
 
@@ -220,7 +295,8 @@ async fn a_native_backend_now_a_pool_id_hands_its_previous_turn_to_the_fresh_con
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_user_switch_into_the_pool_keeps_the_plain_reset_note() -> anyhow::Result<()> {
-  let (stack, _scripts, manager_id, first_run) = pool_manager_after_first_turn(BACKEND_TYPE).await?;
+  let (stack, _scripts, manager_id, first_run) =
+    pool_manager_after_first_turn(BACKEND_TYPE).await?;
   stack
     .store()
     .persist_and_broadcast(
@@ -229,7 +305,8 @@ async fn a_user_switch_into_the_pool_keeps_the_plain_reset_note() -> anyhow::Res
     )
     .await?;
   hold_native_anchor(&stack, &manager_id, "held-hash", "retired-member")?;
-  let (_, prompt) = run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
+  let (_, prompt) =
+    run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
 
   let reason = session_anchors::backend_switch_reset_reason("retired-member", BACKEND_ID);
   let plain = session_anchors::manager_context_reset_note(&manager_id, &reason);
@@ -245,12 +322,16 @@ const LEDGER_SKILL: &str = "lantern-ledger";
 /// unmatched turn saved: the on-demand context never enters the system prompt or its hash.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_matched_skill_joins_the_launch_prompt_and_leaves_the_snapshot_unchanged() -> anyhow::Result<()> {
+async fn a_matched_skill_joins_the_launch_prompt_and_leaves_the_snapshot_unchanged()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("started"), result_script("continued")]);
   let web_reply: PackageRegistration = ("charliebot.web_reply", charliebot_web_reply::register);
-  let stack =
-    Stack::start_with_package(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()], web_reply)
-      .await?;
+  let stack = Stack::start_with_package(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    web_reply,
+  )
+  .await?;
   stack.write_access_key()?;
   let skill_dir = stack.cfg.charliebot_home.join("skills").join(LEDGER_SKILL);
   fs::create_dir_all(&skill_dir)?;
@@ -264,14 +345,25 @@ async fn a_matched_skill_joins_the_launch_prompt_and_leaves_the_snapshot_unchang
 
   let (first_run, first_prompt) = run_turn(&stack, &manager.id, "start the work", &[]).await?;
   assert!(!first_prompt.contains(LEDGER_SKILL), "{first_prompt}");
-  let (second_run, second_prompt) =
-    run_turn(&stack, &manager.id, "continue with lantern-ledger now", std::slice::from_ref(&first_run)).await?;
+  let (second_run, second_prompt) = run_turn(
+    &stack,
+    &manager.id,
+    "continue with lantern-ledger now",
+    std::slice::from_ref(&first_run),
+  )
+  .await?;
   assert!(second_prompt.contains("<!-- on-demand-context:"), "{second_prompt}");
   assert!(second_prompt.contains("Record each entry the day it lands."), "{second_prompt}");
 
   let first = saved_prompt(&stack, &manager.id, &first_run)?;
   let second = saved_prompt(&stack, &manager.id, &second_run)?;
-  assert_eq!(second["prompt_hash"], first["prompt_hash"], "the matched skill leaves the prompt hash unchanged");
-  assert_eq!(second["blocks"], first["blocks"], "the matched skill leaves every snapshot block unchanged");
+  assert_eq!(
+    second["prompt_hash"], first["prompt_hash"],
+    "the matched skill leaves the prompt hash unchanged"
+  );
+  assert_eq!(
+    second["blocks"], first["blocks"],
+    "the matched skill leaves every snapshot block unchanged"
+  );
   Ok(())
 }

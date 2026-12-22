@@ -38,7 +38,8 @@ pub fn ended_without_work(events_path: &Path) -> anyhow::Result<bool> {
     collect(&event, &mut shell_ids, &mut results);
     None::<()>
   })?;
-  let shell_results: Vec<&ToolResult> = results.iter().filter(|result| is_shell_result(result, &shell_ids)).collect();
+  let shell_results: Vec<&ToolResult> =
+    results.iter().filter(|result| is_shell_result(result, &shell_ids)).collect();
   Ok(!shell_results.is_empty() && shell_results.iter().all(|result| result.refused))
 }
 
@@ -46,7 +47,8 @@ pub fn ended_without_work(events_path: &Path) -> anyhow::Result<bool> {
 fn collect(event: &Value, shell_ids: &mut HashSet<String>, results: &mut Vec<ToolResult>) {
   match event.get("type").and_then(Value::as_str) {
     Some("assistant" | "user") => {
-      let blocks = event.pointer(MESSAGE_CONTENT_POINTER).and_then(Value::as_array).into_iter().flatten();
+      let blocks =
+        event.pointer(MESSAGE_CONTENT_POINTER).and_then(Value::as_array).into_iter().flatten();
       for block in blocks {
         match block.get("type").and_then(Value::as_str) {
           Some("tool_use") if block.get("name").and_then(Value::as_str) == Some(SHELL_TOOL) => {
@@ -93,9 +95,11 @@ fn is_shell_result(result: &ToolResult, shell_ids: &HashSet<String>) -> bool {
 fn content_text(content: Option<&Value>) -> String {
   match content {
     Some(Value::String(text)) => text.clone(),
-    Some(Value::Array(blocks)) => {
-      blocks.iter().filter_map(|block| block.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
-    }
+    Some(Value::Array(blocks)) => blocks
+      .iter()
+      .filter_map(|block| block.get("text").and_then(Value::as_str))
+      .collect::<Vec<_>>()
+      .join("\n"),
     _ => String::new(),
   }
 }
@@ -127,7 +131,8 @@ mod tests {
     ]}})
   }
 
-  const REFUSED: &str = "Exit code 1\ncharliebot foreground refused: foreground-call: the guard unit did not start";
+  const REFUSED: &str =
+    "Exit code 1\ncharliebot foreground refused: foreground-call: the guard unit did not start";
 
   #[test]
   fn a_run_whose_every_shell_call_was_refused_ended_without_work() {
@@ -159,7 +164,10 @@ mod tests {
 
   #[test]
   fn a_failed_command_that_ran_is_not_a_refusal() {
-    assert!(!ended_without_work_of(&[shell_call("t1"), result("t1", "Exit code 2\nno such file", true),]));
+    assert!(!ended_without_work_of(&[
+      shell_call("t1"),
+      result("t1", "Exit code 2\nno such file", true),
+    ]));
   }
 
   #[test]

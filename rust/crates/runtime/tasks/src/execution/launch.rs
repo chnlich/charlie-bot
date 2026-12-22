@@ -27,7 +27,8 @@ use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_SYSTEM};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{
-  self, OBSERVATION_EVENTS_REF, OBSERVATION_PROMPT_SNAPSHOT_REF, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
+  self, OBSERVATION_EVENTS_REF, OBSERVATION_PROMPT_SNAPSHOT_REF, RunKind, RunOutcome,
+  RunOutcomeKind, RunRecord,
 };
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::{Map, Value, json};
@@ -43,11 +44,21 @@ impl TaskExecutionAdapter {
 
   /// Schedule a registered run once. `created_at` is when the run's session create call returned; a launch that then
   /// finds the session missing logs its state with the milliseconds since that instant.
-  pub fn launch_created_at(&self, session_id: &str, run_id: &str, created_at: Instant) -> StoreResult<()> {
+  pub fn launch_created_at(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    created_at: Instant,
+  ) -> StoreResult<()> {
     self.launch_with_created_at(session_id, run_id, Some(created_at))
   }
 
-  fn launch_with_created_at(&self, session_id: &str, run_id: &str, created_at: Option<Instant>) -> StoreResult<()> {
+  fn launch_with_created_at(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    created_at: Option<Instant>,
+  ) -> StoreResult<()> {
     self.claim_launch(session_id, run_id, None, created_at);
     Ok(())
   }
@@ -69,11 +80,21 @@ impl TaskExecutionAdapter {
     state.inflight.insert(key.clone());
     let (sender, _) = watch::channel(None);
     state.settlements.insert(key, sender);
-    self.schedule_locked(&mut state, session_id.to_string(), run_id.to_string(), prompt, created_at);
+    self.schedule_locked(
+      &mut state,
+      session_id.to_string(),
+      run_id.to_string(),
+      prompt,
+      created_at,
+    );
   }
 
   /// Recheck a registered run and execute its manager turn.
-  pub async fn execute_run(&self, session_id: &str, run_id: &str) -> anyhow::Result<LaunchSettlement> {
+  pub async fn execute_run(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> anyhow::Result<LaunchSettlement> {
     self.execute_run_with_prompt(session_id, run_id, None).await
   }
 
@@ -91,11 +112,9 @@ impl TaskExecutionAdapter {
     {
       let _guard = self.features.store.control_lock().await;
       meta = self.features.store.load_task_meta(session_id).await?;
-      run = self
-        .features
-        .store
-        .read_run_sync(session_id, run_id)?
-        .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
+      run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
+        StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
+      })?;
       let manager_run = meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn;
       let worker_run = meta.profile == TaskProfile::Worker && is_worker_kind(run.kind);
       if !manager_run && !worker_run {
@@ -129,8 +148,9 @@ impl TaskExecutionAdapter {
       && is_worker_kind(run.kind)
       && run.started_at.is_none()
       && !self.held_runs().contains(&(session_id.to_string(), run_id.to_string()))
-      && let Some(reason) =
-        self.admit_new_launch(&(session_id.to_string(), run_id.to_string()), repo_less_script).await?
+      && let Some(reason) = self
+        .admit_new_launch(&(session_id.to_string(), run_id.to_string()), repo_less_script)
+        .await?
     {
       decision = Ok(LaunchDecision::Held { reason });
     }
@@ -149,7 +169,9 @@ impl TaskExecutionAdapter {
       }
     };
     if let Some((reason, stop_request)) = withheld {
-      if let Err(error) = self.settle_withheld_run(&meta, &run, &reason, stop_request.as_deref()).await {
+      if let Err(error) =
+        self.settle_withheld_run(&meta, &run, &reason, stop_request.as_deref()).await
+      {
         let error = anyhow::Error::from(error);
         self.land_launch_failure(&meta, &run, &error, "StoreError").await;
         return Err(error);
@@ -164,7 +186,8 @@ impl TaskExecutionAdapter {
         return Err(error);
       }
     };
-    let snapshot = match self.prepare_launch_snapshot(Arc::clone(&cfg), &meta, &run, &option).await {
+    let snapshot = match self.prepare_launch_snapshot(Arc::clone(&cfg), &meta, &run, &option).await
+    {
       Ok(snapshot) => snapshot,
       Err(error) if is_unreadable_prompt_launch(&error, run.kind) => {
         return Ok(self.refuse_prompt_launch(&meta, &run, launch_prompt, &error).await?);
@@ -173,7 +196,10 @@ impl TaskExecutionAdapter {
         tracing::error!(target: "charliebot_tasks", session_id, run_id, kind = run.kind.as_str(), error = %error, "task_prompt_preparation_failed");
         let reason = format!("prompt preparation failed: {error}");
         self.record_launch_withheld(&meta, &run, &reason).await?;
-        return Ok(LaunchSettlement { outcome: None, withheld: Some(format!("withheld: {reason}")) });
+        return Ok(LaunchSettlement {
+          outcome: None,
+          withheld: Some(format!("withheld: {reason}")),
+        });
       }
       Err(error) => {
         self.land_launch_failure(&meta, &run, &error, "RuntimeError").await;
@@ -190,7 +216,9 @@ impl TaskExecutionAdapter {
         return Err(error);
       }
     } else {
-      if let Err(error) = self.execute_worker_run(&cfg, &meta, &run, &option, &snapshot, launch_prompt).await {
+      if let Err(error) =
+        self.execute_worker_run(&cfg, &meta, &run, &option, &snapshot, launch_prompt).await
+      {
         self.clear_refused_start(session_id, run_id, &error).await?;
         if is_stop_return(&error) {
           return Err(error);
@@ -303,7 +331,10 @@ impl TaskExecutionAdapter {
             },
             Err(read_error) => {
               tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %read_error, "run_terminal_read_failed");
-              LaunchSettlement { outcome: None, withheld: Some(format!("failed-to-start: {error}")) }
+              LaunchSettlement {
+                outcome: None,
+                withheld: Some(format!("failed-to-start: {error}")),
+              }
             }
           }
         }
@@ -348,17 +379,28 @@ impl TaskExecutionAdapter {
           // The let-go Run's process outlives this server; the next boot reattaches it with a state of its own, so
           // this server's state stops taking writes, as the manager's cancelled path does.
           charliebot_services::midturn_delivery::release_run(&key.1);
-          self.launches.lock().expect("task execution launch state is not poisoned").inflight.remove(&key);
+          self
+            .launches
+            .lock()
+            .expect("task execution launch state is not poisoned")
+            .inflight
+            .remove(&key);
         }
         Err(error) => {
-          failure.get_or_insert(anyhow::Error::new(error).context(format!("joining the launch task of run {}", key.1)));
+          failure.get_or_insert(
+            anyhow::Error::new(error).context(format!("joining the launch task of run {}", key.1)),
+          );
         }
       }
     }
     failure.map_or(Ok(()), Err)
   }
 
-  pub(crate) fn resolve_run_backend(&self, cfg: &CharlieBotConfig, run: &RunRecord) -> anyhow::Result<BackendOption> {
+  pub(crate) fn resolve_run_backend(
+    &self,
+    cfg: &CharlieBotConfig,
+    run: &RunRecord,
+  ) -> anyhow::Result<BackendOption> {
     let backend = run_backend_id(run)?;
     spawner_backends::resolve_run_option(cfg, &self.pool, backend, run.model.as_deref())
   }
@@ -372,7 +414,14 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
   ) -> anyhow::Result<BackendOption> {
     let backend = run_backend_id(run)?;
-    spawner_backends::resolve_reattached_run_option(cfg, &self.pool, meta, backend, run.model.as_deref(), &run.id)
+    spawner_backends::resolve_reattached_run_option(
+      cfg,
+      &self.pool,
+      meta,
+      backend,
+      run.model.as_deref(),
+      &run.id,
+    )
   }
 
   pub(super) async fn prepare_launch_snapshot(
@@ -404,7 +453,10 @@ impl TaskExecutionAdapter {
       .record_observation(
         &meta.id,
         &run.id,
-        Map::from_iter([(OBSERVATION_PROMPT_SNAPSHOT_REF.to_string(), json!(snapshot_path.to_string_lossy()))]),
+        Map::from_iter([(
+          OBSERVATION_PROMPT_SNAPSHOT_REF.to_string(),
+          json!(snapshot_path.to_string_lossy()),
+        )]),
       )
       .await?;
     if !coherent.declared || coherent.overlay_error.is_some() {
@@ -467,7 +519,11 @@ impl TaskExecutionAdapter {
   /// carries no such switch. A crash between the switch's intent and its finished note leaves the intent in the run's
   /// handoff note file; the launch finishes the note and records the event before it starts. A retry takes the
   /// mid-turn failover's note and reads no intent.
-  pub(super) async fn turn_start_note(&self, meta: &SessionMetadata, run: &RunRecord) -> StoreResult<Option<String>> {
+  pub(super) async fn turn_start_note(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> StoreResult<Option<String>> {
     if run.retry_of_run_id.is_some() {
       return Ok(None);
     }
@@ -515,9 +571,15 @@ impl TaskExecutionAdapter {
     }
   }
 
-  pub(super) fn persist_launch_text(&self, session_id: &str, run_id: &str, prompt: &str) -> StoreResult<()> {
+  pub(super) fn persist_launch_text(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    prompt: &str,
+  ) -> StoreResult<()> {
     let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
-    fsutil::atomic_write_text(&path, prompt).map_err(|error| charliebot_store::path_error(&path, error))
+    fsutil::atomic_write_text(&path, prompt)
+      .map_err(|error| charliebot_store::path_error(&path, error))
   }
 
   pub(super) async fn record_launch_withheld(
@@ -551,7 +613,10 @@ impl TaskExecutionAdapter {
             session_id,
             Some(&event_id),
             None,
-            [(event_types::RUN_ID.to_string(), json!(run_id)), ("reason".to_string(), json!(reason))],
+            [
+              (event_types::RUN_ID.to_string(), json!(run_id)),
+              ("reason".to_string(), json!(reason)),
+            ],
           );
           self.features.store.append_control_fact(&guard, session_id, event).await?
         }
@@ -575,7 +640,9 @@ impl TaskExecutionAdapter {
       (event, result.0, result.1)
     };
     self.features.store.announce_appended_event(session_id, &event, epoch).await?;
-    if report_created && let (Some(parent), Some(parent_epoch)) = (meta.task_parent_id.as_deref(), parent_epoch) {
+    if report_created
+      && let (Some(parent), Some(parent_epoch)) = (meta.task_parent_id.as_deref(), parent_epoch)
+    {
       self.features.store.announce_appended_event(parent, &report, parent_epoch).await?;
       self.dispatch.wake_parent(parent, &report).await?;
     }
@@ -597,11 +664,18 @@ impl TaskExecutionAdapter {
     let session_id = meta.id.as_str();
     let run_id = initial_run.id.as_str();
     tracing::error!(target: "charliebot_tasks", session_id, run_id, kind = initial_run.kind.as_str(), error = %error, "task_run_launch_failed");
-    let run =
-      self.features.store.read_run_sync(session_id, run_id).ok().flatten().unwrap_or_else(|| initial_run.clone());
+    let run = self
+      .features
+      .store
+      .read_run_sync(session_id, run_id)
+      .ok()
+      .flatten()
+      .unwrap_or_else(|| initial_run.clone());
     let error_text = format!("{error_kind}: {error}").chars().take(2000).collect::<String>();
     if run.pid.is_some() && is_out_of_space_error(error.as_ref()) {
-      if let Err(landing_error) = self.record_launch_error_event(session_id, run_id, &error_text, None).await {
+      if let Err(landing_error) =
+        self.record_launch_error_event(session_id, run_id, &error_text, None).await
+      {
         tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %landing_error, "task_run_launch_failure_landing_failed");
       }
       // The launched run's end lands when the space returns, as every other out-of-space landing does.
@@ -618,13 +692,12 @@ impl TaskExecutionAdapter {
         self.record_turn_launch_notice(session_id, run_id, &error_text).await?;
         self.dispatch.dispatch_pending(session_id).await?;
       } else {
-        let run = self
-          .features
-          .store
-          .read_run_sync(session_id, run_id)?
-          .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
-        let durable =
-          self.terminal_outcome(session_id, run_id)?.unwrap_or_else(|| RunOutcomeKind::Failed.as_str().to_string());
+        let run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
+          StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
+        })?;
+        let durable = self
+          .terminal_outcome(session_id, run_id)?
+          .unwrap_or_else(|| RunOutcomeKind::Failed.as_str().to_string());
         self.after_worker_run(meta, &run, &durable, false, EndSource::Recovered).await?;
       }
       Ok::<(), anyhow::Error>(())
@@ -645,7 +718,8 @@ impl TaskExecutionAdapter {
     error_text: &str,
     quota_exhausted: Option<bool>,
   ) -> anyhow::Result<()> {
-    let event_path = self.features.store.run_dir(session_id, run_id).join(run_records::RUN_EVENTS_NAME);
+    let event_path =
+      self.features.store.run_dir(session_id, run_id).join(run_records::RUN_EVENTS_NAME);
     let mut event = Map::from_iter([
       ("type".to_string(), json!(event_types::ERROR)),
       ("message".to_string(), json!(error_text)),
@@ -674,11 +748,9 @@ impl TaskExecutionAdapter {
     run_id: &str,
     reason: &str,
   ) -> StoreResult<()> {
-    let run = self
-      .features
-      .store
-      .read_run_sync(session_id, run_id)?
-      .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
+    let run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
+      StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
+    })?;
     let outcome = if run.pid.is_some() { "Turn failed" } else { "Turn did not start" };
     let event_id = control_events::stable_turn_launch_event_id(run_id, reason);
     let epoch = self.features.store.prime_aggregator(session_id).await?;
@@ -725,7 +797,11 @@ impl TaskExecutionAdapter {
     }
   }
 
-  pub(super) fn terminal_outcome(&self, session_id: &str, run_id: &str) -> StoreResult<Option<String>> {
+  pub(super) fn terminal_outcome(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> StoreResult<Option<String>> {
     let outcome = self.features.store.node_state(session_id)?.runs.terminal_outcome(run_id)?;
     Ok(outcome.map(|outcome| outcome.as_str().to_string()))
   }
@@ -736,7 +812,12 @@ impl TaskExecutionAdapter {
 
   /// Follow a live worker run without holding the startup reconcile pass open. The follow holds `hold` — the login
   /// reservation a reattach took for the run — until the run's follow ends.
-  pub(crate) fn follow_run_in_background(&self, session_id: &str, run_id: &str, hold: ReattachHold) {
+  pub(crate) fn follow_run_in_background(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    hold: ReattachHold,
+  ) {
     let key = (session_id.to_string(), run_id.to_string());
     self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").insert(key);
     let adapter = self.clone();

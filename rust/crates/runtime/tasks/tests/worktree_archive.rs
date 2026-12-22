@@ -15,7 +15,8 @@ const BRANCH: &str = "charliebot/task-archive";
 const CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 fn git(dir: &Path, args: &[&str]) {
-  let output = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git is installed");
+  let output =
+    Command::new("git").arg("-C").arg(dir).args(args).output().expect("git is installed");
   assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
@@ -40,7 +41,8 @@ fn fixture() -> Fixture {
   git(&repo, &["init", "-q", "-b", "main"]);
   git(&repo, &["config", "user.name", "Test"]);
   git(&repo, &["config", "user.email", "test@example.test"]);
-  fs::write(repo.join(".gitignore"), ".venv/\n.uv-cache/\n.pixi-cache/\nbuild/\ntarget/\n").unwrap();
+  fs::write(repo.join(".gitignore"), ".venv/\n.uv-cache/\n.pixi-cache/\nbuild/\ntarget/\n")
+    .unwrap();
   fs::write(repo.join("tracked.txt"), "tracked\n").unwrap();
   git(&repo, &["add", "."]);
   git(&repo, &["commit", "-q", "-m", "init"]);
@@ -87,11 +89,23 @@ async fn removal_archives_untracked_and_ignored_files_but_not_caches() {
   let archive = f.run_dir.join("worktree_archive");
   assert_eq!(fs::read_to_string(archive.join(".lane_round/judgment.md")).unwrap(), "judgment\n");
   assert_eq!(fs::read_to_string(archive.join("scratch/notes.txt")).unwrap(), "notes\n");
-  assert_eq!(fs::read_to_string(archive.join("scratch/target")).unwrap(), "user file, not a cache directory\n");
+  assert_eq!(
+    fs::read_to_string(archive.join("scratch/target")).unwrap(),
+    "user file, not a cache directory\n"
+  );
   assert_eq!(fs::read_to_string(archive.join("build/out.txt")).unwrap(), "build output\n");
-  assert_eq!(fs::read_to_string(archive.join(".venv/evidence-dir/result.txt")).unwrap(), "evidence\n");
-  assert_eq!(fs::read_link(archive.join("scratch/dangling-link")).unwrap(), Path::new("no-such-target"));
-  assert!(!archive.join(".venv/lib").exists(), "the installed environment is rebuilt, not archived");
+  assert_eq!(
+    fs::read_to_string(archive.join(".venv/evidence-dir/result.txt")).unwrap(),
+    "evidence\n"
+  );
+  assert_eq!(
+    fs::read_link(archive.join("scratch/dangling-link")).unwrap(),
+    Path::new("no-such-target")
+  );
+  assert!(
+    !archive.join(".venv/lib").exists(),
+    "the installed environment is rebuilt, not archived"
+  );
   assert!(!archive.join(".uv-cache").exists());
   assert!(!archive.join("target").exists());
 }
@@ -127,7 +141,10 @@ async fn archive_over_the_cap_keeps_the_worktree_and_warns() {
   assert!(f.wt.join("scratch/oversized.bin").exists());
   assert!(f.wt.join(".venv/evidence-dir/result.txt").exists(), "the pre-clean did not run");
   assert_eq!(fs::read_to_string(f.wt.join("scratch/notes.txt")).unwrap(), "notes\n");
-  assert!(!f.run_dir.join("worktree_archive").exists(), "nothing is copied before the total is checked");
+  assert!(
+    !f.run_dir.join("worktree_archive").exists(),
+    "nothing is copied before the total is checked"
+  );
   let text = logs.text();
   assert!(text.contains("worktree_archive_failed"), "{text}");
   assert!(text.contains("thread-archive"), "{text}");

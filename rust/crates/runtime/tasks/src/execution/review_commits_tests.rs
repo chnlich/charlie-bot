@@ -15,9 +15,17 @@ async fn review_continuation_records_the_first_attempts_count() {
 
   for (first_count, refused) in [(Some(1), false), (Some(0), true), (None, true)] {
     let home = tempfile::tempdir().unwrap();
-    let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
+    let tasks =
+      test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
     let features = &tasks.features;
-    let meta = test_fixtures::manager_session(features, "continued-review-count", "fable", None, "claude-cont").await;
+    let meta = test_fixtures::manager_session(
+      features,
+      "continued-review-count",
+      "fable",
+      None,
+      "claude-cont",
+    )
+    .await;
     let repo_path = Some("/synthetic/repo".to_string());
     let work = RunRecord {
       kind: RunKind::Work,
@@ -43,7 +51,10 @@ async fn review_continuation_records_the_first_attempts_count() {
     drop(guard);
     features
       .store
-      .append_chat_event(&meta.id, json!({"type":"run_finished","run_id":first_id,"outcome":"success"}))
+      .append_chat_event(
+        &meta.id,
+        json!({"type":"run_finished","run_id":first_id,"outcome":"success"}),
+      )
       .await
       .unwrap();
     let adapter = Arc::clone(&tasks.adapter);
@@ -72,12 +83,27 @@ async fn blocked_report_counts_only_from_the_latest_run_on() {
 
   use super::UtcDateTime;
 
-  for (reported_at, continues) in [("2026-12-03T10:30:00Z", true), ("2026-12-03T11:30:00Z", false)] {
+  for (reported_at, continues) in [("2026-12-03T10:30:00Z", true), ("2026-12-03T11:30:00Z", false)]
+  {
     let home = tempfile::tempdir().unwrap();
-    let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
+    let tasks =
+      test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
     let features = &tasks.features;
-    let parent = test_fixtures::manager_session(features, "blocked-since-parent", "fable", None, "claude-parent").await;
-    let meta = test_fixtures::child_manager_session(features, &parent.id, "blocked-since-child", "claude-child").await;
+    let parent = test_fixtures::manager_session(
+      features,
+      "blocked-since-parent",
+      "fable",
+      None,
+      "claude-parent",
+    )
+    .await;
+    let meta = test_fixtures::child_manager_session(
+      features,
+      &parent.id,
+      "blocked-since-child",
+      "claude-child",
+    )
+    .await;
     let repo_path = Some("/synthetic/repo".to_string());
     let work = RunRecord {
       kind: RunKind::Work,
@@ -103,7 +129,10 @@ async fn blocked_report_counts_only_from_the_latest_run_on() {
     drop(guard);
     features
       .store
-      .append_chat_event(&meta.id, json!({"type":"run_finished","run_id":review_id,"outcome":"success"}))
+      .append_chat_event(
+        &meta.id,
+        json!({"type":"run_finished","run_id":review_id,"outcome":"success"}),
+      )
       .await
       .unwrap();
     features
@@ -143,10 +172,15 @@ async fn a_record_without_its_time_does_not_stop_the_blocked_report_check() {
   use super::UtcDateTime;
 
   let home = tempfile::tempdir().unwrap();
-  let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let tasks =
+    test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
   let features = &tasks.features;
-  let parent = test_fixtures::manager_session(features, "untimed-parent", "fable", None, "claude-parent").await;
-  let meta = test_fixtures::child_manager_session(features, &parent.id, "untimed-child", "claude-child").await;
+  let parent =
+    test_fixtures::manager_session(features, "untimed-parent", "fable", None, "claude-parent")
+      .await;
+  let meta =
+    test_fixtures::child_manager_session(features, &parent.id, "untimed-child", "claude-child")
+      .await;
   let repo_path = Some("/synthetic/repo".to_string());
   let work = RunRecord {
     kind: RunKind::Work,
@@ -174,7 +208,10 @@ async fn a_record_without_its_time_does_not_stop_the_blocked_report_check() {
   drop(guard);
   features
     .store
-    .append_chat_event(&meta.id, json!({"type":"run_finished","run_id":review_id,"outcome":"success"}))
+    .append_chat_event(
+      &meta.id,
+      json!({"type":"run_finished","run_id":review_id,"outcome":"success"}),
+    )
     .await
     .unwrap();
   // The append stamps a missing timestamp with the current time, so the report carries a null one: the reader sees no
@@ -195,7 +232,11 @@ async fn a_record_without_its_time_does_not_stop_the_blocked_report_check() {
 
   let mut continued = super::worker_run_record(&meta.id, "run-continued", "fable", None);
   tasks.adapter.inherit_worker_continuation(&meta, &mut continued).await.unwrap();
-  assert_eq!(continued.kind, RunKind::Review, "a report without a timestamp does not stop the continuation");
+  assert_eq!(
+    continued.kind,
+    RunKind::Review,
+    "a report without a timestamp does not stop the continuation"
+  );
 
   features
     .store
@@ -240,14 +281,27 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
     let home = tempfile::tempdir().unwrap();
     let login = home.path().join("login");
     test_fixtures::write_login(&login);
-    let tasks =
-      test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(Some(login.as_path())));
+    let tasks = test_fixtures::claude_tasks(
+      &home.path().join("home"),
+      &test_fixtures::claude_config(Some(login.as_path())),
+    );
     tasks.adapter.let_go_launches().await.expect("the launches are held");
     let features = &tasks.features;
-    let parent =
-      test_fixtures::manager_session(features, "empty-review-parent", "fable", None, "claude-empty-parent").await;
-    let meta =
-      test_fixtures::child_manager_session(features, &parent.id, "empty-review-child", "claude-empty-child").await;
+    let parent = test_fixtures::manager_session(
+      features,
+      "empty-review-parent",
+      "fable",
+      None,
+      "claude-empty-parent",
+    )
+    .await;
+    let meta = test_fixtures::child_manager_session(
+      features,
+      &parent.id,
+      "empty-review-child",
+      "claude-empty-child",
+    )
+    .await;
     let store = &features.store;
     let work = RunRecord {
       kind: RunKind::Work,
@@ -259,18 +313,34 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
     };
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &meta.id, work, None).await.unwrap();
-    store.record_finish_locked(&guard, &meta.id, "run-work", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+    store
+      .record_finish_locked(&guard, &meta.id, "run-work", RunOutcome::new(RunOutcomeKind::Success))
+      .await
+      .unwrap();
     // The earlier review is the work's first review, which never started. It ended as a failed launch, or it is queued.
     let earlier = RunRecord {
       kind: RunKind::Review,
       review_of_run_id: Some("run-work".to_string()),
       review_start_sha: Some("a".repeat(40)),
-      ..super::worker_run_record(&meta.id, &first_review_run_id(&meta.id, "run-work"), "fable", None)
+      ..super::worker_run_record(
+        &meta.id,
+        &first_review_run_id(&meta.id, "run-work"),
+        "fable",
+        None,
+      )
     };
     let earlier_id = earlier.id.clone();
     store.register_run_locked(&guard, &meta.id, earlier, None).await.unwrap();
     if earlier_ended {
-      store.record_finish_locked(&guard, &meta.id, &earlier_id, RunOutcome::new(RunOutcomeKind::Failed)).await.unwrap();
+      store
+        .record_finish_locked(
+          &guard,
+          &meta.id,
+          &earlier_id,
+          RunOutcome::new(RunOutcomeKind::Failed),
+        )
+        .await
+        .unwrap();
     }
     // The empty review is the retry: it started, ended with no closing words, and so is not the first review.
     let retry = RunRecord {
@@ -281,7 +351,10 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
       ..super::worker_run_record(&meta.id, "run-retry", "fable", None)
     };
     store.register_run_locked(&guard, &meta.id, retry, None).await.unwrap();
-    store.record_finish_locked(&guard, &meta.id, "run-retry", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+    store
+      .record_finish_locked(&guard, &meta.id, "run-retry", RunOutcome::new(RunOutcomeKind::Success))
+      .await
+      .unwrap();
     drop(guard);
     let work_run = store.read_run_sync(&meta.id, "run-work").unwrap().unwrap();
     let retry_run = store.read_run_sync(&meta.id, "run-retry").unwrap().unwrap();
@@ -300,16 +373,32 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
     };
     tasks
       .adapter
-      .after_empty_review(&meta.id, &retry_run, &work_run, "head", crate::later_run::EndSource::Observed)
+      .after_empty_review(
+        &meta.id,
+        &retry_run,
+        &work_run,
+        "head",
+        crate::later_run::EndSource::Observed,
+      )
       .await
       .unwrap();
     assert_eq!(blocked_reports(), expected, "earlier run ended: {earlier_ended}");
     tasks
       .adapter
-      .after_empty_review(&meta.id, &retry_run, &work_run, "head", crate::later_run::EndSource::Observed)
+      .after_empty_review(
+        &meta.id,
+        &retry_run,
+        &work_run,
+        "head",
+        crate::later_run::EndSource::Observed,
+      )
       .await
       .unwrap();
-    assert_eq!(blocked_reports(), expected, "a replay adds no report (earlier run ended: {earlier_ended})");
+    assert_eq!(
+      blocked_reports(),
+      expected,
+      "a replay adds no report (earlier run ended: {earlier_ended})"
+    );
   }
 }
 
@@ -355,10 +444,21 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &config);
   tasks.adapter.let_go_launches().await.expect("the launches are held");
   let features = &tasks.features;
-  let parent =
-    test_fixtures::manager_session(features, "refused-retry-parent", "fable", None, "claude-refused-parent").await;
-  let meta =
-    test_fixtures::child_manager_session(features, &parent.id, "refused-retry-child", "claude-refused-child").await;
+  let parent = test_fixtures::manager_session(
+    features,
+    "refused-retry-parent",
+    "fable",
+    None,
+    "claude-refused-parent",
+  )
+  .await;
+  let meta = test_fixtures::child_manager_session(
+    features,
+    &parent.id,
+    "refused-retry-child",
+    "claude-refused-child",
+  )
+  .await;
   let store = &features.store;
   let work = RunRecord {
     kind: RunKind::Work,
@@ -370,7 +470,10 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   };
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &meta.id, work, None).await.unwrap();
-  store.record_finish_locked(&guard, &meta.id, "run-work", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  store
+    .record_finish_locked(&guard, &meta.id, "run-work", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
   drop(guard);
   let first_id = first_review_run_id(&meta.id, "run-work");
   let first = RunRecord {
@@ -382,7 +485,10 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   };
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &meta.id, first, None).await.unwrap();
-  store.record_finish_locked(&guard, &meta.id, &first_id, RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  store
+    .record_finish_locked(&guard, &meta.id, &first_id, RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
   drop(guard);
   let work_run = store.read_run_sync(&meta.id, "run-work").unwrap().unwrap();
   let first_run = store.read_run_sync(&meta.id, &first_id).unwrap().unwrap();
@@ -403,7 +509,13 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   // The live end of the empty first review registers its one retry, whose launch is held.
   tasks
     .adapter
-    .after_empty_review(&meta.id, &first_run, &work_run, "head", crate::later_run::EndSource::Observed)
+    .after_empty_review(
+      &meta.id,
+      &first_run,
+      &work_run,
+      "head",
+      crate::later_run::EndSource::Observed,
+    )
     .await
     .unwrap();
   let retry_id = runs()
@@ -413,17 +525,30 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
     .id;
   // The launch refuses the retry before its process starts, so it ends with no start time.
   let guard = store.control_lock().await;
-  store.record_finish_locked(&guard, &meta.id, &retry_id, RunOutcome::new(RunOutcomeKind::Interrupted)).await.unwrap();
+  store
+    .record_finish_locked(&guard, &meta.id, &retry_id, RunOutcome::new(RunOutcomeKind::Interrupted))
+    .await
+    .unwrap();
   drop(guard);
   // The boot replay of the empty first review.
   tasks
     .adapter
-    .after_empty_review(&meta.id, &first_run, &work_run, "head", crate::later_run::EndSource::Observed)
+    .after_empty_review(
+      &meta.id,
+      &first_run,
+      &work_run,
+      "head",
+      crate::later_run::EndSource::Observed,
+    )
     .await
     .unwrap();
   let reviews = runs().into_iter().filter(|run| run.kind == RunKind::Review).count();
   assert_eq!(reviews, 2, "a replay does not register a second retry after a refused one");
-  assert_eq!(blocked_reports(), 0, "the refused retry's own end carries the outcome, so no blocked report");
+  assert_eq!(
+    blocked_reports(),
+    0,
+    "the refused retry's own end carries the outcome, so no blocked report"
+  );
 }
 
 /// A work run continued on a landing wake reads the work-run note before its input; a review run on the same wake does
@@ -439,10 +564,24 @@ async fn a_landing_wake_continuing_a_work_run_starts_with_the_work_note() {
 
   for (kind, noted) in [(RunKind::Work, true), (RunKind::Review, false)] {
     let home = tempfile::tempdir().unwrap();
-    let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
+    let tasks =
+      test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
     let features = &tasks.features;
-    let parent = test_fixtures::manager_session(features, "landing-note-parent", "fable", None, "claude-parent").await;
-    let meta = test_fixtures::child_manager_session(features, &parent.id, "landing-note-child", "claude-child").await;
+    let parent = test_fixtures::manager_session(
+      features,
+      "landing-note-parent",
+      "fable",
+      None,
+      "claude-parent",
+    )
+    .await;
+    let meta = test_fixtures::child_manager_session(
+      features,
+      &parent.id,
+      "landing-note-child",
+      "claude-child",
+    )
+    .await;
     let wake = features
       .store
       .append_chat_event(
@@ -475,9 +614,12 @@ async fn review_retry_records_the_first_attempts_count() {
   use crate::work_commits::first_review_run_id;
 
   let home = tempfile::tempdir().unwrap();
-  let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let tasks =
+    test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(None));
   let features = &tasks.features;
-  let meta = test_fixtures::manager_session(features, "review-retry-count", "fable", None, "claude-retry").await;
+  let meta =
+    test_fixtures::manager_session(features, "review-retry-count", "fable", None, "claude-retry")
+      .await;
   let repo_path = Some("/synthetic/repo".to_string());
   let at = |time: &str| Some(UtcDateTime::parse(time).unwrap());
   let work = RunRecord {

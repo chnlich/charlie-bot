@@ -21,7 +21,8 @@ pub(super) async fn stop_if_changed(
   }
 
   claim.release().await?;
-  let (entered, now) = if lane.gated { ("holds", "does not hold") } else { ("does not hold", "holds") };
+  let (entered, now) =
+    if lane.gated { ("holds", "does not hold") } else { ("does not hold", "holds") };
   let error = anyhow::anyhow!(
     "{} {entered} dev/required-checks.txt when it entered the landing queue, but after its rebase onto \
      {published} it {now} that list: land again, so that the CI gate judges the head that is written",

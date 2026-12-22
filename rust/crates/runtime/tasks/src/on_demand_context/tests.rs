@@ -23,8 +23,8 @@ use super::render::{self, OUTLINE_MAX_LINES, SINGLE_ITEM_INLINE_BYTES, TURN_BLOC
 use super::state::{self, Form};
 use super::triggers::{ranking_tokens, skill_triggers, title_entities};
 use super::{
-  Recorded, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX, due_items, matcher, push_session_signals, read_indices,
-  record, unread_lines,
+  Recorded, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX, due_items, matcher, push_session_signals,
+  read_indices, record, unread_lines,
 };
 use crate::test_fixtures;
 
@@ -50,8 +50,14 @@ impl Tree {
     write(&checkout.join("CLAUDE.md"), &guide("Checkout guide"));
     write(&workspace.join("demo-repo/CLAUDE.md"), &guide("Demo guide"));
     write(&workspace.join("demo-repo-acc8/CLAUDE.md"), &guide("Sibling guide"));
-    write(&workspace.join("demo-repo/.claude/skills/repo-only-skill/SKILL.md"), &skill("Runs the Private checks"));
-    write(&checkout.join("skills/global-skill/SKILL.md"), &skill("Explains the Widget pipeline when the user asks"));
+    write(
+      &workspace.join("demo-repo/.claude/skills/repo-only-skill/SKILL.md"),
+      &skill("Runs the Private checks"),
+    );
+    write(
+      &checkout.join("skills/global-skill/SKILL.md"),
+      &skill("Explains the Widget pipeline when the user asks"),
+    );
     write(&home.join("skills/home-skill/SKILL.md"), "# Home skill\n");
     Self { _dir: dir, workspace, checkout, home }
   }
@@ -59,7 +65,11 @@ impl Tree {
   fn catalog(&self, memory: &[MemoryEntryView]) -> Catalog {
     let workspace_dirs = [self.workspace.clone()];
     let checkout = RepoRoot::new(Some(self.checkout.clone().into_os_string())).unwrap();
-    let roots = Roots { workspace_dirs: &workspace_dirs, charlie_bot: &checkout, charliebot_home: &self.home };
+    let roots = Roots {
+      workspace_dirs: &workspace_dirs,
+      charlie_bot: &checkout,
+      charliebot_home: &self.home,
+    };
     catalog::scan(&roots, memory).unwrap()
   }
 }
@@ -94,7 +104,12 @@ fn memory_view(topic: &str, slug: &str, title: &str, body: &str) -> MemoryEntryV
 
 /// One non-resident master entry, one resident entry and one worker-only entry.
 fn memory_views() -> Vec<MemoryEntryView> {
-  let lantern = memory_view("demo-topic", "lantern-archive-notes", "Lantern archive notes", "Synthetic lantern body.");
+  let lantern = memory_view(
+    "demo-topic",
+    "lantern-archive-notes",
+    "Lantern archive notes",
+    "Synthetic lantern body.",
+  );
   let mut resident = memory_view("resident-topic", "core", "Core rules", "Resident body.");
   resident.is_resident = true;
   let mut worker = memory_view("worker-topic", "detail", "Worker detail", "Worker body.");
@@ -103,7 +118,10 @@ fn memory_views() -> Vec<MemoryEntryView> {
 }
 
 fn matched_keys(catalog: &Catalog, signals: &str) -> Vec<String> {
-  matcher::matched_indices(catalog, signals).into_iter().map(|index| catalog.items[index].key.clone()).collect()
+  matcher::matched_indices(catalog, signals)
+    .into_iter()
+    .map(|index| catalog.items[index].key.clone())
+    .collect()
 }
 
 #[test]
@@ -129,7 +147,10 @@ fn the_scan_lists_the_four_categories_in_order_and_keeps_only_master_memory() {
 #[test]
 fn a_skill_with_malformed_frontmatter_is_skipped_and_the_rest_of_the_scan_stands() {
   let tree = Tree::new();
-  write(&tree.checkout.join("skills/broken-skill/SKILL.md"), "---\ndescription: [unclosed\n---\n# Broken\n");
+  write(
+    &tree.checkout.join("skills/broken-skill/SKILL.md"),
+    "---\ndescription: [unclosed\n---\n# Broken\n",
+  );
   let catalog = tree.catalog(&[]);
   let keys: Vec<&str> = catalog.items.iter().map(|item| item.key.as_str()).collect();
   assert!(!keys.contains(&"skill:broken-skill"));
@@ -150,8 +171,11 @@ fn a_topic_without_entries_yields_no_memory_items() {
 #[test]
 fn a_document_reached_through_a_symlink_is_listed_once() {
   let tree = Tree::new();
-  std::os::unix::fs::symlink(tree.workspace.join("demo-repo/CLAUDE.md"), tree.workspace.join("demo-repo/AGENTS.md"))
-    .unwrap();
+  std::os::unix::fs::symlink(
+    tree.workspace.join("demo-repo/CLAUDE.md"),
+    tree.workspace.join("demo-repo/AGENTS.md"),
+  )
+  .unwrap();
   let catalog = tree.catalog(&[]);
   let docs: Vec<&str> = catalog
     .items
@@ -177,7 +201,8 @@ fn a_missing_workspace_directory_fails_the_scan() {
   let tree = Tree::new();
   let missing = [tree.workspace.join("absent")];
   let checkout = RepoRoot::new(Some(tree.checkout.clone().into_os_string())).unwrap();
-  let roots = Roots { workspace_dirs: &missing, charlie_bot: &checkout, charliebot_home: &tree.home };
+  let roots =
+    Roots { workspace_dirs: &missing, charlie_bot: &checkout, charliebot_home: &tree.home };
   assert!(catalog::scan(&roots, &[]).is_err());
 }
 
@@ -187,7 +212,8 @@ fn a_document_that_exists_but_cannot_be_read_fails_the_scan() {
   fs::create_dir_all(tree.workspace.join("broken-repo/CLAUDE.md")).unwrap();
   let workspace_dirs = [tree.workspace.clone()];
   let checkout = RepoRoot::new(Some(tree.checkout.clone().into_os_string())).unwrap();
-  let roots = Roots { workspace_dirs: &workspace_dirs, charlie_bot: &checkout, charliebot_home: &tree.home };
+  let roots =
+    Roots { workspace_dirs: &workspace_dirs, charlie_bot: &checkout, charliebot_home: &tree.home };
   assert!(catalog::scan(&roots, &[]).is_err());
 }
 
@@ -196,7 +222,10 @@ fn a_repository_name_matches_only_its_own_documents() {
   let tree = Tree::new();
   let catalog = tree.catalog(&[]);
   assert_eq!(matched_keys(&catalog, "continue the work in demo-repo"), [DOC]);
-  assert_eq!(matched_keys(&catalog, "continue the work in demo-repo-acc8"), ["repo:demo-repo-acc8/CLAUDE.md"]);
+  assert_eq!(
+    matched_keys(&catalog, "continue the work in demo-repo-acc8"),
+    ["repo:demo-repo-acc8/CLAUDE.md"]
+  );
 }
 
 #[test]
@@ -204,8 +233,14 @@ fn the_checkout_name_needs_its_explicit_name_or_its_crate_path() {
   let tree = Tree::new();
   let catalog = tree.catalog(&[]);
   assert!(matched_keys(&catalog, "continue the work on charlie-bot-acc8").is_empty());
-  assert_eq!(matched_keys(&catalog, "continue the work on charlie-bot"), ["repo:charlie-bot/CLAUDE.md"]);
-  assert_eq!(matched_keys(&catalog, "edit rust/crates/runtime/tasks/src/lib.rs"), ["repo:charlie-bot/CLAUDE.md"]);
+  assert_eq!(
+    matched_keys(&catalog, "continue the work on charlie-bot"),
+    ["repo:charlie-bot/CLAUDE.md"]
+  );
+  assert_eq!(
+    matched_keys(&catalog, "edit rust/crates/runtime/tasks/src/lib.rs"),
+    ["repo:charlie-bot/CLAUDE.md"]
+  );
 }
 
 #[test]
@@ -239,7 +274,10 @@ fn skills_match_by_their_name_and_repo_skills_need_their_repo() {
 #[test]
 fn a_repository_tool_skill_matches_its_tool_only_together_with_its_repository() {
   let tree = Tree::new();
-  write(&tree.workspace.join("demo-repo/.claude/skills/using-kiln/SKILL.md"), &skill("Runs the kiln jobs"));
+  write(
+    &tree.workspace.join("demo-repo/.claude/skills/using-kiln/SKILL.md"),
+    &skill("Runs the kiln jobs"),
+  );
   let catalog = tree.catalog(&[]);
   assert!(matched_keys(&catalog, "run kiln jobs").is_empty());
   assert_eq!(matched_keys(&catalog, "run kiln in demo-repo"), [DOC, "skill:demo-repo/using-kiln"]);
@@ -249,14 +287,33 @@ fn a_repository_tool_skill_matches_its_tool_only_together_with_its_repository() 
 fn prose_slugs_and_titles_match_their_entities_and_never_their_generic_words() {
   let tree = Tree::new();
   let catalog = tree.catalog(&[
-    memory_view("drink-notes", "beverage-order-preferences", "Beverage order preferences", "Drinks body."),
-    memory_view("tracker-notes", "linear-defaults", "Linear defaults and command conventions", "Tracker body."),
+    memory_view(
+      "drink-notes",
+      "beverage-order-preferences",
+      "Beverage order preferences",
+      "Drinks body.",
+    ),
+    memory_view(
+      "tracker-notes",
+      "linear-defaults",
+      "Linear defaults and command conventions",
+      "Tracker body.",
+    ),
     memory_view("gate-notes", "approval-gates", "Action approval gates", "Gate body."),
   ]);
-  assert!(matched_keys(&catalog, "change the order defaults, the command and the action gates").is_empty());
+  assert!(
+    matched_keys(&catalog, "change the order defaults, the command and the action gates")
+      .is_empty()
+  );
   assert!(matched_keys(&catalog, "approval gates").is_empty());
-  assert_eq!(matched_keys(&catalog, "a beverage"), ["memory:drink-notes/beverage-order-preferences"]);
-  assert_eq!(matched_keys(&catalog, "the linear tracker"), ["memory:tracker-notes/linear-defaults"]);
+  assert_eq!(
+    matched_keys(&catalog, "a beverage"),
+    ["memory:drink-notes/beverage-order-preferences"]
+  );
+  assert_eq!(
+    matched_keys(&catalog, "the linear tracker"),
+    ["memory:tracker-notes/linear-defaults"]
+  );
   assert_eq!(matched_keys(&catalog, "approval-gates"), ["memory:gate-notes/approval-gates"]);
 }
 
@@ -265,7 +322,8 @@ fn title_entities_name_identifiers_acronyms_and_proper_nouns_but_not_generic_wor
   let title = "Use `LanternLedger` on synth-k8s, the API and QMX; RPL and KRN need Zerdon, while Varnex and Quillon \
                watch relay3.";
   let triggers = title_entities("infra-notes", title);
-  let expected = ["krn", "lanternledger", "qmx", "quillon", "relay3", "rpl", "synth-k8s", "varnex", "zerdon"];
+  let expected =
+    ["krn", "lanternledger", "qmx", "quillon", "relay3", "rpl", "synth-k8s", "varnex", "zerdon"];
   assert_eq!(triggers.iter().map(String::as_str).collect::<Vec<_>>(), expected);
 }
 
@@ -276,7 +334,12 @@ fn public_tool_names_in_a_title_are_entities_and_a_sentence_start_word_is_not() 
   let expected = ["dcp", "grafana", "okta", "slurm", "tailscale"];
   assert_eq!(triggers.iter().map(String::as_str).collect::<Vec<_>>(), expected);
   let tree = Tree::new();
-  let catalog = tree.catalog(&[memory_view("access-topic", "access-notes", "Enroll with Okta and Tailscale", "Body.")]);
+  let catalog = tree.catalog(&[memory_view(
+    "access-topic",
+    "access-notes",
+    "Enroll with Okta and Tailscale",
+    "Body.",
+  )]);
   assert_eq!(matched_keys(&catalog, "enroll with okta"), ["memory:access-topic/access-notes"]);
 }
 
@@ -475,7 +538,11 @@ fn the_turn_cap_moves_the_document_past_it_to_an_outline() {
   let docs: Vec<Item> = (1..=3)
     .map(|n| {
       let text = format!("# Doc {n}\n{}", "b".repeat(3000 - 8));
-      doc_item(&format!("repo:demo-repo/doc{n}.md"), &format!("/synthetic/demo-repo/doc{n}.md"), text)
+      doc_item(
+        &format!("repo:demo-repo/doc{n}.md"),
+        &format!("/synthetic/demo-repo/doc{n}.md"),
+        text,
+      )
     })
     .collect();
   let refs: Vec<&Item> = docs.iter().collect();
@@ -486,23 +553,33 @@ fn the_turn_cap_moves_the_document_past_it_to_an_outline() {
 }
 
 #[test]
-fn a_turn_of_many_large_sources_renders_within_the_block_cap_and_its_marker_names_each_rendered_source() {
+fn a_turn_of_many_large_sources_renders_within_the_block_cap_and_its_marker_names_each_rendered_source()
+ {
   let docs: Vec<Item> = (1..=3)
     .map(|n| {
       let text = format!("# Doc {n}\n\n## Part\n{}", "d".repeat(4_400));
-      doc_item(&format!("repo:demo-repo/doc{n}.md"), &format!("/synthetic/demo-repo/doc{n}.md"), text)
+      doc_item(
+        &format!("repo:demo-repo/doc{n}.md"),
+        &format!("/synthetic/demo-repo/doc{n}.md"),
+        text,
+      )
     })
     .collect();
-  let memory: Vec<Item> =
-    (1..=4).map(|n| memory_item(&format!("demo-topic/entry{n}"), "demo-topic", &[], "m".repeat(2_000))).collect();
-  let skills: Vec<Item> =
-    (1..=3).map(|n| skill_item(&format!("skill-{n}"), format!("# Skill {n}\n{}", "s".repeat(2_000)))).collect();
+  let memory: Vec<Item> = (1..=4)
+    .map(|n| memory_item(&format!("demo-topic/entry{n}"), "demo-topic", &[], "m".repeat(2_000)))
+    .collect();
+  let skills: Vec<Item> = (1..=3)
+    .map(|n| skill_item(&format!("skill-{n}"), format!("# Skill {n}\n{}", "s".repeat(2_000))))
+    .collect();
   let items: Vec<&Item> = docs.iter().chain(&memory).chain(&skills).collect();
   let rendered = render::render(&items, &HashSet::new()).unwrap();
   assert!(rendered.text.len() <= TURN_BLOCK_BYTES, "the block is {} B", rendered.text.len());
   assert!(rendered.text.ends_with(&format!("{}\n", rendered.marker)));
   for prefix in ["repo:", "memory:", "skill:"] {
-    assert!(rendered.delivered.iter().any(|(key, _)| key.starts_with(prefix)), "no {prefix} source rendered");
+    assert!(
+      rendered.delivered.iter().any(|(key, _)| key.starts_with(prefix)),
+      "no {prefix} source rendered"
+    );
   }
   for (key, form) in &rendered.delivered {
     let word = if *form == Form::Full { "full" } else { "pointer" };
@@ -512,10 +589,15 @@ fn a_turn_of_many_large_sources_renders_within_the_block_cap_and_its_marker_name
 
 #[test]
 fn a_document_whose_outline_cannot_fit_renders_as_one_path_line() {
-  let mut item = doc_item(DOC, "/synthetic/demo-repo/CLAUDE.md", format!("# Guide\n{}", "g".repeat(5_000)));
+  let mut item =
+    doc_item(DOC, "/synthetic/demo-repo/CLAUDE.md", format!("# Guide\n{}", "g".repeat(5_000)));
   item.title = "t".repeat(8_000);
   let rendered = render_one(&item);
-  assert!(rendered.text.contains(&format!("\n- {DOC} ({} B): /synthetic/demo-repo/CLAUDE.md\n", item.bytes)));
+  assert!(
+    rendered
+      .text
+      .contains(&format!("\n- {DOC} ({} B): /synthetic/demo-repo/CLAUDE.md\n", item.bytes))
+  );
   assert_eq!(rendered.delivered, [(DOC.to_string(), Form::Pointer)]);
   assert!(rendered.text.len() <= TURN_BLOCK_BYTES);
 }
@@ -523,7 +605,8 @@ fn a_document_whose_outline_cannot_fit_renders_as_one_path_line() {
 #[test]
 fn documents_render_before_memory_and_memory_before_skills() {
   let skill = skill_item("global-skill", "Skill body.".to_string());
-  let memory = memory_item("demo-topic/lantern", "demo-topic", &["lantern"], "Memory body.".to_string());
+  let memory =
+    memory_item("demo-topic/lantern", "demo-topic", &["lantern"], "Memory body.".to_string());
   let doc = doc_item(DOC, "/synthetic/demo-repo/CLAUDE.md", "# Guide\nDoc body.".to_string());
   let rendered = render::render(&[&skill, &memory, &doc], &HashSet::new()).unwrap();
   let keys: Vec<&str> = rendered.delivered.iter().map(|(key, _)| key.as_str()).collect();
@@ -533,7 +616,8 @@ fn documents_render_before_memory_and_memory_before_skills() {
 #[test]
 fn memory_entries_of_a_topic_rank_by_token_overlap_with_the_turn() {
   let alpha = memory_item("demo-topic/alpha", "demo-topic", &["alpha"], "Alpha body.".to_string());
-  let lantern = memory_item("demo-topic/lantern", "demo-topic", &["lantern"], "Lantern body.".to_string());
+  let lantern =
+    memory_item("demo-topic/lantern", "demo-topic", &["lantern"], "Lantern body.".to_string());
   let words = matcher::words_of("lantern question");
   let rendered = render::render(&[&alpha, &lantern], &words).unwrap();
   let keys: Vec<&str> = rendered.delivered.iter().map(|(key, _)| key.as_str()).collect();
@@ -589,7 +673,10 @@ fn refs(events: &[ChatEvent]) -> Vec<&ChatEvent> {
 }
 
 fn ids(events: &[&ChatEvent]) -> Vec<String> {
-  events.iter().map(|event| event.get("id").and_then(CompactValue::as_str).unwrap_or_default().to_string()).collect()
+  events
+    .iter()
+    .map(|event| event.get("id").and_then(CompactValue::as_str).unwrap_or_default().to_string())
+    .collect()
 }
 
 #[test]
@@ -632,8 +719,11 @@ fn each_context_boundary_resets_the_window() {
     system,
   ];
   for reset in boundaries {
-    let events =
-      chat(&[timed("before", USER, "2026-12-14T09:00:00Z"), reset, timed("after", USER, "2026-12-14T11:00:00Z")]);
+    let events = chat(&[
+      timed("before", USER, "2026-12-14T09:00:00Z"),
+      reset,
+      timed("after", USER, "2026-12-14T11:00:00Z"),
+    ]);
     let history = refs(&events);
     let window = state::window(&history, None, None, Vec::new()).unwrap();
     assert_eq!(ids(&window.events), ["after"]);
@@ -667,7 +757,10 @@ fn the_later_of_the_boundary_and_the_native_start_sets_the_cutoff() {
 
 #[test]
 fn a_native_session_start_alone_sets_the_cutoff() {
-  let events = chat(&[timed("early", USER, "2026-12-14T09:00:00Z"), timed("late", USER, "2026-12-14T11:00:00Z")]);
+  let events = chat(&[
+    timed("early", USER, "2026-12-14T09:00:00Z"),
+    timed("late", USER, "2026-12-14T11:00:00Z"),
+  ]);
   let history = refs(&events);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
   let window = state::window(&history, Some(started), None, Vec::new()).unwrap();
@@ -676,7 +769,8 @@ fn a_native_session_start_alone_sets_the_cutoff() {
 
 #[test]
 fn an_event_without_a_timestamp_stays_in_the_window() {
-  let events = chat(&[json!({"id": "untimed", "type": USER}), timed("late", USER, "2026-12-14T11:00:00Z")]);
+  let events =
+    chat(&[json!({"id": "untimed", "type": USER}), timed("late", USER, "2026-12-14T11:00:00Z")]);
   let history = refs(&events);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
   let window = state::window(&history, Some(started), None, Vec::new()).unwrap();
@@ -704,7 +798,8 @@ fn run_ids(window: &state::Window<'_>) -> Vec<String> {
 }
 
 #[test]
-fn a_first_turn_that_creates_the_native_session_stays_in_its_window_while_it_runs_and_after_it_ends() {
+fn a_first_turn_that_creates_the_native_session_stays_in_its_window_while_it_runs_and_after_it_ends()
+ {
   // The turn starts at 10:00:00 and stamps the native session at 10:00:24, before it ends at 10:00:25.
   let stamp = UtcDateTime::parse("2026-12-14T10:00:24Z").unwrap();
   for ended in [None, Some("2026-12-14T10:00:25Z")] {
@@ -769,8 +864,10 @@ fn each_context_boundary_resets_the_runs_and_a_run_still_running_across_it_is_ou
     // The boundary is at 10:00:00: the first run started before it and still runs, the second started after it.
     let events = chat(&[reset]);
     let history = refs(&events);
-    let runs =
-      vec![manager_run("across", "2026-12-14T09:59:00Z", None), manager_run("after", "2026-12-14T10:01:00Z", None)];
+    let runs = vec![
+      manager_run("across", "2026-12-14T09:59:00Z", None),
+      manager_run("after", "2026-12-14T10:01:00Z", None),
+    ];
     let window = state::window(&history, None, None, runs).unwrap();
     assert_eq!(run_ids(&window), ["after"]);
   }
@@ -799,10 +896,17 @@ fn a_window_reads_come_from_its_assistant_events_only() {
 
 #[test]
 fn a_skill_call_names_the_skill_from_its_first_non_empty_input() {
-  let names =
-    |input: Value| -> Vec<ToolUse> { read_events::tool_uses(&assistant_with(json!([tool_block("Skill", input)]))) };
-  assert_eq!(names(json!({"skill": "first", "skill_name": "second"})), [ToolUse::Skill("first".to_string())]);
-  assert_eq!(names(json!({"skill": "", "skill_name": "second"})), [ToolUse::Skill("second".to_string())]);
+  let names = |input: Value| -> Vec<ToolUse> {
+    read_events::tool_uses(&assistant_with(json!([tool_block("Skill", input)])))
+  };
+  assert_eq!(
+    names(json!({"skill": "first", "skill_name": "second"})),
+    [ToolUse::Skill("first".to_string())]
+  );
+  assert_eq!(
+    names(json!({"skill": "", "skill_name": "second"})),
+    [ToolUse::Skill("second".to_string())]
+  );
   assert!(names(json!({"skill": ""})).is_empty());
 }
 
@@ -817,10 +921,14 @@ fn a_read_of_an_existing_file_names_its_canonical_path_and_a_missing_one_names_n
   let dir = tempfile::tempdir().unwrap();
   let file = dir.path().join("notes.md");
   fs::write(&file, "# Notes\n").unwrap();
-  let existing = assistant_with(json!([tool_block("Read", json!({"file_path": file.display().to_string()}))]));
+  let existing =
+    assistant_with(json!([tool_block("Read", json!({"file_path": file.display().to_string()}))]));
   assert_eq!(read_events::reads(&existing), [ToolRead::File(fs::canonicalize(&file).unwrap())]);
   let missing = dir.path().join("absent.md");
-  let absent = assistant_with(json!([tool_block("Read", json!({"file_path": missing.display().to_string()}))]));
+  let absent = assistant_with(json!([tool_block(
+    "Read",
+    json!({"file_path": missing.display().to_string()})
+  )]));
   assert!(read_events::reads(&absent).is_empty());
   // A relative path resolves against the parser's own working directory, which names no session file; this crate's
   // manifest exists there, so the path would resolve if relative paths were read.
@@ -830,8 +938,9 @@ fn a_read_of_an_existing_file_names_its_canonical_path_and_a_missing_one_names_n
 
 #[test]
 fn a_memory_query_names_its_topic_unless_it_is_index_only() {
-  let shell =
-    |command: &str| read_events::reads(&assistant_with(json!([tool_block("Bash", json!({"command": command}))])));
+  let shell = |command: &str| {
+    read_events::reads(&assistant_with(json!([tool_block("Bash", json!({"command": command}))])))
+  };
   let topic = [ToolRead::MemoryTopic("demo-topic".to_string())];
   assert_eq!(shell("charliebot memory query --topic demo-topic"), topic);
   assert_eq!(shell("charliebot memory query --topic=demo-topic"), topic);
@@ -846,10 +955,13 @@ fn a_shell_read_names_the_existing_files_it_reads_after_a_cd() {
   fs::create_dir_all(&notes).unwrap();
   fs::write(notes.join("sample.md"), "# Sample\n").unwrap();
   let canonical = fs::canonicalize(notes.join("sample.md")).unwrap();
-  let after_cd =
-    assistant_with(json!([tool_block("Bash", json!({"command": format!("cd {} && cat sample.md", notes.display())}))]));
+  let after_cd = assistant_with(json!([tool_block(
+    "Bash",
+    json!({"command": format!("cd {} && cat sample.md", notes.display())})
+  )]));
   assert_eq!(read_events::reads(&after_cd), [ToolRead::File(canonical)]);
-  let unknown_cwd = assistant_with(json!([tool_block("Bash", json!({"command": "cat sample.md"}))]));
+  let unknown_cwd =
+    assistant_with(json!([tool_block("Bash", json!({"command": "cat sample.md"}))]));
   assert!(read_events::reads(&unknown_cwd).is_empty());
 }
 
@@ -908,8 +1020,10 @@ fn a_pointer_delivery_is_not_due_but_stays_unread() {
 #[test]
 fn a_tool_read_opens_the_source_it_names_and_a_read_source_is_neither_due_nor_unread() {
   let catalog = fixture_catalog();
-  let reads =
-    [ToolRead::File(PathBuf::from("/synthetic/demo-repo/CLAUDE.md")), ToolRead::MemoryTopic("demo-topic".to_string())];
+  let reads = [
+    ToolRead::File(PathBuf::from("/synthetic/demo-repo/CLAUDE.md")),
+    ToolRead::MemoryTopic("demo-topic".to_string()),
+  ];
   assert_eq!(read_indices(&catalog, &reads), BTreeSet::from([0, 1]));
   let recorded = Recorded {
     forms: BTreeMap::new(),
@@ -933,7 +1047,12 @@ fn a_full_delivery_outranks_a_pointer_for_the_same_source() {
 #[test]
 fn an_unread_line_names_the_key_its_size_and_its_title() {
   let item = memory_item("demo-topic/entry-0", "demo-topic", &["lantern"], "Body.".to_string());
-  let catalog = Catalog { items: vec![item.clone()], repos: BTreeSet::new(), self_repo: None, topics: BTreeSet::new() };
+  let catalog = Catalog {
+    items: vec![item.clone()],
+    repos: BTreeSet::new(),
+    self_repo: None,
+    topics: BTreeSet::new(),
+  };
   let lines = unread_lines(&catalog, "lantern", &Recorded::default());
   assert_eq!(lines, [format!("{} ({} B) — {}", item.key, item.bytes, item.title)]);
 }
@@ -942,7 +1061,12 @@ fn an_unread_line_names_the_key_its_size_and_its_title() {
 fn the_unread_list_names_at_most_eight_sources_of_at_most_120_characters() {
   let items: Vec<Item> = (0..10)
     .map(|n| {
-      let mut item = memory_item(&format!("demo-topic/entry-{n}"), "demo-topic", &["lantern"], "Body.".to_string());
+      let mut item = memory_item(
+        &format!("demo-topic/entry-{n}"),
+        "demo-topic",
+        &["lantern"],
+        "Body.".to_string(),
+      );
       item.title = "A very long synthetic title ".repeat(12);
       item
     })

@@ -40,7 +40,9 @@ pub const MAX_FIX_ROUNDS: i64 = 2;
 pub fn names_landed_commit(record: &LandingRecord) -> bool {
   match record.state.as_str() {
     STATE_LANDED | STATE_LANDED_NO_CI => true,
-    STATE_CI_FAILED | STATE_CI_NOT_STARTED | STATE_CI_TIMEOUT | STATE_LANDING_ERROR => record.pushed_at.is_some(),
+    STATE_CI_FAILED | STATE_CI_NOT_STARTED | STATE_CI_TIMEOUT | STATE_LANDING_ERROR => {
+      record.pushed_at.is_some()
+    }
     _ => false,
   }
 }
@@ -128,15 +130,21 @@ pub fn read_landing_record(session_dir: &Path) -> anyhow::Result<Option<LandingR
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(anyhow::anyhow!("{}: {error}", path.display())),
   };
-  serde_json::from_str(&text).map(Some).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
+  serde_json::from_str(&text)
+    .map(Some)
+    .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
 }
 
 /// Writes the landing record whole: a queued command reads it while `land` may write it, so the text is staged under a
 /// fresh name and renamed over the record in one step.
-pub(crate) fn write_landing_record(session_dir: &Path, record: &LandingRecord) -> anyhow::Result<()> {
+pub(crate) fn write_landing_record(
+  session_dir: &Path,
+  record: &LandingRecord,
+) -> anyhow::Result<()> {
   let path = session_dir.join(LANDING_FILE_NAME);
   let text = serde_json::to_string_pretty(record).expect("the landing record serializes") + "\n";
-  fsutil::atomic_write_text(&path, &text).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
+  fsutil::atomic_write_text(&path, &text)
+    .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
 }
 
 /// Whether a newer `land` call of the task replaced the landing that `queued` serves. `land` writes the session's
@@ -169,7 +177,11 @@ pub(super) fn require_queued_head(session_dir: &Path, sha: &str) -> anyhow::Resu
 
 /// Writes `record`, a state of the queued landing of `queued`, only while the session's record still names `queued`, so
 /// a command that a newer call superseded never overwrites that call's record. Returns whether the record was written.
-pub(super) fn write_queued_record(session_dir: &Path, queued: &str, record: &LandingRecord) -> anyhow::Result<bool> {
+pub(super) fn write_queued_record(
+  session_dir: &Path,
+  queued: &str,
+  record: &LandingRecord,
+) -> anyhow::Result<bool> {
   if superseded(session_dir, queued)? {
     return Ok(false);
   }
@@ -225,11 +237,17 @@ pub(crate) fn errored(template: LandingRecord, error: &anyhow::Error) -> Landing
 /// The landing record `template` becomes once `runs` settled: the state, the check rows, and no queue entry, since
 /// the entry is released by the write. A superseded or replaced run keeps no row: it holds no verdict, so the record
 /// would otherwise read a cancelled check as a failure.
-pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> LandingRecord {
+pub(crate) fn with_checks(
+  template: LandingRecord,
+  state: &str,
+  runs: &[ObservedRun],
+) -> LandingRecord {
   let held: Vec<&ObservedRun> = runs
     .iter()
     .filter(|run| {
-      !ci_gate::superseded(run) && !ci_gate::replaced(run) && run.run_conclusion.as_deref() != Some("skipped")
+      !ci_gate::superseded(run)
+        && !ci_gate::replaced(run)
+        && run.run_conclusion.as_deref() != Some("skipped")
     })
     .collect();
   LandingRecord {
@@ -247,7 +265,11 @@ pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[Observed
 /// `landing-error` with its cause, so no record stays `waiting` once the command ends. A landing that failed before its
 /// write keeps its error as the command's end. One that failed after its write, while main holds the commit, ends as
 /// its record. A record that a newer call replaced, and an end that is not an error, keep their end.
-pub(crate) fn end_queued(session_dir: &Path, named: &str, end: anyhow::Result<QueueEnd>) -> anyhow::Result<QueueEnd> {
+pub(crate) fn end_queued(
+  session_dir: &Path,
+  named: &str,
+  end: anyhow::Result<QueueEnd>,
+) -> anyhow::Result<QueueEnd> {
   let Err(error) = &end else {
     return end;
   };

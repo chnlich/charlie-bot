@@ -83,13 +83,20 @@ impl TaskExecutionAdapter {
     let mut thread = worker_binding(run_id, session_id, &resume.run);
     let lifecycle = self.features.hooks.lifecycle_for(&resume.option.backend_type)?;
     lifecycle.assign_thread_native_id(&mut thread, held_native_id.as_deref());
-    let record =
-      process_identity::record_spawned_process(Arc::clone(&self.features), session_id.to_string(), run_id.to_string());
+    let record = process_identity::record_spawned_process(
+      Arc::clone(&self.features),
+      session_id.to_string(),
+      run_id.to_string(),
+    );
     let mut worker = Worker::new(
       Arc::clone(&self.features),
       WorkerSpec {
         thread,
-        working_dir: resume.run.worktree_path.as_deref().map_or_else(|| run_dir.clone(), PathBuf::from),
+        working_dir: resume
+          .run
+          .worktree_path
+          .as_deref()
+          .map_or_else(|| run_dir.clone(), PathBuf::from),
         events_log: run_dir.join(run_records::RUN_EVENTS_NAME),
         task_description: String::new(),
         cfg: self.features.config.get()?,
@@ -136,7 +143,10 @@ impl TaskExecutionAdapter {
 
 /// Waits for the follow to start, or for the follow task to end before it starts. The start is checked first: a follow
 /// that fails after it started reaches its own end handling, not the pass.
-async fn settle_follow(started: Receiver<()>, follow: JoinHandle<anyhow::Result<()>>) -> anyhow::Result<()> {
+async fn settle_follow(
+  started: Receiver<()>,
+  follow: JoinHandle<anyhow::Result<()>>,
+) -> anyhow::Result<()> {
   let mut follow = follow;
   tokio::select! {
     biased;
@@ -170,14 +180,23 @@ async fn follow_worker_run(
       adapter.start_run_end_landing_retry(&session_id, Some(&run_id));
     }
   }
-  adapter.recovery.resume_follows.lock().expect("resume follow set is not poisoned").remove(&(session_id, run_id));
+  adapter
+    .recovery
+    .resume_follows
+    .lock()
+    .expect("resume follow set is not poisoned")
+    .remove(&(session_id, run_id));
   drop(hold);
   result
 }
 
 impl TaskExecutionAdapter {
   /// Follows the resumed worker to its end, then records the end as the end of any running worker.
-  async fn finish_resumed_worker(&self, worker: &Worker, resume: WorkerResume) -> anyhow::Result<()> {
+  async fn finish_resumed_worker(
+    &self,
+    worker: &Worker,
+    resume: WorkerResume,
+  ) -> anyhow::Result<()> {
     let session_id = resume.meta.id.as_str();
     let run_id = resume.run.id.as_str();
     let process_result = worker.resume(Arc::clone(&resume.is_alive)).await;
@@ -189,7 +208,16 @@ impl TaskExecutionAdapter {
       // must not leave the newest process running.
       process_identity::terminate_latest_process(&self.features, session_id, run_id).await?;
     }
-    self.end_worker_run(&resume.meta, &resume.run, &resume.option, process_result, resume.ended_at, resume.source).await
+    self
+      .end_worker_run(
+        &resume.meta,
+        &resume.run,
+        &resume.option,
+        process_result,
+        resume.ended_at,
+        resume.source,
+      )
+      .await
   }
 }
 
@@ -220,7 +248,8 @@ mod tests {
       drop(signal);
       Err(anyhow!("the follow failed before it started"))
     });
-    let error = settle_follow(follow_started, follow).await.expect_err("the follow's error reaches the pass");
+    let error =
+      settle_follow(follow_started, follow).await.expect_err("the follow's error reaches the pass");
     assert!(format!("{error:#}").contains("the follow failed before it started"), "{error:#}");
     Ok(())
   }

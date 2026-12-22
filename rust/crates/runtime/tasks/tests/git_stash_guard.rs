@@ -57,7 +57,8 @@ impl Fixture {
     let repo = sandbox.dir("repo");
     let git_only = sandbox.dir("git-only");
     symlink(real_git(), git_only.join("git")).expect("link real git into its own directory");
-    let init = harness::run(harness::command(real_git(), &Env::new()).arg("init").arg("-q").arg(&repo));
+    let init =
+      harness::run(harness::command(real_git(), &Env::new()).arg("init").arg("-q").arg(&repo));
     assert_eq!(init.code, 0, "{}", init.describe());
     Self { _sandbox: sandbox, repo, git_only }
   }

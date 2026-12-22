@@ -43,7 +43,10 @@ pub(crate) async fn landing_base(
         dispatcher.as_deref().unwrap_or("(none)")
       );
     };
-    let task = owner.task.as_ref().with_context(|| format!("owner session {owner_id} records no task spec"))?;
+    let task = owner
+      .task
+      .as_ref()
+      .with_context(|| format!("owner session {owner_id} records no task spec"))?;
     match task.base_branch.as_deref().filter(|base| !base.is_empty()) {
       None => {
         let (default_branch, _) = git::git_remote_default_branch_and_tip(repo_path).await?;
@@ -67,7 +70,9 @@ async fn find_owner(
   let Some(dispatcher) = dispatcher else {
     return Ok(None);
   };
-  let Some((_, tag)) = branch.strip_prefix(TASK_BRANCH_PREFIX).and_then(|rest| rest.split_once('-')) else {
+  let Some((_, tag)) =
+    branch.strip_prefix(TASK_BRANCH_PREFIX).and_then(|rest| rest.split_once('-'))
+  else {
     return Ok(None);
   };
   for child in store.child_ids(dispatcher)? {
@@ -75,12 +80,16 @@ async fn find_owner(
     if !runs_root.is_dir() {
       continue;
     }
-    for entry in std::fs::read_dir(&runs_root).with_context(|| format!("reading {}", runs_root.display()))? {
+    for entry in
+      std::fs::read_dir(&runs_root).with_context(|| format!("reading {}", runs_root.display()))?
+    {
       let run_id = entry?.file_name().to_string_lossy().into_owned();
       if !run_id.starts_with(tag) {
         continue;
       }
-      let owns = store.read_run_sync(&child, &run_id)?.is_some_and(|run| run.branch_name.as_deref() == Some(branch));
+      let owns = store
+        .read_run_sync(&child, &run_id)?
+        .is_some_and(|run| run.branch_name.as_deref() == Some(branch));
       if owns {
         let meta = store.load_task_meta(&child).await?;
         return Ok(Some((child, meta)));

@@ -48,7 +48,10 @@ fn bound_run_record(session_id: &str, run_id: String) -> RunRecord {
 
 /// The launch of a bound round's run, standing in for the adapter's launch: it reads the child's metadata first, as
 /// `execute_run_with_prompt` does.
-async fn stub_launch(features: &charliebot_services::FeatureContext, child_id: &str) -> StoreResult<String> {
+async fn stub_launch(
+  features: &charliebot_services::FeatureContext,
+  child_id: &str,
+) -> StoreResult<String> {
   let meta = features.store.load_task_meta(child_id).await?;
   Ok(meta.id)
 }
@@ -61,10 +64,17 @@ async fn bound_round_child_metadata_visible_at_launch() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let parent =
-    test_fixtures::manager_session(features, "bound-round-parent", "fable", None, "claude-bound-parent").await;
+  let parent = test_fixtures::manager_session(
+    features,
+    "bound-round-parent",
+    "fable",
+    None,
+    "claude-bound-parent",
+  )
+  .await;
   let round_request = "bound-round-request";
-  let task_spec = TaskSpec { goal: "Synthetic bound round goal".to_string(), ..TaskSpec::default() };
+  let task_spec =
+    TaskSpec { goal: "Synthetic bound round goal".to_string(), ..TaskSpec::default() };
 
   // The order of `routes::delegate_bound_round`: create, then register the run, then release the lock, then launch.
   let guard = features.store.control_lock().await;
@@ -90,7 +100,12 @@ async fn bound_round_child_metadata_visible_at_launch() {
   let run_id = control_events::stable_run_id(&child.id, &format!("{round_request}:work"));
   features
     .store
-    .register_run_locked(&guard, &child.id, bound_run_record(&child.id, run_id), Some("Synthetic bound round goal"))
+    .register_run_locked(
+      &guard,
+      &child.id,
+      bound_run_record(&child.id, run_id),
+      Some("Synthetic bound round goal"),
+    )
     .await
     .unwrap();
   drop(guard);

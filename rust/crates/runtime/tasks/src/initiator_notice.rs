@@ -79,8 +79,11 @@ where
   F: FnOnce(&str) + Send,
 {
   let notice_id = control_events::stable_run_error_notice_id(session_id, run_id);
-  let consumed_block =
-    if consumed.is_empty() { String::new() } else { format!("Consumed input:\n{}\n", consumed.join("\n")) };
+  let consumed_block = if consumed.is_empty() {
+    String::new()
+  } else {
+    format!("Consumed input:\n{}\n", consumed.join("\n"))
+  };
   notify(
     features,
     dispatcher,

@@ -12,9 +12,12 @@ use charliebot_backends::drivers::{charlie_code, codex};
 use charliebot_core::backend_types::{CC_CLAUDE, CHARLIE_CODE, CODEX};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::home::{
-  CHARLIE_CODE_HOME_DIR_NAME, CHARLIE_CODE_SESSIONS_DIR_NAME, CODEX_HOME_DIR_NAME, CODEX_SESSIONS_DIR_NAME,
+  CHARLIE_CODE_HOME_DIR_NAME, CHARLIE_CODE_SESSIONS_DIR_NAME, CODEX_HOME_DIR_NAME,
+  CODEX_SESSIONS_DIR_NAME,
 };
-use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
+use charliebot_services::sequence::{
+  QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
+};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_conclusion::write_run_conclusion;
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunRecord};
@@ -27,8 +30,8 @@ use crate::handoff::{HandoffSource, SUMMARY_OK};
 use crate::land::LANDING_FILE_NAME;
 use crate::prompts::PromptSnapshot;
 use crate::session_anchors::{
-  CONVERSATION_MISSING_RESET_REASON, PROMPT_SNAPSHOT_MISSING_RESET_REASON, backend_switch_reset_reason,
-  model_switch_reset_reason,
+  CONVERSATION_MISSING_RESET_REASON, PROMPT_SNAPSHOT_MISSING_RESET_REASON,
+  backend_switch_reset_reason, model_switch_reset_reason,
 };
 use crate::task_runtime::TaskRuntime;
 use crate::test_fixtures;
@@ -73,18 +76,34 @@ fn option_config(backend_type: &str) -> String {
 /// A worker dispatched on `repo` for `request_id` that no close has ended.
 async fn open_worker(tasks: &TaskRuntime, request_id: &str, repo: &str) -> SessionMetadata {
   let features = &tasks.features;
-  let parent =
-    test_fixtures::manager_session(features, &format!("{request_id}-parent"), "fable", None, "cc-parent").await;
-  test_fixtures::dispatched_worker_session(features, &parent.id, request_id, "Reopened worker", repo).await
+  let parent = test_fixtures::manager_session(
+    features,
+    &format!("{request_id}-parent"),
+    "fable",
+    None,
+    "cc-parent",
+  )
+  .await;
+  test_fixtures::dispatched_worker_session(
+    features,
+    &parent.id,
+    request_id,
+    "Reopened worker",
+    repo,
+  )
+  .await
 }
 
 /// A worker dispatched on `repo` for `request_id`, closed as archived, and reopened by a user message.
-async fn closed_then_reopened_worker(tasks: &TaskRuntime, request_id: &str, repo: &str) -> SessionMetadata {
+async fn closed_then_reopened_worker(
+  tasks: &TaskRuntime,
+  request_id: &str,
+  repo: &str,
+) -> SessionMetadata {
   let features = &tasks.features;
   let worker = open_worker(tasks, request_id, repo).await;
   let close = json!({"id": "close-1", "type": "task_closed", "outcome": "archived", "request_id": "close-1-req"});
-  let reopen =
-    json!({"id": "reopen-1", "type": "task_reopened", "request_id": "reopen-1-req", "closed_event_id": "close-1"});
+  let reopen = json!({"id": "reopen-1", "type": "task_reopened", "request_id": "reopen-1-req", "closed_event_id": "close-1"});
   features.store.append_chat_event(&worker.id, close).await.unwrap();
   features.store.append_chat_event(&worker.id, reopen).await.unwrap();
   features.store.get_session(&worker.id).await.unwrap().unwrap()
@@ -92,9 +111,16 @@ async fn closed_then_reopened_worker(tasks: &TaskRuntime, request_id: &str, repo
 
 /// The run that the worker's last run was: on the option `fable` and `MODEL`, holding the conversation `conversation`,
 /// with its prompt hash recorded under `home`, and on `branch` of `repo` when given.
-fn previous_run(session_id: &str, home: &Path, branch: Option<&str>, repo: &str, conversation: &str) -> RunRecord {
+fn previous_run(
+  session_id: &str,
+  home: &Path,
+  branch: Option<&str>,
+  repo: &str,
+  conversation: &str,
+) -> RunRecord {
   let snapshot = home.join("prompt-snapshot.json");
-  fs::write(&snapshot, json!({"prompt_hash": PromptSnapshot::default().prompt_hash()}).to_string()).unwrap();
+  fs::write(&snapshot, json!({"prompt_hash": PromptSnapshot::default().prompt_hash()}).to_string())
+    .unwrap();
   RunRecord {
     native_session_id: Some(conversation.to_string()),
     prompt_snapshot_ref: Some(snapshot.display().to_string()),
@@ -127,7 +153,10 @@ async fn reopened_continuation(
   }
   register_run(tasks, &worker.id, previous).await;
   let facts = tasks.features.store.node_state(&worker.id).unwrap();
-  assert!(reopen::reopened_worker(&tasks.features, &worker, &facts).unwrap(), "the message reopened the worker");
+  assert!(
+    reopen::reopened_worker(&tasks.features, &worker, &facts).unwrap(),
+    "the message reopened the worker"
+  );
   let current = worker_run_record(&worker.id, CURRENT_RUN, "fable", Some(MODEL));
   let continuation = tasks
     .adapter
@@ -150,33 +179,43 @@ async fn claude_continuation(
   if transcript {
     test_fixtures::write_transcript(&login, CONVERSATION);
   }
-  let tasks =
-    test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(Some(login.as_path())));
+  let tasks = test_fixtures::claude_tasks(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(Some(login.as_path())),
+  );
   reopened_continuation(&tasks, home.path(), option, CONVERSATION, snapshot).await
 }
 
 /// The continuation of a reopened Codex worker on `option`, whose previous run's rollout file is under the Codex home
 /// when `transcript`.
-async fn codex_continuation(option: &BackendOption, transcript: bool) -> (Option<String>, Option<String>) {
+async fn codex_continuation(
+  option: &BackendOption,
+  transcript: bool,
+) -> (Option<String>, Option<String>) {
   let home = tempfile::tempdir().unwrap();
   let cli_home = home.path().join("cli-home");
   if transcript {
     let day = cli_home.join(CODEX_HOME_DIR_NAME).join(CODEX_SESSIONS_DIR_NAME).join("2026/12/17");
     fs::create_dir_all(&day).unwrap();
-    fs::write(day.join(format!("rollout-2026-12-17T00-00-00-{CODEX_CONVERSATION}.jsonl")), "{}\n").unwrap();
+    fs::write(day.join(format!("rollout-2026-12-17T00-00-00-{CODEX_CONVERSATION}.jsonl")), "{}\n")
+      .unwrap();
   }
   let host = codex::CodexHost { path: "codex".to_string(), home: cli_home };
   let worker_home = home.path().join("home");
-  let features = test_fixtures::features_with(&worker_home, &worker_home, &option_config(CODEX), |hooks| {
-    codex::register_with_host(hooks, &host)
-  });
+  let features =
+    test_fixtures::features_with(&worker_home, &worker_home, &option_config(CODEX), |hooks| {
+      codex::register_with_host(hooks, &host)
+    });
   let tasks = task_runtime_over(features);
   reopened_continuation(&tasks, home.path(), option, CODEX_CONVERSATION, true).await
 }
 
 /// The continuation of a reopened charlie-code worker on `option`, whose previous run's transcript is under the CLI
 /// home when `transcript`.
-async fn charlie_code_continuation(option: &BackendOption, transcript: bool) -> (Option<String>, Option<String>) {
+async fn charlie_code_continuation(
+  option: &BackendOption,
+  transcript: bool,
+) -> (Option<String>, Option<String>) {
   let home = tempfile::tempdir().unwrap();
   let cli_home = home.path().join("cli-home");
   if transcript {
@@ -186,9 +225,12 @@ async fn charlie_code_continuation(option: &BackendOption, transcript: bool) -> 
   }
   let host = CliHost { path: "charlie-code".to_string(), home: cli_home };
   let worker_home = home.path().join("home");
-  let features = test_fixtures::features_with(&worker_home, &worker_home, &option_config(CHARLIE_CODE), |hooks| {
-    charlie_code::register_with_host(hooks, host)
-  });
+  let features = test_fixtures::features_with(
+    &worker_home,
+    &worker_home,
+    &option_config(CHARLIE_CODE),
+    |hooks| charlie_code::register_with_host(hooks, host),
+  );
   let tasks = task_runtime_over(features);
   reopened_continuation(&tasks, home.path(), option, CONVERSATION, true).await
 }
@@ -212,7 +254,8 @@ async fn reopened_worker_on_another_member_starts_fresh_with_the_handoff_reason(
 #[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_on_a_changed_model_starts_fresh_with_the_handoff_reason() {
-  let (native_id, reset) = claude_continuation(&option("fable", "claude-fable-6"), true, true).await;
+  let (native_id, reset) =
+    claude_continuation(&option("fable", "claude-fable-6"), true, true).await;
   assert_eq!(native_id, None);
   assert_eq!(reset.as_deref(), Some(model_switch_reset_reason(MODEL, "claude-fable-6").as_str()));
 }
@@ -244,8 +287,10 @@ async fn open_worker_whose_prompt_snapshot_is_gone_starts_fresh_from_the_chat() 
   let login = home.path().join("login");
   test_fixtures::write_login(&login);
   test_fixtures::write_transcript(&login, CONVERSATION);
-  let tasks =
-    test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(Some(login.as_path())));
+  let tasks = test_fixtures::claude_tasks(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(Some(login.as_path())),
+  );
   let worker = open_worker(&tasks, "open-snapshot-gone", "/synthetic/repo").await;
   register_run(
     &tasks,
@@ -259,7 +304,14 @@ async fn open_worker_whose_prompt_snapshot_is_gone_starts_fresh_from_the_chat() 
   let current = worker_run_record(&worker.id, CURRENT_RUN, "fable", Some(MODEL));
   let continuation = tasks
     .adapter
-    .run_continuation(&worker, &current, &option("fable", MODEL), &PromptSnapshot::default(), &facts, &facts.runs)
+    .run_continuation(
+      &worker,
+      &current,
+      &option("fable", MODEL),
+      &PromptSnapshot::default(),
+      &facts,
+      &facts.runs,
+    )
     .unwrap()
     .expect("an open worker's follow-up run continues its previous run");
   assert!(continuation.snapshot_missing);
@@ -286,7 +338,8 @@ async fn reopened_codex_worker_whose_rollout_is_gone_starts_fresh_from_the_chat(
 #[ignore = "integration"]
 #[tokio::test]
 async fn reopened_charlie_code_worker_resumes_its_session_while_the_transcript_is_kept() {
-  let (native_id, reset) = charlie_code_continuation(&option_of(CHARLIE_CODE, "fable", MODEL), true).await;
+  let (native_id, reset) =
+    charlie_code_continuation(&option_of(CHARLIE_CODE, "fable", MODEL), true).await;
   assert_eq!(native_id.as_deref(), Some(CONVERSATION));
   assert_eq!(reset, None);
 }
@@ -294,7 +347,8 @@ async fn reopened_charlie_code_worker_resumes_its_session_while_the_transcript_i
 #[ignore = "integration"]
 #[tokio::test]
 async fn reopened_charlie_code_worker_whose_transcript_is_gone_starts_fresh_from_the_chat() {
-  let (native_id, reset) = charlie_code_continuation(&option_of(CHARLIE_CODE, "fable", MODEL), false).await;
+  let (native_id, reset) =
+    charlie_code_continuation(&option_of(CHARLIE_CODE, "fable", MODEL), false).await;
   assert_eq!(native_id, None);
   assert_eq!(reset.as_deref(), Some(CONVERSATION_MISSING_RESET_REASON));
 }
@@ -308,9 +362,12 @@ async fn reopened_worker_whose_events_log_and_snapshot_are_gone_hands_off_its_ke
   let login = home.path().join("login");
   test_fixtures::write_login(&login);
   test_fixtures::write_transcript(&login, CONVERSATION);
-  let tasks =
-    test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(Some(login.as_path())));
-  let worker = closed_then_reopened_worker(&tasks, "reopen-kept-conclusion", "/synthetic/repo").await;
+  let tasks = test_fixtures::claude_tasks(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(Some(login.as_path())),
+  );
+  let worker =
+    closed_then_reopened_worker(&tasks, "reopen-kept-conclusion", "/synthetic/repo").await;
   register_run(
     &tasks,
     &worker.id,
@@ -327,7 +384,10 @@ async fn reopened_worker_whose_events_log_and_snapshot_are_gone_hands_off_its_ke
   fs::remove_file(home.path().join("prompt-snapshot.json")).unwrap();
 
   let facts = tasks.features.store.node_state(&worker.id).unwrap();
-  assert!(reopen::reopened_worker(&tasks.features, &worker, &facts).unwrap(), "the message reopened the worker");
+  assert!(
+    reopen::reopened_worker(&tasks.features, &worker, &facts).unwrap(),
+    "the message reopened the worker"
+  );
   let current = worker_run_record(&worker.id, CURRENT_RUN, "fable", Some(MODEL));
   let option = option("fable", MODEL);
   let continuation = tasks
@@ -345,7 +405,11 @@ async fn reopened_worker_whose_events_log_and_snapshot_are_gone_hands_off_its_ke
   )
   .unwrap();
   assert_eq!(handoff.summary, SUMMARY_OK);
-  assert!(handoff.note.contains("The previous run's conclusion:\n\nThe fix landed."), "{}", handoff.note);
+  assert!(
+    handoff.note.contains("The previous run's conclusion:\n\nThe fix landed."),
+    "{}",
+    handoff.note
+  );
 }
 
 /// A sequence controller that holds the workers of one request id to one round, as the improve loop and a scheduled
@@ -361,7 +425,11 @@ impl SequenceController for OneRoundWorkers {
     ONE_ROUND_KIND
   }
 
-  fn redrive<'a>(&'a self, _session_id: &'a str, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn redrive<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -394,7 +462,10 @@ impl SequenceController for OneRoundWorkers {
     Box::pin(async { Ok(false) })
   }
 
-  fn reconcile_interrupted<'a>(&'a self, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -406,7 +477,11 @@ impl SequenceController for OneRoundWorkers {
     false
   }
 
-  fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
+  fn listing_fields(
+    &self,
+    _session_ids: &[String],
+    _now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>> {
     HashMap::new()
   }
 
@@ -427,12 +502,16 @@ async fn one_round_worker_keeps_today_rules_when_a_message_reopens_it() {
     &test_fixtures::claude_config(None),
     |hooks| {
       charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())?;
-      hooks.sequence_controller(ONE_ROUND_KIND, Arc::new(OneRoundWorkers { request_id: "one-round-7" }))
+      hooks.sequence_controller(
+        ONE_ROUND_KIND,
+        Arc::new(OneRoundWorkers { request_id: "one-round-7" }),
+      )
     },
   );
   let tasks = crate::test_support::task_runtime_over(features);
   let worker = closed_then_reopened_worker(&tasks, "one-round-7", "/synthetic/repo").await;
-  let previous = previous_run(&worker.id, home.path(), Some(BRANCH), "/synthetic/repo", CONVERSATION);
+  let previous =
+    previous_run(&worker.id, home.path(), Some(BRANCH), "/synthetic/repo", CONVERSATION);
   register_run(&tasks, &worker.id, previous).await;
   let mut current = worker_run_record(&worker.id, CURRENT_RUN, "fable", Some(MODEL));
 
@@ -440,7 +519,14 @@ async fn one_round_worker_keeps_today_rules_when_a_message_reopens_it() {
   let facts = tasks.features.store.node_state(&worker.id).unwrap();
   let continuation = tasks
     .adapter
-    .run_continuation(&worker, &current, &option("fable", MODEL), &PromptSnapshot::default(), &facts, &facts.runs)
+    .run_continuation(
+      &worker,
+      &current,
+      &option("fable", MODEL),
+      &PromptSnapshot::default(),
+      &facts,
+      &facts.runs,
+    )
     .unwrap();
 
   assert!(!reopen::reopened_worker(&tasks.features, &worker, &facts).unwrap());
@@ -489,7 +575,10 @@ async fn reopen_with_branch(home: &Path, repo: &Path, branch: &str) -> ReopenedR
   let mut current = worker_run_record(&worker.id, CURRENT_RUN, "fable", Some(MODEL));
   tasks.adapter.inherit_worker_continuation(&worker, &mut current).await.unwrap();
   let facts = tasks.features.store.node_state(&worker.id).unwrap();
-  assert!(reopen::reopened_worker(&tasks.features, &worker, &facts).unwrap(), "the message reopened the worker");
+  assert!(
+    reopen::reopened_worker(&tasks.features, &worker, &facts).unwrap(),
+    "the message reopened the worker"
+  );
   register_run(&tasks, &worker.id, current.clone()).await;
   ReopenedRepo { tasks, worker, cfg, current }
 }
@@ -521,11 +610,16 @@ async fn reopened_worker_with_a_live_branch_gets_a_worktree_of_it() {
 
   assert_eq!(checkout.note, None);
   assert_eq!(checkout.run.branch_name.as_deref(), Some(BRANCH));
-  let worktree = PathBuf::from(checkout.run.worktree_path.as_deref().expect("the run names its worktree"));
+  let worktree =
+    PathBuf::from(checkout.run.worktree_path.as_deref().expect("the run names its worktree"));
   let root = fs::canonicalize(home.path().join("worktrees")).unwrap();
   assert!(worktree.starts_with(&root), "{} is under {}", worktree.display(), root.display());
   assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), head);
-  assert_eq!(git(&repo, &["rev-parse", &format!("refs/heads/{BRANCH}")]), head, "the branch keeps its commit");
+  assert_eq!(
+    git(&repo, &["rev-parse", &format!("refs/heads/{BRANCH}")]),
+    head,
+    "the branch keeps its commit"
+  );
 }
 
 /// A reopened worker whose branch is gone starts a new branch from the base, and its input names both branches.
@@ -564,7 +658,11 @@ async fn reopened_worker_whose_pull_request_merged_starts_a_new_branch() {
   let new_branch = checkout.run.branch_name.clone().expect("the run names its new branch");
   assert_ne!(new_branch, BRANCH);
   assert!(checkout.note.is_some_and(|note| note.contains(BRANCH)));
-  assert_eq!(git(&repo, &["rev-parse", &format!("refs/heads/{BRANCH}")]), head, "the merged branch is kept");
+  assert_eq!(
+    git(&repo, &["rev-parse", &format!("refs/heads/{BRANCH}")]),
+    head,
+    "the merged branch is kept"
+  );
 }
 
 /// A landing record whose commit predates the branch belongs to an earlier branch of the task, so the branch is live.

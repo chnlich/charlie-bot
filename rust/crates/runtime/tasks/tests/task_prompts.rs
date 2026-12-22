@@ -12,21 +12,23 @@ use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig,
+  TelegramConfig, UiConfig,
 };
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{
   ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
 };
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, PatchTask, RunRecord,
-  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks, StoreResult,
-  StructuralBlockers, TaskCaller,
+  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, PatchTask,
+  RunRecord, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store,
+  StoreHookFuture, StoreHooks, StoreResult, StructuralBlockers, TaskCaller,
 };
 use charliebot_tasks::prompts::{
-  CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SNAPSHOT_FILENAME, SessionGoals,
-  assemble_coherent_snapshot, assemble_snapshot, build_segments, capture_prompt_chain, capture_session_goals,
-  prompt_task_type, read_run_context, resolve_launch_overlay,
+  CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SNAPSHOT_FILENAME,
+  SessionGoals, assemble_coherent_snapshot, assemble_snapshot, build_segments,
+  capture_prompt_chain, capture_session_goals, prompt_task_type, read_run_context,
+  resolve_launch_overlay,
 };
 use charliebot_tasks::spawner_prompt::{SHARED_RULES_SECTION, WORKER_RUNTIME_GUARDS_SECTION};
 use serde_json::{Map, Value, json};
@@ -40,7 +42,11 @@ const MANAGER_GOAL_NOT_SET: &str = "This session's Goal: not set — store it in
 struct NoHooks;
 
 impl AccountLabelKeeper for NoHooks {
-  fn record_account_label(&self, _meta: &mut SessionMetadata, _label: Option<&str>) -> StoreResult<bool> {
+  fn record_account_label(
+    &self,
+    _meta: &mut SessionMetadata,
+    _label: Option<&str>,
+  ) -> StoreResult<bool> {
     Ok(false)
   }
 
@@ -65,7 +71,11 @@ impl SequenceArchiveHook for NoHooks {
 }
 
 impl SequenceBindingMover for NoHooks {
-  fn move_bindings<'a>(&'a self, _source_session_id: &'a str, _new_session_id: &'a str) -> StoreHookFuture<'a, bool> {
+  fn move_bindings<'a>(
+    &'a self,
+    _source_session_id: &'a str,
+    _new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool> {
     Box::pin(async { Ok(false) })
   }
 }
@@ -83,7 +93,10 @@ impl SequenceListingFields for NoHooks {
     Ok(HashMap::new())
   }
 
-  fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+  fn sequence_subtree_roots(
+    &self,
+    _metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>> {
     Ok(HashMap::new())
   }
 
@@ -122,8 +135,14 @@ fn config(home: &Path) -> CharlieBotConfig {
       scratch_dir: "/synthetic/scripts".to_string(),
     },
     backends: BackendsConfig {
-      pools: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![BACKEND_ID.to_string()]).0,
-      calls: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![BACKEND_ID.to_string()]).1,
+      pools: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![
+        BACKEND_ID.to_string(),
+      ])
+      .0,
+      calls: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![
+        BACKEND_ID.to_string(),
+      ])
+      .1,
       routing: None,
       options: vec![backend_option(None)],
     },
@@ -173,8 +192,11 @@ impl Harness {
     let home = tempfile::tempdir().expect("temp home");
     let cfg = config(home.path());
     let mut registry = RuntimeHooks::new();
-    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
-    registry.install_package("charliebot.web_reply", charliebot_web_reply::register).expect("web_reply registers");
+    charliebot_tasks::test_support::empty_memory::register(&mut registry)
+      .expect("the memory entries reader registers");
+    registry
+      .install_package("charliebot.web_reply", charliebot_web_reply::register)
+      .expect("web_reply registers");
     let hooks = StoreHooks {
       account_labels: Some(Arc::new(NoHooks)),
       anchor_reconciler: Some(Arc::new(NoHooks)),
@@ -183,9 +205,15 @@ impl Harness {
       sequence_binding_mover: Some(Arc::new(NoHooks)),
       runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
     };
-    let store = Store::new(cfg.clone(), registry.metadata_slots(), hooks).expect("store opens over the temp home");
-    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
-    let repo_root = RepoRoot::new(Some(checkout.as_os_str().to_os_string())).expect("repo root is valid");
+    let store = Store::new(cfg.clone(), registry.metadata_slots(), hooks)
+      .expect("store opens over the temp home");
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .expect("repo root")
+      .to_path_buf();
+    let repo_root =
+      RepoRoot::new(Some(checkout.as_os_str().to_os_string())).expect("repo root is valid");
     Self { _home: home, cfg, registry, store, checkout, repo_root }
   }
 
@@ -199,7 +227,8 @@ impl Harness {
       sequence_binding_mover: Some(Arc::new(NoHooks)),
       runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
     };
-    self.store = Store::new(self.cfg.clone(), self.registry.metadata_slots(), hooks).expect("store reopens");
+    self.store =
+      Store::new(self.cfg.clone(), self.registry.metadata_slots(), hooks).expect("store reopens");
   }
 
   fn env(&self) -> PromptEnv<'_> {
@@ -224,7 +253,11 @@ impl Harness {
       group: None,
       session_id: None,
     };
-    self.store.create_task(request, TaskCaller::Operator, Map::new()).await.expect("task node is created")
+    self
+      .store
+      .create_task(request, TaskCaller::Operator, Map::new())
+      .await
+      .expect("task node is created")
   }
 
   async fn tree(&self) -> Tree {
@@ -232,31 +265,49 @@ impl Harness {
     let mid = self.node("mid", Some(&root.id), TaskProfile::Manager, None, "Mid").await;
     let low = self.node("low", Some(&mid.id), TaskProfile::Manager, None, "Low").await;
     let worker1 = self
-      .node("w1", Some(&low.id), TaskProfile::Worker, Some(worker_task("worker goal", Some("/tmp/repo-w"))), "W1")
+      .node(
+        "w1",
+        Some(&low.id),
+        TaskProfile::Worker,
+        Some(worker_task("worker goal", Some("/tmp/repo-w"))),
+        "W1",
+      )
       .await;
     // The sibling's goal must never reach the worker's instructions.
-    self.node("w2", Some(&low.id), TaskProfile::Worker, Some(worker_task("sibling goal", None)), "W2").await;
+    self
+      .node("w2", Some(&low.id), TaskProfile::Worker, Some(worker_task("sibling goal", None)), "W2")
+      .await;
     Tree { root: root.id, mid: mid.id, low: low.id, worker1: worker1.id }
   }
 
   /// Stores the bodies, then writes the node's refs into its metadata file. The refs have no store writer yet, so the
   /// file is written directly and the store is reopened, which drops the metadata cache that held the old copy.
   async fn set_refs(&mut self, session_id: &str, subtree: Option<&str>, node: Option<&str>) {
-    let mut meta = self.store.load_meta(session_id).await.expect("metadata reads").expect("the node exists");
-    meta.subtree_prompt_ref = subtree.map(|body| self.store.store_prompt_body(body).expect("body stores"));
-    meta.node_prompt_ref = node.map(|body| self.store.store_prompt_body(body).expect("body stores"));
-    fs::write(self.store.metadata_path(session_id), meta.to_json_string(&self.registry.metadata_slots(), true))
-      .expect("metadata writes");
+    let mut meta =
+      self.store.load_meta(session_id).await.expect("metadata reads").expect("the node exists");
+    meta.subtree_prompt_ref =
+      subtree.map(|body| self.store.store_prompt_body(body).expect("body stores"));
+    meta.node_prompt_ref =
+      node.map(|body| self.store.store_prompt_body(body).expect("body stores"));
+    fs::write(
+      self.store.metadata_path(session_id),
+      meta.to_json_string(&self.registry.metadata_slots(), true),
+    )
+    .expect("metadata writes");
     self.reopen_store();
   }
 
   /// Stores the session's status Goal the way `charliebot web status set` does, then reopens the store so the next
   /// read sees it.
   async fn set_goal(&mut self, session_id: &str, goal: &str) {
-    let mut meta = self.store.load_meta(session_id).await.expect("metadata reads").expect("the node exists");
+    let mut meta =
+      self.store.load_meta(session_id).await.expect("metadata reads").expect("the node exists");
     meta.set_extra("web_status", json!({"goal": goal, "now": null, "waiting": []}));
-    fs::write(self.store.metadata_path(session_id), meta.to_json_string(&self.registry.metadata_slots(), true))
-      .expect("metadata writes");
+    fs::write(
+      self.store.metadata_path(session_id),
+      meta.to_json_string(&self.registry.metadata_slots(), true),
+    )
+    .expect("metadata writes");
     self.reopen_store();
   }
 
@@ -264,12 +315,17 @@ impl Harness {
   /// lock.
   async fn snapshot_for(&self, session_id: &str, kind: &str) -> PromptSnapshot {
     let guard = self.store.control_lock().await;
-    let meta = self.store.load_meta(session_id).await.expect("metadata reads").expect("the node exists");
-    let (chain, node_ref) = capture_prompt_chain(&self.store, &guard, &meta).await.expect("chain captures");
-    let goals = capture_session_goals(&self.store, &self.registry, &meta).await.expect("goals capture");
+    let meta =
+      self.store.load_meta(session_id).await.expect("metadata reads").expect("the node exists");
+    let (chain, node_ref) =
+      capture_prompt_chain(&self.store, &guard, &meta).await.expect("chain captures");
+    let goals =
+      capture_session_goals(&self.store, &self.registry, &meta).await.expect("goals capture");
     drop(guard);
-    let inputs = RuleInputs { overlay: None, chain: &chain, node_ref: node_ref.as_deref(), goals: &goals };
-    let (segments, _overlay_error) = build_segments(&self.env(), &meta, kind, &inputs).expect("segments build");
+    let inputs =
+      RuleInputs { overlay: None, chain: &chain, node_ref: node_ref.as_deref(), goals: &goals };
+    let (segments, _overlay_error) =
+      build_segments(&self.env(), &meta, kind, &inputs).expect("segments build");
     assemble_snapshot(&segments)
   }
 }
@@ -293,7 +349,9 @@ fn sources_of(snapshot: &PromptSnapshot) -> Vec<(String, String, Option<String>)
     .blocks
     .iter()
     .flat_map(|block| block.sources.iter())
-    .map(|source| (source.scope.clone(), source.source_ref.clone(), source.source_session_id.clone()))
+    .map(|source| {
+      (source.scope.clone(), source.source_ref.clone(), source.source_session_id.clone())
+    })
     .collect()
 }
 
@@ -306,7 +364,10 @@ fn has_ref(snapshot: &PromptSnapshot, reference: &str) -> bool {
 }
 
 fn position(snapshot: &PromptSnapshot, reference: &str) -> usize {
-  refs_of(snapshot).iter().position(|source_ref| source_ref == reference).expect("the reference is in the snapshot")
+  refs_of(snapshot)
+    .iter()
+    .position(|source_ref| source_ref == reference)
+    .expect("the reference is in the snapshot")
 }
 
 /// The session memo is the session's own file, not a rule source: writing it changes no prompt block and starts no
@@ -355,12 +416,18 @@ async fn manager_prompt_carries_the_shared_master_rules_in_order() {
   let tree = harness.tree().await;
   let snapshot = harness.snapshot_for(&tree.root, "manager_turn").await;
   assert!(position(&snapshot, "prompts/task_base.md") < position(&snapshot, "prompts/master.md"));
-  assert!(position(&snapshot, "prompts/master.md") < position(&snapshot, "prompts/task_manager.md"));
-  assert_eq!(position(&snapshot, "prompts/manager_workflows.md"), position(&snapshot, "prompts/master.md") + 1);
+  assert!(
+    position(&snapshot, "prompts/master.md") < position(&snapshot, "prompts/task_manager.md")
+  );
+  assert_eq!(
+    position(&snapshot, "prompts/manager_workflows.md"),
+    position(&snapshot, "prompts/master.md") + 1
+  );
   let joined = snapshot.instructions_text();
   assert!(joined.contains("Every repository write goes to a worker through `charliebot delegate`"));
   for filename in ["master.md", "manager_workflows.md"] {
-    let text = fs::read_to_string(harness.checkout.join("prompts").join(filename)).expect("template reads");
+    let text =
+      fs::read_to_string(harness.checkout.join("prompts").join(filename)).expect("template reads");
     let headings = text.lines().filter(|line| line.starts_with("## "));
     for line in headings {
       assert!(joined.contains(line), "{line}");
@@ -378,7 +445,9 @@ async fn default_empty_local_rules_launch_cleanly() {
     assert!(meta.subtree_prompt_ref.is_none() && meta.node_prompt_ref.is_none());
     let snapshot = harness.snapshot_for(id, "manager_turn").await;
     assert!(!snapshot.blocks.is_empty());
-    assert!(sources_of(&snapshot).iter().all(|(scope, _, _)| scope != "subtree" && scope != "node"));
+    assert!(
+      sources_of(&snapshot).iter().all(|(scope, _, _)| scope != "subtree" && scope != "node")
+    );
   }
 }
 
@@ -391,7 +460,10 @@ async fn worker_kinds_get_their_applicable_contracts() {
     let snapshot = harness.snapshot_for(&tree.worker1, kind).await;
     assert!(has_ref(&snapshot, "prompts/task_base.md"), "{kind}");
     if kind == "review" {
-      assert!(has_ref(&snapshot, "rust/crates/runtime/tasks/src/review_text.rs:review_rules_text"), "{kind}");
+      assert!(
+        has_ref(&snapshot, "rust/crates/runtime/tasks/src/review_text.rs:review_rules_text"),
+        "{kind}"
+      );
     } else {
       assert!(has_ref(&snapshot, "prompts/worker.md"), "{kind}");
     }
@@ -408,12 +480,20 @@ async fn the_base_contract_splits_by_run_role() {
   // the browser-login watch. A worker and a reviewer carry the coding principles. Every role carries the schema rule
   // and the shared runtime rules.
   let manager = harness.snapshot_for(&tree.root, "manager_turn").await.instructions_text();
-  assert!(!has_heading(&manager, "Coding Principles") && has_heading(&manager, "Browser Login Watch"));
+  assert!(
+    !has_heading(&manager, "Coding Principles") && has_heading(&manager, "Browser Login Watch")
+  );
   assert!(has_heading(&manager, "Runtime Guards") && has_heading(&manager, "Minimal Schema"));
   for kind in ["work", "review"] {
     let worker = harness.snapshot_for(&tree.worker1, kind).await.instructions_text();
-    assert!(has_heading(&worker, "Coding Principles") && !has_heading(&worker, "Browser Login Watch"), "{kind}");
-    assert!(has_heading(&worker, "Minimal Schema") && has_heading(&worker, "Runtime Guards"), "{kind}");
+    assert!(
+      has_heading(&worker, "Coding Principles") && !has_heading(&worker, "Browser Login Watch"),
+      "{kind}"
+    );
+    assert!(
+      has_heading(&worker, "Minimal Schema") && has_heading(&worker, "Runtime Guards"),
+      "{kind}"
+    );
   }
 }
 
@@ -494,8 +574,9 @@ fn harness_sections_and_after_run_branch_agree_on_reviewer_presence() {
   ];
   for (name, task, reviewer) in cases {
     assert_eq!(charliebot_tasks::prompts::reviewer_run_follows(task.as_ref()), reviewer, "{name}");
-    let ends_with_implement_stop = charliebot_tasks::spawner_prompt::task_workflow_sections(task.as_ref())
-      .is_some_and(|sections| sections.last() == Some(&"workflow_implement"));
+    let ends_with_implement_stop =
+      charliebot_tasks::spawner_prompt::task_workflow_sections(task.as_ref())
+        .is_some_and(|sections| sections.last() == Some(&"workflow_implement"));
     assert_eq!(ends_with_implement_stop, reviewer, "{name}");
   }
 }
@@ -509,7 +590,10 @@ async fn type_less_work_harness_states_the_no_reviewer_contract() {
   let worker = worker_block(&snapshot);
   assert!(!worker.contains("A reviewer will handle that"), "{worker}");
   assert!(worker.contains("No reviewer run follows this run."), "{worker}");
-  assert!(worker.contains("stop after your commit and report the commit and its branch"), "{worker}");
+  assert!(
+    worker.contains("stop after your commit and report the commit and its branch"),
+    "{worker}"
+  );
 }
 
 #[tokio::test]
@@ -528,10 +612,11 @@ async fn implement_work_harness_keeps_the_reviewer_stop_line() {
     improve_host: None,
     force_push_branch: None,
   };
-  let leaf = harness.node("w-implement", Some(&tree.low), TaskProfile::Worker, Some(implement), "WI").await;
+  let leaf =
+    harness.node("w-implement", Some(&tree.low), TaskProfile::Worker, Some(implement), "WI").await;
   let snapshot = harness.snapshot_for(&leaf.id, "work").await;
-  let sections =
-    charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&harness.repo_root).expect("worker sections");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&harness.repo_root)
+    .expect("worker sections");
   let implement_section = sections["workflow_implement"].trim();
   assert!(!implement_section.is_empty());
   let worker = worker_block(&snapshot);
@@ -549,7 +634,8 @@ async fn a_script_run_that_lists_a_test_condition_gets_the_test_conditions_rule(
     .trim()
     .to_string();
   let listed = script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- fee of 2 bps | own\n");
-  let listed = harness.node("w-listed", Some(&tree.low), TaskProfile::Worker, Some(listed), "WL").await;
+  let listed =
+    harness.node("w-listed", Some(&tree.low), TaskProfile::Worker, Some(listed), "WL").await;
   let none = script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- (none)\n");
   let none = harness.node("w-none", Some(&tree.low), TaskProfile::Worker, Some(none), "WN").await;
   assert!(harness.snapshot_for(&listed.id, "work").await.instructions_text().contains(&rule));
@@ -581,10 +667,16 @@ fn repo_task(task_type: Option<TaskType>) -> TaskSpec {
 #[test]
 fn origin_push_rule_renders_once_in_every_pushing_work_contract() {
   let checkout = RepoRoot::new(Some(
-    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").as_os_str().to_os_string(),
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .expect("repo root")
+      .as_os_str()
+      .to_os_string(),
   ))
   .expect("repo root is valid");
-  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&checkout).expect("worker sections");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&checkout)
+    .expect("worker sections");
   let rule = sections["workflow_origin_push"].trim();
   assert!(!rule.is_empty());
   let cases = [
@@ -596,7 +688,8 @@ fn origin_push_rule_renders_once_in_every_pushing_work_contract() {
     let ids = charliebot_tasks::spawner_prompt::task_workflow_sections(spec.as_ref())
       .unwrap_or_else(|| panic!("{name} renders workflow sections"));
     assert!(ids.contains(&"workflow_origin_push"), "{name}: {ids:?}");
-    let rendered: String = ids.iter().map(|id| sections[*id].as_str()).collect::<Vec<_>>().join("\n");
+    let rendered: String =
+      ids.iter().map(|id| sections[*id].as_str()).collect::<Vec<_>>().join("\n");
     assert_eq!(rendered.matches(rule).count(), 1, "{name}");
   }
 }
@@ -605,17 +698,23 @@ fn origin_push_rule_renders_once_in_every_pushing_work_contract() {
 /// every task type that has a workflow. A script-run task pushes nothing, so its contract never asks for one.
 #[test]
 fn origin_push_rule_follows_the_push_guard_for_every_task_type() {
-  let task_types = [None, Some(TaskType::Implement), Some(TaskType::QuickEdit), Some(TaskType::ScriptRun)];
+  let task_types =
+    [None, Some(TaskType::Implement), Some(TaskType::QuickEdit), Some(TaskType::ScriptRun)];
   for task_type in task_types {
     let spec = repo_task(task_type);
     let ids = charliebot_tasks::spawner_prompt::workflow_rule_section_ids(Some(&spec), false)
       .unwrap_or_else(|error| panic!("{task_type:?} renders workflow sections: {error}"));
     let renders = ids.contains(&"workflow_origin_push");
-    assert_eq!(renders, charliebot_tasks::push_guard::task_type_allows_branch_push(task_type), "{task_type:?}");
+    assert_eq!(
+      renders,
+      charliebot_tasks::push_guard::task_type_allows_branch_push(task_type),
+      "{task_type:?}"
+    );
   }
-  let script_run =
-    charliebot_tasks::spawner_prompt::task_workflow_sections(Some(&repo_task(Some(TaskType::ScriptRun))))
-      .expect("a script-run task renders workflow sections");
+  let script_run = charliebot_tasks::spawner_prompt::task_workflow_sections(Some(&repo_task(
+    Some(TaskType::ScriptRun),
+  )))
+  .expect("a script-run task renders workflow sections");
   assert!(!script_run.contains(&"workflow_origin_push"), "{script_run:?}");
 }
 
@@ -638,7 +737,8 @@ fn rule_units(section: &str) -> Vec<String> {
 
 /// The repository checkout that holds this test's prompt templates.
 fn repo_checkout() -> RepoRoot {
-  let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
+  let checkout =
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
   RepoRoot::new(Some(checkout.into_os_string())).expect("repo root is valid")
 }
 
@@ -648,11 +748,16 @@ fn assembled_instructions(meta: &SessionMetadata, kind: &str) -> String {
 }
 
 /// The instructions a launch of `kind` assembles for `meta` from `checkout`, or the error that stops the launch.
-fn assembled_instructions_from(checkout: &RepoRoot, meta: &SessionMetadata, kind: &str) -> anyhow::Result<String> {
+fn assembled_instructions_from(
+  checkout: &RepoRoot,
+  meta: &SessionMetadata,
+  kind: &str,
+) -> anyhow::Result<String> {
   let home = tempfile::tempdir().expect("temp home");
   let cfg = config(home.path());
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   let env = PromptEnv { cfg: &cfg, registry: &registry, checkout };
   let goals = SessionGoals::default();
   let inputs = RuleInputs { overlay: None, chain: &[], node_ref: None, goals: &goals };
@@ -665,10 +770,16 @@ fn assembled_instructions_from(checkout: &RepoRoot, meta: &SessionMetadata, kind
 #[test]
 fn shared_rules_render_once_per_role_and_worker_rules_only_in_the_worker() {
   let checkout = RepoRoot::new(Some(
-    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").as_os_str().to_os_string(),
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .expect("repo root")
+      .as_os_str()
+      .to_os_string(),
   ))
   .expect("repo root is valid");
-  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&checkout).expect("worker sections");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&checkout)
+    .expect("worker sections");
   let shared = rule_units(&sections[SHARED_RULES_SECTION]);
   let worker_only = rule_units(&sections[WORKER_RUNTIME_GUARDS_SECTION]);
   assert!(!shared.is_empty() && !worker_only.is_empty());
@@ -713,9 +824,11 @@ fn a_run_starts_with_its_release_prompt_text_when_the_checkout_is_elsewhere() {
   let text = fs::read_to_string(&task_base).expect("task base reads");
   let marker = format!("<!-- section: {SHARED_RULES_SECTION} -->");
   assert!(text.contains(&marker), "the template carries the shared rules section");
-  fs::write(&task_base, text.replace(&marker, "<!-- section: moved -->")).expect("moved task base writes");
+  fs::write(&task_base, text.replace(&marker, "<!-- section: moved -->"))
+    .expect("moved task base writes");
 
-  let checkout_root = || RepoRoot::new(Some(checkout.path().as_os_str().to_os_string())).expect("checkout is valid");
+  let checkout_root =
+    || RepoRoot::new(Some(checkout.path().as_os_str().to_os_string())).expect("checkout is valid");
   let mut worker_meta = SessionMetadata::new("worker-session", "Worker", TaskProfile::Worker);
   worker_meta.task = Some(repo_task(Some(TaskType::Implement)));
   assert!(
@@ -724,9 +837,10 @@ fn a_run_starts_with_its_release_prompt_text_when_the_checkout_is_elsewhere() {
   );
 
   let released = checkout_root().with_release_dir(release.path().to_path_buf());
-  let instructions =
-    assembled_instructions_from(&released, &worker_meta, "work").expect("the release's prompt assembles");
-  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&source).expect("worker sections");
+  let instructions = assembled_instructions_from(&released, &worker_meta, "work")
+    .expect("the release's prompt assembles");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&source)
+    .expect("worker sections");
   for unit in rule_units(&sections[SHARED_RULES_SECTION]) {
     assert!(instructions.contains(unit.as_str()), "the run starts with the release's rule: {unit}");
   }
@@ -759,7 +873,10 @@ async fn three_levels_with_both_scopes_prove_inheritance_and_ordering() {
     .collect();
   assert_eq!(
     scoped,
-    [("subtree".to_string(), Some(tree.root.clone())), ("subtree".to_string(), Some(tree.mid.clone()))]
+    [
+      ("subtree".to_string(), Some(tree.root.clone())),
+      ("subtree".to_string(), Some(tree.mid.clone()))
+    ]
   );
   let subtree_texts: Vec<&str> = worker
     .blocks
@@ -813,9 +930,11 @@ async fn an_agent_reparent_keeps_each_moved_prompt_word_for_word() {
   let holder = harness.node("holder", Some(&caller.id), TaskProfile::Manager, None, "Holder").await;
   let moved = harness.node("moved", Some(&holder.id), TaskProfile::Manager, None, "Moved").await;
   let leaf_task = worker_task("leaf goal", Some("/tmp/repo-leaf"));
-  let leaf = harness.node("leaf", Some(&moved.id), TaskProfile::Worker, Some(leaf_task), "Leaf").await;
+  let leaf =
+    harness.node("leaf", Some(&moved.id), TaskProfile::Worker, Some(leaf_task), "Leaf").await;
   let target = harness.node("target", Some(&caller.id), TaskProfile::Manager, None, "Target").await;
-  let wanderer = harness.node("wanderer", Some(&target.id), TaskProfile::Manager, None, "Wanderer").await;
+  let wanderer =
+    harness.node("wanderer", Some(&target.id), TaskProfile::Manager, None, "Wanderer").await;
   let spare = harness.node("spare", Some(&caller.id), TaskProfile::Manager, None, "Spare").await;
   harness.set_refs(&caller.id, Some("caller subtree rule"), None).await;
   harness.set_refs(&holder.id, Some("holder subtree rule"), None).await;
@@ -833,18 +952,28 @@ async fn an_agent_reparent_keeps_each_moved_prompt_word_for_word() {
 
   let moved_before = harness.snapshot_for(&moved.id, "manager_turn").await;
   let leaf_before = harness.snapshot_for(&leaf.id, "work").await;
-  harness.store.patch_task(&moved.id, move_under(&target), agent(), &NoGuards).await.expect("the carried move lands");
+  harness
+    .store
+    .patch_task(&moved.id, move_under(&target), agent(), &NoGuards)
+    .await
+    .expect("the carried move lands");
   let moved_after = harness.snapshot_for(&moved.id, "manager_turn").await;
   let leaf_after = harness.snapshot_for(&leaf.id, "work").await;
   assert_eq!(moved_after.instructions_text(), moved_before.instructions_text());
   assert_eq!(leaf_after.instructions_text(), leaf_before.instructions_text());
   assert!(moved_before.instructions_text().contains("holder subtree rule"));
-  let holder_ref = harness.store.load_meta(&holder.id).await.unwrap().unwrap().subtree_prompt_ref.unwrap();
-  let carried = ("subtree".to_string(), format!("prompt_bodies/{holder_ref}.md"), Some(moved.id.clone()));
+  let holder_ref =
+    harness.store.load_meta(&holder.id).await.unwrap().unwrap().subtree_prompt_ref.unwrap();
+  let carried =
+    ("subtree".to_string(), format!("prompt_bodies/{holder_ref}.md"), Some(moved.id.clone()));
   assert!(sources_of(&moved_after).contains(&carried));
 
   let wanderer_before = harness.snapshot_for(&wanderer.id, "manager_turn").await;
-  harness.store.patch_task(&wanderer.id, move_under(&spare), agent(), &NoGuards).await.expect("the plain move lands");
+  harness
+    .store
+    .patch_task(&wanderer.id, move_under(&spare), agent(), &NoGuards)
+    .await
+    .expect("the plain move lands");
   let wanderer_after = harness.snapshot_for(&wanderer.id, "manager_turn").await;
   // Both parents hold no Goal, so the words stay. The goal block cites its parent session, and the hash covers sources,
   // so the new parent starts a fresh native conversation.
@@ -867,7 +996,8 @@ async fn manager_prompt_fills_every_token() {
 async fn overlay_states_of_a_launch_are_judged_and_reported() {
   let harness = Harness::new();
   let tree = harness.tree().await;
-  let meta = harness.store.load_meta(&tree.root).await.expect("metadata reads").expect("the node exists");
+  let meta =
+    harness.store.load_meta(&tree.root).await.expect("metadata reads").expect("the node exists");
 
   let undeclared = assemble_overlay(&harness, &meta, None).await;
   assert!(!undeclared.declared);
@@ -884,13 +1014,20 @@ async fn overlay_states_of_a_launch_are_judged_and_reported() {
 
   let missing = assemble_overlay(&harness, &meta, Some("no-such-overlay")).await;
   assert!(missing.declared);
-  assert_eq!(missing.overlay_error.as_ref().map(|error| error.class_name()), Some("FileNotFoundError"));
+  assert_eq!(
+    missing.overlay_error.as_ref().map(|error| error.class_name()),
+    Some("FileNotFoundError")
+  );
   assert!(!has_ref(&missing.snapshot, "prompts/model_overlays/no-such-overlay.md"));
   assert_eq!(resolve_launch_overlay(&backend_option(Some("none"))), (None, true));
 }
 
 /// The coherent snapshot of a manager launch under `overlay`, as the launch path assembles it.
-async fn assemble_overlay(harness: &Harness, meta: &SessionMetadata, overlay: Option<&str>) -> CoherentSnapshot {
+async fn assemble_overlay(
+  harness: &Harness,
+  meta: &SessionMetadata,
+  overlay: Option<&str>,
+) -> CoherentSnapshot {
   let option = backend_option(overlay);
   assemble_coherent_snapshot(&harness.store, &harness.env(), meta, "manager_turn", &option)
     .await
@@ -900,15 +1037,26 @@ async fn assemble_overlay(harness: &Harness, meta: &SessionMetadata, overlay: Op
 /// Registers a run pinned to `task_spec` under the control lock, the way the launch path does.
 async fn register_run(harness: &Harness, session_id: &str, run_id: &str, task_spec: Option<&str>) {
   let run: RunRecord =
-    serde_json::from_value(json!({"id": run_id, "session_id": session_id, "kind": "work"})).expect("a run record");
+    serde_json::from_value(json!({"id": run_id, "session_id": session_id, "kind": "work"}))
+      .expect("a run record");
   let guard = harness.store.control_lock().await;
-  harness.store.register_run_locked(&guard, session_id, run, task_spec).await.expect("the run registers");
+  harness
+    .store
+    .register_run_locked(&guard, session_id, run, task_spec)
+    .await
+    .expect("the run registers");
 }
 
 async fn record_snapshot_ref(harness: &Harness, session_id: &str, run_id: &str, path: &Path) {
-  let fields: Map<String, Value> =
-    json!({"prompt_snapshot_ref": path.display().to_string()}).as_object().cloned().expect("an object");
-  harness.store.record_observation(session_id, run_id, fields).await.expect("the snapshot ref records");
+  let fields: Map<String, Value> = json!({"prompt_snapshot_ref": path.display().to_string()})
+    .as_object()
+    .cloned()
+    .expect("an object");
+  harness
+    .store
+    .record_observation(session_id, run_id, fields)
+    .await
+    .expect("the snapshot ref records");
 }
 
 #[tokio::test]
@@ -921,19 +1069,29 @@ async fn run_context_returns_the_stored_snapshot() {
   let snapshot = harness.snapshot_for(&tree.worker1, "work").await;
   let path = harness.store.run_dir(&tree.worker1, "ctx-run").join(SNAPSHOT_FILENAME);
   fs::create_dir_all(path.parent().expect("run directory")).expect("run directory");
-  fs::write(&path, serde_json::to_string_pretty(&snapshot.to_json_dict()).expect("json")).expect("snapshot writes");
+  fs::write(&path, serde_json::to_string_pretty(&snapshot.to_json_dict()).expect("json"))
+    .expect("snapshot writes");
   record_snapshot_ref(&harness, &tree.worker1, "ctx-run", &path).await;
 
-  let run = harness.store.read_run_sync(&tree.worker1, "ctx-run").expect("run reads").expect("the run exists");
-  let payload = read_run_context(&harness.store, &tree.worker1, "ctx-run").expect("the context reads");
+  let run = harness
+    .store
+    .read_run_sync(&tree.worker1, "ctx-run")
+    .expect("run reads")
+    .expect("the run exists");
+  let payload =
+    read_run_context(&harness.store, &tree.worker1, "ctx-run").expect("the context reads");
   assert_eq!(payload["mode"], "historical");
   assert_eq!(payload["snapshot"]["prompt_hash"], json!(snapshot.prompt_hash()));
   assert_eq!(payload["snapshot"]["char_count"], json!(snapshot.char_count()));
   assert!(payload.get("legacy_prompt").is_none());
   assert_eq!(payload["task_spec"], json!({"ref": run.task_spec_ref, "sha256": run.task_spec_hash}));
-  let logs: Vec<&str> = payload["logs"].as_object().expect("logs").keys().map(String::as_str).collect();
+  let logs: Vec<&str> =
+    payload["logs"].as_object().expect("logs").keys().map(String::as_str).collect();
   assert_eq!(logs, ["raw_log_ref", "events_ref", "result_ref"]);
-  assert_eq!(read_run_context(&harness.store, &tree.worker1, "ctx-run").expect("reads again"), payload);
+  assert_eq!(
+    read_run_context(&harness.store, &tree.worker1, "ctx-run").expect("reads again"),
+    payload
+  );
 }
 
 #[tokio::test]
@@ -947,12 +1105,15 @@ async fn corrupt_new_snapshot_is_an_error() {
   fs::write(&path, "not json at all").expect("snapshot writes");
   record_snapshot_ref(&harness, &tree.worker1, "corrupt-snapshot", &path).await;
 
-  let error =
-    read_run_context(&harness.store, &tree.worker1, "corrupt-snapshot").expect_err("a corrupt snapshot fails");
+  let error = read_run_context(&harness.store, &tree.worker1, "corrupt-snapshot")
+    .expect_err("a corrupt snapshot fails");
   assert_eq!(error.status, 500);
   assert_eq!(
     error.detail,
-    format!("stored prompt snapshot unreadable at {}: expected ident at line 1 column 2", path.display())
+    format!(
+      "stored prompt snapshot unreadable at {}: expected ident at line 1 column 2",
+      path.display()
+    )
   );
 }
 
@@ -961,7 +1122,8 @@ async fn corrupt_new_snapshot_is_an_error() {
 async fn unknown_run_is_a_404_with_the_task_text() {
   let harness = Harness::new();
   let tree = harness.tree().await;
-  let error = read_run_context(&harness.store, &tree.worker1, "no-such-run").expect_err("the run is missing");
+  let error =
+    read_run_context(&harness.store, &tree.worker1, "no-such-run").expect_err("the run is missing");
   assert_eq!(error.status, 404);
   assert_eq!(error.detail, format!("run no-such-run not found in task {}", tree.worker1));
 }
@@ -997,7 +1159,9 @@ fn cold_read_task() -> TaskSpec {
 async fn the_goal_block_closes_each_role_prompt_with_the_goals_it_names() {
   let mut harness = Harness::new();
   let tree = harness.tree().await;
-  let cold = harness.node("cold", Some(&tree.low), TaskProfile::Worker, Some(cold_read_task()), "Cold").await;
+  let cold = harness
+    .node("cold", Some(&tree.low), TaskProfile::Worker, Some(cold_read_task()), "Cold")
+    .await;
   harness.set_goal(&tree.root, "Root goal").await;
   harness.set_goal(&tree.mid, "Mid goal").await;
 
@@ -1022,7 +1186,12 @@ async fn the_goal_block_closes_each_role_prompt_with_the_goals_it_names() {
   );
   let cold_snapshot = harness.snapshot_for(&cold.id, "work").await;
   assert!(goal_block_text(&cold_snapshot).is_none(), "a cold reader carries no goal block");
-  assert!(cold_snapshot.blocks.iter().all(|block| block.sources.iter().all(|source| source.scope != "goal")));
+  assert!(
+    cold_snapshot
+      .blocks
+      .iter()
+      .all(|block| block.sources.iter().all(|source| source.scope != "goal"))
+  );
 
   let root_before = harness.snapshot_for(&tree.root, "manager_turn").await.prompt_hash();
   let mid_before = harness.snapshot_for(&tree.mid, "manager_turn").await.prompt_hash();
@@ -1030,13 +1199,33 @@ async fn the_goal_block_closes_each_role_prompt_with_the_goals_it_names() {
   let worker_before = harness.snapshot_for(&tree.worker1, "work").await.prompt_hash();
 
   harness.set_goal(&tree.mid, "Mid goal, revised").await;
-  assert_ne!(harness.snapshot_for(&tree.mid, "manager_turn").await.prompt_hash(), mid_before, "own Goal");
-  assert_ne!(harness.snapshot_for(&tree.low, "manager_turn").await.prompt_hash(), low_before, "parent Goal");
-  assert_eq!(harness.snapshot_for(&tree.root, "manager_turn").await.prompt_hash(), root_before, "unrelated Goal");
-  assert_eq!(harness.snapshot_for(&tree.worker1, "work").await.prompt_hash(), worker_before, "unrelated Goal");
+  assert_ne!(
+    harness.snapshot_for(&tree.mid, "manager_turn").await.prompt_hash(),
+    mid_before,
+    "own Goal"
+  );
+  assert_ne!(
+    harness.snapshot_for(&tree.low, "manager_turn").await.prompt_hash(),
+    low_before,
+    "parent Goal"
+  );
+  assert_eq!(
+    harness.snapshot_for(&tree.root, "manager_turn").await.prompt_hash(),
+    root_before,
+    "unrelated Goal"
+  );
+  assert_eq!(
+    harness.snapshot_for(&tree.worker1, "work").await.prompt_hash(),
+    worker_before,
+    "unrelated Goal"
+  );
 
   harness.set_goal(&tree.low, "Low goal").await;
-  assert_ne!(harness.snapshot_for(&tree.worker1, "work").await.prompt_hash(), worker_before, "worker's parent Goal");
+  assert_ne!(
+    harness.snapshot_for(&tree.worker1, "work").await.prompt_hash(),
+    worker_before,
+    "worker's parent Goal"
+  );
 }
 
 /// A parent whose stored status does not parse degrades its Goal to none instead of failing the child's capture: the
@@ -1047,16 +1236,22 @@ async fn an_unreadable_parent_status_degrades_the_goal_and_logs_it() {
   let tree = harness.tree().await;
   harness.set_goal(&tree.low, "Low goal").await;
   // The corrupt status a direct metadata write leaves: the file parses, the stored status does not.
-  let mut meta = harness.store.load_meta(&tree.mid).await.expect("metadata reads").expect("the node exists");
+  let mut meta =
+    harness.store.load_meta(&tree.mid).await.expect("metadata reads").expect("the node exists");
   meta.set_extra("web_status", json!({"waiting": ["waiting on pipeline"]}));
-  fs::write(harness.store.metadata_path(&tree.mid), meta.to_json_string(&harness.registry.metadata_slots(), true))
-    .expect("metadata writes");
+  fs::write(
+    harness.store.metadata_path(&tree.mid),
+    meta.to_json_string(&harness.registry.metadata_slots(), true),
+  )
+  .expect("metadata writes");
   harness.reopen_store();
 
   let logs = charliebot_core::test_support::LogCapture::default();
   let _guard = logs.install();
-  let meta = harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
-  let goals = capture_session_goals(&harness.store, &harness.registry, &meta).await.expect("goals capture");
+  let meta =
+    harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
+  let goals =
+    capture_session_goals(&harness.store, &harness.registry, &meta).await.expect("goals capture");
 
   assert_eq!(goals.parent, None, "the corrupt parent's Goal degrades to none");
   assert_eq!(goals.own.as_deref(), Some("Low goal"), "the child's own Goal still reads");
@@ -1068,13 +1263,20 @@ async fn an_unreadable_parent_status_degrades_the_goal_and_logs_it() {
 async fn an_unreadable_own_status_fails_the_goal_capture() {
   let mut harness = Harness::new();
   let tree = harness.tree().await;
-  let mut meta = harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
+  let mut meta =
+    harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
   meta.set_extra("web_status", json!({"waiting": ["waiting on pipeline"]}));
-  fs::write(harness.store.metadata_path(&tree.low), meta.to_json_string(&harness.registry.metadata_slots(), true))
-    .expect("metadata writes");
+  fs::write(
+    harness.store.metadata_path(&tree.low),
+    meta.to_json_string(&harness.registry.metadata_slots(), true),
+  )
+  .expect("metadata writes");
   harness.reopen_store();
 
-  let meta = harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
-  let error = capture_session_goals(&harness.store, &harness.registry, &meta).await.expect_err("own status fails");
+  let meta =
+    harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");
+  let error = capture_session_goals(&harness.store, &harness.registry, &meta)
+    .await
+    .expect_err("own status fails");
   assert!(format!("{error:#}").contains(&tree.low), "the failure names the session: {error:#}");
 }

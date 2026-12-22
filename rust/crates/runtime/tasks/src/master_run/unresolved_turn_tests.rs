@@ -32,15 +32,32 @@ async fn an_unresolved_pool_turn_logs_each_member_with_the_reason_the_selector_r
   let pool = Arc::clone(&tasks.pool);
   let reset = UtcDateTime::parse("2999-01-02T03:04:05Z").unwrap();
   pool
-    .record_member_failure(&cfg, "alpha-opus", CooldownReason::QuotaError.event_reason(), "API Error: 402", Some(reset))
+    .record_member_failure(
+      &cfg,
+      "alpha-opus",
+      CooldownReason::QuotaError.event_reason(),
+      "API Error: 402",
+      Some(reset),
+    )
     .unwrap();
   pool
-    .record_member_failure(&cfg, "beta-haiku", CooldownReason::Timeout.event_reason(), "request timed out", Some(reset))
+    .record_member_failure(
+      &cfg,
+      "beta-haiku",
+      CooldownReason::Timeout.event_reason(),
+      "request timed out",
+      Some(reset),
+    )
     .unwrap();
   // The session names the pool but records no member, so the resolver has none to run the turn on.
-  let meta =
-    test_fixtures::manager_session(features, "unresolved-pool-turn", "human-communication", None, "unresolved-cc")
-      .await;
+  let meta = test_fixtures::manager_session(
+    features,
+    "unresolved-pool-turn",
+    "human-communication",
+    None,
+    "unresolved-cc",
+  )
+  .await;
   let queue = Arc::clone(&tasks.queue);
   let tracking: Arc<dyn RunTracking> = queue.clone();
   let mut item = test_fixtures::work_item(&queue, features, meta.clone());
@@ -51,11 +68,20 @@ async fn an_unresolved_pool_turn_logs_each_member_with_the_reason_the_selector_r
   assert_eq!(outcome.exit_code, 1, "the turn is refused and no member runs it");
 
   let text = logs.text();
-  let line =
-    text.lines().find(|line| line.contains("master_cc_backend_unresolved")).unwrap_or_else(|| panic!("{text}"));
+  let line = text
+    .lines()
+    .find(|line| line.contains("master_cc_backend_unresolved"))
+    .unwrap_or_else(|| panic!("{text}"));
   assert!(line.contains(&format!("session={}", meta.id)), "{line}");
   assert!(line.contains("requested=human-communication"), "{line}");
-  assert!(line.contains(&format!("alpha-opus [{}, recovers at", CooldownReason::QuotaError.event_reason())), "{line}");
+  assert!(
+    line
+      .contains(&format!("alpha-opus [{}, recovers at", CooldownReason::QuotaError.event_reason())),
+    "{line}"
+  );
   assert!(line.contains("API Error: 402"), "{line}");
-  assert!(line.contains(&format!("beta-haiku [{}, recovers at", CooldownReason::Timeout.event_reason())), "{line}");
+  assert!(
+    line.contains(&format!("beta-haiku [{}, recovers at", CooldownReason::Timeout.event_reason())),
+    "{line}"
+  );
 }

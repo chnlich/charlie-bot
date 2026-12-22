@@ -17,7 +17,8 @@ const WORKER_RUN_START_RESERVE_GIB: f64 = 0.5;
 /// Whether an error or one of its sources reports ENOSPC or EDQUOT. The store flattens filesystem errors into its
 /// message text (`StoreError::Failure`), so a message that carries the errno's `(os error N)` suffix counts too.
 pub fn is_out_of_space_error(error: &(dyn Error + 'static)) -> bool {
-  let out_of_space_suffixes = [format!("(os error {})", libc::ENOSPC), format!("(os error {})", libc::EDQUOT)];
+  let out_of_space_suffixes =
+    [format!("(os error {})", libc::ENOSPC), format!("(os error {})", libc::EDQUOT)];
   let mut current = Some(error);
   let mut seen = HashSet::new();
   while let Some(error) = current {
@@ -75,7 +76,11 @@ pub type FreeDiskProbe = Arc<dyn Fn(&Path) -> anyhow::Result<f64> + Send + Sync>
 /// The floor a worker launch keeps: the configured floor, or for a repository-less script run the smaller of that floor
 /// and `REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB`, so a configured floor below the constant is never made stricter.
 pub(super) fn floor_gib(configured_gib: i64, repo_less_script: bool) -> i64 {
-  if repo_less_script { configured_gib.min(REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB) } else { configured_gib }
+  if repo_less_script {
+    configured_gib.min(REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB)
+  } else {
+    configured_gib
+  }
 }
 
 /// Each headroom path's free GiB, read once through `free_disk`: the data path, then the worktree path. Empty when the
@@ -106,7 +111,11 @@ pub(super) fn disk_headroom_shortfall(
   repo_less_script: bool,
 ) -> StoreResult<Option<DiskShortfall>> {
   let readings = headroom_readings(cfg, free_disk)?;
-  Ok(headroom_shortfall(&readings, floor_gib(cfg.server.min_free_disk_gib, repo_less_script), unseen_starts))
+  Ok(headroom_shortfall(
+    &readings,
+    floor_gib(cfg.server.min_free_disk_gib, repo_less_script),
+    unseen_starts,
+  ))
 }
 
 /// The headroom verdict over each path's free GiB: the first path whose free space, less one measured reserve for each
@@ -118,17 +127,17 @@ pub(super) fn headroom_shortfall(
 ) -> Option<DiskShortfall> {
   let floor = min_free_gib as f64;
   let reserved = (unseen_starts + 1) as f64 * WORKER_RUN_START_RESERVE_GIB;
-  readings.iter().find(|(_, free_gib)| free_gib - reserved < floor).map(|(path, free_gib)| DiskShortfall {
-    path: path.to_path_buf(),
-    free_gib: *free_gib,
-    needed_gib: floor + reserved,
+  readings.iter().find(|(_, free_gib)| free_gib - reserved < floor).map(|(path, free_gib)| {
+    DiskShortfall { path: path.to_path_buf(), free_gib: *free_gib, needed_gib: floor + reserved }
   })
 }
 
 pub(super) fn nearest_existing_ancestor(path: &Path) -> anyhow::Result<&Path> {
   let mut probe = path;
   while !probe.exists() {
-    let parent = probe.parent().ok_or_else(|| anyhow!("no existing ancestor to probe for {}", path.display()))?;
+    let parent = probe
+      .parent()
+      .ok_or_else(|| anyhow!("no existing ancestor to probe for {}", path.display()))?;
     if parent == probe {
       anyhow::bail!("no existing ancestor to probe for {}", path.display());
     }
@@ -137,7 +146,10 @@ pub(super) fn nearest_existing_ancestor(path: &Path) -> anyhow::Result<&Path> {
   Ok(probe)
 }
 
-pub(super) fn free_disk_gib_from_statvfs(available_blocks: libc::fsblkcnt_t, fragment_size: libc::c_ulong) -> f64 {
+pub(super) fn free_disk_gib_from_statvfs(
+  available_blocks: libc::fsblkcnt_t,
+  fragment_size: libc::c_ulong,
+) -> f64 {
   (available_blocks as f64 * fragment_size as f64) / (1024.0_f64.powi(3))
 }
 
@@ -175,20 +187,28 @@ mod tests {
   fn each_candidate_and_earlier_start_keeps_its_reserve_above_the_floor() {
     let readings = [(Path::new("/data"), 16.0)];
     assert_eq!(headroom_shortfall(&readings, 10, 11), None, "12 starts reserve exactly 6 GiB");
-    let shortfall = headroom_shortfall(&readings, 10, 12).expect("13 starts reserve more than the 6 GiB headroom");
+    let shortfall = headroom_shortfall(&readings, 10, 12)
+      .expect("13 starts reserve more than the 6 GiB headroom");
     assert_eq!(shortfall, DiskShortfall { path: "/data".into(), free_gib: 16.0, needed_gib: 16.5 });
   }
 
   #[test]
   fn a_repo_less_script_run_starts_at_two_gib_plus_its_reserve() {
     let floor = REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB;
-    assert_eq!(headroom_shortfall(&[(Path::new("/data"), 5.0)], floor, 0), None, "5 GiB holds a 2 GiB floor");
+    assert_eq!(
+      headroom_shortfall(&[(Path::new("/data"), 5.0)], floor, 0),
+      None,
+      "5 GiB holds a 2 GiB floor"
+    );
     assert_eq!(
       headroom_shortfall(&[(Path::new("/data"), 2.5)], floor, 0),
       None,
       "2.5 GiB keeps 2 GiB after its reserve"
     );
-    assert!(headroom_shortfall(&[(Path::new("/data"), 2.4)], floor, 0).is_some(), "2.4 GiB leaves less than 2 GiB");
+    assert!(
+      headroom_shortfall(&[(Path::new("/data"), 2.4)], floor, 0).is_some(),
+      "2.4 GiB leaves less than 2 GiB"
+    );
     assert!(headroom_shortfall(&[(Path::new("/data"), 1.0)], floor, 0).is_some(), "1 GiB is held");
   }
 
@@ -216,8 +236,16 @@ mod tests {
 
   #[test]
   fn a_repo_less_script_run_floor_is_the_smaller_of_two_gib_and_the_configured_floor() {
-    assert_eq!(floor_gib(10, true), REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB, "the default floor gives the lane its 2 GiB");
-    assert_eq!(floor_gib(1, true), 1, "a lower configured floor is never made stricter for the lane");
+    assert_eq!(
+      floor_gib(10, true),
+      REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB,
+      "the default floor gives the lane its 2 GiB"
+    );
+    assert_eq!(
+      floor_gib(1, true),
+      1,
+      "a lower configured floor is never made stricter for the lane"
+    );
     assert_eq!(floor_gib(10, false), 10, "every other worker run keeps the configured floor");
   }
 }

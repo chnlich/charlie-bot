@@ -8,7 +8,7 @@ pub(crate) const DASHES: [char; 2] = ['-', '–'];
 
 /// Whether a Latin word looks like an identifier: it holds a digit or a dash, or a capital letter after its first one.
 pub(crate) fn identifier_shaped(word: &str) -> bool {
-  word
-    .char_indices()
-    .any(|(index, c)| c.is_ascii_digit() || DASHES.contains(&c) || (index > 0 && c.is_ascii_uppercase()))
+  word.char_indices().any(|(index, c)| {
+    c.is_ascii_digit() || DASHES.contains(&c) || (index > 0 && c.is_ascii_uppercase())
+  })
 }

@@ -195,16 +195,22 @@ fn field_values(mode: ArchiveMode, inbound_at: Option<UtcDateTime>) -> Map<Strin
 /// The creation slot values of one archive policy, checked as one group.
 ///
 /// A TTL policy must begin with its first inbound time; the caller that observes the binding supplies it.
-pub fn create_slot_values(mode: &str, inbound_at: Option<UtcDateTime>) -> StoreResult<Map<String, Value>> {
+pub fn create_slot_values(
+  mode: &str,
+  inbound_at: Option<UtcDateTime>,
+) -> StoreResult<Map<String, Value>> {
   let mode = parse_mode(mode)?;
   if mode == ArchiveMode::Ttl && inbound_at.is_none() {
-    return Err(StoreError::invalid(format!("{INBOUND_FIELD} must be present when {MODE_FIELD} is ttl")));
+    return Err(StoreError::invalid(format!(
+      "{INBOUND_FIELD} must be present when {MODE_FIELD} is ttl"
+    )));
   }
   Ok(field_values(mode, inbound_at))
 }
 
 fn parse_mode(mode: &str) -> StoreResult<ArchiveMode> {
-  ArchiveMode::parse(mode).ok_or_else(|| StoreError::invalid(format!("{MODE_FIELD} must be \"self\" or \"ttl\"")))
+  ArchiveMode::parse(mode)
+    .ok_or_else(|| StoreError::invalid(format!("{MODE_FIELD} must be \"self\" or \"ttl\"")))
 }
 
 fn invalid_corrupt_value(session_id: &str, field: &str, value: &Value) -> StoreError {
@@ -235,7 +241,9 @@ pub fn inbound_at_of(meta: &SessionMetadata) -> StoreResult<Option<UtcDateTime>>
   let Some(text) = value.as_str() else {
     return Err(invalid_corrupt_value(&meta.id, INBOUND_FIELD, value));
   };
-  UtcDateTime::parse(text).map(Some).map_err(|_| invalid_corrupt_value(&meta.id, INBOUND_FIELD, value))
+  UtcDateTime::parse(text)
+    .map(Some)
+    .map_err(|_| invalid_corrupt_value(&meta.id, INBOUND_FIELD, value))
 }
 
 async fn completed_values(
@@ -248,7 +256,8 @@ async fn completed_values(
     .load_meta(session_id)
     .await?
     .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
-  let inbound_at = inbound_at.or(inbound_at_of(&meta)?).or((mode == ArchiveMode::Ttl).then(UtcDateTime::now));
+  let inbound_at =
+    inbound_at.or(inbound_at_of(&meta)?).or((mode == ArchiveMode::Ttl).then(UtcDateTime::now));
   let mut values = field_values(mode, inbound_at);
   if let Some(error) = validate_slot_values(&mut values) {
     return Err(StoreError::new(format!("archive policy fields failed validation: {error}")));
@@ -302,7 +311,10 @@ fn run_end(run: &RunRecord) -> Option<UtcDateTime> {
 
 /// The latest subtree activity the TTL clock reads: the latest run end and the latest recorded inbound thread time
 /// over every subtree session, whichever is later.
-pub async fn latest_activity(store: &Store, subtree: &[String]) -> StoreResult<Option<UtcDateTime>> {
+pub async fn latest_activity(
+  store: &Store,
+  subtree: &[String],
+) -> StoreResult<Option<UtcDateTime>> {
   let mut latest = None;
   for session_id in subtree {
     let meta = store.load_task_meta(session_id).await?;
@@ -321,7 +333,9 @@ pub async fn latest_activity(store: &Store, subtree: &[String]) -> StoreResult<O
 /// The TTL deadline of one activity time, or a failure when the configured minutes cannot form a time duration.
 pub fn deadline_after(activity: UtcDateTime, ttl_minutes: u64) -> StoreResult<UtcDateTime> {
   let minutes = i64::try_from(ttl_minutes).map_err(|_| {
-    StoreError::new(format!("session_archive.ttl_minutes {ttl_minutes} exceeds the time duration range"))
+    StoreError::new(format!(
+      "session_archive.ttl_minutes {ttl_minutes} exceeds the time duration range"
+    ))
   })?;
   Ok(UtcDateTime::from(activity.into_inner() + time::Duration::minutes(minutes)))
 }

@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use charliebot_tasks::git::{
   BaseBranchResolutionError, BaseResolution, git_create_worktree, git_current_branch,
-  git_remote_default_branch_and_tip, git_verify_commit_landed, git_worktree_dir_name, git_worktree_remove,
-  resolve_base_branch,
+  git_remote_default_branch_and_tip, git_verify_commit_landed, git_worktree_dir_name,
+  git_worktree_remove, resolve_base_branch,
 };
 use charliebot_tasks::land_queue::merge::claim_of_entry;
 use charliebot_tasks::land_queue::{Change, EntryName, Pushed, Site};
@@ -107,7 +107,13 @@ impl RepoFixture {
     git(&seed, &["push", "-u", "origin", "feature"]);
     git(
       dir.path(),
-      &["clone", "--branch", "feature", &origin.display().to_string(), &main_checkout.display().to_string()],
+      &[
+        "clone",
+        "--branch",
+        "feature",
+        &origin.display().to_string(),
+        &main_checkout.display().to_string(),
+      ],
     );
     git(&main_checkout, &["config", "user.email", "test@example.com"]);
     git(&main_checkout, &["config", "user.name", "Test"]);
@@ -179,8 +185,11 @@ impl FakeGit {
     let calls = dir.path().join("fake_git_calls");
     let code = if options.code == 0 { 128 } else { options.code };
     let merge_base_code = options.merge_base_code.map(|code| code.to_string()).unwrap_or_default();
-    let overlap =
-      options.overlap_dir.as_ref().map(|path| format!("'{}'", path.display())).unwrap_or_else(|| String::from("''"));
+    let overlap = options
+      .overlap_dir
+      .as_ref()
+      .map(|path| format!("'{}'", path.display()))
+      .unwrap_or_else(|| String::from("''"));
     let script = format!(
       r#"#!/bin/sh
 # charliebot-tasks test double for git: intercepts one verb, delegates the rest.
@@ -252,12 +261,19 @@ exec "$real" "$@"
     file.write_all(script.as_bytes()).expect("fake git script is written");
     drop(file);
     // The script carries no execute bit; the override starts it through /bin/sh.
-    charliebot_core::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
+    charliebot_core::git::set_git_program_override(
+      "/bin/sh",
+      &[&script_path.display().to_string()],
+    );
     Self { _dir: dir, calls }
   }
 
   fn call_count(&self) -> usize {
-    fs::read_to_string(&self.calls).expect("call count file is written").trim().parse().expect("call count is a number")
+    fs::read_to_string(&self.calls)
+      .expect("call count file is written")
+      .trim()
+      .parse()
+      .expect("call count is a number")
   }
 }
 
@@ -306,8 +322,13 @@ async fn queue_read_retries_when_a_heartbeat_moves_between_listing_and_fetch() {
     .env("GIT_COMMITTER_DATE", format!("@{old_stamp} +0000"))
     .output()
     .expect("git commit-tree runs");
-  assert!(output.status.success(), "git commit-tree failed: {}", String::from_utf8_lossy(&output.stderr));
-  let first = String::from_utf8(output.stdout).expect("the heartbeat sha is UTF-8").trim().to_string();
+  assert!(
+    output.status.success(),
+    "git commit-tree failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let first =
+    String::from_utf8(output.stdout).expect("the heartbeat sha is UTF-8").trim().to_string();
   assert_eq!(
     writer
       .push(&[Change::Create { refname: name.refname(), new: first.clone() }], &[])
@@ -315,7 +336,8 @@ async fn queue_read_retries_when_a_heartbeat_moves_between_listing_and_fetch() {
       .expect("the first heartbeat pushes"),
     Pushed::Done
   );
-  let mut claim = claim_of_entry(&writer, &name.owner, name.pr).await.expect("the writer reads its entry");
+  let mut claim =
+    claim_of_entry(&writer, &name.owner, name.pr).await.expect("the writer reads its entry");
   assert_eq!(claim.beat(&parent).await.expect("the heartbeat moves"), Pushed::Done);
   let second = writer.read().await.expect("the second heartbeat reads").entries[0].1.sha.clone();
   assert_ne!(first, second, "the heartbeat moved to a new commit");
@@ -375,9 +397,10 @@ async fn local_equals_origin_uses_origin_tip() {
   let expected = git_out(&repo.main_checkout, &["rev-parse", "feature"]);
 
   let wt_path = repo.tmp().join("wt-equal");
-  let resolution = git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-equal", &wt_path, None)
-    .await
-    .expect("worktree is created");
+  let resolution =
+    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-equal", &wt_path, None)
+      .await
+      .expect("worktree is created");
 
   assert_eq!(worktree_head(&wt_path), expected);
   assert_eq!(
@@ -398,8 +421,11 @@ async fn a_base_only_the_local_repository_holds_resolves_unpublished() {
   let repo = RepoFixture::create();
   git(&repo.main_checkout, &["branch", "local-only"]);
 
-  let published = resolve_base_branch(&repo.main_checkout, "feature", None).await.expect("feature resolves");
-  let local = resolve_base_branch(&repo.main_checkout, "local-only", None).await.expect("local-only resolves");
+  let published =
+    resolve_base_branch(&repo.main_checkout, "feature", None).await.expect("feature resolves");
+  let local = resolve_base_branch(&repo.main_checkout, "local-only", None)
+    .await
+    .expect("local-only resolves");
 
   assert!(published.published, "origin holds feature: {published:?}");
   assert!(!local.published, "origin lacks local-only, so its landing cannot fetch it: {local:?}");
@@ -418,13 +444,18 @@ async fn local_behind_origin_starts_from_origin_tip() {
   assert_ne!(local_tip, origin_tip, "the local branch is behind");
 
   let wt_path = repo.tmp().join("wt-behind");
-  let resolution = git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-behind", &wt_path, None)
-    .await
-    .expect("worktree is created");
+  let resolution =
+    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-behind", &wt_path, None)
+      .await
+      .expect("worktree is created");
 
   assert_eq!(worktree_head(&wt_path), origin_tip);
   assert_eq!(git_out(&repo.main_checkout, &["rev-parse", &resolution.start_point]), origin_tip);
-  assert_eq!(git_out(&repo.main_checkout, &["rev-parse", "feature"]), local_tip, "the local ref never moved");
+  assert_eq!(
+    git_out(&repo.main_checkout, &["rev-parse", "feature"]),
+    local_tip,
+    "the local ref never moved"
+  );
   assert_eq!(resolution.canonical, "feature");
   assert_eq!(resolution.start_point, "origin/feature");
   assert_eq!(
@@ -467,7 +498,10 @@ async fn merge_base_unexpected_exit_code_raises() {
   .await
   .expect_err("a broken merge-base probe is a hard error");
   let message = error.to_string();
-  assert!(error.downcast_ref::<BaseBranchResolutionError>().is_some(), "resolution error type, got: {message}");
+  assert!(
+    error.downcast_ref::<BaseBranchResolutionError>().is_some(),
+    "resolution error type, got: {message}"
+  );
   assert!(message.contains("merge-base --is-ancestor"), "{message}");
   assert!(message.contains("exit code 2"), "{message}");
   assert!(message.contains("fatal: bad object"), "{message}");
@@ -495,9 +529,10 @@ async fn worktree_add_retries_a_transient_config_lock() {
   });
 
   let wt_path = repo.tmp().join("wt-retry");
-  let resolution = git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-retry", &wt_path, None)
-    .await
-    .expect("the retried add succeeds");
+  let resolution =
+    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-retry", &wt_path, None)
+      .await
+      .expect("the retried add succeeds");
 
   assert_eq!(fake.call_count(), 2);
   assert_eq!(worktree_head(&wt_path), expected);
@@ -529,16 +564,37 @@ async fn concurrent_worktree_adds_in_one_repo_never_overlap() {
 
   let paths: Vec<PathBuf> = (0..3).map(|i| repo.tmp().join(format!("wt-parallel-{i}"))).collect();
   let (a, b, c) = tokio::join!(
-    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-parallel-0", &paths[0], None),
-    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-parallel-1", &paths[1], None),
-    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-parallel-2", &paths[2], None),
+    git_create_worktree(
+      &repo.main_checkout,
+      "feature",
+      "charliebot/task-parallel-0",
+      &paths[0],
+      None
+    ),
+    git_create_worktree(
+      &repo.main_checkout,
+      "feature",
+      "charliebot/task-parallel-1",
+      &paths[1],
+      None
+    ),
+    git_create_worktree(
+      &repo.main_checkout,
+      "feature",
+      "charliebot/task-parallel-2",
+      &paths[2],
+      None
+    ),
   );
   a.expect("first add succeeds");
   b.expect("second add succeeds");
   c.expect("third add succeeds");
 
-  let most: usize =
-    fs::read_to_string(overlap_dir.join("most")).expect("overlap file is written").trim().parse().expect("a number");
+  let most: usize = fs::read_to_string(overlap_dir.join("most"))
+    .expect("overlap file is written")
+    .trim()
+    .parse()
+    .expect("a number");
   assert_eq!(most, 1, "the adds of one repository run one at a time");
   for path in &paths {
     assert!(path.is_dir());
@@ -565,16 +621,24 @@ async fn worktree_add_persistent_lock_error_raises_after_three_retries() {
     stdout: String::new(),
   });
 
-  let error =
-    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-locked", &repo.tmp().join("wt-locked"), None)
-      .await
-      .expect_err("a lock that never clears fails loudly");
+  let error = git_create_worktree(
+    &repo.main_checkout,
+    "feature",
+    "charliebot/task-locked",
+    &repo.tmp().join("wt-locked"),
+    None,
+  )
+  .await
+  .expect_err("a lock that never clears fails loudly");
 
   assert_eq!(fake.call_count(), 4, "the first invocation plus 3 retries");
   assert_eq!(charliebot_tasks::git::test_worktree_retry_backoff(1), Duration::from_millis(100));
   assert_eq!(charliebot_tasks::git::test_worktree_retry_backoff(2), Duration::from_millis(200));
   assert_eq!(charliebot_tasks::git::test_worktree_retry_backoff(3), Duration::from_millis(400));
-  assert!(error.to_string().contains("could not lock config file .git/config: File exists"), "{error}");
+  assert!(
+    error.to_string().contains("could not lock config file .git/config: File exists"),
+    "{error}"
+  );
 }
 
 #[tokio::test]
@@ -627,9 +691,10 @@ async fn baseless_launch_starts_at_remote_default_tip() {
   git(&repo.clone, &["checkout", "-b", "local-only"]);
 
   let wt_path = repo.tmp().join("wt-baseless");
-  let resolution = git_create_worktree(&repo.clone, "origin/main", "charliebot/task-baseless", &wt_path, None)
-    .await
-    .expect("worktree is created");
+  let resolution =
+    git_create_worktree(&repo.clone, "origin/main", "charliebot/task-baseless", &wt_path, None)
+      .await
+      .expect("worktree is created");
 
   assert_eq!(git_out(&repo.clone, &["rev-parse", &resolution.start_point]), origin_tip);
   assert!(wt_path.is_dir());
@@ -640,7 +705,9 @@ async fn baseless_launch_starts_at_remote_default_tip() {
   let old_base = git_current_branch(&repo.clone).await.expect("current branch resolves");
   assert_eq!(old_base, "local-only");
   let old_wt = repo.tmp().join("wt-old-fallback");
-  match git_create_worktree(&repo.clone, &old_base, "charliebot/task-old-fallback", &old_wt, None).await {
+  match git_create_worktree(&repo.clone, &old_base, "charliebot/task-old-fallback", &old_wt, None)
+    .await
+  {
     Err(error) => assert!(error.downcast_ref::<BaseBranchResolutionError>().is_some(), "{error}"),
     Ok(_) => assert_ne!(worktree_head(&old_wt), origin_tip),
   }
@@ -669,7 +736,8 @@ async fn remote_op_hung_first_attempt_succeeds_on_retry() {
   let logs = LogCapture::default();
   let _subscriber = logs.install();
 
-  let (branch, tip) = git_remote_default_branch_and_tip(dir.path()).await.expect("default branch resolves");
+  let (branch, tip) =
+    git_remote_default_branch_and_tip(dir.path()).await.expect("default branch resolves");
 
   assert_eq!(branch, "main");
   assert_eq!(tip.as_deref(), Some(sha.as_str()));
@@ -700,12 +768,16 @@ async fn remote_op_failing_every_attempt_returns_timeout_error() {
   let logs = LogCapture::default();
   let _subscriber = logs.install();
 
-  let (verified, reason) = git_verify_commit_landed(dir.path(), "origin/main", &"a".repeat(40)).await;
+  let (verified, reason) =
+    git_verify_commit_landed(dir.path(), "origin/main", &"a".repeat(40)).await;
 
   assert!(!verified);
   assert_eq!(
     reason,
-    format!("could not fetch origin/main in {}: git fetch timed out after 0.3s", dir.path().display())
+    format!(
+      "could not fetch origin/main in {}: git fetch timed out after 0.3s",
+      dir.path().display()
+    )
   );
   assert_eq!(fake.call_count(), 3, "every attempt runs under the per-attempt limit");
   let text = logs.text();
@@ -736,12 +808,16 @@ async fn remote_op_failing_every_attempt_returns_last_stderr() {
   let logs = LogCapture::default();
   let _subscriber = logs.install();
 
-  let (verified, reason) = git_verify_commit_landed(dir.path(), "origin/main", &"a".repeat(40)).await;
+  let (verified, reason) =
+    git_verify_commit_landed(dir.path(), "origin/main", &"a".repeat(40)).await;
 
   assert!(!verified);
   assert_eq!(
     reason,
-    format!("could not fetch origin/main in {}: fatal: unable to access remote (attempt 3)", dir.path().display())
+    format!(
+      "could not fetch origin/main in {}: fatal: unable to access remote (attempt 3)",
+      dir.path().display()
+    )
   );
   assert_eq!(fake.call_count(), 3);
   let text = logs.text();
@@ -756,7 +832,8 @@ async fn remote_op_failing_every_attempt_returns_last_stderr() {
 async fn worktree_add_keeps_the_write_limit() {
   let _guard = GIT_TEST_LOCK.lock().await;
   // The add hangs; this test sets 300 ms itself because the test-build write limit is 10 s.
-  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(Duration::from_millis(300));
+  let _write_timeout =
+    charliebot_tasks::git::override_git_write_timeout(Duration::from_millis(300));
   let repo = RepoFixture::create();
   let _fake = FakeGit::new(&FakeGitOptions {
     verb: "worktree add",
@@ -771,12 +848,20 @@ async fn worktree_add_keeps_the_write_limit() {
     stdout: String::new(),
   });
 
-  let error =
-    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-limits", &repo.tmp().join("wt-limits"), None)
-      .await
-      .expect_err("a hung worktree add is killed at its own limit");
+  let error = git_create_worktree(
+    &repo.main_checkout,
+    "feature",
+    "charliebot/task-limits",
+    &repo.tmp().join("wt-limits"),
+    None,
+  )
+  .await
+  .expect_err("a hung worktree add is killed at its own limit");
 
-  assert!(error.to_string().contains("git worktree add timed out after 0.3s for charliebot/task-limits"), "{error}");
+  assert!(
+    error.to_string().contains("git worktree add timed out after 0.3s for charliebot/task-limits"),
+    "{error}"
+  );
 }
 
 #[tokio::test]
@@ -797,15 +882,22 @@ async fn ls_remote_takes_the_attempt_limit() {
     stdout: String::new(),
   });
 
-  let error =
-    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-limits", &repo.tmp().join("wt-limits"), None)
-      .await
-      .expect_err("a hung ls-remote is killed at the per-attempt limit");
+  let error = git_create_worktree(
+    &repo.main_checkout,
+    "feature",
+    "charliebot/task-limits",
+    &repo.tmp().join("wt-limits"),
+    None,
+  )
+  .await
+  .expect_err("a hung ls-remote is killed at the per-attempt limit");
 
   let message = error.to_string();
   assert!(error.downcast_ref::<BaseBranchResolutionError>().is_some(), "{message}");
   assert!(
-    message.contains("cannot reach origin to resolve base branch 'feature': git ls-remote timed out after 0.3s"),
+    message.contains(
+      "cannot reach origin to resolve base branch 'feature': git ls-remote timed out after 0.3s"
+    ),
     "{message}"
   );
 }
@@ -830,20 +922,32 @@ async fn fetch_takes_the_attempt_limit() {
     stdout: String::new(),
   });
 
-  let error =
-    git_create_worktree(&repo.main_checkout, "feature", "charliebot/task-limits", &repo.tmp().join("wt-limits"), None)
-      .await
-      .expect_err("a hung fetch is killed at the per-attempt limit");
+  let error = git_create_worktree(
+    &repo.main_checkout,
+    "feature",
+    "charliebot/task-limits",
+    &repo.tmp().join("wt-limits"),
+    None,
+  )
+  .await
+  .expect_err("a hung fetch is killed at the per-attempt limit");
 
   let message = error.to_string();
   assert!(error.downcast_ref::<BaseBranchResolutionError>().is_some(), "{message}");
-  assert!(message.contains("git fetch origin feature failed: git fetch timed out after 0.3s"), "{message}");
+  assert!(
+    message.contains("git fetch origin feature failed: git fetch timed out after 0.3s"),
+    "{message}"
+  );
 }
 
 // --- worktree removal ------------------------------------------------------------------------
 
 /// The suite's standard remove call: the fake repo path, the shared thread id, and the worktrees parent.
-async fn remove_worktree(tmp: &Path, wt_path: &Path, expected_residue_name: &str) -> anyhow::Result<bool> {
+async fn remove_worktree(
+  tmp: &Path,
+  wt_path: &Path,
+  expected_residue_name: &str,
+) -> anyhow::Result<bool> {
   git_worktree_remove(
     &tmp.join("repo").display().to_string(),
     wt_path,
@@ -865,7 +969,12 @@ async fn git_worktree_remove_does_not_delete_residue_after_git_failure() {
   let wt_path = tmp.path().join("worktrees").join("charliebot-task-leftover");
   fs::create_dir_all(&wt_path).expect("worktree directory is created");
   // A task worktree is a git checkout: the removal archives its untracked files with `git ls-files`, which needs one.
-  let init = Command::new("git").arg("init").arg("-q").current_dir(&wt_path).status().expect("git is installed");
+  let init = Command::new("git")
+    .arg("init")
+    .arg("-q")
+    .current_dir(&wt_path)
+    .status()
+    .expect("git is installed");
   assert!(init.success(), "git init in the leftover worktree");
   fs::write(wt_path.join("scratch.log"), "leftover\n").expect("scratch file is written");
   let _fake = FakeGit::new(&FakeGitOptions {
@@ -881,7 +990,8 @@ async fn git_worktree_remove_does_not_delete_residue_after_git_failure() {
     stdout: String::new(),
   });
 
-  let removed = remove_worktree(tmp.path(), &wt_path, "charliebot-task-leftover").await.expect("no raise");
+  let removed =
+    remove_worktree(tmp.path(), &wt_path, "charliebot-task-leftover").await.expect("no raise");
 
   assert!(!removed);
   assert!(wt_path.exists());
@@ -896,7 +1006,9 @@ async fn git_worktree_remove_refuses_path_outside_allowed_parent() {
   let wt_path = tmp.path().join("other").join("charliebot-task-elsewhere");
   fs::create_dir_all(&wt_path).expect("worktree directory is created");
 
-  let error = remove_worktree(tmp.path(), &wt_path, "charliebot-task-elsewhere").await.expect_err("the remove refuses");
+  let error = remove_worktree(tmp.path(), &wt_path, "charliebot-task-elsewhere")
+    .await
+    .expect_err("the remove refuses");
 
   assert!(error.to_string().contains("outside allowed parent"), "{error}");
   assert!(wt_path.exists());
@@ -938,7 +1050,9 @@ async fn git_worktree_remove_refuses_symlink_target() {
   let wt_path = worktree_parent.join("charliebot-task-symlink");
   std::os::unix::fs::symlink(&real_target, &wt_path).expect("symlink is created");
 
-  let error = remove_worktree(tmp.path(), &wt_path, "charliebot-task-symlink").await.expect_err("the remove refuses");
+  let error = remove_worktree(tmp.path(), &wt_path, "charliebot-task-symlink")
+    .await
+    .expect_err("the remove refuses");
 
   assert!(error.to_string().contains("symlink"), "{error}");
   assert!(wt_path.is_symlink());

@@ -57,13 +57,18 @@ fn boot_skip_check(
   source: Option<&SkipProofSource>,
 ) -> anyhow::Result<SkipCheck> {
   let marker_instant = marker.pass_started_at.into_inner();
-  let marker_ns =
-    charliebot_core::timefmt::file_time_ns(marker_instant.unix_timestamp(), i64::from(marker_instant.nanosecond()));
+  let marker_ns = charliebot_core::timefmt::file_time_ns(
+    marker_instant.unix_timestamp(),
+    i64::from(marker_instant.nanosecond()),
+  );
   let slack_ns = (MARKER_MTIME_SLACK_SECONDS as i128) * 1_000_000_000;
   // A node without a log or metadata file cannot be skipped: the check treats it as changed.
   let file_after_marker = match source {
     None => true,
-    Some(source) => source.log_changed_since(marker_ns, slack_ns) || source.meta_changed_since(marker_ns, slack_ns),
+    Some(source) => {
+      source.log_changed_since(marker_ns, slack_ns)
+        || source.meta_changed_since(marker_ns, slack_ns)
+    }
   };
 
   // The state decides a keep before any file's age does.
@@ -103,7 +108,8 @@ fn boot_skip_check(
 
   if meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead))
     && let Some(last_work_run) = runs.iter().rfind(|run| run.kind == RunKind::Work)
-    && features.store.node_state(session_id)?.runs.terminal_outcome(&last_work_run.id)? == Some(RunOutcomeKind::Failed)
+    && features.store.node_state(session_id)?.runs.terminal_outcome(&last_work_run.id)?
+      == Some(RunOutcomeKind::Failed)
   {
     return Ok(SkipCheck::Keep("cold_read_failed"));
   }
@@ -128,13 +134,15 @@ impl TaskExecutionAdapter {
 
   /// Replace the end-landing retry interval for every retry this adapter starts from now on.
   pub fn set_landing_retry_interval(&self, interval: Duration) {
-    *self.recovery.landing_retry_interval.lock().expect("landing retry interval is not poisoned") = Some(interval);
+    *self.recovery.landing_retry_interval.lock().expect("landing retry interval is not poisoned") =
+      Some(interval);
   }
 
   /// Replace the bound a held-run pass puts on each held run's dispatch, for every pass this
   /// adapter runs from now on.
   pub fn set_held_dispatch_wait(&self, wait: Duration) {
-    *self.recovery.held_dispatch_wait.lock().expect("held dispatch wait is not poisoned") = Some(wait);
+    *self.recovery.held_dispatch_wait.lock().expect("held dispatch wait is not poisoned") =
+      Some(wait);
   }
 
   /// The nodes that have a live end-landing retry task.
@@ -171,7 +179,15 @@ impl TaskExecutionAdapter {
   /// follow records the end when the relaunched turn ends. The pass never waits for an agent turn.
   pub async fn resume_drained_run(&self, session_id: &str, run_id: &str) -> anyhow::Result<()> {
     let ended = Arc::new(|| false) as ResumeLiveness;
-    self.resume_run_waiting(session_id, run_id, Some(ended), ReattachHold::none(), ResumeWait::UntilFollowStarts).await
+    self
+      .resume_run_waiting(
+        session_id,
+        run_id,
+        Some(ended),
+        ReattachHold::none(),
+        ResumeWait::UntilFollowStarts,
+      )
+      .await
   }
 
   /// The checks, the resume and the release of the registered pair, with the worker run's `wait`.
@@ -187,7 +203,12 @@ impl TaskExecutionAdapter {
     if self.skip_refused_resume(session_id, run_id) {
       return Ok(());
     }
-    self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").insert(key.clone());
+    self
+      .recovery
+      .resume_follows
+      .lock()
+      .expect("resume follow set is not poisoned")
+      .insert(key.clone());
     let result = resume_run_checked(self, session_id, run_id, is_alive, hold, wait).await;
     if let Err(error) = &result {
       self.record_resume_refusal(session_id, run_id, error);
@@ -258,7 +279,12 @@ pub fn recovery_step(adapter: Arc<TaskExecutionAdapter>) -> BoxFuture<'static, a
         )
       }
       Ok(PassEnd::Done(counters)) if !features.services.startup_stop.is_cancelled() => {
-        launch::log_pass_done(&counters, started.elapsed(), Duration::ZERO, features.store.foreign_run_count());
+        launch::log_pass_done(
+          &counters,
+          started.elapsed(),
+          Duration::ZERO,
+          features.store.foreign_run_count(),
+        );
       }
       Ok(PassEnd::Done(_)) => {}
       Err(error) => {
@@ -298,9 +324,10 @@ pub fn let_go_step(adapter: Arc<TaskExecutionAdapter>) -> BoxFuture<'static, any
     let consumers = adapter.queue.shutdown().await;
     match (launches, consumers) {
       (Ok(()), result) | (result, Ok(())) => result,
-      (Err(launch_error), Err(consumer_error)) => {
-        Err(consumer_error.context(format!("cancelling the run launches also failed: {launch_error:#}")))
-      }
+      (Err(launch_error), Err(consumer_error)) => Err(
+        consumer_error
+          .context(format!("cancelling the run launches also failed: {launch_error:#}")),
+      ),
     }
   })
 }
@@ -385,7 +412,9 @@ pub(crate) async fn walk_task_tree(
   let started_at = UtcDateTime::now();
   let marker = read_boot_recovery_marker(&cfg.charliebot_home)?;
   let marker_text = marker.as_ref().map(|marker| marker.pass_started_at.to_isoformat_text());
-  adapter.replace_refused_nodes(marker.as_ref().map_or_else(BTreeSet::new, |marker| marker.refused_sessions.clone()));
+  adapter.replace_refused_nodes(
+    marker.as_ref().map_or_else(BTreeSet::new, |marker| marker.refused_sessions.clone()),
+  );
   // The last pass's skip verdicts, each valid only while its node's log and metadata keep the
   // identities it recorded.
   let skip_proof = BootProof::read(&cfg.charliebot_home);
@@ -466,7 +495,8 @@ pub(crate) async fn walk_task_tree(
   // be stat'ed costs nothing there, and its scan reports the error.
   let proof_features = Arc::clone(features);
   let (candidates, proofs) = blocking_batch(candidates, None, &stop, move |candidate| {
-    let _session_timer = SessionTimer { session_id: candidate.session_id.clone(), started: Instant::now() };
+    let _session_timer =
+      SessionTimer { session_id: candidate.session_id.clone(), started: Instant::now() };
     let log_bytes = std::fs::metadata(proof_features.store.chat_events_path(&candidate.session_id))
       .map_or(0, |metadata| metadata.len());
     (proof_features.store.has_no_task_node(&candidate.meta), log_bytes)
@@ -491,13 +521,14 @@ pub(crate) async fn walk_task_tree(
     .map(|(candidate, no_node)| (candidate.session_id.clone(), matches!(no_node, Ok(false))))
     .collect();
   let scan_features = Arc::clone(features);
-  let (_, scans) = blocking_batch(pass_nodes, Some(log_bytes), &stop, move |(session_id, takes_pass)| {
-    takes_pass.then(|| {
-      scan_features.store.list_run_records_sync(session_id)?;
-      scan_features.store.scan_live_facts(session_id)
+  let (_, scans) =
+    blocking_batch(pass_nodes, Some(log_bytes), &stop, move |(session_id, takes_pass)| {
+      takes_pass.then(|| {
+        scan_features.store.list_run_records_sync(session_id)?;
+        scan_features.store.scan_live_facts(session_id)
+      })
     })
-  })
-  .await?;
+    .await?;
   let Some(scans) = scans else {
     return Ok(PassEnd::Done(counters));
   };
@@ -505,7 +536,8 @@ pub(crate) async fn walk_task_tree(
   // from that node's scan. A read that failed, or a scan that changed under its read, seals
   // nothing. That node's pass then reads its files itself and fails the node on an error that
   // persists.
-  let candidate_ids: HashSet<&str> = candidates.iter().map(|candidate| candidate.session_id.as_str()).collect();
+  let candidate_ids: HashSet<&str> =
+    candidates.iter().map(|candidate| candidate.session_id.as_str()).collect();
   let mut recipients = BTreeSet::new();
   let mut fact_scan_bytes = 0u64;
   let mut fact_scan_checkpoint_bytes = 0u64;
@@ -515,7 +547,8 @@ pub(crate) async fn walk_task_tree(
       Some(scan) => {
         fact_scan_bytes += scan.read_bytes();
         fact_scan_checkpoint_bytes += scan.checkpoint_bytes();
-        let others = scan.report_recipients().filter(|recipient| !candidate_ids.contains(recipient));
+        let others =
+          scan.report_recipients().filter(|recipient| !candidate_ids.contains(recipient));
         recipients.extend(others.map(str::to_string));
         Ok::<bool, StoreError>(features.store.seal_scanned_facts(&candidate.session_id, &scan)?)
       }
@@ -542,12 +575,21 @@ pub(crate) async fn walk_task_tree(
     let completed_before = candidate.completed_before;
     let mut pass_timer = NodePassTimer::start(&features.store, session_id.clone());
     let result = match no_node {
-      Ok(true) => Some(Err(anyhow::Error::new(charliebot_store::task_node_absence::not_a_task_tree_node(&session_id)))),
+      Ok(true) => Some(Err(anyhow::Error::new(
+        charliebot_store::task_node_absence::not_a_task_tree_node(&session_id),
+      ))),
       Ok(false) => {
         // No session channel has a subscriber before the server binds, so the pass builds no
         // aggregator for one.
-        let state =
-          reconcile_node_state(features, adapter, &session_id, &mut counters, None, Some(&stop), &mut pass_timer.steps);
+        let state = reconcile_node_state(
+          features,
+          adapter,
+          &session_id,
+          &mut counters,
+          None,
+          Some(&stop),
+          &mut pass_timer.steps,
+        );
         reconcile_node_until_stopped(
           &stop,
           charliebot_store::hold_tree_index_age(charliebot_store::hold_aggregator_builds(state)),
@@ -561,15 +603,19 @@ pub(crate) async fn walk_task_tree(
     };
     step_totals.add(&pass_timer.steps);
     match result {
-      Ok(Some(dead_runs)) => launches.push(DeferredLaunch { session_id, completed_before, dead_runs }),
+      Ok(Some(dead_runs)) => {
+        launches.push(DeferredLaunch { session_id, completed_before, dead_runs })
+      }
       Ok(None) => {}
       Err(error) => record_pass_failure(adapter, &session_id, error, &mut failed_sessions)?,
     }
   }
   let node_passes_ms = phase_ms();
   let node_pass_file_reads = features.store.history_work().file_reads - file_reads_before_passes;
-  let node_pass_run_record_reads = features.store.run_record_read_count() - run_record_reads_before_passes;
-  let (node_pass_step_ms, node_pass_step_file_reads, node_pass_step_file_read_bytes) = step_totals.texts();
+  let node_pass_run_record_reads =
+    features.store.run_record_read_count() - run_record_reads_before_passes;
+  let (node_pass_step_ms, node_pass_step_file_reads, node_pass_step_file_read_bytes) =
+    step_totals.texts();
   tracing::info!(
     target: "charliebot_tasks",
     sequence_reconcile_ms,
@@ -624,8 +670,8 @@ fn examine_session_dir(
     .with_context(|| format!("session directory name is not UTF-8: {}", session_dir.display()))?
     .to_string();
   let _session_timer = SessionTimer { session_id: session_id.clone(), started: Instant::now() };
-  let source =
-    SkipProofSource::read(session_dir, meta_identity).with_context(|| format!("stating {}", session_dir.display()))?;
+  let source = SkipProofSource::read(session_dir, meta_identity)
+    .with_context(|| format!("stating {}", session_dir.display()))?;
   if let Some(marker) = marker {
     // A node whose failure was an upstream refusal takes no pass, whatever its files say, until a
     // manual retry clears it: repeating the refused call would fail the same way.
@@ -641,7 +687,11 @@ fn examine_session_dir(
       };
       return Ok(WalkEntry::Kept {
         reason: Some("failed_pass"),
-        session: Box::new(FullPassSession { session_id, meta: meta.as_ref().clone(), completed_before: None }),
+        session: Box::new(FullPassSession {
+          session_id,
+          meta: meta.as_ref().clone(),
+          completed_before: None,
+        }),
       });
     }
     // A row whose identities still hold answers the node's verdict without reading a tail, a run
@@ -668,7 +718,11 @@ fn examine_session_dir(
   let completed_before = marker.map(|marker| marker.pass_started_at);
   Ok(WalkEntry::Kept {
     reason,
-    session: Box::new(FullPassSession { session_id, meta: meta.as_ref().clone(), completed_before }),
+    session: Box::new(FullPassSession {
+      session_id,
+      meta: meta.as_ref().clone(),
+      completed_before,
+    }),
   })
 }
 
@@ -684,9 +738,13 @@ pub async fn reconcile_node(
 ) -> anyhow::Result<()> {
   let mut steps = PassSteps::start(&features.store);
   if let Some(dead_runs) =
-    reconcile_node_state(features, adapter, session_id, counters, is_driven, None, &mut steps).await?
+    reconcile_node_state(features, adapter, session_id, counters, is_driven, None, &mut steps)
+      .await?
   {
-    launch::reconcile_node_launch(features, adapter, session_id, counters, None, &dead_runs, &mut steps).await?;
+    launch::reconcile_node_launch(
+      features, adapter, session_id, counters, None, &dead_runs, &mut steps,
+    )
+    .await?;
   }
   Ok(())
 }
@@ -720,12 +778,14 @@ async fn reconcile_node_state(
   }
   // Steps 1 and 2 read Run facts from this snapshot. Only the closed-task stop refreshes it, where
   // `_reconcile_node` reloads its event list.
-  let runs = store.run_facts_until(session_id, &mut || stop.is_some_and(StartupStop::is_cancelled))?;
+  let runs =
+    store.run_facts_until(session_id, &mut || stop.is_some_and(StartupStop::is_cancelled))?;
   steps.end("run_facts");
   let Some(mut runs) = runs else {
     return Ok(None);
   };
-  let run_records = store.list_run_records_until(session_id, &mut || stop.is_some_and(StartupStop::is_cancelled))?;
+  let run_records = store
+    .list_run_records_until(session_id, &mut || stop.is_some_and(StartupStop::is_cancelled))?;
   steps.end("list_run_records");
   let Some(run_records) = run_records else {
     return Ok(None);
@@ -752,7 +812,10 @@ async fn reconcile_node_state(
 
   // --- 1. stop requests take precedence over any launch or follow ---------
   for run in &run_records {
-    if driven(run) || store.skip_foreign_run(session_id, run)? || runs.terminal_outcome(&run.id)?.is_some() {
+    if driven(run)
+      || store.skip_foreign_run(session_id, run)?
+      || runs.terminal_outcome(&run.id)?.is_some()
+    {
       continue;
     }
     if runs.stop_requested(&run.id, None) {
@@ -773,7 +836,8 @@ async fn reconcile_node_state(
       }
       store.request_stop(session_id, &run.id, &closed_task_stop_request_id(&run.id)).await?;
       steps.end("request_stop");
-      let updated_runs = store.run_facts_until(session_id, &mut || stop.is_some_and(StartupStop::is_cancelled))?;
+      let updated_runs =
+        store.run_facts_until(session_id, &mut || stop.is_some_and(StartupStop::is_cancelled))?;
       steps.end("run_facts");
       let Some(updated_runs) = updated_runs else {
         return Ok(None);
@@ -794,15 +858,21 @@ async fn reconcile_node_state(
     if runs.terminal_outcome(&run.id)?.is_some() || runs.stop_requested(&run.id, None) {
       continue;
     }
-    let boot = identity::read_host_boot_time().context("reading the host boot time for task recovery")?;
-    let alive =
-      identity::is_run_alive(run.pid, run.pid_start.as_deref(), run.started_at.map(UtcDateTime::into_inner), boot);
+    let boot =
+      identity::read_host_boot_time().context("reading the host boot time for task recovery")?;
+    let alive = identity::is_run_alive(
+      run.pid,
+      run.pid_start.as_deref(),
+      run.started_at.map(UtcDateTime::into_inner),
+      boot,
+    );
     if alive {
       counters.resumed += 1;
       tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "task_recovery_resume");
       // The follow holds the login reservation the run's process took, taken before the follow
       // starts so the next placement's selection sees the reattached run.
-      let meta = store.load_meta(session_id).await?.context("reading the session for a re-attach hold")?;
+      let meta =
+        store.load_meta(session_id).await?.context("reading the session for a re-attach hold")?;
       let hold = reattach_hold(features, adapter, &meta, run);
       adapter.follow_run_in_background(session_id, &run.id, hold);
       steps.end("follow_run_in_background");
@@ -816,17 +886,28 @@ async fn reconcile_node_state(
 /// Start the node's end-landing retry task (`start_run_end_landing_retry`). A second request for
 /// the node is a no-op, and the task is process-local: the next boot's pass takes over after a
 /// stop.
-pub(crate) fn start_end_landing_retry(adapter: TaskExecutionAdapter, session_id: &str, run_id: Option<&str>) {
+pub(crate) fn start_end_landing_retry(
+  adapter: TaskExecutionAdapter,
+  session_id: &str,
+  run_id: Option<&str>,
+) {
   let session = session_id.to_string();
   let run = run_id.map(str::to_string);
-  let inserted =
-    adapter.recovery.landing_retries.lock().expect("landing retry set is not poisoned").insert(session.clone());
+  let inserted = adapter
+    .recovery
+    .landing_retries
+    .lock()
+    .expect("landing retry set is not poisoned")
+    .insert(session.clone());
   if !inserted {
     return;
   }
   let interval = adapter.recovery.landing_retry_interval();
   tokio::spawn(async move {
-    wait_for_triggering_run_release(|| run.as_deref().is_some_and(|run_id| adapter.drives_run(&session, run_id))).await;
+    wait_for_triggering_run_release(|| {
+      run.as_deref().is_some_and(|run_id| adapter.drives_run(&session, run_id))
+    })
+    .await;
     let pass_adapter = adapter.clone();
     let pass_session = session.clone();
     let result = retry_while_out_of_space(interval, &session, run.as_deref(), move || {
@@ -839,7 +920,12 @@ pub(crate) fn start_end_landing_retry(adapter: TaskExecutionAdapter, session_id:
       }
     })
     .await;
-    adapter.recovery.landing_retries.lock().expect("landing retry set is not poisoned").remove(&session);
+    adapter
+      .recovery
+      .landing_retries
+      .lock()
+      .expect("landing retry set is not poisoned")
+      .remove(&session);
     if let Err(error) = result {
       tracing::error!(target: "charliebot_tasks", session_id = %session, error = %format!("{error:#}"), "task_recovery_node_failed");
     }

@@ -14,11 +14,15 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::{RestoreOutcome, SequenceCompletion};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER, CloseFact};
+use charliebot_store::control_events::{
+  self, ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER, CloseFact,
+};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskType};
 use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::session_fork::ReplacedSourceArchive;
-use charliebot_store::{ControlGuard, Store, StoreError, StoreHookFuture, StoreResult, TaskFacts, layout};
+use charliebot_store::{
+  ControlGuard, Store, StoreError, StoreHookFuture, StoreResult, TaskFacts, layout,
+};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -33,7 +37,9 @@ use crate::{
   session_archive::{self, ArchiveMode},
 };
 
-pub use crate::completion_evidence::{CompletionEvidence, LandingEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
+pub use crate::completion_evidence::{
+  CompletionEvidence, LandingEvidence, RUN_REF_PREFIX, SequenceCloseOutcome,
+};
 
 /// The task close answer's field names. The completion owner writes them, the routes re-emit them, and the CLI reads
 /// them, so each name is spelled once, here.
@@ -98,7 +104,10 @@ struct CloseAppend<'a> {
 pub trait PendingTriggerCancel: Send + Sync {
   /// Cancel every pending trigger of the session. A failure is a line of the outcome, not an error, so the other
   /// triggers are still attempted and the caller reports each failure beside the cancel it made.
-  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome>;
+  fn cancel_pending<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, PendingTriggerCancelOutcome>;
 }
 
 /// What a session's pending triggers did on a cancel: the ids this call cancelled, and one line for each failure. A
@@ -127,7 +136,10 @@ impl TaskCompletion {
 
   /// Set the dispatcher the completion reads. Called once, by the builder that creates both.
   pub fn set_dispatcher(&self, dispatcher: Arc<Dispatcher>) {
-    assert!(self.dispatcher.set(dispatcher).is_ok(), "the completion owner takes its dispatcher once");
+    assert!(
+      self.dispatcher.set(dispatcher).is_ok(),
+      "the completion owner takes its dispatcher once"
+    );
   }
 
   /// The completion owner and the dispatcher that serves it, linked: the completion takes that dispatcher once.
@@ -135,15 +147,22 @@ impl TaskCompletion {
     let completion = Arc::new(Self::new(Arc::clone(&features)));
     let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
     let run_completion: Arc<dyn RunFinishedCompletion> = completion.clone();
-    let dispatcher =
-      Arc::new(Dispatcher::new(Arc::clone(&features.store), features, sequence_completion, run_completion));
+    let dispatcher = Arc::new(Dispatcher::new(
+      Arc::clone(&features.store),
+      features,
+      sequence_completion,
+      run_completion,
+    ));
     completion.set_dispatcher(Arc::clone(&dispatcher));
     (completion, dispatcher)
   }
 
   /// Set the trigger owner the cancel stops. Called once, by the wiring that builds the trigger owner.
   pub fn set_trigger_owner(&self, triggers: Arc<dyn PendingTriggerCancel>) {
-    assert!(self.triggers.set(triggers).is_ok(), "the completion owner takes its trigger owner once");
+    assert!(
+      self.triggers.set(triggers).is_ok(),
+      "the completion owner takes its trigger owner once"
+    );
   }
 
   fn store(&self) -> &Store {
@@ -151,10 +170,16 @@ impl TaskCompletion {
   }
 
   pub(crate) fn dispatcher(&self) -> StoreResult<Arc<Dispatcher>> {
-    Ok(Arc::clone(self.dispatcher.get().expect("the completion owner is built with its dispatcher")))
+    Ok(Arc::clone(
+      self.dispatcher.get().expect("the completion owner is built with its dispatcher"),
+    ))
   }
 
-  fn execution_blockers(&self, session_id: &str, exclude_run_ids: &HashSet<String>) -> StoreResult<Vec<String>> {
+  fn execution_blockers(
+    &self,
+    session_id: &str,
+    exclude_run_ids: &HashSet<String>,
+  ) -> StoreResult<Vec<String>> {
     let mut blockers = self
       .store()
       .run_blockers(session_id)?
@@ -181,7 +206,12 @@ impl TaskCompletion {
       .dispatcher()?
       .pending_inputs(session_id)?
       .into_iter()
-      .filter(|event| event.get("id").and_then(CompactValue::as_str).is_none_or(|id| !exclude_input_ids.contains(id)))
+      .filter(|event| {
+        event
+          .get("id")
+          .and_then(CompactValue::as_str)
+          .is_none_or(|id| !exclude_input_ids.contains(id))
+      })
       .collect::<Vec<_>>();
     if !pending.is_empty() {
       blockers.insert(0, dispatch::unprocessed_input_blocker(&pending));
@@ -229,7 +259,12 @@ impl TaskCompletion {
     }
     let pending = pending
       .into_iter()
-      .filter(|event| event.get("id").and_then(CompactValue::as_str).is_none_or(|id| !exclude_input_ids.contains(id)))
+      .filter(|event| {
+        event
+          .get("id")
+          .and_then(CompactValue::as_str)
+          .is_none_or(|id| !exclude_input_ids.contains(id))
+      })
       .collect::<Vec<_>>();
     if !pending.is_empty() {
       blockers.insert(0, dispatch::unprocessed_input_blocker(&pending));
@@ -261,7 +296,11 @@ impl TaskCompletion {
     Ok((records, outcomes))
   }
 
-  fn evidence_blockers(&self, meta: &SessionMetadata, evidence: &CompletionEvidence) -> StoreResult<Vec<String>> {
+  fn evidence_blockers(
+    &self,
+    meta: &SessionMetadata,
+    evidence: &CompletionEvidence,
+  ) -> StoreResult<Vec<String>> {
     self.evidence_blockers_with_success(meta, evidence, None)
   }
 
@@ -297,7 +336,8 @@ impl TaskCompletion {
       };
       claimed.insert(run_id.as_str());
       if outcomes.get(run_id).and_then(Option::as_deref) != Some(RunOutcomeKind::Success.as_str()) {
-        let bare_exit = if run.exit_code == Some(0) { " (a bare exit code is not evidence)" } else { "" };
+        let bare_exit =
+          if run.exit_code == Some(0) { " (a bare exit code is not evidence)" } else { "" };
         blockers.push(format!("run {run_id} has no successful run_finished fact{bare_exit}"));
       }
     }
@@ -305,9 +345,15 @@ impl TaskCompletion {
       blockers.push("completion evidence names no delivery Run of this task".to_string());
     }
     if evidence.run_ids.is_empty() && !some_run_judged_success {
-      if outcomes.values().any(|outcome| outcome.as_deref() == Some(RunOutcomeKind::Success.as_str())) {
+      if outcomes
+        .values()
+        .any(|outcome| outcome.as_deref() == Some(RunOutcomeKind::Success.as_str()))
+      {
         blockers.push("completion requires delivery run evidence (run_ids)".to_string());
-      } else if outcomes.values().any(|outcome| outcome.as_deref() == Some(RunOutcomeKind::Failed.as_str())) {
+      } else if outcomes
+        .values()
+        .any(|outcome| outcome.as_deref() == Some(RunOutcomeKind::Failed.as_str()))
+      {
         blockers.push(
           "completion requires delivery run evidence (run_ids); failed Runs are not completion evidence".to_string(),
         );
@@ -319,12 +365,16 @@ impl TaskCompletion {
 
     let claimed_work_ids = evidence.run_ids.iter().map(String::as_str).collect::<HashSet<_>>();
     for review_id in &evidence.review_run_ids {
-      let Some(review) = records.get(review_id).filter(|run| run.kind == RunKind::Review && run.session_id == meta.id)
+      let Some(review) = records
+        .get(review_id)
+        .filter(|run| run.kind == RunKind::Review && run.session_id == meta.id)
       else {
         blockers.push(format!("run {review_id} is not a review Run of task {}", meta.id));
         continue;
       };
-      if facts.run_outcomes.get(review_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str()) {
+      if facts.run_outcomes.get(review_id).map(String::as_str)
+        != Some(RunOutcomeKind::Success.as_str())
+      {
         blockers.push(format!("review run {review_id} has no successful run_finished fact"));
         continue;
       }
@@ -345,13 +395,19 @@ impl TaskCompletion {
         records.get(review_id).is_some_and(|run| {
           run.kind == RunKind::Review
             && run.session_id == meta.id
-            && facts.run_outcomes.get(review_id).map(String::as_str) == Some(RunOutcomeKind::Success.as_str())
-            && run.review_of_run_id.as_deref().is_none_or(|run_id| evidence.run_ids.contains(&run_id.to_string()))
+            && facts.run_outcomes.get(review_id).map(String::as_str)
+              == Some(RunOutcomeKind::Success.as_str())
+            && run
+              .review_of_run_id
+              .as_deref()
+              .is_none_or(|run_id| evidence.run_ids.contains(&run_id.to_string()))
         })
       });
-      let has_review_ref = evidence.result_refs.iter().any(|result_ref| result_ref.starts_with(REVIEW_REF_PREFIX));
+      let has_review_ref =
+        evidence.result_refs.iter().any(|result_ref| result_ref.starts_with(REVIEW_REF_PREFIX));
       if !successful_reviews && !has_review_ref {
-        blockers.push("implement completion requires a successful review run of this task".to_string());
+        blockers
+          .push("implement completion requires a successful review run of this task".to_string());
       }
       if meta.task.as_ref().is_some_and(|task| task.repo_path.is_some())
         && evidence.landing.is_none()
@@ -387,25 +443,38 @@ impl TaskCompletion {
         .filter_map(|run_id| records.get(*run_id).and_then(|run| run.task_spec_hash.as_deref()))
         .collect::<HashSet<_>>();
       if !pinned.contains(spec_hash) {
-        blockers.push(format!("result ref {result_ref} does not match the task spec pinned by this task's runs"));
+        blockers.push(format!(
+          "result ref {result_ref} does not match the task spec pinned by this task's runs"
+        ));
       }
     } else if let Some(review_id) = result_ref.strip_prefix(REVIEW_REF_PREFIX) {
       match records.get(review_id) {
         // A conditions check is the review ref of a script-run that its check ran; a review ref names either run kind.
-        Some(run) if matches!(run.kind, RunKind::Review | RunKind::ConditionsCheck) && run.session_id == meta.id => {
-          if facts.run_outcomes.get(review_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str()) {
-            blockers.push(format!("result ref {result_ref} names a review without a successful run_finished fact"));
+        Some(run)
+          if matches!(run.kind, RunKind::Review | RunKind::ConditionsCheck)
+            && run.session_id == meta.id =>
+        {
+          if facts.run_outcomes.get(review_id).map(String::as_str)
+            != Some(RunOutcomeKind::Success.as_str())
+          {
+            blockers.push(format!(
+              "result ref {result_ref} names a review without a successful run_finished fact"
+            ));
           }
         }
-        _ => blockers.push(format!("result ref {result_ref} does not name a review Run of task {}", meta.id)),
+        _ => blockers
+          .push(format!("result ref {result_ref} does not name a review Run of task {}", meta.id)),
       }
     } else if let Some(body) = result_ref.strip_prefix(LANDING_REF_PREFIX) {
       let (branch, commit) = body.split_once('@').unwrap_or((body, ""));
       if branch.is_empty() || commit.is_empty() {
         blockers.push(format!("result ref {result_ref} must be landed:<branch>@<commit>"));
       } else {
-        let mut base_branches =
-          records.values().filter_map(|run| run.base_branch.as_deref()).map(str::to_string).collect::<HashSet<_>>();
+        let mut base_branches = records
+          .values()
+          .filter_map(|run| run.base_branch.as_deref())
+          .map(str::to_string)
+          .collect::<HashSet<_>>();
         if let Some(base_branch) = meta.task.as_ref().and_then(|task| task.base_branch.as_deref()) {
           base_branches.insert(base_branch.to_string());
         }
@@ -416,8 +485,10 @@ impl TaskCompletion {
         if !base_branches.is_empty() && !targets.contains(branch) {
           let mut bases = base_branches.into_iter().collect::<Vec<_>>();
           bases.sort();
-          blockers
-            .push(format!("result ref {result_ref} lands on {branch}; this task's runs target {}", bases.join(", ")));
+          blockers.push(format!(
+            "result ref {result_ref} lands on {branch}; this task's runs target {}",
+            bases.join(", ")
+          ));
         }
       }
     }
@@ -440,7 +511,11 @@ impl TaskCompletion {
     claims
   }
 
-  async fn landing_blockers(&self, meta: &SessionMetadata, evidence: &CompletionEvidence) -> StoreResult<Vec<String>> {
+  async fn landing_blockers(
+    &self,
+    meta: &SessionMetadata,
+    evidence: &CompletionEvidence,
+  ) -> StoreResult<Vec<String>> {
     let mut blockers = Vec::new();
     let claims = self.landing_claims(evidence);
     if claims.is_empty() {
@@ -448,7 +523,9 @@ impl TaskCompletion {
     }
     let records = self.store().list_run_records_sync(&meta.id)?;
     let landing_record = crate::land::read_landing_record(&self.store().session_dir(&meta.id))
-      .map_err(|error| StoreError::new(format!("cannot read the task landing record: {error:#}")))?;
+      .map_err(|error| {
+        StoreError::new(format!("cannot read the task landing record: {error:#}"))
+      })?;
     let mut fallback_repo = meta.task.as_ref().and_then(|task| task.repo_path.clone());
     if fallback_repo.is_none() {
       fallback_repo = records.iter().find_map(|run| run.repo_path.clone());
@@ -460,17 +537,28 @@ impl TaskCompletion {
         ));
         continue;
       };
-      if let Some(reason) =
-        crate::completion_landing::record_mismatch(meta, &records, landing_record.as_ref(), &branch, &commit)
-      {
-        blockers.push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
+      if let Some(reason) = crate::completion_landing::record_mismatch(
+        meta,
+        &records,
+        landing_record.as_ref(),
+        &branch,
+        &commit,
+      ) {
+        blockers
+          .push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
         continue;
       }
-      let (landed, reason) =
-        crate::branch_delivery::claim_published(meta, landing_record.as_ref(), Path::new(&repo), &branch, &commit)
-          .await;
+      let (landed, reason) = crate::branch_delivery::claim_published(
+        meta,
+        landing_record.as_ref(),
+        Path::new(&repo),
+        &branch,
+        &commit,
+      )
+      .await;
       if !landed {
-        blockers.push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
+        blockers
+          .push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
       }
     }
     Ok(blockers)
@@ -509,7 +597,8 @@ impl TaskCompletion {
         if let Some(replay) = self.replay_close_request(session_id, request_id)? {
           return Ok(replay);
         }
-        let summary = if evidence.summary.is_empty() { "archived by the user" } else { &evidence.summary };
+        let summary =
+          if evidence.summary.is_empty() { "archived by the user" } else { &evidence.summary };
         let archived = self
           .archive_subtree(
             session_id,
@@ -544,12 +633,13 @@ impl TaskCompletion {
       return Err(StoreError::forbidden("own-task archive requests come from manager tasks only"));
     }
     if session_archive::mode_of(&meta)? == ArchiveMode::Ttl {
-      return Err(StoreError::conflict(vec!["session archives by ttl; the server archives it".to_string()]));
+      return Err(StoreError::conflict(vec![
+        "session archives by ttl; the server archives it".to_string(),
+      ]));
     }
-    let run = self
-      .store()
-      .read_run_sync(session_id, caller_run_id)?
-      .ok_or_else(|| StoreError::invalid(format!("caller run {caller_run_id} not found in task {session_id}")))?;
+    let run = self.store().read_run_sync(session_id, caller_run_id)?.ok_or_else(|| {
+      StoreError::invalid(format!("caller run {caller_run_id} not found in task {session_id}"))
+    })?;
     let events = self.store().load_all_facts(session_id)?;
     if run_records::terminal_outcome(&events, &run.id)?.is_some()
       || self.store().run_display_state(session_id, &run.id)? != RunDisplayState::Running
@@ -594,8 +684,11 @@ impl TaskCompletion {
     if let Some(replay) = self.replay_close_request(session_id, request_id)? {
       return Ok(replay);
     }
-    let summary =
-      if evidence.summary.is_empty() { format!("archived by {}", claims.session_id) } else { evidence.summary.clone() };
+    let summary = if evidence.summary.is_empty() {
+      format!("archived by {}", claims.session_id)
+    } else {
+      evidence.summary.clone()
+    };
     let archived = self
       .archive_subtree(
         session_id,
@@ -630,7 +723,8 @@ impl TaskCompletion {
       Some("") => return Err(StoreError::invalid("request_id is required for archive")),
       Some(request_id) => request_id.to_string(),
     };
-    let ttl_minutes = session_archive::ttl_minutes_for(&self.features, *authority == ArchiveAuthority::Ttl)?;
+    let ttl_minutes =
+      session_archive::ttl_minutes_for(&self.features, *authority == ArchiveAuthority::Ttl)?;
     let store = self.store();
     let (mut subtree, mut parent_id) = {
       let _guard = store.control_lock_after_tree_rebuild()?.await;
@@ -639,7 +733,8 @@ impl TaskCompletion {
         return Ok(Vec::new());
       }
       let subtree = self.subtree_ids(session_id)?;
-      archive_gate::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes).await?;
+      archive_gate::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes)
+        .await?;
       let blockers = self.archive_run_blockers(&subtree)?;
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
@@ -666,13 +761,25 @@ impl TaskCompletion {
     let mut report_created = false;
     {
       let guard = store.control_lock_after_tree_rebuild()?.await;
-      session_archive::checkpoint_locked(session_archive::point::ARCHIVE_IN_COMMIT, session_id, &guard).await;
+      session_archive::checkpoint_locked(
+        session_archive::point::ARCHIVE_IN_COMMIT,
+        session_id,
+        &guard,
+      )
+      .await;
       let target_meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {
         return Ok(Vec::new());
       }
       subtree = self.subtree_ids(session_id)?;
-      archive_gate::commit_gate_for(store, &self.dispatcher()?, &target_meta, &subtree, ttl_minutes).await?;
+      archive_gate::commit_gate_for(
+        store,
+        &self.dispatcher()?,
+        &target_meta,
+        &subtree,
+        ttl_minutes,
+      )
+      .await?;
       let blockers = self.archive_run_blockers(&subtree)?;
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
@@ -794,7 +901,12 @@ impl TaskCompletion {
   }
 
   /// Archive a failed worker after its report lands, when no work remains.
-  pub async fn archive_unsuccessful_worker(&self, session_id: &str, run_id: &str, outcome: &str) -> StoreResult<bool> {
+  pub async fn archive_unsuccessful_worker(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    outcome: &str,
+  ) -> StoreResult<bool> {
     let store = self.store();
     let epoch = store.prime_aggregator(session_id).await?;
     let request_id = format!("unsuccessful:{run_id}");
@@ -847,7 +959,11 @@ impl TaskCompletion {
   /// The answer a close request with `request_id` already has: 202 while a `task_close_requested` line names it, else
   /// 200 with the first `task_closed` line that names it. The node's fold keeps both kinds of line as the raw history
   /// holds them, so the answer reads no log while the facts are folded or sealed.
-  fn replay_close_request(&self, session_id: &str, request_id: &str) -> StoreResult<Option<(usize, Value)>> {
+  fn replay_close_request(
+    &self,
+    session_id: &str,
+    request_id: &str,
+  ) -> StoreResult<Option<(usize, Value)>> {
     let facts = self.store().node_facts(session_id)?;
     let Ok(task) = facts.task() else {
       return self.replay_close_request_scanned(session_id, request_id);
@@ -861,7 +977,11 @@ impl TaskCompletion {
   }
 
   /// [`Self::replay_close_request`] for a history whose task facts failed to fold: the history is scanned unfolded.
-  fn replay_close_request_scanned(&self, session_id: &str, request_id: &str) -> StoreResult<Option<(usize, Value)>> {
+  fn replay_close_request_scanned(
+    &self,
+    session_id: &str,
+    request_id: &str,
+  ) -> StoreResult<Option<(usize, Value)>> {
     // Scans the full fact history through shared event views, so a replayed run does not clone every event.
     let events = self.store().load_all_facts_view_sync(session_id)?;
     for event in events.iter() {
@@ -900,7 +1020,11 @@ impl TaskCompletion {
       let meta = self.store().load_task_meta(session_id).await?;
       let excluded_runs = HashSet::from([run.id.clone()]);
       let mut blockers = self.completion_blockers(session_id, &excluded_runs, &excluded_inputs)?;
-      blockers.extend(self.evidence_blockers_with_success(&meta, evidence, Some(&excluded_runs))?);
+      blockers.extend(self.evidence_blockers_with_success(
+        &meta,
+        evidence,
+        Some(&excluded_runs),
+      )?);
       blockers
     };
     let meta = self.store().load_task_meta(session_id).await?;
@@ -1007,7 +1131,12 @@ impl TaskCompletion {
       let blockers = match stop {
         Some(stop) => {
           let mut should_stop = || stop.is_cancelled();
-          match self.completion_blockers_until(session_id, exclude_run_ids, exclude_input_ids, &mut should_stop)? {
+          match self.completion_blockers_until(
+            session_id,
+            exclude_run_ids,
+            exclude_input_ids,
+            &mut should_stop,
+          )? {
             Some(blockers) => blockers,
             None => return Ok(None),
           }
@@ -1059,7 +1188,12 @@ impl TaskCompletion {
       let mut blockers = match stop {
         Some(stop) => {
           let mut should_stop = || stop.is_cancelled();
-          match self.completion_blockers_until(session_id, exclude_run_ids, exclude_input_ids, &mut should_stop)? {
+          match self.completion_blockers_until(
+            session_id,
+            exclude_run_ids,
+            exclude_input_ids,
+            &mut should_stop,
+          )? {
             Some(blockers) => blockers,
             None => return Ok(None),
           }
@@ -1092,7 +1226,9 @@ impl TaskCompletion {
       (fresh_meta, close_event, report, report_created)
     };
     self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
-    if report_created && let (Some(parent_id), Some(epoch)) = (fresh_meta.task_parent_id.as_deref(), parent_epoch) {
+    if report_created
+      && let (Some(parent_id), Some(epoch)) = (fresh_meta.task_parent_id.as_deref(), parent_epoch)
+    {
       self.store().announce_appended_event(parent_id, &report, epoch).await?;
     }
     if report_created
@@ -1170,7 +1306,9 @@ impl TaskCompletion {
   fn spawn_session_browser_sweep(session_id: &str, home: PathBuf) {
     let base_dir = charliebot_core::cgroup::session_cgroup_base_dir();
     let session_id = session_id.to_string();
-    tokio::task::spawn_blocking(move || charliebot_core::cgroup::end_session_browsers(&base_dir, &session_id, &home));
+    tokio::task::spawn_blocking(move || {
+      charliebot_core::cgroup::end_session_browsers(&base_dir, &session_id, &home)
+    });
   }
 
   /// Cancel an open task, stopping non-terminal runs when the target is a worker.
@@ -1186,7 +1324,9 @@ impl TaskCompletion {
       CallerIdentity::Agent { claims } => {
         let target = self.store().load_task_meta(session_id).await?;
         if target.task_parent_id.as_deref() != Some(claims.session_id.as_str()) {
-          return Err(StoreError::forbidden("an agent may only cancel a direct child of its own task"));
+          return Err(StoreError::forbidden(
+            "an agent may only cancel a direct child of its own task",
+          ));
         }
         (ACTOR_AGENT, Some(target))
       }
@@ -1249,7 +1389,9 @@ impl TaskCompletion {
       (fresh_meta, close_event, report, report_created)
     };
     self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
-    if report_created && let (Some(parent_id), Some(epoch)) = (fresh_meta.task_parent_id.as_deref(), parent_epoch) {
+    if report_created
+      && let (Some(parent_id), Some(epoch)) = (fresh_meta.task_parent_id.as_deref(), parent_epoch)
+    {
       self.store().announce_appended_event(parent_id, &report, epoch).await?;
     }
     if report_created
@@ -1348,7 +1490,11 @@ impl TaskCompletion {
           )
           .await?;
         for run in &stoppable_runs {
-          if !self.store().append_stop_request_locked(&guard, session_id, &run.id, &stop_request_id).await? {
+          if !self
+            .store()
+            .append_stop_request_locked(&guard, session_id, &run.id, &stop_request_id)
+            .await?
+          {
             return Err(StoreError::new(format!(
               "run {} became terminal while the worker cancel lock was held",
               run.id
@@ -1381,7 +1527,8 @@ impl TaskCompletion {
     }
     // The runs are stopped; the session cgroup's remaining processes are the ones a run stop cannot reach.
     let stopped_processes =
-      worker_processes::end_worker_processes(session_id, &self.store().config().charliebot_home).await;
+      worker_processes::end_worker_processes(session_id, &self.store().config().charliebot_home)
+        .await;
     // The stopped runs are read before the close is announced, so a read failure is answered with the close.
     let stopped_runs = match self.cancellation_stop_results(session_id, &stop_request_id) {
       Ok(runs) => json!(runs),
@@ -1394,7 +1541,9 @@ impl TaskCompletion {
     if let Some(close_event) = close_event {
       let announced: StoreResult<()> = async {
         self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
-        if report_created && let (Some(parent_id), Some(epoch)) = (target_meta.task_parent_id.as_deref(), parent_epoch)
+        if report_created
+          && let (Some(parent_id), Some(epoch)) =
+            (target_meta.task_parent_id.as_deref(), parent_epoch)
         {
           self.store().announce_appended_event(parent_id, &report, epoch).await?;
         }
@@ -1415,7 +1564,9 @@ impl TaskCompletion {
       }
       .await;
       if let Err(error) = announced {
-        failures.push(format!("the close of {session_id} is recorded, but its announcement failed: {error}"));
+        failures.push(format!(
+          "the close of {session_id} is recorded, but its announcement failed: {error}"
+        ));
       }
     }
     let settlement = worker_processes::settle_worker_cancel(
@@ -1437,11 +1588,16 @@ impl TaskCompletion {
 
   /// Cancel the worker's pending triggers through the trigger owner, and return what each one did.
   async fn cancel_worker_triggers(&self, session_id: &str) -> PendingTriggerCancelOutcome {
-    let triggers = self.triggers.get().expect("the completion owner is built with its trigger owner");
+    let triggers =
+      self.triggers.get().expect("the completion owner is built with its trigger owner");
     triggers.cancel_pending(session_id).await
   }
 
-  fn cancellation_stop_runs(&self, session_id: &str, request_id: &str) -> StoreResult<Vec<RunRecord>> {
+  fn cancellation_stop_runs(
+    &self,
+    session_id: &str,
+    request_id: &str,
+  ) -> StoreResult<Vec<RunRecord>> {
     let events = self.store().load_all_facts(session_id)?;
     let mut records = self
       .store()
@@ -1464,15 +1620,19 @@ impl TaskCompletion {
       if !seen.insert(run_id.to_string()) {
         continue;
       }
-      let run = records
-        .remove(run_id)
-        .ok_or_else(|| StoreError::not_found(format!("run {run_id} named by cancellation stop was not found")))?;
+      let run = records.remove(run_id).ok_or_else(|| {
+        StoreError::not_found(format!("run {run_id} named by cancellation stop was not found"))
+      })?;
       stopped_runs.push(run);
     }
     Ok(stopped_runs)
   }
 
-  fn cancellation_stop_results(&self, session_id: &str, request_id: &str) -> StoreResult<Vec<Value>> {
+  fn cancellation_stop_results(
+    &self,
+    session_id: &str,
+    request_id: &str,
+  ) -> StoreResult<Vec<Value>> {
     let events = self.store().load_all_facts(session_id)?;
     self
       .cancellation_stop_runs(session_id, request_id)?
@@ -1516,7 +1676,12 @@ impl TaskCompletion {
   }
 
   /// Restore the target and each archived ancestor, topmost first.
-  pub async fn restore_chain(&self, session_id: &str, request_id: &str, reason: &str) -> StoreResult<Vec<String>> {
+  pub async fn restore_chain(
+    &self,
+    session_id: &str,
+    request_id: &str,
+    reason: &str,
+  ) -> StoreResult<Vec<String>> {
     let (restored, announcements) = {
       let guard = self.store().control_lock().await;
       self.restore_chain_locked(&guard, session_id, request_id, ACTOR_USER, reason).await?
@@ -1545,7 +1710,9 @@ impl TaskCompletion {
         break;
       }
       chain.push(current.clone());
-      if meta.task_parent_id.is_none() || meta.task_parent_id.as_ref().is_some_and(|parent| seen.contains(parent)) {
+      if meta.task_parent_id.is_none()
+        || meta.task_parent_id.as_ref().is_some_and(|parent| seen.contains(parent))
+      {
         break;
       }
       seen.insert(current);
@@ -1570,7 +1737,8 @@ impl TaskCompletion {
         &node_id,
         &[event_types::TASK_CLOSED, event_types::TASK_REOPENED],
         |event| {
-          let closed = event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSED);
+          let closed =
+            event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSED);
           latest_lifecycle.get_or_insert_with(|| event.clone());
           closed.then_some(event)
         },
@@ -1582,8 +1750,10 @@ impl TaskCompletion {
         restored.push(node_id);
         continue;
       }
-      let close_id = last_close.as_ref().and_then(|event| event.get("id")).and_then(CompactValue::as_str);
-      let event_scope = close_id.map_or_else(|| request_id.to_string(), |close_id| format!("{request_id}:{close_id}"));
+      let close_id =
+        last_close.as_ref().and_then(|event| event.get("id")).and_then(CompactValue::as_str);
+      let event_scope = close_id
+        .map_or_else(|| request_id.to_string(), |close_id| format!("{request_id}:{close_id}"));
       let event = control_events::build_control_event(
         event_types::TASK_REOPENED,
         actor,
@@ -1640,18 +1810,27 @@ impl TaskCompletion {
       }
       let pending = self.dispatcher()?.all_pending_inputs(session_id)?;
       let acknowledged = self.store().facts_of(session_id)?.confirmed_input_ids;
-      let pending_ids =
-        pending.iter().filter_map(|event| event.get("id").and_then(CompactValue::as_str)).collect::<HashSet<_>>();
+      let pending_ids = pending
+        .iter()
+        .filter_map(|event| event.get("id").and_then(CompactValue::as_str))
+        .collect::<HashSet<_>>();
       let unknown = input_ids
         .iter()
-        .filter(|input_id| !pending_ids.contains(input_id.as_str()) && !acknowledged.contains(input_id.as_str()))
+        .filter(|input_id| {
+          !pending_ids.contains(input_id.as_str()) && !acknowledged.contains(input_id.as_str())
+        })
         .cloned()
         .collect::<Vec<_>>();
       if !unknown.is_empty() {
-        return Err(StoreError::conflict(vec![dispatch::inputs_not_pending_conflict(session_id, &unknown)]));
+        return Err(StoreError::conflict(vec![dispatch::inputs_not_pending_conflict(
+          session_id, &unknown,
+        )]));
       }
-      let acked_now =
-        input_ids.iter().filter(|input_id| pending_ids.contains(input_id.as_str())).cloned().collect::<Vec<_>>();
+      let acked_now = input_ids
+        .iter()
+        .filter(|input_id| pending_ids.contains(input_id.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
       if acked_now.is_empty() {
         return Ok(json!({
           "session_id": session_id,
@@ -1673,7 +1852,8 @@ impl TaskCompletion {
         ],
       );
       let event = self.store().append_control_fact(&guard, session_id, event).await?;
-      let already_acknowledged = input_ids.iter().filter(|id| !acked_now.contains(id)).cloned().collect::<Vec<_>>();
+      let already_acknowledged =
+        input_ids.iter().filter(|id| !acked_now.contains(id)).cloned().collect::<Vec<_>>();
       let response = json!({
         "session_id": session_id,
         "acknowledged_event_id": event.get("id").map(CompactValue::to_value),
@@ -1688,10 +1868,9 @@ impl TaskCompletion {
 
   fn replay_input_ack(&self, session_id: &str, request_id: &str) -> StoreResult<Option<Value>> {
     let event_id = control_events::stable_input_ack_event_id(session_id, request_id);
-    let stored = self
-      .store()
-      .stored_event_sync(session_id, &event_id)?
-      .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_INPUT_ACKNOWLEDGED));
+    let stored = self.store().stored_event_sync(session_id, &event_id)?.filter(|event| {
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_INPUT_ACKNOWLEDGED)
+    });
     Ok(stored.map(|event| {
       json!({
         "session_id": session_id,
@@ -1782,7 +1961,9 @@ impl TaskCompletion {
       (fresh_meta, close_event, report, report_created)
     };
     self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
-    if report_created && let (Some(parent_id), Some(epoch)) = (fresh_meta.task_parent_id.as_deref(), parent_epoch) {
+    if report_created
+      && let (Some(parent_id), Some(epoch)) = (fresh_meta.task_parent_id.as_deref(), parent_epoch)
+    {
       self.store().announce_appended_event(parent_id, &report, epoch).await?;
     }
     if report_created
@@ -1798,7 +1979,11 @@ impl TaskCompletion {
   }
 
   /// Recheck saved own-run close requests after the matching run succeeds.
-  pub async fn recheck_close_requests(&self, session_id: &str, run_id: &str) -> StoreResult<Vec<String>> {
+  pub async fn recheck_close_requests(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> StoreResult<Vec<String>> {
     Ok(
       self
         .recheck_close_requests_inner(session_id, run_id, None, None)
@@ -1853,7 +2038,9 @@ impl TaskCompletion {
     // Any later run of the session voids the requests of the earlier runs: a wake starts a run, and that run decides.
     let is_newest = match newest_run_id {
       Some(newest_id) => newest_id == run_id,
-      None => self.store().newest_run_record_sync(session_id)?.is_some_and(|newest| newest.id == run_id),
+      None => {
+        self.store().newest_run_record_sync(session_id)?.is_some_and(|newest| newest.id == run_id)
+      }
     };
     if !is_newest {
       return Ok(Some(Vec::new()));
@@ -1875,12 +2062,15 @@ impl TaskCompletion {
       if request.get(event_types::OWNER_RUN_ID).and_then(CompactValue::as_str) != Some(run_id) {
         continue;
       }
-      let Some(request_id) =
-        request.get(event_types::REQUEST_ID).and_then(CompactValue::as_str).filter(|value| !value.is_empty())
+      let Some(request_id) = request
+        .get(event_types::REQUEST_ID)
+        .and_then(CompactValue::as_str)
+        .filter(|value| !value.is_empty())
       else {
         continue;
       };
-      if self.replay_close_request(session_id, request_id)?.is_some_and(|(status, _)| status == 200) {
+      if self.replay_close_request(session_id, request_id)?.is_some_and(|(status, _)| status == 200)
+      {
         continue;
       }
       let request_value = request.to_value();
@@ -1926,7 +2116,8 @@ impl TaskCompletion {
     request_id: &str,
     blockers: &[String],
   ) -> StoreResult<()> {
-    let lines = blockers.iter().map(|blocker| format!("- {blocker}")).collect::<Vec<_>>().join("\n");
+    let lines =
+      blockers.iter().map(|blocker| format!("- {blocker}")).collect::<Vec<_>>().join("\n");
     let content = format!(
       "Closure request {request_id} did not close this task. Blockers:\n{lines}\nResolve them, then send a new closure request."
     );
@@ -1954,7 +2145,8 @@ impl TaskCompletion {
   /// Build the delivery pause reason from pending triggers and unprocessed input.
   pub fn pause_reason(&self, session_id: &str) -> StoreResult<Option<String>> {
     let triggers_dir = layout::triggers_dir(&self.store().session_dir(session_id));
-    let (pending_triggers, _next_fire) = charliebot_store::trigger_files::pending_trigger_state(triggers_dir);
+    let (pending_triggers, _next_fire) =
+      charliebot_store::trigger_files::pending_trigger_state(triggers_dir);
     if pending_triggers > 0 {
       return Ok(Some(format!("has {pending_triggers} pending trigger(s)")));
     }
@@ -2017,7 +2209,11 @@ impl TaskCompletion {
       &dispatcher,
       session_id,
       &notice_id,
-      |name| format!("Session {name} ({session_id}) left a notice from turn-end check {check}:\n{notice}"),
+      |name| {
+        format!(
+          "Session {name} ({session_id}) left a notice from turn-end check {check}:\n{notice}"
+        )
+      },
       |_| {},
     )
     .await
@@ -2080,19 +2276,21 @@ impl TaskCompletion {
     }
     let facts = self.store().node_facts(session_id)?;
     let facts = facts.task()?;
-    if facts.run_outcomes.get(run_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str()) {
+    if facts.run_outcomes.get(run_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str())
+    {
       return Err(StoreError::conflict(vec![format!(
         "run {run_id} has no successful run_finished fact; failed or interrupted evidence keeps the task open"
       )]));
     }
-    let run = self
-      .store()
-      .read_run_sync(session_id, run_id)?
-      .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
+    let run = self.store().read_run_sync(session_id, run_id)?.ok_or_else(|| {
+      StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
+    })?;
     let mut effective_evidence = if let Some(evidence) = evidence {
       evidence.clone()
     } else {
-      let mut refs = result_refs.map(<[String]>::to_vec).unwrap_or_else(|| vec![format!("{RUN_REF_PREFIX}{run_id}")]);
+      let mut refs = result_refs
+        .map(<[String]>::to_vec)
+        .unwrap_or_else(|| vec![format!("{RUN_REF_PREFIX}{run_id}")]);
       if let Some(spec_hash) = &run.task_spec_hash {
         refs.push(format!("{SPEC_REF_PREFIX}{spec_hash}"));
       }
@@ -2105,8 +2303,9 @@ impl TaskCompletion {
         ..CompletionEvidence::default()
       }
     };
-    let effective_request_id =
-      request_id.filter(|request_id| !request_id.is_empty()).map_or_else(|| format!("auto:{run_id}"), str::to_string);
+    let effective_request_id = request_id
+      .filter(|request_id| !request_id.is_empty())
+      .map_or_else(|| format!("auto:{run_id}"), str::to_string);
     if let Some(replay) = self.replay_close_request(session_id, &effective_request_id)? {
       return Ok(replay);
     }
@@ -2126,7 +2325,12 @@ impl TaskCompletion {
     effective_evidence.summary = assessment.summary;
     if !assessment.blockers.is_empty() {
       return self
-        .close_sequence_child(session_id, &effective_request_id, SequenceCloseOutcome::Blocked, &effective_evidence)
+        .close_sequence_child(
+          session_id,
+          &effective_request_id,
+          SequenceCloseOutcome::Blocked,
+          &effective_evidence,
+        )
         .await;
     }
     self
@@ -2150,7 +2354,9 @@ fn with_cancel_outcome(
   stopped_runs: Vec<Value>,
   triggers: PendingTriggerCancelOutcome,
 ) -> StoreResult<Value> {
-  let object = response.as_object_mut().ok_or_else(|| StoreError::new("cancel response is not a JSON object"))?;
+  let object = response
+    .as_object_mut()
+    .ok_or_else(|| StoreError::new("cancel response is not a JSON object"))?;
   object.insert(STOPPED_RUNS_FIELD.to_string(), json!(stopped_runs));
   // Only a worker cancel that reaches its process stop signals processes; the other outcomes signal none.
   object.insert(STOPPED_PROCESSES_FIELD.to_string(), json!(0));
@@ -2160,7 +2366,11 @@ fn with_cancel_outcome(
 }
 
 impl RunFinishedCompletion for TaskCompletion {
-  fn after_run_finished<'a>(&'a self, session_id: &'a str, run_id: &'a str) -> BoxFuture<'a, StoreResult<()>> {
+  fn after_run_finished<'a>(
+    &'a self,
+    session_id: &'a str,
+    run_id: &'a str,
+  ) -> BoxFuture<'a, StoreResult<()>> {
     Box::pin(async move { TaskCompletion::after_run_finished(self, session_id, run_id).await })
   }
 }
@@ -2173,7 +2383,9 @@ impl ReplacedSourceArchive for TaskCompletion {
     source_id: &'a str,
     successor_id: &'a str,
   ) -> StoreHookFuture<'a, ()> {
-    Box::pin(async move { TaskCompletion::archive_replaced_source_locked(self, guard, source_id, successor_id).await })
+    Box::pin(async move {
+      TaskCompletion::archive_replaced_source_locked(self, guard, source_id, successor_id).await
+    })
   }
 }
 
@@ -2187,8 +2399,16 @@ impl SequenceCompletion for TaskCompletion {
     request_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<(usize, Value)>> {
     Box::pin(async move {
-      TaskCompletion::evaluate_automatic_completion(self, session_id, run_id, summary, result_refs, request_id, None)
-        .await
+      TaskCompletion::evaluate_automatic_completion(
+        self,
+        session_id,
+        run_id,
+        summary,
+        result_refs,
+        request_id,
+        None,
+      )
+      .await
     })
   }
 
@@ -2202,8 +2422,10 @@ impl SequenceCompletion for TaskCompletion {
     Box::pin(async move {
       let outcome: SequenceCloseOutcome = serde_json::from_value(Value::String(outcome.to_owned()))
         .map_err(|_| StoreError::invalid(format!("unknown sequence close outcome {outcome:?}")))?;
-      let evidence: CompletionEvidence = serde_json::from_value(evidence.clone())
-        .map_err(|error| StoreError::invalid(format!("invalid sequence close evidence: {error}")))?;
+      let evidence: CompletionEvidence =
+        serde_json::from_value(evidence.clone()).map_err(|error| {
+          StoreError::invalid(format!("invalid sequence close evidence: {error}"))
+        })?;
       TaskCompletion::close_sequence_child(self, session_id, request_id, outcome, &evidence).await
     })
   }
@@ -2214,7 +2436,9 @@ impl SequenceCompletion for TaskCompletion {
     request_id: &'a str,
     reason: &'a str,
   ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
-    Box::pin(async move { TaskCompletion::restore_chain(self, session_id, request_id, reason).await })
+    Box::pin(
+      async move { TaskCompletion::restore_chain(self, session_id, request_id, reason).await },
+    )
   }
 
   fn restore_chain_locked<'a>(
@@ -2225,9 +2449,9 @@ impl SequenceCompletion for TaskCompletion {
     actor: &'a str,
     reason: &'a str,
   ) -> BoxFuture<'a, StoreResult<RestoreOutcome>> {
-    Box::pin(
-      async move { TaskCompletion::restore_chain_locked(self, guard, session_id, request_id, actor, reason).await },
-    )
+    Box::pin(async move {
+      TaskCompletion::restore_chain_locked(self, guard, session_id, request_id, actor, reason).await
+    })
   }
 
   fn archive_unsuccessful_worker<'a>(
@@ -2236,22 +2460,24 @@ impl SequenceCompletion for TaskCompletion {
     run_id: &'a str,
     outcome: &'a str,
   ) -> BoxFuture<'a, StoreResult<bool>> {
-    Box::pin(async move { TaskCompletion::archive_unsuccessful_worker(self, session_id, run_id, outcome).await })
+    Box::pin(async move {
+      TaskCompletion::archive_unsuccessful_worker(self, session_id, run_id, outcome).await
+    })
   }
 }
 
 fn evidence_from_close_request(request: &Value) -> StoreResult<CompletionEvidence> {
-  let string_field = |name: &str| request.get(name).and_then(Value::as_str).map(str::to_string).unwrap_or_default();
+  let string_field =
+    |name: &str| request.get(name).and_then(Value::as_str).map(str::to_string).unwrap_or_default();
   let strings_field = |name: &str| -> StoreResult<Vec<String>> {
     match request.get(name) {
       None | Some(Value::Null) => Ok(Vec::new()),
       Some(Value::Array(values)) => values
         .iter()
         .map(|value| {
-          value
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| StoreError::new(format!("saved close request {name} must contain strings")))
+          value.as_str().map(str::to_string).ok_or_else(|| {
+            StoreError::new(format!("saved close request {name} must contain strings"))
+          })
         })
         .collect(),
       Some(_) => Err(StoreError::new(format!("saved close request {name} must be an array"))),
@@ -2277,7 +2503,11 @@ fn waits_for_user_view(meta: &SessionMetadata) -> bool {
 
 /// The archive answer while a close request waits. `meta` is `None` when the session has no metadata file. The CLI's
 /// lost-response readback answers through this function too, so the user-view text and its condition have one owner.
-pub fn pending_archive_answer(meta: Option<&SessionMetadata>, session_id: &str, request_id: &str) -> Value {
+pub fn pending_archive_answer(
+  meta: Option<&SessionMetadata>,
+  session_id: &str,
+  request_id: &str,
+) -> Value {
   if meta.is_some_and(waits_for_user_view) {
     return json!({"archived": [], "pending": PENDING_UNTIL_USER_VIEW});
   }

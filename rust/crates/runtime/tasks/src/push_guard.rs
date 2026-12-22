@@ -122,7 +122,14 @@ pub fn refusal(
       && line.remote_ref == heads_ref(granted)
     {
       if let Some(reason) = grant_refusal(&caller.run, granted, line.remote_sha) {
-        return Ok(Some(push_refusal(&caller.run.id, remote_name, line.remote_ref, branch, grant, &reason)));
+        return Ok(Some(push_refusal(
+          &caller.run.id,
+          remote_name,
+          line.remote_ref,
+          branch,
+          grant,
+          &reason,
+        )));
       }
       continue;
     }
@@ -153,7 +160,11 @@ pub fn refusal(
 
 /// The refusal of a push into a branch that a worktree of the local repository it lands in has checked out. It applies
 /// to every run: a push to a remote that is a local checkout must not move the checkout under it.
-fn checked_out_refusal(remote_url: &str, repo: &Path, lines: &[PushLine<'_>]) -> anyhow::Result<Option<String>> {
+fn checked_out_refusal(
+  remote_url: &str,
+  repo: &Path,
+  lines: &[PushLine<'_>],
+) -> anyhow::Result<Option<String>> {
   let Some(local) = push_guard_checked_out::local_repo(remote_url, repo) else {
     return Ok(None);
   };
@@ -165,8 +176,13 @@ fn checked_out_refusal(remote_url: &str, repo: &Path, lines: &[PushLine<'_>]) ->
 /// write. Only a quick-edit task's `charliebot land queue pr-merge` writes the queue. Any other work run is refused,
 /// including a run whose record names no task type, because the guard cannot rule out that it is an implement run. A
 /// push that names any ref but the queue's is refused whole, so the marker never admits a branch, a tag or main.
-fn queue_refusal(caller: &CallerIdentity, remote_name: &str, lines: &[PushLine<'_>]) -> Option<String> {
-  let quick_edit = caller.task.as_ref().and_then(|task| task.task_type) == Some(TaskType::QuickEdit);
+fn queue_refusal(
+  caller: &CallerIdentity,
+  remote_name: &str,
+  lines: &[PushLine<'_>],
+) -> Option<String> {
+  let quick_edit =
+    caller.task.as_ref().and_then(|task| task.task_type) == Some(TaskType::QuickEdit);
   for line in lines {
     let reason = if !quick_edit {
       "only a quick-edit task's `charliebot land queue pr-merge` writes the landing queue"
@@ -223,7 +239,8 @@ fn grant_clause(grant: Option<&str>) -> String {
 /// The non-empty stdin lines, each parsed into its four fields. A line of another shape is an error, because the guard
 /// cannot check it.
 fn push_lines(input: &[u8]) -> anyhow::Result<Vec<PushLine<'_>>> {
-  let text = std::str::from_utf8(input).map_err(|error| anyhow::anyhow!("the pre-push input is not UTF-8: {error}"))?;
+  let text = std::str::from_utf8(input)
+    .map_err(|error| anyhow::anyhow!("the pre-push input is not UTF-8: {error}"))?;
   let mut lines = Vec::new();
   for line in text.lines() {
     let line = line.trim_end_matches('\r');
@@ -232,7 +249,9 @@ fn push_lines(input: &[u8]) -> anyhow::Result<Vec<PushLine<'_>>> {
     }
     let fields: Vec<&str> = line.split_whitespace().collect();
     let [local_ref, local_sha, remote_ref, remote_sha] = fields.as_slice() else {
-      anyhow::bail!("the pre-push input line {line:?} does not hold <local-ref> <local-sha> <remote-ref> <remote-sha>");
+      anyhow::bail!(
+        "the pre-push input line {line:?} does not hold <local-ref> <local-sha> <remote-ref> <remote-sha>"
+      );
     };
     lines.push(PushLine { local_ref, local_sha, remote_ref, remote_sha });
   }
@@ -275,7 +294,9 @@ fn is_fast_forward(repo: &Path, remote_sha: &str, local_sha: &str) -> anyhow::Re
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .status()
-    .map_err(|error| anyhow::anyhow!("running git merge-base --is-ancestor {remote_sha} {local_sha}: {error}"))?;
+    .map_err(|error| {
+      anyhow::anyhow!("running git merge-base --is-ancestor {remote_sha} {local_sha}: {error}")
+    })?;
   Ok(status.success())
 }
 
@@ -310,7 +331,11 @@ mod tests {
       .args(args)
       .output()
       .expect("git runs");
-    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+      output.status.success(),
+      "git {args:?} failed: {}",
+      String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
   }
 
@@ -344,7 +369,8 @@ mod tests {
     .expect("the run record parses");
     let mut spec = json!({ "goal": "a synthetic goal", "task_type": task_type });
     if task_type == Some("cold-read") {
-      spec["cold_read"] = json!({ "page_path": "synthetic.md", "genre": "readme", "trigger": "synthetic" });
+      spec["cold_read"] =
+        json!({ "page_path": "synthetic.md", "genre": "readme", "trigger": "synthetic" });
     }
     let task = serde_json::from_value(spec).expect("the task spec parses");
     CallerIdentity {
@@ -372,12 +398,20 @@ mod tests {
     let zero = "0".repeat(40);
 
     let first_push = line(&own, &repo.task_sha, &own, &zero);
-    assert_eq!(refusal(&implement, "origin", "origin", first_push.as_bytes(), &repo.path, false).unwrap(), None);
+    assert_eq!(
+      refusal(&implement, "origin", "origin", first_push.as_bytes(), &repo.path, false).unwrap(),
+      None
+    );
 
     let fast_forward = line(&own, &repo.task_sha, &own, &repo.main_sha);
-    assert_eq!(refusal(&implement, "origin", "origin", fast_forward.as_bytes(), &repo.path, false).unwrap(), None);
+    assert_eq!(
+      refusal(&implement, "origin", "origin", fast_forward.as_bytes(), &repo.path, false).unwrap(),
+      None
+    );
 
-    for remote_ref in ["refs/heads/main", "refs/heads/improve/example-1", "refs/notes/review", "refs/tags/v1"] {
+    for remote_ref in
+      ["refs/heads/main", "refs/heads/improve/example-1", "refs/notes/review", "refs/tags/v1"]
+    {
       let refused = line(&own, &repo.task_sha, remote_ref, &zero);
       let message = refusal(&implement, "origin", "origin", refused.as_bytes(), &repo.path, false)
         .unwrap()
@@ -388,10 +422,18 @@ mod tests {
     }
 
     let deletion = line("(delete)", &zero, &own, &repo.task_sha);
-    assert!(refusal(&implement, "origin", "origin", deletion.as_bytes(), &repo.path, false).unwrap().is_some());
+    assert!(
+      refusal(&implement, "origin", "origin", deletion.as_bytes(), &repo.path, false)
+        .unwrap()
+        .is_some()
+    );
 
     let other_remote = line(&own, &repo.task_sha, &own, &zero);
-    assert!(refusal(&implement, "upstream", "upstream", other_remote.as_bytes(), &repo.path, false).unwrap().is_some());
+    assert!(
+      refusal(&implement, "upstream", "upstream", other_remote.as_bytes(), &repo.path, false)
+        .unwrap()
+        .is_some()
+    );
 
     let rewound = line(&own, &repo.main_sha, &own, &repo.task_sha);
     let message = refusal(&implement, "origin", "origin", rewound.as_bytes(), &repo.path, false)
@@ -408,7 +450,10 @@ mod tests {
     let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
     for task_type in [Some("quick-edit"), None] {
       let caller = caller("work", task_type, Some(BRANCH));
-      assert_eq!(refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false).unwrap(), None);
+      assert_eq!(
+        refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false).unwrap(),
+        None
+      );
     }
   }
 
@@ -420,8 +465,9 @@ mod tests {
     let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
     for task_type in ["script-run", "verify", "cold-read"] {
       let caller = caller("work", Some(task_type), Some(BRANCH));
-      let message =
-        refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false).unwrap().expect("the push is refused");
+      let message = refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false)
+        .unwrap()
+        .expect("the push is refused");
       assert!(message.contains("refuses every git push"), "{message}");
     }
   }
@@ -432,29 +478,48 @@ mod tests {
     let repo = repo();
     let zero = "0".repeat(40);
     let turn = line("HEAD", &repo.task_sha, TURN_REF, &zero);
-    let entry_delete = line("(delete)", &zero, "refs/land-queue/1794355200000-1-owner", &repo.task_sha);
+    let entry_delete =
+      line("(delete)", &zero, "refs/land-queue/1794355200000-1-owner", &repo.task_sha);
     let quick_edit = caller("work", Some("quick-edit"), Some(BRANCH));
-    assert_eq!(refusal(&quick_edit, "origin", "origin", turn.as_bytes(), &repo.path, true).unwrap(), None);
-    assert_eq!(refusal(&quick_edit, "origin", "origin", entry_delete.as_bytes(), &repo.path, true).unwrap(), None);
+    assert_eq!(
+      refusal(&quick_edit, "origin", "origin", turn.as_bytes(), &repo.path, true).unwrap(),
+      None
+    );
+    assert_eq!(
+      refusal(&quick_edit, "origin", "origin", entry_delete.as_bytes(), &repo.path, true).unwrap(),
+      None
+    );
 
     let implement = caller("work", Some("implement"), Some(BRANCH));
-    let message = refusal(&implement, "origin", "origin", turn.as_bytes(), &repo.path, true).unwrap().expect("refused");
+    let message = refusal(&implement, "origin", "origin", turn.as_bytes(), &repo.path, true)
+      .unwrap()
+      .expect("refused");
     assert!(message.contains("only a quick-edit task's"), "{message}");
     let no_type = caller("work", None, Some(BRANCH));
-    assert!(refusal(&no_type, "origin", "origin", turn.as_bytes(), &repo.path, true).unwrap().is_some());
+    assert!(
+      refusal(&no_type, "origin", "origin", turn.as_bytes(), &repo.path, true).unwrap().is_some()
+    );
 
-    let other_remote = refusal(&quick_edit, "upstream", "upstream", turn.as_bytes(), &repo.path, true).unwrap();
+    let other_remote =
+      refusal(&quick_edit, "upstream", "upstream", turn.as_bytes(), &repo.path, true).unwrap();
     assert!(other_remote.is_some_and(|message| message.contains("only to origin")));
 
     let own = format!("refs/heads/{BRANCH}");
     let mixed = format!("{turn}{}", line("HEAD", &repo.task_sha, &own, &zero));
-    let message =
-      refusal(&quick_edit, "origin", "origin", mixed.as_bytes(), &repo.path, true).unwrap().expect("refused");
+    let message = refusal(&quick_edit, "origin", "origin", mixed.as_bytes(), &repo.path, true)
+      .unwrap()
+      .expect("refused");
     assert!(message.contains(&own), "{message}");
     let not_an_entry = line("HEAD", &repo.task_sha, "refs/land-queue/garbage", &zero);
-    assert!(refusal(&quick_edit, "origin", "origin", not_an_entry.as_bytes(), &repo.path, true).unwrap().is_some());
+    assert!(
+      refusal(&quick_edit, "origin", "origin", not_an_entry.as_bytes(), &repo.path, true)
+        .unwrap()
+        .is_some()
+    );
     let tag = line("HEAD", &repo.task_sha, "refs/tags/v1", &zero);
-    assert!(refusal(&quick_edit, "origin", "origin", tag.as_bytes(), &repo.path, true).unwrap().is_some());
+    assert!(
+      refusal(&quick_edit, "origin", "origin", tag.as_bytes(), &repo.path, true).unwrap().is_some()
+    );
   }
 
   #[test]
@@ -464,8 +529,9 @@ mod tests {
     let own = format!("refs/heads/{BRANCH}");
     let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
     let caller = caller("work", Some("implement"), None);
-    let message =
-      refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false).unwrap().expect("the push is refused");
+    let message = refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false)
+      .unwrap()
+      .expect("the push is refused");
     assert!(message.contains("names no task branch"), "{message}");
   }
 
@@ -475,7 +541,10 @@ mod tests {
     let repo = repo();
     let review = caller("review", Some("implement"), Some(BRANCH));
     let notes = line("refs/notes/review", &repo.task_sha, "refs/notes/review", &"0".repeat(40));
-    assert_eq!(refusal(&review, "origin", "origin", notes.as_bytes(), &repo.path, false).unwrap(), None);
+    assert_eq!(
+      refusal(&review, "origin", "origin", notes.as_bytes(), &repo.path, false).unwrap(),
+      None
+    );
     let implement = caller("work", Some("implement"), Some(BRANCH));
     assert_eq!(refusal(&implement, "origin", "origin", b"", &repo.path, false).unwrap(), None);
     assert_eq!(refusal(&implement, "origin", "origin", b"\n\n", &repo.path, false).unwrap(), None);
@@ -487,8 +556,13 @@ mod tests {
     let repo = repo();
     let url = repo.path.to_str().expect("a UTF-8 path");
     let review = caller("review", Some("implement"), Some(BRANCH));
-    let into_checked_out = line(&heads_ref(BRANCH), &repo.task_sha, &heads_ref(BRANCH), &repo.main_sha);
-    assert!(refusal(&review, "local", url, into_checked_out.as_bytes(), &repo.path, false).unwrap().is_some());
+    let into_checked_out =
+      line(&heads_ref(BRANCH), &repo.task_sha, &heads_ref(BRANCH), &repo.main_sha);
+    assert!(
+      refusal(&review, "local", url, into_checked_out.as_bytes(), &repo.path, false)
+        .unwrap()
+        .is_some()
+    );
     let free = line("refs/heads/main", &repo.main_sha, "refs/heads/free", &repo.main_sha);
     assert_eq!(refusal(&review, "local", url, free.as_bytes(), &repo.path, false).unwrap(), None);
   }
@@ -498,7 +572,8 @@ mod tests {
   fn an_input_line_of_another_shape_is_an_error() {
     let repo = repo();
     let implement = caller("work", Some("implement"), Some(BRANCH));
-    let error = refusal(&implement, "origin", "origin", b"only-two fields\n", &repo.path, false).unwrap_err();
+    let error =
+      refusal(&implement, "origin", "origin", b"only-two fields\n", &repo.path, false).unwrap_err();
     assert!(format!("{error:#}").contains("does not hold"), "{error:#}");
   }
 

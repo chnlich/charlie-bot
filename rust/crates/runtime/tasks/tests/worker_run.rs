@@ -27,7 +27,8 @@ use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
-  BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
+  BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
+  RoutingConfig,
 };
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
@@ -35,21 +36,27 @@ use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{AgentBackend, LaunchArgs};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_shell_harness::write_executable;
-use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
-use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
+use charliebot_store::metadata::{
+  SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
+};
+use charliebot_store::run_records::{
+  self, RunDisplayState, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
+};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{ChatEvent, CreateTask, PatchTask, TaskCaller};
 use charliebot_tasks::prompts::{HANDOFF_NOTE_FILENAME, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 
 use charliebot_tasks::{
-  cold_read, cold_read_shorthand, completion, handoff, reader_vocabulary, routes, spawner_backends, task_sessions,
+  cold_read, cold_read_shorthand, completion, handoff, reader_vocabulary, routes, spawner_backends,
+  task_sessions,
 };
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, IMPROVE_KIND_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, TOKEN_FIELD, cold_read_body,
-  init_repo_with_origin, last_child_report, post_delegate, result_script, scripted_type, settle_until, synthetic_git,
-  synthetic_run, task_spec_markdown, write_sitrep,
+  BACKEND_ID, BACKEND_TYPE, IMPROVE_KIND_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack,
+  TOKEN_FIELD, cold_read_body, init_repo_with_origin, last_child_report, post_delegate,
+  result_script, scripted_type, settle_until, synthetic_git, synthetic_run, task_spec_markdown,
+  write_sitrep,
 };
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
@@ -66,7 +73,10 @@ const TASK_BRANCH: &str = "charliebot/task-1797030682-5aa9e482";
 const TEST_DEADLINE: Duration = Duration::from_secs(120);
 
 /// The members of the pool `pool_id`, in config order.
-fn member_ids<'a>(cfg: &'a charliebot_core::config::CharlieBotConfig, pool_id: &str) -> Vec<&'a str> {
+fn member_ids<'a>(
+  cfg: &'a charliebot_core::config::CharlieBotConfig,
+  pool_id: &str,
+) -> Vec<&'a str> {
   cfg
     .backends
     .pool(pool_id)
@@ -79,7 +89,9 @@ fn member_ids<'a>(cfg: &'a charliebot_core::config::CharlieBotConfig, pool_id: &
 
 /// The option's own quota bucket as the pool's ledger holds it at this instant, if it is out.
 fn bucket(pool: &BackendPool, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
-  pool.ledger().active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
+  pool
+    .ledger()
+    .active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
 }
 
 /// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.
@@ -177,14 +189,23 @@ fn implement_task(repo: &Path, goal: &str) -> TaskSpec {
 
 /// A stack whose one backend option runs `scripts` in order, one per build, with the operator's access key on disk.
 async fn scripted_stack(scripts: &Scripts) -> anyhow::Result<Stack> {
-  let stack = Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let stack =
+    Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()])
+      .await?;
   stack.write_access_key()?;
   Ok(stack)
 }
 
-async fn scripted_stack_on_home(scripts: &Scripts, home: Arc<tempfile::TempDir>) -> anyhow::Result<Stack> {
-  let stack =
-    Stack::start_on_home(home, vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+async fn scripted_stack_on_home(
+  scripts: &Scripts,
+  home: Arc<tempfile::TempDir>,
+) -> anyhow::Result<Stack> {
+  let stack = Stack::start_on_home(
+    home,
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+  )
+  .await?;
   stack.write_access_key()?;
   Ok(stack)
 }
@@ -201,7 +222,11 @@ fn work_run(session_id: &str, run_id: &str, repo: Option<&Path>) -> RunRecord {
 }
 
 /// Persist a run record with its task spec text, as a reservation does (`register_run(record, task_spec_text=...)`).
-async fn register_run(stack: &Stack, record: RunRecord, task_spec_text: &str) -> anyhow::Result<RunRecord> {
+async fn register_run(
+  stack: &Stack,
+  record: RunRecord,
+  task_spec_text: &str,
+) -> anyhow::Result<RunRecord> {
   let session_id = record.session_id.clone();
   let guard = stack.store().control_lock().await;
   Ok(stack.store().register_run_locked(&guard, &session_id, record, Some(task_spec_text)).await?)
@@ -218,7 +243,13 @@ fn error_text(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<S
   for line in non_blank_lines {
     let event: Value = serde_json::from_str(line)?;
     if event["type"] == "error" {
-      return Ok(event["message"].as_str().or_else(|| event["content"].as_str()).unwrap_or_default().to_string());
+      return Ok(
+        event["message"]
+          .as_str()
+          .or_else(|| event["content"].as_str())
+          .unwrap_or_default()
+          .to_string(),
+      );
     }
   }
   Ok(String::new())
@@ -231,9 +262,15 @@ fn end_facts(stack: &Stack, run: &RunRecord) -> anyhow::Result<String> {
   let terminal: Vec<Value> = stack
     .run_event_values(&run.session_id)?
     .into_iter()
-    .filter(|event| event["type"] == event_types::RUN_FINISHED && event[event_types::RUN_ID] == run.id.as_str())
+    .filter(|event| {
+      event["type"] == event_types::RUN_FINISHED && event[event_types::RUN_ID] == run.id.as_str()
+    })
     .collect();
-  Ok(format!("run {} failure reason: {reason:?}; terminal events: {}", run.id, Value::from(terminal)))
+  Ok(format!(
+    "run {} failure reason: {reason:?}; terminal events: {}",
+    run.id,
+    Value::from(terminal)
+  ))
 }
 
 /// Wait until a node has no run without a terminal fact (`_settle_parent`, over the durable views).
@@ -259,7 +296,9 @@ async fn settle_node(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
     if !stack.dispatch.pending_inputs(session_id)?.is_empty() {
       return Ok(false);
     }
-    if stack.run_ids_of_kind(session_id, RunKind::ManagerTurn)?.len() < stack.child_reports(session_id)?.len() {
+    if stack.run_ids_of_kind(session_id, RunKind::ManagerTurn)?.len()
+      < stack.child_reports(session_id)?.len()
+    {
       return Ok(false);
     }
     Ok(true)
@@ -278,7 +317,12 @@ async fn bare_branch_base_with_unpushed_local_commit_launch_fails() -> anyhow::R
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("w", Some(&manager.id), TaskProfile::Worker, Some(implement_task(&repo, "## Goal\n\nadd a marker file\n")))
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task(&repo, "## Goal\n\nadd a marker file\n")),
+    )
     .await?;
 
   // One unpushed commit on the local main: origin does not have it, so the base check fails closed.
@@ -287,7 +331,12 @@ async fn bare_branch_base_with_unpushed_local_commit_launch_fails() -> anyhow::R
   synthetic_git(&repo, &["commit", "-q", "-m", "unpushed local commit"])?;
   let local_tip = synthetic_git(&repo, &["rev-parse", "main"])?;
 
-  register_run(&stack, work_run(&worker.id, "run-work", Some(&repo)), "## Goal\n\nadd a marker file\n").await?;
+  register_run(
+    &stack,
+    work_run(&worker.id, "run-work", Some(&repo)),
+    "## Goal\n\nadd a marker file\n",
+  )
+  .await?;
   stack.adapter.launch(&worker.id, "run-work")?;
 
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
@@ -297,7 +346,10 @@ async fn bare_branch_base_with_unpushed_local_commit_launch_fails() -> anyhow::R
   // Only a build in the worker's own run directory shows that the worker's backend started.
   let worker_run_dir = stack.store().run_dir(&worker.id, "run-work");
   assert!(
-    !scripts.builds().iter().any(|build| build.launch.log_dir.as_deref() == Some(worker_run_dir.as_path())),
+    !scripts
+      .builds()
+      .iter()
+      .any(|build| build.launch.log_dir.as_deref() == Some(worker_run_dir.as_path())),
     "the worker's backend was never invoked"
   );
   let error = error_text(&stack, &worker.id, "run-work")?;
@@ -307,14 +359,23 @@ async fn bare_branch_base_with_unpushed_local_commit_launch_fails() -> anyhow::R
   assert!(!error.contains("fast-forward"), "{error}");
   // The error text is the run's evidence, never an ordinary chat row.
   let rows = stack.store().load_chat_events_sync(&worker.id)?;
-  assert!(rows.iter().all(|row| !row.to_value().to_string().contains(&error)), "the error text is in no chat row");
-  assert!(!stack.store().run_dir(&worker.id, "run-work").join("launch_prompt.md").exists(), "no launch prompt");
+  assert!(
+    rows.iter().all(|row| !row.to_value().to_string().contains(&error)),
+    "the error text is in no chat row"
+  );
+  assert!(
+    !stack.store().run_dir(&worker.id, "run-work").join("launch_prompt.md").exists(),
+    "no launch prompt"
+  );
 
   // The failed launch reports to the parent through the after-run path, which runs after the terminal fact.
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
   let report = stack.child_reports(&manager.id)?.pop().expect("checked above");
   assert_eq!(report["outcome"], "failed");
-  assert!(report["summary"].as_str().unwrap_or_default().contains("differs from origin/main"), "{report}");
+  assert!(
+    report["summary"].as_str().unwrap_or_default().contains("differs from origin/main"),
+    "{report}"
+  );
   settle_node(&stack, &manager.id).await?;
   Ok(())
 }
@@ -323,7 +384,10 @@ async fn bare_branch_base_with_unpushed_local_commit_launch_fails() -> anyhow::R
 /// (`_advance_origin_from_second_clone`).
 fn advance_origin(dir: &Path, origin: &Path, file: &str) -> anyhow::Result<String> {
   let second = dir.join("second");
-  synthetic_git(dir, &["clone", "-q", &origin.display().to_string(), &second.display().to_string()])?;
+  synthetic_git(
+    dir,
+    &["clone", "-q", &origin.display().to_string(), &second.display().to_string()],
+  )?;
   synthetic_git(&second, &["config", "user.email", "t@example.com"])?;
   synthetic_git(&second, &["config", "user.name", "t"])?;
   std::fs::write(second.join(file), "ahead\n")?;
@@ -341,12 +405,18 @@ fn advance_origin(dir: &Path, origin: &Path, file: &str) -> anyhow::Result<Strin
 async fn bare_branch_base_behind_starts_from_origin_tip() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let marker = dir.path().join("cwd.txt");
-  let scripts = Scripts::new(vec![format!("pwd > '{}'; {}", marker.display(), result_script("implemented"))]);
+  let scripts =
+    Scripts::new(vec![format!("pwd > '{}'; {}", marker.display(), result_script("implemented"))]);
   let stack = scripted_stack(&scripts).await?;
   let (repo, origin) = init_repo_with_origin(dir.path())?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("w", Some(&manager.id), TaskProfile::Worker, Some(implement_task(&repo, "## Goal\n\nadd a marker file\n")))
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task(&repo, "## Goal\n\nadd a marker file\n")),
+    )
     .await?;
 
   // Origin gains a commit while the fixture's local main stays put: local main is strictly behind origin/main.
@@ -354,7 +424,12 @@ async fn bare_branch_base_behind_starts_from_origin_tip() -> anyhow::Result<()> 
   let local_main = synthetic_git(&repo, &["rev-parse", "main"])?;
   assert_ne!(local_main, origin_tip);
 
-  register_run(&stack, work_run(&worker.id, "run-work", Some(&repo)), "## Goal\n\nadd a marker file\n").await?;
+  register_run(
+    &stack,
+    work_run(&worker.id, "run-work", Some(&repo)),
+    "## Goal\n\nadd a marker file\n",
+  )
+  .await?;
   stack.adapter.launch(&worker.id, "run-work")?;
 
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
@@ -366,7 +441,8 @@ async fn bare_branch_base_behind_starts_from_origin_tip() -> anyhow::Result<()> 
   assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, origin_tip);
   assert_eq!(synthetic_git(&repo, &["rev-parse", "main"])?, local_main);
   // The success wakes the parent in the background; wait for the turn it launches before the stack drops.
-  settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty())).await?;
+  settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty()))
+    .await?;
   settle_node(&stack, &manager.id).await?;
   Ok(())
 }
@@ -394,9 +470,18 @@ async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyho
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
   let work = stack.store().read_run_sync(&worker.id, "run-work")?.expect("the run is recorded");
   let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
-  assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, task_tip, "the work starts at the task tip");
-  assert_eq!(work.base_branch.as_deref(), Some("origin/main"), "the landing base is the default branch");
-  settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty())).await?;
+  assert_eq!(
+    synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?,
+    task_tip,
+    "the work starts at the task tip"
+  );
+  assert_eq!(
+    work.base_branch.as_deref(),
+    Some("origin/main"),
+    "the landing base is the default branch"
+  );
+  settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty()))
+    .await?;
   settle_node(&stack, &manager.id).await?;
   Ok(())
 }
@@ -418,10 +503,14 @@ async fn seed_task_owner(
   let goal = "## Goal\n\nthe owner of the task branch\n";
   let tag = branch.rsplit('-').next().expect("a task branch name ends in its run id tag");
   let task = TaskSpec { base_branch: Some(task_base.to_string()), ..implement_task(repo, goal) };
-  let owner = stack.node(&format!("owner-{tag}"), Some(manager), TaskProfile::Worker, Some(task)).await?;
+  let owner =
+    stack.node(&format!("owner-{tag}"), Some(manager), TaskProfile::Worker, Some(task)).await?;
   let run_id = format!("{tag}-owner-run");
-  let run =
-    RunRecord { base_branch: None, branch_name: Some(branch.to_string()), ..work_run(&owner.id, &run_id, Some(repo)) };
+  let run = RunRecord {
+    base_branch: None,
+    branch_name: Some(branch.to_string()),
+    ..work_run(&owner.id, &run_id, Some(repo))
+  };
   register_run(stack, run, goal).await?;
   Ok(owner.id)
 }
@@ -438,7 +527,8 @@ async fn run_continuation(
   keep_worktree: bool,
 ) -> anyhow::Result<(RunOutcomeKind, RunRecord)> {
   let goal = "## Goal\n\ncontinue the task branch\n";
-  let mut task = TaskSpec { task_type: Some(task_type), keep_worktree, ..implement_task(repo, goal) };
+  let mut task =
+    TaskSpec { task_type: Some(task_type), keep_worktree, ..implement_task(repo, goal) };
   task.base_branch = Some(base.to_string());
   let worker = stack.node("w", Some(manager), TaskProfile::Worker, Some(task)).await?;
   let run = RunRecord { base_branch: None, ..work_run(&worker.id, "run-work", Some(repo)) };
@@ -465,11 +555,20 @@ async fn a_continuation_lands_on_the_base_of_the_task_that_owns_its_branch() -> 
   seed_task_owner(&stack, &manager.id, &repo, TASK_BRANCH, "origin/release").await?;
   let task_tip = push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
 
-  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::Implement, false).await?;
+  let (outcome, work) =
+    run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::Implement, false).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", end_facts(&stack, &work)?);
   let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
-  assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, task_tip, "the work starts at the task tip");
-  assert_eq!(work.base_branch.as_deref(), Some("origin/release"), "the landing base is the owner's base, not main");
+  assert_eq!(
+    synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?,
+    task_tip,
+    "the work starts at the task tip"
+  );
+  assert_eq!(
+    work.base_branch.as_deref(),
+    Some("origin/release"),
+    "the landing base is the owner's base, not main"
+  );
   Ok(())
 }
 
@@ -477,7 +576,8 @@ async fn a_continuation_lands_on_the_base_of_the_task_that_owns_its_branch() -> 
 /// cut from the branch, and its record keeps the requested base, which no owner resolved.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_script_run_continuation_of_a_branch_with_no_owner_record_starts_from_it() -> anyhow::Result<()> {
+async fn a_script_run_continuation_of_a_branch_with_no_owner_record_starts_from_it()
+-> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let scripts = Scripts::new(vec![result_script("implemented")]);
   let stack = scripted_stack(&scripts).await?;
@@ -485,11 +585,20 @@ async fn a_script_run_continuation_of_a_branch_with_no_owner_record_starts_from_
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let task_tip = push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
 
-  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::ScriptRun, true).await?;
+  let (outcome, work) =
+    run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::ScriptRun, true).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", end_facts(&stack, &work)?);
   let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
-  assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, task_tip, "the work starts at the task tip");
-  assert_eq!(work.base_branch.as_deref(), Some(TASK_BRANCH), "a task that never lands keeps the requested base");
+  assert_eq!(
+    synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?,
+    task_tip,
+    "the work starts at the task tip"
+  );
+  assert_eq!(
+    work.base_branch.as_deref(),
+    Some(TASK_BRANCH),
+    "a task that never lands keeps the requested base"
+  );
   Ok(())
 }
 
@@ -497,7 +606,8 @@ async fn a_script_run_continuation_of_a_branch_with_no_owner_record_starts_from_
 /// continues, and the lookup follows that chain under the same dispatcher.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_continuation_of_a_continuation_lands_on_the_base_of_the_root_task() -> anyhow::Result<()> {
+async fn a_continuation_of_a_continuation_lands_on_the_base_of_the_root_task() -> anyhow::Result<()>
+{
   let dir = tempfile::tempdir()?;
   let scripts = Scripts::new(vec![result_script("implemented")]);
   let stack = scripted_stack(&scripts).await?;
@@ -510,7 +620,8 @@ async fn a_continuation_of_a_continuation_lands_on_the_base_of_the_root_task() -
   std::fs::create_dir_all(&middle)?;
   let middle_tip = push_task_branch(&middle, &origin, MIDDLE_BRANCH, "middle-extra.txt")?;
 
-  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, MIDDLE_BRANCH, TaskType::Implement, false).await?;
+  let (outcome, work) =
+    run_continuation(&stack, &manager.id, &repo, MIDDLE_BRANCH, TaskType::Implement, false).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", end_facts(&stack, &work)?);
   let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
   assert_eq!(
@@ -518,7 +629,11 @@ async fn a_continuation_of_a_continuation_lands_on_the_base_of_the_root_task() -
     middle_tip,
     "the work starts at its start tip"
   );
-  assert_eq!(work.base_branch.as_deref(), Some("origin/release"), "the landing base is the root task's base, not main");
+  assert_eq!(
+    work.base_branch.as_deref(),
+    Some("origin/release"),
+    "the landing base is the root task's base, not main"
+  );
   Ok(())
 }
 
@@ -534,11 +649,15 @@ async fn a_continuation_of_a_branch_with_no_owner_record_is_refused() -> anyhow:
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
 
-  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::Implement, false).await?;
+  let (outcome, work) =
+    run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::Implement, false).await?;
   assert_eq!(outcome, RunOutcomeKind::Failed, "{}", end_facts(&stack, &work)?);
   assert!(work.worktree_path.is_none(), "no worktree is prepared: {work:?}");
   let error = error_text(&stack, &work.session_id, "run-work")?;
-  assert!(error.contains(&format!("the landing base of task branch {TASK_BRANCH} is unknown")), "{error}");
+  assert!(
+    error.contains(&format!("the landing base of task branch {TASK_BRANCH} is unknown")),
+    "{error}"
+  );
   assert!(error.contains("--base-branch"), "the error names how to give the base: {error}");
   Ok(())
 }
@@ -547,7 +666,10 @@ async fn a_continuation_of_a_branch_with_no_owner_record_is_refused() -> anyhow:
 /// branch's tip.
 fn push_task_branch(dir: &Path, origin: &Path, branch: &str, file: &str) -> anyhow::Result<String> {
   let second = dir.join("task-branch");
-  synthetic_git(dir, &["clone", "-q", &origin.display().to_string(), &second.display().to_string()])?;
+  synthetic_git(
+    dir,
+    &["clone", "-q", &origin.display().to_string(), &second.display().to_string()],
+  )?;
   synthetic_git(&second, &["config", "user.email", "t@example.com"])?;
   synthetic_git(&second, &["config", "user.name", "t"])?;
   synthetic_git(&second, &["switch", "-q", "-c", branch])?;
@@ -565,7 +687,8 @@ fn push_task_branch(dir: &Path, origin: &Path, branch: &str, file: &str) -> anyh
 /// that does not resolve, so the launcher ends the run in ssh's failure; the venue facts hold for that launch.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_repo_work_run_with_an_improve_host_prepares_no_worktree_and_names_none() -> anyhow::Result<()> {
+async fn a_repo_work_run_with_an_improve_host_prepares_no_worktree_and_names_none()
+-> anyhow::Result<()> {
   const UNRESOLVED_HOST: &str = "synthetic-no-such-host.invalid";
   let scripts = Scripts::new(vec![result_script("worker done")]);
   let option = scripts.option(BACKEND_ID, IMPROVE_KIND_BACKEND_TYPE);
@@ -579,7 +702,10 @@ async fn a_repo_work_run_with_an_improve_host_prepares_no_worktree_and_names_non
   task.improve_host = Some(UNRESOLVED_HOST.to_string());
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(task)).await?;
 
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "do the thing", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "do the thing", "user", json!({}))
+    .await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   process_guard.track_run(&worker.id, &run).await?;
   stack.wait_terminal(&worker.id, &run).await?;
@@ -588,7 +714,8 @@ async fn a_repo_work_run_with_an_improve_host_prepares_no_worktree_and_names_non
   let record = stack.store().read_run_sync(&worker.id, &run)?.expect("the run is recorded");
   assert_eq!(record.worktree_path, None, "an improve-host run prepares no worktree");
   assert_eq!(record.branch_name, None, "an improve-host run starts no branch");
-  let launch = std::fs::read_to_string(stack.store().run_dir(&worker.id, &run).join(LAUNCH_TEXT_FILENAME))?;
+  let launch =
+    std::fs::read_to_string(stack.store().run_dir(&worker.id, &run).join(LAUNCH_TEXT_FILENAME))?;
   assert!(launch.contains("ship it"), "{launch}");
   let worktree_dir = stack.cfg.paths.worktree_dir.clone();
   assert!(!launch.contains(&worktree_dir), "{launch}");
@@ -604,7 +731,12 @@ async fn an_interrupted_worker_run_reports_once_and_archives_the_worker() -> any
   let stack = scripted_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("say the phrase", Some(TaskType::QuickEdit))))
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("say the phrase", Some(TaskType::QuickEdit))),
+    )
     .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "say the phrase").await?;
   stack
@@ -620,7 +752,8 @@ async fn an_interrupted_worker_run_reports_once_and_archives_the_worker() -> any
   stack.adapter.after_worker_run_for_test(&worker.id, "run-work", "interrupted").await?;
 
   assert_eq!(stack.store().task_state(&worker.id)?, "archived");
-  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
+  let outcomes: Vec<Value> =
+    stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
   assert_eq!(outcomes, vec![json!("interrupted")]);
   let closes = stack.closes(&worker.id)?;
   assert_eq!(closes.len(), 1);
@@ -631,7 +764,11 @@ async fn an_interrupted_worker_run_reports_once_and_archives_the_worker() -> any
   assert_eq!(fact["run_ids"], json!(["run-work"]));
   assert_eq!(fact["summary"], "run run-work ended interrupted; archived by the server");
   settle_node(&stack, &manager.id).await?;
-  assert_eq!(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len(), 1, "the report woke the parent once");
+  assert_eq!(
+    stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len(),
+    1,
+    "the report woke the parent once"
+  );
   Ok(())
 }
 
@@ -641,12 +778,19 @@ async fn a_late_failure_report_is_skipped_after_worker_cancellation() -> anyhow:
   let scripts = Scripts::new(vec![result_script("manager noted the close")]);
   let stack = scripted_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "do the work").await?;
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Failed).await?;
   stack
     .completion
-    .cancel_task(&worker.id, "cancel-before-report", "stop", &CallerIdentity::Operator { session_id: None })
+    .cancel_task(
+      &worker.id,
+      "cancel-before-report",
+      "stop",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await?;
   let close_report_count = stack.child_reports(&manager.id)?.len();
 
@@ -664,18 +808,31 @@ async fn successful_work_on_a_closed_worker_does_not_register_a_review() -> anyh
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", Some(TaskType::Implement))))
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("do the work", Some(TaskType::Implement))),
+    )
     .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "do the work").await?;
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
   stack
     .completion
-    .cancel_task(&worker.id, "cancel-before-review", "stop", &CallerIdentity::Operator { session_id: None })
+    .cancel_task(
+      &worker.id,
+      "cancel-before-review",
+      "stop",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await?;
 
   stack.adapter.after_worker_run_for_test(&worker.id, "run-work", "success").await?;
 
-  assert_eq!(stack.run_records(&worker.id)?.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(), ["run-work"]);
+  assert_eq!(
+    stack.run_records(&worker.id)?.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(),
+    ["run-work"]
+  );
   assert_eq!(stack.child_reports(&manager.id)?.len(), 1);
   Ok(())
 }
@@ -685,7 +842,10 @@ async fn successful_work_on_a_closed_worker_does_not_register_a_review() -> anyh
 #[tokio::test]
 #[ignore = "integration"]
 async fn repo_less_quick_edit_closes_without_review() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("modified /etc/cron.d/sweep"), result_script("manager noted it")]);
+  let scripts = Scripts::new(vec![
+    result_script("modified /etc/cron.d/sweep"),
+    result_script("manager noted it"),
+  ]);
   let stack = scripted_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack
@@ -696,14 +856,21 @@ async fn repo_less_quick_edit_closes_without_review() -> anyhow::Result<()> {
       Some(spec("bump the host cron schedule line", Some(TaskType::QuickEdit))),
     )
     .await?;
-  register_run(&stack, work_run(&worker.id, "run-work", None), "bump the host cron schedule line").await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "bump the host cron schedule line")
+    .await?;
   stack.adapter.launch(&worker.id, "run-work")?;
 
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
   settle_until(|| Ok(stack.store().task_state(&worker.id)? == "completed")).await?;
-  assert!(stack.run_ids_of_kind(&worker.id, RunKind::Review)?.is_empty(), "a quick edit has no review Run");
+  assert!(
+    stack.run_ids_of_kind(&worker.id, RunKind::Review)?.is_empty(),
+    "a quick edit has no review Run"
+  );
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
-  assert_eq!(stack.child_reports(&manager.id)?.last().expect("checked above")["outcome"], "completed");
+  assert_eq!(
+    stack.child_reports(&manager.id)?.last().expect("checked above")["outcome"],
+    "completed"
+  );
   settle_node(&stack, &manager.id).await?;
   assert_eq!(
     stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len(),
@@ -717,7 +884,8 @@ async fn repo_less_quick_edit_closes_without_review() -> anyhow::Result<()> {
 /// native conversation, and its prompt names the upload's path.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_follow_up_upload_on_a_worker_node_reaches_its_continuation_prompt() -> anyhow::Result<()> {
+async fn a_follow_up_upload_on_a_worker_node_reaches_its_continuation_prompt() -> anyhow::Result<()>
+{
   let dir = tempfile::tempdir()?;
   let started = dir.path().join("started");
   let gate = dir.path().join("gate");
@@ -740,7 +908,10 @@ async fn a_follow_up_upload_on_a_worker_node_reaches_its_continuation_prompt() -
       Some(spec("bump the host cron schedule line", Some(TaskType::QuickEdit))),
     )
     .await?;
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the work.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Start the work.", "user", json!({}))
+    .await?;
   let run1 = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   settle_until(|| Ok(started.is_file())).await?;
 
@@ -749,16 +920,26 @@ async fn a_follow_up_upload_on_a_worker_node_reaches_its_continuation_prompt() -
   let upload = json!({"filename": "screenshot.png", "path": upload_path});
   let admitted = stack
     .dispatch
-    .admit_input(&worker.id, event_types::USER, "see attached", "user", json!({"uploaded_files": [upload]}))
+    .admit_input(
+      &worker.id,
+      event_types::USER,
+      "see attached",
+      "user",
+      json!({"uploaded_files": [upload]}),
+    )
     .await?;
   std::fs::write(&gate, "")?;
   assert_eq!(stack.wait_terminal(&worker.id, &run1).await?, RunOutcomeKind::Success);
 
   settle_until(|| Ok(stack.run_ids_of_kind(&worker.id, RunKind::Work)?.len() == 2)).await?;
-  let run2 =
-    stack.run_ids_of_kind(&worker.id, RunKind::Work)?.into_iter().find(|id| *id != run1).expect("checked above");
+  let run2 = stack
+    .run_ids_of_kind(&worker.id, RunKind::Work)?
+    .into_iter()
+    .find(|id| *id != run1)
+    .expect("checked above");
   assert_eq!(stack.wait_terminal(&worker.id, &run2).await?, RunOutcomeKind::Success);
-  let record = stack.store().read_run_sync(&worker.id, &run2)?.expect("the continuation is recorded");
+  let record =
+    stack.store().read_run_sync(&worker.id, &run2)?.expect("the continuation is recorded");
   let admitted_id = admitted["id"].as_str().expect("an admitted input has an id");
   assert_eq!(record.input_event_ids, vec![admitted_id.to_string()]);
   let builds = scripts.builds();
@@ -794,30 +975,50 @@ async fn a_reopened_worker_resumes_its_conversation_and_its_branch() -> anyhow::
   let stack = scripted_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let goal = "## Goal\n\nadd the first change\n";
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(implement_task(&repo, goal))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(implement_task(&repo, goal)))
+    .await?;
   register_run(&stack, work_run(&worker.id, "first-run", Some(&repo)), goal).await?;
   stack.adapter.launch(&worker.id, "first-run")?;
   assert_eq!(stack.wait_terminal(&worker.id, "first-run").await?, RunOutcomeKind::Success);
   settle_node(&stack, &worker.id).await?;
-  let first = stack.store().read_run_sync(&worker.id, "first-run")?.expect("the first run is recorded");
+  let first =
+    stack.store().read_run_sync(&worker.id, "first-run")?.expect("the first run is recorded");
   assert_eq!(first.native_session_id.as_deref(), Some("native-1"));
   let first_worktree = first.worktree_path.clone().expect("a repository work run has a worktree");
   let last_commit = synthetic_git(Path::new(&first_worktree), &["rev-parse", "HEAD"])?;
 
   synthetic_git(&repo, &["worktree", "remove", "--force", first_worktree.as_str()])?;
-  assert_eq!(stack.store().task_state(&worker.id)?, "archived", "the server archived the worker after its review");
+  assert_eq!(
+    stack.store().task_state(&worker.id)?,
+    "archived",
+    "the server archived the worker after its review"
+  );
   stack.dispatch.reopen_chain_for_input(&worker.id, "reopen-by-message", "user message").await?;
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Continue the work.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Continue the work.", "user", json!({}))
+    .await?;
   let run2 = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   let outcome = stack.wait_terminal(&worker.id, &run2).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, &run2)?);
 
-  let second = stack.store().read_run_sync(&worker.id, &run2)?.expect("the reopened run is recorded");
-  assert_eq!(second.branch_name, first.branch_name, "the reopened run works on the branch of its last run");
+  let second =
+    stack.store().read_run_sync(&worker.id, &run2)?.expect("the reopened run is recorded");
+  assert_eq!(
+    second.branch_name, first.branch_name,
+    "the reopened run works on the branch of its last run"
+  );
   let builds = scripts.builds();
   assert_eq!(builds[3].launch.extra_flags, ["--resume", "native-1"], "the conversation resumes");
-  assert!(!builds[3].prompt_contains("fresh native conversation"), "no handoff says the conversation restarted");
-  assert!(!builds[3].prompt_contains("[Branch note"), "the branch is kept, so no note says it is gone");
+  assert!(
+    !builds[3].prompt_contains("fresh native conversation"),
+    "no handoff says the conversation restarted"
+  );
+  assert!(
+    !builds[3].prompt_contains("[Branch note"),
+    "the branch is kept, so no note says it is gone"
+  );
   let second_worktree = second.worktree_path.clone().expect("the reopened run has a worktree");
   assert_eq!(
     synthetic_git(Path::new(&second_worktree), &["rev-parse", "HEAD"])?,
@@ -829,8 +1030,10 @@ async fn a_reopened_worker_resumes_its_conversation_and_its_branch() -> anyhow::
 
 /// A run's persisted prompt snapshot (`_snapshot_of`).
 fn snapshot_of(record: &RunRecord) -> anyhow::Result<Value> {
-  let path =
-    record.prompt_snapshot_ref.as_deref().ok_or_else(|| anyhow::anyhow!("run {} has no snapshot", record.id))?;
+  let path = record
+    .prompt_snapshot_ref
+    .as_deref()
+    .ok_or_else(|| anyhow::anyhow!("run {} has no snapshot", record.id))?;
   Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
 }
 
@@ -875,7 +1078,10 @@ async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::R
   };
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(script_task)).await?;
 
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "do the thing", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "do the thing", "user", json!({}))
+    .await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   process_guard.track_run(&worker.id, &run).await?;
   assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
@@ -898,11 +1104,18 @@ async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::R
   let refs = snapshot_source_refs(&snapshot);
   assert!(refs.iter().any(|source| source == "prompts/worker.md"), "{refs:?}");
   assert!(!refs.iter().any(|source| source == "prompts/task_manager.md"), "{refs:?}");
-  let launch_text = std::fs::read_to_string(stack.store().run_dir(&worker.id, &run).join("launch_prompt.md"))?;
+  let launch_text =
+    std::fs::read_to_string(stack.store().run_dir(&worker.id, &run).join("launch_prompt.md"))?;
   assert!(launch_text.contains("ship it"), "the goal is in the launch text");
   assert!(launch_text.contains("do the thing"), "the input is in the launch text");
-  assert!(launch_text.contains("isolated sandbox"), "the script-run bindings context is in the launch text");
-  assert!(!launch_text.contains("This is a script-run task"), "that rule is managed, not launch text");
+  assert!(
+    launch_text.contains("isolated sandbox"),
+    "the script-run bindings context is in the launch text"
+  );
+  assert!(
+    !launch_text.contains("This is a script-run task"),
+    "that rule is managed, not launch text"
+  );
   // A repository script-run task gets its sandbox worktree, recorded on the Run.
   assert!(record.worktree_path.is_some(), "the repository sandbox is recorded");
   assert!(record.branch_name.is_some(), "the sandbox branch is recorded");
@@ -920,12 +1133,16 @@ async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::R
     force_push_branch: None,
   };
   let verify = stack.node("v", Some(&manager.id), TaskProfile::Worker, Some(verify_task)).await?;
-  stack.dispatch.admit_input(&verify.id, event_types::USER, "verify the result", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&verify.id, event_types::USER, "verify the result", "user", json!({}))
+    .await?;
   let verify_run = launched_run_id(&stack.dispatch.dispatch_pending(&verify.id).await?)?;
   process_guard.track_run(&verify.id, &verify_run).await?;
   assert_eq!(stack.wait_terminal(&verify.id, &verify_run).await?, RunOutcomeKind::Success);
   process_guard.track_all()?;
-  let verify_record = stack.store().read_run_sync(&verify.id, &verify_run)?.expect("the verify run is recorded");
+  let verify_record =
+    stack.store().read_run_sync(&verify.id, &verify_run)?.expect("the verify run is recorded");
   let verify_refs = snapshot_source_refs(&snapshot_of(&verify_record)?);
   assert!(verify_refs.iter().any(|source| source == "prompts/verify.md"), "{verify_refs:?}");
   assert!(!verify_refs.iter().any(|source| source == "prompts/worker.md"), "{verify_refs:?}");
@@ -940,8 +1157,12 @@ async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::R
 /// failure report naming it. The report's delivery archives the worker.
 #[tokio::test]
 #[ignore = "integration"]
-async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -> anyhow::Result<()> {
-  let stack = Stack::start(r#"printf '%s\n' '{"type":"result","subtype":"success","result":"failure noted"}'"#).await?;
+async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -> anyhow::Result<()>
+{
+  let stack = Stack::start(
+    r#"printf '%s\n' '{"type":"result","subtype":"success","result":"failure noted"}'"#,
+  )
+  .await?;
   stack.write_access_key()?;
   let dir = tempfile::tempdir()?;
   let root = dir.path().join("prep-fail");
@@ -957,7 +1178,13 @@ async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -
   stack.dispatch.set_executor(None);
   stack
     .dispatch
-    .admit_input(&parent.id, event_types::USER, "Take off and delegate the phrase task.", "user", json!({}))
+    .admit_input(
+      &parent.id,
+      event_types::USER,
+      "Take off and delegate the phrase task.",
+      "user",
+      json!({}),
+    )
     .await?;
   stack.dispatch.set_executor(Some(stack.adapter.clone()));
 
@@ -972,7 +1199,8 @@ async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -
   });
   let (status, delegated) = post_delegate(&router, body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
-  let child_id = delegated["session_id"].as_str().expect("delegate returns a child session id").to_string();
+  let child_id =
+    delegated["session_id"].as_str().expect("delegate returns a child session id").to_string();
   let run_id = delegated["run_id"].as_str().expect("delegate returns the first run id").to_string();
 
   assert_eq!(stack.wait_terminal(&child_id, &run_id).await?, RunOutcomeKind::Failed);
@@ -983,14 +1211,24 @@ async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -
     "the evidence ref is set: {run:?}"
   );
   let error = error_text(&stack, &child_id, &run_id)?;
-  assert!(error.contains("differs from origin/main"), "the evidence names the actual error: {error}");
+  assert!(
+    error.contains("differs from origin/main"),
+    "the evidence names the actual error: {error}"
+  );
 
   settle_until(|| Ok(!stack.child_reports(&parent.id)?.is_empty())).await?;
   let report = stack.child_reports(&parent.id)?.pop().expect("checked above");
   assert_eq!(report["outcome"], "failed");
-  assert!(report["summary"].as_str().unwrap_or_default().contains("differs from origin/main"), "{report}");
+  assert!(
+    report["summary"].as_str().unwrap_or_default().contains("differs from origin/main"),
+    "{report}"
+  );
   settle_until(|| Ok(stack.store().task_state(&child_id)? == "archived")).await?;
-  assert_eq!(stack.child_reports(&parent.id)?.len(), 1, "the failed-before-start report is the only one");
+  assert_eq!(
+    stack.child_reports(&parent.id)?.len(),
+    1,
+    "the failed-before-start report is the only one"
+  );
   let closes = stack.closes(&child_id)?;
   assert_eq!(closes.len(), 1);
   assert_eq!(closes[0]["outcome"], "archived");
@@ -1006,7 +1244,9 @@ async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -
 #[tokio::test]
 #[ignore = "integration"]
 async fn recovery_after_rule_deletion_uses_the_original_snapshot() -> anyhow::Result<()> {
-  let stack = Stack::start(r#"printf '%s\n' '{"type":"result","subtype":"success","result":"turn"}'"#).await?;
+  let stack =
+    Stack::start(r#"printf '%s\n' '{"type":"result","subtype":"success","result":"turn"}'"#)
+      .await?;
   stack.write_access_key()?;
   let guard = ProcessGroupGuard::new();
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
@@ -1022,26 +1262,54 @@ async fn recovery_after_rule_deletion_uses_the_original_snapshot() -> anyhow::Re
   stack.store().patch_task(&manager.id, rule, TaskCaller::Operator, &*stack.dispatch).await?;
   stack.dispatch.admit_input(&manager.id, event_types::USER, "go", "user", json!({})).await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&manager.id).await?)?;
-  settle_until(|| Ok(stack.store().read_run_sync(&manager.id, &run)?.is_some_and(|run| run.pid.is_some()))).await?;
-  let pid = stack.store().read_run_sync(&manager.id, &run)?.and_then(|run| run.pid).expect("the turn records its pid");
+  settle_until(|| {
+    Ok(stack.store().read_run_sync(&manager.id, &run)?.is_some_and(|run| run.pid.is_some()))
+  })
+  .await?;
+  let pid = stack
+    .store()
+    .read_run_sync(&manager.id, &run)?
+    .and_then(|run| run.pid)
+    .expect("the turn records its pid");
   guard.track(pid);
   assert_eq!(stack.wait_terminal(&manager.id, &run).await?, RunOutcomeKind::Success);
 
   let record = stack.store().read_run_sync(&manager.id, &run)?.expect("the run is recorded");
   let stored = snapshot_of(&record)?;
-  let texts: Vec<&str> =
-    stored["blocks"].as_array().into_iter().flatten().filter_map(|block| block["text"].as_str()).collect();
-  assert!(texts.iter().any(|text| text.contains("original rule")), "the snapshot carries the rule body");
+  let texts: Vec<&str> = stored["blocks"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter_map(|block| block["text"].as_str())
+    .collect();
+  assert!(
+    texts.iter().any(|text| text.contains("original rule")),
+    "the snapshot carries the rule body"
+  );
 
   // The rule body is deleted afterwards; the Run's stored snapshot still reads.
-  let node_ref = stack.store().load_task_meta(&manager.id).await?.node_prompt_ref.expect("the node rule is stored");
+  let node_ref = stack
+    .store()
+    .load_task_meta(&manager.id)
+    .await?
+    .node_prompt_ref
+    .expect("the node rule is stored");
   let body = stack.cfg.charliebot_home.join("prompt_bodies").join(format!("{node_ref}.md"));
   std::fs::remove_file(&body)?;
   assert_eq!(snapshot_of(&record)?, stored);
 
   // An explicit retry is a new Run with the current sources: the body is rewritten first, then the retry assembles.
   std::fs::write(&body, "rewritten rule\n")?;
-  let retry = task_sessions::create_retry(stack.store(), &stack.cfg, &manager.id, "retry-1", &run, None, None).await?;
+  let retry = task_sessions::create_retry(
+    stack.store(),
+    &stack.cfg,
+    &manager.id,
+    "retry-1",
+    &run,
+    None,
+    None,
+  )
+  .await?;
   assert_ne!(retry.id, run);
   Ok(())
 }
@@ -1061,7 +1329,10 @@ async fn a_worker_launch_failure_writes_no_turn_launch_error() -> anyhow::Result
       Some(spec("bump the host cron schedule line", Some(TaskType::QuickEdit))),
     )
     .await?;
-  let run = RunRecord { backend: Some("not-configured".to_string()), ..work_run(&worker.id, "run-work", None) };
+  let run = RunRecord {
+    backend: Some("not-configured".to_string()),
+    ..work_run(&worker.id, "run-work", None)
+  };
   register_run(&stack, run, "bump the host cron schedule line").await?;
   stack.adapter.launch(&worker.id, "run-work")?;
 
@@ -1095,7 +1366,9 @@ async fn a_failed_run_reports_its_error_result_instead_of_the_stderr_tail() -> a
   let scripts = Scripts::new(vec![script, result_script("report consumed")]);
   let stack = scripted_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "do the work").await?;
   stack.adapter.launch(&worker.id, "run-work")?;
 
@@ -1106,17 +1379,31 @@ async fn a_failed_run_reports_its_error_result_instead_of_the_stderr_tail() -> a
     .filter(|event| event["type"] == event_types::ERROR)
     .filter_map(|event| event["content"].as_str())
     .collect();
-  assert_eq!(failure_rows, ["API Error: 402 the upstream rejected the request"], "one failure row carries the result");
-  let run = stack.store().read_run_sync(&worker.id, "run-work")?.context("the failed run is recorded")?;
+  assert_eq!(
+    failure_rows,
+    ["API Error: 402 the upstream rejected the request"],
+    "one failure row carries the result"
+  );
+  let run =
+    stack.store().read_run_sync(&worker.id, "run-work")?.context("the failed run is recorded")?;
   assert_eq!(run.exit_code, Some(1), "{run:?}");
-  assert_eq!(run.error.as_deref(), Some("API Error: 402 the upstream rejected the request"), "{run:?}");
+  assert_eq!(
+    run.error.as_deref(),
+    Some("API Error: 402 the upstream rejected the request"),
+    "{run:?}"
+  );
   settle_node(&stack, &manager.id).await?;
   Ok(())
 }
 
 /// The first `run_id` of a dispatch decision that launched.
 fn launched_run_id(decision: &Value) -> anyhow::Result<String> {
-  Ok(decision["run_id"].as_str().ok_or_else(|| anyhow::anyhow!("the dispatch names no run: {decision}"))?.to_string())
+  Ok(
+    decision["run_id"]
+      .as_str()
+      .ok_or_else(|| anyhow::anyhow!("the dispatch names no run: {decision}"))?
+      .to_string(),
+  )
 }
 
 /// The `run_finished` write of a successful worker run fails out of space. The end-landing retry drains the run from
@@ -1128,7 +1415,9 @@ async fn worker_run_finished_enospc_retries_and_lands_without_restart() -> anyho
   let stack = scripted_stack(&scripts).await?;
   stack.adapter.set_landing_retry_interval(Duration::from_millis(50));
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let fault = write_faults::inject_chat_append_fault(
     stack.store(),
     event_types::RUN_FINISHED,
@@ -1137,20 +1426,29 @@ async fn worker_run_finished_enospc_retries_and_lands_without_restart() -> anyho
     libc::ENOSPC,
   );
 
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
-  assert_eq!(fault.hits(), [Hit::Failed, Hit::Written], "one failed write; the retry's write landed");
+  assert_eq!(
+    fault.hits(),
+    [Hit::Failed, Hit::Written],
+    "one failed write; the retry's write landed"
+  );
   assert_eq!(stack.store().busy_since(&worker.id), None, "the dead process's busy timer is closed");
 
   // The task's type is unset, so the worker takes the non-implement branch: no review, and the completion follow-up
   // closes it with one completed report.
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
   settle_node(&stack, &manager.id).await?;
-  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
+  let outcomes: Vec<Value> =
+    stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
   assert_eq!(outcomes, vec![json!("completed")], "success-based, once");
   assert!(stack.adapter.landing_retry_nodes().is_empty(), "a clean round ended the retry task");
-  let work_prompts = scripts.builds().iter().filter(|build| build.prompt_contains("Start the task.")).count();
+  let work_prompts =
+    scripts.builds().iter().filter(|build| build.prompt_contains("Start the task.")).count();
   assert_eq!(work_prompts, 1, "one process: the retry drained, never relaunched");
   Ok(())
 }
@@ -1163,16 +1461,25 @@ async fn unset_task_type_success_takes_the_non_implement_branch() -> anyhow::Res
   let scripts = Scripts::new(vec![result_script("work done")]);
   let stack = scripted_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
 
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
   settle_node(&stack, &manager.id).await?;
-  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
+  let outcomes: Vec<Value> =
+    stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
   assert_eq!(outcomes, vec![json!("completed")]);
-  assert!(stack.run_ids_of_kind(&worker.id, RunKind::Review)?.is_empty(), "no review run is spawned");
+  assert!(
+    stack.run_ids_of_kind(&worker.id, RunKind::Review)?.is_empty(),
+    "no review run is spawned"
+  );
   Ok(())
 }
 
@@ -1185,7 +1492,9 @@ async fn parent_report_enospc_retry_delivers_report_once() -> anyhow::Result<()>
   let stack = scripted_stack(&scripts).await?;
   stack.adapter.set_landing_retry_interval(Duration::from_millis(50));
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let fault = write_faults::inject_chat_append_fault(
     stack.store(),
     event_types::CHILD_REPORT,
@@ -1194,16 +1503,24 @@ async fn parent_report_enospc_retry_delivers_report_once() -> anyhow::Result<()>
     libc::ENOSPC,
   );
 
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
   // The retry's re-delivery is asynchronous with the live finish: wait for the one report.
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
-  assert_eq!(fault.hits(), [Hit::Failed, Hit::Written], "the live delivery failed; the retry's landed");
+  assert_eq!(
+    fault.hits(),
+    [Hit::Failed, Hit::Written],
+    "the live delivery failed; the retry's landed"
+  );
   let ended_at = stack.store().read_run_sync(&worker.id, &run_id)?.and_then(|run| run.ended_at);
   assert!(ended_at.is_some());
   settle_node(&stack, &manager.id).await?;
-  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
+  let outcomes: Vec<Value> =
+    stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
   assert_eq!(outcomes, vec![json!("completed")], "success-based, once");
   let fresh = stack.store().read_run_sync(&worker.id, &run_id)?.and_then(|run| run.ended_at);
   assert_eq!(fresh, ended_at, "the retry kept the live end time");
@@ -1242,14 +1559,21 @@ fn minutes_after(claimed: UtcDateTime, minutes: i64) -> UtcDateTime {
 
 /// The wait reports the manager received.
 fn waiting_reports(stack: &Stack, manager_id: &str) -> anyhow::Result<Vec<Value>> {
-  Ok(stack.child_reports(manager_id)?.into_iter().filter(|report| report["outcome"] == json!("waiting")).collect())
+  Ok(
+    stack
+      .child_reports(manager_id)?
+      .into_iter()
+      .filter(|report| report["outcome"] == json!("waiting"))
+      .collect(),
+  )
 }
 
 /// Below the disk threshold a queued worker run waits in its queue: no stop request, no withheld fact and no report to
 /// the parent, and it shows as queued. The held-run pass starts the run once, and a later pass starts nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_holds_queued_worker_run_and_starts_it_once_when_space_returns() -> anyhow::Result<()> {
+async fn disk_headroom_holds_queued_worker_run_and_starts_it_once_when_space_returns()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
   let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -1260,16 +1584,27 @@ async fn disk_headroom_holds_queued_worker_run_and_starts_it_once_when_space_ret
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
 
   let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the queued run is recorded");
   assert!(run.pid.is_none(), "no process, stays queued");
-  assert!(!stack.run_events(&worker.id)?.iter().any(|event| event["type"] == event_types::RUN_STOP_REQUESTED));
+  assert!(
+    !stack
+      .run_events(&worker.id)?
+      .iter()
+      .any(|event| event["type"] == event_types::RUN_STOP_REQUESTED)
+  );
   assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued);
   assert!(withheld_reason(&stack, &worker.id)?.is_none(), "no withheld fact while held");
   assert!(stack.child_reports(&manager.id)?.is_empty(), "no report while held");
-  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0, "the worker never reached its backend");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &worker.id, &run_id),
+    0,
+    "the worker never reached its backend"
+  );
 
   stack.set_min_free_disk_gib(0)?;
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
@@ -1285,7 +1620,8 @@ async fn disk_headroom_holds_queued_worker_run_and_starts_it_once_when_space_ret
 /// A queued review run waits for the headroom as a work run does: it starts once when the space returns.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_returns() -> anyhow::Result<()> {
+async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_returns()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("review done"), result_script("report consumed")]);
   let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -1296,7 +1632,9 @@ async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_ret
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "do the work").await?;
   // The work run's terminal fact without the dispatcher's follow-up, which would close the task before the review.
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
@@ -1311,7 +1649,10 @@ async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_ret
   stack.dispatch.dispatch_pending(&worker.id).await?;
   settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
 
-  let run = stack.store().read_run_sync(&worker.id, "run-review")?.expect("the queued review run is recorded");
+  let run = stack
+    .store()
+    .read_run_sync(&worker.id, "run-review")?
+    .expect("the queued review run is recorded");
   assert!(run.pid.is_none(), "the held review run has no process");
   assert_eq!(stack.store().run_display_state(&worker.id, "run-review")?, RunDisplayState::Queued);
   assert!(withheld_reason(&stack, &worker.id)?.is_none(), "no withheld fact while held");
@@ -1323,7 +1664,11 @@ async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_ret
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, "run-review")?);
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   process_guard.track_all()?;
-  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, "run-review"), 1, "the held review run starts once");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &worker.id, "run-review"),
+    1,
+    "the held review run starts once"
+  );
   settle_node(&stack, &manager.id).await?;
   process_guard.track_all()?;
   Ok(())
@@ -1333,7 +1678,8 @@ async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_ret
 /// floor, the script run starts on its own floor and reserve, and the implement run stays held until the floor lifts.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_starts_a_repo_less_script_run_while_an_older_implement_run_waits() -> anyhow::Result<()> {
+async fn disk_headroom_starts_a_repo_less_script_run_while_an_older_implement_run_waits()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![
     result_script("script done"),
     result_script("work done"),
@@ -1349,28 +1695,50 @@ async fn disk_headroom_starts_a_repo_less_script_run_while_an_older_implement_ru
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let implement =
-    stack.node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let implement = stack
+    .node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let implement_run = hold_worker_run(&stack, &implement.id).await?;
   let script = stack
-    .node("script", Some(&manager.id), TaskProfile::Worker, Some(spec("clean up the disk", Some(TaskType::ScriptRun))))
+    .node(
+      "script",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("clean up the disk", Some(TaskType::ScriptRun))),
+    )
     .await?;
-  stack.dispatch.admit_input(&script.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&script.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let script_run = launched_run_id(&stack.dispatch.dispatch_pending(&script.id).await?)?;
   let outcome = stack.wait_terminal(&script.id, &script_run).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &script.id, &script_run)?);
   process_guard.track_all()?;
-  assert_eq!(builds_of_run(&stack, &scripts, &script.id, &script_run), 1, "the script run starts once");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &script.id, &script_run),
+    1,
+    "the script run starts once"
+  );
   assert!(
     stack.adapter.held_runs().contains(&(implement.id.clone(), implement_run.clone())),
     "the older implement run still waits"
   );
-  assert_eq!(builds_of_run(&stack, &scripts, &implement.id, &implement_run), 0, "the implement run stays queued");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &implement.id, &implement_run),
+    0,
+    "the implement run stays queued"
+  );
 
   stack.set_min_free_disk_gib(0)?;
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   let outcome = stack.wait_terminal(&implement.id, &implement_run).await?;
-  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &implement.id, &implement_run)?);
+  assert_eq!(
+    outcome,
+    RunOutcomeKind::Success,
+    "{}",
+    error_text(&stack, &implement.id, &implement_run)?
+  );
   process_guard.track_all()?;
   Ok(())
 }
@@ -1380,7 +1748,8 @@ async fn disk_headroom_starts_a_repo_less_script_run_while_an_older_implement_ru
 /// 10 GiB floor.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_repo_less_script_run_held_at_one_gib_starts_in_a_later_pass() -> anyhow::Result<()> {
+async fn disk_headroom_repo_less_script_run_held_at_one_gib_starts_in_a_later_pass()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("script done"), result_script("report consumed")]);
   // The configured floor is the default 10 GiB, so the implement run is held at both readings below.
   let stack = Stack::start_with_min_free_disk_gib(
@@ -1392,30 +1761,51 @@ async fn disk_headroom_repo_less_script_run_held_at_one_gib_starts_in_a_later_pa
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let implement =
-    stack.node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let implement = stack
+    .node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   stack.set_free_disk_gib(1.0);
   let implement_run = hold_worker_run(&stack, &implement.id).await?;
   let script = stack
-    .node("script", Some(&manager.id), TaskProfile::Worker, Some(spec("clean up the disk", Some(TaskType::ScriptRun))))
+    .node(
+      "script",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("clean up the disk", Some(TaskType::ScriptRun))),
+    )
     .await?;
-  stack.dispatch.admit_input(&script.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&script.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let script_run = launched_run_id(&stack.dispatch.dispatch_pending(&script.id).await?)?;
   let script_key = (script.id.clone(), script_run.clone());
   settle_until(|| Ok(stack.adapter.held_runs().contains(&script_key))).await?;
-  assert_eq!(builds_of_run(&stack, &scripts, &script.id, &script_run), 0, "held at 1 GiB, the script run never starts");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &script.id, &script_run),
+    0,
+    "held at 1 GiB, the script run never starts"
+  );
 
   stack.set_free_disk_gib(5.0);
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   let outcome = stack.wait_terminal(&script.id, &script_run).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &script.id, &script_run)?);
   process_guard.track_all()?;
-  assert_eq!(builds_of_run(&stack, &scripts, &script.id, &script_run), 1, "the script run starts once");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &script.id, &script_run),
+    1,
+    "the script run starts once"
+  );
   assert!(
     stack.adapter.held_runs().contains(&(implement.id.clone(), implement_run.clone())),
     "the older implement run stays held"
   );
-  assert_eq!(builds_of_run(&stack, &scripts, &implement.id, &implement_run), 0, "the implement run never starts");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &implement.id, &implement_run),
+    0,
+    "the implement run never starts"
+  );
   Ok(())
 }
 
@@ -1435,13 +1825,17 @@ async fn disk_headroom_holds_an_implement_a_review_and_a_script_run_with_a_repo_
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let implement =
-    stack.node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let implement = stack
+    .node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let implement_run = hold_worker_run(&stack, &implement.id).await?;
-  let review = stack.node("review", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let review = stack
+    .node("review", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let review_run = register_queued_run_of_kind(&stack, &review.id, RunKind::Review).await?;
   stack.dispatch.dispatch_pending(&review.id).await?;
-  settle_until(|| Ok(stack.adapter.held_runs().contains(&(review.id.clone(), review_run.clone())))).await?;
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&(review.id.clone(), review_run.clone()))))
+    .await?;
   let repo_script = stack
     .node(
       "repo-script",
@@ -1468,7 +1862,11 @@ async fn disk_headroom_holds_an_implement_a_review_and_a_script_run_with_a_repo_
   ] {
     let run = stack.store().read_run_sync(session_id, run_id)?.expect("the queued run is recorded");
     assert!(run.pid.is_none(), "{name}: the held run has no process");
-    assert_eq!(builds_of_run(&stack, &scripts, session_id, run_id), 0, "{name}: the run never reached its backend");
+    assert_eq!(
+      builds_of_run(&stack, &scripts, session_id, run_id),
+      0,
+      "{name}: the run never reached its backend"
+    );
   }
   process_guard.track_all()?;
   Ok(())
@@ -1488,11 +1886,17 @@ async fn disk_headroom_never_holds_a_manager_turn() -> anyhow::Result<()> {
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  stack.dispatch.admit_input(&manager.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&manager.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let turn = launched_run_id(&stack.dispatch.dispatch_pending(&manager.id).await?)?;
   let outcome = stack.wait_terminal(&manager.id, &turn).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &manager.id, &turn)?);
-  assert!(!stack.adapter.held_runs().contains(&(manager.id.clone(), turn.clone())), "a manager turn is never held");
+  assert!(
+    !stack.adapter.held_runs().contains(&(manager.id.clone(), turn.clone())),
+    "a manager turn is never held"
+  );
   process_guard.track_all()?;
   Ok(())
 }
@@ -1501,7 +1905,8 @@ async fn disk_headroom_never_holds_a_manager_turn() -> anyhow::Result<()> {
 /// withheld fact. The four kinds share one held-run path, so this one pass checks each of them.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_refused_launch_of_each_worker_kind_stays_queued_in_an_open_task() -> anyhow::Result<()> {
+async fn disk_headroom_refused_launch_of_each_worker_kind_stays_queued_in_an_open_task()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("unused")]);
   let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -1518,18 +1923,31 @@ async fn disk_headroom_refused_launch_of_each_worker_kind_stays_queued_in_an_ope
     (RunKind::Iteration, "iteration"),
     (RunKind::ScheduledStep, "step"),
   ] {
-    let worker = stack.node(name, Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+    let worker = stack
+      .node(name, Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+      .await?;
     let run_id = register_queued_run_of_kind(&stack, &worker.id, kind).await?;
     stack.dispatch.dispatch_pending(&worker.id).await?;
     let key = (worker.id.clone(), run_id.clone());
     settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
 
-    let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the queued run is recorded");
+    let run =
+      stack.store().read_run_sync(&worker.id, &run_id)?.expect("the queued run is recorded");
     assert!(run.pid.is_none(), "{name}: the held run has no process");
-    assert_eq!(stack.store().node_state(&worker.id)?.task_state()?, "open", "{name}: the task stays open");
-    assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued, "{name}");
-    let stop_requested =
-      stack.run_events(&worker.id)?.iter().any(|event| event["type"] == event_types::RUN_STOP_REQUESTED);
+    assert_eq!(
+      stack.store().node_state(&worker.id)?.task_state()?,
+      "open",
+      "{name}: the task stays open"
+    );
+    assert_eq!(
+      stack.store().run_display_state(&worker.id, &run_id)?,
+      RunDisplayState::Queued,
+      "{name}"
+    );
+    let stop_requested = stack
+      .run_events(&worker.id)?
+      .iter()
+      .any(|event| event["type"] == event_types::RUN_STOP_REQUESTED);
     assert!(!stop_requested, "{name}: no stop request");
     assert!(withheld_reason(&stack, &worker.id)?.is_none(), "{name}: no withheld fact");
   }
@@ -1552,7 +1970,9 @@ async fn disk_headroom_holds_an_awaited_run_launched_without_text() -> anyhow::R
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("iteration", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("iteration", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let run_id = "run-failover-retry";
   let record = RunRecord {
     backend: Some(BACKEND_ID.to_string()),
@@ -1593,7 +2013,9 @@ async fn a_stop_of_a_held_run_is_withheld_by_the_stop() -> anyhow::Result<()> {
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("work", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("work", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let run_id = register_queued_run_of_kind(&stack, &worker.id, RunKind::Work).await?;
   stack.dispatch.dispatch_pending(&worker.id).await?;
   let key = (worker.id.clone(), run_id.clone());
@@ -1613,7 +2035,11 @@ async fn a_stop_of_a_held_run_is_withheld_by_the_stop() -> anyhow::Result<()> {
 
 /// Register a queued run of `kind` on `worker_id` with the fields its launch reads. A review run reviews a terminal work
 /// run, as the review test above leaves it. Returns the queued run's id.
-async fn register_queued_run_of_kind(stack: &Stack, worker_id: &str, kind: RunKind) -> anyhow::Result<String> {
+async fn register_queued_run_of_kind(
+  stack: &Stack,
+  worker_id: &str,
+  kind: RunKind,
+) -> anyhow::Result<String> {
   let review_of_run_id = if kind == RunKind::Review {
     register_run(stack, work_run(worker_id, "run-work", None), "do the work").await?;
     stack.record_terminal(worker_id, "run-work", RunOutcomeKind::Success).await?;
@@ -1647,7 +2073,9 @@ async fn disk_headroom_held_run_stays_held_across_a_restart_while_low() -> anyho
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
   let key = (worker.id.clone(), run_id.clone());
 
@@ -1675,7 +2103,11 @@ async fn disk_headroom_held_run_stays_held_across_a_restart_while_low() -> anyho
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
   process_guard.track_all()?;
-  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the run starts once across the restart");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &worker.id, &run_id),
+    1,
+    "the run starts once across the restart"
+  );
   settle_node(&stack, &manager.id).await?;
   process_guard.track_all()?;
   Ok(())
@@ -1685,7 +2117,8 @@ async fn disk_headroom_held_run_stays_held_across_a_restart_while_low() -> anyho
 /// starts nothing more.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_held_run_starts_once_when_space_returns_before_a_restart() -> anyhow::Result<()> {
+async fn disk_headroom_held_run_starts_once_when_space_returns_before_a_restart()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
   let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -1696,22 +2129,32 @@ async fn disk_headroom_held_run_starts_once_when_space_returns_before_a_restart(
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
 
   stack.set_min_free_disk_gib(0)?;
   let home = Arc::clone(&stack.home);
   drop(process_guard);
   drop(stack);
-  let stack =
-    Stack::start_on_home(home, vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let stack = Stack::start_on_home(
+    home,
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+  )
+  .await?;
   let process_guard = StackProcessGuard::new(&stack);
   stack.boot().await?;
   assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
   process_guard.track_all()?;
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   process_guard.track_all()?;
-  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the run starts once across the restart");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &worker.id, &run_id),
+    1,
+    "the run starts once across the restart"
+  );
   settle_node(&stack, &manager.id).await?;
   process_guard.track_all()?;
   Ok(())
@@ -1722,12 +2165,14 @@ async fn disk_headroom_held_run_starts_once_when_space_returns_before_a_restart(
 #[tokio::test]
 #[ignore = "integration"]
 async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> anyhow::Result<()> {
-  let mut script_entries = (0..10).map(|index| result_script(&format!("work {index}"))).collect::<Vec<_>>();
+  let mut script_entries =
+    (0..10).map(|index| result_script(&format!("work {index}"))).collect::<Vec<_>>();
   script_entries.extend((0..10).map(|_| result_script("report consumed")));
   let scripts = Scripts::new(script_entries);
   let test_binary = std::env::current_exe()?;
   let target_dir = test_binary.parent().context("the test binary has a target directory")?;
-  let home = Arc::new(tempfile::Builder::new().prefix("worker-run-disk-home-").tempdir_in(target_dir)?);
+  let home =
+    Arc::new(tempfile::Builder::new().prefix("worker-run-disk-home-").tempdir_in(target_dir)?);
   let stack = Stack::start_on_home_with_min_free_disk_gib(
     home,
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -1766,7 +2211,8 @@ async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> an
 /// pass starts the oldest by `held_since` and leaves the newer runs held.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_held() -> anyhow::Result<()> {
+async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_held()
+-> anyhow::Result<()> {
   const HELD: usize = 40;
   let gate_dir = tempfile::tempdir()?;
   let gate = gate_dir.path().join("release");
@@ -1821,7 +2267,10 @@ async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_
     started as f64 * START_RESERVE_GIB <= headroom,
     "{started} starts reserve more than the {headroom:.2} GiB above the floor, admissions included"
   );
-  assert!((2..HELD).contains(&started), "one pass starts more than one and not all held runs, started {started}");
+  assert!(
+    (2..HELD).contains(&started),
+    "one pass starts more than one and not all held runs, started {started}"
+  );
 
   // Each started run has passed its launch's disk check before the floor goes back: a launch that is still dispatching
   // when the floor rises is refused and held again. No later pass may start the newer runs, so the floor goes back
@@ -1846,7 +2295,8 @@ async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_
 /// A new launch runs the held pass for the older held runs, which start without waiting for the timer.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -> anyhow::Result<()> {
+async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -> anyhow::Result<()>
+{
   let scripts = Scripts::new(vec![
     result_script("work done"),
     result_script("work done"),
@@ -1863,12 +2313,19 @@ async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let older = stack.node("older", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let older = stack
+    .node("older", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let older_run_id = hold_worker_run(&stack, &older.id).await?;
-  let newer = stack.node("newer", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let newer = stack
+    .node("newer", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
 
   stack.set_min_free_disk_gib(1)?;
-  stack.dispatch.admit_input(&newer.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&newer.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let newer_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&newer.id).await?)?;
   // The new launch runs the held pass in its own admission, so the older run starts without the timer's pass. The
   // order of the two runs' recorded starts is not asserted: each launch task records its start after its own
@@ -1881,19 +2338,43 @@ async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -
     .started_at
     .is_none()
   {
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the older held run waited for the timer");
+    anyhow::ensure!(
+      std::time::Instant::now() < deadline,
+      "the older held run waited for the timer"
+    );
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
   }
   assert_eq!(stack.wait_terminal(&newer.id, &newer_run_id).await?, RunOutcomeKind::Success);
   assert_eq!(stack.wait_terminal(&older.id, &older_run_id).await?, RunOutcomeKind::Success);
-  assert_eq!(builds_of_run(&stack, &scripts, &older.id, &older_run_id), 1, "the held run starts once");
-  assert_eq!(builds_of_run(&stack, &scripts, &newer.id, &newer_run_id), 1, "the new run starts once");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &older.id, &older_run_id),
+    1,
+    "the held run starts once"
+  );
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &newer.id, &newer_run_id),
+    1,
+    "the new run starts once"
+  );
 
-  let after_queue_empty =
-    stack.node("after-queue-empty", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
-  stack.dispatch.admit_input(&after_queue_empty.id, event_types::USER, "Start the task.", "user", json!({})).await?;
-  let empty_queue_run = launched_run_id(&stack.dispatch.dispatch_pending(&after_queue_empty.id).await?)?;
-  assert_eq!(stack.wait_terminal(&after_queue_empty.id, &empty_queue_run).await?, RunOutcomeKind::Success);
+  let after_queue_empty = stack
+    .node(
+      "after-queue-empty",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("do the work", None)),
+    )
+    .await?;
+  stack
+    .dispatch
+    .admit_input(&after_queue_empty.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
+  let empty_queue_run =
+    launched_run_id(&stack.dispatch.dispatch_pending(&after_queue_empty.id).await?)?;
+  assert_eq!(
+    stack.wait_terminal(&after_queue_empty.id, &empty_queue_run).await?,
+    RunOutcomeKind::Success
+  );
   assert!(
     stack
       .store()
@@ -1913,7 +2394,8 @@ async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -
 /// sends no second report.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_restart() -> anyhow::Result<()> {
+async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_restart()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![
     result_script("work done"),
     result_script("report consumed"),
@@ -1930,7 +2412,9 @@ async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_resta
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
   let key = (worker.id.clone(), run_id.clone());
   let claimed = held_since(&stack, &worker.id, &run_id)?;
@@ -1959,10 +2443,14 @@ async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_resta
   let summary = reports[0]["summary"].as_str().unwrap_or_default();
   assert!(
     summary.starts_with("run has waited 30 minutes in the held queue: low disk: ")
-      && summary.ends_with("a start needs 1000000000.5 GiB; 0 held runs ahead; checked every 5 minutes"),
+      && summary
+        .ends_with("a start needs 1000000000.5 GiB; 0 held runs ahead; checked every 5 minutes"),
     "{summary}"
   );
-  assert!(withheld_reason(&stack, &worker.id)?.is_none(), "the wait report writes no withheld fact");
+  assert!(
+    withheld_reason(&stack, &worker.id)?.is_none(),
+    "the wait report writes no withheld fact"
+  );
   assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued);
 
   let home = Arc::clone(&stack.home);
@@ -1978,7 +2466,11 @@ async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_resta
   let process_guard = StackProcessGuard::new(&stack);
   stack.boot().await?;
   stack.adapter.start_held_runs(minutes_after(claimed, 60)).await?;
-  assert_eq!(waiting_reports(&stack, &manager.id)?.len(), 1, "a restart after the report sends nothing new");
+  assert_eq!(
+    waiting_reports(&stack, &manager.id)?.len(),
+    1,
+    "a restart after the report sends nothing new"
+  );
 
   stack.set_min_free_disk_gib(0)?;
   stack.adapter.start_held_runs(minutes_after(claimed, 90)).await?;
@@ -1986,7 +2478,11 @@ async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_resta
   stack.adapter.start_held_runs(minutes_after(claimed, 120)).await?;
   process_guard.track_all()?;
   assert_eq!(waiting_reports(&stack, &manager.id)?.len(), 1, "one wait report, never repeated");
-  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the run starts once after its report");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &worker.id, &run_id),
+    1,
+    "the run starts once after its report"
+  );
   settle_node(&stack, &manager.id).await?;
   process_guard.track_all()?;
   Ok(())
@@ -1999,7 +2495,8 @@ async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_resta
 #[ignore = "integration"]
 async fn held_run_reads_name_the_cause_and_the_runs_ahead_in_pass_order() -> anyhow::Result<()> {
   const HELD: usize = 3;
-  let mut entries = (0..HELD).map(|index| result_script(&format!("work {index}"))).collect::<Vec<_>>();
+  let mut entries =
+    (0..HELD).map(|index| result_script(&format!("work {index}"))).collect::<Vec<_>>();
   entries.push(result_script("work fresh"));
   entries.extend((0..8).map(|_| result_script("report consumed")));
   let scripts = Scripts::new(entries);
@@ -2020,11 +2517,14 @@ async fn held_run_reads_name_the_cause_and_the_runs_ahead_in_pass_order() -> any
   assert_eq!(read, held, "the read lists the held runs in the order the pass starts them");
   let needed = LOW_FLOOR_GIB as f64 + START_RESERVE_GIB;
   for (ahead, reason) in reasons.iter().enumerate() {
-    let ahead_text = if ahead == 1 { "1 held run ahead".to_string() } else { format!("{ahead} held runs ahead") };
+    let ahead_text =
+      if ahead == 1 { "1 held run ahead".to_string() } else { format!("{ahead} held runs ahead") };
     assert!(reason.held_reason.starts_with("low disk: "), "{}", reason.held_reason);
     assert!(reason.held_reason.contains(" GiB free on "), "{}", reason.held_reason);
     assert!(
-      reason.held_reason.ends_with(&format!(", a start needs {needed:.1} GiB; {ahead_text}; checked every 5 minutes")),
+      reason.held_reason.ends_with(&format!(
+        ", a start needs {needed:.1} GiB; {ahead_text}; checked every 5 minutes"
+      )),
       "{}",
       reason.held_reason
     );
@@ -2052,14 +2552,25 @@ async fn held_run_reads_name_the_cause_and_the_runs_ahead_in_pass_order() -> any
   for (worker_id, run_id) in &held {
     assert_eq!(stack.wait_terminal(worker_id, run_id).await?, RunOutcomeKind::Success);
   }
-  assert!(stack.adapter.held_run_reasons()?.is_empty(), "a run the pass started carries no held reason");
+  assert!(
+    stack.adapter.held_run_reasons()?.is_empty(),
+    "a run the pass started carries no held reason"
+  );
 
-  let fresh = stack.node("fresh", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
-  stack.dispatch.admit_input(&fresh.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let fresh = stack
+    .node("fresh", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
+  stack
+    .dispatch
+    .admit_input(&fresh.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let fresh_run = launched_run_id(&stack.dispatch.dispatch_pending(&fresh.id).await?)?;
   assert_eq!(stack.wait_terminal(&fresh.id, &fresh_run).await?, RunOutcomeKind::Success);
   process_guard.track_all()?;
-  assert!(stack.adapter.held_run_reasons()?.is_empty(), "a run that never held carries no held reason");
+  assert!(
+    stack.adapter.held_run_reasons()?.is_empty(),
+    "a run that never held carries no held reason"
+  );
   Ok(())
 }
 
@@ -2078,7 +2589,9 @@ async fn disk_headroom_cancelled_held_run_does_not_start() -> anyhow::Result<()>
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
 
   stack.store().request_stop(&worker.id, &run_id, &format!("chat-cancel:{run_id}")).await?;
@@ -2087,7 +2600,8 @@ async fn disk_headroom_cancelled_held_run_does_not_start() -> anyhow::Result<()>
   let decision = stack.dispatch.dispatch_pending(&worker.id).await?;
   assert_eq!(decision["launch"], json!(false), "{decision}");
   process_guard.track_all()?;
-  let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the cancelled run is recorded");
+  let run =
+    stack.store().read_run_sync(&worker.id, &run_id)?.expect("the cancelled run is recorded");
   assert!(run.pid.is_none(), "the cancelled run never launches");
   assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0);
   assert!(stack.adapter.held_runs().is_empty(), "the held set drops the cancelled run");
@@ -2108,7 +2622,9 @@ async fn disk_headroom_held_run_of_a_closed_task_does_not_start() -> anyhow::Res
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
 
   stack.close(&worker.id, "close-while-held").await?;
@@ -2152,7 +2668,8 @@ impl charliebot_tasks::dispatch::DispatchExecutor for StuckLaunch {
 /// sessions start and a new launch starts, and once released the stuck run starts once.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launch() -> anyhow::Result<()> {
+async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launch()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(
     (0..4)
       .map(|index| result_script(&format!("work {index}")))
@@ -2170,11 +2687,17 @@ async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launc
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
 
   // Space runs short: three runs are held, the stuck one first.
-  let stuck = stack.node("stuck", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let stuck = stack
+    .node("stuck", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let stuck_run_id = hold_worker_run(&stack, &stuck.id).await?;
-  let older = stack.node("older", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let older = stack
+    .node("older", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let older_run_id = hold_worker_run(&stack, &older.id).await?;
-  let other = stack.node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let other = stack
+    .node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let other_run_id = hold_worker_run(&stack, &other.id).await?;
 
   // From here on the stuck session's launch hangs before the adapter.
@@ -2206,17 +2729,25 @@ async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launc
   assert_eq!(stack.wait_terminal(&other.id, &other_run_id).await?, RunOutcomeKind::Success);
 
   // A new launch starts while the stuck launch still hangs.
-  let newer = stack.node("newer", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
-  stack.dispatch.admit_input(&newer.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let newer = stack
+    .node("newer", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
+  stack
+    .dispatch
+    .admit_input(&newer.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let newer_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&newer.id).await?)?;
   assert_eq!(stack.wait_terminal(&newer.id, &newer_run_id).await?, RunOutcomeKind::Success);
 
   // Released, the stuck launch goes on, and its run starts once.
   release.notify_one();
   assert_eq!(stack.wait_terminal(&stuck.id, &stuck_run_id).await?, RunOutcomeKind::Success);
-  for (session_id, run_id) in
-    [(&stuck.id, &stuck_run_id), (&older.id, &older_run_id), (&other.id, &other_run_id), (&newer.id, &newer_run_id)]
-  {
+  for (session_id, run_id) in [
+    (&stuck.id, &stuck_run_id),
+    (&older.id, &older_run_id),
+    (&other.id, &other_run_id),
+    (&newer.id, &newer_run_id),
+  ] {
     assert_eq!(builds_of_run(&stack, &scripts, session_id, run_id), 1, "{run_id} starts once");
   }
   process_guard.track_all()?;
@@ -2227,7 +2758,8 @@ async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launc
 /// other session starts at once, and the held run waits for the live run to end.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_held_run_declined_for_its_busy_session_holds_back_no_other_session() -> anyhow::Result<()> {
+async fn a_held_run_declined_for_its_busy_session_holds_back_no_other_session() -> anyhow::Result<()>
+{
   let gate_dir = tempfile::tempdir()?;
   let gate = gate_dir.path().join("release");
   let gated = format!("while [ ! -e '{}' ]; do sleep 0.05; done; ", gate.display());
@@ -2248,7 +2780,9 @@ async fn a_held_run_declined_for_its_busy_session_holds_back_no_other_session() 
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let busy = stack.node("busy", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let busy = stack
+    .node("busy", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   // The live run keeps its process until the gate opens, so the session stays busy for the whole test.
   let live = RunRecord {
     backend: Some(BACKEND_ID.to_string()),
@@ -2257,7 +2791,10 @@ async fn a_held_run_declined_for_its_busy_session_holds_back_no_other_session() 
   };
   register_run(&stack, live, "do the work").await?;
   stack.adapter.launch(&busy.id, "run-live")?;
-  settle_until(|| Ok(stack.store().read_run_sync(&busy.id, "run-live")?.is_some_and(|run| run.pid.is_some()))).await?;
+  settle_until(|| {
+    Ok(stack.store().read_run_sync(&busy.id, "run-live")?.is_some_and(|run| run.pid.is_some()))
+  })
+  .await?;
 
   // The held run waits in the same session, behind the live run.
   stack.set_min_free_disk_gib(LOW_FLOOR_GIB)?;
@@ -2273,18 +2810,30 @@ async fn a_held_run_declined_for_its_busy_session_holds_back_no_other_session() 
 
   // A new launch in another session passes the held run: the held run's dispatch declines for its busy session.
   stack.set_min_free_disk_gib(1)?;
-  let other = stack.node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
-  stack.dispatch.admit_input(&other.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let other = stack
+    .node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
+  stack
+    .dispatch
+    .admit_input(&other.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let other_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&other.id).await?)?;
-  assert!(stack.adapter.held_runs().contains(&held_key), "the held run still waits for its busy session");
+  assert!(
+    stack.adapter.held_runs().contains(&held_key),
+    "the held run still waits for its busy session"
+  );
   // The launch task decides its admission after the dispatch returns: wait until the run is held or has its process.
   let other_key = (other.id.clone(), other_run_id.clone());
   settle_until(|| {
-    let spawned = stack.store().read_run_sync(&other.id, &other_run_id)?.is_some_and(|run| run.pid.is_some());
+    let spawned =
+      stack.store().read_run_sync(&other.id, &other_run_id)?.is_some_and(|run| run.pid.is_some());
     Ok(spawned || stack.adapter.held_runs().contains(&other_key))
   })
   .await?;
-  assert!(!stack.adapter.held_runs().contains(&other_key), "the new launch in another session starts at once");
+  assert!(
+    !stack.adapter.held_runs().contains(&other_key),
+    "the new launch in another session starts at once"
+  );
 
   std::fs::write(&gate, "")?;
   assert_eq!(stack.wait_terminal(&other.id, &other_run_id).await?, RunOutcomeKind::Success);
@@ -2315,11 +2864,16 @@ impl charliebot_tasks::dispatch::DispatchExecutor for ProcessStartsMidDispatch {
     launch_run_id: Option<&'a str>,
   ) -> futures_util::future::BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
     Box::pin(async move {
-      if session_id != self.live.session_id.as_str() || self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+      if session_id != self.live.session_id.as_str()
+        || self.fired.swap(true, std::sync::atomic::Ordering::SeqCst)
+      {
         return self.inner.launch(session_id, pending_inputs, launch_run_id).await;
       }
       let guard = self.store.control_lock().await;
-      self.store.register_run_locked(&guard, session_id, self.live.clone(), Some("do the work")).await?;
+      self
+        .store
+        .register_run_locked(&guard, session_id, self.live.clone(), Some("do the work"))
+        .await?;
       drop(guard);
       self.store.record_launch(session_id, &self.live.id, UNUSED_PID, "unused-pid-start").await?;
       Ok(None)
@@ -2345,9 +2899,13 @@ async fn a_held_run_declined_for_a_process_its_session_starts_mid_dispatch_holds
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let busy = stack.node("busy", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let busy = stack
+    .node("busy", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let held_key = (busy.id.clone(), hold_worker_run(&stack, &busy.id).await?);
-  let other = stack.node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let other = stack
+    .node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
 
   // Space returns. From here on, the held run's dispatch finds a process started in its session.
   let inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor> = stack.adapter.clone();
@@ -2359,17 +2917,27 @@ async fn a_held_run_declined_for_a_process_its_session_starts_mid_dispatch_holds
   })));
   let floor = free_gib(&stack)?.floor() as i64 - 1;
   stack.set_min_free_disk_gib(floor)?;
-  stack.dispatch.admit_input(&other.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&other.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let other_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&other.id).await?)?;
   let other_key = (other.id.clone(), other_run_id.clone());
   // The new launch's admission runs the held pass, which dispatches the held run into the busy session.
   settle_until(|| {
-    let spawned = stack.store().read_run_sync(&other.id, &other_run_id)?.is_some_and(|run| run.pid.is_some());
+    let spawned =
+      stack.store().read_run_sync(&other.id, &other_run_id)?.is_some_and(|run| run.pid.is_some());
     Ok(spawned || stack.adapter.held_runs().contains(&other_key))
   })
   .await?;
-  assert!(!stack.adapter.held_runs().contains(&other_key), "the new launch in another session starts at once");
-  assert!(stack.adapter.held_runs().contains(&held_key), "the held run waits for the process its session started");
+  assert!(
+    !stack.adapter.held_runs().contains(&other_key),
+    "the new launch in another session starts at once"
+  );
+  assert!(
+    stack.adapter.held_runs().contains(&held_key),
+    "the held run waits for the process its session started"
+  );
   assert_eq!(stack.wait_terminal(&other.id, &other_run_id).await?, RunOutcomeKind::Success);
   process_guard.track_all()?;
   Ok(())
@@ -2377,7 +2945,10 @@ async fn a_held_run_declined_for_a_process_its_session_starts_mid_dispatch_holds
 
 /// Hold a queued worker run: admit its start input, dispatch it, and wait until the launch records the run as held.
 async fn hold_worker_run(stack: &Stack, worker_id: &str) -> anyhow::Result<String> {
-  stack.dispatch.admit_input(worker_id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(worker_id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let run_id = launched_run_id(&stack.dispatch.dispatch_pending(worker_id).await?)?;
   let key = (worker_id.to_string(), run_id.clone());
   settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
@@ -2386,11 +2957,17 @@ async fn hold_worker_run(stack: &Stack, worker_id: &str) -> anyhow::Result<Strin
 
 /// Hold a queued run on each of `count` new workers under `manager_id`, in creation order. Returns each worker's id
 /// with its held run's id.
-async fn hold_worker_runs(stack: &Stack, manager_id: &str, count: usize) -> anyhow::Result<Vec<(String, String)>> {
+async fn hold_worker_runs(
+  stack: &Stack,
+  manager_id: &str,
+  count: usize,
+) -> anyhow::Result<Vec<(String, String)>> {
   let mut held = Vec::new();
   for index in 0..count {
     let name = format!("w{index}");
-    let worker = stack.node(&name, Some(manager_id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+    let worker = stack
+      .node(&name, Some(manager_id), TaskProfile::Worker, Some(spec("do the work", None)))
+      .await?;
     let run_id = hold_worker_run(stack, &worker.id).await?;
     held.push((worker.id, run_id));
   }
@@ -2400,7 +2977,10 @@ async fn hold_worker_runs(stack: &Stack, manager_id: &str, count: usize) -> anyh
 /// Whether the held pass has taken each run out of the held queue, in the order of `held`.
 fn started_by_pass(stack: &Stack, held: &[(String, String)]) -> Vec<bool> {
   let still_held = stack.adapter.held_runs();
-  held.iter().map(|(worker_id, run_id)| !still_held.contains(&(worker_id.clone(), run_id.clone()))).collect()
+  held
+    .iter()
+    .map(|(worker_id, run_id)| !still_held.contains(&(worker_id.clone(), run_id.clone())))
+    .collect()
 }
 
 /// Wait until the held queue has kept its state for one quiet second. A pass's starts are admitted again by their own
@@ -2419,14 +2999,21 @@ async fn settle_held_queue(stack: &Stack, held: &[(String, String)]) -> anyhow::
     } else if quiet_since.elapsed() >= QUIET {
       return Ok(());
     }
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the held queue kept changing before the test deadline");
+    anyhow::ensure!(
+      std::time::Instant::now() < deadline,
+      "the held queue kept changing before the test deadline"
+    );
   }
 }
 
 /// The backend builds of one run, counted by its run directory.
 fn builds_of_run(stack: &Stack, scripts: &Scripts, session_id: &str, run_id: &str) -> usize {
   let run_dir = stack.store().run_dir(session_id, run_id);
-  scripts.builds().iter().filter(|build| build.launch.log_dir.as_deref() == Some(run_dir.as_path())).count()
+  scripts
+    .builds()
+    .iter()
+    .filter(|build| build.launch.log_dir.as_deref() == Some(run_dir.as_path()))
+    .count()
 }
 
 /// The reason of the session's `run_launch_withheld` fact, when one landed.
@@ -2457,27 +3044,43 @@ fn served_prompts_dir(stack: &Stack) -> anyhow::Result<PathBuf> {
 /// document reads again, the held-run pass starts it, and its input is written by that one launch.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_unreadable_prompt_document_holds_a_work_run_until_it_reads_again() -> anyhow::Result<()> {
+async fn an_unreadable_prompt_document_holds_a_work_run_until_it_reads_again() -> anyhow::Result<()>
+{
   let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
-  let stack = Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let stack =
+    Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()])
+      .await?;
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let served = served_prompts_dir(&stack)?;
   std::fs::remove_file(served.join("task_base.md"))?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
 
-  assert_eq!(stack.adapter.prompt_launch_refusals(&worker.id, &run_id), 1, "the first launch was refused");
+  assert_eq!(
+    stack.adapter.prompt_launch_refusals(&worker.id, &run_id),
+    1,
+    "the first launch was refused"
+  );
   let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the queued run is recorded");
   assert!(run.pid.is_none(), "no process, stays queued");
   assert!(withheld_reason(&stack, &worker.id)?.is_none(), "no withheld fact while held");
   assert!(stack.child_reports(&manager.id)?.is_empty(), "no report while held");
-  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0, "the worker never reached its backend");
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &worker.id, &run_id),
+    0,
+    "the worker never reached its backend"
+  );
   let run_dir = stack.store().run_dir(&worker.id, &run_id);
   assert!(!run_dir.join(LAUNCH_TEXT_FILENAME).exists(), "no input is written by a refused launch");
 
-  std::os::unix::fs::symlink(repo_checkout()?.join("prompts").join("task_base.md"), served.join("task_base.md"))?;
+  std::os::unix::fs::symlink(
+    repo_checkout()?.join("prompts").join("task_base.md"),
+    served.join("task_base.md"),
+  )?;
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
@@ -2493,17 +3096,30 @@ async fn an_unreadable_prompt_document_holds_a_work_run_until_it_reads_again() -
 /// parent gets the one report that names the document and the error, no process starts, and the run leaves the queue.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_unreadable_prompt_document_ends_a_work_run_as_blocked_after_its_attempts() -> anyhow::Result<()> {
+async fn an_unreadable_prompt_document_ends_a_work_run_as_blocked_after_its_attempts()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("unused")]);
-  let stack = Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let stack =
+    Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()])
+      .await?;
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let served = served_prompts_dir(&stack)?;
   std::fs::remove_file(served.join("task_base.md"))?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
-  assert_blocked_after_attempts(&stack, &scripts, &manager.id, &worker.id, &run_id, "prompts/task_base.md").await?;
+  assert_blocked_after_attempts(
+    &stack,
+    &scripts,
+    &manager.id,
+    &worker.id,
+    &run_id,
+    "prompts/task_base.md",
+  )
+  .await?;
   process_guard.track_all()?;
   Ok(())
 }
@@ -2513,13 +3129,18 @@ async fn an_unreadable_prompt_document_ends_a_work_run_as_blocked_after_its_atte
 /// like one whose snapshot is refused.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_work_run_whose_session_info_cannot_render_ends_as_blocked_after_its_attempts() -> anyhow::Result<()> {
+async fn a_work_run_whose_session_info_cannot_render_ends_as_blocked_after_its_attempts()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("unused")]);
-  let stack = Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let stack =
+    Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()])
+      .await?;
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   let served = served_prompts_dir(&stack)?;
   // The served worker.md without its `session_info` marker: the snapshot reads other sections of it, so it passes.
   let worker_md = std::fs::read_to_string(repo_checkout()?.join("prompts").join("worker.md"))?;
@@ -2529,9 +3150,25 @@ async fn a_work_run_whose_session_info_cannot_render_ends_as_blocked_after_its_a
   std::fs::write(served.join("worker.md"), worker_md.replacen(marker, "", 1))?;
   let run_id = hold_worker_run(&stack, &worker.id).await?;
 
-  assert_eq!(stack.adapter.prompt_launch_refusals(&worker.id, &run_id), 1, "the first launch was refused");
-  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0, "the worker never reached its backend");
-  assert_blocked_after_attempts(&stack, &scripts, &manager.id, &worker.id, &run_id, "prompts/worker.md").await?;
+  assert_eq!(
+    stack.adapter.prompt_launch_refusals(&worker.id, &run_id),
+    1,
+    "the first launch was refused"
+  );
+  assert_eq!(
+    builds_of_run(&stack, &scripts, &worker.id, &run_id),
+    0,
+    "the worker never reached its backend"
+  );
+  assert_blocked_after_attempts(
+    &stack,
+    &scripts,
+    &manager.id,
+    &worker.id,
+    &run_id,
+    "prompts/worker.md",
+  )
+  .await?;
   process_guard.track_all()?;
   Ok(())
 }
@@ -2576,7 +3213,11 @@ async fn assert_blocked_after_attempts(
 
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   assert!(!stack.adapter.held_runs().contains(&key), "the blocked run left the queue");
-  assert_eq!(stack.adapter.prompt_launch_refusals(worker_id, run_id), 0, "its refusal count left with it");
+  assert_eq!(
+    stack.adapter.prompt_launch_refusals(worker_id, run_id),
+    0,
+    "its refusal count left with it"
+  );
   Ok(())
 }
 
@@ -2585,12 +3226,17 @@ async fn assert_blocked_after_attempts(
 #[tokio::test]
 #[ignore = "integration"]
 async fn non_space_end_failure_lands_immediately_and_starts_no_retry() -> anyhow::Result<()> {
-  let scripts =
-    Scripts::new(vec![result_script("work done"), result_script("more work done"), result_script("report consumed")]);
+  let scripts = Scripts::new(vec![
+    result_script("work done"),
+    result_script("more work done"),
+    result_script("report consumed"),
+  ]);
   let stack = scripted_stack(&scripts).await?;
   stack.adapter.set_landing_retry_interval(Duration::from_millis(50));
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
 
   // First half: the run_finished write raises EACCES, not space.
   let _first_fault = write_faults::inject_chat_append_fault(
@@ -2600,7 +3246,10 @@ async fn non_space_end_failure_lands_immediately_and_starts_no_retry() -> anyhow
     1,
     libc::EACCES,
   );
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({}))
+    .await?;
   let first = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   assert_eq!(
     stack.wait_terminal(&worker.id, &first).await?,
@@ -2609,7 +3258,8 @@ async fn non_space_end_failure_lands_immediately_and_starts_no_retry() -> anyhow
   );
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
   settle_node(&stack, &manager.id).await?;
-  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
+  let outcomes: Vec<Value> =
+    stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
   assert_eq!(outcomes, vec![json!("failed")], "the failed landing reports once");
   assert!(stack.adapter.landing_retry_nodes().is_empty(), "no retry for a non-space error");
 
@@ -2621,12 +3271,16 @@ async fn non_space_end_failure_lands_immediately_and_starts_no_retry() -> anyhow
     50,
     libc::EIO,
   );
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "More work.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "More work.", "user", json!({}))
+    .await?;
   let second = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   let second_outcome = stack.wait_terminal(&worker.id, &second).await?;
   assert_eq!(second_outcome, RunOutcomeKind::Success);
   settle_until(|| Ok(stack.adapter.landing_retry_nodes().is_empty())).await?;
-  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
+  let outcomes: Vec<Value> =
+    stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
   assert!(!outcomes[1..].contains(&json!("failed")), "{outcomes:?}");
   settle_node(&stack, &manager.id).await?;
   Ok(())
@@ -2657,10 +3311,13 @@ fn run_log(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<Vec<
 /// Over a non-Claude backend: the launch carries no `claude_account` either.
 #[tokio::test]
 #[ignore = "integration"]
-async fn unpooled_fresh_worker_launch_carries_no_account_on_a_non_claude_backend() -> anyhow::Result<()> {
+async fn unpooled_fresh_worker_launch_carries_no_account_on_a_non_claude_backend()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("done")]);
   let stack = scripted_stack(&scripts).await?;
-  let worker = stack.node("w", None, TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node("w", None, TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit))))
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
   stack.adapter.launch(&worker.id, "run-work")?;
 
@@ -2676,19 +3333,30 @@ async fn unpooled_fresh_worker_launch_carries_no_account_on_a_non_claude_backend
 async fn a_launched_worker_run_holds_its_busy_interval_until_it_finishes() -> anyhow::Result<()> {
   let gate_dir = tempfile::tempdir()?;
   let gate = gate_dir.path().join("release");
-  let script = format!("while [ ! -e '{}' ]; do sleep 0.05; done; {}", gate.display(), result_script("done"));
+  let script =
+    format!("while [ ! -e '{}' ]; do sleep 0.05; done; {}", gate.display(), result_script("done"));
   let scripts = Scripts::new(vec![script]);
   let stack = scripted_stack(&scripts).await?;
-  let worker = stack.node("w", None, TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node("w", None, TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit))))
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
   assert_eq!(stack.store().busy_since(&worker.id), None, "no interval opens before the launch");
 
   stack.adapter.launch(&worker.id, "run-work")?;
   // The process waits at the gate, so the run stays alive for every assertion until the gate opens.
   settle_until(|| Ok(stack.store().busy_since(&worker.id).is_some())).await?;
-  let run = stack.store().read_run_sync(&worker.id, "run-work")?.expect("the launched run is registered");
-  assert!(run.pid.is_some() && run.ended_at.is_none(), "the process is launched and the run has not ended");
-  assert_eq!(stack.store().busy_since(&worker.id), run.started_at, "the interval opens at the recorded start");
+  let run =
+    stack.store().read_run_sync(&worker.id, "run-work")?.expect("the launched run is registered");
+  assert!(
+    run.pid.is_some() && run.ended_at.is_none(),
+    "the process is launched and the run has not ended"
+  );
+  assert_eq!(
+    stack.store().busy_since(&worker.id),
+    run.started_at,
+    "the interval opens at the recorded start"
+  );
 
   std::fs::write(&gate, "")?;
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
@@ -2714,7 +3382,12 @@ async fn failover_stack(scripts: &Scripts) -> anyhow::Result<Stack> {
 }
 
 /// Install a synthetic shell router in the stack's hot-reloaded configuration.
-fn install_router(stack: &Stack, directory: &Path, body: &str, arguments: &[String]) -> anyhow::Result<()> {
+fn install_router(
+  stack: &Stack,
+  directory: &Path,
+  body: &str,
+  arguments: &[String],
+) -> anyhow::Result<()> {
   install_router_on(stack, stack.cfg.as_ref().clone(), directory, body, arguments)
 }
 
@@ -2755,7 +3428,10 @@ async fn delegating_manager(scripts: &Scripts, pool: &[&str]) -> anyhow::Result<
   stack.write_access_key()?;
   let manager = stack.node("router-parent", None, TaskProfile::Manager, None).await?;
   stack.dispatch.set_executor(None);
-  stack.dispatch.admit_input(&manager.id, event_types::USER, "Take off and delegate this.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&manager.id, event_types::USER, "Take off and delegate this.", "user", json!({}))
+    .await?;
   Ok((stack, manager.id))
 }
 
@@ -2773,12 +3449,19 @@ async fn a_route_naming_the_pool_keeps_the_pool_id_on_the_child() -> anyhow::Res
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), &router_order_body(&[ROTATION_POOL_ID]), &[])?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
+  let (status, delegated) =
+    post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id and its first turn selects the member");
-  assert_eq!(meta.extra("route").and_then(|route| route.get("backends")), Some(&json!([ROTATION_POOL_ID])));
+  assert_eq!(
+    meta.backend, ROTATION_POOL_ID,
+    "the child keeps the pool id and its first turn selects the member"
+  );
+  assert_eq!(
+    meta.extra("route").and_then(|route| route.get("backends")),
+    Some(&json!([ROTATION_POOL_ID]))
+  );
   Ok(())
 }
 
@@ -2817,7 +3500,11 @@ const HOME_SERVER_SECTION: &str = concat!(
 /// The config a home loads when its `backends` section is `backends` (YAML under the key, indented two spaces) over the
 /// scripted `options`. It goes through the config loader, so a `backends.pools` entry declares its pool as a host home
 /// does.
-fn home_config(stack: &Stack, options: &[BackendOption], backends: &str) -> anyhow::Result<CharlieBotConfig> {
+fn home_config(
+  stack: &Stack,
+  options: &[BackendOption],
+  backends: &str,
+) -> anyhow::Result<CharlieBotConfig> {
   let home = stack.home.path();
   let yaml = format!(
     "{HOME_SERVER_SECTION}paths:\n  workspace_dirs: []\n  worktree_dir: {}\n  scratch_dir: {}\nbackends:\n{backends}  options:\n{}",
@@ -2832,7 +3519,11 @@ fn home_config(stack: &Stack, options: &[BackendOption], backends: &str) -> anyh
 /// Delegate `body` through the served configuration and wait for the work run it registers. The run must name one of
 /// `members` as its backend, record that member's model, and end successfully: a run that cannot resolve its backend
 /// fails here, at the launch the live delegation failed at.
-async fn delegate_and_run(stack: &Stack, body: Value, members: &[&str]) -> anyhow::Result<(String, RunRecord)> {
+async fn delegate_and_run(
+  stack: &Stack,
+  body: Value,
+  members: &[&str],
+) -> anyhow::Result<(String, RunRecord)> {
   let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -2840,10 +3531,20 @@ async fn delegate_and_run(stack: &Stack, body: Value, members: &[&str]) -> anyho
   let outcome = stack.wait_terminal(&child_id, &run_id).await?;
   let error = error_text(stack, &child_id, &run_id)?;
   assert_eq!(outcome, RunOutcomeKind::Success, "the work run ended {outcome:?}: {error}");
-  let run = stack.store().read_run_sync(&child_id, &run_id)?.expect("the delegation registers its work run");
+  let run = stack
+    .store()
+    .read_run_sync(&child_id, &run_id)?
+    .expect("the delegation registers its work run");
   let member = run.backend.clone().unwrap_or_default();
-  assert!(members.contains(&member.as_str()), "the work run names backend {member:?}, want a member of {members:?}");
-  assert_eq!(run.model.as_deref(), Some(format!("{member}-model").as_str()), "the run records its member's model");
+  assert!(
+    members.contains(&member.as_str()),
+    "the work run names backend {member:?}, want a member of {members:?}"
+  );
+  assert_eq!(
+    run.model.as_deref(),
+    Some(format!("{member}-model").as_str()),
+    "the run records its member's model"
+  );
   Ok((child_id, run))
 }
 
@@ -2856,8 +3557,12 @@ async fn assert_child_keeps_pool_and_member(
 ) -> anyhow::Result<()> {
   let meta = stack.store().load_task_meta(child_id).await?;
   assert_eq!(meta.backend, pool, "the child keeps the pool id");
-  let member = meta.extra(model_pool::POOL_MEMBER_FIELD).and_then(Value::as_str).unwrap_or_default();
-  assert!(members.contains(&member), "the child records pool_member {member:?}, want a member of {members:?}");
+  let member =
+    meta.extra(model_pool::POOL_MEMBER_FIELD).and_then(Value::as_str).unwrap_or_default();
+  assert!(
+    members.contains(&member),
+    "the child records pool_member {member:?}, want a member of {members:?}"
+  );
   Ok(())
 }
 
@@ -2866,8 +3571,7 @@ const LIGHT_POOL_BACKENDS: &str = "  pools:\n    - {id: light, label: Light, rul
 
 /// The `backends` of a home whose rotate pool `auto` holds `fake`, `fake2` and `fake3`, with `calls.verify` naming it.
 /// On a rotate pool the position order makes a member exclusion visible: the first selection starts at `fake`.
-const AUTO_VERIFY_BACKENDS: &str =
-  "  pools:\n    - {id: auto, label: Auto, rule: rotate, members: [fake, fake2, fake3]}\n  calls:\n    verify: auto\n";
+const AUTO_VERIFY_BACKENDS: &str = "  pools:\n    - {id: auto, label: Auto, rule: rotate, members: [fake, fake2, fake3]}\n  calls:\n    verify: auto\n";
 
 /// The `backends` of a home with a work pool (`fake`, `fake2`) and a disjoint review pool (`fake3`, `fake4`), and
 /// `calls.review` naming the review pool.
@@ -2877,7 +3581,8 @@ const SPLIT_POOL_BACKENDS: &str = "  pools:\n    - {id: workpool, label: Work, r
 const OVERLAPPING_POOL_BACKENDS: &str = "  pools:\n    - {id: workpool, label: Work, rule: rotate, members: [fake, fake2]}\n    - {id: reviewpool, label: Review, rule: rotate, members: [fake, fake3]}\n  calls:\n    review: reviewpool\n";
 
 /// The `backends` of a home with one work pool and no `calls.review` key.
-const ROUTE_ONLY_BACKENDS: &str = "  pools:\n    - {id: workpool, label: Work, rule: rotate, members: [fake, fake2]}\n";
+const ROUTE_ONLY_BACKENDS: &str =
+  "  pools:\n    - {id: workpool, label: Work, rule: rotate, members: [fake, fake2]}\n";
 
 /// A router whose `run_on: light` answers the pool `light`: the routine delegation's work run launches on one member
 /// of `light`.
@@ -2891,20 +3596,23 @@ async fn a_routine_delegation_launches_on_a_light_member() -> anyhow::Result<()>
   let router_dir = tempfile::tempdir()?;
   install_router_on(&stack, cfg, router_dir.path(), &router_order_body(&["light"]), &[])?;
 
-  let (child_id, _) = delegate_and_run(&stack, quick_edit_body(&manager), &["fake", "fake2"]).await?;
+  let (child_id, _) =
+    delegate_and_run(&stack, quick_edit_body(&manager), &["fake", "fake2"]).await?;
   assert_child_keeps_pool_and_member(&stack, &child_id, "light", &["fake", "fake2"]).await
 }
 
 /// With routing unset: the `calls.worker` pool target selects the member at delegation, and the work run launches on it.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_calls_pool_worker_delegation_without_routing_launches_on_a_member() -> anyhow::Result<()> {
+async fn a_calls_pool_worker_delegation_without_routing_launches_on_a_member() -> anyhow::Result<()>
+{
   let scripts = Scripts::new(vec![result_script("calls work done")]);
   let options = ["fake", "fake2"].map(|id| scripts.option(id, BACKEND_TYPE)).to_vec();
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   stack.replace_config(home_config(&stack, &options, LIGHT_POOL_BACKENDS)?)?;
 
-  let (child_id, _) = delegate_and_run(&stack, quick_edit_body(&manager), &["fake", "fake2"]).await?;
+  let (child_id, _) =
+    delegate_and_run(&stack, quick_edit_body(&manager), &["fake", "fake2"]).await?;
   assert_child_keeps_pool_and_member(&stack, &child_id, "light", &["fake", "fake2"]).await?;
   Ok(())
 }
@@ -2934,8 +3642,7 @@ async fn a_routed_verify_delegation_launches_on_a_light_member() -> anyhow::Resu
   let cfg = home_config(&stack, &options, LIGHT_POOL_BACKENDS)?;
   let router_dir = tempfile::tempdir()?;
   install_router_on(&stack, cfg, router_dir.path(), &router_order_body(&["light"]), &[])?;
-  let body =
-    json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
+  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
 
   let (child_id, _) = delegate_and_run(&stack, body, &["fake", "fake2"]).await?;
   assert_child_keeps_pool_and_member(&stack, &child_id, "light", &["fake", "fake2"]).await
@@ -2975,17 +3682,23 @@ async fn a_routed_pool_work_run_reviews_on_another_member() -> anyhow::Result<()
 }
 
 /// The review run that work run `work_run_id` registers, once it registers.
-async fn wait_for_review_of(stack: &Stack, session_id: &str, work_run_id: &str) -> anyhow::Result<RunRecord> {
+async fn wait_for_review_of(
+  stack: &Stack,
+  session_id: &str,
+  work_run_id: &str,
+) -> anyhow::Result<RunRecord> {
   let deadline = std::time::Instant::now() + TEST_DEADLINE;
   loop {
-    let review = stack
-      .run_records(session_id)?
-      .into_iter()
-      .find(|run| run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(work_run_id));
+    let review = stack.run_records(session_id)?.into_iter().find(|run| {
+      run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(work_run_id)
+    });
     if let Some(review) = review {
       return Ok(review);
     }
-    anyhow::ensure!(std::time::Instant::now() < deadline, "work run {work_run_id} did not register its review");
+    anyhow::ensure!(
+      std::time::Instant::now() < deadline,
+      "work run {work_run_id} did not register its review"
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
 }
@@ -3008,14 +3721,16 @@ fn implement_body(manager_id: &str, repo: &Path) -> Value {
 async fn a_routed_work_run_reviews_on_the_calls_review_pool() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let scripts = Scripts::new(vec![result_script("implemented"), result_script("review ok")]);
-  let options = ["fake", "fake2", "fake3", "fake4"].map(|id| scripts.option(id, BACKEND_TYPE)).to_vec();
+  let options =
+    ["fake", "fake2", "fake3", "fake4"].map(|id| scripts.option(id, BACKEND_TYPE)).to_vec();
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let cfg = home_config(&stack, &options, SPLIT_POOL_BACKENDS)?;
   let router_dir = tempfile::tempdir()?;
   install_router_on(&stack, cfg, router_dir.path(), &router_order_body(&["workpool"]), &[])?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
 
-  let (child_id, work) = delegate_and_run(&stack, implement_body(&manager, &repo), &["fake", "fake2"]).await?;
+  let (child_id, work) =
+    delegate_and_run(&stack, implement_body(&manager, &repo), &["fake", "fake2"]).await?;
   let review = wait_for_review_of(&stack, &child_id, &work.id).await?;
   let review_member = review.backend.clone().unwrap_or_default();
   assert!(
@@ -3039,9 +3754,14 @@ async fn a_review_pool_holding_the_work_member_reviews_on_its_other_member() -> 
   install_router_on(&stack, cfg, router_dir.path(), &router_order_body(&["workpool"]), &[])?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
 
-  let (child_id, work) = delegate_and_run(&stack, implement_body(&manager, &repo), &["fake", "fake2"]).await?;
+  let (child_id, work) =
+    delegate_and_run(&stack, implement_body(&manager, &repo), &["fake", "fake2"]).await?;
   let review = wait_for_review_of(&stack, &child_id, &work.id).await?;
-  assert_eq!(review.backend.as_deref(), Some("fake3"), "the review skips the review pool's copy of the work member");
+  assert_eq!(
+    review.backend.as_deref(),
+    Some("fake3"),
+    "the review skips the review pool's copy of the work member"
+  );
   assert_eq!(stack.wait_terminal(&child_id, &review.id).await?, RunOutcomeKind::Success);
   Ok(())
 }
@@ -3059,7 +3779,8 @@ async fn an_unset_calls_review_reviews_on_the_routes_pool() -> anyhow::Result<()
   install_router_on(&stack, cfg, router_dir.path(), &router_order_body(&["workpool"]), &[])?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
 
-  let (child_id, work) = delegate_and_run(&stack, implement_body(&manager, &repo), &["fake", "fake2"]).await?;
+  let (child_id, work) =
+    delegate_and_run(&stack, implement_body(&manager, &repo), &["fake", "fake2"]).await?;
   let review = wait_for_review_of(&stack, &child_id, &work.id).await?;
   let review_member = review.backend.clone().unwrap_or_default();
   let work_member = work.backend.clone().unwrap_or_default();
@@ -3075,7 +3796,8 @@ async fn an_unset_calls_review_reviews_on_the_routes_pool() -> anyhow::Result<()
 /// the model and its recovery time, and creates no child.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_cooling_routed_model_refuses_the_delegation_with_its_recovery_time() -> anyhow::Result<()> {
+async fn a_cooling_routed_model_refuses_the_delegation_with_its_recovery_time() -> anyhow::Result<()>
+{
   let scripts = Scripts::new(vec![result_script("unused")]);
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
@@ -3088,10 +3810,14 @@ async fn a_cooling_routed_model_refuses_the_delegation_with_its_recovery_time() 
     None,
   )?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
+  let (status, response) =
+    post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   let detail = response["detail"].as_str().unwrap_or_default();
-  assert!(detail.contains("pool 'fake2' has no selectable member") && detail.contains("recovers at"), "{response}");
+  assert!(
+    detail.contains("pool 'fake2' has no selectable member") && detail.contains("recovers at"),
+    "{response}"
+  );
   assert!(response.get("session_id").is_none(), "no child is created: {response}");
   Ok(())
 }
@@ -3120,10 +3846,14 @@ async fn every_backend_unavailable_returns_400_with_recovery_times() -> anyhow::
     None,
   )?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
+  let (status, response) =
+    post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   let detail = response["detail"].as_str().unwrap_or_default();
-  assert!(detail.contains("pool 'pool' has no selectable member") && detail.contains("recovers at"), "{response}");
+  assert!(
+    detail.contains("pool 'pool' has no selectable member") && detail.contains("recovers at"),
+    "{response}"
+  );
   Ok(())
 }
 
@@ -3139,11 +3869,16 @@ async fn without_a_routing_section_no_router_starts_and_the_pool_decides() -> an
   cfg.backends.routing = None; // the command would fail loudly if the code ever ran it
   stack.replace_config(cfg)?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
+  let (status, delegated) =
+    post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
-  assert!(meta.extra("route").is_none_or(Value::is_null), "the node carries no route: {:?}", meta.extra("route"));
+  assert!(
+    meta.extra("route").is_none_or(Value::is_null),
+    "the node carries no route: {:?}",
+    meta.extra("route")
+  );
   Ok(())
 }
 
@@ -3163,7 +3898,11 @@ async fn a_pinned_delegation_never_calls_the_router() -> anyhow::Result<()> {
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
   assert_eq!(meta.backend, "fake2");
-  assert!(meta.extra("route").is_none_or(Value::is_null), "the node carries no route: {:?}", meta.extra("route"));
+  assert!(
+    meta.extra("route").is_none_or(Value::is_null),
+    "the node carries no route: {:?}",
+    meta.extra("route")
+  );
   Ok(())
 }
 
@@ -3181,7 +3920,11 @@ async fn a_cold_read_delegation_never_calls_the_router() -> anyhow::Result<()> {
 
   let (child_id, _) = delegate_cold_read(&stack, &manager.id, &page).await?;
   let meta = stack.store().load_task_meta(&child_id).await?;
-  assert!(meta.extra("route").is_none_or(Value::is_null), "the node carries no route: {:?}", meta.extra("route"));
+  assert!(
+    meta.extra("route").is_none_or(Value::is_null),
+    "the node carries no route: {:?}",
+    meta.extra("route")
+  );
   Ok(())
 }
 
@@ -3189,7 +3932,8 @@ async fn a_cold_read_delegation_never_calls_the_router() -> anyhow::Result<()> {
 /// both the worker node metadata and its delegation card, and the router sees the manager's backend excluded.
 #[tokio::test]
 #[ignore = "integration"]
-async fn routed_verify_delegation_persists_the_route_and_excludes_its_session_backend() -> anyhow::Result<()> {
+async fn routed_verify_delegation_persists_the_route_and_excludes_its_session_backend()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("verified")]);
   let options = ["fake", "fake2"].map(|id| scripts.option(id, BACKEND_TYPE)).to_vec();
   let stack = Stack::start_with(options, vec!["fake".to_string()]).await?;
@@ -3207,7 +3951,13 @@ async fn routed_verify_delegation_persists_the_route_and_excludes_its_session_ba
   stack.dispatch.set_executor(None);
   stack
     .dispatch
-    .admit_input(&manager.id, event_types::USER, "Take off and verify this work.", "user", json!({}))
+    .admit_input(
+      &manager.id,
+      event_types::USER,
+      "Take off and verify this work.",
+      "user",
+      json!({}),
+    )
     .await?;
 
   let body = json!({
@@ -3223,8 +3973,10 @@ async fn routed_verify_delegation_persists_the_route_and_excludes_its_session_ba
   assert_eq!(meta.backend, "fake2");
   assert_eq!(meta.extra("route"), Some(&json!({"backends": ["fake2"], "reason": "verify route"})));
   let events = stack.store().load_chat_events_sync(&manager.id)?;
-  let card =
-    events.iter().find(|event| event["type"] == event_types::TASK_DELEGATED).expect("the delegation card exists");
+  let card = events
+    .iter()
+    .find(|event| event["type"] == event_types::TASK_DELEGATED)
+    .expect("the delegation card exists");
   assert_eq!(card["route"].to_value(), json!({"backends": ["fake2"], "reason": "verify route"}));
 
   let request: Value = serde_json::from_slice(&std::fs::read(capture)?)?;
@@ -3256,7 +4008,11 @@ async fn a_router_failure_takes_the_pool_and_records_the_failure() -> anyhow::Re
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
   assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id");
-  assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake")), "the pool's first member");
+  assert_eq!(
+    meta.extra(model_pool::POOL_MEMBER_FIELD),
+    Some(&json!("fake")),
+    "the pool's first member"
+  );
   let route = meta.extra("route").expect("the node records its route");
   assert_eq!(route["backends"], json!([]));
   let reason = route["reason"].as_str().unwrap_or_default();
@@ -3273,8 +4029,7 @@ async fn a_verify_router_failure_takes_the_verify_selection() -> anyhow::Result<
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), FAILING_ROUTER, &[])?;
 
-  let body =
-    json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
+  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -3300,17 +4055,27 @@ async fn an_unrouted_quick_edit_takes_the_pool_and_records_why() -> anyhow::Resu
   install_router(
     &stack,
     router_dir.path(),
-    &router_answer_body(json!({"routed": false, "backends": [], "reason": "quick-edit not routed"})),
+    &router_answer_body(
+      json!({"routed": false, "backends": [], "reason": "quick-edit not routed"}),
+    ),
     &[],
   )?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
+  let (status, delegated) =
+    post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
   assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id");
-  assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake")), "the pool's first member");
-  assert_eq!(meta.extra("route"), Some(&json!({"backends": [], "reason": "quick-edit not routed"})));
+  assert_eq!(
+    meta.extra(model_pool::POOL_MEMBER_FIELD),
+    Some(&json!("fake")),
+    "the pool's first member"
+  );
+  assert_eq!(
+    meta.extra("route"),
+    Some(&json!({"backends": [], "reason": "quick-edit not routed"}))
+  );
   Ok(())
 }
 
@@ -3328,8 +4093,7 @@ async fn an_unrouted_verify_takes_the_verify_selection_and_records_why() -> anyh
     &[],
   )?;
 
-  let body =
-    json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
+  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -3399,10 +4163,20 @@ async fn interrupted_worker_run(
 /// Admit the review feedback to `worker` and finish its revision run `run-revision` as failed on `backend`. Returns the
 /// run's id. A finished worker takes no user message, so the operator restore reopens it first; an open worker is
 /// unchanged by that restore.
-async fn revision_run_on_quota(stack: &Stack, worker: &str, backend: &str) -> anyhow::Result<String> {
+async fn revision_run_on_quota(
+  stack: &Stack,
+  worker: &str,
+  backend: &str,
+) -> anyhow::Result<String> {
   let operator = CallerIdentity::Operator { session_id: None };
-  stack.completion.restore_task(worker, &format!("revise-{worker}"), "review revision", &operator).await?;
-  let feedback = stack.dispatch.admit_input(worker, event_types::USER, REVIEW_FEEDBACK, "user", json!({})).await?;
+  stack
+    .completion
+    .restore_task(worker, &format!("revise-{worker}"), "review revision", &operator)
+    .await?;
+  let feedback = stack
+    .dispatch
+    .admit_input(worker, event_types::USER, REVIEW_FEEDBACK, "user", json!({}))
+    .await?;
   let input = feedback["id"].as_str().expect("an admitted input has an id").to_string();
   let record = RunRecord {
     backend: Some(backend.to_string()),
@@ -3423,12 +4197,16 @@ async fn quota_failure_fails_over_to_the_next_member(task_type: TaskType) -> any
   let scripts = Scripts::new(vec![result_script("retry done"), result_script("report noted")]);
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let (worker, run) = interrupted_worker_run(&stack, &manager.id, task_type, WorkerForm::Pool).await?;
+  let (worker, run) =
+    interrupted_worker_run(&stack, &manager.id, task_type, WorkerForm::Pool).await?;
   stack.adapter.record_quota_failure_for_test(&worker, &run, None);
   stack.adapter.after_worker_run_for_test(&worker, &run, "failed").await?;
 
-  let interrupted =
-    stack.run_records(&worker)?.into_iter().find(|record| record.id == run).expect("the run is recorded");
+  let interrupted = stack
+    .run_records(&worker)?
+    .into_iter()
+    .find(|record| record.id == run)
+    .expect("the run is recorded");
   let retry = stack
     .run_records(&worker)?
     .into_iter()
@@ -3440,19 +4218,30 @@ async fn quota_failure_fails_over_to_the_next_member(task_type: TaskType) -> any
   assert_eq!(stack.wait_terminal(&worker, &retry.id).await?, RunOutcomeKind::Success);
   settle_node(&stack, &worker).await?;
   let first = scripts.builds().into_iter().next().expect("the retry launched a process");
-  assert!(first.prompt_contains(REVIEW_FEEDBACK), "the retry's launch names the feedback it answers");
+  assert!(
+    first.prompt_contains(REVIEW_FEEDBACK),
+    "the retry's launch names the feedback it answers"
+  );
   let meta = stack.store().load_task_meta(&worker).await?;
   assert_eq!(meta.backend, ROTATION_POOL_ID, "the session keeps its pool");
-  assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake3")), "the session's own member moved");
+  assert_eq!(
+    meta.extra(model_pool::POOL_MEMBER_FIELD),
+    Some(&json!("fake3")),
+    "the session's own member moved"
+  );
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
-  let failures: Vec<Value> =
-    stack.child_reports(&manager.id)?.into_iter().filter(|report| report["outcome"] == "failed").collect();
+  let failures: Vec<Value> = stack
+    .child_reports(&manager.id)?
+    .into_iter()
+    .filter(|report| report["outcome"] == "failed")
+    .collect();
   assert!(failures.is_empty(), "a failover sends no failure report: {failures:?}");
   settle_until(|| Ok(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len() == 1)).await?;
   settle_node(&stack, &manager.id).await?;
   assert!(cooled_until(&stack.pool, "fake2")?.is_some(), "the failed member cooled");
   // The retry's success wakes the parent in the background; wait for the turn it launches before the stack drops.
-  settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty())).await?;
+  settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty()))
+    .await?;
   settle_node(&stack, &worker).await?;
   settle_node(&stack, &manager.id).await?;
   Ok(())
@@ -3461,21 +4250,24 @@ async fn quota_failure_fails_over_to_the_next_member(task_type: TaskType) -> any
 /// A quota failure on an implement task's pool node fails over to the next member.
 #[tokio::test]
 #[ignore = "integration"]
-async fn quota_failure_on_an_implement_pool_node_fails_over_to_the_next_member() -> anyhow::Result<()> {
+async fn quota_failure_on_an_implement_pool_node_fails_over_to_the_next_member()
+-> anyhow::Result<()> {
   quota_failure_fails_over_to_the_next_member(TaskType::Implement).await
 }
 
 /// A quota failure on a quick edit's pool node fails over to the next member.
 #[tokio::test]
 #[ignore = "integration"]
-async fn quota_failure_on_a_quick_edit_pool_node_fails_over_to_the_next_member() -> anyhow::Result<()> {
+async fn quota_failure_on_a_quick_edit_pool_node_fails_over_to_the_next_member()
+-> anyhow::Result<()> {
   quota_failure_fails_over_to_the_next_member(TaskType::QuickEdit).await
 }
 
 /// A quota failure on a script run's pool node fails over to the next member.
 #[tokio::test]
 #[ignore = "integration"]
-async fn quota_failure_on_a_script_run_pool_node_fails_over_to_the_next_member() -> anyhow::Result<()> {
+async fn quota_failure_on_a_script_run_pool_node_fails_over_to_the_next_member()
+-> anyhow::Result<()> {
   quota_failure_fails_over_to_the_next_member(TaskType::ScriptRun).await
 }
 
@@ -3536,14 +4328,23 @@ async fn a_verify_from_an_auto_session_selects_another_member() -> anyhow::Resul
   stack.dispatch.set_executor(None);
   stack
     .dispatch
-    .admit_input(&manager.id, event_types::USER, "Take off and verify this work.", "user", json!({}))
+    .admit_input(
+      &manager.id,
+      event_types::USER,
+      "Take off and verify this work.",
+      "user",
+      json!({}),
+    )
     .await?;
-  let body =
-    json!({"session_id": manager.id, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
+  let body = json!({"session_id": manager.id, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
 
   let (child_id, run) = delegate_and_run(&stack, body, &["fake", "fake2", "fake3"]).await?;
 
-  assert_eq!(run.backend.as_deref(), Some("fake"), "the verify leaves the session's member fake2 out");
+  assert_eq!(
+    run.backend.as_deref(),
+    Some("fake"),
+    "the verify leaves the session's member fake2 out"
+  );
   let child = stack.store().load_task_meta(&child_id).await?;
   assert_eq!(child.backend, "auto", "the child keeps the pool id");
   assert_eq!(child.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake")));
@@ -3592,7 +4393,11 @@ async fn a_verify_quota_switch_leaves_the_initiating_sessions_member_out() -> an
     .into_iter()
     .find(|record| record.retry_of_run_id.as_deref() == Some(run.as_str()))
     .expect("the quota failover registers a retry");
-  assert_eq!(retry.backend.as_deref(), Some("fake3"), "the switch skips the session's member fake2");
+  assert_eq!(
+    retry.backend.as_deref(),
+    Some("fake3"),
+    "the switch skips the session's member fake2"
+  );
   assert_eq!(stack.wait_terminal(&worker.id, &retry.id).await?, RunOutcomeKind::Success);
   let child = stack.store().load_task_meta(&worker.id).await?;
   assert_eq!(child.backend, "auto", "the child keeps the pool id");
@@ -3610,12 +4415,17 @@ async fn a_verify_quota_switch_leaves_the_initiating_sessions_member_out() -> an
 /// two quick edits delegated from one Auto session both run on `fake`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_priority_pool_delegation_keeps_the_declared_subscription_member_without_a_reset() -> anyhow::Result<()> {
+async fn a_priority_pool_delegation_keeps_the_declared_subscription_member_without_a_reset()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("distributed"), result_script("distributed")]);
   let options = ["fake", "fake2"]
-    .map(|id| BackendOption { billing: Some(PoolBilling::Subscription), ..scripts.option(id, BACKEND_TYPE) })
+    .map(|id| BackendOption {
+      billing: Some(PoolBilling::Subscription),
+      ..scripts.option(id, BACKEND_TYPE)
+    })
     .to_vec();
-  let members = ["fake", "fake2"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
+  let members =
+    ["fake", "fake2"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
   let auto = PoolConfig {
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
@@ -3627,15 +4437,27 @@ async fn a_priority_pool_delegation_keeps_the_declared_subscription_member_witho
   stack.write_access_key()?;
   let parent = auto_manager_on_member(&stack, "fake").await?;
   stack.dispatch.set_executor(None);
-  stack.dispatch.admit_input(&parent.id, event_types::USER, "Take off and delegate this.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&parent.id, event_types::USER, "Take off and delegate this.", "user", json!({}))
+    .await?;
 
   let members = ["fake", "fake2"];
-  let (first_id, first_run) = delegate_and_run(&stack, quick_edit_body(&parent.id), &members).await?;
-  assert_eq!(first_run.backend.as_deref(), Some("fake"), "the subscription position starts at the list head");
+  let (first_id, first_run) =
+    delegate_and_run(&stack, quick_edit_body(&parent.id), &members).await?;
+  assert_eq!(
+    first_run.backend.as_deref(),
+    Some("fake"),
+    "the subscription position starts at the list head"
+  );
   // The request id derives from the description, so a second delegation needs its own description.
   let second_body = json!({"session_id": parent.id, "description": task_spec_markdown("run the second quick edit"), "task_type": "quick-edit"});
   let (second_id, second_run) = delegate_and_run(&stack, second_body, &members).await?;
-  assert_eq!(second_run.backend.as_deref(), Some("fake"), "no reset separates the subscription options");
+  assert_eq!(
+    second_run.backend.as_deref(),
+    Some("fake"),
+    "no reset separates the subscription options"
+  );
 
   for (child_id, member) in [(first_id, "fake"), (second_id, "fake")] {
     let child = stack.store().load_task_meta(&child_id).await?;
@@ -3649,11 +4471,13 @@ async fn a_priority_pool_delegation_keeps_the_declared_subscription_member_witho
 /// member, and one switch event is persisted.
 #[tokio::test]
 #[ignore = "integration"]
-async fn quota_failover_of_a_pool_session_ignores_the_route_and_writes_one_system_event() -> anyhow::Result<()> {
+async fn quota_failover_of_a_pool_session_ignores_the_route_and_writes_one_system_event()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("route retry"), result_script("parent noted")]);
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("route-failover-parent", None, TaskProfile::Manager, None).await?;
-  let (worker, run) = interrupted_worker_run(&stack, &manager.id, TaskType::ScriptRun, WorkerForm::Pool).await?;
+  let (worker, run) =
+    interrupted_worker_run(&stack, &manager.id, TaskType::ScriptRun, WorkerForm::Pool).await?;
   let route = backend_pool::BackendRoute {
     backends: vec!["fake".to_string(), "fake3".to_string()],
     reason: "route before pool".to_string(),
@@ -3679,7 +4503,11 @@ async fn quota_failover_of_a_pool_session_ignores_the_route_and_writes_one_syste
     .into_iter()
     .find(|record| record.retry_of_run_id.as_deref() == Some(run.as_str()))
     .expect("the quota failover registered a retry");
-  assert_eq!(retry.backend.as_deref(), Some("fake3"), "the session's own pool picks the next member");
+  assert_eq!(
+    retry.backend.as_deref(),
+    Some("fake3"),
+    "the session's own pool picks the next member"
+  );
   let meta = stack.store().load_task_meta(&worker).await?;
   assert_eq!(meta.backend, ROTATION_POOL_ID);
   assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake3")));
@@ -3699,7 +4527,12 @@ async fn quota_failover_of_a_pool_session_ignores_the_route_and_writes_one_syste
 }
 
 /// A worker on `backend` under `parent`, with no route and no run.
-async fn worker_on(stack: &Stack, parent: &str, backend: &str, task_type: TaskType) -> anyhow::Result<String> {
+async fn worker_on(
+  stack: &Stack,
+  parent: &str,
+  backend: &str,
+  task_type: TaskType,
+) -> anyhow::Result<String> {
   let worker = stack
     .store()
     .create_task(
@@ -3722,9 +4555,15 @@ async fn worker_on(stack: &Stack, parent: &str, backend: &str, task_type: TaskTy
 
 /// A delegated worker on `fake3` whose route names only `fake3`, with its run `run-work` ended failed. The caller records
 /// the run's member failure before it ends the run's chain.
-async fn single_model_worker_with_failed_run(stack: &Stack, manager: &str) -> anyhow::Result<String> {
+async fn single_model_worker_with_failed_run(
+  stack: &Stack,
+  manager: &str,
+) -> anyhow::Result<String> {
   let worker = worker_on(stack, manager, "fake3", TaskType::Implement).await?;
-  let route = backend_pool::BackendRoute { backends: vec!["fake3".to_string()], reason: "design p=0.9".to_string() };
+  let route = backend_pool::BackendRoute {
+    backends: vec!["fake3".to_string()],
+    reason: "design p=0.9".to_string(),
+  };
   let guard = stack.store().control_lock().await;
   stack
     .store()
@@ -3758,11 +4597,15 @@ async fn assert_single_model_failure(
   model: &str,
   reason_line: &str,
 ) -> anyhow::Result<()> {
-  let retries = stack.run_records(worker)?.iter().filter(|record| record.retry_of_run_id.is_some()).count();
+  let retries =
+    stack.run_records(worker)?.iter().filter(|record| record.retry_of_run_id.is_some()).count();
   assert_eq!(retries, 0, "no retry starts");
   let meta = stack.store().load_task_meta(worker).await?;
   assert_eq!(meta.backend, model, "the session keeps its model");
-  assert!(meta.extra(model_pool::POOL_MEMBER_FIELD).is_none_or(Value::is_null), "no pool member is recorded");
+  assert!(
+    meta.extra(model_pool::POOL_MEMBER_FIELD).is_none_or(Value::is_null),
+    "no pool member is recorded"
+  );
   assert!(quota_failover_events(stack, worker)?.is_empty(), "no quota failover event");
   assert!(cooled_until(&stack.pool, model)?.is_some(), "the model is recorded out");
   settle_until(|| Ok(stack.child_reports(manager)?.len() == 1)).await?;
@@ -3770,7 +4613,8 @@ async fn assert_single_model_failure(
   assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
   let summary = reports[0]["summary"].as_str().unwrap_or_default();
   assert!(
-    summary.contains(&format!("pool '{model}' has no selectable member:")) && summary.contains(reason_line),
+    summary.contains(&format!("pool '{model}' has no selectable member:"))
+      && summary.contains(reason_line),
     "{reports:?}"
   );
   // The failed report is the parent's one notice for this run: a worker's end sends no run-error notice on top of it.
@@ -3778,7 +4622,10 @@ async fn assert_single_model_failure(
   let run_error_notices = stack
     .run_event_values(manager)?
     .into_iter()
-    .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["id"].as_str() == Some(notice_id.as_str()))
+    .filter(|event| {
+      event["type"] == event_types::AGENT_MESSAGE
+        && event["id"].as_str() == Some(notice_id.as_str())
+    })
     .count();
   assert_eq!(run_error_notices, 0, "the failed report is the parent's only notice for the run");
   Ok(())
@@ -3788,7 +4635,8 @@ async fn assert_single_model_failure(
 /// names the model and its recovery time.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_routed_single_model_run_on_quota_fails_and_reports_the_model_and_its_recovery_time() -> anyhow::Result<()> {
+async fn a_routed_single_model_run_on_quota_fails_and_reports_the_model_and_its_recovery_time()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("unused")]);
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
@@ -3823,7 +4671,15 @@ async fn a_single_model_run_refused_for_access_fails_and_reports_the_model() -> 
     charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED,
   );
   stack.adapter.after_worker_run_for_test(&worker, "run-work", "failed").await?;
-  assert_single_model_failure(&stack, &manager.id, &worker, "run-work", "fake3", "access_refused, recovers at").await?;
+  assert_single_model_failure(
+    &stack,
+    &manager.id,
+    &worker,
+    "run-work",
+    "fake3",
+    "access_refused, recovers at",
+  )
+  .await?;
   settle_node(&stack, &manager.id).await
 }
 
@@ -3831,7 +4687,8 @@ async fn a_single_model_run_refused_for_access_fails_and_reports_the_model() -> 
 /// the failure report with the model and its recovery time, and the report archives the child.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_single_model_child_out_at_turn_start_reports_its_model_to_the_parent() -> anyhow::Result<()> {
+async fn a_single_model_child_out_at_turn_start_reports_its_model_to_the_parent()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("unused")]);
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
@@ -3844,7 +4701,10 @@ async fn a_single_model_child_out_at_turn_start_reports_its_model_to_the_parent(
     "synthetic quota error",
     Some(resets_at),
   )?;
-  stack.dispatch.admit_input(&worker, event_types::USER, "start the turn", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker, event_types::USER, "start the turn", "user", json!({}))
+    .await?;
   stack.dispatch.dispatch_pending(&worker).await?;
 
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
@@ -3879,14 +4739,23 @@ async fn a_pool_child_out_at_turn_start_sends_its_parent_no_report() -> anyhow::
       Some(resets_at),
     )?;
   }
-  stack.dispatch.admit_input(&worker, event_types::USER, "start the turn", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&worker, event_types::USER, "start the turn", "user", json!({}))
+    .await?;
   stack.dispatch.dispatch_pending(&worker).await?;
 
   settle_node(&stack, &worker).await?;
-  let errors =
-    stack.run_event_values(&worker)?.into_iter().filter(|event| event["type"] == event_types::ASSISTANT_ERROR).count();
+  let errors = stack
+    .run_event_values(&worker)?
+    .into_iter()
+    .filter(|event| event["type"] == event_types::ASSISTANT_ERROR)
+    .count();
   assert_eq!(errors, 1, "the exhausted turn ends with one error");
-  assert!(stack.child_reports(&manager.id)?.is_empty(), "a pool child's exhausted turn sends its parent no report");
+  assert!(
+    stack.child_reports(&manager.id)?.is_empty(),
+    "a pool child's exhausted turn sends its parent no report"
+  );
   settle_node(&stack, &manager.id).await
 }
 
@@ -3895,7 +4764,8 @@ async fn a_pool_child_out_at_turn_start_sends_its_parent_no_report() -> anyhow::
 /// that run has succeeded.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_single_model_review_that_runs_out_names_its_model_and_recovery_time() -> anyhow::Result<()> {
+async fn a_single_model_review_that_runs_out_names_its_model_and_recovery_time()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("unused")]);
   let options = ["fake", "fake2", "fake3"]
     .map(|id| BackendOption { model: "fake-model".to_string(), ..scripts.option(id, BACKEND_TYPE) })
@@ -3905,7 +4775,10 @@ async fn a_single_model_review_that_runs_out_names_its_model_and_recovery_time()
   stack.replace_config(home_config(&stack, &options, "  calls:\n    review: fake2\n")?)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = worker_on(&stack, &manager.id, "fake", TaskType::Implement).await?;
-  let work = RunRecord { backend: Some("fake".to_string()), ..synthetic_run(&worker, "run-work", RunKind::Work) };
+  let work = RunRecord {
+    backend: Some("fake".to_string()),
+    ..synthetic_run(&worker, "run-work", RunKind::Work)
+  };
   register_run(&stack, work, "do the work").await?;
   stack.dispatch.finish_run(&worker, "run-work", RunOutcome::new(RunOutcomeKind::Success)).await?;
   let review = |run_id: &str| RunRecord {
@@ -3914,7 +4787,10 @@ async fn a_single_model_review_that_runs_out_names_its_model_and_recovery_time()
     ..synthetic_run(&worker, run_id, RunKind::Review)
   };
   register_run(&stack, review("run-review-first"), "review of work run run-work").await?;
-  stack.dispatch.finish_run(&worker, "run-review-first", RunOutcome::new(RunOutcomeKind::Success)).await?;
+  stack
+    .dispatch
+    .finish_run(&worker, "run-review-first", RunOutcome::new(RunOutcomeKind::Success))
+    .await?;
   register_run(&stack, review("run-review-quota"), "review of work run run-work").await?;
   let failed = RunOutcome { exit_code: Some(1), ..RunOutcome::new(RunOutcomeKind::Failed) };
   stack.dispatch.finish_run(&worker, "run-review-quota", failed).await?;
@@ -3946,7 +4822,11 @@ async fn a_fresh_worker_run_and_its_retry_never_read_a_handoff_note() -> anyhow:
   const DECOY: &str = "decoy handoff note that no worker launch reads";
   let gate_dir = tempfile::tempdir()?;
   let gate = gate_dir.path().join("release");
-  let script = format!("while [ ! -e '{}' ]; do sleep 0.05; done; {}", gate.display(), result_script("worker done"));
+  let script = format!(
+    "while [ ! -e '{}' ]; do sleep 0.05; done; {}",
+    gate.display(),
+    result_script("worker done")
+  );
   let stack = Stack::start(&script).await?;
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
@@ -3967,36 +4847,55 @@ async fn a_fresh_worker_run_and_its_retry_never_read_a_handoff_note() -> anyhow:
       Map::new(),
     )
     .await?;
-  let input =
-    stack.dispatch.admit_input(&worker.id, event_types::USER, "Continue the work.", "user", json!({})).await?;
+  let input = stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Continue the work.", "user", json!({}))
+    .await?;
   let fresh = RunRecord {
     backend: Some(BACKEND_ID.to_string()),
     model: Some(format!("{BACKEND_ID}-model")),
     input_event_ids: vec![input["id"].as_str().expect("an admitted input has an id").to_string()],
     ..synthetic_run(&worker.id, "run-fresh", RunKind::Work)
   };
-  let retry = RunRecord { id: "run-retry".to_string(), retry_of_run_id: Some(fresh.id.clone()), ..fresh.clone() };
-  let write_decoy =
-    |run_id: &str| std::fs::write(stack.store().run_dir(&worker.id, run_id).join(HANDOFF_NOTE_FILENAME), DECOY);
+  let retry = RunRecord {
+    id: "run-retry".to_string(),
+    retry_of_run_id: Some(fresh.id.clone()),
+    ..fresh.clone()
+  };
+  let write_decoy = |run_id: &str| {
+    std::fs::write(stack.store().run_dir(&worker.id, run_id).join(HANDOFF_NOTE_FILENAME), DECOY)
+  };
 
   register_run(&stack, fresh, "do the work").await?;
   write_decoy("run-fresh")?;
   stack.adapter.call(&worker.id, &[], Some("run-fresh")).await?;
   // A launch writes its launch text before its process starts. A recorded pid shows that the fresh run launched
   // before the retry existed, so the fresh run does not continue from the retry's record.
-  settle_until(|| Ok(stack.store().read_run_sync(&worker.id, "run-fresh")?.is_some_and(|run| run.pid.is_some())))
-    .await?;
+  settle_until(|| {
+    Ok(stack.store().read_run_sync(&worker.id, "run-fresh")?.is_some_and(|run| run.pid.is_some()))
+  })
+  .await?;
   register_run(&stack, retry, "do the work").await?;
   write_decoy("run-retry")?;
   std::fs::write(&gate, "")?;
 
-  assert_eq!(stack.wait_terminal(&worker.id, "run-fresh").await?, RunOutcomeKind::Success, "run-fresh succeeds");
+  assert_eq!(
+    stack.wait_terminal(&worker.id, "run-fresh").await?,
+    RunOutcomeKind::Success,
+    "run-fresh succeeds"
+  );
   // The dispatch that follows each worker run launches the queued retry once no run of the node is live. When that
   // dispatch has launched it, this call finds the run launched and starts nothing.
   stack.adapter.call(&worker.id, &[], Some("run-retry")).await?;
-  assert_eq!(stack.wait_terminal(&worker.id, "run-retry").await?, RunOutcomeKind::Success, "run-retry succeeds");
+  assert_eq!(
+    stack.wait_terminal(&worker.id, "run-retry").await?,
+    RunOutcomeKind::Success,
+    "run-retry succeeds"
+  );
   for run_id in ["run-fresh", "run-retry"] {
-    let launch = std::fs::read_to_string(stack.store().run_dir(&worker.id, run_id).join(LAUNCH_TEXT_FILENAME))?;
+    let launch = std::fs::read_to_string(
+      stack.store().run_dir(&worker.id, run_id).join(LAUNCH_TEXT_FILENAME),
+    )?;
     assert!(!launch.contains(DECOY), "{run_id} launched with the handoff note file: {launch}");
   }
   settle_node(&stack, &worker.id).await?;
@@ -4017,8 +4916,12 @@ const DISPATCH_NOTE: &str = "synthetic dispatch note: the decoupling findings st
 #[ignore = "integration"]
 async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result<()> {
   let quota_exit = events_script(&[claude_error_result(json!(402), AIGW_SPENT_QUOTA)], 1);
-  let scripts =
-    Scripts::new(vec![quota_exit.clone(), quota_exit, result_script("round done"), result_script("report noted")]);
+  let scripts = Scripts::new(vec![
+    quota_exit.clone(),
+    quota_exit,
+    result_script("round done"),
+    result_script("report noted"),
+  ]);
   let options = ["fake", "fake2", "fake3"]
     .map(|id| BackendOption { model: "fake-model".to_string(), ..scripts.option(id, BACKEND_TYPE) })
     .to_vec();
@@ -4071,37 +4974,52 @@ async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result
       Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(first))]),
     )
     .await?;
-  let admitted =
-    stack.dispatch.admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({})).await?;
+  let admitted = stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({}))
+    .await?;
   let record = RunRecord {
     backend: Some(first),
     model: Some("fake-model".to_string()),
-    input_event_ids: vec![admitted["id"].as_str().expect("an admitted input has an id").to_string()],
+    input_event_ids: vec![
+      admitted["id"].as_str().expect("an admitted input has an id").to_string(),
+    ],
     ..synthetic_run(&worker.id, "run-original", RunKind::Work)
   };
   register_run(&stack, record, &goal).await?;
   stack.adapter.launch(&worker.id, "run-original")?;
   assert_eq!(stack.wait_terminal(&worker.id, "run-original").await?, RunOutcomeKind::Failed);
-  let first_retry = wait_for_retry(&stack, &worker.id, "run-original").await?.context("the quota end fails over")?;
+  let first_retry = wait_for_retry(&stack, &worker.id, "run-original")
+    .await?
+    .context("the quota end fails over")?;
   assert_eq!(stack.wait_terminal(&worker.id, &first_retry.id).await?, RunOutcomeKind::Failed);
-  let second_retry =
-    wait_for_retry(&stack, &worker.id, &first_retry.id).await?.context("the first retry's quota end fails over")?;
+  let second_retry = wait_for_retry(&stack, &worker.id, &first_retry.id)
+    .await?
+    .context("the first retry's quota end fails over")?;
   assert_eq!(stack.wait_terminal(&worker.id, &second_retry.id).await?, RunOutcomeKind::Success);
 
   let launch = |run_id: &str| -> anyhow::Result<String> {
-    Ok(std::fs::read_to_string(stack.store().run_dir(&worker.id, run_id).join(LAUNCH_TEXT_FILENAME))?)
+    Ok(std::fs::read_to_string(
+      stack.store().run_dir(&worker.id, run_id).join(LAUNCH_TEXT_FILENAME),
+    )?)
   };
   let original = launch("run-original")?;
   let first_prompt = launch(&first_retry.id)?;
   let second_prompt = launch(&second_retry.id)?;
-  let counts = [&original, &first_prompt, &second_prompt].map(|prompt| prompt.matches(DISPATCH_NOTE).count());
-  assert_eq!(counts, [1, 1, 1], "each launch prompt holds the dispatch note once: original, first retry, second retry");
-  for (retry, prompt, previous) in
-    [(&first_retry, &first_prompt, "run-original"), (&second_retry, &second_prompt, first_retry.id.as_str())]
-  {
-    let switch = prompt
-      .strip_suffix(original.as_str())
-      .with_context(|| format!("{} launches its switch note before the original prompt: {prompt}", retry.id))?;
+  let counts =
+    [&original, &first_prompt, &second_prompt].map(|prompt| prompt.matches(DISPATCH_NOTE).count());
+  assert_eq!(
+    counts,
+    [1, 1, 1],
+    "each launch prompt holds the dispatch note once: original, first retry, second retry"
+  );
+  for (retry, prompt, previous) in [
+    (&first_retry, &first_prompt, "run-original"),
+    (&second_retry, &second_prompt, first_retry.id.as_str()),
+  ] {
+    let switch = prompt.strip_suffix(original.as_str()).with_context(|| {
+      format!("{} launches its switch note before the original prompt: {prompt}", retry.id)
+    })?;
     assert!(switch.contains(previous), "{} names the run it continues: {switch}", retry.id);
   }
   settle_node(&stack, &worker.id).await?;
@@ -4144,7 +5062,8 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
       ..scripts.option(id, BACKEND_TYPE)
     })
     .to_vec();
-  let members = ["fake", "fake2", "fake3"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
+  let members =
+    ["fake", "fake2", "fake3"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
   let auto = PoolConfig {
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
@@ -4180,9 +5099,13 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
     )
     .await?;
   stack.dispatch.set_executor(None);
-  stack.dispatch.admit_input(&parent.id, event_types::USER, "Take off and delegate this.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&parent.id, event_types::USER, "Take off and delegate this.", "user", json!({}))
+    .await?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&parent.id)).await?;
+  let (status, delegated) =
+    post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&parent.id)).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let worker = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&worker).await?;
@@ -4200,8 +5123,11 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
   stack.adapter.record_quota_failure_for_test(&worker, &run, None);
   stack.adapter.after_worker_run_for_test(&worker, &run, "failed").await?;
 
-  let interrupted =
-    stack.run_records(&worker)?.into_iter().find(|record| record.id == run).expect("the run is recorded");
+  let interrupted = stack
+    .run_records(&worker)?
+    .into_iter()
+    .find(|record| record.id == run)
+    .expect("the run is recorded");
   let retry = stack
     .run_records(&worker)?
     .into_iter()
@@ -4214,7 +5140,11 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
   settle_node(&stack, &worker).await?;
   let worker_meta = stack.store().load_task_meta(&worker).await?;
   assert_eq!(worker_meta.backend, AUTO_POOL_ID, "the worker keeps its pool");
-  assert_eq!(worker_meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake2")), "the worker's own member moved");
+  assert_eq!(
+    worker_meta.extra(model_pool::POOL_MEMBER_FIELD),
+    Some(&json!("fake2")),
+    "the worker's own member moved"
+  );
   let parent_meta = stack.store().load_task_meta(&parent.id).await?;
   assert_eq!(
     parent_meta.extra(model_pool::POOL_MEMBER_FIELD),
@@ -4223,7 +5153,8 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
   );
   assert!(cooled_until(&stack.pool, "fake")?.is_some(), "the spent member is recorded out");
 
-  let switches: Vec<Value> = quota_failover_events(&stack, &worker)?.iter().map(|event| event.to_value()).collect();
+  let switches: Vec<Value> =
+    quota_failover_events(&stack, &worker)?.iter().map(|event| event.to_value()).collect();
   assert_eq!(switches.len(), 1, "one switch record in the worker's own chat: {switches:?}");
   assert_eq!(switches[0]["from"], "fake");
   assert_eq!(switches[0]["to"], "fake2");
@@ -4231,17 +5162,24 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
   assert_eq!(switches[0]["summary"], handoff::SUMMARY_OK);
 
   let launches = scripts.builds();
-  assert!(launches[0].prompt_contains("run the quick edit"), "the delegated first run takes the first script");
+  assert!(
+    launches[0].prompt_contains("run the quick edit"),
+    "the delegated first run takes the first script"
+  );
   let retry_launch = launches
     .into_iter()
     .find(|build| build.prompt_contains(REVIEW_FEEDBACK))
     .expect("the retry launched with the feedback it answers");
   assert!(
-    retry_launch.prompt_contains("this task switched from backend fake to fake2 after fake spent its quota"),
+    retry_launch
+      .prompt_contains("this task switched from backend fake to fake2 after fake spent its quota"),
     "the retry's launch carries the switch note"
   );
   let failed_dir = stack.store().run_dir(&worker, &run).display().to_string();
-  assert!(retry_launch.prompt_contains(&failed_dir), "the note names the failed run's directory: {failed_dir}");
+  assert!(
+    retry_launch.prompt_contains(&failed_dir),
+    "the note names the failed run's directory: {failed_dir}"
+  );
   let task_spec = stack.store().run_task_spec_path(&worker, &run);
   assert!(task_spec.is_file(), "the failed run pinned its task spec: {}", task_spec.display());
   assert!(
@@ -4249,7 +5187,10 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
     "the note names the failed run's task spec: {}",
     task_spec.display()
   );
-  assert!(retry_launch.prompt_contains("files: /synthetic/src/main.rs"), "the summary comes from the run's events log");
+  assert!(
+    retry_launch.prompt_contains("files: /synthetic/src/main.rs"),
+    "the summary comes from the run's events log"
+  );
   Ok(())
 }
 
@@ -4272,10 +5213,17 @@ async fn a_delegation_naming_a_pool_keeps_the_pool_and_runs_on_its_member() -> a
   let run_id = text(&delegated, "run_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
   assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id the request named");
-  assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake")), "the pool's first member runs it");
+  assert_eq!(
+    meta.extra(model_pool::POOL_MEMBER_FIELD),
+    Some(&json!("fake")),
+    "the pool's first member runs it"
+  );
   let outcome = stack.wait_terminal(&child_id, &run_id).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &child_id, &run_id)?);
-  let run = stack.store().read_run_sync(&child_id, &run_id)?.expect("the delegation registers its work run");
+  let run = stack
+    .store()
+    .read_run_sync(&child_id, &run_id)?
+    .expect("the delegation registers its work run");
   assert_eq!(run.backend.as_deref(), Some("fake"), "the run names the member, never the pool");
   assert_eq!(run.model.as_deref(), Some("fake-model"));
   assert_eq!(scripts.builds().len(), 1, "the run launched");
@@ -4290,20 +5238,28 @@ async fn an_explicitly_named_worker_records_it_out_and_is_not_failed_over() -> a
   let scripts = Scripts::new(vec![result_script("report noted")]);
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let (worker, run) = interrupted_worker_run(&stack, &manager.id, TaskType::Implement, WorkerForm::Direct).await?;
+  let (worker, run) =
+    interrupted_worker_run(&stack, &manager.id, TaskType::Implement, WorkerForm::Direct).await?;
   stack.adapter.record_quota_failure_for_test(&worker, &run, None);
   stack.adapter.after_worker_run_for_test(&worker, &run, "failed").await?;
 
-  assert!(stack.run_records(&worker)?.iter().all(|record| record.retry_of_run_id.is_none()), "no retry starts");
+  assert!(
+    stack.run_records(&worker)?.iter().all(|record| record.retry_of_run_id.is_none()),
+    "no retry starts"
+  );
   let reports = stack.child_reports(&manager.id)?;
   assert_eq!(reports.len(), 1, "the failure is reported once: {reports:?}");
   assert_eq!(reports[0]["outcome"], "failed");
   let summary = reports[0]["summary"].as_str().unwrap_or_default();
   assert!(
-    summary.contains("pool 'fake2' has no selectable member:") && summary.contains("quota_error, recovers at"),
+    summary.contains("pool 'fake2' has no selectable member:")
+      && summary.contains("quota_error, recovers at"),
     "a named single-model run reports its model and recovery time: {reports:?}"
   );
-  assert!(cooled_until(&stack.pool, "fake2")?.is_some(), "an explicitly named run records its member out");
+  assert!(
+    cooled_until(&stack.pool, "fake2")?.is_some(),
+    "an explicitly named run records its member out"
+  );
   settle_until(|| Ok(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len() == 1)).await?;
   settle_node(&stack, &manager.id).await?;
   assert_eq!(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len(), 1);
@@ -4317,8 +5273,10 @@ async fn failover_with_every_member_cooling_reports_each_recovery_time() -> anyh
   let scripts = Scripts::new(vec![result_script("report noted")]);
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let (worker, run) = interrupted_worker_run(&stack, &manager.id, TaskType::Implement, WorkerForm::Pool).await?;
-  let fake3_reset = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
+  let (worker, run) =
+    interrupted_worker_run(&stack, &manager.id, TaskType::Implement, WorkerForm::Pool).await?;
+  let fake3_reset =
+    UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
   stack.pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake3",
@@ -4326,17 +5284,22 @@ async fn failover_with_every_member_cooling_reports_each_recovery_time() -> anyh
     "synthetic quota error",
     Some(fake3_reset),
   )?;
-  let fake2_reset = UtcDateTime::parse("2030-01-02T02:00:00+00:00").expect("a fixed instant parses");
+  let fake2_reset =
+    UtcDateTime::parse("2030-01-02T02:00:00+00:00").expect("a fixed instant parses");
   stack.adapter.record_quota_failure_for_test(&worker, &run, Some(fake2_reset));
   stack.adapter.after_worker_run_for_test(&worker, &run, "failed").await?;
 
-  assert!(stack.run_records(&worker)?.iter().all(|record| record.retry_of_run_id.is_none()), "no retry starts");
+  assert!(
+    stack.run_records(&worker)?.iter().all(|record| record.retry_of_run_id.is_none()),
+    "no retry starts"
+  );
   let reports = stack.child_reports(&manager.id)?;
   assert_eq!(reports.len(), 1, "the failure is reported once: {reports:?}");
   let summary = reports[0]["summary"].as_str().expect("the report names the recovery times");
   assert!(
-    summary.contains("pool 'pool' has no selectable member:\n- fake2: quota_error, recovers at 2030-01-02T02:00")
-      && summary.contains("- fake3: quota_error, recovers at 2030-01-02T03:04"),
+    summary.contains(
+      "pool 'pool' has no selectable member:\n- fake2: quota_error, recovers at 2030-01-02T02:00"
+    ) && summary.contains("- fake3: quota_error, recovers at 2030-01-02T03:04"),
     "{summary}"
   );
   settle_until(|| Ok(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len() == 1)).await?;
@@ -4366,8 +5329,10 @@ struct ErrorEventRun {
 
 /// A script that prints each event as one JSON line, then exits with `code`, as a worker process does.
 fn events_script(events: &[Value], code: i32) -> String {
-  let mut lines: Vec<String> =
-    events.iter().map(|event| format!("printf '%s\\n' '{}'", event.to_string().replace('\'', r"'\''"))).collect();
+  let mut lines: Vec<String> = events
+    .iter()
+    .map(|event| format!("printf '%s\\n' '{}'", event.to_string().replace('\'', r"'\''")))
+    .collect();
   lines.push(format!("exit {code}"));
   lines.join("\n")
 }
@@ -4392,7 +5357,10 @@ enum ErrorEventPool {
 }
 
 /// Launch a rotate-pool or named worker's first run, as `launch_error_event_worker_on` does.
-async fn launch_error_event_worker(first_events: &[Value], pool_chosen: bool) -> anyhow::Result<ErrorEventRun> {
+async fn launch_error_event_worker(
+  first_events: &[Value],
+  pool_chosen: bool,
+) -> anyhow::Result<ErrorEventRun> {
   let pool = if pool_chosen { ErrorEventPool::Rotate } else { ErrorEventPool::Named };
   launch_error_event_worker_on(first_events, pool).await
 }
@@ -4400,9 +5368,13 @@ async fn launch_error_event_worker(first_events: &[Value], pool_chosen: bool) ->
 /// Launch an implement worker's first run, which prints `first_events` and exits 1, and wait for it to end. A
 /// pool-chosen worker takes the pool's first member; a named worker takes `fake`. The retry on the next member prints
 /// one assistant line and exits 1, and the manager's turn after the failure report prints one result.
-async fn launch_error_event_worker_on(first_events: &[Value], pool: ErrorEventPool) -> anyhow::Result<ErrorEventRun> {
-  let retry_events =
-    [json!({"type": event_types::ASSISTANT, "message": {"content": [{"type": "text", "text": "retry stopped"}]}})];
+async fn launch_error_event_worker_on(
+  first_events: &[Value],
+  pool: ErrorEventPool,
+) -> anyhow::Result<ErrorEventRun> {
+  let retry_events = [
+    json!({"type": event_types::ASSISTANT, "message": {"content": [{"type": "text", "text": "retry stopped"}]}}),
+  ];
   let launches = [events_script(first_events, 1), events_script(&retry_events, 1)];
   launch_scripted_worker(&launches, pool).await
 }
@@ -4420,7 +5392,10 @@ async fn launch_named_temporary_worker(event: &Value) -> anyhow::Result<ErrorEve
 
 /// Launch an implement worker whose launches run `launches` in order, then the manager's turn after the failure report
 /// prints one result. A pool-chosen worker takes the pool's first member; a named worker takes `fake`.
-async fn launch_scripted_worker(launches: &[String], pool: ErrorEventPool) -> anyhow::Result<ErrorEventRun> {
+async fn launch_scripted_worker(
+  launches: &[String],
+  pool: ErrorEventPool,
+) -> anyhow::Result<ErrorEventRun> {
   let mut all = launches.to_vec();
   all.push(result_script("manager noted"));
   let scripts = Scripts::new(all);
@@ -4436,7 +5411,8 @@ async fn launch_scripted_worker(launches: &[String], pool: ErrorEventPool) -> an
         .into_iter()
         .map(|option| BackendOption { billing: Some(PoolBilling::Subscription), ..option })
         .collect();
-      let members = ["fake", "fake2"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
+      let members =
+        ["fake", "fake2"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
       let auto = PoolConfig {
         id: AUTO_POOL_ID.to_string(),
         label: "Auto".to_string(),
@@ -4511,8 +5487,10 @@ async fn launch_scripted_worker(launches: &[String], pool: ErrorEventPool) -> an
       )
       .await?;
   }
-  let admitted =
-    stack.dispatch.admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({})).await?;
+  let admitted = stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({}))
+    .await?;
   let record = RunRecord {
     backend: Some(first_backend.clone()),
     model: Some("fake-model".to_string()),
@@ -4520,22 +5498,42 @@ async fn launch_scripted_worker(launches: &[String], pool: ErrorEventPool) -> an
     base_branch: Some("main".to_string()),
     branch_name: Some("charliebot/task-test".to_string()),
     worktree_path: Some(worktree.display().to_string()),
-    input_event_ids: vec![admitted["id"].as_str().expect("an admitted input has an id").to_string()],
+    input_event_ids: vec![
+      admitted["id"].as_str().expect("an admitted input has an id").to_string(),
+    ],
     ..synthetic_run(&worker.id, "run-initial", RunKind::Work)
   };
   register_run(&stack, record, "implement the requested change").await?;
   stack.adapter.launch(&worker.id, "run-initial")?;
   let outcome = stack.wait_terminal(&worker.id, "run-initial").await?;
-  let failed =
-    stack.run_records(&worker.id)?.into_iter().find(|run| run.id == "run-initial").expect("the first run is recorded");
-  Ok(ErrorEventRun { stack, manager_id: manager.id, worker_id: worker.id, first_backend, failed, outcome, _root: root })
+  let failed = stack
+    .run_records(&worker.id)?
+    .into_iter()
+    .find(|run| run.id == "run-initial")
+    .expect("the first run is recorded");
+  Ok(ErrorEventRun {
+    stack,
+    manager_id: manager.id,
+    worker_id: worker.id,
+    first_backend,
+    failed,
+    outcome,
+    _root: root,
+  })
 }
 
 /// The retry that a failover registers for `run_id`, or `None` when none starts within ten seconds.
-async fn wait_for_retry(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<Option<RunRecord>> {
+async fn wait_for_retry(
+  stack: &Stack,
+  session_id: &str,
+  run_id: &str,
+) -> anyhow::Result<Option<RunRecord>> {
   let deadline = std::time::Instant::now() + Duration::from_secs(10);
   loop {
-    let retry = stack.run_records(session_id)?.into_iter().find(|run| run.retry_of_run_id.as_deref() == Some(run_id));
+    let retry = stack
+      .run_records(session_id)?
+      .into_iter()
+      .find(|run| run.retry_of_run_id.as_deref() == Some(run_id));
     if retry.is_some() || std::time::Instant::now() >= deadline {
       return Ok(retry);
     }
@@ -4544,7 +5542,13 @@ async fn wait_for_retry(stack: &Stack, session_id: &str, run_id: &str) -> anyhow
 }
 
 fn quota_failover_events(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<ChatEvent>> {
-  Ok(stack.run_events(session_id)?.into_iter().filter(|event| event["type"] == event_types::QUOTA_FAILOVER).collect())
+  Ok(
+    stack
+      .run_events(session_id)?
+      .into_iter()
+      .filter(|event| event["type"] == event_types::QUOTA_FAILOVER)
+      .collect(),
+  )
 }
 
 /// The failover of a pool-chosen worker whose first run ended on a temporary error or a spent quota: the member cools,
@@ -4581,7 +5585,11 @@ async fn assert_failover_to_next_member(error: &ErrorEventRun) -> anyhow::Result
   assert_eq!(reports[0]["outcome"], "failed");
   assert_eq!(reports[0]["result_refs"], json!([format!("run:{}", retry.id)]));
   let pool_id = switches[0][event_types::QUOTA_FAILOVER_SET].as_str().unwrap_or_default();
-  assert_eq!(member_ids(&stack.cfg, pool_id), ["fake", "fake2"], "the switch names a pool of both members");
+  assert_eq!(
+    member_ids(&stack.cfg, pool_id),
+    ["fake", "fake2"],
+    "the switch names a pool of both members"
+  );
   settle_node(stack, &error.worker_id).await?;
   settle_node(stack, &error.manager_id).await
 }
@@ -4592,7 +5600,10 @@ async fn assert_no_failover(error: &ErrorEventRun) -> anyhow::Result<()> {
   assert_eq!(error.outcome, RunOutcomeKind::Failed);
   settle_until(|| Ok(stack.child_reports(&error.manager_id)?.len() == 1)).await?;
   assert_eq!(stack.run_records(&error.worker_id)?.len(), 1, "no retry run starts");
-  assert!(quota_failover_events(stack, &error.worker_id)?.is_empty(), "no failover event is written");
+  assert!(
+    quota_failover_events(stack, &error.worker_id)?.is_empty(),
+    "no failover event is written"
+  );
   let reports = stack.child_reports(&error.manager_id)?;
   assert_eq!(reports[0]["outcome"], "failed");
   assert_eq!(reports[0]["result_refs"], json!([format!("run:{}", error.failed.id)]));
@@ -4641,8 +5652,10 @@ fn assert_named_member_recorded_out(error: &ErrorEventRun) -> anyhow::Result<()>
 /// Acceptance A2: a named single-model child holds the A1 contract. Its one failed report names the model and the recovery
 /// line that the model's ledger entry states, the same line the summary builder writes for a routed child.
 async fn assert_named_single_model_report(error: &ErrorEventRun) -> anyhow::Result<()> {
-  let entry = bucket(&error.stack.pool, &error.first_backend)?.expect("the named model is recorded out");
-  let line = format!("{}, recovers at {}", entry.reason.event_reason(), format_minutes(entry.out_until));
+  let entry =
+    bucket(&error.stack.pool, &error.first_backend)?.expect("the named model is recorded out");
+  let line =
+    format!("{}, recovers at {}", entry.reason.event_reason(), format_minutes(entry.out_until));
   assert_single_model_failure(
     &error.stack,
     &error.manager_id,
@@ -4656,9 +5669,15 @@ async fn assert_named_single_model_report(error: &ErrorEventRun) -> anyhow::Resu
 
 /// The run's events log holds one `event_type` event for each launch: the first run and each same-backend rerun.
 fn assert_launches_logged(error: &ErrorEventRun, event_type: &str) -> anyhow::Result<()> {
-  let path = error.stack.store().run_dir(&error.worker_id, &error.failed.id).join(run_records::RUN_EVENTS_NAME);
-  let logged =
-    std::fs::read_to_string(path)?.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
+  let path = error
+    .stack
+    .store()
+    .run_dir(&error.worker_id, &error.failed.id)
+    .join(run_records::RUN_EVENTS_NAME);
+  let logged = std::fs::read_to_string(path)?
+    .lines()
+    .map(serde_json::from_str::<Value>)
+    .collect::<Result<Vec<_>, _>>()?;
   let launches = logged.iter().filter(|event| event["type"] == event_type).count();
   assert_eq!(launches, 1 + TEMPORARY_RERUNS, "{logged:?}");
   Ok(())
@@ -4666,10 +5685,19 @@ fn assert_launches_logged(error: &ErrorEventRun, event_type: &str) -> anyhow::Re
 
 /// The run's events log holds the `result` event that the test scripted.
 fn assert_result_logged(error: &ErrorEventRun, result: &str) -> anyhow::Result<()> {
-  let path = error.stack.store().run_dir(&error.worker_id, &error.failed.id).join(run_records::RUN_EVENTS_NAME);
-  let logged =
-    std::fs::read_to_string(path)?.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
-  assert!(logged.iter().any(|event| event["type"] == event_types::RESULT && event["result"] == result), "{logged:?}");
+  let path = error
+    .stack
+    .store()
+    .run_dir(&error.worker_id, &error.failed.id)
+    .join(run_records::RUN_EVENTS_NAME);
+  let logged = std::fs::read_to_string(path)?
+    .lines()
+    .map(serde_json::from_str::<Value>)
+    .collect::<Result<Vec<_>, _>>()?;
+  assert!(
+    logged.iter().any(|event| event["type"] == event_types::RESULT && event["result"] == result),
+    "{logged:?}"
+  );
   Ok(())
 }
 
@@ -4685,7 +5713,9 @@ async fn at_capacity_error_fails_over_on_the_worker_path() -> anyhow::Result<()>
 #[tokio::test]
 #[ignore = "integration"]
 async fn no_output_stall_error_fails_over_on_the_worker_path() -> anyhow::Result<()> {
-  let error = launch_error_event_worker(&[error_event("model produced no output for 1200s", "")], true).await?;
+  let error =
+    launch_error_event_worker(&[error_event("model produced no output for 1200s", "")], true)
+      .await?;
   assert_failover_to_next_member(&error).await
 }
 
@@ -4701,8 +5731,10 @@ async fn bad_gateway_error_fails_over_on_the_worker_path() -> anyhow::Result<()>
 // A connection error fails over on the worker path.
 #[tokio::test]
 #[ignore = "integration"]
-async fn internal_server_error_with_connection_error_fails_over_on_the_worker_path() -> anyhow::Result<()> {
-  let message = "litellm.InternalServerError: InternalServerError: OpenAIException - Connection error.";
+async fn internal_server_error_with_connection_error_fails_over_on_the_worker_path()
+-> anyhow::Result<()> {
+  let message =
+    "litellm.InternalServerError: InternalServerError: OpenAIException - Connection error.";
   let error = launch_error_event_worker(&[error_event(message, "")], true).await?;
   assert_failover_to_next_member(&error).await
 }
@@ -4742,9 +5774,11 @@ async fn step_limit_error_with_bad_gateway_content_does_not_fail_over() -> anyho
 #[tokio::test]
 #[ignore = "integration"]
 async fn request_id_with_status_digits_does_not_fail_over() -> anyhow::Result<()> {
-  let error =
-    launch_error_event_worker(&[error_event("Error code: 400 - invalid request (request id req_502ab1)", "")], true)
-      .await?;
+  let error = launch_error_event_worker(
+    &[error_event("Error code: 400 - invalid request (request id req_502ab1)", "")],
+    true,
+  )
+  .await?;
   assert_no_member_cooled(&error)?;
   assert_no_failover(&error).await
 }
@@ -4772,15 +5806,22 @@ async fn an_access_refused_run_fails_over_to_the_next_member() -> anyhow::Result
   let remaining = row.out_until.into_inner() - OffsetDateTime::now_utc();
   assert!(remaining > TimeDuration::minutes(29) && remaining <= DEFAULT_COOLDOWN, "{remaining:?}");
   assert_eq!(retry.backend.as_deref(), Some("fake2"), "the next member runs the retry");
-  assert_eq!(retry.input_event_ids, error.failed.input_event_ids, "the retry reuses the failed run's input");
+  assert_eq!(
+    retry.input_event_ids, error.failed.input_event_ids,
+    "the retry reuses the failed run's input"
+  );
   let switches = quota_failover_events(stack, &error.worker_id)?;
   assert_eq!(switches.len(), 1, "{switches:?}");
   assert_eq!(switches[0]["reason"], event_types::QUOTA_REASON_ACCESS_REFUSED);
   assert_eq!(switches[0]["from"].as_str(), Some(first));
   assert_eq!(switches[0]["to"], "fake2");
-  let launch = std::fs::read_to_string(stack.store().run_dir(&error.worker_id, &retry.id).join(LAUNCH_TEXT_FILENAME))?;
+  let launch = std::fs::read_to_string(
+    stack.store().run_dir(&error.worker_id, &retry.id).join(LAUNCH_TEXT_FILENAME),
+  )?;
   assert!(
-    launch.contains(&format!("this task switched from backend {first} to fake2 after {first} refused access")),
+    launch.contains(&format!(
+      "this task switched from backend {first} to fake2 after {first} refused access"
+    )),
     "{launch}"
   );
   settle_node(stack, &error.worker_id).await?;
@@ -4793,7 +5834,11 @@ async fn an_access_refused_run_fails_over_to_the_next_member() -> anyhow::Result
     .filter(|event| event["type"] == event_types::TASK_CLOSED)
     .collect::<Vec<_>>();
   for event in &closes {
-    assert_eq!(event["run_ids"], json!([retry.id.clone()]), "the refusal itself did not end the task: {event}");
+    assert_eq!(
+      event["run_ids"],
+      json!([retry.id.clone()]),
+      "the refusal itself did not end the task: {event}"
+    );
   }
   Ok(())
 }
@@ -4817,7 +5862,10 @@ impl charliebot_services::backend::BackendLifecycle for RefusedLaunchLifecycle {
     _ctx: &'a charliebot_services::backend::LaunchContext,
   ) -> futures_util::future::BoxFuture<
     'a,
-    anyhow::Result<charliebot_services::backend::Launch, charliebot_services::backend::LaunchRefused>,
+    anyhow::Result<
+      charliebot_services::backend::Launch,
+      charliebot_services::backend::LaunchRefused,
+    >,
   > {
     Box::pin(async move {
       Err(charliebot_services::backend::LaunchRefused {
@@ -4846,7 +5894,9 @@ fn refused_traits() -> charliebot_services::backend::BackendTraits {
 
 /// Register the refusing types: an authentication failure with a stated recovery, a missing login recovering at once,
 /// and a quota refusal with a stated reset.
-fn register_refused_launch(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_refused_launch(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   let fixed = UtcDateTime::parse(REFUSED_RECOVERY).expect("the fixed recovery time parses");
   for (type_name, failure, resets_at) in [
     ("refused-launch", charliebot_services::backend::MemberFailure::AccessRefused, Some(fixed)),
@@ -4955,8 +6005,10 @@ async fn refused_worker_run(backend: &str, queued: bool) -> anyhow::Result<(Stac
       Map::new(),
     )
     .await?;
-  let admitted =
-    stack.dispatch.admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({})).await?;
+  let admitted = stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({}))
+    .await?;
   let record = RunRecord {
     backend: Some(backend.to_string()),
     model: Some(format!("{backend}-model")),
@@ -4964,7 +6016,9 @@ async fn refused_worker_run(backend: &str, queued: bool) -> anyhow::Result<(Stac
     base_branch: Some("main".to_string()),
     branch_name: Some("charliebot/task-test".to_string()),
     worktree_path: Some(worktree.display().to_string()),
-    input_event_ids: vec![admitted["id"].as_str().expect("an admitted input has an id").to_string()],
+    input_event_ids: vec![
+      admitted["id"].as_str().expect("an admitted input has an id").to_string(),
+    ],
     ..synthetic_run(&worker.id, "run-initial", RunKind::Work)
   };
   register_run(&stack, record, "implement the requested change").await?;
@@ -4997,7 +6051,8 @@ fn assert_refused_report(stack: &Stack, manager: &str, model: &str) -> anyhow::R
 /// earliest login disable end, not the 30-minute quota cooldown.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_manager_turn_refused_by_its_logins_records_the_earliest_login_recovery() -> anyhow::Result<()> {
+async fn a_manager_turn_refused_by_its_logins_records_the_earliest_login_recovery()
+-> anyhow::Result<()> {
   let stack = refused_manager_turn("refused-launch").await?;
   let row = bucket(&stack.pool, "refused-launch")?.expect("the refused member is recorded");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
@@ -5008,7 +6063,8 @@ async fn a_manager_turn_refused_by_its_logins_records_the_earliest_login_recover
 /// A worker whose logins all failed authentication records the same access refusal and earliest recovery.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_worker_refused_by_its_logins_records_the_earliest_login_recovery() -> anyhow::Result<()> {
+async fn a_worker_refused_by_its_logins_records_the_earliest_login_recovery() -> anyhow::Result<()>
+{
   let (stack, _) = refused_worker_run("refused-launch", false).await?;
   let row = bucket(&stack.pool, "refused-launch")?.expect("the refused member is recorded");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
@@ -5020,7 +6076,8 @@ async fn a_worker_refused_by_its_logins_records_the_earliest_login_recovery() ->
 /// login recovery time. The run starts through `launch`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_refused_single_model_launch_reports_the_model_and_its_recovery_time() -> anyhow::Result<()> {
+async fn a_refused_single_model_launch_reports_the_model_and_its_recovery_time()
+-> anyhow::Result<()> {
   let (stack, manager) = refused_worker_run("refused-launch", false).await?;
   assert_refused_report(&stack, &manager, "refused-launch")
 }
@@ -5028,7 +6085,8 @@ async fn a_refused_single_model_launch_reports_the_model_and_its_recovery_time()
 /// Acceptance A1(c): the same refusal on a run that starts through the queued `call` reports the same way.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_refused_single_model_queued_launch_reports_the_model_and_its_recovery_time() -> anyhow::Result<()> {
+async fn a_refused_single_model_queued_launch_reports_the_model_and_its_recovery_time()
+-> anyhow::Result<()> {
   let (stack, manager) = refused_worker_run("refused-launch", true).await?;
   assert_refused_report(&stack, &manager, "refused-launch")
 }
@@ -5036,12 +6094,17 @@ async fn a_refused_single_model_queued_launch_reports_the_model_and_its_recovery
 /// Logins without credentials can recover as soon as credentials are written, so the recorded row expires at once.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_worker_refused_for_missing_credentials_records_a_row_that_expires_at_once() -> anyhow::Result<()> {
+async fn a_worker_refused_for_missing_credentials_records_a_row_that_expires_at_once()
+-> anyhow::Result<()> {
   let (stack, _) = refused_worker_run("refused-missing-credentials", false).await?;
-  let row = recorded(&stack.pool, "refused-missing-credentials")?.expect("the refused member is recorded");
+  let row =
+    recorded(&stack.pool, "refused-missing-credentials")?.expect("the refused member is recorded");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   let remaining = row.out_until.into_inner() - OffsetDateTime::now_utc();
-  assert!(remaining < TimeDuration::minutes(1), "the row expires at once instead of after a cooldown: {remaining:?}");
+  assert!(
+    remaining < TimeDuration::minutes(1),
+    "the row expires at once instead of after a cooldown: {remaining:?}"
+  );
   Ok(())
 }
 
@@ -5082,7 +6145,8 @@ async fn a_named_backend_capacity_error_reports_failure_without_failover() -> an
 #[tokio::test]
 #[ignore = "integration"]
 async fn claude_result_502_fails_over_on_the_worker_path() -> anyhow::Result<()> {
-  let result = "API Error: 502 litellm.BadGatewayError: BadGatewayError: OpenAIException - Bad Gateway";
+  let result =
+    "API Error: 502 litellm.BadGatewayError: BadGatewayError: OpenAIException - Bad Gateway";
   let error = launch_error_event_worker(&[claude_error_result(json!(502), result)], true).await?;
   assert_result_logged(&error, result)?;
   assert_failover_to_next_member(&error).await
@@ -5092,7 +6156,8 @@ async fn claude_result_502_fails_over_on_the_worker_path() -> anyhow::Result<()>
 #[tokio::test]
 #[ignore = "integration"]
 async fn claude_result_529_fails_over_on_the_worker_path() -> anyhow::Result<()> {
-  let result = r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+  let result =
+    r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
   let error = launch_error_event_worker(&[claude_error_result(json!(529), result)], true).await?;
   assert_result_logged(&error, result)?;
   assert_failover_to_next_member(&error).await
@@ -5102,7 +6167,8 @@ async fn claude_result_529_fails_over_on_the_worker_path() -> anyhow::Result<()>
 #[tokio::test]
 #[ignore = "integration"]
 async fn claude_result_429_fails_over_on_the_worker_path() -> anyhow::Result<()> {
-  let result = "API Error: 429 litellm.RateLimitError: RateLimitError: OpenAIException - rate limit exceeded";
+  let result =
+    "API Error: 429 litellm.RateLimitError: RateLimitError: OpenAIException - rate limit exceeded";
   let error = launch_error_event_worker(&[claude_error_result(json!(429), result)], true).await?;
   assert_result_logged(&error, result)?;
   assert_failover_to_next_member(&error).await
@@ -5110,7 +6176,8 @@ async fn claude_result_429_fails_over_on_the_worker_path() -> anyhow::Result<()>
 
 /// The line the aigw gateway returns through the Claude Code CLI when a key's balance is spent: an errored `result`
 /// event with status 402. The failure-triage fixtures carry the same line from a real work run.
-const AIGW_SPENT_QUOTA: &str = "API Error: 402 litellm.BadRequestError: OpenAIException - Insufficient Balance";
+const AIGW_SPENT_QUOTA: &str =
+  "API Error: 402 litellm.BadRequestError: OpenAIException - Insufficient Balance";
 
 // A spent quota in an errored result fails over on a priority pool.
 #[tokio::test]
@@ -5126,7 +6193,8 @@ async fn claude_result_spent_quota_fails_over_on_a_priority_pool() -> anyhow::Re
 #[tokio::test]
 #[ignore = "integration"]
 async fn claude_result_spent_quota_fails_over_on_a_rotate_pool() -> anyhow::Result<()> {
-  let error = launch_error_event_worker(&[claude_error_result(json!(402), AIGW_SPENT_QUOTA)], true).await?;
+  let error =
+    launch_error_event_worker(&[claude_error_result(json!(402), AIGW_SPENT_QUOTA)], true).await?;
   assert_result_logged(&error, AIGW_SPENT_QUOTA)?;
   assert_failover_to_next_member(&error).await
 }
@@ -5134,12 +6202,15 @@ async fn claude_result_spent_quota_fails_over_on_a_rotate_pool() -> anyhow::Resu
 // A spent quota on a named backend records that model out and ends the run with the quota error, without a switch.
 #[tokio::test]
 #[ignore = "integration"]
-async fn claude_result_spent_quota_on_a_named_backend_ends_without_switching() -> anyhow::Result<()> {
-  let error = launch_error_event_worker(&[claude_error_result(json!(402), AIGW_SPENT_QUOTA)], false).await?;
+async fn claude_result_spent_quota_on_a_named_backend_ends_without_switching() -> anyhow::Result<()>
+{
+  let error =
+    launch_error_event_worker(&[claude_error_result(json!(402), AIGW_SPENT_QUOTA)], false).await?;
   assert_result_logged(&error, AIGW_SPENT_QUOTA)?;
   assert_named_worker(&error).await?;
   assert_named_member_recorded_out(&error)?;
-  let row = bucket(&Arc::clone(&error.stack.pool), "fake")?.expect("the named model is recorded out");
+  let row =
+    bucket(&Arc::clone(&error.stack.pool), "fake")?.expect("the named model is recorded out");
   assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR);
   assert_eq!(row.detail, AIGW_SPENT_QUOTA, "the record keeps the quota error");
   assert_no_failover(&error).await?;
@@ -5149,7 +6220,8 @@ async fn claude_result_spent_quota_on_a_named_backend_ends_without_switching() -
 // A request error whose request id carries 429 digits is not a spent quota: it fails fast and cools no member.
 #[tokio::test]
 #[ignore = "integration"]
-async fn request_error_result_with_429_in_its_request_id_does_not_fail_over() -> anyhow::Result<()> {
+async fn request_error_result_with_429_in_its_request_id_does_not_fail_over() -> anyhow::Result<()>
+{
   let result = "API Error: 400 litellm.BadRequestError: OpenAIException - invalid request \
     (request_id: 0b429c7d-1e2f-4a5b-8c9d-0e1f2a3b4c5d)";
   let error = launch_error_event_worker(&[claude_error_result(json!(400), result)], true).await?;
@@ -5160,7 +6232,8 @@ async fn request_error_result_with_429_in_its_request_id_does_not_fail_over() ->
 // A result error with no status fails over on the worker path.
 #[tokio::test]
 #[ignore = "integration"]
-async fn claude_result_without_status_connection_error_fails_over_on_the_worker_path() -> anyhow::Result<()> {
+async fn claude_result_without_status_connection_error_fails_over_on_the_worker_path()
+-> anyhow::Result<()> {
   let result = "API Error: Connection error.";
   let error = launch_error_event_worker(&[claude_error_result(Value::Null, result)], true).await?;
   assert_result_logged(&error, result)?;
@@ -5205,8 +6278,10 @@ async fn non_error_claude_result_with_temporary_message_does_not_fail_over() -> 
 
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_named_backend_claude_result_error_reports_failure_without_failover() -> anyhow::Result<()> {
-  let result = "API Error: 502 litellm.BadGatewayError: BadGatewayError: OpenAIException - Bad Gateway";
+async fn a_named_backend_claude_result_error_reports_failure_without_failover() -> anyhow::Result<()>
+{
+  let result =
+    "API Error: 502 litellm.BadGatewayError: BadGatewayError: OpenAIException - Bad Gateway";
   let event = claude_error_result(json!(502), result);
   let error = launch_named_temporary_worker(&event).await?;
   assert_launches_logged(&error, event_types::RESULT)?;
@@ -5226,16 +6301,25 @@ async fn a_named_backend_synthetic_api_error_retries_and_completes() -> anyhow::
     "message": {"model": "<synthetic>", "content": [{"type": "text", "text": message}]},
     "is_api_error_message": true,
   });
-  let first = events_script(&[synthetic_error_assistant, claude_error_result(Value::Null, message)], 1);
+  let first =
+    events_script(&[synthetic_error_assistant, claude_error_result(Value::Null, message)], 1);
   let second = result_script("completed on retry");
   let error = launch_scripted_worker(&[first, second], ErrorEventPool::Named).await?;
   assert_eq!(error.outcome, RunOutcomeKind::Success);
-  let path = error.stack.store().run_dir(&error.worker_id, &error.failed.id).join(run_records::RUN_EVENTS_NAME);
-  let logged =
-    std::fs::read_to_string(path)?.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
+  let path = error
+    .stack
+    .store()
+    .run_dir(&error.worker_id, &error.failed.id)
+    .join(run_records::RUN_EVENTS_NAME);
+  let logged = std::fs::read_to_string(path)?
+    .lines()
+    .map(serde_json::from_str::<Value>)
+    .collect::<Result<Vec<_>, _>>()?;
   let notices = logged
     .iter()
-    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .filter(|event| {
+      event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS
+    })
     .count();
   assert_eq!(notices, 1, "one retry notice marks the same-backend rerun: {logged:?}");
   Ok(())
@@ -5253,9 +6337,15 @@ async fn a_named_backend_temporary_failure_after_output_does_not_retry() -> anyh
   });
   let first = events_script(&[assistant_output, claude_error_result(Value::Null, message)], 1);
   let error = launch_scripted_worker(&[first], ErrorEventPool::Named).await?;
-  let path = error.stack.store().run_dir(&error.worker_id, &error.failed.id).join(run_records::RUN_EVENTS_NAME);
-  let logged =
-    std::fs::read_to_string(path)?.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
+  let path = error
+    .stack
+    .store()
+    .run_dir(&error.worker_id, &error.failed.id)
+    .join(run_records::RUN_EVENTS_NAME);
+  let logged = std::fs::read_to_string(path)?
+    .lines()
+    .map(serde_json::from_str::<Value>)
+    .collect::<Result<Vec<_>, _>>()?;
   let result_count = logged.iter().filter(|event| event["type"] == event_types::RESULT).count();
   assert_eq!(result_count, 1, "an attempt that already produced output must not rerun: {logged:?}");
   assert_no_failover(&error).await
@@ -5272,7 +6362,10 @@ async fn cold_read_stack(scripts: &Scripts, ids: &[&str], pool: &[&str]) -> anyh
 
 /// A script that prints one `error` event carrying `message`, then exits with `code`: a failed attempt's evidence.
 fn error_script(message: &str, code: i32) -> String {
-  format!("printf '%s\\n' '{}'; exit {code}", json!({"type": "error", "message": message, "content": message}))
+  format!(
+    "printf '%s\\n' '{}'; exit {code}",
+    json!({"type": "error", "message": message, "content": message})
+  )
 }
 
 /// A script that prints one successful result event carrying `text`. The shell argument is single-quoted, so its
@@ -5283,30 +6376,48 @@ fn answer_script(text: &str) -> String {
 }
 
 /// A cold-read answer that answers all eight questions with no re-read point, so the gate reads it and passes the page.
-const READABLE_COLD_READ: &str =
-  "(1) answered.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(6) Yes.\n(7) CODES: none\n(8) none";
+const READABLE_COLD_READ: &str = "(1) answered.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(6) Yes.\n(7) CODES: none\n(8) none";
 
 /// Delegate one cold read of `page` under `manager_id`. Returns the child's session id and its first run's id.
-async fn delegate_cold_read(stack: &Stack, manager_id: &str, page: &Path) -> anyhow::Result<(String, String)> {
-  let (status, response) = post_delegate(&routes::routes(&stack.tasks), cold_read_body(manager_id, page)).await?;
+async fn delegate_cold_read(
+  stack: &Stack,
+  manager_id: &str,
+  page: &Path,
+) -> anyhow::Result<(String, String)> {
+  let (status, response) =
+    post_delegate(&routes::routes(&stack.tasks), cold_read_body(manager_id, page)).await?;
   anyhow::ensure!(status == StatusCode::OK, "{response}");
   Ok((text(&response, "session_id")?, text(&response, "run_id")?))
 }
 
 /// A string field of a response body.
 fn text(body: &Value, key: &str) -> anyhow::Result<String> {
-  Ok(body[key].as_str().ok_or_else(|| anyhow::anyhow!("the body names no {key}: {body}"))?.to_string())
+  Ok(
+    body[key]
+      .as_str()
+      .ok_or_else(|| anyhow::anyhow!("the body names no {key}: {body}"))?
+      .to_string(),
+  )
 }
 
 /// The backends of a node's work runs, in run order.
 fn work_backends(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<String>> {
   let runs = stack.run_records(session_id)?;
-  Ok(runs.into_iter().filter(|run| run.kind == RunKind::Work).filter_map(|run| run.backend).collect())
+  Ok(
+    runs
+      .into_iter()
+      .filter(|run| run.kind == RunKind::Work)
+      .filter_map(|run| run.backend)
+      .collect(),
+  )
 }
 
 /// The charlie-bot checkout, whose `prompts/` the cold-read run reads.
 fn repo_checkout() -> anyhow::Result<&'static Path> {
-  Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).ok_or_else(|| anyhow::anyhow!("no repository root"))
+  Path::new(env!("CARGO_MANIFEST_DIR"))
+    .ancestors()
+    .nth(4)
+    .ok_or_else(|| anyhow::anyhow!("no repository root"))
 }
 
 /// The run's managed instructions hold the cold-reader system prompt alone, and its input is the page with the seven
@@ -5330,8 +6441,12 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
   let snapshot: Value = serde_json::from_slice(&std::fs::read(run_dir.join(SNAPSHOT_FILENAME))?)?;
   let checkout = RepoRoot::new(Some(repo_checkout()?.as_os_str().to_os_string()))?;
   let (system_prompt, questions) = cold_read::load_texts(&checkout)?;
-  let block_texts =
-    snapshot["blocks"].as_array().into_iter().flatten().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>();
+  let block_texts = snapshot["blocks"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter_map(|block| block["text"].as_str())
+    .collect::<Vec<_>>();
   assert_eq!(block_texts, [system_prompt.as_str()]);
   let launch_text = std::fs::read_to_string(run_dir.join(LAUNCH_TEXT_FILENAME))?;
   let page_text = std::fs::read_to_string(&page)?;
@@ -5339,7 +6454,10 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
   let checkout = RepoRoot::new(Some(repo_checkout()?.as_os_str().to_os_string()))?;
   let rule = cold_read_shorthand::rule_block(&checkout, &std::collections::BTreeSet::new())?;
   let vocabulary = reader_vocabulary::load(&checkout, None, &[])?.opening_block;
-  assert_eq!(launch_text, cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, "where are we?").unwrap());
+  assert_eq!(
+    launch_text,
+    cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, "where are we?").unwrap()
+  );
   // The completed read is recorded as one page read in the manager's session, with the codes its CODES line lists.
   let page_reads: Vec<Value> = stack
     .store()
@@ -5383,7 +6501,10 @@ async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyh
     )),
     "{summary}"
   );
-  assert!(summary.contains(&format!("charliebot session conclusion --session {child_id} --run")), "{summary}");
+  assert!(
+    summary.contains(&format!("charliebot session conclusion --session {child_id} --run")),
+    "{summary}"
+  );
   assert_eq!(stack.store().task_state(&child_id)?, "completed");
   // The retry took the next pool backend past the tried one.
   assert_eq!(work_backends(&stack, &child_id)?, ["alpha", "beta"]);
@@ -5394,7 +6515,8 @@ async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyh
 /// count with its points and no FAIL line.
 #[tokio::test]
 #[ignore = "integration"]
-async fn cold_read_report_counts_five_re_read_points_and_carries_no_fail_line() -> anyhow::Result<()> {
+async fn cold_read_report_counts_five_re_read_points_and_carries_no_fail_line() -> anyhow::Result<()>
+{
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
   let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) - first point\n- second point\n- third point\n- fourth point\n- fifth point\n(6) sixth.\n(7) CODES: none\n(8) eighth.";
@@ -5437,7 +6559,8 @@ async fn cold_read_empty_answer_counts_as_a_failed_run() -> anyhow::Result<()> {
 /// backend reads the page, and the report carries no FAIL line.
 #[tokio::test]
 #[ignore = "integration"]
-async fn cold_read_reader_fault_is_a_failed_attempt_and_the_next_backend_answers() -> anyhow::Result<()> {
+async fn cold_read_reader_fault_is_a_failed_attempt_and_the_next_backend_answers()
+-> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
   let fault = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) The page used two terms I had to look up.\n(6) sixth.\n(7) CODES: none\n(8) eighth.";
@@ -5470,12 +6593,15 @@ async fn cold_read_reader_fault_is_a_failed_attempt_and_the_next_backend_answers
 /// and its launch on the completed child would be withheld.
 #[tokio::test]
 #[ignore = "integration"]
-async fn cold_read_boot_replay_after_the_retry_answered_registers_no_further_retry() -> anyhow::Result<()> {
+async fn cold_read_boot_replay_after_the_retry_answered_registers_no_further_retry()
+-> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
   let fault = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) The page used two terms I had to look up.\n(6) sixth.\n(7) CODES: none\n(8) eighth.";
   let scripts = Scripts::new(vec![answer_script(fault), answer_script(READABLE_COLD_READ)]);
-  let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta", "gamma"], &["alpha", "beta", "gamma"]).await?;
+  let stack =
+    cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta", "gamma"], &["alpha", "beta", "gamma"])
+      .await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let (child_id, _run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
@@ -5500,7 +6626,8 @@ async fn cold_read_boot_replay_after_the_retry_answered_registers_no_further_ret
 async fn cold_read_retry_selects_the_next_backend_with_the_tried_list() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let scripts = Scripts::new(vec![error_script("alpha exploded", 1), answer_script(READABLE_COLD_READ)]);
+  let scripts =
+    Scripts::new(vec![error_script("alpha exploded", 1), answer_script(READABLE_COLD_READ)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let (child_id, _run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;
@@ -5510,9 +6637,19 @@ async fn cold_read_retry_selects_the_next_backend_with_the_tried_list() -> anyho
   // The delegation resolves the first backend with an empty tried list; the retry passes ["alpha"].
   let cfg = stack.features.config.get()?;
   let pool = Arc::clone(&stack.pool);
-  let first =
-    spawner_backends::select_verify_backend(&cfg, stack.store(), &manager.id, CallClass::ColdRead, &[], &pool).await?;
-  assert_eq!(first.map(|(backend, _, tried)| (backend, tried)), Some(("alpha".to_string(), vec!["alpha".to_string()])));
+  let first = spawner_backends::select_verify_backend(
+    &cfg,
+    stack.store(),
+    &manager.id,
+    CallClass::ColdRead,
+    &[],
+    &pool,
+  )
+  .await?;
+  assert_eq!(
+    first.map(|(backend, _, tried)| (backend, tried)),
+    Some(("alpha".to_string(), vec!["alpha".to_string()]))
+  );
   let retry = spawner_backends::select_verify_backend(
     &cfg,
     stack.store(),
@@ -5578,8 +6715,11 @@ const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rat
 /// the reset the run must record. The reset is built from the clock: the parser reads the year nearest the rejection's
 /// own clock, so a fixed date would read as elapsed once it has passed.
 fn daily_reset_error(now: OffsetDateTime) -> anyhow::Result<(String, OffsetDateTime)> {
-  const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  let reset = (now + TimeDuration::hours(15) + TimeDuration::minutes(42)).replace_second(0)?.replace_nanosecond(0)?;
+  const MONTHS: [&str; 12] =
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  let reset = (now + TimeDuration::hours(15) + TimeDuration::minutes(42))
+    .replace_second(0)?
+    .replace_nanosecond(0)?;
   let month = MONTHS[usize::from(u8::from(reset.month())) - 1];
   let error = format!(
     r#"{{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 15 hours 42 minutes (at {month} {} {:02}:{:02} UTC).","data":{{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}}}"#,
@@ -5597,8 +6737,9 @@ thread_local! {
 }
 
 fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
-  let host =
-    DEVIN_HOST.with(|cell| cell.borrow_mut().take()).expect("the test sets the fake Devin host before registering");
+  let host = DEVIN_HOST
+    .with(|cell| cell.borrow_mut().take())
+    .expect("the test sets the fake Devin host before registering");
   charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
@@ -5611,7 +6752,13 @@ fn stage_fake_devin(dir: &Path) -> anyhow::Result<()> {
 
 /// Stages `responses/<call>/` of the fake devin: its ACP error object (`error.json`, when `error` is not empty), its exit
 /// code and, on `succeeded`, its answer.
-fn stage_devin_response(dir: &Path, call: usize, error: &str, exit_code: i32, succeeded: bool) -> anyhow::Result<()> {
+fn stage_devin_response(
+  dir: &Path,
+  call: usize,
+  error: &str,
+  exit_code: i32,
+  succeeded: bool,
+) -> anyhow::Result<()> {
   let response = dir.join("responses").join(call.to_string());
   std::fs::create_dir_all(&response)?;
   if !error.is_empty() {
@@ -5632,7 +6779,9 @@ fn fake_program_bin() -> PathBuf {
     .skip(1)
     .map(|dir| dir.join("fake_program"))
     .find(|candidate| candidate.is_file())
-    .expect("cargo builds the fake-program helper into the target directory that holds the test binary")
+    .expect(
+      "cargo builds the fake-program helper into the target directory that holds the test binary",
+    )
 }
 
 /// The `devin` backend option: its type names no fields.
@@ -5674,7 +6823,8 @@ struct StagedDevinCall<'a> {
 const DEVIN_RATE_LIMIT: StagedDevinCall<'static> =
   StagedDevinCall { error: DEVIN_INCIDENT, exit_code: 1, succeeded: false };
 /// A staged call that ends in the answer.
-const DEVIN_SUCCESS: StagedDevinCall<'static> = StagedDevinCall { error: "", exit_code: 0, succeeded: true };
+const DEVIN_SUCCESS: StagedDevinCall<'static> =
+  StagedDevinCall { error: "", exit_code: 0, succeeded: true };
 
 /// Launch the devin-first pool's implement worker: `calls` stage the devin's responses in call order, and `scripts`
 /// feed the scripted backends that take over after the devin run, in build order.
@@ -5702,7 +6852,8 @@ async fn launch_error_worker_on(
   }
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   DEVIN_HOST.with(|cell| {
-    *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.path().join("fake-home") })
+    *cell.borrow_mut() =
+      Some(CliHost { path: fake_bin.display().to_string(), home: root.path().join("fake-home") })
   });
   let scripts = Scripts::new(scripts);
   let options = vec![
@@ -5775,8 +6926,10 @@ async fn launch_error_worker_on(
       )
       .await?;
   }
-  let admitted =
-    stack.dispatch.admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({})).await?;
+  let admitted = stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({}))
+    .await?;
   // The mid-turn registry is process-wide and keyed by run id, and the tests of this binary share their stable ids,
   // so each launch names its first run with a fresh id.
   let run_id = format!("run-initial-{}", uuid::Uuid::new_v4());
@@ -5787,15 +6940,28 @@ async fn launch_error_worker_on(
     base_branch: Some("main".to_string()),
     branch_name: Some(branch.to_string()),
     worktree_path: Some(worktree.display().to_string()),
-    input_event_ids: vec![admitted["id"].as_str().expect("an admitted input has an id").to_string()],
+    input_event_ids: vec![
+      admitted["id"].as_str().expect("an admitted input has an id").to_string(),
+    ],
     ..synthetic_run(&worker.id, &run_id, RunKind::Work)
   };
   register_run(&stack, record, "implement the requested change").await?;
   stack.adapter.launch(&worker.id, &run_id)?;
   let outcome = stack.wait_terminal(&worker.id, &run_id).await?;
-  let first =
-    stack.run_records(&worker.id)?.into_iter().find(|run| run.id == run_id).expect("the first run is recorded");
-  Ok(DevinErrorRun { stack, manager_id: manager.id, worker_id: worker.id, fake_bin, first, outcome, _root: root })
+  let first = stack
+    .run_records(&worker.id)?
+    .into_iter()
+    .find(|run| run.id == run_id)
+    .expect("the first run is recorded");
+  Ok(DevinErrorRun {
+    stack,
+    manager_id: manager.id,
+    worker_id: worker.id,
+    fake_bin,
+    first,
+    outcome,
+    _root: root,
+  })
 }
 
 /// The fake devin's call count after the run, read from `call-count`.
@@ -5811,17 +6977,29 @@ async fn a_devin_worker_retries_in_place_and_reaches_review() -> anyhow::Result<
   for pool_chosen in [false, true] {
     // The review and the manager turn take the two scripts; the third staged call only covers a devin review pick.
     let scripts = vec![result_script("settled"), result_script("manager noted")];
-    let run =
-      launch_devin_error_worker(pool_chosen, scripts, &[DEVIN_RATE_LIMIT, DEVIN_SUCCESS, DEVIN_SUCCESS]).await?;
+    let run = launch_devin_error_worker(
+      pool_chosen,
+      scripts,
+      &[DEVIN_RATE_LIMIT, DEVIN_SUCCESS, DEVIN_SUCCESS],
+    )
+    .await?;
 
     assert_eq!(run.outcome, RunOutcomeKind::Success, "pool_chosen: {pool_chosen}");
     assert_eq!(run.first.backend.as_deref(), Some("devin"));
     assert!(run.fake_bin.join("call-2-argv.txt").is_file(), "devin took a second call");
     let pool = Arc::clone(&run.stack.pool);
     assert!(cooled_until(&pool, "devin")?.is_none(), "a retried reset does not cool the member");
-    assert!(quota_failover_events(&run.stack, &run.worker_id)?.is_empty(), "no failover event is written");
-    assert_eq!(run.stack.run_ids_of_kind(&run.worker_id, RunKind::Work)?.len(), 1, "no retry run starts");
-    settle_until(|| Ok(!run.stack.run_ids_of_kind(&run.worker_id, RunKind::Review)?.is_empty())).await?;
+    assert!(
+      quota_failover_events(&run.stack, &run.worker_id)?.is_empty(),
+      "no failover event is written"
+    );
+    assert_eq!(
+      run.stack.run_ids_of_kind(&run.worker_id, RunKind::Work)?.len(),
+      1,
+      "no retry run starts"
+    );
+    settle_until(|| Ok(!run.stack.run_ids_of_kind(&run.worker_id, RunKind::Review)?.is_empty()))
+      .await?;
     settle_node(&run.stack, &run.worker_id).await?;
   }
   Ok(())
@@ -5831,17 +7009,22 @@ async fn a_devin_worker_retries_in_place_and_reaches_review() -> anyhow::Result<
 /// run over to the pool's next member.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fails_over() -> anyhow::Result<()> {
-  let retry_events =
-    [json!({"type": event_types::ASSISTANT, "message": {"content": [{"type": "text", "text": "retry stopped"}]}})];
+async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fails_over()
+-> anyhow::Result<()> {
+  let retry_events = [
+    json!({"type": event_types::ASSISTANT, "message": {"content": [{"type": "text", "text": "retry stopped"}]}}),
+  ];
   let scripts = vec![events_script(&retry_events, 1), result_script("manager noted")];
   let run = launch_devin_error_worker(true, scripts, &[DEVIN_RATE_LIMIT; 4]).await?;
 
   assert_eq!(run.outcome, RunOutcomeKind::Failed);
   let pool = Arc::clone(&run.stack.pool);
-  let remaining =
-    cooled_until(&pool, "devin")?.expect("devin cools at the reset its error stated") - OffsetDateTime::now_utc();
-  assert!(remaining > TimeDuration::seconds(10) && remaining < TimeDuration::minutes(5), "{remaining}");
+  let remaining = cooled_until(&pool, "devin")?.expect("devin cools at the reset its error stated")
+    - OffsetDateTime::now_utc();
+  assert!(
+    remaining > TimeDuration::seconds(10) && remaining < TimeDuration::minutes(5),
+    "{remaining}"
+  );
   assert!(cooled_until(&pool, "fake2")?.is_none(), "the next member stays selectable");
 
   let retry = wait_for_retry(&run.stack, &run.worker_id, &run.first.id).await?;
@@ -5863,17 +7046,21 @@ async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fail
 /// The worker records the absolute daily reset from Devin's quota rejection even when the retry wait exceeds the cap.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_devin_worker_records_the_daily_reset_outside_the_automatic_wait_cap() -> anyhow::Result<()> {
+async fn a_devin_worker_records_the_daily_reset_outside_the_automatic_wait_cap()
+-> anyhow::Result<()> {
   let scripts = vec![result_script("settled"), result_script("manager noted")];
   let (error, reset) = daily_reset_error(OffsetDateTime::now_utc())?;
-  let run =
-    launch_devin_error_worker(true, scripts, &[StagedDevinCall { error: &error, exit_code: 1, succeeded: false }])
-      .await?;
+  let run = launch_devin_error_worker(
+    true,
+    scripts,
+    &[StagedDevinCall { error: &error, exit_code: 1, succeeded: false }],
+  )
+  .await?;
 
   assert_eq!(run.first.backend.as_deref(), Some("devin"));
   assert_eq!(devin_call_count(&run.fake_bin)?, "1");
-  let until =
-    recorded_until(&Arc::clone(&run.stack.pool), "devin")?.expect("the daily quota rejection records Devin cooling");
+  let until = recorded_until(&Arc::clone(&run.stack.pool), "devin")?
+    .expect("the daily quota rejection records Devin cooling");
   assert_eq!(UtcDateTime::from(until), UtcDateTime::from(reset));
   Ok(())
 }
@@ -5881,7 +7068,8 @@ async fn a_devin_worker_records_the_daily_reset_outside_the_automatic_wait_cap()
 /// A manager turn records Devin's stated daily reset through its finish callback, without waiting for it.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait_cap() -> anyhow::Result<()> {
+async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait_cap()
+-> anyhow::Result<()> {
   let root = tempfile::tempdir()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
@@ -5889,7 +7077,8 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
   stage_devin_response(&fake_bin, 1, &error, 1, false)?;
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   DEVIN_HOST.with(|cell| {
-    *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.path().join("fake-home") });
+    *cell.borrow_mut() =
+      Some(CliHost { path: fake_bin.display().to_string(), home: root.path().join("fake-home") });
   });
 
   let scripts = Scripts::new(Vec::new());
@@ -5931,7 +7120,8 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
 /// run. The rate-limit rejection still holds the member out of the pool until the stated clock.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_clock() -> anyhow::Result<()> {
+async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_clock()
+-> anyhow::Result<()> {
   const REJECTION: &str = r#"{"code":-32010,"message":"Reached free model rate limit. Please switch to a different model. Your limit will reset in 9 hours 31 minutes (at 15:01 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
   let devin = BackendOption { billing: Some(PoolBilling::Subscription), ..devin_option() };
   let scripts = vec![result_script("settled"), result_script("manager noted")];
@@ -5946,12 +7136,16 @@ async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_c
 
   let selector = run.stack.pool.selector(&run.stack.cfg);
   let now = UtcDateTime::now();
-  let until =
-    selector.cooling_until("devin", &SelectionContext::new(now))?.expect("the rejection holds the devin member out");
+  let until = selector
+    .cooling_until("devin", &SelectionContext::new(now))?
+    .expect("the rejection holds the devin member out");
   assert_eq!((until.into_inner().hour(), until.into_inner().minute()), (15, 1));
   let held = selector.member_state_reason("devin", &SelectionContext::new(now))?;
   assert!(held.starts_with("quota_error, recovers at "), "{held}");
-  let next = selector.peek(ROTATION_POOL_ID, &SelectionContext::new(now))?.choice.expect("another member runs");
+  let next = selector
+    .peek(ROTATION_POOL_ID, &SelectionContext::new(now))?
+    .choice
+    .expect("another member runs");
   assert_eq!(next.option.id, "fake2");
   settle_node(&run.stack, &run.worker_id).await
 }
@@ -5960,15 +7154,22 @@ async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_c
 /// line with its recovery time, then the run's own error text.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_pinned_devin_worker_exhausts_retries_records_it_out_and_reports_the_error() -> anyhow::Result<()> {
+async fn a_pinned_devin_worker_exhausts_retries_records_it_out_and_reports_the_error()
+-> anyhow::Result<()> {
   let scripts = vec![result_script("manager noted")];
   let run = launch_devin_error_worker(false, scripts, &[DEVIN_RATE_LIMIT; 4]).await?;
 
   assert_eq!(run.outcome, RunOutcomeKind::Failed);
   assert_eq!(devin_call_count(&run.fake_bin)?, "4");
   let pool = Arc::clone(&run.stack.pool);
-  assert!(cooled_until(&pool, "devin")?.is_some(), "an explicitly pinned run records its backend out");
-  assert!(quota_failover_events(&run.stack, &run.worker_id)?.is_empty(), "no failover event is written");
+  assert!(
+    cooled_until(&pool, "devin")?.is_some(),
+    "an explicitly pinned run records its backend out"
+  );
+  assert!(
+    quota_failover_events(&run.stack, &run.worker_id)?.is_empty(),
+    "no failover event is written"
+  );
   assert_eq!(run.stack.run_records(&run.worker_id)?.len(), 1, "no retry run starts");
   settle_until(|| Ok(run.stack.child_reports(&run.manager_id)?.len() == 1)).await?;
   let reports = run.stack.child_reports(&run.manager_id)?;
@@ -5998,7 +7199,11 @@ fn add_rust_target(worktree: &Path) -> anyhow::Result<()> {
 }
 
 /// One trigger of `session_id` in `status`, as the trigger writer stores it.
-fn write_target_trigger(stack: &Stack, session_id: &str, status: TriggerStatus) -> anyhow::Result<()> {
+fn write_target_trigger(
+  stack: &Stack,
+  session_id: &str,
+  status: TriggerStatus,
+) -> anyhow::Result<()> {
   let fired_at = match status {
     TriggerStatus::Pending | TriggerStatus::Cancelled => None,
     TriggerStatus::Fired => Some(UtcDateTime::parse("2026-11-19T09:30:00Z")?),
@@ -6020,7 +7225,10 @@ fn write_target_trigger(stack: &Stack, session_id: &str, status: TriggerStatus) 
 
 /// The source and the uncommitted file that every removal must leave in place.
 fn assert_source_survives(worktree: &Path) -> anyhow::Result<()> {
-  assert_eq!(std::fs::read_to_string(worktree.join("rust/src/lib.rs"))?, "pub fn answer() -> u32 {\n  42\n}\n");
+  assert_eq!(
+    std::fs::read_to_string(worktree.join("rust/src/lib.rs"))?,
+    "pub fn answer() -> u32 {\n  42\n}\n"
+  );
   assert_eq!(std::fs::read_to_string(worktree.join("rust/uncommitted.txt"))?, "work in progress\n");
   Ok(())
 }
@@ -6056,7 +7264,10 @@ async fn a_work_run_end_keeps_the_target_while_its_review_is_queued() -> anyhow:
     })
     .await?;
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?)
+    .await;
 
   assert!(worktree.join("rust/target").is_dir(), "a queued review keeps the build it reuses");
   assert_source_survives(&worktree)?;
@@ -6081,9 +7292,15 @@ async fn a_review_run_end_removes_the_target_when_no_other_run_is_live() -> anyh
     .await?;
   stack.record_terminal(&session.id, "review", RunOutcomeKind::Success).await?;
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "review")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "review")?)
+    .await;
 
-  assert!(!worktree.join("rust/target").exists(), "the review's end leaves no live run to reuse the build");
+  assert!(
+    !worktree.join("rust/target").exists(),
+    "the review's end leaves no live run to reuse the build"
+  );
   assert_source_survives(&worktree)?;
   Ok(())
 }
@@ -6100,7 +7317,10 @@ async fn a_pending_trigger_keeps_the_target_at_the_worker_run_end() -> anyhow::R
   stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
   stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?)
+    .await;
 
   assert!(worktree.join("rust/target").is_dir(), "the trigger's wake reuses the build");
   assert_source_survives(&worktree)?;
@@ -6111,7 +7331,8 @@ async fn a_pending_trigger_keeps_the_target_at_the_worker_run_end() -> anyhow::R
 #[ignore = "integration"]
 async fn a_pending_trigger_on_an_archived_task_leaves_the_target_removable() -> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
-  let session = stack.node("target-archived-pending-trigger", None, TaskProfile::Worker, None).await?;
+  let session =
+    stack.node("target-archived-pending-trigger", None, TaskProfile::Worker, None).await?;
   let root = tempfile::tempdir()?;
   let worktree = worktree_with_source(root.path())?;
   add_rust_target(&worktree)?;
@@ -6131,13 +7352,20 @@ async fn a_pending_trigger_on_an_archived_task_leaves_the_target_removable() -> 
     .await?;
   assert_eq!(archived, vec![session.id.clone()]);
   assert_eq!(stack.store().task_state(&session.id)?, "archived");
-  let triggers = trigger_files::read_trigger_files(stack.store().session_dir(&session.id).join("triggers"))?;
+  let triggers =
+    trigger_files::read_trigger_files(stack.store().session_dir(&session.id).join("triggers"))?;
   assert_eq!(triggers.len(), 1);
   assert_eq!(triggers[0].status, TriggerStatus::Pending, "the archive leaves the trigger behind");
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?)
+    .await;
 
-  assert!(!worktree.join("rust/target").exists(), "a closed task's leftover trigger cannot hold the build");
+  assert!(
+    !worktree.join("rust/target").exists(),
+    "a closed task's leftover trigger cannot hold the build"
+  );
   assert_source_survives(&worktree)?;
   Ok(())
 }
@@ -6147,17 +7375,25 @@ async fn a_pending_trigger_on_an_archived_task_leaves_the_target_removable() -> 
 async fn a_fired_or_cancelled_trigger_leaves_the_target_removable() -> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
   let root = tempfile::tempdir()?;
-  for (label, status) in [("fired", TriggerStatus::Fired), ("cancelled", TriggerStatus::Cancelled)] {
-    let session = stack.node(&format!("target-{label}-trigger"), None, TaskProfile::Worker, None).await?;
+  for (label, status) in [("fired", TriggerStatus::Fired), ("cancelled", TriggerStatus::Cancelled)]
+  {
+    let session =
+      stack.node(&format!("target-{label}-trigger"), None, TaskProfile::Worker, None).await?;
     let worktree = worktree_with_source(&root.path().join(label))?;
     add_rust_target(&worktree)?;
     write_target_trigger(&stack, &session.id, status)?;
     stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
     stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
 
-    stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+    stack
+      .adapter
+      .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?)
+      .await;
 
-    assert!(!worktree.join("rust/target").exists(), "a {label} trigger is no wake that reuses the build");
+    assert!(
+      !worktree.join("rust/target").exists(),
+      "a {label} trigger is no wake that reuses the build"
+    );
     assert_source_survives(&worktree)?;
   }
   Ok(())
@@ -6177,9 +7413,15 @@ async fn an_unreadable_trigger_state_keeps_the_target_and_writes_an_error() -> a
   stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
   stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?)
+    .await;
 
-  assert!(worktree.join("rust/target").is_dir(), "an unknown trigger state cannot release the build");
+  assert!(
+    worktree.join("rust/target").is_dir(),
+    "an unknown trigger state cannot release the build"
+  );
   let events_path = stack.store().run_dir(&session.id, "work").join(run_records::RUN_EVENTS_NAME);
   let events = std::fs::read_to_string(events_path)?;
   let errors = events
@@ -6209,7 +7451,10 @@ async fn every_run_outcome_removes_the_target_when_no_other_run_is_live() -> any
     stack.register(worktree_run(&session.id, "run", RunKind::Work, &worktree)).await?;
     stack.record_terminal(&session.id, "run", outcome).await?;
 
-    stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?).await;
+    stack
+      .adapter
+      .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?)
+      .await;
 
     assert!(!worktree.join("rust/target").exists(), "a {label} run end removes the build");
     assert_source_survives(&worktree)?;
@@ -6241,9 +7486,15 @@ async fn a_kept_worktree_task_end_removes_the_target() -> anyhow::Result<()> {
   stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
   stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?)
+    .await;
 
-  assert!(!worktree.join("rust/target").exists(), "a kept worktree sheds its build when its last run ends");
+  assert!(
+    !worktree.join("rust/target").exists(),
+    "a kept worktree sheds its build when its last run ends"
+  );
   assert_source_survives(&worktree)?;
   Ok(())
 }
@@ -6260,11 +7511,17 @@ async fn another_queued_run_in_the_worktree_keeps_the_target_until_it_ends() -> 
   stack.record_terminal(&session.id, "first", RunOutcomeKind::Failed).await?;
   stack.register(worktree_run(&session.id, "second", RunKind::Work, &worktree)).await?;
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "first")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "first")?)
+    .await;
   assert!(worktree.join("rust/target").is_dir(), "a queued run in the worktree keeps the build");
 
   stack.record_terminal(&session.id, "second", RunOutcomeKind::Interrupted).await?;
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "second")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "second")?)
+    .await;
   assert!(!worktree.join("rust/target").exists(), "the last run's end removes the build");
   assert_source_survives(&worktree)?;
   Ok(())
@@ -6272,7 +7529,8 @@ async fn another_queued_run_in_the_worktree_keeps_the_target_until_it_ends() -> 
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_run_registered_while_cleanup_waits_for_the_control_lock_keeps_the_target() -> anyhow::Result<()> {
+async fn a_run_registered_while_cleanup_waits_for_the_control_lock_keeps_the_target()
+-> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
   let session = stack.node("target-registration-race", None, TaskProfile::Worker, None).await?;
   let root = tempfile::tempdir()?;
@@ -6294,14 +7552,18 @@ async fn a_run_registered_while_cleanup_waits_for_the_control_lock_keeps_the_tar
   drop(guard);
   cleanup.await?;
 
-  assert!(worktree.join("rust/target").is_dir(), "registration before the locked check keeps the build");
+  assert!(
+    worktree.join("rust/target").is_dir(),
+    "registration before the locked check keeps the build"
+  );
   assert_source_survives(&worktree)?;
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_closed_queued_run_removes_the_target_without_removing_its_worktree() -> anyhow::Result<()> {
+async fn a_closed_queued_run_removes_the_target_without_removing_its_worktree() -> anyhow::Result<()>
+{
   let stack = Stack::start(&result_script("unused")).await?;
   let root = tempfile::tempdir()?;
   let repo = root.path().join("repo");
@@ -6326,7 +7588,10 @@ async fn a_closed_queued_run_removes_the_target_without_removing_its_worktree() 
   let settlement = stack.adapter.execute_run(&session.id, "queued").await?;
 
   assert!(settlement.withheld.is_some(), "the closed task withholds its queued run");
-  assert!(!worktree.join("rust/target").exists(), "the settled queued run releases its build directory");
+  assert!(
+    !worktree.join("rust/target").exists(),
+    "the settled queued run releases its build directory"
+  );
   assert_source_survives(&worktree)?;
   Ok(())
 }
@@ -6336,7 +7601,8 @@ async fn a_closed_queued_run_removes_the_target_without_removing_its_worktree() 
 async fn a_queued_run_under_a_closed_ancestor_is_withheld_and_stopped() -> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
   let root = stack.node("ancestor-closed-root", None, TaskProfile::Manager, None).await?;
-  let session = stack.node("ancestor-closed-child", Some(&root.id), TaskProfile::Worker, None).await?;
+  let session =
+    stack.node("ancestor-closed-child", Some(&root.id), TaskProfile::Worker, None).await?;
   stack.queue_run(&session.id, "queued", RunKind::Work).await?;
   stack.close(&root.id, "close-ancestor").await?;
 
@@ -6351,7 +7617,9 @@ async fn a_queued_run_under_a_closed_ancestor_is_withheld_and_stopped() -> anyho
     .store()
     .load_all_facts(&session.id)?
     .iter()
-    .filter(|fact| fact.get("type").and_then(|value| value.as_str()) == Some(event_types::RUN_LAUNCH_WITHHELD))
+    .filter(|fact| {
+      fact.get("type").and_then(|value| value.as_str()) == Some(event_types::RUN_LAUNCH_WITHHELD)
+    })
     .count();
   assert_eq!(withheld_records, 1, "the settle records one launch-withheld fact");
   Ok(())
@@ -6361,9 +7629,13 @@ async fn a_queued_run_under_a_closed_ancestor_is_withheld_and_stopped() -> anyho
 #[ignore = "integration"]
 async fn a_queued_worker_run_whose_ancestry_read_fails_settles_as_failed() -> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
-  let missing_ancestor = stack.node("ancestry-missing-root", None, TaskProfile::Manager, None).await?;
-  let parent = stack.node("ancestry-readable-parent", Some(&missing_ancestor.id), TaskProfile::Manager, None).await?;
-  let session = stack.node("ancestry-missing-child", Some(&parent.id), TaskProfile::Worker, None).await?;
+  let missing_ancestor =
+    stack.node("ancestry-missing-root", None, TaskProfile::Manager, None).await?;
+  let parent = stack
+    .node("ancestry-readable-parent", Some(&missing_ancestor.id), TaskProfile::Manager, None)
+    .await?;
+  let session =
+    stack.node("ancestry-missing-child", Some(&parent.id), TaskProfile::Worker, None).await?;
   stack.queue_run(&session.id, "queued", RunKind::Work).await?;
   // The grandparent's metadata leaves the store while the child still names its parent. The launch's ancestry read
   // answers not found, but the worker's parent remains available to receive the failed-run report.
@@ -6375,9 +7647,16 @@ async fn a_queued_worker_run_whose_ancestry_read_fails_settles_as_failed() -> an
 
   assert!(launch.is_err(), "the failed ancestry read fails the launch");
   let outcome = stack.store().node_state(&session.id)?.runs.terminal_outcome("queued")?;
-  assert_eq!(outcome, Some(RunOutcomeKind::Failed), "the run settles as failed instead of waiting queued");
+  assert_eq!(
+    outcome,
+    Some(RunOutcomeKind::Failed),
+    "the run settles as failed instead of waiting queued"
+  );
   let launch_error = error_text(&stack, &session.id, "queued")?;
-  assert!(launch_error.contains(&missing_ancestor.id), "the failure reason names the missing ancestor: {launch_error}");
+  assert!(
+    launch_error.contains(&missing_ancestor.id),
+    "the failure reason names the missing ancestor: {launch_error}"
+  );
   settle_until(|| Ok(!stack.child_reports(&parent.id)?.is_empty())).await?;
   let reports = stack.child_reports(&parent.id)?;
   assert_eq!(reports.len(), 1, "the worker sends one failure report to its parent: {reports:?}");
@@ -6391,7 +7670,8 @@ async fn a_queued_worker_run_whose_ancestry_read_fails_settles_as_failed() -> an
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_queued_manager_turn_without_input_under_a_closed_ancestor_settles_on_dispatch() -> anyhow::Result<()> {
+async fn a_queued_manager_turn_without_input_under_a_closed_ancestor_settles_on_dispatch()
+-> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
   let root = stack.node("void-closed-root", None, TaskProfile::Manager, None).await?;
   let child = stack.node("void-closed-child", Some(&root.id), TaskProfile::Manager, None).await?;
@@ -6403,7 +7683,10 @@ async fn a_queued_manager_turn_without_input_under_a_closed_ancestor_settles_on_
   assert_eq!(decision["launch"], false);
   let deadline = std::time::Instant::now() + Duration::from_secs(10);
   while !stack.store().node_state(&child.id)?.runs.stop_requested("queued", None) {
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the queued manager turn settles under the closed ancestor");
+    anyhow::ensure!(
+      std::time::Instant::now() < deadline,
+      "the queued manager turn settles under the closed ancestor"
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
   Ok(())
@@ -6411,7 +7694,8 @@ async fn a_queued_manager_turn_without_input_under_a_closed_ancestor_settles_on_
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_refused_target_removal_is_written_to_the_run_and_keeps_the_outcome() -> anyhow::Result<()> {
+async fn a_refused_target_removal_is_written_to_the_run_and_keeps_the_outcome() -> anyhow::Result<()>
+{
   let stack = Stack::start(&result_script("unused")).await?;
   let session = stack.node("target-refused", None, TaskProfile::Worker, None).await?;
   let root = tempfile::tempdir()?;
@@ -6427,12 +7711,18 @@ async fn a_refused_target_removal_is_written_to_the_run_and_keeps_the_outcome() 
   let run_dir = stack.store().run_dir(&session.id, "run");
   std::fs::create_dir_all(&run_dir)?;
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?)
+    .await;
 
   assert!(std::fs::symlink_metadata(&target)?.file_type().is_symlink(), "the refused link stays");
   assert!(elsewhere.is_dir(), "the directory the link names is never touched");
   let events = std::fs::read_to_string(run_dir.join(run_records::RUN_EVENTS_NAME))?;
-  assert!(events.contains("refusing to remove the symlink"), "the run records the refusal: {events}");
+  assert!(
+    events.contains("refusing to remove the symlink"),
+    "the run records the refusal: {events}"
+  );
   assert!(events.contains(&target.display().to_string()), "the run records the path: {events}");
   let facts = stack.store().node_state(&session.id)?;
   assert_eq!(facts.runs.terminal_outcome("run")?, Some(RunOutcomeKind::Failed));
@@ -6442,7 +7732,8 @@ async fn a_refused_target_removal_is_written_to_the_run_and_keeps_the_outcome() 
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_symlinked_rust_directory_cannot_redirect_target_removal_outside_the_worktree() -> anyhow::Result<()> {
+async fn a_symlinked_rust_directory_cannot_redirect_target_removal_outside_the_worktree()
+-> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
   let session = stack.node("target-rust-symlink", None, TaskProfile::Worker, None).await?;
   let root = tempfile::tempdir()?;
@@ -6457,13 +7748,22 @@ async fn a_symlinked_rust_directory_cannot_redirect_target_removal_outside_the_w
   stack.record_terminal(&session.id, "run", RunOutcomeKind::Failed).await?;
   let run_dir = stack.store().run_dir(&session.id, "run");
 
-  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?).await;
+  stack
+    .adapter
+    .remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?)
+    .await;
 
   assert!(external.join("rust/target").is_dir(), "the target behind the parent symlink stays");
   assert_eq!(std::fs::read_to_string(worktree.join("uncommitted.txt"))?, "work in progress\n");
   let events = std::fs::read_to_string(run_dir.join(run_records::RUN_EVENTS_NAME))?;
-  assert!(events.contains("refusing to remove rust/target through the symlink"), "the refusal is recorded");
-  assert!(events.contains(&worktree.join("rust/target").display().to_string()), "the target path is recorded");
+  assert!(
+    events.contains("refusing to remove rust/target through the symlink"),
+    "the refusal is recorded"
+  );
+  assert!(
+    events.contains(&worktree.join("rust/target").display().to_string()),
+    "the target path is recorded"
+  );
   Ok(())
 }
 
@@ -6478,7 +7778,9 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
   let stack = scripted_stack(&Scripts::new(Vec::new())).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, None).await?;
-  let previous = register_run(&stack, work_run(&worker.id, "run-previous", None), "## Goal\n\nsynthetic\n").await?;
+  let previous =
+    register_run(&stack, work_run(&worker.id, "run-previous", None), "## Goal\n\nsynthetic\n")
+      .await?;
 
   let mut events = String::new();
   for index in 0..919 {
@@ -6495,7 +7797,10 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
   let run_dir = stack.store().run_dir(&worker.id, &previous.id);
   std::fs::create_dir_all(&run_dir)?;
   std::fs::write(run_dir.join(run_records::RUN_EVENTS_NAME), &events)?;
-  assert!(events.len() > MAX_ARGUMENT_BYTES, "the previous run's events alone pass the argument limit");
+  assert!(
+    events.len() > MAX_ARGUMENT_BYTES,
+    "the previous run's events alone pass the argument limit"
+  );
 
   let note = handoff::handoff(
     &stack.features,
@@ -6508,7 +7813,8 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
   assert!(note.contains("synthetic-0918"), "the newest step stays in the capped summary");
   let prompt = format!("{note}\n\nFix the failing check.");
 
-  let launch = LaunchArgs { resume_session_id: Some(CODEX_CONVERSATION.to_string()), ..LaunchArgs::default() };
+  let launch =
+    LaunchArgs { resume_session_id: Some(CODEX_CONVERSATION.to_string()), ..LaunchArgs::default() };
   let backend = charliebot_backends::drivers::codex::CodexBackend::from_launch(
     PathBuf::from("/synthetic/bin/codex"),
     Path::new("/synthetic/home/.local/bin"),
@@ -6518,7 +7824,11 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
     SessionCgroupConfig::disabled(),
   )?;
   let argv = AgentBackend::build_command(&backend, &prompt)?;
-  assert_eq!(argv.last().map(String::as_str), Some("-"), "codex reads the prompt from stdin: {argv:?}");
+  assert_eq!(
+    argv.last().map(String::as_str),
+    Some("-"),
+    "codex reads the prompt from stdin: {argv:?}"
+  );
   assert!(argv.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "{argv:?}");
   assert_eq!(AgentBackend::stdin_prompt(&backend, &prompt).as_deref(), Some(prompt.as_str()));
   Ok(())
@@ -6562,20 +7872,29 @@ fn turn_script(write: Option<&Path>, text: &str) -> String {
 async fn a_missing_declared_output_is_handed_back_in_the_same_turn() -> anyhow::Result<()> {
   let home = Arc::new(tempfile::tempdir()?);
   let output = home.path().join("artifacts").join("report.md");
-  let scripts =
-    Scripts::new(vec![turn_script(None, "the report is in my reply"), turn_script(Some(&output), "written")]);
+  let scripts = Scripts::new(vec![
+    turn_script(None, "the report is in my reply"),
+    turn_script(Some(&output), "written"),
+  ]);
   let stack = scripted_stack_on_home(&scripts, home).await?;
   list_outputs_check(&stack)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({})).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({}))
+    .await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
 
   let builds = scripts.builds();
   assert_eq!(builds.len(), 2, "the handback continues the turn in one more process");
-  assert!(builds[1].prompt_contains(&output.display().to_string()), "the continuation names the missing line");
+  assert!(
+    builds[1].prompt_contains(&output.display().to_string()),
+    "the continuation names the missing line"
+  );
   assert!(output.is_file(), "the continuation wrote the declared output");
   assert_eq!(stack.run_ids_of_kind(&worker.id, RunKind::Work)?, [run], "the handback adds no run");
   let reports = stack.child_reports(&manager.id)?;
@@ -6587,21 +7906,31 @@ async fn a_missing_declared_output_is_handed_back_in_the_same_turn() -> anyhow::
 /// A worker that declares a blocker sends one blocked report to its manager without an output handback.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_blocked_worker_reports_to_its_manager_without_a_missing_output_handback() -> anyhow::Result<()> {
+async fn a_blocked_worker_reports_to_its_manager_without_a_missing_output_handback()
+-> anyhow::Result<()> {
   let home = Arc::new(tempfile::tempdir()?);
   let output = home.path().join("artifacts").join("report.md");
-  let scripts = Scripts::new(vec![turn_script(None, "BLOCKED: the user must approve the server login")]);
+  let scripts =
+    Scripts::new(vec![turn_script(None, "BLOCKED: the user must approve the server login")]);
   let stack = scripted_stack_on_home(&scripts, home).await?;
   list_outputs_check(&stack)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({})).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({}))
+    .await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
 
   assert_eq!(scripts.builds().len(), 1, "a blocked report ends the turn without a handback");
-  assert_eq!(stack.run_ids_of_kind(&worker.id, RunKind::Work)?, [run], "the blocked report adds no run");
+  assert_eq!(
+    stack.run_ids_of_kind(&worker.id, RunKind::Work)?,
+    [run],
+    "the blocked report adds no run"
+  );
   let reports = stack.child_reports(&manager.id)?;
   assert_eq!(reports.len(), 1, "{reports:?}");
   assert_eq!(reports[0]["outcome"], "blocked");
@@ -6614,7 +7943,8 @@ async fn a_blocked_worker_reports_to_its_manager_without_a_missing_output_handba
 /// its report names the missing line and the eight handbacks.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_output_never_written_ends_after_eight_handbacks_and_closes_blocked() -> anyhow::Result<()> {
+async fn an_output_never_written_ends_after_eight_handbacks_and_closes_blocked()
+-> anyhow::Result<()> {
   let home = Arc::new(tempfile::tempdir()?);
   let output = home.path().join("artifacts").join("report.md");
   let turns = (0..9).map(|turn| turn_script(None, &format!("turn {turn} ended without the file")));
@@ -6622,8 +7952,12 @@ async fn an_output_never_written_ends_after_eight_handbacks_and_closes_blocked()
   let stack = scripted_stack_on_home(&scripts, home).await?;
   list_outputs_check(&stack)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({})).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({}))
+    .await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
@@ -6648,8 +7982,12 @@ async fn a_present_declared_output_is_not_handed_back() -> anyhow::Result<()> {
   let stack = scripted_stack_on_home(&scripts, home).await?;
   list_outputs_check(&stack)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({})).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
+  stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({}))
+    .await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
   assert_eq!(stack.wait_terminal(&worker.id, &run).await?, RunOutcomeKind::Success);
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
@@ -6672,7 +8010,10 @@ fn holding_script() -> String {
 
 /// Waits until a launched run has its process, then returns the process's pid.
 async fn launched_pid(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<u32> {
-  settle_until(|| Ok(stack.store().read_run_sync(session_id, run_id)?.is_some_and(|run| run.pid.is_some()))).await?;
+  settle_until(|| {
+    Ok(stack.store().read_run_sync(session_id, run_id)?.is_some_and(|run| run.pid.is_some()))
+  })
+  .await?;
   let run = stack.store().read_run_sync(session_id, run_id)?;
   Ok(run.and_then(|run| run.pid).expect("the launched run records its pid"))
 }
@@ -6701,7 +8042,11 @@ async fn native_session_in_raw_log(
 }
 
 /// The continuation of a stopped run: the run whose record names it in `retry_of_run_id`.
-fn continuation_of(stack: &Stack, session_id: &str, stopped: &str) -> anyhow::Result<Option<RunRecord>> {
+fn continuation_of(
+  stack: &Stack,
+  session_id: &str,
+  stopped: &str,
+) -> anyhow::Result<Option<RunRecord>> {
   Ok(
     stack
       .store()
@@ -6724,13 +8069,23 @@ fn sigterm_from_outside(pid: u32) {
 #[ignore = "integration"]
 async fn a_worker_run_stopped_from_outside_continues_once_in_its_task() -> anyhow::Result<()> {
   let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
-  let scripts = Scripts::new(vec![format!("printf '%s\\n' '{init}'; {}", holding_script()), result_script("resumed")]);
+  let scripts = Scripts::new(vec![
+    format!("printf '%s\\n' '{init}'; {}", holding_script()),
+    result_script("resumed"),
+  ]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
-  let input = stack.dispatch.admit_input(&worker.id, event_types::USER, "ship it", "user", json!({})).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
+  let input =
+    stack.dispatch.admit_input(&worker.id, event_types::USER, "ship it", "user", json!({})).await?;
   let input_id = input["id"].as_str().expect("an admitted input has an id").to_string();
   let run = RunRecord { input_event_ids: vec![input_id], ..work_run(&worker.id, "run-work", None) };
   register_run(&stack, run, "ship it").await?;
@@ -6743,14 +8098,29 @@ async fn a_worker_run_stopped_from_outside_continues_once_in_its_task() -> anyho
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
   settle_until(|| Ok(continuation_of(&stack, &worker.id, "run-work")?.is_some())).await?;
-  let continued = continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
+  let continued =
+    continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
   let outcome = stack.wait_terminal(&worker.id, &continued.id).await?;
-  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, &continued.id)?);
-  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 2, "one continuation, no more");
+  assert_eq!(
+    outcome,
+    RunOutcomeKind::Success,
+    "{}",
+    error_text(&stack, &worker.id, &continued.id)?
+  );
+  assert_eq!(
+    stack.store().list_run_records_sync(&worker.id)?.len(),
+    2,
+    "one continuation, no more"
+  );
   let builds = scripts.builds();
-  assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-1"], "the continuation resumes the conversation");
+  assert_eq!(
+    builds[1].launch.extra_flags,
+    ["--resume", "native-1"],
+    "the continuation resumes the conversation"
+  );
   settle_node(&stack, &manager.id).await?;
-  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
+  let outcomes: Vec<Value> =
+    stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
   assert!(!outcomes.contains(&json!("failed")), "the parent gets no failure report: {outcomes:?}");
   Ok(())
 }
@@ -6759,14 +8129,24 @@ async fn a_worker_run_stopped_from_outside_continues_once_in_its_task() -> anyho
 /// outside-stop continuation composes no batch; it still resumes the conversation and continues.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_first_work_run_stopped_from_outside_continues_in_its_conversation() -> anyhow::Result<()> {
+async fn a_first_work_run_stopped_from_outside_continues_in_its_conversation() -> anyhow::Result<()>
+{
   let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
-  let scripts = Scripts::new(vec![format!("printf '%s\\n' '{init}'; {}", holding_script()), result_script("resumed")]);
+  let scripts = Scripts::new(vec![
+    format!("printf '%s\\n' '{init}'; {}", holding_script()),
+    result_script("resumed"),
+  ]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
   stack.adapter.launch(&worker.id, "run-work")?;
@@ -6777,12 +8157,26 @@ async fn a_first_work_run_stopped_from_outside_continues_in_its_conversation() -
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
   settle_until(|| Ok(continuation_of(&stack, &worker.id, "run-work")?.is_some())).await?;
-  let continued = continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
+  let continued =
+    continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
   let outcome = stack.wait_terminal(&worker.id, &continued.id).await?;
-  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, &continued.id)?);
-  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 2, "one continuation, no more");
+  assert_eq!(
+    outcome,
+    RunOutcomeKind::Success,
+    "{}",
+    error_text(&stack, &worker.id, &continued.id)?
+  );
+  assert_eq!(
+    stack.store().list_run_records_sync(&worker.id)?.len(),
+    2,
+    "one continuation, no more"
+  );
   let builds = scripts.builds();
-  assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-1"], "the continuation resumes the conversation");
+  assert_eq!(
+    builds[1].launch.extra_flags,
+    ["--resume", "native-1"],
+    "the continuation resumes the conversation"
+  );
   Ok(())
 }
 
@@ -6790,13 +8184,20 @@ async fn a_first_work_run_stopped_from_outside_continues_in_its_conversation() -
 /// failure, which names the signal and says a continuation was tried.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_second_outside_stop_reports_to_the_parent_with_the_continuation_tried() -> anyhow::Result<()> {
+async fn a_second_outside_stop_reports_to_the_parent_with_the_continuation_tried()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![holding_script(), holding_script()]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
   stack.adapter.launch(&worker.id, "run-work")?;
@@ -6804,14 +8205,19 @@ async fn a_second_outside_stop_reports_to_the_parent_with_the_continuation_tried
   guard.track_run(&worker.id, "run-work").await?;
   sigterm_from_outside(first);
   settle_until(|| Ok(continuation_of(&stack, &worker.id, "run-work")?.is_some())).await?;
-  let continued = continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
+  let continued =
+    continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
   let second = launched_pid(&stack, &worker.id, &continued.id).await?;
   guard.track_run(&worker.id, &continued.id).await?;
   sigterm_from_outside(second);
   assert_eq!(stack.wait_terminal(&worker.id, &continued.id).await?, RunOutcomeKind::Failed);
 
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
-  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 2, "a continuation is never continued again");
+  assert_eq!(
+    stack.store().list_run_records_sync(&worker.id)?.len(),
+    2,
+    "a continuation is never continued again"
+  );
   let reports = stack.child_reports(&manager.id)?;
   assert_eq!(reports.len(), 1, "{reports:?}");
   assert_eq!(reports[0]["outcome"], "failed");
@@ -6828,8 +8234,14 @@ async fn a_requested_stop_of_a_worker_run_starts_no_continuation() -> anyhow::Re
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
   stack.adapter.launch(&worker.id, "run-work")?;
@@ -6849,29 +8261,44 @@ async fn a_requested_stop_of_a_worker_run_starts_no_continuation() -> anyhow::Re
 /// continuation.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_stop_recorded_between_a_run_end_and_its_finish_starts_no_continuation() -> anyhow::Result<()> {
+async fn a_stop_recorded_between_a_run_end_and_its_finish_starts_no_continuation()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::BeforeFinish);
+  let gate = stack
+    .adapter
+    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::BeforeFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
   sigterm_from_outside(pid);
   tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
   let control = stack.store().control_lock().await;
-  stack.store().append_stop_request_locked(&control, &worker.id, "run-work", "operator-stop").await?;
+  stack
+    .store()
+    .append_stop_request_locked(&control, &worker.id, "run-work", "operator-stop")
+    .await?;
   drop(control);
   gate.released.notify_one();
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Interrupted);
 
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
-  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a stop recorded before the finish is final");
+  assert!(
+    continuation_of(&stack, &worker.id, "run-work")?.is_none(),
+    "a stop recorded before the finish is final"
+  );
   assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
   Ok(())
 }
@@ -6881,16 +8308,25 @@ async fn a_stop_recorded_between_a_run_end_and_its_finish_starts_no_continuation
 /// continuation.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_stop_recorded_after_the_finish_and_before_the_continuation_starts_no_continuation() -> anyhow::Result<()> {
+async fn a_stop_recorded_after_the_finish_and_before_the_continuation_starts_no_continuation()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack
+    .adapter
+    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
@@ -6903,7 +8339,10 @@ async fn a_stop_recorded_after_the_finish_and_before_the_continuation_starts_no_
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
-  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a stop recorded after the finish is final");
+  assert!(
+    continuation_of(&stack, &worker.id, "run-work")?.is_none(),
+    "a stop recorded after the finish is final"
+  );
   assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
   Ok(())
 }
@@ -6912,24 +8351,38 @@ async fn a_stop_recorded_after_the_finish_and_before_the_continuation_starts_no_
 /// end holds after its finish, so the driver must not return the first run's failed outcome while no continuation exists.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_second_driver_of_a_live_run_waits_for_its_outside_stop_continuation() -> anyhow::Result<()> {
+async fn a_second_driver_of_a_live_run_waits_for_its_outside_stop_continuation()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![holding_script(), result_script("continued")]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack
+    .adapter
+    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
   let adapter = Arc::clone(&stack.adapter);
   let session_id = worker.id.clone();
   let driver = tokio::spawn(async move {
-    charliebot_services::sequence::SequenceExecutor::launch_and_settle(adapter.as_ref(), &session_id, "run-work", None)
-      .await
+    charliebot_services::sequence::SequenceExecutor::launch_and_settle(
+      adapter.as_ref(),
+      &session_id,
+      "run-work",
+      None,
+    )
+    .await
   });
   sigterm_from_outside(pid);
   tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
@@ -6952,16 +8405,25 @@ async fn a_second_driver_of_a_live_run_waits_for_its_outside_stop_continuation()
 /// end has settled.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_driver_entering_after_the_finish_waits_for_the_outside_stop_continuation() -> anyhow::Result<()> {
+async fn a_driver_entering_after_the_finish_waits_for_the_outside_stop_continuation()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![holding_script(), result_script("continued")]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack
+    .adapter
+    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
@@ -6971,8 +8433,13 @@ async fn a_driver_entering_after_the_finish_waits_for_the_outside_stop_continuat
   let adapter = Arc::clone(&stack.adapter);
   let session_id = worker.id.clone();
   let driver = tokio::spawn(async move {
-    charliebot_services::sequence::SequenceExecutor::launch_and_settle(adapter.as_ref(), &session_id, "run-work", None)
-      .await
+    charliebot_services::sequence::SequenceExecutor::launch_and_settle(
+      adapter.as_ref(),
+      &session_id,
+      "run-work",
+      None,
+    )
+    .await
   });
   tokio::time::sleep(Duration::from_secs(2)).await;
   assert!(!driver.is_finished(), "the late driver returned before the run's end settled");
@@ -6991,23 +8458,36 @@ async fn a_driver_entering_after_the_finish_waits_for_the_outside_stop_continuat
 /// the cancel records its stop for the SIGTERM-ended run, and no continuation starts.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_chat_cancel_after_the_finish_and_before_the_continuation_starts_no_continuation() -> anyhow::Result<()> {
+async fn a_chat_cancel_after_the_finish_and_before_the_continuation_starts_no_continuation()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack
+    .adapter
+    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
   sigterm_from_outside(pid);
   tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
-  let requested = charliebot_tasks::chat_cancel::stop_live_runs(&stack.features, &worker.id).await?;
-  assert_eq!(requested, 1, "a chat cancel after the finish records the stop of the SIGTERM-ended run");
+  let requested =
+    charliebot_tasks::chat_cancel::stop_live_runs(&stack.features, &worker.id).await?;
+  assert_eq!(
+    requested, 1,
+    "a chat cancel after the finish records the stop of the SIGTERM-ended run"
+  );
   gate.released.notify_one();
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
@@ -7030,28 +8510,57 @@ async fn an_operator_retry_before_the_continuation_starts_no_continuation() -> a
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack
+    .adapter
+    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
   sigterm_from_outside(pid);
   tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
-  task_sessions::create_retry(stack.store(), &stack.cfg, &worker.id, "operator-retry", "run-work", None, None).await?;
+  task_sessions::create_retry(
+    stack.store(),
+    &stack.cfg,
+    &worker.id,
+    "operator-retry",
+    "run-work",
+    None,
+    None,
+  )
+  .await?;
   gate.released.notify_one();
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
   settle_until(|| {
-    Ok(retry_count(&stack, &worker.id, "run-work")? == 2 || !stack.child_reports(&manager.id)?.is_empty())
+    Ok(
+      retry_count(&stack, &worker.id, "run-work")? == 2
+        || !stack.child_reports(&manager.id)?.is_empty(),
+    )
   })
   .await?;
-  assert_eq!(retry_count(&stack, &worker.id, "run-work")?, 1, "the operator's retry is the one retry");
+  assert_eq!(
+    retry_count(&stack, &worker.id, "run-work")?,
+    1,
+    "the operator's retry is the one retry"
+  );
   let continuation =
-    charliebot_tasks::execution::TaskExecutionAdapter::outside_stop_continuation_id(&worker.id, "run-work");
-  assert!(stack.store().read_run_sync(&worker.id, &continuation)?.is_none(), "no continuation beside it");
+    charliebot_tasks::execution::TaskExecutionAdapter::outside_stop_continuation_id(
+      &worker.id, "run-work",
+    );
+  assert!(
+    stack.store().read_run_sync(&worker.id, &continuation)?.is_none(),
+    "no continuation beside it"
+  );
   Ok(())
 }
 
@@ -7077,18 +8586,30 @@ async fn a_sigterm_the_runtime_sends_starts_no_continuation() -> anyhow::Result<
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
-  assert!(charliebot_agents::transport::kill::kill_process_group(pid, nix::sys::signal::Signal::SIGTERM));
+  assert!(charliebot_agents::transport::kill::kill_process_group(
+    pid,
+    nix::sys::signal::Signal::SIGTERM
+  ));
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
-  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a SIGTERM the runtime sent is final");
+  assert!(
+    continuation_of(&stack, &worker.id, "run-work")?.is_none(),
+    "a SIGTERM the runtime sent is final"
+  );
   assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
   Ok(())
 }
@@ -7101,8 +8622,14 @@ async fn a_run_killed_by_sigkill_starts_no_continuation() -> anyhow::Result<()> 
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
   stack.adapter.launch(&worker.id, "run-work")?;
@@ -7114,7 +8641,10 @@ async fn a_run_killed_by_sigkill_starts_no_continuation() -> anyhow::Result<()> 
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
-  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a SIGKILL end is not an outside stop");
+  assert!(
+    continuation_of(&stack, &worker.id, "run-work")?.is_none(),
+    "a SIGKILL end is not an outside stop"
+  );
   Ok(())
 }
 
@@ -7126,8 +8656,14 @@ async fn a_cancel_of_a_worker_run_starts_no_continuation() -> anyhow::Result<()>
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
   stack.adapter.launch(&worker.id, "run-work")?;
@@ -7135,7 +8671,12 @@ async fn a_cancel_of_a_worker_run_starts_no_continuation() -> anyhow::Result<()>
   guard.track_run(&worker.id, "run-work").await?;
   stack
     .completion
-    .cancel_task(&worker.id, "cancel-run-work", "stop", &CallerIdentity::Operator { session_id: None })
+    .cancel_task(
+      &worker.id,
+      "cancel-run-work",
+      "stop",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await?;
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Interrupted);
 
@@ -7154,8 +8695,14 @@ async fn a_server_shutdown_lets_a_worker_run_go_without_a_continuation() -> anyh
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let worker = stack
+    .node(
+      "w",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("ship it", Some(TaskType::QuickEdit))),
+    )
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
   stack.adapter.launch(&worker.id, "run-work")?;
@@ -7164,7 +8711,11 @@ async fn a_server_shutdown_lets_a_worker_run_go_without_a_continuation() -> anyh
   charliebot_tasks::recovery::let_go_step(Arc::clone(&stack.adapter)).await?;
 
   // SAFETY: signal 0 only probes the process group that the scripted run leads.
-  assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, 0, "the let-go leaves the run's process running");
+  assert_eq!(
+    unsafe { libc::kill(-(pid as libc::pid_t), 0) },
+    0,
+    "the let-go leaves the run's process running"
+  );
   assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a shutdown is final");
   assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
   Ok(())
@@ -7176,18 +8727,25 @@ async fn a_server_shutdown_lets_a_worker_run_go_without_a_continuation() -> anyh
 #[ignore = "integration"]
 async fn a_review_run_stopped_from_outside_continues_once() -> anyhow::Result<()> {
   let init = json!({"type": "system", "subtype": "init", "session_id": "native-review"});
-  let scripts =
-    Scripts::new(vec![format!("printf '%s\\n' '{init}'; {}", holding_script()), result_script("review resumed")]);
+  let scripts = Scripts::new(vec![
+    format!("printf '%s\\n' '{init}'; {}", holding_script()),
+    result_script("review resumed"),
+  ]);
   let stack = scripted_stack(&scripts).await?;
   let guard = StackProcessGuard::new(&stack);
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
+    .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "do the work").await?;
   // The work run's terminal fact without the dispatcher's follow-up, which would close the task
   // before the review.
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
   let review_id = charliebot_store::control_events::stable_run_id(&worker.id, "review:run-work:1");
-  let input = stack.dispatch.admit_input(&worker.id, event_types::USER, "review it", "user", json!({})).await?;
+  let input = stack
+    .dispatch
+    .admit_input(&worker.id, event_types::USER, "review it", "user", json!({}))
+    .await?;
   let input_id = input["id"].as_str().expect("an admitted input has an id").to_string();
   let review = RunRecord {
     backend: Some(BACKEND_ID.to_string()),
@@ -7206,11 +8764,17 @@ async fn a_review_run_stopped_from_outside_continues_once() -> anyhow::Result<()
   assert_eq!(stack.wait_terminal(&worker.id, &review_id).await?, RunOutcomeKind::Failed);
 
   settle_until(|| Ok(continuation_of(&stack, &worker.id, &review_id)?.is_some())).await?;
-  let continued = continuation_of(&stack, &worker.id, &review_id)?.expect("the stopped review has a continuation");
+  let continued = continuation_of(&stack, &worker.id, &review_id)?
+    .expect("the stopped review has a continuation");
   assert_eq!(continued.kind, RunKind::Review);
   assert_eq!(continued.review_of_run_id.as_deref(), Some("run-work"));
   let outcome = stack.wait_terminal(&worker.id, &continued.id).await?;
-  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, &continued.id)?);
+  assert_eq!(
+    outcome,
+    RunOutcomeKind::Success,
+    "{}",
+    error_text(&stack, &worker.id, &continued.id)?
+  );
   assert_eq!(
     stack.store().list_run_records_sync(&worker.id)?.len(),
     3,
@@ -7223,7 +8787,8 @@ async fn a_review_run_stopped_from_outside_continues_once() -> anyhow::Result<()
 /// records a failure and cools until the reset the refusal states, and the verify run's delivery carries no verdict.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_exit_zero_verify_run_with_a_refusal_and_no_result_trailer_cools_its_member() -> anyhow::Result<()> {
+async fn an_exit_zero_verify_run_with_a_refusal_and_no_result_trailer_cools_its_member()
+-> anyhow::Result<()> {
   let refusal = "Reached free model rate limit. Resets in 2h";
   let scripts = Scripts::new(vec![result_script(refusal), result_script("report noted")]);
   let stack = scripted_stack(&scripts).await?;
@@ -7241,18 +8806,29 @@ async fn an_exit_zero_verify_run_with_a_refusal_and_no_result_trailer_cools_its_
     force_push_branch: None,
   };
   let verify = stack.node("v", Some(&manager.id), TaskProfile::Worker, Some(verify_task)).await?;
-  stack.dispatch.admit_input(&verify.id, event_types::USER, "verify the result", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&verify.id, event_types::USER, "verify the result", "user", json!({}))
+    .await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&verify.id).await?)?;
   process_guard.track_run(&verify.id, &run).await?;
-  assert_eq!(stack.wait_terminal(&verify.id, &run).await?, RunOutcomeKind::Success, "the run exits 0");
+  assert_eq!(
+    stack.wait_terminal(&verify.id, &run).await?,
+    RunOutcomeKind::Success,
+    "the run exits 0"
+  );
   settle_node(&stack, &verify.id).await?;
   process_guard.track_all()?;
 
   let record = stack.store().read_run_sync(&verify.id, &run)?.expect("the verify run is recorded");
   let backend = record.backend.clone().expect("the verify run names its backend");
-  let out_until = recorded_until(&stack.pool, &backend)?.expect("the refused member is recorded out");
+  let out_until =
+    recorded_until(&stack.pool, &backend)?.expect("the refused member is recorded out");
   let remaining = out_until - OffsetDateTime::now_utc();
-  assert!(remaining > TimeDuration::hours(1), "the member cools until the stated reset, got {remaining}");
+  assert!(
+    remaining > TimeDuration::hours(1),
+    "the member cools until the stated reset, got {remaining}"
+  );
   assert!(cooled_until(&stack.pool, &backend)?.is_some(), "the member is out of the pool now");
   Ok(())
 }
@@ -7282,7 +8858,9 @@ impl charliebot_services::backend::BackendLifecycle for FallbackLifecycle {
   }
 }
 
-fn register_fallback_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_fallback_backend(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(scripted_type(
     FALLBACK_BACKEND_TYPE,
     charliebot_services::backend::BackendTraits {
@@ -7301,7 +8879,8 @@ fn register_fallback_backend(registry: &mut RuntimeHooks) -> Result<(), charlieb
 
 /// A `/bin/sh` script that prints the first `count` lines of the captured stream, then runs `tail`.
 fn fallback_events_script(count: usize, tail: &str) -> String {
-  let events = FALLBACK_EVENTS.lines().take(count).map(|line| format!("{line}\n")).collect::<String>();
+  let events =
+    FALLBACK_EVENTS.lines().take(count).map(|line| format!("{line}\n")).collect::<String>();
   format!("cat <<'CB_FALLBACK_EVENTS'\n{events}CB_FALLBACK_EVENTS\n{tail}\n")
 }
 
@@ -7328,7 +8907,8 @@ fn fallback_notices(log: &[Value]) -> Vec<&Value> {
 /// stored before the substitute's first message and before the run exits.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_worker_run_writes_the_fallback_notice_before_the_substitute_answers() -> anyhow::Result<()> {
+async fn a_worker_run_writes_the_fallback_notice_before_the_substitute_answers()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![fallback_events_script(18, "exit 0")]);
   let stack = fallback_stack(&scripts).await?;
   let process_guard = StackProcessGuard::new(&stack);
@@ -7347,12 +8927,18 @@ async fn a_worker_run_writes_the_fallback_notice_before_the_substitute_answers()
   assert_eq!(notice["served_models"], json!(["claude-opus-4-8"]));
   assert_eq!(notice["reason"], "safeguard refusal (cyber)");
   assert!(notice.get("subagent").is_none());
-  let notice_at = log.iter().position(|event| event["type"] == event_types::MODEL_FALLBACK_NOTICE).unwrap();
+  let notice_at =
+    log.iter().position(|event| event["type"] == event_types::MODEL_FALLBACK_NOTICE).unwrap();
   let first_substitute = log
     .iter()
-    .position(|event| event["type"] == "assistant" && event["message"]["model"] == "claude-opus-4-8")
+    .position(|event| {
+      event["type"] == "assistant" && event["message"]["model"] == "claude-opus-4-8"
+    })
     .context("the substitute answers in the run's stream")?;
-  assert!(notice_at < first_substitute, "the notice is stored before the substitute's first message");
+  assert!(
+    notice_at < first_substitute,
+    "the notice is stored before the substitute's first message"
+  );
   process_guard.track_all()?;
   Ok(())
 }
@@ -7378,7 +8964,8 @@ async fn a_cancelled_worker_run_keeps_the_fallback_notice() -> anyhow::Result<()
   })
   .await?;
 
-  let requested = charliebot_tasks::chat_cancel::stop_live_runs(&stack.features, &worker.id).await?;
+  let requested =
+    charliebot_tasks::chat_cancel::stop_live_runs(&stack.features, &worker.id).await?;
   assert_eq!(requested, 1, "the live run takes the stop");
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Interrupted);
   let log = run_log(&stack, &worker.id, "run-work")?;

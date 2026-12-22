@@ -19,7 +19,10 @@ use crate::session_anchors;
 
 /// The backend that produced the held conversation when a turn on `option` replaces it. `None` when no backend was
 /// recorded or the conversation is held on `option`'s backend.
-fn replaced_native_backend<'a>(meta: &'a SessionMetadata, option: &BackendOption) -> Option<&'a str> {
+fn replaced_native_backend<'a>(
+  meta: &'a SessionMetadata,
+  option: &BackendOption,
+) -> Option<&'a str> {
   meta.native_backend.as_deref().filter(|backend| !backend.is_empty() && *backend != option.id)
 }
 
@@ -57,8 +60,8 @@ pub(super) fn carries_handoff_summary(
       .get("timestamp")
       .and_then(CompactValue::as_str)
       .context("a backend_switched event has no string timestamp")?;
-    let switched_at =
-      UtcDateTime::parse(text).map_err(|error| anyhow!("a backend_switched timestamp is invalid: {error}"))?;
+    let switched_at = UtcDateTime::parse(text)
+      .map_err(|error| anyhow!("a backend_switched timestamp is invalid: {error}"))?;
     if switched_at > started_at {
       return Ok(false);
     }
@@ -90,12 +93,16 @@ fn instructions_change(
   let previous = || -> anyhow::Result<Option<PromptSnapshot>> {
     let Some(run) = previous_run? else { return Ok(None) };
     let Some(path) = run.prompt_snapshot_ref else { return Ok(None) };
-    let text = fs::read_to_string(&path).with_context(|| format!("reading prompt snapshot {path}"))?;
-    let data: Value = serde_json::from_str(&text).with_context(|| format!("parsing prompt snapshot {path}"))?;
+    let text =
+      fs::read_to_string(&path).with_context(|| format!("reading prompt snapshot {path}"))?;
+    let data: Value =
+      serde_json::from_str(&text).with_context(|| format!("parsing prompt snapshot {path}"))?;
     Ok(Some(PromptSnapshot::from_json_dict(&data)?))
   };
   match previous() {
-    Ok(Some(previous)) if meta.native_prompt_hash.as_deref() == Some(previous.prompt_hash().as_str()) => {
+    Ok(Some(previous))
+      if meta.native_prompt_hash.as_deref() == Some(previous.prompt_hash().as_str()) =>
+    {
       prompts::snapshot_change(&previous, snapshot)
     }
     Ok(_) => SnapshotChange::default(),

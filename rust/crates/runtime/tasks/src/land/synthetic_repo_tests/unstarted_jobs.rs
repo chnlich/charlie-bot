@@ -14,10 +14,12 @@ use super::*;
 /// The head's runs as `join_runs` reads GitHub's `(check runs, workflow runs)` answers for it, with
 /// the workflow files of the head's own commit.
 async fn replayed_runs(ctx: &TaskLanding, sha: &str, answers: (Value, Value)) -> Vec<ObservedRun> {
-  let workflows = workflow_files_at(&ctx.worktree, sha).await.expect("the head's workflow files read");
+  let workflows =
+    workflow_files_at(&ctx.worktree, sha).await.expect("the head's workflow files read");
   let gh = scripted_gh(vec![("check-runs", answers.0), ("actions/runs", answers.1)]);
-  let joined =
-    join_runs(&gh, &EtagCache::default(), "synthetic/charlie-bot", sha, &workflows).await.expect("the runs read");
+  let joined = join_runs(&gh, &EtagCache::default(), "synthetic/charlie-bot", sha, &workflows)
+    .await
+    .expect("the runs read");
   let RunsRead::Runs(runs) = joined else {
     panic!("the limit is not spent");
   };
@@ -56,13 +58,20 @@ async fn a_required_check_waits_past_the_not_started_bound_while_its_run_has_sta
     json!("success"),
   );
   let remote = QueueRemote::new(&outside);
-  remote.script(&sha, vec![replayed_runs(&ctx, &sha, waiting).await, replayed_runs(&ctx, &sha, green).await]);
+  remote.script(
+    &sha,
+    vec![replayed_runs(&ctx, &sha, waiting).await, replayed_runs(&ctx, &sha, green).await],
+  );
   let since = seconds_ago(700);
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "the head waits for its running check and then clears");
+  assert!(
+    matches!(gate, head_gate::HeadGate::Clear { .. }),
+    "the head waits for its running check and then clears"
+  );
   assert_eq!(remote.reads_of(&sha), 2, "the head is read until its running check settles");
 }
 
@@ -80,7 +89,8 @@ async fn a_required_check_no_job_of_its_run_registered_is_not_started_past_the_b
   let since = seconds_ago(700);
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
   let head_gate::HeadGate::Unsettled { not_started, named, .. } = gate else {
     panic!("a check no job of its run registered is unsettled once the bound passes");
@@ -94,17 +104,20 @@ async fn a_required_check_no_job_of_its_run_registered_is_not_started_past_the_b
 /// head is unsettled as not started at `NOT_STARTED_SECS`, long before `TIMEOUT_SECS`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_required_check_that_a_concluded_run_never_registered_is_not_started_before_the_timeout() {
+async fn a_required_check_that_a_concluded_run_never_registered_is_not_started_before_the_timeout()
+{
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (_home, ctx, sha, _base, _) = head_task_verdict(root.path()).await;
   let outside = task_clone(root.path(), "outside");
-  let upstream_failed = pr_run_answers(json!([pr_check(33, "Lint", Some("failure"))]), json!("failure"));
+  let upstream_failed =
+    pr_run_answers(json!([pr_check(33, "Lint", Some("failure"))]), json!("failure"));
   let remote = QueueRemote::new(&outside);
   remote.script(&sha, vec![replayed_runs(&ctx, &sha, upstream_failed).await]);
   let since = seconds_ago(NOT_STARTED_SECS + 100);
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
   let head_gate::HeadGate::Unsettled { not_started, named, .. } = gate else {
     panic!("a required check that its concluded run never registered is unsettled");
@@ -128,12 +141,19 @@ async fn a_required_check_registered_and_passing_after_twenty_five_minutes_passe
     json!("success"),
   );
   let remote = QueueRemote::new(&outside);
-  remote.script(&sha, vec![replayed_runs(&ctx, &sha, registered).await, replayed_runs(&ctx, &sha, green).await]);
+  remote.script(
+    &sha,
+    vec![replayed_runs(&ctx, &sha, registered).await, replayed_runs(&ctx, &sha, green).await],
+  );
   let since = seconds_ago(1500);
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "a registered, passing check clears the head");
+  assert!(
+    matches!(gate, head_gate::HeadGate::Clear { .. }),
+    "a registered, passing check clears the head"
+  );
   assert_eq!(remote.reads_of(&sha), 2, "the head waits for the check it has not registered yet");
 }

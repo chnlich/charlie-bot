@@ -21,7 +21,9 @@ use serde_json::{Map, Value, json};
 /// Mark the fields of an input about to be admitted as deferred: the admitted event then carries the no-wake key and
 /// starts no turn. The caller admits it with `Dispatcher::admit_input` and calls no dispatch.
 pub fn mark_deferred(fields: &mut Value) -> StoreResult<()> {
-  let object = fields.as_object_mut().ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;
+  let object = fields
+    .as_object_mut()
+    .ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;
   object.insert("fields".to_string(), json!({ (event_types::NO_WAKE): true }));
   Ok(())
 }
@@ -68,8 +70,7 @@ mod tests {
   use super::*;
 
   fn message(no_wake: Option<Value>) -> ChatEvent {
-    let mut event =
-      json!({"id": "m1", "type": "agent_message", "content": "note", "timestamp": "2026-01-01T00:00:00Z"});
+    let mut event = json!({"id": "m1", "type": "agent_message", "content": "note", "timestamp": "2026-01-01T00:00:00Z"});
     if let Some(no_wake) = no_wake {
       event[event_types::NO_WAKE] = no_wake;
     }
@@ -78,7 +79,8 @@ mod tests {
 
   #[test]
   fn waking_keeps_the_order_and_drops_only_deferred_inputs() {
-    let (deferred, plain, unset) = (message(Some(json!(true))), message(None), message(Some(json!(false))));
+    let (deferred, plain, unset) =
+      (message(Some(json!(true))), message(None), message(Some(json!(false))));
     assert_eq!(waking(vec![plain.clone(), deferred, unset.clone()]), vec![plain, unset]);
   }
 

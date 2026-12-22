@@ -26,7 +26,9 @@ impl Worker {
         &self.data_dir,
         is_alive,
         move || {
-          recover_silence.as_ref().is_some_and(|watch| !watch.keeps_running(true) && watch.confirm_end().is_some())
+          recover_silence
+            .as_ref()
+            .is_some_and(|watch| !watch.keeps_running(true) && watch.confirm_end().is_some())
         },
         charliebot_agents::transport::follow::TAIL_POLL_INTERVAL,
       )
@@ -73,16 +75,17 @@ impl Worker {
     is_alive: &(dyn Fn() -> bool + Send + Sync),
     progress_confirmed: bool,
   ) -> anyhow::Result<()> {
-    let Some(message) =
-      silence.as_ref().and_then(|watch| if progress_confirmed { watch.end().message() } else { watch.confirm_end() })
-    else {
+    let Some(message) = silence.as_ref().and_then(|watch| {
+      if progress_confirmed { watch.end().message() } else { watch.confirm_end() }
+    }) else {
       return Ok(());
     };
     if self.features.store.run_has_terminal_outcome(&self.session_id, &self.thread_id)? {
       anyhow::bail!("the resumed run already has a terminal outcome");
     }
     let facts = self.features.store.load_all_facts(&self.session_id)?;
-    let cancelled = charliebot_store::run_records::stop_requested_in_events(&facts, &self.thread_id, None);
+    let cancelled =
+      charliebot_store::run_records::stop_requested_in_events(&facts, &self.thread_id, None);
     if cancelled {
       return Ok(());
     }
@@ -93,8 +96,10 @@ impl Worker {
         pid_start: thread.pid_start.clone(),
       }
     };
-    let serve =
-      self.backend_option.as_ref().and_then(|option| self.features.hooks.serve_transport(&option.backend_type));
+    let serve = self
+      .backend_option
+      .as_ref()
+      .and_then(|option| self.features.hooks.serve_transport(&option.backend_type));
     if silence::terminate_confirmed_silent_turn(
       &message,
       &identity,

@@ -24,7 +24,8 @@ use crate::test_support::task_runtime_over;
 /// a fixture that runs a turn over `checkout` needs it.
 pub fn write_checkout(checkout: &Path) {
   std::fs::create_dir_all(checkout.join("hooks")).expect("the hooks directory is created");
-  std::fs::write(checkout.join("hooks/turn_end.json"), "[]").expect("the empty hook list is written");
+  std::fs::write(checkout.join("hooks/turn_end.json"), "[]")
+    .expect("the empty hook list is written");
 }
 
 /// The config.yaml of one cc-claude option `fable` on model `claude-fable-5-1`. With `account_dir`, the option draws
@@ -49,9 +50,11 @@ pub fn features_with(
   register: impl FnOnce(&mut RuntimeHooks) -> Result<(), HookError>,
 ) -> Arc<FeatureContext> {
   std::fs::create_dir_all(home).unwrap();
-  std::fs::write(home.join("config.yaml"), test_home::config_with_workspace(home, config_body)).unwrap();
+  std::fs::write(home.join("config.yaml"), test_home::config_with_workspace(home, config_body))
+    .unwrap();
   let mut hooks = RuntimeHooks::new();
-  crate::test_support::empty_memory::register(&mut hooks).expect("the memory entries reader registers");
+  crate::test_support::empty_memory::register(&mut hooks)
+    .expect("the memory entries reader registers");
   register(&mut hooks).expect("the fixture packages register");
   features_at(home, checkout, stub_environment(home, "/usr/bin"), Arc::new(hooks))
 }
@@ -71,7 +74,9 @@ pub fn claude_tasks(home: &Path, config_body: &str) -> Arc<TaskRuntime> {
 
 /// The feature context over `home` (whose checkout is `home`), with the cc-claude backend registered.
 pub fn claude_features(home: &Path, config_body: &str) -> Arc<FeatureContext> {
-  features_with(home, home, config_body, |hooks| charliebot_backends::drivers::claude_code::register(hooks).map(|_| ()))
+  features_with(home, home, config_body, |hooks| {
+    charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
+  })
 }
 
 /// A manager session on `backend` in the store, holding `account` and the Claude session `cc_session_id`.
@@ -83,7 +88,8 @@ pub async fn manager_session(
   account: Option<&str>,
   cc_session_id: &str,
 ) -> SessionMetadata {
-  create_manager(features, request_id, IDLE_SESSION_NAME, None, backend, account, cc_session_id).await
+  create_manager(features, request_id, IDLE_SESSION_NAME, None, backend, account, cc_session_id)
+    .await
 }
 
 /// A manager session under the task `parent_id` on the `fable` option, holding the Claude session `cc_session_id`. Its
@@ -94,7 +100,16 @@ pub async fn child_manager_session(
   request_id: &str,
   cc_session_id: &str,
 ) -> SessionMetadata {
-  create_manager(features, request_id, IDLE_SESSION_NAME, Some(parent_id), "fable", None, cc_session_id).await
+  create_manager(
+    features,
+    request_id,
+    IDLE_SESSION_NAME,
+    Some(parent_id),
+    "fable",
+    None,
+    cc_session_id,
+  )
+  .await
 }
 
 /// A manager session named `name` under the task `parent_id` on the `fable` option, holding the Claude session
@@ -200,8 +215,11 @@ pub async fn append_reading_and_request(
 /// A login directory with credentials, so the pool can select it.
 pub fn write_login(config_dir: &Path) {
   std::fs::create_dir_all(config_dir).unwrap();
-  std::fs::write(config_dir.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-    .unwrap();
+  std::fs::write(
+    config_dir.join(login_dirs::CREDENTIALS_FILE),
+    r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+  )
+  .unwrap();
 }
 
 /// The transcript of `cc_session_id` in the login directory `config_dir`, where the session's resume looks for it.
@@ -250,7 +268,11 @@ pub fn run_record(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
 }
 
 /// A queued work item of `session_meta`: the turn a session holds while it waits for its consumer.
-pub fn work_item(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, session_meta: SessionMetadata) -> WorkItem {
+pub fn work_item(
+  queue: &Arc<MasterQueue>,
+  features: &Arc<FeatureContext>,
+  session_meta: SessionMetadata,
+) -> WorkItem {
   let session_id = session_meta.id.clone();
   let callbacks = queue.session_callbacks(
     Arc::clone(features),
@@ -276,9 +298,11 @@ pub fn work_item(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, sessi
     resume_record: None,
     resume_is_alive: None,
     task_instructions: Some("instructions".to_string()),
-    on_task_spawn: Arc::new(|_: u32, _: Option<String>| -> BoxFuture<'static, anyhow::Result<()>> {
-      Box::pin(async { Ok(()) })
-    }),
+    on_task_spawn: Arc::new(
+      |_: u32, _: Option<String>| -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+      },
+    ),
     on_task_finish: Arc::new(
       |_: Option<String>,
        _: i32,

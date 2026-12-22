@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, heads_ref, remote_ref, strip_remote_ref};
 use charliebot_core::git::{
-  ancestry_args, object_exists_args, worktree_add_existing_branch_args, worktree_add_new_branch_args,
-  worktree_prune_args, worktree_remove_forced_args,
+  ancestry_args, object_exists_args, worktree_add_existing_branch_args,
+  worktree_add_new_branch_args, worktree_prune_args, worktree_remove_forced_args,
 };
 use charliebot_core::paths;
 use charliebot_core::text_repr;
@@ -26,7 +26,9 @@ use serde_json::{Map, Value};
 mod landed;
 pub(crate) use landed::{git_verify_branch_landed, origin_repo_info};
 mod process;
-pub(crate) use process::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, git_proc_bytes_with_env};
+pub(crate) use process::{
+  GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, git_proc_bytes_with_env,
+};
 mod worktree_add;
 pub use worktree_add::{git_add_worktree, git_attach_worktree, git_create_worktree};
 mod worktree_archive;
@@ -44,7 +46,8 @@ const GIT_REMOTE_MAX_ATTEMPTS: usize = 3;
 const WORKTREE_LOCAL_ARTIFACT_NAMES: [&str; 6] =
   [paths::PIXI_ENV_DIR_NAME, ".pixi-cache", ".uv-cache", paths::VENV_DIR_NAME, ".local", "build"];
 /// Stderr markers of git's lock-class errors, the only worktree-add failures that retry.
-const WORKTREE_LOCK_RETRY_MARKERS: [&str; 3] = ["could not lock", "unable to create", "file exists"];
+const WORKTREE_LOCK_RETRY_MARKERS: [&str; 3] =
+  ["could not lock", "unable to create", "file exists"];
 /// The first invocation plus 3 retries.
 const WORKTREE_ADD_ATTEMPTS: usize = 4;
 /// Retry backoff base, doubled per retry: 100ms, 200ms, 400ms.
@@ -76,7 +79,8 @@ impl Drop for GitWriteTimeoutOverride {
 /// Replaces the write-class limit until the returned guard drops.
 #[cfg(feature = "test-hooks")]
 pub fn override_git_write_timeout(limit: Duration) -> GitWriteTimeoutOverride {
-  *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned") = Some(limit);
+  *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned") =
+    Some(limit);
   GitWriteTimeoutOverride
 }
 
@@ -94,7 +98,8 @@ fn test_hook_git_remote_timeout() -> Duration {
 /// The write-class limit: the test-build value unless a test replaced it with [`override_git_write_timeout`].
 #[cfg(feature = "test-hooks")]
 pub fn subprocess_git_write_timeout() -> Duration {
-  let limit = *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned");
+  let limit =
+    *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned");
   limit.unwrap_or(TEST_HOOK_GIT_WRITE_TIMEOUT)
 }
 
@@ -179,7 +184,9 @@ pub(crate) async fn git_stdout_with_env(
   match git_proc_bytes_with_env(repo_path, args, env, limit).await {
     Ok(proc) if proc.returncode == 0 => (true, trimmed(&proc.stdout), String::new()),
     Ok(proc) => (false, trimmed(&proc.stdout), trimmed(&proc.stderr)),
-    Err(_) => (false, String::new(), format!("{timeout_label} timed out after {}s", secs_text(limit))),
+    Err(_) => {
+      (false, String::new(), format!("{timeout_label} timed out after {}s", secs_text(limit)))
+    }
   }
 }
 
@@ -196,8 +203,12 @@ pub(crate) async fn git_output(
       String::from_utf8_lossy(&proc.stdout).into_owned(),
       String::from_utf8_lossy(&proc.stderr).into_owned(),
     ),
-    Err(GitProcError::TimedOut) => (false, String::new(), format!("{label} timed out after {}s", secs_text(limit))),
-    Err(GitProcError::Spawn(error)) => (false, String::new(), format!("{label} failed to start: {error}")),
+    Err(GitProcError::TimedOut) => {
+      (false, String::new(), format!("{label} timed out after {}s", secs_text(limit)))
+    }
+    Err(GitProcError::Spawn(error)) => {
+      (false, String::new(), format!("{label} failed to start: {error}"))
+    }
   }
 }
 
@@ -251,7 +262,8 @@ pub(crate) async fn changed_paths(worktree: &Path, range: &str) -> anyhow::Resul
 async fn git_remote(repo_path: &Path, args: &[&str], label: &str) -> (bool, String, String) {
   let mut attempt = 1;
   loop {
-    let (ok, out, err) = git_stdout(repo_path, args, subprocess_git_remote_attempt_timeout(), label).await;
+    let (ok, out, err) =
+      git_stdout(repo_path, args, subprocess_git_remote_attempt_timeout(), label).await;
     if ok {
       return (ok, out, err);
     }
@@ -315,18 +327,23 @@ pub fn git_worktree_dir_name(branch_name: &str) -> String {
 
 /// Get the current branch of the repo.
 pub async fn git_current_branch(repo_path: &Path) -> anyhow::Result<String> {
-  let proc =
-    match git_proc_bytes(repo_path, &["rev-parse", "--abbrev-ref", "HEAD"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
-      Ok(proc) => proc,
-      Err(GitProcError::TimedOut) => {
-        anyhow::bail!(
-          "git rev-parse timed out after {}s in {}",
-          secs_text(SUBPROCESS_GIT_READ_TIMEOUT_ASYNC),
-          repo_path.display()
-        )
-      }
-      Err(GitProcError::Spawn(error)) => anyhow::bail!("git rev-parse failed: {error}"),
-    };
+  let proc = match git_proc_bytes(
+    repo_path,
+    &["rev-parse", "--abbrev-ref", "HEAD"],
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  )
+  .await
+  {
+    Ok(proc) => proc,
+    Err(GitProcError::TimedOut) => {
+      anyhow::bail!(
+        "git rev-parse timed out after {}s in {}",
+        secs_text(SUBPROCESS_GIT_READ_TIMEOUT_ASYNC),
+        repo_path.display()
+      )
+    }
+    Err(GitProcError::Spawn(error)) => anyhow::bail!("git rev-parse failed: {error}"),
+  };
   if proc.returncode != 0 {
     let error_message = trimmed(&proc.stderr);
     if error_message.contains("unknown revision") {
@@ -346,7 +363,13 @@ pub async fn git_current_branch(repo_path: &Path) -> anyhow::Result<String> {
 /// The full commit sha *rev* resolves to, or `None` when it does not exist.
 pub async fn git_rev_parse(repo_path: &Path, rev: &str) -> Option<String> {
   let commit_object = format!("{rev}^{{commit}}");
-  match git_proc_bytes(repo_path, &["rev-parse", "--verify", &commit_object], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
+  match git_proc_bytes(
+    repo_path,
+    &["rev-parse", "--verify", &commit_object],
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  )
+  .await
+  {
     Ok(proc) if proc.returncode == 0 => {
       let out = trimmed(&proc.stdout);
       (!out.is_empty()).then_some(out)
@@ -372,11 +395,17 @@ pub async fn git_rev_list_count(repo_path: &Path, range: &str) -> Option<i64> {
 
 /// Count commits in a range. A git failure, or a count git does not print, is an error and never a zero.
 pub async fn git_rev_list_count_checked(repo_path: &Path, range: &str) -> anyhow::Result<i64> {
-  let (ok, output, err) =
-    git_stdout(repo_path, &["rev-list", "--count", range], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git rev-list --count")
-      .await;
+  let (ok, output, err) = git_stdout(
+    repo_path,
+    &["rev-list", "--count", range],
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+    "git rev-list --count",
+  )
+  .await;
   anyhow::ensure!(ok, "git rev-list --count {range} failed in {}: {err}", repo_path.display());
-  output.parse().map_err(|error| anyhow::anyhow!("git rev-list --count {range} printed {output:?}: {error}"))
+  output
+    .parse()
+    .map_err(|error| anyhow::anyhow!("git rev-list --count {range} printed {output:?}: {error}"))
 }
 
 /// The commit *branch* was created at: the oldest entry of its reflog. `git worktree add -b` and `git branch`
@@ -392,11 +421,9 @@ pub async fn git_branch_creation_point(repo_path: &Path, branch: &str) -> anyhow
   .await;
   anyhow::ensure!(ok, "git reflog show {reference} failed in {}: {err}", repo_path.display());
   // The reflog lists its newest entry first, so the last line is the creation.
-  output
-    .lines()
-    .last()
-    .map(str::to_string)
-    .ok_or_else(|| anyhow::anyhow!("branch {branch} has no reflog entry in {}", repo_path.display()))
+  output.lines().last().map(str::to_string).ok_or_else(|| {
+    anyhow::anyhow!("branch {branch} has no reflog entry in {}", repo_path.display())
+  })
 }
 
 /// The remote's default branch and its tip SHA from ONE `git ls-remote --symref origin`
@@ -405,8 +432,12 @@ pub async fn git_branch_creation_point(repo_path: &Path, branch: &str) -> anyhow
 pub async fn git_remote_default_branch_and_tip(
   repo_path: &Path,
 ) -> Result<(String, Option<String>), BaseBranchResolutionError> {
-  let (ok, out, err) =
-    git_remote(repo_path, &["-c", "protocol.version=0", "ls-remote", "--symref", REMOTE_NAME], "git ls-remote").await;
+  let (ok, out, err) = git_remote(
+    repo_path,
+    &["-c", "protocol.version=0", "ls-remote", "--symref", REMOTE_NAME],
+    "git ls-remote",
+  )
+  .await;
   if !ok {
     return Err(BaseBranchResolutionError::new(format!(
       "cannot read origin's default branch in {} via git ls-remote: {err}",
@@ -449,7 +480,9 @@ pub async fn resolve_base_branch(
     )
     .await;
     if !ok {
-      return Err(BaseBranchResolutionError::new(format!("base commit {raw} not found in repo: {err}")));
+      return Err(BaseBranchResolutionError::new(format!(
+        "base commit {raw} not found in repo: {err}"
+      )));
     }
     return Ok(BaseResolution {
       canonical: raw.to_string(),
@@ -472,9 +505,14 @@ pub async fn resolve_base_branch(
   // is a caller's own successful ls-remote, which already proves origin configured and
   // reachable, so the get-url probe stays on the self-probing path only.
   let origin_configured = if remote_tip.is_none() {
-    git_stdout(repo_path, &["remote", "get-url", REMOTE_NAME], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git remote get-url")
-      .await
-      .0
+    git_stdout(
+      repo_path,
+      &["remote", "get-url", REMOTE_NAME],
+      SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+      "git remote get-url",
+    )
+    .await
+    .0
   } else {
     true
   };
@@ -497,7 +535,8 @@ pub async fn resolve_base_branch(
   }
 
   let Some(remote_tip) = remote_tip else {
-    return unpublished_branch_resolution(repo_path, branch, explicit_remote, origin_configured).await;
+    return unpublished_branch_resolution(repo_path, branch, explicit_remote, origin_configured)
+      .await;
   };
 
   // The remote branch exists: start at the freshly resolved tracking ref, fetching first
@@ -506,7 +545,9 @@ pub async fn resolve_base_branch(
   let remote_sha = if Some(&remote_tip) != local_remote_sha.as_ref() {
     let (fetched, fetch_err) = git_fetch(repo_path, REMOTE_NAME, branch).await;
     if !fetched {
-      return Err(BaseBranchResolutionError::new(format!("git fetch origin {branch} failed: {fetch_err}")));
+      return Err(BaseBranchResolutionError::new(format!(
+        "git fetch origin {branch} failed: {fetch_err}"
+      )));
     }
     match git_rev_parse_optional(repo_path, &origin_tracking_ref(branch)).await {
       Some(sha) => sha,
@@ -535,8 +576,12 @@ pub async fn resolve_base_branch(
       // still refuses: is-ancestor answers in exit codes (0 behind, 1 not an ancestor),
       // so the raw process is read directly — a _git_stdout failure folds every non-zero
       // code into one boolean.
-      let merge_base =
-        git_proc_bytes(repo_path, &ancestry_args(&local_sha, &remote_sha), SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await;
+      let merge_base = git_proc_bytes(
+        repo_path,
+        &ancestry_args(&local_sha, &remote_sha),
+        SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+      )
+      .await;
       let merge_base = match merge_base {
         Ok(proc) => proc,
         Err(_) => {
@@ -632,14 +677,16 @@ pub(crate) fn is_full_sha(raw: &str) -> bool {
 
 /// Whether *commit* is 7 to 40 lowercase hex digits.
 pub(crate) fn is_commit_rev(commit: &str) -> bool {
-  (7..=40).contains(&commit.len()) && commit.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+  (7..=40).contains(&commit.len())
+    && commit.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 /// The per-repository `git worktree add` locks: concurrent adds in one
 /// repository race on shared git state, and a call that loses the config lock exits non-zero
 /// after it created its branch, so no retry recovers that loss — this process runs the adds of
 /// one repository one at a time.
-static WORKTREE_ADD_LOCKS: Mutex<Option<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
+static WORKTREE_ADD_LOCKS: Mutex<Option<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+  Mutex::new(None);
 
 fn worktree_add_lock(repo_path: &Path) -> Arc<tokio::sync::Mutex<()>> {
   let resolved = repo_path.canonicalize().unwrap_or_else(|_| repo_path.to_path_buf());
@@ -693,7 +740,9 @@ fn assert_safe_worktree_cleanup_target(
   let resolved_wt = resolve_path(wt_path);
   let resolved_allowed_parent = resolve_path(allowed_parent);
   let resolved_repo = resolve_path(Path::new(repo_path));
-  let home = resolve_path(Path::new(&paths::process_home_text().unwrap_or_else(|_| String::from("/home/<user>"))));
+  let home = resolve_path(Path::new(
+    &paths::process_home_text().unwrap_or_else(|_| String::from("/home/<user>")),
+  ));
   if resolved_wt == Path::new("/") || resolved_wt == home {
     anyhow::bail!("refusing to clean unsafe worktree path: {}", wt_path.display());
   }
@@ -744,10 +793,14 @@ fn collect_local_worktree_artifacts(wt_path: &Path, artifacts: &mut Vec<PathBuf>
       return true;
     }
     if is_local_artifact_name(entry.file_name()) {
-      captured_artifacts.lock().expect("artifact-walk capture is not poisoned").push(entry.path().to_path_buf());
+      captured_artifacts
+        .lock()
+        .expect("artifact-walk capture is not poisoned")
+        .push(entry.path().to_path_buf());
       return false;
     }
-    !(entry.path().parent() != Some(root.as_path()) && entry.path().join(GIT_DIR_NAME).symlink_metadata().is_ok())
+    !(entry.path().parent() != Some(root.as_path())
+      && entry.path().join(GIT_DIR_NAME).symlink_metadata().is_ok())
   });
   let walk = walker.build().flatten();
   for _entry in walk {}
@@ -855,7 +908,9 @@ pub async fn git_worktree_remove(
       tracing::warn!(target: "charliebot_tasks", thread_id, path = %wt_path.display(), "worktree_remove_timeout");
       return Ok(false);
     }
-    Err(GitProcError::Spawn(error)) => anyhow::bail!("git worktree remove failed to spawn: {error}"),
+    Err(GitProcError::Spawn(error)) => {
+      anyhow::bail!("git worktree remove failed to spawn: {error}")
+    }
   };
   if proc.returncode != 0 {
     tracing::warn!(
@@ -867,7 +922,8 @@ pub async fn git_worktree_remove(
     return Ok(false);
   }
   if lexists(wt_path) {
-    remove_worktree_residue(wt_path, thread_id, repo_path, allowed_parent, expected_residue_name).await?;
+    remove_worktree_residue(wt_path, thread_id, repo_path, allowed_parent, expected_residue_name)
+      .await?;
   }
   tracing::info!(target: "charliebot_tasks", thread_id, path = %wt_path.display(), "worktree_removed");
   Ok(true)
@@ -906,8 +962,15 @@ pub async fn git_worktree_remove_reporting(
     Some(branch_name) => branch_name,
     None => panic!("owner {owner_id} has worktree_path but no branch_name"),
   };
-  let removed =
-    git_worktree_remove(repo_path, wt, owner_id, worktree_parent, &git_worktree_dir_name(branch_name), run_dir).await;
+  let removed = git_worktree_remove(
+    repo_path,
+    wt,
+    owner_id,
+    worktree_parent,
+    &git_worktree_dir_name(branch_name),
+    run_dir,
+  )
+  .await;
   match removed {
     Err(error) => {
       tracing::error!(
@@ -926,7 +989,10 @@ pub async fn git_worktree_remove_reporting(
         log_fields = ?log_fields,
         "{remove_failed_event}"
       );
-      Some(format!("{label} cleanup failed for {}: git worktree remove reported failure", wt.display()))
+      Some(format!(
+        "{label} cleanup failed for {}: git worktree remove reported failure",
+        wt.display()
+      ))
     }
     Ok(true) => {
       git_worktree_prune(repo_path, owner_id).await;
@@ -953,7 +1019,13 @@ pub fn remove_worktree_hook(request: WorktreeRemoval<'_>) -> BoxFuture<'_, Optio
 
 /// Prune stale worktree refs.
 pub async fn git_worktree_prune(repo_path: &str, thread_id: &str) {
-  match git_proc_bytes(Path::new(repo_path), &worktree_prune_args(), SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
+  match git_proc_bytes(
+    Path::new(repo_path),
+    &worktree_prune_args(),
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  )
+  .await
+  {
     Ok(_) => {}
     Err(GitProcError::TimedOut) => {
       tracing::warn!(target: "charliebot_tasks", thread_id, "worktree_prune_timeout");
@@ -977,7 +1049,11 @@ pub async fn git_push_branch(repo_path: &Path, branch: &str) -> (bool, String) {
 /// Run `git push origin <local>:refs/heads/<remote>`; returns `(success, stderr)`
 /// Git rejects non-fast-forward pushes by default, so this is
 /// implicitly an FF-only push.
-pub async fn git_push_refspec(repo_path: &Path, local_branch: &str, remote_branch: &str) -> (bool, String) {
+pub async fn git_push_refspec(
+  repo_path: &Path,
+  local_branch: &str,
+  remote_branch: &str,
+) -> (bool, String) {
   let (ok, _, err) = git_remote(
     repo_path,
     &["push", REMOTE_NAME, &format!("{local_branch}:{}", heads_ref(remote_branch))],
@@ -993,7 +1069,11 @@ pub async fn git_push_refspec(repo_path: &Path, local_branch: &str, remote_branc
 /// does not exist, a real commit the target branch does not contain, or an unresolvable target
 /// all fail with an explicit reason — never a silent pass. An `origin/<branch>` target is
 /// fetched first, so the judgment reads the published tip; a local branch is judged as-is.
-pub async fn git_verify_commit_landed(repo_path: &Path, branch: &str, commit: &str) -> (bool, String) {
+pub async fn git_verify_commit_landed(
+  repo_path: &Path,
+  branch: &str,
+  commit: &str,
+) -> (bool, String) {
   if !is_commit_rev(commit) {
     return (false, format!("commit {} is not a git commit hash", text_repr::str_repr(commit)));
   }
@@ -1001,12 +1081,17 @@ pub async fn git_verify_commit_landed(repo_path: &Path, branch: &str, commit: &s
     // Judge the published tip, not a possibly stale remote-tracking ref.
     let (fetched, fetch_detail) = git_fetch(repo_path, REMOTE_NAME, remote_branch).await;
     if !fetched {
-      return (false, format!("could not fetch {branch} in {}: {fetch_detail}", repo_path.display()));
+      return (
+        false,
+        format!("could not fetch {branch} in {}: {fetch_detail}", repo_path.display()),
+      );
     }
   }
   let commit_object = format!("{commit}^{{commit}}");
-  let checks: [(&str, Vec<&str>); 2] =
-    [("existence", object_exists_args(&commit_object).to_vec()), ("ancestry", ancestry_args(commit, branch).to_vec())];
+  let checks: [(&str, Vec<&str>); 2] = [
+    ("existence", object_exists_args(&commit_object).to_vec()),
+    ("ancestry", ancestry_args(commit, branch).to_vec()),
+  ];
   for (label, args) in checks {
     match git_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
       Ok(proc) if proc.returncode == 0 => {}
@@ -1014,9 +1099,14 @@ pub async fn git_verify_commit_landed(repo_path: &Path, branch: &str, commit: &s
         let detail = trimmed(&proc.stderr);
         // The detail is stderr when it is non-empty, else the exit code.
         let detail = if detail.is_empty() { proc.returncode.to_string() } else { detail };
-        return (false, format!("{label} check failed in {} ({branch}): {detail}", repo_path.display()));
+        return (
+          false,
+          format!("{label} check failed in {} ({branch}): {detail}", repo_path.display()),
+        );
       }
-      Err(error) => return (false, format!("git {label} check for {commit} failed: {}", error.text())),
+      Err(error) => {
+        return (false, format!("git {label} check for {commit} failed: {}", error.text()));
+      }
     }
   }
   (true, String::new())
@@ -1039,7 +1129,12 @@ pub fn repo_from_remote_url(url: &str) -> Option<String> {
 /// Runs a `git` binary against *repo* and returns its output, for the fixtures of this module's tests.
 #[cfg(test)]
 pub(crate) fn run_git(repo: &Path, args: &[&str]) -> std::process::Output {
-  std::process::Command::new("git").arg("-C").arg(repo).args(args).output().expect("git is installed")
+  std::process::Command::new("git")
+    .arg("-C")
+    .arg(repo)
+    .args(args)
+    .output()
+    .expect("git is installed")
 }
 
 #[cfg(test)]
@@ -1049,8 +1144,8 @@ mod tests {
   use std::process::Command;
 
   use super::{
-    collect_local_worktree_artifacts, contains_git_marker, git_branch_creation_point, git_rev_list_count_checked,
-    git_verify_commit_landed, run_git,
+    collect_local_worktree_artifacts, contains_git_marker, git_branch_creation_point,
+    git_rev_list_count_checked, git_verify_commit_landed, run_git,
   };
 
   fn git(repo: &Path, args: &[&str]) -> std::process::Output {
@@ -1076,9 +1171,16 @@ mod tests {
   fn artifact_walk_prunes_artifacts_and_nested_worktrees_and_skips_links() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
-    for dir in
-      [".venv/lib", ".git", "build", "nested-wt", "nested-wt/build", "deep/cache/.uv-cache", "deep/nested/build", "src"]
-    {
+    for dir in [
+      ".venv/lib",
+      ".git",
+      "build",
+      "nested-wt",
+      "nested-wt/build",
+      "deep/cache/.uv-cache",
+      "deep/nested/build",
+      "src",
+    ] {
       fs::create_dir_all(root.join(dir)).unwrap();
     }
     fs::write(root.join(".gitignore"), ".venv\nbuild\n").unwrap();
@@ -1088,7 +1190,8 @@ mod tests {
 
     let mut artifacts = Vec::new();
     collect_local_worktree_artifacts(root, &mut artifacts);
-    let mut found: Vec<PathBuf> = artifacts.iter().map(|path| path.strip_prefix(root).unwrap().to_path_buf()).collect();
+    let mut found: Vec<PathBuf> =
+      artifacts.iter().map(|path| path.strip_prefix(root).unwrap().to_path_buf()).collect();
     found.sort();
     // A nested worktree directly under the root is still descended; one deeper down is pruned with its artifacts.
     let expected = [".venv", "build", "deep/cache/.uv-cache", "nested-wt/build"].map(PathBuf::from);
@@ -1108,8 +1211,10 @@ mod tests {
     fs::write(repo.join("tracked.txt"), "base\n").expect("synthetic file is written");
     assert!(git(&repo, &["add", "."]).status.success());
     assert!(git(&repo, &["commit", "-q", "-m", "base"]).status.success());
-    let landed =
-      String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout).expect("git sha is UTF-8").trim().to_string();
+    let landed = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout)
+      .expect("git sha is UTF-8")
+      .trim()
+      .to_string();
     assert!(
       Command::new("git")
         .args(["init", "-q", "--bare", "--initial-branch=main"])
@@ -1119,7 +1224,9 @@ mod tests {
         .success()
     );
     assert!(
-      git(&repo, &["remote", "add", "origin", origin.to_str().expect("synthetic path is UTF-8")]).status.success()
+      git(&repo, &["remote", "add", "origin", origin.to_str().expect("synthetic path is UTF-8")])
+        .status
+        .success()
     );
     assert!(git(&repo, &["push", "-q", "-u", "origin", "main"]).status.success());
 
@@ -1133,8 +1240,10 @@ mod tests {
     fs::write(repo.join("unlanded.txt"), "unlanded\n").expect("synthetic file is written");
     assert!(git(&repo, &["add", "."]).status.success());
     assert!(git(&repo, &["commit", "-q", "-m", "unlanded"]).status.success());
-    let unlanded =
-      String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout).expect("git sha is UTF-8").trim().to_string();
+    let unlanded = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout)
+      .expect("git sha is UTF-8")
+      .trim()
+      .to_string();
     let (verified, reason) = git_verify_commit_landed(&repo, "origin/main", &unlanded).await;
     assert!(!verified);
     assert!(reason.starts_with("ancestry check failed in "));
@@ -1162,20 +1271,34 @@ mod tests {
     fs::write(repo.join("tracked.txt"), "base\n").expect("synthetic file is written");
     assert!(git(repo, &["add", "."]).status.success());
     assert!(git(repo, &["commit", "-q", "-m", "base"]).status.success());
-    let base =
-      String::from_utf8(git(repo, &["rev-parse", "HEAD"]).stdout).expect("git sha is UTF-8").trim().to_string();
+    let base = String::from_utf8(git(repo, &["rev-parse", "HEAD"]).stdout)
+      .expect("git sha is UTF-8")
+      .trim()
+      .to_string();
 
     // A branch cut at the base and never committed to: its tip is its creation point.
     assert!(git(repo, &["branch", "-q", "work"]).status.success());
-    assert_eq!(git_branch_creation_point(repo, "work").await.expect("creation point is read"), base);
-    assert_eq!(git_rev_list_count_checked(repo, &format!("{base}..work")).await.expect("count is read"), 0);
+    assert_eq!(
+      git_branch_creation_point(repo, "work").await.expect("creation point is read"),
+      base
+    );
+    assert_eq!(
+      git_rev_list_count_checked(repo, &format!("{base}..work")).await.expect("count is read"),
+      0
+    );
 
     assert!(git(repo, &["switch", "-q", "work"]).status.success());
     fs::write(repo.join("work.txt"), "work\n").expect("synthetic file is written");
     assert!(git(repo, &["add", "."]).status.success());
     assert!(git(repo, &["commit", "-q", "-m", "work"]).status.success());
-    assert_eq!(git_branch_creation_point(repo, "work").await.expect("creation point is read"), base);
-    assert_eq!(git_rev_list_count_checked(repo, &format!("{base}..work")).await.expect("count is read"), 1);
+    assert_eq!(
+      git_branch_creation_point(repo, "work").await.expect("creation point is read"),
+      base
+    );
+    assert_eq!(
+      git_rev_list_count_checked(repo, &format!("{base}..work")).await.expect("count is read"),
+      1
+    );
 
     // A branch that was never created has no reflog to judge by: that is an error, not an empty branch.
     assert!(git_branch_creation_point(repo, "missing").await.is_err());

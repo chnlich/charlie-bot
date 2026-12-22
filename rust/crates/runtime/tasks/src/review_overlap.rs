@@ -53,7 +53,12 @@ pub async fn overlap_context(worktree: &Path, branch: &str, base: &str) -> Optio
 }
 
 /// `overlap_context` over a `gh` runner, so a test can give the read its reply.
-async fn overlap_context_with<Run, Fut>(run: &Run, worktree: &Path, branch: &str, base: &str) -> Option<String>
+async fn overlap_context_with<Run, Fut>(
+  run: &Run,
+  worktree: &Path,
+  branch: &str,
+  base: &str,
+) -> Option<String>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -70,7 +75,12 @@ where
 
 /// The open pull requests and the base commits that touch a file the task branch changes against its base. The base is
 /// fetched first, so its commits are current. A diff that names no file reads no pull requests.
-async fn read_overlaps<Run, Fut>(run: &Run, worktree: &Path, branch: &str, base: &str) -> anyhow::Result<Vec<Overlap>>
+async fn read_overlaps<Run, Fut>(
+  run: &Run,
+  worktree: &Path,
+  branch: &str,
+  base: &str,
+) -> anyhow::Result<Vec<Overlap>>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -89,34 +99,51 @@ where
 
 /// Runs one read-class git command in `worktree` and returns its stdout.
 async fn git_read(worktree: &Path, args: &[&str], label: &str) -> anyhow::Result<String> {
-  let (ok, stdout, stderr) = git::git_stdout(worktree, args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, label).await;
+  let (ok, stdout, stderr) =
+    git::git_stdout(worktree, args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, label).await;
   anyhow::ensure!(ok, "{label} failed in {}: {stderr}", worktree.display());
   Ok(stdout)
 }
 
 /// The open pull requests whose head branch is not the task's own and whose files include a file of the diff, in the
 /// order `gh` lists them.
-async fn pull_request_overlaps<Run, Fut>(run: &Run, branch: &str, files: &[String]) -> anyhow::Result<Vec<Overlap>>
+async fn pull_request_overlaps<Run, Fut>(
+  run: &Run,
+  branch: &str,
+  files: &[String],
+) -> anyhow::Result<Vec<Overlap>>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let args: Vec<String> =
-    ["pr", "list", "--state", "open", "--limit", OPEN_PULL_REQUEST_LIMIT, "--json", "number,title,headRefName,files"]
-      .into_iter()
-      .map(String::from)
-      .collect();
+  let args: Vec<String> = [
+    "pr",
+    "list",
+    "--state",
+    "open",
+    "--limit",
+    OPEN_PULL_REQUEST_LIMIT,
+    "--json",
+    "number,title,headRefName,files",
+  ]
+  .into_iter()
+  .map(String::from)
+  .collect();
   let output = run(args).await?;
   anyhow::ensure!(output.success, "gh pr list failed: {}", output.stderr.trim());
-  let pulls: Vec<PullRequest> =
-    serde_json::from_slice(&output.stdout).context("gh pr list printed JSON that does not parse")?;
+  let pulls: Vec<PullRequest> = serde_json::from_slice(&output.stdout)
+    .context("gh pr list printed JSON that does not parse")?;
   Ok(
     pulls
       .into_iter()
       .filter(|pull| pull.head_ref_name != branch)
       .filter_map(|pull| {
-        let shared_files: Vec<String> =
-          pull.files.into_iter().map(|file| file.path).filter(|path| files.contains(path)).collect();
+        let shared_files: Vec<String> = pull
+          .files
+          .into_iter()
+          .map(|file| file.path)
+          .filter(|path| files.contains(path))
+          .collect();
         (!shared_files.is_empty()).then(|| Overlap {
           reference: format!("#{}", pull.number),
           title: pull.title,
@@ -136,7 +163,15 @@ async fn commit_overlaps(
   files: &[String],
 ) -> anyhow::Result<Vec<Overlap>> {
   let range = format!("{landing}...{branch}");
-  let mut args = vec!["log", "--left-only", "--abbrev=10", "--format=%h%x09%s", "--name-only", range.as_str(), "--"];
+  let mut args = vec![
+    "log",
+    "--left-only",
+    "--abbrev=10",
+    "--format=%h%x09%s",
+    "--name-only",
+    range.as_str(),
+    "--",
+  ];
   args.extend(files.iter().map(String::as_str));
   let log = git_read(worktree, &args, "git log").await?;
   Ok(parse_commit_log(&log))
@@ -154,7 +189,11 @@ fn parse_commit_log(log: &str) -> Vec<Overlap> {
         shared_files: Vec::new(),
       });
     } else if !line.is_empty() {
-      commits.last_mut().expect("git log prints a commit line before its files").shared_files.push(line.to_string());
+      commits
+        .last_mut()
+        .expect("git log prints a commit line before its files")
+        .shared_files
+        .push(line.to_string());
     }
   }
   commits.retain(|commit| !commit.shared_files.is_empty());
@@ -197,7 +236,14 @@ mod tests {
     let output = Command::new("git")
       .arg("-C")
       .arg(dir)
-      .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "-c", "commit.gpgsign=false"])
+      .args([
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.test",
+        "-c",
+        "commit.gpgsign=false",
+      ])
       .args(args)
       .env("GIT_CONFIG_GLOBAL", "/dev/null")
       .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -255,7 +301,8 @@ mod tests {
 
   #[ignore = "integration"]
   #[tokio::test]
-  async fn an_open_pull_request_and_a_base_commit_that_touch_the_diff_are_listed_in_the_review_prompt() {
+  async fn an_open_pull_request_and_a_base_commit_that_touch_the_diff_are_listed_in_the_review_prompt()
+   {
     let root = tempfile::tempdir().expect("a temporary directory");
     let repo = repo_with_task(root.path(), "a.rs");
     let pulls = r#"[
@@ -264,15 +311,22 @@ mod tests {
       {"number":9,"title":"fix(a): this task's own branch","headRefName":"task","files":[{"path":"a.rs"}]}
     ]"#;
     let run = |_args: Vec<String>| std::future::ready(gh_reply(pulls));
-    let overlaps = read_overlaps(&run, &repo, "task", "origin/main").await.expect("the reads succeed");
-    assert_eq!(overlaps.len(), 2, "pull #8 (other file), #9 (own branch) and base z.rs are left out: {overlaps:?}");
+    let overlaps =
+      read_overlaps(&run, &repo, "task", "origin/main").await.expect("the reads succeed");
+    assert_eq!(
+      overlaps.len(),
+      2,
+      "pull #8 (other file), #9 (own branch) and base z.rs are left out: {overlaps:?}"
+    );
     assert_eq!(overlaps[0].reference, "#7");
     assert_eq!(overlaps[0].shared_files, ["a.rs"]);
     assert!(overlaps[1].reference.starts_with("commit "), "{overlaps:?}");
     assert_eq!(overlaps[1].title, "base fixes a");
     assert_eq!(overlaps[1].shared_files, ["a.rs"]);
 
-    let block = overlap_context_with(&run, &repo, "task", "origin/main").await.expect("the overlaps make a block");
+    let block = overlap_context_with(&run, &repo, "task", "origin/main")
+      .await
+      .expect("the overlaps make a block");
     assert!(review_prompt(Some(&block)).contains(&block), "the block reaches the review prompt");
   }
 
@@ -285,7 +339,8 @@ mod tests {
     let run = |_args: Vec<String>| std::future::ready(gh_reply(pulls));
     let overlap = overlap_context_with(&run, &repo, "task", "origin/main").await;
     assert_eq!(overlap, None);
-    let lines = review_text::review_context_lines("the spec", "", None, overlap.as_deref(), "the hint");
+    let lines =
+      review_text::review_context_lines("the spec", "", None, overlap.as_deref(), "the hint");
     assert_eq!(lines.len(), 2, "only the spec and the hint are context lines: {lines:?}");
   }
 
@@ -308,7 +363,10 @@ mod tests {
     assert!(note.contains("HTTP 502 Bad Gateway"), "the note carries gh's reason: {note}");
     let prompt = review_prompt(Some(&note));
     assert!(prompt.contains(&note), "the note reaches the review prompt: {prompt}");
-    assert!(prompt.contains("the spec") && prompt.contains("the hint"), "the review prompt still builds: {prompt}");
+    assert!(
+      prompt.contains("the spec") && prompt.contains("the hint"),
+      "the review prompt still builds: {prompt}"
+    );
   }
 
   #[test]

@@ -25,8 +25,8 @@ use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CallClass, CallTarget, CallsConfig, CharlieBotConfig, PathsConfig, PoolConfig,
-  PoolMember, PoolRule, Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CallClass, CallTarget, CallsConfig, CharlieBotConfig, PathsConfig,
+  PoolConfig, PoolMember, PoolRule, Sections, ServerConfig, TelegramConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
@@ -41,8 +41,9 @@ use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, MIDTURN_INPUT_LOG_NAME};
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, SequenceArchiveHook,
-  SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
+  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks,
+  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture,
+  StoreHooks, StoreResult, TaskCaller,
 };
 use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::execution::TaskExecutionAdapter;
@@ -71,7 +72,11 @@ fn register_test_antigravity(reg: &mut RuntimeHooks) -> Result<(), charliebot_se
 struct TestHooks;
 
 impl AccountLabelKeeper for TestHooks {
-  fn record_account_label(&self, _meta: &mut SessionMetadata, _label: Option<&str>) -> StoreResult<bool> {
+  fn record_account_label(
+    &self,
+    _meta: &mut SessionMetadata,
+    _label: Option<&str>,
+  ) -> StoreResult<bool> {
     Ok(false)
   }
 
@@ -96,7 +101,11 @@ impl SequenceArchiveHook for TestHooks {
 }
 
 impl SequenceBindingMover for TestHooks {
-  fn move_bindings<'a>(&'a self, _source_session_id: &'a str, _new_session_id: &'a str) -> StoreHookFuture<'a, bool> {
+  fn move_bindings<'a>(
+    &'a self,
+    _source_session_id: &'a str,
+    _new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool> {
     Box::pin(async { Ok(false) })
   }
 }
@@ -114,7 +123,10 @@ impl SequenceListingFields for TestHooks {
     Ok(HashMap::new())
   }
 
-  fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+  fn sequence_subtree_roots(
+    &self,
+    _metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>> {
     Ok(HashMap::new())
   }
 
@@ -225,7 +237,14 @@ impl AcpStack {
       (CallClass::NewSession, CallTarget::Backend(AGY_OPTION_ID.to_string())),
       (CallClass::Worker, CallTarget::Backend(AGY_OPTION_ID.to_string())),
     ]);
-    Self::assemble_with_backends(home, bin_dir, vec![agy_option("gemini-3.8-flash-low")], calls, Vec::new()).await
+    Self::assemble_with_backends(
+      home,
+      bin_dir,
+      vec![agy_option("gemini-3.8-flash-low")],
+      calls,
+      Vec::new(),
+    )
+    .await
   }
 
   async fn assemble_with_backends(
@@ -238,13 +257,18 @@ impl AcpStack {
     let cfg = Arc::new(test_config_with_pools(home.path(), options, calls, pools));
     let late_tasks = Late::default();
     let mut registry = RuntimeHooks::new();
-    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+    charliebot_tasks::test_support::empty_memory::register(&mut registry)
+      .expect("the memory entries reader registers");
     charliebot_agents::backend_pool::register(&mut registry)?;
     charliebot_agents::model_pool::register(&mut registry)?;
-    let host = CliHost { path: format!("{}:/usr/bin:/bin", bin_dir.display()), home: home.path().to_path_buf() };
+    let host = CliHost {
+      path: format!("{}:/usr/bin:/bin", bin_dir.display()),
+      home: home.path().to_path_buf(),
+    };
     TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
     register_test_antigravity(&mut registry)?;
-    let devin_host = TEST_HOST.with(|slot| slot.borrow().clone().expect("TEST_HOST set before register"));
+    let devin_host =
+      TEST_HOST.with(|slot| slot.borrow().clone().expect("TEST_HOST set before register"));
     charliebot_backends::drivers::devin::register_with_host(&mut registry, devin_host)?;
     registry.add_page_package(charliebot_backends::drivers::devin::PACKAGE)?;
     registry.add_page_package(charliebot_backends::drivers::antigravity::PACKAGE)?;
@@ -281,7 +305,8 @@ impl AcpStack {
       &charliebot_agents::gh_wrapper::dir_under(&served_repo),
       &charliebot_agents::ssh_guard::dir_under(&served_repo),
     )?;
-    let templating = Arc::new(Templating::new(&served_repo, &served_repo, registry.page_packages(), None));
+    let templating =
+      Arc::new(Templating::new(&served_repo, &served_repo, registry.page_packages(), None));
     let services = RuntimeServices::new(
       Arc::new(RepoRoot::new(Some(served_repo.into_os_string()))?),
       templating,
@@ -289,11 +314,15 @@ impl AcpStack {
       StartupStop::default(),
     );
     let cfg_copy = (*cfg).clone();
-    let config_reload = HotReload::new(cfg.config_file(), "acp_test_cfg", Box::new(move || Ok(cfg_copy.clone())));
+    let config_reload =
+      HotReload::new(cfg.config_file(), "acp_test_cfg", Box::new(move || Ok(cfg_copy.clone())));
     fs::write(cfg.credentials_file(), "charliebot:\n  access_key: test-access-key\n")?;
     let cred_home = cfg.charliebot_home.clone();
-    let credentials_reload =
-      HotReload::new(cfg.credentials_file(), "acp_test_creds", Box::new(move || load_credentials(&cred_home)));
+    let credentials_reload = HotReload::new(
+      cfg.credentials_file(),
+      "acp_test_creds",
+      Box::new(move || load_credentials(&cred_home)),
+    );
     let features = Arc::new(FeatureContext::new(
       Arc::new(config_reload),
       Arc::new(credentials_reload),
@@ -314,7 +343,12 @@ impl AcpStack {
     })
   }
 
-  async fn create_session(&self, id: &str, profile: TaskProfile, task: Option<TaskSpec>) -> anyhow::Result<()> {
+  async fn create_session(
+    &self,
+    id: &str,
+    profile: TaskProfile,
+    task: Option<TaskSpec>,
+  ) -> anyhow::Result<()> {
     self.create_session_with_backend(id, profile, task, AGY_OPTION_ID).await
   }
 
@@ -382,7 +416,12 @@ fn chat_events(store: &Store, session_id: &str) -> anyhow::Result<Vec<Value>> {
   Ok(store.load_chat_events_sync(session_id)?.into_iter().map(|event| event.to_value()).collect())
 }
 
-async fn release_gate(store: &Store, session_id: &str, run_id: &str, state_dir: &Path) -> anyhow::Result<()> {
+async fn release_gate(
+  store: &Store,
+  session_id: &str,
+  run_id: &str,
+  state_dir: &Path,
+) -> anyhow::Result<()> {
   use tokio::io::AsyncWriteExt;
   fs::write(state_dir.join("finish.gate"), "")?;
   let fifo = store.run_dir(session_id, run_id).join(MIDTURN_INPUT_FIFO_NAME);
@@ -398,9 +437,12 @@ fn dump_state(store: &Store, session_id: &str, run_id: &str, state_dir: &Path) -
   let run = store.read_run_sync(session_id, run_id).ok().flatten();
   let input_log = fs::read_to_string(run_dir.join(MIDTURN_INPUT_LOG_NAME)).unwrap_or_default();
   let reqs = fs::read_to_string(state_dir.join("requests.log")).unwrap_or_default();
-  let raw = fs::read_to_string(run_dir.join(charliebot_store::run_records::RAW_LOG_NAME)).unwrap_or_default();
-  let err = fs::read_to_string(run_dir.join(charliebot_store::run_records::STDERR_LOG_NAME)).unwrap_or_default();
-  let run_events = fs::read_to_string(run_dir.join(charliebot_store::run_records::RUN_EVENTS_NAME)).unwrap_or_default();
+  let raw = fs::read_to_string(run_dir.join(charliebot_store::run_records::RAW_LOG_NAME))
+    .unwrap_or_default();
+  let err = fs::read_to_string(run_dir.join(charliebot_store::run_records::STDERR_LOG_NAME))
+    .unwrap_or_default();
+  let run_events = fs::read_to_string(run_dir.join(charliebot_store::run_records::RUN_EVENTS_NAME))
+    .unwrap_or_default();
   format!(
     "run={run:?}\nreqs={reqs:?}\ninput_log={input_log:?}\nraw={raw:?}\nstderr={err:?}\nrun_events={run_events:?}\nevents={events:?}"
   )
@@ -475,7 +517,11 @@ done
 }
 
 /// An ACP server that refuses model selection for the first `fail_attempts` processes, before later requests succeed.
-fn catalog_retry_acp_script(state_dir: &Path, fail_attempts: usize, catalog_on_failure: bool) -> String {
+fn catalog_retry_acp_script(
+  state_dir: &Path,
+  fail_attempts: usize,
+  catalog_on_failure: bool,
+) -> String {
   r#"#!/bin/sh
 set -u
 STATE='STATE_DIR'
@@ -533,7 +579,8 @@ async fn manager_catalog_retry_run(
   let session_id = "agy-catalog-manager".to_string();
   stack.create_session(&session_id, TaskProfile::Manager, None).await?;
   let input = stack.send_user(&session_id, "Run after catalog startup").await?;
-  let run_id = input["decision"]["run_id"].as_str().context("manager decision has a run id")?.to_string();
+  let run_id =
+    input["decision"]["run_id"].as_str().context("manager decision has a run id")?.to_string();
   wait_until("manager catalog retry run to finish", || {
     Ok(stack.features.store.run_has_terminal_outcome(&session_id, &run_id)?)
   })
@@ -544,12 +591,15 @@ async fn manager_catalog_retry_run(
 
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn an_agy_manager_retries_an_unknown_model_after_empty_catalog_startup() -> anyhow::Result<()> {
+async fn an_agy_manager_retries_an_unknown_model_after_empty_catalog_startup() -> anyhow::Result<()>
+{
   let (stack, session, run, state) = manager_catalog_retry_run(1, false).await?;
   let events = chat_events(&stack.features.store, &session)?;
   let retry_notices = events
     .iter()
-    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .filter(|event| {
+      event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS
+    })
     .count();
   assert_eq!(retry_notices, 1);
   assert!(!events.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
@@ -566,7 +616,9 @@ async fn an_agy_manager_surfaces_the_catalog_error_after_four_attempts() -> anyh
   let events = chat_events(&stack.features.store, &session)?;
   let retry_notices = events
     .iter()
-    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .filter(|event| {
+      event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS
+    })
     .count();
   let error = events
     .iter()
@@ -581,14 +633,12 @@ async fn an_agy_manager_surfaces_the_catalog_error_after_four_attempts() -> anyh
 
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn an_agy_manager_does_not_retry_a_model_refused_with_a_loaded_catalog() -> anyhow::Result<()> {
+async fn an_agy_manager_does_not_retry_a_model_refused_with_a_loaded_catalog() -> anyhow::Result<()>
+{
   let (stack, session, _run, state) = manager_catalog_retry_run(1, true).await?;
   let events = chat_events(&stack.features.store, &session)?;
-  assert!(
-    !events
-      .iter()
-      .any(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
-  );
+  assert!(!events.iter().any(|event| event["type"] == event_types::SYSTEM
+    && event["subtype"] == event_types::COMMAND_PROGRESS));
   assert!(events.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
   assert_eq!(fs::read_to_string(state.join("process-count"))?.trim(), "1");
   stack.queue.shutdown().await?;
@@ -597,19 +647,27 @@ async fn an_agy_manager_does_not_retry_a_model_refused_with_a_loaded_catalog() -
 
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn an_agy_worker_retries_an_unknown_model_after_empty_catalog_startup() -> anyhow::Result<()> {
+async fn an_agy_worker_retries_an_unknown_model_after_empty_catalog_startup() -> anyhow::Result<()>
+{
   let home = Arc::new(tempfile::tempdir()?);
   let state_dir = home.path().join("catalog-retry-state");
   fs::create_dir_all(&state_dir)?;
-  let stack =
-    AcpStack::start(Arc::clone(&home), home.path().join("bin"), &catalog_retry_acp_script(&state_dir, 1, false))
-      .await?;
+  let stack = AcpStack::start(
+    Arc::clone(&home),
+    home.path().join("bin"),
+    &catalog_retry_acp_script(&state_dir, 1, false),
+  )
+  .await?;
   let session = "agy-catalog-worker";
-  let task =
-    TaskSpec { goal: "Retry worker startup".to_string(), task_type: Some(TaskType::ScriptRun), ..TaskSpec::default() };
+  let task = TaskSpec {
+    goal: "Retry worker startup".to_string(),
+    task_type: Some(TaskType::ScriptRun),
+    ..TaskSpec::default()
+  };
   stack.create_session(session, TaskProfile::Worker, Some(task)).await?;
   let input = stack.send_user(session, "Run the worker").await?;
-  let run = input["decision"]["run_id"].as_str().context("worker decision has a run id")?.to_string();
+  let run =
+    input["decision"]["run_id"].as_str().context("worker decision has a run id")?.to_string();
   wait_until("worker catalog retry run to finish", || {
     Ok(stack.features.store.run_has_terminal_outcome(session, &run)?)
   })
@@ -633,7 +691,10 @@ async fn an_agy_worker_fails_over_after_catalog_startup_failure() -> anyhow::Res
     id: pool_id.to_string(),
     label: "Antigravity test pool".to_string(),
     rule: PoolRule::Rotate,
-    members: vec![PoolMember { backend: first.to_string() }, PoolMember { backend: second.to_string() }],
+    members: vec![
+      PoolMember { backend: first.to_string() },
+      PoolMember { backend: second.to_string() },
+    ],
     visible: true,
   };
   let calls = CallsConfig::from_iter([
@@ -644,7 +705,10 @@ async fn an_agy_worker_fails_over_after_catalog_startup_failure() -> anyhow::Res
     Arc::clone(&home),
     home.path().join("bin"),
     &catalog_retry_acp_script(&state_dir, 1, false),
-    vec![agy_option_with_id(first, "gemini-3.8-flash-low"), agy_option_with_id(second, "gemini-3.8-flash-low")],
+    vec![
+      agy_option_with_id(first, "gemini-3.8-flash-low"),
+      agy_option_with_id(second, "gemini-3.8-flash-low"),
+    ],
     calls,
     vec![pool],
   )
@@ -657,7 +721,8 @@ async fn an_agy_worker_fails_over_after_catalog_startup_failure() -> anyhow::Res
   };
   stack.create_session_with_backend(session, TaskProfile::Worker, Some(task), pool_id).await?;
   let input = stack.send_user(session, "Run the pooled worker").await?;
-  let first_run = input["decision"]["run_id"].as_str().context("worker decision has a run id")?.to_string();
+  let first_run =
+    input["decision"]["run_id"].as_str().context("worker decision has a run id")?.to_string();
   wait_until("worker catalog failover to finish", || {
     let runs = stack.features.store.list_run_records_sync(session)?;
     Ok(runs.len() == 2 && runs.iter().all(|run| run.exit_code.is_some()))
@@ -676,13 +741,15 @@ async fn an_agy_worker_fails_over_after_catalog_startup_failure() -> anyhow::Res
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() -> anyhow::Result<()> {
+async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() -> anyhow::Result<()>
+{
   let guard = ProcessGroupGuard::new();
   let home = Arc::new(tempfile::tempdir()?);
   let state_dir = home.path().join("acp-state");
   fs::create_dir_all(&state_dir)?;
   let bin_dir = home.path().join("bin");
-  let stack = AcpStack::start(Arc::clone(&home), bin_dir.clone(), &scripted_acp_script(&state_dir)).await?;
+  let stack =
+    AcpStack::start(Arc::clone(&home), bin_dir.clone(), &scripted_acp_script(&state_dir)).await?;
   let session_id = "acp-restart-mgr";
   stack.create_session(session_id, TaskProfile::Manager, None).await?;
 
@@ -704,13 +771,13 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
   let m2_id = m2["event_id"].as_str().unwrap().to_string();
   wait_until("prompt 5 reached agy", || Ok(state_dir.join("prompt.5").exists()))
     .await
-    .with_context(|| format!("m2={m2}\n{}", dump_state(&stack.features.store, session_id, &run_id, &state_dir)))?;
+    .with_context(|| {
+      format!("m2={m2}\n{}", dump_state(&stack.features.store, session_id, &run_id, &state_dir))
+    })?;
   wait_until("m2 input_delivered persisted", || {
-    Ok(
-      chat_events(&stack.features.store, session_id)?
-        .iter()
-        .any(|event| event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m2_id),
-    )
+    Ok(chat_events(&stack.features.store, session_id)?.iter().any(|event| {
+      event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m2_id
+    }))
   })
   .await?;
 
@@ -725,7 +792,8 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
   // Boot server 2 on the same home and reattach.
   let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None).await?;
+  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None)
+    .await?;
   assert_eq!(counters.resumed, 1, "reattach resumed the live ACP turn: {counters:?}");
 
   // Send a post-restart mid-turn message (`id=6`); retry dispatch until `resume_cc` binds `DeliveryState`.
@@ -737,13 +805,14 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
     let _ = stack2.dispatch.dispatch_pending(session_id).await?;
     tokio::time::sleep(Duration::from_millis(25)).await;
   }
-  assert!(state_dir.join("prompt.6").exists(), "post-restart prompt 6 reached agy over reopened FIFO");
+  assert!(
+    state_dir.join("prompt.6").exists(),
+    "post-restart prompt 6 reached agy over reopened FIFO"
+  );
   wait_until("m3 input_delivered persisted", || {
-    Ok(
-      chat_events(&stack2.features.store, session_id)?
-        .iter()
-        .any(|event| event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m3_id),
-    )
+    Ok(chat_events(&stack2.features.store, session_id)?.iter().any(|event| {
+      event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m3_id
+    }))
   })
   .await?;
 
@@ -751,7 +820,11 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
   release_gate(&stack2.features.store, session_id, &run_id, &state_dir).await?;
   wait_until("resumed run finished successfully", || {
     let events = chat_events(&stack2.features.store, session_id)?;
-    Ok(events.iter().any(|event| event["type"] == event_types::RUN_FINISHED && event["run_id"] == run_id))
+    Ok(
+      events
+        .iter()
+        .any(|event| event["type"] == event_types::RUN_FINISHED && event["run_id"] == run_id),
+    )
   })
   .await?;
   wait_until("agy process exited within grace period", || {
@@ -766,25 +839,38 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
   let events = chat_events(&stack2.features.store, session_id)?;
   let m2_delivered = events
     .iter()
-    .filter(|e| e["type"] == event_types::INPUT_DELIVERED && e[event_types::INPUT_EVENT_ID] == m2_id)
+    .filter(|e| {
+      e["type"] == event_types::INPUT_DELIVERED && e[event_types::INPUT_EVENT_ID] == m2_id
+    })
     .count();
   let m3_delivered = events
     .iter()
-    .filter(|e| e["type"] == event_types::INPUT_DELIVERED && e[event_types::INPUT_EVENT_ID] == m3_id)
+    .filter(|e| {
+      e["type"] == event_types::INPUT_DELIVERED && e[event_types::INPUT_EVENT_ID] == m3_id
+    })
     .count();
   assert_eq!(m2_delivered, 1, "m2 delivered once");
   assert_eq!(m3_delivered, 1, "m3 delivered once");
-  let result = events.iter().find(|e| e["type"] == event_types::RESULT).context("result persisted")?;
+  let result =
+    events.iter().find(|e| e["type"] == event_types::RESULT).context("result persisted")?;
   assert_eq!(result["usage"][event_types::USAGE_INPUT_TOKENS], 40);
-  assert_eq!(result["usage"][event_types::USAGE_OUTPUT_TOKENS], 22, "thoughtTokens are not double-counted");
-  assert_eq!(fs::read_to_string(state_dir.join("requests.log"))?.lines().collect::<Vec<_>>(), ["4", "5", "6"]);
+  assert_eq!(
+    result["usage"][event_types::USAGE_OUTPUT_TOKENS],
+    22,
+    "thoughtTokens are not double-counted"
+  );
+  assert_eq!(
+    fs::read_to_string(state_dir.join("requests.log"))?.lines().collect::<Vec<_>>(),
+    ["4", "5", "6"]
+  );
   stack2.queue.shutdown().await?;
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn acp_worker_message_during_run_reaches_the_work_before_the_run_ends() -> anyhow::Result<()> {
+async fn acp_worker_message_during_run_reaches_the_work_before_the_run_ends() -> anyhow::Result<()>
+{
   let guard = ProcessGroupGuard::new();
   let home = Arc::new(tempfile::tempdir()?);
   let state_dir = home.path().join("acp-worker-state");
@@ -792,8 +878,11 @@ async fn acp_worker_message_during_run_reaches_the_work_before_the_run_ends() ->
   let bin_dir = home.path().join("bin");
   let stack = AcpStack::start(Arc::clone(&home), bin_dir, &scripted_acp_script(&state_dir)).await?;
   let session_id = "acp-worker-session";
-  let spec =
-    TaskSpec { goal: "Run worker over ACP".to_string(), task_type: Some(TaskType::ScriptRun), ..TaskSpec::default() };
+  let spec = TaskSpec {
+    goal: "Run worker over ACP".to_string(),
+    task_type: Some(TaskType::ScriptRun),
+    ..TaskSpec::default()
+  };
   stack.create_session(session_id, TaskProfile::Worker, Some(spec)).await?;
 
   let first = stack.send_user(session_id, "First worker input").await?;
@@ -819,7 +908,8 @@ async fn acp_worker_message_during_run_reaches_the_work_before_the_run_ends() ->
     Ok(false)
   })
   .await?;
-  let run = stack.features.store.read_run_sync(session_id, &run_1)?.context("worker run recorded")?;
+  let run =
+    stack.features.store.read_run_sync(session_id, &run_1)?.context("worker run recorded")?;
   let pid = run.pid.context("worker run pid")?;
   let pid_start = run.pid_start.clone().context("worker run pid_start")?;
   guard.track(pid);
@@ -827,28 +917,39 @@ async fn acp_worker_message_during_run_reaches_the_work_before_the_run_ends() ->
   let second = stack.send_user(session_id, "Mid-run message").await?;
   assert_eq!(second["decision"]["launch"], json!(false));
   let second_id = second["event_id"].as_str().unwrap().to_string();
-  wait_until("mid-run message reached agy", || Ok(state_dir.join("prompt.5").exists())).await.with_context(|| {
-    format!("second={second}\n{}", dump_state(&stack.features.store, session_id, &run_1, &state_dir))
-  })?;
+  wait_until("mid-run message reached agy", || Ok(state_dir.join("prompt.5").exists()))
+    .await
+    .with_context(|| {
+      format!(
+        "second={second}\n{}",
+        dump_state(&stack.features.store, session_id, &run_1, &state_dir)
+      )
+    })?;
   wait_until("mid-run message input_delivered persisted", || {
-    Ok(
-      chat_events(&stack.features.store, session_id)?
-        .iter()
-        .any(|event| event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == second_id),
-    )
+    Ok(chat_events(&stack.features.store, session_id)?.iter().any(|event| {
+      event["type"] == event_types::INPUT_DELIVERED
+        && event[event_types::INPUT_EVENT_ID] == second_id
+    }))
   })
   .await
   .with_context(|| dump_state(&stack.features.store, session_id, &run_1, &state_dir))?;
   let run_dir = stack.features.store.run_dir(session_id, &run_1);
   let logged = fs::read_to_string(run_dir.join(MIDTURN_INPUT_LOG_NAME))?;
-  assert_eq!(logged.lines().count(), 2, "the run logged its initial prompt and the mid-run message");
+  assert_eq!(
+    logged.lines().count(),
+    2,
+    "the run logged its initial prompt and the mid-run message"
+  );
   assert!(
     !stack.features.store.run_has_terminal_outcome(session_id, &run_1)?,
     "the message was taken while the run was still open"
   );
 
   release_gate(&stack.features.store, session_id, &run_1, &state_dir).await?;
-  wait_until("worker run finished", || Ok(stack.features.store.run_has_terminal_outcome(session_id, &run_1)?)).await?;
+  wait_until("worker run finished", || {
+    Ok(stack.features.store.run_has_terminal_outcome(session_id, &run_1)?)
+  })
+  .await?;
   wait_until("worker agy exited", || {
     Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.state == "Z"))
   })
@@ -856,7 +957,10 @@ async fn acp_worker_message_during_run_reaches_the_work_before_the_run_ends() ->
   let runs = stack.features.store.list_run_records_sync(session_id)?;
   assert_eq!(runs.len(), 1, "the mid-run message starts no run: {runs:?}");
   assert_eq!(runs[0].exit_code, Some(0));
-  assert_eq!(fs::read_to_string(state_dir.join("requests.log"))?.lines().collect::<Vec<_>>(), ["4", "5"]);
+  assert_eq!(
+    fs::read_to_string(state_dir.join("requests.log"))?.lines().collect::<Vec<_>>(),
+    ["4", "5"]
+  );
   stack.queue.shutdown().await?;
   Ok(())
 }
@@ -871,10 +975,14 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
   let state_dir = home.path().join("acp-worker-midrun-restart-state");
   fs::create_dir_all(&state_dir)?;
   let bin_dir = home.path().join("bin");
-  let stack = AcpStack::start(Arc::clone(&home), bin_dir.clone(), &scripted_acp_script(&state_dir)).await?;
+  let stack =
+    AcpStack::start(Arc::clone(&home), bin_dir.clone(), &scripted_acp_script(&state_dir)).await?;
   let session_id = "acp-worker-midrun-restart";
-  let spec =
-    TaskSpec { goal: "Run worker over ACP".to_string(), task_type: Some(TaskType::ScriptRun), ..TaskSpec::default() };
+  let spec = TaskSpec {
+    goal: "Run worker over ACP".to_string(),
+    task_type: Some(TaskType::ScriptRun),
+    ..TaskSpec::default()
+  };
   stack.create_session(session_id, TaskProfile::Worker, Some(spec)).await?;
 
   let first = stack.send_user(session_id, "Worker task").await?;
@@ -882,7 +990,8 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
   wait_until("worker prompt 4 reached agy", || Ok(state_dir.join("prompt.4").exists()))
     .await
     .with_context(|| dump_state(&stack.features.store, session_id, &run_id, &state_dir))?;
-  let run = stack.features.store.read_run_sync(session_id, &run_id)?.context("worker run recorded")?;
+  let run =
+    stack.features.store.read_run_sync(session_id, &run_id)?.context("worker run recorded")?;
   let pid = run.pid.context("worker pid")?;
   let pid_start = run.pid_start.clone().context("worker pid_start")?;
   guard.track(pid);
@@ -893,13 +1002,13 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
   let m2_id = m2["event_id"].as_str().unwrap().to_string();
   wait_until("prompt 5 reached agy", || Ok(state_dir.join("prompt.5").exists()))
     .await
-    .with_context(|| format!("m2={m2}\n{}", dump_state(&stack.features.store, session_id, &run_id, &state_dir)))?;
+    .with_context(|| {
+      format!("m2={m2}\n{}", dump_state(&stack.features.store, session_id, &run_id, &state_dir))
+    })?;
   wait_until("m2 input_delivered persisted", || {
-    Ok(
-      chat_events(&stack.features.store, session_id)?
-        .iter()
-        .any(|event| event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m2_id),
-    )
+    Ok(chat_events(&stack.features.store, session_id)?.iter().any(|event| {
+      event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m2_id
+    }))
   })
   .await?;
 
@@ -914,7 +1023,8 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
   // Boot server 2 on the same home and reattach the worker's live work.
   let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None).await?;
+  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None)
+    .await?;
   assert_eq!(counters.resumed, 1, "reattach resumed the live ACP worker: {counters:?}");
 
   // A message after the restart (`id=6`) reaches the reattached work.
@@ -926,16 +1036,19 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
     let _ = stack2.dispatch.dispatch_pending(session_id).await?;
     tokio::time::sleep(Duration::from_millis(25)).await;
   }
-  assert!(state_dir.join("prompt.6").exists(), "post-restart prompt 6 reached agy over reopened FIFO");
+  assert!(
+    state_dir.join("prompt.6").exists(),
+    "post-restart prompt 6 reached agy over reopened FIFO"
+  );
   wait_until("m3 input_delivered persisted", || {
-    Ok(
-      chat_events(&stack2.features.store, session_id)?
-        .iter()
-        .any(|event| event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m3_id),
-    )
+    Ok(chat_events(&stack2.features.store, session_id)?.iter().any(|event| {
+      event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m3_id
+    }))
   })
   .await
-  .with_context(|| format!("m3={m3}\n{}", dump_state(&stack2.features.store, session_id, &run_id, &state_dir)))?;
+  .with_context(|| {
+    format!("m3={m3}\n{}", dump_state(&stack2.features.store, session_id, &run_id, &state_dir))
+  })?;
 
   release_gate(&stack2.features.store, session_id, &run_id, &state_dir).await?;
   wait_until("resumed worker run finished", || {
@@ -954,11 +1067,16 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
   for message_id in [m2_id.as_str(), m3_id.as_str()] {
     let delivered = events
       .iter()
-      .filter(|e| e["type"] == event_types::INPUT_DELIVERED && e[event_types::INPUT_EVENT_ID] == message_id)
+      .filter(|e| {
+        e["type"] == event_types::INPUT_DELIVERED && e[event_types::INPUT_EVENT_ID] == message_id
+      })
       .count();
     assert_eq!(delivered, 1, "{message_id} delivered once");
   }
-  assert_eq!(fs::read_to_string(state_dir.join("requests.log"))?.lines().collect::<Vec<_>>(), ["4", "5", "6"]);
+  assert_eq!(
+    fs::read_to_string(state_dir.join("requests.log"))?.lines().collect::<Vec<_>>(),
+    ["4", "5", "6"]
+  );
   stack2.queue.shutdown().await?;
   Ok(())
 }
@@ -1075,10 +1193,15 @@ done
 "#,
   );
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
-  let host = CliHost { path: format!("{}:/usr/bin:/bin", bin.display()), home: root.path().to_path_buf() };
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
+  let host =
+    CliHost { path: format!("{}:/usr/bin:/bin", bin.display()), home: root.path().to_path_buf() };
   TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
-  registry.install_package(charliebot_backends::drivers::antigravity::PACKAGE, register_test_antigravity)?;
+  registry.install_package(
+    charliebot_backends::drivers::antigravity::PACKAGE,
+    register_test_antigravity,
+  )?;
   let registry = Arc::new(registry);
   let option = agy_option("no-such-model");
   let cfg = test_config(root.path(), vec![option.clone()], CallsConfig::default());
@@ -1094,7 +1217,10 @@ done
     "hi".to_string(),
     root.path().to_path_buf(),
     charliebot_services::child_env::AgentBaseEnvironment {
-      values: charliebot_agents::gh_wrapper::stub_environment(root.path(), &format!("{}:/usr/bin:/bin", bin.display())),
+      values: charliebot_agents::gh_wrapper::stub_environment(
+        root.path(),
+        &format!("{}:/usr/bin:/bin", bin.display()),
+      ),
     },
     SessionCgroupConfig::disabled(),
     registry,
@@ -1110,22 +1236,28 @@ done
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn acp_worker_restart_reattaches_and_finishes_cleanly_without_hang_diagnostics() -> anyhow::Result<()> {
+async fn acp_worker_restart_reattaches_and_finishes_cleanly_without_hang_diagnostics()
+-> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let home = Arc::new(tempfile::tempdir()?);
   let state_dir = home.path().join("acp-worker-restart-state");
   fs::create_dir_all(&state_dir)?;
   let bin_dir = home.path().join("bin");
-  let stack = AcpStack::start(Arc::clone(&home), bin_dir.clone(), &scripted_acp_script(&state_dir)).await?;
+  let stack =
+    AcpStack::start(Arc::clone(&home), bin_dir.clone(), &scripted_acp_script(&state_dir)).await?;
   let session_id = "acp-worker-restart";
-  let spec =
-    TaskSpec { goal: "Run worker over ACP".to_string(), task_type: Some(TaskType::ScriptRun), ..TaskSpec::default() };
+  let spec = TaskSpec {
+    goal: "Run worker over ACP".to_string(),
+    task_type: Some(TaskType::ScriptRun),
+    ..TaskSpec::default()
+  };
   stack.create_session(session_id, TaskProfile::Worker, Some(spec)).await?;
 
   let first = stack.send_user(session_id, "Worker task").await?;
   let run_id = first["decision"]["run_id"].as_str().unwrap().to_string();
   wait_until("worker prompt 4 reached agy", || Ok(state_dir.join("prompt.4").exists())).await?;
-  let run = stack.features.store.read_run_sync(session_id, &run_id)?.context("worker run recorded")?;
+  let run =
+    stack.features.store.read_run_sync(session_id, &run_id)?.context("worker run recorded")?;
   let pid = run.pid.context("worker pid")?;
   let pid_start = run.pid_start.clone().context("worker pid_start")?;
   guard.track(pid);
@@ -1136,12 +1268,15 @@ async fn acp_worker_restart_reattaches_and_finishes_cleanly_without_hang_diagnos
 
   let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None).await?;
+  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None)
+    .await?;
   assert_eq!(counters.resumed, 1, "reattach resumed the live ACP worker: {counters:?}");
 
   release_gate(&stack2.features.store, session_id, &run_id, &state_dir).await?;
-  wait_until("resumed worker finished", || Ok(stack2.features.store.run_has_terminal_outcome(session_id, &run_id)?))
-    .await?;
+  wait_until("resumed worker finished", || {
+    Ok(stack2.features.store.run_has_terminal_outcome(session_id, &run_id)?)
+  })
+  .await?;
   wait_until("resumed worker agy exited", || {
     Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.state == "Z"))
   })
@@ -1150,7 +1285,10 @@ async fn acp_worker_restart_reattaches_and_finishes_cleanly_without_hang_diagnos
   let run = stack2.features.store.read_run_sync(session_id, &run_id)?.context("worker run")?;
   assert_eq!(run.exit_code, Some(0));
   let run_dir = stack2.features.store.run_dir(session_id, &run_id);
-  assert!(!run_dir.join("hang_diagnostics.json").exists(), "clean ACP stop writes no hang diagnostics");
+  assert!(
+    !run_dir.join("hang_diagnostics.json").exists(),
+    "clean ACP stop writes no hang diagnostics"
+  );
   stack2.queue.shutdown().await?;
   Ok(())
 }
@@ -1185,7 +1323,10 @@ async fn acp_crash_without_turn_ended_stays_a_failure() -> anyhow::Result<()> {
   let run = stack.features.store.read_run_sync(session_id, &run_id)?.context("run recorded")?;
   assert_ne!(run.exit_code, Some(0), "crash without TurnEnded must fail: {run:?}");
   let events = chat_events(&stack.features.store, session_id)?;
-  let finished = events.iter().find(|e| e["type"] == event_types::RUN_FINISHED && e["run_id"] == run_id).unwrap();
+  let finished = events
+    .iter()
+    .find(|e| e["type"] == event_types::RUN_FINISHED && e["run_id"] == run_id)
+    .unwrap();
   assert_eq!(finished["outcome"], "failed");
   stack.queue.shutdown().await?;
   Ok(())
@@ -1260,14 +1401,20 @@ async fn a_devin_turn_stores_the_sentence_and_the_command_while_unfinished() -> 
     type_fields: Mapping::new(),
     visible: true,
   };
-  let stack = AcpStack::assemble_with_backends(Arc::clone(&home), bin_dir, vec![option], calls, Vec::new()).await?;
+  let stack =
+    AcpStack::assemble_with_backends(Arc::clone(&home), bin_dir, vec![option], calls, Vec::new())
+      .await?;
   let session_id = "devin-rows-mgr";
   stack.create_session_with_backend(session_id, TaskProfile::Manager, None, "devin-test").await?;
 
   let first = stack.send_user(session_id, "Run the tests").await?;
   let run_id = first["decision"]["run_id"].as_str().context("the turn launched")?.to_string();
   wait_until("the tool call is stored", || {
-    Ok(chat_events(&stack.features.store, session_id)?.iter().any(|event| event["type"] == "tool_use"))
+    Ok(
+      chat_events(&stack.features.store, session_id)?
+        .iter()
+        .any(|event| event["type"] == "tool_use"),
+    )
   })
   .await
   .with_context(|| dump_state(&stack.features.store, session_id, &run_id, &state_dir))?;

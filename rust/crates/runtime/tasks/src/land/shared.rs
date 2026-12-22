@@ -148,10 +148,15 @@ impl TaskLanding {
     let meta = read_session_metadata(&meta_path)
       .map_err(|error| anyhow::anyhow!("{}: {error}", meta_path.display()))?
       .ok_or_else(|| anyhow::anyhow!("{} has no session metadata", meta_path.display()))?;
-    let task = meta.task.as_ref().ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no task spec"))?;
+    let task = meta
+      .task
+      .as_ref()
+      .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no task spec"))?;
     let runs_dir = layout::runs_dir(&session_dir);
     let mut runs: Vec<RunRecord> = Vec::new();
-    for entry in std::fs::read_dir(&runs_dir).map_err(|error| anyhow::anyhow!("{}: {error}", runs_dir.display()))? {
+    for entry in std::fs::read_dir(&runs_dir)
+      .map_err(|error| anyhow::anyhow!("{}: {error}", runs_dir.display()))?
+    {
       let entry = entry.map_err(|error| anyhow::anyhow!("{}: {error}", runs_dir.display()))?;
       let path = entry.path().join(run_records::RUN_METADATA_NAME);
       match run_records::read_run_record_file(&path) {
@@ -168,7 +173,9 @@ impl TaskLanding {
         run.branch_name.as_deref().is_some_and(|branch| !branch.is_empty())
           && run.worktree_path.as_deref().is_some_and(|path| !path.is_empty())
       })
-      .ok_or_else(|| anyhow::anyhow!("task {task_session_id} has no run record with a branch and worktree"))?;
+      .ok_or_else(|| {
+        anyhow::anyhow!("task {task_session_id} has no run record with a branch and worktree")
+      })?;
     let repo_path = task
       .repo_path
       .clone()
@@ -185,8 +192,16 @@ impl TaskLanding {
       .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no landing base"))?;
     let worktree = latest.worktree_path.clone().expect("the filter keeps a worktree path");
     let branch_name = latest.branch_name.clone().expect("the filter keeps a branch name");
-    Self::at_venue(task_session_id, session_dir, &repo_path, &worktree, &base_branch, &branch_name, session_cgroup)
-      .await
+    Self::at_venue(
+      task_session_id,
+      session_dir,
+      &repo_path,
+      &worktree,
+      &base_branch,
+      &branch_name,
+      session_cgroup,
+    )
+    .await
   }
 
   /// The landing context of a work run's delivery: the venue that the run recorded.
@@ -266,15 +281,31 @@ pub(super) async fn charliebot_repo() -> anyhow::Result<Option<String>> {
 /// command takes its GitHub through this seam, so its queue protocol runs against a bare repository in tests.
 pub(crate) trait LandRemote {
   /// The check runs of `sha`, each joined to its workflow run; `RateLimited` while GitHub's rate limit holds the read.
-  fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> impl Future<Output = anyhow::Result<RunsRead>>;
+  fn observed_runs(
+    &self,
+    ctx: &TaskLanding,
+    sha: &str,
+  ) -> impl Future<Output = anyhow::Result<RunsRead>>;
   /// The jobs of the workflow run at `jobs_url`, each with its `created_at`; `RateLimited` while GitHub's rate limit
   /// holds the list.
-  fn run_jobs(&self, ctx: &TaskLanding, jobs_url: &str) -> impl Future<Output = anyhow::Result<PagedRead>>;
+  fn run_jobs(
+    &self,
+    ctx: &TaskLanding,
+    jobs_url: &str,
+  ) -> impl Future<Output = anyhow::Result<PagedRead>>;
   /// The annotations of the job of a check run, which say why GitHub cancelled it; `RateLimited` while GitHub's rate
   /// limit holds the list.
-  fn job_annotations(&self, ctx: &TaskLanding, run: &ObservedRun) -> impl Future<Output = anyhow::Result<PagedRead>>;
+  fn job_annotations(
+    &self,
+    ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> impl Future<Output = anyhow::Result<PagedRead>>;
   /// Reruns the job of a check run that GitHub cancelled; GitHub then lists a newer run of the check on the commit.
-  fn rerun_job(&self, ctx: &TaskLanding, run: &ObservedRun) -> impl Future<Output = anyhow::Result<()>>;
+  fn rerun_job(
+    &self,
+    ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> impl Future<Output = anyhow::Result<()>>;
   /// The failures of one job's JUnit reports; `None` when the job uploaded no report.
   fn failing_tests(
     &self,
@@ -282,17 +313,31 @@ pub(crate) trait LandRemote {
     run: &ObservedRun,
   ) -> impl Future<Output = anyhow::Result<Option<JobFailures>>>;
   /// The failed steps of one job; empty when no step of the job failed.
-  fn failed_steps(&self, ctx: &TaskLanding, run: &ObservedRun) -> impl Future<Output = anyhow::Result<Vec<String>>>;
-  fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> impl Future<Output = anyhow::Result<()>>;
+  fn failed_steps(
+    &self,
+    ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> impl Future<Output = anyhow::Result<Vec<String>>>;
+  fn close_task_prs(
+    &self,
+    ctx: &TaskLanding,
+    published: &str,
+    sha: &str,
+  ) -> impl Future<Output = anyhow::Result<()>>;
   /// Mark the landing PR ready before the main write when GitHub has it in draft.
   fn ready_pr(&self, ctx: &TaskLanding, pr_url: &str) -> impl Future<Output = anyhow::Result<()>>;
   /// The title and body of a draft PR: the squash text of a queued head that holds several commits.
-  fn pr_text(&self, ctx: &TaskLanding, pr_url: &str) -> impl Future<Output = anyhow::Result<ResolvedPrText>>;
+  fn pr_text(
+    &self,
+    ctx: &TaskLanding,
+    pr_url: &str,
+  ) -> impl Future<Output = anyhow::Result<ResolvedPrText>>;
 }
 
 pub(super) async fn gh_json(workdir: &Path, args: &[&str]) -> anyhow::Result<Value> {
   let stdout = gh_stdout(workdir, args).await?;
-  serde_json::from_slice(&stdout).map_err(|error| anyhow::anyhow!("gh {} printed no JSON: {error}", args.join(" ")))
+  serde_json::from_slice(&stdout)
+    .map_err(|error| anyhow::anyhow!("gh {} printed no JSON: {error}", args.join(" ")))
 }
 
 pub(super) async fn gh_stdout(workdir: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
@@ -336,7 +381,10 @@ pub(super) struct CommitMessage {
 
 /// The genre file path used when a branch holds several commits.
 pub(super) fn pr_text_genre_path() -> String {
-  format!("~/{}/skills/writing-style/genres/commits-and-prs.md", charliebot_core::home::CLAUDE_CONFIG_DIR_NAME)
+  format!(
+    "~/{}/skills/writing-style/genres/commits-and-prs.md",
+    charliebot_core::home::CLAUDE_CONFIG_DIR_NAME
+  )
 }
 
 /// PR text after applying explicit values to the commit-derived defaults.
@@ -349,11 +397,18 @@ pub(crate) struct ResolvedPrText {
 /// The non-merge commits the task branch holds ahead of `base`, a revision (a main sha or its remote-tracking ref), newest
 /// first, each as its subject and body. A merge carries no work of its own, so the title and body rules and the squash
 /// message count the work commits only.
-pub(super) async fn commits_ahead(worktree: &Path, base: &str) -> anyhow::Result<Vec<CommitMessage>> {
+pub(super) async fn commits_ahead(
+  worktree: &Path,
+  base: &str,
+) -> anyhow::Result<Vec<CommitMessage>> {
   let range = format!("{base}..HEAD");
-  let (ok, out, err) =
-    git::git_stdout(worktree, &["log", "--no-merges", "-z", "--format=%s%n%b", &range], GIT_READ_TIMEOUT, "git log")
-      .await;
+  let (ok, out, err) = git::git_stdout(
+    worktree,
+    &["log", "--no-merges", "-z", "--format=%s%n%b", &range],
+    GIT_READ_TIMEOUT,
+    "git log",
+  )
+  .await;
   if !ok {
     anyhow::bail!("git log {range} failed: {err}");
   }
@@ -374,7 +429,10 @@ pub(super) fn parse_commit_messages(output: &str) -> Vec<CommitMessage> {
 /// The title and body for a landing: explicit values win, and an omitted value derives from the single
 /// commit. A branch of several commits has no one commit to derive them from, so it takes both values
 /// from the caller.
-pub(super) fn resolve_pr_text(commits: &[CommitMessage], options: &LandOptions) -> anyhow::Result<ResolvedPrText> {
+pub(super) fn resolve_pr_text(
+  commits: &[CommitMessage],
+  options: &LandOptions,
+) -> anyhow::Result<ResolvedPrText> {
   options.validate()?;
   if commits.len() > 1 {
     return match (&options.title, &options.body) {
@@ -396,7 +454,9 @@ pub(super) fn resolve_pr_text(commits: &[CommitMessage], options: &LandOptions) 
       }
       commit.subject.clone()
     }
-    (None, None) => anyhow::bail!("cannot derive a PR title: the branch has no commits ahead of origin"),
+    (None, None) => {
+      anyhow::bail!("cannot derive a PR title: the branch has no commits ahead of origin")
+    }
   };
   let body = match (&options.body, commit) {
     (Some(body), _) => body.clone(),
@@ -409,17 +469,28 @@ pub(super) fn resolve_pr_text(commits: &[CommitMessage], options: &LandOptions) 
 /// A repository without that directory has none — the no-CI repository case, not an error. The directory is read by
 /// pathspec, which exits 0 for a missing directory, so a git that exits non-zero, or cannot start, is a failure that
 /// the error names: no caller reads it as a repository without workflow files.
-pub(super) async fn workflow_files_at(workdir: &Path, rev: &str) -> anyhow::Result<Vec<(String, String)>> {
+pub(super) async fn workflow_files_at(
+  workdir: &Path,
+  rev: &str,
+) -> anyhow::Result<Vec<(String, String)>> {
   const DIR: &str = ".github/workflows/";
-  let (ok, out, err) =
-    git::git_stdout(workdir, &["ls-tree", "--name-only", rev, "--", DIR], GIT_READ_TIMEOUT, "git ls-tree").await;
+  let (ok, out, err) = git::git_stdout(
+    workdir,
+    &["ls-tree", "--name-only", rev, "--", DIR],
+    GIT_READ_TIMEOUT,
+    "git ls-tree",
+  )
+  .await;
   if !ok {
     anyhow::bail!("the workflow files of {rev} cannot be read: {err}");
   }
   let mut files = Vec::new();
-  for path in out.lines().map(str::trim).filter(|path| path.ends_with(".yml") || path.ends_with(".yaml")) {
+  for path in
+    out.lines().map(str::trim).filter(|path| path.ends_with(".yml") || path.ends_with(".yaml"))
+  {
     let (ok, content, err) =
-      git::git_stdout(workdir, &["show", &format!("{rev}:{path}")], GIT_READ_TIMEOUT, "git show").await;
+      git::git_stdout(workdir, &["show", &format!("{rev}:{path}")], GIT_READ_TIMEOUT, "git show")
+        .await;
     if !ok {
       anyhow::bail!("the workflow file {path} of {rev} cannot be read: {err}");
     }
@@ -431,12 +502,21 @@ pub(super) async fn workflow_files_at(workdir: &Path, rev: &str) -> anyhow::Resu
 /// The sha that `refs/heads/<published>` holds on origin.
 pub(super) async fn remote_main_tip(worktree: &Path, published: &str) -> anyhow::Result<String> {
   let refname = heads_ref(published);
-  let (ok, out, err) =
-    git::git_stdout(worktree, &["ls-remote", REMOTE_NAME, &refname], GIT_READ_TIMEOUT, "git ls-remote").await;
+  let (ok, out, err) = git::git_stdout(
+    worktree,
+    &["ls-remote", REMOTE_NAME, &refname],
+    GIT_READ_TIMEOUT,
+    "git ls-remote",
+  )
+  .await;
   if !ok {
     anyhow::bail!("git ls-remote origin {refname} failed: {err}");
   }
-  out.split_whitespace().next().map(str::to_string).ok_or_else(|| anyhow::anyhow!("origin has no {refname}"))
+  out
+    .split_whitespace()
+    .next()
+    .map(str::to_string)
+    .ok_or_else(|| anyhow::anyhow!("origin has no {refname}"))
 }
 
 /// The sha of the worktree's HEAD.
@@ -451,7 +531,8 @@ pub(crate) async fn head_sha(worktree: &Path) -> anyhow::Result<String> {
 pub(crate) async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {
   let args = ["fetch", REMOTE_NAME, published];
   let fetch = || git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git fetch");
-  let (ok, _, err) = crate::land_push::retry_dead_transport(crate::land_push::TRANSPORT_RETRY_PAUSE, fetch).await;
+  let (ok, _, err) =
+    crate::land_push::retry_dead_transport(crate::land_push::TRANSPORT_RETRY_PAUSE, fetch).await;
   if !ok {
     anyhow::bail!("git fetch origin {published} failed in {}: {err}", worktree.display());
   }

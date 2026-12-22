@@ -6,11 +6,13 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 /// The trailer as a regular expression, in source form.
-pub const VERIFY_RESULT_TRAILER_PATTERN: &str = r"RESULT: (?:clean|[1-9][0-9]* mismatch(?:es)? \([0-9]+ approval\))";
+pub const VERIFY_RESULT_TRAILER_PATTERN: &str =
+  r"RESULT: (?:clean|[1-9][0-9]* mismatch(?:es)? \([0-9]+ approval\))";
 
 /// The trailer as a whole-line match.
 static TRAILER_LINE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(&format!("^(?:{VERIFY_RESULT_TRAILER_PATTERN})$")).expect("the verify trailer pattern is a valid regex")
+  Regex::new(&format!("^(?:{VERIFY_RESULT_TRAILER_PATTERN})$"))
+    .expect("the verify trailer pattern is a valid regex")
 });
 
 /// Whether a verify report carries the trailer on one of its lines.
@@ -29,7 +31,8 @@ mod tests {
 
   #[test]
   fn trailer_accepts_clean_and_counted_results_only() {
-    let trailer = regex::Regex::new(VERIFY_RESULT_TRAILER_PATTERN).expect("the trailer pattern is a valid regex");
+    let trailer = regex::Regex::new(VERIFY_RESULT_TRAILER_PATTERN)
+      .expect("the trailer pattern is a valid regex");
     assert!(trailer.is_match("RESULT: clean"));
     assert!(trailer.is_match("RESULT: 2 mismatches (1 approval)"));
     assert!(!trailer.is_match("RESULT: 0 mismatches (0 approval)"));

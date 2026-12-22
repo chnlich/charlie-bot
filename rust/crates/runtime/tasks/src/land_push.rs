@@ -15,7 +15,10 @@ pub(crate) const TRANSPORT_RETRY_PAUSE: Duration = Duration::from_secs(5);
 /// Run a base-branch fetch again while it fails on a dead connection (`PushRejection::Transport`), up to
 /// `TRANSPORT_ATTEMPTS` tries. A fetch writes nothing on origin, so repeating it is safe. Every other failure, a
 /// timeout included, returns at once. The task-branch push never runs through here.
-pub(crate) async fn retry_dead_transport<Call, Run>(pause: Duration, mut call: Call) -> (bool, String, String)
+pub(crate) async fn retry_dead_transport<Call, Run>(
+  pause: Duration,
+  mut call: Call,
+) -> (bool, String, String)
 where
   Call: FnMut() -> Run,
   Run: Future<Output = (bool, String, String)>,
@@ -23,10 +26,16 @@ where
   let mut attempt = 1;
   loop {
     let (ok, stdout, stderr) = call().await;
-    if ok || attempt == TRANSPORT_ATTEMPTS || push_rejection_kind(&stderr) != PushRejection::Transport {
+    if ok
+      || attempt == TRANSPORT_ATTEMPTS
+      || push_rejection_kind(&stderr) != PushRejection::Transport
+    {
       return (ok, stdout, stderr);
     }
-    eprintln!("the connection to origin died (try {attempt} of {TRANSPORT_ATTEMPTS}): {}", stderr.trim());
+    eprintln!(
+      "the connection to origin died (try {attempt} of {TRANSPORT_ATTEMPTS}): {}",
+      stderr.trim()
+    );
     attempt += 1;
     tokio::time::sleep(pause).await;
   }
@@ -44,16 +53,24 @@ pub(crate) async fn push_task_branch(
   timeout: Duration,
 ) -> anyhow::Result<()> {
   let (ok, stdout, stderr) =
-    git::git_output(worktree, &["push", lease, remote, refspec], timeout, "git push task branch").await;
+    git::git_output(worktree, &["push", lease, remote, refspec], timeout, "git push task branch")
+      .await;
   if ok {
     return Ok(());
   }
   let kind = push_rejection_kind(&stderr);
   if matches!(kind, PushRejection::Timeout | PushRejection::Transport) {
-    anyhow::bail!("pushing task branch {branch} failed ({kind:?}): push stdout:\n{stdout}\npush stderr:\n{stderr}")
+    anyhow::bail!(
+      "pushing task branch {branch} failed ({kind:?}): push stdout:\n{stdout}\npush stderr:\n{stderr}"
+    )
   }
-  let (dry_ok, dry_stdout, dry_stderr) =
-    git::git_output(worktree, &["push", "--dry-run", lease, remote, refspec], timeout, "git push --dry-run").await;
+  let (dry_ok, dry_stdout, dry_stderr) = git::git_output(
+    worktree,
+    &["push", "--dry-run", lease, remote, refspec],
+    timeout,
+    "git push --dry-run",
+  )
+  .await;
   let (kind, detail) = if dry_ok {
     (PushRejection::Refused, "server-side refusal; not NonFastForward, Transport, or Auth")
   } else {
@@ -113,7 +130,10 @@ const AUTH_MARKERS: [&str; 2] = ["permission denied", "authentication failed"];
 
 pub(crate) fn push_rejection_kind(stderr: &str) -> PushRejection {
   let lowered = stderr.to_lowercase();
-  if lowered.contains("gh013") || lowered.contains("repository rule") || lowered.contains("rule violations") {
+  if lowered.contains("gh013")
+    || lowered.contains("repository rule")
+    || lowered.contains("rule violations")
+  {
     PushRejection::RepositoryRules
   } else if NON_FAST_FORWARD_MARKERS.iter().any(|marker| lowered.contains(marker))
     || LEASE_CHECK_MARKERS.iter().all(|marker| lowered.contains(marker))
@@ -149,7 +169,11 @@ mod tests {
       calls.set(calls.get() + 1);
       let failed = calls.get() <= failures;
       async move {
-        if failed { (false, String::new(), stderr.to_string()) } else { (true, "done".to_string(), String::new()) }
+        if failed {
+          (false, String::new(), stderr.to_string())
+        } else {
+          (true, "done".to_string(), String::new())
+        }
       }
     })
     .await;
@@ -158,8 +182,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_dead_connection_is_tried_again_and_a_later_success_is_the_result() {
-    let reset =
-      "kex_exchange_identification: read: Connection reset by peer\nfatal: Could not read from remote repository.";
+    let reset = "kex_exchange_identification: read: Connection reset by peer\nfatal: Could not read from remote repository.";
     let ((ok, stdout, _), calls) = tries(2, reset).await;
     assert!(ok && stdout == "done", "the third try succeeds");
     assert_eq!(calls, 3);
@@ -167,7 +190,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_connection_that_stays_dead_ends_after_the_bounded_tries_with_gits_stderr() {
-    let ((ok, _, stderr), calls) = tries(usize::MAX, "fatal: the remote end hung up unexpectedly").await;
+    let ((ok, _, stderr), calls) =
+      tries(usize::MAX, "fatal: the remote end hung up unexpectedly").await;
     assert!(!ok);
     assert_eq!(calls, TRANSPORT_ATTEMPTS);
     assert_eq!(stderr, "fatal: the remote end hung up unexpectedly");
@@ -199,7 +223,10 @@ mod tests {
     git(root, &["clone", origin.to_str().unwrap(), work.to_str().unwrap()]);
     fs::write(work.join("tracked"), "content\n").unwrap();
     git(&work, &["add", "tracked"]);
-    git(&work, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "test"]);
+    git(
+      &work,
+      &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "test"],
+    );
     git(&work, &["switch", "-c", "task"]);
     (origin, work)
   }
@@ -217,11 +244,17 @@ mod tests {
       &work.join(".git/hooks/pre-push"),
       "#!/bin/sh\nprintf '  client stdout\\n'\nprintf '  client stderr\\n' >&2\nexit 1\n",
     );
-    let error =
-      push_task_branch(&work, "origin", "task", "task", "--force-with-lease=refs/heads/task:", Duration::from_secs(30))
-        .await
-        .unwrap_err()
-        .to_string();
+    let error = push_task_branch(
+      &work,
+      "origin",
+      "task",
+      "task",
+      "--force-with-lease=refs/heads/task:",
+      Duration::from_secs(30),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("Refused"), "{error}");
     assert!(!error.contains("NonFastForward") && !error.contains("base moved"), "{error}");
     assert_eq!(error.matches("  client stdout\n").count(), 2, "{error}");
@@ -233,13 +266,22 @@ mod tests {
   async fn server_hook_refusal_is_reported_when_dry_run_succeeds() {
     let root = tempfile::tempdir().unwrap();
     let (origin, work) = fixture(root.path());
-    hook(&origin.join("hooks/pre-receive"), "#!/bin/sh\necho 'authentication failed: server policy refusal'\nexit 1\n");
+    hook(
+      &origin.join("hooks/pre-receive"),
+      "#!/bin/sh\necho 'authentication failed: server policy refusal'\nexit 1\n",
+    );
     hook(&work.join(".git/hooks/pre-push"), "#!/bin/sh\necho client-ok\necho client-note >&2\n");
-    let error =
-      push_task_branch(&work, "origin", "task", "task", "--force-with-lease=refs/heads/task:", Duration::from_secs(30))
-        .await
-        .unwrap_err()
-        .to_string();
+    let error = push_task_branch(
+      &work,
+      "origin",
+      "task",
+      "task",
+      "--force-with-lease=refs/heads/task:",
+      Duration::from_secs(30),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("(Refused): server-side refusal"), "{error}");
     assert!(!error.contains("(Auth)"), "{error}");
     assert!(error.contains("not NonFastForward, Transport, or Auth"), "{error}");

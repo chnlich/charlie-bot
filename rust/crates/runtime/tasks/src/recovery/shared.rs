@@ -13,8 +13,8 @@ use charliebot_core::parallel_walk;
 use charliebot_services::StartupStop;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::{
-  SequenceCompletion, SequenceController, SequenceDispatch, SequenceExecutor, SequenceSessionEvents,
-  SequenceTreeRuntime, StoreSequenceTree,
+  SequenceCompletion, SequenceController, SequenceDispatch, SequenceExecutor,
+  SequenceSessionEvents, SequenceTreeRuntime, StoreSequenceTree,
 };
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::UtcDateTime;
@@ -62,7 +62,9 @@ where
   R: Send + 'static,
 {
   let map = move |items: &[T], stop: &StartupStop| match &costs {
-    Some(costs) => parallel_walk::map_until_costliest_first(items, costs, &|| stop.is_cancelled(), &job),
+    Some(costs) => {
+      parallel_walk::map_until_costliest_first(items, costs, &|| stop.is_cancelled(), &job)
+    }
     None => parallel_walk::map_until(items, &|| stop.is_cancelled(), &job),
   };
   if items.len() < parallel_walk::MIN_ITEMS {
@@ -154,7 +156,12 @@ pub(crate) struct PassSteps<'a> {
 
 impl<'a> PassSteps<'a> {
   pub(super) fn start(store: &'a Store) -> Self {
-    PassSteps { store, step_started: Instant::now(), reads_at_step_start: store.history_work(), steps: Vec::new() }
+    PassSteps {
+      store,
+      step_started: Instant::now(),
+      reads_at_step_start: store.history_work(),
+      steps: Vec::new(),
+    }
   }
 
   /// Ends the running step as `name`. A step that repeats the one before it adds to that entry, so
@@ -177,7 +184,12 @@ impl<'a> PassSteps<'a> {
 
   /// The steps as `name=ms` pairs joined by spaces.
   pub(super) fn text(&self) -> String {
-    self.steps.iter().map(|(name, cost)| format!("{name}={}", cost.elapsed.as_millis())).collect::<Vec<_>>().join(" ")
+    self
+      .steps
+      .iter()
+      .map(|(name, cost)| format!("{name}={}", cost.elapsed.as_millis()))
+      .collect::<Vec<_>>()
+      .join(" ")
   }
 }
 
@@ -203,9 +215,17 @@ impl StepTotals {
     let mut totals = self.0.clone();
     totals.sort_by_key(|(_, cost)| Reverse(cost.elapsed));
     let text = |value: fn(&StepCost) -> u64| {
-      totals.iter().map(|(name, cost)| format!("{name}={}", value(cost))).collect::<Vec<_>>().join(" ")
+      totals
+        .iter()
+        .map(|(name, cost)| format!("{name}={}", value(cost)))
+        .collect::<Vec<_>>()
+        .join(" ")
     };
-    (text(|cost| cost.elapsed.as_millis() as u64), text(|cost| cost.file_reads), text(|cost| cost.file_read_bytes))
+    (
+      text(|cost| cost.elapsed.as_millis() as u64),
+      text(|cost| cost.file_reads),
+      text(|cost| cost.file_read_bytes),
+    )
   }
 }
 
@@ -228,7 +248,13 @@ pub(super) struct NodePassTimer<'a> {
 impl<'a> NodePassTimer<'a> {
   pub(super) fn start(store: &'a Store, session_id: String) -> Self {
     let reads_before = store.history_work();
-    NodePassTimer { store, session_id, started: Instant::now(), reads_before, steps: PassSteps::start(store) }
+    NodePassTimer {
+      store,
+      session_id,
+      started: Instant::now(),
+      reads_before,
+      steps: PassSteps::start(store),
+    }
   }
 }
 
@@ -250,8 +276,15 @@ impl Drop for NodePassTimer<'_> {
   }
 }
 
-pub(super) fn controller_for_sequence(features: &FeatureContext, kind: &str) -> Option<Arc<dyn SequenceController>> {
-  features.hooks.sequence_controllers().find(|controller| controller.sequence_kind() == kind).cloned()
+pub(super) fn controller_for_sequence(
+  features: &FeatureContext,
+  kind: &str,
+) -> Option<Arc<dyn SequenceController>> {
+  features
+    .hooks
+    .sequence_controllers()
+    .find(|controller| controller.sequence_kind() == kind)
+    .cloned()
 }
 
 /// The task-tree handle the sequence controllers use: the dispatcher, the completion owner, the
@@ -262,7 +295,8 @@ pub fn sequence_tree(
 ) -> anyhow::Result<StoreSequenceTree> {
   let dispatch: Arc<dyn SequenceDispatch> = Arc::<Dispatcher>::clone(&adapter.dispatch);
   let completion: Arc<dyn SequenceCompletion> = adapter.completion.clone();
-  let session_events: Arc<dyn SequenceSessionEvents> = Arc::new(StoreSessionEvents(Arc::clone(&features.store)));
+  let session_events: Arc<dyn SequenceSessionEvents> =
+    Arc::new(StoreSessionEvents(Arc::clone(&features.store)));
   let executor: Arc<dyn SequenceExecutor> = Arc::new(adapter.clone());
   Ok(StoreSequenceTree::new(
     Arc::clone(&features.store),

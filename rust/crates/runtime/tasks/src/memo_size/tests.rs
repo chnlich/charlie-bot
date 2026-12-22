@@ -27,15 +27,26 @@ fn a_notice_is_due_when_none_was_sent_or_the_last_is_a_day_old() {
 
 /// A manager session in a fresh checkout at `home` whose turn-end list is the memo check alone.
 async fn memo_session(home: &Path, request_id: &str) -> (Arc<TaskRuntime>, SessionMetadata) {
-  let features =
-    crate::test_fixtures::features_with(home, home, &crate::test_fixtures::claude_config(None), |registry| {
+  let features = crate::test_fixtures::features_with(
+    home,
+    home,
+    &crate::test_fixtures::claude_config(None),
+    |registry| {
       charliebot_backends::drivers::claude_code::register(registry)?;
       register(registry)
-    });
+    },
+  );
   crate::test_fixtures::write_checkout(home);
   let tasks = crate::test_support::task_runtime_over(features);
   std::fs::write(home.join(HOOKS_FILE), json!([TURN_END_CHECK]).to_string()).unwrap();
-  let meta = crate::test_fixtures::manager_session(&tasks.features, request_id, "fable", None, "cc-synthetic").await;
+  let meta = crate::test_fixtures::manager_session(
+    &tasks.features,
+    request_id,
+    "fable",
+    None,
+    "cc-synthetic",
+  )
+  .await;
   (tasks, meta)
 }
 
@@ -46,7 +57,9 @@ fn write_memo(features: &FeatureContext, session_id: &str, bytes: u64) {
 }
 
 async fn turn_end(tasks: &TaskRuntime, meta: &SessionMetadata) -> Checkpoint {
-  checkpoint(&tasks.features, &tasks.completion, &meta.id, "synthetic-run", meta, 0, true).await.unwrap()
+  checkpoint(&tasks.features, &tasks.completion, &meta.id, "synthetic-run", meta, 0, true)
+    .await
+    .unwrap()
 }
 
 async fn append(features: &FeatureContext, session_id: &str, event: Value) {
@@ -74,7 +87,8 @@ async fn seed_memo_message(features: &FeatureContext, session_id: &str, age: Dur
     "results": [{"name": TURN_END_CHECK, "result": "block", "reason": "seeded"}],
   });
   append(features, session_id, record).await;
-  append(features, session_id, json!({"type": "continuation_ran", "id": "seeded-continuation"})).await;
+  append(features, session_id, json!({"type": "continuation_ran", "id": "seeded-continuation"}))
+    .await;
 }
 
 #[tokio::test]
@@ -94,7 +108,9 @@ async fn a_memo_over_the_bound_gets_one_message_and_none_again_within_a_day() {
   write_memo(&tasks.features, &meta.id, MEMO_BOUND_BYTES + 1);
 
   let first = turn_end(&tasks, &meta).await;
-  let Checkpoint::Continue(prompt) = first else { panic!("a memo over the bound continues the turn: {first:?}") };
+  let Checkpoint::Continue(prompt) = first else {
+    panic!("a memo over the bound continues the turn: {first:?}")
+  };
   assert!(prompt.starts_with("memo-size: "), "{prompt}");
   assert!(prompt.contains("60001"), "the message gives the size: {prompt}");
   assert!(prompt.contains("60000"), "the message gives the bound: {prompt}");

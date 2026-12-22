@@ -64,7 +64,11 @@ async fn receiver_with_finished_runs(tasks: &Arc<TaskRuntime>, runs: usize) {
     features.store.register_run_locked(&guard, RECEIVER, record, None).await.unwrap();
     drop(guard);
     features.store.record_launch(RECEIVER, &run_id, 424242, "12345").await.unwrap();
-    tasks.dispatch.finish_run(RECEIVER, &run_id, RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+    tasks
+      .dispatch
+      .finish_run(RECEIVER, &run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .await
+      .unwrap();
   }
 }
 

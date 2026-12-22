@@ -92,16 +92,26 @@ pub struct AgentWorkHit {
 fn quotes(visible: &str) -> anyhow::Result<Vec<Quote>> {
   let mut quotes = Vec::new();
   let mut position = 0;
-  while let Some(offset) = visible[position..].find(|c: char| QUOTE_PAIRS.iter().any(|(open, _)| *open == c)) {
+  while let Some(offset) =
+    visible[position..].find(|c: char| QUOTE_PAIRS.iter().any(|(open, _)| *open == c))
+  {
     let start = position + offset;
     let open = visible[start..].chars().next().expect("the match is a character");
-    let close = QUOTE_PAIRS.iter().find(|(candidate, _)| *candidate == open).map(|(_, close)| *close).expect("a pair");
+    let close = QUOTE_PAIRS
+      .iter()
+      .find(|(candidate, _)| *candidate == open)
+      .map(|(_, close)| *close)
+      .expect("a pair");
     let content_start = start + open.len_utf8();
     let Some(close_offset) = visible[content_start..].find(close) else {
       bail!("the opening has a quote mark {open} with no closing {close}");
     };
     let end = content_start + close_offset + close.len_utf8();
-    quotes.push(Quote { start, end, content: visible[content_start..content_start + close_offset].to_string() });
+    quotes.push(Quote {
+      start,
+      end,
+      content: visible[content_start..content_start + close_offset].to_string(),
+    });
     position = end;
   }
   Ok(quotes)
@@ -160,9 +170,9 @@ fn quoted_by_user(segments: &[&str], user_texts: &[String]) -> bool {
 /// Whether a quoted text is a fork option label, or the label with words after it, as an undo reply repeats it. The
 /// labels are the names that the page's fork option lines define (`charliebot_html::fork_options`).
 fn names_a_fork_label(text: &str, labels: &[String]) -> bool {
-  labels
-    .iter()
-    .any(|label| text.strip_prefix(label.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+  labels.iter().any(|label| {
+    text.strip_prefix(label.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+  })
 }
 
 /// The visible text with every quoted span blanked to spaces of the same length. The search then sees only the words
@@ -231,9 +241,13 @@ fn latin_words(text: &str) -> Vec<(usize, usize)> {
       return true;
     }
     let alphanumeric = |position: Option<usize>| {
-      position.and_then(|position| chars.get(position)).is_some_and(|(_, next)| next.is_ascii_alphanumeric())
+      position
+        .and_then(|position| chars.get(position))
+        .is_some_and(|(_, next)| next.is_ascii_alphanumeric())
     };
-    (c == '.' || c == ':' || c == '_') && alphanumeric(index.checked_sub(1)) && alphanumeric(Some(index + 1))
+    (c == '.' || c == ':' || c == '_')
+      && alphanumeric(index.checked_sub(1))
+      && alphanumeric(Some(index + 1))
   };
   let mut words = Vec::new();
   let mut index = 0;
@@ -300,8 +314,12 @@ fn is_dimension(word: &str) -> bool {
 fn latin_phrases(text: &str, removed: &[(usize, usize)]) -> Vec<(usize, usize)> {
   let words: Vec<(usize, usize)> = latin_words(text)
     .into_iter()
-    .filter(|&(start, end)| !removed.iter().any(|&(span_start, span_end)| span_start <= start && end <= span_end))
-    .filter(|&(start, end)| !is_single_latin_letter(&text[start..end]) && !is_dimension(&text[start..end]))
+    .filter(|&(start, end)| {
+      !removed.iter().any(|&(span_start, span_end)| span_start <= start && end <= span_end)
+    })
+    .filter(|&(start, end)| {
+      !is_single_latin_letter(&text[start..end]) && !is_dimension(&text[start..end])
+    })
     .collect();
   let mut runs: Vec<Vec<(usize, usize)>> = Vec::new();
   for word in words {
@@ -327,7 +345,11 @@ fn latin_phrases(text: &str, removed: &[(usize, usize)]) -> Vec<(usize, usize)> 
 }
 
 /// Every whole-word occurrence of a listed agent-work term in `masked`, in order. `visible` gives each hit's words.
-fn agent_work_occurrences(visible: &str, masked: &str, vocabulary: &ReaderVocabulary) -> Vec<AgentWorkHit> {
+fn agent_work_occurrences(
+  visible: &str,
+  masked: &str,
+  vocabulary: &ReaderVocabulary,
+) -> Vec<AgentWorkHit> {
   let mut hits = Vec::new();
   for term in &vocabulary.agent_work_terms {
     for start in whole_word_hits(masked, term) {
@@ -340,7 +362,10 @@ fn agent_work_occurrences(visible: &str, masked: &str, vocabulary: &ReaderVocabu
 }
 
 /// Every whole-word occurrence of a listed agent-work term outside the quoted spans of `visible`, in order.
-pub fn agent_work_hits(visible: &str, vocabulary: &ReaderVocabulary) -> anyhow::Result<Vec<AgentWorkHit>> {
+pub fn agent_work_hits(
+  visible: &str,
+  vocabulary: &ReaderVocabulary,
+) -> anyhow::Result<Vec<AgentWorkHit>> {
   let masked = masked_text(visible, &quotes(visible)?);
   Ok(agent_work_occurrences(visible, &masked, vocabulary))
 }
@@ -385,8 +410,10 @@ pub fn select(
     if !decided_quotes.insert(text.clone()) {
       continue;
     }
-    let agent_work = vocabulary.agent_work_terms.iter().any(|term| !whole_word_hits(&text, term).is_empty());
-    let by_gloss_or_label = glossed_at(visible, quote.end) || names_a_fork_label(&text, fork_labels);
+    let agent_work =
+      vocabulary.agent_work_terms.iter().any(|term| !whole_word_hits(&text, term).is_empty());
+    let by_gloss_or_label =
+      glossed_at(visible, quote.end) || names_a_fork_label(&text, fork_labels);
     let explained = quoted_by_user(&parts, user_texts) || (!agent_work && by_gloss_or_label);
     if explained {
       exempt.insert(text);
@@ -420,7 +447,8 @@ pub fn select(
   let mut removed = known_spans(&terms, &vocabulary.known_terms);
   removed.extend(ids);
   for term in &vocabulary.agent_work_terms {
-    removed.extend(whole_word_hits(&terms, term).into_iter().map(|start| (start, start + term.len())));
+    removed
+      .extend(whole_word_hits(&terms, term).into_iter().map(|start| (start, start + term.len())));
   }
   // A known term never forms a Latin candidate, since `removed` holds its spans.
   // A Latin term is decided by its first occurrence outside quotes, as a marked term and an agent-work term are: a
@@ -434,20 +462,32 @@ pub fn select(
   // not have.
   let marked_spans: Vec<(usize, usize)> = marked
     .iter()
-    .flat_map(|term| whole_word_hits(&terms, term).into_iter().map(move |start| (start, start + term.len())))
+    .flat_map(|term| {
+      whole_word_hits(&terms, term).into_iter().map(move |start| (start, start + term.len()))
+    })
     .collect();
   let mut candidates = first_per_text(latin);
   candidates.retain(|term| {
-    let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(&term.text));
-    let marked_word = marked_spans.iter().any(|&(start, end)| term.start < end && start < term.start + term.text.len());
-    !agent_work && !marked_word && !exempt.contains(&term.text) && !glossed_at(visible, term.start + term.text.len())
+    let agent_work =
+      vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(&term.text));
+    let marked_word = marked_spans
+      .iter()
+      .any(|&(start, end)| term.start < end && start < term.start + term.text.len());
+    !agent_work
+      && !marked_word
+      && !exempt.contains(&term.text)
+      && !glossed_at(visible, term.start + term.text.len())
   });
   // A candidate text is decided by its first candidate occurrence, so every occurrence of one text gets one decision.
   let mut first_starts: HashMap<String, usize> = HashMap::new();
   for term in &candidates {
-    first_starts.entry(term.text.clone()).and_modify(|start| *start = (*start).min(term.start)).or_insert(term.start);
+    first_starts
+      .entry(term.text.clone())
+      .and_modify(|start| *start = (*start).min(term.start))
+      .or_insert(term.start);
   }
-  candidates.retain(|term| !cold_read_context::explained(visible, &term.text, first_starts[&term.text]));
+  candidates
+    .retain(|term| !cold_read_context::explained(visible, &term.text, first_starts[&term.text]));
   // A marked term is decided by its first occurrence outside quotes, as a listed agent-work term is: a gloss after it
   // explains it, and a marked term without one reaches the judge, whatever its words. A marked known term is decided
   // from the vocabulary block. A marked number or identifier that the text explains from its context is no candidate,
@@ -458,7 +498,9 @@ pub fn select(
       continue;
     }
     let Some(&start) = whole_word_hits(&terms, term).first() else { continue };
-    if !glossed_at(visible, start + term.len()) && !cold_read_context::explained(visible, term, start) {
+    if !glossed_at(visible, start + term.len())
+      && !cold_read_context::explained(visible, term, start)
+    {
       candidates.push(Term { text: term.clone(), start });
     }
   }
@@ -479,7 +521,8 @@ pub fn linked_session_dirs(opening: &str, sessions_dir: &Path) -> anyhow::Result
       .chars()
       .take_while(|c| !c.is_whitespace() && !LINK_VALUE_END.contains(c) && *c != '#')
       .collect();
-    Uuid::parse_str(&value).with_context(|| format!("the opening links {SESSION_LINK}{value}, not a session id"))?;
+    Uuid::parse_str(&value)
+      .with_context(|| format!("the opening links {SESSION_LINK}{value}, not a session id"))?;
     let dir = sessions_dir.join(&value);
     if chat_events::session_log_paths(&dir)?.is_empty() {
       bail!("the opening links session {value}, which has no chat log");
@@ -498,7 +541,11 @@ pub fn linked_session_dirs(opening: &str, sessions_dir: &Path) -> anyhow::Result
 pub fn failed_terms(answer: &str, candidates: &[String]) -> anyhow::Result<Vec<String>> {
   let lines: Vec<&str> = answer.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
   if lines.len() != candidates.len() {
-    bail!("the judge answered {} lines for {} candidates: {answer:?}", lines.len(), candidates.len());
+    bail!(
+      "the judge answered {} lines for {} candidates: {answer:?}",
+      lines.len(),
+      candidates.len()
+    );
   }
   let mut failed = Vec::new();
   for (line, candidate) in lines.iter().zip(candidates) {

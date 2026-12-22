@@ -42,7 +42,8 @@ impl Worker {
         .as_ref()
         .context("the run ended without a process")?
         .exit_code;
-      let native_id = native_session::native_session_id(&self.features, &self.raw_log_path(), option).await?;
+      let native_id =
+        native_session::native_session_id(&self.features, &self.raw_log_path(), option).await?;
       let meta = self
         .session_meta
         .as_ref()

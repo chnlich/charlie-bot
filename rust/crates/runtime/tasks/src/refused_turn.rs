@@ -45,7 +45,9 @@ pub(crate) fn claimed_inputs(
         .iter()
         .find(|event| event.get("id").and_then(CompactValue::as_str) == Some(input.as_str()))
         .cloned()
-        .with_context(|| format!("run {} claims input {input}, which session {session_id} does not hold", run.id))
+        .with_context(|| {
+          format!("run {} claims input {input}, which session {session_id} does not hold", run.id)
+        })
     })
     .collect()
 }
@@ -86,7 +88,8 @@ pub(crate) async fn notify_resumed_turn(
     .read_run_sync(session_id, run_id)?
     .with_context(|| format!("run {run_id} does not exist in session {session_id}"))?;
   let inputs = claimed_inputs(features, session_id, &run)?;
-  send(features, dispatcher, session_id, run_id, error, &inputs, closing(handed_off, &inputs), "f").await
+  send(features, dispatcher, session_id, run_id, error, &inputs, closing(handed_off, &inputs), "f")
+    .await
 }
 
 /// G: tell the parent of a launched manager run that ended on a member failure with no member left to move it to: a
@@ -128,8 +131,9 @@ pub(crate) async fn notify_launched_quota_end(
 
 /// The closing line: a turn that handed off with a claimed scheduled trigger leaves it to the cron owner's retry.
 fn closing(handed_off: bool, inputs: &[ChatEvent]) -> &'static str {
-  let has_trigger =
-    inputs.iter().any(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER));
+  let has_trigger = inputs.iter().any(|event| {
+    event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER)
+  });
   if handed_off && has_trigger { TRIGGER_RETRY_CLOSING } else { RUN_NOT_RERUN_CLOSING }
 }
 
@@ -151,17 +155,26 @@ async fn send(
   }
   let lines = inputs.iter().map(consumed_line).collect::<anyhow::Result<Vec<_>>>()?;
   let notice_id = control_events::stable_run_error_notice_id(session_id, run_id);
-  initiator_notice::notify_run_error(features, dispatcher, session_id, run_id, error, &lines, closing, |parent_id| {
-    tracing::info!(
-      target: "charliebot_tasks",
-      session_id = %session_id,
-      parent_id = %parent_id,
-      run_id = %run_id,
-      notice_id = %notice_id,
-      part = %part,
-      "refused_turn_notice"
-    );
-  })
+  initiator_notice::notify_run_error(
+    features,
+    dispatcher,
+    session_id,
+    run_id,
+    error,
+    &lines,
+    closing,
+    |parent_id| {
+      tracing::info!(
+        target: "charliebot_tasks",
+        session_id = %session_id,
+        parent_id = %parent_id,
+        run_id = %run_id,
+        notice_id = %notice_id,
+        part = %part,
+        "refused_turn_notice"
+      );
+    },
+  )
   .await?;
   Ok(())
 }
@@ -175,7 +188,8 @@ fn consumed_line(event: &ChatEvent) -> anyhow::Result<String> {
   let id = field("id").context("a consumed input has no id")?;
   let (sender_name, sender_id) = match field(event_types::FROM_SESSION) {
     Some(session) => {
-      let name = field(event_types::FROM_SESSION_NAME).context("a consumed input from a session has no sender name")?;
+      let name = field(event_types::FROM_SESSION_NAME)
+        .context("a consumed input from a session has no sender name")?;
       (name, session)
     }
     None => {
@@ -185,7 +199,9 @@ fn consumed_line(event: &ChatEvent) -> anyhow::Result<String> {
   };
   let text = match kind {
     event_types::CHILD_REPORT => input_text(&event.to_value(), None),
-    _ => field("content").with_context(|| format!("consumed {kind} input {id} has no content"))?.to_string(),
+    _ => field("content")
+      .with_context(|| format!("consumed {kind} input {id} has no content"))?
+      .to_string(),
   };
   let quoted: String = text.chars().take(QUOTED_INPUT_CHARS).collect();
   Ok(format!("- {kind} {id} from {} ({sender_id}): {quoted}", one_line_text(sender_name)))

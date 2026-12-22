@@ -26,7 +26,8 @@ pub async fn native_session_id(
   let mut translate = fresh_translate(features, option, raw_path.parent());
   let raw_path = raw_path.to_path_buf();
   tokio::task::spawn_blocking(move || {
-    let raw = File::open(&raw_path).with_context(|| format!("reading raw run log {}", raw_path.display()))?;
+    let raw = File::open(&raw_path)
+      .with_context(|| format!("reading raw run log {}", raw_path.display()))?;
     for line in BufReader::new(raw).split(b'\n') {
       let line = line.with_context(|| format!("reading raw run log {}", raw_path.display()))?;
       for event in charliebot_agents::transport::recovery::parse_raw_lines(&line) {
@@ -65,13 +66,15 @@ pub fn fresh_translate(
   };
   let launch = LaunchArgs { log_dir: log_dir.map(Path::to_path_buf), ..LaunchArgs::default() };
   match backend_types::build_backend(Arc::clone(&features.hooks), option, &cfg, launch) {
-    Ok(built) => match crate::midturn_delivery::translator_from_backend(built.backend.as_ref(), log_dir) {
-      Ok(translate) => translate,
-      Err(error) => {
-        tracing::warn!(target: "charliebot_tasks", backend = %option.id, error = %error, "task_run_translate_unresolved");
-        Box::new(|event| Ok(vec![event]))
+    Ok(built) => {
+      match crate::midturn_delivery::translator_from_backend(built.backend.as_ref(), log_dir) {
+        Ok(translate) => translate,
+        Err(error) => {
+          tracing::warn!(target: "charliebot_tasks", backend = %option.id, error = %error, "task_run_translate_unresolved");
+          Box::new(|event| Ok(vec![event]))
+        }
       }
-    },
+    }
     Err(error) => {
       tracing::warn!(target: "charliebot_tasks", backend = %option.id, error = %error, "task_run_translate_unresolved");
       Box::new(|event| Ok(vec![event]))

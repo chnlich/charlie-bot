@@ -18,7 +18,12 @@ use crate::execution::TaskExecutionAdapter;
 impl TaskExecutionAdapter {
   /// Whether the node's recorded failure is an upstream refusal.
   pub(crate) fn is_refused_node(&self, session_id: &str) -> bool {
-    self.recovery.refused_nodes.lock().expect("refused node set is not poisoned").contains(session_id)
+    self
+      .recovery
+      .refused_nodes
+      .lock()
+      .expect("refused node set is not poisoned")
+      .contains(session_id)
   }
 
   /// Replace the set with the boot marker's at the start of a boot pass.
@@ -36,7 +41,12 @@ impl TaskExecutionAdapter {
   }
 
   /// Record that a failed resume's error is an upstream refusal. Another error leaves the node unrecorded.
-  pub(crate) fn record_resume_refusal(&self, session_id: &str, run_id: &str, error: &anyhow::Error) {
+  pub(crate) fn record_resume_refusal(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    error: &anyhow::Error,
+  ) {
     if is_upstream_refusal_error(&format!("{error:#}"))
       && let Err(record_error) = self.refuse_node(session_id)
     {
@@ -94,9 +104,15 @@ impl TaskExecutionAdapter {
 
   /// Write the refused set through to the boot marker when one exists, keeping the marker's pass start and failed set.
   fn write_refused_through(&self, refused: &BTreeSet<String>) -> anyhow::Result<()> {
-    let cfg = self.features.config.get().context("reading the configuration for the boot marker")?;
+    let cfg =
+      self.features.config.get().context("reading the configuration for the boot marker")?;
     if let Some(marker) = read_boot_recovery_marker(&cfg.charliebot_home)? {
-      write_boot_recovery_marker(&cfg.charliebot_home, marker.pass_started_at, &marker.failed_sessions, refused)?;
+      write_boot_recovery_marker(
+        &cfg.charliebot_home,
+        marker.pass_started_at,
+        &marker.failed_sessions,
+        refused,
+      )?;
     }
     Ok(())
   }
@@ -107,7 +123,8 @@ impl TaskExecutionAdapter {
 impl TaskExecutionAdapter {
   /// Make the session's node passes and resume calls fail with `text`, or stop failing them when `text` is None.
   pub fn inject_failure_for_test(&self, session_id: &str, text: Option<&str>) {
-    let mut injected = self.recovery.injected_failures.lock().expect("injected failure set is not poisoned");
+    let mut injected =
+      self.recovery.injected_failures.lock().expect("injected failure set is not poisoned");
     match text {
       Some(text) => injected.errors.insert(session_id.to_string(), text.to_string()),
       None => injected.errors.remove(session_id),
@@ -116,13 +133,15 @@ impl TaskExecutionAdapter {
 
   /// The node passes and resume calls that the session's injected failure has answered.
   pub fn injected_failure_hits_for_test(&self, session_id: &str) -> usize {
-    let injected = self.recovery.injected_failures.lock().expect("injected failure set is not poisoned");
+    let injected =
+      self.recovery.injected_failures.lock().expect("injected failure set is not poisoned");
     injected.hits.get(session_id).copied().unwrap_or(0)
   }
 
   /// Fail a node pass or resume call with the session's injected text, if one is set.
   pub(crate) fn fail_if_injected_for_test(&self, session_id: &str) -> anyhow::Result<()> {
-    let mut injected = self.recovery.injected_failures.lock().expect("injected failure set is not poisoned");
+    let mut injected =
+      self.recovery.injected_failures.lock().expect("injected failure set is not poisoned");
     let Some(text) = injected.errors.get(session_id).cloned() else {
       return Ok(());
     };

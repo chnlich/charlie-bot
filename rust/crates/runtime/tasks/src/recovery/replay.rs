@@ -19,13 +19,19 @@ use charliebot_store::run_records::{
 };
 use tokio::sync::oneshot::Receiver;
 
-use super::shared::{PassCounters, controller_for_sequence, log_slow_recovery_step, sequence_tree, to_utc};
+use super::shared::{
+  PassCounters, controller_for_sequence, log_slow_recovery_step, sequence_tree, to_utc,
+};
 use crate::dispatch::{self};
-use crate::execution::{ResumeWait, ReviewSpawnOutcome, TaskExecutionAdapter, WorkerResume, is_out_of_space_error};
+use crate::execution::{
+  ResumeWait, ReviewSpawnOutcome, TaskExecutionAdapter, WorkerResume, is_out_of_space_error,
+};
 use crate::later_run::{EndSource, replay_skips};
 use crate::master_queue::SessionCallbacks;
 use crate::master_run::{self, TurnCancelled, TurnLetGo};
-use crate::master_state::{MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback};
+use crate::master_state::{
+  MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback,
+};
 use crate::spawner_prompt;
 
 /// Re-drive every terminal run's follow-up that its crash window lost
@@ -39,7 +45,8 @@ pub async fn replay_followups(
   counters: &mut PassCounters,
 ) -> anyhow::Result<()> {
   let run_records = features.store.list_run_records_sync(session_id)?;
-  replay_followups_with_records(features, adapter, session_id, counters, &run_records, None, None).await?;
+  replay_followups_with_records(features, adapter, session_id, counters, &run_records, None, None)
+    .await?;
   Ok(())
 }
 
@@ -60,9 +67,11 @@ pub(super) fn served_by_completed_pass(
   newest_run_id: Option<&str>,
   task_open: bool,
 ) -> bool {
-  let ended_before_pass =
-    completed_before.is_some_and(|pass_started| run.ended_at.is_some_and(|ended| ended < pass_started));
-  ended_before_pass && newest_run_id != Some(run.id.as_str()) && (run.kind == RunKind::ManagerTurn || !task_open)
+  let ended_before_pass = completed_before
+    .is_some_and(|pass_started| run.ended_at.is_some_and(|ended| ended < pass_started));
+  ended_before_pass
+    && newest_run_id != Some(run.id.as_str())
+    && (run.kind == RunKind::ManagerTurn || !task_open)
 }
 
 /// Replay from the current run-record snapshot, shared with the preceding reconcile steps when they
@@ -102,7 +111,8 @@ pub(super) async fn replay_followups_with_records(
   // The snapshot is in the listing's `(started_at, id)` order, so its last run is the session's
   // newest run.
   let newest_run_id = run_records.last().map(|run| run.id.as_str());
-  let Some(review_facts) = replay_review_facts_until(run_records, &mut || stop.is_some_and(StartupStop::is_cancelled))
+  let Some(review_facts) =
+    replay_review_facts_until(run_records, &mut || stop.is_some_and(StartupStop::is_cancelled))
   else {
     return Ok(());
   };
@@ -130,7 +140,12 @@ pub(super) async fn replay_followups_with_records(
           if outcome.is_none() && run.pid.is_none() {
             let guard = store.control_lock().await;
             store
-              .record_finish_locked(&guard, session_id, &run.id, RunOutcome::new(RunOutcomeKind::Interrupted))
+              .record_finish_locked(
+                &guard,
+                session_id,
+                &run.id,
+                RunOutcome::new(RunOutcomeKind::Interrupted),
+              )
               .await?;
           }
           if outcome.is_some() || run.pid.is_none() {
@@ -145,7 +160,10 @@ pub(super) async fn replay_followups_with_records(
         }
         Some(controller) => {
           let tree = sequence_tree(features, adapter)?;
-          if controller.recover_run(session_id, run, outcome.map(RunOutcomeKind::as_str), &tree).await? {
+          if controller
+            .recover_run(session_id, run, outcome.map(RunOutcomeKind::as_str), &tree)
+            .await?
+          {
             counters.followups += 1;
           }
         }
@@ -158,7 +176,12 @@ pub(super) async fn replay_followups_with_records(
     if meta.profile != TaskProfile::Worker && run.kind != RunKind::ManagerTurn {
       continue;
     }
-    if served_by_completed_pass(completed_before, run, newest_run_id, task_facts.task_state == "open") {
+    if served_by_completed_pass(
+      completed_before,
+      run,
+      newest_run_id,
+      task_facts.task_state == "open",
+    ) {
       counters.followups += 1;
       counters.replay_served += 1;
       if outcome == RunOutcomeKind::Success && run.kind == RunKind::Work {
@@ -187,8 +210,13 @@ pub(super) async fn replay_followups_with_records(
       counters.followups += 1;
       match stop {
         Some(stop) => {
-          let newest = newest_run_id.expect("a manager turn replays inside a session that holds it");
-          if completion.recheck_close_requests_newest_until(session_id, &run.id, newest, stop).await?.is_none() {
+          let newest =
+            newest_run_id.expect("a manager turn replays inside a session that holds it");
+          if completion
+            .recheck_close_requests_newest_until(session_id, &run.id, newest, stop)
+            .await?
+            .is_none()
+          {
             return Ok(());
           }
         }
@@ -246,7 +274,8 @@ pub(super) async fn replay_followups_with_records(
           && run.repo_path.is_some()
           && completion.pause_delivery(session_id, &run.id)?.is_none()
           && review_facts.owes_review(task_facts.task_state == "open", run)
-          && let ReviewSpawnOutcome::NoReviewer(reason) = adapter.maybe_spawn_review(session_id, run, None).await?
+          && let ReviewSpawnOutcome::NoReviewer(reason) =
+            adapter.maybe_spawn_review(session_id, run, None).await?
         {
           adapter.report_no_reviewer_to_parent(&meta, run, &reason, EndSource::Recovered).await?;
         }
@@ -265,7 +294,8 @@ pub(super) async fn replay_followups_with_records(
       // report.
       let failover_retry_id = TaskExecutionAdapter::failover_retry_id(session_id, &run.id);
       if run_records.iter().any(|candidate| {
-        candidate.retry_of_run_id.as_deref() == Some(run.id.as_str()) && candidate.id == failover_retry_id
+        candidate.retry_of_run_id.as_deref() == Some(run.id.as_str())
+          && candidate.id == failover_retry_id
       }) {
         continue;
       }
@@ -277,11 +307,22 @@ pub(super) async fn replay_followups_with_records(
       counters.followups += 1;
       let failover_retry_id = TaskExecutionAdapter::failover_retry_id(session_id, &run.id);
       if run_records.iter().any(|candidate| {
-        candidate.retry_of_run_id.as_deref() == Some(run.id.as_str()) && candidate.id == failover_retry_id
+        candidate.retry_of_run_id.as_deref() == Some(run.id.as_str())
+          && candidate.id == failover_retry_id
       }) {
         continue;
       }
-      adapter.after_review_run(&meta, run, outcome.as_str(), None, Vec::new(), true, EndSource::Recovered).await?;
+      adapter
+        .after_review_run(
+          &meta,
+          run,
+          outcome.as_str(),
+          None,
+          Vec::new(),
+          true,
+          EndSource::Recovered,
+        )
+        .await?;
     }
   }
   // Every follow-up has registered its review by now. A replay that crashed before a run's end
@@ -310,7 +351,8 @@ pub fn replay_owes_review(task_open: bool, run_records: &[RunRecord], run: &RunR
     let Some(other_started) = other.started_at else {
       return false;
     };
-    if run.started_at.is_none_or(|run_started| (other_started, &other.id) > (run_started, &run.id)) {
+    if run.started_at.is_none_or(|run_started| (other_started, &other.id) > (run_started, &run.id))
+    {
       return false;
     }
   }
@@ -468,13 +510,21 @@ pub(super) async fn resume_run_checked(
   let is_alive = match is_alive {
     Some(is_alive) => is_alive,
     None => {
-      let boot = identity::read_host_boot_time().context("reading the host boot time for a re-attach")?;
-      let probe = run_alive_probe(Some(pid), Some(pid_start), run.started_at.map(UtcDateTime::into_inner), boot);
+      let boot =
+        identity::read_host_boot_time().context("reading the host boot time for a re-attach")?;
+      let probe = run_alive_probe(
+        Some(pid),
+        Some(pid_start),
+        run.started_at.map(UtcDateTime::into_inner),
+        boot,
+      );
       Arc::new(probe) as ResumeLiveness
     }
   };
-  let meta =
-    store.load_meta(session_id).await?.ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+  let meta = store
+    .load_meta(session_id)
+    .await?
+    .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
   let live = is_alive();
   // A process that is no longer live ended unseen: the recovery pass drains it and settles its end.
   let source = if live { EndSource::Observed } else { EndSource::Recovered };
@@ -497,12 +547,18 @@ pub(super) async fn resume_run_checked(
       return Ok(false);
     }
   };
-  if meta.profile == TaskProfile::Worker && crate::prompts::WORKER_KINDS.contains(&run.kind.as_str()) {
+  if meta.profile == TaskProfile::Worker
+    && crate::prompts::WORKER_KINDS.contains(&run.kind.as_str())
+  {
     let resume = WorkerResume { meta, run, option, is_alive, ended_at, source };
     return adapter.resume_worker_run(resume, hold, wait).await;
   }
   if meta.profile != TaskProfile::Manager || run.kind != RunKind::ManagerTurn {
-    bail!("run {run_id} (profile={}, kind={}) has no resume adapter", meta.profile.as_str(), run.kind.as_str());
+    bail!(
+      "run {run_id} (profile={}, kind={}) has no resume adapter",
+      meta.profile.as_str(),
+      run.kind.as_str()
+    );
   }
   let receiver = enqueue_manager_resume(adapter, &meta, &run, &option, is_alive, ended_at).await?;
   track_manager_follow(adapter, session_id, run_id, receiver, hold);
@@ -522,7 +578,8 @@ pub(super) fn resume_spawn_callback(
     let session_id = session_id.clone();
     let run_id = run_id.clone();
     Box::pin(async move {
-      let pid_start = pid_start.ok_or_else(|| anyhow!("run {run_id} spawned without a pinned pid_start"))?;
+      let pid_start =
+        pid_start.ok_or_else(|| anyhow!("run {run_id} spawned without a pinned pid_start"))?;
       features.store.record_launch(&session_id, &run_id, pid, &pid_start).await?;
       Ok(())
     })
@@ -542,14 +599,15 @@ pub(super) async fn enqueue_manager_resume(
   let session_id = meta.id.as_str();
   let transport_dir = adapter.features.store.run_dir(session_id, &run.id);
   let raw_log = transport_dir.join(RAW_LOG_NAME);
-  let started_at = run
-    .started_at
-    .with_context(|| format!("run {} records a process but no started_at; nothing to re-attach", run.id))?;
+  let started_at = run.started_at.with_context(|| {
+    format!("run {} records a process but no started_at; nothing to re-attach", run.id)
+  })?;
   let (Some(pid), Some(pid_start)) = (run.pid, run.pid_start.clone()) else {
     bail!("run {} records no launched process identity; nothing to re-attach", run.id);
   };
   let callbacks: SessionCallbacks = adapter.turn_callbacks();
-  let on_task_spawn = resume_spawn_callback(Arc::clone(&adapter.features), session_id.to_string(), run.id.clone());
+  let on_task_spawn =
+    resume_spawn_callback(Arc::clone(&adapter.features), session_id.to_string(), run.id.clone());
   let on_task_finish = adapter.manager_finish_recorder(
     meta,
     &run.id,
@@ -618,7 +676,9 @@ pub(super) fn track_manager_follow(
     match result {
       Ok(Ok(_)) => {}
       Ok(Err(error)) => {
-        if error.downcast_ref::<TurnLetGo>().is_none() && error.downcast_ref::<TurnCancelled>().is_none() {
+        if error.downcast_ref::<TurnLetGo>().is_none()
+          && error.downcast_ref::<TurnCancelled>().is_none()
+        {
           land_manager_resume_failure(&adapter, &session_id, &run_id, &error).await;
         }
         if is_out_of_space_error(error.as_ref()) {
@@ -678,17 +738,22 @@ pub async fn repair_end_metadata(
   let ended_at = transport_recovery::raw_completion_time(&raw_path).map(to_utc).transpose()?;
   let mut exit_code = -1;
   if raw_path.is_file() {
-    let cfg = adapter.features.config.get().context("reading the configuration for a metadata repair")?;
+    let cfg =
+      adapter.features.config.get().context("reading the configuration for a metadata repair")?;
     let option = adapter.resolve_run_backend(&cfg, run)?;
-    let meta = adapter
-      .features
-      .store
-      .get_session(session_id)
-      .await?
-      .with_context(|| format!("run {} repairs end metadata but session {session_id} has no metadata", run.id))?;
+    let meta = adapter.features.store.get_session(session_id).await?.with_context(|| {
+      format!("run {} repairs end metadata but session {session_id} has no metadata", run.id)
+    })?;
     let log_dir = raw_path.parent().context("run raw log has no parent directory")?;
-    let translate =
-      master_run::build_fresh_translate(&adapter.features, &cfg, Some(&option), &meta, run.kind, &run.id, log_dir)?;
+    let translate = master_run::build_fresh_translate(
+      &adapter.features,
+      &cfg,
+      Some(&option),
+      &meta,
+      run.kind,
+      &run.id,
+      log_dir,
+    )?;
     let (_, _, scanned) = transport_recovery::scan_result_exit(&raw_path, translate)?;
     exit_code = scanned;
   }

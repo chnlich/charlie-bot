@@ -40,12 +40,16 @@ pub(super) async fn first_call(
   registry: &RuntimeHooks,
 ) -> anyhow::Result<FirstCall> {
   let pages = web_screenshots::range_web_pages(&ctx.worktree, base_ref).await?;
-  let review_record =
-    if pages.is_empty() { None } else { Some(require_review_caller(home, options.caller_run_token.as_deref())?) };
+  let review_record = if pages.is_empty() {
+    None
+  } else {
+    Some(require_review_caller(home, options.caller_run_token.as_deref())?)
+  };
   let body = match pr_body {
     Some(text) => {
       let path = ctx.session_dir.join(LANDING_BODY_NAME);
-      fsutil::atomic_write_text(&path, &text).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+      fsutil::atomic_write_text(&path, &text)
+        .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
       Some(path)
     }
     None => None,
@@ -57,6 +61,8 @@ pub(super) async fn first_call(
     logging_only_confirmed: options.logging_only_confirmed,
   };
   let cfg = registry.load_config(home)?;
-  let views = web_screenshots::judge_landing(&ctx.worktree, base_ref, "HEAD", &pages, &check, registry, &cfg).await?;
+  let views =
+    web_screenshots::judge_landing(&ctx.worktree, base_ref, "HEAD", &pages, &check, registry, &cfg)
+      .await?;
   Ok(FirstCall { views, check })
 }

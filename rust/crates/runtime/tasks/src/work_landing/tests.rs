@@ -61,7 +61,8 @@ async fn a_work_run_that_committed_on_another_branch_names_that_branch() {
   }))
   .expect("the run record parses");
 
-  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+  let landing =
+    landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert_eq!(landing.on_main, None, "the branch's commit is not on main");
@@ -109,8 +110,11 @@ fn add_task_branch(repo: &Path) {
 /// origin reads the repository's objects through its alternates file, so no push runs and no objects move.
 fn publish(repo: &Path, branches: &[&str]) {
   let origin = repo.parent().expect("the repository sits in the fixture root").join("origin.git");
-  fs::write(origin.join("objects/info/alternates"), repo.join(".git/objects").display().to_string())
-    .expect("the alternates file is written");
+  fs::write(
+    origin.join("objects/info/alternates"),
+    repo.join(".git/objects").display().to_string(),
+  )
+  .expect("the alternates file is written");
   let names: Vec<&str> = std::iter::once("main").chain(branches.iter().copied()).collect();
   let mut rev_parse = vec!["rev-parse"];
   rev_parse.extend_from_slice(&names);
@@ -169,7 +173,8 @@ fn land_inherited_commit(repo: &Path, session_dir: &Path) -> String {
   git(repo, &["switch", "-q", "main"]);
   git(repo, &["cherry-pick", "charliebot/task-parent"]);
   let landed = git(repo, &["rev-parse", "HEAD"]);
-  write_landing_record(session_dir, &landed_record(&landed)).expect("the landing record is written");
+  write_landing_record(session_dir, &landed_record(&landed))
+    .expect("the landing record is written");
   landed
 }
 
@@ -187,7 +192,8 @@ async fn a_continuation_that_adds_no_commit_delivers_the_inherited_commit_the_re
   publish(&repo, &["charliebot/task-parent"]);
   let work = continuation_work_run(&repo);
 
-  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+  let landing =
+    landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(
     landing.delivered.as_ref().map(|(_, commit, _)| commit.as_str()),
@@ -213,7 +219,8 @@ async fn a_branch_from_main_that_adds_no_commit_is_delivered_by_a_landed_record_
   let main = git(&repo, &["rev-parse", "origin/main"]);
   write_landing_record(&session_dir, &landed_record(&main)).expect("the landing record is written");
 
-  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+  let landing =
+    landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(
     landing.delivered.as_ref().map(|(_, commit, _)| commit.as_str()),
@@ -247,9 +254,11 @@ async fn a_landed_record_delivers_a_work_branch_that_a_landing_reset_onto_a_reba
   let work = work_run_on(&repo, "charliebot/task-rebased");
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
-  write_landing_record(&session_dir, &landed_record(&landed)).expect("the landing record is written");
+  write_landing_record(&session_dir, &landed_record(&landed))
+    .expect("the landing record is written");
 
-  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+  let landing =
+    landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(
     landing.delivered.as_ref().map(|(_, commit, _)| commit.as_str()),
@@ -273,7 +282,8 @@ async fn a_continuation_whose_review_recorded_no_landing_is_refused() {
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
 
-  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+  let landing =
+    landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert!(
@@ -299,11 +309,16 @@ async fn a_branch_reset_onto_a_newer_main_commit_is_refused_as_making_no_commit(
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
 
-  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+  let landing =
+    landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert_eq!(landing.on_main, None, "the newer main commit is not the run's landing");
-  assert!(landing.reason.contains("made no commit on charliebot/task-reset"), "the refusal: {}", landing.reason);
+  assert!(
+    landing.reason.contains("made no commit on charliebot/task-reset"),
+    "the refusal: {}",
+    landing.reason
+  );
 }
 
 /// A branch cut from an older main commit that is rebased onto a newer main commit adds no commit of its own: the rebase
@@ -324,9 +339,14 @@ async fn a_branch_rebased_onto_a_newer_main_commit_is_refused_as_making_no_commi
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
 
-  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+  let landing =
+    landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert_eq!(landing.on_main, None, "the newer main commit is not the run's landing");
-  assert!(landing.reason.contains("made no commit on charliebot/task-rebase"), "the refusal: {}", landing.reason);
+  assert!(
+    landing.reason.contains("made no commit on charliebot/task-rebase"),
+    "the refusal: {}",
+    landing.reason
+  );
 }

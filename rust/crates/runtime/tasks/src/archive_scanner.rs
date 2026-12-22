@@ -12,7 +12,9 @@ use futures_util::future::BoxFuture;
 use tokio::task::JoinHandle;
 
 use crate::completion::ArchiveAuthority;
-use crate::session_archive::{self, ArchiveMode, SCAN_INTERVAL, deadline_after, latest_activity, mode_of};
+use crate::session_archive::{
+  self, ArchiveMode, SCAN_INTERVAL, deadline_after, latest_activity, mode_of,
+};
 use crate::task_runtime::TaskRuntime;
 
 fn subtree_of(store: &Store, session_id: &str) -> StoreResult<Vec<String>> {
@@ -38,7 +40,10 @@ pub async fn scan_once(runtime: &TaskRuntime) -> StoreResult<usize> {
     }
     let subtree = subtree_of(&features.store, &meta.id)?;
     let Some(activity) = latest_activity(&features.store, &subtree).await? else {
-      return Err(StoreError::new(format!("ttl task {} has no run end or inbound activity", meta.id)));
+      return Err(StoreError::new(format!(
+        "ttl task {} has no run end or inbound activity",
+        meta.id
+      )));
     };
     let deadline = deadline_after(activity, ttl_minutes)?;
     if UtcDateTime::now() <= deadline {
@@ -92,7 +97,8 @@ impl Service for SessionArchiveScanner {
   fn start<'a>(&'a self, _context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let runtime = self.runtime.get();
-      *self.task.lock().expect("the scanner task lock is never poisoned") = Some(tokio::spawn(scan_loop(runtime)));
+      *self.task.lock().expect("the scanner task lock is never poisoned") =
+        Some(tokio::spawn(scan_loop(runtime)));
       tracing::info!("session_archive_scanner_started");
       Ok(())
     })

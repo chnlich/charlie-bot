@@ -40,14 +40,20 @@ pub fn section() -> ConfigSection {
 }
 
 /// Refuse a task spec that both mentions a configured origin-reading entry and bans the worker push.
-pub fn check_origin_reading_push_ban(task_spec: &str, cfg: &CharlieBotConfig) -> Result<(), String> {
+pub fn check_origin_reading_push_ban(
+  task_spec: &str,
+  cfg: &CharlieBotConfig,
+) -> Result<(), String> {
   let entries = &cfg.section::<DelegateConfig>(CONFIG_SECTION).origin_reading_entries;
   check_entries(task_spec, entries)
 }
 
 fn check_entries(task_spec: &str, entries: &[String]) -> Result<(), String> {
-  let mentioned: Vec<&str> =
-    entries.iter().filter(|entry| task_spec.contains(entry.as_str())).map(|entry| entry.as_str()).collect();
+  let mentioned: Vec<&str> = entries
+    .iter()
+    .filter(|entry| task_spec.contains(entry.as_str()))
+    .map(|entry| entry.as_str())
+    .collect();
   if mentioned.is_empty() {
     return Ok(());
   }
@@ -113,13 +119,20 @@ const OTHER_BRANCH_RESTRICTIONS: &[&str] = &[
 ];
 
 fn prohibition_sentence(task_spec: &str) -> Option<&str> {
-  task_spec.lines().flat_map(sentence_segments).find(|segment| is_push_prohibition(segment)).map(str::trim)
+  task_spec
+    .lines()
+    .flat_map(sentence_segments)
+    .find(|segment| is_push_prohibition(segment))
+    .map(str::trim)
 }
 
 fn is_push_prohibition(text: &str) -> bool {
   let lowercase = text.to_lowercase();
-  let sentence =
-    lowercase.trim().trim_start_matches(['-', '*', ' ']).trim_end_matches(['.', '!', '?', '。', '！', '？']).trim();
+  let sentence = lowercase
+    .trim()
+    .trim_start_matches(['-', '*', ' '])
+    .trim_end_matches(['.', '!', '?', '。', '！', '？'])
+    .trim();
   if OTHER_BRANCH_RESTRICTIONS.contains(&sentence) {
     return false;
   }
@@ -162,8 +175,10 @@ mod tests {
   #[test]
   fn the_entry_list_defaults_empty_parses_and_validates_entries() {
     assert!(load_delegate("").expect("an omitted section loads").origin_reading_entries.is_empty());
-    let parsed = load_delegate("delegate:\n  origin_reading_entries:\n    - queue submit\n    - record review\n")
-      .expect("the entry list parses");
+    let parsed = load_delegate(
+      "delegate:\n  origin_reading_entries:\n    - queue submit\n    - record review\n",
+    )
+    .expect("the entry list parses");
     assert_eq!(parsed.origin_reading_entries, entries(&["queue submit", "record review"]));
 
     for (yaml, needle) in [
@@ -191,19 +206,26 @@ mod tests {
   #[test]
   fn a_spec_without_the_entry_or_the_prohibition_passes() {
     let entry_spec = "Submit through `run_tool.sh queue submit` and report the job.";
-    check_entries(entry_spec, &entries(&["queue submit"])).expect("an entry without a prohibition passes");
+    check_entries(entry_spec, &entries(&["queue submit"]))
+      .expect("an entry without a prohibition passes");
     let prohibition_spec = "Do not push the branch. Submit through `run_tool.sh queue submit`.";
-    check_entries(prohibition_spec, &entries(&["other entry"])).expect("a prohibition without the entry passes");
+    check_entries(prohibition_spec, &entries(&["other entry"]))
+      .expect("a prohibition without the entry passes");
     check_entries(prohibition_spec, &[]).expect("an empty configuration turns the check off");
   }
 
   #[test]
   fn the_prohibition_reading_is_case_insensitive_and_covers_chinese() {
-    for sentence in
-      ["No push.", "Do NOT push the branch.", "任务分支不推送。", "禁止推送任务分支。", "任务分支不 push。"]
-    {
+    for sentence in [
+      "No push.",
+      "Do NOT push the branch.",
+      "任务分支不推送。",
+      "禁止推送任务分支。",
+      "任务分支不 push。",
+    ] {
       let spec = format!("Submit through queue submit. {sentence}");
-      let error = check_entries(&spec, &entries(&["queue submit"])).expect_err("the prohibition is recognized");
+      let error = check_entries(&spec, &entries(&["queue submit"]))
+        .expect_err("the prohibition is recognized");
       assert!(error.contains("workflow_origin_push"), "{error}");
     }
   }
@@ -212,7 +234,8 @@ mod tests {
   fn restricting_other_branches_does_not_ban_the_task_branch() {
     for restriction in ["Do not push other branches.", "- 不要推送其他分支。"] {
       let spec = format!("Submit through queue submit. {restriction}");
-      check_entries(&spec, &entries(&["queue submit"])).expect("the task branch may still be pushed");
+      check_entries(&spec, &entries(&["queue submit"]))
+        .expect("the task branch may still be pushed");
     }
     let spec = "Submit through queue submit. Do not push other branches or the task branch.";
     assert!(check_entries(spec, &entries(&["queue submit"])).is_err());

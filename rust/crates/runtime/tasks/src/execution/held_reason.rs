@@ -47,7 +47,11 @@ fn queue_text(repo_less_script: bool, ahead: usize) -> String {
 
 /// The `held_reason` of a held run: the cause, its queue position, and the time between passes. With room for its start,
 /// a standard run names that it waits for its turn.
-pub(super) fn held_reason_text(shortfall: Option<&DiskShortfall>, repo_less_script: bool, ahead: usize) -> String {
+pub(super) fn held_reason_text(
+  shortfall: Option<&DiskShortfall>,
+  repo_less_script: bool,
+  ahead: usize,
+) -> String {
   let queue = queue_text(repo_less_script, ahead);
   match shortfall {
     Some(shortfall) => format!("{}; {queue}; {}", shortfall_text(shortfall), interval_text()),
@@ -59,7 +63,11 @@ pub(super) fn held_reason_text(shortfall: Option<&DiskShortfall>, repo_less_scri
 /// The `held_reason` of a held run whose last launch an unreadable prompt document refused while the disk has room. It
 /// waits on that document, not on its turn, so the text names the document.
 pub(super) fn prompt_held_reason_text(repo_less_script: bool, ahead: usize) -> String {
-  format!("prompt document unreadable; {}; {}", queue_text(repo_less_script, ahead), interval_text())
+  format!(
+    "prompt document unreadable; {}; {}",
+    queue_text(repo_less_script, ahead),
+    interval_text()
+  )
 }
 
 impl TaskExecutionAdapter {
@@ -84,11 +92,12 @@ impl TaskExecutionAdapter {
       let floor = floor_gib(cfg.server.min_free_disk_gib, repo_less_script);
       let shortfall = headroom_shortfall(&readings, floor, unseen);
       // The pass starts a run with room for its start, unless its last launch found an unreadable prompt document.
-      let held_reason = if shortfall.is_none() && self.prompt_launch_refusals(&session_id, &run.id) > 0 {
-        prompt_held_reason_text(repo_less_script, ahead)
-      } else {
-        held_reason_text(shortfall.as_ref(), repo_less_script, ahead)
-      };
+      let held_reason =
+        if shortfall.is_none() && self.prompt_launch_refusals(&session_id, &run.id) > 0 {
+          prompt_held_reason_text(repo_less_script, ahead)
+        } else {
+          held_reason_text(shortfall.as_ref(), repo_less_script, ahead)
+        };
       reasons.push(HeldRunReason { session_id, run_id: run.id, held_reason });
     }
     Ok(reasons)
@@ -151,7 +160,10 @@ mod tests {
 
   #[test]
   fn a_held_run_with_room_for_its_start_says_it_waits_for_its_turn() {
-    assert_eq!(held_reason_text(None, false, 12), "waits for its turn: 12 held runs ahead; checked every 5 minutes");
+    assert_eq!(
+      held_reason_text(None, false, 12),
+      "waits for its turn: 12 held runs ahead; checked every 5 minutes"
+    );
   }
 
   #[test]
@@ -181,6 +193,9 @@ mod tests {
   #[test]
   fn the_shown_free_space_stays_below_the_shown_need() {
     let shortfall = DiskShortfall { path: "/data".into(), free_gib: 10.46, needed_gib: 10.5 };
-    assert_eq!(shortfall_text(&shortfall), "low disk: 10.4 GiB free on /data, a start needs 10.5 GiB");
+    assert_eq!(
+      shortfall_text(&shortfall),
+      "low disk: 10.4 GiB free on /data, a start needs 10.5 GiB"
+    );
   }
 }

@@ -16,8 +16,8 @@ use charliebot_core::git::{ancestry_args, object_exists_args};
 
 use super::applicability::{GateApplicability, gate_applicability};
 use super::record::{
-  LandingRecord, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI,
-  STATE_LANDING_ERROR, STATE_WAITING, write_queued_record,
+  LandingRecord, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED,
+  STATE_LANDED_NO_CI, STATE_LANDING_ERROR, STATE_WAITING, write_queued_record,
 };
 use super::shared::{TaskLanding, fetch_base};
 use crate::git::{self, GitProcError};
@@ -35,17 +35,27 @@ pub(crate) struct Standing {
 /// Settles `record` against main after a fetch of the base, and writes the record that main's state requires.
 /// `armed` is the local head of the task's current `land` call: a queued command that was armed under that sha
 /// observes the record too, since its record may name a commit that a squash or rebase gave the head.
-pub(crate) async fn settle(ctx: &TaskLanding, record: LandingRecord, armed: Option<&str>) -> anyhow::Result<Standing> {
+pub(crate) async fn settle(
+  ctx: &TaskLanding,
+  record: LandingRecord,
+  armed: Option<&str>,
+) -> anyhow::Result<Standing> {
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
   let target = review_text::review_landing_target(&ctx.base_branch);
   fetch_base(&ctx.repo_path, &published).await?;
   let unobserved_wait = record.state == STATE_WAITING && !observed(ctx, &record.sha, armed).await?;
   if let Some(reason) = missing_from_main(&ctx.repo_path, &target, &record.sha).await? {
     if names_main_landing(&record, unobserved_wait) {
-      let error =
-        format!("the record names {} as {}, but {target} does not hold it: {reason}", record.sha, record.state);
-      let settled =
-        LandingRecord { state: STATE_LANDING_ERROR.to_string(), error: Some(error), queue_ref: None, ..record };
+      let error = format!(
+        "the record names {} as {}, but {target} does not hold it: {reason}",
+        record.sha, record.state
+      );
+      let settled = LandingRecord {
+        state: STATE_LANDING_ERROR.to_string(),
+        error: Some(error),
+        queue_ref: None,
+        ..record
+      };
       store(ctx, &settled)?;
       return Ok(Standing { record: settled, on_main: false });
     }
@@ -93,7 +103,8 @@ async fn observed(ctx: &TaskLanding, sha: &str, armed: Option<&str>) -> anyhow::
 fn names_main_landing(record: &LandingRecord, unobserved_wait: bool) -> bool {
   match record.state.as_str() {
     STATE_LANDED | STATE_LANDED_NO_CI => true,
-    STATE_CI_FAILED | STATE_CI_TIMEOUT | STATE_CI_NOT_STARTED | STATE_LANDING_ERROR | STATE_WAITING => {
+    STATE_CI_FAILED | STATE_CI_TIMEOUT | STATE_CI_NOT_STARTED | STATE_LANDING_ERROR
+    | STATE_WAITING => {
       record.pushed_at.is_some() && (record.state != STATE_WAITING || unobserved_wait)
     }
     _ => false,
@@ -118,8 +129,9 @@ async fn missing_from_main(repo: &Path, target: &str, sha: &str) -> anyhow::Resu
 /// Runs git `args` in `repo`: `true` for exit 0, `false` for exit 1, which git uses for an absent object and for a
 /// commit that is not an ancestor. Any other status, and a run that cannot start or times out, is an error.
 async fn probe(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
-  let proc =
-    git::git_proc_bytes(repo, args, git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await.map_err(|error| match error {
+  let proc = git::git_proc_bytes(repo, args, git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
+    .await
+    .map_err(|error| match error {
       GitProcError::TimedOut => anyhow::anyhow!("git {} timed out in {}", args[0], repo.display()),
       GitProcError::Spawn(error) => {
         anyhow::anyhow!("git {} did not start in {}: {error}", args[0], repo.display())
@@ -128,7 +140,12 @@ async fn probe(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
   match proc.returncode {
     0 => Ok(true),
     1 => Ok(false),
-    code => anyhow::bail!("git {} exited {code} in {}: {}", args[0], repo.display(), git::trimmed(&proc.stderr)),
+    code => anyhow::bail!(
+      "git {} exited {code} in {}: {}",
+      args[0],
+      repo.display(),
+      git::trimmed(&proc.stderr)
+    ),
   }
 }
 

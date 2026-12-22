@@ -46,7 +46,12 @@ pub enum RestOutcome {
 /// Runs `gh` with `args` in `workdir`. A process that outlives `GH_TIMEOUT` is killed and reported as an error.
 pub async fn run_gh(workdir: &Path, args: &[String]) -> anyhow::Result<GhOutput> {
   let mut command = Command::new(GH_PROGRAM);
-  command.args(args).current_dir(workdir).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+  command
+    .args(args)
+    .current_dir(workdir)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
   let output = match tokio::time::timeout(GH_TIMEOUT, command.output()).await {
     Ok(output) => output.with_context(|| format!("gh {} failed to start", args.join(" ")))?,
     Err(_) => bail!("gh {} timed out after {}s", args.join(" "), GH_TIMEOUT.as_secs()),
@@ -61,7 +66,11 @@ pub async fn run_gh(workdir: &Path, args: &[String]) -> anyhow::Result<GhOutput>
 /// One GET of `endpoint` through `run`, which runs `gh` with the arguments it is given.
 ///
 /// `if_none_match` sends the ETag of an earlier answer, so an unchanged body comes back as `NotModified`.
-pub async fn rest_get<Run, Fut>(run: &Run, endpoint: &str, if_none_match: Option<&str>) -> anyhow::Result<RestOutcome>
+pub async fn rest_get<Run, Fut>(
+  run: &Run,
+  endpoint: &str,
+  if_none_match: Option<&str>,
+) -> anyhow::Result<RestOutcome>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -95,7 +104,11 @@ pub enum CachedRead {
 
 /// One GET of `endpoint` through `cache`. An endpoint that `cache` holds is sent with its ETag; an answer with no ETag
 /// drops the kept body, so no later read can send a stale ETag.
-pub async fn cached_get<Run, Fut>(run: &Run, cache: &EtagCache, endpoint: &str) -> anyhow::Result<CachedRead>
+pub async fn cached_get<Run, Fut>(
+  run: &Run,
+  cache: &EtagCache,
+  endpoint: &str,
+) -> anyhow::Result<CachedRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -111,7 +124,8 @@ where
       Ok(CachedRead::Body(value))
     }
     RestOutcome::NotModified => {
-      let (_, value) = held.with_context(|| format!("gh api {endpoint} answered 304 to a GET that sent no ETag"))?;
+      let (_, value) = held
+        .with_context(|| format!("gh api {endpoint} answered 304 to a GET that sent no ETag"))?;
       Ok(CachedRead::Body(value))
     }
     RestOutcome::RateLimited { reset } => Ok(CachedRead::RateLimited { reset }),
@@ -121,21 +135,27 @@ where
 /// The outcome of one finished `gh api -i` call. A response with no HTTP status line is an error that carries
 /// gh's stderr.
 fn outcome(endpoint: &str, output: GhOutput) -> anyhow::Result<RestOutcome> {
-  let (head, body) = split_response(&output.stdout)
-    .with_context(|| format!("gh api {endpoint} printed no HTTP response: {}", output.stderr.trim()))?;
-  let status = status_code(head).with_context(|| format!("gh api {endpoint} printed no HTTP status line"))?;
+  let (head, body) = split_response(&output.stdout).with_context(|| {
+    format!("gh api {endpoint} printed no HTTP response: {}", output.stderr.trim())
+  })?;
+  let status =
+    status_code(head).with_context(|| format!("gh api {endpoint} printed no HTTP status line"))?;
   match status {
     200..=299 => {
-      let value =
-        serde_json::from_slice(body).with_context(|| format!("gh api {endpoint} printed a body that is not JSON"))?;
+      let value = serde_json::from_slice(body)
+        .with_context(|| format!("gh api {endpoint} printed a body that is not JSON"))?;
       Ok(RestOutcome::Body { value, etag: header(head, "etag") })
     }
     304 => Ok(RestOutcome::NotModified),
     403 | 429 if header(head, "x-ratelimit-remaining").as_deref() == Some("0") => {
       let reset = header(head, "x-ratelimit-reset")
-        .with_context(|| format!("gh api {endpoint} answered a rate-limit {status} with no X-RateLimit-Reset"))?
+        .with_context(|| {
+          format!("gh api {endpoint} answered a rate-limit {status} with no X-RateLimit-Reset")
+        })?
         .parse::<i64>()
-        .with_context(|| format!("gh api {endpoint} answered an X-RateLimit-Reset that is not an epoch second"))?;
+        .with_context(|| {
+          format!("gh api {endpoint} answered an X-RateLimit-Reset that is not an epoch second")
+        })?;
       Ok(RestOutcome::RateLimited { reset })
     }
     403 | 429 if header(head, "retry-after").is_some() => {
@@ -147,10 +167,11 @@ fn outcome(endpoint: &str, output: GhOutput) -> anyhow::Result<RestOutcome> {
 
 /// The epoch second that a secondary limit lifts at: `Retry-After` seconds after the reply.
 fn secondary_reset(endpoint: &str, head: &str) -> anyhow::Result<i64> {
-  let retry_after = header(head, "retry-after").with_context(|| format!("gh api {endpoint} has no Retry-After"))?;
-  let seconds = retry_after
-    .parse::<i64>()
-    .with_context(|| format!("gh api {endpoint} answered a Retry-After that is not a number of seconds"))?;
+  let retry_after =
+    header(head, "retry-after").with_context(|| format!("gh api {endpoint} has no Retry-After"))?;
+  let seconds = retry_after.parse::<i64>().with_context(|| {
+    format!("gh api {endpoint} answered a Retry-After that is not a number of seconds")
+  })?;
   Ok(OffsetDateTime::now_utc().unix_timestamp() + seconds)
 }
 
@@ -189,7 +210,13 @@ mod tests {
   use super::*;
   use serde_json::json;
 
-  fn reply(status_line: &str, headers: &[&str], body: &str, stderr: &str, success: bool) -> GhOutput {
+  fn reply(
+    status_line: &str,
+    headers: &[&str],
+    body: &str,
+    stderr: &str,
+    success: bool,
+  ) -> GhOutput {
     let mut stdout = format!("{status_line}\r\n");
     for header in headers {
       stdout.push_str(header);
@@ -219,7 +246,8 @@ mod tests {
   #[tokio::test]
   async fn a_200_reply_is_its_json_body_with_its_etag() {
     let body = json!({"total_count": 0}).to_string();
-    let (outcome, _) = scripted_get(vec![reply("HTTP/2.0 200 OK", &["Etag: \"abc\""], &body, "", true)], None).await;
+    let (outcome, _) =
+      scripted_get(vec![reply("HTTP/2.0 200 OK", &["Etag: \"abc\""], &body, "", true)], None).await;
     assert_eq!(
       outcome.unwrap(),
       RestOutcome::Body { value: json!({"total_count": 0}), etag: Some("\"abc\"".to_string()) }
@@ -228,8 +256,11 @@ mod tests {
 
   #[tokio::test]
   async fn a_304_is_not_modified_even_though_gh_exits_one() {
-    let (outcome, calls) =
-      scripted_get(vec![reply("HTTP/2.0 304 Not Modified", &[], "", "gh: HTTP 304", false)], Some("\"abc\"")).await;
+    let (outcome, calls) = scripted_get(
+      vec![reply("HTTP/2.0 304 Not Modified", &[], "", "gh: HTTP 304", false)],
+      Some("\"abc\""),
+    )
+    .await;
     assert_eq!(outcome.unwrap(), RestOutcome::NotModified);
     assert_eq!(
       calls[0],
@@ -300,7 +331,10 @@ mod tests {
       panic!("a secondary limit is a rate limit");
     };
     let after = epoch_now();
-    assert!((before + 60..=after + 60).contains(&reset), "reset {reset} is the Retry-After past the reply");
+    assert!(
+      (before + 60..=after + 60).contains(&reset),
+      "reset {reset} is the Retry-After past the reply"
+    );
   }
 
   #[tokio::test]
@@ -321,7 +355,10 @@ mod tests {
       panic!("a secondary limit is a rate limit");
     };
     let after = epoch_now();
-    assert!((before + 30..=after + 30).contains(&reset), "reset {reset} is the Retry-After past the reply");
+    assert!(
+      (before + 30..=after + 30).contains(&reset),
+      "reset {reset} is the Retry-After past the reply"
+    );
   }
 
   #[tokio::test]
@@ -334,7 +371,13 @@ mod tests {
   #[tokio::test]
   async fn a_rate_limit_403_without_a_reset_header_is_an_error() {
     let (outcome, _) = scripted_get(
-      vec![reply("HTTP/2.0 403 Forbidden", &["X-RateLimit-Remaining: 0"], "{}", "gh: forbidden (HTTP 403)", false)],
+      vec![reply(
+        "HTTP/2.0 403 Forbidden",
+        &["X-RateLimit-Remaining: 0"],
+        "{}",
+        "gh: forbidden (HTTP 403)",
+        false,
+      )],
       None,
     )
     .await;

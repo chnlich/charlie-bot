@@ -85,9 +85,13 @@ struct World {
 impl World {
   async fn new() -> Self {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-      .unwrap();
-    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    std::fs::write(
+      home.path().join(CREDENTIALS_FILENAME),
+      format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+    )
+    .unwrap();
+    let features =
+      charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
     let tasks = task_runtime_over(Arc::clone(&features));
     let target = format!("synthetic-target-{}", WORLDS.fetch_add(1, Ordering::SeqCst));
     create_session(&features, SENDER).await;
@@ -119,7 +123,9 @@ impl World {
     let events = self.features.store.load_chat_events_sync(&self.target).unwrap();
     events
       .into_iter()
-      .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::AGENT_MESSAGE))
+      .filter(|event| {
+        event.get("type").and_then(CompactValue::as_str) == Some(event_types::AGENT_MESSAGE)
+      })
       .collect()
   }
 
@@ -139,7 +145,11 @@ async fn create_session(features: &FeatureContext, session_id: &str) {
     group: None,
     session_id: Some(session_id.to_string()),
   };
-  features.store.create_task(request, TaskCaller::Operator, Map::new()).await.expect("the test session is created");
+  features
+    .store
+    .create_task(request, TaskCaller::Operator, Map::new())
+    .await
+    .expect("the test session is created");
 }
 
 /// Register the sender's run and sign its token, as the server does for a run that its agent sends from.
@@ -247,7 +257,8 @@ async fn a_no_wake_message_is_stored_and_starts_no_turn() {
   let world = World::new().await;
   let response = world.router.clone().oneshot(world.request(world.send_body(true))).await.unwrap();
   assert_eq!(response.status(), StatusCode::OK);
-  let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+  let body: Value =
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
   assert_eq!(body["status"], "queued");
   assert_eq!(world.agent_messages().len(), 1);
   assert_eq!(world.executor.turns.load(Ordering::SeqCst), 0);
@@ -257,7 +268,12 @@ async fn a_no_wake_message_is_stored_and_starts_no_turn() {
 async fn launch_live_run(world: &World, run_id: &str) {
   let guard = world.features.store.control_lock().await;
   let run = synthetic_run(run_id, &world.target, RunKind::Work);
-  world.features.store.register_run_locked(&guard, &world.target, run, Some("synthetic run")).await.unwrap();
+  world
+    .features
+    .store
+    .register_run_locked(&guard, &world.target, run, Some("synthetic run"))
+    .await
+    .unwrap();
   drop(guard);
   world.features.store.record_launch(&world.target, run_id, 424242, "12345").await.unwrap();
 }
@@ -291,13 +307,22 @@ async fn a_chat_cancel_whose_caller_leaves_still_stops_every_live_run() {
     .body(Body::empty())
     .unwrap();
   let caller = tokio::spawn(world.router.clone().oneshot(request));
-  tokio::time::timeout(PARK_TIMEOUT, reached).await.expect("the cancel stops the first run").unwrap();
+  tokio::time::timeout(PARK_TIMEOUT, reached)
+    .await
+    .expect("the cancel stops the first run")
+    .unwrap();
   caller.abort();
   let outcome = caller.await;
   assert!(matches!(&outcome, Err(error) if error.is_cancelled()), "caller outcome: {outcome:?}");
   release.send(()).ok();
-  tokio::time::timeout(PARK_TIMEOUT, second_stopped).await.expect("the cancel stops the second run").unwrap();
+  tokio::time::timeout(PARK_TIMEOUT, second_stopped)
+    .await
+    .expect("the cancel stops the second run")
+    .unwrap();
   for run_id in runs {
-    assert!(world.features.store.run_stop_requested(&world.target, run_id).unwrap(), "{run_id} holds no stop request");
+    assert!(
+      world.features.store.run_stop_requested(&world.target, run_id).unwrap(),
+      "{run_id} holds no stop request"
+    );
   }
 }

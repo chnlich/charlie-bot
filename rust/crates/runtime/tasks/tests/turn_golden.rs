@@ -15,8 +15,8 @@ use charliebot_agents::test_final_stdout;
 use charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections,
-  ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule,
+  Sections, ServerConfig, TelegramConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
@@ -26,8 +26,8 @@ use charliebot_core::run_token::{RunTokenClaims, sign_run_token};
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env, FallbackDetector,
-  LaunchArgs, ResumeStyle, Translate, TransportKind,
+  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env,
+  FallbackDetector, LaunchArgs, ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
@@ -38,18 +38,21 @@ use charliebot_services::templating::Templating;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_services::{RuntimeServices, StartupStop};
 use charliebot_shell_harness::write_executable;
-use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, TaskProfile, TaskSpec, UtcDateTime};
+use charliebot_store::metadata::{
+  NATIVE_BACKEND, SessionMetadata, TaskProfile, TaskSpec, UtcDateTime,
+};
 use charliebot_store::run_records;
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, RunKind, RunOutcomeKind, RunRecord,
-  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks, StoreResult,
-  TaskCaller,
+  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, RunKind,
+  RunOutcomeKind, RunRecord, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields,
+  Store, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
 };
 use charliebot_tasks::master_queue::{
   MarkUnreadFn, PersistAccountLabelFn, PersistAndBroadcastFn, PersistNativeIdFn, SessionCallbacks,
 };
 use charliebot_tasks::master_state::{
-  MasterResumeRecord, MasterResumeRequest, MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback,
+  MasterResumeRecord, MasterResumeRequest, MasterTurnRequest, TaskFinishCallback, TaskRunBinding,
+  TaskSpawnCallback,
 };
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
@@ -102,7 +105,11 @@ struct GoldenCase {
 struct TestHooks;
 
 impl AccountLabelKeeper for TestHooks {
-  fn record_account_label(&self, _meta: &mut SessionMetadata, _label: Option<&str>) -> StoreResult<bool> {
+  fn record_account_label(
+    &self,
+    _meta: &mut SessionMetadata,
+    _label: Option<&str>,
+  ) -> StoreResult<bool> {
     Ok(false)
   }
 
@@ -127,7 +134,11 @@ impl SequenceArchiveHook for TestHooks {
 }
 
 impl SequenceBindingMover for TestHooks {
-  fn move_bindings<'a>(&'a self, _source_session_id: &'a str, _new_session_id: &'a str) -> StoreHookFuture<'a, bool> {
+  fn move_bindings<'a>(
+    &'a self,
+    _source_session_id: &'a str,
+    _new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool> {
     Box::pin(async { Ok(false) })
   }
 }
@@ -145,7 +156,10 @@ impl SequenceListingFields for TestHooks {
     Ok(HashMap::new())
   }
 
-  fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+  fn sequence_subtree_roots(
+    &self,
+    _metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>> {
     Ok(HashMap::new())
   }
 
@@ -168,12 +182,18 @@ impl BackendFactory for ScriptFactory {
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     let option = option.context("script backend requires an option")?;
     let key = YamlValue::String("script".to_string());
-    let script =
-      option.type_fields.get(&key).and_then(YamlValue::as_str).context("scripted option has no script")?.to_string();
+    let script = option
+      .type_fields
+      .get(&key)
+      .and_then(YamlValue::as_str)
+      .context("scripted option has no script")?
+      .to_string();
     let response_key = YamlValue::String("one_shot_response".to_string());
-    let one_shot_response = option.type_fields.get(&response_key).and_then(YamlValue::as_str).map(str::to_string);
+    let one_shot_response =
+      option.type_fields.get(&response_key).and_then(YamlValue::as_str).map(str::to_string);
     let prompt_capture_key = YamlValue::String("prompt_capture".to_string());
-    let prompt_capture = option.type_fields.get(&prompt_capture_key).and_then(YamlValue::as_str).map(PathBuf::from);
+    let prompt_capture =
+      option.type_fields.get(&prompt_capture_key).and_then(YamlValue::as_str).map(PathBuf::from);
     let translation_error = option.backend_type == "translation_error_script";
     Ok(Box::new(ScriptBackend { script, one_shot_response, prompt_capture, translation_error }))
   }
@@ -256,11 +276,14 @@ struct FallbackLifecycle;
 
 impl BackendLifecycle for FallbackLifecycle {
   fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
-    ClaudeFallbackDetector::new(option).map(|detector| Box::new(detector) as Box<dyn FallbackDetector>)
+    ClaudeFallbackDetector::new(option)
+      .map(|detector| Box::new(detector) as Box<dyn FallbackDetector>)
   }
 }
 
-fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_scripted_backend(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   for (type_name, restart_reattach, lifecycle) in [
     ("codex", false, None),
     ("covered_script", true, None),
@@ -272,7 +295,11 @@ fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charlieb
     registry.backend_type(BackendTypeRegistration {
       type_name,
       traits: BackendTraits {
-        resume: if type_name == "native_id_script" { ResumeStyle::NativeId } else { ResumeStyle::CliFlag },
+        resume: if type_name == "native_id_script" {
+          ResumeStyle::NativeId
+        } else {
+          ResumeStyle::CliFlag
+        },
         restart_reattach,
         preassigned_session_id: false,
         family_prefix: None,
@@ -296,7 +323,8 @@ fn registry() -> Arc<RuntimeHooks> {
 
 fn base_registry() -> RuntimeHooks {
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
     .install_package("charliebot_agents.claude_code", |hooks| {
@@ -309,7 +337,10 @@ fn base_registry() -> RuntimeHooks {
 
 /// The bound-next-fire reader of these tests: no scheduled task binds a session, so the pending-wake check reads an
 /// empty set.
-fn no_bound_next_fire(_features: &Arc<FeatureContext>, _now: UtcDateTime) -> anyhow::Result<HashSet<String>> {
+fn no_bound_next_fire(
+  _features: &Arc<FeatureContext>,
+  _now: UtcDateTime,
+) -> anyhow::Result<HashSet<String>> {
   Ok(HashSet::new())
 }
 
@@ -337,7 +368,11 @@ fn registry_with_wake_readers() -> Arc<RuntimeHooks> {
 struct GateCheck;
 
 impl TurnContribution for GateCheck {
-  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(meta.extra("gate_check").is_some())
   }
 
@@ -353,7 +388,11 @@ impl TurnContribution for GateCheck {
   ) -> BoxFuture<'a, anyhow::Result<CheckResult>> {
     Box::pin(async move {
       let ended = input.turn.iter().any(|event| event["type"] == event_types::RUN_FINISHED);
-      Ok(if ended { CheckResult::Block("the run ended again".to_string()) } else { CheckResult::Pass })
+      Ok(if ended {
+        CheckResult::Block("the run ended again".to_string())
+      } else {
+        CheckResult::Pass
+      })
     })
   }
 }
@@ -361,7 +400,8 @@ impl TurnContribution for GateCheck {
 /// The standard registry with the gate ahead of the web contribution, so the gate owns the sessions it marks.
 fn registry_with_gate() -> Arc<RuntimeHooks> {
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
     .install_package("charliebot_agents.claude_code", |hooks| {
@@ -379,16 +419,19 @@ fn registry_with_gate() -> Arc<RuntimeHooks> {
 }
 
 fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
-  let host = DEVIN_HOST.with(|cell| cell.borrow_mut().take().expect("the fake Devin host is set before registration"));
+  let host = DEVIN_HOST
+    .with(|cell| cell.borrow_mut().take().expect("the fake Devin host is set before registration"));
   charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
 fn registry_with_devin(fake_bin: &Path, fake_home: &Path) -> Arc<RuntimeHooks> {
   DEVIN_HOST.with(|cell| {
-    *cell.borrow_mut() = Some(CliHost { path: fake_bin.to_string_lossy().into_owned(), home: fake_home.to_path_buf() })
+    *cell.borrow_mut() =
+      Some(CliHost { path: fake_bin.to_string_lossy().into_owned(), home: fake_home.to_path_buf() })
   });
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
     .install_package("charliebot_agents.claude_code", |hooks| {
@@ -448,7 +491,9 @@ fn fake_program_bin() -> PathBuf {
     .skip(1)
     .map(|dir| dir.join("fake_program"))
     .find(|candidate| candidate.is_file())
-    .expect("cargo builds the fake-program helper into the target directory that holds the test binary")
+    .expect(
+      "cargo builds the fake-program helper into the target directory that holds the test binary",
+    )
 }
 
 async fn run_fake_devin_manager_turn(
@@ -533,11 +578,19 @@ fn backend_option_with_response(script: String, one_shot_response: Option<&str>)
   backend_option_for("fake", "codex", script, one_shot_response)
 }
 
-fn backend_option_for(id: &str, backend_type: &str, script: String, one_shot_response: Option<&str>) -> BackendOption {
+fn backend_option_for(
+  id: &str,
+  backend_type: &str,
+  script: String,
+  one_shot_response: Option<&str>,
+) -> BackendOption {
   let mut type_fields = Mapping::new();
   type_fields.insert(YamlValue::String("script".to_string()), YamlValue::String(script));
   if let Some(response) = one_shot_response {
-    type_fields.insert(YamlValue::String("one_shot_response".to_string()), YamlValue::String(response.to_string()));
+    type_fields.insert(
+      YamlValue::String("one_shot_response".to_string()),
+      YamlValue::String(response.to_string()),
+    );
   }
   BackendOption {
     id: id.to_string(),
@@ -557,7 +610,10 @@ fn save_session_metadata(
   meta: &SessionMetadata,
 ) -> anyhow::Result<()> {
   std::fs::create_dir_all(features.store.session_dir(&meta.id))?;
-  std::fs::write(features.store.metadata_path(&meta.id), meta.to_json_string(&registry.metadata_slots(), true))?;
+  std::fs::write(
+    features.store.metadata_path(&meta.id),
+    meta.to_json_string(&registry.metadata_slots(), true),
+  )?;
   Ok(())
 }
 
@@ -611,8 +667,11 @@ fn config_with_features_from_config_and_agent_path(
   std::fs::create_dir_all(&cfg.charliebot_home)?;
   let config_value = Arc::clone(&cfg);
   let config_file = cfg.config_file();
-  let config_reload =
-    HotReload::new(config_file, "golden_config_reload_failed", Box::new(move || Ok((*config_value).clone())));
+  let config_reload = HotReload::new(
+    config_file,
+    "golden_config_reload_failed",
+    Box::new(move || Ok((*config_value).clone())),
+  );
   let credential_home = cfg.charliebot_home.clone();
   let credentials_reload = HotReload::new(
     cfg.credentials_file(),
@@ -632,9 +691,13 @@ fn config_with_features_from_config_and_agent_path(
       runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
     },
   )?;
-  let mut agent_env = charliebot_agents::gh_wrapper::stub_environment(&cfg.charliebot_home, &agent_path);
+  let mut agent_env =
+    charliebot_agents::gh_wrapper::stub_environment(&cfg.charliebot_home, &agent_path);
   agent_env.insert("CLAUDECODE".to_string(), "stale-parent".to_string());
-  agent_env.insert(charliebot_agents::launch_loop::SESSION_ID_ENV.to_string(), "stale-session".to_string());
+  agent_env.insert(
+    charliebot_agents::launch_loop::SESSION_ID_ENV.to_string(),
+    "stale-session".to_string(),
+  );
   let templating = Arc::new(Templating::new(checkout, checkout, registry.page_packages(), None));
   let services = RuntimeServices::new(
     Arc::new(RepoRoot::new(Some(checkout.as_os_str().to_os_string()))?),
@@ -705,7 +768,9 @@ fn callbacks(tasks: &TaskRuntime, unread: Arc<Mutex<Vec<String>>>) -> SessionCal
     mark_unread,
     persist_cc_session_id,
     persist_account_label: Some(persist_account_label),
-    context_state: Some(Arc::new(move |_session_id, _session_meta| Box::pin(async { Ok((None, None)) }))),
+    context_state: Some(Arc::new(move |_session_id, _session_meta| {
+      Box::pin(async { Ok((None, None)) })
+    })),
     task_tree_activity: Arc::new(|_session_id| Ok((false, "".to_string()))),
     after_round: None,
   }
@@ -750,7 +815,9 @@ async fn run_fresh_case(
   std::fs::create_dir_all(&transport_dir)?;
   let on_task_spawn: TaskSpawnCallback = Arc::new(|_pid, _start| Box::pin(async { Ok(()) }));
   let on_task_finish: TaskFinishCallback =
-    Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| Box::pin(async { Ok(false) }));
+    Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| {
+      Box::pin(async { Ok(false) })
+    });
   queue
     .run_message(MasterTurnRequest {
       cfg,
@@ -759,7 +826,12 @@ async fn run_fresh_case(
       callbacks,
       user_event_ids: Vec::new(),
       task_instructions: "instructions".to_string(),
-      task_run: TaskRunBinding { session_id: meta.id.clone(), run_id, transport_dir, fresh_native_context: false },
+      task_run: TaskRunBinding {
+        session_id: meta.id.clone(),
+        run_id,
+        transport_dir,
+        fresh_native_context: false,
+      },
       on_task_spawn,
       on_task_finish,
       backend_option: turn_option,
@@ -793,7 +865,8 @@ async fn run_resume_case(
   let queue = Arc::clone(&tasks.queue);
   let raw_path = home.join("resume").join("agent.raw.ndjson");
   std::fs::create_dir_all(raw_path.parent().context("resume log parent is missing")?)?;
-  let raw = case.events.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>()?.join("\n");
+  let raw =
+    case.events.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>()?.join("\n");
   std::fs::write(&raw_path, format!("{raw}\n"))?;
   let record = MasterResumeRecord {
     pid: None,
@@ -808,7 +881,9 @@ async fn run_resume_case(
   std::fs::create_dir_all(&transport_dir)?;
   let on_task_spawn: TaskSpawnCallback = Arc::new(|_pid, _start| Box::pin(async { Ok(()) }));
   let on_task_finish: TaskFinishCallback =
-    Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| Box::pin(async { Ok(false) }));
+    Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| {
+      Box::pin(async { Ok(false) })
+    });
   let receiver = queue
     .enqueue_master_resume(MasterResumeRequest {
       cfg,
@@ -893,7 +968,12 @@ async fn run_turn_with_spawn(
       callbacks,
       user_event_ids: vec![event_id],
       task_instructions: "synthetic instructions".to_string(),
-      task_run: TaskRunBinding { session_id: meta.id, run_id, transport_dir, fresh_native_context: false },
+      task_run: TaskRunBinding {
+        session_id: meta.id,
+        run_id,
+        transport_dir,
+        fresh_native_context: false,
+      },
       on_task_spawn,
       on_task_finish: noop_task_finish(),
       backend_option,
@@ -997,7 +1077,8 @@ fn manager_turn_record(session_id: &str, run_id: &str) -> RunRecord {
 /// interrupted, logs no crash and no task failure, and persists no agent error. The next turn of the session launches.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running() -> anyhow::Result<()> {
+async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running()
+-> anyhow::Result<()> {
   let logs = LogCapture::default();
   let _capture = logs.install();
   let temp = tempfile::tempdir()?;
@@ -1017,7 +1098,10 @@ async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running()
 
   let refused_run = "run-stop-refused";
   let guard = features.store.control_lock().await;
-  features.store.register_run_locked(&guard, &meta.id, manager_turn_record(&meta.id, refused_run), None).await?;
+  features
+    .store
+    .register_run_locked(&guard, &meta.id, manager_turn_record(&meta.id, refused_run), None)
+    .await?;
   drop(guard);
   features.store.request_stop(&meta.id, refused_run, "synthetic-stop").await?;
 
@@ -1066,8 +1150,16 @@ async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running()
 
   let marker = temp.path().join("next-turn-launched");
   let next_option = backend_option(format!("touch '{}'\nexit 0\n", marker.display()));
-  run_manager_turn_for(&queue, cfg, &meta, callbacks(&tasks, unread), next_option, "run-after-stop", noop_task_spawn())
-    .await?;
+  run_manager_turn_for(
+    &queue,
+    cfg,
+    &meta,
+    callbacks(&tasks, unread),
+    next_option,
+    "run-after-stop",
+    noop_task_spawn(),
+  )
+  .await?;
   queue.shutdown().await?;
   assert!(marker.exists(), "the master launched the session's next turn after the stopped launch");
   Ok(())
@@ -1096,7 +1188,12 @@ async fn turn_end_block_continues_through_run_launches() -> anyhow::Result<()> {
   );
   let registry = registry();
   let home = temp.path().join("home");
-  let (cfg, tasks) = config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), &checkout)?;
+  let (cfg, tasks) = config_with_features_at_checkout(
+    &home,
+    Some(option.clone()),
+    Arc::clone(&registry),
+    &checkout,
+  )?;
   let features = &tasks.features;
   let meta = session_meta("turn-hook-continuation", "web", "fresh");
   save_session_metadata(features, &registry, &meta)?;
@@ -1105,10 +1202,16 @@ async fn turn_end_block_continues_through_run_launches() -> anyhow::Result<()> {
   let queue = Arc::clone(&tasks.queue);
   features
     .store
-    .persist_and_broadcast(&meta.id, json!({"id":"hook-block","type":event_types::USER,"content":"the question"}))
+    .persist_and_broadcast(
+      &meta.id,
+      json!({"id":"hook-block","type":event_types::USER,"content":"the question"}),
+    )
     .await?;
-  let mut run =
-    charliebot_tasks::test_support::recovery_support::synthetic_run(&meta.id, "run-hook-block", RunKind::ManagerTurn);
+  let mut run = charliebot_tasks::test_support::recovery_support::synthetic_run(
+    &meta.id,
+    "run-hook-block",
+    RunKind::ManagerTurn,
+  );
   run.input_event_ids.push("hook-block".to_string());
   run.started_at = Some(UtcDateTime::now());
   let guard = features.store.control_lock().await;
@@ -1126,9 +1229,16 @@ async fn turn_end_block_continues_through_run_launches() -> anyhow::Result<()> {
   assert!(prompts[1].contains("web-reply: ") && prompts[1].contains("web-status: "), "{prompts:?}");
 
   let events = features.store.load_chat_events_sync(&meta.id)?;
-  let hook_records: Vec<Value> =
-    events.iter().map(|event| event.to_value()).filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
-  assert_eq!(hook_records.len(), 2, "the initial run and its continuation each reach the checkpoint");
+  let hook_records: Vec<Value> = events
+    .iter()
+    .map(|event| event.to_value())
+    .filter(|event| event["type"] == event_types::TURN_HOOKS)
+    .collect();
+  assert_eq!(
+    hook_records.len(),
+    2,
+    "the initial run and its continuation each reach the checkpoint"
+  );
   assert_eq!(hook_records[0]["results"][0]["name"], "web-reply");
   assert_eq!(hook_records[0]["results"][0]["result"], "block");
   assert_eq!(hook_records[0]["results"][1]["name"], "web-status");
@@ -1152,7 +1262,8 @@ async fn turn_end_block_continues_through_run_launches() -> anyhow::Result<()> {
 /// notice, and the check writes no status: the stored set is the one the session held before the turn.
 #[tokio::test]
 #[ignore = "integration"]
-async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launches() -> anyhow::Result<()> {
+async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launches()
+-> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let checkout = web_checks_checkout(temp.path())?;
 
@@ -1173,7 +1284,12 @@ async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launc
   );
   let registry = registry();
   let home = temp.path().join("home");
-  let (cfg, tasks) = config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), &checkout)?;
+  let (cfg, tasks) = config_with_features_at_checkout(
+    &home,
+    Some(option.clone()),
+    Arc::clone(&registry),
+    &checkout,
+  )?;
   let features = &tasks.features;
   let meta = session_meta("turn-hook-status-reread", "web", "fresh");
   save_session_metadata(features, &registry, &meta)?;
@@ -1187,16 +1303,25 @@ async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launc
              event_types::WEB_STATUS:{"waiting":[{"text":"Pick a layout"}]}}),
     )
     .await?;
-  features.store.persist_and_broadcast(&meta.id, json!({"id":"done-before","type":event_types::MASTER_DONE})).await?;
+  features
+    .store
+    .persist_and_broadcast(&meta.id, json!({"id":"done-before","type":event_types::MASTER_DONE}))
+    .await?;
   let unread = Arc::new(Mutex::new(Vec::new()));
   let callbacks = callbacks(&tasks, unread);
   let queue = Arc::clone(&tasks.queue);
   features
     .store
-    .persist_and_broadcast(&meta.id, json!({"id":"hook-block","type":event_types::USER,"content":"the question"}))
+    .persist_and_broadcast(
+      &meta.id,
+      json!({"id":"hook-block","type":event_types::USER,"content":"the question"}),
+    )
     .await?;
-  let mut run =
-    charliebot_tasks::test_support::recovery_support::synthetic_run(&meta.id, "run-hook-reread", RunKind::ManagerTurn);
+  let mut run = charliebot_tasks::test_support::recovery_support::synthetic_run(
+    &meta.id,
+    "run-hook-reread",
+    RunKind::ManagerTurn,
+  );
   run.input_event_ids.push("hook-block".to_string());
   run.started_at = Some(UtcDateTime::now());
   let guard = features.store.control_lock().await;
@@ -1214,15 +1339,23 @@ async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launc
 
   let events = features.store.load_chat_events_sync(&meta.id)?;
   let events: Vec<Value> = events.iter().map(|event| event.to_value()).collect();
-  let hook_records: Vec<&Value> = events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
-  assert_eq!(hook_records.len(), 2, "the initial run and its continuation each reach the checkpoint");
+  let hook_records: Vec<&Value> =
+    events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
+  assert_eq!(
+    hook_records.len(),
+    2,
+    "the initial run and its continuation each reach the checkpoint"
+  );
   assert_eq!(entry_result(hook_records[0], "status-reread")["result"], "block");
   let second = entry_result(hook_records[1], "status-reread");
   assert_eq!(second["result"], "pass");
-  let notice = second["system_message"].as_str().context("the second miss notices the items left")?;
+  let notice =
+    second["system_message"].as_str().context("the second miss notices the items left")?;
   assert!(notice.contains("Pick a layout"), "{notice}");
   assert!(
-    events.iter().any(|event| event["type"] == event_types::WEB_REPLY_NOTICE && event["content"] == notice),
+    events
+      .iter()
+      .any(|event| event["type"] == event_types::WEB_REPLY_NOTICE && event["content"] == notice),
     "the notice reaches the session"
   );
   assert_eq!(
@@ -1236,7 +1369,10 @@ async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launc
 /// One turn through the real launch path of a session that stored a Waiting on you item long ago: `confirmed` adds a
 /// `web status confirm` to the earlier turn, at the time the store stamps, which is now. An agent message wakes the
 /// turn, and the turn runs no status command. Returns the session's events and the count of processes launched.
-async fn turn_after_an_old_status(session_id: &str, confirmed: bool) -> anyhow::Result<(Vec<Value>, usize)> {
+async fn turn_after_an_old_status(
+  session_id: &str,
+  confirmed: bool,
+) -> anyhow::Result<(Vec<Value>, usize)> {
   let temp = tempfile::tempdir()?;
   let checkout = web_checks_checkout(temp.path())?;
   let prompt_capture = temp.path().join("backend-prompts.jsonl");
@@ -1256,7 +1392,12 @@ async fn turn_after_an_old_status(session_id: &str, confirmed: bool) -> anyhow::
   );
   let registry = registry();
   let home = temp.path().join("home");
-  let (cfg, tasks) = config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), &checkout)?;
+  let (cfg, tasks) = config_with_features_at_checkout(
+    &home,
+    Some(option.clone()),
+    Arc::clone(&registry),
+    &checkout,
+  )?;
   let features = &tasks.features;
   let meta = session_meta(session_id, "web", "fresh");
   save_session_metadata(features, &registry, &meta)?;
@@ -1271,17 +1412,28 @@ async fn turn_after_an_old_status(session_id: &str, confirmed: bool) -> anyhow::
     .await?;
   if confirmed {
     store
-      .persist_and_broadcast(&meta.id, json!({"id":"confirm-before","type":event_types::WEB_STATUS_CONFIRMED}))
+      .persist_and_broadcast(
+        &meta.id,
+        json!({"id":"confirm-before","type":event_types::WEB_STATUS_CONFIRMED}),
+      )
       .await?;
   }
-  store.persist_and_broadcast(&meta.id, json!({"id":"done-before","type":event_types::MASTER_DONE})).await?;
+  store
+    .persist_and_broadcast(&meta.id, json!({"id":"done-before","type":event_types::MASTER_DONE}))
+    .await?;
   let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
   let queue = Arc::clone(&tasks.queue);
   store
-    .persist_and_broadcast(&meta.id, json!({"id":"wake","type":event_types::AGENT_MESSAGE,"content":"a note"}))
+    .persist_and_broadcast(
+      &meta.id,
+      json!({"id":"wake","type":event_types::AGENT_MESSAGE,"content":"a note"}),
+    )
     .await?;
-  let mut run =
-    charliebot_tasks::test_support::recovery_support::synthetic_run(&meta.id, "run-old-status", RunKind::ManagerTurn);
+  let mut run = charliebot_tasks::test_support::recovery_support::synthetic_run(
+    &meta.id,
+    "run-old-status",
+    RunKind::ManagerTurn,
+  );
   run.input_event_ids.push("wake".to_string());
   run.started_at = Some(UtcDateTime::now());
   let guard = store.control_lock().await;
@@ -1292,7 +1444,8 @@ async fn turn_after_an_old_status(session_id: &str, confirmed: bool) -> anyhow::
   queue.shutdown().await?;
 
   let launches = std::fs::read_to_string(prompt_capture)?.lines().count();
-  let events = store.load_chat_events_sync(&meta.id)?.iter().map(|event| event.to_value()).collect();
+  let events =
+    store.load_chat_events_sync(&meta.id)?.iter().map(|event| event.to_value()).collect();
   Ok((events, launches))
 }
 
@@ -1301,10 +1454,12 @@ async fn turn_after_an_old_status(session_id: &str, confirmed: bool) -> anyhow::
 /// confirm reads a status over a day old, so both checks block and their reminders start a continuation.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_status_confirmed_within_the_day_ends_the_turn_without_a_status_reminder() -> anyhow::Result<()> {
+async fn a_status_confirmed_within_the_day_ends_the_turn_without_a_status_reminder()
+-> anyhow::Result<()> {
   let (events, launches) = turn_after_an_old_status("turn-hook-status-fresh", true).await?;
   assert_eq!(launches, 1, "a fresh status launches no continuation");
-  let records: Vec<&Value> = events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
+  let records: Vec<&Value> =
+    events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
   assert_eq!(records.len(), 1);
   for name in ["web-status", "status-reread"] {
     let mut result = entry_result(records[0], name).clone();
@@ -1317,14 +1472,20 @@ async fn a_status_confirmed_within_the_day_ends_the_turn_without_a_status_remind
   assert!(events.iter().all(|event| event["type"] != event_types::WEB_REPLY_NOTICE));
 
   let (events, launches) = turn_after_an_old_status("turn-hook-status-stale", false).await?;
-  assert_eq!(launches, 2, "a status over a day old blocks, and the block launches one continuation");
-  let records: Vec<&Value> = events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
+  assert_eq!(
+    launches, 2,
+    "a status over a day old blocks, and the block launches one continuation"
+  );
+  let records: Vec<&Value> =
+    events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
   for name in ["web-status", "status-reread"] {
     assert_eq!(entry_result(records[0], name)["result"], "block", "{name}");
   }
   let reminders = events
     .iter()
-    .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event[event_types::TURN_HOOKS_ID].is_string())
+    .filter(|event| {
+      event["type"] == event_types::AGENT_MESSAGE && event[event_types::TURN_HOOKS_ID].is_string()
+    })
     .count();
   assert_eq!(reminders, 2, "each blocking status check sends its reminder");
   Ok(())
@@ -1357,7 +1518,12 @@ async fn web_check_turn(
   );
   let registry = registry_with_wake_readers();
   let home = temp.path().join("home");
-  let (cfg, tasks) = config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), &checkout)?;
+  let (cfg, tasks) = config_with_features_at_checkout(
+    &home,
+    Some(option.clone()),
+    Arc::clone(&registry),
+    &checkout,
+  )?;
   let features = &tasks.features;
   let mut meta = session_meta(session_id, "web", "fresh");
   meta.extra.insert(event_types::STATUS_CHECKS.to_string(), json!(status_checks));
@@ -1367,8 +1533,11 @@ async fn web_check_turn(
     input[event_types::REQUEST_ID] = json!(request_id);
   }
   features.store.persist_and_broadcast(&meta.id, input).await?;
-  let mut run =
-    charliebot_tasks::test_support::recovery_support::synthetic_run(&meta.id, "run-hook-input", RunKind::ManagerTurn);
+  let mut run = charliebot_tasks::test_support::recovery_support::synthetic_run(
+    &meta.id,
+    "run-hook-input",
+    RunKind::ManagerTurn,
+  );
   run.input_event_ids.push("hook-input".to_string());
   run.started_at = Some(UtcDateTime::now());
   let guard = features.store.control_lock().await;
@@ -1391,7 +1560,8 @@ async fn web_check_turn(
     .collect::<Result<Vec<_>, _>>()?;
   let events: Vec<Value> =
     features.store.load_chat_events_sync(&meta.id)?.iter().map(|event| event.to_value()).collect();
-  let records: Vec<Value> = events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).cloned().collect();
+  let records: Vec<Value> =
+    events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).cloned().collect();
   Ok((prompts, records, events))
 }
 
@@ -1410,7 +1580,9 @@ async fn a_switch_probe_turn_ends_without_the_web_follow_ups() -> anyhow::Result
   }
   let follow_ups = events
     .iter()
-    .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event[event_types::TURN_HOOKS_ID].is_string())
+    .filter(|event| {
+      event["type"] == event_types::AGENT_MESSAGE && event[event_types::TURN_HOOKS_ID].is_string()
+    })
     .count();
   assert_eq!(follow_ups, 0, "no check follow-up reaches the session: {events:?}");
   assert!(events.iter().any(|event| event["type"] == event_types::MASTER_DONE));
@@ -1422,14 +1594,18 @@ async fn a_switch_probe_turn_ends_without_the_web_follow_ups() -> anyhow::Result
 #[tokio::test]
 #[ignore = "integration"]
 async fn an_unmarked_web_turn_still_gets_the_web_follow_ups() -> anyhow::Result<()> {
-  let (prompts, records, _events) = web_check_turn("turn-hook-web", Some("browser-send-1"), true).await?;
+  let (prompts, records, _events) =
+    web_check_turn("turn-hook-web", Some("browser-send-1"), true).await?;
   assert_eq!(prompts.len(), 2, "the blocked turn launches one continuation: {prompts:?}");
   assert_eq!(records.len(), 2, "the initial run and its continuation each reach the checkpoint");
   for name in ["web-reply", "pending-wake"] {
     assert_eq!(entry_result(&records[0], name)["result"], "block", "{name}");
     assert_eq!(entry_result(&records[1], name)["result"], "pass", "{name}");
   }
-  assert!(prompts[1].contains("web-reply: ") && prompts[1].contains("pending-wake: "), "{prompts:?}");
+  assert!(
+    prompts[1].contains("web-reply: ") && prompts[1].contains("pending-wake: "),
+    "{prompts:?}"
+  );
   Ok(())
 }
 
@@ -1458,9 +1634,10 @@ fn pool_member(capture: &Path, fail_continuation: bool) -> anyhow::Result<Backen
     answer
   };
   let mut option = backend_option_for(POOL_MEMBER_ID, "codex", script, None);
-  option
-    .type_fields
-    .insert(YamlValue::String("prompt_capture".to_string()), YamlValue::String(capture.to_string_lossy().into_owned()));
+  option.type_fields.insert(
+    YamlValue::String("prompt_capture".to_string()),
+    YamlValue::String(capture.to_string_lossy().into_owned()),
+  );
   Ok(option)
 }
 
@@ -1505,10 +1682,16 @@ async fn pool_block_session(
   save_session_metadata(features, registry, &meta)?;
   features
     .store
-    .persist_and_broadcast(&meta.id, json!({"id":"hook-block","type":event_types::USER,"content":"the question"}))
+    .persist_and_broadcast(
+      &meta.id,
+      json!({"id":"hook-block","type":event_types::USER,"content":"the question"}),
+    )
     .await?;
-  let mut run =
-    charliebot_tasks::test_support::recovery_support::synthetic_run(&meta.id, "run-hook-block", RunKind::ManagerTurn);
+  let mut run = charliebot_tasks::test_support::recovery_support::synthetic_run(
+    &meta.id,
+    "run-hook-block",
+    RunKind::ManagerTurn,
+  );
   run.input_event_ids.push("hook-block".to_string());
   run.started_at = Some(UtcDateTime::now());
   let guard = features.store.control_lock().await;
@@ -1541,7 +1724,10 @@ fn entry_result<'a>(record: &'a Value, name: &str) -> &'a Value {
 
 /// A process-spawn callback that stores the session's status when the run's second process spawns, as the
 /// continuation's `charliebot web status confirm` does.
-fn confirm_status_on_continuation(features: &Arc<FeatureContext>, session_id: &str) -> TaskSpawnCallback {
+fn confirm_status_on_continuation(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+) -> TaskSpawnCallback {
   let spawned = Arc::new(AtomicUsize::new(0));
   let features = Arc::clone(features);
   let session_id = session_id.to_string();
@@ -1586,12 +1772,24 @@ async fn turn_end_block_on_a_priority_pool_continues_on_its_member() -> anyhow::
   let on_spawn = confirm_status_on_continuation(features, &meta.id);
   let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
 
-  run_turn_with_spawn(queue.clone(), cfg, meta.clone(), callbacks, "hook-block".to_string(), None, on_spawn).await?;
+  run_turn_with_spawn(
+    queue.clone(),
+    cfg,
+    meta.clone(),
+    callbacks,
+    "hook-block".to_string(),
+    None,
+    on_spawn,
+  )
+  .await?;
   queue.shutdown().await?;
 
   let events: Vec<Value> =
     features.store.load_chat_events_sync(&meta.id)?.iter().map(|event| event.to_value()).collect();
-  assert!(events.iter().all(|event| event["type"] != event_types::ASSISTANT_ERROR), "the continuation must not refuse");
+  assert!(
+    events.iter().all(|event| event["type"] != event_types::ASSISTANT_ERROR),
+    "the continuation must not refuse"
+  );
   let records = hook_records(features, &meta.id)?;
   assert_eq!(records.len(), 2, "the initial run and its continuation each reach the checkpoint");
   assert_eq!(entry_result(&records[0], "web-status")["result"], "block");
@@ -1611,7 +1809,8 @@ async fn turn_end_block_on_a_priority_pool_continues_on_its_member() -> anyhow::
 /// shows its notice, so the block does not end in a silent pass.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_failed_continuation_gives_its_blocking_entries_the_second_miss_notice() -> anyhow::Result<()> {
+async fn a_failed_continuation_gives_its_blocking_entries_the_second_miss_notice()
+-> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let checkout = web_checks_checkout(temp.path())?;
   let prompt_capture = temp.path().join("backend-prompts.jsonl");
@@ -1628,8 +1827,16 @@ async fn a_failed_continuation_gives_its_blocking_entries_the_second_miss_notice
   let queue = Arc::clone(&tasks.queue);
   let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
 
-  run_turn_with_spawn(queue.clone(), cfg, meta.clone(), callbacks, "hook-block".to_string(), None, noop_task_spawn())
-    .await?;
+  run_turn_with_spawn(
+    queue.clone(),
+    cfg,
+    meta.clone(),
+    callbacks,
+    "hook-block".to_string(),
+    None,
+    noop_task_spawn(),
+  )
+  .await?;
   queue.shutdown().await?;
 
   let launches = std::fs::read_to_string(prompt_capture)?.lines().count();
@@ -1649,7 +1856,8 @@ async fn a_failed_continuation_gives_its_blocking_entries_the_second_miss_notice
 
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn manager_retries_devin_rate_limit_and_resumes_the_stored_native_session() -> anyhow::Result<()> {
+async fn manager_retries_devin_rate_limit_and_resumes_the_stored_native_session()
+-> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let fake_bin = temp.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
@@ -1669,11 +1877,16 @@ async fn manager_retries_devin_rate_limit_and_resumes_the_stored_native_session(
   let values = events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
   let notices = values
     .iter()
-    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .filter(|event| {
+      event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS
+    })
     .collect::<Vec<_>>();
   assert_eq!(notices.len(), 1);
   assert!(
-    notices[0]["content"].as_str().unwrap().contains("devin rate limited, retrying automatically in 22 s (retry 1/3)")
+    notices[0]["content"]
+      .as_str()
+      .unwrap()
+      .contains("devin rate limited, retrying automatically in 22 s (retry 1/3)")
   );
   assert!(values.iter().any(|event| event["type"] == event_types::MASTER_DONE));
   assert!(!values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
@@ -1698,13 +1911,20 @@ async fn manager_reruns_a_devin_temporary_failure_on_its_backend() -> anyhow::Re
   stage_devin_response(&fake_bin, 1, DEVIN_TEMPORARY, 1, false)?;
   stage_devin_response(&fake_bin, 2, "", 0, true)?;
 
-  let (_outcome, _features, events) =
-    run_fake_devin_manager_turn(&temp.path().join("manager-home"), &fake_bin, "manager-devin-temporary", None).await?;
+  let (_outcome, _features, events) = run_fake_devin_manager_turn(
+    &temp.path().join("manager-home"),
+    &fake_bin,
+    "manager-devin-temporary",
+    None,
+  )
+  .await?;
 
   let values = events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
   let notices = values
     .iter()
-    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .filter(|event| {
+      event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS
+    })
     .count();
   assert_eq!(notices, 1, "one notice marks the one temporary retry");
   assert!(values.iter().any(|event| event["type"] == event_types::MASTER_DONE));
@@ -1747,7 +1967,8 @@ async fn manager_surfaces_a_devin_temporary_failure_after_its_retries() -> anyho
 /// session id, and succeeds without surfacing an error.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn manager_reruns_synthetic_api_error_and_records_winning_native_session() -> anyhow::Result<()> {
+async fn manager_reruns_synthetic_api_error_and_records_winning_native_session()
+-> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let home = temp.path().join("manager-synthetic-retry-home");
   let count_file = temp.path().join("call-count");
@@ -1803,16 +2024,23 @@ async fn manager_reruns_synthetic_api_error_and_records_winning_native_session()
     .await?;
   let queue = Arc::clone(&tasks.queue);
   let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
-  let outcome = run_turn(queue.clone(), cfg, meta.clone(), callbacks, "retry me".to_string(), option).await?;
+  let outcome =
+    run_turn(queue.clone(), cfg, meta.clone(), callbacks, "retry me".to_string(), option).await?;
   queue.shutdown().await?;
 
   assert_eq!(outcome.as_deref(), Some("winning-native-id"));
   assert_eq!(std::fs::read_to_string(&count_file)?.trim(), "2");
-  let values =
-    features.store.load_chat_events_sync(&meta.id)?.into_iter().map(|event| event.to_value()).collect::<Vec<_>>();
+  let values = features
+    .store
+    .load_chat_events_sync(&meta.id)?
+    .into_iter()
+    .map(|event| event.to_value())
+    .collect::<Vec<_>>();
   assert!(!values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
   assert!(
-    !values.iter().any(|event| event.get("is_api_error_message").and_then(Value::as_bool) == Some(true)),
+    !values
+      .iter()
+      .any(|event| event.get("is_api_error_message").and_then(Value::as_bool) == Some(true)),
     "the retried attempt's synthetic API error must not persist to chat history: {values:?}"
   );
   assert!(values.iter().any(|event| event["type"] == event_types::MASTER_DONE));
@@ -1873,20 +2101,30 @@ async fn manager_does_not_retry_after_output_or_on_400_bad_request() -> anyhow::
       .await?;
     let queue = Arc::clone(&tasks.queue);
     let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
-    let _outcome = run_turn(queue.clone(), cfg, meta.clone(), callbacks, "fail fast".to_string(), option).await?;
+    let _outcome =
+      run_turn(queue.clone(), cfg, meta.clone(), callbacks, "fail fast".to_string(), option)
+        .await?;
     queue.shutdown().await?;
 
     assert_eq!(std::fs::read_to_string(&count_file)?.trim(), "1", "{name} must run only once");
-    let values =
-      features.store.load_chat_events_sync(&meta.id)?.into_iter().map(|event| event.to_value()).collect::<Vec<_>>();
-    assert!(values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR), "{name} must surface error");
+    let values = features
+      .store
+      .load_chat_events_sync(&meta.id)?
+      .into_iter()
+      .map(|event| event.to_value())
+      .collect::<Vec<_>>();
+    assert!(
+      values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR),
+      "{name} must surface error"
+    );
   }
   Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn manager_stops_after_three_automatic_retries_and_shows_the_original_error() -> anyhow::Result<()> {
+async fn manager_stops_after_three_automatic_retries_and_shows_the_original_error()
+-> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let fake_bin = temp.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
@@ -1894,24 +2132,36 @@ async fn manager_stops_after_three_automatic_retries_and_shows_the_original_erro
     stage_devin_response(&fake_bin, call, DEVIN_INCIDENT, 1, false)?;
   }
 
-  let (_outcome, _features, events) =
-    run_fake_devin_manager_turn(&temp.path().join("manager-home"), &fake_bin, "manager-devin-exhausted", None).await?;
+  let (_outcome, _features, events) = run_fake_devin_manager_turn(
+    &temp.path().join("manager-home"),
+    &fake_bin,
+    "manager-devin-exhausted",
+    None,
+  )
+  .await?;
 
   let values = events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
   let notices = values
     .iter()
-    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .filter(|event| {
+      event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS
+    })
     .collect::<Vec<_>>();
   assert_eq!(notices.len(), 3);
   assert!(
-    notices[2]["content"].as_str().unwrap().contains("devin rate limited, retrying automatically in 22 s (retry 3/3)")
+    notices[2]["content"]
+      .as_str()
+      .unwrap()
+      .contains("devin rate limited, retrying automatically in 22 s (retry 3/3)")
   );
   let error = values
     .iter()
     .find(|event| event["type"] == event_types::ASSISTANT_ERROR)
     .context("the exhausted manager turn reports its error")?;
   assert!(error["content"].as_str().unwrap().contains("reset in 22 seconds"));
-  assert!(error["content"].as_str().unwrap().contains("automatic retries ran out after 3 attempts"));
+  assert!(
+    error["content"].as_str().unwrap().contains("automatic retries ran out after 3 attempts")
+  );
   assert_eq!(std::fs::read_to_string(fake_bin.join("call-count"))?.trim(), "4");
   Ok(())
 }
@@ -1925,8 +2175,13 @@ async fn manager_does_not_wait_for_a_reset_over_five_minutes() -> anyhow::Result
   let long_reset = DEVIN_INCIDENT.replace("22 seconds", "600 seconds");
   stage_devin_response(&fake_bin, 1, &long_reset, 1, false)?;
 
-  let (_outcome, _features, _events) =
-    run_fake_devin_manager_turn(&temp.path().join("manager-home"), &fake_bin, "manager-devin-long-reset", None).await?;
+  let (_outcome, _features, _events) = run_fake_devin_manager_turn(
+    &temp.path().join("manager-home"),
+    &fake_bin,
+    "manager-devin-long-reset",
+    None,
+  )
+  .await?;
 
   assert_eq!(std::fs::read_to_string(fake_bin.join("call-count"))?.trim(), "1");
   Ok(())
@@ -1934,19 +2189,23 @@ async fn manager_does_not_wait_for_a_reset_over_five_minutes() -> anyhow::Result
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializes_pending_inputs() -> anyhow::Result<()>
-{
+async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializes_pending_inputs()
+-> anyhow::Result<()> {
   const ACCESS_KEY: &str = "synthetic-manager-access-key";
   let temp = tempfile::tempdir()?;
   let guard = ProcessGroupGuard::new();
   let home = temp.path().join("manager-adapter-home");
   std::fs::create_dir_all(&home)?;
-  std::fs::write(home.join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
+  std::fs::write(
+    home.join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )?;
 
   let first_started = home.join("first-started");
   let second_started = home.join("second-started");
   let release_first = home.join("release-first");
-  let mut script = "printf '%s\\n' \"$CHARLIEBOT_RUN_TOKEN\" >> \"$CHARLIEBOT_HOME/run-tokens\"\n".to_string();
+  let mut script =
+    "printf '%s\\n' \"$CHARLIEBOT_RUN_TOKEN\" >> \"$CHARLIEBOT_HOME/run-tokens\"\n".to_string();
   script.push_str(&format!(
     "if [ ! -e '{}' ]; then touch '{}'; while [ ! -e '{}' ] && [ -d '{}' ]; do /bin/sleep 0.01; done; else touch '{}'; fi\n",
     first_started.display(),
@@ -1990,11 +2249,18 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
     .await?;
   let dispatcher = Arc::clone(&tasks.dispatch);
   let first_input = dispatcher
-    .admit_input(&meta.id, event_types::USER, "first synthetic input", "user", json!({"input_id":"first-input"}))
+    .admit_input(
+      &meta.id,
+      event_types::USER,
+      "first synthetic input",
+      "user",
+      json!({"input_id":"first-input"}),
+    )
     .await?;
   let first_decision = dispatcher.dispatch_pending(&meta.id).await?;
   assert_eq!(first_decision["launch"], true);
-  let first_run_id = first_decision["run_id"].as_str().context("first dispatch has no run id")?.to_string();
+  let first_run_id =
+    first_decision["run_id"].as_str().context("first dispatch has no run id")?.to_string();
   assert_eq!(
     features
       .store
@@ -2011,8 +2277,10 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
   })
   .await
   .context("first manager child did not reach its gate")?;
-  let launched =
-    features.store.read_run_sync(&meta.id, &first_run_id)?.context("first run record disappeared after launch")?;
+  let launched = features
+    .store
+    .read_run_sync(&meta.id, &first_run_id)?
+    .context("first run record disappeared after launch")?;
   guard.track(launched.pid.context("first manager child did not persist a pid")?);
   assert!(launched.pid_start.is_some());
   let token = std::fs::read_to_string(home.join("run-tokens"))?;
@@ -2022,7 +2290,13 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
   assert!(matches!(caller::resolve_caller(&headers, features), Ok(CallerIdentity::Agent { .. })));
 
   let second_input = dispatcher
-    .admit_input(&meta.id, event_types::USER, "second synthetic input", "user", json!({"input_id":"second-input"}))
+    .admit_input(
+      &meta.id,
+      event_types::USER,
+      "second synthetic input",
+      "user",
+      json!({"input_id":"second-input"}),
+    )
     .await?;
   let waiting_decision = dispatcher.dispatch_pending(&meta.id).await?;
   assert_eq!(waiting_decision["launch"], false);
@@ -2047,8 +2321,12 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
 
   let records = features.store.list_run_records_sync(&meta.id)?;
   assert_eq!(records.len(), 2, "the two durable inputs must produce exactly two manager runs");
-  let second_run = records.iter().find(|run| run.id != first_run_id).context("second run was not registered")?;
-  assert_eq!(second_run.input_event_ids, [second_input["id"].as_str().context("second input has no id")?.to_string()]);
+  let second_run =
+    records.iter().find(|run| run.id != first_run_id).context("second run was not registered")?;
+  assert_eq!(
+    second_run.input_event_ids,
+    [second_input["id"].as_str().context("second input has no id")?.to_string()]
+  );
   let finished = features
     .store
     .load_all_facts(&meta.id)?
@@ -2069,7 +2347,10 @@ async fn a_silent_manager_run_fails_once_and_dispatches_its_queued_input() -> an
   let guard = ProcessGroupGuard::new();
   let home = temp.path().join("silence-manager-home");
   std::fs::create_dir_all(&home)?;
-  std::fs::write(home.join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-silence-access-key\n")?;
+  std::fs::write(
+    home.join(CREDENTIALS_FILENAME),
+    "charliebot:\n  access_key: synthetic-silence-access-key\n",
+  )?;
   let first_started = home.join("first-started");
   let second_started = home.join("second-started");
   let mut script = format!(
@@ -2112,13 +2393,21 @@ async fn a_silent_manager_run_fails_once_and_dispatches_its_queued_input() -> an
     .await?;
   let dispatcher = Arc::clone(&tasks.dispatch);
   let first_input = dispatcher
-    .admit_input(&meta.id, event_types::USER, "silent first input", "user", json!({"input_id":"silent-first"}))
+    .admit_input(
+      &meta.id,
+      event_types::USER,
+      "silent first input",
+      "user",
+      json!({"input_id":"silent-first"}),
+    )
     .await?;
   let decision = dispatcher.dispatch_pending(&meta.id).await?;
   assert_eq!(decision["launch"], true);
-  let first_run_id = decision["run_id"].as_str().context("first silence run has no id")?.to_string();
+  let first_run_id =
+    decision["run_id"].as_str().context("first silence run has no id")?.to_string();
   let raw_log = features.store.run_dir(&meta.id, &first_run_id).join(run_records::RAW_LOG_NAME);
-  let _limit = charliebot_agents::transport::silence::test_silence_limit(&raw_log, Duration::from_secs(2))?;
+  let _limit =
+    charliebot_agents::transport::silence::test_silence_limit(&raw_log, Duration::from_secs(2))?;
   let launched = tokio::time::timeout(TEST_DEADLINE, async {
     while !first_started.exists() {
       tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2128,19 +2417,29 @@ async fn a_silent_manager_run_fails_once_and_dispatches_its_queued_input() -> an
   .await
   .context("the silent manager child did not start")??
   .context("the first run record disappeared")?;
-  assert_eq!(launched.input_event_ids, [first_input["id"].as_str().context("first input has no id")?.to_string()]);
+  assert_eq!(
+    launched.input_event_ids,
+    [first_input["id"].as_str().context("first input has no id")?.to_string()]
+  );
   let pid = launched.pid.context("the silent manager did not persist its pid")?;
   guard.track(pid);
 
   let second_input = dispatcher
-    .admit_input(&meta.id, event_types::USER, "queued follow-up", "user", json!({"input_id":"silent-second"}))
+    .admit_input(
+      &meta.id,
+      event_types::USER,
+      "queued follow-up",
+      "user",
+      json!({"input_id":"silent-second"}),
+    )
     .await?;
   assert_eq!(dispatcher.dispatch_pending(&meta.id).await?["launch"], false);
 
   tokio::time::timeout(TEST_DEADLINE, async {
     loop {
       let facts = features.store.load_all_facts(&meta.id)?;
-      let finished = facts.iter().filter(|event| event["type"] == event_types::RUN_FINISHED).count();
+      let finished =
+        facts.iter().filter(|event| event["type"] == event_types::RUN_FINISHED).count();
       if finished == 2 && second_started.exists() {
         break anyhow::Ok(());
       }
@@ -2157,16 +2456,23 @@ async fn a_silent_manager_run_fails_once_and_dispatches_its_queued_input() -> an
     .filter(|event| event["type"] == event_types::RUN_FINISHED)
     .collect::<Vec<_>>();
   assert_eq!(finishes.len(), 2, "both manager turns finish exactly once: {finishes:?}");
-  let first_finish =
-    finishes.iter().find(|event| event["run_id"] == first_run_id).context("first run did not finish")?;
+  let first_finish = finishes
+    .iter()
+    .find(|event| event["run_id"] == first_run_id)
+    .context("first run did not finish")?;
   assert_eq!(first_finish["outcome"], "failed");
-  let second_finish =
-    finishes.iter().find(|event| event["run_id"] != first_run_id).context("queued run did not finish")?;
+  let second_finish = finishes
+    .iter()
+    .find(|event| event["run_id"] != first_run_id)
+    .context("queued run did not finish")?;
   assert_eq!(second_finish["outcome"], "success");
   assert_eq!(
     features
       .store
-      .read_run_sync(&meta.id, second_finish["run_id"].as_str().context("queued finish has no run id")?)?
+      .read_run_sync(
+        &meta.id,
+        second_finish["run_id"].as_str().context("queued finish has no run id")?
+      )?
       .context("queued run record disappeared")?
       .input_event_ids,
     [second_input["id"].as_str().context("queued input has no id")?.to_string()]
@@ -2205,7 +2511,10 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
   let guard = ProcessGroupGuard::new();
   let home = temp.path().join("home");
   std::fs::create_dir_all(&home)?;
-  std::fs::write(home.join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
+  std::fs::write(
+    home.join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )?;
   let control_dir = temp.path().join("fake-agent-control");
   std::fs::create_dir_all(&control_dir)?;
   // The fake agent runs inline through `/bin/sh -c`, like the other scripted backends of this file. It waits
@@ -2250,10 +2559,14 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
         json!({"input_id": request_id}),
       )
       .await?;
-    let input_event_id = admitted["id"].as_str().context("admitted manager input has no id")?.to_string();
+    let input_event_id =
+      admitted["id"].as_str().context("admitted manager input has no id")?.to_string();
     let decision = dispatcher.dispatch_pending(SESSION_ID).await?;
     assert_eq!(decision["launch"], true, "iteration {iteration} did not launch");
-    let run_id = decision["run_id"].as_str().context("manager dispatch did not return its run id")?.to_string();
+    let run_id = decision["run_id"]
+      .as_str()
+      .context("manager dispatch did not return its run id")?
+      .to_string();
     let started = control_dir.join(format!("started-{iteration}"));
     tokio::time::timeout(TEST_DEADLINE, async {
       while !started.exists() {
@@ -2266,7 +2579,9 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
       .store
       .read_run_sync(SESSION_ID, &run_id)?
       .context("iteration {iteration} lost its run record before its gate")?;
-    guard.track(run.pid.context("iteration {iteration} did not persist the child pid before its gate")?);
+    guard.track(
+      run.pid.context("iteration {iteration} did not persist the child pid before its gate")?,
+    );
 
     let (uri, body) = if chat_cancel {
       (format!("/api/chat/{SESSION_ID}/cancel"), String::new())
@@ -2301,12 +2616,16 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
         // path records the interrupted run_finished only after the child process exits. The chat cancel takes the same
         // stop path, so the two writers race, so accept either order and check both events once both exist.
         let done = facts.iter().position(|event| {
-          event["type"] == event_types::MASTER_DONE && event["input_event_ids"].to_value() == json!([input_event_id])
+          event["type"] == event_types::MASTER_DONE
+            && event["input_event_ids"].to_value() == json!([input_event_id])
         });
-        let done_count =
-          facts.iter().filter(|event| event["type"] == event_types::MASTER_DONE && event["run_id"] == run_id).count();
-        let finished =
-          facts.iter().position(|event| event["type"] == event_types::RUN_FINISHED && event["run_id"] == run_id);
+        let done_count = facts
+          .iter()
+          .filter(|event| event["type"] == event_types::MASTER_DONE && event["run_id"] == run_id)
+          .count();
+        let finished = facts.iter().position(|event| {
+          event["type"] == event_types::RUN_FINISHED && event["run_id"] == run_id
+        });
         seen_events = (done.is_some(), finished.is_some(), done_count);
         if let (Some(_), Some(finished_index)) = (done, finished) {
           assert_eq!(done_count, 1, "iteration {iteration} recorded more than one master_done");
@@ -2354,18 +2673,22 @@ fn has_process_for_home_and_session(home: &Path, session_id: &str) -> anyhow::Re
     let environment = match std::fs::read(entry.path().join("environ")) {
       Ok(environment) => environment,
       Err(error)
-        if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)
-          || matches!(
-            error.raw_os_error(),
-            Some(libc::ENOENT) | Some(libc::ESRCH) | Some(libc::EACCES) | Some(libc::EPERM)
-          ) =>
+        if matches!(
+          error.kind(),
+          std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+        ) || matches!(
+          error.raw_os_error(),
+          Some(libc::ENOENT) | Some(libc::ESRCH) | Some(libc::EACCES) | Some(libc::EPERM)
+        ) =>
       {
         continue;
       }
       Err(error) => return Err(error.into()),
     };
     let variables = environment.split(|byte| *byte == 0).collect::<Vec<_>>();
-    if variables.contains(&home_environment.as_bytes()) && variables.contains(&session_environment.as_bytes()) {
+    if variables.contains(&home_environment.as_bytes())
+      && variables.contains(&session_environment.as_bytes())
+    {
       return Ok(true);
     }
   }
@@ -2374,13 +2697,15 @@ fn has_process_for_home_and_session(home: &Path, session_id: &str) -> anyhow::Re
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn chat_cancel_records_master_done_and_an_interrupted_finish_for_50_gated_manager_runs() -> anyhow::Result<()> {
+async fn chat_cancel_records_master_done_and_an_interrupted_finish_for_50_gated_manager_runs()
+-> anyhow::Result<()> {
   cancel_gated_manager_runs_through_route(true).await
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn run_cancel_records_master_done_and_an_interrupted_finish_for_50_gated_manager_runs() -> anyhow::Result<()> {
+async fn run_cancel_records_master_done_and_an_interrupted_finish_for_50_gated_manager_runs()
+-> anyhow::Result<()> {
   cancel_gated_manager_runs_through_route(false).await
 }
 
@@ -2388,7 +2713,8 @@ async fn run_cancel_records_master_done_and_an_interrupted_finish_for_50_gated_m
 #[ignore = "integration"]
 async fn worker_execution_requires_a_registered_run() -> anyhow::Result<()> {
   let home = tempfile::tempdir()?;
-  let option = backend_option(scripted_process(&[json!({"type":"result","subtype":"success"})], 0, "")?);
+  let option =
+    backend_option(scripted_process(&[json!({"type":"result","subtype":"success"})], 0, "")?);
   let registry = registry();
   let (_cfg, tasks) = config_with_features(home.path(), Some(option), Arc::clone(&registry))?;
   let features = &tasks.features;
@@ -2412,7 +2738,8 @@ async fn worker_execution_requires_a_registered_run() -> anyhow::Result<()> {
   let before = features.store.load_all_facts(&worker.id)?;
   let adapter = Arc::clone(&tasks.adapter);
   assert!(adapter.call(&worker.id, &[], None).await?.is_none());
-  let error = adapter.execute_run(&worker.id, "synthetic-unknown-run").await.unwrap_err().to_string();
+  let error =
+    adapter.execute_run(&worker.id, "synthetic-unknown-run").await.unwrap_err().to_string();
   assert!(error.contains("synthetic-unknown-run"), "{error}");
   assert!(error.contains("not found"), "{error}");
   assert!(features.store.list_run_records_sync(&worker.id)?.is_empty());
@@ -2426,7 +2753,10 @@ async fn worker_execution_requires_a_registered_run() -> anyhow::Result<()> {
 async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result<()> {
   const ACCESS_KEY: &str = "synthetic-route-access-key";
   let home = tempfile::tempdir()?;
-  std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
+  std::fs::write(
+    home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )?;
   let option = backend_option(String::new());
   let registry = registry();
   let (_cfg, tasks) = config_with_features(home.path(), Some(option), Arc::clone(&registry))?;
@@ -2503,7 +2833,9 @@ async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result
         .uri(format!("/api/sessions/{session_id}/retry"))
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"{"request_id":"synthetic-agent-retry","run_id":"synthetic-own-run"}"#))?,
+        .body(Body::from(
+          r#"{"request_id":"synthetic-agent-retry","run_id":"synthetic-own-run"}"#,
+        ))?,
     )
     .await?;
   assert_eq!(retry.status(), StatusCode::FORBIDDEN);
@@ -2534,7 +2866,8 @@ async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch() -> anyhow::Result<()> {
+async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch()
+-> anyhow::Result<()> {
   let home = tempfile::tempdir()?;
   let option = backend_option(String::new());
   let registry = registry();
@@ -2642,7 +2975,8 @@ async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch()
 async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let registry = registry();
-  let assistant = json!({"type":"assistant","message":{"content":[{"type":"text","text":"synthetic answer"}]}});
+  let assistant =
+    json!({"type":"assistant","message":{"content":[{"type":"text","text":"synthetic answer"}]}});
   let result = json!({
     "type":"result",
     "result":"",
@@ -2651,8 +2985,9 @@ async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Res
   });
   let first_line = serde_json::to_string(&assistant)?;
   let last_line = serde_json::to_string(&result)?;
-  let script =
-    format!("cat <<'CB_FIRST'\n{first_line}\nCB_FIRST\n/bin/sleep 0.7\ncat <<'CB_LAST'\n{last_line}\nCB_LAST\n");
+  let script = format!(
+    "cat <<'CB_FIRST'\n{first_line}\nCB_FIRST\n/bin/sleep 0.7\ncat <<'CB_LAST'\n{last_line}\nCB_LAST\n"
+  );
   let option = backend_option(script);
   let home = temp.path().join("queue-home");
   let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
@@ -2693,7 +3028,10 @@ async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Res
 }
 
 /// Wait until the master queue reports the session busy, or fail at the file's deadline.
-async fn wait_until_busy(queue: &master_queue::MasterQueue, session_id: &str) -> anyhow::Result<()> {
+async fn wait_until_busy(
+  queue: &master_queue::MasterQueue,
+  session_id: &str,
+) -> anyhow::Result<()> {
   tokio::time::timeout(TEST_DEADLINE, async {
     loop {
       if queue.session_is_busy(session_id) {
@@ -2725,7 +3063,10 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
     json!({"type":"assistant","message":{"content":[{"type":"text","text":"in-flight answer"}]}}),
   ];
   let lines = events.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>()?.join("\n");
-  let script = format!("echo launch >> '{}'\ncat <<'CB_FIRST'\n{lines}\nCB_FIRST\n/bin/sleep 1\n", launches.display());
+  let script = format!(
+    "echo launch >> '{}'\ncat <<'CB_FIRST'\n{lines}\nCB_FIRST\n/bin/sleep 1\n",
+    launches.display()
+  );
   let option = backend_option(script);
   let resume_option = option.clone();
   let registry = registry_with_gate();
@@ -2750,7 +3091,8 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
       let done_run = (event["type"] == event_types::MASTER_DONE).then(|| event["run_id"].clone());
       persist(session_id.clone(), event).await?;
       if let Some(run_id) = done_run {
-        let fact = json!({"type": event_types::RUN_FINISHED, "run_id": run_id, "outcome": "success"});
+        let fact =
+          json!({"type": event_types::RUN_FINISHED, "run_id": run_id, "outcome": "success"});
         store.append_chat_event(&session_id, fact).await?;
       }
       Ok(())
@@ -2769,8 +3111,11 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
     let spawn_guard = Arc::clone(&spawn_guard);
     Box::pin(async move {
       spawn_guard.track(pid);
-      let sender =
-        sender.lock().expect("spawn signal mutex is not poisoned").take().context("spawn signal sent twice")?;
+      let sender = sender
+        .lock()
+        .expect("spawn signal mutex is not poisoned")
+        .take()
+        .context("spawn signal sent twice")?;
       let pid_start = pid_start.context("the spawned manager process has no pinned start time")?;
       sender.send((pid, pid_start)).map_err(|_| anyhow::anyhow!("spawn signal receiver closed"))?;
       Ok(())
@@ -2792,7 +3137,12 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
           callbacks,
           user_event_ids: vec!["reattach-input".to_string()],
           task_instructions: "synthetic instructions".to_string(),
-          task_run: TaskRunBinding { session_id: session.id, run_id, transport_dir, fresh_native_context: false },
+          task_run: TaskRunBinding {
+            session_id: session.id,
+            run_id,
+            transport_dir,
+            fresh_native_context: false,
+          },
           on_task_spawn,
           on_task_finish: noop_task_finish(),
           backend_option: Some(option),
@@ -2844,8 +3194,15 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
   let resumed = receiver.await.context("the queued re-attach closed its result")??;
   queue.shutdown().await?;
 
-  assert_eq!(resumed, None, "a re-attach of an ended run runs no turn, so it names no conversation");
-  assert_eq!(std::fs::read_to_string(&launches)?.lines().count(), 1, "the turn is the only backend process");
+  assert_eq!(
+    resumed, None,
+    "a re-attach of an ended run runs no turn, so it names no conversation"
+  );
+  assert_eq!(
+    std::fs::read_to_string(&launches)?.lines().count(),
+    1,
+    "the turn is the only backend process"
+  );
   assert_eq!(hook_records(features, &meta.id)?.len(), 1, "the turn ends after one checkpoint");
   let done: Vec<Value> = features
     .store
@@ -2859,7 +3216,9 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
   let logged = logs.text();
   assert!(
     logged.lines().any(|line| {
-      line.contains("master_resume_dropped_ended_run") && line.contains(&meta.id) && line.contains(&run_id)
+      line.contains("master_resume_dropped_ended_run")
+        && line.contains(&meta.id)
+        && line.contains(&run_id)
     }),
     "the dropped re-attach is logged with its session and run: {logged}"
   );
@@ -2868,7 +3227,8 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_alive() -> anyhow::Result<()> {
+async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_alive()
+-> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let guard = Arc::new(ProcessGroupGuard::new());
   let spawn_guard = Arc::clone(&guard);
@@ -2888,12 +3248,16 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
     gate = gate_text,
     home = home_text,
   );
-  let assistant = json!({"type":"assistant","message":{"content":[{"type":"text","text":"next turn answer"}]}});
+  let assistant =
+    json!({"type":"assistant","message":{"content":[{"type":"text","text":"next turn answer"}]}});
   let next_result = json!({"type":"result","subtype":"success"});
   let second_script = scripted_process(&[assistant, next_result], 0, "")?;
-  let failing_option = backend_option_for("translation-error", "translation_error_script", first_script, None);
-  let next_option = backend_option_for("next-turn", "translation_error_script", second_script, None);
-  let (cfg, tasks) = config_with_features(&home, Some(failing_option.clone()), Arc::clone(&registry))?;
+  let failing_option =
+    backend_option_for("translation-error", "translation_error_script", first_script, None);
+  let next_option =
+    backend_option_for("next-turn", "translation_error_script", second_script, None);
+  let (cfg, tasks) =
+    config_with_features(&home, Some(failing_option.clone()), Arc::clone(&registry))?;
   let features = &tasks.features;
   let mut meta = session_meta("translation-error-session", "web", "fresh");
   meta.backend = failing_option.id.clone();
@@ -2930,7 +3294,9 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
   // The second enqueue joins the busy interval the first opened; there is no queue-depth reader to wait on.
   tokio::time::sleep(std::time::Duration::from_millis(50)).await;
   std::fs::write(gate, b"release")?;
-  tokio::time::timeout(TEST_DEADLINE, first).await.context("translator failure left the first turn blocked")???;
+  tokio::time::timeout(TEST_DEADLINE, first)
+    .await
+    .context("translator failure left the first turn blocked")???;
   tokio::time::timeout(TEST_DEADLINE, second)
     .await
     .context("the session consumer did not process the queued turn")???;
@@ -2940,7 +3306,8 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
   let error_events = events
     .iter()
     .filter(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some(event_types::ASSISTANT_ERROR)
+      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some(event_types::ASSISTANT_ERROR)
     })
     .collect::<Vec<_>>();
   assert_eq!(error_events.len(), 1);
@@ -2951,10 +3318,15 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
   let event_values = events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
   let assistant_text = event_values
     .iter()
-    .filter_map(|event| event.pointer("/message/content/0/text").and_then(serde_json::Value::as_str))
+    .filter_map(|event| {
+      event.pointer("/message/content/0/text").and_then(serde_json::Value::as_str)
+    })
     .collect::<Vec<_>>();
   assert_eq!(assistant_text, ["next turn answer"]);
-  assert_eq!(unread.lock().expect("golden unread mutex is not poisoned").as_slice(), [meta.id.as_str()]);
+  assert_eq!(
+    unread.lock().expect("golden unread mutex is not poisoned").as_slice(),
+    [meta.id.as_str()]
+  );
   Ok(())
 }
 
@@ -2982,9 +3354,18 @@ async fn manager_persists_backend_session_anchor_from_init_event() -> anyhow::Re
     Arc::clone(&tasks.completion),
     Arc::new(|_session_id| Ok((false, "".to_string()))),
   );
-  run_turn(Arc::clone(&queue), cfg, meta.clone(), session_callbacks, "anchor-input".to_string(), option).await?;
+  run_turn(
+    Arc::clone(&queue),
+    cfg,
+    meta.clone(),
+    session_callbacks,
+    "anchor-input".to_string(),
+    option,
+  )
+  .await?;
   queue.shutdown().await?;
-  let saved = features.store.get_session(&meta.id).await?.context("session metadata disappeared")?;
+  let saved =
+    features.store.get_session(&meta.id).await?.context("session metadata disappeared")?;
   assert_eq!(saved.cc_session_id.as_deref(), Some("native-synthetic"));
   Ok(())
 }
@@ -3027,7 +3408,8 @@ cat <<'CB_RESULT'
   let environment = events
     .iter()
     .find(|event| {
-      event.get("subtype").and_then(charliebot_store::compact::CompactValue::as_str) == Some("environment_probe")
+      event.get("subtype").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some("environment_probe")
     })
     .context("scripted backend did not report its child environment")?;
   assert_eq!(
@@ -3044,8 +3426,14 @@ cat <<'CB_RESULT'
     environment.get("ceiling").and_then(charliebot_store::compact::CompactValue::as_str),
     Some(home.to_string_lossy().as_ref())
   );
-  assert_eq!(environment.get("claudecode").and_then(charliebot_store::compact::CompactValue::as_str), Some("unset"));
-  assert_eq!(environment.get("auto_memory").and_then(charliebot_store::compact::CompactValue::as_str), Some("1"));
+  assert_eq!(
+    environment.get("claudecode").and_then(charliebot_store::compact::CompactValue::as_str),
+    Some("unset")
+  );
+  assert_eq!(
+    environment.get("auto_memory").and_then(charliebot_store::compact::CompactValue::as_str),
+    Some("1")
+  );
   Ok(())
 }
 
@@ -3088,12 +3476,21 @@ async fn after_round_names_default_session_and_reuses_group_case() -> anyhow::Re
     Arc::clone(&tasks.completion),
     Arc::new(|_session_id| Ok((false, "".to_string()))),
   );
-  run_turn(Arc::clone(&queue), Arc::clone(&cfg), meta.clone(), session_callbacks, "naming-input".to_string(), option)
-    .await?;
+  run_turn(
+    Arc::clone(&queue),
+    Arc::clone(&cfg),
+    meta.clone(),
+    session_callbacks,
+    "naming-input".to_string(),
+    option,
+  )
+  .await?;
   tokio::time::timeout(TEST_DEADLINE, async {
     loop {
-      let current = features.store.get_session(&meta.id).await?.context("naming session disappeared")?;
-      if current.name == "7: Synthetic planning" && current.group.as_deref() == Some("Engineering") {
+      let current =
+        features.store.get_session(&meta.id).await?.context("naming session disappeared")?;
+      if current.name == "7: Synthetic planning" && current.group.as_deref() == Some("Engineering")
+      {
         break anyhow::Ok(());
       }
       tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3143,12 +3540,14 @@ fn autonamer_iterates_a_synthetic_pool_with_the_shared_backend_pool() -> anyhow:
 async fn shutdown_detaches_covered_turns_and_terminates_uncovered_turns() -> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let guard = Arc::new(ProcessGroupGuard::new());
-  for (index, backend_type, backend_id, expected_unread) in
-    [(1, "covered_script", "covered-option", false), (2, "uncovered_script", "uncovered-option", true)]
-  {
+  for (index, backend_type, backend_id, expected_unread) in [
+    (1, "covered_script", "covered-option", false),
+    (2, "uncovered_script", "uncovered-option", true),
+  ] {
     // Each case binds its own startup, and a registry binds its lifecycles once, so each case has a registry of its own.
     let registry = registry();
-    let assistant = json!({"type":"assistant","message":{"content":[{"type":"text","text":"in-flight answer"}]}});
+    let assistant =
+      json!({"type":"assistant","message":{"content":[{"type":"text","text":"in-flight answer"}]}});
     let line = serde_json::to_string(&assistant)?;
     let script = format!("cat <<'CB_FIRST'\n{line}\nCB_FIRST\n/bin/sleep 1\n");
     let option = backend_option_for(backend_id, backend_type, script, None);
@@ -3172,8 +3571,11 @@ async fn shutdown_detaches_covered_turns_and_terminates_uncovered_turns() -> any
       let spawn_guard = Arc::clone(&spawn_guard);
       Box::pin(async move {
         spawn_guard.track(pid);
-        let sender =
-          sender.lock().expect("spawn signal mutex is not poisoned").take().context("spawn signal sent twice")?;
+        let sender = sender
+          .lock()
+          .expect("spawn signal mutex is not poisoned")
+          .take()
+          .context("spawn signal sent twice")?;
         sender.send(()).map_err(|_| anyhow::anyhow!("spawn signal receiver closed"))?;
         Ok(())
       })
@@ -3192,7 +3594,12 @@ async fn shutdown_detaches_covered_turns_and_terminates_uncovered_turns() -> any
             callbacks,
             user_event_ids: vec!["cancel-input".to_string()],
             task_instructions: "synthetic instructions".to_string(),
-            task_run: TaskRunBinding { session_id: meta.id, run_id, transport_dir, fresh_native_context: false },
+            task_run: TaskRunBinding {
+              session_id: meta.id,
+              run_id,
+              transport_dir,
+              fresh_native_context: false,
+            },
             on_task_spawn,
             on_task_finish,
             backend_option: Some(option),
@@ -3211,8 +3618,16 @@ async fn shutdown_detaches_covered_turns_and_terminates_uncovered_turns() -> any
     queue.shutdown().await?;
     assert!(turn.await?.is_err(), "shutdown should cancel the waiting turn");
     let events = features.store.load_chat_events_sync(&meta.id)?;
-    assert!(events.iter().all(|event| event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) != Some("master_done")));
-    assert_eq!(!unread.lock().expect("golden unread mutex is not poisoned").is_empty(), expected_unread);
+    assert!(
+      events
+        .iter()
+        .all(|event| event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+          != Some("master_done"))
+    );
+    assert_eq!(
+      !unread.lock().expect("golden unread mutex is not poisoned").is_empty(),
+      expected_unread
+    );
     if !expected_unread {
       tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
     }
@@ -3220,12 +3635,18 @@ async fn shutdown_detaches_covered_turns_and_terminates_uncovered_turns() -> any
   Ok(())
 }
 
-async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: bool) -> anyhow::Result<()> {
+async fn assert_task_run_shutdown_shape(
+  backend_type: &str,
+  expected_unread: bool,
+) -> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let groups = ProcessGroupGuard::new();
   let home = temp.path().join("home");
   std::fs::create_dir_all(&home)?;
-  std::fs::write(home.join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-shutdown-access-key\n")?;
+  std::fs::write(
+    home.join(CREDENTIALS_FILENAME),
+    "charliebot:\n  access_key: synthetic-shutdown-access-key\n",
+  )?;
   let started = temp.path().join("agent-started");
   let release = temp.path().join("release-agent");
   let exited = temp.path().join("agent-exited");
@@ -3349,7 +3770,8 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
   tokio::time::timeout(TEST_DEADLINE, async {
     loop {
       if features.store.load_chat_events_sync(&meta.id)?.iter().any(|event| {
-        event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some(event_types::ASSISTANT)
+        event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+          == Some(event_types::ASSISTANT)
       }) {
         break anyhow::Ok(());
       }
@@ -3362,7 +3784,8 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
   let task_result = task.await?;
   let events = features.store.load_chat_events_sync(&meta.id)?;
   let facts = features.store.load_all_facts(&meta.id)?;
-  let run = features.store.read_run_sync(&meta.id, run_id)?.context("shutdown run record disappeared")?;
+  let run =
+    features.store.read_run_sync(&meta.id, run_id)?.context("shutdown run record disappeared")?;
   let host_boot = charliebot_agents::transport::identity::read_host_boot_time()?;
   let alive = charliebot_agents::runs::run_alive_probe(
     run.pid,
@@ -3370,7 +3793,12 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
     run.started_at.map(UtcDateTime::into_inner),
     host_boot,
   )();
-  let has_unread = features.store.load_meta(&meta.id).await?.context("shutdown task metadata disappeared")?.has_unread;
+  let has_unread = features
+    .store
+    .load_meta(&meta.id)
+    .await?
+    .context("shutdown task metadata disappeared")?
+    .has_unread;
   std::fs::write(&release, "continue")?;
   if alive {
     tokio::time::timeout(TEST_DEADLINE, async {
@@ -3384,10 +3812,16 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
   shutdown_result?;
   let task_error = task_result.unwrap_err().to_string();
   assert!(task_error.contains("manager turn"), "{task_error}");
-  assert_eq!(alive, !expected_unread, "the process state must match the covered/uncovered backend trait");
+  assert_eq!(
+    alive, !expected_unread,
+    "the process state must match the covered/uncovered backend trait"
+  );
   assert_eq!(has_unread, expected_unread, "only an uncovered run marks the task unread");
   assert!(run.ended_at.is_none(), "shutdown must leave end metadata for startup recovery");
-  assert!(run_records::terminal_outcome(&facts, run_id)?.is_none(), "shutdown must not write a terminal run fact");
+  assert!(
+    run_records::terminal_outcome(&facts, run_id)?.is_none(),
+    "shutdown must not write a terminal run fact"
+  );
   assert!(events.iter().all(|event| {
     !matches!(
       event.get("type").and_then(charliebot_store::compact::CompactValue::as_str),
@@ -3425,7 +3859,8 @@ fn fallback_events() -> anyhow::Result<Vec<Value>> {
 /// back from.
 fn fallback_option(events: &[Value], tail: &str) -> anyhow::Result<BackendOption> {
   let lines = events.iter().map(serde_json::to_string);
-  let mut script = format!("cat <<'CB_EVENTS'\n{}\nCB_EVENTS\n", lines.collect::<Result<Vec<_>, _>>()?.join("\n"));
+  let mut script =
+    format!("cat <<'CB_EVENTS'\n{}\nCB_EVENTS\n", lines.collect::<Result<Vec<_>, _>>()?.join("\n"));
   script.push_str(tail);
   let mut option = backend_option_for("fake", "fallback_script", script, None);
   option.model = "claude-opus-5-6".to_string();
@@ -3445,7 +3880,8 @@ fn fallback_notices(events: &[charliebot_store::ChatEvent]) -> Vec<Value> {
 /// stored before the substitute's first message and before the turn ends.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_manager_turn_writes_the_fallback_notice_before_the_substitute_answers() -> anyhow::Result<()> {
+async fn a_manager_turn_writes_the_fallback_notice_before_the_substitute_answers()
+-> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let home = temp.path().join("home");
   let option = fallback_option(&fallback_events()?, "exit 0\n")?;
@@ -3456,8 +3892,16 @@ async fn a_manager_turn_writes_the_fallback_notice_before_the_substitute_answers
   save_session_metadata(features, &registry, &meta)?;
   let unread = Arc::new(Mutex::new(Vec::new()));
 
-  run_manager_turn_for(&tasks.queue, cfg, &meta, callbacks(&tasks, unread), option, "run-fallback", noop_task_spawn())
-    .await?;
+  run_manager_turn_for(
+    &tasks.queue,
+    cfg,
+    &meta,
+    callbacks(&tasks, unread),
+    option,
+    "run-fallback",
+    noop_task_spawn(),
+  )
+  .await?;
   tasks.queue.shutdown().await?;
 
   let stored = features.store.load_chat_events_sync(&meta.id)?;
@@ -3469,12 +3913,18 @@ async fn a_manager_turn_writes_the_fallback_notice_before_the_substitute_answers
   assert_eq!(notice["reason"], "safeguard refusal (cyber)");
   assert!(notice.get("subagent").is_none());
   let values: Vec<Value> = stored.iter().map(|event| event.to_value()).collect();
-  let notice_at = values.iter().position(|event| event["type"] == event_types::MODEL_FALLBACK_NOTICE).unwrap();
+  let notice_at =
+    values.iter().position(|event| event["type"] == event_types::MODEL_FALLBACK_NOTICE).unwrap();
   let first_substitute = values
     .iter()
-    .position(|event| event["type"] == "assistant" && event["message"]["model"] == "claude-opus-4-8")
+    .position(|event| {
+      event["type"] == "assistant" && event["message"]["model"] == "claude-opus-4-8"
+    })
     .context("the substitute answers in the turn's stream")?;
-  assert!(notice_at < first_substitute, "the notice is stored before the substitute's first message");
+  assert!(
+    notice_at < first_substitute,
+    "the notice is stored before the substitute's first message"
+  );
   Ok(())
 }
 

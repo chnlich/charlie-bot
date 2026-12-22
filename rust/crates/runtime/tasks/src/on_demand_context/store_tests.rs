@@ -22,14 +22,21 @@ fn write_skill(checkout: &Path, name: &str, body: &str) {
 async fn a_coordinators_signals_come_from_its_open_worker_children_only() {
   let home = tempfile::tempdir().unwrap();
   let checkout = home.path().join("home");
-  let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
-    charliebot_backends::drivers::claude_code::register(hooks)?;
-    charliebot_web_reply::register(hooks)
-  });
+  let features = test_fixtures::features_with(
+    &checkout,
+    &checkout,
+    &test_fixtures::claude_config(None),
+    |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks)?;
+      charliebot_web_reply::register(hooks)
+    },
+  );
   write_skill(&checkout, "archived-ledger", "Archived body.");
   write_skill(&checkout, "manager-ledger", "Manager body.");
   write_skill(&checkout, "open-ledger", "Open body.");
-  let coordinator = test_fixtures::manager_session(&features, "coordinator", "fable", None, "claude-coordinator").await;
+  let coordinator =
+    test_fixtures::manager_session(&features, "coordinator", "fable", None, "claude-coordinator")
+      .await;
   let archived = test_fixtures::dispatched_worker_session(
     &features,
     &coordinator.id,

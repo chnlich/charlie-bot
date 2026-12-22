@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use super::history;
-use super::record::{LandingRecord, QueueEnd, STATE_LANDED, STATE_LANDED_NO_CI, write_queued_record};
+use super::record::{
+  LandingRecord, QueueEnd, STATE_LANDED, STATE_LANDED_NO_CI, write_queued_record,
+};
 use super::shared::{LandRemote, TaskLanding, now_rfc3339};
 use crate::git;
 use crate::land_queue::Claim;
@@ -21,7 +23,9 @@ pub(super) async fn find(
   branch: &str,
   tip: &str,
 ) -> anyhow::Result<Option<ExistingCommit>> {
-  if history::has_merge(worktree, base_ref).await? || history::has_unlanded_commits(worktree, base_ref).await? {
+  if history::has_merge(worktree, base_ref).await?
+    || history::has_unlanded_commits(worktree, base_ref).await?
+  {
     return Ok(None);
   }
   let creation = git::git_branch_creation_point(worktree, branch).await?;
@@ -29,8 +33,9 @@ pub(super) async fn find(
   if count == 0 {
     return Ok(None);
   }
-  let sha =
-    git::git_verify_branch_landed(worktree, base_ref, branch, tip, &creation).await.map_err(anyhow::Error::msg)?;
+  let sha = git::git_verify_branch_landed(worktree, base_ref, branch, tip, &creation)
+    .await
+    .map_err(anyhow::Error::msg)?;
   let base_before = git::git_rev_parse(worktree, &format!("{sha}^1"))
     .await
     .ok_or_else(|| anyhow::anyhow!("the landed commit {sha} has no first parent"))?;
@@ -39,7 +44,10 @@ pub(super) async fn find(
 
 /// Record a task commit that already reached `tested_base` before this turn writes main, and close its PRs. Releases
 /// the queue claim before closing the PRs so other landings do not wait behind a commit that needs no write.
-#[allow(clippy::too_many_arguments, reason = "each argument is one part of the queued landing state")]
+#[allow(
+  clippy::too_many_arguments,
+  reason = "each argument is one part of the queued landing state"
+)]
 pub(super) async fn try_finish<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -51,7 +59,8 @@ pub(super) async fn try_finish<R: LandRemote>(
   gated: bool,
   record_sha: &mut String,
 ) -> anyhow::Result<Option<QueueEnd>> {
-  let Some(existing) = find(&ctx.worktree, tested_base, &ctx.branch_name, &waiting.sha).await? else {
+  let Some(existing) = find(&ctx.worktree, tested_base, &ctx.branch_name, &waiting.sha).await?
+  else {
     return Ok(None);
   };
   waiting.sha = existing.sha;
@@ -65,7 +74,11 @@ pub(super) async fn try_finish<R: LandRemote>(
   claim.release().await?;
   *record_sha = waiting.sha.clone();
   remote.close_task_prs(ctx, published, &waiting.sha).await.map_err(|error| {
-    anyhow::anyhow!("{published} holds {} and landing.json reads {}, but {error:#}", waiting.sha, waiting.state)
+    anyhow::anyhow!(
+      "{published} holds {} and landing.json reads {}, but {error:#}",
+      waiting.sha,
+      waiting.state
+    )
   })?;
   Ok(Some(QueueEnd::Record(Box::new(waiting))))
 }

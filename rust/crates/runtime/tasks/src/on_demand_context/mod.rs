@@ -53,7 +53,8 @@ pub fn select_for_turn(
 ) -> anyhow::Result<Rendered> {
   let catalog = scan(features)?;
   let signals = signals_text(features, meta, turn_text)?;
-  let recorded = if fresh_native { Recorded::default() } else { recorded(features, meta, &catalog)? };
+  let recorded =
+    if fresh_native { Recorded::default() } else { recorded(features, meta, &catalog)? };
   let due = due_items(&catalog, &signals, &recorded);
   let words = matcher::words_of(&signals);
   render::render(&due, &words)
@@ -61,7 +62,12 @@ pub fn select_for_turn(
 
 /// Record a mid-turn delivery in the launch prompt of the run that received it. The caller records it only after the
 /// runtime accepted the input that carries the block, so a refused input leaves no record.
-pub fn record_midturn_delivery(store: &Store, session_id: &str, run_id: &str, marker: &str) -> anyhow::Result<()> {
+pub fn record_midturn_delivery(
+  store: &Store,
+  session_id: &str,
+  run_id: &str,
+  marker: &str,
+) -> anyhow::Result<()> {
   state::append_marker(store, session_id, run_id, marker)
 }
 
@@ -69,7 +75,9 @@ pub fn record_midturn_delivery(store: &Store, session_id: &str, run_id: &str, ma
 fn due_items<'a>(catalog: &'a Catalog, signals: &str, recorded: &Recorded) -> Vec<&'a Item> {
   matcher::matched_indices(catalog, signals)
     .into_iter()
-    .filter(|index| !recorded.forms.contains_key(&catalog.items[*index].key) && !recorded.read.contains(index))
+    .filter(|index| {
+      !recorded.forms.contains_key(&catalog.items[*index].key) && !recorded.read.contains(index)
+    })
     .map(|index| &catalog.items[index])
     .collect()
 }
@@ -85,7 +93,10 @@ pub fn unread_matched_sources(
   let catalog = scan(features)?;
   let mut turn_text = String::new();
   for event in turn {
-    let is_input = event.get("type").and_then(Value::as_str).is_some_and(|kind| INPUT_EVENT_TYPES.contains(&kind));
+    let is_input = event
+      .get("type")
+      .and_then(Value::as_str)
+      .is_some_and(|kind| INPUT_EVENT_TYPES.contains(&kind));
     if is_input {
       turn_text.push_str(&session_turn::input_body(event));
       turn_text.push('\n');
@@ -112,7 +123,10 @@ fn unread_lines(catalog: &Catalog, signals: &str, recorded: &Recorded) -> Vec<St
 
 /// One unread entry: the key, the size and the title, cut to [`UNREAD_SOURCE_MAX_CHARS`] characters.
 fn unread_line(item: &Item) -> String {
-  format!("{} ({} B) — {}", item.key, item.bytes, item.title).chars().take(UNREAD_SOURCE_MAX_CHARS).collect()
+  format!("{} ({} B) — {}", item.key, item.bytes, item.title)
+    .chars()
+    .take(UNREAD_SOURCE_MAX_CHARS)
+    .collect()
 }
 
 /// Scan the catalog from the configured workspace directories, the server's charlie-bot checkout and the profile home,
@@ -132,7 +146,11 @@ fn scan(features: &FeatureContext) -> anyhow::Result<Catalog> {
 /// The signal text of a turn: the turn's own text, then the session's Goal, name, repository and web Goal, and the same
 /// fields of each open worker child that the session dispatched. Archived children and manager children name other work,
 /// so they contribute nothing.
-fn signals_text(features: &FeatureContext, meta: &SessionMetadata, turn_text: &str) -> anyhow::Result<String> {
+fn signals_text(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  turn_text: &str,
+) -> anyhow::Result<String> {
   let mut signals = vec![turn_text.to_string()];
   if let Some(goal) = features.hooks.status_goal(meta)? {
     signals.push(goal);
@@ -159,7 +177,9 @@ fn push_session_signals(signals: &mut Vec<String>, meta: &SessionMetadata) {
   if let Some(repo) = meta.task.as_ref().and_then(|task| task.repo_path.clone()) {
     signals.push(repo);
   }
-  if let Some(goal) = meta.extra.get(WEB_STATUS).and_then(|status| status.get("goal")).and_then(Value::as_str) {
+  if let Some(goal) =
+    meta.extra.get(WEB_STATUS).and_then(|status| status.get("goal")).and_then(Value::as_str)
+  {
     signals.push(goal.to_string());
   }
 }
@@ -173,7 +193,11 @@ struct Recorded {
   read: BTreeSet<usize>,
 }
 
-fn recorded(features: &FeatureContext, meta: &SessionMetadata, catalog: &Catalog) -> anyhow::Result<Recorded> {
+fn recorded(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  catalog: &Catalog,
+) -> anyhow::Result<Recorded> {
   let store = &*features.store;
   let loaded = store.load_all_facts_view_sync(&meta.id)?;
   let history: Vec<&ChatEvent> = loaded.iter().collect();

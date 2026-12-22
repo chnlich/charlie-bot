@@ -87,11 +87,18 @@ pub fn owning_session(home: &Path, page: &Path) -> anyhow::Result<Option<String>
     return Ok(None);
   }
   let sessions = fs::canonicalize(&sessions)?;
-  let page = fs::canonicalize(page).with_context(|| format!("could not resolve {}", page.display()))?;
+  let page =
+    fs::canonicalize(page).with_context(|| format!("could not resolve {}", page.display()))?;
   let Ok(inside) = page.strip_prefix(&sessions) else {
     return Ok(None);
   };
-  Ok(inside.components().next().and_then(|component| component.as_os_str().to_str()).map(str::to_string))
+  Ok(
+    inside
+      .components()
+      .next()
+      .and_then(|component| component.as_os_str().to_str())
+      .map(str::to_string),
+  )
 }
 
 #[cfg(test)]

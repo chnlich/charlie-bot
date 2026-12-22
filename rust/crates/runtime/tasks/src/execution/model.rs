@@ -136,7 +136,8 @@ impl RecoveryState {
   pub(crate) fn landing_retry_interval(&self) -> Duration {
     #[cfg(feature = "test-hooks")]
     {
-      let replaced = *self.landing_retry_interval.lock().expect("landing retry interval is not poisoned");
+      let replaced =
+        *self.landing_retry_interval.lock().expect("landing retry interval is not poisoned");
       if let Some(interval) = replaced {
         return interval;
       }

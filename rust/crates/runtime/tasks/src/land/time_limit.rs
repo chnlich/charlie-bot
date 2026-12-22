@@ -24,8 +24,9 @@ use crate::github_api::{EtagCache, GhOutput, RestOutcome, rest_get};
 /// limit stops the command.
 const EXIT_124_MESSAGE: &str = "Process completed with exit code 124.";
 /// A `timeout SECONDS` command in a step's script, with the limit that it names.
-static TIMEOUT_COMMAND: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"(?:^|[\s;&|(])timeout\s+(\d+)\s").expect("the timeout pattern compiles"));
+static TIMEOUT_COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"(?:^|[\s;&|(])timeout\s+(\d+)\s").expect("the timeout pattern compiles")
+});
 
 /// A step that a time limit stopped: its name and the limit in seconds.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,7 +38,10 @@ pub(crate) struct TimedOutStep {
 impl TimedOutStep {
   /// The verdict's note on the step: its name, its limit and the report that the limit left cut off.
   pub(crate) fn note(&self) -> String {
-    format!("step \"{}\" hit its {} s time limit; its JUnit report is cut off", self.step, self.limit_secs)
+    format!(
+      "step \"{}\" hit its {} s time limit; its JUnit report is cut off",
+      self.step, self.limit_secs
+    )
   }
 }
 
@@ -75,7 +79,9 @@ where
 fn listed(read: PagedRead, endpoint: &str) -> anyhow::Result<Vec<Value>> {
   match read {
     PagedRead::Items(items) => Ok(items),
-    PagedRead::RateLimited { reset } => Err(RateLimited::new(format!("the read of {endpoint}"), reset)?.into()),
+    PagedRead::RateLimited { reset } => {
+      Err(RateLimited::new(format!("the read of {endpoint}"), reset)?.into())
+    }
   }
 }
 
@@ -84,14 +90,22 @@ fn listed(read: PagedRead, endpoint: &str) -> anyhow::Result<Vec<Value>> {
 fn single(read: RestOutcome, endpoint: &str) -> anyhow::Result<Value> {
   match read {
     RestOutcome::Body { value, .. } => Ok(value),
-    RestOutcome::RateLimited { reset } => Err(RateLimited::new(format!("the read of {endpoint}"), reset)?.into()),
-    RestOutcome::NotModified => anyhow::bail!("gh api {endpoint} answered 304 to a GET without an ETag"),
+    RestOutcome::RateLimited { reset } => {
+      Err(RateLimited::new(format!("the read of {endpoint}"), reset)?.into())
+    }
+    RestOutcome::NotModified => {
+      anyhow::bail!("gh api {endpoint} answered 304 to a GET without an ETag")
+    }
   }
 }
 
 /// The steps of the job whose page is `job_url` that failed. A job that names no failed test is judged by each of these,
 /// so the same step failing on main is the same failure even when another step also fails.
-pub(crate) async fn failed_steps<Run, Fut>(gh: &Run, repo: &str, job_url: &str) -> anyhow::Result<Vec<String>>
+pub(crate) async fn failed_steps<Run, Fut>(
+  gh: &Run,
+  repo: &str,
+  job_url: &str,
+) -> anyhow::Result<Vec<String>>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -107,8 +121,10 @@ where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let job_id =
-    job_url.rsplit_once("/job/").map(|(_, id)| id).with_context(|| format!("{job_url} is not a job page URL"))?;
+  let job_id = job_url
+    .rsplit_once("/job/")
+    .map(|(_, id)| id)
+    .with_context(|| format!("{job_url} is not a job page URL"))?;
   let endpoint = format!("repos/{repo}/actions/jobs/{job_id}");
   let job_json = single(rest_get(gh, &endpoint, None).await?, &endpoint)?;
   Ok((job_id.to_string(), job_json))
@@ -116,7 +132,10 @@ where
 
 /// The names of the job's steps whose conclusion is `failure`, in job order.
 fn failed_names(job_json: &Value, job: &str) -> anyhow::Result<Vec<String>> {
-  let steps = job_json.get("steps").and_then(Value::as_array).with_context(|| format!("job {job} lists no steps"))?;
+  let steps = job_json
+    .get("steps")
+    .and_then(Value::as_array)
+    .with_context(|| format!("job {job} lists no steps"))?;
   steps
     .iter()
     .filter(|step| step.get("conclusion").and_then(Value::as_str) == Some("failure"))
@@ -130,7 +149,10 @@ fn failed_step(job_json: &Value, job: &str) -> anyhow::Result<Option<String>> {
   match failed.as_slice() {
     [] => Ok(None),
     [step] => Ok(Some(step.clone())),
-    _ => anyhow::bail!("job {job} failed {} steps; a time limit cannot be attributed to one of them", failed.len()),
+    _ => anyhow::bail!(
+      "job {job} failed {} steps; a time limit cannot be attributed to one of them",
+      failed.len()
+    ),
   }
 }
 
@@ -145,7 +167,8 @@ where
     .strip_prefix(github_rest::API_BASE)
     .with_context(|| format!("{check_run} of job {job} is not an API URL"))?;
   let endpoint = format!("{path}/annotations");
-  let annotations = listed(read_paged(gh, &EtagCache::default(), &endpoint, None).await?, &endpoint)?;
+  let annotations =
+    listed(read_paged(gh, &EtagCache::default(), &endpoint, None).await?, &endpoint)?;
   Ok(annotations.iter().any(|annotation| {
     annotation.get("annotation_level").and_then(Value::as_str) == Some("failure")
       && annotation.get("message").and_then(Value::as_str) == Some(EXIT_124_MESSAGE)
@@ -153,7 +176,11 @@ where
 }
 
 /// The distinct `run` scripts of the steps named `step` in the jobs that `job` names, across the workflow files.
-fn step_scripts(workflows: &[(String, String)], job: &str, step: &str) -> anyhow::Result<BTreeSet<String>> {
+fn step_scripts(
+  workflows: &[(String, String)],
+  job: &str,
+  step: &str,
+) -> anyhow::Result<BTreeSet<String>> {
   let mut scripts = BTreeSet::new();
   for (path, content) in workflows {
     let doc = parse_workflow(path, content)?;
@@ -161,14 +188,17 @@ fn step_scripts(workflows: &[(String, String)], job: &str, step: &str) -> anyhow
       continue;
     };
     for (key, body) in jobs {
-      let key = key.as_str().with_context(|| format!("{path} has a job key that is not a string"))?;
+      let key =
+        key.as_str().with_context(|| format!("{path} has a job key that is not a string"))?;
       if body.get("name").and_then(serde_yaml::Value::as_str).unwrap_or(key) != job {
         continue;
       }
       let steps = body.get("steps").and_then(serde_yaml::Value::as_sequence).into_iter().flatten();
       scripts.extend(
         steps
-          .filter(|listed_step| listed_step.get("name").and_then(serde_yaml::Value::as_str) == Some(step))
+          .filter(|listed_step| {
+            listed_step.get("name").and_then(serde_yaml::Value::as_str) == Some(step)
+          })
           .filter_map(|listed_step| listed_step.get("run").and_then(serde_yaml::Value::as_str))
           .map(str::to_string),
       );
@@ -187,13 +217,20 @@ fn timeout_limit(script: &str, step: &str) -> anyhow::Result<Option<u64>> {
   match limits.as_slice() {
     [] => Ok(None),
     [limit] => Ok(Some(*limit)),
-    _ => anyhow::bail!("step {step} runs {} timeout commands; its limit is not one number", limits.len()),
+    _ => anyhow::bail!(
+      "step {step} runs {} timeout commands; its limit is not one number",
+      limits.len()
+    ),
   }
 }
 
 /// The string under `key` of a job or step, which GitHub always sets; `owner` names the job or step in the error.
 fn field(value: &Value, key: &str, owner: &str) -> anyhow::Result<String> {
-  value.get(key).and_then(Value::as_str).map(str::to_string).with_context(|| format!("{owner} has no {key}"))
+  value
+    .get(key)
+    .and_then(Value::as_str)
+    .map(str::to_string)
+    .with_context(|| format!("{owner} has no {key}"))
 }
 
 #[cfg(test)]

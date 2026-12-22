@@ -19,7 +19,8 @@ pub(crate) const CONTINUATION_NOTE: &str = "This run was stopped from outside Ch
 
 /// The input a continued run gets when its stopped run claimed no chat events: the resumed
 /// conversation already holds the stopped run's launch prompt, so the input only says to continue.
-pub(crate) const CONTINUATION_INPUT: &str = "Continue the work this run was doing when it was stopped.";
+pub(crate) const CONTINUATION_INPUT: &str =
+  "Continue the work this run was doing when it was stopped.";
 
 /// The summary a parent's failure report carries when a continued run is stopped from outside
 /// again.
@@ -51,7 +52,10 @@ fn continuation_id(session_id: &str, run_id: &str) -> String {
 
 /// Whether a run is the continuation of an outside stop. Such a run is never continued again.
 pub(crate) fn is_continuation(session_id: &str, run: &RunRecord) -> bool {
-  run.retry_of_run_id.as_deref().is_some_and(|stopped| run.id == continuation_id(session_id, stopped))
+  run
+    .retry_of_run_id
+    .as_deref()
+    .is_some_and(|stopped| run.id == continuation_id(session_id, stopped))
 }
 
 impl TaskExecutionAdapter {
@@ -88,8 +92,10 @@ impl TaskExecutionAdapter {
     let run_dir = self.features.store.run_dir(&meta.id, &run.id);
     let raw_path = run_dir.join(run_records::RAW_LOG_NAME);
     let agent_finished = if raw_path.is_file() {
-      let translate = crate::native_session::fresh_translate(&self.features, option, Some(&run_dir));
-      let (_, result, _) = charliebot_agents::transport::recovery::scan_result_exit(&raw_path, translate)?;
+      let translate =
+        crate::native_session::fresh_translate(&self.features, option, Some(&run_dir));
+      let (_, result, _) =
+        charliebot_agents::transport::recovery::scan_result_exit(&raw_path, translate)?;
       result.is_some()
     } else {
       false
@@ -101,7 +107,11 @@ impl TaskExecutionAdapter {
   /// conversation. Returns false when the run stays stopped: a run that is itself a continuation,
   /// a cold read, whose retries its own chain owns, a run with a stop recorded or a retry already,
   /// or a closed task.
-  pub(super) async fn continue_outside_stop(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<bool> {
+  pub(super) async fn continue_outside_stop(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> anyhow::Result<bool> {
     let session_id = meta.id.as_str();
     if is_continuation(session_id, run)
       || meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead))
@@ -207,7 +217,10 @@ mod tests {
   fn a_runtime_signal_a_requested_stop_a_finished_turn_or_another_code_is_not_an_outside_stop() {
     assert!(!is_outside_stop(143, true, false, false), "a runtime signal is the runtime's stop");
     assert!(!is_outside_stop(-15, false, true, false), "a requested stop stays final");
-    assert!(!is_outside_stop(143, false, false, true), "a turn the agent finished is not cut short");
+    assert!(
+      !is_outside_stop(143, false, false, true),
+      "a turn the agent finished is not cut short"
+    );
     assert!(!is_outside_stop(-9, false, false, false), "a memory-cap kill is SIGKILL, not SIGTERM");
     assert!(!is_outside_stop(1, false, false, false));
     assert!(!is_outside_stop(0, false, false, false));

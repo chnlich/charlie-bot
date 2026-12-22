@@ -59,10 +59,13 @@ impl EntryName {
 
   /// The entry a ref name spells; a name that is not this form is an error, never skipped.
   pub fn parse(refname: &str) -> anyhow::Result<Self> {
-    let rest =
-      refname.strip_prefix(ENTRY_PREFIX).ok_or_else(|| anyhow::anyhow!("{refname} is not a landing queue entry"))?;
-    let (ms, rest) = rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no order time"))?;
-    let (pr, owner) = rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no PR number"))?;
+    let rest = refname
+      .strip_prefix(ENTRY_PREFIX)
+      .ok_or_else(|| anyhow::anyhow!("{refname} is not a landing queue entry"))?;
+    let (ms, rest) =
+      rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no order time"))?;
+    let (pr, owner) =
+      rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no PR number"))?;
     if ms.len() != 13 || owner.is_empty() {
       anyhow::bail!("{refname} is not <13-digit ms>-<pr>-<owner>");
     }
@@ -84,7 +87,9 @@ pub fn order_at_front() -> QueueOrder {
 
 /// The ordinary queue order of an entry that no check holds: its time is the moment it queues.
 pub fn order_now() -> anyhow::Result<QueueOrder> {
-  Ok(QueueOrder::Timed(u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)?))
+  Ok(QueueOrder::Timed(u64::try_from(
+    OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000,
+  )?))
 }
 
 /// Sorts the live entries with a turn holder first, then repairs, then timed entries.
@@ -107,7 +112,13 @@ mod tests {
   use super::{EntryName, QueueOrder, order_at_front, sort_entries};
 
   fn beat(name: &EntryName) -> Beat {
-    Beat { refname: name.refname(), sha: "a".repeat(40), parent: "b".repeat(40), beat_at: 0, holder: name.refname() }
+    Beat {
+      refname: name.refname(),
+      sha: "a".repeat(40),
+      parent: "b".repeat(40),
+      beat_at: 0,
+      holder: name.refname(),
+    }
   }
 
   #[test]
@@ -131,7 +142,13 @@ mod tests {
     let order: Vec<String> = entries.iter().map(|(name, _)| name.refname()).collect();
     assert_eq!(
       order,
-      [holder.refname(), repair.refname(), earlier_waiter.refname(), tied_waiter.refname(), later_waiter.refname()]
+      [
+        holder.refname(),
+        repair.refname(),
+        earlier_waiter.refname(),
+        tied_waiter.refname(),
+        later_waiter.refname()
+      ]
     );
     let mut free = [
       (earlier_waiter.clone(), beat(&earlier_waiter)),

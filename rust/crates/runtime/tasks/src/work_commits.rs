@@ -53,15 +53,21 @@ pub(crate) async fn continued_review(
     .ok_or_else(|| StoreError::invalid(format!("review run {} names no work run", continued.id)))?;
   let first_review_id = first_review_run_id(session_id, work_run_id);
   let first_review = store.read_run_sync(session_id, &first_review_id)?.ok_or_else(|| {
-    StoreError::invalid(format!("review of work run {work_run_id} has no first attempt {first_review_id}"))
+    StoreError::invalid(format!(
+      "review of work run {work_run_id} has no first attempt {first_review_id}"
+    ))
   })?;
-  let work_run = store
-    .read_run_sync(session_id, work_run_id)?
-    .ok_or_else(|| StoreError::invalid(format!("review of work run {work_run_id} has no work run record")))?;
+  let work_run = store.read_run_sync(session_id, work_run_id)?.ok_or_else(|| {
+    StoreError::invalid(format!("review of work run {work_run_id} has no work run record"))
+  })?;
   Ok(ContinuedReview {
-    work_commits: work_commits_for_review(&work_run, Some(&first_review)).await.map_err(|error| {
-      StoreError::new(format!("reading the first review count of work run {work_run_id}: {error:#}"))
-    })?,
+    work_commits: work_commits_for_review(&work_run, Some(&first_review)).await.map_err(
+      |error| {
+        StoreError::new(format!(
+          "reading the first review count of work run {work_run_id}: {error:#}"
+        ))
+      },
+    )?,
     review_start_sha: continued.review_start_sha.clone(),
   })
 }
@@ -135,7 +141,14 @@ mod tests {
     let output = Command::new("git")
       .arg("-C")
       .arg(dir)
-      .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "-c", "commit.gpgsign=false"])
+      .args([
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.test",
+        "-c",
+        "commit.gpgsign=false",
+      ])
       .args(args)
       .env("GIT_CONFIG_GLOBAL", "/dev/null")
       .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -277,13 +290,19 @@ mod tests {
     }))
     .expect("the first review record parses");
 
-    assert_eq!(work_commits_for_review(&run, Some(&first_review)).await.expect("the stored count reads"), Some(0));
+    assert_eq!(
+      work_commits_for_review(&run, Some(&first_review)).await.expect("the stored count reads"),
+      Some(0)
+    );
 
     git(&repo, &["checkout", "-q", "task"]);
     commit(&repo, "review-change.txt");
 
     assert_eq!(work_commits_for_review(&run, None).await.expect("a fresh count reads"), Some(1));
-    assert_eq!(work_commits_for_review(&run, Some(&first_review)).await.expect("the stored count reads"), Some(0));
+    assert_eq!(
+      work_commits_for_review(&run, Some(&first_review)).await.expect("the stored count reads"),
+      Some(0)
+    );
   }
 
   /// The sha a review records is the branch head at the read. A later spawned attempt copies the first attempt's
@@ -314,7 +333,10 @@ mod tests {
     }))
     .expect("the first review record parses");
     assert_eq!(
-      review_start_sha_for_review(&run, Some(&first_review)).await.expect("the stored start reads").as_deref(),
+      review_start_sha_for_review(&run, Some(&first_review))
+        .await
+        .expect("the stored start reads")
+        .as_deref(),
       Some(start.as_str()),
       "the attempt copies the first record's start"
     );
@@ -323,7 +345,10 @@ mod tests {
     let moved = git(&repo, &["rev-parse", "HEAD"]);
     assert_ne!(moved, start);
     assert_eq!(
-      review_start_sha_for_review(&run, Some(&first_review)).await.expect("the stored start reads").as_deref(),
+      review_start_sha_for_review(&run, Some(&first_review))
+        .await
+        .expect("the stored start reads")
+        .as_deref(),
       Some(start.as_str()),
       "a branch that moved during the review keeps the recorded start"
     );

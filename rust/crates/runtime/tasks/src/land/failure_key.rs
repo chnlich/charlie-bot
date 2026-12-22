@@ -23,7 +23,8 @@ const NUMBER: &str = "<n>";
 static LOCATION: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"(\S):\d+(?::\d+)?").expect("the location pattern compiles"));
 /// A `line N` phrase, whose number the key drops.
-static LINE_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bline \d+\b").expect("the line pattern compiles"));
+static LINE_NUMBER: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"\bline \d+\b").expect("the line pattern compiles"));
 /// The text that differs between runs of one failure, each with the placeholder that replaces it: a path under the
 /// temporary directory, a duration, a process id and a port.
 static VOLATILE: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
@@ -34,24 +35,29 @@ static VOLATILE: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     (r"\bport\W{0,2}\d+", "port"),
   ]
   .into_iter()
-  .map(|(pattern, placeholder)| (Regex::new(pattern).expect("the volatile pattern compiles"), placeholder))
+  .map(|(pattern, placeholder)| {
+    (Regex::new(pattern).expect("the volatile pattern compiles"), placeholder)
+  })
   .collect()
 });
 /// A number that the key replaces with `NUMBER`: a hexadecimal value with its `0x` prefix, or a decimal with an optional
 /// fraction. A number inside a longer word matches too, so `run-42` keys as `run-<n>`.
-static NUMBER_VALUE: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?").expect("the number pattern compiles"));
+static NUMBER_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?").expect("the number pattern compiles")
+});
 
 /// The details of one testcase's failure: one per cycle block, or the first message line. `text` is the body of the
 /// `failure` or `error` element; `message` is its attribute, which stands in when the body is empty.
 pub(crate) fn failure_details(text: &str, message: &str) -> Vec<String> {
   let body = if text.trim().is_empty() { message } else { text };
   let lines: Vec<&str> = body.lines().map(str::trim).collect();
-  let cycles: Vec<String> = lines.iter().filter(|line| line.starts_with(CYCLE_BLOCK)).map(|line| words(line)).collect();
+  let cycles: Vec<String> =
+    lines.iter().filter(|line| line.starts_with(CYCLE_BLOCK)).map(|line| words(line)).collect();
   if !cycles.is_empty() {
     return cycles;
   }
-  let first = lines.iter().find(|line| !line.is_empty() && !is_panic_header(line)).map(|line| words(line));
+  let first =
+    lines.iter().find(|line| !line.is_empty() && !is_panic_header(line)).map(|line| words(line));
   vec![first.unwrap_or_default()]
 }
 
@@ -152,8 +158,10 @@ mod tests {
 
   #[test]
   fn a_failure_that_differs_only_in_its_temporary_path_duration_pid_or_port_has_one_key() {
-    let head = "assertion failed: /tmp/charliebot-junit-4821-998877 took 12ms in pid 4821 on port 40123";
-    let main = "assertion failed: /tmp/charliebot-junit-1177-554433 took 9 s in pid 1177 on port 51002";
+    let head =
+      "assertion failed: /tmp/charliebot-junit-4821-998877 took 12ms in pid 4821 on port 40123";
+    let main =
+      "assertion failed: /tmp/charliebot-junit-1177-554433 took 9 s in pid 1177 on port 51002";
     assert_eq!(key(head), key(main));
   }
 

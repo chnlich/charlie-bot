@@ -33,22 +33,37 @@ impl Jobs {
     let expectation = Expectation::of(&[CHECK.to_string()], &[workflow]).expect("the expectation");
     let ctx = TaskLanding::for_pull_request(Path::new("."), "acme/widgets", "main");
     let head = [red_run("pull_request", HEAD_URL)];
-    let findings = main_verdict::findings(self, &ctx, &expectation, &head).await.expect("the head's findings");
-    let reds = main_verdict::reds(self, &ctx, &expectation, &[red_run("push", MAIN_URL)]).await.expect("main's reds");
+    let findings =
+      main_verdict::findings(self, &ctx, &expectation, &head).await.expect("the head's findings");
+    let reds = main_verdict::reds(self, &ctx, &expectation, &[red_run("push", MAIN_URL)])
+      .await
+      .expect("main's reds");
     (classify(&findings, &reds), main_verdict::repairs(&reds, &head, &findings))
   }
 }
 
 impl LandRemote for Jobs {
-  async fn observed_runs(&self, _ctx: &TaskLanding, _sha: &str) -> anyhow::Result<ci_gate::RunsRead> {
+  async fn observed_runs(
+    &self,
+    _ctx: &TaskLanding,
+    _sha: &str,
+  ) -> anyhow::Result<ci_gate::RunsRead> {
     unreachable!("the verdict is given its runs")
   }
 
-  async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
+  async fn run_jobs(
+    &self,
+    _ctx: &TaskLanding,
+    _jobs_url: &str,
+  ) -> anyhow::Result<ci_gate::PagedRead> {
     unreachable!("the verdict reads no jobs")
   }
 
-  async fn job_annotations(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<ci_gate::PagedRead> {
+  async fn job_annotations(
+    &self,
+    _ctx: &TaskLanding,
+    _run: &ObservedRun,
+  ) -> anyhow::Result<ci_gate::PagedRead> {
     unreachable!("the verdict reads no annotation")
   }
 
@@ -56,15 +71,28 @@ impl LandRemote for Jobs {
     unreachable!("the verdict reruns no job")
   }
 
-  async fn failing_tests(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
+  async fn failing_tests(
+    &self,
+    _ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> anyhow::Result<Option<JobFailures>> {
     Ok(Some(JobFailures::Tests(failing_tests(&self.of(run).0)?)))
   }
 
-  async fn failed_steps(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+  async fn failed_steps(
+    &self,
+    _ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> anyhow::Result<Vec<String>> {
     Ok(self.of(run).1.iter().map(|step| step.to_string()).collect())
   }
 
-  async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, _sha: &str) -> anyhow::Result<()> {
+  async fn close_task_prs(
+    &self,
+    _ctx: &TaskLanding,
+    _published: &str,
+    _sha: &str,
+  ) -> anyhow::Result<()> {
     unreachable!("the verdict closes no PR")
   }
 
@@ -100,7 +128,10 @@ fn slow_report(names: &[&str]) -> String {
   let testcases: String = names
     .iter()
     .map(|name| {
-      format!(r#"<testcase name="{name}" classname="suite"><failure message="{}"/></testcase>"#, slow_message(slow))
+      format!(
+        r#"<testcase name="{name}" classname="suite"><failure message="{}"/></testcase>"#,
+        slow_message(slow)
+      )
     })
     .collect();
   format!("<testsuites>{testcases}</testsuites>")
@@ -118,11 +149,16 @@ fn new_names(verdict: &Verdict) -> Vec<(Option<&str>, Option<&str>)> {
 /// The report that `dev/check-unit-test-time.mjs` writes; its script test holds the check to these files.
 #[test]
 fn the_report_of_the_time_check_names_each_test_it_fails() {
-  let found = failing_tests(include_str!("../../tests/fixtures/unit-test-time.xml")).expect("the report parses");
-  let named: Vec<(&str, &str)> = found.iter().map(|test| (test.name.as_str(), test.detail.as_str())).collect();
+  let found = failing_tests(include_str!("../../tests/fixtures/unit-test-time.xml"))
+    .expect("the report parses");
+  let named: Vec<(&str, &str)> =
+    found.iter().map(|test| (test.name.as_str(), test.detail.as_str())).collect();
   assert_eq!(
     named,
-    [("slow_case", "unit test over its time limit alone"), ("broken <&> case", "unit test failed alone")]
+    [
+      ("slow_case", "unit test over its time limit alone"),
+      ("broken <&> case", "unit test failed alone")
+    ]
   );
   let none = include_str!("../../tests/fixtures/unit-test-time-none.xml");
   assert!(failing_tests(none).expect("the report parses").is_empty());
@@ -136,7 +172,8 @@ async fn a_new_slow_test_counts_while_main_is_red_in_the_slow_test_step() {
   };
   let (verdict, _) = jobs.judge().await;
   assert_eq!(new_names(&verdict), [(Some("first_new"), None), (Some("second_new"), None)]);
-  let ignored: Vec<Option<&str>> = verdict.ignored.iter().map(|ignored| ignored.test.as_deref()).collect();
+  let ignored: Vec<Option<&str>> =
+    verdict.ignored.iter().map(|ignored| ignored.test.as_deref()).collect();
   // The held test, and the failed step, which main has too.
   assert_eq!(ignored, [Some("held"), None]);
 }
@@ -144,7 +181,10 @@ async fn a_new_slow_test_counts_while_main_is_red_in_the_slow_test_step() {
 #[tokio::test]
 async fn a_step_that_fails_only_on_the_head_counts_beside_an_inherited_test() {
   let main = (slow_report(&["held"]), vec![SLOW_STEP]);
-  let jobs = Jobs { head: (slow_report(&["held"]), vec![SLOW_STEP, "No doc-tests run"]), main: main.clone() };
+  let jobs = Jobs {
+    head: (slow_report(&["held"]), vec![SLOW_STEP, "No doc-tests run"]),
+    main: main.clone(),
+  };
   let (verdict, repairs) = jobs.judge().await;
   assert_eq!(new_names(&verdict), [(None, Some("No doc-tests run"))]);
   assert!(!repairs);

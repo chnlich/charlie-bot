@@ -15,7 +15,12 @@ async fn a_turn_end_reaches_each_contribution_before_its_master_done() {
 
   queue.run_message(refused_turn(&queue, &features, "settled-session", on_finish)).await.unwrap();
 
-  let calls: Vec<(String, bool)> =
-    TURN_END_CALLS.lock().unwrap().iter().filter(|(session_id, _)| session_id == "settled-session").cloned().collect();
+  let calls: Vec<(String, bool)> = TURN_END_CALLS
+    .lock()
+    .unwrap()
+    .iter()
+    .filter(|(session_id, _)| session_id == "settled-session")
+    .cloned()
+    .collect();
   assert_eq!(calls, [("settled-session".to_string(), false)]);
 }

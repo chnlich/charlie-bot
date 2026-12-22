@@ -54,16 +54,28 @@ struct DispatchingGuard {
 
 impl Drop for DispatchingGuard {
   fn drop(&mut self) {
-    self.adapter.launches.lock().expect("task execution launch state is not poisoned").dispatching.remove(&self.key);
+    self
+      .adapter
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .dispatching
+      .remove(&self.key);
   }
 }
 
 /// The settlement that releases the waiter of an awaited run which ended before it started: the run's terminal outcome
 /// when it has one, and otherwise the reason it never started.
-pub(super) fn ended_before_start(run_id: &str, terminal_outcome: Option<String>) -> LaunchSettlement {
+pub(super) fn ended_before_start(
+  run_id: &str,
+  terminal_outcome: Option<String>,
+) -> LaunchSettlement {
   match terminal_outcome {
     Some(outcome) => LaunchSettlement { outcome: Some(outcome), withheld: None },
-    None => LaunchSettlement { outcome: None, withheld: Some(format!("run {run_id} ended before it launched")) },
+    None => LaunchSettlement {
+      outcome: None,
+      withheld: Some(format!("run {run_id} ended before it launched")),
+    },
   }
 }
 
@@ -71,7 +83,8 @@ pub(super) fn ended_before_start(run_id: &str, terminal_outcome: Option<String>)
 /// progress. A claim with no hold is in progress: a launch or a turn holds the run until its task is registered. An
 /// awaited held run keeps its claim with a hold, so the pass starts it.
 pub(super) fn held_start_allowed(state: &LaunchState, key: &LaunchKey) -> bool {
-  !state.tasks.contains_key(key) && (!state.inflight.contains(key) || state.held.get(key) == Some(&true))
+  !state.tasks.contains_key(key)
+    && (!state.inflight.contains(key) || state.held.get(key) == Some(&true))
 }
 
 impl TaskExecutionAdapter {
@@ -99,12 +112,24 @@ impl TaskExecutionAdapter {
   /// run's settlement, so the run keeps its launch entry while it is held.
   pub(super) fn note_held(&self, session_id: &str, run_id: &str, awaited: bool) {
     let key: LaunchKey = (session_id.to_string(), run_id.to_string());
-    self.launches.lock().expect("task execution launch state is not poisoned").held.insert(key, awaited);
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .held
+      .insert(key, awaited);
   }
 
   /// The held runs this process tracks, as (session, run) pairs.
   pub fn held_runs(&self) -> HashSet<LaunchKey> {
-    self.launches.lock().expect("task execution launch state is not poisoned").held.keys().cloned().collect()
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .held
+      .keys()
+      .cloned()
+      .collect()
   }
 
   /// One held-run pass at `now`. The held runs that still wait start in queue order. Before each start the headroom
@@ -122,7 +147,11 @@ impl TaskExecutionAdapter {
   /// first, so an older run starts before this one. Returns the reason the launch waits, or `None` when it may start
   /// now. A run the held pass started is admitted already: its reserve was checked then, so its own launch passes
   /// without a second visit.
-  pub(super) async fn admit_new_launch(&self, key: &LaunchKey, repo_less_script: bool) -> StoreResult<Option<String>> {
+  pub(super) async fn admit_new_launch(
+    &self,
+    key: &LaunchKey,
+    repo_less_script: bool,
+  ) -> StoreResult<Option<String>> {
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
     let _gate = self.held_run_pass.clone().lock_owned().await;
     if self.pass_admitted(key) {
@@ -186,7 +215,9 @@ impl TaskExecutionAdapter {
         self.report_long_wait(now, session_id, run, *held_since, &reason).await?;
         continue;
       }
-      if let Some(shortfall) = disk_headroom_shortfall(cfg, &self.free_disk, unseen.len(), repo_less_script)? {
+      if let Some(shortfall) =
+        disk_headroom_shortfall(cfg, &self.free_disk, unseen.len(), repo_less_script)?
+      {
         let reason = held_reason_text(Some(&shortfall), repo_less_script, ahead);
         self.report_long_wait(now, session_id, run, *held_since, &reason).await?;
         if blocks(repo_less_script, false) {
@@ -194,13 +225,19 @@ impl TaskExecutionAdapter {
         }
         continue;
       }
-      if self.launch_in_progress(session_id, &run.id) || self.dispatch_in_progress(session_id, &run.id) {
+      if self.launch_in_progress(session_id, &run.id)
+        || self.dispatch_in_progress(session_id, &run.id)
+      {
         unseen.insert(key);
         continue;
       }
       let session_busy = self.session_busy(session_id)?;
       let outcome = if run.sequence_ref.is_some() {
-        if self.schedule_held_run(session_id, &run.id, true)? { HeldDispatch::Started } else { HeldDispatch::Declined }
+        if self.schedule_held_run(session_id, &run.id, true)? {
+          HeldDispatch::Started
+        } else {
+          HeldDispatch::Declined
+        }
       } else {
         self.dispatch_held_run(session_id, &run.id).await?
       };
@@ -247,10 +284,17 @@ impl TaskExecutionAdapter {
   /// Drop each pass start whose process has spawned, whose run record is gone, or whose launch and dispatch both ended
   /// without a process. A start whose launch still runs keeps its reserve.
   fn prune_pass_starts(&self) -> StoreResult<()> {
-    let starts: Vec<LaunchKey> =
-      self.launches.lock().expect("task execution launch state is not poisoned").pass_starts.iter().cloned().collect();
+    let starts: Vec<LaunchKey> = self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .pass_starts
+      .iter()
+      .cloned()
+      .collect();
     for key in starts {
-      let spawned = self.features.store.read_run_sync(&key.0, &key.1)?.is_none_or(|run| run.pid.is_some());
+      let spawned =
+        self.features.store.read_run_sync(&key.0, &key.1)?.is_none_or(|run| run.pid.is_some());
       let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
       let launching = state.tasks.contains_key(&key) || state.dispatching.contains(&key);
       if spawned || !launching {
@@ -276,13 +320,23 @@ impl TaskExecutionAdapter {
   /// Whether a launch task already runs the run.
   fn launch_in_progress(&self, session_id: &str, run_id: &str) -> bool {
     let key: LaunchKey = (session_id.to_string(), run_id.to_string());
-    self.launches.lock().expect("task execution launch state is not poisoned").tasks.contains_key(&key)
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .tasks
+      .contains_key(&key)
   }
 
   /// Whether a dispatch the held pass left running after its bounded wait still runs the run.
   fn dispatch_in_progress(&self, session_id: &str, run_id: &str) -> bool {
     let key: LaunchKey = (session_id.to_string(), run_id.to_string());
-    self.launches.lock().expect("task execution launch state is not poisoned").dispatching.contains(&key)
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .dispatching
+      .contains(&key)
   }
 
   /// Dispatch a held run that no sequence awaits. The dispatch runs in its own task, and the pass waits for it at most
@@ -290,7 +344,12 @@ impl TaskExecutionAdapter {
   /// dispatching until it returns, so no pass dispatches it again meanwhile, and the pass goes on to the next run.
   async fn dispatch_held_run(&self, session_id: &str, run_id: &str) -> StoreResult<HeldDispatch> {
     let key: LaunchKey = (session_id.to_string(), run_id.to_string());
-    self.launches.lock().expect("task execution launch state is not poisoned").dispatching.insert(key.clone());
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .dispatching
+      .insert(key.clone());
     let adapter = self.clone();
     let session = session_id.to_string();
     let dispatch = tokio::spawn(async move {
@@ -307,7 +366,11 @@ impl TaskExecutionAdapter {
     match tokio::time::timeout(self.recovery.held_dispatch_wait(), dispatch).await {
       Ok(joined) => {
         let decision = joined.map_err(|error| StoreError::new(error.to_string()))??;
-        Ok(if decision["launch"] == Value::Bool(true) { HeldDispatch::Started } else { HeldDispatch::Declined })
+        Ok(if decision["launch"] == Value::Bool(true) {
+          HeldDispatch::Started
+        } else {
+          HeldDispatch::Declined
+        })
       }
       Err(_elapsed) => {
         tracing::warn!(target: "charliebot_tasks", session_id, run_id, "held_run_dispatch_still_running");
@@ -338,9 +401,9 @@ impl TaskExecutionAdapter {
   /// dispatch returns the launched run's id in `RUN_ID` when it launched one.
   fn record_dispatched_start(&self, session_id: &str, decision: Value) -> StoreResult<Value> {
     if decision["launch"] == Value::Bool(true) {
-      let run_id = decision[event_types::RUN_ID]
-        .as_str()
-        .ok_or_else(|| StoreError::new(format!("a launching dispatch of session {session_id} names no run")))?;
+      let run_id = decision[event_types::RUN_ID].as_str().ok_or_else(|| {
+        StoreError::new(format!("a launching dispatch of session {session_id} names no run"))
+      })?;
       self
         .launches
         .lock()
@@ -353,7 +416,11 @@ impl TaskExecutionAdapter {
 
   /// The launch text an awaited run persisted when its launch was held. A launch that had no text, as a failover retry
   /// of a sequence run has none, leaves no file, and the run starts without text.
-  pub(super) fn held_launch_text(&self, session_id: &str, run_id: &str) -> StoreResult<Option<String>> {
+  pub(super) fn held_launch_text(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> StoreResult<Option<String>> {
     let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
     match std::fs::read_to_string(&path) {
       Ok(text) => Ok(Some(text)),
@@ -372,13 +439,19 @@ impl TaskExecutionAdapter {
       if facts.task_state()? != "open" || store.closed_ancestor_blocker(&session_id)?.is_some() {
         continue;
       }
-      if facts.runs.terminal_outcome(&run_id)?.is_some() || !facts.runs.stop_requested(&run_id, None) {
+      if facts.runs.terminal_outcome(&run_id)?.is_some()
+        || !facts.runs.stop_requested(&run_id, None)
+      {
         continue;
       }
       let Some(run) = store.read_run_sync(&session_id, &run_id)? else { continue };
       let key: LaunchKey = (session_id.clone(), run_id);
-      let launching =
-        self.launches.lock().expect("task execution launch state is not poisoned").tasks.contains_key(&key);
+      let launching = self
+        .launches
+        .lock()
+        .expect("task execution launch state is not poisoned")
+        .tasks
+        .contains_key(&key);
       if run.pid.is_some() || launching {
         continue;
       }
@@ -408,7 +481,9 @@ impl TaskExecutionAdapter {
       }
     }
     // Queue order is the first hold time, oldest first, so a run that waited longer starts before a newer one.
-    queue.waiting.sort_by_key(|(held_since, session_id, run)| (*held_since, session_id.clone(), run.id.clone()));
+    queue.waiting.sort_by_key(|(held_since, session_id, run)| {
+      (*held_since, session_id.clone(), run.id.clone())
+    });
     Ok(queue)
   }
 
@@ -423,7 +498,11 @@ impl TaskExecutionAdapter {
   }
 
   /// The first hold time and the run when the run still waits in the queue: it is held and not stopped.
-  fn waiting_run(&self, session_id: &str, run_id: &str) -> StoreResult<Option<(UtcDateTime, RunRecord)>> {
+  fn waiting_run(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> StoreResult<Option<(UtcDateTime, RunRecord)>> {
     if self.features.store.node_state(session_id)?.runs.stop_requested(run_id, None) {
       return Ok(None);
     }
@@ -432,7 +511,11 @@ impl TaskExecutionAdapter {
 
   /// The first hold time and the run of a held run in an open task, with no process and no terminal outcome. A durable
   /// stop does not end this hold: the pass withholds a stopped run, so a restart must keep its hold too.
-  fn held_run(&self, session_id: &str, run_id: &str) -> StoreResult<Option<(UtcDateTime, RunRecord)>> {
+  fn held_run(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> StoreResult<Option<(UtcDateTime, RunRecord)>> {
     let store = &self.features.store;
     let facts = store.node_state(session_id)?;
     if facts.task_state()? != "open" || store.closed_ancestor_blocker(session_id)?.is_some() {
@@ -447,7 +530,9 @@ impl TaskExecutionAdapter {
     if run.pid.is_some() {
       return Ok(None);
     }
-    let held_since = run.held_since.ok_or_else(|| StoreError::new(format!("held run {run_id} has no hold time")))?;
+    let held_since = run
+      .held_since
+      .ok_or_else(|| StoreError::new(format!("held run {run_id} has no hold time")))?;
     Ok(Some((held_since, run)))
   }
 
@@ -467,7 +552,10 @@ impl TaskExecutionAdapter {
     };
     let Some(sender) = sender else { return Ok(()) };
     let outcome = self.features.store.node_state(session_id)?.runs.terminal_outcome(run_id)?;
-    sender.send_replace(Some(ended_before_start(run_id, outcome.map(|outcome| outcome.as_str().to_string()))));
+    sender.send_replace(Some(ended_before_start(
+      run_id,
+      outcome.map(|outcome| outcome.as_str().to_string()),
+    )));
     Ok(())
   }
 
@@ -506,7 +594,10 @@ impl TaskExecutionAdapter {
     let Some(parent) = meta.task_parent_id.as_deref() else {
       return Ok(());
     };
-    let summary = format!("run has waited {} minutes in the held queue: {reason}", REPORT_AFTER.whole_minutes());
+    let summary = format!(
+      "run has waited {} minutes in the held queue: {reason}",
+      REPORT_AFTER.whole_minutes()
+    );
     let parent_epoch = self.features.store.prime_aggregator(parent).await?;
     let (report, created) = {
       let guard = self.features.store.control_lock().await;
@@ -540,7 +631,10 @@ mod tests {
   #[test]
   fn a_run_that_ended_with_an_outcome_releases_its_waiter_with_that_outcome() {
     let settlement = ended_before_start("run-1", Some("interrupted".to_string()));
-    assert_eq!(settlement, LaunchSettlement { outcome: Some("interrupted".to_string()), withheld: None });
+    assert_eq!(
+      settlement,
+      LaunchSettlement { outcome: Some("interrupted".to_string()), withheld: None }
+    );
   }
 
   #[test]
@@ -564,10 +658,16 @@ mod tests {
     assert!(!held_start_allowed(&state, &key), "a claim with no hold is still in progress");
 
     state.held.insert(key.clone(), false);
-    assert!(!held_start_allowed(&state, &key), "a hold that no sequence awaits does not keep the claim");
+    assert!(
+      !held_start_allowed(&state, &key),
+      "a hold that no sequence awaits does not keep the claim"
+    );
 
     state.held.insert(key.clone(), true);
-    assert!(held_start_allowed(&state, &key), "an awaited hold keeps its claim for the pass to start");
+    assert!(
+      held_start_allowed(&state, &key),
+      "an awaited hold keeps its claim for the pass to start"
+    );
   }
 
   #[tokio::test]

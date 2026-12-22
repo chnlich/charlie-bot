@@ -58,8 +58,11 @@ pub async fn deliver(
     return land::land(registry, home, task_session_id, options).await;
   }
   options.validate()?;
-  let review_start =
-    crate::landing_caller::refuse_land_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
+  let review_start = crate::landing_caller::refuse_land_caller(
+    home,
+    options.caller_run_token.as_deref(),
+    Some(task_session_id),
+  )?;
   let session_cgroup = SessionCgroupConfig::from_config(&registry.load_config(home)?);
   let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
   publish(&ctx, home, review_start.as_ref()).await
@@ -75,9 +78,13 @@ pub(crate) async fn publish(
   if !ctx.worktree.is_dir() {
     anyhow::bail!("worktree {} of task {} does not exist", ctx.worktree.display(), ctx.session_id);
   }
-  let (ok, changed, err) =
-    git::git_stdout(&ctx.worktree, &["status", "--porcelain", "--untracked-files=no"], STATUS_TIMEOUT, "git status")
-      .await;
+  let (ok, changed, err) = git::git_stdout(
+    &ctx.worktree,
+    &["status", "--porcelain", "--untracked-files=no"],
+    STATUS_TIMEOUT,
+    "git status",
+  )
+  .await;
   anyhow::ensure!(ok, "git status failed in {}: {err}", ctx.worktree.display());
   anyhow::ensure!(
     changed.trim().is_empty(),
@@ -86,7 +93,15 @@ pub(crate) async fn publish(
   );
   let published = review_text::review_published_branch(&ctx.base_branch);
   land::fetch_base(&ctx.worktree, published).await?;
-  land::outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &remote_ref(published), None).await?;
+  land::outbound_checks(
+    home,
+    &ctx.worktree,
+    &ctx.repo_path,
+    &ctx.branch_name,
+    &remote_ref(published),
+    None,
+  )
+  .await?;
   // The branch goes to origin only at the head the review recorded or a clean rebase of its change. Any other head is
   // recorded as `review-needed` here, right before the push, and the server queues a new review of it.
   let head = land::head_sha(&ctx.worktree).await?;
@@ -143,37 +158,55 @@ pub(crate) async fn approved_branch(
     work_run.base_branch.as_deref(),
     work_run.worktree_path.as_deref(),
   ) else {
-    return Ok((None, format!("work run {} records no repo, branch, base and worktree to verify", work_run.id)));
+    return Ok((
+      None,
+      format!("work run {} records no repo, branch, base and worktree to verify", work_run.id),
+    ));
   };
-  let refuse = |reason: String| Ok((None, format!("the task spec declares branch delivery, and {reason}")));
+  let refuse =
+    |reason: String| Ok((None, format!("the task spec declares branch delivery, and {reason}")));
   let repo = Path::new(repo_path);
   let Some(tip) = git::git_rev_parse(repo, branch_name).await else {
     return refuse(format!("branch {branch_name} does not resolve in {repo_path}"));
   };
   let creation = match git::git_branch_creation_point(repo, branch_name).await {
     Ok(creation) => creation,
-    Err(error) => return refuse(format!("the creation point of branch {branch_name} cannot be read: {error:#}")),
+    Err(error) => {
+      return refuse(format!(
+        "the creation point of branch {branch_name} cannot be read: {error:#}"
+      ));
+    }
   };
   // A run that made no commit is no approval gap: its own reason is the fact to report, so it is judged first. The base
   // does not move in a branch delivery, so the inherited commits a task branch started from still count here.
   let target = review_text::review_landing_target(base_branch);
   match work_branch::delivered_commit_count(repo, branch_name, &target).await {
     Ok(0) => {
-      let reason = work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?;
+      let reason =
+        work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation)
+          .await?;
       return refuse(reason);
     }
     Ok(_) => {}
-    Err(error) => return refuse(format!("counting the commits of branch {branch_name} failed: {error:#}")),
+    Err(error) => {
+      return refuse(format!("counting the commits of branch {branch_name} failed: {error:#}"));
+    }
   }
   let record = match land::read_landing_record(session_dir)? {
     Some(record) if record.state == land::STATE_APPROVED_NOT_LANDED => record,
     Some(record) => return refuse(format!("the landing record holds state {}", record.state)),
     None => {
-      return refuse("the task holds no approval record: the review run did not run `charliebot land`".to_string());
+      return refuse(
+        "the task holds no approval record: the review run did not run `charliebot land`"
+          .to_string(),
+      );
     }
   };
   if tip != record.sha {
-    return refuse(format!("branch {branch_name} moved to {tip} after the review approved {}", record.sha));
+    return refuse(format!(
+      "branch {branch_name} moved to {tip} after the review approved {}",
+      record.sha
+    ));
   }
   let target = remote_ref(branch_name);
   let base = review_text::review_landing_target(&record.base);
@@ -186,7 +219,9 @@ pub(crate) async fn approved_branch(
         record.sha
       ),
     )),
-    Err(reason) => refuse(format!("the approved commit {} does not verify on {target}: {reason}", record.sha)),
+    Err(reason) => {
+      refuse(format!("the approved commit {} does not verify on {target}: {reason}", record.sha))
+    }
   }
 }
 
@@ -206,9 +241,9 @@ pub(crate) async fn approved_published(
     return Ok(None);
   }
   let task_branch = strip_remote_ref(branch).unwrap_or(branch);
-  let creation = git::git_branch_creation_point(repo, task_branch)
-    .await
-    .map_err(|error| format!("{branch_reason}; and the creation point of {task_branch} cannot be read: {error:#}"))?;
+  let creation = git::git_branch_creation_point(repo, task_branch).await.map_err(|error| {
+    format!("{branch_reason}; and the creation point of {task_branch} cannot be read: {error:#}")
+  })?;
   git::git_verify_branch_landed(repo, target, task_branch, commit, &creation)
     .await
     .map(Some)
@@ -227,7 +262,11 @@ pub(crate) async fn review_approval(
   };
   let runs = store.list_run_records_sync(&meta.id)?;
   let Some(work_run) = runs.iter().find(|run| run.id == work_run_id) else {
-    anyhow::bail!("review run {} names work run {work_run_id}, which task {} does not hold", review.id, meta.id);
+    anyhow::bail!(
+      "review run {} names work run {work_run_id}, which task {} does not hold",
+      review.id,
+      meta.id
+    );
   };
   approved_branch(work_run, &store.session_dir(&meta.id)).await
 }
@@ -247,7 +286,14 @@ pub(crate) async fn claim_published(
       let Some(record) = record else {
         return (false, "the task has no landing record".to_string());
       };
-      match approved_published(repo, branch, commit, &review_text::review_landing_target(&record.base)).await {
+      match approved_published(
+        repo,
+        branch,
+        commit,
+        &review_text::review_landing_target(&record.base),
+      )
+      .await
+      {
         Ok(_) => (true, String::new()),
         Err(reason) => (false, reason),
       }

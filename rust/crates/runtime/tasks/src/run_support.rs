@@ -37,7 +37,10 @@ pub(crate) fn stream_event_channel(
     let sender = sender.clone();
     Box::pin(async move {
       let (ack_tx, ack_rx) = oneshot::channel();
-      sender.send(StreamEvent { event, acknowledged: ack_tx }).await.map_err(|_| anyhow!(stopped))?;
+      sender
+        .send(StreamEvent { event, acknowledged: ack_tx })
+        .await
+        .map_err(|_| anyhow!(stopped))?;
       ack_rx.await.context(unacknowledged)?.map_err(anyhow::Error::msg)
     })
   });
@@ -63,7 +66,8 @@ fn missing_log(error: &anyhow::Error) -> bool {
 
 /// The subprocess buffer limit of the configuration, in bytes.
 pub(crate) fn subprocess_buffer_bytes(cfg: &CharlieBotConfig) -> anyhow::Result<usize> {
-  let megabytes = usize::try_from(cfg.server.subprocess_buffer_limit_mb).context("negative subprocess buffer limit")?;
+  let megabytes = usize::try_from(cfg.server.subprocess_buffer_limit_mb)
+    .context("negative subprocess buffer limit")?;
   megabytes.checked_mul(1024 * 1024).context("subprocess buffer limit overflows usize")
 }
 
@@ -73,7 +77,9 @@ pub(crate) fn route_resume_session(
   option: &BackendOption,
   cc_session_id: Option<&str>,
 ) -> anyhow::Result<(Vec<String>, Option<String>)> {
-  let Some(cc_session_id) = cc_session_id.filter(|id| !id.is_empty()) else { return Ok((Vec::new(), None)) };
+  let Some(cc_session_id) = cc_session_id.filter(|id| !id.is_empty()) else {
+    return Ok((Vec::new(), None));
+  };
   features.hooks.resume_parts(&option.backend_type, cc_session_id)
 }
 
@@ -110,11 +116,15 @@ pub(crate) fn resumed_turn_watch(
 
 /// The `extra_flags` a lifecycle put into a launch's backend arguments; empty when it put none.
 pub(crate) fn extra_flags_of(backend_kwargs: &Map<String, Value>) -> anyhow::Result<Vec<String>> {
-  let Some(extra_flags) = backend_kwargs.get(EXTRA_FLAGS_BACKEND_KWARG) else { return Ok(Vec::new()) };
+  let Some(extra_flags) = backend_kwargs.get(EXTRA_FLAGS_BACKEND_KWARG) else {
+    return Ok(Vec::new());
+  };
   let extra_flags = extra_flags.as_array().context("lifecycle extra_flags must be an array")?;
   extra_flags
     .iter()
-    .map(|flag| Ok(flag.as_str().context("lifecycle extra_flags entries must be strings")?.to_string()))
+    .map(|flag| {
+      Ok(flag.as_str().context("lifecycle extra_flags entries must be strings")?.to_string())
+    })
     .collect()
 }
 

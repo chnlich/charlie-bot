@@ -28,9 +28,9 @@ impl Dispatcher {
       {
         continue;
       }
-      let executor = executor
-        .as_ref()
-        .ok_or_else(|| StoreError::new(format!("queued run {} has no executor to settle it", run.id)))?;
+      let executor = executor.as_ref().ok_or_else(|| {
+        StoreError::new(format!("queued run {} has no executor to settle it", run.id))
+      })?;
       executor.launch(session_id, pending, Some(&run.id)).await?;
     }
     decision.insert("launch".to_string(), Value::Bool(false));

@@ -53,7 +53,8 @@ async fn settle_checks<R: LandRemote>(
   let published = review_text::review_published_branch(&ctx.base_branch);
   fetch_base(&ctx.worktree, published).await?;
   let tip = remote_main_tip(&ctx.worktree, published).await?;
-  let later = history::first_parent_commits_oldest(&ctx.worktree, &format!("{commit}..{tip}")).await?;
+  let later =
+    history::first_parent_commits_oldest(&ctx.worktree, &format!("{commit}..{tip}")).await?;
   let mut verdicts = Vec::new();
   let mut pending = Vec::new();
   for check in checks {
@@ -62,7 +63,9 @@ async fn settle_checks<R: LandRemote>(
       Verdict::Waiting { commit } => {
         pending.push(format!("{check} (push) replaced, and its run on {commit} is still going"));
       }
-      Verdict::NoLater => pending.push(format!("{check} (push) replaced, and no later commit of main has run it")),
+      Verdict::NoLater => {
+        pending.push(format!("{check} (push) replaced, and no later commit of main has run it"))
+      }
     }
   }
   if pending.is_empty() { Ok(Settle::Settled(verdicts)) } else { Ok(Settle::Waiting { pending }) }
@@ -92,7 +95,9 @@ async fn verdict_run<R: LandRemote>(
 ) -> anyhow::Result<Verdict> {
   for commit in later {
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, commit).await?, commit)?;
-    clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, commit, &runs).await?;
+    clock
+      .note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, commit, &runs)
+      .await?;
     let Some(run) = ci_gate::newest_push(&runs, check) else {
       continue;
     };
@@ -111,7 +116,10 @@ async fn verdict_run<R: LandRemote>(
 /// The runs of a landing's commit with the verdict run of each replaced check added, so the record names the run that
 /// verified each check. The replaced runs stay in the list; `Expectation::expects` and `with_checks` leave them out,
 /// since they hold no verdict.
-pub(super) fn with_verdict_runs(runs: &[ObservedRun], verdicts: &[ObservedRun]) -> Vec<ObservedRun> {
+pub(super) fn with_verdict_runs(
+  runs: &[ObservedRun],
+  verdicts: &[ObservedRun],
+) -> Vec<ObservedRun> {
   runs.iter().cloned().chain(verdicts.iter().cloned()).collect()
 }
 
@@ -127,7 +135,13 @@ mod tests {
   const CHECK: &str = "rust-test";
 
   /// A run of `name` on `event`, with the conclusion of its check and of its workflow run.
-  fn run(name: &str, event: &str, id: i64, conclusion: Option<&str>, run_conclusion: Option<&str>) -> ObservedRun {
+  fn run(
+    name: &str,
+    event: &str,
+    id: i64,
+    conclusion: Option<&str>,
+    run_conclusion: Option<&str>,
+  ) -> ObservedRun {
     ObservedRun {
       name: name.to_string(),
       conclusion: conclusion.map(str::to_string),
@@ -148,15 +162,27 @@ mod tests {
   struct Runs(HashMap<String, Vec<ObservedRun>>);
 
   impl LandRemote for Runs {
-    async fn observed_runs(&self, _ctx: &TaskLanding, sha: &str) -> anyhow::Result<ci_gate::RunsRead> {
+    async fn observed_runs(
+      &self,
+      _ctx: &TaskLanding,
+      sha: &str,
+    ) -> anyhow::Result<ci_gate::RunsRead> {
       Ok(ci_gate::RunsRead::Runs(self.0.get(sha).cloned().unwrap_or_default()))
     }
 
-    async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
+    async fn run_jobs(
+      &self,
+      _ctx: &TaskLanding,
+      _jobs_url: &str,
+    ) -> anyhow::Result<ci_gate::PagedRead> {
       unreachable!("the verdict walk reads no jobs")
     }
 
-    async fn job_annotations(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<ci_gate::PagedRead> {
+    async fn job_annotations(
+      &self,
+      _ctx: &TaskLanding,
+      _run: &ObservedRun,
+    ) -> anyhow::Result<ci_gate::PagedRead> {
       unreachable!("the verdict walk reads no annotation")
     }
 
@@ -164,15 +190,28 @@ mod tests {
       unreachable!("the verdict walk reruns no job")
     }
 
-    async fn failing_tests(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
+    async fn failing_tests(
+      &self,
+      _ctx: &TaskLanding,
+      _run: &ObservedRun,
+    ) -> anyhow::Result<Option<JobFailures>> {
       unreachable!("the verdict walk reads no report")
     }
 
-    async fn failed_steps(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+    async fn failed_steps(
+      &self,
+      _ctx: &TaskLanding,
+      _run: &ObservedRun,
+    ) -> anyhow::Result<Vec<String>> {
       unreachable!("the verdict walk reads no step")
     }
 
-    async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, _sha: &str) -> anyhow::Result<()> {
+    async fn close_task_prs(
+      &self,
+      _ctx: &TaskLanding,
+      _published: &str,
+      _sha: &str,
+    ) -> anyhow::Result<()> {
       unreachable!("the verdict walk closes no PR")
     }
 
@@ -202,7 +241,8 @@ mod tests {
   /// A clock that started now, so the runs, which started before it, cost no jobs read.
   fn clock() -> WatchClock {
     let pushed_at = crate::land::shared::now_rfc3339();
-    WatchClock::start(&pushed_at, std::time::Duration::from_millis(5), ci_gate::TIMEOUT_SECS).expect("the clock")
+    WatchClock::start(&pushed_at, std::time::Duration::from_millis(5), ci_gate::TIMEOUT_SECS)
+      .expect("the clock")
   }
 
   fn later(commits: &[&str]) -> Vec<String> {
@@ -217,11 +257,16 @@ mod tests {
       ("c2".to_string(), vec![run(CHECK, "push", 2, Some("cancelled"), Some("cancelled"))]),
       ("c3".to_string(), vec![run(CHECK, "push", 3, Some("success"), Some("success"))]),
     ]));
-    let Verdict::Found(run) =
-      verdict_run(&remote, &landing(), &later(&["c1", "c2", "c3"]), CHECK, &expectation(), &mut clock())
-        .await
-        .expect("the walk reads the runs")
-    else {
+    let Verdict::Found(run) = verdict_run(
+      &remote,
+      &landing(),
+      &later(&["c1", "c2", "c3"]),
+      CHECK,
+      &expectation(),
+      &mut clock(),
+    )
+    .await
+    .expect("the walk reads the runs") else {
       panic!("the verdict is the run of c3");
     };
     assert_eq!(run.run_id, Some(3));

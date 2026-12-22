@@ -87,11 +87,21 @@ impl TaskExecutionAdapter {
     // The member the failed run ran on, which is the member to leave, not a pool id the run record may name.
     let from = spawner_backends::failed_run_backend_id(&cfg, &self.pool, meta, run, backend)?;
     let from = from.as_str();
-    let pool_id = spawner_backends::failover_pool_id(&cfg, meta, run.kind == RunKind::Review, from)?;
+    let pool_id =
+      spawner_backends::failover_pool_id(&cfg, meta, run.kind == RunKind::Review, from)?;
     let Some(pool_id) = pool_id else { return Ok(Failover::NoMember) };
     left.push(from.to_string());
-    let switch =
-      auto_switch::switch_member(&self.features, &self.pool, &pool_id, meta, source, from, failure, &left).await?;
+    let switch = auto_switch::switch_member(
+      &self.features,
+      &self.pool,
+      &pool_id,
+      meta,
+      source,
+      from,
+      failure,
+      &left,
+    )
+    .await?;
     let member = match switch {
       MemberSwitch::Moved { member } => member,
       MemberSwitch::Exhausted(message) => return Ok(Failover::Exhausted(message)),
@@ -145,7 +155,14 @@ impl TaskExecutionAdapter {
     result_refs: &[String],
   ) -> anyhow::Result<()> {
     self
-      .report_failure_to_parent_with_refs_and_decider(session_id, run, outcome, Some(summary), None, result_refs)
+      .report_failure_to_parent_with_refs_and_decider(
+        session_id,
+        run,
+        outcome,
+        Some(summary),
+        None,
+        result_refs,
+      )
       .await
   }
 
@@ -160,7 +177,9 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<bool> {
     let run_dir = self.features.store.run_dir(&meta.id, &run.id);
     let Some(summary) = crate::worker_blocker::read_report(&run_dir)? else { return Ok(false) };
-    if source == EndSource::Recovered && later_run_claims_report_in_store(&self.features.store, meta, run)? {
+    if source == EndSource::Recovered
+      && later_run_claims_report_in_store(&self.features.store, meta, run)?
+    {
       return Ok(true);
     }
     self.report_failure_to_parent(&meta.id, run, "blocked", Some(&summary)).await?;
@@ -179,7 +198,8 @@ impl TaskExecutionAdapter {
     if success_report_held(&self.features.store, &meta.id, run, source).await? {
       return Ok(());
     }
-    let summary = format!("review of work run {} found no available reviewer backend; {reason}", run.id);
+    let summary =
+      format!("review of work run {} found no available reviewer backend; {reason}", run.id);
     self.report_failure_to_parent(&meta.id, run, "blocked", Some(&summary)).await
   }
 
@@ -193,7 +213,14 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let result_refs = [format!("run:{}", run.id)];
     self
-      .report_failure_to_parent_with_refs_and_decider(session_id, run, outcome, summary, deciding_run, &result_refs)
+      .report_failure_to_parent_with_refs_and_decider(
+        session_id,
+        run,
+        outcome,
+        summary,
+        deciding_run,
+        &result_refs,
+      )
       .await
   }
 
@@ -230,7 +257,15 @@ impl TaskExecutionAdapter {
       }
       self
         .dispatch
-        .deliver_child_report_locked(&guard, session_id, source, outcome, &summary, Some(result_refs), Some(parent_id))
+        .deliver_child_report_locked(
+          &guard,
+          session_id,
+          source,
+          outcome,
+          &summary,
+          Some(result_refs),
+          Some(parent_id),
+        )
         .await?
     };
     if report_created {
@@ -267,17 +302,23 @@ impl TaskExecutionAdapter {
       .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
     let cfg = self.features.config.get()?;
     let selector = self.pool.selector(&cfg);
-    let exhausted = selector.exhausted_message(backend, &SelectionContext::new(UtcDateTime::now()))?;
+    let exhausted =
+      selector.exhausted_message(backend, &SelectionContext::new(UtcDateTime::now()))?;
     let own = self.worker_failure_summary(&meta.id, run).await?;
     Ok(format!("{exhausted}\n\n{own}"))
   }
 
-  pub(super) async fn worker_failure_summary(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<String> {
+  pub(super) async fn worker_failure_summary(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+  ) -> anyhow::Result<String> {
     // The error that ended the run states the failure. The run's last output can be the report that the error refused.
     if let Some(error) = run.error.as_deref().filter(|error| !error.is_empty()) {
       return Ok(error.to_string());
     }
-    let events_path = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+    let events_path =
+      self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
     if events_path.is_file() {
       if let Some(summary) = read_worker_summary_file(&events_path).await? {
         return Ok(summary);
@@ -304,11 +345,9 @@ impl TaskExecutionAdapter {
     extras: &Map<String, Value>,
   ) -> anyhow::Result<()> {
     let Some(failure) = auto_quota_failure(extras) else { return Ok(()) };
-    let run = self
-      .features
-      .store
-      .read_run_sync(&meta.id, run_id)?
-      .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, &meta.id)))?;
+    let run = self.features.store.read_run_sync(&meta.id, run_id)?.ok_or_else(|| {
+      StoreError::not_found(run_records::run_not_found_in_task_text(run_id, &meta.id))
+    })?;
     if let (Some(backend), Some(reason)) =
       (run.backend.as_deref().filter(|backend| !backend.is_empty()), failure.reason.as_deref())
     {
@@ -328,18 +367,29 @@ impl TaskExecutionAdapter {
       )?;
     }
     if self.features.config.get()?.backends.pool(&meta.backend).is_none() {
-      if failure.reason.as_deref() == Some(event_types::QUOTA_REASON_QUOTA_ERROR) && run.started_at.is_some() {
-        let backend = run
-          .backend
-          .as_deref()
-          .filter(|backend| !backend.is_empty())
-          .with_context(|| format!("run {run_id} records no backend; refusing to notify its parent"))?;
-        refused_turn::notify_launched_quota_end(&self.features, &self.dispatch, &self.pool, &meta.id, run_id, backend)
-          .await?;
+      if failure.reason.as_deref() == Some(event_types::QUOTA_REASON_QUOTA_ERROR)
+        && run.started_at.is_some()
+      {
+        let backend =
+          run.backend.as_deref().filter(|backend| !backend.is_empty()).with_context(|| {
+            format!("run {run_id} records no backend; refusing to notify its parent")
+          })?;
+        refused_turn::notify_launched_quota_end(
+          &self.features,
+          &self.dispatch,
+          &self.pool,
+          &meta.id,
+          run_id,
+          backend,
+        )
+        .await?;
       }
       return self.report_lost_trigger(&meta.id, run_id, &failure.message).await;
     }
-    match self.fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, Vec::new()).await? {
+    match self
+      .fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, Vec::new())
+      .await?
+    {
       Failover::Moved => Ok(()),
       Failover::Exhausted(message) => {
         self
@@ -355,8 +405,14 @@ impl TaskExecutionAdapter {
           )
           .await?;
         tracing::warn!(target: "charliebot_tasks", session_id = %meta.id, run_id, "auto_set_exhausted_mid_turn");
-        refused_turn::notify_launched_member_failure(&self.features, &self.dispatch, &meta.id, run_id, &message)
-          .await?;
+        refused_turn::notify_launched_member_failure(
+          &self.features,
+          &self.dispatch,
+          &meta.id,
+          run_id,
+          &message,
+        )
+        .await?;
         self.report_lost_trigger(&meta.id, run_id, &message).await
       }
       Failover::NoMember => Ok(()),
@@ -379,7 +435,10 @@ pub(super) fn auto_quota_failure(extras: &Map<String, Value>) -> Option<QuotaFai
     .get(master_run::FINISH_QUOTA_RESETS_AT)
     .and_then(Value::as_str)
     .and_then(|text| UtcDateTime::parse(text).ok());
-  let account_label = extras.get(master_run::FINISH_FAILURE_ACCOUNT_LABEL).and_then(Value::as_str).map(str::to_string);
+  let account_label = extras
+    .get(master_run::FINISH_FAILURE_ACCOUNT_LABEL)
+    .and_then(Value::as_str)
+    .map(str::to_string);
   Some(QuotaFailure { resets_at, message, reason: Some(reason), account_label })
 }
 
@@ -390,13 +449,9 @@ pub(super) fn previous_launched_manager_run(
   session_id: &str,
   current_run_id: &str,
 ) -> StoreResult<Option<RunRecord>> {
-  Ok(
-    features
-      .store
-      .list_run_records_sync(session_id)?
-      .into_iter()
-      .rfind(|run| run.id != current_run_id && run.kind == RunKind::ManagerTurn && run.started_at.is_some()),
-  )
+  Ok(features.store.list_run_records_sync(session_id)?.into_iter().rfind(|run| {
+    run.id != current_run_id && run.kind == RunKind::ManagerTurn && run.started_at.is_some()
+  }))
 }
 
 /// The failed run an Auto switch retry continues, with the reason its fresh conversation starts, when this run is a
@@ -411,7 +466,9 @@ pub(super) fn auto_switch_source(
     return Ok(None);
   }
   let Some(previous_id) = run.retry_of_run_id.as_deref() else { return Ok(None) };
-  let Some(previous) = features.store.read_run_sync(&meta.id, previous_id)? else { return Ok(None) };
+  let Some(previous) = features.store.read_run_sync(&meta.id, previous_id)? else {
+    return Ok(None);
+  };
   let from = previous.backend.clone().unwrap_or_default();
   if from == option.id || from.is_empty() {
     return Ok(None);
@@ -428,9 +485,14 @@ pub(super) fn auto_switch_source(
   }) else {
     return Ok(None);
   };
-  let reason = switch.get(event_types::QUOTA_FAILOVER_REASON).and_then(CompactValue::as_str).unwrap_or_default();
-  let recovers_at =
-    switch.get(event_types::QUOTA_FAILOVER_RECOVERS_AT).and_then(CompactValue::as_str).unwrap_or_default();
+  let reason = switch
+    .get(event_types::QUOTA_FAILOVER_REASON)
+    .and_then(CompactValue::as_str)
+    .unwrap_or_default();
+  let recovers_at = switch
+    .get(event_types::QUOTA_FAILOVER_RECOVERS_AT)
+    .and_then(CompactValue::as_str)
+    .unwrap_or_default();
   Ok(Some((
     previous,
     format!(

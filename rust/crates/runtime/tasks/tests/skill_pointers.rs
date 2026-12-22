@@ -55,7 +55,8 @@ fn prompt_skill_references_resolve() {
   let mut broken = Vec::new();
   for path in paths {
     let rel = path.strip_prefix(root).expect("prompts/ file under the repo root").to_string_lossy();
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let text =
+      fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let numbered_lines = text.lines().enumerate();
     for (number, line) in numbered_lines {
       for capture in reference.captures_iter(line) {
@@ -64,7 +65,11 @@ fn prompt_skill_references_resolve() {
           continue;
         }
         checked += 1;
-        let rest = capture.name("rest").expect("the rest group").as_str().trim_end_matches(TRAILING_PUNCTUATION);
+        let rest = capture
+          .name("rest")
+          .expect("the rest group")
+          .as_str()
+          .trim_end_matches(TRAILING_PUNCTUATION);
         let target = skills.join(name).join(rest);
         if !target.exists() {
           broken.push(format!(
@@ -78,7 +83,10 @@ fn prompt_skill_references_resolve() {
     }
   }
 
-  assert!(checked > 0, "no skills/<name>/<rest> reference found under prompts/ - the scan matched nothing");
+  assert!(
+    checked > 0,
+    "no skills/<name>/<rest> reference found under prompts/ - the scan matched nothing"
+  );
   assert!(
     broken.is_empty(),
     "prompts/ reference(s) under skills/ do not resolve in the repo:\n  {}",

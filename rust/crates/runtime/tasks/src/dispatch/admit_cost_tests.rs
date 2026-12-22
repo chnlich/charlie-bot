@@ -19,22 +19,46 @@ fn request(request_id: &str) -> Value {
 #[tokio::test]
 async fn a_send_to_a_receiver_with_archives_loads_no_history() {
   let home = tempfile::tempdir().unwrap();
-  let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  let target =
-    test_fixtures::manager_session(&features, "archived-receiver", "fable", None, "claude-receiver").await.id;
+  let features =
+    test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let target = test_fixtures::manager_session(
+    &features,
+    "archived-receiver",
+    "fable",
+    None,
+    "claude-receiver",
+  )
+  .await
+  .id;
   let dispatcher = TaskCompletion::with_dispatcher(std::sync::Arc::clone(&features)).1;
   let send = async |request_id: &str| {
-    dispatcher.admit_session_message(&target, "synthetic send", SENDER, request(request_id)).await.unwrap()
+    dispatcher
+      .admit_session_message(&target, "synthetic send", SENDER, request(request_id))
+      .await
+      .unwrap()
   };
   let archived = send("archived-request").await;
   let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
-  features.store.archive_events_before(&target, far_future).await.unwrap().expect("the history moves to an archive");
+  features
+    .store
+    .archive_events_before(&target, far_future)
+    .await
+    .unwrap()
+    .expect("the history moves to an archive");
 
   let before = features.store.history_work().event_history_views;
   let (sent, laps) = time_steps(send("new-request")).await;
   let parses = features.store.history_work().checkpoint_parses;
-  assert_eq!(send("archived-request").await, test_fixtures::stored_form(&archived), "a retry returns the stored event");
-  assert_eq!(features.store.history_work().event_history_views, before, "no send loads the history");
+  assert_eq!(
+    send("archived-request").await,
+    test_fixtures::stored_form(&archived),
+    "a retry returns the stored event"
+  );
+  assert_eq!(
+    features.store.history_work().event_history_views,
+    before,
+    "no send loads the history"
+  );
   assert_eq!(
     features.store.history_work().checkpoint_parses,
     parses,
@@ -44,7 +68,11 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
   let history = features.store.load_all_facts_view_sync(&target).unwrap();
   let messages = history.iter().filter(|event| event["type"] == event_types::AGENT_MESSAGE);
   let request_ids: Vec<_> = messages.filter_map(|event| event["request_id"].as_str()).collect();
-  assert_eq!(request_ids, ["archived-request", "new-request"], "each request is stored once and in order");
+  assert_eq!(
+    request_ids,
+    ["archived-request", "new-request"],
+    "each request is stored once and in order"
+  );
   assert_eq!(history.iter().next_back().unwrap(), &test_fixtures::stored_form(&sent));
   // The steps that the log line of a slow send names.
   assert_eq!(laps.steps().collect::<Vec<_>>(), ["lock", "state", "replay", "append", "announce"]);

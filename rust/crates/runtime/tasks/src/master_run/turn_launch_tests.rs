@@ -29,7 +29,10 @@ fn the_turn_start_line_names_the_login_its_reading_and_the_sessions_holding_it()
     resume_id: None,
     prompt: None,
     account_label: Some("main".to_string()),
-    login_record: Some(LoginRecord { utilization: Some(0.42), holders: vec!["other-session".to_string()] }),
+    login_record: Some(LoginRecord {
+      utilization: Some(0.42),
+      holders: vec!["other-session".to_string()],
+    }),
     private: None,
   };
 

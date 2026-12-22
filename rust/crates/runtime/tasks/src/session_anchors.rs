@@ -18,12 +18,16 @@ const WORKER_INSTRUCTION: &str = concat!(
 
 /// The reset reason when a backend change itself forces the fresh conversation.
 pub fn backend_switch_reset_reason(native_backend: &str, option_id: &str) -> String {
-  format!("this session switched from backend {native_backend} to {option_id}, which starts its own conversation")
+  format!(
+    "this session switched from backend {native_backend} to {option_id}, which starts its own conversation"
+  )
 }
 
 /// The reset reason when a model change on the same backend forces the fresh conversation.
 pub fn model_switch_reset_reason(native_model: &str, model: &str) -> String {
-  format!("this session switched from model {native_model} to {model}, which starts its own conversation")
+  format!(
+    "this session switched from model {native_model} to {model}, which starts its own conversation"
+  )
 }
 
 /// The reset reason when the instructions changed on a backend whose resumed conversation keeps the instruction text
@@ -42,16 +46,23 @@ pub const PROMPT_SNAPSHOT_MISSING_RESET_REASON: &str = "the previous run's promp
 /// The manager note of a turn that continues its native conversation under changed managed instructions. `changed`
 /// and `removed` name the blocks (`prompts::snapshot_change`); the note names none when both are empty.
 pub fn manager_instructions_changed_note(changed: &[String], removed: &[String]) -> String {
-  let mut lines =
-    vec!["[Instructions changed: this session's managed instructions changed since your previous turn.".to_string()];
+  let mut lines = vec![
+    "[Instructions changed: this session's managed instructions changed since your previous turn."
+      .to_string(),
+  ];
   if !changed.is_empty() {
     lines.push(format!("Changed or new: {}.", changed.join(", ")));
   }
   if !removed.is_empty() {
     lines.push(format!("Removed: {}.", removed.join(", ")));
   }
-  lines.push("This conversation continues, and your instructions now hold the current text.".to_string());
-  lines.push("Where it differs from the text you read in earlier turns, follow the current text.]".to_string());
+  lines.push(
+    "This conversation continues, and your instructions now hold the current text.".to_string(),
+  );
+  lines.push(
+    "Where it differs from the text you read in earlier turns, follow the current text.]"
+      .to_string(),
+  );
   lines.join("\n")
 }
 
@@ -96,8 +107,9 @@ fn manager_reset_note(session_id: &str, reason: &str, history: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::{
-    SESSION_MEMO_NOTE, backend_switch_reset_reason, manager_context_reset_note, manager_instructions_changed_note,
-    manager_switch_reset_note, model_switch_reset_reason, worker_switch_reset_note,
+    SESSION_MEMO_NOTE, backend_switch_reset_reason, manager_context_reset_note,
+    manager_instructions_changed_note, manager_switch_reset_note, model_switch_reset_reason,
+    worker_switch_reset_note,
   };
 
   const SESSION_ID: &str = "synthetic-session";
@@ -125,11 +137,17 @@ mod tests {
   /// Orientation runs from the memo sentence, to the status, to the child tasks, to the last two turns, and then to
   /// the sort.
   #[test]
-  fn manager_reset_note_names_the_memo_then_orients_from_status_then_children_then_turns_then_sorts() {
+  fn manager_reset_note_names_the_memo_then_orients_from_status_then_children_then_turns_then_sorts()
+   {
     let note = manager_context_reset_note(SESSION_ID, "synthetic reason");
-    let positions =
-      ["memo.md in the working directory", "session status", "session tree --root", "dialog --turns 2", "sort"]
-        .map(|needle| note.find(needle).unwrap_or_else(|| panic!("{needle} is missing from {note}")));
+    let positions = [
+      "memo.md in the working directory",
+      "session status",
+      "session tree --root",
+      "dialog --turns 2",
+      "sort",
+    ]
+    .map(|needle| note.find(needle).unwrap_or_else(|| panic!("{needle} is missing from {note}")));
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}\n{note}");
   }
 

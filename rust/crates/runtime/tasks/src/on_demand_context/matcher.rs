@@ -31,7 +31,9 @@ pub fn matched_indices(catalog: &Catalog, signals: &str) -> Vec<usize> {
   let repos: BTreeSet<&str> = catalog
     .repos
     .iter()
-    .filter(|repo| is_word(repo, &words) || (self_hinted && catalog.self_repo.as_deref() == Some(repo)))
+    .filter(|repo| {
+      is_word(repo, &words) || (self_hinted && catalog.self_repo.as_deref() == Some(repo))
+    })
     .map(String::as_str)
     .collect();
   let topics: BTreeSet<&str> =
@@ -45,13 +47,22 @@ pub fn matched_indices(catalog: &Catalog, signals: &str) -> Vec<usize> {
     .collect()
 }
 
-fn is_matched(item: &Item, words: &HashSet<String>, repos: &BTreeSet<&str>, topics: &BTreeSet<&str>) -> bool {
+fn is_matched(
+  item: &Item,
+  words: &HashSet<String>,
+  repos: &BTreeSet<&str>,
+  topics: &BTreeSet<&str>,
+) -> bool {
   let trigger_hit = item.match_triggers.iter().any(|trigger| words.contains(trigger.as_str()));
   let name_hit = item.skill.as_deref().is_some_and(|name| is_word(name, words));
   match item.kind {
     Kind::RepoDoc => item.repo.as_deref().is_some_and(|repo| repos.contains(repo)),
-    Kind::Memory => item.topic.as_deref().is_some_and(|topic| topics.contains(topic)) || trigger_hit,
-    Kind::RepoSkill => name_hit || (item.repo.as_deref().is_some_and(|repo| repos.contains(repo)) && trigger_hit),
+    Kind::Memory => {
+      item.topic.as_deref().is_some_and(|topic| topics.contains(topic)) || trigger_hit
+    }
+    Kind::RepoSkill => {
+      name_hit || (item.repo.as_deref().is_some_and(|repo| repos.contains(repo)) && trigger_hit)
+    }
     Kind::GlobalSkill => trigger_hit,
   }
 }

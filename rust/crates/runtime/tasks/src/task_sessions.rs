@@ -1,7 +1,9 @@
 //! Task run creation helpers.
 
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_store::run_records::{RetryRunFields, RunKind, RunRecord, run_not_found_in_task_text};
+use charliebot_store::run_records::{
+  RetryRunFields, RunKind, RunRecord, run_not_found_in_task_text,
+};
 use charliebot_store::{ControlGuard, Store, StoreError, StoreResult};
 
 /// The stable retry record, created while holding the task tree's control lock.
@@ -15,7 +17,17 @@ pub async fn create_retry(
   input_event_ids: Option<Vec<String>>,
 ) -> StoreResult<RunRecord> {
   let guard = store.control_lock().await;
-  create_retry_locked(&guard, store, cfg, session_id, request_id, original_run_id, backend, input_event_ids).await
+  create_retry_locked(
+    &guard,
+    store,
+    cfg,
+    session_id,
+    request_id,
+    original_run_id,
+    backend,
+    input_event_ids,
+  )
+  .await
 }
 
 /// The stable retry record, created by a caller that holds the task tree's control lock. A caller
@@ -35,23 +47,29 @@ pub async fn create_retry_locked(
   let meta = store.load_task_meta(session_id).await?;
   let state = store.task_state(session_id)?;
   if state != "open" {
-    return Err(StoreError::conflict(vec![format!("task {session_id} is {state}; only open tasks accept retries")]));
+    return Err(StoreError::conflict(vec![format!(
+      "task {session_id} is {state}; only open tasks accept retries"
+    )]));
   }
-  let original = store
-    .read_run_sync(session_id, original_run_id)?
-    .ok_or_else(|| StoreError::not_found(run_not_found_in_task_text(original_run_id, session_id)))?;
+  let original = store.read_run_sync(session_id, original_run_id)?.ok_or_else(|| {
+    StoreError::not_found(run_not_found_in_task_text(original_run_id, session_id))
+  })?;
   let (backend_id, model) = match backend {
     Some(backend) => {
-      let option = cfg
-        .get_backend_option(backend)
-        .ok_or_else(|| StoreError::invalid(format!("retry backend '{backend}' is not in backends.options")))?;
+      let option = cfg.get_backend_option(backend).ok_or_else(|| {
+        StoreError::invalid(format!("retry backend '{backend}' is not in backends.options"))
+      })?;
       let model = option.required_model("retry").map_err(StoreError::invalid)?;
       (Some(option.id.clone()), Some(model))
     }
     None => (original.backend.clone(), original.model.clone()),
   };
   let input_event_ids = input_event_ids.unwrap_or_else(|| {
-    if original.kind == RunKind::ManagerTurn { original.input_event_ids.clone() } else { Vec::new() }
+    if original.kind == RunKind::ManagerTurn {
+      original.input_event_ids.clone()
+    } else {
+      Vec::new()
+    }
   });
   let task_spec_text = meta
     .task

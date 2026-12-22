@@ -48,7 +48,9 @@ impl TaskExecutionAdapter {
     if !reading.is_empty() {
       let events = store.load_all_facts(session_id)?;
       for review_run in &reading {
-        if review_run.id != run.id && run_records::terminal_outcome(&events, &review_run.id)?.is_none() {
+        if review_run.id != run.id
+          && run_records::terminal_outcome(&events, &review_run.id)?.is_none()
+        {
           return Ok(true);
         }
       }
@@ -56,7 +58,10 @@ impl TaskExecutionAdapter {
       self.report_head_reviews(session_id, work_run, run, &record.sha, &reading).await?;
       return Ok(true);
     }
-    match self.spawn_review_attempt(session_id, guard, work_run, &runs, &existing, Some(&record.sha)).await? {
+    match self
+      .spawn_review_attempt(session_id, guard, work_run, &runs, &existing, Some(&record.sha))
+      .await?
+    {
       ReviewSpawnOutcome::Pending(_) => Ok(true),
       ReviewSpawnOutcome::NoReviewer(reason) => {
         if !success_report_held(store, session_id, run, source).await? {
@@ -65,7 +70,13 @@ impl TaskExecutionAdapter {
             record.sha
           );
           self
-            .report_failure_to_parent_with_decider(session_id, work_run, "blocked", Some(&summary), Some(run))
+            .report_failure_to_parent_with_decider(
+              session_id,
+              work_run,
+              "blocked",
+              Some(&summary),
+              Some(run),
+            )
             .await?;
         }
         Ok(true)
@@ -92,23 +103,31 @@ impl TaskExecutionAdapter {
     let verdict = match self.head_verdict(session_id, reading).await? {
       Some(verdict) => verdict,
       None => {
-        let ids = reading.iter().map(|review_run| review_run.id.as_str()).collect::<Vec<_>>().join(", ");
+        let ids =
+          reading.iter().map(|review_run| review_run.id.as_str()).collect::<Vec<_>>().join(", ");
         format!("no review of this head stated a verdict (reviews: {ids})")
       }
     };
     let base = work_run.base_branch.as_deref().unwrap_or("the requested base");
-    let head_line =
-      format!("head {head}: the reviews of this head ended without landing work run {} on {base}", work_run.id);
+    let head_line = format!(
+      "head {head}: the reviews of this head ended without landing work run {} on {base}",
+      work_run.id
+    );
     self.report_blocked_review(session_id, run, work_run, &head_line, &verdict).await
   }
 
   /// The verdict that the reviews of one head state, read from each review's events log. One review's verdict goes as
   /// it stands; several are labelled with their run and joined in the order of `reviews`. `None` when no review states
   /// a verdict.
-  async fn head_verdict(&self, session_id: &str, reviews: &[RunRecord]) -> anyhow::Result<Option<String>> {
+  async fn head_verdict(
+    &self,
+    session_id: &str,
+    reviews: &[RunRecord],
+  ) -> anyhow::Result<Option<String>> {
     let mut verdicts = Vec::new();
     for review_run in reviews {
-      let events_log = self.features.store.run_dir(session_id, &review_run.id).join(RUN_EVENTS_NAME);
+      let events_log =
+        self.features.store.run_dir(session_id, &review_run.id).join(RUN_EVENTS_NAME);
       if let Some(verdict) = read_worker_summary_file(&events_log).await? {
         verdicts.push((review_run.id.as_str(), verdict));
       }
@@ -117,7 +136,11 @@ impl TaskExecutionAdapter {
       [] => None,
       [(_, verdict)] => Some(verdict.clone()),
       several => Some(
-        several.iter().map(|(id, verdict)| format!("Review run {id}:\n{verdict}")).collect::<Vec<_>>().join("\n\n"),
+        several
+          .iter()
+          .map(|(id, verdict)| format!("Review run {id}:\n{verdict}"))
+          .collect::<Vec<_>>()
+          .join("\n\n"),
       ),
     })
   }
@@ -192,12 +215,16 @@ impl TaskExecutionAdapter {
     let runs = store.list_run_records_sync(session_id)?;
     let existing = reviews_of(&runs, work_run);
     // The run itself is the one review that reads the head until its retry registers.
-    let reading =
-      existing.iter().filter(|review_run| review_run.review_start_sha.as_deref() == Some(record.sha.as_str()));
+    let reading = existing
+      .iter()
+      .filter(|review_run| review_run.review_start_sha.as_deref() == Some(record.sha.as_str()));
     if reading.count() > 1 {
       return Ok(false);
     }
-    match self.spawn_review_attempt(session_id, guard, work_run, &runs, &existing, Some(&record.sha)).await? {
+    match self
+      .spawn_review_attempt(session_id, guard, work_run, &runs, &existing, Some(&record.sha))
+      .await?
+    {
       ReviewSpawnOutcome::Pending(_) => Ok(true),
       ReviewSpawnOutcome::NoReviewer(_) => Ok(false),
       ReviewSpawnOutcome::NotEligible => {
@@ -210,7 +237,11 @@ impl TaskExecutionAdapter {
   }
 
   /// The head that the landing record names as `review-needed`, when `run` starts at it. `None` for every other run.
-  pub(super) fn review_needed_head_read_by(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<Option<String>> {
+  pub(super) fn review_needed_head_read_by(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+  ) -> anyhow::Result<Option<String>> {
     let Some(record) = read_landing_record(&self.features.store.session_dir(session_id))? else {
       return Ok(None);
     };
@@ -221,7 +252,11 @@ impl TaskExecutionAdapter {
   /// `review-needed` head, its first attempt or a retry. Its prompt names the head, because the landing record there
   /// belongs to the earlier review. A trigger wake that continues such a review has claimed input and is not queued:
   /// it keeps the conversation it follows.
-  pub(super) fn queued_moved_head(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<Option<String>> {
+  pub(super) fn queued_moved_head(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+  ) -> anyhow::Result<Option<String>> {
     if !run.input_event_ids.is_empty() {
       return Ok(None);
     }
@@ -263,7 +298,8 @@ impl TaskExecutionAdapter {
       }
     };
     let attempt = existing.len() + 1;
-    let run_id = control_events::stable_run_id(session_id, &format!("review:{}:{attempt}", work_run.id));
+    let run_id =
+      control_events::stable_run_id(session_id, &format!("review:{}:{attempt}", work_run.id));
     let review_start_sha = match moved_head {
       Some(head) => Some(head.to_string()),
       None => crate::work_commits::review_start_sha_for_review(work_run, first_review).await?,
@@ -281,7 +317,14 @@ impl TaskExecutionAdapter {
       review_start_sha,
       ..worker_run_record(session_id, &run_id, "", None)
     };
-    store.register_run_locked(&guard, session_id, record, Some(&format!("review of work run {}", work_run.id))).await?;
+    store
+      .register_run_locked(
+        &guard,
+        session_id,
+        record,
+        Some(&format!("review of work run {}", work_run.id)),
+      )
+      .await?;
     drop(guard);
     self.launch(session_id, &run_id)?;
     Ok(ReviewSpawnOutcome::Pending(run_id))
@@ -291,7 +334,8 @@ impl TaskExecutionAdapter {
 /// Whether `run` starts at the head that `record` names as a moved head (`review-needed`): the review that the server
 /// queued for it.
 fn starts_at_moved_head(record: &LandingRecord, run: &RunRecord) -> bool {
-  record.state == STATE_REVIEW_NEEDED && run.review_start_sha.as_deref() == Some(record.sha.as_str())
+  record.state == STATE_REVIEW_NEEDED
+    && run.review_start_sha.as_deref() == Some(record.sha.as_str())
 }
 
 /// The review runs of `work_run`, in the order the run listing gives them.
@@ -299,7 +343,8 @@ fn reviews_of(runs: &[RunRecord], work_run: &RunRecord) -> Vec<RunRecord> {
   runs
     .iter()
     .filter(|candidate| {
-      candidate.kind == RunKind::Review && candidate.review_of_run_id.as_deref() == Some(work_run.id.as_str())
+      candidate.kind == RunKind::Review
+        && candidate.review_of_run_id.as_deref() == Some(work_run.id.as_str())
     })
     .cloned()
     .collect()

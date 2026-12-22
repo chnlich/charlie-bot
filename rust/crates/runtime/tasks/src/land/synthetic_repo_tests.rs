@@ -36,7 +36,12 @@ fn synthetic_repo_inner(root: &Path, branch: &str, scan_pushes: bool) -> std::pa
   let repo = root.join("repo");
   fs::create_dir(&repo).expect("repository directory is created");
   assert!(
-    Command::new("git").args(["init", "-q", "-b", "main"]).arg(&repo).status().expect("git is installed").success()
+    Command::new("git")
+      .args(["init", "-q", "-b", "main"])
+      .arg(&repo)
+      .status()
+      .expect("git is installed")
+      .success()
   );
   assert!(
     Command::new("git")
@@ -48,7 +53,13 @@ fn synthetic_repo_inner(root: &Path, branch: &str, scan_pushes: bool) -> std::pa
       .success()
   );
   assert!(
-    Command::new("git").arg("-C").arg(&repo).args(["config", "user.name", "Synthetic"]).status().unwrap().success()
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["config", "user.name", "Synthetic"])
+      .status()
+      .unwrap()
+      .success()
   );
   let origin = root.join("origin.git");
   assert!(
@@ -65,7 +76,15 @@ fn synthetic_repo_inner(root: &Path, branch: &str, scan_pushes: bool) -> std::pa
   }
   fs::write(repo.join("tracked.txt"), "base\n").expect("the base file is written");
   assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "."]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["commit", "-q", "-m", "base"]).status().unwrap().success());
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["commit", "-q", "-m", "base"])
+      .status()
+      .unwrap()
+      .success()
+  );
   assert!(
     Command::new("git")
       .arg("-C")
@@ -76,10 +95,24 @@ fn synthetic_repo_inner(root: &Path, branch: &str, scan_pushes: bool) -> std::pa
       .success()
   );
   assert!(
-    Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "-u", "origin", "main"]).status().unwrap().success()
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["push", "-q", "-u", "origin", "main"])
+      .status()
+      .unwrap()
+      .success()
   );
   if branch != "main" {
-    assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", branch]).status().unwrap().success());
+    assert!(
+      Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["switch", "-q", "-c", branch])
+        .status()
+        .unwrap()
+        .success()
+    );
   }
   repo
 }
@@ -102,10 +135,12 @@ fn commit(repo: &Path, file: &str, content: &str) {
 }
 
 fn head(repo: &Path) -> String {
-  String::from_utf8(Command::new("git").arg("-C").arg(repo).args(["rev-parse", "HEAD"]).output().unwrap().stdout)
-    .expect("the sha is UTF-8")
-    .trim()
-    .to_string()
+  String::from_utf8(
+    Command::new("git").arg("-C").arg(repo).args(["rev-parse", "HEAD"]).output().unwrap().stdout,
+  )
+  .expect("the sha is UTF-8")
+  .trim()
+  .to_string()
 }
 
 /// A profile home whose credentials file holds `secret` as the `planted.api_key` leaf.
@@ -134,7 +169,9 @@ fn commit_with_message(repo: &Path, file: &str, content: &str, message: &str) {
 }
 
 async fn fetch_main(repo: &Path) {
-  assert!(git::git_stdout(repo, &["fetch", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0);
+  assert!(
+    git::git_stdout(repo, &["fetch", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0
+  );
 }
 
 /// A landing venue over *worktree* on *branch*: the push reads only the worktree. Its GitHub origin is no CharlieBot
@@ -159,7 +196,11 @@ fn landing_ctx(worktree: &Path, branch: &str) -> TaskLanding {
 
 fn git_ok(repo: &Path, args: &[&str]) {
   let output = Command::new("git").arg("-C").arg(repo).args(args).output().expect("git runs");
-  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
 }
 
 /// GitHub deletes a merged task branch on origin, but the landing's clone keeps
@@ -181,7 +222,9 @@ async fn a_merged_branch_absent_from_origin_publishes_its_rewrite_as_a_new_branc
 
   // GitHub deletes the branch on origin; the clone's tracking ref stays at the merged tip.
   git_ok(&origin, &["update-ref", "-d", "refs/heads/task1"]);
-  let tracking = git::git_rev_parse(&work, "refs/remotes/origin/task1").await.expect("the tracking ref survives");
+  let tracking = git::git_rev_parse(&work, "refs/remotes/origin/task1")
+    .await
+    .expect("the tracking ref survives");
   assert_eq!(tracking, merged_tip);
 
   // A rebase rewrote the branch, as the landing's round before the push does.
@@ -202,8 +245,11 @@ async fn a_merged_branch_absent_from_origin_publishes_its_rewrite_as_a_new_branc
   let rewritten = head(&work);
   assert_ne!(rewritten, merged_tip);
 
-  push_task_branch(&landing_ctx(&work, "task1"), "task1").await.expect("the absent branch publishes as a new one");
-  let published = git::git_rev_parse(&origin, "refs/heads/task1").await.expect("origin holds the new branch");
+  push_task_branch(&landing_ctx(&work, "task1"), "task1")
+    .await
+    .expect("the absent branch publishes as a new one");
+  let published =
+    git::git_rev_parse(&origin, "refs/heads/task1").await.expect("origin holds the new branch");
   assert_eq!(published, rewritten);
 }
 
@@ -231,14 +277,22 @@ async fn a_branch_moved_on_origin_after_the_fetch_still_refuses_the_push() {
   let hook = repo.join(".git/hooks/pre-push");
   write_executable(
     &hook,
-    format!("#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE\ngit -C '{}' push -q origin task1\n", other.display()),
+    format!(
+      "#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE\ngit -C '{}' push -q origin task1\n",
+      other.display()
+    ),
   );
 
   git_ok(&repo, &["commit", "-q", "--amend", "-m", "rewritten"]);
-  let error = push_task_branch(&landing_ctx(&repo, "task1"), "task1").await.expect_err("the other push stands");
+  let error = push_task_branch(&landing_ctx(&repo, "task1"), "task1")
+    .await
+    .expect_err("the other push stands");
   let text = format!("{error:#}");
   assert!(text.contains("NonFastForward"), "{text}");
-  assert_eq!(git::git_rev_parse(&origin, "refs/heads/task1").await.expect("origin holds the branch"), other_tip);
+  assert_eq!(
+    git::git_rev_parse(&origin, "refs/heads/task1").await.expect("origin holds the branch"),
+    other_tip
+  );
 }
 
 #[tokio::test]
@@ -250,8 +304,9 @@ async fn a_credential_value_in_the_diff_refuses_the_landing() {
   let repo = synthetic_repo(root.path(), "feature");
   commit(&repo, "notes.txt", &format!("the key is {SECRET}\n"));
   fetch_main(&repo).await;
-  let error =
-    outbound_checks(&home, &repo, &repo, "feature", "origin/main", None).await.expect_err("the diff holds the value");
+  let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", None)
+    .await
+    .expect_err("the diff holds the value");
   let text = format!("{error:#}");
   assert!(text.contains("credentials.yaml leaf planted.api_key"), "the kind is named: {text}");
   assert!(text.contains("commit ") && text.contains(" diff"), "the field is named: {text}");
@@ -268,11 +323,29 @@ async fn a_backend_literal_the_branch_adds_refuses_the_landing_and_one_main_hold
   let repo = synthetic_repo(root.path(), "main");
   fs::create_dir(repo.join("scripts")).expect("the scripts directory is created");
   commit(&repo, "scripts/old.sh", "model=claude-opus-5-5\n");
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "main"]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", "feature"]).status().unwrap().success());
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["push", "-q", "origin", "main"])
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["switch", "-q", "-c", "feature"])
+      .status()
+      .unwrap()
+      .success()
+  );
   commit(&repo, "notes.txt", "clean\n");
   fetch_main(&repo).await;
-  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main").await.expect("the branch adds no literal");
+  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
+    .await
+    .expect("the branch adds no literal");
 
   commit(&repo, "scripts/new.sh", "model=claude-opus-5-5\n");
   let error = backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
@@ -292,21 +365,37 @@ async fn a_backend_literal_in_a_memory_entry_refuses_the_landing_and_a_clean_ent
   let home = root.path().join("home");
   let entry = home.join("memory/entries/integrations/gateway.md");
   let repo = synthetic_repo(root.path(), "main");
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", "feature"]).status().unwrap().success());
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["switch", "-q", "-c", "feature"])
+      .status()
+      .unwrap()
+      .success()
+  );
   commit(&repo, "notes.txt", "clean\n");
   fetch_main(&repo).await;
-  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main").await.expect("no entry holds a literal");
+  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
+    .await
+    .expect("no entry holds a literal");
 
-  fs::create_dir_all(entry.parent().expect("the entry has a directory")).expect("the topic directory is created");
+  fs::create_dir_all(entry.parent().expect("the entry has a directory"))
+    .expect("the topic directory is created");
   fs::write(&entry, "Route calls through claude-opus-5-5.\n").expect("the entry is written");
   let error = backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
     .await
     .expect_err("the entry holds a literal");
   let text = format!("{error:#}");
-  assert!(text.contains("memory/entries/integrations/gateway.md:1") && text.contains("claude-opus-5-5"), "{text}");
+  assert!(
+    text.contains("memory/entries/integrations/gateway.md:1") && text.contains("claude-opus-5-5"),
+    "{text}"
+  );
 
   fs::write(&entry, "Route calls through the gateway.\n").expect("the entry is rewritten");
-  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main").await.expect("a clean entry passes");
+  backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
+    .await
+    .expect("a clean entry passes");
 }
 
 /// A landing that adds a literal to its work tree and holds one in a memory entry refuses once and names both sites.
@@ -317,10 +406,19 @@ async fn a_branch_literal_and_a_memory_entry_hit_are_both_named() {
   let home = root.path().join("home");
   let entry = home.join("memory/entries/integrations/gateway.md");
   let repo = synthetic_repo(root.path(), "main");
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", "feature"]).status().unwrap().success());
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["switch", "-q", "-c", "feature"])
+      .status()
+      .unwrap()
+      .success()
+  );
   fs::create_dir_all(repo.join("scripts")).expect("the scripts directory is created");
   commit(&repo, "scripts/new.sh", "model=claude-opus-5-5\n");
-  fs::create_dir_all(entry.parent().expect("the entry has a directory")).expect("the topic directory is created");
+  fs::create_dir_all(entry.parent().expect("the entry has a directory"))
+    .expect("the topic directory is created");
   fs::write(&entry, "Route calls through claude-opus-5-5.\n").expect("the entry is written");
   fetch_main(&repo).await;
   let error = backend_literal_check(&RuntimeHooks::new(), &home, &repo, "origin/main")
@@ -328,7 +426,11 @@ async fn a_branch_literal_and_a_memory_entry_hit_are_both_named() {
     .expect_err("both sites hold a literal");
   let text = format!("{error:#}");
   assert!(text.contains("scripts/new.sh:1 model-id claude-opus-5-5"), "{text}");
-  assert!(text.contains("memory-entry hit: ") && text.contains("memory/entries/integrations/gateway.md:1"), "{text}");
+  assert!(
+    text.contains("memory-entry hit: ")
+      && text.contains("memory/entries/integrations/gateway.md:1"),
+    "{text}"
+  );
 }
 
 /// Writes the base's pre-land check, `dev/check-pre-land.sh`, with `body` in the checkout of `repo`, and commits it.
@@ -339,17 +441,29 @@ fn pre_land_script(repo: &Path, body: &str) {
   git_ok(repo, &["add", "."]);
   git_ok(
     repo,
-    &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "-m", "pre-land check"],
+    &[
+      "-c",
+      "user.name=Synthetic",
+      "-c",
+      "user.email=synthetic@example.test",
+      "commit",
+      "-q",
+      "-m",
+      "pre-land check",
+    ],
   );
 }
 
 /// A pre-land check that passes unless the tree holds `probe.txt`, which stands for a module cycle the head adds.
-const PRE_LAND_MARKER: &str =
-  "if [ -e probe.txt ]; then\n  echo 'pre-land check failed: no_crate_has_a_module_cycle'\n  exit 1\nfi\nexit 0";
+const PRE_LAND_MARKER: &str = "if [ -e probe.txt ]; then\n  echo 'pre-land check failed: no_crate_has_a_module_cycle'\n  exit 1\nfi\nexit 0";
 
 /// The sha of origin's main, read from origin.
 fn origin_main(repo: &Path) -> String {
-  let output = Command::new("git").arg("-C").arg(repo).args(["ls-remote", "origin", "refs/heads/main"]).output();
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(repo)
+    .args(["ls-remote", "origin", "refs/heads/main"])
+    .output();
   let output = output.expect("git runs");
   String::from_utf8(output.stdout)
     .expect("the refs are UTF-8")
@@ -422,9 +536,10 @@ async fn a_literal_the_branch_adds_on_a_merged_feature_landing_is_refused_on_its
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = merged_older_feature(root.path());
   commit(&repo, "scripts/new run.sh", "echo ok\nmodel=claude-opus-5-5\n");
-  let error = backend_literal_check(&RuntimeHooks::new(), &root.path().join("home"), &repo, "origin/older")
-    .await
-    .expect_err("the branch adds a literal");
+  let error =
+    backend_literal_check(&RuntimeHooks::new(), &root.path().join("home"), &repo, "origin/older")
+      .await
+      .expect_err("the branch adds a literal");
   let text = format!("{error:#}");
   assert!(text.contains("new run.sh:2") && text.contains("claude-opus-5-5"), "{text}");
   assert!(!text.contains("old.sh"), "{text}");
@@ -461,9 +576,10 @@ async fn a_backend_literal_check_whose_default_branch_cannot_be_read_fails() {
   let repo = synthetic_repo(root.path(), "feature");
   let missing = root.path().join("missing.git");
   git_ok(&repo, &["remote", "set-url", "origin", missing.to_str().expect("the path is UTF-8")]);
-  let error = backend_literal_check(&RuntimeHooks::new(), &root.path().join("home"), &repo, "origin/main")
-    .await
-    .expect_err("the default branch cannot be read");
+  let error =
+    backend_literal_check(&RuntimeHooks::new(), &root.path().join("home"), &repo, "origin/main")
+      .await
+      .expect_err("the default branch cannot be read");
   assert!(format!("{error:#}").contains("default branch"), "{error:#}");
 }
 
@@ -494,7 +610,8 @@ async fn a_credential_value_in_the_pr_body_refuses_before_the_pr_is_created() {
   let repo = synthetic_repo(root.path(), "feature");
   commit(&repo, "notes.txt", "clean\n");
   fetch_main(&repo).await;
-  let text = ResolvedPrText { title: "Clean title".to_string(), body: format!("Evidence with {SECRET}\n") };
+  let text =
+    ResolvedPrText { title: "Clean title".to_string(), body: format!("Evidence with {SECRET}\n") };
   let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text))
     .await
     .expect_err("the body holds the value");
@@ -527,12 +644,18 @@ async fn a_refused_pr_body_stops_the_landing_before_the_branch_is_rebased() {
     body: Some(format!("Evidence with {SECRET}\n")),
     ..LandOptions::default()
   };
-  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &options).await.expect_err("the body holds the value");
+  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &options)
+    .await
+    .expect_err("the body holds the value");
   let text = format!("{error:#}");
   assert!(text.contains("PR body"), "the field is named: {text}");
   assert!(!text.contains(SECRET), "the value never appears: {text}");
   assert_eq!(head(&repo), head_before, "the refused body leaves the head as the session made it");
-  assert_eq!(git_output(&origin, &["rev-parse", "refs/heads/feature"]), feature_before, "origin keeps its branch");
+  assert_eq!(
+    git_output(&origin, &["rev-parse", "refs/heads/feature"]),
+    feature_before,
+    "origin keeps its branch"
+  );
 }
 
 #[tokio::test]
@@ -546,7 +669,9 @@ async fn a_clean_branch_passes_and_a_value_under_the_minimum_length_passes() {
   commit(&repo, "notes.txt", &format!("the short value {SHORT} is not a credential\n"));
   fetch_main(&repo).await;
   let text = ResolvedPrText { title: "Clean title".to_string(), body: "Evidence.\n".to_string() };
-  outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text)).await.expect("the check passes");
+  outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text))
+    .await
+    .expect("the check passes");
 }
 
 #[tokio::test]
@@ -563,7 +688,9 @@ async fn a_pr_body_with_a_session_view_line_passes_the_landing_check() {
     title: "Clean title".to_string(),
     body: format!("## Evidence\nbefore and after.\n\nView: /?session={SESSION_ID}\n"),
   };
-  outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text)).await.expect("the check passes");
+  outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text))
+    .await
+    .expect("the check passes");
 }
 
 /// A profile home whose credentials file holds both a non-secret leaf and a secret leaf, so each side of the skip
@@ -571,8 +698,11 @@ async fn a_pr_body_with_a_session_view_line_passes_the_landing_check() {
 fn home_with_leaves(root: &Path, model: &str, secret: &str) -> PathBuf {
   let home = root.join("home");
   fs::create_dir(&home).expect("the profile home is created");
-  fs::write(home.join("credentials.yaml"), format!("gemini:\n  model: {model}\nplanted:\n  api_key: {secret}\n"))
-    .expect("the credentials file is written");
+  fs::write(
+    home.join("credentials.yaml"),
+    format!("gemini:\n  model: {model}\nplanted:\n  api_key: {secret}\n"),
+  )
+  .expect("the credentials file is written");
   home
 }
 
@@ -599,8 +729,9 @@ async fn a_secret_leaf_beside_a_non_secret_leaf_refuses_the_landing() {
   let repo = synthetic_repo(root.path(), "feature");
   commit(&repo, "notes.txt", &format!("the key is {SECRET}\n"));
   fetch_main(&repo).await;
-  let error =
-    outbound_checks(&home, &repo, &repo, "feature", "origin/main", None).await.expect_err("the secret leaf refuses");
+  let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", None)
+    .await
+    .expect_err("the secret leaf refuses");
   let text = format!("{error:#}");
   assert!(text.contains("credentials.yaml leaf planted.api_key"), "the kind is named: {text}");
   assert!(!text.contains(SECRET), "the value never appears: {text}");
@@ -617,8 +748,9 @@ async fn a_credentials_file_that_cannot_be_parsed_refuses_the_landing() {
   let repo = synthetic_repo(root.path(), "feature");
   commit(&repo, "notes.txt", "clean\n");
   fetch_main(&repo).await;
-  let error =
-    outbound_checks(&home, &repo, &repo, "feature", "origin/main", None).await.expect_err("the file does not parse");
+  let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", None)
+    .await
+    .expect_err("the file does not parse");
   let text = format!("{error:#}");
   assert!(text.contains("could not read the credential values"), "the refusal is named: {text}");
   assert!(!text.contains("listed-value-not-readable"), "the content never appears: {text}");
@@ -631,7 +763,13 @@ async fn a_rebase_conflict_aborts_and_leaves_the_branch_untouched() {
   let repo = synthetic_repo(root.path(), "feature");
   commit(&repo, "shared.txt", "feature side\n");
   assert!(
-    Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "feature"]).status().unwrap().success()
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["push", "-q", "origin", "feature"])
+      .status()
+      .unwrap()
+      .success()
   );
   // Main moves onto the same file on origin, so the branch's rebase cannot apply.
   let main_work = root.path().join("main-work");
@@ -642,11 +780,19 @@ async fn a_rebase_conflict_aborts_and_leaves_the_branch_untouched() {
   assert!(clone.status.success(), "git clone failed: {}", String::from_utf8_lossy(&clone.stderr));
   commit(&main_work, "shared.txt", "main side\n");
   assert!(
-    Command::new("git").arg("-C").arg(&main_work).args(["push", "-q", "origin", "main"]).status().unwrap().success()
+    Command::new("git")
+      .arg("-C")
+      .arg(&main_work)
+      .args(["push", "-q", "origin", "main"])
+      .status()
+      .unwrap()
+      .success()
   );
 
   let before = head(&repo);
-  assert!(git::git_stdout(&repo, &["fetch", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0);
+  assert!(
+    git::git_stdout(&repo, &["fetch", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0
+  );
   let step = rebase_onto_base(&repo, "origin/main").await.expect("the rebase step resolves");
   assert_eq!(step, RebaseStep::Conflict);
   abort_rebase(&repo).await;
@@ -655,7 +801,11 @@ async fn a_rebase_conflict_aborts_and_leaves_the_branch_untouched() {
 
 fn git_output(repo: &Path, args: &[&str]) -> String {
   let output = Command::new("git").arg("-C").arg(repo).args(args).output().expect("git runs");
-  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
 }
 
@@ -714,7 +864,9 @@ async fn a_merged_branch_whose_base_moved_lands_as_one_commit_on_the_base() {
   let new_base = git_output(&repo, &["rev-parse", "origin/main"]);
   let expected_tree = merge_squash_tree(root.path(), "origin/main", "origin/feature");
 
-  rebase_onto_base(&repo, "origin/main").await.expect("the rebase step accepts a branch that holds a merge");
+  rebase_onto_base(&repo, "origin/main")
+    .await
+    .expect("the rebase step accepts a branch that holds a merge");
   squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
     .await
     .expect("the squash lands the merged branch on the moved base");
@@ -724,7 +876,10 @@ async fn a_merged_branch_whose_base_moved_lands_as_one_commit_on_the_base() {
   assert_eq!(git_output(&repo, &["rev-list", "--count", "origin/main..HEAD"]), "1");
   assert_eq!(git_output(&repo, &["rev-list", "--merges", "origin/main..HEAD"]), "");
   git_ok(&repo, &["push", "-q", "origin", "HEAD:main"]);
-  assert_eq!(git_output(&root.path().join("origin.git"), &["rev-parse", "main^{tree}"]), expected_tree);
+  assert_eq!(
+    git_output(&root.path().join("origin.git"), &["rev-parse", "main^{tree}"]),
+    expected_tree
+  );
 }
 
 /// A feature branch that merged origin's main, then origin's main moved on with a commit to the same file.
@@ -744,10 +899,13 @@ async fn a_merged_branch_whose_base_moved_onto_its_file_refuses_and_names_the_fi
   let main_before = git_output(&origin, &["rev-parse", "main"]);
   let head_before = head(&repo);
 
-  rebase_onto_base(&repo, "origin/main").await.expect("the rebase step accepts a branch that holds a merge");
-  let error = squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
+  rebase_onto_base(&repo, "origin/main")
     .await
-    .expect_err("a merge that conflicts refuses the landing");
+    .expect("the rebase step accepts a branch that holds a merge");
+  let error =
+    squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
+      .await
+      .expect_err("a merge that conflicts refuses the landing");
 
   let message = format!("{error:#}");
   assert!(message.contains("shared.txt"), "the refusal names the conflicting file: {message}");
@@ -767,7 +925,9 @@ async fn a_merged_branch_whose_base_has_not_moved_keeps_its_history() {
   git_ok(&repo, &["merge", "-q", "--no-edit", "origin/main"]);
   let before = head(&repo);
 
-  rebase_onto_base(&repo, "origin/main").await.expect("a branch that holds the base's tip is not rebased");
+  rebase_onto_base(&repo, "origin/main")
+    .await
+    .expect("a branch that holds the base's tip is not rebased");
   squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
     .await
     .expect("a branch whose base has not moved keeps its merge");
@@ -777,7 +937,11 @@ async fn a_merged_branch_whose_base_has_not_moved_keeps_its_history() {
 
 /// The title and body of a landing of the feature branch, which has several commits and so needs both.
 fn squash_options() -> LandOptions {
-  LandOptions { title: Some("feature".to_string()), body: Some("the feature".to_string()), ..LandOptions::default() }
+  LandOptions {
+    title: Some("feature".to_string()),
+    body: Some("the feature".to_string()),
+    ..LandOptions::default()
+  }
 }
 
 /// A branch of several commits that main has moved past, with main's change to a file the branch never touched. The
@@ -797,8 +961,16 @@ async fn a_squash_of_a_branch_behind_main_keeps_main_change_to_a_file_the_branch
     .await
     .expect("the squash lands the branch on the moved base");
 
-  assert_eq!(git_output(&repo, &["rev-parse", "HEAD^"]), new_base, "the squash commit's parent is main");
-  assert_eq!(git_output(&repo, &["show", "HEAD:main-one.txt"]), "main one", "main's change survives the squash");
+  assert_eq!(
+    git_output(&repo, &["rev-parse", "HEAD^"]),
+    new_base,
+    "the squash commit's parent is main"
+  );
+  assert_eq!(
+    git_output(&repo, &["show", "HEAD:main-one.txt"]),
+    "main one",
+    "main's change survives the squash"
+  );
   assert_eq!(
     git_output(&repo, &["diff", "--name-only", "origin/main", "HEAD"]),
     "feature-one.txt\nfeature-two.txt",
@@ -822,8 +994,9 @@ async fn a_squash_landing_leaves_the_branch_one_commit_of_its_own() {
     .expect("the squash lands the branch");
 
   let tip = head(&repo);
-  let own =
-    crate::work_branch::own_commits(&repo, "feature", &tip, "origin/main").await.expect("the own commits are read");
+  let own = crate::work_branch::own_commits(&repo, "feature", &tip, "origin/main")
+    .await
+    .expect("the own commits are read");
   assert_eq!(own.count, 1, "the squash commit is the run's own landed commit");
   assert!(!own.reset, "a squash is not a reset that dropped the run's commits");
 }
@@ -849,8 +1022,16 @@ async fn a_squash_whose_base_moves_after_the_rebase_decision_keeps_main_change()
     .await
     .expect("the squash lands the branch on the moved base");
 
-  assert_eq!(git_output(&repo, &["rev-parse", "HEAD^"]), new_base, "the squash commit's parent is main");
-  assert_eq!(git_output(&repo, &["show", "HEAD:main-one.txt"]), "main one", "main's change survives the squash");
+  assert_eq!(
+    git_output(&repo, &["rev-parse", "HEAD^"]),
+    new_base,
+    "the squash commit's parent is main"
+  );
+  assert_eq!(
+    git_output(&repo, &["show", "HEAD:main-one.txt"]),
+    "main one",
+    "main's change survives the squash"
+  );
   assert_eq!(
     git_output(&repo, &["diff", "--name-only", "origin/main", "HEAD"]),
     "feature-one.txt\nfeature-two.txt",
@@ -870,11 +1051,30 @@ async fn the_gate_reads_the_default_branch_workflows_and_the_heads_list() {
   ));
   // A workflow without a pull_request trigger stays outside the gate.
   fs::create_dir_all(repo.join(".github/workflows")).expect("the workflows directory is created");
-  fs::write(repo.join(".github/workflows/nightly.yml"), "on:\n  schedule:\n    - cron: '0 3 * * *'\njobs: {}\n")
-    .expect("the workflow is written");
+  fs::write(
+    repo.join(".github/workflows/nightly.yml"),
+    "on:\n  schedule:\n    - cron: '0 3 * * *'\njobs: {}\n",
+  )
+  .expect("the workflow is written");
   assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "."]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["commit", "-q", "-m", "nightly"]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "main"]).status().unwrap().success());
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["commit", "-q", "-m", "nightly"])
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["push", "-q", "origin", "main"])
+      .status()
+      .unwrap()
+      .success()
+  );
   assert!(matches!(
     gate_applicability(&repo, &repo, "main", &head(&repo)).await.unwrap(),
     GateApplicability::NotApplicable
@@ -886,19 +1086,55 @@ async fn the_gate_reads_the_default_branch_workflows_and_the_heads_list() {
   )
   .expect("the workflow is written");
   assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "."]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["commit", "-q", "-m", "ci"]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "main"]).status().unwrap().success());
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["commit", "-q", "-m", "ci"])
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["push", "-q", "origin", "main"])
+      .status()
+      .unwrap()
+      .success()
+  );
   assert!(matches!(
     gate_applicability(&repo, &repo, "main", &head(&repo)).await.unwrap(),
     GateApplicability::NotApplicable
   ));
   // The head that holds the list is held by the gate on the default branch; a non-default base is not.
   fs::create_dir_all(repo.join("dev")).expect("the dev directory is created");
-  fs::write(repo.join("dev/required-checks.txt"), "rust-test\n").expect("the required list is written");
+  fs::write(repo.join("dev/required-checks.txt"), "rust-test\n")
+    .expect("the required list is written");
   assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "."]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["commit", "-q", "-m", "list"]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "main"]).status().unwrap().success());
-  assert!(matches!(gate_applicability(&repo, &repo, "main", &head(&repo)).await.unwrap(), GateApplicability::Applies));
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["commit", "-q", "-m", "list"])
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["push", "-q", "origin", "main"])
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(matches!(
+    gate_applicability(&repo, &repo, "main", &head(&repo)).await.unwrap(),
+    GateApplicability::Applies
+  ));
   assert!(matches!(
     gate_applicability(&repo, &repo, "other", &head(&repo)).await.unwrap(),
     GateApplicability::NotApplicable
@@ -914,7 +1150,9 @@ fn declared_repo(root: &Path, branch: &str) -> std::path::PathBuf {
   fs::create_dir_all(repo.join("dev")).expect("the dev directory is created");
   fs::write(repo.join("dev/check-skills-host-leak.sh"), "# the leak scanner declaration\n")
     .expect("the scanner declaration is written");
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "dev"]).status().unwrap().success());
+  assert!(
+    Command::new("git").arg("-C").arg(&repo).args(["add", "dev"]).status().unwrap().success()
+  );
   assert!(
     Command::new("git")
       .arg("-C")
@@ -924,15 +1162,32 @@ fn declared_repo(root: &Path, branch: &str) -> std::path::PathBuf {
       .unwrap()
       .success()
   );
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "main"]).status().unwrap().success());
-  assert!(Command::new("git").arg("-C").arg(&repo).args(["switch", "-q", "-c", branch]).status().unwrap().success());
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["push", "-q", "origin", "main"])
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["switch", "-q", "-c", branch])
+      .status()
+      .unwrap()
+      .success()
+  );
   repo
 }
 
 /// A profile home with a credentials leaf and a local leak-patterns file holding `patterns`.
 fn home_with_patterns(root: &Path, secret: &str, patterns: &str) -> PathBuf {
   let home = planted_home(root, secret);
-  fs::write(home.join("skills_leak_patterns.local.txt"), patterns).expect("the pattern file is written");
+  fs::write(home.join("skills_leak_patterns.local.txt"), patterns)
+    .expect("the pattern file is written");
   home
 }
 
@@ -964,10 +1219,14 @@ async fn a_local_pattern_in_the_diff_refuses_a_declared_landing() {
   let repo = declared_repo(root.path(), "feature");
   commit(&repo, "notes.txt", "the notes carry fictionalmarker\n");
   fetch_main(&repo).await;
-  let error =
-    outbound_checks(&home, &repo, &repo, "feature", "origin/main", None).await.expect_err("the diff holds the pattern");
+  let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", None)
+    .await
+    .expect_err("the diff holds the pattern");
   let text = format!("{error:#}");
-  assert!(text.contains("Leak hit in commit") && text.contains(" diff"), "the field is named: {text}");
+  assert!(
+    text.contains("Leak hit in commit") && text.contains(" diff"),
+    "the field is named: {text}"
+  );
 }
 
 #[tokio::test]
@@ -992,8 +1251,9 @@ async fn a_local_pattern_in_a_gz_blob_refuses_a_declared_landing() {
   let repo = declared_repo(root.path(), "feature");
   commit_gz(&repo, "fixture.gz", b"compressed fictionalmarker content\n");
   fetch_main(&repo).await;
-  let error =
-    outbound_checks(&home, &repo, &repo, "feature", "origin/main", None).await.expect_err("the blob holds the pattern");
+  let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", None)
+    .await
+    .expect_err("the blob holds the pattern");
   assert!(format!("{error:#}").contains("fixture.gz"), "{}", format!("{error:#}"));
 }
 
@@ -1019,12 +1279,18 @@ async fn a_local_pattern_in_the_pr_text_refuses_a_declared_landing() {
   let repo = declared_repo(root.path(), "feature");
   commit(&repo, "notes.txt", "clean\n");
   fetch_main(&repo).await;
-  let text = ResolvedPrText { title: "the fictionalmarker title".to_string(), body: "Evidence.\n".to_string() };
+  let text = ResolvedPrText {
+    title: "the fictionalmarker title".to_string(),
+    body: "Evidence.\n".to_string(),
+  };
   let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text))
     .await
     .expect_err("the PR title holds the pattern");
   assert!(format!("{error:#}").contains("PR title"), "{}", format!("{error:#}"));
-  let text = ResolvedPrText { title: "Clean".to_string(), body: "Evidence on fictionalmarker.\n".to_string() };
+  let text = ResolvedPrText {
+    title: "Clean".to_string(),
+    body: "Evidence on fictionalmarker.\n".to_string(),
+  };
   let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text))
     .await
     .expect_err("the PR body holds the pattern");
@@ -1061,7 +1327,8 @@ async fn a_declared_landing_refuses_a_missing_or_empty_pattern_file() {
   assert!(format!("{error:#}").contains("exit 2"), "{}", format!("{error:#}"));
 
   // A comments-only file holds no pattern: the refusal is the same.
-  fs::write(home.join("skills_leak_patterns.local.txt"), "# only comments\n").expect("the pattern file is written");
+  fs::write(home.join("skills_leak_patterns.local.txt"), "# only comments\n")
+    .expect("the pattern file is written");
   let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", None)
     .await
     .expect_err("the empty pattern file refuses");
@@ -1104,7 +1371,9 @@ async fn a_clean_declared_landing_passes() {
     title: "Clean title".to_string(),
     body: "Evidence.\n\nView: /diff?session=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\n".to_string(),
   };
-  outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text)).await.expect("the declared checks pass");
+  outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text))
+    .await
+    .expect("the declared checks pass");
 }
 
 #[tokio::test]
@@ -1115,9 +1384,15 @@ async fn an_undeclared_repo_keeps_only_the_credential_checks() {
   // same text that would refuse a declared landing lands here — the private repo's own names stay private.
   let home = planted_home(root.path(), "fake-landing-secret-0019");
   let repo = synthetic_repo(root.path(), "feature");
-  commit_with_message(&repo, "notes.txt", "the notes carry fictionalmarker\n", "notes on fictionalmarker");
+  commit_with_message(
+    &repo,
+    "notes.txt",
+    "the notes carry fictionalmarker\n",
+    "notes on fictionalmarker",
+  );
   fetch_main(&repo).await;
-  let text = ResolvedPrText { title: "fictionalmarker title".to_string(), body: "Evidence.\n".to_string() };
+  let text =
+    ResolvedPrText { title: "fictionalmarker title".to_string(), body: "Evidence.\n".to_string() };
   outbound_checks(&home, &repo, &repo, "feature-fictionalmarker", "origin/main", Some(&text))
     .await
     .expect("the undeclared landing skips the pattern checks");
@@ -1132,11 +1407,18 @@ async fn a_corrupt_gz_blob_refuses_the_check() {
   fs::write(repo.join("fixture.gz"), b"not a gzip member").expect("the corrupt gz is written");
   assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "."]).status().unwrap().success());
   assert!(
-    Command::new("git").arg("-C").arg(&repo).args(["commit", "-q", "-m", "the fixture"]).status().unwrap().success()
+    Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["commit", "-q", "-m", "the fixture"])
+      .status()
+      .unwrap()
+      .success()
   );
   fetch_main(&repo).await;
-  let error =
-    outbound_checks(&home, &repo, &repo, "feature", "origin/main", None).await.expect_err("the corrupt blob refuses");
+  let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", None)
+    .await
+    .expect_err("the corrupt blob refuses");
   assert!(format!("{error:#}").contains("decompress"), "{}", format!("{error:#}"));
 }
 // -- the landing queue over a real bare origin --
@@ -1166,7 +1448,8 @@ fn gated_repo_listing(root: &Path, branch: &str, required: Option<&str>) -> Path
   fs::create_dir_all(repo.join(".github/workflows")).expect("the workflows directory is created");
   if let Some(required) = required {
     fs::create_dir_all(repo.join("dev")).expect("the dev directory is created");
-    fs::write(repo.join("dev/required-checks.txt"), required).expect("the required list is written");
+    fs::write(repo.join("dev/required-checks.txt"), required)
+      .expect("the required list is written");
   }
   fs::write(
     repo.join(".github/workflows/ci.yml"),
@@ -1176,7 +1459,16 @@ fn gated_repo_listing(root: &Path, branch: &str, required: Option<&str>) -> Path
   git_ok(&repo, &["add", "."]);
   git_ok(
     &repo,
-    &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "-m", "workflow"],
+    &[
+      "-c",
+      "user.name=Synthetic",
+      "-c",
+      "user.email=synthetic@example.test",
+      "commit",
+      "-q",
+      "-m",
+      "workflow",
+    ],
   );
   git_ok(&repo, &["push", "-q", "origin", "main"]);
   if branch != "main" {
@@ -1287,7 +1579,8 @@ const SYNTHETIC_STARTED: &str = "2000-01-01T00:00:00Z";
 /// A push time long before any test runs: a watch that starts from it has its whole bound elapsed at its first poll.
 const LONG_AGO: &str = "2020-01-01T00:00:00Z";
 /// The jobs URL of every synthetic workflow run; the fake answers the jobs read whatever URL it is given.
-const SYNTHETIC_JOBS_URL: &str = "https://api.github.com/repos/synthetic/charlie-bot/actions/runs/1/jobs";
+const SYNTHETIC_JOBS_URL: &str =
+  "https://api.github.com/repos/synthetic/charlie-bot/actions/runs/1/jobs";
 
 /// One check run of the scripted remote: `conclusion` is `None` while the run is still going.
 fn synthetic_run(name: &str, event: &str, conclusion: Option<&str>) -> ObservedRun {
@@ -1407,13 +1700,18 @@ impl QueueRemote {
 
   /// Lists a job of check run `id`, queued at `created_at`, in every jobs read.
   fn job_created(&self, id: i64, created_at: &str) {
-    self.jobs.lock().expect("the jobs lock").push(serde_json::json!({ "id": id, "created_at": created_at }));
+    self
+      .jobs
+      .lock()
+      .expect("the jobs lock")
+      .push(serde_json::json!({ "id": id, "created_at": created_at }));
   }
 
   /// Scripts the check-run reads of `sha`: each read takes the next run list, and the last one repeats. A run's url
   /// names its sha, so the same check of two commits keeps two failing-test entries.
   fn script(&self, sha: &str, reads: Vec<Vec<ObservedRun>>) {
-    let reads: VecDeque<Vec<ObservedRun>> = reads.into_iter().map(|runs| scoped(sha, runs)).collect();
+    let reads: VecDeque<Vec<ObservedRun>> =
+      reads.into_iter().map(|runs| scoped(sha, runs)).collect();
     self.scripts.lock().expect("the scripts lock").insert(sha.to_string(), reads);
   }
 
@@ -1485,16 +1783,29 @@ impl LandRemote for QueueRemote {
     Ok(PagedRead::Items(self.jobs.lock().expect("the jobs lock").clone()))
   }
 
-  async fn failing_tests(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
+  async fn failing_tests(
+    &self,
+    _ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> anyhow::Result<Option<JobFailures>> {
     let url = run.url.as_deref().unwrap_or_default();
     Ok(self.failing.lock().expect("the failing lock").get(url).cloned().map(JobFailures::Tests))
   }
 
-  async fn failed_steps(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+  async fn failed_steps(
+    &self,
+    _ctx: &TaskLanding,
+    _run: &ObservedRun,
+  ) -> anyhow::Result<Vec<String>> {
     Ok(Vec::new())
   }
 
-  async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, sha: &str) -> anyhow::Result<()> {
+  async fn close_task_prs(
+    &self,
+    _ctx: &TaskLanding,
+    _published: &str,
+    sha: &str,
+  ) -> anyhow::Result<()> {
     let reads = self.reads_of(sha);
     self.closed_prs.lock().expect("the closed lock").push((sha.to_string(), reads));
     Ok(())
@@ -1508,10 +1819,17 @@ impl LandRemote for QueueRemote {
     Ok(())
   }
 
-  async fn job_annotations(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<PagedRead> {
+  async fn job_annotations(
+    &self,
+    _ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> anyhow::Result<PagedRead> {
     self.annotation_reads.lock().expect("the annotation reads lock").push(run.name.clone());
-    let messages = self.annotations.get(&run.name).with_context(|| format!("no annotations of {}", run.name))?;
-    Ok(PagedRead::Items(messages.iter().map(|message| serde_json::json!({ "message": message })).collect()))
+    let messages =
+      self.annotations.get(&run.name).with_context(|| format!("no annotations of {}", run.name))?;
+    Ok(PagedRead::Items(
+      messages.iter().map(|message| serde_json::json!({ "message": message })).collect(),
+    ))
   }
 
   async fn rerun_job(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<()> {
@@ -1520,7 +1838,8 @@ impl LandRemote for QueueRemote {
   }
 
   async fn pr_text(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<ResolvedPrText> {
-    let (title, body) = self.pr_text.clone().ok_or_else(|| anyhow::anyhow!("the scripted PR holds no text"))?;
+    let (title, body) =
+      self.pr_text.clone().ok_or_else(|| anyhow::anyhow!("the scripted PR holds no text"))?;
     Ok(ResolvedPrText { title, body })
   }
 }
@@ -1602,7 +1921,12 @@ impl land_queue::merge::DraftState for ReadyDraftState {
 
 /// Drives a waiting landing until origin shows its entry for `pr` under `owner`, and returns that entry's heartbeat.
 /// The run itself stays unfinished.
-async fn wait_for_entry<T, F>(site: &land_queue::Site, owner: &str, pr: u64, run: &mut Pin<Box<F>>) -> land_queue::Beat
+async fn wait_for_entry<T, F>(
+  site: &land_queue::Site,
+  owner: &str,
+  pr: u64,
+  run: &mut Pin<Box<F>>,
+) -> land_queue::Beat
 where
   F: Future<Output = anyhow::Result<T>>,
 {
@@ -1631,7 +1955,8 @@ where
 /// `install_pre_receive_leak_scan` installed, which still checks every other push.
 fn decline_moves_of_the_flagged_ref(origin: &Path, flag: &Path) -> PathBuf {
   let scanner = origin.join("hooks/pre-receive.scan");
-  fs::rename(origin.join("hooks/pre-receive"), &scanner).expect("the leak scanner hook is moved aside");
+  fs::rename(origin.join("hooks/pre-receive"), &scanner)
+    .expect("the leak scanner hook is moved aside");
   let log = flag.with_file_name("declined.log");
   let budget = flag.with_file_name("decline-budget");
   let script = format!(
@@ -1716,7 +2041,8 @@ fn write_session_records(
     "profile": "worker",
     "task": { "repo_path": repo.display().to_string(), "base_branch": task_base },
   });
-  fs::write(layout::metadata_path(&session_dir), metadata.to_string()).expect("the session metadata is written");
+  fs::write(layout::metadata_path(&session_dir), metadata.to_string())
+    .expect("the session metadata is written");
   let mut run = test_fixtures::run_record(session_id, "run-landing", RunKind::Work);
   run.repo_path = Some(repo.display().to_string());
   run.base_branch = Some(run_base.to_string());
@@ -1730,7 +2056,11 @@ fn write_session_records(
 
 /// The subjects of origin's main, oldest first, as the test clones see them.
 async fn main_subjects(repo: &Path) -> Vec<String> {
-  assert!(git::git_stdout(repo, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0);
+  assert!(
+    git::git_stdout(repo, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch")
+      .await
+      .0
+  );
   read_main_subjects(repo).await
 }
 
@@ -1754,8 +2084,11 @@ fn merge_command(work: &Path, pr: u64) -> String {
   )
 }
 
-const CADENCE: Cadence =
-  Cadence { poll: Duration::from_millis(5), check_poll: Duration::from_millis(5), beat: Duration::from_millis(30) };
+const CADENCE: Cadence = Cadence {
+  poll: Duration::from_millis(5),
+  check_poll: Duration::from_millis(5),
+  beat: Duration::from_millis(30),
+};
 const SESSION_A: &str = "00000000-0000-4000-8000-000000000001";
 const SESSION_B: &str = "00000000-0000-4000-8000-000000000002";
 const SESSION_C: &str = "00000000-0000-4000-8000-000000000003";
@@ -1808,13 +2141,15 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
   let c = venue(&c_work, "task-c", SESSION_C);
   let (sha_a, sha_b, sha_c) = (head(&a_work), head(&b_work), head(&c_work));
   for (ctx, pr, sha) in [(&a, 101, &sha_a), (&b, 102, &sha_b), (&c, 103, &sha_c)] {
-    write_landing_record(&ctx.session_dir, &queue_record(pr, sha)).expect("the landing record is written");
+    write_landing_record(&ctx.session_dir, &queue_record(pr, sha))
+      .expect("the landing record is written");
   }
   let remote = QueueRemote::new(&remote_work);
   let registry = RuntimeHooks::new();
   // A holder keeps the turn while the four entries queue, so the order of the queue is the order they entered it.
   let site = land_queue::Site::new(a_work.clone());
-  let main_tip = git_async(&a_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let main_tip =
+    git_async(&a_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&site, 900, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let (owner_a, owner_b, owner_c) = (
@@ -1831,8 +2166,8 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
   let merge_head = head(&merge_work);
   let merge_cmd = merge_command(&merge_work, 104);
   tokio::time::sleep(Duration::from_millis(20)).await;
-  let merge_key =
-    u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).expect("the clock is after 1970");
+  let merge_key = u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
+    .expect("the clock is after 1970");
   let gate = tokio::time::timeout(
     Duration::from_secs(10),
     land_queue::merge::pr_merge_gate(
@@ -1870,7 +2205,8 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
   let mut c_run = Box::pin(queued_landing(&c, &registry, &home, &sha_c, &remote, CADENCE));
   wait_for_entry(&site, &owner_c, 103, &mut c_run).await;
 
-  let (released, a_end, b_end, c_end, merge_end) = tokio::join!(holder.release(), a_run, b_run, c_run, merge_run);
+  let (released, a_end, b_end, c_end, merge_end) =
+    tokio::join!(holder.release(), a_run, b_run, c_run, merge_run);
   released.expect("the holder releases the turn");
   assert_eq!(merge_end.expect("the queued merge ends without an error"), 0);
   let (a_record, b_record, c_record) =
@@ -1900,7 +2236,8 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
 /// check concludes.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_queued_head_with_a_running_pull_request_check_waits_outside_the_queue_while_another_landing_writes() {
+async fn a_queued_head_with_a_running_pull_request_check_waits_outside_the_queue_while_another_landing_writes()
+ {
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let a_work = task_clone(root.path(), "task-a");
@@ -1912,8 +2249,10 @@ async fn a_queued_head_with_a_running_pull_request_check_waits_outside_the_queue
   let a = venue(&a_work, "task-a", SESSION_A);
   let b = venue(&b_work, "task-b", SESSION_B);
   let (sha_a, sha_b) = (head(&a_work), head(&b_work));
-  write_landing_record(&a.session_dir, &queue_record(201, &sha_a)).expect("the landing record is written");
-  write_landing_record(&b.session_dir, &queue_record(202, &sha_b)).expect("the landing record is written");
+  write_landing_record(&a.session_dir, &queue_record(201, &sha_a))
+    .expect("the landing record is written");
+  write_landing_record(&b.session_dir, &queue_record(202, &sha_b))
+    .expect("the landing record is written");
   let remote = QueueRemote::new(&remote_work);
   // A's pull-request check is still running until the test concludes it, after B has written main.
   remote.script(&sha_a, vec![synthetic_runs(&[synthetic_run("rust-test", "pull_request", None)])]);
@@ -1929,13 +2268,21 @@ async fn a_queued_head_with_a_running_pull_request_check_waits_outside_the_queue
     wait_until_on_main(&a_work, "task-b.txt").await;
     // A waits for its check outside the queue, so it holds no entry while B writes main.
     let view = a.queue_site().read().await.expect("the queue reads");
-    assert!(view.entries.iter().all(|(name, _)| name.pr != 201), "A holds no queue entry while its check runs");
+    assert!(
+      view.entries.iter().all(|(name, _)| name.pr != 201),
+      "A holds no queue entry while its check runs"
+    );
     git_async(&holder_work, &["fetch", "origin", "main"]).await.expect("the holder fetches main");
-    let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the holder reads main");
+    let main_tip =
+      git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the holder reads main");
     let mut holder = land_queue::Claim::direct(&holder_site, 900, &main_tip);
-    assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+    assert_eq!(
+      holder.take_turn().await.expect("the holder takes the turn"),
+      land_queue::Take::Taken
+    );
     let ready_after_ms =
-      u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).expect("the clock is after 1970");
+      u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
+        .expect("the clock is after 1970");
     remote.script(&sha_a, vec![synthetic_runs(&[])]);
     let order_ms = tokio::time::timeout(Duration::from_secs(10), async {
       loop {
@@ -1951,9 +2298,10 @@ async fn a_queued_head_with_a_running_pull_request_check_waits_outside_the_queue
     assert!(order_ms >= ready_after_ms, "A's queue order starts after its checks clear");
     holder.release().await.expect("the holder releases the turn");
   };
-  let (a_end, b_end, ()) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(a_run, b_run, watch) })
-    .await
-    .expect("B writes while A waits for its check, and A writes after the check concludes");
+  let (a_end, b_end, ()) =
+    tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(a_run, b_run, watch) })
+      .await
+      .expect("B writes while A waits for its check, and A writes after the check concludes");
   assert_ne!(
     remote.main_at_first_read_of(&sha_a).as_deref(),
     Some(sha_a.as_str()),
@@ -1972,7 +2320,8 @@ async fn wait_until_on_main(repo: &Path, file: &str) {
   let arrived = tokio::time::timeout(Duration::from_secs(30), async {
     loop {
       let (fetched, _, error) =
-        git::git_stdout(repo, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await;
+        git::git_stdout(repo, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch")
+          .await;
       if fetched && read_main_subjects(repo).await.iter().any(|subject| subject == file) {
         return;
       }
@@ -1996,7 +2345,8 @@ async fn a_repeat_landing_call_registers_nothing_and_a_new_head_replaces_the_ent
   fs::create_dir_all(&home).expect("the home is created");
   let ctx = venue(&work, "task", SESSION_C);
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(301, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(301, &sha))
+    .expect("the landing record is written");
   let site = land_queue::Site::new(work.clone());
   let (owner, log) = stub_owner(root.path(), &work, SESSION_C);
   let owner_key = land_queue::owner_token(SESSION_C).expect("the session id names a token");
@@ -2007,7 +2357,8 @@ async fn a_repeat_landing_call_registers_nothing_and_a_new_head_replaces_the_ent
   );
   // A holder keeps the turn, so the queued command waits behind it.
   let holder_site = land_queue::Site::new(holder_work.clone());
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let registry = RuntimeHooks::new();
@@ -2019,19 +2370,27 @@ async fn a_repeat_landing_call_registers_nothing_and_a_new_head_replaces_the_ent
     land_queue::Armed::Existing
   );
   let registered = fs::read_to_string(&log).expect("the program log reads");
-  assert_eq!(registered.matches("session trigger").count(), 1, "no second trigger was registered: {registered}");
+  assert_eq!(
+    registered.matches("session trigger").count(),
+    1,
+    "no second trigger was registered: {registered}"
+  );
   // A new head replaces the old entry and registers the new head's command. `land` writes the new head's record
   // before it arms the command, and the old command reads that record to see that it was superseded.
   commit(&work, "two.txt", "two\n");
   let new_sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(301, &new_sha)).expect("the new landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(301, &new_sha))
+    .expect("the new landing record is written");
   assert_eq!(
     land_queue::arm_landing(&site, &owner, 301, &new_sha).await.expect("the new head registers"),
     land_queue::Armed::Registered
   );
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(301, &owner_key).is_none(), "the replaced head's entry was removed");
-  assert!(matches!(run.await.expect("the old command ends"), QueueEnd::Superseded), "the moved head supersedes it");
+  assert!(
+    matches!(run.await.expect("the old command ends"), QueueEnd::Superseded),
+    "the moved head supersedes it"
+  );
   holder.release().await.expect("the holder releases the turn");
 }
 
@@ -2051,9 +2410,12 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   // The profile home is the root: its `sessions` directory holds the task session and the stub owner's session.
   let home = root.path();
   write_task_session(home, SESSION_REPEAT, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(home, SESSION_REPEAT, &test_config(home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(home, SESSION_REPEAT, &test_config(home))
+    .await
+    .expect("the task session loads");
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(601, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(601, &sha))
+    .expect("the landing record is written");
   let site = land_queue::Site::new(work.clone());
   let (owner, program_log) = stub_owner(root.path(), &work, SESSION_REPEAT);
   // The wake of each queued command runs the stub program, which records its calls.
@@ -2065,7 +2427,8 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   );
   // A holder takes the turn, so the queued command waits behind it.
   let holder_site = land_queue::Site::new(holder_work.clone());
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let registry = RuntimeHooks::new();
@@ -2075,25 +2438,38 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   // Another landing moves main while the queued command waits.
   let moved = push_main_commit(&outside).await.expect("the other landing moves main");
   git_async(&holder_work, &["fetch", "-q", "origin", "main"]).await.expect("the main fetch runs");
-  assert_eq!(git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads"), moved);
+  assert_eq!(
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads"),
+    moved
+  );
 
   // A repeat call returns the waiting record and leaves the entry, its key and the task branch head as they were.
-  let repeated = land_in(&ctx, &registry, home, &LandOptions::default()).await.expect("the repeat call returns");
+  let repeated =
+    land_in(&ctx, &registry, home, &LandOptions::default()).await.expect("the repeat call returns");
   assert_eq!((repeated.state.as_str(), repeated.sha.as_str()), (STATE_WAITING, sha.as_str()));
   // A repo review run without a review start repeats the call: its refusal is checked after the waiting record returns.
   let review = review_run_without_start(SESSION_REPEAT, &repo);
-  let by_review =
-    LandOptions { review: crate::landing_caller::ReviewGuard::of_run(Some(&review)), ..LandOptions::default() };
+  let by_review = LandOptions {
+    review: crate::landing_caller::ReviewGuard::of_run(Some(&review)),
+    ..LandOptions::default()
+  };
   let repeated_by_review =
     land_in(&ctx, &registry, home, &by_review).await.expect("the review run's repeat call returns");
-  assert_eq!((repeated_by_review.state.as_str(), repeated_by_review.sha.as_str()), (STATE_WAITING, sha.as_str()));
+  assert_eq!(
+    (repeated_by_review.state.as_str(), repeated_by_review.sha.as_str()),
+    (STATE_WAITING, sha.as_str())
+  );
   assert_eq!(head(&work), sha, "the task branch keeps its head");
   let view = site.read().await.expect("the queue reads");
   let (name, beat) = view.entry_of(601, &owner_key).expect("the entry still waits");
   assert_eq!(name.refname(), entry.refname, "the entry keeps its key");
   assert_eq!(beat.parent, sha, "the entry still names the landed head");
   let registered = fs::read_to_string(&program_log).expect("the program log reads");
-  assert_eq!(registered.matches("session trigger").count(), 1, "no second command was registered: {registered}");
+  assert_eq!(
+    registered.matches("session trigger").count(),
+    1,
+    "no second command was registered: {registered}"
+  );
 
   // Once the holder releases the turn, the queued command takes it and lands the head on the moved main.
   let (released, end) = tokio::join!(holder.release(), run);
@@ -2115,17 +2491,23 @@ async fn a_queued_task_merged_while_waiting_records_its_commit_not_the_later_mai
   let outside = task_clone(root.path(), "outside");
   let home = root.path();
   write_task_session(home, SESSION_REPEAT, &work, &work, "task");
-  let mut ctx = TaskLanding::load(home, SESSION_REPEAT, &test_config(home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(home, SESSION_REPEAT, &test_config(home))
+    .await
+    .expect("the task session loads");
   let landed_sha = head(&work);
-  let base_before =
-    git_async(&work, &["rev-parse", &format!("{landed_sha}^1")]).await.expect("the task commit's parent reads");
-  write_landing_record(&ctx.session_dir, &queue_record(601, &landed_sha)).expect("the landing record is written");
+  let base_before = git_async(&work, &["rev-parse", &format!("{landed_sha}^1")])
+    .await
+    .expect("the task commit's parent reads");
+  write_landing_record(&ctx.session_dir, &queue_record(601, &landed_sha))
+    .expect("the landing record is written");
   let (owner, _) = stub_owner(root.path(), &work, SESSION_REPEAT);
   ctx.queue_program = owner.program.clone();
   let owner_key = land_queue::owner_token(SESSION_REPEAT).expect("the session id names a token");
   let site = land_queue::Site::new(work.clone());
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 600, &main_tip);
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let remote = QueueRemote::new(&outside);
   let registry = RuntimeHooks::new();
@@ -2145,9 +2527,19 @@ async fn a_queued_task_merged_while_waiting_records_its_commit_not_the_later_mai
   let landed = landed_record(end, "the queued landing");
   assert_eq!(landed.state, STATE_LANDED_NO_CI);
   assert_eq!(landed.sha, landed_sha, "the record names the task commit that reached main");
-  assert_eq!(landed.base_before.as_deref(), Some(base_before.as_str()), "the record names its first parent");
-  assert_eq!(git_async(&outside, &["rev-parse", "origin/main"]).await.expect("main reads"), later_tip);
-  assert!(site.read().await.expect("the queue reads").entries.is_empty(), "the queue entry is released");
+  assert_eq!(
+    landed.base_before.as_deref(),
+    Some(base_before.as_str()),
+    "the record names its first parent"
+  );
+  assert_eq!(
+    git_async(&outside, &["rev-parse", "origin/main"]).await.expect("main reads"),
+    later_tip
+  );
+  assert!(
+    site.read().await.expect("the queue reads").entries.is_empty(),
+    "the queue entry is released"
+  );
 }
 
 /// A queued command's record is written only while the session's record still names its head, so a stale command
@@ -2157,13 +2549,15 @@ fn a_queued_record_never_overwrites_a_newer_calls_record() {
   let session = tempfile::tempdir().expect("temporary directory is available");
   let mut ctx = landing_ctx(session.path(), "task");
   ctx.session_dir = session.path().to_path_buf();
-  write_landing_record(&ctx.session_dir, &queue_record(801, "newer-sha")).expect("the newer record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(801, "newer-sha"))
+    .expect("the newer record is written");
   assert!(
     !write_queued_record(&ctx.session_dir, "queued-sha", &queue_record(801, "queued-sha"))
       .expect("the stale write reads"),
     "a stale command's record is not written"
   );
-  let kept = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record exists");
+  let kept =
+    read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record exists");
   assert_eq!(kept.sha, "newer-sha", "the newer call's record stays");
   assert!(
     write_queued_record(&ctx.session_dir, "newer-sha", &queue_record(801, "newer-sha"))
@@ -2191,7 +2585,11 @@ async fn queued_task(root: &Path, session_id: &str) -> (PathBuf, PathBuf, String
 
 /// A queued task whose clone takes `change` before the head is recorded. The change amends the task's one commit, so
 /// the head is a single commit ahead of main and needs no squash text.
-async fn queued_task_changed(root: &Path, session_id: &str, change: impl FnOnce(&Path)) -> (PathBuf, PathBuf, String) {
+async fn queued_task_changed(
+  root: &Path,
+  session_id: &str,
+  change: impl FnOnce(&Path),
+) -> (PathBuf, PathBuf, String) {
   queued_task_in(gated_repo(root, "main"), root, session_id, change).await
 }
 
@@ -2211,9 +2609,12 @@ async fn queued_task_in(
   let home = root.join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, session_id, &repo, &work, "task");
-  let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, session_id, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(701, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(701, &sha))
+    .expect("the landing record is written");
   (home, work, sha)
 }
 
@@ -2221,20 +2622,26 @@ async fn queued_task_in(
 /// although `change` alters the session's worktree first. The holder keeps the turn until the change and the move
 /// are made. The rebased write pushes no task branch and runs no pre-land check again: the first call ran that
 /// check on the same patch, and a rewritten head's PR is left for `close_task_prs`, never marked ready.
-async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &str, change: impl FnOnce(&Path)) {
+async fn queued_landing_publishes_past_a_session_worktree_change(
+  session_id: &str,
+  change: impl FnOnce(&Path),
+) {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = gated_repo(root.path(), "main");
   let pre_land_runs = root.path().join("pre-land-runs");
   pre_land_script(&repo, &format!("echo run >> {}\nexit 0", pre_land_runs.display()));
   git_ok(&repo, &["push", "-q", "origin", "main"]);
   let (home, work, sha) = queued_task_in(repo, root.path(), session_id, |_| {}).await;
-  let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, session_id, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let holder_work = task_clone(root.path(), "holder");
   let outside = task_clone(root.path(), "outside");
   let site = land_queue::Site::new(work.clone());
   let owner_key = land_queue::owner_token(session_id).expect("the session id names a token");
   let holder_site = land_queue::Site::new(holder_work.clone());
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 700, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let remote = QueueRemote::new(&outside);
@@ -2243,7 +2650,8 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
   wait_for_entry(&site, &owner_key, 701, &mut run).await;
   change(&work);
   let session_head = head(&work);
-  let session_status = git_async(&work, &["status", "--porcelain"]).await.expect("the status reads");
+  let session_status =
+    git_async(&work, &["status", "--porcelain"]).await.expect("the status reads");
   let moved = push_main_commit(&outside).await.expect("the other landing moves main");
 
   let (released, end) = tokio::join!(holder.release(), run);
@@ -2251,10 +2659,17 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
   let record = landed_record(end, "the queued landing");
   assert_eq!(record.state, STATE_LANDED);
   assert_ne!(record.sha, sha, "the commit is published rebased onto the moved main");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored, record, "landing.json holds the verdict that the queued landing returned");
-  let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  assert_eq!(main.split_whitespace().next(), Some(record.sha.as_str()), "the landed commit is main's tip");
+  let main =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(
+    main.split_whitespace().next(),
+    Some(record.sha.as_str()),
+    "the landed commit is main's tip"
+  );
   let subjects = main_subjects(&work).await;
   assert!(subjects.contains(&"task.txt".to_string()), "{subjects:?}");
   let ancestry = Command::new("git")
@@ -2264,13 +2679,18 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
     .status()
     .expect("git runs");
   assert!(ancestry.success(), "the outside commit stays under the landing");
-  let branch = git_async(&work, &["ls-remote", "origin", "refs/heads/task"]).await.expect("the branch reads");
+  let branch =
+    git_async(&work, &["ls-remote", "origin", "refs/heads/task"]).await.expect("the branch reads");
   assert_eq!(
     branch.split_whitespace().next(),
     Some(sha.as_str()),
     "origin's task branch keeps the queued head; the write never pushes the rebased one"
   );
-  assert!(remote.ready_prs().is_empty(), "a rewritten head's PR is never marked ready: {:?}", remote.ready_prs());
+  assert!(
+    remote.ready_prs().is_empty(),
+    "a rewritten head's PR is never marked ready: {:?}",
+    remote.ready_prs()
+  );
   let check_runs = fs::read_to_string(&pre_land_runs).unwrap_or_default();
   assert!(check_runs.is_empty(), "the queued write ran the pre-land check again: {check_runs:?}");
   let reads_at_write = remote
@@ -2279,23 +2699,42 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
     .find(|(closed, _)| closed == &record.sha)
     .map(|(_, reads)| reads)
     .expect("the write closes the task's PRs for the written commit");
-  assert_eq!(remote.reads_of(&record.sha), reads_at_write, "the write reads no check of the written commit");
+  assert_eq!(
+    remote.reads_of(&record.sha),
+    reads_at_write,
+    "the write reads no check of the written commit"
+  );
   let view = site.read().await.expect("the queue reads");
-  assert!(view.turn.is_none() && view.entries.is_empty(), "the publish removed the turn and the entry");
+  assert!(
+    view.turn.is_none() && view.entries.is_empty(),
+    "the publish removed the turn and the entry"
+  );
   assert_eq!(head(&work), session_head, "the session's worktree keeps its head");
-  assert_eq!(git_async(&work, &["status", "--porcelain"]).await.expect("the status reads"), session_status);
-  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+  assert_eq!(
+    git_async(&work, &["status", "--porcelain"]).await.expect("the status reads"),
+    session_status
+  );
+  assert!(
+    scratch_worktrees(&home).is_empty(),
+    "the scratch worktree is removed: {:?}",
+    scratch_worktrees(&home)
+  );
   // A repeat call on the head that main holds reads the landed record back, with no body arguments. The head is the
   // queued commit, whose change main holds under the rebased sha. A head with a commit of its own is not read back.
   if session_head == sha {
-    let repeat =
-      land_in(&ctx, &registry, &home, &LandOptions::default()).await.expect("the repeat call reads the landing back");
+    let repeat = land_in(&ctx, &registry, &home, &LandOptions::default())
+      .await
+      .expect("the repeat call reads the landing back");
     assert_eq!(repeat, record, "the repeat call returns the landed record");
   }
   let reads = remote.worktrees.lock().expect("the worktrees lock").clone();
   assert!(!reads.is_empty(), "the CI read ran");
   for read in reads {
-    assert!(read.starts_with(landing_worktree::root_in(&home)), "CI ran in {}, not a scratch worktree", read.display());
+    assert!(
+      read.starts_with(landing_worktree::root_in(&home)),
+      "CI ran in {}, not a scratch worktree",
+      read.display()
+    );
   }
 }
 
@@ -2336,7 +2775,10 @@ async fn push_main_writing(outside: &Path, file: &str, content: &str) {
 
 /// The review start a repo review run's record holds for the queued head `sha`.
 fn review_start(sha: &str) -> crate::landing_caller::ReviewStart {
-  crate::landing_caller::ReviewStart { run_id: "synthetic-review".to_string(), sha: sha.to_string() }
+  crate::landing_caller::ReviewStart {
+    run_id: "synthetic-review".to_string(),
+    sha: sha.to_string(),
+  }
 }
 
 fn review_guard(sha: &str) -> crate::landing_caller::ReviewGuard {
@@ -2370,8 +2812,9 @@ async fn a_review_landing_passes_the_recorded_head_and_its_rebase_lands_queued()
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_REVIEW_START, &repo, &work, "task");
-  let mut ctx =
-    TaskLanding::load(&home, SESSION_REVIEW_START, &test_config(&home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_START, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_START);
   ctx.queue_program = owner.program.clone();
   let sha = head(&work);
@@ -2390,19 +2833,32 @@ async fn a_review_landing_passes_the_recorded_head_and_its_rebase_lands_queued()
   git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
   git_ok(&repo, &["fetch", "-q", "origin", "task"]);
   let landed = land_scripted(&home, &ctx, &waiting.sha, &remote).await;
-  assert_eq!(landed.state, STATE_LANDED_NO_CI, "the queued landing of the rewritten head lands: {landed:?}");
-  let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  assert_eq!(main.split_whitespace().next(), Some(landed.sha.as_str()), "the landed commit is main's tip");
+  assert_eq!(
+    landed.state, STATE_LANDED_NO_CI,
+    "the queued landing of the rewritten head lands: {landed:?}"
+  );
+  let main =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(
+    main.split_whitespace().next(),
+    Some(landed.sha.as_str()),
+    "the landed commit is main's tip"
+  );
 }
 
 /// The review-start check of `land_in` on a moved head with a new change: a commit after the review started, and an
 /// amend that rewrites the head while the commit count stays, each record the head as `review-needed` and leave main
 /// and the branch as they are. The record names the recorded start. A repeat call on that head records it again with
 /// the round count of the first call.
-async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_head: impl FnOnce(&Path)) {
+async fn review_landing_records_a_moved_head_for_review(
+  session_id: &str,
+  move_head: impl FnOnce(&Path),
+) {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), session_id).await;
-  let mut ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, session_id, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let (owner, _) = stub_owner(root.path(), &work, session_id);
   ctx.queue_program = owner.program.clone();
   move_head(&work);
@@ -2410,7 +2866,8 @@ async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_h
   assert_ne!(moved, sha, "the head moved after the review recorded its start");
   let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
   let outside = task_clone(root.path(), "outside");
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_before =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
 
   let record = land_in(&ctx, &RuntimeHooks::new(), &home, &options)
     .await
@@ -2419,10 +2876,14 @@ async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_h
   assert_eq!(record.sha, moved, "the record names the moved head");
   let text = record.error.as_deref().unwrap_or_default();
   assert!(text.contains(&sha), "the record names the review start: {text}");
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_after =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert_eq!(main_after, main_before, "main is untouched");
   let stored = read_landing_record(&ctx.session_dir).expect("the record reads");
-  assert_eq!(stored.map(|stored| (stored.state, stored.sha)), Some((STATE_REVIEW_NEEDED.to_string(), moved)));
+  assert_eq!(
+    stored.map(|stored| (stored.state, stored.sha)),
+    Some((STATE_REVIEW_NEEDED.to_string(), moved))
+  );
   assert_eq!(record.fix_rounds, 1, "the first call opens the chain's first round: {record:?}");
   let repeat = land_in(&ctx, &RuntimeHooks::new(), &home, &options)
     .await
@@ -2435,7 +2896,10 @@ async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_h
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_review_landing_records_a_commit_made_after_the_review_for_review() {
-  review_landing_records_a_moved_head_for_review(SESSION_REVIEW_MOVED, |work| commit(work, "late.txt", "late\n")).await;
+  review_landing_records_a_moved_head_for_review(SESSION_REVIEW_MOVED, |work| {
+    commit(work, "late.txt", "late\n")
+  })
+  .await;
 }
 
 #[tokio::test]
@@ -2463,8 +2927,9 @@ async fn a_review_landing_accepts_the_reviewed_change_rebased_onto_a_moved_main(
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_REVIEW_REBASED, &repo, &work, "task");
-  let mut ctx =
-    TaskLanding::load(&home, SESSION_REVIEW_REBASED, &test_config(&home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_REBASED, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_REBASED);
   ctx.queue_program = owner.program.clone();
   let reviewed = head(&work);
@@ -2496,8 +2961,9 @@ async fn a_last_round_repair_rebased_onto_a_moved_main_lands_as_usual() {
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_LAST_ROUND_REBASED, &repo, &work, "task");
-  let mut ctx =
-    TaskLanding::load(&home, SESSION_LAST_ROUND_REBASED, &test_config(&home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, SESSION_LAST_ROUND_REBASED, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, SESSION_LAST_ROUND_REBASED);
   ctx.queue_program = owner.program.clone();
   let reviewed = head(&work);
@@ -2543,8 +3009,9 @@ async fn a_review_landing_records_a_conflict_resolution_for_review() {
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_REVIEW_CONFLICT, &repo, &work, "task");
-  let mut ctx =
-    TaskLanding::load(&home, SESSION_REVIEW_CONFLICT, &test_config(&home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_CONFLICT, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_CONFLICT);
   ctx.queue_program = owner.program.clone();
   let reviewed = head(&work);
@@ -2553,22 +3020,28 @@ async fn a_review_landing_records_a_conflict_resolution_for_review() {
   // Main and the task both write task.txt, so the review run's rebase conflicts.
   push_main_writing(&outside, "task.txt", "main side\n").await;
   git_ok(&work, &["fetch", "-q", "origin"]);
-  let conflict =
-    Command::new("git").arg("-C").arg(&work).args(["rebase", "-q", "origin/main"]).output().expect("git runs");
+  let conflict = Command::new("git")
+    .arg("-C")
+    .arg(&work)
+    .args(["rebase", "-q", "origin/main"])
+    .output()
+    .expect("git runs");
   assert!(!conflict.status.success(), "the reviewed task.txt conflicts with main's");
   fs::write(work.join("task.txt"), "resolved\n").expect("the resolution is written");
   git_ok(&work, &["add", "task.txt"]);
   git_ok(&work, &["-c", "core.editor=true", "rebase", "--continue"]);
   let resolved = head(&work);
   assert_ne!(resolved, reviewed, "the resolution commit replaces the reviewed commit");
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_before =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
 
   let record = land_in(&ctx, &RuntimeHooks::new(), &home, &options)
     .await
     .expect("a resolved conflict is recorded for a new review");
   assert_eq!(record.state, STATE_REVIEW_NEEDED, "{record:?}");
   assert_eq!(record.sha, resolved, "the record names the resolved head");
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_after =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert_eq!(main_after, main_before, "main is untouched");
 }
 
@@ -2595,7 +3068,9 @@ async fn review_task(root: &Path, session_id: &str) -> ReviewTask {
   let home = root.join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, session_id, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, session_id, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, session_id);
   ctx.queue_program = owner.program.clone();
   let first = head(&work);
@@ -2619,7 +3094,11 @@ struct RebasedApproval {
   rebased: String,
 }
 
-async fn approved_then_rebased_by_queue(root: &Path, session_id: &str, fix_rounds: i64) -> RebasedApproval {
+async fn approved_then_rebased_by_queue(
+  root: &Path,
+  session_id: &str,
+  fix_rounds: i64,
+) -> RebasedApproval {
   let task = review_task(root, session_id).await;
   amend_task(&task.work, "amended\n");
   let moved = head(&task.work);
@@ -2629,7 +3108,10 @@ async fn approved_then_rebased_by_queue(root: &Path, session_id: &str, fix_round
     .await
     .expect("a head with a new change is recorded for a new review");
   assert_eq!(moved_record.state, STATE_REVIEW_NEEDED, "{moved_record:?}");
-  assert_eq!(moved_record.approved_sha, None, "a review that moved the head approves nothing: {moved_record:?}");
+  assert_eq!(
+    moved_record.approved_sha, None,
+    "a review that moved the head approves nothing: {moved_record:?}"
+  );
 
   let approving = LandOptions { review: review_guard(&moved), ..LandOptions::default() };
   let waiting = land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &approving)
@@ -2643,7 +3125,12 @@ async fn approved_then_rebased_by_queue(root: &Path, session_id: &str, fix_round
   git_ok(&task.work, &["rebase", "-q", "origin/main"]);
   let rebased = head(&task.work);
   assert_ne!(rebased, moved, "the queue's rebase moved the approved head");
-  let failed = LandingRecord { state: STATE_CI_FAILED.to_string(), sha: rebased.clone(), fix_rounds, ..waiting };
+  let failed = LandingRecord {
+    state: STATE_CI_FAILED.to_string(),
+    sha: rebased.clone(),
+    fix_rounds,
+    ..waiting
+  };
   write_landing_record(&task.ctx.session_dir, &failed).expect("the failed check is recorded");
   RebasedApproval { task, approved: moved, rebased }
 }
@@ -2653,7 +3140,8 @@ async fn approved_then_rebased_by_queue(root: &Path, session_id: &str, fix_round
 /// review, because the head is the clean rebase of the change that the second review approved.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_landing_of_an_approved_changes_clean_rebase_goes_on_after_its_failed_check_passes_again() {
+async fn a_landing_of_an_approved_changes_clean_rebase_goes_on_after_its_failed_check_passes_again()
+{
   let root = tempfile::tempdir().expect("temporary directory is available");
   let chain = approved_then_rebased_by_queue(root.path(), SESSION_REPLAY_CHAIN, 2).await;
   let task = &chain.task;
@@ -2733,7 +3221,9 @@ async fn a_moved_head_no_review_approved_is_not_approved_by_its_clean_rebase() {
 async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), SESSION_QUEUED_SHA).await;
-  let ctx = TaskLanding::load(&home, SESSION_QUEUED_SHA, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_QUEUED_SHA, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let other = git_async(&work, &["rev-parse", "HEAD~1"]).await.expect("the parent reads");
@@ -2745,8 +3235,14 @@ async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
   let text = format!("{error:#}");
   assert!(text.contains(&sha), "the refusal names the recorded head: {text}");
   assert!(text.contains(&other), "the refusal names the called sha: {text}");
-  assert!(scratch_worktrees(&home).is_empty(), "no scratch worktree is made: {:?}", scratch_worktrees(&home));
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert!(
+    scratch_worktrees(&home).is_empty(),
+    "no scratch worktree is made: {:?}",
+    scratch_worktrees(&home)
+  );
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored.sha, sha, "the waiting record is untouched");
 
   // A session whose landing record does not exist refuses the same way.
@@ -2755,8 +3251,9 @@ async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
   let home2 = root.path().join("home2");
   fs::create_dir_all(&home2).expect("the second home is created");
   write_task_session(&home2, SESSION_QUEUED_NO_RECORD, &repo, &work2, "task2");
-  let ctx2 =
-    TaskLanding::load(&home2, SESSION_QUEUED_NO_RECORD, &test_config(&home2)).await.expect("the second session loads");
+  let ctx2 = TaskLanding::load(&home2, SESSION_QUEUED_NO_RECORD, &test_config(&home2))
+    .await
+    .expect("the second session loads");
   let error = queued_landing(&ctx2, &RuntimeHooks::new(), &home2, &sha, &remote, CADENCE)
     .await
     .err()
@@ -2784,9 +3281,12 @@ async fn a_queued_write_runs_no_pre_land_check() {
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_PRE_LAND_PASS, &repo, &work, "task");
-  let ctx = TaskLanding::load(&home, SESSION_PRE_LAND_PASS, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_PRE_LAND_PASS, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(703, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(703, &sha))
+    .expect("the landing record is written");
   let outside = task_clone(root.path(), "outside");
   let mut remote = QueueRemote::new(&outside);
   remote.pr_text = Some(("Pre-land check".to_string(), "Evidence.".to_string()));
@@ -2798,14 +3298,23 @@ async fn a_queued_write_runs_no_pre_land_check() {
     fs::read_to_string(&check_runs).unwrap_or_default().is_empty(),
     "the queued write ran the pre-land check again"
   );
-  assert_eq!(remote.ready_prs().len(), 1, "the unchanged head's PR is marked ready: {:?}", remote.ready_prs());
+  assert_eq!(
+    remote.ready_prs().len(),
+    1,
+    "the unchanged head's PR is marked ready: {:?}",
+    remote.ready_prs()
+  );
   let reads_at_write = remote
     .closed_prs()
     .into_iter()
     .find(|(closed, _)| closed == &record.sha)
     .map(|(_, reads)| reads)
     .expect("the write closes the task's PRs for the written commit");
-  assert_eq!(remote.reads_of(&record.sha), reads_at_write, "the write reads no check of the written commit");
+  assert_eq!(
+    remote.reads_of(&record.sha),
+    reads_at_write,
+    "the write reads no check of the written commit"
+  );
 }
 
 /// The task branch that a continuation starts from. Its name carries the prefix that a task dispatch gives branches.
@@ -2859,7 +3368,15 @@ async fn continuation_of_a_task_branch(root: &Path) -> (PathBuf, PathBuf, String
   let home = root.join("home");
   fs::create_dir_all(&home).expect("the home is created");
   // The spec names the task branch as the start, and the run record names the landing base that dispatch records.
-  write_session_records(&home, SESSION_CONTINUATION, &repo, &work, CONTINUATION_BRANCH, TASK_BRANCH, "origin/main");
+  write_session_records(
+    &home,
+    SESSION_CONTINUATION,
+    &repo,
+    &work,
+    CONTINUATION_BRANCH,
+    TASK_BRANCH,
+    "origin/main",
+  );
   let tip = head(&work);
   (home, work, tip)
 }
@@ -2872,9 +3389,15 @@ async fn continuation_of_a_task_branch(root: &Path) -> (PathBuf, PathBuf, String
 async fn a_task_dispatched_from_another_task_branch_lands_inherited_and_own_commits_on_main() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = continuation_of_a_task_branch(root.path()).await;
-  let ctx = TaskLanding::load(&home, SESSION_CONTINUATION, &test_config(&home)).await.expect("the task session loads");
-  assert_eq!(ctx.base_branch, "origin/main", "the task branch is the start point, and main is the landing base");
-  write_landing_record(&ctx.session_dir, &queue_record(801, &sha)).expect("the landing record is written");
+  let ctx = TaskLanding::load(&home, SESSION_CONTINUATION, &test_config(&home))
+    .await
+    .expect("the task session loads");
+  assert_eq!(
+    ctx.base_branch, "origin/main",
+    "the task branch is the start point, and main is the landing base"
+  );
+  write_landing_record(&ctx.session_dir, &queue_record(801, &sha))
+    .expect("the landing record is written");
   let outside = task_clone(root.path(), "outside");
   let mut remote = QueueRemote::new(&outside);
   remote.pr_text = Some(("Continuation".to_string(), "Evidence.".to_string()));
@@ -2883,10 +3406,15 @@ async fn a_task_dispatched_from_another_task_branch_lands_inherited_and_own_comm
   assert_eq!(record.state, STATE_LANDED, "the continuation lands: {record:?}");
   let repo = root.path().join("repo");
   fetch_main(&repo).await;
-  let files = git_async(&repo, &["ls-tree", "-r", "--name-only", "origin/main"]).await.expect("main's tree reads");
+  let files = git_async(&repo, &["ls-tree", "-r", "--name-only", "origin/main"])
+    .await
+    .expect("main's tree reads");
   let files: Vec<&str> = files.lines().collect();
   assert!(files.contains(&"continuation.txt"), "main holds the continuation's file: {files:?}");
-  assert!(files.contains(&"task-extra.txt"), "main holds the inherited task-branch file: {files:?}");
+  assert!(
+    files.contains(&"task-extra.txt"),
+    "main holds the inherited task-branch file: {files:?}"
+  );
 }
 
 const SESSION_TASK_BRANCH_RECORD: &str = "00000000-0000-4000-8000-000000000044";
@@ -2899,13 +3427,24 @@ async fn a_landing_whose_record_names_a_task_branch_as_its_base_is_refused() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, _sha) = continuation_of_a_task_branch(root.path()).await;
   let repo = root.path().join("repo");
-  write_session_records(&home, SESSION_TASK_BRANCH_RECORD, &repo, &work, CONTINUATION_BRANCH, TASK_BRANCH, TASK_BRANCH);
+  write_session_records(
+    &home,
+    SESSION_TASK_BRANCH_RECORD,
+    &repo,
+    &work,
+    CONTINUATION_BRANCH,
+    TASK_BRANCH,
+    TASK_BRANCH,
+  );
   let error = TaskLanding::load(&home, SESSION_TASK_BRANCH_RECORD, &test_config(&home))
     .await
     .err()
     .expect("the landing is refused");
   let message = format!("{error:#}");
-  assert!(message.contains(&format!("records task branch {TASK_BRANCH} as its landing base")), "{message}");
+  assert!(
+    message.contains(&format!("records task branch {TASK_BRANCH} as its landing base")),
+    "{message}"
+  );
 }
 
 const SESSION_CONTINUATION_STILL_MAIN: &str = "00000000-0000-4000-8000-000000000042";
@@ -2950,7 +3489,15 @@ async fn continuation_while_main_is_unmoved(
   commit(&work, "continuation.txt", "the continuation's own commit\n");
   git_ok(&work, &["push", "-q", "-u", "origin", CONTINUATION_BRANCH]);
 
-  write_session_records(root, session_id, &repo, &work, CONTINUATION_BRANCH, TASK_BRANCH, "origin/main");
+  write_session_records(
+    root,
+    session_id,
+    &repo,
+    &work,
+    CONTINUATION_BRANCH,
+    TASK_BRANCH,
+    "origin/main",
+  );
   (root.to_path_buf(), work)
 }
 
@@ -2960,10 +3507,11 @@ async fn continuation_while_main_is_unmoved(
 #[ignore = "integration"]
 async fn a_continuation_from_a_task_branch_lands_inherited_commits_when_main_did_not_move() {
   let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, work) = continuation_while_main_is_unmoved(root.path(), SESSION_CONTINUATION_STILL_MAIN, |task| {
-    commit(task, "task-extra.txt", "the task branch's extra commit\n");
-  })
-  .await;
+  let (home, work) =
+    continuation_while_main_is_unmoved(root.path(), SESSION_CONTINUATION_STILL_MAIN, |task| {
+      commit(task, "task-extra.txt", "the task branch's extra commit\n");
+    })
+    .await;
   let mut ctx = TaskLanding::load(&home, SESSION_CONTINUATION_STILL_MAIN, &test_config(&home))
     .await
     .expect("the task session loads");
@@ -2977,8 +3525,9 @@ async fn a_continuation_from_a_task_branch_lands_inherited_commits_when_main_did
     ..LandOptions::default()
   };
 
-  let waiting =
-    land_in(&ctx, &RuntimeHooks::new(), &home, &options).await.expect("land_in judges the continuation and queues it");
+  let waiting = land_in(&ctx, &RuntimeHooks::new(), &home, &options)
+    .await
+    .expect("land_in judges the continuation and queues it");
   assert_eq!(waiting.state, STATE_WAITING);
   let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &waiting.sha, &remote, CADENCE).await;
   let record = landed_record(end, "the continuation lands");
@@ -2986,10 +3535,15 @@ async fn a_continuation_from_a_task_branch_lands_inherited_commits_when_main_did
 
   let repo = root.path().join("repo");
   fetch_main(&repo).await;
-  let files = git_async(&repo, &["ls-tree", "-r", "--name-only", "origin/main"]).await.expect("main's tree reads");
+  let files = git_async(&repo, &["ls-tree", "-r", "--name-only", "origin/main"])
+    .await
+    .expect("main's tree reads");
   let files: Vec<&str> = files.lines().collect();
   assert!(files.contains(&"continuation.txt"), "main holds the continuation's file: {files:?}");
-  assert!(files.contains(&"task-extra.txt"), "main holds the inherited task-branch file: {files:?}");
+  assert!(
+    files.contains(&"task-extra.txt"),
+    "main holds the inherited task-branch file: {files:?}"
+  );
 }
 
 /// An inherited commit that touches a web page triggers the screenshot gate that the task's own commit would. The first
@@ -2998,13 +3552,15 @@ async fn a_continuation_from_a_task_branch_lands_inherited_commits_when_main_did
 #[ignore = "integration"]
 async fn an_inherited_web_commit_triggers_the_screenshot_gate() {
   let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, _work) = continuation_while_main_is_unmoved(root.path(), SESSION_CONTINUATION_WEB, |task| {
-    fs::create_dir_all(task.join("web/templates")).expect("the web directory is created");
-    commit(task, "web/templates/inherited.html", "<p>inherited</p>\n");
-  })
-  .await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_CONTINUATION_WEB, &test_config(&home)).await.expect("the task session loads");
+  let (home, _work) =
+    continuation_while_main_is_unmoved(root.path(), SESSION_CONTINUATION_WEB, |task| {
+      fs::create_dir_all(task.join("web/templates")).expect("the web directory is created");
+      commit(task, "web/templates/inherited.html", "<p>inherited</p>\n");
+    })
+    .await;
+  let ctx = TaskLanding::load(&home, SESSION_CONTINUATION_WEB, &test_config(&home))
+    .await
+    .expect("the task session loads");
 
   let error = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
     .await
@@ -3023,20 +3579,33 @@ async fn a_head_whose_workflow_does_not_parse_is_refused_before_its_write_to_mai
     git_ok(work, &["add", "."]);
     git_ok(
       work,
-      &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "--amend", "--no-edit"],
+      &[
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.test",
+        "commit",
+        "-q",
+        "--amend",
+        "--no-edit",
+      ],
     );
   })
   .await;
-  let ctx = TaskLanding::load(&home, SESSION_BAD_WORKFLOW, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_BAD_WORKFLOW, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_before =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
 
   let error = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
     .await
     .expect_err("the unparseable workflow refuses the first call");
   let text = format!("{error:#}");
   assert!(text.contains("is not valid YAML"), "the refusal names the unparseable workflow: {text}");
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_after =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert_eq!(main_after, main_before, "main is untouched");
 }
 
@@ -3047,7 +3616,16 @@ fn amend_head_workflow(work: &Path, file: &str, workflow: &str, required: &str) 
   git_ok(work, &["add", "."]);
   git_ok(
     work,
-    &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "--amend", "--no-edit"],
+    &[
+      "-c",
+      "user.name=Synthetic",
+      "-c",
+      "user.email=synthetic@example.test",
+      "commit",
+      "-q",
+      "--amend",
+      "--no-edit",
+    ],
   );
 }
 
@@ -3133,9 +3711,11 @@ const SESSION_PULL_REQUEST_ONLY_NAMED: &str = "00000000-0000-4000-8000-000000000
 async fn a_red_pull_request_only_check_with_no_base_run_counts_as_new_and_refuses_the_landing() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) =
-    queued_task_changed(root.path(), SESSION_PULL_REQUEST_ONLY_RED, add_pull_request_only_check).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_RED, &test_config(&home)).await.expect("the task session loads");
+    queued_task_changed(root.path(), SESSION_PULL_REQUEST_ONLY_RED, add_pull_request_only_check)
+      .await;
+  let ctx = TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_RED, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let red = synthetic_run("key-file-growth", "pull_request", Some("failure"));
@@ -3144,8 +3724,12 @@ async fn a_red_pull_request_only_check_with_no_base_run_counts_as_new_and_refuse
   let record = land_scripted(&home, &ctx, &sha, &remote).await;
 
   assert_eq!(record.state, STATE_CI_FAILED, "the red check counts against the head");
-  let refused: Vec<(String, Option<String>)> =
-    record.new_failures.iter().flatten().map(|failure| (failure.check.clone(), failure.test.clone())).collect();
+  let refused: Vec<(String, Option<String>)> = record
+    .new_failures
+    .iter()
+    .flatten()
+    .map(|failure| (failure.check.clone(), failure.test.clone()))
+    .collect();
   assert_eq!(refused, [named("key-file-growth", None)], "the refusal names the check: {record:?}");
   assert_eq!(record.pushed_at, None, "the refused head is never written");
 }
@@ -3171,9 +3755,11 @@ fn add_push_and_pull_request_check(work: &Path) {
 async fn a_pr_head_failure_main_lacks_is_refused_by_the_pr_merge_gate() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) =
-    queued_task_changed(root.path(), SESSION_PR_GATE_REFUSED, add_push_and_pull_request_check).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_PR_GATE_REFUSED, &test_config(&home)).await.expect("the task session loads");
+    queued_task_changed(root.path(), SESSION_PR_GATE_REFUSED, add_push_and_pull_request_check)
+      .await;
+  let ctx = TaskLanding::load(&home, SESSION_PR_GATE_REFUSED, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let base = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
@@ -3186,10 +3772,14 @@ async fn a_pr_head_failure_main_lacks_is_refused_by_the_pr_merge_gate() {
 
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Refused { new, .. } = gate else { panic!("a failure main lacks refuses the head") };
-  let names: Vec<(String, Option<String>)> = new.into_iter().map(|failure| (failure.check, failure.test)).collect();
+  let head_gate::HeadGate::Refused { new, .. } = gate else {
+    panic!("a failure main lacks refuses the head")
+  };
+  let names: Vec<(String, Option<String>)> =
+    new.into_iter().map(|failure| (failure.check, failure.test)).collect();
   assert_eq!(names, vec![named("key-file-growth", Some("key_file_growth::grows"))]);
 }
 
@@ -3200,9 +3790,11 @@ async fn a_pr_head_failure_main_lacks_is_refused_by_the_pr_merge_gate() {
 async fn a_pr_head_failure_main_also_has_under_another_temporary_path_is_inherited() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) =
-    queued_task_changed(root.path(), SESSION_PR_GATE_INHERITED, add_push_and_pull_request_check).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_PR_GATE_INHERITED, &test_config(&home)).await.expect("the task session loads");
+    queued_task_changed(root.path(), SESSION_PR_GATE_INHERITED, add_push_and_pull_request_check)
+      .await;
+  let ctx = TaskLanding::load(&home, SESSION_PR_GATE_INHERITED, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let base = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
@@ -3236,9 +3828,12 @@ async fn a_pr_head_failure_main_also_has_under_another_temporary_path_is_inherit
 
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Clear { repairs } = gate else { panic!("an inherited failure clears the head") };
+  let head_gate::HeadGate::Clear { repairs } = gate else {
+    panic!("an inherited failure clears the head")
+  };
   assert!(!repairs, "the head fails what main fails, so it repairs nothing");
 }
 
@@ -3250,14 +3845,18 @@ async fn a_pr_head_check_still_running_at_the_bound_is_named_unsettled() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) =
     queued_task_changed(root.path(), SESSION_PR_GATE_BOUND, add_push_and_pull_request_check).await;
-  let ctx = TaskLanding::load(&home, SESSION_PR_GATE_BOUND, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_PR_GATE_BOUND, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let running = synthetic_run("key-file-growth", "pull_request", None);
   remote.script(&sha, vec![pull_request_only_runs(std::slice::from_ref(&running))]);
 
-  let watch = main_verdict::Watch { since: "2000-01-01T00:00:00Z", cadence: CADENCE, limit_secs: 60 };
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let watch =
+    main_verdict::Watch { since: "2000-01-01T00:00:00Z", cadence: CADENCE, limit_secs: 60 };
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
   let head_gate::HeadGate::Unsettled { not_started, named, .. } = gate else {
     panic!("a check still running at the bound is unsettled")
@@ -3274,7 +3873,8 @@ async fn a_pr_head_check_still_running_at_the_bound_is_named_unsettled() {
 async fn a_named_failure_of_a_check_with_no_base_run_is_new_not_inherited() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) =
-    queued_task_changed(root.path(), SESSION_PULL_REQUEST_ONLY_NAMED, add_pull_request_only_check).await;
+    queued_task_changed(root.path(), SESSION_PULL_REQUEST_ONLY_NAMED, add_pull_request_only_check)
+      .await;
   let ctx = TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_NAMED, &test_config(&home))
     .await
     .expect("the task session loads");
@@ -3287,8 +3887,12 @@ async fn a_named_failure_of_a_check_with_no_base_run_is_new_not_inherited() {
   let record = land_scripted(&home, &ctx, &sha, &remote).await;
 
   assert_eq!(record.state, STATE_CI_FAILED, "the named failure counts against the head");
-  let refused: Vec<(String, Option<String>)> =
-    record.new_failures.iter().flatten().map(|failure| (failure.check.clone(), failure.test.clone())).collect();
+  let refused: Vec<(String, Option<String>)> = record
+    .new_failures
+    .iter()
+    .flatten()
+    .map(|failure| (failure.check.clone(), failure.test.clone()))
+    .collect();
   assert_eq!(refused, [named("key-file-growth", Some("key_file_growth::grows"))], "{record:?}");
 }
 
@@ -3300,21 +3904,28 @@ async fn a_named_failure_of_a_check_with_no_base_run_is_new_not_inherited() {
 async fn a_queued_command_stopped_after_its_write_ends_in_a_landing_error_that_names_the_stop() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_task(root.path(), SESSION_STOPPED_AFTER_WRITE).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_STOPPED_AFTER_WRITE, &test_config(&home)).await.expect("the task session loads");
-  let written =
-    LandingRecord { pushed_at: Some(now_rfc3339()), base_before: Some(sha.clone()), ..queue_record(701, &sha) };
+  let ctx = TaskLanding::load(&home, SESSION_STOPPED_AFTER_WRITE, &test_config(&home))
+    .await
+    .expect("the task session loads");
+  let written = LandingRecord {
+    pushed_at: Some(now_rfc3339()),
+    base_before: Some(sha.clone()),
+    ..queue_record(701, &sha)
+  };
   write_landing_record(&ctx.session_dir, &written).expect("the written record is stored");
   let stop = anyhow::anyhow!("the queued landing of {sha} was stopped by SIGTERM");
 
-  let record = landed_record(record::end_queued(&ctx.session_dir, &sha, Err(stop)), "the stopped command");
+  let record =
+    landed_record(record::end_queued(&ctx.session_dir, &sha, Err(stop)), "the stopped command");
 
   assert_eq!(record.state, STATE_LANDING_ERROR, "the stop ends the record in a landing error");
   let cause = record.error.clone().unwrap_or_default();
   assert!(cause.contains("stopped by SIGTERM"), "the record names the stop: {cause}");
   assert_eq!(record.pushed_at, written.pushed_at, "the record keeps the write's time");
   assert_eq!(record.base_before, written.base_before, "the record keeps the write's base");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
 }
 
@@ -3326,19 +3937,28 @@ async fn a_queued_command_stopped_after_its_write_ends_in_a_landing_error_that_n
 async fn a_queued_command_ended_by_an_error_before_its_write_records_the_cause() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_task(root.path(), SESSION_STOPPED_BEFORE_WRITE).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_STOPPED_BEFORE_WRITE, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_STOPPED_BEFORE_WRITE, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let failure = anyhow::anyhow!("the required list is unreadable");
 
   let error = match record::end_queued(&ctx.session_dir, &sha, Err(failure)) {
     Err(error) => error,
     Ok(_) => panic!("an error before the write ends as an error"),
   };
-  assert!(format!("{error:#}").contains("the required list is unreadable"), "the error is kept: {error:#}");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert!(
+    format!("{error:#}").contains("the required list is unreadable"),
+    "the error is kept: {error:#}"
+  );
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the record is terminal, not waiting");
   assert_eq!(stored.queue_ref, None, "the record names no queue entry");
-  assert!(stored.error.unwrap_or_default().contains("the required list is unreadable"), "the record names the cause");
+  assert!(
+    stored.error.unwrap_or_default().contains("the required list is unreadable"),
+    "the record names the cause"
+  );
   assert_eq!(stored.pushed_at, None, "nothing reached main");
 }
 
@@ -3350,25 +3970,37 @@ async fn a_queued_command_ended_by_an_error_before_its_write_records_the_cause()
 async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_the_cause() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_task(root.path(), SESSION_ERROR_EXIT).await;
-  let ctx = TaskLanding::load(&home, SESSION_ERROR_EXIT, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_ERROR_EXIT, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let failure = "the pull request is gone";
   let outside = task_clone(root.path(), "outside");
   let site = land_queue::Site::new(outside.clone());
-  let owner_key = land_queue::owner_token(SESSION_ERROR_EXIT).expect("the session id names a token");
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let owner_key =
+    land_queue::owner_token(SESSION_ERROR_EXIT).expect("the session id names a token");
+  let main_before =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   let mut remote = QueueRemote::new(&outside);
   remote.pr_text = Some(("Ready check".to_string(), "The PR is marked ready.".to_string()));
   remote.fail_ready_pr(failure);
 
-  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
+  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await
+  {
     Err(error) => error,
     Ok(_) => panic!("the refused ready call fails the queued write"),
   };
   let text = format!("{error:#}");
   assert!(text.contains(failure), "the cause is kept: {text}");
-  assert_eq!(remote.ready_prs().len(), 1, "the write tried the ready call once: {:?}", remote.ready_prs());
+  assert_eq!(
+    remote.ready_prs().len(),
+    1,
+    "the write tried the ready call once: {:?}",
+    remote.ready_prs()
+  );
 
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the record ends in a landing error");
   assert_eq!(stored.queue_ref, None, "the record names no queue entry");
   let recorded = stored.error.unwrap_or_default();
@@ -3377,13 +4009,19 @@ async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(701, &owner_key).is_none(), "the failed command removed its queue entry");
   assert!(view.turn.is_none(), "the failed command released the turn");
-  let left = git_async(&outside, &["ls-remote", "origin", land_queue::TURN_REF, "refs/land-queue/*"])
-    .await
-    .expect("ls-remote runs");
+  let left =
+    git_async(&outside, &["ls-remote", "origin", land_queue::TURN_REF, "refs/land-queue/*"])
+      .await
+      .expect("ls-remote runs");
   assert!(left.is_empty(), "origin holds no queue refs after the failure: {left}");
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_after =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert_eq!(main_after, main_before, "main is untouched");
-  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+  assert!(
+    scratch_worktrees(&home).is_empty(),
+    "the scratch worktree is removed: {:?}",
+    scratch_worktrees(&home)
+  );
 }
 
 /// A stale entry of an earlier run its owner left, ahead of this landing in the queue order, does not block it: its
@@ -3394,7 +4032,9 @@ async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_
 async fn a_stale_entry_ahead_in_the_queue_does_not_block_a_later_landing() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), SESSION_STALE_AHEAD).await;
-  let ctx = TaskLanding::load(&home, SESSION_STALE_AHEAD, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_STALE_AHEAD, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let session_e = land_queue::owner_token(SESSION_E).expect("the session id names a token");
   let stale_ref = land_queue::EntryName::new(1_795_000_000_000, 7, &session_e).refname();
   push_stale_beat(&root.path().join("repo"), &main_tip(&work).await, &stale_ref, 600);
@@ -3403,9 +4043,10 @@ async fn a_stale_entry_ahead_in_the_queue_does_not_block_a_later_landing() {
 
   let record = land_scripted(&home, &ctx, &sha, &remote).await;
   assert_eq!(record.state, STATE_LANDED, "the stale entry does not block the landing");
-  let left = git_async(&outside, &["ls-remote", "origin", land_queue::TURN_REF, "refs/land-queue/*"])
-    .await
-    .expect("ls-remote runs");
+  let left =
+    git_async(&outside, &["ls-remote", "origin", land_queue::TURN_REF, "refs/land-queue/*"])
+      .await
+      .expect("ls-remote runs");
   assert!(left.is_empty(), "origin holds no stale queue ref after the landing: {left}");
 }
 
@@ -3425,9 +4066,18 @@ async fn a_queued_landing_completes_after_its_session_worktree_is_removed() {
   let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
   let record = landed_record(end, "the queued landing");
   assert_eq!(record.state, STATE_LANDED);
-  let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  assert_eq!(main.split_whitespace().next(), Some(record.sha.as_str()), "the landed commit is main's tip");
-  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+  let main =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(
+    main.split_whitespace().next(),
+    Some(record.sha.as_str()),
+    "the landed commit is main's tip"
+  );
+  assert!(
+    scratch_worktrees(&home).is_empty(),
+    "the scratch worktree is removed: {:?}",
+    scratch_worktrees(&home)
+  );
 }
 
 /// The child process of `a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree`: runs one queued
@@ -3441,22 +4091,30 @@ async fn queued_landing_child() {
   };
   let home = PathBuf::from(home);
   let sha = std::env::var(CHILD_SHA_ENV).expect("the child receives the queued sha");
-  let remote_work = PathBuf::from(std::env::var_os(CHILD_REMOTE_ENV).expect("the child receives the remote's clone"));
-  let result = PathBuf::from(std::env::var_os(CHILD_RESULT_ENV).expect("the child receives its result file"));
-  let mut ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
+  let remote_work = PathBuf::from(
+    std::env::var_os(CHILD_REMOTE_ENV).expect("the child receives the remote's clone"),
+  );
+  let result =
+    PathBuf::from(std::env::var_os(CHILD_RESULT_ENV).expect("the child receives its result file"));
+  let mut ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home))
+    .await
+    .expect("the task session loads");
   if std::env::var_os(CHILD_ORIGIN_GITHUB_ENV).is_some() {
     ctx.origin_on_github = true;
     // The synthetic origin is no GitHub URL, so the venue read left the CharlieBot repository unset. A GitHub venue
     // reads the checkout that `CHARLIEBOT_REPO_ROOT` names, so the child reads it as well.
-    ctx.charliebot_repo = super::shared::charliebot_repo().await.expect("the child's checkout has an origin");
-    ctx.status_api = std::env::var(CHILD_STATUS_API_ENV).expect("the child receives the status API base");
+    ctx.charliebot_repo =
+      super::shared::charliebot_repo().await.expect("the child's checkout has an origin");
+    ctx.status_api =
+      std::env::var(CHILD_STATUS_API_ENV).expect("the child receives the status API base");
   }
   let remote = QueueRemote::new(&remote_work);
-  let outcome = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
-    Ok(QueueEnd::Record(record)) => format!("record {}", record.state),
-    Ok(QueueEnd::Superseded) => "superseded".to_string(),
-    Err(error) => format!("error: {error:#}"),
-  };
+  let outcome =
+    match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
+      Ok(QueueEnd::Record(record)) => format!("record {}", record.state),
+      Ok(QueueEnd::Superseded) => "superseded".to_string(),
+      Err(error) => format!("error: {error:#}"),
+    };
   fs::write(&result, outcome).expect("the child writes its outcome");
 }
 
@@ -3474,7 +4132,12 @@ fn github_landing_child(
 ) -> (String, String) {
   let mut command = Command::new(std::env::current_exe().expect("the test binary path reads"));
   command
-    .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
+    .args([
+      "land::synthetic_repo_tests::queued_landing_child",
+      "--exact",
+      "--ignored",
+      "--nocapture",
+    ])
     .env(CHILD_HOME_ENV, home)
     .env(CHILD_SHA_ENV, sha)
     .env(CHILD_REMOTE_ENV, remote)
@@ -3510,8 +4173,11 @@ fn checkout_with_origin(root: &Path, origin_url: &str) -> PathBuf {
 fn write_app_token_config(home: &Path, root: &Path) {
   let command = root.join("app-token");
   write_executable(&command, "#!/bin/sh\nprintf 'synthetic-token\\n'\n");
-  fs::write(home.join("config.yaml"), format!("github:\n  app_token_command: {}\n", command.display()))
-    .expect("the config is written");
+  fs::write(
+    home.join("config.yaml"),
+    format!("github:\n  app_token_command: {}\n", command.display()),
+  )
+  .expect("the config is written");
 }
 
 /// A stand-in GitHub API that answers every request with 403 and counts the requests it reads, the way GitHub refuses a
@@ -3597,17 +4263,31 @@ async fn a_landing_on_a_repository_no_gate_reads_writes_no_status() {
   let (home, _, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
   write_app_token_config(&home, root.path());
   let remote = task_clone(root.path(), "outside");
-  let checkout = checkout_with_origin(root.path(), "https://github.com/synthetic-owner/charlie-bot.git");
+  let checkout =
+    checkout_with_origin(root.path(), "https://github.com/synthetic-owner/charlie-bot.git");
   let (status_api, status_requests, _) = refusing_status_endpoint(&remote);
   let main_before = origin_main(&remote);
 
-  let (outcome, stderr) =
-    github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), Some(&checkout), &status_api);
+  let (outcome, stderr) = github_landing_child(
+    &home,
+    &sha,
+    &remote,
+    &root.path().join("result.txt"),
+    Some(&checkout),
+    &status_api,
+  );
 
   assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
-  assert_eq!(status_requests.load(Ordering::SeqCst), 0, "the landing wrote a status to a repository no gate reads");
+  assert_eq!(
+    status_requests.load(Ordering::SeqCst),
+    0,
+    "the landing wrote a status to a repository no gate reads"
+  );
   assert_ne!(origin_main(&remote), main_before, "the landing moves main");
-  assert!(stderr.lines().any(|line| line.contains(&sha)), "the landing prints the one line that says so: {stderr}");
+  assert!(
+    stderr.lines().any(|line| line.contains(&sha)),
+    "the landing prints the one line that says so: {stderr}"
+  );
 }
 
 /// A landing on the repository that the gh gate reads writes the status after the write to main, with the App token
@@ -3626,14 +4306,32 @@ async fn a_landing_on_the_status_reader_lands_when_the_status_is_refused() {
   let (status_api, status_requests, main_held) = refusing_status_endpoint(&remote);
   let main_before = origin_main(&remote);
 
-  let (outcome, stderr) =
-    github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), Some(&checkout), &status_api);
+  let (outcome, stderr) = github_landing_child(
+    &home,
+    &sha,
+    &remote,
+    &root.path().join("result.txt"),
+    Some(&checkout),
+    &status_api,
+  );
 
   assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
-  assert_eq!(status_requests.load(Ordering::SeqCst), 1, "the landing posts its status once: {stderr}");
-  assert_eq!(*main_held.lock().expect("the held lock"), vec![true], "the status named the commit main already held");
-  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
-  let record = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(
+    status_requests.load(Ordering::SeqCst),
+    1,
+    "the landing posts its status once: {stderr}"
+  );
+  assert_eq!(
+    *main_held.lock().expect("the held lock"),
+    vec![true],
+    "the status named the commit main already held"
+  );
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home))
+    .await
+    .expect("the task session loads");
+  let record = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(record.state, STATE_LANDED);
   assert_ne!(record.sha, sha, "main moved, so the write landed a rebased head");
   let tip = origin_main(&remote);
@@ -3652,7 +4350,8 @@ async fn a_github_landing_prints_the_status_line_only_without_the_app_token_comm
   let unset_root = tempfile::tempdir().expect("temporary directory is available");
   let (unset_home, _, unset_sha) = queued_task(unset_root.path(), SESSION_SIGNAL).await;
   let unset_remote = task_clone(unset_root.path(), "outside");
-  let unset_checkout = checkout_with_origin(unset_root.path(), &synthetic_origin_url(unset_root.path()));
+  let unset_checkout =
+    checkout_with_origin(unset_root.path(), &synthetic_origin_url(unset_root.path()));
   let (unset_outcome, unset_stderr) = github_landing_child(
     &unset_home,
     &unset_sha,
@@ -3661,15 +4360,24 @@ async fn a_github_landing_prints_the_status_line_only_without_the_app_token_comm
     Some(&unset_checkout),
     unreached_api,
   );
-  assert!(unset_outcome.starts_with("record "), "the unset landing ends with a record: {unset_outcome}");
+  assert!(
+    unset_outcome.starts_with("record "),
+    "the unset landing ends with a record: {unset_outcome}"
+  );
   let line = status_post::unset_line(&unset_sha);
-  assert!(unset_stderr.lines().any(|printed| printed == line), "the unset landing prints the line: {unset_stderr}");
+  assert!(
+    unset_stderr.lines().any(|printed| printed == line),
+    "the unset landing prints the line: {unset_stderr}"
+  );
 
   let set_root = tempfile::tempdir().expect("temporary directory is available");
   let (set_home, _, set_sha) = queued_task(set_root.path(), SESSION_SIGNAL).await;
   let missing_command = set_root.path().join("no-such-app-token-command");
-  fs::write(set_home.join("config.yaml"), format!("github:\n  app_token_command: {}\n", missing_command.display()))
-    .expect("the config is written");
+  fs::write(
+    set_home.join("config.yaml"),
+    format!("github:\n  app_token_command: {}\n", missing_command.display()),
+  )
+  .expect("the config is written");
   let set_remote = task_clone(set_root.path(), "outside");
   let set_main_before = origin_main(&set_remote);
   let set_checkout = checkout_with_origin(set_root.path(), &synthetic_origin_url(set_root.path()));
@@ -3687,7 +4395,10 @@ async fn a_github_landing_prints_the_status_line_only_without_the_app_token_comm
     "the set landing takes the write, whose failure only warns after main holds the commit: {set_outcome}"
   );
   assert_ne!(origin_main(&set_remote), set_main_before, "the written commit stays on main");
-  assert!(!set_stderr.contains("was not written"), "the set landing prints no status line: {set_stderr}");
+  assert!(
+    !set_stderr.contains("was not written"),
+    "the set landing prints no status line: {set_stderr}"
+  );
 }
 
 /// A GitHub landing on a host that names no CharlieBot checkout cannot read its status route, so it is refused before
@@ -3701,16 +4412,30 @@ async fn a_landing_whose_status_route_cannot_be_read_is_refused_before_its_write
   let main_before = origin_main(&remote);
 
   // No write reaches this endpoint: the route fails before the write, so no status is posted.
-  let (outcome, stderr) =
-    github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), None, "http://127.0.0.1:1/");
+  let (outcome, stderr) = github_landing_child(
+    &home,
+    &sha,
+    &remote,
+    &root.path().join("result.txt"),
+    None,
+    "http://127.0.0.1:1/",
+  );
 
   assert!(
     outcome.starts_with("error:") && outcome.contains(REPO_ROOT_ENV),
     "the refusal names the variable: {outcome}; stderr: {stderr}"
   );
-  assert_eq!(origin_main(&remote), main_before, "main keeps its commit when the route cannot be read");
-  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
-  let record = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(
+    origin_main(&remote),
+    main_before,
+    "main keeps its commit when the route cannot be read"
+  );
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home))
+    .await
+    .expect("the task session loads");
+  let record = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(record.state, STATE_LANDING_ERROR, "the record ends in a landing error");
   assert_eq!(record.pushed_at, None, "nothing reached main");
 }
@@ -3723,21 +4448,28 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   let holder_work = task_clone(root.path(), "holder");
   let outside = task_clone(root.path(), "outside");
   let holder_site = land_queue::Site::new(holder_work.clone());
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 700, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
 
   // The child waits behind the holder. The signal goes to the child's pid alone: a signal to its group would also stop
   // the git process the child is running, and that failure would end the command before the stop does.
   let result = root.path().join("child-result.txt");
-  let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
-    .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
-    .env(CHILD_HOME_ENV, &home)
-    .env(CHILD_SHA_ENV, &sha)
-    .env(CHILD_REMOTE_ENV, &outside)
-    .env(CHILD_RESULT_ENV, &result)
-    .spawn()
-    .expect("the child starts");
+  let mut child =
+    std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
+      .args([
+        "land::synthetic_repo_tests::queued_landing_child",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+      ])
+      .env(CHILD_HOME_ENV, &home)
+      .env(CHILD_SHA_ENV, &sha)
+      .env(CHILD_REMOTE_ENV, &outside)
+      .env(CHILD_RESULT_ENV, &result)
+      .spawn()
+      .expect("the child starts");
   let site = land_queue::Site::new(work.clone());
   let owner_key = land_queue::owner_token(SESSION_SIGNAL).expect("the session id names a token");
   tokio::time::timeout(Duration::from_secs(60), async {
@@ -3747,14 +4479,20 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   })
   .await
   .expect("the child queued within 60 s");
-  assert_eq!(scratch_worktrees(&home).len(), 1, "the child's scratch worktree exists while it waits");
+  assert_eq!(
+    scratch_worktrees(&home).len(),
+    1,
+    "the child's scratch worktree exists while it waits"
+  );
 
   let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
   // SAFETY: `pid` is the child's pid, a process this test spawned and has not waited for yet.
   let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
   assert_eq!(sent, 0, "the stop signal is sent to the child");
-  let status =
-    tokio::task::spawn_blocking(move || child.wait()).await.expect("the wait task ends").expect("the child exits");
+  let status = tokio::task::spawn_blocking(move || child.wait())
+    .await
+    .expect("the wait task ends")
+    .expect("the child exits");
   assert!(status.success(), "the child writes its outcome and exits: {status}");
   let outcome = fs::read_to_string(&result).expect("the child wrote its outcome");
   assert!(outcome.contains("stopped by SIGTERM"), "the child ended by the signal: {outcome}");
@@ -3766,11 +4504,18 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   assert_eq!(head(&work), sha, "the session's worktree keeps its head");
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(701, &owner_key).is_none(), "the stop removed the child's queue entry");
-  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home))
+    .await
+    .expect("the task session loads");
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the stop ends the record in a landing error");
   assert_eq!(stored.queue_ref, None, "the record names no queue entry");
-  assert!(stored.error.unwrap_or_default().contains("stopped by SIGTERM"), "the record names the stop");
+  assert!(
+    stored.error.unwrap_or_default().contains("stopped by SIGTERM"),
+    "the record names the stop"
+  );
   holder.release().await.expect("the holder releases the turn");
 }
 
@@ -3802,14 +4547,20 @@ async fn a_stop_during_the_enter_removes_the_entry_its_push_left_on_origin() {
   hold_first_push_at(&root.path().join("origin.git"), &root.path().join("held-once"), &gate);
 
   let result = root.path().join("child-result.txt");
-  let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
-    .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
-    .env(CHILD_HOME_ENV, &home)
-    .env(CHILD_SHA_ENV, &sha)
-    .env(CHILD_REMOTE_ENV, &outside)
-    .env(CHILD_RESULT_ENV, &result)
-    .spawn()
-    .expect("the child starts");
+  let mut child =
+    std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
+      .args([
+        "land::synthetic_repo_tests::queued_landing_child",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+      ])
+      .env(CHILD_HOME_ENV, &home)
+      .env(CHILD_SHA_ENV, &sha)
+      .env(CHILD_REMOTE_ENV, &outside)
+      .env(CHILD_RESULT_ENV, &result)
+      .spawn()
+      .expect("the child starts");
   let site = land_queue::Site::new(work.clone());
   let owner_key = land_queue::owner_token(SESSION_SIGNAL).expect("the session id names a token");
   tokio::time::timeout(Duration::from_secs(60), async {
@@ -3825,16 +4576,25 @@ async fn a_stop_during_the_enter_removes_the_entry_its_push_left_on_origin() {
   // SAFETY: `pid` is the child's pid, a process this test spawned and has not waited for yet.
   let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
   assert_eq!(sent, 0, "the stop signal is sent to the child");
-  let status =
-    tokio::task::spawn_blocking(move || child.wait()).await.expect("the wait task ends").expect("the child exits");
+  let status = tokio::task::spawn_blocking(move || child.wait())
+    .await
+    .expect("the wait task ends")
+    .expect("the child exits");
   // Only now does the held push finish. Opening the gate after the child exits keeps the child's own pushes unheld.
   fs::write(&gate, "").expect("the gate opens");
   assert!(status.success(), "the child writes its outcome and exits: {status}");
   let outcome = fs::read_to_string(&result).expect("the child wrote its outcome");
   assert!(outcome.contains("stopped by SIGTERM"), "the child ended by the signal: {outcome}");
   let view = site.read().await.expect("the queue reads");
-  assert!(view.entry_of(701, &owner_key).is_none(), "the stop removed the entry that the enter's push left on origin");
-  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
+  assert!(
+    view.entry_of(701, &owner_key).is_none(),
+    "the stop removed the entry that the enter's push left on origin"
+  );
+  assert!(
+    scratch_worktrees(&home).is_empty(),
+    "the scratch worktree is removed: {:?}",
+    scratch_worktrees(&home)
+  );
 }
 
 /// A repeat `land` call after a landing returns the landed record. The queued command rebased the head onto a moved
@@ -3852,26 +4612,37 @@ async fn a_repeat_land_call_after_a_landing_returns_the_landed_record() {
   // The profile home is the root, as in the repeat-call test above.
   let home = root.path();
   write_task_session(home, SESSION_LANDED_REPEAT, &repo, &work, "task");
-  let mut ctx =
-    TaskLanding::load(home, SESSION_LANDED_REPEAT, &test_config(home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(home, SESSION_LANDED_REPEAT, &test_config(home))
+    .await
+    .expect("the task session loads");
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(801, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(801, &sha))
+    .expect("the landing record is written");
   let (owner, program_log) = stub_owner(root.path(), &work, SESSION_LANDED_REPEAT);
   ctx.queue_program = owner.program.clone();
   // Main moves before the queued landing, so the landed commit is the head rebased onto it.
   push_main_commit(&remote_work).await.expect("the other landing moves main");
   let remote = QueueRemote::new(&remote_work);
   let registry = RuntimeHooks::new();
-  let landed = landed_record(queued_landing(&ctx, &registry, home, &sha, &remote, CADENCE).await, "the queued landing");
+  let landed = landed_record(
+    queued_landing(&ctx, &registry, home, &sha, &remote, CADENCE).await,
+    "the queued landing",
+  );
   assert_eq!(landed.state, STATE_LANDED_NO_CI);
   assert_ne!(landed.sha, sha, "the landed commit is the head rebased onto the moved main");
 
-  let repeated = land_in(&ctx, &registry, home, &LandOptions::default()).await.expect("the repeat call returns");
-  assert_eq!((repeated.state.as_str(), repeated.sha.as_str()), (STATE_LANDED_NO_CI, landed.sha.as_str()));
+  let repeated =
+    land_in(&ctx, &registry, home, &LandOptions::default()).await.expect("the repeat call returns");
+  assert_eq!(
+    (repeated.state.as_str(), repeated.sha.as_str()),
+    (STATE_LANDED_NO_CI, landed.sha.as_str())
+  );
   // A repo review run without a review start repeats the call: the landed record returns before its refusal is checked.
   let review = review_run_without_start(SESSION_LANDED_REPEAT, &repo);
-  let by_review =
-    LandOptions { review: crate::landing_caller::ReviewGuard::of_run(Some(&review)), ..LandOptions::default() };
+  let by_review = LandOptions {
+    review: crate::landing_caller::ReviewGuard::of_run(Some(&review)),
+    ..LandOptions::default()
+  };
   let repeated_by_review =
     land_in(&ctx, &registry, home, &by_review).await.expect("the review run's repeat call returns");
   assert_eq!(
@@ -3879,9 +4650,15 @@ async fn a_repeat_land_call_after_a_landing_returns_the_landed_record() {
     (STATE_LANDED_NO_CI, landed.sha.as_str())
   );
   assert_eq!(head(&work), sha, "the session's worktree keeps its head");
-  let registered =
-    if program_log.exists() { fs::read_to_string(&program_log).expect("the program log reads") } else { String::new() };
-  assert!(!registered.contains("session trigger"), "no second command was registered: {registered}");
+  let registered = if program_log.exists() {
+    fs::read_to_string(&program_log).expect("the program log reads")
+  } else {
+    String::new()
+  };
+  assert!(
+    !registered.contains("session trigger"),
+    "no second command was registered: {registered}"
+  );
 }
 
 /// A repeat `land` call reads back a landing whose main moved the change's diff context, so no patch of the head
@@ -3901,7 +4678,8 @@ async fn a_repeat_land_call_reads_back_a_landing_whose_main_moved_the_change_con
   git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
   let work = task_clone(root.path(), "task");
   // The task's one commit changes line 10, so its head is one commit ahead of main and needs no squash text.
-  fs::write(work.join("shared.txt"), numbered.replace("10\n", "ten\n")).expect("the change is written");
+  fs::write(work.join("shared.txt"), numbered.replace("10\n", "ten\n"))
+    .expect("the change is written");
   git_ok(&work, &["commit", "-q", "--amend", "-a", "--no-edit"]);
   git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
   git_ok(&repo, &["fetch", "-q", "origin", "task"]);
@@ -3909,24 +4687,33 @@ async fn a_repeat_land_call_reads_back_a_landing_whose_main_moved_the_change_con
   // The profile home is the root, as in the repeat-call test above.
   let home = root.path();
   write_task_session(home, SESSION_DRIFTED_REPEAT, &repo, &work, "task");
-  let mut ctx =
-    TaskLanding::load(home, SESSION_DRIFTED_REPEAT, &test_config(home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(home, SESSION_DRIFTED_REPEAT, &test_config(home))
+    .await
+    .expect("the task session loads");
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(802, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(802, &sha))
+    .expect("the landing record is written");
   let (owner, program_log) = stub_owner(root.path(), &work, SESSION_DRIFTED_REPEAT);
   ctx.queue_program = owner.program.clone();
   // Another landing moves main at line 12, which is in the task's change context.
   let mover = root.path().join("mover");
-  git_ok(root.path(), &["clone", "-q", &origin_url, mover.to_str().expect("the mover path is UTF-8")]);
+  git_ok(
+    root.path(),
+    &["clone", "-q", &origin_url, mover.to_str().expect("the mover path is UTF-8")],
+  );
   commit(&mover, "shared.txt", &numbered.replace("12\n", "twelve\n"));
   git_ok(&mover, &["push", "-q", "origin", "main"]);
   let remote = QueueRemote::new(&remote_work);
   let registry = RuntimeHooks::new();
-  let landed = landed_record(queued_landing(&ctx, &registry, home, &sha, &remote, CADENCE).await, "the queued landing");
+  let landed = landed_record(
+    queued_landing(&ctx, &registry, home, &sha, &remote, CADENCE).await,
+    "the queued landing",
+  );
   assert_eq!(landed.state, STATE_LANDED_NO_CI);
   assert_ne!(landed.sha, sha, "the write is the head merged onto the moved main");
   git_ok(&work, &["fetch", "-q", "origin", "main"]);
-  let cherry = git_async(&work, &["cherry", landed.sha.as_str(), "HEAD"]).await.expect("git cherry reads");
+  let cherry =
+    git_async(&work, &["cherry", landed.sha.as_str(), "HEAD"]).await.expect("git cherry reads");
   assert!(cherry.starts_with('+'), "the moved context leaves the head's patch unmatched: {cherry}");
 
   let repeated = land_in(&ctx, &registry, home, &LandOptions::default())
@@ -3934,9 +4721,15 @@ async fn a_repeat_land_call_reads_back_a_landing_whose_main_moved_the_change_con
     .expect("the repeat call reads the landing back, with no body arguments");
   assert_eq!(repeated, landed, "the repeat call returns the landed record");
   assert_eq!(head(&work), sha, "the session's worktree keeps its head");
-  let registered =
-    if program_log.exists() { fs::read_to_string(&program_log).expect("the program log reads") } else { String::new() };
-  assert!(!registered.contains("session trigger"), "no second command was registered: {registered}");
+  let registered = if program_log.exists() {
+    fs::read_to_string(&program_log).expect("the program log reads")
+  } else {
+    String::new()
+  };
+  assert!(
+    !registered.contains("session trigger"),
+    "no second command was registered: {registered}"
+  );
 }
 
 /// The tree check that a repeat call reads a landing back by: the head merged onto the base of a write has the write's
@@ -3967,13 +4760,16 @@ async fn a_waiter_whose_heartbeat_push_is_declined_keeps_its_entry_and_takes_the
   fs::create_dir_all(&home).expect("the home is created");
   let b = venue(&b_work, "task-b", SESSION_B);
   let sha_b = head(&b_work);
-  write_landing_record(&b.session_dir, &queue_record(502, &sha_b)).expect("the landing record is written");
+  write_landing_record(&b.session_dir, &queue_record(502, &sha_b))
+    .expect("the landing record is written");
   let flag = root.path().join("decline-flag");
   let declined = decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
   let remote = QueueRemote::new(&remote_work);
   let site = land_queue::Site::new(b_work.clone());
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 501, &main_tip);
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 501, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let registry = RuntimeHooks::new();
   let mut b_run = Box::pin(queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE));
@@ -4014,11 +4810,14 @@ async fn a_waiter_whose_entry_another_client_removes_re_enters_at_its_key_and_la
   fs::create_dir_all(&home).expect("the home is created");
   let b = venue(&b_work, "task-b", SESSION_B);
   let sha_b = head(&b_work);
-  write_landing_record(&b.session_dir, &queue_record(503, &sha_b)).expect("the landing record is written");
+  write_landing_record(&b.session_dir, &queue_record(503, &sha_b))
+    .expect("the landing record is written");
   let remote = QueueRemote::new(&remote_work);
   let site = land_queue::Site::new(b_work.clone());
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 504, &main_tip);
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 504, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let registry = RuntimeHooks::new();
   let mut b_run = Box::pin(queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE));
@@ -4026,12 +4825,18 @@ async fn a_waiter_whose_entry_another_client_removes_re_enters_at_its_key_and_la
   let entry = wait_for_entry(&site, &b_owner, 503, &mut b_run).await;
   // Another client removes B's entry while B lives. B's next heartbeat finds it gone and re-enters at its own key.
   let removed = site
-    .push(&[land_queue::Change::Delete { refname: entry.refname.clone(), from: entry.sha.clone() }], &[])
+    .push(
+      &[land_queue::Change::Delete { refname: entry.refname.clone(), from: entry.sha.clone() }],
+      &[],
+    )
     .await
     .expect("the entry is removed");
   assert_eq!(removed, land_queue::Pushed::Done);
   let reentered = wait_for_entry(&site, &b_owner, 503, &mut b_run).await;
-  assert_eq!(reentered.refname, entry.refname, "the waiter re-enters at its original key, so its place holds");
+  assert_eq!(
+    reentered.refname, entry.refname,
+    "the waiter re-enters at its original key, so its place holds"
+  );
   let (released, end) = tokio::join!(holder.release(), b_run);
   released.expect("the holder releases the turn");
   assert_eq!(landed_record(end, "B").state, STATE_LANDED);
@@ -4056,21 +4861,31 @@ async fn a_refused_heartbeat_is_tried_again_at_once_and_the_entry_takes_the_new_
     702,
     &land_queue::owner_token(SESSION_B).expect("the session id names a token"),
   );
-  let mut claim =
-    land_queue::Claim::enter(&land_queue::Site::new(b_work.clone()), &name, &sha_b).await.expect("the waiter enters");
+  let mut claim = land_queue::Claim::enter(&land_queue::Site::new(b_work.clone()), &name, &sha_b)
+    .await
+    .expect("the waiter enters");
   let before = origin_sha(&b_work, &name.refname()).await;
   let flag = root.path().join("decline-flag");
   let declined = decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
   fs::write(&flag, name.refname()).expect("the decline flag is written");
   arm_decline_budget(&flag, 1);
   // The renewal names the moved main tip as its parent, so its heartbeat differs from the one that entered.
-  let main_tip = git_async(&b_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let main_tip =
+    git_async(&b_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let renewal = claim.renew_on(&main_tip).await.expect("the renewal runs");
   assert_eq!(renewal, land_queue::Renewal::Held, "the refused heartbeat is retried, not removed");
   assert!(declined.exists(), "the first try was declined");
-  assert_ne!(origin_sha(&b_work, &name.refname()).await, before, "the retry moved the entry to a new heartbeat");
+  assert_ne!(
+    origin_sha(&b_work, &name.refname()).await,
+    before,
+    "the retry moved the entry to a new heartbeat"
+  );
   assert_eq!(claim.refusals().len(), 1, "one refused try is recorded: {:?}", claim.refusals());
-  assert!(claim.refusals()[0].contains("declined by the test"), "git's text is recorded: {:?}", claim.refusals());
+  assert!(
+    claim.refusals()[0].contains("declined by the test"),
+    "git's text is recorded: {:?}",
+    claim.refusals()
+  );
   fs::remove_file(&flag).expect("the decline flag is removed");
   claim.release().await.expect("the waiter releases its entry");
 }
@@ -4087,8 +4902,9 @@ async fn a_live_owners_read_back_keeps_its_own_entry_when_its_heartbeat_is_old_a
     703,
     &land_queue::owner_token(SESSION_E).expect("the session id names a token"),
   );
-  let mut claim =
-    land_queue::Claim::enter(&land_queue::Site::new(b_work.clone()), &name, &sha_b).await.expect("the owner enters");
+  let mut claim = land_queue::Claim::enter(&land_queue::Site::new(b_work.clone()), &name, &sha_b)
+    .await
+    .expect("the owner enters");
   let flag = root.path().join("decline-flag");
   decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
   fs::write(&flag, name.refname()).expect("the decline flag is written");
@@ -4098,8 +4914,15 @@ async fn a_live_owners_read_back_keeps_its_own_entry_when_its_heartbeat_is_old_a
   let renewal = claim.renew_on(&sha_b).await;
   land_queue::CLOCK_OFFSET_SECS.with(|offset| offset.set(0));
   fs::remove_file(&flag).expect("the decline flag is removed");
-  assert_eq!(renewal.expect("the renewal runs"), land_queue::Renewal::Held, "the owner keeps its refs");
-  assert!(!origin_sha(&b_work, &name.refname()).await.is_empty(), "origin still holds the owner's entry");
+  assert_eq!(
+    renewal.expect("the renewal runs"),
+    land_queue::Renewal::Held,
+    "the owner keeps its refs"
+  );
+  assert!(
+    !origin_sha(&b_work, &name.refname()).await.is_empty(),
+    "origin still holds the owner's entry"
+  );
   claim.release().await.expect("the owner releases its entry");
 }
 
@@ -4112,8 +4935,10 @@ async fn a_waiter_whose_one_heartbeat_push_is_refused_keeps_its_entry_and_its_wa
   let b_work = task_clone(root.path(), "task-b");
   let other_work = task_clone(root.path(), "other-client");
   let sha_b = head(&b_work);
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 704, &main_tip);
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 704, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let owner = land_queue::owner_token(SESSION_B).expect("the session id names a token");
   let name = land_queue::EntryName::new(1_795_000_000_000, 705, &owner);
@@ -4127,7 +4952,8 @@ async fn a_waiter_whose_one_heartbeat_push_is_refused_keeps_its_entry_and_its_wa
   // The watch polls until one of its heartbeats has been refused; each poll must return without an error.
   tokio::time::timeout(Duration::from_secs(30), async {
     while waiter.refusals().is_empty() {
-      let step = land_queue::turn_step(&mut waiter, CADENCE).await.expect("the waiter's watch continues");
+      let step =
+        land_queue::turn_step(&mut waiter, CADENCE).await.expect("the waiter's watch continues");
       assert_eq!(step, land_queue::Step::Waiting, "the holder still has the turn");
       tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -4137,7 +4963,8 @@ async fn a_waiter_whose_one_heartbeat_push_is_refused_keeps_its_entry_and_its_wa
   assert!(declined.exists(), "the refused push was declined by origin");
   fs::remove_file(&flag).expect("the decline flag is removed");
   // A second queue client reads the waiter's entry: the refused heartbeat did not let it be pruned.
-  let seen = land_queue::Site::new(other_work.clone()).read().await.expect("the second client reads");
+  let seen =
+    land_queue::Site::new(other_work.clone()).read().await.expect("the second client reads");
   assert!(seen.entry_of(705, &owner).is_some(), "the second client still sees the waiter's entry");
   holder.release().await.expect("the holder releases the turn");
   tokio::time::timeout(Duration::from_secs(30), async {
@@ -4149,13 +4976,18 @@ async fn a_waiter_whose_one_heartbeat_push_is_refused_keeps_its_entry_and_its_wa
   })
   .await
   .expect("the waiter takes the turn within 30 s");
-  assert!(waiter.refusals()[0].contains("declined by the test"), "git's text is recorded: {:?}", waiter.refusals());
+  assert!(
+    waiter.refusals()[0].contains("declined by the test"),
+    "git's text is recorded: {:?}",
+    waiter.refusals()
+  );
   waiter.release().await.expect("the waiter releases the turn");
 }
 
 /// Lets the next `pushes` declined pushes of the flagged ref through: each push after that count is passed.
 fn arm_decline_budget(flag: &Path, pushes: usize) {
-  fs::write(flag.with_file_name("decline-budget"), pushes.to_string()).expect("the decline budget is written");
+  fs::write(flag.with_file_name("decline-budget"), pushes.to_string())
+    .expect("the decline budget is written");
 }
 
 #[tokio::test]
@@ -4167,16 +4999,21 @@ async fn a_holder_whose_heartbeat_is_refused_after_a_newer_call_moved_its_entry_
   let a = venue(&a_work, "task-a", SESSION_A);
   let site = land_queue::Site::new(a_work.clone());
   let sha_a = head(&a_work);
-  write_landing_record(&a.session_dir, &queue_record(403, &sha_a)).expect("the landing record is written");
+  write_landing_record(&a.session_dir, &queue_record(403, &sha_a))
+    .expect("the landing record is written");
   let owner = land_queue::owner_token(SESSION_A).expect("the session id names a token");
   let name = land_queue::EntryName::new(1_000, 403, &owner);
-  let mut claim = land_queue::Claim::enter(&site, &name, &sha_a).await.expect("the holder enters the queue");
+  let mut claim =
+    land_queue::Claim::enter(&site, &name, &sha_a).await.expect("the holder enters the queue");
   assert_eq!(claim.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   // A newer landing call of the same PR writes its record and moves the entry to its head.
   commit(&a_work, "two.txt", "two\n");
   let sha_b = head(&a_work);
-  write_landing_record(&a.session_dir, &queue_record(403, &sha_b)).expect("the newer landing record is written");
-  land_queue::Claim::enter_or_resume(&site, &name, &sha_b).await.expect("the newer call moves the entry");
+  write_landing_record(&a.session_dir, &queue_record(403, &sha_b))
+    .expect("the newer landing record is written");
+  land_queue::Claim::enter_or_resume(&site, &name, &sha_b)
+    .await
+    .expect("the newer call moves the entry");
   let prev = queue_record(403, &sha_a);
   let registry = RuntimeHooks::new();
   let lane = Lane {
@@ -4190,7 +5027,9 @@ async fn a_holder_whose_heartbeat_is_refused_after_a_newer_call_moved_its_entry_
   };
   // The holder's heartbeat is due and origin refuses it: the entry now holds the newer call's heartbeat.
   tokio::time::sleep(CADENCE.beat * 2).await;
-  let end = keep_turn_alive(&lane, &mut claim, &sha_a).await.expect("the superseded holder ends without an error");
+  let end = keep_turn_alive(&lane, &mut claim, &sha_a)
+    .await
+    .expect("the superseded holder ends without an error");
   assert!(matches!(end, Some(QueueEnd::Superseded)), "a newer call superseded the holder");
   let view = site.read().await.expect("the queue reads");
   assert!(view.turn.is_none(), "the superseded holder released the turn");
@@ -4209,8 +5048,10 @@ async fn a_round_waiter_whose_heartbeats_are_declined_reaches_its_bound_and_remo
   // The round's owner key is its launch id, which the entry carries as it is.
   let launch = "20261127T120000-4242-fc8d9d";
   let order_ms = 1_795_000_000_000;
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 700, &main_tip);
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 700, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   // The round's entry is queued first, so its heartbeat pushes move it while it still holds the round's sha.
   let name = land_queue::EntryName::new(order_ms, 701, launch);
@@ -4234,8 +5075,14 @@ async fn a_round_waiter_whose_heartbeats_are_declined_reaches_its_bound_and_remo
   .expect("the round's wait ends at its bound");
   let waited = started.elapsed();
   assert_eq!(acquired, land_queue::merge::Acquired::BoundReached { last_read_error: None });
-  assert!(waited >= bound && waited < bound + Duration::from_secs(3), "the wait ended at its bound: {waited:?}");
-  assert!(declined.exists(), "the heartbeat pushes were declined while the entry held the round's sha");
+  assert!(
+    waited >= bound && waited < bound + Duration::from_secs(3),
+    "the wait ended at its bound: {waited:?}"
+  );
+  assert!(
+    declined.exists(),
+    "the heartbeat pushes were declined while the entry held the round's sha"
+  );
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(701, launch).is_none(), "the bound removed the round's entry");
   holder.release().await.expect("the holder releases the turn");
@@ -4248,7 +5095,13 @@ fn push_stale_beat(repo: &Path, parent: &str, refname: &str, age_secs: i64) {
   let output = Command::new("git")
     .arg("-C")
     .arg(repo)
-    .args(["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign", "4b825dc642cb6eb9a060e54bf8d69288fbee4904"])
+    .args([
+      "-c",
+      "commit.gpgsign=false",
+      "commit-tree",
+      "--no-gpg-sign",
+      "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    ])
     .args(["-p", parent, "-m", refname])
     .env("GIT_AUTHOR_NAME", "charliebot land queue")
     .env("GIT_AUTHOR_EMAIL", "land-queue@charliebot.invalid")
@@ -4258,7 +5111,11 @@ fn push_stale_beat(repo: &Path, parent: &str, refname: &str, age_secs: i64) {
     .env("GIT_COMMITTER_DATE", &stamp)
     .output()
     .expect("git commit-tree runs");
-  assert!(output.status.success(), "commit-tree failed: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    output.status.success(),
+    "commit-tree failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
   git_ok(repo, &["push", "-q", "--force", "origin", &format!("{sha}:{refname}")]);
 }
@@ -4297,7 +5154,13 @@ async fn a_landing_takes_over_a_stale_turn_an_earlier_run_of_its_owner_left() {
     let output = Command::new("git")
       .arg("-C")
       .arg(&repo)
-      .args(["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign", "4b825dc642cb6eb9a060e54bf8d69288fbee4904"])
+      .args([
+        "-c",
+        "commit.gpgsign=false",
+        "commit-tree",
+        "--no-gpg-sign",
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+      ])
       .args(["-p", &parent, "-m", subject])
       .env("GIT_AUTHOR_NAME", "charliebot land queue")
       .env("GIT_AUTHOR_EMAIL", "land-queue@charliebot.invalid")
@@ -4307,7 +5170,11 @@ async fn a_landing_takes_over_a_stale_turn_an_earlier_run_of_its_owner_left() {
       .env("GIT_COMMITTER_DATE", &stamp)
       .output()
       .expect("git commit-tree runs");
-    assert!(output.status.success(), "commit-tree failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+      output.status.success(),
+      "commit-tree failed: {}",
+      String::from_utf8_lossy(&output.stderr)
+    );
     let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
     git_ok(&repo, &["push", "-q", "--force", "origin", &format!("{sha}:{refname}")]);
   };
@@ -4329,7 +5196,11 @@ async fn a_landing_takes_over_a_stale_turn_an_earlier_run_of_its_owner_left() {
   )
   .await
   .expect("the wait ends");
-  assert_eq!(acquired, land_queue::merge::Acquired::Held, "the claim takes over the turn its earlier run left stale");
+  assert_eq!(
+    acquired,
+    land_queue::merge::Acquired::Held,
+    "the claim takes over the turn its earlier run left stale"
+  );
   land_queue::merge::release(&site, &owner, 706).await.expect("the takeover releases its refs");
 }
 
@@ -4344,14 +5215,16 @@ async fn a_main_push_from_outside_starts_another_rebase_round() {
   fs::create_dir_all(&home).expect("the home is created");
   let ctx = venue(&work, "task", SESSION_F);
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(501, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(501, &sha))
+    .expect("the landing record is written");
   let remote = QueueRemote::new(&remote_work);
   // Main moves from outside once, just before the holder's first write of main, so that push is refused.
   let log = root.path().join("moved.log");
   let flag = root.path().join("moved.flag");
   install_main_mover(&work, &remote_work, &log, Some(&flag));
-  let end =
-    queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await.expect("the landing recovers");
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE)
+    .await
+    .expect("the landing recovers");
   let record = landed_record(Ok(end), "A");
   assert_eq!(record.state, STATE_LANDED);
   let moved = fs::read_to_string(&log).expect("the mover logged its commit");
@@ -4414,19 +5287,25 @@ async fn a_queued_merge_with_a_moved_base_lands_as_one_commit_on_the_base() {
   let ctx = venue(&work, "task", SESSION_F);
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
-  write_landing_record(&ctx.session_dir, &queue_record(504, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(504, &sha))
+    .expect("the landing record is written");
   let base = push_main_commit(&remote_work).await.expect("main moves");
   let expected_tree = merge_squash_tree(root.path(), "origin/main", "origin/task");
   let mut remote = QueueRemote::new(&remote_work);
   remote.pr_text = Some(("Merged work".to_string(), "Both branches, one commit.".to_string()));
 
-  let end =
-    queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await.expect("the queued merge lands");
+  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE)
+    .await
+    .expect("the queued merge lands");
 
   let record = landed_record(Ok(end), "A");
   assert_eq!(record.state, STATE_LANDED);
   let origin = root.path().join("origin.git");
-  assert_eq!(git_async(&origin, &["rev-parse", "refs/heads/main^"]).await.unwrap(), base, "main gains one commit");
+  assert_eq!(
+    git_async(&origin, &["rev-parse", "refs/heads/main^"]).await.unwrap(),
+    base,
+    "main gains one commit"
+  );
   assert_eq!(
     git_async(&origin, &["rev-parse", "refs/heads/main^{tree}"]).await.unwrap(),
     expected_tree,
@@ -4451,10 +5330,14 @@ async fn a_queued_head_of_several_commits_publishes_one_squash_commit_under_its_
   let ctx = venue(&work, "task", SESSION_F);
   commit_with_message(&work, "second.txt", "second\n", "Second change");
   let sha = head(&work);
-  let base = git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main"]).await.expect("main reads");
-  write_landing_record(&ctx.session_dir, &queue_record(502, &sha)).expect("the landing record is written");
+  let base = git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main"])
+    .await
+    .expect("main reads");
+  write_landing_record(&ctx.session_dir, &queue_record(502, &sha))
+    .expect("the landing record is written");
   let mut remote = QueueRemote::new(&remote_work);
-  remote.pr_text = Some(("Routing change".to_string(), "Both commits make one routing change.".to_string()));
+  remote.pr_text =
+    Some(("Routing change".to_string(), "Both commits make one routing change.".to_string()));
 
   let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE)
     .await
@@ -4462,20 +5345,27 @@ async fn a_queued_head_of_several_commits_publishes_one_squash_commit_under_its_
 
   let record = landed_record(Ok(end), "A");
   assert_eq!(record.state, STATE_LANDED);
-  let main = git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main"]).await.expect("main reads");
-  assert_eq!(main, record.sha, "the squash commit is main's tip");
-  let parent =
-    git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main^"]).await.expect("parent reads");
-  assert_eq!(parent, base, "main gains one commit over its base");
-  let tree =
-    git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main^{tree}"]).await.expect("tree reads");
-  let head_tree = git_async(&work, &["rev-parse", &format!("{sha}^{{tree}}")]).await.expect("head tree reads");
-  assert_eq!(tree, head_tree, "the squash commit holds the head's tree");
-  let message = git_async(&root.path().join("origin.git"), &["log", "-1", "--format=%B", "refs/heads/main"])
+  let main = git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main"])
     .await
-    .expect("the message reads");
+    .expect("main reads");
+  assert_eq!(main, record.sha, "the squash commit is main's tip");
+  let parent = git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main^"])
+    .await
+    .expect("parent reads");
+  assert_eq!(parent, base, "main gains one commit over its base");
+  let tree = git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main^{tree}"])
+    .await
+    .expect("tree reads");
+  let head_tree =
+    git_async(&work, &["rev-parse", &format!("{sha}^{{tree}}")]).await.expect("head tree reads");
+  assert_eq!(tree, head_tree, "the squash commit holds the head's tree");
+  let message =
+    git_async(&root.path().join("origin.git"), &["log", "-1", "--format=%B", "refs/heads/main"])
+      .await
+      .expect("the message reads");
   assert_eq!(
-    message, "Routing change\n\nBoth commits make one routing change.\n\n- task.txt\n- Second change",
+    message,
+    "Routing change\n\nBoth commits make one routing change.\n\n- task.txt\n- Second change",
     "the message is the PR's title and body, then the squashed subjects"
   );
 }
@@ -4500,13 +5390,21 @@ async fn a_queued_head_of_several_commits_without_a_draft_pr_is_refused_by_name(
   write_landing_record(&ctx.session_dir, &record).expect("the landing record is written");
   let remote = QueueRemote::new(&remote_work);
 
-  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
+  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await
+  {
     Err(error) => format!("{error:#}"),
     Ok(_) => panic!("a head with no draft PR must not land"),
   };
 
-  assert!(error.contains(SESSION_F) && error.contains("2 commits") && error.contains("--title"), "{error}");
-  assert_eq!(git_async(&origin, &["rev-parse", "refs/heads/main"]).await.expect("main reads"), base, "main holds");
+  assert!(
+    error.contains(SESSION_F) && error.contains("2 commits") && error.contains("--title"),
+    "{error}"
+  );
+  assert_eq!(
+    git_async(&origin, &["rev-parse", "refs/heads/main"]).await.expect("main reads"),
+    base,
+    "main holds"
+  );
 }
 
 #[tokio::test]
@@ -4536,7 +5434,10 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   .expect("the gate answers");
   assert_eq!(gate, land_queue::merge::MergeGate::Ran(0));
   assert_eq!(fs::read_to_string(&direct_marker).expect("the marker reads"), "direct pr 601");
-  assert!(site.read().await.expect("the queue reads").turn.is_none(), "the direct merge released the turn");
+  assert!(
+    site.read().await.expect("the queue reads").turn.is_none(),
+    "the direct merge released the turn"
+  );
 
   // With the turn held, the same call queues and its wake completes the merge.
   let mut holder = land_queue::Claim::direct(&site, 602, &head);
@@ -4561,7 +5462,8 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   assert_eq!(gate, land_queue::merge::MergeGate::Queued);
   let view = site.read().await.expect("the queue reads");
   let queued_key = land_queue::owner_token(SESSION_QUEUED).expect("the session id names a token");
-  let (entry, _) = view.entry_of(601, &queued_key).expect("the queued merge entered the queue").clone();
+  let (entry, _) =
+    view.entry_of(601, &queued_key).expect("the queued merge entered the queue").clone();
   let mut runner = Box::pin(land_queue::merge::run_pr_merge_queued(
     &site,
     &queued_owner,
@@ -4580,7 +5482,10 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   assert_eq!(runner.await.expect("the queued merge ends"), 0);
   assert_eq!(fs::read_to_string(&queued_marker).expect("the marker reads"), entry.refname());
   let view = site.read().await.expect("the queue reads");
-  assert!(view.turn.is_none() && view.entries.is_empty(), "the queued merge released the turn and its entry");
+  assert!(
+    view.turn.is_none() && view.entries.is_empty(),
+    "the queued merge released the turn and its entry"
+  );
 }
 
 // The merge-side exits that end in an error release their own refs. A merge command with a NUL byte cannot start: the
@@ -4611,7 +5516,10 @@ async fn a_direct_merge_whose_command_cannot_start_releases_the_turn_it_took() {
   .expect_err("a merge command that cannot start ends the gate in an error");
   assert!(format!("{error:#}").contains("could not start the merge command"), "{error:#}");
   let view = site.read().await.expect("the queue reads");
-  assert!(view.turn.is_none() && view.entries.is_empty(), "the failed merge released the turn it took");
+  assert!(
+    view.turn.is_none() && view.entries.is_empty(),
+    "the failed merge released the turn it took"
+  );
 }
 
 #[tokio::test]
@@ -4696,7 +5604,10 @@ async fn a_queued_merge_whose_wake_cannot_register_removes_its_entry_and_keeps_t
   assert!(format!("{error:#}").contains("failed to start"), "{error:#}");
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(613, &key).is_none(), "the gate removed the entry it queued");
-  assert!(view.turn.as_ref().is_some_and(|turn| turn.holder == holder.holder), "the holder keeps its turn");
+  assert!(
+    view.turn.as_ref().is_some_and(|turn| turn.holder == holder.holder),
+    "the holder keeps its turn"
+  );
   holder.release().await.expect("the holder releases the turn");
 }
 
@@ -4705,14 +5616,19 @@ async fn a_queued_merge_whose_wake_cannot_register_removes_its_entry_and_keeps_t
 fn reads_through_stub(root: &Path, work: &Path, body: &str) {
   let script = root.join("upload-pack-stub.sh");
   write_executable(&script, format!("#!/bin/sh\n{body}\n"));
-  git_ok(work, &["config", "remote.origin.uploadpack", script.to_str().expect("the script path is UTF-8")]);
+  git_ok(
+    work,
+    &["config", "remote.origin.uploadpack", script.to_str().expect("the script path is UTF-8")],
+  );
 }
 
 /// `reads_through_stub` for a clone whose first read runs `first`, and whose later reads run the real upload-pack.
 fn first_read_through_stub(root: &Path, work: &Path, first: &str) {
   let mark = root.join("upload-pack-stub.marked");
-  let body =
-    format!("if [ ! -e '{mark}' ]; then : > '{mark}'; {first}; fi\nexec git upload-pack \"$@\"", mark = mark.display());
+  let body = format!(
+    "if [ ! -e '{mark}' ]; then : > '{mark}'; {first}; fi\nexec git upload-pack \"$@\"",
+    mark = mark.display()
+  );
   reads_through_stub(root, work, &body);
 }
 
@@ -4727,8 +5643,10 @@ async fn a_foreground_wait_keeps_its_entry_through_one_failed_queue_read() {
   let holder_work = task_clone(root.path(), "holder");
   let site = land_queue::Site::new(round_work.clone());
   let round_head = head(&round_work);
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   first_read_through_stub(
     root.path(),
@@ -4753,7 +5671,10 @@ async fn a_foreground_wait_keeps_its_entry_through_one_failed_queue_read() {
   assert_eq!(acquired, land_queue::merge::Acquired::Held);
   let view = site.read().await.expect("the queue reads");
   let (name, _) = view.entry_of(721, launch).expect("the wait keeps its entry");
-  assert!(view.turn.as_ref().is_some_and(|turn| turn.holder == name.refname()), "the wait holds the turn");
+  assert!(
+    view.turn.as_ref().is_some_and(|turn| turn.holder == name.refname()),
+    "the wait holds the turn"
+  );
 }
 
 /// Reads that keep failing end the wait at its bound, with the last read error and no turn. The entry is never queued
@@ -4767,10 +5688,16 @@ async fn a_foreground_wait_whose_queue_reads_keep_failing_ends_at_its_bound_with
   let holder_work = task_clone(root.path(), "holder");
   let site = land_queue::Site::new(round_work.clone());
   let round_head = head(&round_work);
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
-  reads_through_stub(root.path(), &round_work, "echo 'fatal: Could not read from remote repository.' >&2; exit 128");
+  reads_through_stub(
+    root.path(),
+    &round_work,
+    "echo 'fatal: Could not read from remote repository.' >&2; exit 128",
+  );
 
   let launch = "20261210T120000-4343-aa11bb";
   let started = Instant::now();
@@ -4787,14 +5714,19 @@ async fn a_foreground_wait_whose_queue_reads_keep_failing_ends_at_its_bound_with
   .expect("the wait ends at its bound, not with the read error");
 
   assert!(started.elapsed() >= Duration::from_secs(1), "the wait ended before its bound");
-  let land_queue::merge::Acquired::BoundUnread { last_read_error: Some(last_read_error) } = acquired else {
+  let land_queue::merge::Acquired::BoundUnread { last_read_error: Some(last_read_error) } =
+    acquired
+  else {
     panic!("the wait ends unread at its bound with its last read error, got {acquired:?}");
   };
   assert!(last_read_error.contains("Could not read from remote repository"), "{last_read_error}");
   git_ok(&round_work, &["config", "--unset", "remote.origin.uploadpack"]);
   let view = site.read().await.expect("the queue reads once the stub is gone");
   assert!(view.entry_of(722, launch).is_none(), "the wait never queued an entry");
-  assert!(view.turn.as_ref().is_some_and(|turn| turn.holder == holder.holder), "the holder keeps its turn");
+  assert!(
+    view.turn.as_ref().is_some_and(|turn| turn.holder == holder.holder),
+    "the holder keeps its turn"
+  );
   holder.release().await.expect("the holder releases the turn");
 }
 
@@ -4808,8 +5740,10 @@ async fn a_foreground_wait_keeps_its_entry_through_one_timed_out_queue_read() {
   let holder_work = task_clone(root.path(), "holder");
   let site = land_queue::Site::with_read_limit(round_work.clone(), Duration::from_millis(300));
   let round_head = head(&round_work);
-  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   first_read_through_stub(root.path(), &round_work, HANG);
 
@@ -4839,7 +5773,11 @@ async fn a_foreground_wait_refused_by_the_queue_remote_ends_at_once() {
   let round_work = task_clone(root.path(), "round");
   let site = land_queue::Site::new(round_work.clone());
   let round_head = head(&round_work);
-  reads_through_stub(root.path(), &round_work, "echo 'Permission denied (publickey).' >&2; exit 255");
+  reads_through_stub(
+    root.path(),
+    &round_work,
+    "echo 'Permission denied (publickey).' >&2; exit 255",
+  );
 
   let started = Instant::now();
   let error = land_queue::merge::acquire(
@@ -4887,7 +5825,14 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
     .expect("the merge queues"),
     land_queue::merge::MergeGate::Queued
   );
-  let gated = site.read().await.expect("the queue reads").entry_of(613, &key).expect("the entry is queued").1.clone();
+  let gated = site
+    .read()
+    .await
+    .expect("the queue reads")
+    .entry_of(613, &key)
+    .expect("the entry is queued")
+    .1
+    .clone();
   let mut run = Box::pin(land_queue::merge::run_pr_merge_queued(
     &site,
     &owner,
@@ -4902,8 +5847,12 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
   // wrote. The reads fail from then on.
   tokio::time::timeout(Duration::from_secs(30), async {
     loop {
-      let moved =
-        site.read().await.expect("the queue reads").entry_of(613, &key).is_some_and(|(_, beat)| beat.sha != gated.sha);
+      let moved = site
+        .read()
+        .await
+        .expect("the queue reads")
+        .entry_of(613, &key)
+        .is_some_and(|(_, beat)| beat.sha != gated.sha);
       if moved {
         return;
       }
@@ -4957,7 +5906,11 @@ async fn a_queued_merge_keeps_its_entry_through_one_failed_queue_read() {
     land_queue::merge::MergeGate::Queued
   );
   holder.release().await.expect("the holder releases the turn");
-  first_read_through_stub(root.path(), &work, "echo 'fatal: Could not read from remote repository.' >&2; exit 128");
+  first_read_through_stub(
+    root.path(),
+    &work,
+    "echo 'fatal: Could not read from remote repository.' >&2; exit 128",
+  );
 
   let marker = root.path().join("merged.marker");
   let merge_cmd = format!("touch '{}'", marker.display());
@@ -5006,7 +5959,10 @@ async fn a_pr_merge_replaces_its_entry_when_the_head_changes() {
   let (owner, log) = stub_owner(root.path(), &work, SESSION_REPLACEMENT);
   let key = owner.token().expect("the session id names a token");
   let mut blocker = land_queue::Claim::direct(&site, 602, &old_head);
-  assert_eq!(blocker.take_turn().await.expect("the blocker takes the turn"), land_queue::Take::Taken);
+  assert_eq!(
+    blocker.take_turn().await.expect("the blocker takes the turn"),
+    land_queue::Take::Taken
+  );
 
   let first_ms = 1_795_000_000_000;
   assert_eq!(
@@ -5027,7 +5983,8 @@ async fn a_pr_merge_replaces_its_entry_when_the_head_changes() {
     land_queue::merge::MergeGate::Queued
   );
   let first_view = site.read().await.expect("the first entry reads");
-  let (first_name, _) = first_view.entry_of(601, &key).expect("the first entry belongs to its owner").clone();
+  let (first_name, _) =
+    first_view.entry_of(601, &key).expect("the first entry belongs to its owner").clone();
 
   commit(&work, "second.txt", "second\n");
   let new_head = head(&work);
@@ -5085,7 +6042,10 @@ async fn a_refused_release_keeps_its_refs_and_reports_the_failure() {
   assert!(message.contains("could not release the landing queue refs"), "{message}");
   assert!(message.contains("pre-receive hook declined"), "{message}");
   let view = site.read().await.expect("the queue reads after the refused release");
-  assert!(view.turn.is_some() && view.entry_of(701, &key).is_some(), "the refused push leaves both refs in place");
+  assert!(
+    view.turn.is_some() && view.entry_of(701, &key).is_some(),
+    "the refused push leaves both refs in place"
+  );
 }
 
 /// The queue fixture scans every received ref name and newly received commit message. This full cycle covers the
@@ -5107,9 +6067,11 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
   let ms = 1_795_000_000_000;
 
   // The land path: the entry joins the queue under the session's token, which takes the turn.
-  let land_name = land_queue::EntryName::new(ms, 101, &owner_land.token().expect("the session names a token"));
-  let mut land_claim =
-    land_queue::Claim::enter_or_resume(&site_land, &land_name, &sha_land).await.expect("the land path enqueues");
+  let land_name =
+    land_queue::EntryName::new(ms, 101, &owner_land.token().expect("the session names a token"));
+  let mut land_claim = land_queue::Claim::enter_or_resume(&site_land, &land_name, &sha_land)
+    .await
+    .expect("the land path enqueues");
   assert_eq!(land_claim.take_turn().await.expect("the turn is taken"), land_queue::Take::Taken);
 
   // The pr-merge path queues behind the held turn, and its wake carries no session id.
@@ -5130,9 +6092,15 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
   assert_eq!(gate, land_queue::merge::MergeGate::Queued, "the held turn queues the merge");
 
   // The landing beats, publishes main with its turn and entry removed, and the queued merge runs from the turn.
-  assert_eq!(land_claim.beat(&sha_land).await.expect("the heartbeat pushes"), land_queue::Pushed::Done);
+  assert_eq!(
+    land_claim.beat(&sha_land).await.expect("the heartbeat pushes"),
+    land_queue::Pushed::Done
+  );
   let publish = land_claim.publish_changes("refs/heads/main", &base, &sha_land);
-  assert_eq!(site_land.push(&publish, &[]).await.expect("the publish pushes"), land_queue::Pushed::Done);
+  assert_eq!(
+    site_land.push(&publish, &[]).await.expect("the publish pushes"),
+    land_queue::Pushed::Done
+  );
   land_claim.landed();
   let merged = land_queue::merge::run_pr_merge_queued(
     &site_merge,
@@ -5176,10 +6144,16 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
   .await
   .expect("the round acquires the turn");
   assert_eq!(round, land_queue::merge::Acquired::Held);
-  land_queue::merge::release(&site_merge, "20261127T083000Z-12345-23456", 106).await.expect("the round releases");
+  land_queue::merge::release(&site_merge, "20261127T083000Z-12345-23456", 106)
+    .await
+    .expect("the round releases");
 
-  assert!(site_land.read().await.expect("the queue reads").turn.is_none(), "the cycle released the turn");
-  let main = git_async(&land, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert!(
+    site_land.read().await.expect("the queue reads").turn.is_none(),
+    "the cycle released the turn"
+  );
+  let main =
+    git_async(&land, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert!(main.starts_with(&sha_land), "the landing published main: {main}");
 }
 
@@ -5194,17 +6168,22 @@ async fn main_that_keeps_moving_past_five_rounds_releases_the_turn() {
   fs::create_dir_all(&home).expect("the home is created");
   let ctx = venue(&work, "task", SESSION_H);
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(701, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(701, &sha))
+    .expect("the landing record is written");
   let remote = QueueRemote::new(&remote_work);
   // Main moves before every write of main, so every round's leased main push is refused.
   install_main_mover(&work, &remote_work, &root.path().join("moved.log"), None);
-  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
+  let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await
+  {
     Ok(_) => panic!("the landing gives up after five rounds"),
     Err(error) => error,
   };
   assert!(format!("{error:#}").contains("kept moving past 5"), "{error:#}");
   let view = land_queue::Site::new(work.clone()).read().await.expect("the queue reads");
-  assert!(view.turn.is_none() && view.entries.is_empty(), "the give-up released the turn and the entry");
+  assert!(
+    view.turn.is_none() && view.entries.is_empty(),
+    "the give-up released the turn and the entry"
+  );
 }
 
 /// The session of the verdict tests, whose one head `queued_task` makes.
@@ -5212,7 +6191,11 @@ const SESSION_VERDICT: &str = "00000000-0000-4000-8000-000000000019";
 
 /// The tip of origin's main, read after a fetch.
 async fn main_tip(repo: &Path) -> String {
-  assert!(git::git_stdout(repo, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0);
+  assert!(
+    git::git_stdout(repo, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch")
+      .await
+      .0
+  );
   git_async(repo, &["rev-parse", "origin/main"]).await.expect("the main tip reads")
 }
 
@@ -5222,8 +6205,16 @@ fn red(name: &str, event: &str) -> ObservedRun {
 }
 
 /// The landing of the head that `queued_task` made, against a scripted `remote`.
-async fn land_scripted(home: &Path, ctx: &TaskLanding, sha: &str, remote: &QueueRemote) -> LandingRecord {
-  landed_record(queued_landing(ctx, &RuntimeHooks::new(), home, sha, remote, CADENCE).await, "the head")
+async fn land_scripted(
+  home: &Path,
+  ctx: &TaskLanding,
+  sha: &str,
+  remote: &QueueRemote,
+) -> LandingRecord {
+  landed_record(
+    queued_landing(ctx, &RuntimeHooks::new(), home, sha, remote, CADENCE).await,
+    "the head",
+  )
 }
 
 fn named(check: &str, test: Option<&str>) -> (String, Option<String>) {
@@ -5241,10 +6232,13 @@ async fn a_green_head_passes_the_gate_while_its_parent_still_runs() {
   remote.script(&base, vec![synthetic_runs(&[synthetic_run("rust-test", "push", None)])]);
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
-  let gate = tokio::time::timeout(Duration::from_secs(60), head_gate::await_head(&remote, &ctx, &sha, watch))
-    .await
-    .expect("the gate does not wait for the parent's run")
-    .expect("the gate reads the head");
+  let gate = tokio::time::timeout(
+    Duration::from_secs(60),
+    head_gate::await_head(&remote, &ctx, &sha, watch),
+  )
+  .await
+  .expect("the gate does not wait for the parent's run")
+  .expect("the gate reads the head");
   assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "a green head passes the gate");
 }
 
@@ -5267,11 +6261,17 @@ async fn a_failure_of_the_newest_concluded_main_commit_passes_while_the_tip_runs
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
-  let gate = tokio::time::timeout(Duration::from_secs(60), head_gate::await_head(&remote, &ctx, &sha, watch))
-    .await
-    .expect("the gate does not wait for main's tip")
-    .expect("the gate reads the head");
-  assert!(matches!(gate, head_gate::HeadGate::Clear { repairs: false }), "the concluded commit has the failure");
+  let gate = tokio::time::timeout(
+    Duration::from_secs(60),
+    head_gate::await_head(&remote, &ctx, &sha, watch),
+  )
+  .await
+  .expect("the gate does not wait for main's tip")
+  .expect("the gate reads the head");
+  assert!(
+    matches!(gate, head_gate::HeadGate::Clear { repairs: false }),
+    "the concluded commit has the failure"
+  );
 }
 
 /// A head whose older run of a check was cancelled, and whose newer run passes, clears the gate: the cancelled run holds
@@ -5283,14 +6283,19 @@ async fn a_cancelled_older_run_of_a_check_does_not_hold_a_head_whose_newer_run_p
   let (_home, ctx, sha, _base, _) = head_task_verdict(root.path()).await;
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
-  let older = ObservedRun { id: 0, ..synthetic_run("rust-test", "pull_request", Some("cancelled")) };
+  let older =
+    ObservedRun { id: 0, ..synthetic_run("rust-test", "pull_request", Some("cancelled")) };
   let mut runs = synthetic_runs(&[]);
   runs.push(older);
   remote.script(&sha, vec![runs]);
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
-  assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "the newer run passes, so the head enters the queue");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  assert!(
+    matches!(gate, head_gate::HeadGate::Clear { .. }),
+    "the newer run passes, so the head enters the queue"
+  );
 }
 
 /// The newest pull request run is unsettled when its workflow ended skipped, even if an older run passed.
@@ -5314,10 +6319,16 @@ async fn a_newest_skipped_run_does_not_fall_back_to_an_older_pass() {
   let record = land_scripted(&home, &ctx, &sha, &remote).await;
   assert_eq!(record.state, STATE_CI_TIMEOUT, "the newest skipped check is unsettled");
   let error = record.error.as_deref().unwrap_or_default();
-  assert!(error.contains("rust-test (pull_request) skipped"), "the result names the check: {error}");
+  assert!(
+    error.contains("rust-test (pull_request) skipped"),
+    "the result names the check: {error}"
+  );
   assert_eq!(record.pushed_at, None, "nothing reached main");
   assert_eq!(main_tip(&outside).await, base, "main is unchanged");
-  assert!(ctx.queue_site().read().await.expect("the queue reads").entries.is_empty(), "no queue entry is made");
+  assert!(
+    ctx.queue_site().read().await.expect("the queue reads").entries.is_empty(),
+    "no queue entry is made"
+  );
 }
 
 /// The task's head rebased onto a main commit that moved after `head_task_verdict` made its base. Returns the context,
@@ -5348,11 +6359,17 @@ async fn a_failure_the_head_base_holds_is_inherited_once_the_base_runs_finish() 
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
-  let gate = tokio::time::timeout(Duration::from_secs(60), head_gate::await_head(&remote, &ctx, &sha, watch))
-    .await
-    .expect("the gate waits for the base's runs, which finish")
-    .expect("the gate reads the head");
-  assert!(matches!(gate, head_gate::HeadGate::Clear { repairs: false }), "the base holds the failure once it finishes");
+  let gate = tokio::time::timeout(
+    Duration::from_secs(60),
+    head_gate::await_head(&remote, &ctx, &sha, watch),
+  )
+  .await
+  .expect("the gate waits for the base's runs, which finish")
+  .expect("the gate reads the head");
+  assert!(
+    matches!(gate, head_gate::HeadGate::Clear { repairs: false }),
+    "the base holds the failure once it finishes"
+  );
   assert_eq!(remote.reads_of(&concluded), 1, "the concluded commit is read once");
 }
 
@@ -5370,7 +6387,8 @@ async fn a_head_base_still_pending_at_the_bound_leaves_its_failure_unjudged() {
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
   let since = "2000-01-01T00:00:00Z";
   let watch = main_verdict::Watch { since, cadence: CADENCE, limit_secs: 60 };
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
   let head_gate::HeadGate::Unsettled { not_started, named, .. } = gate else {
     panic!("a base still pending at the bound leaves the failure unjudged");
   };
@@ -5393,19 +6411,26 @@ fn replaced_push(name: &str) -> ObservedRun {
 /// concludes: a green run settles the base.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_base_whose_push_run_was_cancelled_before_it_started_takes_the_verdict_of_a_later_green_commit() {
+async fn a_base_whose_push_run_was_cancelled_before_it_started_takes_the_verdict_of_a_later_green_commit()
+ {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (_, ctx, _, base, _) = head_task_verdict(root.path()).await;
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   remote.script(&base, vec![synthetic_runs(&[replaced_push("rust-test")])]);
   let later = advance_main(&outside).await;
-  remote.script(&later, vec![synthetic_runs(&[synthetic_run("rust-test", "push", Some("success"))])]);
+  remote
+    .script(&later, vec![synthetic_runs(&[synthetic_run("rust-test", "push", Some("success"))])]);
   let pushed_at = now_rfc3339();
-  let mut clock = watch_clock::WatchClock::start(&pushed_at, CADENCE.poll, TIMEOUT_SECS).expect("the clock starts");
+  let mut clock = watch_clock::WatchClock::start(&pushed_at, CADENCE.poll, TIMEOUT_SECS)
+    .expect("the clock starts");
   let watch = main_verdict::Watch { since: &pushed_at, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
-  let read = head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
-  assert!(matches!(read, head_gate::BaseRead::Settled(_)), "the base takes the later green verdict");
+  let read =
+    head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
+  assert!(
+    matches!(read, head_gate::BaseRead::Settled(_)),
+    "the base takes the later green verdict"
+  );
 }
 
 /// A head's failure is left unjudged once the bound passes with no commit of main's walk concluded: the result names the
@@ -5423,7 +6448,8 @@ async fn a_failure_is_unsettled_once_the_bound_passes_with_no_walked_main_commit
   remote.fails(&sha, &failing_head, &["x"]);
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
   let watch = main_verdict::Watch { since: LONG_AGO, cadence: CADENCE, limit_secs: 600 };
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
   let head_gate::HeadGate::Unsettled { named, .. } = gate else {
     panic!("no concluded main commit leaves the failure unjudged");
   };
@@ -5445,16 +6471,21 @@ async fn a_pull_request_merge_refuses_a_new_failure_and_accepts_one_main_holds()
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
-  let refused = head_gate::judge_pr_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
-  let head_gate::PrHeadGate::Refused { new } = refused else { panic!("a failure main lacks refuses the merge") };
-  let names: Vec<(String, Option<String>)> = new.into_iter().map(|failure| (failure.check, failure.test)).collect();
+  let refused =
+    head_gate::judge_pr_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let head_gate::PrHeadGate::Refused { new } = refused else {
+    panic!("a failure main lacks refuses the merge")
+  };
+  let names: Vec<(String, Option<String>)> =
+    new.into_iter().map(|failure| (failure.check, failure.test)).collect();
   assert_eq!(names, [named("rust-test", Some("x"))]);
   let failing_main = red("rust-test", "push");
   remote.fails(&base, &failing_main, &["x"]);
   remote.script(&base, vec![synthetic_runs(std::slice::from_ref(&failing_main))]);
   let tip = advance_main(&outside).await;
   remote.script(&tip, vec![pending_runs()]);
-  let accepted = head_gate::judge_pr_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let accepted =
+    head_gate::judge_pr_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
   assert!(
     matches!(accepted, head_gate::PrHeadGate::Clear { repairs: false }),
     "main holds the failure while its tip runs"
@@ -5475,8 +6506,12 @@ async fn a_green_head_that_passes_a_check_main_fails_repairs_main() {
   remote.script(&base, vec![synthetic_runs(std::slice::from_ref(&failing_main))]);
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
-  assert!(matches!(gate, head_gate::HeadGate::Clear { repairs: true }), "the head repairs main's failure");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  assert!(
+    matches!(gate, head_gate::HeadGate::Clear { repairs: true }),
+    "the head repairs main's failure"
+  );
 }
 
 const SESSION_REPAIR: &str = "00000000-0000-4000-8000-000000000055";
@@ -5495,7 +6530,8 @@ async fn a_repairing_head_queues_behind_the_holder_and_ahead_of_two_waiting_entr
   fs::create_dir_all(&home).expect("the home is created");
   let ctx = venue(&work, "task", SESSION_REPAIR);
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(401, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(401, &sha))
+    .expect("the landing record is written");
   let base = main_tip(&work).await;
   // main's newest concluded commit fails a test that the head's own green checks pass: the head repairs main.
   let remote = QueueRemote::new(&remote_work);
@@ -5504,14 +6540,22 @@ async fn a_repairing_head_queues_behind_the_holder_and_ahead_of_two_waiting_entr
   remote.script(&base, vec![synthetic_runs(std::slice::from_ref(&failing_main))]);
   // A waiter has an older CI pass time than the holder, and the other is one millisecond later.
   let holder_site = land_queue::Site::new(holder_work.clone());
-  let mut holder = land_queue::Claim::enter(&holder_site, &land_queue::EntryName::new(1_000, 400, "holder"), &base)
-    .await
-    .expect("the holder enters the queue");
+  let mut holder = land_queue::Claim::enter(
+    &holder_site,
+    &land_queue::EntryName::new(1_000, 400, "holder"),
+    &base,
+  )
+  .await
+  .expect("the holder enters the queue");
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   for (order_ms, pr) in [(900, 402), (1_001, 403)] {
-    land_queue::Claim::enter(&holder_site, &land_queue::EntryName::new(order_ms, pr, "waiter"), &base)
-      .await
-      .expect("a waiting entry enters the queue");
+    land_queue::Claim::enter(
+      &holder_site,
+      &land_queue::EntryName::new(order_ms, pr, "waiter"),
+      &base,
+    )
+    .await
+    .expect("a waiting entry enters the queue");
   }
 
   let site = land_queue::Site::new(work.clone());
@@ -5523,7 +6567,11 @@ async fn a_repairing_head_queues_behind_the_holder_and_ahead_of_two_waiting_entr
   let (repairing, _) = view.entry_of(401, &owner_key).expect("the repairing head queues");
   assert!(repairing.is_front(), "the entry marks the repair's front priority");
   let order: Vec<u64> = view.entries.iter().map(|(name, _)| name.pr).collect();
-  assert_eq!(order, [400, 401, 402, 403], "the repair follows the holder and precedes every waiter");
+  assert_eq!(
+    order,
+    [400, 401, 402, 403],
+    "the repair follows the holder and precedes every waiter"
+  );
 
   let (released, end) = tokio::join!(holder.release(), run);
   released.expect("the holder releases the turn");
@@ -5543,22 +6591,32 @@ async fn a_red_head_main_lacks_is_refused_before_it_queues() {
   let failing_head = red("rust-test", "pull_request");
   remote.fails(&sha, &failing_head, &["x"]);
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_before =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   let record = land_scripted(&home, &ctx, &sha, &remote).await;
   assert_eq!(record.state, STATE_CI_FAILED);
   // The refusal stores its failures: main never held the head, so a read of main's tip would not name them.
-  let refused: Vec<(String, Option<String>)> =
-    record.new_failures.iter().flatten().map(|failure| (failure.check.clone(), failure.test.clone())).collect();
+  let refused: Vec<(String, Option<String>)> = record
+    .new_failures
+    .iter()
+    .flatten()
+    .map(|failure| (failure.check.clone(), failure.test.clone()))
+    .collect();
   assert_eq!(refused, [named("rust-test", Some("x"))], "the refusal names the failure: {record:?}");
   assert_eq!(record.queue_ref, None, "no entry is queued");
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main_after =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert_eq!(main_after, main_before, "main is untouched");
 }
 
 /// The record a crash between the write and the record of it leaves: `waiting` with `pushed_at` set, naming the
 /// commit the push wrote, with no queued command left to settle it. `base` is the main tip the write replaced.
 fn unobserved_write(sha: &str, base: &str) -> LandingRecord {
-  LandingRecord { base_before: Some(base.to_string()), pushed_at: Some(now_rfc3339()), ..queue_record(701, sha) }
+  LandingRecord {
+    base_before: Some(base.to_string()),
+    pushed_at: Some(now_rfc3339()),
+    ..queue_record(701, sha)
+  }
 }
 
 /// A write that main holds is settled when its record is read again: the record becomes `landed`, and the repeat
@@ -5573,13 +6631,17 @@ async fn a_repeat_call_judges_a_write_that_main_holds_and_no_command_observes() 
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_LANDED);
-  write_landing_record(&ctx.session_dir, &unobserved_write(&sha, &base)).expect("the record is written");
+  write_landing_record(&ctx.session_dir, &unobserved_write(&sha, &base))
+    .expect("the record is written");
   let tip = main_tip(&work).await;
 
-  let read =
-    land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default()).await.expect("the repeat call returns");
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
+    .await
+    .expect("the repeat call returns");
   assert_eq!(read.state, STATE_LANDED, "main holds the commit and its CI is green: {read:?}");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored.state, STATE_LANDED, "the stored record agrees with main");
   assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
 }
@@ -5594,12 +6656,15 @@ async fn a_landed_record_naming_a_commit_main_does_not_hold_is_settled_as_a_land
   let claimed = LandingRecord { state: STATE_LANDED.to_string(), ..unobserved_write(&sha, &base) };
   write_landing_record(&ctx.session_dir, &claimed).expect("the record is written");
 
-  let read =
-    land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default()).await.expect("the repeat call returns");
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
+    .await
+    .expect("the repeat call returns");
   assert_eq!(read.state, STATE_LANDING_ERROR, "the head is not on main: {read:?}");
   let cause = read.error.clone().unwrap_or_default();
   assert!(cause.contains("does not hold it"), "the record names the cause: {cause}");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record agrees with main");
 }
 
@@ -5616,8 +6681,9 @@ async fn a_repeat_call_settles_a_claimed_landing_that_main_does_not_hold_as_a_la
   ];
   for claimed in claims {
     write_landing_record(&ctx.session_dir, &claimed).expect("the record is written");
-    let read =
-      land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default()).await.expect("the repeat call returns");
+    let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
+      .await
+      .expect("the repeat call returns");
     assert_eq!(
       read.state, STATE_LANDING_ERROR,
       "the head is not on main, so {} is no landing: {read:?}",
@@ -5625,7 +6691,9 @@ async fn a_repeat_call_settles_a_claimed_landing_that_main_does_not_hold_as_a_la
     );
     let cause = read.error.clone().unwrap_or_default();
     assert!(cause.contains("does not hold it"), "the record names the cause: {cause}");
-    let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+    let stored = read_landing_record(&ctx.session_dir)
+      .expect("the record reads")
+      .expect("the record is written");
     assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record agrees with main");
   }
 }
@@ -5658,7 +6726,8 @@ async fn a_landing_past_the_last_fix_round_is_refused_before_it_pushes() {
 /// The waiting record that `land` writes for the fix round `sha` after `prev`: the round count and the chain's previous
 /// write come from `chain_after`, as `land_in` computes them.
 fn fix_round_record(prev: &LandingRecord, sha: &str) -> LandingRecord {
-  let (fix_rounds, prior_write) = chain_after(Some(prev)).expect("the chain takes another fix round");
+  let (fix_rounds, prior_write) =
+    chain_after(Some(prev)).expect("the chain takes another fix round");
   LandingRecord { sha: sha.to_string(), fix_rounds, prior_write, ..queue_record(701, sha) }
 }
 
@@ -5696,25 +6765,30 @@ fn resolve_conflict(work: &Path, file: &str, content: &str) -> String {
 async fn a_direct_rebase_conflict_names_its_file_and_the_fix_round_lands_once_resolved() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, _) = conflicting_task(root.path(), SESSION_CONFLICT_DIRECT).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_CONFLICT_DIRECT, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_DIRECT, &test_config(&home))
+    .await
+    .expect("the task session loads");
   move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
   let base = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
 
-  let conflict =
-    land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default()).await.expect("the conflict is recorded");
+  let conflict = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
+    .await
+    .expect("the conflict is recorded");
   assert_eq!(conflict.state, STATE_REBASE_CONFLICT, "{conflict:?}");
   let cause = conflict.error.clone().expect("the record names the conflict");
   assert!(cause.contains("tracked.txt") && cause.contains(&base), "{cause}");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  let stored = read_landing_record(&ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(stored, conflict, "landing.json holds the conflict");
   assert_eq!(main_tip(&work).await, base, "nothing is pushed");
 
   let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
   git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
-  write_landing_record(&ctx.session_dir, &fix_round_record(&conflict, &fix)).expect("the round's record is written");
+  write_landing_record(&ctx.session_dir, &fix_round_record(&conflict, &fix))
+    .expect("the round's record is written");
   remote.script(&fix, vec![synthetic_runs(&[])]);
   let landed = land_scripted(&home, &ctx, &fix, &remote).await;
   assert_eq!(landed.state, STATE_LANDED, "the resolved fix round lands: {landed:?}");
@@ -5729,8 +6803,9 @@ async fn a_direct_rebase_conflict_names_its_file_and_the_fix_round_lands_once_re
 async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lands_once_resolved() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_QUEUED).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_CONFLICT_QUEUED, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_QUEUED, &test_config(&home))
+    .await
+    .expect("the task session loads");
   move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
   let base = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");
@@ -5746,7 +6821,8 @@ async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lan
 
   let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
   git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
-  write_landing_record(&ctx.session_dir, &fix_round_record(&conflict, &fix)).expect("the round's record is written");
+  write_landing_record(&ctx.session_dir, &fix_round_record(&conflict, &fix))
+    .expect("the round's record is written");
   remote.script(&fix, vec![synthetic_runs(&[])]);
   let landed = land_scripted(&home, &ctx, &fix, &remote).await;
   assert_eq!(landed.state, STATE_LANDED, "the resolved fix round lands: {landed:?}");
@@ -5761,8 +6837,9 @@ async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lan
 async fn a_rebase_conflict_past_the_last_fix_round_ends_blocked_and_names_its_file() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_LIMIT).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_CONFLICT_LIMIT, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_LIMIT, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let spent = LandingRecord {
     state: STATE_REBASE_CONFLICT.to_string(),
     fix_rounds: MAX_FIX_ROUNDS - 1,
@@ -5772,8 +6849,9 @@ async fn a_rebase_conflict_past_the_last_fix_round_ends_blocked_and_names_its_fi
   move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
   let tip = main_tip(&work).await;
 
-  let blocked =
-    land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default()).await.expect("the blocked landing is recorded");
+  let blocked = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
+    .await
+    .expect("the blocked landing is recorded");
   assert_eq!(blocked.state, STATE_LANDING_ERROR, "{blocked:?}");
   assert_eq!(blocked.fix_rounds, MAX_FIX_ROUNDS, "{blocked:?}");
   let cause = blocked.error.clone().expect("the record names the cause");
@@ -5788,8 +6866,9 @@ async fn a_rebase_conflict_past_the_last_fix_round_ends_blocked_and_names_its_fi
 async fn a_rebase_conflict_after_a_retired_review_record_ends_blocked_and_pushes_nothing() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_RETIRED_REVIEW).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_RETIRED_REVIEW, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_RETIRED_REVIEW, &test_config(&home))
+    .await
+    .expect("the task session loads");
   // The state a release before this one wrote for the chain's third review round.
   let retired = LandingRecord {
     state: concat!("final-", "review", "-needed").to_string(),
@@ -5802,7 +6881,9 @@ async fn a_rebase_conflict_after_a_retired_review_record_ends_blocked_and_pushes
   let tip = main_tip(&work).await;
   let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
 
-  let blocked = land_in(&ctx, &RuntimeHooks::new(), &home, &options).await.expect("the blocked landing is recorded");
+  let blocked = land_in(&ctx, &RuntimeHooks::new(), &home, &options)
+    .await
+    .expect("the blocked landing is recorded");
   assert_eq!(blocked.state, STATE_LANDING_ERROR, "{blocked:?}");
   let cause = blocked.error.clone().expect("the record names the cause");
   assert!(cause.contains("tracked.txt") && cause.contains("used up"), "{cause}");
@@ -5848,8 +6929,9 @@ fn land_same_change_on_main(root: &Path, name: &str) {
 async fn a_change_already_on_the_base_lands_as_the_base_commit_that_holds_it() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, _) = queued_task(root.path(), SESSION_CONFLICT_BASE).await;
-  let mut ctx =
-    TaskLanding::load(&home, SESSION_CONFLICT_BASE, &test_config(&home)).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, SESSION_CONFLICT_BASE, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let (owner, _) = stub_owner(root.path(), &work, SESSION_CONFLICT_BASE);
   ctx.queue_program = owner.program.clone();
   land_same_change_on_main(root.path(), "mover");
@@ -5865,7 +6947,10 @@ async fn a_change_already_on_the_base_lands_as_the_base_commit_that_holds_it() {
   assert_eq!(waiting.sha, base, "the rebase left the head at the base commit");
   remote.script(&base, vec![synthetic_runs(&[])]);
   let landed = land_scripted(&home, &ctx, &base, &remote).await;
-  assert_eq!(landed.state, STATE_LANDED, "the base holds the change, and its checks are green: {landed:?}");
+  assert_eq!(
+    landed.state, STATE_LANDED,
+    "the base holds the change, and its checks are green: {landed:?}"
+  );
   assert_eq!(landed.sha, base, "the record names the base commit that holds the change");
   assert_eq!(main_tip(&work).await, base, "nothing new is pushed");
 }
@@ -5875,14 +6960,21 @@ async fn a_change_already_on_the_base_lands_as_the_base_commit_that_holds_it() {
 async fn head_task_verdict(root: &Path) -> (PathBuf, TaskLanding, String, String, PathBuf) {
   let (home, work, sha) = queued_task(root, SESSION_VERDICT).await;
   let base = main_tip(&work).await;
-  let ctx = TaskLanding::load(&home, SESSION_VERDICT, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_VERDICT, &test_config(&home))
+    .await
+    .expect("the task session loads");
   (home, ctx, sha, base, work)
 }
 
 /// Pushes one commit that a later landing would write to origin's main, from `outside`, and returns its sha.
 async fn advance_main(outside: &Path) -> String {
-  assert!(git::git_stdout(outside, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0);
-  let tree = git_async(outside, &["rev-parse", "origin/main^{tree}"]).await.expect("the main tree reads");
+  assert!(
+    git::git_stdout(outside, &["fetch", "-q", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch")
+      .await
+      .0
+  );
+  let tree =
+    git_async(outside, &["rev-parse", "origin/main^{tree}"]).await.expect("the main tree reads");
   let commit = git_async(
     outside,
     &[
@@ -5901,7 +6993,11 @@ async fn advance_main(outside: &Path) -> String {
   .await
   .expect("the later commit is made");
   let push = format!("{commit}:refs/heads/main");
-  assert!(git::git_stdout(outside, &["push", "-q", "origin", &push], GIT_WRITE_TIMEOUT, "git push").await.0);
+  assert!(
+    git::git_stdout(outside, &["push", "-q", "origin", &push], GIT_WRITE_TIMEOUT, "git push")
+      .await
+      .0
+  );
   commit
 }
 
@@ -5933,9 +7029,11 @@ async fn waiting_task(root: &Path, session_id: &str, pr: u64) -> Waiting {
   let holder_work = task_clone(root, "holder");
   let outside = task_clone(root, "outside");
   write_task_session(root, session_id, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(root, session_id, &test_config(root)).await.expect("the task session loads");
+  let mut ctx =
+    TaskLanding::load(root, session_id, &test_config(root)).await.expect("the task session loads");
   let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(pr, &sha)).expect("the landing record is written");
+  write_landing_record(&ctx.session_dir, &queue_record(pr, &sha))
+    .expect("the landing record is written");
   let (owner, _program_log) = stub_owner(root, &work, session_id);
   ctx.queue_program = owner.program.clone();
   Waiting { repo, holder_work, outside, ctx, sha }
@@ -5944,7 +7042,8 @@ async fn waiting_task(root: &Path, session_id: &str, pr: u64) -> Waiting {
 /// Takes the turn in `holder_work`, so a queued landing waits behind it until the returned claim releases it.
 async fn hold_turn(holder_work: &Path) -> land_queue::Claim {
   let holder_site = land_queue::Site::new(holder_work.to_path_buf());
-  let main_tip = git_async(holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let main_tip =
+    git_async(holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   holder
@@ -5957,14 +7056,18 @@ async fn hold_turn(holder_work: &Path) -> land_queue::Claim {
 async fn a_queued_wait_keeps_its_entry_through_one_timed_out_queue_read_and_lands() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let mut task = waiting_task(root.path(), SESSION_WAIT_TIMEOUT, 901).await;
-  task.ctx.queue_wait =
-    land_queue::merge::QueueWait { bound: Duration::from_secs(30), read_limit: Duration::from_millis(300) };
-  let owner_key = land_queue::owner_token(SESSION_WAIT_TIMEOUT).expect("the session id names a token");
+  task.ctx.queue_wait = land_queue::merge::QueueWait {
+    bound: Duration::from_secs(30),
+    read_limit: Duration::from_millis(300),
+  };
+  let owner_key =
+    land_queue::owner_token(SESSION_WAIT_TIMEOUT).expect("the session id names a token");
   let observer = land_queue::Site::new(task.holder_work.clone());
   let mut holder = hold_turn(&task.holder_work).await;
   let remote = QueueRemote::new(&task.outside);
   let registry = RuntimeHooks::new();
-  let mut run = Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
+  let mut run =
+    Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
   let entry = wait_for_entry(&observer, &owner_key, 901, &mut run).await;
   // The landing's next queue read hangs past its limit once; the reads after it run the real upload-pack.
   first_read_through_stub(root.path(), &task.repo, HANG);
@@ -6017,8 +7120,10 @@ fn hang_read_on_call(root: &Path, work: &Path, call: usize) {
 async fn a_queued_landing_whose_enter_read_times_out_once_lands() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let mut task = waiting_task(root.path(), SESSION_WAIT_ENTER, 902).await;
-  task.ctx.queue_wait =
-    land_queue::merge::QueueWait { bound: Duration::from_secs(30), read_limit: Duration::from_millis(300) };
+  task.ctx.queue_wait = land_queue::merge::QueueWait {
+    bound: Duration::from_secs(30),
+    read_limit: Duration::from_millis(300),
+  };
   hang_read_on_call(root.path(), &task.repo, 2);
   let remote = QueueRemote::new(&task.outside);
   let registry = RuntimeHooks::new();
@@ -6033,18 +7138,25 @@ async fn a_queued_wait_whose_queue_reads_keep_failing_ends_at_its_bound_and_name
   let root = tempfile::tempdir().expect("temporary directory is available");
   let mut task = waiting_task(root.path(), SESSION_WAIT_FAILS, 903).await;
   let bound = Duration::from_secs(3);
-  task.ctx.queue_wait = land_queue::merge::QueueWait { bound, read_limit: Duration::from_millis(300) };
-  let owner_key = land_queue::owner_token(SESSION_WAIT_FAILS).expect("the session id names a token");
+  task.ctx.queue_wait =
+    land_queue::merge::QueueWait { bound, read_limit: Duration::from_millis(300) };
+  let owner_key =
+    land_queue::owner_token(SESSION_WAIT_FAILS).expect("the session id names a token");
   let observer = land_queue::Site::new(task.holder_work.clone());
   let mut holder = hold_turn(&task.holder_work).await;
   let remote = QueueRemote::new(&task.outside);
   let registry = RuntimeHooks::new();
   // The bound counts from the start of the queued landing, so the clock starts before the landing does.
   let queued_at = Instant::now();
-  let mut run = Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
+  let mut run =
+    Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
   wait_for_entry(&observer, &owner_key, 903, &mut run).await;
   // Every queue read fails from now on. Pushes do not run upload-pack, so the landing's refs can still be removed.
-  reads_through_stub(root.path(), &task.repo, "echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128");
+  reads_through_stub(
+    root.path(),
+    &task.repo,
+    "echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128",
+  );
   let error = match run.await {
     Err(error) => error,
     Ok(_) => panic!("the wait ends in an error at its bound"),
@@ -6055,9 +7167,14 @@ async fn a_queued_wait_whose_queue_reads_keep_failing_ends_at_its_bound_and_name
   assert!(waited >= bound, "the wait polled until its bound: {waited:?}; {text}");
   assert!(text.contains("git ls-remote failed"), "the error names the failed read: {text}");
   assert!(text.contains("hung up unexpectedly"), "the error carries the remote's text: {text}");
-  let recorded = read_landing_record(&task.ctx.session_dir).expect("the record reads").expect("the record is written");
+  let recorded = read_landing_record(&task.ctx.session_dir)
+    .expect("the record reads")
+    .expect("the record is written");
   assert_eq!(recorded.state, STATE_LANDING_ERROR);
-  assert!(recorded.error.unwrap_or_default().contains("git ls-remote failed"), "the record names the failed read");
+  assert!(
+    recorded.error.unwrap_or_default().contains("git ls-remote failed"),
+    "the record names the failed read"
+  );
   let view = observer.read().await.expect("the queue reads");
   assert!(view.entry_of(903, &owner_key).is_none(), "the ended landing removed its entry");
   holder.release().await.expect("the holder releases the turn");
@@ -6069,21 +7186,28 @@ async fn a_queued_wait_whose_queue_reads_keep_failing_ends_at_its_bound_and_name
 async fn a_queued_wait_refused_by_the_queue_remote_ends_at_the_refused_read() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let mut task = waiting_task(root.path(), SESSION_WAIT_REFUSED, 904).await;
-  task.ctx.queue_wait =
-    land_queue::merge::QueueWait { bound: Duration::from_secs(30), read_limit: Duration::from_millis(300) };
-  let owner_key = land_queue::owner_token(SESSION_WAIT_REFUSED).expect("the session id names a token");
+  task.ctx.queue_wait = land_queue::merge::QueueWait {
+    bound: Duration::from_secs(30),
+    read_limit: Duration::from_millis(300),
+  };
+  let owner_key =
+    land_queue::owner_token(SESSION_WAIT_REFUSED).expect("the session id names a token");
   let observer = land_queue::Site::new(task.holder_work.clone());
   let mut holder = hold_turn(&task.holder_work).await;
   let remote = QueueRemote::new(&task.outside);
   let registry = RuntimeHooks::new();
-  let mut run = Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
+  let mut run =
+    Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
   wait_for_entry(&observer, &owner_key, 904, &mut run).await;
   // Every queue read is refused from now on. Each read is logged, so the log counts the reads the wait made.
   let reads_log = root.path().join("upload-pack-reads.log");
   reads_through_stub(
     root.path(),
     &task.repo,
-    &format!("echo read >> '{}'; echo 'Permission denied (publickey).' >&2; exit 255", reads_log.display()),
+    &format!(
+      "echo read >> '{}'; echo 'Permission denied (publickey).' >&2; exit 255",
+      reads_log.display()
+    ),
   );
   let started = Instant::now();
   let error = match run.await {
@@ -6091,17 +7215,24 @@ async fn a_queued_wait_refused_by_the_queue_remote_ends_at_the_refused_read() {
     Ok(_) => panic!("the queue remote refuses the waiting landing"),
   };
   assert!(started.elapsed() < Duration::from_secs(10), "the refusal ended the landing at once");
-  assert!(format!("{error:#}").contains("Permission denied"), "the error carries the refusal: {error:#}");
+  assert!(
+    format!("{error:#}").contains("Permission denied"),
+    "the error carries the refusal: {error:#}"
+  );
   let reads = fs::read_to_string(&reads_log).expect("the stub logged its reads");
   assert_eq!(reads.lines().count(), 1, "the landing ended on the first refused read: {reads}");
-  assert!(observer.read().await.expect("the queue reads").entry_of(904, &owner_key).is_none(), "the entry is removed");
+  assert!(
+    observer.read().await.expect("the queue reads").entry_of(904, &owner_key).is_none(),
+    "the entry is removed"
+  );
   holder.release().await.expect("the holder releases the turn");
 }
 
 /// Enters `count` entries of other pull requests from the outside clone, behind the waiting landing. Returns their refs.
 async fn enter_decoys(task: &Waiting, count: u64) -> Vec<String> {
   let site = land_queue::Site::new(task.outside.clone());
-  let main_tip = git_async(&task.outside, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let main_tip =
+    git_async(&task.outside, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut refnames = Vec::new();
   for k in 0..count {
     let name = land_queue::EntryName::new(1_797_000_000_000 + k, 9100 + k, "0123456789abcdef");
@@ -6144,14 +7275,18 @@ fn read_count(counter: &Path) -> usize {
 async fn a_queued_wait_whose_read_attempts_all_lose_a_listed_entry_keeps_its_entry_and_lands() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let mut task = waiting_task(root.path(), SESSION_WAIT_RACED, 904).await;
-  task.ctx.queue_wait =
-    land_queue::merge::QueueWait { bound: Duration::from_secs(30), read_limit: Duration::from_millis(300) };
-  let owner_key = land_queue::owner_token(SESSION_WAIT_RACED).expect("the session id names a token");
+  task.ctx.queue_wait = land_queue::merge::QueueWait {
+    bound: Duration::from_secs(30),
+    read_limit: Duration::from_millis(300),
+  };
+  let owner_key =
+    land_queue::owner_token(SESSION_WAIT_RACED).expect("the session id names a token");
   let observer = land_queue::Site::new(task.holder_work.clone());
   let mut holder = hold_turn(&task.holder_work).await;
   let remote = QueueRemote::new(&task.outside);
   let registry = RuntimeHooks::new();
-  let mut run = Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
+  let mut run =
+    Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
   wait_for_entry(&observer, &owner_key, 904, &mut run).await;
   // Three attempts of one read make six calls, and each attempt lists one entry that its fetch then finds removed.
   let removed = enter_decoys(&task, 6).await;

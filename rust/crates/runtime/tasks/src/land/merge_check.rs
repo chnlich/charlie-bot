@@ -28,7 +28,12 @@ pub(super) async fn reviewed_onto_head_base(
 }
 
 /// Merges `reviewed` over its own merge base with `base_ref`, onto the commit `onto`.
-async fn reviewed_onto(worktree: &Path, reviewed: &str, onto: &str, base_ref: &str) -> anyhow::Result<Merge> {
+async fn reviewed_onto(
+  worktree: &Path,
+  reviewed: &str,
+  onto: &str,
+  base_ref: &str,
+) -> anyhow::Result<Merge> {
   let reviewed_base = history::merge_base(worktree, reviewed, base_ref).await?;
   merge_commits(worktree, &reviewed_base, onto, reviewed).await
 }
@@ -44,7 +49,15 @@ pub(super) async fn merge_commits(
   let base_arg = format!("--merge-base={merge_base}");
   let (_, out, err) = git::git_stdout(
     worktree,
-    &["merge-tree", "--write-tree", "--name-only", "--no-messages", base_arg.as_str(), ours, theirs],
+    &[
+      "merge-tree",
+      "--write-tree",
+      "--name-only",
+      "--no-messages",
+      base_arg.as_str(),
+      ours,
+      theirs,
+    ],
     GIT_READ_TIMEOUT,
     "git merge-tree",
   )
@@ -53,7 +66,10 @@ pub(super) async fn merge_commits(
   let mut lines = out.lines();
   let tree = lines.next().unwrap_or_default().trim().to_string();
   if tree.len() != 40 || !tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-    anyhow::bail!("merging {theirs} onto {ours} over {merge_base} failed in {}: {err}", worktree.display());
+    anyhow::bail!(
+      "merging {theirs} onto {ours} over {merge_base} failed in {}: {err}",
+      worktree.display()
+    );
   }
   let conflicted = lines.filter(|line| !line.is_empty()).map(str::to_string).collect();
   Ok(Merge { tree, conflicted })

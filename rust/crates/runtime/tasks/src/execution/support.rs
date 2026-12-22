@@ -12,7 +12,9 @@ use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::metadata::{ColdReadSpec, SessionMetadata, TaskSpec, ThreadMetadata, ThreadStatus, UtcDateTime};
+use charliebot_store::metadata::{
+  ColdReadSpec, SessionMetadata, TaskSpec, ThreadMetadata, ThreadStatus, UtcDateTime,
+};
 use charliebot_store::run_event_scan::visit_events_from_end;
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{StoreError, StoreResult};
@@ -34,7 +36,11 @@ pub(super) fn launch_error_class(error: &anyhow::Error, call_site: &'static str)
 pub(super) fn is_worker_kind(kind: RunKind) -> bool {
   matches!(
     kind,
-    RunKind::Work | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep | RunKind::ConditionsCheck
+    RunKind::Work
+      | RunKind::Review
+      | RunKind::Iteration
+      | RunKind::ScheduledStep
+      | RunKind::ConditionsCheck
   )
 }
 
@@ -73,7 +79,9 @@ pub(super) fn worker_failover_source(
   option: &BackendOption,
 ) -> anyhow::Result<Option<(RunRecord, String)>> {
   let Some(previous_id) = run.retry_of_run_id.as_deref() else { return Ok(None) };
-  let Some(previous) = features.store.read_run_sync(&meta.id, previous_id)? else { return Ok(None) };
+  let Some(previous) = features.store.read_run_sync(&meta.id, previous_id)? else {
+    return Ok(None);
+  };
   let from = previous.backend.clone().unwrap_or_default();
   if from == option.id || from.is_empty() {
     return Ok(None);
@@ -95,19 +103,27 @@ pub(super) fn result_success(event: &Value) -> bool {
 }
 
 pub(super) fn events_log_result_success(path: &Path) -> anyhow::Result<bool> {
-  let (success, _) = visit_events_from_end(path, &[event_types::RESULT], |event| Some(result_success(&event)))?;
+  let (success, _) =
+    visit_events_from_end(path, &[event_types::RESULT], |event| Some(result_success(&event)))?;
   Ok(success.unwrap_or(false))
 }
 
-pub(super) fn worker_run_record(session_id: &str, run_id: &str, backend: &str, model: Option<&str>) -> RunRecord {
+pub(super) fn worker_run_record(
+  session_id: &str,
+  run_id: &str,
+  backend: &str,
+  model: Option<&str>,
+) -> RunRecord {
   RunRecord { kind: RunKind::Work, ..manager_run_record(session_id, run_id, backend, model) }
 }
 
 pub(super) async fn read_worker_summary_file(path: &Path) -> anyhow::Result<Option<String>> {
   let path = path.to_path_buf();
-  tokio::task::spawn_blocking(move || charliebot_store::run_conclusion::read_worker_summary_file(&path))
-    .await
-    .context("joining worker summary reader")?
+  tokio::task::spawn_blocking(move || {
+    charliebot_store::run_conclusion::read_worker_summary_file(&path)
+  })
+  .await
+  .context("joining worker summary reader")?
 }
 
 pub(super) async fn read_worker_error_file(path: &Path) -> anyhow::Result<Option<String>> {
@@ -118,12 +134,13 @@ pub(super) async fn read_worker_error_file(path: &Path) -> anyhow::Result<Option
 }
 
 /// The cold-read spec of a task. Only a cold-read node carries one, and its runs read the page it names.
-pub(super) fn cold_spec<'a>(meta: &'a SessionMetadata, run_id: &str) -> anyhow::Result<&'a ColdReadSpec> {
-  meta
-    .task
-    .as_ref()
-    .and_then(|task| task.cold_read.as_ref())
-    .with_context(|| format!("cold-read run {run_id} of task {} carries no cold_read spec", meta.id))
+pub(super) fn cold_spec<'a>(
+  meta: &'a SessionMetadata,
+  run_id: &str,
+) -> anyhow::Result<&'a ColdReadSpec> {
+  meta.task.as_ref().and_then(|task| task.cold_read.as_ref()).with_context(|| {
+    format!("cold-read run {run_id} of task {} carries no cold_read spec", meta.id)
+  })
 }
 
 pub(crate) fn canonical_task_spec_text(task: Option<&TaskSpec>) -> StoreResult<Option<String>> {
@@ -160,7 +177,12 @@ pub(super) fn native_anchor_matches(
   )
 }
 
-pub(super) fn manager_run_record(session_id: &str, run_id: &str, backend: &str, model: Option<&str>) -> RunRecord {
+pub(super) fn manager_run_record(
+  session_id: &str,
+  run_id: &str,
+  backend: &str,
+  model: Option<&str>,
+) -> RunRecord {
   RunRecord {
     charliebot_home: None,
     id: run_id.to_string(),

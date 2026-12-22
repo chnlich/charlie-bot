@@ -37,7 +37,8 @@ pub const BRANCH: &str = "branch";
 /// The command a `branch` delivery runs to publish the reviewed branch.
 const LAND_COMMAND: &str = "charliebot land";
 /// The words that forbid the action named in the sentence they open.
-const FORBIDDING_WORDS: [&str; 7] = ["do not", "does not", "don't", "doesn't", "never", "must not", "should not"];
+const FORBIDDING_WORDS: [&str; 7] =
+  ["do not", "does not", "don't", "doesn't", "never", "must not", "should not"];
 
 /// How an approved repo implement task is delivered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +64,11 @@ pub fn declared(spec: &str) -> Result<Option<Delivery>, String> {
   if !lines.any(|line| line.trim_end() == heading) {
     return Ok(None);
   }
-  let values: Vec<&str> =
-    lines.take_while(|line| !line.starts_with("## ")).map(str::trim).filter(|line| !line.is_empty()).collect();
+  let values: Vec<&str> = lines
+    .take_while(|line| !line.starts_with("## "))
+    .map(str::trim)
+    .filter(|line| !line.is_empty())
+    .collect();
   match values.as_slice() {
     [value] => match value.strip_prefix("- ").map(str::trim) {
       Some(LAND) => Ok(Some(Delivery::Land)),
@@ -80,7 +84,12 @@ pub fn declared(spec: &str) -> Result<Option<Delivery>, String> {
 /// `charliebot land` its review runs. Every other task type has no review run that lands, so `branch` there would
 /// promise a delivery that never runs. The review run diffs against and lands on `origin/<base>`, which a commit id
 /// never names: a task whose base is a commit id cannot land.
-pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>, base_branch: Option<&str>) -> Result<(), String> {
+pub fn validate(
+  spec: &str,
+  task_type: TaskType,
+  repo: Option<&str>,
+  base_branch: Option<&str>,
+) -> Result<(), String> {
   if task_type == TaskType::Implement
     && let Some(base) = base_branch
     && is_commit_id(strip_remote_ref(base).unwrap_or(base))
@@ -90,7 +99,9 @@ pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>, base_branch
        the branch that holds the commit"
     ));
   }
-  if declared(spec)? == Some(Delivery::Branch) && (task_type != TaskType::Implement || repo.is_none()) {
+  if declared(spec)? == Some(Delivery::Branch)
+    && (task_type != TaskType::Implement || repo.is_none())
+  {
     return Err(format!(
       "## {DELIVERY_HEADING} `- {BRANCH}` applies to an implement task with --repo: its review run publishes the task \
        branch; this {} task{} has no review run that delivers a branch",
@@ -150,7 +161,8 @@ fn forbidding_land_line(spec: &str) -> Option<&str> {
 fn names_land_command(text: &str) -> bool {
   text.match_indices(LAND_COMMAND).any(|(at, _)| {
     let rest = &text[at + LAND_COMMAND.len()..];
-    !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && !rest.starts_with(" --help")
+    !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+      && !rest.starts_with(" --help")
   })
 }
 
@@ -165,7 +177,11 @@ pub fn lands(task_type: Option<TaskType>) -> bool {
 /// The start check of a work run: a landing task's landing base must be a branch that origin holds. Its review run's
 /// `charliebot land` fetches `origin/<base>` before it publishes or lands anything, so a base that only the local
 /// repository holds cannot be delivered, whatever the work does. A task that never lands has no fetch to fail.
-pub fn require_published_base(task_type: Option<TaskType>, base: &str, published: bool) -> Result<(), String> {
+pub fn require_published_base(
+  task_type: Option<TaskType>,
+  base: &str,
+  published: bool,
+) -> Result<(), String> {
   if lands(task_type) && !published {
     return Err(format!(
       "base branch {base} is not a branch of origin: an implement task's review run lands on origin/{base}, and origin \
@@ -186,8 +202,8 @@ pub fn of_task(task: Option<&TaskSpec>) -> Delivery {
   let Some(task) = task else {
     return Delivery::Land;
   };
-  let repo_implement =
-    task.task_type == Some(TaskType::Implement) && task.repo_path.as_deref().is_some_and(|repo| !repo.is_empty());
+  let repo_implement = task.task_type == Some(TaskType::Implement)
+    && task.repo_path.as_deref().is_some_and(|repo| !repo.is_empty());
   match declared(&task.goal) {
     Ok(Some(Delivery::Branch)) if repo_implement => Delivery::Branch,
     _ => Delivery::Land,
@@ -235,7 +251,10 @@ mod tests {
       "## Delivery\n- branch\n\n## Delivery\n- branch\n",
     ] {
       let refusal = declared(&spec(section)).expect_err(section);
-      assert!(refusal.contains("`- land` or `- branch`"), "{section:?} names the accepted form: {refusal}");
+      assert!(
+        refusal.contains("`- land` or `- branch`"),
+        "{section:?} names the accepted form: {refusal}"
+      );
     }
   }
 
@@ -244,23 +263,39 @@ mod tests {
     let branch = spec("## Delivery\n- branch\n");
     assert_eq!(validate(&branch, TaskType::Implement, Some("/repo"), Some("improve/x")), Ok(()));
     assert_eq!(validate(&spec("## Delivery\n- land\n"), TaskType::QuickEdit, None, None), Ok(()));
-    let quick =
-      validate(&branch, TaskType::QuickEdit, Some("/repo"), Some("main")).expect_err("quick-edit has no review run");
+    let quick = validate(&branch, TaskType::QuickEdit, Some("/repo"), Some("main"))
+      .expect_err("quick-edit has no review run");
     assert!(quick.contains("this quick-edit task has no review run"), "{quick}");
-    let repo_less = validate(&branch, TaskType::Implement, None, None).expect_err("a repo-less task has no branch");
+    let repo_less = validate(&branch, TaskType::Implement, None, None)
+      .expect_err("a repo-less task has no branch");
     assert!(repo_less.contains("this implement task without --repo"), "{repo_less}");
-    assert!(validate(&spec("## Delivery\n- push\n"), TaskType::Implement, Some("/repo"), Some("main")).is_err());
+    assert!(
+      validate(&spec("## Delivery\n- push\n"), TaskType::Implement, Some("/repo"), Some("main"))
+        .is_err()
+    );
   }
 
   #[test]
   fn an_implement_base_that_is_a_commit_id_is_refused_at_dispatch() {
     let plain = spec("");
     for base in ["e9ea8e439cd0d504cc5326ed51e32da954965709", "origin/e9ea8e4", "ABCDEF0123"] {
-      let refusal = validate(&plain, TaskType::Implement, Some("/repo"), Some(base)).expect_err(base);
+      let refusal =
+        validate(&plain, TaskType::Implement, Some("/repo"), Some(base)).expect_err(base);
       assert!(refusal.contains("names a commit id") && refusal.contains(base), "{refusal}");
     }
-    for base in ["main", "origin/dev", "improve/CHN-860", "charliebot/task-1796349357-57b107d5", "cafe", "feed-12"] {
-      assert_eq!(validate(&plain, TaskType::Implement, Some("/repo"), Some(base)), Ok(()), "{base}");
+    for base in [
+      "main",
+      "origin/dev",
+      "improve/CHN-860",
+      "charliebot/task-1796349357-57b107d5",
+      "cafe",
+      "feed-12",
+    ] {
+      assert_eq!(
+        validate(&plain, TaskType::Implement, Some("/repo"), Some(base)),
+        Ok(()),
+        "{base}"
+      );
     }
     // A task that never lands keeps any base it can check out.
     assert_eq!(validate(&plain, TaskType::ScriptRun, Some("/repo"), Some("e9ea8e439cd0")), Ok(()));
@@ -283,7 +318,8 @@ mod tests {
     // INC-351, INC-464, INC-478: the base was a task branch that only the local repository held, so every review's
     // `charliebot land` failed on its first fetch of `origin/<base>`.
     let base = "charliebot/task-1796754400-b35386f7";
-    let refusal = require_published_base(Some(TaskType::Implement), base, false).expect_err("origin lacks the base");
+    let refusal = require_published_base(Some(TaskType::Implement), base, false)
+      .expect_err("origin lacks the base");
     assert!(refusal.contains(base) && refusal.contains("origin"), "{refusal}");
     assert_eq!(require_published_base(Some(TaskType::Implement), base, true), Ok(()));
     // A task that never lands starts on any base it can check out.
@@ -324,9 +360,13 @@ mod tests {
       (checklist, "- The review does not run `charliebot land`."),
     ];
     for (text, line) in named {
-      let refusal = validate(text, TaskType::Implement, Some("/repo"), Some("main")).expect_err(text);
+      let refusal =
+        validate(text, TaskType::Implement, Some("/repo"), Some("main")).expect_err(text);
       assert!(refusal.contains("## Delivery declares `- branch`"), "{refusal}");
-      assert!(refusal.contains(&format!("`{line}`")), "the refusal names the forbidding line: {refusal}");
+      assert!(
+        refusal.contains(&format!("`{line}`")),
+        "the refusal names the forbidding line: {refusal}"
+      );
       assert!(refusal.contains("Remove that line"), "{refusal}");
     }
   }
@@ -341,7 +381,11 @@ mod tests {
       "Do not change the output of `charliebot land --help`, and do not edit `charliebot landing_body.md`.",
     ] {
       let text = spec(&format!("## Delivery\n- branch\n\n## Required Behavior\n1. {line}\n"));
-      assert_eq!(validate(&text, TaskType::Implement, Some("/repo"), Some("main")), Ok(()), "{line}");
+      assert_eq!(
+        validate(&text, TaskType::Implement, Some("/repo"), Some("main")),
+        Ok(()),
+        "{line}"
+      );
     }
   }
 }

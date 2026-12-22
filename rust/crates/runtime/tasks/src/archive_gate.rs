@@ -54,14 +54,23 @@ pub async fn commit_gate(
   ttl_minutes: u64,
 ) -> StoreResult<()> {
   if mode_of(target)? != ArchiveMode::Ttl {
-    return Err(StoreError::conflict(vec![format!("task {} no longer archives by ttl", target.id)]));
+    return Err(StoreError::conflict(vec![format!(
+      "task {} no longer archives by ttl",
+      target.id
+    )]));
   }
   let Some(activity) = latest_activity(store, subtree).await? else {
-    return Err(StoreError::new(format!("ttl task {} has no run end or inbound activity", target.id)));
+    return Err(StoreError::new(format!(
+      "ttl task {} has no run end or inbound activity",
+      target.id
+    )));
   };
   let deadline = deadline_after(activity, ttl_minutes)?;
   if UtcDateTime::now() <= deadline {
-    return Err(StoreError::conflict(vec![format!("task {} has not reached its ttl archive deadline", target.id)]));
+    return Err(StoreError::conflict(vec![format!(
+      "task {} has not reached its ttl archive deadline",
+      target.id
+    )]));
   }
   let blockers = unfinished_work_blockers(store, dispatcher, subtree)?;
   if !blockers.is_empty() {

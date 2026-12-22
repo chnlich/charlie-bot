@@ -33,7 +33,11 @@ pub fn register(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
 pub struct MemoSizeTurn;
 
 impl TurnContribution for MemoSizeTurn {
-  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(meta.profile == TaskProfile::Manager)
   }
 
@@ -50,7 +54,9 @@ impl TurnContribution for MemoSizeTurn {
     Box::pin(async move {
       match name {
         TURN_END_CHECK => check_memo(features, input).await,
-        other => anyhow::bail!("the memo-size contribution answers no turn-end check named {other}"),
+        other => {
+          anyhow::bail!("the memo-size contribution answers no turn-end check named {other}")
+        }
       }
     })
   }
@@ -66,7 +72,9 @@ async fn check_memo(features: &FeatureContext, input: &TurnInput) -> anyhow::Res
   let bytes = match std::fs::metadata(&memo) {
     Ok(metadata) => metadata.len(),
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(CheckResult::Pass),
-    Err(error) => return Err(error).with_context(|| format!("read the size of {}", memo.display())),
+    Err(error) => {
+      return Err(error).with_context(|| format!("read the size of {}", memo.display()));
+    }
   };
   if !over_bound(bytes) {
     return Ok(CheckResult::Pass);
@@ -98,8 +106,11 @@ fn last_notice_time(events: &[SharedChatEvent]) -> anyhow::Result<Option<UtcDate
     }
     let record = event.to_value();
     if is_memo_block_record(&record) {
-      let stamp = record["timestamp"].as_str().context("a turn_hooks record carries its timestamp")?;
-      return Ok(Some(UtcDateTime::parse(stamp).with_context(|| format!("parse timestamp {stamp}"))?));
+      let stamp =
+        record["timestamp"].as_str().context("a turn_hooks record carries its timestamp")?;
+      return Ok(Some(
+        UtcDateTime::parse(stamp).with_context(|| format!("parse timestamp {stamp}"))?,
+      ));
     }
   }
   Ok(None)

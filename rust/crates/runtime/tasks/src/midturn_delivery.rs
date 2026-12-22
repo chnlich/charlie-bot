@@ -17,7 +17,9 @@ use charliebot_core::event_types;
 use charliebot_core::text_repr::field_text;
 use charliebot_services::backend::{AgentBackend, LaunchArgs};
 use charliebot_services::hooks::FeatureContext;
-use charliebot_services::midturn_delivery::{DeliveryState, bind_process, is_gated_run, offer as offer_write};
+use charliebot_services::midturn_delivery::{
+  DeliveryState, bind_process, is_gated_run, offer as offer_write,
+};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::SessionMetadata;
@@ -90,7 +92,9 @@ pub async fn reattach_resumed(
       tracing::debug!(target: "charliebot_tasks", ?midturn_run_id, error = %error, "resume_fifo_exited");
       Ok(())
     }
-    Err(error) => Err(error).with_context(|| format!("reopening mid-turn input pipe {}", fifo_path.display())),
+    Err(error) => {
+      Err(error).with_context(|| format!("reopening mid-turn input pipe {}", fifo_path.display()))
+    }
   }
 }
 
@@ -109,13 +113,16 @@ pub async fn offer(
     if !turn_merge::joins_running_turn(event) {
       continue;
     }
-    let (content, _uploads) = compose_input_prompt(features, meta, std::slice::from_ref(event), &Map::new())?;
-    let id = event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
+    let (content, _uploads) =
+      compose_input_prompt(features, meta, std::slice::from_ref(event), &Map::new())?;
+    let id =
+      event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
     inputs.push((id, content));
   }
   let mut on_demand_marker = None;
   if !inputs.is_empty() {
-    let turn_text = inputs.iter().map(|(_, content)| content.as_str()).collect::<Vec<_>>().join("\n");
+    let turn_text =
+      inputs.iter().map(|(_, content)| content.as_str()).collect::<Vec<_>>().join("\n");
     let block = crate::on_demand_context::select_for_turn(features, meta, &turn_text, false)?;
     if let Some(last) = inputs.last_mut().filter(|_| !block.text.is_empty()) {
       last.1.push_str("\n\n");
@@ -134,7 +141,11 @@ pub async fn offer(
 ///
 /// The item's batch becomes the turn's `master_done` input ids, while the run record holds the receipts that the
 /// web-reply readers consult.
-pub fn record_ack(user_event_ids: &mut Vec<String>, item_run_id: &str, event: &Value) -> anyhow::Result<()> {
+pub fn record_ack(
+  user_event_ids: &mut Vec<String>,
+  item_run_id: &str,
+  event: &Value,
+) -> anyhow::Result<()> {
   if event.get("type").and_then(Value::as_str) != Some(event_types::INPUT_DELIVERED) {
     return Ok(());
   }
@@ -166,9 +177,13 @@ pub trait ClaimEchoedInputs: Send + Sync {
 pub fn delivered_input_ids(facts: &[ChatEvent], run_id: &str) -> HashSet<String> {
   facts
     .iter()
-    .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::INPUT_DELIVERED))
+    .filter(|event| {
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::INPUT_DELIVERED)
+    })
     .filter(|event| event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id))
-    .filter_map(|event| event.get(event_types::INPUT_EVENT_ID).and_then(CompactValue::as_str).map(str::to_string))
+    .filter_map(|event| {
+      event.get(event_types::INPUT_EVENT_ID).and_then(CompactValue::as_str).map(str::to_string)
+    })
     .collect()
 }
 
@@ -189,7 +204,10 @@ pub async fn claim_finish_inputs(
 }
 
 /// Resumes `backend`'s live-input state from `log_dir` when present and returns its translator.
-pub fn translator_from_backend(backend: &dyn AgentBackend, log_dir: Option<&Path>) -> anyhow::Result<FreshTranslate> {
+pub fn translator_from_backend(
+  backend: &dyn AgentBackend,
+  log_dir: Option<&Path>,
+) -> anyhow::Result<FreshTranslate> {
   if let (Some(state), Some(dir)) = (backend.midturn_state(), log_dir) {
     state.set_run_dir(dir)?;
     state.resume(dir, 0)?;
@@ -209,7 +227,8 @@ pub fn build_resumed_backend(
   log_dir: &Path,
 ) -> anyhow::Result<Option<BuiltBackend>> {
   let backend_kwargs = live_input_kwargs(features, &option.backend_type, meta, run_kind, run_id)?;
-  let launch = LaunchArgs { backend_kwargs, log_dir: Some(log_dir.to_path_buf()), ..LaunchArgs::default() };
+  let launch =
+    LaunchArgs { backend_kwargs, log_dir: Some(log_dir.to_path_buf()), ..LaunchArgs::default() };
   match backend_types::build_backend(Arc::clone(&features.hooks), option, cfg, launch) {
     Ok(built) => {
       if let Some(state) = built.backend.midturn_state() {
@@ -243,7 +262,8 @@ pub fn fresh_translate(
     return Ok(Box::new(|event| Ok(vec![event])));
   };
   let backend_kwargs = live_input_kwargs(features, &option.backend_type, meta, run_kind, run_id)?;
-  let launch = LaunchArgs { backend_kwargs, log_dir: log_dir.map(Path::to_path_buf), ..LaunchArgs::default() };
+  let launch =
+    LaunchArgs { backend_kwargs, log_dir: log_dir.map(Path::to_path_buf), ..LaunchArgs::default() };
   match backend_types::build_backend(Arc::clone(&features.hooks), option, cfg, launch) {
     Ok(built) => translator_from_backend(built.backend.as_ref(), log_dir),
     Err(error) => {
@@ -298,13 +318,19 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn midturn_offer_appends_a_matched_skill_to_the_input_and_leaves_the_run_snapshot_unchanged() {
+  async fn midturn_offer_appends_a_matched_skill_to_the_input_and_leaves_the_run_snapshot_unchanged()
+   {
     let home = tempfile::tempdir().unwrap();
     let checkout = home.path().join("home");
-    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
-      charliebot_backends::drivers::claude_code::register(hooks)?;
-      charliebot_web_reply::register(hooks)
-    });
+    let features = test_fixtures::features_with(
+      &checkout,
+      &checkout,
+      &test_fixtures::claude_config(None),
+      |hooks| {
+        charliebot_backends::drivers::claude_code::register(hooks)?;
+        charliebot_web_reply::register(hooks)
+      },
+    );
     let skill_dir = checkout.join("skills").join("lantern-ledger");
     std::fs::create_dir_all(&skill_dir).unwrap();
     std::fs::write(
@@ -325,9 +351,18 @@ mod tests {
         ]),
         ..LaunchArgs::default()
       };
-      backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch).unwrap().backend
+      backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch)
+        .unwrap()
+        .backend
     };
-    let meta = test_fixtures::manager_session(&features, "midturn-skill", "fable", None, "claude-midturn-skill").await;
+    let meta = test_fixtures::manager_session(
+      &features,
+      "midturn-skill",
+      "fable",
+      None,
+      "claude-midturn-skill",
+    )
+    .await;
     let run = test_fixtures::run_record(&meta.id, run_id, RunKind::ManagerTurn);
     let user_event = ChatEvent::from(
       json!({"id": message_id, "type": event_types::USER, "content": "Please update the lantern-ledger entry."}),
@@ -340,7 +375,11 @@ mod tests {
     std::fs::create_dir_all(home.path().join("run")).unwrap();
     state.set_run_dir(&home.path().join("run")).unwrap();
     state
-      .write_prompt(Box::new(RecordingStdin(Arc::clone(&recorded))), Arc::new(|| false), "Initial prompt")
+      .write_prompt(
+        Box::new(RecordingStdin(Arc::clone(&recorded))),
+        Arc::new(|| false),
+        "Initial prompt",
+      )
       .await
       .unwrap();
     claude_midturn::bind_process(Arc::clone(&state));
@@ -350,9 +389,13 @@ mod tests {
     assert_eq!(std::fs::read_to_string(run_dir.join(SNAPSHOT_FILENAME)).unwrap(), "sentinel");
     let lines = recorded.lock().expect("recording stdin mutex is not poisoned").clone();
     let lines = String::from_utf8(lines).unwrap();
-    let lines = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+    let lines =
+      lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
     let content = lines[1]["message"]["content"].as_str().expect("the delivered input is text");
-    assert!(content.starts_with("[User message]\nPlease update the lantern-ledger entry."), "{content}");
+    assert!(
+      content.starts_with("[User message]\nPlease update the lantern-ledger entry."),
+      "{content}"
+    );
     assert!(content.contains("<!-- on-demand-context:"), "{content}");
     assert!(content.contains("Record each entry the day it lands."), "{content}");
   }
@@ -364,10 +407,15 @@ mod tests {
     charliebot_services::thread_origin::register_origin_field("feishu", "feishu_origin");
     let home = tempfile::tempdir().unwrap();
     let checkout = home.path().join("home");
-    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
-      charliebot_backends::drivers::claude_code::register(hooks)?;
-      charliebot_web_reply::register(hooks)
-    });
+    let features = test_fixtures::features_with(
+      &checkout,
+      &checkout,
+      &test_fixtures::claude_config(None),
+      |hooks| {
+        charliebot_backends::drivers::claude_code::register(hooks)?;
+        charliebot_web_reply::register(hooks)
+      },
+    );
     let cfg = features.config.get().unwrap();
     let option = cfg.get_backend_option("fable").unwrap().clone();
     let run_id = "11111111-2222-3333-4444-555555555552";
@@ -381,20 +429,30 @@ mod tests {
         ]),
         ..LaunchArgs::default()
       };
-      backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch).unwrap().backend
+      backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch)
+        .unwrap()
+        .backend
     };
-    let meta = test_fixtures::manager_session(&features, "midturn-offer", "fable", None, "claude-midturn").await;
+    let meta =
+      test_fixtures::manager_session(&features, "midturn-offer", "fable", None, "claude-midturn")
+        .await;
     let run = test_fixtures::run_record(&meta.id, run_id, RunKind::ManagerTurn);
-    let user_event =
-      ChatEvent::from(json!({"id": message_id, "type": event_types::USER, "content": "Please change the answer."}));
-    let agent_event =
-      ChatEvent::from(json!({"id": "agent-1", "type": event_types::AGENT_MESSAGE, "content": "Keep this queued."}));
+    let user_event = ChatEvent::from(
+      json!({"id": message_id, "type": event_types::USER, "content": "Please change the answer."}),
+    );
+    let agent_event = ChatEvent::from(
+      json!({"id": "agent-1", "type": event_types::AGENT_MESSAGE, "content": "Keep this queued."}),
+    );
     let recorded = Arc::new(Mutex::new(Vec::<u8>::new()));
     let state = backend.midturn_state().expect("a gated Claude run has delivery state");
     std::fs::create_dir_all(home.path().join("run")).unwrap();
     state.set_run_dir(&home.path().join("run")).unwrap();
     state
-      .write_prompt(Box::new(RecordingStdin(Arc::clone(&recorded))), Arc::new(|| false), "Initial prompt")
+      .write_prompt(
+        Box::new(RecordingStdin(Arc::clone(&recorded))),
+        Arc::new(|| false),
+        "Initial prompt",
+      )
       .await
       .unwrap();
     claude_midturn::bind_process(Arc::clone(&state));
@@ -403,8 +461,12 @@ mod tests {
     assert_eq!(written, [message_id.to_string()]);
     let lines = recorded.lock().expect("recording stdin mutex is not poisoned").clone();
     let lines = String::from_utf8(lines).unwrap();
-    let lines = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
-    assert_eq!(lines.iter().map(|line| line["uuid"].clone()).collect::<Vec<_>>(), [json!(run_id), json!(message_id)]);
+    let lines =
+      lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+    assert_eq!(
+      lines.iter().map(|line| line["uuid"].clone()).collect::<Vec<_>>(),
+      [json!(run_id), json!(message_id)]
+    );
     assert_eq!(lines[0]["message"]["content"], json!("Initial prompt"));
     assert_eq!(lines[1]["message"]["content"], json!("[User message]\nPlease change the answer."));
 
@@ -432,8 +494,14 @@ mod tests {
     // The initial prompt, the web message and one message per thread manager are each one stdin line.
     let written_lines = 2 + thread_metas.len();
     for (session_id, origin_field, origin, thread_message_id) in thread_metas {
-      let mut thread_meta =
-        test_fixtures::manager_session(&features, session_id, "fable", None, &format!("claude-{session_id}")).await;
+      let mut thread_meta = test_fixtures::manager_session(
+        &features,
+        session_id,
+        "fable",
+        None,
+        &format!("claude-{session_id}"),
+      )
+      .await;
       thread_meta.extra.insert(origin_field.to_string(), origin);
       assert_eq!(
         offer(&features, &thread_meta, &run, &[user_event_ref(thread_message_id)]).await.unwrap(),
@@ -449,10 +517,17 @@ mod tests {
 
     state.observe(&json!({"type": "result"})).unwrap();
     state.settle_turn().await.unwrap();
-    let late = ChatEvent::from(json!({"id": "late-after-result", "type": event_types::USER, "content": "Too late."}));
+    let late = ChatEvent::from(
+      json!({"id": "late-after-result", "type": event_types::USER, "content": "Too late."}),
+    );
     assert_eq!(offer(&features, &meta, &run, &[late]).await.unwrap(), Vec::<String>::new());
     assert_eq!(
-      recorded.lock().expect("recording stdin mutex is not poisoned").iter().filter(|byte| **byte == b'\n').count(),
+      recorded
+        .lock()
+        .expect("recording stdin mutex is not poisoned")
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count(),
       written_lines,
       "the late message stays queued"
     );
@@ -468,7 +543,10 @@ mod tests {
       _cx: &mut std::task::Context<'_>,
       _buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-      std::task::Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "synthetic broken pipe")))
+      std::task::Poll::Ready(Err(std::io::Error::new(
+        std::io::ErrorKind::BrokenPipe,
+        "synthetic broken pipe",
+      )))
     }
 
     fn poll_flush(
@@ -489,11 +567,22 @@ mod tests {
   /// A worker that a synthetic manager dispatched, whose Claude run the tests bind.
   async fn worker_session(features: &FeatureContext, request_id: &str) -> SessionMetadata {
     let parent_request = format!("{request_id}-parent");
-    let parent =
-      test_fixtures::manager_session(features, &parent_request, "fable", None, &format!("claude-{parent_request}"))
-        .await;
-    test_fixtures::dispatched_worker_session(features, &parent.id, request_id, request_id, "/synthetic/worker-checkout")
-      .await
+    let parent = test_fixtures::manager_session(
+      features,
+      &parent_request,
+      "fable",
+      None,
+      &format!("claude-{parent_request}"),
+    )
+    .await;
+    test_fixtures::dispatched_worker_session(
+      features,
+      &parent.id,
+      request_id,
+      request_id,
+      "/synthetic/worker-checkout",
+    )
+    .await
   }
 
   fn worker_features(checkout: &Path) -> Arc<FeatureContext> {
@@ -514,16 +603,25 @@ mod tests {
     let (recorded, state) = bind_gated_run(&features, home.path(), run_id).await;
     let work = test_fixtures::run_record(&worker.id, run_id, RunKind::Work);
     let review = test_fixtures::run_record(&worker.id, run_id, RunKind::Review);
-    let agent_event =
-      ChatEvent::from(json!({"id": "w-agent", "type": event_types::AGENT_MESSAGE, "content": "Agent note."}));
+    let agent_event = ChatEvent::from(
+      json!({"id": "w-agent", "type": event_types::AGENT_MESSAGE, "content": "Agent note."}),
+    );
 
-    let written =
-      offer(&features, &worker, &work, &[user_message("w-user", "Use the new label."), agent_event]).await.unwrap();
+    let written = offer(
+      &features,
+      &worker,
+      &work,
+      &[user_message("w-user", "Use the new label."), agent_event],
+    )
+    .await
+    .unwrap();
     assert_eq!(written, ["w-user"]);
     // The web-reply preamble labels manager messages only; a worker's message is its bare text, as its queued input is.
     assert_eq!(received_texts(&recorded), ["Use the new label."]);
     assert_eq!(
-      offer(&features, &worker, &review, &[user_message("w-review", "Not for review.")]).await.unwrap(),
+      offer(&features, &worker, &review, &[user_message("w-review", "Not for review.")])
+        .await
+        .unwrap(),
       Vec::<String>::new()
     );
 
@@ -555,21 +653,34 @@ mod tests {
     let run_id = "11111111-2222-3333-4444-555555555562";
     let (_recorded, _state) = bind_gated_run(&features, home.path(), run_id).await;
     let work = test_fixtures::run_record(&worker.id, run_id, RunKind::Work);
-    assert_eq!(offer(&features, &worker, &work, &[user_message("w-1", "First.")]).await.unwrap(), ["w-1"]);
+    assert_eq!(
+      offer(&features, &worker, &work, &[user_message("w-1", "First.")]).await.unwrap(),
+      ["w-1"]
+    );
     claude_midturn::release_run(run_id);
 
     // The restarted server builds the run's backend from the same live-input launch and reattaches its input pipe.
     let log_dir = home.path().join("run");
-    let resumed = build_resumed_backend(&features, &cfg, &option, &worker, RunKind::Work, run_id, &log_dir)
-      .unwrap()
-      .expect("the Claude backend builds");
+    let resumed =
+      build_resumed_backend(&features, &cfg, &option, &worker, RunKind::Work, run_id, &log_dir)
+        .unwrap()
+        .expect("the Claude backend builds");
     let state = resumed.backend.midturn_state().expect("a gated Claude run has delivery state");
     let recorded = Arc::new(Mutex::new(Vec::<u8>::new()));
-    state.reattach_stdin(Box::new(RecordingStdin(Arc::clone(&recorded))), Arc::new(|| false)).await.unwrap();
+    state
+      .reattach_stdin(Box::new(RecordingStdin(Arc::clone(&recorded))), Arc::new(|| false))
+      .await
+      .unwrap();
     claude_midturn::bind_process(Arc::clone(&state));
 
-    let written =
-      offer(&features, &worker, &work, &[user_message("w-1", "First."), user_message("w-2", "Second.")]).await.unwrap();
+    let written = offer(
+      &features,
+      &worker,
+      &work,
+      &[user_message("w-1", "First."), user_message("w-2", "Second.")],
+    )
+    .await
+    .unwrap();
     assert_eq!(written, ["w-2"]);
     let bytes = recorded.lock().expect("recording stdin mutex is not poisoned").clone();
     let lines = String::from_utf8(bytes).unwrap();
@@ -591,9 +702,10 @@ mod tests {
     let run_id = "11111111-2222-3333-4444-555555555563";
     let log_dir = home.path().join("run");
     std::fs::create_dir_all(&log_dir).unwrap();
-    let built = build_resumed_backend(&features, &cfg, &option, &worker, RunKind::Work, run_id, &log_dir)
-      .unwrap()
-      .expect("the Claude backend builds");
+    let built =
+      build_resumed_backend(&features, &cfg, &option, &worker, RunKind::Work, run_id, &log_dir)
+        .unwrap()
+        .expect("the Claude backend builds");
     let state = built.backend.midturn_state().expect("a gated Claude run has delivery state");
     state.reattach_stdin(Box::new(BrokenStdin), Arc::new(|| false)).await.unwrap();
     claude_midturn::bind_process(Arc::clone(&state));
@@ -607,8 +719,11 @@ mod tests {
   fn write_skill(checkout: &Path, name: &str, description: &str, body: &str) {
     let dir = checkout.join("skills").join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"))
-      .unwrap();
+    std::fs::write(
+      dir.join("SKILL.md"),
+      format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"),
+    )
+    .unwrap();
   }
 
   fn user_message(message_id: &str, content: &str) -> ChatEvent {
@@ -622,8 +737,10 @@ mod tests {
     run.claimed_at = Some(UtcDateTime::now());
     let run_dir = features.store.run_dir(session_id, run_id);
     std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(run_dir.join(crate::prompts::LAUNCH_TEXT_FILENAME), "Initial launch text\n").unwrap();
-    std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run)).unwrap();
+    std::fs::write(run_dir.join(crate::prompts::LAUNCH_TEXT_FILENAME), "Initial launch text\n")
+      .unwrap();
+    std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run))
+      .unwrap();
     run
   }
 
@@ -644,13 +761,19 @@ mod tests {
       ]),
       ..LaunchArgs::default()
     };
-    let backend = backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch).unwrap().backend;
+    let backend = backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch)
+      .unwrap()
+      .backend;
     let recorded = Arc::new(Mutex::new(Vec::<u8>::new()));
     let state = backend.midturn_state().expect("a gated Claude run has delivery state");
     std::fs::create_dir_all(home.join("run")).unwrap();
     state.set_run_dir(&home.join("run")).unwrap();
     state
-      .write_prompt(Box::new(RecordingStdin(Arc::clone(&recorded))), Arc::new(|| false), "Initial prompt")
+      .write_prompt(
+        Box::new(RecordingStdin(Arc::clone(&recorded))),
+        Arc::new(|| false),
+        "Initial prompt",
+      )
       .await
       .unwrap();
     claude_midturn::bind_process(Arc::clone(&state));
@@ -675,18 +798,29 @@ mod tests {
   async fn a_midturn_delivery_matched_by_a_child_is_recorded_once_and_never_repeated_or_unread() {
     let home = tempfile::tempdir().unwrap();
     let checkout = home.path().join("home");
-    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
-      charliebot_backends::drivers::claude_code::register(hooks)?;
-      charliebot_web_reply::register(hooks)
-    });
+    let features = test_fixtures::features_with(
+      &checkout,
+      &checkout,
+      &test_fixtures::claude_config(None),
+      |hooks| {
+        charliebot_backends::drivers::claude_code::register(hooks)?;
+        charliebot_web_reply::register(hooks)
+      },
+    );
     write_skill(
       &checkout,
       "lantern-ledger",
       "Keeps the synthetic entries dated",
       "Record each entry the day it lands.",
     );
-    let parent =
-      test_fixtures::manager_session(&features, "midturn-record", "fable", None, "claude-midturn-record").await;
+    let parent = test_fixtures::manager_session(
+      &features,
+      "midturn-record",
+      "fable",
+      None,
+      "claude-midturn-record",
+    )
+    .await;
     // Only the dispatched child names the skill, so the follow-up's own text does not match it.
     test_fixtures::dispatched_worker_session(
       &features,
@@ -699,22 +833,33 @@ mod tests {
     let run_id = "11111111-2222-3333-4444-555555555554";
     let run = claimed_run(&features, &parent.id, run_id);
     let (recorded, _state) = bind_gated_run(&features, home.path(), run_id).await;
-    let launch_path = features.store.run_dir(&parent.id, run_id).join(crate::prompts::LAUNCH_TEXT_FILENAME);
+    let launch_path =
+      features.store.run_dir(&parent.id, run_id).join(crate::prompts::LAUNCH_TEXT_FILENAME);
 
-    let first = offer(&features, &parent, &run, &[user_message("first", "Please update the entry.")]).await.unwrap();
+    let first =
+      offer(&features, &parent, &run, &[user_message("first", "Please update the entry.")])
+        .await
+        .unwrap();
     assert_eq!(first, ["first"]);
     assert!(received_texts(&recorded)[0].contains("Record each entry the day it lands."));
     let launch = std::fs::read_to_string(&launch_path).unwrap();
-    assert_eq!(launch, "Initial launch text\n\n<!-- on-demand-context: skill:lantern-ledger=full -->\n");
+    assert_eq!(
+      launch,
+      "Initial launch text\n\n<!-- on-demand-context: skill:lantern-ledger=full -->\n"
+    );
 
     // A second follow-up: the skill is already in full, so neither its body nor its marker repeats.
-    let second = offer(&features, &parent, &run, &[user_message("second", "Please keep going.")]).await.unwrap();
+    let second = offer(&features, &parent, &run, &[user_message("second", "Please keep going.")])
+      .await
+      .unwrap();
     assert_eq!(second, ["second"]);
     assert!(!received_texts(&recorded)[1].contains("Record each entry"));
     assert_eq!(std::fs::read_to_string(&launch_path).unwrap(), launch);
 
     // The next turn start neither delivers the skill nor lists it as unread.
-    let next = crate::on_demand_context::select_for_turn(&features, &parent, "Next turn text.", false).unwrap();
+    let next =
+      crate::on_demand_context::select_for_turn(&features, &parent, "Next turn text.", false)
+        .unwrap();
     assert!(!next.text.contains("skill:lantern-ledger"), "{}", next.text);
     let unread = crate::on_demand_context::unread_matched_sources(&features, &parent, &[]).unwrap();
     assert!(unread.iter().all(|line| !line.starts_with("skill:lantern-ledger")), "{unread:?}");
@@ -726,18 +871,29 @@ mod tests {
   async fn a_run_launched_before_the_window_does_not_carry_its_markers_into_it() {
     let home = tempfile::tempdir().unwrap();
     let checkout = home.path().join("home");
-    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
-      charliebot_backends::drivers::claude_code::register(hooks)?;
-      charliebot_web_reply::register(hooks)
-    });
+    let features = test_fixtures::features_with(
+      &checkout,
+      &checkout,
+      &test_fixtures::claude_config(None),
+      |hooks| {
+        charliebot_backends::drivers::claude_code::register(hooks)?;
+        charliebot_web_reply::register(hooks)
+      },
+    );
     write_skill(
       &checkout,
       "lantern-ledger",
       "Keeps the synthetic entries dated",
       "Record each entry the day it lands.",
     );
-    let session =
-      test_fixtures::manager_session(&features, "midturn-window", "fable", None, "claude-midturn-window").await;
+    let session = test_fixtures::manager_session(
+      &features,
+      "midturn-window",
+      "fable",
+      None,
+      "claude-midturn-window",
+    )
+    .await;
     let run_id = "11111111-2222-3333-4444-555555555556";
     let mut run = test_fixtures::run_record(&session.id, run_id, RunKind::ManagerTurn);
     run.started_at = Some(UtcDateTime::parse("2000-01-01T00:00:00Z").unwrap());
@@ -750,11 +906,16 @@ mod tests {
       "Initial launch text\n\n<!-- on-demand-context: skill:lantern-ledger=full -->\n",
     )
     .unwrap();
-    std::fs::write(features.store.run_metadata_path(&session.id, run_id), run_record_text(&run)).unwrap();
+    std::fs::write(features.store.run_metadata_path(&session.id, run_id), run_record_text(&run))
+      .unwrap();
 
-    let next =
-      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger for this turn.", false)
-        .unwrap();
+    let next = crate::on_demand_context::select_for_turn(
+      &features,
+      &session,
+      "Please use lantern-ledger for this turn.",
+      false,
+    )
+    .unwrap();
     assert!(next.text.contains("Record each entry the day it lands."), "{}", next.text);
   }
 
@@ -775,79 +936,139 @@ mod tests {
     let run_dir = features.store.run_dir(session_id, run_id);
     std::fs::create_dir_all(&run_dir).unwrap();
     std::fs::write(run_dir.join(crate::prompts::LAUNCH_TEXT_FILENAME), launch).unwrap();
-    std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run)).unwrap();
+    std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run))
+      .unwrap();
   }
 
   /// The first turn of a fresh native session starts before the session is stamped, so the stamp falls inside the turn.
   /// The turn's marker counts while the turn still runs and after it ends: the next turn does not repeat the body.
   #[tokio::test]
-  async fn a_first_turn_that_stamps_the_native_session_keeps_its_markers_while_it_runs_and_after_it_ends() {
+  async fn a_first_turn_that_stamps_the_native_session_keeps_its_markers_while_it_runs_and_after_it_ends()
+   {
     let home = tempfile::tempdir().unwrap();
     let checkout = home.path().join("home");
-    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
-      charliebot_backends::drivers::claude_code::register(hooks)?;
-      charliebot_web_reply::register(hooks)
-    });
+    let features = test_fixtures::features_with(
+      &checkout,
+      &checkout,
+      &test_fixtures::claude_config(None),
+      |hooks| {
+        charliebot_backends::drivers::claude_code::register(hooks)?;
+        charliebot_web_reply::register(hooks)
+      },
+    );
     write_skill(
       &checkout,
       "lantern-ledger",
       "Keeps the synthetic entries dated",
       "Record each entry the day it lands.",
     );
-    let created =
-      test_fixtures::manager_session(&features, "window-first-turn", "fable", None, "claude-window-first").await;
+    let created = test_fixtures::manager_session(
+      &features,
+      "window-first-turn",
+      "fable",
+      None,
+      "claude-window-first",
+    )
+    .await;
     let stamp = UtcDateTime::parse("2000-01-01T00:00:24Z").unwrap();
-    features.store.persist_cc_session_id_at(&created.id, "claude-window-native", None, stamp).await.unwrap();
+    features
+      .store
+      .persist_cc_session_id_at(&created.id, "claude-window-native", None, stamp)
+      .await
+      .unwrap();
     let session = features.store.get_session(&created.id).await.unwrap().unwrap();
     let run_id = "first-turn-run";
     let launch = "Initial launch text\n\n<!-- on-demand-context: skill:lantern-ledger=full -->\n";
 
     write_turn_run(&features, &session.id, run_id, None, launch, None);
-    let during =
-      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger again.", false)
-        .unwrap();
+    let during = crate::on_demand_context::select_for_turn(
+      &features,
+      &session,
+      "Please use lantern-ledger again.",
+      false,
+    )
+    .unwrap();
     assert!(!during.text.contains("Record each entry the day it lands."), "{}", during.text);
-    let unread = crate::on_demand_context::unread_matched_sources(&features, &session, &[]).unwrap();
+    let unread =
+      crate::on_demand_context::unread_matched_sources(&features, &session, &[]).unwrap();
     assert!(unread.iter().all(|line| !line.starts_with("skill:lantern-ledger")), "{unread:?}");
 
     write_turn_run(&features, &session.id, run_id, Some("2000-01-01T00:00:25Z"), launch, None);
-    let next =
-      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger next.", false).unwrap();
+    let next = crate::on_demand_context::select_for_turn(
+      &features,
+      &session,
+      "Please use lantern-ledger next.",
+      false,
+    )
+    .unwrap();
     assert!(next.text.is_empty(), "{}", next.text);
   }
 
   /// A resumed first turn can end before the stamp that its result writes. Its run names the stamped native session, so
   /// its marker still counts for the next turn; a run that names no session and ended before the stamp does not.
   #[tokio::test]
-  async fn a_resumed_first_turn_that_ends_before_its_stamp_keeps_its_markers_when_it_names_the_session() {
+  async fn a_resumed_first_turn_that_ends_before_its_stamp_keeps_its_markers_when_it_names_the_session()
+   {
     let home = tempfile::tempdir().unwrap();
     let checkout = home.path().join("home");
-    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
-      charliebot_backends::drivers::claude_code::register(hooks)?;
-      charliebot_web_reply::register(hooks)
-    });
+    let features = test_fixtures::features_with(
+      &checkout,
+      &checkout,
+      &test_fixtures::claude_config(None),
+      |hooks| {
+        charliebot_backends::drivers::claude_code::register(hooks)?;
+        charliebot_web_reply::register(hooks)
+      },
+    );
     write_skill(
       &checkout,
       "lantern-ledger",
       "Keeps the synthetic entries dated",
       "Record each entry the day it lands.",
     );
-    let created =
-      test_fixtures::manager_session(&features, "window-resumed-turn", "fable", None, "claude-window-resumed").await;
+    let created = test_fixtures::manager_session(
+      &features,
+      "window-resumed-turn",
+      "fable",
+      None,
+      "claude-window-resumed",
+    )
+    .await;
     let stamp = UtcDateTime::parse("2000-01-01T00:00:24Z").unwrap();
-    features.store.persist_cc_session_id_at(&created.id, "claude-window-current", None, stamp).await.unwrap();
+    features
+      .store
+      .persist_cc_session_id_at(&created.id, "claude-window-current", None, stamp)
+      .await
+      .unwrap();
     let session = features.store.get_session(&created.id).await.unwrap().unwrap();
     let launch = "Initial launch text\n\n<!-- on-demand-context: skill:lantern-ledger=full -->\n";
     let ended = Some("2000-01-01T00:00:20Z");
 
-    write_turn_run(&features, &session.id, "resumed-turn", ended, launch, Some("claude-window-current"));
-    let named =
-      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger next.", false).unwrap();
+    write_turn_run(
+      &features,
+      &session.id,
+      "resumed-turn",
+      ended,
+      launch,
+      Some("claude-window-current"),
+    );
+    let named = crate::on_demand_context::select_for_turn(
+      &features,
+      &session,
+      "Please use lantern-ledger next.",
+      false,
+    )
+    .unwrap();
     assert!(named.text.is_empty(), "{}", named.text);
 
     write_turn_run(&features, &session.id, "resumed-turn", ended, launch, None);
-    let unnamed =
-      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger next.", false).unwrap();
+    let unnamed = crate::on_demand_context::select_for_turn(
+      &features,
+      &session,
+      "Please use lantern-ledger next.",
+      false,
+    )
+    .unwrap();
     assert!(unnamed.text.contains("Record each entry the day it lands."), "{}", unnamed.text);
   }
 
@@ -855,19 +1076,41 @@ mod tests {
   async fn a_midturn_pointer_stays_unread_and_a_refused_offer_records_no_marker() {
     let home = tempfile::tempdir().unwrap();
     let checkout = home.path().join("home");
-    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
-      charliebot_backends::drivers::claude_code::register(hooks)?;
-      charliebot_web_reply::register(hooks)
-    });
+    let features = test_fixtures::features_with(
+      &checkout,
+      &checkout,
+      &test_fixtures::claude_config(None),
+      |hooks| {
+        charliebot_backends::drivers::claude_code::register(hooks)?;
+        charliebot_web_reply::register(hooks)
+      },
+    );
     // Larger than the single-item inline cap, so the skill is delivered as an outline and a path: a pointer.
-    write_skill(&checkout, "big-ledger", "Keeps the big synthetic ledger", &"Record each entry.\n".repeat(300));
-    write_skill(&checkout, "lantern-audit", "Audits the synthetic entries", "Check each audit line.");
-    let parent =
-      test_fixtures::manager_session(&features, "midturn-pointer", "fable", None, "claude-midturn-pointer").await;
+    write_skill(
+      &checkout,
+      "big-ledger",
+      "Keeps the big synthetic ledger",
+      &"Record each entry.\n".repeat(300),
+    );
+    write_skill(
+      &checkout,
+      "lantern-audit",
+      "Audits the synthetic entries",
+      "Check each audit line.",
+    );
+    let parent = test_fixtures::manager_session(
+      &features,
+      "midturn-pointer",
+      "fable",
+      None,
+      "claude-midturn-pointer",
+    )
+    .await;
     let run_id = "11111111-2222-3333-4444-555555555555";
     let run = claimed_run(&features, &parent.id, run_id);
     let (recorded, state) = bind_gated_run(&features, home.path(), run_id).await;
-    let launch_path = features.store.run_dir(&parent.id, run_id).join(crate::prompts::LAUNCH_TEXT_FILENAME);
+    let launch_path =
+      features.store.run_dir(&parent.id, run_id).join(crate::prompts::LAUNCH_TEXT_FILENAME);
 
     let follow_up = "Please update the big-ledger entry.";
     let first = offer(&features, &parent, &run, &[user_message("first", follow_up)]).await.unwrap();
@@ -876,20 +1119,25 @@ mod tests {
     let launch = std::fs::read_to_string(&launch_path).unwrap();
     assert!(launch.ends_with("<!-- on-demand-context: skill:big-ledger=pointer -->\n"), "{launch}");
     let turn = [json!({"id": "first", "type": event_types::USER, "content": follow_up})];
-    let unread = crate::on_demand_context::unread_matched_sources(&features, &parent, &turn).unwrap();
+    let unread =
+      crate::on_demand_context::unread_matched_sources(&features, &parent, &turn).unwrap();
     assert!(unread.iter().any(|line| line.starts_with("skill:big-ledger (")), "{unread:?}");
 
     // After the result the run refuses input: the late follow-up's block is not delivered, so no marker records it.
     state.observe(&json!({"type": "result"})).unwrap();
     state.settle_turn().await.unwrap();
     let late =
-      offer(&features, &parent, &run, &[user_message("late", "Please check lantern-audit too.")]).await.unwrap();
+      offer(&features, &parent, &run, &[user_message("late", "Please check lantern-audit too.")])
+        .await
+        .unwrap();
     assert!(late.is_empty());
     assert_eq!(std::fs::read_to_string(&launch_path).unwrap(), launch);
     claude_midturn::release_run(run_id);
   }
 
   fn user_event_ref(message_id: &str) -> ChatEvent {
-    ChatEvent::from(json!({"id": message_id, "type": event_types::USER, "content": "Please change the answer."}))
+    ChatEvent::from(
+      json!({"id": message_id, "type": event_types::USER, "content": "Please change the answer."}),
+    )
   }
 }

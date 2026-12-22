@@ -29,18 +29,21 @@ use charliebot_services::RuntimeHooks;
 pub use crate::spawner_prompt::{TaskPromptError, reviewer_run_follows};
 pub use charliebot_services::turn::{PromptSource, RuleSegment};
 pub use coherent::{
-  CoherentSnapshot, assemble_coherent_snapshot, assemble_coherent_snapshot_for_launch, capture_prompt_chain,
-  capture_session_goals, resolve_launch_overlay,
+  CoherentSnapshot, assemble_coherent_snapshot, assemble_coherent_snapshot_for_launch,
+  capture_prompt_chain, capture_session_goals, resolve_launch_overlay,
 };
 pub use render::{
-  binding_intro, conditions_check_task_context, render_session_info, render_task_body, render_worktree_bindings,
-  render_worktree_persistence, repo_less_review_task_context, review_task_context,
+  binding_intro, conditions_check_task_context, render_session_info, render_task_body,
+  render_worktree_bindings, render_worktree_persistence, repo_less_review_task_context,
+  review_task_context,
 };
 pub use run_context::{ContextReadError, read_run_context};
-pub use snapshot::{PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change};
+pub use snapshot::{
+  PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change,
+};
 pub use sources::{
-  ChainLink, OverlayError, PARENT_GOAL_LABEL, RuleInputs, SessionGoals, build_segments, prompt_task_type,
-  read_local_rule_body,
+  ChainLink, OverlayError, PARENT_GOAL_LABEL, RuleInputs, SessionGoals, build_segments,
+  prompt_task_type, read_local_rule_body,
 };
 
 /// The snapshot file a run directory holds (`SNAPSHOT_FILENAME`).
@@ -62,16 +65,20 @@ pub const VERIFY_PROMPT_FILE: &str = "verify.md";
 /// The directory of model overlay docs under `prompts/` (`MODEL_OVERLAYS_DIR_NAME`).
 pub const MODEL_OVERLAYS_DIR_NAME: &str = "model_overlays";
 /// The failure-triage judge contract, the checkout's `prompts/failure_triage_judge.md` (`FAILURE_TRIAGE_JUDGE`).
-pub const FAILURE_TRIAGE_JUDGE: &str = include_str!("../../../../../../prompts/failure_triage_judge.md");
+pub const FAILURE_TRIAGE_JUDGE: &str =
+  include_str!("../../../../../../prompts/failure_triage_judge.md");
 
 /// The auto-reply classifier's system prompt: it sorts a message and proposes search words, and answers nothing.
-pub const SLACK_AUTO_REPLY_CLASSIFY: &str = include_str!("../../../../../../prompts/slack_auto_reply_classify.md");
+pub const SLACK_AUTO_REPLY_CLASSIFY: &str =
+  include_str!("../../../../../../prompts/slack_auto_reply_classify.md");
 
 /// The auto-reply writer's system prompt: it writes the reply from the material it is given.
-pub const SLACK_AUTO_REPLY_WRITE: &str = include_str!("../../../../../../prompts/slack_auto_reply_write.md");
+pub const SLACK_AUTO_REPLY_WRITE: &str =
+  include_str!("../../../../../../prompts/slack_auto_reply_write.md");
 
 /// The auto-reply checker's system prompt: it passes or fails a drafted reply against the material.
-pub const SLACK_AUTO_REPLY_CHECK: &str = include_str!("../../../../../../prompts/slack_auto_reply_check.md");
+pub const SLACK_AUTO_REPLY_CHECK: &str =
+  include_str!("../../../../../../prompts/slack_auto_reply_check.md");
 /// The explain genre's template: the head and style of every explain page, and its body's blocks (`EXPLAIN_TEMPLATE`).
 pub const EXPLAIN_TEMPLATE: &str = include_str!("../../../../../../prompts/explain_template.html");
 /// The debug genre's template (`DEBUG_TEMPLATE`).

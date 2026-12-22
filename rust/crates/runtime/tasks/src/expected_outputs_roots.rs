@@ -9,12 +9,18 @@ use charliebot_core::paths;
 
 /// Refuse each absolute output under a tmpfs root unless `allowed` or `repo` holds it. Relative and `ref:` entries name
 /// no tmpfs path, so they pass.
-pub fn refuse_tmpfs_entries(entries: &[String], repo: Option<&str>, allowed: &[&Path]) -> anyhow::Result<()> {
+pub fn refuse_tmpfs_entries(
+  entries: &[String],
+  repo: Option<&str>,
+  allowed: &[&Path],
+) -> anyhow::Result<()> {
   let mut roots = allowed.to_vec();
   roots.extend(repo.map(Path::new));
   for entry in entries.iter().filter(|entry| entry.starts_with('/')) {
     if paths::tmpfs_outside(Path::new(entry), &roots) {
-      bail!("expected output '{entry}' is under a tmpfs root outside the allowed directories; declare a durable path");
+      bail!(
+        "expected output '{entry}' is under a tmpfs root outside the allowed directories; declare a durable path"
+      );
     }
   }
   Ok(())

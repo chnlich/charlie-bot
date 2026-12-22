@@ -57,14 +57,20 @@ fn repository(dir: &Path) -> Result<Option<Repository>, SourceCheckError> {
     if error.starts_with("fatal: not a git repository") {
       return Ok(None);
     }
-    return Err(SourceCheckError::Failed(format!("find git worktree for {}: {error}", dir.display())));
+    return Err(SourceCheckError::Failed(format!(
+      "find git worktree for {}: {error}",
+      dir.display()
+    )));
   }
-  let root = PathBuf::from(output_text(&root.stdout)?)
-    .canonicalize()
-    .map_err(|error| SourceCheckError::Failed(format!("resolve git worktree for {}: {error}", dir.display())))?;
+  let root = PathBuf::from(output_text(&root.stdout)?).canonicalize().map_err(|error| {
+    SourceCheckError::Failed(format!("resolve git worktree for {}: {error}", dir.display()))
+  })?;
   let common = git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
   if !common.status.success() {
-    return Err(SourceCheckError::Failed(format!("find git common directory: {}", output_text(&common.stderr)?)));
+    return Err(SourceCheckError::Failed(format!(
+      "find git common directory: {}",
+      output_text(&common.stderr)?
+    )));
   }
   let common_dir = PathBuf::from(output_text(&common.stdout)?)
     .canonicalize()
@@ -73,7 +79,12 @@ fn repository(dir: &Path) -> Result<Option<Repository>, SourceCheckError> {
   let origin = match origin.status.code() {
     Some(0) => Some(normalize_origin(output_text(&origin.stdout)?)),
     Some(1) => None,
-    _ => return Err(SourceCheckError::Failed(format!("read git origin: {}", output_text(&origin.stderr)?))),
+    _ => {
+      return Err(SourceCheckError::Failed(format!(
+        "read git origin: {}",
+        output_text(&origin.stderr)?
+      )));
+    }
   };
   Ok(Some(Repository { root, common_dir, origin }))
 }
@@ -100,12 +111,19 @@ fn normalize_origin(origin: &str) -> String {
 /// The directory that locates a path: the path itself when it is a directory, else its nearest existing ancestor. An
 /// output the worker creates lies where its nearest existing directory lies.
 fn location_dir(path: &Path) -> &Path {
-  path.ancestors().find(|ancestor| ancestor.is_dir()).expect("an absolute path has the root as an existing ancestor")
+  path
+    .ancestors()
+    .find(|ancestor| ancestor.is_dir())
+    .expect("an absolute path has the root as an existing ancestor")
 }
 
 /// Refuse tmpfs source files outside `allowed`, and, when `repo` is present, a source inside a local copy of that
 /// repository. A spec without that section names no source.
-pub fn check_source_files(spec: &str, repo: Option<&Path>, allowed: &[&Path]) -> Result<(), SourceCheckError> {
+pub fn check_source_files(
+  spec: &str,
+  repo: Option<&Path>,
+  allowed: &[&Path],
+) -> Result<(), SourceCheckError> {
   let lines: Vec<_> = spec.lines().collect();
   let Some(start) = lines.iter().position(|line| is_heading(line, "Source Files")) else {
     return Ok(());
@@ -115,19 +133,28 @@ pub fn check_source_files(spec: &str, repo: Option<&Path>, allowed: &[&Path]) ->
   for line in source_entries {
     let Some(path) = line.trim().strip_prefix("- /") else { continue };
     let path = PathBuf::from(format!("/{}", path.trim()));
-    let resolved =
-      path.canonicalize().map_err(|error| SourceCheckError::Failed(format!("resolve {}: {error}", path.display())))?;
+    let resolved = path
+      .canonicalize()
+      .map_err(|error| SourceCheckError::Failed(format!("resolve {}: {error}", path.display())))?;
     if let Some(repo) = repo {
-      let directory =
-        if resolved.is_dir() { resolved.as_path() } else { resolved.parent().expect("absolute file path") };
+      let directory = if resolved.is_dir() {
+        resolved.as_path()
+      } else {
+        resolved.parent().expect("absolute file path")
+      };
       if let Some(source) = repository(directory)? {
         let target = match &target {
           Some(target) => target,
           None => target.insert(repository(repo)?.ok_or_else(|| {
-            SourceCheckError::Failed(format!("the repository {} is not a git worktree", repo.display()))
+            SourceCheckError::Failed(format!(
+              "the repository {} is not a git worktree",
+              repo.display()
+            ))
           })?),
         };
-        if source.common_dir == target.common_dir || source.origin.is_some() && source.origin == target.origin {
+        if source.common_dir == target.common_dir
+          || source.origin.is_some() && source.origin == target.origin
+        {
           let relative = resolved.strip_prefix(&source.root).expect("git worktree contains source");
           let relative = if relative.as_os_str().is_empty() { Path::new(".") } else { relative };
           return Err(SourceCheckError::Refused(format!(
@@ -157,7 +184,10 @@ pub fn check_source_files(spec: &str, repo: Option<&Path>, allowed: &[&Path]) ->
 /// checkout. The tracked paths are listed only when the spec names a partial path, so a spec without one runs no `git`.
 /// A spec that names no path at all is refused too: a repo-less implement lands on the host paths it names, so without
 /// one there is nothing to land and nothing for its review to read.
-pub fn check_repo_less_implement(spec: &str, workspace_dirs: &[String]) -> Result<(), SourceCheckError> {
+pub fn check_repo_less_implement(
+  spec: &str,
+  workspace_dirs: &[String],
+) -> Result<(), SourceCheckError> {
   if !names_a_path(spec) {
     return Err(SourceCheckError::Refused(
       "the repo-less implement names no path, so it has no host file to land on. A repo-less implement lands on the \
@@ -166,10 +196,15 @@ pub fn check_repo_less_implement(spec: &str, workspace_dirs: &[String]) -> Resul
         .to_string(),
     ));
   }
-  let workspaces: Vec<PathBuf> = workspace_dirs.iter().map(|dir| paths::realpath(Path::new(dir))).collect();
+  let workspaces: Vec<PathBuf> =
+    workspace_dirs.iter().map(|dir| paths::realpath(Path::new(dir))).collect();
   let checkouts = checkouts(&workspaces)?;
   let tokens: Vec<&str> = named_path_tokens(spec).collect();
-  let tracked = if tokens.iter().any(|token| is_partial_path(token)) { tracked_files(&checkouts)? } else { Vec::new() };
+  let tracked = if tokens.iter().any(|token| is_partial_path(token)) {
+    tracked_files(&checkouts)?
+  } else {
+    Vec::new()
+  };
   for token in tokens {
     if let Some(root) = holding_checkout(token, &checkouts, &tracked)? {
       return Err(SourceCheckError::Refused(format!(
@@ -189,7 +224,9 @@ pub fn check_repo_less_implement(spec: &str, workspace_dirs: &[String]) -> Resul
 fn checkouts(workspaces: &[PathBuf]) -> Result<Vec<PathBuf>, SourceCheckError> {
   let mut roots = Vec::new();
   for workspace in workspaces.iter().filter(|dir| dir.is_dir()) {
-    let read_error = |error: std::io::Error| SourceCheckError::Failed(format!("read {}: {error}", workspace.display()));
+    let read_error = |error: std::io::Error| {
+      SourceCheckError::Failed(format!("read {}: {error}", workspace.display()))
+    };
     for entry in fs::read_dir(workspace).map_err(read_error)? {
       let path = entry.map_err(read_error)?.path();
       if path.is_dir() && path.join(GIT_DIR_NAME).exists() {
@@ -204,8 +241,12 @@ fn checkouts(workspaces: &[PathBuf]) -> Result<Vec<PathBuf>, SourceCheckError> {
 /// The listings run in parallel, one `git ls-files` per checkout.
 fn tracked_files(checkouts: &[PathBuf]) -> Result<Vec<Vec<String>>, SourceCheckError> {
   std::thread::scope(|scope| {
-    let listings: Vec<_> = checkouts.iter().map(|root| scope.spawn(move || list_tracked(root))).collect();
-    listings.into_iter().map(|listing| listing.join().expect("a tracked-file listing does not panic")).collect()
+    let listings: Vec<_> =
+      checkouts.iter().map(|root| scope.spawn(move || list_tracked(root))).collect();
+    listings
+      .into_iter()
+      .map(|listing| listing.join().expect("a tracked-file listing does not panic"))
+      .collect()
   })
 }
 
@@ -213,15 +254,19 @@ fn list_tracked(root: &Path) -> Result<Vec<String>, SourceCheckError> {
   let listed = git(root, &["ls-files", "-z"])?;
   if !listed.status.success() {
     let error = output_text(&listed.stderr)?;
-    return Err(SourceCheckError::Failed(format!("list tracked files of {}: {error}", root.display())));
+    return Err(SourceCheckError::Failed(format!(
+      "list tracked files of {}: {error}",
+      root.display()
+    )));
   }
   listed
     .stdout
     .split(|byte| *byte == 0)
     .filter(|path| !path.is_empty())
     .map(|path| {
-      let path = std::str::from_utf8(path)
-        .map_err(|error| SourceCheckError::Failed(format!("decode a tracked path of {}: {error}", root.display())))?;
+      let path = std::str::from_utf8(path).map_err(|error| {
+        SourceCheckError::Failed(format!("decode a tracked path of {}: {error}", root.display()))
+      })?;
       Ok(format!("/{path}/"))
     })
     .collect()
@@ -240,7 +285,9 @@ fn holding_checkout(
   if token.starts_with('/') || token.starts_with("~/") {
     let path = PathBuf::from(paths::expanduser(token));
     if !path.is_absolute() {
-      return Err(SourceCheckError::Failed(format!("expand {token}: the home directory is unknown")));
+      return Err(SourceCheckError::Failed(format!(
+        "expand {token}: the home directory is unknown"
+      )));
     }
     let location = location_dir(&path)
       .canonicalize()
@@ -285,7 +332,9 @@ fn named_path_tokens(spec: &str) -> impl Iterator<Item = &str> {
     .split(is_word_break)
     .flat_map(|token| token.split(':'))
     .map(|token| token.trim_end_matches(['.', '!', '?']))
-    .filter(|token| token.contains('/') && !token.contains(['$', '*', '?', '@']) && !token.contains("//"))
+    .filter(|token| {
+      token.contains('/') && !token.contains(['$', '*', '?', '@']) && !token.contains("//")
+    })
     .filter(|token| !token.contains(".."))
     .filter(|token| {
       token.starts_with('/')
@@ -299,7 +348,8 @@ mod tests {
   use super::*;
 
   fn run_git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git").args(args).current_dir(dir).status().expect("run git");
+    let status =
+      std::process::Command::new("git").args(args).current_dir(dir).status().expect("run git");
     assert!(status.success(), "git {args:?} in {} failed", dir.display());
   }
 
@@ -309,7 +359,8 @@ mod tests {
     let home = tempfile::tempdir().expect("a temporary home");
     let checkout = home.path().join("workspace/project");
     let tracked = checkout.join("rust/tasks/src/land_queue/owner.rs");
-    std::fs::create_dir_all(tracked.parent().expect("a file has a parent")).expect("create the checkout");
+    std::fs::create_dir_all(tracked.parent().expect("a file has a parent"))
+      .expect("create the checkout");
     std::fs::write(&tracked, "owner\n").expect("write the tracked file");
     run_git(&checkout, &["init", "-q"]);
     run_git(&checkout, &["add", "rust"]);
@@ -321,13 +372,17 @@ mod tests {
   #[test]
   fn a_partial_path_of_a_tracked_file_is_refused_and_names_its_repository() {
     let (home, workspace) = home_with_checkout();
-    let checkout = home.path().join("workspace/project").canonicalize().expect("the checkout exists");
+    let checkout =
+      home.path().join("workspace/project").canonicalize().expect("the checkout exists");
     let spec = "## Goal\n\nLand through `charliebot land`.\n\n## Files\n- `land_queue.rs:788-789`\n\
       - `land_queue/owner.rs:64-67`\n";
 
-    let error = check_repo_less_implement(spec, &[workspace]).expect_err("a partial repository path is refused");
+    let error = check_repo_less_implement(spec, &[workspace])
+      .expect_err("a partial repository path is refused");
 
-    let SourceCheckError::Refused(message) = &error else { panic!("expected a refusal, got {error}") };
+    let SourceCheckError::Refused(message) = &error else {
+      panic!("expected a refusal, got {error}")
+    };
     assert!(message.contains(&format!("--repo {}", checkout.display())), "{message}");
   }
 
@@ -352,7 +407,9 @@ mod tests {
 
     let error = check_repo_less_implement(spec, &[]).expect_err("a spec with no path is refused");
 
-    let SourceCheckError::Refused(message) = &error else { panic!("expected a refusal, got {error}") };
+    let SourceCheckError::Refused(message) = &error else {
+      panic!("expected a refusal, got {error}")
+    };
     assert!(message.contains("--repo"), "{message}");
     assert!(message.contains("--task-type script-run"), "{message}");
   }
@@ -371,7 +428,10 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     let home = tempfile::Builder::new().prefix("source-home-").tempdir().expect("a temporary home");
-    let outside = tempfile::Builder::new().prefix("source-outside-").tempdir().expect("a separate temporary directory");
+    let outside = tempfile::Builder::new()
+      .prefix("source-outside-")
+      .tempdir()
+      .expect("a separate temporary directory");
     let allowed = home.path().join("source.md");
     let external = outside.path().join("source.md");
     let linked = home.path().join("linked.md");
@@ -382,12 +442,15 @@ mod tests {
     symlink(&external, &linked).unwrap();
     symlink(home.path(), &alias).unwrap();
 
-    let spec = |path: &Path| format!("## Source Files\n- {}\n## Expected Outputs\n- (none)\n", path.display());
-    check_source_files(&spec(&allowed), None, &[home.path()]).expect("a source under the allowed home passes");
+    let spec = |path: &Path| {
+      format!("## Source Files\n- {}\n## Expected Outputs\n- (none)\n", path.display())
+    };
+    check_source_files(&spec(&allowed), None, &[home.path()])
+      .expect("a source under the allowed home passes");
 
     for path in [&external, &linked, &aliased] {
-      let error =
-        check_source_files(&spec(path), None, &[home.path()]).expect_err("a source outside the home is refused");
+      let error = check_source_files(&spec(path), None, &[home.path()])
+        .expect_err("a source outside the home is refused");
       let SourceCheckError::Refused(message) = error else {
         panic!("expected a refusal, got {error}");
       };

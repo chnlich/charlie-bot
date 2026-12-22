@@ -19,7 +19,12 @@ pub struct Ownership {
 impl Ownership {
   /// The ownership of a scan: its repositories and topics, the names of its skills, and the slugs of its master memory
   /// entries, of which only the single-segment slugs are owned.
-  pub fn new(repos: &BTreeSet<String>, topics: &BTreeSet<String>, skills: &[&str], memory_slugs: &[&str]) -> Self {
+  pub fn new(
+    repos: &BTreeSet<String>,
+    topics: &BTreeSet<String>,
+    skills: &[&str],
+    memory_slugs: &[&str],
+  ) -> Self {
     let mut owned = BTreeSet::new();
     let mut names_by_prefix: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for name in repos.iter().chain(topics) {
@@ -37,8 +42,11 @@ impl Ownership {
     for skill in skills {
       owned.extend(skill_triggers(skill));
     }
-    let shared_prefixes =
-      names_by_prefix.into_iter().filter(|(_, names)| names.len() >= 2).map(|(prefix, _)| prefix).collect();
+    let shared_prefixes = names_by_prefix
+      .into_iter()
+      .filter(|(_, names)| names.len() >= 2)
+      .map(|(prefix, _)| prefix)
+      .collect();
     Self { owned, shared_prefixes }
   }
 

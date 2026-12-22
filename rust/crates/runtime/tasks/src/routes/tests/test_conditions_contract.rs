@@ -18,8 +18,10 @@ fn a_test_conditions_section_is_checked_for_its_form_and_a_bound_task_is_not() {
   let malformed = script_run("## Goal\n\nRun.\n\n## Test Conditions\n\n- fee of 2 bps\n");
   let detail = delegate_field_contract(&malformed).expect_err("a malformed line is refused");
   assert!(detail.contains("line 7"), "{detail}");
-  delegate_field_contract(&script_run("## Goal\n\nRun.\n")).expect("a spec without the section is accepted");
-  delegate_field_contract(&script_run("## Test Conditions\n\n- (none)\n")).expect("none is accepted");
+  delegate_field_contract(&script_run("## Goal\n\nRun.\n"))
+    .expect("a spec without the section is accepted");
+  delegate_field_contract(&script_run("## Test Conditions\n\n- (none)\n"))
+    .expect("none is accepted");
   let bound = parse_delegate_request(Some(json!({
     "session_id": "synthetic-session",
     "description": "## Test Conditions\n\n- fee of 2 bps\n",

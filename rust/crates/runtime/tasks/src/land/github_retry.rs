@@ -31,8 +31,16 @@ const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
 /// Error text of a refusal. A refusal is final even when its text also names a server error.
-const REFUSAL_MARKERS: [&str; 8] =
-  ["http 401", "http 403", "http 404", "http 422", "bad credentials", "unprocessable", "merge conflict", "rate limit"];
+const REFUSAL_MARKERS: [&str; 8] = [
+  "http 401",
+  "http 403",
+  "http 404",
+  "http 422",
+  "bad credentials",
+  "unprocessable",
+  "merge conflict",
+  "rate limit",
+];
 
 /// Error text of a server-side failure that a later try may clear.
 const TRANSIENT_MARKERS: [&str; 10] = [
@@ -171,12 +179,20 @@ pub(super) async fn observed_runs(
   sha: &str,
   workflows: &[(String, String)],
 ) -> anyhow::Result<RunsRead> {
-  retry_transient("the check runs", async || ci_gate::observed_runs(workdir, cache, repo, sha, workflows).await).await
+  retry_transient("the check runs", async || {
+    ci_gate::observed_runs(workdir, cache, repo, sha, workflows).await
+  })
+  .await
 }
 
 /// `ci_gate::run_jobs`, tried again through a server error.
-pub(super) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) -> anyhow::Result<PagedRead> {
-  retry_transient("the check run jobs", async || ci_gate::run_jobs(workdir, cache, jobs_url).await).await
+pub(super) async fn run_jobs(
+  workdir: &Path,
+  cache: &EtagCache,
+  jobs_url: &str,
+) -> anyhow::Result<PagedRead> {
+  retry_transient("the check run jobs", async || ci_gate::run_jobs(workdir, cache, jobs_url).await)
+    .await
 }
 
 /// `ci_gate::job_annotations`, tried again through a server error.
@@ -186,7 +202,10 @@ pub(super) async fn job_annotations(
   repo: &str,
   check_run: i64,
 ) -> anyhow::Result<PagedRead> {
-  retry_transient("the job annotations", async || ci_gate::job_annotations(workdir, cache, repo, check_run).await).await
+  retry_transient("the job annotations", async || {
+    ci_gate::job_annotations(workdir, cache, repo, check_run).await
+  })
+  .await
 }
 
 /// `junit::github_failing_tests`, tried again through a server error.
@@ -195,12 +214,20 @@ pub(super) async fn failing_tests(
   repo: &str,
   run: &ObservedRun,
 ) -> anyhow::Result<Option<JobFailures>> {
-  retry_transient("the failing tests", async || junit::github_failing_tests(workdir, repo, run).await).await
+  retry_transient("the failing tests", async || {
+    junit::github_failing_tests(workdir, repo, run).await
+  })
+  .await
 }
 
 /// `junit::github_failed_steps`, tried again through a server error.
-pub(super) async fn failed_steps(workdir: &Path, repo: &str, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
-  retry_transient("the failed steps", async || junit::github_failed_steps(workdir, repo, run).await).await
+pub(super) async fn failed_steps(
+  workdir: &Path,
+  repo: &str,
+  run: &ObservedRun,
+) -> anyhow::Result<Vec<String>> {
+  retry_transient("the failed steps", async || junit::github_failed_steps(workdir, repo, run).await)
+    .await
 }
 
 /// Marks the gated pull request ready, tried again through a server error while the turn is held. The write reads the
@@ -234,7 +261,9 @@ pub(super) async fn push_to_main(
     "the push to main",
     async || {
       try_main_push(
-        async || site.push(&publish, &[(review_gate::SCREENSHOTS_LANDING_ENV, landing_env.as_str())]).await,
+        async || {
+          site.push(&publish, &[(review_gate::SCREENSHOTS_LANDING_ENV, landing_env.as_str())]).await
+        },
         async || remote_main_tip(&lane.ctx.worktree, &published).await,
         tested_base,
       )
@@ -253,8 +282,7 @@ mod tests {
 
   use super::*;
 
-  const GRAPHQL: &str =
-    "API call failed: GraphQL: Something went wrong while executing your query on 2026-12-17T16:00:36Z";
+  const GRAPHQL: &str = "API call failed: GraphQL: Something went wrong while executing your query on 2026-12-17T16:00:36Z";
 
   #[test]
   fn refusals_are_never_transient() {
@@ -262,7 +290,9 @@ mod tests {
     assert!(is_transient(GRAPHQL));
     assert!(is_transient("error: RPC failed; the remote end hung up unexpectedly"));
     assert!(!is_transient("! [rejected] main -> main (non-fast-forward)"));
-    assert!(!is_transient("gh api repos/x/pulls/7 -X PATCH answered HTTP 422: Unprocessable Entity"));
+    assert!(!is_transient(
+      "gh api repos/x/pulls/7 -X PATCH answered HTTP 422: Unprocessable Entity"
+    ));
     assert!(!is_transient("HTTP 403: rate limit exceeded; HTTP 503 also named"));
     assert!(!is_transient("the rebase onto main conflicts on src/lib.rs"));
   }
@@ -296,7 +326,11 @@ mod tests {
     .unwrap_err();
     assert!(format!("{error:#}").contains("HTTP 503"));
     assert_eq!(started.elapsed(), RETRY_BOUND);
-    assert_eq!(tries.get(), 15, "five doubling pauses, eight of 60s, and one of 58s make the bound");
+    assert_eq!(
+      tries.get(),
+      15,
+      "five doubling pauses, eight of 60s, and one of 58s make the bound"
+    );
   }
 
   #[tokio::test(start_paused = true)]
@@ -362,7 +396,9 @@ mod tests {
           async || {
             pushes.set(pushes.get() + 1);
             if pushes.get() == 1 {
-              Ok(Pushed::Refused("error: RPC failed; the remote end hung up unexpectedly".to_string()))
+              Ok(Pushed::Refused(
+                "error: RPC failed; the remote end hung up unexpectedly".to_string(),
+              ))
             } else {
               Ok(Pushed::Done)
             }

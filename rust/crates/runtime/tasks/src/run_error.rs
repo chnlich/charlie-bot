@@ -7,7 +7,9 @@ use std::path::Path;
 use anyhow::Context;
 use charliebot_agents::runs::select_run_error;
 use charliebot_store::run_event_scan::parse_event_line;
-use charliebot_store::run_records::{EventReadError, RUN_EVENTS_NAME, STDERR_LOG_NAME, read_event_lines_lossy};
+use charliebot_store::run_records::{
+  EventReadError, RUN_EVENTS_NAME, STDERR_LOG_NAME, read_event_lines_lossy,
+};
 use serde_json::Value;
 
 use crate::run_support::read_stderr_tail;
@@ -30,8 +32,9 @@ pub(crate) async fn worker_error_text(
   }
   let events_path = run_dir.join(RUN_EVENTS_NAME);
   let stderr_path = run_dir.join(STDERR_LOG_NAME);
-  let events =
-    tokio::task::spawn_blocking(move || run_events(&events_path)).await.context("joining run events reader")??;
+  let events = tokio::task::spawn_blocking(move || run_events(&events_path))
+    .await
+    .context("joining run events reader")??;
   let stderr = read_stderr_tail(&stderr_path).await?;
   Ok(select_run_error(&events, &stderr).map(|message| clip(&message)))
 }
@@ -79,13 +82,20 @@ mod tests {
   async fn a_run_that_exits_nonzero_records_the_failure_printed_last_in_stderr() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let progress: String = (1..=12)
-      .map(|index| format!("inflight-files: dropped worktree /work/line-{index} (branch code-health/void-tags)\n"))
+      .map(|index| {
+        format!(
+          "inflight-files: dropped worktree /work/line-{index} (branch code-health/void-tags)\n"
+        )
+      })
       .collect();
     let failure = "improve runner: the round stops before any build: free space on /work/target-cache \
                    is 61214MiB, below the floor of 64790MiB, after every cache that may be trimmed is removed";
     let exit_line = "improve launch: exited 1 during the round end";
-    std::fs::write(directory.path().join(STDERR_LOG_NAME), format!("{progress}{failure}\n{exit_line}\n"))
-      .expect("the stderr log is writable");
+    std::fs::write(
+      directory.path().join(STDERR_LOG_NAME),
+      format!("{progress}{failure}\n{exit_line}\n"),
+    )
+    .expect("the stderr log is writable");
     let error = worker_error_text(directory.path(), "", 1)
       .await
       .expect("the run record reads its stderr")
@@ -99,8 +109,10 @@ mod tests {
   #[tokio::test]
   async fn a_run_that_exits_nonzero_keeps_the_end_of_a_failure_line_longer_than_the_window() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let failure =
-      format!("improve runner: the round stops before any build: {}, below the floor of 64790MiB", "x".repeat(600));
+    let failure = format!(
+      "improve runner: the round stops before any build: {}, below the floor of 64790MiB",
+      "x".repeat(600)
+    );
     let exit_line = "improve launch: exited 1 during the round end";
     std::fs::write(directory.path().join(STDERR_LOG_NAME), format!("{failure}\n{exit_line}\n"))
       .expect("the stderr log is writable");

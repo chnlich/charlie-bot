@@ -84,7 +84,8 @@ const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 
 async fn save_file(source: &Path, destination: &Path) -> std::io::Result<u64> {
   let mut source_file = BufReader::with_capacity(COPY_BUFFER_BYTES, File::open(source).await?);
-  let mut destination_file = OpenOptions::new().create(true).truncate(true).write(true).open(destination).await?;
+  let mut destination_file =
+    OpenOptions::new().create(true).truncate(true).write(true).open(destination).await?;
   let size = tokio::io::copy_buf(&mut source_file, &mut destination_file).await?;
   destination_file.flush().await?;
   Ok(size)

@@ -27,20 +27,28 @@ pub(crate) async fn check(
   commit: &str,
 ) -> anyhow::Result<Delivery> {
   let published = review_text::review_published_branch(base_branch);
-  if !matches!(gate_applicability(repo, repo, published, commit).await?, GateApplicability::Applies) {
+  if !matches!(gate_applicability(repo, repo, published, commit).await?, GateApplicability::Applies)
+  {
     return Ok(Delivery::Clear { note: String::new() });
   }
   match record {
-    Some(record) if record.sha == commit && record.state == STATE_LANDED => Ok(Delivery::Clear { note: String::new() }),
+    Some(record) if record.sha == commit && record.state == STATE_LANDED => {
+      Ok(Delivery::Clear { note: String::new() })
+    }
     Some(record) if record.sha == commit => {
       let error = record.error.as_deref().map(|error| format!(": {error}")).unwrap_or_default();
-      Ok(Delivery::Refused { reason: format!("the landing record holds state {}{error}", record.state) })
+      Ok(Delivery::Refused {
+        reason: format!("the landing record holds state {}{error}", record.state),
+      })
     }
     Some(record) => Ok(Delivery::Refused {
-      reason: format!("landed without the CI gate: the landing record names {}, not {commit}", record.sha),
+      reason: format!(
+        "landed without the CI gate: the landing record names {}, not {commit}",
+        record.sha
+      ),
     }),
-    None => {
-      Ok(Delivery::Refused { reason: "landed without the CI gate: the task holds no landing record".to_string() })
-    }
+    None => Ok(Delivery::Refused {
+      reason: "landed without the CI gate: the task holds no landing record".to_string(),
+    }),
   }
 }

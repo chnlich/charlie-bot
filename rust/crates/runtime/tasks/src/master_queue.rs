@@ -32,8 +32,8 @@ use crate::turn_hooks::Checkpoint;
 
 use crate::master_state::RunTracking;
 pub use crate::master_state::{
-  AfterRoundFn, ContextStateFn, MarkUnreadFn, PersistAccountLabelFn, PersistAndBroadcastFn, PersistNativeIdFn,
-  SessionCallbacks, TaskTreeActivityFn,
+  AfterRoundFn, ContextStateFn, MarkUnreadFn, PersistAccountLabelFn, PersistAndBroadcastFn,
+  PersistNativeIdFn, SessionCallbacks, TaskTreeActivityFn,
 };
 
 #[derive(Default)]
@@ -78,7 +78,12 @@ impl MasterQueue {
     usage: Arc<SessionUsage>,
     compaction: CompactionRunFn,
   ) -> Self {
-    Self { state: Mutex::new(QueueState::default()), backend_pool, usage, compaction: Some(compaction) }
+    Self {
+      state: Mutex::new(QueueState::default()),
+      backend_pool,
+      usage,
+      compaction: Some(compaction),
+    }
   }
 
   pub fn session_callbacks(
@@ -97,12 +102,18 @@ impl MasterQueue {
       }) as BoxFuture<'static, anyhow::Result<()>>
     });
     let anchor_features = Arc::clone(&features);
-    let persist_cc_session_id = Arc::new(move |session_id: String, value: String, native_backend: Option<String>| {
-      let features = Arc::clone(&anchor_features);
-      Box::pin(async move {
-        Ok(features.store.persist_cc_session_id(&session_id, &value, native_backend.as_deref()).await?)
-      }) as BoxFuture<'static, anyhow::Result<Option<String>>>
-    });
+    let persist_cc_session_id =
+      Arc::new(move |session_id: String, value: String, native_backend: Option<String>| {
+        let features = Arc::clone(&anchor_features);
+        Box::pin(async move {
+          Ok(
+            features
+              .store
+              .persist_cc_session_id(&session_id, &value, native_backend.as_deref())
+              .await?,
+          )
+        }) as BoxFuture<'static, anyhow::Result<Option<String>>>
+      });
     let account_features = Arc::clone(&features);
     let persist_account_label = Arc::new(move |session_id: String, label: String| {
       let features = Arc::clone(&account_features);
@@ -137,7 +148,10 @@ impl MasterQueue {
     }
   }
 
-  pub async fn run_message(self: &Arc<Self>, request: MasterTurnRequest) -> anyhow::Result<Option<String>> {
+  pub async fn run_message(
+    self: &Arc<Self>,
+    request: MasterTurnRequest,
+  ) -> anyhow::Result<Option<String>> {
     let MasterTurnRequest {
       cfg,
       session_meta,
@@ -271,8 +285,12 @@ impl MasterQueue {
   }
 
   fn release_idle_compaction_reservation(&self, session_id: &str) {
-    if let Some(sender) =
-      self.state.lock().expect("master queue mutex is not poisoned").idle_reservations.remove(session_id)
+    if let Some(sender) = self
+      .state
+      .lock()
+      .expect("master queue mutex is not poisoned")
+      .idle_reservations
+      .remove(session_id)
     {
       sender.send_replace(false);
     }
@@ -321,21 +339,25 @@ impl MasterQueue {
       if state.shutdown {
         return Err(anyhow!("master queue shutdown has started"));
       }
-      let (thinking_since, created) =
-        callbacks.features.store.mark_busy(&session_id, resumed_start.unwrap_or_else(UtcDateTime::now))?;
+      let (thinking_since, created) = callbacks
+        .features
+        .store
+        .mark_busy(&session_id, resumed_start.unwrap_or_else(UtcDateTime::now))?;
       state.session_queues.entry(session_id.clone()).or_default().push_back(item);
       if !state.session_consumers.contains_key(&session_id) {
         let (cancel_sender, cancel) = watch::channel(false);
         state.consumer_cancel.insert(session_id.clone(), cancel_sender);
         let queue = Arc::clone(self);
         let task_session = session_id.clone();
-        let handle = tokio::spawn(async move { queue.session_consumer(task_session, cancel).await });
+        let handle =
+          tokio::spawn(async move { queue.session_consumer(task_session, cancel).await });
         state.session_consumers.insert(session_id.clone(), handle);
       }
       (thinking_since, created)
     };
     if created {
-      broadcast_running_changed(&callbacks.features.store, &session_id, true, Some(thinking_since)).await?;
+      broadcast_running_changed(&callbacks.features.store, &session_id, true, Some(thinking_since))
+        .await?;
     }
     Ok(())
   }
@@ -358,7 +380,8 @@ impl MasterQueue {
           }
           // The consumer pops its first item before it can retire: the enqueue that spawned it pushed that item.
           None => {
-            let turn = last_turn.as_ref().expect("a consumer pops an item before it retires").clone();
+            let turn =
+              last_turn.as_ref().expect("a consumer pops an item before it retires").clone();
             drop(state);
             let active = (turn.task_tree_activity)(&session_id).map(|(active, _)| active);
             let mut state = self.state.lock().expect("master queue mutex is not poisoned");
@@ -376,14 +399,18 @@ impl MasterQueue {
       };
       item.cancel = cancel.clone();
 
-      let outcome = self.process_item(&session_id, &mut item, &mut last_cc_session_id, &mut last_account_label).await;
+      let outcome = self
+        .process_item(&session_id, &mut item, &mut last_cc_session_id, &mut last_account_label)
+        .await;
       {
         let mut state = self.state.lock().expect("master queue mutex is not poisoned");
         state.current_items.remove(&session_id);
         state.running_turns.remove(&session_id);
       }
       if let Err(error) = outcome {
-        if error.downcast_ref::<TurnLetGo>().is_none() && error.downcast_ref::<TurnCancelled>().is_none() {
+        if error.downcast_ref::<TurnLetGo>().is_none()
+          && error.downcast_ref::<TurnCancelled>().is_none()
+        {
           tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "session_consumer_item_error");
         }
         if let Some(completion) = item.completion.take() {
@@ -405,7 +432,9 @@ impl MasterQueue {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "task_tree_activity_failed");
     }
     let has_running_tasks = active.unwrap_or(false);
-    if let Err(error) = broadcast_running_changed(&callbacks.features.store, &session_id, has_running_tasks, None).await
+    if let Err(error) =
+      broadcast_running_changed(&callbacks.features.store, &session_id, has_running_tasks, None)
+        .await
     {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "master_queue_running_changed_failed");
     }
@@ -435,7 +464,11 @@ impl MasterQueue {
   }
 
   /// Retire the consumer after a cancelled turn, taking the queue mutex for the retirement section.
-  fn retire(&self, session_id: &str, turn: &SessionCallbacks) -> (SessionCallbacks, anyhow::Result<bool>) {
+  fn retire(
+    &self,
+    session_id: &str,
+    turn: &SessionCallbacks,
+  ) -> (SessionCallbacks, anyhow::Result<bool>) {
     let active = (turn.task_tree_activity)(session_id).map(|(active, _)| active);
     let mut state = self.state.lock().expect("master queue mutex is not poisoned");
     Self::retire_locked(&mut state, session_id, turn, active)
@@ -451,7 +484,11 @@ impl MasterQueue {
     // A re-attach is queued while its run is live, so the run can end before the item dequeues. An ended run has
     // nothing to resume: the item writes no checkpoint, `master_done` or message, and its waiter gets no turn.
     if item.resume_record.is_some()
-      && item.callbacks.features.store.run_has_terminal_outcome(session_id, &item.task_run.run_id)?
+      && item
+        .callbacks
+        .features
+        .store
+        .run_has_terminal_outcome(session_id, &item.task_run.run_id)?
     {
       tracing::info!(
         target: "charliebot_tasks",
@@ -478,7 +515,8 @@ impl MasterQueue {
       };
       // Only the run's first process resumes a recorded process; a continuation is a run_cc of the same conversation.
       item.resume_record = None;
-      let ran_backend = result.finish_extras.get(NATIVE_BACKEND).and_then(Value::as_str).map(str::to_string);
+      let ran_backend =
+        result.finish_extras.get(NATIVE_BACKEND).and_then(Value::as_str).map(str::to_string);
       if result.let_go || result.cancelled {
         arm_idle_after_round(self, item, session_id, ran_backend).await;
         if result.let_go {
@@ -505,18 +543,29 @@ impl MasterQueue {
       }
       if let Some(cc_session_id) = result.cc_session_id.as_ref().filter(|id| !id.is_empty()) {
         {
-          let mut metadata = item.session_meta.lock().expect("work item metadata mutex is not poisoned");
+          let mut metadata =
+            item.session_meta.lock().expect("work item metadata mutex is not poisoned");
           metadata.cc_session_id = Some(cc_session_id.clone());
           if let Some(backend) = &ran_backend {
             metadata.native_backend = Some(backend.clone());
           }
         }
         *last_cc_session_id = Some(cc_session_id.clone());
-        let read_back =
-          (item.callbacks.persist_cc_session_id)(session_id.to_string(), cc_session_id.clone(), ran_backend.clone())
-            .await?;
+        let read_back = (item.callbacks.persist_cc_session_id)(
+          session_id.to_string(),
+          cc_session_id.clone(),
+          ran_backend.clone(),
+        )
+        .await?;
         if read_back.as_deref() != Some(cc_session_id) {
-          persist_mismatch(item, "resume_anchor", "Resume anchor", cc_session_id, read_back.as_deref()).await?;
+          persist_mismatch(
+            item,
+            "resume_anchor",
+            "Resume anchor",
+            cc_session_id,
+            read_back.as_deref(),
+          )
+          .await?;
         }
       }
       let lifecycles = item.callbacks.features.hooks.lifecycles();
@@ -532,7 +581,14 @@ impl MasterQueue {
         if let Some(read_back) = account_label.read_back
           && read_back.as_deref() != Some(account_label.label.as_str())
         {
-          persist_mismatch(item, "account", "Account label", &account_label.label, read_back.as_deref()).await?;
+          persist_mismatch(
+            item,
+            "account",
+            "Account label",
+            &account_label.label,
+            read_back.as_deref(),
+          )
+          .await?;
         }
       }
 
@@ -566,8 +622,11 @@ impl MasterQueue {
     // The turn is over, failed or not. Each contribution settles it while the turn's inputs are still
     // the events after the last master_done (`after_turn_end`).
     let turn_metadata = item.session_metadata();
-    for contribution in
-      item.callbacks.features.hooks.turn_contributions_for(&item.callbacks.features, &turn_metadata)?
+    for contribution in item
+      .callbacks
+      .features
+      .hooks
+      .turn_contributions_for(&item.callbacks.features, &turn_metadata)?
     {
       if let Err(error) = contribution.after_turn_end(&item.callbacks.features, session_id).await {
         tracing::error!(
@@ -597,7 +656,8 @@ impl MasterQueue {
     } else {
       None
     };
-    let mut done_event = charliebot_agents::event_builders::make_master_done_event(result.exit_code, still_thinking);
+    let mut done_event =
+      charliebot_agents::event_builders::make_master_done_event(result.exit_code, still_thinking);
     let done_object = done_event.as_object_mut().expect("master_done builder returns an object");
     done_object.insert(event_types::RUN_ID.to_string(), json!(item.task_run.run_id.clone()));
     if !item.user_event_ids.is_empty() {
@@ -621,9 +681,12 @@ impl MasterQueue {
     }
     if turn_hooks::skips_checkpoint(&result.finish_extras) {
       let metadata = item.session_metadata();
-      for contribution in item.callbacks.features.hooks.turn_contributions_for(&item.callbacks.features, &metadata)? {
-        if let Err(error) =
-          contribution.after_failed_turn(&item.callbacks.features, session_id, &failed_turn_event).await
+      for contribution in
+        item.callbacks.features.hooks.turn_contributions_for(&item.callbacks.features, &metadata)?
+      {
+        if let Err(error) = contribution
+          .after_failed_turn(&item.callbacks.features, session_id, &failed_turn_event)
+          .await
         {
           tracing::error!(
             target: "charliebot_tasks",
@@ -679,9 +742,15 @@ pub(crate) fn persist_and_broadcast_of(features: &Arc<FeatureContext>) -> Persis
 }
 
 /// The base environment of an idle compaction process: the agent base environment, with git confined to the profile home.
-pub(crate) fn idle_base_env(features: &Arc<FeatureContext>, cfg: &CharlieBotConfig) -> anyhow::Result<Env> {
+pub(crate) fn idle_base_env(
+  features: &Arc<FeatureContext>,
+  cfg: &CharlieBotConfig,
+) -> anyhow::Result<Env> {
   let mut base_env = agent_environment::spawn_base_environment(features)?.values;
-  base_env.insert("GIT_CEILING_DIRECTORIES".to_string(), cfg.charliebot_home.to_string_lossy().into_owned());
+  base_env.insert(
+    "GIT_CEILING_DIRECTORIES".to_string(),
+    cfg.charliebot_home.to_string_lossy().into_owned(),
+  );
   Ok(base_env)
 }
 
@@ -725,7 +794,8 @@ async fn arm_idle_compaction(
     return Ok(());
   };
   let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
-  let queue = queue.upgrade().context("master queue disappeared before idle compaction was armed")?;
+  let queue =
+    queue.upgrade().context("master queue disappeared before idle compaction was armed")?;
   let usage = Arc::clone(&queue.usage);
   let context_session_id = session_id.clone();
   let context_state: SessionContextStateFn =
@@ -760,12 +830,14 @@ struct QueueIdleStartGate(Weak<MasterQueue>);
 
 impl IdleStartGate for QueueIdleStartGate {
   fn reserve(&self, session_id: &str) -> anyhow::Result<bool> {
-    let queue = self.0.upgrade().ok_or_else(|| anyhow!("master queue disappeared before idle compaction"))?;
+    let queue =
+      self.0.upgrade().ok_or_else(|| anyhow!("master queue disappeared before idle compaction"))?;
     Ok(queue.reserve_idle_compaction(session_id))
   }
 
   fn release(&self, session_id: &str) -> anyhow::Result<()> {
-    let queue = self.0.upgrade().context("master queue disappeared after idle compaction was reserved")?;
+    let queue =
+      self.0.upgrade().context("master queue disappeared after idle compaction was reserved")?;
     queue.release_idle_compaction_reservation(session_id);
     Ok(())
   }
@@ -853,8 +925,11 @@ async fn persist_shared_account_label(
   let Some(label) = label.filter(|label| !label.is_empty()) else {
     return Ok(None);
   };
-  let read_back =
-    if let Some(persist) = persist { Some(persist(session_id.to_string(), label.clone()).await?) } else { None };
+  let read_back = if let Some(persist) = persist {
+    Some(persist(session_id.to_string(), label.clone()).await?)
+  } else {
+    None
+  };
   Ok(Some(PersistedAccountLabel { label, read_back }))
 }
 
@@ -867,7 +942,8 @@ async fn persist_mismatch(
 ) -> anyhow::Result<()> {
   let session_id = item.session_metadata().id;
   tracing::error!(target: "charliebot_tasks", session = %session_id, written, read_back, "persist_mismatch");
-  let message = format!("{subject} persist mismatch: wrote {written:?}, read back {read_back:?} from disk");
+  let message =
+    format!("{subject} persist mismatch: wrote {written:?}, read back {read_back:?} from disk");
   (item.callbacks.persist_and_broadcast)(
     session_id,
     json!({"type": event_types::ERROR, "source": source, "message": message}),

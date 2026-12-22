@@ -23,14 +23,18 @@ use charliebot_agents::event_builders::make_master_done_event;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{
-  ColdReadSpec, SessionMetadata, SessionStatus, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
+  ColdReadSpec, SessionMetadata, SessionStatus, TaskApprover, TaskProfile, TaskSpec, TaskType,
+  UtcDateTime,
 };
-use charliebot_store::run_records::{self, RunKind, RunOutcome, RunOutcomeKind, RunRecord, SequenceRef};
+use charliebot_store::run_records::{
+  self, RunKind, RunOutcome, RunOutcomeKind, RunRecord, SequenceRef,
+};
 use charliebot_store::{ChatEvent, CreateTask, StoreError, StoreResult, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
 use charliebot_tasks::dispatch::{
-  DispatchExecutor, child_report_text, inputs_not_pending_conflict, note_run_liveness, unprocessed_input_blocker,
+  DispatchExecutor, child_report_text, inputs_not_pending_conflict, note_run_liveness,
+  unprocessed_input_blocker,
 };
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::master_queue::{MasterQueue, PersistAndBroadcastFn};
@@ -74,14 +78,28 @@ async fn admission_replays_stable_ids_and_refuses_untrusted_provenance() {
   let harness = Harness::new();
   let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
 
-  let fields = input_fields(&[("input_id", json!("user-1")), ("timestamp", json!("2026-01-02T00:00:00Z"))]);
-  let mut first =
-    harness.dispatcher.admit_input(&root.id, event_types::USER, "hello", "user", fields.clone()).await.unwrap();
+  let fields =
+    input_fields(&[("input_id", json!("user-1")), ("timestamp", json!("2026-01-02T00:00:00Z"))]);
+  let mut first = harness
+    .dispatcher
+    .admit_input(&root.id, event_types::USER, "hello", "user", fields.clone())
+    .await
+    .unwrap();
   first.remove(event_types::EVENT_INDEX);
-  let replay = harness.dispatcher.admit_input(&root.id, event_types::USER, "changed", "user", fields).await.unwrap();
+  let replay = harness
+    .dispatcher
+    .admit_input(&root.id, event_types::USER, "changed", "user", fields)
+    .await
+    .unwrap();
   assert_eq!(first, replay);
   assert_eq!(
-    harness.store.load_all_facts(&root.id).unwrap().iter().filter(|event| event["type"] == event_types::USER).count(),
+    harness
+      .store
+      .load_all_facts(&root.id)
+      .unwrap()
+      .iter()
+      .filter(|event| event["type"] == event_types::USER)
+      .count(),
     1
   );
 
@@ -159,7 +177,13 @@ async fn agent_message_to_worker_passes_without_user_message_and_requires_parent
     let child = typed_child(&harness, &root.id, task_type).await;
     let event = harness
       .dispatcher
-      .admit_input(&child.id, event_types::AGENT_MESSAGE, "a note from the parent", "agent", parent_fields.clone())
+      .admit_input(
+        &child.id,
+        event_types::AGENT_MESSAGE,
+        "a note from the parent",
+        "agent",
+        parent_fields.clone(),
+      )
       .await
       .unwrap();
     assert_eq!(event["content"], "a note from the parent");
@@ -185,9 +209,20 @@ async fn user_message_to_a_cold_read_worker_is_refused_with_the_parent_reason() 
     Err(StoreError::Forbidden(message))
       if message.contains("reads one page and answers fixed questions") && message.contains("parent manager session")
   ));
-  assert!(harness.store.load_all_facts(&cold_read.id).unwrap().iter().all(|event| event["type"] != event_types::USER));
+  assert!(
+    harness
+      .store
+      .load_all_facts(&cold_read.id)
+      .unwrap()
+      .iter()
+      .all(|event| event["type"] != event_types::USER)
+  );
   let implement = typed_child(&harness, &root.id, TaskType::Implement).await;
-  harness.dispatcher.admit_input(&implement.id, event_types::USER, "one more change", "user", json!({})).await.unwrap();
+  harness
+    .dispatcher
+    .admit_input(&implement.id, event_types::USER, "one more change", "user", json!({}))
+    .await
+    .unwrap();
 }
 
 /// A worker child of `parent` whose task record names `task_type`; a cold-read child names a page too.
@@ -239,9 +274,16 @@ async fn claims_are_durable_and_only_successful_owner_finish_acknowledges() {
     .unwrap();
   let input_id = admitted["id"].as_str().unwrap().to_string();
   register_run(&harness, &task.id, "run-success").await;
-  assert_eq!(claim(&harness, &task.id, "run-success").await.as_slice(), std::slice::from_ref(&input_id));
+  assert_eq!(
+    claim(&harness, &task.id, "run-success").await.as_slice(),
+    std::slice::from_ref(&input_id)
+  );
   assert!(harness.dispatcher.pending_inputs(&task.id).unwrap().is_empty());
-  harness.dispatcher.finish_run(&task.id, "run-success", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  harness
+    .dispatcher
+    .finish_run(&task.id, "run-success", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
   assert_eq!(harness.completion.after_finish_count.load(std::sync::atomic::Ordering::Relaxed), 1);
   assert!(harness.store.facts_of(&task.id).unwrap().confirmed_input_ids.contains(&input_id));
 
@@ -252,11 +294,22 @@ async fn claims_are_durable_and_only_successful_owner_finish_acknowledges() {
     .unwrap();
   register_run(&harness, &task.id, "run-failed").await;
   let failed_id = claim(&harness, &task.id, "run-failed").await[0].clone();
-  harness.dispatcher.finish_run(&task.id, "run-failed", RunOutcome::new(RunOutcomeKind::Failed)).await.unwrap();
+  harness
+    .dispatcher
+    .finish_run(&task.id, "run-failed", RunOutcome::new(RunOutcomeKind::Failed))
+    .await
+    .unwrap();
   assert_eq!(harness.completion.after_finish_count.load(std::sync::atomic::Ordering::Relaxed), 1);
   let facts = harness.store.facts_of(&task.id).unwrap();
   assert!(!facts.confirmed_input_ids.contains(&failed_id));
-  assert!(!harness.dispatcher.pending_inputs(&task.id).unwrap().iter().any(|event| event["id"] == failed_id));
+  assert!(
+    !harness
+      .dispatcher
+      .pending_inputs(&task.id)
+      .unwrap()
+      .iter()
+      .any(|event| event["id"] == failed_id)
+  );
 }
 
 #[tokio::test]
@@ -266,10 +319,15 @@ async fn blocked_post_finish_completion_does_not_undo_the_durable_success() {
   register_run(&harness, &task.id, "run-success").await;
   harness.completion.return_conflict.store(true, std::sync::atomic::Ordering::Relaxed);
 
-  harness.dispatcher.finish_run(&task.id, "run-success", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  harness
+    .dispatcher
+    .finish_run(&task.id, "run-success", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
 
   assert_eq!(
-    run_records::terminal_outcome(&harness.store.load_all_facts(&task.id).unwrap(), "run-success").unwrap(),
+    run_records::terminal_outcome(&harness.store.load_all_facts(&task.id).unwrap(), "run-success")
+      .unwrap(),
     Some(RunOutcomeKind::Success)
   );
   assert_eq!(harness.completion.after_finish_count.load(std::sync::atomic::Ordering::Relaxed), 1);
@@ -294,7 +352,9 @@ async fn batchless_finish_cannot_acknowledge_another_runs_claim() {
     matches!(error, StoreError::Conflict(ref blockers) if blockers == &[inputs_not_pending_conflict(&task.id, &["owned-1".to_string()])])
   );
   assert!(
-    run_records::terminal_outcome(&harness.store.load_all_facts(&task.id).unwrap(), "run-foreign").unwrap().is_none()
+    run_records::terminal_outcome(&harness.store.load_all_facts(&task.id).unwrap(), "run-foreign")
+      .unwrap()
+      .is_none()
   );
 }
 
@@ -325,7 +385,9 @@ async fn stopped_queued_run_releases_its_claim_and_is_not_launched() {
   assert_eq!(decision["launch"], true);
   assert_eq!(decision["run_id"], "run-1");
   assert!(
-    run_records::terminal_outcome(&harness.store.load_all_facts(&task.id).unwrap(), "run-stopped").unwrap().is_none()
+    run_records::terminal_outcome(&harness.store.load_all_facts(&task.id).unwrap(), "run-stopped")
+      .unwrap()
+      .is_none()
   );
   assert!(harness.store.facts_of(&task.id).unwrap().confirmed_input_ids.contains("retry-1"));
 }
@@ -347,7 +409,11 @@ async fn dispatcher_never_launches_a_queued_sequence_run() {
   };
   {
     let guard = harness.store.control_lock().await;
-    harness.store.register_run_locked(&guard, &leaf.id, run, None).await.expect("queued run registers");
+    harness
+      .store
+      .register_run_locked(&guard, &leaf.id, run, None)
+      .await
+      .expect("queued run registers");
   }
   // The executor has no scripted outcome, so a launch would fail the dispatch instead of passing silently.
   harness.install_executor(Vec::new());
@@ -355,7 +421,11 @@ async fn dispatcher_never_launches_a_queued_sequence_run() {
   let decision = harness.dispatcher.dispatch_pending(&leaf.id).await.unwrap();
 
   assert_eq!(decision["launch"], false);
-  let stored = harness.store.read_run_sync(&leaf.id, "seq-run").unwrap().expect("the queued run stays registered");
+  let stored = harness
+    .store
+    .read_run_sync(&leaf.id, "seq-run")
+    .unwrap()
+    .expect("the queued run stays registered");
   assert_eq!(stored.pid, None, "nothing started");
   let events = harness.store.load_all_facts(&leaf.id).unwrap();
   assert!(run_records::terminal_outcome(&events, "seq-run").unwrap().is_none(), "nothing landed");
@@ -390,7 +460,10 @@ async fn reports_are_stable_recovered_and_wake_the_parent_dispatcher() {
   let report = &reports[0];
   assert_eq!(
     child_report_text(&report.to_value(), Some("clone of source")),
-    format!("[Report from task {} (clone of source) | outcome completed] synthetic close", child.id)
+    format!(
+      "[Report from task {} (clone of source) | outcome completed] synthetic close",
+      child.id
+    )
   );
   assert_eq!(
     unprocessed_input_blocker(std::slice::from_ref(report)),
@@ -410,13 +483,25 @@ async fn elone_redelivers_a_subtree_close_report_before_the_source_closes() {
 
   let completion = TaskCompletion::new(Arc::clone(&harness.features));
   completion.set_dispatcher(Arc::clone(&harness.dispatcher));
-  harness.store.elone_session(&source.id, 0, None, &*harness.dispatcher, &completion).await.unwrap();
+  harness
+    .store
+    .elone_session(&source.id, 0, None, &*harness.dispatcher, &completion)
+    .await
+    .unwrap();
 
   let facts = harness.store.load_all_facts(&source.id).unwrap();
-  let reports: Vec<usize> =
-    facts.iter().enumerate().filter(|(_, e)| e["type"] == event_types::CHILD_REPORT).map(|(i, _)| i).collect();
-  let closes: Vec<usize> =
-    facts.iter().enumerate().filter(|(_, e)| e["type"] == event_types::TASK_CLOSED).map(|(i, _)| i).collect();
+  let reports: Vec<usize> = facts
+    .iter()
+    .enumerate()
+    .filter(|(_, e)| e["type"] == event_types::CHILD_REPORT)
+    .map(|(i, _)| i)
+    .collect();
+  let closes: Vec<usize> = facts
+    .iter()
+    .enumerate()
+    .filter(|(_, e)| e["type"] == event_types::TASK_CLOSED)
+    .map(|(i, _)| i)
+    .collect();
   assert_eq!((reports.len(), closes.len()), (1, 1));
   assert!(reports[0] < closes[0]);
   assert_eq!(facts[reports[0]]["child_session_id"], child.id);
@@ -428,8 +513,10 @@ async fn elone_redelivers_a_subtree_close_report_before_the_source_closes() {
 async fn acknowledging_one_child_report_leaves_the_later_report_pending_after_reload() {
   let harness = Harness::new();
   let parent = harness.create_task("parent", None, TaskProfile::Manager, "Parent").await;
-  let child_a = harness.create_task("child-a", Some(&parent.id), TaskProfile::Worker, "Child A").await;
-  let child_b = harness.create_task("child-b", Some(&parent.id), TaskProfile::Worker, "Child B").await;
+  let child_a =
+    harness.create_task("child-a", Some(&parent.id), TaskProfile::Worker, "Child A").await;
+  let child_b =
+    harness.create_task("child-b", Some(&parent.id), TaskProfile::Worker, "Child B").await;
   harness.close_task(&child_a.id, "close-a", Some(&parent.id)).await;
   harness.dispatcher.recover_pending_reports(&child_a.id).await.unwrap();
   let first_report = harness.dispatcher.pending_inputs(&parent.id).unwrap()[0].clone();
@@ -465,7 +552,8 @@ async fn acknowledging_one_child_report_leaves_the_later_report_pending_after_re
 async fn child_report_provenance_and_source_fallback_follow_the_history_parent() {
   let harness = Harness::new();
   let source = harness.create_task("source", None, TaskProfile::Manager, "Source").await;
-  let child = harness.create_task("history-child", None, TaskProfile::Manager, "History child").await;
+  let child =
+    harness.create_task("history-child", None, TaskProfile::Manager, "History child").await;
   harness.set_history_parent(&child.id, &source.id).await;
   assert_eq!(
     harness.dispatcher.child_report_provenance(&child.id).await.unwrap(),
@@ -479,8 +567,11 @@ async fn child_report_provenance_and_source_fallback_follow_the_history_parent()
   ];
   assert_eq!(harness.dispatcher.child_report_provenances(&reports).await.unwrap().len(), 1);
 
-  let (report, created) =
-    harness.dispatcher.deliver_child_report(&child.id, created, "completed", "", None, None).await.unwrap();
+  let (report, created) = harness
+    .dispatcher
+    .deliver_child_report(&child.id, created, "completed", "", None, None)
+    .await
+    .unwrap();
   assert!(report.is_null());
   assert!(!created);
 
@@ -497,9 +588,13 @@ async fn trigger_master_redirects_to_successor_and_pulls_back_archived_node() {
   let source = harness.create_task("source", None, TaskProfile::Manager, "Source").await;
   let successor = harness.create_task("successor", None, TaskProfile::Manager, "Successor").await;
   harness.set_successor(&source.id, &successor.id).await;
-  trigger_master(&harness.features, &harness.dispatcher, TriggerMasterRequest::new(&source.id, "wake successor"))
-    .await
-    .unwrap();
+  trigger_master(
+    &harness.features,
+    &harness.dispatcher,
+    TriggerMasterRequest::new(&source.id, "wake successor"),
+  )
+  .await
+  .unwrap();
   let successor_inputs = harness.dispatcher.pending_inputs(&successor.id).unwrap();
   assert_eq!(successor_inputs.len(), 1);
   assert_eq!(successor_inputs[0]["from_session"], source.id);
@@ -507,9 +602,13 @@ async fn trigger_master_redirects_to_successor_and_pulls_back_archived_node() {
 
   let archived = harness.create_task("archived", None, TaskProfile::Manager, "Archived").await;
   harness.archive_task(&archived.id).await;
-  trigger_master(&harness.features, &harness.dispatcher, TriggerMasterRequest::new(&archived.id, "pull back"))
-    .await
-    .unwrap();
+  trigger_master(
+    &harness.features,
+    &harness.dispatcher,
+    TriggerMasterRequest::new(&archived.id, "pull back"),
+  )
+  .await
+  .unwrap();
   assert_eq!(harness.store.task_state(&archived.id).unwrap(), "open");
   assert_eq!(harness.dispatcher.pending_inputs(&archived.id).unwrap().len(), 1);
 }
@@ -547,12 +646,17 @@ async fn trigger_master_dispatches_an_existing_stable_input_once() {
 async fn dispatch_without_executor_returns_reason_and_liveness_opens_run() {
   let harness = Harness::new();
   let worker = harness.create_task("worker", None, TaskProfile::Worker, "Worker").await;
-  harness.dispatcher.admit_input(&worker.id, event_types::USER, "work", "user", json!({})).await.unwrap();
+  harness
+    .dispatcher
+    .admit_input(&worker.id, event_types::USER, "work", "user", json!({}))
+    .await
+    .unwrap();
   let decision = harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
   assert_eq!(decision["launch"], false);
   assert_eq!(decision["reason"], "execution adapters register in the next stage");
   let mut run = new_run(&worker.id, "run-live");
-  run.started_at = Some(charliebot_store::metadata::UtcDateTime::parse("2026-01-02T00:00:00Z").unwrap());
+  run.started_at =
+    Some(charliebot_store::metadata::UtcDateTime::parse("2026-01-02T00:00:00Z").unwrap());
   note_run_liveness(&harness.store, &worker.id, &run).await;
   assert_eq!(harness.store.busy_since(&worker.id), run.started_at);
 }
@@ -567,7 +671,13 @@ async fn dispatch_decisions_report_empty_queued_and_lost_reservation_reasons() {
 
   harness
     .dispatcher
-    .admit_input(&task.id, event_types::USER, "queued work", "user", json!({"input_id":"queued-input"}))
+    .admit_input(
+      &task.id,
+      event_types::USER,
+      "queued work",
+      "user",
+      json!({"input_id":"queued-input"}),
+    )
     .await
     .unwrap();
   register_run(&harness, &task.id, "run-queued").await;
@@ -586,7 +696,13 @@ async fn machine_input_to_a_closed_node_is_archived_and_does_not_dispatch() {
   let worker = harness.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
   harness
     .dispatcher
-    .admit_input(&worker.id, event_types::USER, "retain this", "user", json!({"input_id":"before-close"}))
+    .admit_input(
+      &worker.id,
+      event_types::USER,
+      "retain this",
+      "user",
+      json!({"input_id":"before-close"}),
+    )
     .await
     .unwrap();
   harness.close_task(&worker.id, "close-worker", None).await;
@@ -616,21 +732,39 @@ async fn machine_input_to_a_closed_node_is_archived_and_does_not_dispatch() {
 async fn user_message_to_a_finished_worker_is_refused_at_admission() {
   let harness = Harness::new();
   let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let finished = harness.create_task("finished", Some(&root.id), TaskProfile::Worker, "Finished").await;
+  let finished =
+    harness.create_task("finished", Some(&root.id), TaskProfile::Worker, "Finished").await;
   let open = harness.create_task("open", Some(&root.id), TaskProfile::Worker, "Open").await;
   harness.close_task(&finished.id, "close-finished", None).await;
 
   let refused = harness
     .dispatcher
-    .admit_input(&finished.id, event_types::USER, "after the finish", "user", json!({"input_id": "after-finish"}))
+    .admit_input(
+      &finished.id,
+      event_types::USER,
+      "after the finish",
+      "user",
+      json!({"input_id": "after-finish"}),
+    )
     .await;
   assert!(matches!(
     refused,
     Err(StoreError::Forbidden(message)) if message.contains(&finished.id) && message.contains("parent manager session")
   ));
-  assert_eq!(harness.store.task_state(&finished.id).unwrap(), "completed", "the refusal does not reopen the worker");
+  assert_eq!(
+    harness.store.task_state(&finished.id).unwrap(),
+    "completed",
+    "the refusal does not reopen the worker"
+  );
   assert!(harness.dispatcher.pending_inputs(&finished.id).unwrap().is_empty());
-  assert!(harness.store.load_all_facts(&finished.id).unwrap().iter().all(|event| event["type"] != event_types::USER));
+  assert!(
+    harness
+      .store
+      .load_all_facts(&finished.id)
+      .unwrap()
+      .iter()
+      .all(|event| event["type"] != event_types::USER)
+  );
 
   let admitted = harness
     .dispatcher
@@ -649,13 +783,25 @@ async fn retried_user_message_to_a_worker_that_then_finished_returns_its_event()
   let worker = harness.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
   let admitted = harness
     .dispatcher
-    .admit_input(&worker.id, event_types::USER, "work", "user", json!({"request_id": "send-before-finish"}))
+    .admit_input(
+      &worker.id,
+      event_types::USER,
+      "work",
+      "user",
+      json!({"request_id": "send-before-finish"}),
+    )
     .await
     .unwrap();
   harness.close_task(&worker.id, "close-worker", None).await;
   let retried = harness
     .dispatcher
-    .admit_input(&worker.id, event_types::USER, "work", "user", json!({"request_id": "send-before-finish"}))
+    .admit_input(
+      &worker.id,
+      event_types::USER,
+      "work",
+      "user",
+      json!({"request_id": "send-before-finish"}),
+    )
     .await
     .unwrap();
   assert_eq!(retried["id"], admitted["id"]);
@@ -705,10 +851,17 @@ async fn user_message_reopens_a_manager_after_replayed_closes() {
     .into_iter()
     .find(|event| event["type"] == event_types::TASK_CLOSED)
     .expect("the manager has its first close fact");
-  harness.dispatcher.reopen_chain_for_input(&root.id, "initial-restore", "sidebar unarchive").await.unwrap();
+  harness
+    .dispatcher
+    .reopen_chain_for_input(&root.id, "initial-restore", "sidebar unarchive")
+    .await
+    .unwrap();
 
   let close_line = serde_json::to_string(&close.to_value()).unwrap();
-  let mut log = std::fs::OpenOptions::new().append(true).open(harness.store.chat_events_path(&root.id)).unwrap();
+  let mut log = std::fs::OpenOptions::new()
+    .append(true)
+    .open(harness.store.chat_events_path(&root.id))
+    .unwrap();
   for _ in 0..2 {
     std::io::Write::write_all(&mut log, format!("{close_line}\n").as_bytes()).unwrap();
   }
@@ -720,7 +873,13 @@ async fn user_message_reopens_a_manager_after_replayed_closes() {
   harness.install_executor(vec![RunOutcomeKind::Success]);
   harness
     .dispatcher
-    .admit_input(&root.id, event_types::USER, "continue", "user", json!({"request_id":"user-after-replay"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "continue",
+      "user",
+      json!({"request_id":"user-after-replay"}),
+    )
     .await
     .unwrap();
   let decision = harness.dispatcher.dispatch_pending(&root.id).await.unwrap();
@@ -753,7 +912,11 @@ impl DispatchExecutor for RecordingLaunches {
     launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
-      self.0.lock().expect("recorded launches lock is not poisoned").push(launch_run_id.map(str::to_string));
+      self
+        .0
+        .lock()
+        .expect("recorded launches lock is not poisoned")
+        .push(launch_run_id.map(str::to_string));
       Ok(None)
     })
   }
@@ -782,7 +945,10 @@ async fn relay_under_a_closed_ancestor_queues_no_turn() {
   let decision = harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
 
   assert_eq!(decision["launch"], false);
-  assert_eq!(decision["reason"], format!("closed ancestor task(s): {}; input retained as history", root.id).as_str());
+  assert_eq!(
+    decision["reason"],
+    format!("closed ancestor task(s): {}; input retained as history", root.id).as_str()
+  );
   assert!(recorder.0.lock().expect("recorded launches lock is not poisoned").is_empty());
   assert!(harness.store.list_run_records_sync(&worker.id).unwrap().is_empty());
 }
@@ -811,7 +977,10 @@ async fn relay_under_a_closed_ancestor_hands_off_a_queued_run_to_settle() {
   let decision = harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
 
   assert_eq!(decision["launch"], false);
-  assert_eq!(decision["reason"], format!("closed ancestor task(s): {}; input retained as history", root.id).as_str());
+  assert_eq!(
+    decision["reason"],
+    format!("closed ancestor task(s): {}; input retained as history", root.id).as_str()
+  );
   let launches = recorder.0.lock().expect("recorded launches lock is not poisoned").clone();
   assert_eq!(
     launches,
@@ -824,9 +993,14 @@ async fn relay_under_a_closed_ancestor_hands_off_a_queued_run_to_settle() {
 
 /// Stamp a run record with the home that launched it, as a session store copied from that home keeps it.
 fn restamp_home(harness: &Harness, session_id: &str, run_id: &str, home: &str) {
-  let mut run = harness.store.read_run_sync(session_id, run_id).unwrap().expect("the run record exists");
+  let mut run =
+    harness.store.read_run_sync(session_id, run_id).unwrap().expect("the run record exists");
   run.charliebot_home = Some(home.to_string());
-  std::fs::write(harness.store.run_metadata_path(session_id, run_id), run_records::run_record_text(&run)).unwrap();
+  std::fs::write(
+    harness.store.run_metadata_path(session_id, run_id),
+    run_records::run_record_text(&run),
+  )
+  .unwrap();
 }
 
 #[tokio::test]
@@ -859,7 +1033,10 @@ async fn relay_under_a_closed_ancestor_leaves_a_queued_run_another_home_launched
     "the run another home launched is not handed to the launch path"
   );
   let facts = harness.store.node_state(&worker.id).unwrap();
-  assert!(!facts.runs.stop_requested("queued-elsewhere", None), "no stop request lands on the foreign run");
+  assert!(
+    !facts.runs.stop_requested("queued-elsewhere", None),
+    "no stop request lands on the foreign run"
+  );
   assert_eq!(facts.runs.terminal_outcome("queued-elsewhere").unwrap(), None);
 }
 
@@ -889,7 +1066,11 @@ async fn user_admission_leaves_the_task_tree_index_in_place() {
     .await
     .unwrap();
   harness.store.task_tree_snapshot().unwrap();
-  assert_eq!(harness.store.task_tree_index_build_count(), builds, "a user message builds no task-tree index");
+  assert_eq!(
+    harness.store.task_tree_index_build_count(),
+    builds,
+    "a user message builds no task-tree index"
+  );
 }
 
 /// The listing's session ids, newest first.
@@ -910,26 +1091,42 @@ async fn user_admission_lifts_only_the_target_node() {
   let first = ts("2030-01-01T01:00:00Z");
   let second = ts("2030-01-01T02:00:00Z");
 
-  let admit = |event_type: &'static str, actor: &'static str, content: &'static str, fields: Value| {
-    let dispatcher = Arc::clone(&harness.dispatcher);
-    let session_id = child.id.clone();
-    async move { dispatcher.admit_input(&session_id, event_type, content, actor, fields).await }
-  };
-  admit(event_types::USER, "user", "my turn", json!({"input_id":"m1","timestamp":first.to_isoformat_text()}))
-    .await
-    .unwrap();
+  let admit =
+    |event_type: &'static str, actor: &'static str, content: &'static str, fields: Value| {
+      let dispatcher = Arc::clone(&harness.dispatcher);
+      let session_id = child.id.clone();
+      async move { dispatcher.admit_input(&session_id, event_type, content, actor, fields).await }
+    };
+  admit(
+    event_types::USER,
+    "user",
+    "my turn",
+    json!({"input_id":"m1","timestamp":first.to_isoformat_text()}),
+  )
+  .await
+  .unwrap();
   assert_eq!(updated_at_of(&harness, &child.id).await, first);
   assert_eq!(updated_at_of(&harness, &middle.id).await, middle_at);
   assert_eq!(updated_at_of(&harness, &root.id).await, root_at);
 
   // A replayed input_id returns the original event and lifts nothing; a new message lifts the target again.
-  admit(event_types::USER, "user", "my turn", json!({"input_id":"m1","timestamp":second.to_isoformat_text()}))
-    .await
-    .unwrap();
+  admit(
+    event_types::USER,
+    "user",
+    "my turn",
+    json!({"input_id":"m1","timestamp":second.to_isoformat_text()}),
+  )
+  .await
+  .unwrap();
   assert_eq!(updated_at_of(&harness, &child.id).await, first);
-  admit(event_types::USER, "user", "again", json!({"input_id":"m2","timestamp":second.to_isoformat_text()}))
-    .await
-    .unwrap();
+  admit(
+    event_types::USER,
+    "user",
+    "again",
+    json!({"input_id":"m2","timestamp":second.to_isoformat_text()}),
+  )
+  .await
+  .unwrap();
   assert_eq!(updated_at_of(&harness, &child.id).await, second);
   assert_eq!(updated_at_of(&harness, &middle.id).await, middle_at);
   assert_eq!(updated_at_of(&harness, &root.id).await, root_at);
@@ -940,7 +1137,9 @@ async fn user_admission_lifts_only_the_target_node() {
     (event_types::SCHEDULED_TRIGGER, "system"),
     (event_types::CHILD_REPORT, "system"),
   ] {
-    admit(event_type, actor, "machine traffic", json!({"timestamp":"2030-01-01T03:00:00Z"})).await.unwrap();
+    admit(event_type, actor, "machine traffic", json!({"timestamp":"2030-01-01T03:00:00Z"}))
+      .await
+      .unwrap();
   }
   assert_eq!(updated_at_of(&harness, &child.id).await, second);
   assert_eq!(updated_at_of(&harness, &middle.id).await, middle_at);
@@ -949,7 +1148,13 @@ async fn user_admission_lifts_only_the_target_node() {
   // A message to the root lifts the root and nothing below it.
   harness
     .dispatcher
-    .admit_input(&root.id, event_types::USER, "to the root", "user", json!({"timestamp":"2030-01-01T05:00:00Z"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "to the root",
+      "user",
+      json!({"timestamp":"2030-01-01T05:00:00Z"}),
+    )
     .await
     .unwrap();
   assert_eq!(updated_at_of(&harness, &root.id).await, ts("2030-01-01T05:00:00Z"));
@@ -961,7 +1166,14 @@ async fn user_admission_lifts_only_the_target_node() {
   let completion = TaskCompletion::new(Arc::clone(&harness.features));
   completion.set_dispatcher(Arc::clone(&harness.dispatcher));
   let archived = completion
-    .archive_subtree(&middle.id, Some("archive-amid"), "archived", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &middle.id,
+      Some("archive-amid"),
+      "archived",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await
     .unwrap();
   assert_eq!(archived, [middle.id.clone(), child.id.clone()]);
@@ -1008,7 +1220,13 @@ async fn a_user_message_lift_is_stored_before_its_tree_changed_broadcast() {
 
   harness
     .dispatcher
-    .admit_input(&child.id, event_types::USER, "my turn", "user", json!({"timestamp":when.to_isoformat_text()}))
+    .admit_input(
+      &child.id,
+      event_types::USER,
+      "my turn",
+      "user",
+      json!({"timestamp":when.to_isoformat_text()}),
+    )
     .await
     .unwrap();
 
@@ -1030,18 +1248,34 @@ async fn a_messaged_child_lists_ahead_of_its_siblings_and_roots_keep_their_order
   let c3 = harness.create_task("c3", Some(&r1.id), TaskProfile::Manager, "C3").await;
   // Pin each sort key, oldest first, so the order comes from the test's times.
   for (seconds, node) in [(1, &c1), (2, &c2), (3, &c3), (4, &r1), (5, &r2)] {
-    harness.store.update_thinking_state(&node.id, ts(&format!("2032-05-01T00:00:0{seconds}Z"))).await.unwrap();
+    harness
+      .store
+      .update_thinking_state(&node.id, ts(&format!("2032-05-01T00:00:0{seconds}Z")))
+      .await
+      .unwrap();
   }
   let listing = harness.store.list_sessions_readonly(SessionStatus::Active).unwrap();
-  assert_eq!(listing_ids(&listing), [r2.id.clone(), r1.id.clone(), c3.id.clone(), c2.id.clone(), c1.id.clone()]);
+  assert_eq!(
+    listing_ids(&listing),
+    [r2.id.clone(), r1.id.clone(), c3.id.clone(), c2.id.clone(), c1.id.clone()]
+  );
 
   harness
     .dispatcher
-    .admit_input(&c1.id, event_types::USER, "my turn", "user", json!({"timestamp":"2032-05-01T00:00:10Z"}))
+    .admit_input(
+      &c1.id,
+      event_types::USER,
+      "my turn",
+      "user",
+      json!({"timestamp":"2032-05-01T00:00:10Z"}),
+    )
     .await
     .unwrap();
   let listing = harness.store.list_sessions_readonly(SessionStatus::Active).unwrap();
-  assert_eq!(listing_ids(&listing), [c1.id.clone(), r2.id.clone(), r1.id.clone(), c3.id.clone(), c2.id.clone()]);
+  assert_eq!(
+    listing_ids(&listing),
+    [c1.id.clone(), r2.id.clone(), r1.id.clone(), c3.id.clone(), c2.id.clone()]
+  );
 }
 
 #[tokio::test]
@@ -1069,16 +1303,31 @@ async fn user_message_lifts_a_node_ahead_of_one_that_only_received_a_scheduled_t
 
   harness
     .dispatcher
-    .admit_input(&scheduled.id, event_types::SCHEDULED_TRIGGER, "nightly fire", "system", json!({"timestamp":base}))
+    .admit_input(
+      &scheduled.id,
+      event_types::SCHEDULED_TRIGGER,
+      "nightly fire",
+      "system",
+      json!({"timestamp":base}),
+    )
     .await
     .unwrap();
   harness
     .dispatcher
-    .admit_input(&messaged.id, event_types::USER, "my turn", "user", json!({"timestamp":"2032-04-04T23:30:00Z"}))
+    .admit_input(
+      &messaged.id,
+      event_types::USER,
+      "my turn",
+      "user",
+      json!({"timestamp":"2032-04-04T23:30:00Z"}),
+    )
     .await
     .unwrap();
 
-  let listing = harness.store.list_sessions_readonly(charliebot_store::metadata::SessionStatus::Active).unwrap();
+  let listing = harness
+    .store
+    .list_sessions_readonly(charliebot_store::metadata::SessionStatus::Active)
+    .unwrap();
   assert_eq!(listing[0].id, messaged.id);
   assert_eq!(listing[1].id, scheduled.id);
 }
@@ -1097,8 +1346,13 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
   let queue = Arc::new(MasterQueue::new(Arc::clone(&pool), usage));
   let completion = Arc::new(TaskCompletion::new(Arc::clone(&harness.features)));
   completion.set_dispatcher(Arc::clone(&harness.dispatcher));
-  let adapter =
-    TaskExecutionAdapter::new(Arc::clone(&harness.features), pool, completion, queue, Arc::clone(&harness.dispatcher));
+  let adapter = TaskExecutionAdapter::new(
+    Arc::clone(&harness.features),
+    pool,
+    completion,
+    queue,
+    Arc::clone(&harness.dispatcher),
+  );
   let option = BackendOption {
     id: "synthetic-backend".to_string(),
     label: "Synthetic backend".to_string(),
@@ -1125,11 +1379,24 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
       })
     })
   };
-  let on_finish =
-    adapter.manager_finish_recorder(&task, "run-turn", &option, PathBuf::from("raw-log.jsonl"), None, persist_done);
+  let on_finish = adapter.manager_finish_recorder(
+    &task,
+    "run-turn",
+    &option,
+    PathBuf::from("raw-log.jsonl"),
+    None,
+    persist_done,
+  );
 
-  let handled =
-    on_finish(Some("native-session".to_string()), 0, Map::new(), make_master_done_event(0, false), None).await.unwrap();
+  let handled = on_finish(
+    Some("native-session".to_string()),
+    0,
+    Map::new(),
+    make_master_done_event(0, false),
+    None,
+  )
+  .await
+  .unwrap();
 
   assert!(handled);
   assert_eq!(*raw_log_at_master_done.lock().unwrap(), [Some("raw-log.jsonl".to_string())]);
@@ -1143,13 +1410,15 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
     .map(str::to_string)
     .collect::<Vec<_>>();
   assert_eq!(order, ["master_done", "run_finished"]);
-  let run = harness.store.read_run_sync(&task.id, "run-turn").unwrap().expect("the run is registered");
+  let run =
+    harness.store.read_run_sync(&task.id, "run-turn").unwrap().expect("the run is registered");
   assert_eq!(run.raw_log_ref.as_deref(), Some("raw-log.jsonl"));
 }
 
 #[test]
 fn input_blocker_truncates_after_eight_ids() {
-  let values = (0..10).map(|index| json!({"id":format!("in-{index}")}).into()).collect::<Vec<ChatEvent>>();
+  let values =
+    (0..10).map(|index| json!({"id":format!("in-{index}")}).into()).collect::<Vec<ChatEvent>>();
   assert_eq!(
     unprocessed_input_blocker(&values),
     "has unprocessed input: in-0, in-1, in-2, in-3, in-4, in-5, in-6, in-7 (+2 more)"
@@ -1177,7 +1446,8 @@ async fn manager_finish_claims_only_echoed_pending_user_ids() {
     )
     .await
     .unwrap();
-  let batch = harness.dispatcher.claim_input_batch_locked(&guard, &manager.id, run_id, None).unwrap();
+  let batch =
+    harness.dispatcher.claim_input_batch_locked(&guard, &manager.id, run_id, None).unwrap();
   drop(guard);
   let initial_id = initial["id"].as_str().unwrap().to_string();
   assert_eq!(batch, [initial_id.as_str()]);
@@ -1190,7 +1460,13 @@ async fn manager_finish_claims_only_echoed_pending_user_ids() {
     .unwrap();
   let queued = harness
     .dispatcher
-    .admit_input(&manager.id, event_types::USER, "Still pending", "user", json!({"input_id":"queued"}))
+    .admit_input(
+      &manager.id,
+      event_types::USER,
+      "Still pending",
+      "user",
+      json!({"input_id":"queued"}),
+    )
     .await
     .unwrap();
   let agent = harness
@@ -1230,7 +1506,8 @@ async fn manager_finish_claims_only_echoed_pending_user_ids() {
   .unwrap();
 
   assert_eq!(claimed, [echoed_id.as_str()]);
-  let updated = harness.store.read_run_sync(&manager.id, run_id).unwrap().expect("the run is registered");
+  let updated =
+    harness.store.read_run_sync(&manager.id, run_id).unwrap().expect("the run is registered");
   assert_eq!(updated.input_event_ids, [initial_id.clone(), echoed_id.clone()]);
   let pending_ids = harness
     .dispatcher
@@ -1285,7 +1562,8 @@ async fn worker_finish_claims_its_delivered_message_once_and_starts_no_run() {
     )
     .await
     .unwrap();
-  let batch = harness.dispatcher.claim_input_batch_locked(&guard, &worker.id, run_id, None).unwrap();
+  let batch =
+    harness.dispatcher.claim_input_batch_locked(&guard, &worker.id, run_id, None).unwrap();
   drop(guard);
   let initial_id = initial["id"].as_str().unwrap().to_string();
   assert_eq!(batch, [initial_id.as_str()]);
@@ -1323,7 +1601,8 @@ async fn worker_finish_claims_its_delivered_message_once_and_starts_no_run() {
   let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
   outcome.exit_code = Some(0);
   harness.dispatcher.finish_run(&worker.id, run_id, outcome).await.unwrap();
-  let updated = harness.store.read_run_sync(&worker.id, run_id).unwrap().expect("the run is registered");
+  let updated =
+    harness.store.read_run_sync(&worker.id, run_id).unwrap().expect("the run is registered");
   assert_eq!(updated.input_event_ids, [initial_id, mid_run_id]);
   assert!(harness.dispatcher.pending_inputs(&worker.id).unwrap().is_empty());
   harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
@@ -1376,7 +1655,11 @@ async fn agent_message_admitted_during_an_active_feishu_run_waits_for_its_finish
   assert_input_admitted_after_active_run("feishu", event_types::AGENT_MESSAGE, "agent").await;
 }
 
-async fn assert_input_admitted_after_active_run(session_kind: &str, later_type: &str, later_actor: &str) {
+async fn assert_input_admitted_after_active_run(
+  session_kind: &str,
+  later_type: &str,
+  later_actor: &str,
+) {
   let harness = Harness::new();
   let manager = harness.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   match session_kind {
@@ -1386,7 +1669,10 @@ async fn assert_input_admitted_after_active_run(session_kind: &str, later_type: 
         .update_slot_fields(
           &manager.id,
           "feishu",
-          Map::from_iter([("feishu_origin".to_string(), json!({"tenant_key":"T","chat_id":"oc_1","root_id":"om_1"}))]),
+          Map::from_iter([(
+            "feishu_origin".to_string(),
+            json!({"tenant_key":"T","chat_id":"oc_1","root_id":"om_1"}),
+          )]),
         )
         .await
         .unwrap();
@@ -1397,7 +1683,10 @@ async fn assert_input_admitted_after_active_run(session_kind: &str, later_type: 
         .update_slot_fields(
           &manager.id,
           "slack",
-          Map::from_iter([("slack_origin".to_string(), json!({"team_id":"T","channel_id":"C","thread_ts":"1.0"}))]),
+          Map::from_iter([(
+            "slack_origin".to_string(),
+            json!({"team_id":"T","channel_id":"C","thread_ts":"1.0"}),
+          )]),
         )
         .await
         .unwrap();
@@ -1451,13 +1740,21 @@ async fn assert_input_admitted_after_active_run(session_kind: &str, later_type: 
       later_type,
       "Second message.",
       later_actor,
-      if later_type == event_types::AGENT_MESSAGE { json!({"from_session":"agent-session"}) } else { json!({}) },
+      if later_type == event_types::AGENT_MESSAGE {
+        json!({"from_session":"agent-session"})
+      } else {
+        json!({})
+      },
     )
     .await
     .unwrap();
   let later_id = admitted_later["id"].as_str().unwrap().to_string();
   let decision_later = harness.dispatcher.dispatch_pending(&manager.id).await.unwrap();
-  assert_eq!(decision_later["launch"], json!(false), "{session_kind} {later_type}: the active run consumes");
+  assert_eq!(
+    decision_later["launch"],
+    json!(false),
+    "{session_kind} {later_type}: the active run consumes"
+  );
 
   // The turn's own finish dispatches the waiting input: a scripted executor lands it as the next run.
   harness.install_executor(vec![RunOutcomeKind::Success]);
@@ -1465,9 +1762,17 @@ async fn assert_input_admitted_after_active_run(session_kind: &str, later_type: 
   outcome.exit_code = Some(0);
   harness.dispatcher.finish_run(&manager.id, run1, outcome).await.unwrap();
   let decision_next = harness.dispatcher.dispatch_pending(&manager.id).await.unwrap();
-  assert_eq!(decision_next["launch"], json!(true), "{session_kind} {later_type}: the next turn launches");
+  assert_eq!(
+    decision_next["launch"],
+    json!(true),
+    "{session_kind} {later_type}: the next turn launches"
+  );
   let run2 = decision_next["run_id"].as_str().unwrap().to_string();
-  let second_run = harness.store.read_run_sync(&manager.id, &run2).unwrap().expect("the second run is registered");
+  let second_run =
+    harness.store.read_run_sync(&manager.id, &run2).unwrap().expect("the second run is registered");
   assert_eq!(second_run.input_event_ids, [later_id.as_str()], "{session_kind} {later_type}");
-  assert!(harness.dispatcher.pending_inputs(&manager.id).unwrap().is_empty(), "{session_kind} {later_type}");
+  assert!(
+    harness.dispatcher.pending_inputs(&manager.id).unwrap().is_empty(),
+    "{session_kind} {later_type}"
+  );
 }

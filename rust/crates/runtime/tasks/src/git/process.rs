@@ -31,7 +31,11 @@ impl GitProcError {
 
 /// Run git in `repo_path` with `args`, reading both pipes under `limit`, through the core git owner's timed run.
 /// The timeout surfaces as [`GitProcError::TimedOut`] so each caller keeps its own timeout policy.
-pub(crate) async fn git_proc_bytes(repo_path: &Path, args: &[&str], limit: Duration) -> Result<GitProc, GitProcError> {
+pub(crate) async fn git_proc_bytes(
+  repo_path: &Path,
+  args: &[&str],
+  limit: Duration,
+) -> Result<GitProc, GitProcError> {
   git_proc_bytes_with_env(repo_path, args, &[], limit).await
 }
 
@@ -42,9 +46,11 @@ pub(crate) async fn git_proc_bytes_with_env(
   limit: Duration,
 ) -> Result<GitProc, GitProcError> {
   match charliebot_core::git::output_within(repo_path, args, None, env, limit).await {
-    Ok(Some(output)) => {
-      Ok(GitProc { returncode: output.status.code().unwrap_or(-1), stdout: output.stdout, stderr: output.stderr })
-    }
+    Ok(Some(output)) => Ok(GitProc {
+      returncode: output.status.code().unwrap_or(-1),
+      stdout: output.stdout,
+      stderr: output.stderr,
+    }),
     Ok(None) => Err(GitProcError::TimedOut),
     Err(error) => Err(GitProcError::Spawn(error.to_string())),
   }

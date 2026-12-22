@@ -32,13 +32,15 @@ const PARAGRAPH_START: &str = "A shorthand is a short name";
 /// the blank line after it.
 pub fn shorthand_paragraph(repo: &RepoRoot) -> anyhow::Result<String> {
   let path = repo.served_path(MASTER_PROMPT);
-  let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+  let text =
+    std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
   let Some(start) = text.find(SECTION_HEADING) else {
     bail!("{} has no `{SECTION_HEADING}` section", path.display());
   };
   let section = &text[start..];
-  let end =
-    section[SECTION_HEADING.len()..].find("\n## ").map_or(section.len(), |offset| SECTION_HEADING.len() + offset);
+  let end = section[SECTION_HEADING.len()..]
+    .find("\n## ")
+    .map_or(section.len(), |offset| SECTION_HEADING.len() + offset);
   let section = &section[..end];
   let Some(paragraph) = section.find(PARAGRAPH_START) else {
     bail!("the `{SECTION_HEADING}` section of {} has no shorthand paragraph", path.display());
@@ -51,8 +53,11 @@ pub fn shorthand_paragraph(repo: &RepoRoot) -> anyhow::Result<String> {
 /// the library ids the code judged, or `none` when it judged none.
 pub fn rule_block(repo: &RepoRoot, checked: &BTreeSet<String>) -> anyhow::Result<String> {
   let paragraph = shorthand_paragraph(repo)?;
-  let checked =
-    if checked.is_empty() { "none".to_string() } else { checked.iter().cloned().collect::<Vec<_>>().join(", ") };
+  let checked = if checked.is_empty() {
+    "none".to_string()
+  } else {
+    checked.iter().cloned().collect::<Vec<_>>().join(", ")
+  };
   Ok(format!("{BLOCK_HEADER}\n{paragraph}\n{CHECKED_LABEL} {checked}"))
 }
 
@@ -124,7 +129,8 @@ fn split_fragments(value: &str) -> Option<Vec<&str>> {
 /// that bracket's text, its final full stop and the quote marks around it. `None` when nothing is left.
 fn term_of(fragment: &str) -> Option<String> {
   let before_reason = fragment.find(REASON_OPENERS).map_or(fragment, |at| &fragment[..at]);
-  let term = before_reason.trim().trim_end_matches(['.', '。']).trim().trim_matches(QUOTE_MARKS).trim();
+  let term =
+    before_reason.trim().trim_end_matches(['.', '。']).trim().trim_matches(QUOTE_MARKS).trim();
   (!term.is_empty()).then(|| term.to_string())
 }
 
@@ -133,7 +139,10 @@ fn term_of(fragment: &str) -> Option<String> {
 fn lists_no_codes(value: &str) -> bool {
   NONE_WORDS.iter().any(|word| {
     value.get(..word.len()).is_some_and(|head| head.eq_ignore_ascii_case(word))
-      && value[word.len()..].chars().next().is_none_or(|next| next.is_whitespace() || is_punctuation(next))
+      && value[word.len()..]
+        .chars()
+        .next()
+        .is_none_or(|next| next.is_whitespace() || is_punctuation(next))
   })
 }
 
@@ -151,7 +160,11 @@ fn is_punctuation(c: char) -> bool {
 const QUOTE_MARKS: [char; 11] = ['"', '\'', '`', '“', '”', '‘', '’', '「', '」', '『', '』'];
 
 /// The library ids that `texts` cite, the `CHECKED` line's ids, judged through the registry's taste hooks.
-pub fn checked_ids(registry: &RuntimeHooks, home: &Path, texts: &[&str]) -> anyhow::Result<BTreeSet<String>> {
+pub fn checked_ids(
+  registry: &RuntimeHooks,
+  home: &Path,
+  texts: &[&str],
+) -> anyhow::Result<BTreeSet<String>> {
   registry.taste_hooks()?.library_ids_in(texts, home)
 }
 
@@ -164,12 +177,18 @@ pub fn text_rule(host: &CliHost, text: &str) -> anyhow::Result<String> {
 /// The SHORTHAND RULE block of a Waiting on you item: the item's text and context name the library ids the code judged.
 pub fn item_rule(host: &CliHost, item: &Value) -> anyhow::Result<String> {
   let text = item.get("text").and_then(Value::as_str).context("a waiting item has no text")?;
-  let texts: Vec<&str> = [Some(text), item.get("context").and_then(Value::as_str)].into_iter().flatten().collect();
+  let texts: Vec<&str> =
+    [Some(text), item.get("context").and_then(Value::as_str)].into_iter().flatten().collect();
   rule_block(&host.repo_root, &checked_ids(&host.registry, &host.cfg.charliebot_home, &texts)?)
 }
 
 /// The SHORTHAND RULE block of a page: the `CHECKED` line names the library ids that the page's visible text cites.
-pub fn page_rule(registry: &RuntimeHooks, home: &Path, repo: &RepoRoot, page_text: &str) -> anyhow::Result<String> {
+pub fn page_rule(
+  registry: &RuntimeHooks,
+  home: &Path,
+  repo: &RepoRoot,
+  page_text: &str,
+) -> anyhow::Result<String> {
   let visible = cold_read::visible_text(page_text)?;
   rule_block(repo, &checked_ids(registry, home, &[&visible])?)
 }
@@ -218,7 +237,11 @@ mod tests {
 
   #[test]
   fn the_shipped_naming_section_carries_the_shorthand_paragraph() {
-    assert!(shorthand_paragraph(&repo_root()).expect("the shipped paragraph").starts_with(PARAGRAPH_START));
+    assert!(
+      shorthand_paragraph(&repo_root())
+        .expect("the shipped paragraph")
+        .starts_with(PARAGRAPH_START)
+    );
   }
 
   #[test]
@@ -260,7 +283,10 @@ mod tests {
 
     assert_eq!(codes_of(live).expect("codes"), Vec::<String>::new());
     assert_eq!(codes_of(ascii_commas).expect("codes"), Vec::<String>::new());
-    assert_eq!(codes_of("(1) CODES: None, the reply is clear.").expect("codes"), Vec::<String>::new());
+    assert_eq!(
+      codes_of("(1) CODES: None, the reply is clear.").expect("codes"),
+      Vec::<String>::new()
+    );
     assert_eq!(codes_of("(1) CODES: 没有。").expect("codes"), Vec::<String>::new());
     assert_eq!(codes_of("(1) CODES: 无，已核对").expect("codes"), Vec::<String>::new());
     assert_eq!(codes_of("(1) CODES: 无．已核对").expect("codes"), Vec::<String>::new());
@@ -278,13 +304,22 @@ mod tests {
     assert_eq!(codes_of("(7) CODES: feishu skill, T12").expect("codes"), ["feishu skill", "T12"]);
     assert_eq!(codes_of("(7) CODES: Action Boundaries").expect("codes"), ["Action Boundaries"]);
     assert_eq!(codes_of("(7) CODES: agent box").expect("codes"), ["agent box"]);
-    assert_eq!(codes_of("(7) CODES: T1474, v1.2/rc_3, a6799847a").expect("codes"), ["T1474", "v1.2/rc_3", "a6799847a"]);
+    assert_eq!(
+      codes_of("(7) CODES: T1474, v1.2/rc_3, a6799847a").expect("codes"),
+      ["T1474", "v1.2/rc_3", "a6799847a"]
+    );
     assert_eq!(
       codes_of("(7) CODES: E2E Handover（已核对）, T 代号（已核对）").expect("codes"),
       ["E2E Handover", "T 代号"]
     );
-    assert_eq!(codes_of("(1) CODES: F12 is unclear, D4.").expect("codes"), ["F12 is unclear", "D4"]);
-    assert_eq!(codes_of("(1) CODES: F12，队列现在：已经清空。").expect("codes"), ["F12", "队列现在：已经清空"]);
+    assert_eq!(
+      codes_of("(1) CODES: F12 is unclear, D4.").expect("codes"),
+      ["F12 is unclear", "D4"]
+    );
+    assert_eq!(
+      codes_of("(1) CODES: F12，队列现在：已经清空。").expect("codes"),
+      ["F12", "队列现在：已经清空"]
+    );
   }
 
   #[test]
@@ -296,11 +331,13 @@ mod tests {
   #[test]
   fn a_mark_inside_a_bracketed_reason_does_not_split_the_terms() {
     assert_eq!(
-      codes_of("(7) CODES: T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, lead 层").expect("codes"),
+      codes_of("(7) CODES: T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, lead 层")
+        .expect("codes"),
       ["T1328", "lead 层"]
     );
     assert_eq!(
-      codes_of("**(7)** CODES: GRAMMAR（写页规则注释的标签，页面只在来源行里出现）").expect("codes"),
+      codes_of("**(7)** CODES: GRAMMAR（写页规则注释的标签，页面只在来源行里出现）")
+        .expect("codes"),
       ["GRAMMAR"]
     );
   }
@@ -313,7 +350,8 @@ mod tests {
     assert_eq!(codes_of("**(7)** CODES: Action Boundaries").expect("codes"), ["Action Boundaries"]);
     assert_eq!(codes_of("**(7)** CODES: agent box").expect("codes"), ["agent box"]);
     assert_eq!(
-      codes_of("**(7)** CODES: GRAMMAR（写页规则注释的标签，页面只在来源行里出现）").expect("codes"),
+      codes_of("**(7)** CODES: GRAMMAR（写页规则注释的标签，页面只在来源行里出现）")
+        .expect("codes"),
       ["GRAMMAR"]
     );
     let long = codes_of(LONG_CODES_LINE).expect("codes");
@@ -328,7 +366,10 @@ mod tests {
     let known = ["take off".to_string(), "起飞".to_string()];
 
     assert_eq!(unknown_codes_of("(3) CODES: take off, F12", &known).expect("codes"), ["F12"]);
-    assert_eq!(unknown_codes_of("(3) CODES: Take Off", &known).expect("codes"), Vec::<String>::new());
+    assert_eq!(
+      unknown_codes_of("(3) CODES: Take Off", &known).expect("codes"),
+      Vec::<String>::new()
+    );
     assert_eq!(unknown_codes_of("(3) CODES: F12", &known).expect("codes"), ["F12"]);
   }
 
@@ -366,7 +407,10 @@ mod tests {
   #[test]
   fn a_code_with_a_bracketed_reason_is_a_code() {
     // The live English answer to the withdrawal reply quoted its code and then gave the reason in brackets.
-    assert_eq!(codes_of("(1) CODES: \"e2e\" (the label the block does not name)").expect("codes"), ["e2e"]);
+    assert_eq!(
+      codes_of("(1) CODES: \"e2e\" (the label the block does not name)").expect("codes"),
+      ["e2e"]
+    );
     assert_eq!(codes_of("(1) CODES: 「F12」（已核对），D4").expect("codes"), ["F12", "D4"]);
     assert_eq!(codes_of("(1) CODES: 'D4' (see the reply)").expect("codes"), ["D4"]);
   }
@@ -388,7 +432,9 @@ mod tests {
 
   #[test]
   fn a_bracket_that_never_closes_is_refused_rather_than_dropping_the_terms_after_it() {
-    let error = codes_of("(7) CODES: T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, lead 层（未闭合").unwrap_err();
+    let error =
+      codes_of("(7) CODES: T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, lead 层（未闭合")
+        .unwrap_err();
     assert!(error.to_string().contains("never closes"), "{error:#}");
     assert!(codes_of("(7) CODES: T12 (note, T13").is_err());
   }

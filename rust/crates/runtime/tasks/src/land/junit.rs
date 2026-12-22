@@ -30,8 +30,10 @@ pub(crate) fn failing_tests(xml: &str) -> anyhow::Result<Vec<TestId>> {
   let document = Document::parse(xml).context("a JUnit report is not XML")?;
   let mut failing = Vec::new();
   for testcase in document.descendants().filter(|node| node.has_tag_name("testcase")) {
-    let failures: Vec<Node> =
-      testcase.children().filter(|child| child.has_tag_name("failure") || child.has_tag_name("error")).collect();
+    let failures: Vec<Node> = testcase
+      .children()
+      .filter(|child| child.has_tag_name("failure") || child.has_tag_name("error"))
+      .collect();
     if failures.is_empty() {
       continue;
     }
@@ -43,7 +45,8 @@ pub(crate) fn failing_tests(xml: &str) -> anyhow::Result<Vec<TestId>> {
     // A set keeps one failure per key: two messages of one testcase that differ only in their numbers are one failure.
     let mut details = BTreeSet::new();
     for failure in failures {
-      let text: String = failure.descendants().filter(Node::is_text).filter_map(|node| node.text()).collect();
+      let text: String =
+        failure.descendants().filter(Node::is_text).filter_map(|node| node.text()).collect();
       for detail in failure_details(&text, failure.attribute("message").unwrap_or_default()) {
         details.insert(TestId { binary: binary.to_string(), name: name.to_string(), detail });
       }
@@ -65,7 +68,11 @@ pub(crate) async fn github_failing_tests(
 }
 
 /// The failed steps of one run's job, read from its job page; empty when no step failed.
-pub(crate) async fn github_failed_steps(workdir: &Path, repo: &str, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+pub(crate) async fn github_failed_steps(
+  workdir: &Path,
+  repo: &str,
+  run: &ObservedRun,
+) -> anyhow::Result<Vec<String>> {
   let job_url = run.url.as_deref().with_context(|| format!("{} has no job page URL", run.name))?;
   let gh = |args: Vec<String>| async move { run_gh(workdir, &args).await };
   time_limit::failed_steps(&gh, repo, job_url).await
@@ -94,7 +101,8 @@ where
     PagedRead::Items(items) => items,
     PagedRead::RateLimited { reset } => return Err(RateLimited::new(report, reset)?.into()),
   };
-  let uploaded = listed.iter().any(|item| string_field(item, "name").as_deref() == Some(artifact.as_str()));
+  let uploaded =
+    listed.iter().any(|item| string_field(item, "name").as_deref() == Some(artifact.as_str()));
   if !uploaded {
     return Ok(None);
   }
@@ -123,7 +131,8 @@ where
   reports.sort();
   let mut tests = Vec::new();
   for report in reports {
-    let xml = fs::read_to_string(&report).with_context(|| format!("cannot read {}", report.display()))?;
+    let xml =
+      fs::read_to_string(&report).with_context(|| format!("cannot read {}", report.display()))?;
     match failing_tests(&xml).with_context(|| format!("{} of {artifact}", report.display())) {
       Ok(found) => tests.extend(found),
       Err(error) => return unparseable_report(gh, workdir, repo, run, error).await,
@@ -140,11 +149,14 @@ where
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
   match rest_get(gh, "rate_limit", None).await? {
-    RestOutcome::Body { value, .. } => {
-      value.pointer("/resources/core/reset").and_then(Value::as_i64).context("gh api rate_limit names no core reset")
-    }
+    RestOutcome::Body { value, .. } => value
+      .pointer("/resources/core/reset")
+      .and_then(Value::as_i64)
+      .context("gh api rate_limit names no core reset"),
     RestOutcome::RateLimited { reset } => Ok(reset),
-    RestOutcome::NotModified => anyhow::bail!("gh api rate_limit answered 304 to a GET without an ETag"),
+    RestOutcome::NotModified => {
+      anyhow::bail!("gh api rate_limit answered 304 to a GET without an ETag")
+    }
   }
 }
 
@@ -192,7 +204,8 @@ struct ScratchDir(PathBuf);
 impl ScratchDir {
   fn create() -> anyhow::Result<Self> {
     let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
-    let path = std::env::temp_dir().join(format!("charliebot-junit-{}-{nanos}", std::process::id()));
+    let path =
+      std::env::temp_dir().join(format!("charliebot-junit-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&path).with_context(|| format!("cannot create {}", path.display()))?;
     Ok(Self(path))
   }

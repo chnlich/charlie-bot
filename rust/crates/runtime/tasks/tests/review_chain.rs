@@ -23,19 +23,23 @@ use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::slot_selector::RotationPositions;
-use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig, PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{
+  CallClass, CallTarget, CharlieBotConfig, PoolConfig, PoolMember, PoolRule,
+};
 use charliebot_core::event_types;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{PatchTask, TaskCaller, control_events};
 use charliebot_tasks::land::{
-  LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED, STATE_REVIEW_NEEDED, read_landing_record,
+  LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED, STATE_REVIEW_NEEDED,
+  read_landing_record,
 };
 use charliebot_tasks::review;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
-  Stack, SyntheticRepo, script_option, script_option_without_image_reads, synthetic_run, task_spec_markdown,
+  Stack, SyntheticRepo, script_option, script_option_without_image_reads, synthetic_run,
+  task_spec_markdown,
 };
 use serde_json::{Value, json};
 
@@ -56,7 +60,8 @@ fn cooled_until(pool: &BackendPool, option: &str) -> Option<time::OffsetDateTime
 fn test_pool() -> BackendPool {
   let home = tempfile::tempdir().unwrap();
   let mut hooks = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut hooks).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut hooks)
+    .expect("the memory entries reader registers");
   recovery_support::register_scripted_backend(&mut hooks).unwrap();
   BackendPool::new(
     std::sync::Arc::new(hooks),
@@ -97,13 +102,17 @@ fn spent_quota_script() -> String {
     "api_error_status": 402,
     "result": "API Error: 402 litellm.BadRequestError: OpenAIException - Insufficient Balance",
   });
-  format!("printf '%s\\n' '{}'; exit 1", serde_json::to_string(&event).expect("JSON event serializes"))
+  format!(
+    "printf '%s\\n' '{}'; exit 1",
+    serde_json::to_string(&event).expect("JSON event serializes")
+  )
 }
 
 fn gate_script(control_dir: &Path, summary: &str) -> String {
   let control = control_dir.display();
-  let result = serde_json::to_string(&json!({"type": "result", "subtype": "success", "result": summary}))
-    .expect("JSON event serializes");
+  let result =
+    serde_json::to_string(&json!({"type": "result", "subtype": "success", "result": summary}))
+      .expect("JSON event serializes");
   format!(
     "counter=0; if [ -f '{control}/count' ]; then counter=$(/bin/cat '{control}/count'); fi; counter=$((counter + 1)); printf '%s' \"$counter\" > '{control}/count'; touch '{control}/started-'\"$counter\"; while [ ! -e '{control}/release-'\"$counter\" ]; do /bin/sleep 0.01; done; printf '%s\\n' '{result}'"
   )
@@ -111,8 +120,9 @@ fn gate_script(control_dir: &Path, summary: &str) -> String {
 
 fn shared_gate_script(control_dir: &Path, summary: &str) -> String {
   let control = control_dir.display();
-  let result = serde_json::to_string(&json!({"type": "result", "subtype": "success", "result": summary}))
-    .expect("JSON event serializes");
+  let result =
+    serde_json::to_string(&json!({"type": "result", "subtype": "success", "result": summary}))
+      .expect("JSON event serializes");
   format!(
     "touch '{control}/started'; while [ ! -e '{control}/release' ]; do /bin/sleep 0.01; done; printf '%s\\n' '{result}'"
   )
@@ -128,10 +138,16 @@ fn gate_script_with_native_id(control_dir: &Path, summary: &str, native_id: &str
   format!("printf '%s\\n' '{init}'; {}", gate_script(control_dir, summary))
 }
 
-fn first_n_gates_script(control_dir: &Path, summary: &str, native_id: Option<&str>, gates: usize) -> String {
+fn first_n_gates_script(
+  control_dir: &Path,
+  summary: &str,
+  native_id: Option<&str>,
+  gates: usize,
+) -> String {
   let control = control_dir.display();
-  let result = serde_json::to_string(&json!({"type": "result", "subtype": "success", "result": summary}))
-    .expect("JSON event serializes");
+  let result =
+    serde_json::to_string(&json!({"type": "result", "subtype": "success", "result": summary}))
+      .expect("JSON event serializes");
   let init = native_id
     .map(|native_id| {
       serde_json::to_string(&json!({"type": "system", "subtype": "init", "session_id": native_id}))
@@ -146,10 +162,14 @@ fn first_n_gates_script(control_dir: &Path, summary: &str, native_id: Option<&st
 
 fn gated_review_then_script(control_dir: &Path, follow_up: &str) -> String {
   let control = control_dir.display();
-  let init = serde_json::to_string(&json!({"type": "system", "subtype": "init", "session_id": "review-native"}))
-    .expect("native init event serializes");
-  let result = serde_json::to_string(&json!({"type": "result", "subtype": "success", "result": "review approved"}))
-    .expect("JSON event serializes");
+  let init = serde_json::to_string(
+    &json!({"type": "system", "subtype": "init", "session_id": "review-native"}),
+  )
+  .expect("native init event serializes");
+  let result = serde_json::to_string(
+    &json!({"type": "result", "subtype": "success", "result": "review approved"}),
+  )
+  .expect("JSON event serializes");
   format!(
     "counter=0; if [ -f '{control}/count' ]; then counter=$(/bin/cat '{control}/count'); fi; counter=$((counter + 1)); printf '%s' \"$counter\" > '{control}/count'; if [ \"$counter\" -eq 1 ]; then printf '%s\\n' '{init}'; touch '{control}/started-1'; while [ ! -e '{control}/release-1' ]; do /bin/sleep 0.01; done; printf '%s\\n' '{result}'; else {follow_up}; fi"
   )
@@ -184,12 +204,17 @@ async fn wait_for_new_run(
 ) -> anyhow::Result<RunRecord> {
   let deadline = Instant::now() + TEST_DEADLINE;
   loop {
-    if let Some(run) =
-      stack.run_records(session_id)?.into_iter().find(|run| run.kind == kind && !existing_ids.contains(&run.id))
+    if let Some(run) = stack
+      .run_records(session_id)?
+      .into_iter()
+      .find(|run| run.kind == kind && !existing_ids.contains(&run.id))
     {
       return Ok(run);
     }
-    anyhow::ensure!(Instant::now() < deadline, "session {session_id} did not register a new {kind:?} run");
+    anyhow::ensure!(
+      Instant::now() < deadline,
+      "session {session_id} did not register a new {kind:?} run"
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
 }
@@ -255,7 +280,10 @@ async fn wait_for_run(
     if let Some(outcome) = run_records::terminal_outcome(&stack.run_events(session_id)?, run_id)? {
       return Ok(outcome);
     }
-    anyhow::ensure!(Instant::now() < deadline, "run {run_id} did not finish before the test deadline");
+    anyhow::ensure!(
+      Instant::now() < deadline,
+      "run {run_id} did not finish before the test deadline"
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
 }
@@ -263,19 +291,30 @@ async fn wait_for_run(
 /// The first review of *work_run_id*, read by its attempt-1 run id. A scan of the run records cannot name it: once
 /// that review fails, its queued retry sorts first until the retry launches, because the record order puts a run
 /// without `started_at` ahead of every launched run.
-async fn wait_for_review(stack: &Stack, session_id: &str, work_run_id: &str) -> anyhow::Result<RunRecord> {
+async fn wait_for_review(
+  stack: &Stack,
+  session_id: &str,
+  work_run_id: &str,
+) -> anyhow::Result<RunRecord> {
   let first_attempt = control_events::stable_run_id(session_id, &format!("review:{work_run_id}:1"));
   let deadline = Instant::now() + TEST_DEADLINE;
   loop {
     if let Some(run) = stack.store().read_run_sync(session_id, &first_attempt)? {
       return Ok(run);
     }
-    anyhow::ensure!(Instant::now() < deadline, "work run {work_run_id} did not register its review");
+    anyhow::ensure!(
+      Instant::now() < deadline,
+      "work run {work_run_id} did not register its review"
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
 }
 
-async fn wait_for_task_state(stack: &Stack, session_id: &str, expected: &str) -> anyhow::Result<()> {
+async fn wait_for_task_state(
+  stack: &Stack,
+  session_id: &str,
+  expected: &str,
+) -> anyhow::Result<()> {
   let deadline = Instant::now() + TEST_DEADLINE;
   loop {
     if stack.store().task_state(session_id)? == expected {
@@ -289,7 +328,11 @@ async fn wait_for_task_state(stack: &Stack, session_id: &str, expected: &str) ->
 async fn wait_for_worktree_removed(path: &Path) -> anyhow::Result<()> {
   let deadline = Instant::now() + TEST_DEADLINE;
   while path.exists() {
-    anyhow::ensure!(Instant::now() < deadline, "delivered task worktree {} was not removed", path.display());
+    anyhow::ensure!(
+      Instant::now() < deadline,
+      "delivered task worktree {} was not removed",
+      path.display()
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
   Ok(())
@@ -321,7 +364,10 @@ async fn wait_for_run_kind(
       let _ = wait_for_run(stack, guard, session_id, &run.id).await?;
       return Ok(run);
     }
-    anyhow::ensure!(Instant::now() < deadline, "session {session_id} did not launch a {kind:?} run");
+    anyhow::ensure!(
+      Instant::now() < deadline,
+      "session {session_id} did not launch a {kind:?} run"
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
 }
@@ -353,7 +399,11 @@ fn child_reports(stack: &Stack, parent_id: &str) -> anyhow::Result<Vec<Value>> {
 
 /// The parent's child reports, polled until *count* arrive: the report dispatches after the run's
 /// terminal fact, so reading it right after `wait_for_run` races under load.
-async fn wait_for_child_reports(stack: &Stack, parent_id: &str, count: usize) -> anyhow::Result<Vec<Value>> {
+async fn wait_for_child_reports(
+  stack: &Stack,
+  parent_id: &str,
+  count: usize,
+) -> anyhow::Result<Vec<Value>> {
   let deadline = Instant::now() + TEST_DEADLINE;
   loop {
     let reports = child_reports(stack, parent_id)?;
@@ -368,7 +418,12 @@ async fn wait_for_child_reports(stack: &Stack, parent_id: &str, count: usize) ->
   }
 }
 
-async fn queue_and_launch_work(stack: &Stack, session_id: &str, run_id: &str, task_spec: &str) -> anyhow::Result<()> {
+async fn queue_and_launch_work(
+  stack: &Stack,
+  session_id: &str,
+  run_id: &str,
+  task_spec: &str,
+) -> anyhow::Result<()> {
   let record = RunRecord {
     backend: Some("fake".to_string()),
     model: Some("fake-model".to_string()),
@@ -385,7 +440,10 @@ async fn claimed_agent_message(
   worker_id: &str,
   content: &str,
 ) -> anyhow::Result<String> {
-  stack.dispatch.admit_input(manager_id, event_types::USER, "Start the delegated task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(manager_id, event_types::USER, "Start the delegated task.", "user", json!({}))
+    .await?;
   let event = stack
     .dispatch
     .admit_input(
@@ -402,14 +460,22 @@ async fn claimed_agent_message(
 async fn claim_context_prompt(claims: &[Option<&str>]) -> anyhow::Result<String> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("adjusted")), script_option("fake2", &result_script("review ok"))],
+    vec![
+      script_option("fake", &result_script("adjusted")),
+      script_option("fake2", &result_script("review ok")),
+    ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("rename config", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("rename config", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let branch = "task/review-claims";
@@ -447,8 +513,13 @@ async fn claim_context_prompt(claims: &[Option<&str>]) -> anyhow::Result<String>
   }
   let work_run_id = claimed.last().context("at least one claimed message is supplied")?;
   let review_run = wait_for_review(&stack, &worker.id, work_run_id).await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
-  Ok(fs::read_to_string(stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"))?)
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
+  Ok(fs::read_to_string(
+    stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"),
+  )?)
 }
 
 #[tokio::test]
@@ -462,7 +533,10 @@ async fn review_context_falls_back_to_assistant_text() -> anyhow::Result<()> {
       json!({"type":"result","result":""}),
     ],
   )?;
-  assert_eq!(review::extract_review_context("session", "run", &path).await.as_deref(), Some("Done. Commit abcdef."));
+  assert_eq!(
+    review::extract_review_context("session", "run", &path).await.as_deref(),
+    Some("Done. Commit abcdef.")
+  );
   Ok(())
 }
 
@@ -471,7 +545,10 @@ async fn review_context_uses_result_text_as_worker_summary() -> anyhow::Result<(
   let dir = tempfile::tempdir()?;
   let path = dir.path().join("events.jsonl");
   write_events(&path, &[json!({"type":"result","result":"All done."})])?;
-  assert_eq!(review::extract_review_context("session", "run", &path).await.as_deref(), Some("All done."));
+  assert_eq!(
+    review::extract_review_context("session", "run", &path).await.as_deref(),
+    Some("All done.")
+  );
   Ok(())
 }
 
@@ -486,7 +563,10 @@ async fn review_context_prefers_the_newest_assistant_summary() -> anyhow::Result
       json!({"type":"assistant","message":{"content":[{"type":"text","text":"newest words"}]}}),
     ],
   )?;
-  assert_eq!(review::extract_review_context("session", "run", &path).await.as_deref(), Some("newest words"));
+  assert_eq!(
+    review::extract_review_context("session", "run", &path).await.as_deref(),
+    Some("newest words")
+  );
   Ok(())
 }
 
@@ -495,7 +575,10 @@ async fn review_context_prefers_the_newest_assistant_summary() -> anyhow::Result
 async fn review_context_skips_malformed_tail_lines() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let path = dir.path().join("events.jsonl");
-  fs::write(&path, "{\"type\":\"result\",\"result\":\"Worker did X successfully.\"}\n\n{broken json\n")?;
+  fs::write(
+    &path,
+    "{\"type\":\"result\",\"result\":\"Worker did X successfully.\"}\n\n{broken json\n",
+  )?;
   assert_eq!(
     review::extract_review_context("session", "run", &path).await.as_deref(),
     Some("Worker did X successfully.")
@@ -507,7 +590,11 @@ async fn review_context_skips_malformed_tail_lines() -> anyhow::Result<()> {
 #[ignore = "integration"]
 async fn reviewer_prefers_a_member_the_worker_node_has_not_used() -> anyhow::Result<()> {
   let stack = Stack::start_with(
-    vec![script_option("fake", "exit 0"), script_option("fake2", "exit 0"), script_option("fake3", "exit 0")],
+    vec![
+      script_option("fake", "exit 0"),
+      script_option("fake2", "exit 0"),
+      script_option("fake3", "exit 0"),
+    ],
     vec!["fake2".to_string(), "fake3".to_string()],
   )
   .await?;
@@ -533,7 +620,8 @@ async fn reviewer_prefers_a_member_the_worker_node_has_not_used() -> anyhow::Res
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn reviewer_uses_the_writer_when_it_is_the_only_selectable_pool_member() -> anyhow::Result<()> {
+async fn reviewer_uses_the_writer_when_it_is_the_only_selectable_pool_member() -> anyhow::Result<()>
+{
   let stack = Stack::start_with(
     vec![script_option("fake", "exit 0"), script_option("fake2", "exit 0")],
     vec!["fake".to_string(), "fake2".to_string()],
@@ -611,7 +699,11 @@ async fn check_without_used_members_keeps_the_session_backend_fallback() -> anyh
   )?;
   assert_eq!(
     selection,
-    Some(("fake".to_string(), Some("fake-model".to_string()), vec!["fake2".to_string(), "fake".to_string()]))
+    Some((
+      "fake".to_string(),
+      Some("fake-model".to_string()),
+      vec!["fake2".to_string(), "fake".to_string()]
+    ))
   );
   Ok(())
 }
@@ -660,11 +752,15 @@ async fn an_empty_review_pool_uses_the_writer_once() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "integration"]
 async fn exhausted_route_falls_back_to_the_worker_backend() -> anyhow::Result<()> {
-  let stack =
-    Stack::start_with(vec![script_option("fake", "exit 0"), script_option("fake2", "exit 0")], Vec::new()).await?;
+  let stack = Stack::start_with(
+    vec![script_option("fake", "exit 0"), script_option("fake2", "exit 0")],
+    Vec::new(),
+  )
+  .await?;
   let pool = test_pool();
   let selector = pool.selector(&stack.cfg);
-  let route = BackendRoute { backends: vec!["fake2".to_string()], reason: "review route".to_string() };
+  let route =
+    BackendRoute { backends: vec!["fake2".to_string()], reason: "review route".to_string() };
   let selection = review::select_reviewer_backend(
     &stack.cfg,
     &selector,
@@ -695,8 +791,10 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
   cfg.backends.calls = [(CallClass::Review, CallTarget::Session)].into_iter().collect();
   let pool = test_pool();
   let selector = pool.selector(&cfg);
-  let model_route = BackendRoute { backends: vec!["fake".to_string()], reason: "review route".to_string() };
-  let pool_route = BackendRoute { backends: vec!["pool".to_string()], reason: "review route".to_string() };
+  let model_route =
+    BackendRoute { backends: vec!["fake".to_string()], reason: "review route".to_string() };
+  let pool_route =
+    BackendRoute { backends: vec!["pool".to_string()], reason: "review route".to_string() };
   let used = HashSet::new();
   let model = review::select_reviewer_backend(
     &cfg,
@@ -721,7 +819,8 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
     },
   )?;
   let mut direct_cfg = cfg.clone();
-  direct_cfg.backends.calls = [(CallClass::Review, CallTarget::Backend("fake".to_string()))].into_iter().collect();
+  direct_cfg.backends.calls =
+    [(CallClass::Review, CallTarget::Backend("fake".to_string()))].into_iter().collect();
   let direct = review::select_reviewer_backend(
     &direct_cfg,
     &selector,
@@ -753,7 +852,10 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
 async fn repo_review_context_carries_the_delegated_spec() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("implemented")), script_option("fake2", &result_script("review ok"))],
+    vec![
+      script_option("fake", &result_script("implemented")),
+      script_option("fake2", &result_script("review ok")),
+    ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
@@ -782,12 +884,22 @@ async fn repo_review_context_carries_the_delegated_spec() -> anyhow::Result<()> 
   );
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(review_run.work_commits, Some(0));
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"))?;
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
+  let prompt =
+    fs::read_to_string(stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"))?;
   assert!(prompt.contains("the legacy key still loads"), "{prompt}");
   assert!(prompt.contains("**Task spec:**"), "{prompt}");
-  assert!(prompt.contains("The work run delivered no commit, so this run only verifies."), "{prompt}");
-  assert!(prompt.contains("Do not write the missing change; make no commit, no push and no landing."), "{prompt}");
+  assert!(
+    prompt.contains("The work run delivered no commit, so this run only verifies."),
+    "{prompt}"
+  );
+  assert!(
+    prompt.contains("Do not write the missing change; make no commit, no push and no landing."),
+    "{prompt}"
+  );
   assert!(!prompt.contains("If you find issues, fix them"), "{prompt}");
   Ok(())
 }
@@ -805,9 +917,16 @@ async fn repo_review_context_refuses_a_task_with_an_empty_goal() -> anyhow::Resu
   repo.add_worktree(&repo.repo.join("synthetic-worktree"), "charliebot/task-empty-goal")?;
   // The store refuses a new worker with an empty goal, so this fixture is a legacy session: created with a goal and
   // then written back without one, the state a session from before the refusal can still hold.
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("legacy goal", Some(&repo.repo)))).await?;
-  let mut meta = stack.store().read_metadata_fresh(&worker.id)?.expect("the worker session is recorded");
+  let worker = stack
+    .node(
+      "worker",
+      None,
+      TaskProfile::Worker,
+      Some(implement_task("legacy goal", Some(&repo.repo))),
+    )
+    .await?;
+  let mut meta =
+    stack.store().read_metadata_fresh(&worker.id)?.expect("the worker session is recorded");
   if let Some(task) = meta.task.as_mut() {
     task.goal = String::new();
   }
@@ -830,7 +949,10 @@ async fn repo_review_context_refuses_a_task_with_an_empty_goal() -> anyhow::Resu
   stack.node_pass(&worker.id).await?;
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
   let guard = ProcessGroupGuard::new();
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Failed
+  );
   let events = fs::read_to_string(events_file(&stack, &worker.id, &review_run.id))?;
   assert!(events.contains("review has no task spec: the task record's goal is empty"), "{events}");
   Ok(())
@@ -841,21 +963,37 @@ async fn repo_review_context_refuses_a_task_with_an_empty_goal() -> anyhow::Resu
 async fn review_context_without_claimed_inputs_goes_from_spec_to_summary() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("renamed")), script_option("fake2", &result_script("review ok"))],
+    vec![
+      script_option("fake", &result_script("renamed")),
+      script_option("fake2", &result_script("review ok")),
+    ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("rename config", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      None,
+      TaskProfile::Worker,
+      Some(implement_task("rename config", Some(&repo.repo))),
+    )
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "rename config").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"))?;
-  assert!(prompt.contains("**Task spec:**\nrename config\n**Worker summary:** renamed"), "{prompt}");
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
+  let prompt =
+    fs::read_to_string(stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"))?;
+  assert!(
+    prompt.contains("**Task spec:**\nrename config\n**Worker summary:** renamed"),
+    "{prompt}"
+  );
   assert!(!prompt.contains("Later Messages"), "{prompt}");
   Ok(())
 }
@@ -875,11 +1013,17 @@ async fn review_context_lists_the_message_claimed_by_the_second_work_run() -> an
 #[tokio::test]
 #[ignore = "integration"]
 async fn review_context_lists_claimed_messages_in_work_run_order() -> anyhow::Result<()> {
-  let prompt = claim_context_prompt(&[Some("First claimed instruction."), Some("Second claimed instruction.")]).await?;
-  let first =
-    prompt.find("[Message from session Synthetic manager] First claimed instruction.").context("first claim")?;
-  let second =
-    prompt.find("[Message from session Synthetic manager] Second claimed instruction.").context("second claim")?;
+  let prompt = claim_context_prompt(&[
+    Some("First claimed instruction."),
+    Some("Second claimed instruction."),
+  ])
+  .await?;
+  let first = prompt
+    .find("[Message from session Synthetic manager] First claimed instruction.")
+    .context("first claim")?;
+  let second = prompt
+    .find("[Message from session Synthetic manager] Second claimed instruction.")
+    .context("second claim")?;
   assert!(first < second, "{prompt}");
   Ok(())
 }
@@ -890,14 +1034,18 @@ async fn review_context_lists_claimed_messages_in_work_run_order() -> anyhow::Re
 async fn review_launch_builds_its_task_context_and_managed_snapshot() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("worker done")), script_option("fake2", &result_script("review ok"))],
+    vec![
+      script_option("fake", &result_script("worker done")),
+      script_option("fake2", &result_script("review ok")),
+    ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("ship it", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("ship it", Some(&repo.repo))))
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "ship it").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
@@ -905,13 +1053,18 @@ async fn review_launch_builds_its_task_context_and_managed_snapshot() -> anyhow:
   assert_eq!(review_run.kind, RunKind::Review);
   assert_eq!(review_run.review_of_run_id.as_deref(), Some("run-work"));
   assert_eq!(review_run.backend.as_deref(), Some("fake2"));
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"))?;
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
+  let prompt =
+    fs::read_to_string(stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"))?;
   assert!(prompt.contains("**Task spec:**\nship it"), "{prompt}");
   assert!(prompt.contains("worker done"), "{prompt}");
   assert!(prompt.contains("Review the changes: `git diff origin/main..."), "{prompt}");
-  let snapshot: Value =
-    serde_json::from_slice(&fs::read(stack.store().run_dir(&worker.id, &review_run.id).join("prompt_snapshot.json"))?)?;
+  let snapshot: Value = serde_json::from_slice(&fs::read(
+    stack.store().run_dir(&worker.id, &review_run.id).join("prompt_snapshot.json"),
+  )?)?;
   let instruction_text = snapshot["blocks"]
     .as_array()
     .context("review snapshot has blocks")?
@@ -928,7 +1081,8 @@ async fn review_launch_builds_its_task_context_and_managed_snapshot() -> anyhow:
 /// whose landing recorded the head as `review-needed`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_review_queued_for_a_moved_head_names_the_head_and_carries_no_earlier_review() -> anyhow::Result<()> {
+async fn a_review_queued_for_a_moved_head_names_the_head_and_carries_no_earlier_review()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start_with(
     vec![
@@ -941,8 +1095,9 @@ async fn a_review_queued_for_a_moved_head_names_the_head_and_carries_no_earlier_
   .await?;
   set_access_key(&stack)?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("ship it", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("ship it", Some(&repo.repo))))
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "ship it").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
@@ -953,7 +1108,8 @@ async fn a_review_queued_for_a_moved_head_names_the_head_and_carries_no_earlier_
   write_review_needed_record(&stack, &worker.id, &moved_head)?;
   // The queued review takes a backend the earlier review did not use, as the reviewer selection does.
   let queued_backend = if earlier.backend.as_deref() == Some("fake2") { "fake3" } else { "fake2" };
-  let work = stack.store().read_run_sync(&worker.id, "run-work")?.context("the work run is recorded")?;
+  let work =
+    stack.store().read_run_sync(&worker.id, "run-work")?.context("the work run is recorded")?;
   let queued_id = control_events::stable_run_id(&worker.id, "review:run-work:2");
   let queued = RunRecord {
     review_of_run_id: Some("run-work".to_string()),
@@ -970,9 +1126,13 @@ async fn a_review_queued_for_a_moved_head_names_the_head_and_carries_no_earlier_
   stack.register(queued).await?;
   stack.adapter.launch(&worker.id, &queued_id)?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &queued_id).await?, RunOutcomeKind::Success);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &queued_id).join("launch_prompt.md"))?;
+  let prompt =
+    fs::read_to_string(stack.store().run_dir(&worker.id, &queued_id).join("launch_prompt.md"))?;
   assert!(prompt.contains(&moved_head), "the queued review names the head it reads: {prompt}");
-  assert!(!prompt.contains(&earlier.id), "the queued review carries no run of the earlier review: {prompt}");
+  assert!(
+    !prompt.contains(&earlier.id),
+    "the queued review carries no run of the earlier review: {prompt}"
+  );
   Ok(())
 }
 
@@ -995,8 +1155,14 @@ async fn reviewer_reuses_the_worker_route_and_avoids_its_backend() -> anyhow::Re
   stack.replace_config(cfg)?;
   set_access_key(&stack)?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("routed-worker", None, TaskProfile::Worker, Some(implement_task("ship it", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node(
+      "routed-worker",
+      None,
+      TaskProfile::Worker,
+      Some(implement_task("ship it", Some(&repo.repo))),
+    )
+    .await?;
   let guard = stack.store().control_lock().await;
   stack
     .store()
@@ -1017,10 +1183,16 @@ async fn reviewer_reuses_the_worker_route_and_avoids_its_backend() -> anyhow::Re
 
   let process_guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-routed-work", "ship it").await?;
-  assert_eq!(wait_for_run(&stack, &process_guard, &worker.id, "run-routed-work").await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &process_guard, &worker.id, "run-routed-work").await?,
+    RunOutcomeKind::Success
+  );
   let review_run = wait_for_review(&stack, &worker.id, "run-routed-work").await?;
   assert_eq!(review_run.backend.as_deref(), Some("fake3"));
-  assert_eq!(wait_for_run(&stack, &process_guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &process_guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
   Ok(())
 }
 
@@ -1030,14 +1202,23 @@ async fn reviewer_reuses_the_worker_route_and_avoids_its_backend() -> anyhow::Re
 async fn an_explicit_review_pool_precedes_the_worker_route_fallback() -> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("worker done")), script_option("fake2", &result_script("pool reviewer"))],
+    vec![
+      script_option("fake", &result_script("worker done")),
+      script_option("fake2", &result_script("pool reviewer")),
+    ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("avoided-worker", None, TaskProfile::Worker, Some(implement_task("ship it", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node(
+      "avoided-worker",
+      None,
+      TaskProfile::Worker,
+      Some(implement_task("ship it", Some(&repo.repo))),
+    )
+    .await?;
   let guard = stack.store().control_lock().await;
   stack
     .store()
@@ -1047,7 +1228,10 @@ async fn an_explicit_review_pool_precedes_the_worker_route_fallback() -> anyhow:
       charliebot_agents::backend_pool::METADATA_OWNER,
       serde_json::Map::from_iter([(
         "route".to_string(),
-        serde_json::to_value(BackendRoute { backends: vec!["fake".to_string()], reason: "design p=0.9".to_string() })?,
+        serde_json::to_value(BackendRoute {
+          backends: vec!["fake".to_string()],
+          reason: "design p=0.9".to_string(),
+        })?,
       )]),
     )
     .await?;
@@ -1075,7 +1259,12 @@ async fn implement_delivery_requires_review_and_real_landing() -> anyhow::Result
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
@@ -1083,7 +1272,10 @@ async fn implement_delivery_requires_review_and_real_landing() -> anyhow::Result
   land_gated_work(&stack, &worker.id, "run-work", &repo, control.path()).await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
   wait_for_task_state(&stack, &worker.id, "completed").await?;
   let close = stack
     .run_events(&worker.id)?
@@ -1093,10 +1285,20 @@ async fn implement_delivery_requires_review_and_real_landing() -> anyhow::Result
   let refs = close["result_refs"].as_array().context("completion carries result refs")?;
   assert!(refs.iter().any(|value| value.as_str() == Some("run:run-work")));
   assert!(refs.iter().any(|value| value.as_str().is_some_and(|value| value.starts_with("spec:"))));
-  assert!(refs.iter().any(|value| value.as_str() == Some(format!("review:{}", review_run.id).as_str())));
-  assert!(refs.iter().any(|value| value.as_str().is_some_and(|value| value.starts_with("landed:origin/main@"))));
-  let work = stack.store().read_run_sync(&worker.id, "run-work")?.expect("work run remains recorded");
-  wait_for_worktree_removed(Path::new(work.worktree_path.as_deref().context("work run has a worktree")?)).await?;
+  assert!(
+    refs.iter().any(|value| value.as_str() == Some(format!("review:{}", review_run.id).as_str()))
+  );
+  assert!(
+    refs
+      .iter()
+      .any(|value| value.as_str().is_some_and(|value| value.starts_with("landed:origin/main@")))
+  );
+  let work =
+    stack.store().read_run_sync(&worker.id, "run-work")?.expect("work run remains recorded");
+  wait_for_worktree_removed(Path::new(
+    work.worktree_path.as_deref().context("work run has a worktree")?,
+  ))
+  .await?;
   let reports = child_reports(&stack, &manager.id)?;
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "completed");
@@ -1126,13 +1328,17 @@ async fn kept_worktree_releases_its_branch_at_task_end() -> anyhow::Result<()> {
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
   land_gated_work(&stack, &worker.id, "run-work", &repo, control.path()).await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
-  let work = stack.store().read_run_sync(&worker.id, "run-work")?.context("work run is recorded")?;
+  let work =
+    stack.store().read_run_sync(&worker.id, "run-work")?.context("work run is recorded")?;
   let worktree = PathBuf::from(work.worktree_path.as_deref().context("work run has a worktree")?);
   let branch = work.branch_name.clone().context("work run has a branch")?;
   let commit = git(&worktree, &["rev-parse", "HEAD"])?;
   let status = git(&worktree, &["status", "--porcelain"])?;
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
   wait_for_task_state(&stack, &worker.id, "completed").await?;
   wait_for_detached_head(&worktree).await?;
 
@@ -1147,7 +1353,11 @@ async fn kept_worktree_releases_its_branch_at_task_end() -> anyhow::Result<()> {
 async fn wait_for_detached_head(worktree: &Path) -> anyhow::Result<()> {
   let deadline = Instant::now() + TEST_DEADLINE;
   while git(worktree, &["rev-parse", "--abbrev-ref", "HEAD"])? != "HEAD" {
-    anyhow::ensure!(Instant::now() < deadline, "kept worktree {} stayed on its branch", worktree.display());
+    anyhow::ensure!(
+      Instant::now() < deadline,
+      "kept worktree {} stayed on its branch",
+      worktree.display()
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
   Ok(())
@@ -1157,20 +1367,32 @@ async fn wait_for_detached_head(worktree: &Path) -> anyhow::Result<()> {
 #[ignore = "integration"]
 async fn repo_less_implement_delivers_after_review_passes() -> anyhow::Result<()> {
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("implemented")), script_option("fake2", &result_script("review ok"))],
+    vec![
+      script_option("fake", &result_script("implemented")),
+      script_option("fake2", &result_script("review ok")),
+    ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+    )
+    .await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
   wait_for_task_state(&stack, &worker.id, "completed").await?;
   let close = stack
     .run_events(&worker.id)?
@@ -1205,8 +1427,14 @@ async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+    )
+    .await?;
   stack.dispatch.set_executor(None);
   let pool = Arc::clone(&stack.pool);
   pool.record_member_failure(
@@ -1220,7 +1448,10 @@ async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow
   queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Failed
+  );
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "blocked");
@@ -1228,7 +1459,10 @@ async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow
   assert!(summary.contains("failed and no reviewer backend is selectable"), "{summary}");
   assert!(summary.contains("- fake2: failed reviewer"), "{summary}");
   assert!(summary.contains("- fake: writer backend; quota_error"), "{summary}");
-  assert_eq!(stack.run_records(&worker.id)?.iter().filter(|run| run.kind == RunKind::Review).count(), 1);
+  assert_eq!(
+    stack.run_records(&worker.id)?.iter().filter(|run| run.kind == RunKind::Review).count(),
+    1
+  );
   Ok(())
 }
 
@@ -1236,18 +1470,29 @@ async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow
 /// its quota. The report stays `blocked`, and its summary names that model with its recovery time.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_single_model_first_review_that_runs_out_blocks_and_names_its_recovery_time() -> anyhow::Result<()> {
+async fn a_single_model_first_review_that_runs_out_blocks_and_names_its_recovery_time()
+-> anyhow::Result<()> {
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("implemented")), script_option("fake2", &spent_quota_script())],
+    vec![
+      script_option("fake", &result_script("implemented")),
+      script_option("fake2", &spent_quota_script()),
+    ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+    )
+    .await?;
   let mut cfg = (*stack.cfg).clone();
-  cfg.backends.calls = [(CallClass::Review, CallTarget::Backend("fake2".to_string()))].into_iter().collect();
+  cfg.backends.calls =
+    [(CallClass::Review, CallTarget::Backend("fake2".to_string()))].into_iter().collect();
   stack.replace_config(cfg)?;
   stack.dispatch.set_executor(None);
   let pool = Arc::clone(&stack.pool);
@@ -1263,7 +1508,10 @@ async fn a_single_model_first_review_that_runs_out_blocks_and_names_its_recovery
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(review_run.backend.as_deref(), Some("fake2"));
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Failed
+  );
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "blocked");
@@ -1293,7 +1541,12 @@ async fn review_ending_on_a_spent_quota_moves_to_the_next_reviewer() -> anyhow::
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
@@ -1303,14 +1556,25 @@ async fn review_ending_on_a_spent_quota_moves_to_the_next_reviewer() -> anyhow::
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(first_review.backend.as_deref(), Some("fake2"));
   assert_eq!(first_review.work_commits, Some(1));
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Failed);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &first_review.id).join("launch_prompt.md"))?;
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Failed
+  );
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&worker.id, &first_review.id).join("launch_prompt.md"),
+  )?;
   assert!(prompt.contains("This chain has 2 of 2 fix rounds left"), "{prompt}");
   assert!(prompt.contains("11. This step is the review's delivery"), "{prompt}");
   let pool = Arc::clone(&stack.pool);
   assert!(cooled_until(&pool, "fake2").is_some(), "the reviewer that spent its quota cools");
 
-  let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first_review.id.clone()]), RunKind::Review).await?;
+  let retry = wait_for_new_run(
+    &stack,
+    &worker.id,
+    &HashSet::from([first_review.id.clone()]),
+    RunKind::Review,
+  )
+  .await?;
   assert_eq!(retry.backend.as_deref(), Some("fake3"));
   assert_eq!(retry.review_of_run_id.as_deref(), Some("run-work"));
   assert_eq!(retry.work_commits, first_review.work_commits);
@@ -1321,7 +1585,8 @@ async fn review_ending_on_a_spent_quota_moves_to_the_next_reviewer() -> anyhow::
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn successful_worker_uses_the_writer_when_it_is_the_only_selectable_reviewer() -> anyhow::Result<()> {
+async fn successful_worker_uses_the_writer_when_it_is_the_only_selectable_reviewer()
+-> anyhow::Result<()> {
   let stack = Stack::start_with(
     vec![script_option("fake", &result_script("implemented")), script_option("fake2", "exit 0")],
     vec!["fake".to_string(), "fake2".to_string()],
@@ -1329,8 +1594,14 @@ async fn successful_worker_uses_the_writer_when_it_is_the_only_selectable_review
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+    )
+    .await?;
   stack.dispatch.set_executor(None);
   let pool = Arc::clone(&stack.pool);
   pool.record_member_failure(
@@ -1345,7 +1616,10 @@ async fn successful_worker_uses_the_writer_when_it_is_the_only_selectable_review
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(review_run.backend.as_deref(), Some("fake"));
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
   assert!(child_reports(&stack, &manager.id)?.iter().all(|report| report["outcome"] != "blocked"));
   Ok(())
 }
@@ -1367,7 +1641,12 @@ async fn failed_review_with_a_queued_retry_reports_nothing_and_stays_open() -> a
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
@@ -1375,8 +1654,17 @@ async fn failed_review_with_a_queued_retry_reports_nothing_and_stays_open() -> a
   land_gated_work(&stack, &worker.id, "run-work", &repo, control.path()).await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Failed);
-  let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first_review.id.clone()]), RunKind::Review).await?;
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Failed
+  );
+  let retry = wait_for_new_run(
+    &stack,
+    &worker.id,
+    &HashSet::from([first_review.id.clone()]),
+    RunKind::Review,
+  )
+  .await?;
   wait_for_file(&control.path().join("started"), "the retry review's start marker").await?;
   if let Some(pid) = stack.store().read_run_sync(&worker.id, &retry.id)?.and_then(|run| run.pid) {
     guard.track(pid);
@@ -1397,16 +1685,27 @@ async fn input_during_review_pauses_landing_and_continues_review() -> anyhow::Re
   let stack = Stack::start_with(
     vec![
       script_option("fake", &result_script("implemented")),
-      script_option("fake2", &gate_script_with_native_id(control.path(), "review approved", "review-native")),
+      script_option(
+        "fake2",
+        &gate_script_with_native_id(control.path(), "review approved", "review-native"),
+      ),
     ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  stack.dispatch.admit_input(&manager.id, event_types::USER, "Start the delegated task.", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&manager.id, event_types::USER, "Start the delegated task.", "user", json!({}))
+    .await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
@@ -1416,7 +1715,9 @@ async fn input_during_review_pauses_landing_and_continues_review() -> anyhow::Re
   assert_eq!(first_review.model.as_deref(), Some("fake2-model"));
   assert_eq!(first_review.work_commits, Some(0));
   wait_for_file(&control.path().join("started-1"), "the first gated run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
   let admitted = stack
@@ -1436,52 +1737,86 @@ async fn input_during_review_pauses_landing_and_continues_review() -> anyhow::Re
     .context("work run has a worktree")?;
   git(Path::new(&worktree), &["commit", "--allow-empty", "-m", "unlanded synthetic change"])?;
   fs::write(control.path().join("release-1"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Success
+  );
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
   assert!(child_reports(&stack, &manager.id)?.is_empty());
 
-  let second_review =
-    wait_for_new_run(&stack, &worker.id, &HashSet::from([first_review.id.clone()]), RunKind::Review).await?;
-  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &second_review.id)?.and_then(|run| run.pid) {
+  let second_review = wait_for_new_run(
+    &stack,
+    &worker.id,
+    &HashSet::from([first_review.id.clone()]),
+    RunKind::Review,
+  )
+  .await?;
+  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &second_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
   assert_eq!(second_review.review_of_run_id.as_deref(), Some("run-work"));
   assert_eq!(second_review.backend.as_deref(), Some("fake2"));
   assert_eq!(second_review.model.as_deref(), Some("fake2-model"));
-  assert_eq!(second_review.work_commits, Some(0), "the continuation copies the first count after the branch changes");
-  assert_eq!(second_review.input_event_ids, [admitted["id"].as_str().context("input has id")?.to_string()]);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &second_review.id).join("launch_prompt.md"))?;
+  assert_eq!(
+    second_review.work_commits,
+    Some(0),
+    "the continuation copies the first count after the branch changes"
+  );
+  assert_eq!(
+    second_review.input_event_ids,
+    [admitted["id"].as_str().context("input has id")?.to_string()]
+  );
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&worker.id, &second_review.id).join("launch_prompt.md"),
+  )?;
   assert!(prompt.contains("one more tweak"), "{prompt}");
   stack.dispatch.set_executor(None);
   fs::write(control.path().join("release-2"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &second_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &second_review.id).await?,
+    RunOutcomeKind::Success
+  );
   let deadline = Instant::now() + TEST_DEADLINE;
   loop {
     let reports = child_reports(&stack, &manager.id)?;
-    if reports.iter().any(|report| report["summary"].as_str().unwrap_or_default().contains("review"))
+    if reports
+      .iter()
+      .any(|report| report["summary"].as_str().unwrap_or_default().contains("review"))
       && stack.store().task_state(&worker.id)? == "archived"
     {
       break;
     }
-    anyhow::ensure!(Instant::now() < deadline, "review continuation did not report its failed landing");
+    anyhow::ensure!(
+      Instant::now() < deadline,
+      "review continuation did not report its failed landing"
+    );
     tokio::time::sleep(Duration::from_millis(100)).await;
   }
   let reports = child_reports(&stack, &manager.id)?;
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "blocked");
-  assert!(reports[0]["summary"].as_str().unwrap_or_default().contains("ended without landing work run"));
+  assert!(
+    reports[0]["summary"].as_str().unwrap_or_default().contains("ended without landing work run")
+  );
   assert_eq!(stack.store().task_state(&worker.id)?, "archived");
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn input_during_work_pauses_and_continues_the_node_backend_conversation() -> anyhow::Result<()> {
+async fn input_during_work_pauses_and_continues_the_node_backend_conversation() -> anyhow::Result<()>
+{
   let control = tempfile::tempdir()?;
   let stack = Stack::start_with(
     vec![
-      script_option("fake", &gate_script_with_native_id(control.path(), "work done", "work-native")),
+      script_option(
+        "fake",
+        &gate_script_with_native_id(control.path(), "work done", "work-native"),
+      ),
       script_option("fake2", &result_script("review approved")),
     ],
     vec!["fake2".to_string()],
@@ -1489,8 +1824,14 @@ async fn input_during_work_pauses_and_continues_the_node_backend_conversation() 
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", None)),
+    )
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
   wait_for_file(&control.path().join("started-1"), "the first gated run's start marker").await?;
@@ -1500,29 +1841,45 @@ async fn input_during_work_pauses_and_continues_the_node_backend_conversation() 
   let admitted = claimed_agent_message(&stack, &manager.id, &worker.id, "one more thing").await?;
   fs::write(control.path().join("release-1"), "release")?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
-  let first_run = stack.store().read_run_sync(&worker.id, "run-work")?.context("work run is recorded")?;
+  let first_run =
+    stack.store().read_run_sync(&worker.id, "run-work")?.context("work run is recorded")?;
   assert_eq!(first_run.native_session_id.as_deref(), Some("work-native"));
 
   let continuation =
-    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-work".to_string()]), RunKind::Work).await?;
-  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid) {
+    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-work".to_string()]), RunKind::Work)
+      .await?;
+  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
   assert_eq!(continuation.kind, RunKind::Work);
-  assert_eq!((continuation.backend.as_deref(), continuation.model.as_deref()), (Some("fake"), Some("fake-model")));
+  assert_eq!(
+    (continuation.backend.as_deref(), continuation.model.as_deref()),
+    (Some("fake"), Some("fake-model"))
+  );
   assert_eq!(continuation.input_event_ids, [admitted]);
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review));
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"))?;
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"),
+  )?;
   assert!(prompt.contains("one more thing"), "{prompt}");
   assert!(!prompt.contains("add marker"), "{prompt}");
   stack.dispatch.set_executor(None);
   fs::write(control.path().join("release-2"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Success
+  );
   let review_run = wait_for_review(&stack, &worker.id, &continuation.id).await?;
   assert_eq!(review_run.backend.as_deref(), Some("fake2"));
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
   Ok(())
 }
 
@@ -1533,7 +1890,10 @@ async fn changed_prompt_hash_at_work_continuation_starts_a_fresh_context() -> an
   let control = tempfile::tempdir()?;
   let stack = Stack::start_with(
     vec![
-      script_option("fake", &first_n_gates_script(control.path(), "work done", Some("work-native"), 2)),
+      script_option(
+        "fake",
+        &first_n_gates_script(control.path(), "work done", Some("work-native"), 2),
+      ),
       script_option("fake2", &result_script("review approved")),
     ],
     vec!["fake".to_string(), "fake2".to_string()],
@@ -1542,7 +1902,12 @@ async fn changed_prompt_hash_at_work_continuation_starts_a_fresh_context() -> an
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
@@ -1572,32 +1937,46 @@ async fn changed_prompt_hash_at_work_continuation_starts_a_fresh_context() -> an
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
 
   let continuation =
-    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-work".to_string()]), RunKind::Work).await?;
-  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid) {
+    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-work".to_string()]), RunKind::Work)
+      .await?;
+  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  let first = stack.store().read_run_sync(&worker.id, "run-work")?.context("first work run is recorded")?;
+  let first =
+    stack.store().read_run_sync(&worker.id, "run-work")?.context("first work run is recorded")?;
   assert_eq!(continuation.worktree_path, first.worktree_path);
   assert_eq!(continuation.branch_name, first.branch_name);
   assert_eq!(continuation.input_event_ids.len(), 1);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"))?;
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"),
+  )?;
   assert!(prompt.contains("add marker"), "{prompt}");
   assert!(prompt.contains("keep going"), "{prompt}");
   assert!(prompt.contains("managed instructions or sources changed"), "{prompt}");
-  assert!(prompt.contains(&stack.store().run_dir(&worker.id, "run-work").display().to_string()), "{prompt}");
+  assert!(
+    prompt.contains(&stack.store().run_dir(&worker.id, "run-work").display().to_string()),
+    "{prompt}"
+  );
   // A worker's note carries neither the status Goal line nor the child-task list.
   assert!(!prompt.contains("status Goal"), "{prompt}");
   assert!(!prompt.contains("session tree --root"), "{prompt}");
-  let first_snapshot: Value =
-    serde_json::from_slice(&fs::read(stack.store().run_dir(&worker.id, "run-work").join("prompt_snapshot.json"))?)?;
+  let first_snapshot: Value = serde_json::from_slice(&fs::read(
+    stack.store().run_dir(&worker.id, "run-work").join("prompt_snapshot.json"),
+  )?)?;
   let continuation_snapshot: Value = serde_json::from_slice(&fs::read(
     stack.store().run_dir(&worker.id, &continuation.id).join("prompt_snapshot.json"),
   )?)?;
   assert_ne!(first_snapshot["prompt_hash"], continuation_snapshot["prompt_hash"]);
   stack.dispatch.set_executor(None);
   fs::write(control.path().join("release-2"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Success
+  );
   let review = wait_for_review(&stack, &worker.id, &continuation.id).await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review.id).await?, RunOutcomeKind::Success);
   Ok(())
@@ -1617,8 +1996,14 @@ async fn work_continuation_without_native_id_starts_a_fresh_context() -> anyhow:
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", None)),
+    )
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
   wait_for_file(&control.path().join("started-1"), "the first gated run's start marker").await?;
@@ -1628,21 +2013,31 @@ async fn work_continuation_without_native_id_starts_a_fresh_context() -> anyhow:
   claimed_agent_message(&stack, &manager.id, &worker.id, "keep going").await?;
   fs::write(control.path().join("release-1"), "release")?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
-  let first = stack.store().read_run_sync(&worker.id, "run-work")?.context("first work run is recorded")?;
+  let first =
+    stack.store().read_run_sync(&worker.id, "run-work")?.context("first work run is recorded")?;
   assert!(first.native_session_id.is_none());
 
   let continuation =
-    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-work".to_string()]), RunKind::Work).await?;
-  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid) {
+    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-work".to_string()]), RunKind::Work)
+      .await?;
+  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"))?;
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"),
+  )?;
   assert!(prompt.contains("previous run recorded no native conversation id"), "{prompt}");
   assert!(prompt.contains("keep going"), "{prompt}");
   stack.dispatch.set_executor(None);
   fs::write(control.path().join("release-2"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Success
+  );
   let review = wait_for_review(&stack, &worker.id, &continuation.id).await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review.id).await?, RunOutcomeKind::Success);
   Ok(())
@@ -1650,21 +2045,28 @@ async fn work_continuation_without_native_id_starts_a_fresh_context() -> anyhow:
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn implement_work_with_pending_trigger_pauses_then_continues_and_delivers() -> anyhow::Result<()> {
+async fn implement_work_with_pending_trigger_pauses_then_continues_and_delivers()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let control = tempfile::tempdir()?;
   let stack = Stack::start_with(
     vec![
-      script_option("fake", &gate_script_with_native_id(control.path(), "work done", "work-native")),
+      script_option(
+        "fake",
+        &gate_script_with_native_id(control.path(), "work done", "work-native"),
+      ),
       script_option("fake2", &result_script("review approved")),
     ],
     vec!["fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
@@ -1678,7 +2080,8 @@ async fn implement_work_with_pending_trigger_pauses_then_continues_and_delivers(
   assert!(run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-work")?.is_some());
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review));
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
-  let first = stack.store().read_run_sync(&worker.id, "run-work")?.context("first work run is recorded")?;
+  let first =
+    stack.store().read_run_sync(&worker.id, "run-work")?.context("first work run is recorded")?;
   let worktree = first.worktree_path.clone().context("paused work retains its worktree")?;
   assert!(Path::new(&worktree).is_dir());
 
@@ -1695,26 +2098,46 @@ async fn implement_work_with_pending_trigger_pauses_then_continues_and_delivers(
     .await?;
   stack.dispatch.dispatch_pending(&worker.id).await?;
   let continuation =
-    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-work".to_string()]), RunKind::Work).await?;
-  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid) {
+    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-work".to_string()]), RunKind::Work)
+      .await?;
+  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
   assert_eq!(continuation.worktree_path.as_deref(), Some(worktree.as_str()));
   assert_eq!(continuation.branch_name, first.branch_name);
-  assert_eq!(continuation.input_event_ids, [trigger["id"].as_str().context("fired trigger has an id")?]);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"))?;
+  assert_eq!(
+    continuation.input_event_ids,
+    [trigger["id"].as_str().context("fired trigger has an id")?]
+  );
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"),
+  )?;
   assert!(prompt.contains("build finished, check the log"), "{prompt}");
   assert!(!prompt.contains("add marker"), "{prompt}");
   stack.dispatch.set_executor(None);
   // The continuation commits and publishes its change while it waits at its gate, as its landing push would.
   git(Path::new(&worktree), &["commit", "--allow-empty", "-m", "synthetic continued work"])?;
   repo.publish_worktree(Path::new(&worktree))?;
-  write_landed_record(&stack, &worker.id, &repo, &git(Path::new(&worktree), &["rev-parse", "HEAD"])?)?;
+  write_landed_record(
+    &stack,
+    &worker.id,
+    &repo,
+    &git(Path::new(&worktree), &["rev-parse", "HEAD"])?,
+  )?;
   fs::write(control.path().join("release-2"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Success
+  );
   let review_run = wait_for_review(&stack, &worker.id, &continuation.id).await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
   wait_for_task_state(&stack, &worker.id, "completed").await?;
   wait_for_worktree_removed(Path::new(&worktree)).await?;
   Ok(())
@@ -1722,16 +2145,24 @@ async fn implement_work_with_pending_trigger_pauses_then_continues_and_delivers(
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn failed_work_with_pending_trigger_still_reports_and_keeps_the_task_open() -> anyhow::Result<()> {
+async fn failed_work_with_pending_trigger_still_reports_and_keeps_the_task_open()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start("exit 1").await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
@@ -1740,8 +2171,13 @@ async fn failed_work_with_pending_trigger_still_reports_and_keeps_the_task_open(
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "failed");
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
-  let work = stack.store().read_run_sync(&worker.id, "run-work")?.context("failed work run remains recorded")?;
-  assert!(Path::new(work.worktree_path.as_deref().context("failed run keeps its worktree")?).exists());
+  let work = stack
+    .store()
+    .read_run_sync(&worker.id, "run-work")?
+    .context("failed work run remains recorded")?;
+  assert!(
+    Path::new(work.worktree_path.as_deref().context("failed run keeps its worktree")?).exists()
+  );
   assert!(stack.completion.pause_reason(&worker.id)?.is_some());
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review));
   Ok(())
@@ -1749,13 +2185,19 @@ async fn failed_work_with_pending_trigger_still_reports_and_keeps_the_task_open(
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn quick_edit_with_pending_trigger_defers_completion_until_continuation() -> anyhow::Result<()> {
+async fn quick_edit_with_pending_trigger_defers_completion_until_continuation() -> anyhow::Result<()>
+{
   let repo = SyntheticRepo::create()?;
   let control = tempfile::tempdir()?;
-  let stack = Stack::start(&gate_script_with_native_id(control.path(), "edit done", "edit-native")).await?;
+  let stack =
+    Stack::start(&gate_script_with_native_id(control.path(), "edit done", "edit-native")).await?;
   set_access_key(&stack)?;
-  let worker = stack.node("worker", None, TaskProfile::Worker, Some(edit_task("edit the marker", &repo.repo))).await?;
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(edit_task("edit the marker", &repo.repo)))
+    .await?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-edit", "edit the marker").await?;
@@ -1763,7 +2205,10 @@ async fn quick_edit_with_pending_trigger_defers_completion_until_continuation() 
   if let Some(pid) = stack.store().read_run_sync(&worker.id, "run-edit")?.and_then(|run| run.pid) {
     guard.track(pid);
   }
-  let first = stack.store().read_run_sync(&worker.id, "run-edit")?.context("quick-edit work run is recorded")?;
+  let first = stack
+    .store()
+    .read_run_sync(&worker.id, "run-edit")?
+    .context("quick-edit work run is recorded")?;
   let worktree = first.worktree_path.clone().context("quick edit prepares a worktree")?;
   fs::write(control.path().join("release-1"), "release")?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-edit").await?, RunOutcomeKind::Success);
@@ -1788,17 +2233,26 @@ async fn quick_edit_with_pending_trigger_defers_completion_until_continuation() 
     .await?;
   stack.dispatch.dispatch_pending(&worker.id).await?;
   let continuation =
-    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-edit".to_string()]), RunKind::Work).await?;
-  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid) {
+    wait_for_new_run(&stack, &worker.id, &HashSet::from(["run-edit".to_string()]), RunKind::Work)
+      .await?;
+  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &continuation.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
   assert_eq!(continuation.worktree_path.as_deref(), Some(worktree.as_str()));
   assert_eq!(continuation.backend.as_deref(), Some("fake"));
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"))?;
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&worker.id, &continuation.id).join("launch_prompt.md"),
+  )?;
   assert!(prompt.contains("quick edit wake"), "{prompt}");
   fs::write(control.path().join("release-2"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Success
+  );
   wait_for_task_state(&stack, &worker.id, "completed").await?;
   wait_for_worktree_removed(Path::new(&worktree)).await?;
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review));
@@ -1814,7 +2268,11 @@ async fn worker_and_review_runs_put_the_gh_wrapper_first_on_path() -> anyhow::Re
   let review_path = temp.path().join("review-path");
   // The record holds the run's PATH on its first line and the ssh that `command -v` resolves on its second.
   let path_script = |record: &Path, summary: &str| {
-    format!("printf '%s\\n%s' \"$PATH\" \"$(command -v ssh)\" > '{}'; {}", record.display(), result_script(summary))
+    format!(
+      "printf '%s\\n%s' \"$PATH\" \"$(command -v ssh)\" > '{}'; {}",
+      record.display(),
+      result_script(summary)
+    )
   };
   let stack = Stack::start_with(
     vec![
@@ -1826,23 +2284,36 @@ async fn worker_and_review_runs_put_the_gh_wrapper_first_on_path() -> anyhow::Re
   .await?;
   set_access_key(&stack)?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?,
+    RunOutcomeKind::Success
+  );
   let checkout = stack.cfg.charliebot_home.join("checkout");
   let wrapper_dir = checkout.join("rust/crates/runtime/agents/gh_wrapper");
   let guard_dir = checkout.join("rust/crates/runtime/tasks/git_stash_guard");
   let ssh_guard_dir = checkout.join("rust/crates/runtime/agents/ssh_guard");
-  let expected_head = format!("{}:{}:{}:", wrapper_dir.display(), guard_dir.display(), ssh_guard_dir.display());
+  let expected_head =
+    format!("{}:{}:{}:", wrapper_dir.display(), guard_dir.display(), ssh_guard_dir.display());
   for (label, record) in [("worker", worker_path), ("review", review_path)] {
     let record = fs::read_to_string(record)?;
-    let (path_text, resolved_ssh) = record.split_once('\n').context("the run records its PATH and its ssh")?;
-    assert!(path_text.starts_with(&expected_head), "{label} PATH {path_text:?} starts with {expected_head:?}");
-    assert_eq!(resolved_ssh, ssh_guard_dir.join("ssh").display().to_string(), "{label} ssh resolves to the guard");
+    let (path_text, resolved_ssh) =
+      record.split_once('\n').context("the run records its PATH and its ssh")?;
+    assert!(
+      path_text.starts_with(&expected_head),
+      "{label} PATH {path_text:?} starts with {expected_head:?}"
+    );
+    assert_eq!(
+      resolved_ssh,
+      ssh_guard_dir.join("ssh").display().to_string(),
+      "{label} ssh resolves to the guard"
+    );
   }
   Ok(())
 }
@@ -1853,10 +2324,12 @@ async fn commit_published_only_on_origin_base_closes_the_reviewed_task() -> anyh
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
   let branch = "task/review-published";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic reviewed commit"])?;
   repo.publish_worktree(&worktree)?;
@@ -1909,7 +2382,12 @@ async fn commit_on_neither_base_ref_reports_blocked_with_the_git_reason() -> any
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let branch = "task/review-unpublished";
@@ -1936,14 +2414,24 @@ async fn commit_on_neither_base_ref_reports_blocked_with_the_git_reason() -> any
   };
   stack.register(review).await?;
   stack.record_terminal(&worker.id, "review-run", RunOutcomeKind::Success).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"review ok"})],
+  )?;
 
   stack.node_pass(&worker.id).await?;
-  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  let report = child_reports(&stack, &manager.id)?
+    .into_iter()
+    .next()
+    .context("landing failure reports to parent")?;
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
-  let (head, verdict) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
-  assert!(head.starts_with("review run review-run ended without landing work run run-work on main: "), "{head}");
+  let (head, verdict) =
+    summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  assert!(
+    head.starts_with("review run review-run ended without landing work run run-work on main: "),
+    "{head}"
+  );
   assert!(
     head.contains(&unlanded_commit)
       && head.contains("has no ancestor or patch-equivalent commit")
@@ -1973,7 +2461,12 @@ async fn land_gated_work(
     .context("work run has a worktree")?;
   git(Path::new(&worktree), &["commit", "--allow-empty", "-m", "synthetic work"])?;
   repo.publish_worktree(Path::new(&worktree))?;
-  write_landed_record(stack, session_id, repo, &git(Path::new(&worktree), &["rev-parse", "HEAD"])?)?;
+  write_landed_record(
+    stack,
+    session_id,
+    repo,
+    &git(Path::new(&worktree), &["rev-parse", "HEAD"])?,
+  )?;
   fs::write(control.join("release-1"), "release")?;
   Ok(())
 }
@@ -2034,8 +2527,16 @@ async fn register_work_and_review(
   branch: &str,
   worktree: &Path,
 ) -> anyhow::Result<()> {
-  register_work_and_review_pinned(stack, worker_id, repo, branch, worktree, &task_spec_markdown("add marker"), None)
-    .await
+  register_work_and_review_pinned(
+    stack,
+    worker_id,
+    repo,
+    branch,
+    worktree,
+    &task_spec_markdown("add marker"),
+    None,
+  )
+  .await
 }
 
 /// Register the work run pinned to `work_spec` and its review run, both ended with success. A review pinned to
@@ -2082,7 +2583,12 @@ async fn an_empty_work_branch_reports_blocked_with_the_no_commit_reason() -> any
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   // The worker made no commit: the branch still points at the base it was cut from.
@@ -2090,14 +2596,24 @@ async fn an_empty_work_branch_reports_blocked_with_the_no_commit_reason() -> any
   let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
   repo.add_worktree(&worktree, branch)?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"review ok"})],
+  )?;
 
   stack.node_pass(&worker.id).await?;
-  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  let report = child_reports(&stack, &manager.id)?
+    .into_iter()
+    .next()
+    .context("landing failure reports to parent")?;
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
-  let (head, verdict) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
-  assert!(head.starts_with("review run review-run ended without landing work run run-work on main: "), "{head}");
+  let (head, verdict) =
+    summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  assert!(
+    head.starts_with("review run review-run ended without landing work run run-work on main: "),
+    "{head}"
+  );
   assert!(head.contains("the work run made no commit on task/review-empty"), "{head}");
   assert!(!head.contains("landed"), "{head}");
   assert_eq!(verdict, "review ok");
@@ -2108,12 +2624,18 @@ async fn an_empty_work_branch_reports_blocked_with_the_no_commit_reason() -> any
 /// and the report names that fact and says the work did not land, rather than that it landed on main.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_work_branch_reset_onto_a_newer_main_commit_reports_no_commit_not_landed() -> anyhow::Result<()> {
+async fn a_work_branch_reset_onto_a_newer_main_commit_reports_no_commit_not_landed()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let branch = "task/review-reset";
@@ -2124,14 +2646,24 @@ async fn a_work_branch_reset_onto_a_newer_main_commit_reports_no_commit_not_land
   git(&repo.repo, &["push", "origin", "HEAD:main"])?;
   git(&worktree, &["reset", "--hard", "origin/main"])?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"review ok"})],
+  )?;
 
   stack.node_pass(&worker.id).await?;
-  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  let report = child_reports(&stack, &manager.id)?
+    .into_iter()
+    .next()
+    .context("landing failure reports to parent")?;
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
-  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
-  assert!(head.starts_with("review run review-run ended without landing work run run-work on main: "), "{head}");
+  let (head, _) =
+    summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  assert!(
+    head.starts_with("review run review-run ended without landing work run run-work on main: "),
+    "{head}"
+  );
   assert!(head.contains("the work run made no commit on task/review-reset"), "{head}");
   assert!(!head.contains("landed on main"), "{head}");
   Ok(())
@@ -2141,12 +2673,18 @@ async fn a_work_branch_reset_onto_a_newer_main_commit_reports_no_commit_not_land
 /// commit the run did not make. The landing record names the commit main holds, and it decides: the report completes.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_landed_record_completes_a_work_branch_that_a_landing_reset_onto_main() -> anyhow::Result<()> {
+async fn a_landed_record_completes_a_work_branch_that_a_landing_reset_onto_main()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let branch = "task/review-landed-reset";
@@ -2162,10 +2700,16 @@ async fn a_landed_record_completes_a_work_branch_that_a_landing_reset_onto_main(
   git(&worktree, &["reset", "--hard", &landed])?;
   write_landed_record(&stack, &worker.id, &repo, &landed)?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"review ok"})],
+  )?;
 
   stack.node_pass(&worker.id).await?;
-  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("completion reports to parent")?;
+  let report = child_reports(&stack, &manager.id)?
+    .into_iter()
+    .next()
+    .context("completion reports to parent")?;
   assert_eq!(report["outcome"], "completed");
   let refs = report["result_refs"].as_array().context("completed report carries result refs")?;
   let landed_ref = format!("landed:origin/main@{landed}");
@@ -2178,13 +2722,19 @@ async fn a_landed_record_completes_a_work_branch_that_a_landing_reset_onto_main(
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate() -> anyhow::Result<()> {
+async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let branch = "task/review-hand-push";
@@ -2199,13 +2749,20 @@ async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate
   // The commit reaches main without a landing record: a hand push that bypasses the gate.
   repo.publish_worktree(&worktree)?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"review ok"})],
+  )?;
 
   stack.node_pass(&worker.id).await?;
-  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  let report = child_reports(&stack, &manager.id)?
+    .into_iter()
+    .next()
+    .context("landing failure reports to parent")?;
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
-  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  let (head, _) =
+    summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
   // Main holds the commit, so the report says it landed; it names the gate that is missing, and never says "not landed".
   assert_eq!(
     head,
@@ -2226,13 +2783,17 @@ async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate
 /// the parent.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed() -> anyhow::Result<()> {
+async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed()
+-> anyhow::Result<()> {
   let root = tempfile::tempdir()?;
   let stand_in = root.path().join("gh-stand-in");
   fs::create_dir(&stand_in)?;
   write_gh_stand_in(&stand_in)?;
   let output = Command::new(std::env::current_exe()?)
-    .args(["--exact", "a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed_child"])
+    .args([
+      "--exact",
+      "a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed_child",
+    ])
     .env(GH_STAND_IN_ENV, &stand_in)
     .env("PATH", format!("{}:{}", stand_in.display(), std::env::var("PATH")?))
     .output()?;
@@ -2251,7 +2812,8 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
 /// The body of `a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed`. It runs only in that test's
 /// child, under its stand-in, and passes as a plain test otherwise.
 #[tokio::test]
-async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed_child() -> anyhow::Result<()> {
+async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed_child()
+-> anyhow::Result<()> {
   if std::env::var_os(GH_STAND_IN_ENV).is_none() {
     return Ok(());
   };
@@ -2263,7 +2825,12 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
   stack.dispatch.set_executor(None);
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   let branch = "task/review-timed-out";
   let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
@@ -2291,15 +2858,25 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
     screenshot_check: None,
     error: Some("the CI of the commit is still running".to_string()),
   };
-  fs::write(stack.store().session_dir(&worker.id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
+  fs::write(
+    stack.store().session_dir(&worker.id).join(LANDING_FILE_NAME),
+    serde_json::to_string(&record)?,
+  )?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"review ok"})],
+  )?;
 
   stack.node_pass(&worker.id).await?;
-  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  let report = child_reports(&stack, &manager.id)?
+    .into_iter()
+    .next()
+    .context("landing failure reports to parent")?;
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
-  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  let (head, _) =
+    summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
   assert!(
     head.starts_with(&format!(
       "review run review-run ended with work run run-work landed on main at {}, and it is not delivered: ",
@@ -2308,23 +2885,30 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
     "{head}"
   );
   // The record is not `landed`, so the delivery refuses the landing with the state the record holds.
-  assert!(head.contains("the landing record holds state ci-timeout: the CI of the commit is still running"), "{head}");
+  assert!(
+    head
+      .contains("the landing record holds state ci-timeout: the CI of the commit is still running"),
+    "{head}"
+  );
   assert!(!head.contains("ended without landing"), "{head}");
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -> anyhow::Result<()> {
+async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -> anyhow::Result<()>
+{
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
   name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
   let branch = "task/review-gated";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic gated commit"])?;
   repo.publish_worktree(&worktree)?;
@@ -2349,7 +2933,10 @@ async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -
     screenshot_check: None,
     error: None,
   };
-  fs::write(stack.store().session_dir(&worker.id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
+  fs::write(
+    stack.store().session_dir(&worker.id).join(LANDING_FILE_NAME),
+    serde_json::to_string(&record)?,
+  )?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
 
   stack.node_pass(&worker.id).await?;
@@ -2398,12 +2985,20 @@ fn write_review_needed_record(stack: &Stack, session_id: &str, sha: &str) -> any
     screenshot_check: None,
     error: Some("the head moved to a change that its review did not read".to_string()),
   };
-  fs::write(stack.store().session_dir(session_id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
+  fs::write(
+    stack.store().session_dir(session_id).join(LANDING_FILE_NAME),
+    serde_json::to_string(&record)?,
+  )?;
   Ok(())
 }
 
 /// Write the session's landing record for *sha* as landed on the repository's base, as `charliebot land` writes it.
-fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sha: &str) -> anyhow::Result<()> {
+fn write_landed_record(
+  stack: &Stack,
+  session_id: &str,
+  repo: &SyntheticRepo,
+  sha: &str,
+) -> anyhow::Result<()> {
   repo.name_origin_as_github()?;
   let record = LandingRecord {
     approved_sha: None,
@@ -2424,22 +3019,28 @@ fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sh
     screenshot_check: None,
     error: None,
   };
-  fs::write(stack.store().session_dir(session_id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
+  fs::write(
+    stack.store().session_dir(session_id).join(LANDING_FILE_NAME),
+    serde_json::to_string(&record)?,
+  )?;
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_rebased_landing_delivers_the_landed_commit_not_the_reviewed_head() -> anyhow::Result<()> {
+async fn a_rebased_landing_delivers_the_landed_commit_not_the_reviewed_head() -> anyhow::Result<()>
+{
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
   name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
   let branch = "task/review-rebased";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   fs::write(worktree.join("work.txt"), "work\n")?;
   git(&worktree, &["add", "work.txt"])?;
@@ -2480,10 +3081,12 @@ async fn a_squashed_landing_delivers_the_squash_commit() -> anyhow::Result<()> {
   name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
   let branch = "task/review-squashed";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   for file in ["first.txt", "second.txt"] {
     fs::write(worktree.join(file), "work\n")?;
@@ -2519,16 +3122,19 @@ async fn a_squashed_landing_delivers_the_squash_commit() -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_landing_review_after_a_blocked_work_run_is_the_run_the_close_cites() -> anyhow::Result<()> {
+async fn a_landing_review_after_a_blocked_work_run_is_the_run_the_close_cites() -> anyhow::Result<()>
+{
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
   name_origin_as_url(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
-  let worker =
-    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
   let branch = "task/review-after-blocked";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic gated commit"])?;
   repo.publish_worktree(&worktree)?;
@@ -2555,8 +3161,11 @@ async fn a_landing_review_after_a_blocked_work_run_is_the_run_the_close_cites() 
   assert_eq!(
     close["summary"].as_str(),
     Some(
-      format!("W is landed on main.\n\ncharliebot session conclusion --session {} --run review-run", worker.id)
-        .as_str()
+      format!(
+        "W is landed on main.\n\ncharliebot session conclusion --session {} --run review-run",
+        worker.id
+      )
+      .as_str()
     )
   );
   Ok(())
@@ -2571,11 +3180,17 @@ async fn a_landing_review_checks_the_outputs_its_work_run_declares() -> anyhow::
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let branch = "task/review-missing-output";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic gated commit"])?;
   repo.publish_worktree(&worktree)?;
@@ -2605,7 +3220,10 @@ async fn a_landing_review_checks_the_outputs_its_work_run_declares() -> anyhow::
   assert_eq!(reports.len(), 1, "{reports:?}");
   assert_eq!(reports[0]["outcome"], "blocked");
   let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
-  assert!(summary.contains(&format!("missing expected output: {}", missing.display())), "{summary}");
+  assert!(
+    summary.contains(&format!("missing expected output: {}", missing.display())),
+    "{summary}"
+  );
   assert_eq!(summary.matches("missing expected output:").count(), 1, "{summary}");
   assert_eq!(stack.store().task_state(&worker.id)?, "cancelled");
   Ok(())
@@ -2621,7 +3239,12 @@ async fn a_landing_record_naming_a_commit_missing_from_main_still_refuses() -> a
   stack.dispatch.set_executor(None);
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   let branch = "task/review-record-missing";
   let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
@@ -2631,13 +3254,20 @@ async fn a_landing_record_naming_a_commit_missing_from_main_still_refuses() -> a
   // The record says the commit reached main, but main never received it.
   write_landed_record(&stack, &worker.id, &repo, &unpublished)?;
   register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"review ok"})],
+  )?;
 
   stack.node_pass(&worker.id).await?;
-  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  let report = child_reports(&stack, &manager.id)?
+    .into_iter()
+    .next()
+    .context("landing failure reports to parent")?;
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("blocked report has a summary")?;
-  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  let (head, _) =
+    summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
   // Main does not hold the commit, so the record is settled as a landing error that says so, and the report says not landed.
   assert!(
     head.starts_with(&format!(
@@ -2708,15 +3338,26 @@ async fn empty_review_starts_one_retry_that_is_judged_on_its_own() -> anyhow::Re
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
-  let first =
-    register_unlanded_work_and_first_review(&stack, &repo, &worker.id, &[json!({"type":"result","result":""})]).await?;
+  let first = register_unlanded_work_and_first_review(
+    &stack,
+    &repo,
+    &worker.id,
+    &[json!({"type":"result","result":""})],
+  )
+  .await?;
 
   stack.node_pass(&worker.id).await?;
-  let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first.clone()]), RunKind::Review).await?;
+  let retry =
+    wait_for_new_run(&stack, &worker.id, &HashSet::from([first.clone()]), RunKind::Review).await?;
   assert_eq!(retry.review_of_run_id.as_deref(), Some("run-work"));
   assert_eq!(retry.backend.as_deref(), Some("fake3"));
   assert_eq!(retry.work_commits, Some(2));
@@ -2726,7 +3367,8 @@ async fn empty_review_starts_one_retry_that_is_judged_on_its_own() -> anyhow::Re
   }
   // A replay of the empty review, and a later pass, start no second retry while the retry runs.
   stack.node_pass(&worker.id).await?;
-  let reviews = stack.run_records(&worker.id)?.into_iter().filter(|run| run.kind == RunKind::Review).count();
+  let reviews =
+    stack.run_records(&worker.id)?.into_iter().filter(|run| run.kind == RunKind::Review).count();
   assert_eq!(reviews, 2);
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
   assert!(child_reports(&stack, &manager.id)?.is_empty());
@@ -2756,15 +3398,26 @@ async fn empty_retry_reports_blocked_naming_both_review_runs() -> anyhow::Result
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
-  let first =
-    register_unlanded_work_and_first_review(&stack, &repo, &worker.id, &[json!({"type":"result","result":""})]).await?;
+  let first = register_unlanded_work_and_first_review(
+    &stack,
+    &repo,
+    &worker.id,
+    &[json!({"type":"result","result":""})],
+  )
+  .await?;
 
   stack.node_pass(&worker.id).await?;
-  let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first.clone()]), RunKind::Review).await?;
+  let retry =
+    wait_for_new_run(&stack, &worker.id, &HashSet::from([first.clone()]), RunKind::Review).await?;
   if let Some(pid) = stack.store().read_run_sync(&worker.id, &retry.id)?.and_then(|run| run.pid) {
     guard.track(pid);
   }
@@ -2780,16 +3433,27 @@ async fn empty_retry_reports_blocked_naming_both_review_runs() -> anyhow::Result
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn review_with_closing_words_that_did_not_land_reports_blocked_without_a_retry() -> anyhow::Result<()> {
+async fn review_with_closing_words_that_did_not_land_reports_blocked_without_a_retry()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   stack.dispatch.set_executor(None);
-  register_unlanded_work_and_first_review(&stack, &repo, &worker.id, &[json!({"type":"result","result":"review ok"})])
-    .await?;
+  register_unlanded_work_and_first_review(
+    &stack,
+    &repo,
+    &worker.id,
+    &[json!({"type":"result","result":"review ok"})],
+  )
+  .await?;
 
   stack.node_pass(&worker.id).await?;
   let reports = child_reports(&stack, &manager.id)?;
@@ -2797,7 +3461,8 @@ async fn review_with_closing_words_that_did_not_land_reports_blocked_without_a_r
   assert_eq!(reports[0]["outcome"], "blocked");
   let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
   assert_eq!(summary.lines().last(), Some("review ok"), "{summary}");
-  let reviews = stack.run_records(&worker.id)?.into_iter().filter(|run| run.kind == RunKind::Review).count();
+  let reviews =
+    stack.run_records(&worker.id)?.into_iter().filter(|run| run.kind == RunKind::Review).count();
   assert_eq!(reviews, 1);
   Ok(())
 }
@@ -2813,7 +3478,12 @@ async fn blocked_child_report_carries_landing_summary_to_parent_history() -> any
   .await?;
   let parent = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let child = stack
-    .node("worker", Some(&parent.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&parent.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   let branch = "task/review-report";
   let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&child.id);
@@ -2842,7 +3512,9 @@ async fn blocked_child_report_carries_landing_summary_to_parent_history() -> any
   stack.node_pass(&child.id).await?;
   let guard = ProcessGroupGuard::new();
   let manager_run = wait_for_run_kind(&stack, &guard, &parent.id, RunKind::ManagerTurn).await?;
-  let prompt = fs::read_to_string(stack.store().run_dir(&parent.id, &manager_run.id).join("launch_prompt.md"))?;
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&parent.id, &manager_run.id).join("launch_prompt.md"),
+  )?;
   let reports = child_reports(&stack, &parent.id)?;
   assert_eq!(reports.len(), 1);
   let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
@@ -2852,7 +3524,10 @@ async fn blocked_child_report_carries_landing_summary_to_parent_history() -> any
       && summary.contains("on origin/main"),
     "{summary}"
   );
-  assert!(prompt.contains(&format!("[Report from task {} | outcome blocked] {summary}", child.id)), "{prompt}");
+  assert!(
+    prompt.contains(&format!("[Report from task {} | outcome blocked] {summary}", child.id)),
+    "{prompt}"
+  );
   Ok(())
 }
 
@@ -2863,26 +3538,38 @@ async fn review_with_pending_trigger_pauses_merge_and_continues_the_review() -> 
   let stack = Stack::start_with(
     vec![
       script_option("fake", &result_script("implemented")),
-      script_option("fake2", &gate_script_with_native_id(control.path(), "review approved", "review-native")),
+      script_option(
+        "fake2",
+        &gate_script_with_native_id(control.path(), "review approved", "review-native"),
+      ),
     ],
     vec!["fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
-  let worker = stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", None))).await?;
+  let worker = stack
+    .node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", None)))
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   wait_for_file(&control.path().join("started-1"), "the first gated run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   assert!(stack.completion.pause_reason(&worker.id)?.is_some());
   fs::write(control.path().join("release-1"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Success
+  );
   stack.node_pass(&worker.id).await?;
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
   assert_eq!(
@@ -2914,14 +3601,25 @@ async fn review_with_pending_trigger_pauses_merge_and_continues_the_review() -> 
   assert_eq!(second_review.review_of_run_id.as_deref(), Some("run-work"));
   assert_eq!(second_review.backend.as_deref(), Some("fake2"));
   assert_eq!(second_review.model.as_deref(), Some("fake2-model"));
-  assert_eq!(second_review.input_event_ids, [trigger["id"].as_str().context("fired trigger has an id")?]);
-  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &second_review.id)?.and_then(|run| run.pid) {
+  assert_eq!(
+    second_review.input_event_ids,
+    [trigger["id"].as_str().context("fired trigger has an id")?]
+  );
+  wait_for_file(&control.path().join("started-2"), "the gated continuation run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &second_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
   fs::write(control.path().join("release-2"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &second_review.id).await?, RunOutcomeKind::Success);
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &second_review.id).join("launch_prompt.md"))?;
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &second_review.id).await?,
+    RunOutcomeKind::Success
+  );
+  let prompt = fs::read_to_string(
+    stack.store().run_dir(&worker.id, &second_review.id).join("launch_prompt.md"),
+  )?;
   assert!(prompt.contains("[Scheduled trigger] CI passed"), "{prompt}");
   assert!(!prompt.contains("add marker"), "{prompt}");
   wait_for_task_state(&stack, &worker.id, "completed").await?;
@@ -2944,25 +3642,38 @@ async fn failed_review_continuation_reports_failure_to_parent() -> anyhow::Resul
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("add marker", Some(&repo.repo))),
+    )
     .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
-  let work = stack.store().read_run_sync(&worker.id, "run-work")?.context("work run is recorded")?;
+  let work =
+    stack.store().read_run_sync(&worker.id, "run-work")?.context("work run is recorded")?;
   let worktree = PathBuf::from(work.worktree_path.context("work run has a worktree")?);
   fs::write(worktree.join("marker.txt"), "marked\n")?;
   git(&worktree, &["add", "-A"])?;
   git(&worktree, &["commit", "-m", "the work"])?;
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   wait_for_file(&control.path().join("started-1"), "the first gated run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   fs::write(control.path().join("release-1"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Success
+  );
   stack.node_pass(&worker.id).await?;
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
   assert!(child_reports(&stack, &manager.id)?.is_empty());
@@ -2988,7 +3699,10 @@ async fn failed_review_continuation_reports_failure_to_parent() -> anyhow::Resul
   .await?;
   assert_eq!(continuation.review_of_run_id.as_deref(), Some("run-work"));
   stack.dispatch.set_executor(None);
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Failed
+  );
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
   assert_eq!(reports[0]["outcome"], "failed");
   Ok(())
@@ -3001,27 +3715,43 @@ async fn review_continuation_fails_when_its_backend_is_removed() -> anyhow::Resu
   let stack = Stack::start_with(
     vec![
       script_option("fake", &result_script("implemented")),
-      script_option("fake2", &gate_script_with_native_id(control.path(), "review approved", "review-native")),
+      script_option(
+        "fake2",
+        &gate_script_with_native_id(control.path(), "review approved", "review-native"),
+      ),
     ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+    )
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   wait_for_file(&control.path().join("started-1"), "the first gated run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   fs::write(control.path().join("release-1"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Success
+  );
   stack.node_pass(&worker.id).await?;
 
   let mut config: CharlieBotConfig = (*stack.cfg).clone();
@@ -3048,7 +3778,10 @@ async fn review_continuation_fails_when_its_backend_is_removed() -> anyhow::Resu
   .await?;
   assert_eq!(continuation.backend.as_deref(), Some("fake2"));
   stack.dispatch.set_executor(None);
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Failed
+  );
   assert_eq!(fs::read_to_string(control.path().join("count"))?, "1");
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
   assert_eq!(reports[0]["outcome"], "failed");
@@ -3063,7 +3796,10 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
   let stack = Stack::start_with(
     vec![
       script_option("fake", &result_script("implemented")),
-      script_option("fake2", &gated_review_then_script(review_control.path(), &spent_quota_script())),
+      script_option(
+        "fake2",
+        &gated_review_then_script(review_control.path(), &spent_quota_script()),
+      ),
       script_option("fake3", &shared_gate_script(retry_control.path(), "review failover ok")),
     ],
     vec!["fake".to_string(), "fake2".to_string(), "fake3".to_string()],
@@ -3082,7 +3818,10 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
       id: "reviewpool".to_string(),
       label: "Review".to_string(),
       rule: PoolRule::Rotate,
-      members: vec![PoolMember { backend: "fake2".to_string() }, PoolMember { backend: "fake3".to_string() }],
+      members: vec![
+        PoolMember { backend: "fake2".to_string() },
+        PoolMember { backend: "fake3".to_string() },
+      ],
       visible: true,
     },
   ]);
@@ -3090,8 +3829,14 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
   stack.replace_config(cfg)?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+    )
+    .await?;
   stack
     .store()
     .update_slot_fields(
@@ -3112,14 +3857,22 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
 
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(first_review.backend.as_deref(), Some("fake2"));
-  wait_for_file(&review_control.path().join("started-1"), "the first review run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+  wait_for_file(&review_control.path().join("started-1"), "the first review run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   fs::write(review_control.path().join("release-1"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Success
+  );
   stack.node_pass(&worker.id).await?;
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
 
@@ -3144,7 +3897,10 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
   .await?;
   assert_eq!(continuation.backend.as_deref(), Some("fake2"));
   assert_eq!(continuation.review_of_run_id.as_deref(), Some("run-work"));
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Failed
+  );
 
   let pool = Arc::clone(&stack.pool);
   assert!(cooled_until(&pool, "fake2").is_some(), "the spent reviewer cools");
@@ -3155,7 +3911,8 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
     RunKind::Review,
   )
   .await?;
-  wait_for_file(&retry_control.path().join("started"), "the failover review retry's start marker").await?;
+  wait_for_file(&retry_control.path().join("started"), "the failover review retry's start marker")
+    .await?;
   if let Some(pid) = stack.store().read_run_sync(&worker.id, &retry.id)?.and_then(|run| run.pid) {
     guard.track(pid);
   }
@@ -3188,13 +3945,17 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_another_pool() -> anyhow::Result<()> {
+async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_another_pool()
+-> anyhow::Result<()> {
   let review_control = tempfile::tempdir()?;
   let retry_control = tempfile::tempdir()?;
   let stack = Stack::start_with(
     vec![
       script_option("fake", &result_script("implemented")),
-      script_option("fake2", &gated_review_then_script(review_control.path(), &spent_quota_script())),
+      script_option(
+        "fake2",
+        &gated_review_then_script(review_control.path(), &spent_quota_script()),
+      ),
       script_option("fake3", &shared_gate_script(retry_control.path(), "review failover ok")),
     ],
     Vec::new(),
@@ -3213,7 +3974,10 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
       id: "reviewpool".to_string(),
       label: "Review".to_string(),
       rule: PoolRule::Rotate,
-      members: vec![PoolMember { backend: "fake2".to_string() }, PoolMember { backend: "fake3".to_string() }],
+      members: vec![
+        PoolMember { backend: "fake2".to_string() },
+        PoolMember { backend: "fake3".to_string() },
+      ],
       visible: true,
     },
   ];
@@ -3227,7 +3991,13 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node_on("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None)), "workpool")
+    .node_on(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+      "workpool",
+    )
     .await?;
   stack
     .store()
@@ -3243,14 +4013,22 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
 
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(first_review.backend.as_deref(), Some("fake2"));
-  wait_for_file(&review_control.path().join("started-1"), "the first review run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+  wait_for_file(&review_control.path().join("started-1"), "the first review run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   fs::write(review_control.path().join("release-1"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Success
+  );
   stack.node_pass(&worker.id).await?;
 
   fs::remove_file(pending_trigger_path(&stack, &worker.id))?;
@@ -3272,7 +4050,10 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
     RunKind::Review,
   )
   .await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Failed
+  );
 
   let retry = wait_for_new_run(
     &stack,
@@ -3281,14 +4062,22 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
     RunKind::Review,
   )
   .await?;
-  wait_for_file(&retry_control.path().join("started"), "the split-pool review retry's start marker").await?;
+  wait_for_file(
+    &retry_control.path().join("started"),
+    "the split-pool review retry's start marker",
+  )
+  .await?;
   if let Some(pid) = stack.store().read_run_sync(&worker.id, &retry.id)?.and_then(|run| run.pid) {
     guard.track(pid);
   }
   assert_eq!(retry.backend.as_deref(), Some("fake3"));
   let worker_meta = stack.store().load_task_meta(&worker.id).await?;
   assert_eq!(worker_meta.backend, "workpool", "review failover keeps the worker's own pool");
-  assert_eq!(worker_meta.extra(POOL_MEMBER_FIELD), Some(&json!("fake")), "review failover keeps the worker's member");
+  assert_eq!(
+    worker_meta.extra(POOL_MEMBER_FIELD),
+    Some(&json!("fake")),
+    "review failover keeps the worker's member"
+  );
 
   let switches: Vec<Value> = stack
     .run_events(&worker.id)?
@@ -3331,21 +4120,34 @@ async fn continued_review_non_quota_failure_reports_failure_to_parent() -> anyho
   .await?;
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker =
-    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+    )
+    .await?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
 
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   wait_for_file(&control.path().join("started-1"), "the first review run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   fs::write(control.path().join("release-1"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Success
+  );
   stack.node_pass(&worker.id).await?;
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
   assert!(child_reports(&stack, &manager.id)?.is_empty());
@@ -3371,14 +4173,20 @@ async fn continued_review_non_quota_failure_reports_failure_to_parent() -> anyho
   .await?;
   assert_eq!(continuation.review_of_run_id.as_deref(), Some("run-work"));
   stack.dispatch.set_executor(None);
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Failed
+  );
 
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
   assert_eq!(reports[0]["outcome"], "failed");
   wait_for_task_state(&stack, &worker.id, "archived").await?;
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.retry_of_run_id.is_none()));
   assert!(
-    stack.run_events(&worker.id)?.into_iter().all(|event| event["type"] != event_types::QUOTA_FAILOVER),
+    stack
+      .run_events(&worker.id)?
+      .into_iter()
+      .all(|event| event["type"] != event_types::QUOTA_FAILOVER),
     "a non-quota failure writes no failover event"
   );
   Ok(())
@@ -3406,7 +4214,8 @@ fn select_review(
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn reviewer_takes_an_image_reader_from_the_target_pool_over_a_member_that_cannot_read() -> anyhow::Result<()> {
+async fn reviewer_takes_an_image_reader_from_the_target_pool_over_a_member_that_cannot_read()
+-> anyhow::Result<()> {
   let stack = Stack::start_with(
     vec![
       script_option("reader", "exit 0"),
@@ -3426,7 +4235,8 @@ async fn reviewer_takes_an_image_reader_from_the_target_pool_over_a_member_that_
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn reviewer_falls_back_to_a_worker_that_can_read_when_the_target_has_no_image_reader() -> anyhow::Result<()> {
+async fn reviewer_falls_back_to_a_worker_that_can_read_when_the_target_has_no_image_reader()
+-> anyhow::Result<()> {
   let stack = Stack::start_with(
     vec![script_option("worker", "exit 0"), script_option_without_image_reads("blind", "exit 0")],
     vec!["blind".to_string()],
@@ -3442,7 +4252,8 @@ async fn reviewer_falls_back_to_a_worker_that_can_read_when_the_target_has_no_im
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_retry_takes_only_an_image_reader_and_names_the_skipped_members_when_none_is_left() -> anyhow::Result<()> {
+async fn a_retry_takes_only_an_image_reader_and_names_the_skipped_members_when_none_is_left()
+-> anyhow::Result<()> {
   let stack = Stack::start_with(
     vec![
       script_option("reader", "exit 0"),
@@ -3475,20 +4286,28 @@ async fn a_retry_takes_only_an_image_reader_and_names_the_skipped_members_when_n
     anyhow::bail!("a retry with no image reader left selected a backend");
   };
   assert!(reason.contains("- blind: review requires image reads"), "{reason}");
-  assert!(reason.contains("- blind_worker: writer backend; review requires image reads"), "{reason}");
+  assert!(
+    reason.contains("- blind_worker: writer backend; review requires image reads"),
+    "{reason}"
+  );
   assert!(reason.contains("- reader: failed reviewer"), "{reason}");
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_review_with_no_image_reader_is_blocked_and_names_each_skipped_member() -> anyhow::Result<()> {
+async fn a_review_with_no_image_reader_is_blocked_and_names_each_skipped_member()
+-> anyhow::Result<()> {
   let stack = Stack::start_with(
-    vec![script_option_without_image_reads("blind", "exit 0"), script_option_without_image_reads("worker", "exit 0")],
+    vec![
+      script_option_without_image_reads("blind", "exit 0"),
+      script_option_without_image_reads("worker", "exit 0"),
+    ],
     vec!["blind".to_string()],
   )
   .await?;
-  let review::ReviewerBackendDecision::Unavailable { reason } = select_review(&stack, &test_pool(), "worker", &[])?
+  let review::ReviewerBackendDecision::Unavailable { reason } =
+    select_review(&stack, &test_pool(), "worker", &[])?
   else {
     anyhow::bail!("a review with no image reader selected a backend");
   };
@@ -3499,13 +4318,17 @@ async fn a_review_with_no_image_reader_is_blocked_and_names_each_skipped_member(
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images() -> anyhow::Result<()> {
+async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images()
+-> anyhow::Result<()> {
   let review_control = tempfile::tempdir()?;
   let retry_control = tempfile::tempdir()?;
   let stack = Stack::start_with(
     vec![
       script_option("fake", &result_script("implemented")),
-      script_option("fake2", &gated_review_then_script(review_control.path(), &spent_quota_script())),
+      script_option(
+        "fake2",
+        &gated_review_then_script(review_control.path(), &spent_quota_script()),
+      ),
       script_option_without_image_reads("blind", &result_script("unused")),
       script_option("fake3", &shared_gate_script(retry_control.path(), "review passed")),
     ],
@@ -3543,7 +4366,13 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
   set_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
-    .node_on("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None)), "workpool")
+    .node_on(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+      "workpool",
+    )
     .await?;
   stack
     .store()
@@ -3559,14 +4388,22 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
 
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(first_review.backend.as_deref(), Some("fake2"));
-  wait_for_file(&review_control.path().join("started-1"), "the first review run's start marker").await?;
-  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+  wait_for_file(&review_control.path().join("started-1"), "the first review run's start marker")
+    .await?;
+  if let Some(pid) =
+    stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid)
+  {
     guard.track(pid);
   }
-  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::create_dir_all(
+    pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?,
+  )?;
   fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
   fs::write(review_control.path().join("release-1"), "release")?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?,
+    RunOutcomeKind::Success
+  );
   stack.node_pass(&worker.id).await?;
 
   fs::remove_file(pending_trigger_path(&stack, &worker.id))?;
@@ -3588,7 +4425,10 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
     RunKind::Review,
   )
   .await?;
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
+  assert_eq!(
+    wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?,
+    RunOutcomeKind::Failed
+  );
 
   let retry = wait_for_new_run(
     &stack,
@@ -3610,20 +4450,28 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
 }
 
 /// A script-run spec that lists one test condition.
-const LISTED_SPEC: &str = "## Goal\n\nRun the synthetic scripts.\n\n## Test Conditions\n\n- fee of 2 bps | own\n";
+const LISTED_SPEC: &str =
+  "## Goal\n\nRun the synthetic scripts.\n\n## Test Conditions\n\n- fee of 2 bps | own\n";
 
 /// A script-run task whose spec is `spec`: its work run succeeds on `fake`, and the conditions check that
 /// follows runs on `fake2`, the only pool member, with `conclusion` as its conclusion. Returns the parent's child
 /// reports, the check run's id, and the stack, so each test reads the delivery it expects.
-async fn script_run_checked_against(spec: &str, conclusion: &str) -> anyhow::Result<(Vec<Value>, String, Stack)> {
+async fn script_run_checked_against(
+  spec: &str,
+  conclusion: &str,
+) -> anyhow::Result<(Vec<Value>, String, Stack)> {
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("scripts ran")), script_option("fake2", &result_script(conclusion))],
+    vec![
+      script_option("fake", &result_script("scripts ran")),
+      script_option("fake2", &result_script(conclusion)),
+    ],
     vec!["fake2".to_string()],
   )
   .await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let script_run = TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(spec, None) };
-  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", spec).await?;
@@ -3631,7 +4479,10 @@ async fn script_run_checked_against(spec: &str, conclusion: &str) -> anyhow::Res
   let check = wait_for_conditions_check(&stack, &guard, &worker.id, "run-work").await?;
   assert_eq!(check.kind, RunKind::ConditionsCheck);
   assert_eq!(check.backend.as_deref(), Some("fake2"), "the check runs on the other member");
-  assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review), "no review run follows");
+  assert!(
+    stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review),
+    "no review run follows"
+  );
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
   assert_conditions_check_run_chain(&stack, &worker.id, "run-work", &check.id)?;
   Ok((reports, check.id, stack))
@@ -3647,7 +4498,10 @@ fn assert_conditions_check_run_chain(
   let runs = stack.run_records(task_id)?;
   assert_eq!(runs.len(), 2, "the task holds exactly its work run and conditions check: {runs:?}");
   assert!(runs.iter().any(|run| run.id == work_run_id && run.kind == RunKind::Work), "{runs:?}");
-  assert!(runs.iter().any(|run| run.id == check_run_id && run.kind == RunKind::ConditionsCheck), "{runs:?}");
+  assert!(
+    runs.iter().any(|run| run.id == check_run_id && run.kind == RunKind::ConditionsCheck),
+    "{runs:?}"
+  );
   let landing = read_landing_record(&stack.store().session_dir(task_id))?;
   assert!(landing.is_none(), "the task holds no landing record: {landing:?}");
   Ok(())
@@ -3660,10 +4514,14 @@ async fn wait_for_conditions_check(
   session_id: &str,
   work_run_id: &str,
 ) -> anyhow::Result<RunRecord> {
-  let check_id = control_events::stable_run_id(session_id, &format!("conditions_check:{work_run_id}"));
+  let check_id =
+    control_events::stable_run_id(session_id, &format!("conditions_check:{work_run_id}"));
   let deadline = Instant::now() + TEST_DEADLINE;
   while stack.store().read_run_sync(session_id, &check_id)?.is_none() {
-    anyhow::ensure!(Instant::now() < deadline, "the work run did not register its conditions check");
+    anyhow::ensure!(
+      Instant::now() < deadline,
+      "the work run did not register its conditions check"
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
   assert_eq!(wait_for_run(stack, guard, session_id, &check_id).await?, RunOutcomeKind::Success);
@@ -3672,7 +4530,8 @@ async fn wait_for_conditions_check(
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_listed_condition_that_mismatches_blocks_the_script_run_with_the_check_ref() -> anyhow::Result<()> {
+async fn a_listed_condition_that_mismatches_blocks_the_script_run_with_the_check_ref()
+-> anyhow::Result<()> {
   let (reports, check_id, _stack) = script_run_checked_against(
     LISTED_SPEC,
     "CONDITIONS: mismatch\n| fee | own | script charges 0 bps (run.py:12) | no |",
@@ -3683,13 +4542,19 @@ async fn a_listed_condition_that_mismatches_blocks_the_script_run_with_the_check
   let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: mismatch"), "{summary}");
   assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
-  assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
+  assert!(
+    reports[0]["result_refs"]
+      .as_array()
+      .context("refs")?
+      .contains(&json!(format!("review:{check_id}")))
+  );
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_listed_condition_that_matches_completes_the_script_run_with_the_check_ref() -> anyhow::Result<()> {
+async fn a_listed_condition_that_matches_completes_the_script_run_with_the_check_ref()
+-> anyhow::Result<()> {
   let (reports, check_id, _stack) = script_run_checked_against(
     LISTED_SPEC,
     "CONDITIONS: all match\n| fee | own | script charges 2 bps (run.py:12) | yes |",
@@ -3700,13 +4565,19 @@ async fn a_listed_condition_that_matches_completes_the_script_run_with_the_check
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: all match"), "{summary}");
   assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
-  assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
+  assert!(
+    reports[0]["result_refs"]
+      .as_array()
+      .context("refs")?
+      .contains(&json!(format!("review:{check_id}")))
+  );
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_condition_the_section_does_not_list_completes_the_script_run_as_unlisted_only() -> anyhow::Result<()> {
+async fn a_condition_the_section_does_not_list_completes_the_script_run_as_unlisted_only()
+-> anyhow::Result<()> {
   let (reports, check_id, _stack) = script_run_checked_against(
     LISTED_SPEC,
     "CONDITIONS: unlisted only\n| fee | own | script charges 2 bps (run.py:12) | yes |\n- universe: A-shares",
@@ -3717,48 +4588,69 @@ async fn a_condition_the_section_does_not_list_completes_the_script_run_as_unlis
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: unlisted only"), "{summary}");
   assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
-  assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
+  assert!(
+    reports[0]["result_refs"]
+      .as_array()
+      .context("refs")?
+      .contains(&json!(format!("review:{check_id}")))
+  );
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_check_without_a_first_line_completes_the_script_run_as_not_checked() -> anyhow::Result<()> {
-  let (reports, check_id, _stack) = script_run_checked_against(LISTED_SPEC, "The scripts look right.").await?;
+async fn a_check_without_a_first_line_completes_the_script_run_as_not_checked() -> anyhow::Result<()>
+{
+  let (reports, check_id, _stack) =
+    script_run_checked_against(LISTED_SPEC, "The scripts look right.").await?;
   assert_eq!(reports[0]["outcome"], "completed");
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: not checked"), "{summary}");
   assert!(summary.contains("does not begin with one of the three CONDITIONS lines"), "{summary}");
   assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
-  assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
+  assert!(
+    reports[0]["result_refs"]
+      .as_array()
+      .context("refs")?
+      .contains(&json!(format!("review:{check_id}")))
+  );
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_check_on_the_work_run_backend_says_so_beside_the_work_run_report() -> anyhow::Result<()> {
+async fn a_check_on_the_work_run_backend_says_so_beside_the_work_run_report() -> anyhow::Result<()>
+{
   let control = tempfile::tempdir()?;
   let script = counted_result_script(
     control.path(),
     "scripts ran",
     "CONDITIONS: all match\n| fee | own | script charges 2 bps (run.py:12) | yes |",
   );
-  let stack = Stack::start_with(vec![script_option("fake", &script)], vec!["fake".to_string()]).await?;
+  let stack =
+    Stack::start_with(vec![script_option("fake", &script)], vec!["fake".to_string()]).await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let script_run = TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(LISTED_SPEC, None) };
-  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  let script_run =
+    TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(LISTED_SPEC, None) };
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", LISTED_SPEC).await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let check = wait_for_conditions_check(&stack, &guard, &worker.id, "run-work").await?;
-  assert_eq!(check.backend.as_deref(), Some("fake"), "the only selectable backend is the work run's");
+  assert_eq!(
+    check.backend.as_deref(),
+    Some("fake"),
+    "the only selectable backend is the work run's"
+  );
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
   assert_conditions_check_run_chain(&stack, &worker.id, "run-work", &check.id)?;
   assert_eq!(reports[0]["outcome"], "completed");
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: all match"), "{summary}");
-  let note = summary.find("ran on the work run's backend").context("the fallback note is in the summary")?;
+  let note =
+    summary.find("ran on the work run's backend").context("the fallback note is in the summary")?;
   let report = summary.find("scripts ran").context("the work run's report is in the summary")?;
   assert!(note < report, "the fallback note stays with the check's part: {summary}");
   Ok(())
@@ -3769,13 +4661,17 @@ async fn a_check_on_the_work_run_backend_says_so_beside_the_work_run_report() ->
 async fn a_script_run_that_lists_none_starts_no_conditions_check() -> anyhow::Result<()> {
   let spec = "## Goal\n\nRun the synthetic scripts.\n\n## Test Conditions\n\n- (none)\n";
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("scripts ran")), script_option("fake2", &result_script("unused"))],
+    vec![
+      script_option("fake", &result_script("scripts ran")),
+      script_option("fake2", &result_script("unused")),
+    ],
     vec!["fake2".to_string()],
   )
   .await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let script_run = TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(spec, None) };
-  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
   stack.dispatch.set_executor(None);
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", spec).await?;

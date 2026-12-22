@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use charliebot_core::git::{worktree_add_detached_args, worktree_prune_args, worktree_remove_forced_args};
+use charliebot_core::git::{
+  worktree_add_detached_args, worktree_prune_args, worktree_remove_forced_args,
+};
 use charliebot_core::home::state_dir;
 use uuid::Uuid;
 
@@ -36,13 +38,22 @@ pub struct LandingWorktree {
 impl LandingWorktree {
   /// Adds a detached worktree of `repo` at `commit` under `root`, named by a fresh UUID so no two landings share one.
   pub async fn add(repo: &Path, root: &Path, commit: &str) -> anyhow::Result<Self> {
-    std::fs::create_dir_all(root).with_context(|| format!("could not create {}", root.display()))?;
+    std::fs::create_dir_all(root)
+      .with_context(|| format!("could not create {}", root.display()))?;
     let path = root.join(Uuid::new_v4().to_string());
     let path_text = path.display().to_string();
-    let (ok, _, err) =
-      git::git_stdout(repo, &worktree_add_detached_args(&path_text, commit), WRITE_TIMEOUT, "git worktree add").await;
+    let (ok, _, err) = git::git_stdout(
+      repo,
+      &worktree_add_detached_args(&path_text, commit),
+      WRITE_TIMEOUT,
+      "git worktree add",
+    )
+    .await;
     if !ok {
-      anyhow::bail!("git worktree add --detach {path_text} {commit} failed in {}: {err}", repo.display());
+      anyhow::bail!(
+        "git worktree add --detach {path_text} {commit} failed in {}: {err}",
+        repo.display()
+      );
     }
     Ok(Self { repo: repo.to_path_buf(), path })
   }
@@ -78,5 +89,9 @@ impl Drop for LandingWorktree {
 /// form of the call.
 fn git_sync(repo: &Path, args: &[&str]) -> Result<(), String> {
   let output = charliebot_core::git::output(repo, args, &[]).map_err(|error| error.to_string())?;
-  if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).trim().to_string()) }
+  if output.status.success() {
+    Ok(())
+  } else {
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+  }
 }

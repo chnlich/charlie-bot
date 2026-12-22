@@ -21,6 +21,8 @@ pub fn joins_running_turn(event: &ChatEvent) -> bool {
 pub fn claimed_at_start(pending: &[ChatEvent]) -> Vec<String> {
   pending
     .iter()
-    .map(|event| event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string))
+    .map(|event| {
+      event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string)
+    })
     .collect()
 }

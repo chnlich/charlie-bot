@@ -18,7 +18,8 @@ use charliebot_agents::event_builders;
 use charliebot_agents::gh_wrapper;
 use charliebot_agents::launch_loop::{self, ProcessResult, RunProcess};
 use charliebot_agents::runner::{
-  AgentRunner, DEFAULT_CLEANUP_TIMEOUT, DEFAULT_POST_RESULT_TIMEOUT, OnSpawnFn, RunRequest, capture_process_diagnostics,
+  AgentRunner, DEFAULT_CLEANUP_TIMEOUT, DEFAULT_POST_RESULT_TIMEOUT, OnSpawnFn, RunRequest,
+  capture_process_diagnostics,
 };
 use charliebot_agents::runs;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
@@ -35,12 +36,15 @@ use charliebot_core::event_types as ET;
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_core::timefmt;
 use charliebot_services::backend::{
-  BackendLifecycle, EXTRA_FLAGS_BACKEND_KWARG, Env, FallbackDetector, IMPROVE_TOKEN_SHORT_EXIT, Launch, LaunchArgs,
-  LaunchContext, LaunchKind, LaunchWatch, RemoteLaunch, RetryAfter, ServeTransport,
+  BackendLifecycle, EXTRA_FLAGS_BACKEND_KWARG, Env, FallbackDetector, IMPROVE_TOKEN_SHORT_EXIT,
+  Launch, LaunchArgs, LaunchContext, LaunchKind, LaunchWatch, RemoteLaunch, RetryAfter,
+  ServeTransport,
 };
 use charliebot_services::midturn_delivery::DeliveryState;
 use charliebot_store::metadata::{EXIT_CODE_FIELD, SessionMetadata, ThreadMetadata};
-use charliebot_store::run_records::{CURSOR_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME, event_line};
+use charliebot_store::run_records::{
+  CURSOR_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME, event_line,
+};
 use charliebot_store::{Store, run_logs};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -81,9 +85,11 @@ const REFUSED_MESSAGE_FALLBACK: &str = "Access refused";
 const TEMPORARY_MESSAGE_FALLBACK: &str = "Backend temporarily unavailable";
 
 /// Receives the session-level notices of a run, such as the login-required event (`Worker.on_session_event`).
-pub type SessionEventFn = Arc<dyn Fn(Value) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type SessionEventFn =
+  Arc<dyn Fn(Value) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 /// Receives the task node after its process spawns, with `pid` and `pid_start` set (`Worker._on_spawn`).
-pub type SpawnedFn = Arc<dyn Fn(ThreadMetadata) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type SpawnedFn =
+  Arc<dyn Fn(ThreadMetadata) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 /// Builds the environment of a run's processes when one of them spawns (`Worker::set_run_env`).
 pub type RunEnvFn = Arc<dyn Fn() -> anyhow::Result<Env> + Send + Sync>;
 
@@ -116,7 +122,14 @@ impl QuotaExhaustedError {
     resets_at: Option<OffsetDateTime>,
     failure: MemberFailure,
   ) -> Self {
-    Self { message: message.into(), resets_at, retry_after: None, failure, account_label: None, temporary: false }
+    Self {
+      message: message.into(),
+      resets_at,
+      retry_after: None,
+      failure,
+      account_label: None,
+      temporary: false,
+    }
   }
 
   /// How the shared classification sorts this failure.
@@ -204,7 +217,8 @@ struct LastProcess {
 
 impl Worker {
   pub fn new(features: Arc<FeatureContext>, spec: WorkerSpec) -> anyhow::Result<Self> {
-    let data_dir = spec.events_log.parent().context("the events log path has no directory")?.to_path_buf();
+    let data_dir =
+      spec.events_log.parent().context("the events log path has no directory")?.to_path_buf();
     Ok(Self {
       features,
       cfg: spec.cfg,
@@ -248,7 +262,11 @@ impl Worker {
   /// Shortens the follow after a result and the cleanup that follows it, so a run whose process outlives its result
   /// reaches the hang path within a test.
   #[cfg(feature = "test-hooks")]
-  pub fn with_hang_timeouts(mut self, post_result_timeout: Duration, cleanup_timeout: Duration) -> Self {
+  pub fn with_hang_timeouts(
+    mut self,
+    post_result_timeout: Duration,
+    cleanup_timeout: Duration,
+  ) -> Self {
     self.post_result_timeout = post_result_timeout;
     self.cleanup_timeout = cleanup_timeout;
     self
@@ -317,8 +335,10 @@ impl Worker {
     let midturn_state = built.backend.midturn_state();
     let midturn_run_id = built.backend.midturn_run_id();
     let input_fifo = built.backend.input_is_fifo();
-    let mut translator =
-      crate::midturn_delivery::translator_from_backend(built.backend.as_ref(), Some(&self.data_dir))?;
+    let mut translator = crate::midturn_delivery::translator_from_backend(
+      built.backend.as_ref(),
+      Some(&self.data_dir),
+    )?;
     let cursor_offset = cursor::read_raw_cursor(&cursor_path);
     let replay_path = raw_path.clone();
     let prefix = tokio::task::spawn_blocking(move || {
@@ -337,8 +357,10 @@ impl Worker {
       &self.data_dir,
       subprocess_buffer_bytes(&self.cfg)?,
     );
-    let serve_transport =
-      self.backend_option.as_ref().and_then(|option| self.features.hooks.serve_transport(&option.backend_type));
+    let serve_transport = self
+      .backend_option
+      .as_ref()
+      .and_then(|option| self.features.hooks.serve_transport(&option.backend_type));
     let follow = ResumeFollow {
       translator,
       midturn_state,
@@ -452,9 +474,13 @@ impl Worker {
         }
         let mut watch = watch.lock().await;
         let mut notices = notices.lock().await;
-        match handle_event(&sink, event, watch.as_deref_mut(), account, notices.as_deref_mut()).await {
+        match handle_event(&sink, event, watch.as_deref_mut(), account, notices.as_deref_mut())
+          .await
+        {
           Ok(_) => {
-            if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
+            if input_fifo
+              && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some())
+            {
               handler_stopped_after_turn.store(true, Ordering::Release);
             }
             Ok(())
@@ -465,7 +491,11 @@ impl Worker {
             let ended = error.downcast_ref::<QuotaExhaustedError>().is_some();
             let message = format!("{error:#}");
             *failure.lock().expect("resume failure mutex is not poisoned") = Some(error);
-            Err(if ended { std::io::Error::other(EventEndedRun) } else { std::io::Error::other(message) })
+            Err(if ended {
+              std::io::Error::other(EventEndedRun)
+            } else {
+              std::io::Error::other(message)
+            })
           }
         }
       }
@@ -525,7 +555,10 @@ impl Worker {
       -1
     } else {
       let built = self.build_backend(None, false)?;
-      let scanned = crate::midturn_delivery::translator_from_backend(built.backend.as_ref(), Some(&self.data_dir))?;
+      let scanned = crate::midturn_delivery::translator_from_backend(
+        built.backend.as_ref(),
+        Some(&self.data_dir),
+      )?;
       let (events, _, exit_code) = recovery::scan_result_exit(&raw_path, scanned)?;
       // The full log also holds the failure delivered before the re-attach, which the follow does not replay.
       for event in &events {
@@ -549,8 +582,12 @@ impl Worker {
       None
     };
     let stderr_text = read_stderr_tail(&stderr_path).await?;
-    *self.last.lock().expect("last process mutex is not poisoned") =
-      Some(LastProcess { exit_code, stderr_text: stderr_text.clone(), hang_diagnostics, cgroup_exit_report: None });
+    *self.last.lock().expect("last process mutex is not poisoned") = Some(LastProcess {
+      exit_code,
+      stderr_text: stderr_text.clone(),
+      hang_diagnostics,
+      cgroup_exit_report: None,
+    });
     Ok((exit_code, stderr_text))
   }
 
@@ -601,7 +638,8 @@ impl Worker {
     };
     let inherited = env.get("PATH").or_else(|| base_env.values.get("PATH")).cloned();
     // The gh wrapper leads the agent PATH (agent_environment puts it there); the stash guard never displaces it.
-    let mut entries: Vec<PathBuf> = inherited.map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    let mut entries: Vec<PathBuf> =
+      inherited.map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
     if entries.first().is_none_or(|first| first != &gh_wrapper_dir) {
       entries.insert(0, gh_wrapper_dir);
     }
@@ -626,9 +664,12 @@ impl Worker {
     lifecycle: &dyn BackendLifecycle,
     sink: &Arc<RunSink>,
   ) -> anyhow::Result<LaunchContext> {
-    let session_meta =
-      self.session_meta.clone().context("a task run with a backend option needs its session metadata")?;
-    let account_session_id = session_meta.lock().expect("the session metadata mutex is not poisoned").id.clone();
+    let session_meta = self
+      .session_meta
+      .clone()
+      .context("a task run with a backend option needs its session metadata")?;
+    let account_session_id =
+      session_meta.lock().expect("the session metadata mutex is not poisoned").id.clone();
     let account_features = Arc::clone(&self.features);
     let base_env = agent_environment::spawn_base_environment(&self.features)?;
     let emit_sink = Arc::clone(sink);
@@ -708,12 +749,16 @@ impl Worker {
       manager_turn: false,
     };
     if let Some(option) = &self.backend_option {
-      let mut backend_kwargs = launch.map(|launch| launch.backend_kwargs.clone()).unwrap_or_default();
+      let mut backend_kwargs =
+        launch.map(|launch| launch.backend_kwargs.clone()).unwrap_or_default();
       let mut args = base.clone();
       let mut extra_flags = extra_flags_of(&backend_kwargs)?;
       backend_kwargs.remove(EXTRA_FLAGS_BACKEND_KWARG);
-      if let Some(resume_id) = launch.and_then(|launch| launch.resume_id.as_deref()).filter(|id| !id.is_empty()) {
-        let (resume_flags, native_id) = self.features.hooks.resume_parts(&option.backend_type, resume_id)?;
+      if let Some(resume_id) =
+        launch.and_then(|launch| launch.resume_id.as_deref()).filter(|id| !id.is_empty())
+      {
+        let (resume_flags, native_id) =
+          self.features.hooks.resume_parts(&option.backend_type, resume_id)?;
         extra_flags = [resume_flags, extra_flags].concat();
         args.resume_session_id = native_id;
       }
@@ -780,8 +825,10 @@ impl Worker {
       "worker_starting"
     );
     let turn_prompt = self.turn_prompt.lock().expect("turn prompt mutex is not poisoned").clone();
-    let prompt = launch.prompt.clone().or(turn_prompt).unwrap_or_else(|| self.task_description.clone());
-    let (on_event, mut receiver) = stream_event_channel("event consumer stopped", "event acknowledgement stopped");
+    let prompt =
+      launch.prompt.clone().or(turn_prompt).unwrap_or_else(|| self.task_description.clone());
+    let (on_event, mut receiver) =
+      stream_event_channel("event consumer stopped", "event acknowledgement stopped");
     let base_env = agent_environment::spawn_base_environment(&self.features)?;
     let mut request = RunRequest::new(
       prompt,
@@ -924,10 +971,12 @@ impl Worker {
         "worker_stderr"
       );
     }
-    let failure_message = if exit_code == 0 { None } else { runs::last_failure_message(&sink.failure_messages()) };
+    let failure_message =
+      if exit_code == 0 { None } else { runs::last_failure_message(&sink.failure_messages()) };
     if let Some(message) = failure_message {
       // The run's own failure text closes the log, so a stderr warning does not mask the cause.
-      let failure_event = json!({"type": ET::ERROR, "content": message, "timestamp": clamp_ts(clamp_to)});
+      let failure_event =
+        json!({"type": ET::ERROR, "content": message, "timestamp": clamp_ts(clamp_to)});
       sink.append_durable(&failure_event)?;
       sink.broadcast(failure_event).await?;
     } else if !stderr_text.is_empty() {
@@ -945,7 +994,8 @@ impl Worker {
 
     if let Some(report) = cgroup_report {
       // The session memory-cap or host-OOM attribution, on the failure channel the finalize path reads.
-      let cap_event = json!({"type": ET::ERROR, "content": report, "timestamp": clamp_ts(clamp_to)});
+      let cap_event =
+        json!({"type": ET::ERROR, "content": report, "timestamp": clamp_ts(clamp_to)});
       sink.append_durable(&cap_event)?;
       sink.broadcast(cap_event).await?;
       tracing::warn!(target: "charliebot_tasks", thread = %self.thread_id, report, "worker_cgroup_exit_report");
@@ -986,14 +1036,18 @@ impl RunProcess for WorkerProcess<'_> {
       let mut launch = launch.clone();
       let env = self.worker.process_env()?;
       loop {
-        backend_retry::reset_worker_attempt(&self.sink.produced_output, &self.sink.failure_messages);
-        let result = self.worker.run_process(&self.sink, &env, &launch, watch.as_deref_mut(), relays).await;
+        backend_retry::reset_worker_attempt(
+          &self.sink.produced_output,
+          &self.sink.failure_messages,
+        );
+        let result =
+          self.worker.run_process(&self.sink, &env, &launch, watch.as_deref_mut(), relays).await;
         // The improve launcher marks its token-life exit before it starts the round. Match both the code and marker,
         // because a remote agent can exit with the same numeric code during an ordinary run.
         let result = match result {
           Ok((exit_code, stderr)) => {
-            let is_remote_launch =
-              is_improve_token_short_exit(exit_code, &stderr) && self.worker.remote_launch()?.is_some();
+            let is_remote_launch = is_improve_token_short_exit(exit_code, &stderr)
+              && self.worker.remote_launch()?.is_some();
             match improve_token_short_failure(exit_code, &stderr, is_remote_launch) {
               Some(failure) => Err(failure.into()),
               None => Ok((exit_code, stderr)),
@@ -1006,10 +1060,19 @@ impl RunProcess for WorkerProcess<'_> {
         let Some(quota) = error.downcast_ref::<QuotaExhaustedError>() else { return Err(error) };
         let w = self.worker;
         let opt = w.backend_option.as_ref().map(|o| (o.id.as_str(), o.backend_type.as_str()));
-        let scope = (&w.cfg, &w.features, w.session_meta.as_deref(), &w.thread, w.run_kind == RunKind::Review, opt);
+        let scope = (
+          &w.cfg,
+          &w.features,
+          w.session_meta.as_deref(),
+          &w.thread,
+          w.run_kind == RunKind::Review,
+          opt,
+        );
         let inputs = (quota.temporary, quota.failure(), quota.retry_after.map(|r| r.after));
         let state = (&self.sink.produced_output, &mut launch.backend_kwargs, &mut self.retries);
-        if let Some((notice, delay)) = backend_retry::plan_worker_retry(inputs, scope, state).await? {
+        if let Some((notice, delay)) =
+          backend_retry::plan_worker_retry(inputs, scope, state).await?
+        {
           if let Some(notice) = notice {
             self.sink.persist_and_broadcast(notice).await?;
           }
@@ -1072,7 +1135,10 @@ impl RunProcess for ResumeProcess<'_> {
             );
           }
           let keyed = self.worker.improve_host().is_some();
-          let result = self.worker.follow_resumed(&self.sink, follow, watch, launch.account_label.as_deref()).await;
+          let result = self
+            .worker
+            .follow_resumed(&self.sink, follow, watch, launch.account_label.as_deref())
+            .await;
           result.map_err(|error| keyed_run_failure(error, keyed))
         }
         None => self.spawn.run(launch, watch, relays).await,
@@ -1082,10 +1148,15 @@ impl RunProcess for ResumeProcess<'_> {
 }
 
 fn is_improve_token_short_exit(exit_code: i32, stderr: &str) -> bool {
-  exit_code == IMPROVE_TOKEN_SHORT_EXIT && stderr.lines().any(|line| line.starts_with(IMPROVE_TOKEN_SHORT_MARKER))
+  exit_code == IMPROVE_TOKEN_SHORT_EXIT
+    && stderr.lines().any(|line| line.starts_with(IMPROVE_TOKEN_SHORT_MARKER))
 }
 
-fn improve_token_short_failure(exit_code: i32, stderr: &str, is_remote_launch: bool) -> Option<QuotaExhaustedError> {
+fn improve_token_short_failure(
+  exit_code: i32,
+  stderr: &str,
+  is_remote_launch: bool,
+) -> Option<QuotaExhaustedError> {
   if is_remote_launch && is_improve_token_short_exit(exit_code, stderr) {
     Some(QuotaExhaustedError::with_failure(stderr, None, MemberFailure::TokenShort))
   } else {
@@ -1203,8 +1274,11 @@ fn append_run_event(file: &mut File, path: &Path, event: &Value) -> anyhow::Resu
 }
 
 pub(crate) fn append_run_event_to_path(path: &Path, event: &Value) -> anyhow::Result<()> {
-  let mut file =
-    OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("opening {}", path.display()))?;
+  let mut file = OpenOptions::new()
+    .create(true)
+    .append(true)
+    .open(path)
+    .with_context(|| format!("opening {}", path.display()))?;
   append_run_event_with_context(&mut file, path, event, "writing")?;
   file.flush().with_context(|| format!("flushing {}", path.display()))
 }
@@ -1256,7 +1330,9 @@ async fn handle_event(
 
   if event_type == ET::RATE_LIMIT_EVENT {
     let info = event.get(ET::RATE_LIMIT_INFO).cloned().unwrap_or(Value::Null);
-    if info.get(ET::RATE_LIMIT_STATUS).and_then(Value::as_str) == Some(ET::RATE_LIMIT_STATUS_REJECTED) {
+    if info.get(ET::RATE_LIMIT_STATUS).and_then(Value::as_str)
+      == Some(ET::RATE_LIMIT_STATUS_REJECTED)
+    {
       let rate_type = info.get(ET::RATE_LIMIT_TYPE).and_then(Value::as_str).unwrap_or("unknown");
       let resets_at_epoch = info.get(ET::RATE_LIMIT_RESETS_AT);
       let resets_at = resets_at_of(resets_at_epoch)?;
@@ -1273,7 +1349,9 @@ async fn handle_event(
         sink.append(&event)?;
         let message = format!("Rate limited ({rate_type}), resets at {epoch_text}");
         return Err(
-          QuotaExhaustedError::new(message, resets_at).with_account_label(account.map(str::to_string)).into(),
+          QuotaExhaustedError::new(message, resets_at)
+            .with_account_label(account.map(str::to_string))
+            .into(),
         );
       }
     }
@@ -1289,11 +1367,15 @@ async fn handle_event(
   }
 
   if event_type == ET::ERROR
-    && QUOTA_ERROR_PATTERNS.iter().any(|pattern| message.contains(pattern) || content.contains(pattern))
+    && QUOTA_ERROR_PATTERNS
+      .iter()
+      .any(|pattern| message.contains(pattern) || content.contains(pattern))
   {
     sink.append(&event)?;
     let text = event.get("message").and_then(Value::as_str).unwrap_or(QUOTA_MESSAGE_FALLBACK);
-    return Err(QuotaExhaustedError::new(text, None).with_account_label(account.map(str::to_string)).into());
+    return Err(
+      QuotaExhaustedError::new(text, None).with_account_label(account.map(str::to_string)).into(),
+    );
   }
 
   if event_type == ET::ERROR && backend_retry::is_temporary_failure(&event, &message) {
@@ -1309,19 +1391,26 @@ async fn handle_event(
   // the turn to the next login when the process exits, so a watched run does not end here.
   if event_type == ET::ERROR
     && !watched
-    && (backend_pool::is_access_refused_error(&message) || backend_pool::is_access_refused_error(&content))
+    && (backend_pool::is_access_refused_error(&message)
+      || backend_pool::is_access_refused_error(&content))
   {
     sink.append(&event)?;
-    let text = text_repr::value_str(event.get("message").or_else(|| event.get("content")).unwrap_or(&Value::Null));
+    let text = text_repr::value_str(
+      event.get("message").or_else(|| event.get("content")).unwrap_or(&Value::Null),
+    );
     let text = if text.is_empty() { REFUSED_MESSAGE_FALLBACK.to_string() } else { text };
-    return Err(QuotaExhaustedError::refused(text).with_account_label(account.map(str::to_string)).into());
+    return Err(
+      QuotaExhaustedError::refused(text).with_account_label(account.map(str::to_string)).into(),
+    );
   }
 
   // Only an errored Claude Code result is classified here, by the shared member-failure sort. A temporary failure
   // keeps today's quota-class failover. A spent quota or a refusal ends the run as its own class, and anything else
   // is an ordinary error event that falls through.
   if event_type == ET::RESULT && event.get(ET::IS_ERROR) == Some(&Value::Bool(true)) {
-    let text = text_repr::value_str(event.get("result").context("an errored result carries its result text")?);
+    let text = text_repr::value_str(
+      event.get("result").context("an errored result carries its result text")?,
+    );
     let failure = if backend_pool::is_temporary_unavailable_result(&event) {
       MemberFailure::Quota
     } else {
@@ -1332,9 +1421,11 @@ async fn handle_event(
     let owned_by_watch = watched && (failure.is_refusal() || relay_decided);
     if failure != MemberFailure::Other && !owned_by_watch {
       sink.append(&event)?;
-      let account_label =
-        (!backend_pool::is_temporary_unavailable_result(&event)).then(|| account.map(str::to_string)).flatten();
-      let mut err = QuotaExhaustedError::with_failure(text.clone(), None, failure).with_account_label(account_label);
+      let account_label = (!backend_pool::is_temporary_unavailable_result(&event))
+        .then(|| account.map(str::to_string))
+        .flatten();
+      let mut err = QuotaExhaustedError::with_failure(text.clone(), None, failure)
+        .with_account_label(account_label);
       err.temporary = backend_retry::is_temporary_failure(&event, &text);
       return Err(err.into());
     }
@@ -1366,7 +1457,8 @@ async fn handle_compaction_events(sink: &RunSink, event: &Value) -> anyhow::Resu
   match event.get("subtype").and_then(Value::as_str) {
     Some(ET::COMPACT_BOUNDARY) => {
       let metadata = event.get(ET::COMPACT_METADATA).cloned().unwrap_or_else(|| json!({}));
-      let trigger = metadata.get("trigger").and_then(Value::as_str).unwrap_or("unknown").to_string();
+      let trigger =
+        metadata.get("trigger").and_then(Value::as_str).unwrap_or("unknown").to_string();
       tracing::info!(
         target: "charliebot_tasks",
         thread = %sink.channel,
@@ -1376,7 +1468,13 @@ async fn handle_compaction_events(sink: &RunSink, event: &Value) -> anyhow::Resu
         "{}",
         ET::CC_CONTEXT_COMPACTED_EVENT
       );
-      sink.persist_and_broadcast(event_builders::make_context_compacted_event(&trigger, Some(metadata), None)).await
+      sink
+        .persist_and_broadcast(event_builders::make_context_compacted_event(
+          &trigger,
+          Some(metadata),
+          None,
+        ))
+        .await
     }
     Some("status") if event.get(ET::COMPACT_RESULT).and_then(Value::as_str) == Some("failed") => {
       let error = event.get(ET::COMPACT_ERROR).and_then(Value::as_str);
@@ -1387,7 +1485,9 @@ async fn handle_compaction_events(sink: &RunSink, event: &Value) -> anyhow::Resu
         "{}",
         ET::CC_CONTEXT_COMPACT_FAILED_EVENT
       );
-      sink.persist_and_broadcast(event_builders::make_context_compact_failed_event(error, None, None)).await
+      sink
+        .persist_and_broadcast(event_builders::make_context_compact_failed_event(error, None, None))
+        .await
     }
     _ => Ok(()),
   }
@@ -1438,8 +1538,13 @@ fn clamp_ts(clamp_to: Option<OffsetDateTime>) -> String {
 
 /// The JSON the hang diagnostics are written as: two-space indentation, non-ASCII escaped.
 fn hang_diagnostics_json(diagnostics: &Value) -> String {
-  let style =
-    JsonStyle { ensure_ascii: true, sort_keys: false, item_separator: ",", key_separator: ": ", indent: Some(2) };
+  let style = JsonStyle {
+    ensure_ascii: true,
+    sort_keys: false,
+    item_separator: ",",
+    key_separator: ": ",
+    indent: Some(2),
+  };
   text_repr::json_dumps(diagnostics, &style)
 }
 
@@ -1486,7 +1591,10 @@ mod run_log_tests {
     let mut expected = event_line(&assistant);
     expected.extend(event_line(&other_system));
     assert_eq!(fs::read(path).unwrap(), expected);
-    assert_eq!(thinking["subtype"], "thinking_tokens", "the stored-line filter does not mutate forwarded events");
+    assert_eq!(
+      thinking["subtype"], "thinking_tokens",
+      "the stored-line filter does not mutate forwarded events"
+    );
   }
 }
 
@@ -1497,7 +1605,8 @@ mod improve_exit_tests {
   #[test]
   fn a_marked_exit_eight_on_a_remote_launch_maps_to_token_short() {
     let stderr = "improve launch: token-short: access token life is short";
-    let failure = improve_token_short_failure(8, stderr, true).expect("the launcher refusal maps to a member failure");
+    let failure = improve_token_short_failure(8, stderr, true)
+      .expect("the launcher refusal maps to a member failure");
 
     assert_eq!(failure.failure(), backend_pool::MemberFailure::TokenShort);
     assert_eq!(failure.resets_at, None);
@@ -1521,15 +1630,23 @@ mod improve_exit_tests {
   fn a_keyed_access_refusal_is_a_token_shortage_and_the_other_classes_keep_theirs() {
     let text = "Failed to authenticate: OAuth token revoked.";
     let failure_of = |error: anyhow::Error| {
-      let quota = error.downcast_ref::<QuotaExhaustedError>().expect("the run ends in a member failure");
+      let quota =
+        error.downcast_ref::<QuotaExhaustedError>().expect("the run ends in a member failure");
       (quota.failure(), quota.resets_at, quota.to_string())
     };
 
     let keyed = keyed_run_failure(QuotaExhaustedError::refused(text).into(), true);
-    assert_eq!(failure_of(keyed), (backend_pool::MemberFailure::TokenShort, None, text.to_string()));
+    assert_eq!(
+      failure_of(keyed),
+      (backend_pool::MemberFailure::TokenShort, None, text.to_string())
+    );
     let unkeyed = keyed_run_failure(QuotaExhaustedError::refused(text).into(), false);
     assert_eq!(failure_of(unkeyed).0, backend_pool::MemberFailure::AccessRefused);
     let quota = keyed_run_failure(QuotaExhaustedError::new("quota spent", None).into(), true);
-    assert_eq!(failure_of(quota).0, backend_pool::MemberFailure::Quota, "a keyed spent quota keeps its quota class");
+    assert_eq!(
+      failure_of(quota).0,
+      backend_pool::MemberFailure::Quota,
+      "a keyed spent quota keeps its quota class"
+    );
   }
 }

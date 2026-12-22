@@ -173,7 +173,10 @@ impl ReviewGuard {
 fn unchanged_note(session_dir: &Path) -> anyhow::Result<String> {
   Ok(match crate::land::read_landing_record(session_dir)? {
     Some(record) => {
-      format!("The landing record is unchanged: it holds state {} at commit {}.", record.state, record.sha)
+      format!(
+        "The landing record is unchanged: it holds state {} at commit {}.",
+        record.state, record.sha
+      )
     }
     None => "The session holds no landing record, so none is changed.".to_string(),
   })
@@ -182,7 +185,10 @@ fn unchanged_note(session_dir: &Path) -> anyhow::Result<String> {
 /// The review run that lands a web page change: its token must verify and its run kind must be review. Returns the run's raw
 /// event stream, which shows the reads that the screenshot check judges. A call with no token, and a call from any other
 /// run, is refused, because the landing of a web page change is the review's step after it reads the screenshots.
-pub fn require_review_caller(home: &Path, caller_run_token: Option<&str>) -> anyhow::Result<PathBuf> {
+pub fn require_review_caller(
+  home: &Path,
+  caller_run_token: Option<&str>,
+) -> anyhow::Result<PathBuf> {
   let token = caller_run_token.ok_or_else(|| {
     anyhow::anyhow!(
       "a landing of a web page change is made by the task's review run, which carries CHARLIEBOT_RUN_TOKEN; this call \
@@ -244,7 +250,10 @@ pub(crate) fn land_kind_refusal(caller: &RunRecord) -> Option<String> {
 
 /// The refusal for the work run of an implement task that calls a `charliebot land queue pr-merge` verb. Every other run
 /// passes: the work run of a quick-edit or script-run task, and of a task whose record names no type, merges as it did.
-pub(crate) fn implement_work_refusal(caller: &RunRecord, task: Option<&TaskSpec>) -> Option<String> {
+pub(crate) fn implement_work_refusal(
+  caller: &RunRecord,
+  task: Option<&TaskSpec>,
+) -> Option<String> {
   let implement = task.and_then(|task| task.task_type) == Some(TaskType::Implement);
   (caller.kind == RunKind::Work && implement).then(|| {
     format!(
@@ -273,13 +282,17 @@ mod tests {
   }
 
   fn task(task_type: Option<&str>) -> TaskSpec {
-    serde_json::from_value(json!({ "goal": "a synthetic goal", "task_type": task_type })).expect("the task spec parses")
+    serde_json::from_value(json!({ "goal": "a synthetic goal", "task_type": task_type }))
+      .expect("the task spec parses")
   }
 
   #[test]
   fn the_work_run_of_an_implement_task_is_the_only_work_run_refused() {
     let implement = task(Some("implement"));
-    assert!(implement_work_refusal(&run("work"), Some(&implement)).is_some_and(|refusal| refusal.contains("run-1")));
+    assert!(
+      implement_work_refusal(&run("work"), Some(&implement))
+        .is_some_and(|refusal| refusal.contains("run-1"))
+    );
     assert_eq!(implement_work_refusal(&run("review"), Some(&implement)), None);
     assert_eq!(implement_work_refusal(&run("manager_turn"), Some(&implement)), None);
     for quick in [Some("quick-edit"), Some("script-run"), None] {
@@ -294,10 +307,17 @@ mod tests {
     signed_caller_with_status(kind, task_type, "active")
   }
 
-  fn signed_caller_with_status(kind: &str, task_type: Option<&str>, status: &str) -> (tempfile::TempDir, String) {
+  fn signed_caller_with_status(
+    kind: &str,
+    task_type: Option<&str>,
+    status: &str,
+  ) -> (tempfile::TempDir, String) {
     let home = tempfile::tempdir().expect("temporary directory is available");
-    std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-key\n")
-      .expect("the credentials file is written");
+    std::fs::write(
+      home.path().join("credentials.yaml"),
+      "charliebot:\n  access_key: synthetic-key\n",
+    )
+    .expect("the credentials file is written");
     let session_dir = sessions_dir_in(home.path()).join("synthetic-session");
     let run_dir = layout::runs_dir(&session_dir).join("synthetic-run");
     std::fs::create_dir_all(&run_dir).expect("the run directory is created");
@@ -346,16 +366,21 @@ mod tests {
         let refused = refuse_land_caller(home.path(), Some(&token), Some("synthetic-session"));
         if kind == RunKind::Review {
           assert!(verified.expect("a review run verifies").is_some(), "{task_type:?}");
-          let start = refused.expect("a review run with its start passes").expect("the start is named");
+          let start =
+            refused.expect("a review run with its start passes").expect("the start is named");
           assert_eq!(start.sha, "a".repeat(40));
         } else {
           let Err(error) = verified else {
             panic!("a {kind:?} run is refused, but it verified");
           };
           let error = format!("{error:#}");
-          let expected = format!("run synthetic-run refuses to land: its kind is {}", kind.as_str());
+          let expected =
+            format!("run synthetic-run refuses to land: its kind is {}", kind.as_str());
           assert!(error.contains(&expected), "{task_type:?}: {error}");
-          assert!(refused.is_err(), "{task_type:?}: the refusal reaches the branch delivery and queue runs too");
+          assert!(
+            refused.is_err(),
+            "{task_type:?}: the refusal reaches the branch delivery and queue runs too"
+          );
         }
       }
     }
@@ -383,19 +408,20 @@ mod tests {
   fn completed_review_session_with_active_session_status_passes_both_landing_gates() {
     let (home, token) = signed_caller_with_status("review", Some("implement"), "active");
     let session_dir = sessions_dir_in(home.path()).join("synthetic-session");
-    let closed = charliebot_store::control_events::close_event(charliebot_store::control_events::CloseFact {
-      session_id: "synthetic-session",
-      request_id: "completed-task",
-      outcome: "completed",
-      summary: "completed",
-      result_refs: &[],
-      run_ids: &[],
-      report_to: None,
-      sequence_outcome: None,
-      archived_with: None,
-      archived_by: None,
-      actor: charliebot_store::control_events::ACTOR_AGENT,
-    });
+    let closed =
+      charliebot_store::control_events::close_event(charliebot_store::control_events::CloseFact {
+        session_id: "synthetic-session",
+        request_id: "completed-task",
+        outcome: "completed",
+        summary: "completed",
+        result_refs: &[],
+        run_ids: &[],
+        report_to: None,
+        sequence_outcome: None,
+        archived_with: None,
+        archived_by: None,
+        actor: charliebot_store::control_events::ACTOR_AGENT,
+      });
     std::fs::write(
       layout::chat_events_path(&session_dir),
       format!("{}\n", serde_json::to_string(&closed).expect("the close event serializes")),
@@ -427,7 +453,12 @@ mod tests {
     for (kind, task_type, admitted) in cases {
       let (home, token) = signed_caller(kind, task_type);
       let result = refuse_caller(home.path(), Some(&token), Some("synthetic-session"));
-      assert_eq!(result.is_ok(), admitted, "{kind} of {task_type:?}: {:?}", result.err().map(|e| format!("{e:#}")));
+      assert_eq!(
+        result.is_ok(),
+        admitted,
+        "{kind} of {task_type:?}: {:?}",
+        result.err().map(|e| format!("{e:#}"))
+      );
     }
   }
 
@@ -498,7 +529,10 @@ mod tests {
       "review_start_sha": "c".repeat(40),
     }))
     .expect("the review run record parses");
-    assert_eq!(review_start_of(&review), Some(ReviewStart { run_id: "review-run".to_string(), sha: "c".repeat(40) }),);
+    assert_eq!(
+      review_start_of(&review),
+      Some(ReviewStart { run_id: "review-run".to_string(), sha: "c".repeat(40) }),
+    );
 
     let mut no_repo: RunRecord = review.clone();
     no_repo.repo_path = None;
@@ -536,7 +570,10 @@ mod tests {
       .expect_err("a review run without a review start is refused")
       .to_string();
     assert!(refusal.contains("no review start sha"), "{refusal}");
-    assert!(refusal.ends_with("The session holds no landing record, so none is changed."), "{refusal}");
+    assert!(
+      refusal.ends_with("The session holds no landing record, so none is changed."),
+      "{refusal}"
+    );
 
     review.review_start_sha = Some("a".repeat(40));
     ReviewGuard::of_run(Some(&review))

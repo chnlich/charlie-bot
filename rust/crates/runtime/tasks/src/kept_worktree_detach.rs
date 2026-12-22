@@ -21,7 +21,13 @@ async fn skip_reason(wt_path: &Path) -> Option<&'static str> {
   if !wt_path.join(GIT_DIR_NAME).exists() {
     return Some("git record is missing, so the detach is already done");
   }
-  match git_proc_bytes(wt_path, &["rev-parse", "--verify", "-q", "HEAD"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
+  match git_proc_bytes(
+    wt_path,
+    &["rev-parse", "--verify", "-q", "HEAD"],
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  )
+  .await
+  {
     Ok(proc) if proc.returncode == 0 => None,
     // Exit 1 with no output: HEAD names a branch that has no commit yet, so there is nothing to detach at.
     Ok(proc) if proc.returncode == 1 => Some("HEAD has no commit yet"),
@@ -42,12 +48,15 @@ pub async fn detach_kept_worktree(wt_path: &Path, owner_id: &str) {
     );
     return;
   }
-  let error = match git_proc_bytes(wt_path, &["checkout", "--detach"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
-    Ok(proc) if proc.returncode == 0 => return,
-    Ok(proc) => trimmed(&proc.stderr),
-    Err(GitProcError::TimedOut) => "git checkout --detach timed out".to_string(),
-    Err(GitProcError::Spawn(error)) => error.to_string(),
-  };
+  let error =
+    match git_proc_bytes(wt_path, &["checkout", "--detach"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
+      .await
+    {
+      Ok(proc) if proc.returncode == 0 => return,
+      Ok(proc) => trimmed(&proc.stderr),
+      Err(GitProcError::TimedOut) => "git checkout --detach timed out".to_string(),
+      Err(GitProcError::Spawn(error)) => error.to_string(),
+    };
   tracing::error!(
     target: "charliebot_tasks",
     thread_id = owner_id,
@@ -162,7 +171,8 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn detach_of_a_directory_without_its_own_git_record_leaves_the_enclosing_repository_attached() {
+  async fn detach_of_a_directory_without_its_own_git_record_leaves_the_enclosing_repository_attached()
+   {
     let root = tempfile::tempdir().expect("temporary directory is available");
     let repo = root.path();
     assert!(git(repo, &["init", "-q", "-b", "task-enclosing"]).status.success());
@@ -179,7 +189,10 @@ mod tests {
     detach_kept_worktree(&orphan, "thread-orphan").await;
 
     // git inside `orphan` would find the enclosing repository, so a detach there would detach its HEAD.
-    assert!(git(repo, &["symbolic-ref", "-q", "HEAD"]).status.success(), "the enclosing repository was detached");
+    assert!(
+      git(repo, &["symbolic-ref", "-q", "HEAD"]).status.success(),
+      "the enclosing repository was detached"
+    );
     let text = logs.text();
     assert!(text.contains("kept_worktree_detach_skipped"), "{text}");
     assert!(!text.contains("kept_worktree_detach_failed"), "{text}");

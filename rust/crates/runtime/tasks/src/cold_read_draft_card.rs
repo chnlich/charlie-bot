@@ -43,7 +43,11 @@ pub fn register_draft(
 ) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
   let read_needed = read_needed(&session_id, &body)?;
-  let held = verdict(read_needed, || read_draft(lazy_host, &body), |reading| record_held(&session_id, &body, reading))?;
+  let held = verdict(
+    read_needed,
+    || read_draft(lazy_host, &body),
+    |reading| record_held(&session_id, &body, reading),
+  )?;
   if let Some(findings) = held {
     for finding in &findings {
       println!("FAIL: {finding}");
@@ -55,8 +59,12 @@ pub fn register_draft(
 
 /// Whether the server's rounds read this submission: `unread` in the readback of the draft-unread route.
 fn read_needed(session_id: &str, body: &str) -> Result<bool, CliExit> {
-  let response: Value =
-    client::post_typed(DRAFT_UNREAD_PATH, &json!({"session_id": session_id, "text": body}), None, &[])?;
+  let response: Value = client::post_typed(
+    DRAFT_UNREAD_PATH,
+    &json!({"session_id": session_id, "text": body}),
+    None,
+    &[],
+  )?;
   response
     .get("unread")
     .and_then(Value::as_bool)
@@ -85,10 +93,17 @@ pub(crate) fn verdict(
 fn read_draft(lazy_host: &LazyHost, body: &str) -> Result<DraftReading, CliExit> {
   let host = lazy_host.get().map_err(anyhow_exit)?;
   let checkout = host.repo_root.clone();
-  let (system_prompt, questions) = cold_read_draft::draft_prompt_pair(&checkout).map_err(anyhow_exit)?;
+  let (system_prompt, questions) =
+    cold_read_draft::draft_prompt_pair(&checkout).map_err(anyhow_exit)?;
   let probe_prompt = text_probe_prompt(host, body, &questions).map_err(anyhow_exit)?;
-  let probe = read_probe(host, CallClass::Probe, &probe_prompt, &system_prompt, cold_read_draft::draft_findings)
-    .map_err(anyhow_exit)?;
+  let probe = read_probe(
+    host,
+    CallClass::Probe,
+    &probe_prompt,
+    &system_prompt,
+    cold_read_draft::draft_findings,
+  )
+  .map_err(anyhow_exit)?;
   let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {
     return Err(CliExit::error(no_backend_message(&probe.attempts)));
   };
@@ -111,7 +126,8 @@ fn record_held(session_id: &str, body: &str, reading: &DraftReading) -> Result<(
 }
 
 fn no_backend_message(attempts: &[(String, String)]) -> String {
-  let tried: Vec<String> = attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect();
+  let tried: Vec<String> =
+    attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect();
   format!("no light backend answered the draft's cold read; attempts: [{}]", tried.join("; "))
 }
 
@@ -154,21 +170,27 @@ mod tests {
     let answer = "(2) 开关未解释。\n(6) none";
 
     assert_eq!(cold_read_draft::draft_findings(answer).unwrap(), vec!["开关未解释。".to_string()]);
-    assert_eq!(verdict(true, || reading(answer), |_| Ok(())).unwrap(), Some(vec!["开关未解释。".to_string()]));
+    assert_eq!(
+      verdict(true, || reading(answer), |_| Ok(())).unwrap(),
+      Some(vec!["开关未解释。".to_string()])
+    );
   }
 
   #[test]
   fn a_clean_probe_answer_registers_without_a_record() {
     let answer = "(2) none\n(6) none";
 
-    let registered = verdict(true, || reading(answer), |_| panic!("a clean read records nothing")).unwrap();
+    let registered =
+      verdict(true, || reading(answer), |_| panic!("a clean read records nothing")).unwrap();
 
     assert_eq!(registered, None);
   }
 
   #[test]
   fn a_submission_past_its_rounds_registers_without_a_read() {
-    let registered = verdict(false, || panic!("the rounds read no further"), |_| panic!("nothing records")).unwrap();
+    let registered =
+      verdict(false, || panic!("the rounds read no further"), |_| panic!("nothing records"))
+        .unwrap();
 
     assert_eq!(registered, None);
   }
@@ -177,6 +199,10 @@ mod tests {
   fn the_probe_answers_only_the_draft_questions() {
     // Question (1) names codes and question (3) asks for decision facts; neither is a draft question.
     assert!(cold_read_draft::draft_findings("(2) none\n(6) none").unwrap().is_empty());
-    assert!(cold_read_draft::draft_findings("(1) CODES: a6799847a\n(2) none\n(6) none").unwrap().is_empty());
+    assert!(
+      cold_read_draft::draft_findings("(1) CODES: a6799847a\n(2) none\n(6) none")
+        .unwrap()
+        .is_empty()
+    );
   }
 }

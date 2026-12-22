@@ -7,19 +7,31 @@ use super::*;
 /// start's dispatch launches the pending input once.
 #[test]
 #[ignore = "integration"]
-fn a_dispatch_pending_at_a_sigterm_starts_no_run_and_the_next_boot_launches_it_once() -> anyhow::Result<()> {
+fn a_dispatch_pending_at_a_sigterm_starts_no_run_and_the_next_boot_launches_it_once()
+-> anyhow::Result<()> {
   let runtime = server_runtime()?;
-  let admitted = runtime.block_on(admitted_worker(BACKEND_TYPE, &result_script("never runs"), script_run_spec()))?;
+  let admitted = runtime.block_on(admitted_worker(
+    BACKEND_TYPE,
+    &result_script("never runs"),
+    script_run_spec(),
+  ))?;
   admitted.stack.features.services.startup_stop.cancel();
   let decision = runtime.block_on(admitted.stack.dispatch.dispatch_pending(&admitted.worker_id))?;
-  assert_eq!(decision["launch"], false, "a dispatch after the stop began launches nothing: {decision}");
-  assert!(admitted.stack.run_records(&admitted.worker_id)?.is_empty(), "no run is registered after the stop began");
+  assert_eq!(
+    decision["launch"], false,
+    "a dispatch after the stop began launches nothing: {decision}"
+  );
+  assert!(
+    admitted.stack.run_records(&admitted.worker_id)?.is_empty(),
+    "no run is registered after the stop began"
+  );
   assert_eq!(admitted.stack.store().task_state(&admitted.worker_id)?, "open");
   drop(runtime);
 
   server_runtime()?.block_on(async {
     let guard = ProcessGroupGuard::new();
-    let scripts = Scripts::new(vec![result_script("launched at the next boot"), result_script("report noted")]);
+    let scripts =
+      Scripts::new(vec![result_script("launched at the next boot"), result_script("report noted")]);
     let next = Stack::start_on_home(
       Arc::clone(&admitted.stack.home),
       vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -29,8 +41,15 @@ fn a_dispatch_pending_at_a_sigterm_starts_no_run_and_the_next_boot_launches_it_o
     next.boot().await?;
     settle_until(|| Ok(next.run_records(&admitted.worker_id)?.len() == 1)).await?;
     let runs = next.run_records(&admitted.worker_id)?;
-    assert_eq!(wait_for_run(&next, &guard, &admitted.worker_id, &runs[0].id).await?, RunOutcomeKind::Success);
-    assert_eq!(next.run_records(&admitted.worker_id)?.len(), 1, "the next start launches the pending input once");
+    assert_eq!(
+      wait_for_run(&next, &guard, &admitted.worker_id, &runs[0].id).await?,
+      RunOutcomeKind::Success
+    );
+    assert_eq!(
+      next.run_records(&admitted.worker_id)?.len(),
+      1,
+      "the next start launches the pending input once"
+    );
     anyhow::Ok(())
   })
 }
@@ -58,7 +77,11 @@ fn a_live_run_goes_on_through_a_sigterm_stop_and_settles_its_result() -> anyhow:
     anyhow::Ok(cut)
   })?;
   let guard = ProcessGroupGuard::new();
-  let run = cut.stack.store().read_run_sync(&cut.worker_id, &cut.run_id)?.context("the live run is recorded")?;
+  let run = cut
+    .stack
+    .store()
+    .read_run_sync(&cut.worker_id, &cut.run_id)?
+    .context("the live run is recorded")?;
   let pid = run.pid.context("the agent's identity is recorded before its first line")?;
   guard.track(pid);
   cut.stack.features.services.startup_stop.cancel();
@@ -66,16 +89,33 @@ fn a_live_run_goes_on_through_a_sigterm_stop_and_settles_its_result() -> anyhow:
 
   runtime.block_on(async {
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let run = cut.stack.store().read_run_sync(&cut.worker_id, &cut.run_id)?.context("the live run is recorded")?;
+    let run = cut
+      .stack
+      .store()
+      .read_run_sync(&cut.worker_id, &cut.run_id)?
+      .context("the live run is recorded")?;
     assert_eq!(run.pid, Some(pid));
-    assert!(run.started_at.is_some() && run.ended_at.is_none() && run.exit_code.is_none(), "{run:?}");
+    assert!(
+      run.started_at.is_some() && run.ended_at.is_none() && run.exit_code.is_none(),
+      "{run:?}"
+    );
     let pid_start = run.pid_start.clone().context("the live run records its start tick")?;
     let stat = identity::read_pid_stat(pid).filter(|stat| stat.pid_start == pid_start);
-    assert!(stat.is_some_and(|stat| stat.state != "Z"), "the agent keeps running after the SIGTERM stop");
+    assert!(
+      stat.is_some_and(|stat| stat.state != "Z"),
+      "the agent keeps running after the SIGTERM stop"
+    );
     assert_cut_launch_facts(&cut)?;
     std::fs::write(&release_file, "")?;
-    assert_eq!(wait_for_run(&cut.stack, &guard, &cut.worker_id, &cut.run_id).await?, RunOutcomeKind::Success);
-    let run = cut.stack.store().read_run_sync(&cut.worker_id, &cut.run_id)?.context("the run is recorded")?;
+    assert_eq!(
+      wait_for_run(&cut.stack, &guard, &cut.worker_id, &cut.run_id).await?,
+      RunOutcomeKind::Success
+    );
+    let run = cut
+      .stack
+      .store()
+      .read_run_sync(&cut.worker_id, &cut.run_id)?
+      .context("the run is recorded")?;
     assert_eq!(run.pid, Some(pid), "the run keeps its agent to the end");
     anyhow::Ok(())
   })
@@ -99,11 +139,20 @@ fn a_launch_the_sigterm_stop_reaches_before_its_agent_starts_refuses_the_start_a
   })?;
   cut.stack.features.services.startup_stop.cancel();
   REFUSED_BUILD_HOLD.release();
-  runtime.block_on(settle_until(|| Ok(!cut.stack.adapter.drives_a_run_of_for_test(&cut.worker_id))))?;
+  runtime
+    .block_on(settle_until(|| Ok(!cut.stack.adapter.drives_a_run_of_for_test(&cut.worker_id))))?;
   drop(runtime);
 
-  let run = cut.stack.store().read_run_sync(&cut.worker_id, &cut.run_id)?.context("the refused run is recorded")?;
-  assert_eq!((run.pid, run.started_at, run.ended_at, run.exit_code), (None, None, None, None), "{run:?}");
+  let run = cut
+    .stack
+    .store()
+    .read_run_sync(&cut.worker_id, &cut.run_id)?
+    .context("the refused run is recorded")?;
+  assert_eq!(
+    (run.pid, run.started_at, run.ended_at, run.exit_code),
+    (None, None, None, None),
+    "{run:?}"
+  );
   assert!(!marker.exists(), "no agent started after the stop began");
   assert_cut_launch_facts(&cut)?;
 
@@ -111,7 +160,8 @@ fn a_launch_the_sigterm_stop_reaches_before_its_agent_starts_refuses_the_start_a
     let guard = ProcessGroupGuard::new();
     let scripts = Scripts::new(vec![result_script("relaunched"), result_script("report noted")]);
     let next = boot_after_cut(&cut, &scripts, &guard, |_| Ok(())).await?;
-    let run = next.store().read_run_sync(&cut.worker_id, &cut.run_id)?.context("the run is recorded")?;
+    let run =
+      next.store().read_run_sync(&cut.worker_id, &cut.run_id)?.context("the run is recorded")?;
     assert!(run.pid.is_some(), "the next boot launched the refused run: {run:?}");
     anyhow::Ok(())
   })
@@ -135,7 +185,8 @@ fn a_held_run_whose_space_returns_during_a_sigterm_stop_starts_nothing_and_the_n
       task_type: Some(TaskType::QuickEdit),
       ..TaskSpec::default()
     };
-    let AdmittedWorker { stack, manager_id, worker_id } = admitted_worker(BACKEND_TYPE, &script, quick_edit).await?;
+    let AdmittedWorker { stack, manager_id, worker_id } =
+      admitted_worker(BACKEND_TYPE, &script, quick_edit).await?;
     stack.set_min_free_disk_gib(i64::MAX)?;
     stack.dispatch.dispatch_pending(&worker_id).await?;
     settle_until(|| Ok(stack.run_records(&worker_id)?.len() == 1)).await?;

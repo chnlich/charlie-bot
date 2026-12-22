@@ -27,7 +27,8 @@ pub fn is_identifier(code: &str) -> bool {
   let hex_run = code.len() >= 7
     && code.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
     && code.chars().any(|c| c.is_ascii_digit());
-  let digits = !code.is_empty() && code.chars().all(|c| c.is_ascii_digit() || c.is_ascii_punctuation());
+  let digits =
+    !code.is_empty() && code.chars().all(|c| c.is_ascii_digit() || c.is_ascii_punctuation());
   hex_run || digits
 }
 
@@ -69,7 +70,12 @@ mod tests {
   fn the_gloss_line_prints_only_for_a_shorthand_finding() {
     assert_eq!(gloss_hint(&[]), None);
     assert_eq!(gloss_hint(&["0a1c1ef stands without a readable name".to_string()]), None);
-    assert_eq!(gloss_hint(&["「读回」is a rule-defined agent term; replace it with plain words".to_string()]), None);
+    assert_eq!(
+      gloss_hint(
+        &["「读回」is a rule-defined agent term; replace it with plain words".to_string()]
+      ),
+      None
+    );
     assert_eq!(gloss_hint(&[finding_of("F12")]), Some(GLOSS_HINT));
   }
 }

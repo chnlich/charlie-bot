@@ -47,7 +47,9 @@ impl SubagentRole {
   /// The `backends.calls` class whose target picks this role's backend.
   fn call_class(self) -> CallClass {
     match self {
-      Self::Task(TaskType::Implement | TaskType::QuickEdit | TaskType::ScriptRun) => CallClass::Worker,
+      Self::Task(TaskType::Implement | TaskType::QuickEdit | TaskType::ScriptRun) => {
+        CallClass::Worker
+      }
       Self::Task(TaskType::Verify) => CallClass::Verify,
       Self::Task(TaskType::ColdRead) => CallClass::ColdRead,
       Self::Improve => CallClass::Improve,
@@ -65,11 +67,12 @@ pub fn resolve_backend_option(
   if backend_id.is_empty() {
     return Err(value_error("resolved backend is required"));
   }
-  let mut option = cfg
-    .get_backend_option(backend_id)
-    .cloned()
-    .ok_or_else(|| value_error(format!("resolved backend '{backend_id}' is not in backends.options")))?;
-  let model = model.filter(|model| !model.is_empty()).ok_or_else(|| value_error("resolved model is required"))?;
+  let mut option = cfg.get_backend_option(backend_id).cloned().ok_or_else(|| {
+    value_error(format!("resolved backend '{backend_id}' is not in backends.options"))
+  })?;
+  let model = model
+    .filter(|model| !model.is_empty())
+    .ok_or_else(|| value_error("resolved model is required"))?;
   option.model = model.to_string();
   Ok(option)
 }
@@ -113,7 +116,8 @@ pub fn resolve_reattached_run_option(
     return resolve_backend_option(cfg, backend_id, model);
   };
   let recorded = charliebot_agents::model_pool::recorded_member_id(meta);
-  let Some(member_id) = recorded.filter(|member| pool_config.members.iter().any(|listed| listed.backend == *member))
+  let Some(member_id) =
+    recorded.filter(|member| pool_config.members.iter().any(|listed| listed.backend == *member))
   else {
     tracing::warn!(
       target: "charliebot_tasks",
@@ -124,9 +128,9 @@ pub fn resolve_reattached_run_option(
     );
     return resolve_run_option(cfg, pool, backend_id, model);
   };
-  let option = cfg
-    .get_backend_option(member_id)
-    .ok_or_else(|| value_error(format!("recorded member '{member_id}' is not in backends.options")))?;
+  let option = cfg.get_backend_option(member_id).ok_or_else(|| {
+    value_error(format!("recorded member '{member_id}' is not in backends.options"))
+  })?;
   option.required_model("backend").map_err(value_error)?;
   Ok(option.clone())
 }
@@ -144,7 +148,8 @@ pub fn failed_run_backend_id(
   if cfg.backends.pool(backend_id).is_none() {
     return Ok(backend_id.to_string());
   }
-  let option = resolve_reattached_run_option(cfg, pool, meta, backend_id, run.model.as_deref(), &run.id)?;
+  let option =
+    resolve_reattached_run_option(cfg, pool, meta, backend_id, run.model.as_deref(), &run.id)?;
   Ok(option.id)
 }
 
@@ -152,7 +157,9 @@ pub fn failed_run_backend_id(
 /// a model.
 pub fn class_pool_id(cfg: &CharlieBotConfig, class: CallClass) -> Option<&str> {
   match cfg.backends.calls.get(class) {
-    Some(CallTarget::Backend(target)) if cfg.backends.pool(target).is_some() => Some(target.as_str()),
+    Some(CallTarget::Backend(target)) if cfg.backends.pool(target).is_some() => {
+      Some(target.as_str())
+    }
     _ => None,
   }
 }
@@ -179,10 +186,9 @@ pub(crate) fn failover_pool_id(
         .transpose()?;
       if let Some(route_pool) = route.as_ref().and_then(|route| {
         route.backends.iter().find(|backend| {
-          cfg
-            .backends
-            .pool(backend)
-            .is_some_and(|pool| pool.members.iter().any(|member| member.backend.as_str() == failed_backend))
+          cfg.backends.pool(backend).is_some_and(|pool| {
+            pool.members.iter().any(|member| member.backend.as_str() == failed_backend)
+          })
         })
       }) {
         return Ok(Some(route_pool.clone()));
@@ -206,15 +212,18 @@ pub fn resolve_session_default_backend_model(
 ) -> anyhow::Result<(String, Option<String>)> {
   let backend_id = charliebot_agents::model_pool::current_member_id(cfg, session_meta)
     .map_err(|error| value_error(error.to_string()))?;
-  let option = cfg
-    .get_backend_option(&backend_id)
-    .ok_or_else(|| value_error(format!("session backend '{backend_id}' resolves to no backends.options entry")))?;
+  let option = cfg.get_backend_option(&backend_id).ok_or_else(|| {
+    value_error(format!("session backend '{backend_id}' resolves to no backends.options entry"))
+  })?;
   let model = option.required_model("session backend").map_err(value_error)?;
   Ok((option.id.clone(), Some(model)))
 }
 
 /// The backend id a child inherits from its parent when no call target or explicit id applies.
-fn inherited_backend_id(cfg: &CharlieBotConfig, session_meta: &SessionMetadata) -> anyhow::Result<String> {
+fn inherited_backend_id(
+  cfg: &CharlieBotConfig,
+  session_meta: &SessionMetadata,
+) -> anyhow::Result<String> {
   charliebot_agents::model_pool::session_backend_id_or_default(cfg, session_meta)
     .map_err(|error| value_error(error.to_string()))
 }
@@ -240,7 +249,10 @@ pub fn class_selected_backend(
   model: Option<String>,
 ) -> SubagentBackend {
   let pool_id = class_pool.filter(|pool_id| {
-    cfg.backends.pool(pool_id).is_some_and(|pool| pool.members.iter().any(|member| member.backend == backend))
+    cfg
+      .backends
+      .pool(pool_id)
+      .is_some_and(|pool| pool.members.iter().any(|member| member.backend == backend))
   });
   SubagentBackend {
     session_backend: pool_id.map_or_else(|| backend.clone(), str::to_string),
@@ -251,7 +263,11 @@ pub fn class_selected_backend(
 
 /// The ids a verify or cold-read selection leaves out: the member the initiating session runs on now, which is its own
 /// backend when that backend is a concrete model.
-fn verify_exclusion(cfg: &CharlieBotConfig, meta: &SessionMetadata, role: SubagentRole) -> anyhow::Result<Vec<String>> {
+fn verify_exclusion(
+  cfg: &CharlieBotConfig,
+  meta: &SessionMetadata,
+  role: SubagentRole,
+) -> anyhow::Result<Vec<String>> {
   match role.call_class() {
     CallClass::Verify | CallClass::ColdRead => Ok(vec![session_current_member(cfg, meta)?]),
     _ => Ok(Vec::new()),
@@ -279,7 +295,10 @@ pub async fn switch_exclusions(
 }
 
 /// The backend id the session runs on now: its `pool_member` for a pool-id session, else its own backend.
-pub(crate) fn session_current_member(cfg: &CharlieBotConfig, meta: &SessionMetadata) -> anyhow::Result<String> {
+pub(crate) fn session_current_member(
+  cfg: &CharlieBotConfig,
+  meta: &SessionMetadata,
+) -> anyhow::Result<String> {
   resolve_session_default_backend_model(cfg, meta).map(|(backend_id, _)| backend_id)
 }
 
@@ -316,10 +335,13 @@ pub async fn resolve_requested_subagent_backend_model(
   let mut ctx = SelectionContext::new(UtcDateTime::now()).excluding(&excluded);
   ctx.pending_hold_key = child_session_id.map(session_hold_key);
   let Some(member) = selector.select(&backend_id, &ctx)?.choice.map(|choice| choice.option) else {
-    return Err(value_error(selector.exhausted_message(&backend_id, &SelectionContext::new(ctx.now))?));
+    return Err(value_error(
+      selector.exhausted_message(&backend_id, &SelectionContext::new(ctx.now))?,
+    ));
   };
   let model = member.required_model("backend").map_err(value_error)?;
-  let session_backend = if cfg.backends.pool(&backend_id).is_some() { backend_id } else { member.id.clone() };
+  let session_backend =
+    if cfg.backends.pool(&backend_id).is_some() { backend_id } else { member.id.clone() };
   Ok(SubagentBackend { session_backend, run_backend: member.id, model: Some(model) })
 }
 
@@ -356,7 +378,8 @@ mod tests {
   #[test]
   fn a_missing_session_backend_uses_the_core_validity_error() {
     let cfg = test_config();
-    let mut meta = SessionMetadata::new("unknown", "Unknown", charliebot_store::metadata::TaskProfile::Manager);
+    let mut meta =
+      SessionMetadata::new("unknown", "Unknown", charliebot_store::metadata::TaskProfile::Manager);
     meta.backend = "synthetic-missing".to_string();
 
     assert_eq!(
@@ -368,12 +391,18 @@ mod tests {
   #[test]
   fn resolved_backend_requires_an_explicit_backend_and_model() {
     let cfg = test_config();
-    assert_eq!(resolve_backend_option(&cfg, "synthetic", Some("model-2")).unwrap().model, "model-2");
+    assert_eq!(
+      resolve_backend_option(&cfg, "synthetic", Some("model-2")).unwrap().model,
+      "model-2"
+    );
     assert_eq!(
       resolve_backend_option(&cfg, "", Some("model-2")).unwrap_err().to_string(),
       "resolved backend is required"
     );
-    assert_eq!(resolve_backend_option(&cfg, "synthetic", None).unwrap_err().to_string(), "resolved model is required");
+    assert_eq!(
+      resolve_backend_option(&cfg, "synthetic", None).unwrap_err().to_string(),
+      "resolved model is required"
+    );
   }
 
   /// The id of the priority pool that the pool-session tests name.
@@ -397,7 +426,9 @@ mod tests {
 
   #[test]
   fn a_pool_session_on_a_config_without_its_pool_fails_naming_the_backend() {
-    let error = resolve_session_default_backend_model(&test_config(), &pool_session()).unwrap_err().to_string();
+    let error = resolve_session_default_backend_model(&test_config(), &pool_session())
+      .unwrap_err()
+      .to_string();
     assert!(error.contains("'auto'"), "{error}");
   }
 
@@ -406,7 +437,8 @@ mod tests {
     let mut cfg = pool_config();
     cfg.backends.pools[0].members[0].backend = "retired".to_string();
 
-    let error = resolve_session_default_backend_model(&cfg, &pool_session()).unwrap_err().to_string();
+    let error =
+      resolve_session_default_backend_model(&cfg, &pool_session()).unwrap_err().to_string();
     assert!(error.contains("backends.pools") && error.contains("no longer lists"), "{error}");
   }
 
@@ -416,8 +448,11 @@ mod tests {
     use std::sync::Arc;
 
     let home = tempfile::tempdir().unwrap();
-    let pool = charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
-    let error = resolve_run_option(&pool_config(), &pool, "retired-pool", Some("model-1")).unwrap_err().to_string();
+    let pool =
+      charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
+    let error = resolve_run_option(&pool_config(), &pool, "retired-pool", Some("model-1"))
+      .unwrap_err()
+      .to_string();
     assert!(error.contains("'retired-pool'") && error.contains("backends.options"), "{error}");
   }
 
@@ -427,7 +462,8 @@ mod tests {
     use std::sync::Arc;
 
     let home = tempfile::tempdir().unwrap();
-    let pool = charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
+    let pool =
+      charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
     let mut cfg = pool_config();
     cfg.backends.options.iter_mut().for_each(|option| option.model.clear());
     let error = resolve_run_option(&cfg, &pool, POOL_ID, None).unwrap_err().to_string();
@@ -502,7 +538,13 @@ mod tests {
     assert_eq!(model_subagent.run_backend, subagent.run_backend);
 
     pool
-      .record_member_failure(&cfg, "synthetic", charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR, "spent", None)
+      .record_member_failure(
+        &cfg,
+        "synthetic",
+        charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+        "spent",
+        None,
+      )
       .unwrap();
     for backend_id in ["synthetic", POOL_ID] {
       let error = resolve_requested_subagent_backend_model(
@@ -517,7 +559,10 @@ mod tests {
       .await
       .unwrap_err()
       .to_string();
-      assert!(error.contains("no selectable member") && error.contains("quota_error"), "{backend_id}: {error}");
+      assert!(
+        error.contains("no selectable member") && error.contains("quota_error"),
+        "{backend_id}: {error}"
+      );
     }
   }
 
@@ -537,15 +582,21 @@ mod tests {
   }
 
   fn pool_session() -> SessionMetadata {
-    let mut meta =
-      SessionMetadata::new("pool-session", "Pool session", charliebot_store::metadata::TaskProfile::Manager);
+    let mut meta = SessionMetadata::new(
+      "pool-session",
+      "Pool session",
+      charliebot_store::metadata::TaskProfile::Manager,
+    );
     meta.backend = POOL_ID.to_string();
-    meta.set_extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD, serde_json::json!("synthetic"));
+    meta
+      .set_extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD, serde_json::json!("synthetic"));
     meta
   }
 
   fn test_config() -> CharlieBotConfig {
-    use charliebot_core::config::{BackendsConfig, PathsConfig, ServerConfig, TelegramConfig, UiConfig};
+    use charliebot_core::config::{
+      BackendsConfig, PathsConfig, ServerConfig, TelegramConfig, UiConfig,
+    };
     use std::path::PathBuf;
 
     CharlieBotConfig {

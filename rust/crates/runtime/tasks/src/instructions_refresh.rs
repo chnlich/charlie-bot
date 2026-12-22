@@ -22,7 +22,10 @@ use crate::spawner_backends;
 /// Rewrite the instruction target file of `session_id`'s running manager run from a freshly assembled instruction
 /// snapshot. `Ok(())` also covers the skips: no running manager run, a backend without an instruction target, and an
 /// empty instruction text.
-pub async fn refresh_manager_instructions(features: &FeatureContext, session_id: &str) -> anyhow::Result<()> {
+pub async fn refresh_manager_instructions(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<()> {
   let Some(run) = running_manager_run(&features.store, session_id)? else {
     return Ok(());
   };
@@ -67,11 +70,9 @@ pub async fn refresh_manager_instructions(features: &FeatureContext, session_id:
 
 /// The backend option the run records, resolved the way its launch resolved it.
 fn run_backend_option(cfg: &CharlieBotConfig, run: &RunRecord) -> anyhow::Result<BackendOption> {
-  let backend = run
-    .backend
-    .as_deref()
-    .filter(|backend| !backend.is_empty())
-    .ok_or_else(|| anyhow::anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
+  let backend = run.backend.as_deref().filter(|backend| !backend.is_empty()).ok_or_else(|| {
+    anyhow::anyhow!("run {} records no backend; refusing to substitute one", run.id)
+  })?;
   spawner_backends::resolve_backend_option(cfg, backend, run.model.as_deref())
 }
 
@@ -83,8 +84,13 @@ fn launch_args(
   run: &RunRecord,
   option: &BackendOption,
 ) -> anyhow::Result<LaunchArgs> {
-  let backend_kwargs =
-    crate::midturn_delivery::live_input_kwargs(features, &option.backend_type, meta, run.kind, &run.id)?;
+  let backend_kwargs = crate::midturn_delivery::live_input_kwargs(
+    features,
+    &option.backend_type,
+    meta,
+    run.kind,
+    &run.id,
+  )?;
   Ok(LaunchArgs { backend_kwargs, ..LaunchArgs::default() })
 }
 
@@ -95,8 +101,8 @@ mod tests {
   use charliebot_core::event_types;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::{
-    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, ResumeStyle, ReviewImageReads,
-    Translate, TransportKind,
+    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, ResumeStyle,
+    ReviewImageReads, Translate, TransportKind,
   };
   use charliebot_store::metadata::{TaskProfile, UtcDateTime};
   use charliebot_store::{CreateTask, TaskCaller};
@@ -178,7 +184,9 @@ backends:
       _launch: LaunchArgs,
     ) -> anyhow::Result<Box<dyn AgentBackend>> {
       let target = option
-        .and_then(|option| option.type_fields.get(YamlValue::String("instructions_target".to_string())))
+        .and_then(|option| {
+          option.type_fields.get(YamlValue::String("instructions_target".to_string()))
+        })
         .and_then(YamlValue::as_bool)
         .unwrap_or(true);
       Ok(Box::new(TargetBackend { target }))
@@ -209,7 +217,10 @@ backends:
   /// The feature context over `home`, with the target backend type and the web-reply package registered and the real
   /// checkout as the prompt source.
   fn features(home: &TempDir) -> Arc<FeatureContext> {
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the tasks crate has a checkout");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .expect("the tasks crate has a checkout");
     test_fixtures::features_with(home.path(), checkout, CONFIG, register)
   }
 
@@ -253,11 +264,21 @@ backends:
     run.model = Some("target-model".to_string());
     run.started_at = Some(UtcDateTime::now());
     let guard = features.store.control_lock().await;
-    features.store.register_run_locked(&guard, session_id, run, None).await.expect("the run registers");
+    features
+      .store
+      .register_run_locked(&guard, session_id, run, None)
+      .await
+      .expect("the run registers");
   }
 
   fn instruction_path(features: &FeatureContext, session_id: &str) -> std::path::PathBuf {
-    features.config.get().expect("the config serves").sessions_dir().join(session_id).join(TARGET_NAME)
+    features
+      .config
+      .get()
+      .expect("the config serves")
+      .sessions_dir()
+      .join(session_id)
+      .join(TARGET_NAME)
   }
 
   /// A Goal change rewrites the running turn's instruction file, so the file the backend already read carries the new

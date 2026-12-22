@@ -73,7 +73,12 @@ impl TaskExecutionAdapter {
   /// leaves the queue each drop it, so a later launch counts its refusals from zero.
   pub(super) fn clear_prompt_refusals(&self, session_id: &str, run_id: &str) {
     let key: LaunchKey = (session_id.to_string(), run_id.to_string());
-    self.launches.lock().expect("task execution launch state is not poisoned").prompt_refusals.remove(&key);
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .prompt_refusals
+      .remove(&key);
   }
 }
 
@@ -83,7 +88,8 @@ mod tests {
 
   #[test]
   fn only_an_unreadable_prompt_document_refuses_a_work_or_review_launch() {
-    let unreadable = anyhow::Error::new(TaskPromptError::unreadable("prompts/task_base.md is missing a section"));
+    let unreadable =
+      anyhow::Error::new(TaskPromptError::unreadable("prompts/task_base.md is missing a section"));
     assert!(is_unreadable_prompt_launch(&unreadable, RunKind::Work));
     assert!(is_unreadable_prompt_launch(&unreadable, RunKind::Review));
     assert!(!is_unreadable_prompt_launch(&unreadable, RunKind::ManagerTurn));

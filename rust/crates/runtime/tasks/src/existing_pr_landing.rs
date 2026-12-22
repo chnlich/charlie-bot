@@ -72,15 +72,18 @@ fn names_existing_pull_request_target(line: &str) -> bool {
 /// Strip punctuation around one word of a landing target.
 fn clean_target_word(word: &str) -> &str {
   word.trim_matches(|character: char| {
-    matches!(character, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ':' | ';')
+    matches!(
+      character,
+      '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ':' | ';'
+    )
   })
 }
 
 /// Whether `word` is a pull request number such as `#6338`.
 fn is_pr_number(word: &str) -> bool {
-  word
-    .strip_prefix('#')
-    .is_some_and(|number| !number.is_empty() && number.chars().all(|character| character.is_ascii_digit()))
+  word.strip_prefix('#').is_some_and(|number| {
+    !number.is_empty() && number.chars().all(|character| character.is_ascii_digit())
+  })
 }
 
 /// Whether a pull request path begins with a number and ends at a URL boundary.
@@ -106,18 +109,21 @@ mod tests {
   const LAND_TITLE: &str = "# Land PR #6338 (perf.md: Service Worker / Cache Storage counted-request path)\n\n## Goal\n\
     PR #6338 changes only `dev/improve/perf.md`.\n\n## Required Behavior\n- Land through `charliebot land`.\n";
   /// A goal that opens with a merge of PR #6265 (a real spec, INC-219).
-  const MERGE_GOAL: &str = "## Goal\nMerge PR #6265 (the status-read history-append fix) into main.\n";
+  const MERGE_GOAL: &str =
+    "## Goal\nMerge PR #6265 (the status-read history-append fix) into main.\n";
   /// A numbered step that lands a pull request.
   const NUMBERED_STEP: &str = "## Required Behavior\n1. Land PR #6338 through `charliebot land`.\n";
   /// A numbered pull-request URL is the landing target.
   const URL_TARGET: &str = "## Required Behavior\n- Land https://example.test/pull/6338.\n";
   /// A new pull request is the target, while the source pull request is only context.
-  const FIX_AND_LAND_NEW_PR: &str = "## Required Behavior\n- Land its own new PR after fixing source PR #6338.\n";
+  const FIX_AND_LAND_NEW_PR: &str =
+    "## Required Behavior\n- Land its own new PR after fixing source PR #6338.\n";
 
   #[test]
   fn an_implement_spec_that_lands_or_merges_a_pull_request_is_refused_with_the_route() {
     for spec in [LAND_TITLE, MERGE_GOAL, NUMBERED_STEP, URL_TARGET] {
-      let refusal = refuse_existing_pr_landing(spec, Some(TaskType::Implement)).expect_err("a PR landing is refused");
+      let refusal = refuse_existing_pr_landing(spec, Some(TaskType::Implement))
+        .expect_err("a PR landing is refused");
       assert!(refusal.contains(EXISTING_PR_ROUTE), "{refusal}");
     }
   }

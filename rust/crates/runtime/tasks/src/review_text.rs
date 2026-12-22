@@ -62,7 +62,8 @@ const DIVERGENT_CHECK: &str = "**Think divergently**: Beyond the diff, consider 
 - Are there edge cases, regressions, or interactions with other code the worker missed?\n   \
 - Would this change surprise someone reading the code for the first time?";
 
-const CORRECTNESS_CHECK: &str = "Check for: correctness, bugs, unintended side effects, missing edge cases.";
+const CORRECTNESS_CHECK: &str =
+  "Check for: correctness, bugs, unintended side effects, missing edge cases.";
 
 const STYLE_CHECK: &str = "Style: Google Style, 2-space indent, 100-col for Rust, 120-col for other code \
   (only flag if egregious — YAPF handles most).";
@@ -153,11 +154,12 @@ pub struct ReviewCommits {
 pub fn review_rules_text() -> String {
   let checklist = format!("## Review Checklist\n{CHECKLIST_INTRO}\n\n");
   let commit_rule = format!("**Commit rule**: {COMMIT_RULE}");
-  let stable_rules = [commit_rule.as_str(), SCOPE_CHECK, DIVERGENT_CHECK, CORRECTNESS_CHECK, STYLE_CHECK]
-    .iter()
-    .map(|body| format!("- {body}"))
-    .collect::<Vec<_>>()
-    .join("\n");
+  let stable_rules =
+    [commit_rule.as_str(), SCOPE_CHECK, DIVERGENT_CHECK, CORRECTNESS_CHECK, STYLE_CHECK]
+      .iter()
+      .map(|body| format!("- {body}"))
+      .collect::<Vec<_>>()
+      .join("\n");
   format!("{ROLE_TEXT}\n\n{checklist}{stable_rules}")
 }
 
@@ -289,7 +291,9 @@ mod tests {
   fn numbered_steps(rendered: &str) -> Vec<&str> {
     rendered
       .lines()
-      .filter(|line| line.split_once(". ").is_some_and(|(number, _)| number.parse::<usize>().is_ok()))
+      .filter(|line| {
+        line.split_once(". ").is_some_and(|(number, _)| number.parse::<usize>().is_ok())
+      })
       .collect()
   }
 
@@ -304,26 +308,43 @@ mod tests {
       (1, "This chain has 1 of 2 fix rounds left"),
       (0, "This chain has 0 of 2 fix rounds left"),
     ] {
-      let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(1, left), Delivery::Land);
+      let rendered =
+        review_numbered_steps("task-1", "/wt", "origin/main", commits(1, left), Delivery::Land);
       assert!(rendered.contains(sentence), "{left} rounds left: {rendered}");
-      assert_eq!(rendered.matches("fix rounds left").count(), 1, "one count per launch: {rendered}");
+      assert_eq!(
+        rendered.matches("fix rounds left").count(),
+        1,
+        "one count per launch: {rendered}"
+      );
     }
-    assert!(fix_step(commits(1, 0)).contains("lands as usual"), "a repair with no round left lands as usual");
-    assert!(!fix_step(commits(1, 1)).contains("lands as usual"), "a review with a round left gets another review");
+    assert!(
+      fix_step(commits(1, 0)).contains("lands as usual"),
+      "a repair with no round left lands as usual"
+    );
+    assert!(
+      !fix_step(commits(1, 1)).contains("lands as usual"),
+      "a review with a round left gets another review"
+    );
   }
 
   #[test]
   fn the_commit_rule_is_quoted_for_every_review() {
     assert!(fix_step(commits(1, 1)).contains(COMMIT_RULE), "a round left quotes the commit rule");
-    assert!(fix_step(commits(1, 0)).contains(COMMIT_RULE), "a repair with no round left is still a repair");
+    assert!(
+      fix_step(commits(1, 0)).contains(COMMIT_RULE),
+      "a repair with no round left is still a repair"
+    );
   }
 
   #[test]
   fn numbered_steps_end_with_the_fix_commit_and_landing_steps_when_the_work_committed() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(2, 2), Delivery::Land);
+    let rendered =
+      review_numbered_steps("task-1", "/wt", "origin/main", commits(2, 2), Delivery::Land);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
-    assert!(steps.iter().enumerate().all(|(index, step)| step.starts_with(&format!("{}.", index + 1))));
+    assert!(
+      steps.iter().enumerate().all(|(index, step)| step.starts_with(&format!("{}.", index + 1)))
+    );
     assert_eq!(steps[8], fix_step(commits(2, 2)));
     assert_eq!(steps[9], COMMIT_STEP);
     assert_eq!(steps[10], LAND_STEP);
@@ -331,7 +352,8 @@ mod tests {
 
   #[test]
   fn numbered_steps_end_at_the_verify_step_when_the_work_delivered_no_commit() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(0, 2), Delivery::Land);
+    let rendered =
+      review_numbered_steps("task-1", "/wt", "origin/main", commits(0, 2), Delivery::Land);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 9);
     assert_eq!(steps[8], verify_only_step(2));
@@ -342,14 +364,21 @@ mod tests {
 
   #[test]
   fn a_branch_delivery_ends_with_the_branch_step_that_runs_the_specs_landing_steps() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/improve/x", commits(2, 2), Delivery::Branch);
+    let rendered =
+      review_numbered_steps("task-1", "/wt", "origin/improve/x", commits(2, 2), Delivery::Branch);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
     assert_eq!(steps[8], fix_step(commits(2, 2)));
     assert_eq!(steps[9], COMMIT_STEP);
     assert_eq!(steps[10], BRANCH_STEP);
-    assert!(BRANCH_STEP.contains("approved-not-landed"), "the step names the state that completes the delivery");
-    assert!(BRANCH_STEP.contains("writes nothing to the base branch"), "the step says the base does not move");
+    assert!(
+      BRANCH_STEP.contains("approved-not-landed"),
+      "the step names the state that completes the delivery"
+    );
+    assert!(
+      BRANCH_STEP.contains("writes nothing to the base branch"),
+      "the step says the base does not move"
+    );
     assert!(
       BRANCH_STEP.contains(
         "first run each repository landing step that the spec names for this review, such as a repository-owned merge script, and then run `charliebot land`"
@@ -357,8 +386,9 @@ mod tests {
       "the step runs each named landing step before `charliebot land`: {BRANCH_STEP}"
     );
     assert!(
-      BRANCH_STEP
-        .contains("When the spec names no such step, leave the base branch untouched and never merge into it."),
+      BRANCH_STEP.contains(
+        "When the spec names no such step, leave the base branch untouched and never merge into it."
+      ),
       "without a named step the base stays untouched and is not merged: {BRANCH_STEP}"
     );
     assert!(
@@ -371,31 +401,41 @@ mod tests {
       ),
       "a failed landing step ends the run blocked without the command: {BRANCH_STEP}"
     );
-    assert!(!rendered.contains("landed-no-ci"), "no landing state of a base push is offered: {rendered}");
-    let verify = review_numbered_steps("task-1", "/wt", "origin/improve/x", commits(0, 2), Delivery::Branch);
+    assert!(
+      !rendered.contains("landed-no-ci"),
+      "no landing state of a base push is offered: {rendered}"
+    );
+    let verify =
+      review_numbered_steps("task-1", "/wt", "origin/improve/x", commits(0, 2), Delivery::Branch);
     assert_eq!(numbered_steps(&verify).last(), Some(&verify_only_step(2).as_str()));
   }
 
   #[test]
   fn rendered_review_prompt_never_stashes() {
     let rendered =
-      review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land) + &review_rules_text();
+      review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land)
+        + &review_rules_text();
     assert!(!rendered.to_lowercase().contains("stash"));
   }
 
   #[test]
   fn landing_step_covers_a_non_default_base_and_a_forbidden_landing() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land);
+    let rendered =
+      review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land);
     let step = rendered.lines().find(|line| line.starts_with("11. ")).expect("step 11 renders");
     assert!(step.contains("default branch"), "the step names the default branch: {step}");
     assert!(step.contains("opens no PR"), "the step says a non-default base opens no PR: {step}");
-    assert!(step.contains("blocked"), "the step sends a forbidden landing to a blocked report: {step}");
+    assert!(
+      step.contains("blocked"),
+      "the step sends a forbidden landing to a blocked report: {step}"
+    );
     assert!(step.contains("by hand"), "the step forbids a hand push of the base: {step}");
   }
 
   #[test]
   fn landing_step_calls_land_at_once_after_a_clean_verdict() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land);
+    let rendered =
+      review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land);
     let step = rendered.lines().find(|line| line.starts_with("11. ")).expect("step 11 renders");
     assert!(
       step.contains(

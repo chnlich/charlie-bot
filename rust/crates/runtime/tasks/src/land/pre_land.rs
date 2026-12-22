@@ -47,11 +47,19 @@ pub(crate) async fn check(worktree: &Path, base: &str) -> anyhow::Result<()> {
 /// worktree is read.
 async fn declared_check(worktree: &Path, base: &str) -> anyhow::Result<Option<String>> {
   let spec = format!("{base}:{PRE_LAND_CHECK}");
-  if !git::git_stdout(worktree, &["cat-file", "-e", &spec], GIT_READ_TIMEOUT, "git cat-file").await.0 {
+  if !git::git_stdout(worktree, &["cat-file", "-e", &spec], GIT_READ_TIMEOUT, "git cat-file")
+    .await
+    .0
+  {
     return Ok(None);
   }
-  let (ok, dirty, err) =
-    git::git_stdout(worktree, &["status", "--porcelain", "--untracked-files=no"], GIT_READ_TIMEOUT, "git status").await;
+  let (ok, dirty, err) = git::git_stdout(
+    worktree,
+    &["status", "--porcelain", "--untracked-files=no"],
+    GIT_READ_TIMEOUT,
+    "git status",
+  )
+  .await;
   if !ok {
     anyhow::bail!("git status failed in {}: {err}", worktree.display());
   }
@@ -64,7 +72,8 @@ async fn declared_check(worktree: &Path, base: &str) -> anyhow::Result<Option<St
       listed.join("\n")
     );
   }
-  let (ok, script, err) = git::git_stdout(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
+  let (ok, script, err) =
+    git::git_stdout(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
   if !ok {
     anyhow::bail!("cannot read {spec}: {err}");
   }
@@ -91,7 +100,11 @@ fn judge(output: Output) -> anyhow::Result<()> {
   if output.status.success() {
     return Ok(());
   }
-  let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+  let text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
   let lines: Vec<&str> = text.lines().collect();
   let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
   anyhow::bail!("landing refused before the write: {PRE_LAND_CHECK} {}\n{tail}", output.status)
@@ -129,7 +142,8 @@ mod tests {
       let path = repo.join(PRE_LAND_CHECK);
       match body {
         Some(body) => {
-          fs::create_dir_all(path.parent().expect("the check has a directory")).expect("the dev directory is created");
+          fs::create_dir_all(path.parent().expect("the check has a directory"))
+            .expect("the dev directory is created");
           write_executable(&path, format!("#!/usr/bin/env bash\n{body}\n"));
         }
         None => {
@@ -142,11 +156,19 @@ mod tests {
       let message = format!("check {index}");
       git(
         &repo,
-        &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "--allow-empty"]
-          .iter()
-          .copied()
-          .chain(["-m", message.as_str()])
-          .collect::<Vec<_>>(),
+        &[
+          "-c",
+          "user.name=Synthetic",
+          "-c",
+          "user.email=synthetic@example.test",
+          "commit",
+          "-q",
+          "--allow-empty",
+        ]
+        .iter()
+        .copied()
+        .chain(["-m", message.as_str()])
+        .collect::<Vec<_>>(),
       );
     }
     repo
@@ -156,7 +178,8 @@ mod tests {
   async fn a_base_that_declares_no_check_runs_nothing() {
     let root = tempfile::tempdir().expect("temporary directory is available");
     // The head's check would fail; the base declares none, so the landing never runs it.
-    let repo = repo_with_checks(root.path(), &[None, Some("echo 'pre-land check failed: probe'\nexit 1")]);
+    let repo =
+      repo_with_checks(root.path(), &[None, Some("echo 'pre-land check failed: probe'\nexit 1")]);
     check(&repo, "HEAD~1").await.expect("an undeclared base has no check to refuse the landing");
   }
 
@@ -168,7 +191,10 @@ mod tests {
       root.path(),
       &[Some("echo 'pre-land check failed: no_crate_has_a_module_cycle'\nexit 1"), Some("exit 0")],
     );
-    let text = format!("{:#}", check(&repo, "HEAD~1").await.expect_err("the base's failing check refuses the head"));
+    let text = format!(
+      "{:#}",
+      check(&repo, "HEAD~1").await.expect_err("the base's failing check refuses the head")
+    );
     assert!(text.contains("no_crate_has_a_module_cycle"), "{text}");
     assert!(text.contains(PRE_LAND_CHECK), "{text}");
   }
@@ -184,8 +210,10 @@ mod tests {
   async fn uncommitted_changes_to_a_tracked_file_refuse_before_the_check_runs() {
     let root = tempfile::tempdir().expect("temporary directory is available");
     let repo = repo_with_checks(root.path(), &[Some("exit 0"), Some("exit 0")]);
-    fs::write(repo.join(PRE_LAND_CHECK), "#!/usr/bin/env bash\nexit 1\n").expect("the tracked file is edited");
-    let text = format!("{:#}", check(&repo, "HEAD~1").await.expect_err("the dirty worktree refuses"));
+    fs::write(repo.join(PRE_LAND_CHECK), "#!/usr/bin/env bash\nexit 1\n")
+      .expect("the tracked file is edited");
+    let text =
+      format!("{:#}", check(&repo, "HEAD~1").await.expect_err("the dirty worktree refuses"));
     assert!(text.contains("uncommitted changes") && text.contains(PRE_LAND_CHECK), "{text}");
   }
 

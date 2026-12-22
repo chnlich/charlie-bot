@@ -77,7 +77,9 @@ impl HandoffSource<'_> {
   /// The log the previous run's events are read from, which a cut summary part names.
   fn full_list_log(&self) -> FullListLog {
     match self {
-      HandoffSource::ManagerRun { .. } | HandoffSource::ManagerTurnStart { .. } => FullListLog::SessionChat,
+      HandoffSource::ManagerRun { .. } | HandoffSource::ManagerTurnStart { .. } => {
+        FullListLog::SessionChat
+      }
       HandoffSource::WorkerRun { .. } => FullListLog::RunEvents,
     }
   }
@@ -134,9 +136,10 @@ pub fn handoff(
       format!("{HISTORY_LOCATION_NOTE} Its absolute paths are the session chat log at"),
       "the previous run's directory",
     ),
-    HandoffSource::ManagerRun { .. } | HandoffSource::WorkerRun { .. } => {
-      ("Earlier turns' history remains readable in the session chat log at".to_string(), "the failed run's directory")
-    }
+    HandoffSource::ManagerRun { .. } | HandoffSource::WorkerRun { .. } => (
+      "Earlier turns' history remains readable in the session chat log at".to_string(),
+      "the failed run's directory",
+    ),
   };
   let task_spec = match source {
     HandoffSource::WorkerRun { .. } => {
@@ -159,9 +162,10 @@ pub fn handoff(
   );
   let (summary_text, summary_value) = match summary(features, meta, &source) {
     Ok(text) => (text, SUMMARY_OK.to_string()),
-    Err(reason) => {
-      (format!("Handoff summary {SUMMARY_UNAVAILABLE}: {reason}"), format!("{SUMMARY_UNAVAILABLE}: {reason}"))
-    }
+    Err(reason) => (
+      format!("Handoff summary {SUMMARY_UNAVAILABLE}: {reason}"),
+      format!("{SUMMARY_UNAVAILABLE}: {reason}"),
+    ),
   };
   let note = match meta.profile {
     TaskProfile::Manager => session_anchors::manager_switch_reset_note(&meta.id, reason, &context),
@@ -192,7 +196,9 @@ pub fn turn_start(
     (!recovers_at.is_empty()).then_some(recovers_at),
   );
   match previous {
-    Some(previous) => handoff(features, meta, HandoffSource::ManagerTurnStart { run: previous }, &reason),
+    Some(previous) => {
+      handoff(features, meta, HandoffSource::ManagerTurnStart { run: previous }, &reason)
+    }
     None => {
       let why = "no manager turn launched on the session before this switch";
       Ok(Handoff {
@@ -208,11 +214,21 @@ pub fn turn_start(
 
 /// The reason clause a turn-start switch's note opens with: the pool, the member the session left, the member it runs
 /// on, and why the member left.
-pub fn turn_start_reason(pool: &str, from: &str, to: &str, reason: &str, recovers_at: Option<&str>) -> String {
+pub fn turn_start_reason(
+  pool: &str,
+  from: &str,
+  to: &str,
+  reason: &str,
+  recovers_at: Option<&str>,
+) -> String {
   let switch = format!("pool '{pool}' switched from {from} to {to}");
   match (reason, recovers_at) {
-    (event_types::QUOTA_REASON_SUBSCRIPTION_RESET, _) => format!("{switch}: subscription quota reset"),
-    (event_types::QUOTA_REASON_NEAR_EXHAUSTION, None) => format!("{switch}: the member is near quota exhaustion"),
+    (event_types::QUOTA_REASON_SUBSCRIPTION_RESET, _) => {
+      format!("{switch}: subscription quota reset")
+    }
+    (event_types::QUOTA_REASON_NEAR_EXHAUSTION, None) => {
+      format!("{switch}: the member is near quota exhaustion")
+    }
     (event_types::QUOTA_REASON_NEAR_EXHAUSTION, Some(at)) => {
       format!("{switch}: the member is near quota exhaustion, resets at {at}")
     }
@@ -228,7 +244,10 @@ pub fn turn_start_reason(pool: &str, from: &str, to: &str, reason: &str, recover
 
 /// A text field of a switch intent. The intent is written by this module's caller, so a missing field is a fault.
 fn intent_text<'a>(intent: &'a Value, key: &str) -> anyhow::Result<&'a str> {
-  intent.get(key).and_then(Value::as_str).with_context(|| format!("the switch intent names no {key}: {intent}"))
+  intent
+    .get(key)
+    .and_then(Value::as_str)
+    .with_context(|| format!("the switch intent names no {key}: {intent}"))
 }
 
 /// What a manager run's handoff note file holds: a turn-start switch's pending intent, or its finished note.
@@ -251,7 +270,8 @@ pub fn write_finished_note(run_dir: &Path, note: &str) -> anyhow::Result<()> {
 
 fn write_note_file(run_dir: &Path, text: &str) -> anyhow::Result<()> {
   let path = run_dir.join(HANDOFF_NOTE_FILENAME);
-  fsutil::atomic_write_text_synced(&path, text).with_context(|| format!("writing {}", path.display()))
+  fsutil::atomic_write_text_synced(&path, text)
+    .with_context(|| format!("writing {}", path.display()))
 }
 
 /// Read a run's handoff note file, or `None` when the run carries no turn-start switch. A pending intent is a JSON
@@ -272,7 +292,11 @@ pub fn read_note(run_dir: &Path) -> anyhow::Result<Option<HandoffNote>> {
 }
 
 /// Assemble the four summary parts, or fail with the reason the previous run's events could not be read.
-fn summary(features: &FeatureContext, meta: &SessionMetadata, source: &HandoffSource<'_>) -> Result<String, String> {
+fn summary(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  source: &HandoffSource<'_>,
+) -> Result<String, String> {
   if let Some(reason) = forced_summary_failure(&source.run().id) {
     return Err(reason);
   }
@@ -291,7 +315,9 @@ fn summary(features: &FeatureContext, meta: &SessionMetadata, source: &HandoffSo
 fn kept_conclusion_summary(run_dir: &Path) -> Result<String, String> {
   match read_run_conclusion(run_dir) {
     Ok(Some(text)) => Ok(format!("The previous run's conclusion:\n\n{text}")),
-    Ok(None) => Err(format!("its events log and kept conclusion are both gone under {}", run_dir.display())),
+    Ok(None) => {
+      Err(format!("its events log and kept conclusion are both gone under {}", run_dir.display()))
+    }
     Err(error) => Err(format!("reading the run's kept conclusion: {error:#}")),
   }
 }
@@ -365,14 +391,19 @@ impl RunWork {
   }
 
   fn assistant(&mut self, event: &Value) {
-    let Some(blocks) = event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array).map(Vec::as_slice)
+    let Some(blocks) = event
+      .pointer(event_types::MESSAGE_CONTENT_POINTER)
+      .and_then(Value::as_array)
+      .map(Vec::as_slice)
     else {
       return;
     };
     for block in blocks {
       match block.get("type").and_then(Value::as_str) {
         Some("text") => {
-          if let Some(text) = block.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
+          if let Some(text) =
+            block.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty())
+          {
             self.last_text = Some(text.trim().to_string());
           }
         }
@@ -403,7 +434,10 @@ impl RunWork {
   }
 
   fn tool_results(&mut self, event: &Value) {
-    let Some(blocks) = event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array).map(Vec::as_slice)
+    let Some(blocks) = event
+      .pointer(event_types::MESSAGE_CONTENT_POINTER)
+      .and_then(Value::as_array)
+      .map(Vec::as_slice)
     else {
       return;
     };
@@ -433,11 +467,16 @@ impl RunWork {
   /// [`MAX_SUMMARY_PART_BYTES`] keeps its newest entries and states how many older ones it left out.
   fn render(&self, goal: Option<&str>) -> String {
     let goal_line = goal.map(|goal| format!("goal: {}\n", truncate(goal))).unwrap_or_default();
-    let in_progress = self.steps.iter().zip(&self.completed).rev().find(|(_, completed)| !**completed).map_or_else(
-      || self.last_text.as_deref().map_or_else(|| "none".to_string(), truncate),
-      |(step, _)| format!("{} (no result yet)", truncate(step)),
-    );
-    format!("Handoff summary:\n{goal_line}{}\nin progress: {in_progress}\n{}", self.done_part(), self.files_part())
+    let in_progress =
+      self.steps.iter().zip(&self.completed).rev().find(|(_, completed)| !**completed).map_or_else(
+        || self.last_text.as_deref().map_or_else(|| "none".to_string(), truncate),
+        |(step, _)| format!("{} (no result yet)", truncate(step)),
+      );
+    format!(
+      "Handoff summary:\n{goal_line}{}\nin progress: {in_progress}\n{}",
+      self.done_part(),
+      self.files_part()
+    )
   }
 
   /// The done part: one `- ` line per finished step, oldest first.
@@ -478,22 +517,35 @@ impl RunWork {
     let label_width = self.cut_files_label(self.files.len(), self.files.len()).len();
     let oldest = oldest_kept(&self.files, MAX_SUMMARY_PART_BYTES - label_width, 2);
     let label = self.cut_files_label(self.files.len(), oldest);
-    if oldest == self.files.len() { label } else { format!("{label} {}", self.files[oldest..].join(", ")) }
+    if oldest == self.files.len() {
+      label
+    } else {
+      format!("{label} {}", self.files[oldest..].join(", "))
+    }
   }
 
   /// The done label of a cut part: the finished-step count, the older steps it left out, and the full list's log.
   fn cut_done_label(&self, total: usize, omitted: usize) -> String {
-    format!("done ({total}; {omitted} earlier steps omitted; the full list is in {}):", self.log_name())
+    format!(
+      "done ({total}; {omitted} earlier steps omitted; the full list is in {}):",
+      self.log_name()
+    )
   }
 
   /// The files label of a cut part: the touched-file count, the older files it left out, and the full list's log.
   fn cut_files_label(&self, total: usize, omitted: usize) -> String {
-    format!("files ({total}; {omitted} earlier files omitted; the full list is in {}):", self.log_name())
+    format!(
+      "files ({total}; {omitted} earlier files omitted; the full list is in {}):",
+      self.log_name()
+    )
   }
 
   /// The name of the log that holds the full lists. Only a cut part reads it.
   fn log_name(&self) -> &'static str {
-    self.full_list_log.expect("a summary that cuts a list part names its full list with located_in").name()
+    self
+      .full_list_log
+      .expect("a summary that cuts a list part names its full list with located_in")
+      .name()
   }
 }
 
@@ -548,7 +600,8 @@ fn truncate(text: &str) -> String {
 
 /// The summary failures a test forces, keyed by the run whose summary it breaks.
 #[cfg(any(test, feature = "test-hooks"))]
-static FORCED_SUMMARY_FAILURES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static FORCED_SUMMARY_FAILURES: LazyLock<Mutex<HashMap<String, String>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Force the summary assembly of `run_id` to fail with `reason`, as a test of the unavailable path needs.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -562,13 +615,20 @@ pub fn force_summary_failure_for_test(run_id: &str, reason: &str) {
 /// Drop a forced summary failure once the test that set it no longer runs the assembly.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn clear_summary_failure_for_test(run_id: &str) {
-  FORCED_SUMMARY_FAILURES.lock().expect("the forced summary failure map is not poisoned").remove(run_id);
+  FORCED_SUMMARY_FAILURES
+    .lock()
+    .expect("the forced summary failure map is not poisoned")
+    .remove(run_id);
 }
 
 /// The reason a test forced for this run, which every assembly of the run's summary reports.
 #[cfg(any(test, feature = "test-hooks"))]
 fn forced_summary_failure(run_id: &str) -> Option<String> {
-  FORCED_SUMMARY_FAILURES.lock().expect("the forced summary failure map is not poisoned").get(run_id).cloned()
+  FORCED_SUMMARY_FAILURES
+    .lock()
+    .expect("the forced summary failure map is not poisoned")
+    .get(run_id)
+    .cloned()
 }
 
 #[cfg(not(any(test, feature = "test-hooks")))]
@@ -621,7 +681,8 @@ mod tests {
 
   #[test]
   fn the_summary_without_a_goal_names_none() {
-    let events = vec![json!({"type": "tool_use", "name": "Bash", "input": {"command": "cargo test"}})];
+    let events =
+      vec![json!({"type": "tool_use", "name": "Bash", "input": {"command": "cargo test"}})];
 
     let text = RunWork::collect(&events).render(None);
 
@@ -645,7 +706,10 @@ mod tests {
     let text = RunWork::collect(&events).render(Some("read both"));
 
     assert!(text.contains("done (1):\n- $ Read {\"file_path\": \"/synthetic/b.rs\"}"), "{text}");
-    assert!(text.contains("in progress: $ Read {\"file_path\": \"/synthetic/a.rs\"} (no result yet)"), "{text}");
+    assert!(
+      text.contains("in progress: $ Read {\"file_path\": \"/synthetic/a.rs\"} (no result yet)"),
+      "{text}"
+    );
     assert!(text.contains("files: /synthetic/a.rs, /synthetic/b.rs"), "{text}");
   }
 
@@ -669,7 +733,8 @@ mod tests {
       {"type": "tool_use", "id": "call-900", "name": "Bash", "input": {"command": in_progress}},
     ]}}));
 
-    let text = RunWork::collect(&events).located_in(FullListLog::RunEvents).render(Some("synthetic goal"));
+    let text =
+      RunWork::collect(&events).located_in(FullListLog::RunEvents).render(Some("synthetic goal"));
 
     assert!(text.len() <= 4 * MAX_SUMMARY_PART_BYTES, "{text}");
     let done_part = &text[text.find("done (").unwrap()..text.find("\nin progress: ").unwrap()];
@@ -681,19 +746,27 @@ mod tests {
     let omitted_steps = 900 - kept_steps;
     assert!(kept_steps > 0 && omitted_steps > 0, "{done_part}");
     let done_label = done_part.lines().next().unwrap();
-    assert!(states_number(done_label, 900) && states_number(done_label, omitted_steps), "{done_label}");
+    assert!(
+      states_number(done_label, 900) && states_number(done_label, omitted_steps),
+      "{done_label}"
+    );
     assert!(done_label.contains(FullListLog::RunEvents.name()), "{done_label}");
     assert!(done_part.contains("synthetic-0899"), "the newest finished step stays: {done_part}");
     assert!(!text.contains("synthetic-0000"), "the oldest finished step is cut: {text}");
     assert!(
-      text.contains("in progress: $ Bash cargo clippy --package synthetic-in-progress (no result yet)"),
+      text.contains(
+        "in progress: $ Bash cargo clippy --package synthetic-in-progress (no result yet)"
+      ),
       "{text}"
     );
 
     let kept_files = files_part.matches("/synthetic/crates/module_").count();
     let omitted_files = 900 - kept_files;
     assert!(kept_files > 0 && omitted_files > 0, "{files_part}");
-    assert!(states_number(files_part, 900) && states_number(files_part, omitted_files), "{files_part}");
+    assert!(
+      states_number(files_part, 900) && states_number(files_part, omitted_files),
+      "{files_part}"
+    );
     assert!(files_part.contains(FullListLog::RunEvents.name()), "{files_part}");
     assert!(files_part.contains("module_0899"), "the newest touched file stays: {files_part}");
     assert!(!files_part.contains("module_0000"), "the oldest touched file is cut: {files_part}");

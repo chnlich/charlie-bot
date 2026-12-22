@@ -17,8 +17,8 @@ use charliebot_agents::transport::{cursor, follow, identity, recovery};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::backend::{
-  ContextStateFn as TurnContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, Env, FallbackDetector, Launch, LaunchArgs,
-  LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, MemberFailure,
+  ContextStateFn as TurnContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, Env, FallbackDetector, Launch,
+  LaunchArgs, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, MemberFailure,
 };
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::StoreError;
@@ -36,7 +36,8 @@ use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkIte
 use crate::midturn_delivery::FreshTranslate;
 use crate::refused_turn;
 use crate::run_support::{
-  extra_flags_of, read_stderr_tail, route_resume_session, stream_event_channel, subprocess_buffer_bytes,
+  extra_flags_of, read_stderr_tail, route_resume_session, stream_event_channel,
+  subprocess_buffer_bytes,
 };
 
 mod turn_launch;
@@ -157,7 +158,8 @@ impl RunTimingTracker {
       self.saw_tool_use = true;
     }
     if event.get("type").and_then(Value::as_str) == Some(event_types::THINKING)
-      && let Some(content) = event.get("content").and_then(Value::as_str).filter(|value| !value.is_empty())
+      && let Some(content) =
+        event.get("content").and_then(Value::as_str).filter(|value| !value.is_empty())
     {
       self.thinking_text.push(content.to_string());
       self.saw_thinking = true;
@@ -165,7 +167,9 @@ impl RunTimingTracker {
     if self.saw_assistant_text {
       return;
     }
-    let Some(blocks) = event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array) else {
+    let Some(blocks) =
+      event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array)
+    else {
       return;
     };
     if event.get("type").and_then(Value::as_str) != Some(event_types::ASSISTANT) {
@@ -173,7 +177,8 @@ impl RunTimingTracker {
     }
     for block in blocks {
       if block.get("type").and_then(Value::as_str) == Some("thinking")
-        && let Some(text) = block.get("thinking").and_then(Value::as_str).filter(|value| !value.is_empty())
+        && let Some(text) =
+          block.get("thinking").and_then(Value::as_str).filter(|value| !value.is_empty())
       {
         self.thinking_text.push(text.to_string());
         self.saw_thinking = true;
@@ -223,7 +228,8 @@ impl RunTimingTracker {
       );
     }
     if let Some(first_assistant) = self.first_assistant {
-      extras.insert("first_assistant_ms".to_string(), json!(elapsed_ms(self.started, first_assistant)));
+      extras
+        .insert("first_assistant_ms".to_string(), json!(elapsed_ms(self.started, first_assistant)));
     }
     if total_ms > 120_000 {
       tracing::warn!(target: "charliebot_tasks", session = %self.session_id, total_ms, "master_cc_slow_total");
@@ -233,7 +239,8 @@ impl RunTimingTracker {
 
   fn reset_attempt(&mut self) {
     let mut fresh = Self::new(&self.session_id, &self.backend_type, self.model.as_deref());
-    (fresh.started, fresh.spawned, fresh.first_event) = (self.started, self.spawned, self.first_event);
+    (fresh.started, fresh.spawned, fresh.first_event) =
+      (self.started, self.spawned, self.first_event);
     *self = fresh;
   }
 
@@ -297,8 +304,10 @@ fn build_extra_flags(
 }
 
 fn build_master_env(item: &WorkItem) -> Env {
-  let mut env =
-    Env::from([("GIT_CEILING_DIRECTORIES".to_string(), item.cfg.charliebot_home.to_string_lossy().into_owned())]);
+  let mut env = Env::from([(
+    "GIT_CEILING_DIRECTORIES".to_string(),
+    item.cfg.charliebot_home.to_string_lossy().into_owned(),
+  )]);
   if let Some(extra) = &item.extra_env {
     env.extend(extra.iter().map(|(key, value)| (key.clone(), value.clone())));
   }
@@ -313,7 +322,8 @@ async fn handle_event(
   cc_session_id: &mut Option<String>,
 ) -> anyhow::Result<()> {
   if cc_session_id.is_none()
-    && let Some(session_id) = event.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty())
+    && let Some(session_id) =
+      event.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty())
   {
     *cc_session_id = Some(session_id.to_string());
   }
@@ -341,7 +351,11 @@ async fn report_turn_error_and_salvage(
 ) -> anyhow::Result<()> {
   let metadata = item.session_metadata();
   if let Some(message) = error_msg {
-    (item.callbacks.persist_and_broadcast)(metadata.id.clone(), agent_error_event(message, quota_exhausted)).await?;
+    (item.callbacks.persist_and_broadcast)(
+      metadata.id.clone(),
+      agent_error_event(message, quota_exhausted),
+    )
+    .await?;
   }
   salvage_silent_turn(tracker, error_msg, &item.callbacks, &metadata.id).await
 }
@@ -356,7 +370,13 @@ async fn notify_parent_of_run_error(item: &WorkItem, message: &str) -> anyhow::R
   }
   let completion = Arc::clone(&item.callbacks.completion);
   completion
-    .notify_initiator_of_run_error(&metadata.id, &item.task_run.run_id, message, &[], RUN_NOT_RERUN_CLOSING)
+    .notify_initiator_of_run_error(
+      &metadata.id,
+      &item.task_run.run_id,
+      message,
+      &[],
+      RUN_NOT_RERUN_CLOSING,
+    )
     .await?;
   Ok(())
 }
@@ -371,7 +391,11 @@ async fn refuse_turn(
   quota_exhausted: Option<bool>,
 ) -> anyhow::Result<MasterRunOutcome> {
   let session_id = item.session_metadata().id;
-  (item.callbacks.persist_and_broadcast)(session_id.clone(), agent_error_event(message, quota_exhausted)).await?;
+  (item.callbacks.persist_and_broadcast)(
+    session_id.clone(),
+    agent_error_event(message, quota_exhausted),
+  )
+  .await?;
   (item.callbacks.mark_unread)(session_id).await?;
   // This refusal never launched, so no quota notice is due here: the parent hears it as plan 1's run-error notice.
   notify_parent_of_run_error(item, message).await?;
@@ -416,9 +440,13 @@ fn resolve_run_option(item: &WorkItem) -> anyhow::Result<BackendOption> {
       "this run did not execute."
     ));
   }
-  let (backend_id, _model) = spawner_backends::resolve_session_default_backend_model(&item.cfg, &metadata)?;
+  let (backend_id, _model) =
+    spawner_backends::resolve_session_default_backend_model(&item.cfg, &metadata)?;
   item.cfg.get_backend_option(&backend_id).cloned().ok_or_else(|| {
-    anyhow!("session '{}' runs on backend '{backend_id}', which backends.options does not list", metadata.id)
+    anyhow!(
+      "session '{}' runs on backend '{backend_id}', which backends.options does not list",
+      metadata.id
+    )
   })
 }
 
@@ -477,7 +505,9 @@ fn turn_launch_context(
     }),
     record_account,
     context_state,
-    running_turns: Some(Arc::new(move || running_tracking.running_turns_except(&running_session_id))),
+    running_turns: Some(Arc::new(move || {
+      running_tracking.running_turns_except(&running_session_id)
+    })),
     run_id: Some(item.task_run.run_id.clone()),
     can_delegate,
     resumed: false,
@@ -494,7 +524,8 @@ fn turn_context_state(
     let session_id = session_id.clone();
     let session_meta = Arc::clone(&session_meta);
     Box::pin(async move {
-      let session_meta = { session_meta.lock().expect("work item metadata mutex is not poisoned").clone() };
+      let session_meta =
+        { session_meta.lock().expect("work item metadata mutex is not poisoned").clone() };
       match read {
         Some(read) => read(session_id, session_meta).await,
         None => Ok((None, None)),
@@ -539,7 +570,11 @@ impl TurnProcess<'_> {
     watch: Option<&mut (dyn LaunchWatch + '_)>,
   ) -> anyhow::Result<()> {
     let failure_message = charliebot_agents::runs::failure_message(&event);
-    crate::midturn_delivery::record_ack(&mut self.item.user_event_ids, &self.item.task_run.run_id, &event)?;
+    crate::midturn_delivery::record_ack(
+      &mut self.item.user_event_ids,
+      &self.item.task_run.run_id,
+      &event,
+    )?;
     if attempt.observe_stream_event(&event, failure_message.is_some()) {
       return TurnAttemptRetry::observe_watch(runner, watch, &event).await;
     }
@@ -551,10 +586,11 @@ impl TurnProcess<'_> {
     if let Some(retry) = retry_after {
       self.quota_resets_at = Some(retry.resets_at);
     }
-    let retry_after =
-      retry_after.filter(|retry| backend_retry::waits(self.automatic_retries, retry.after)).map(|retry| retry.after);
-    let forward =
-      failure_message.and_then(|msg| attempt.classify_failure(&event, msg, retry_after, self.temporary_retries));
+    let retry_after = retry_after
+      .filter(|retry| backend_retry::waits(self.automatic_retries, retry.after))
+      .map(|retry| retry.after);
+    let forward = failure_message
+      .and_then(|msg| attempt.classify_failure(&event, msg, retry_after, self.temporary_retries));
     if attempt.candidate.is_none() || forward.is_some() {
       if let Some(message) = forward {
         self.error_event_messages.push(message);
@@ -570,8 +606,10 @@ impl TurnProcess<'_> {
     if let Some(notice) = self.notices.as_mut().and_then(|detector| detector.observe(&event)) {
       (self.item.callbacks.persist_and_broadcast)(session_id.clone(), notice).await?;
     }
-    let mut cc_session_id = self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
-    handle_event(&self.features, &self.item.callbacks, &session_id, event, &mut cc_session_id).await?;
+    let mut cc_session_id =
+      self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
+    handle_event(&self.features, &self.item.callbacks, &session_id, event, &mut cc_session_id)
+      .await?;
     *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id;
     Ok(())
   }
@@ -608,11 +646,17 @@ impl RunProcess for TurnProcess<'_> {
         if self.was_built {
           self.record_persisted.store(false, Ordering::Release);
         }
-        let process_prompt =
-          launch.prompt.clone().or_else(|| self.continuation.clone()).unwrap_or_else(|| self.item.user_content.clone());
+        let process_prompt = launch
+          .prompt
+          .clone()
+          .or_else(|| self.continuation.clone())
+          .unwrap_or_else(|| self.item.user_content.clone());
         if relays == 0 && self.automatic_retries == 0 && self.temporary_retries == 0 {
           let resume_id = launch.resume_id.as_deref();
-          if resume_id.is_none() && !self.item.task_run.fresh_native_context && metadata.cc_session_id.is_some() {
+          if resume_id.is_none()
+            && !self.item.task_run.fresh_native_context
+            && metadata.cc_session_id.is_some()
+          {
             tracing::error!(
               target: "charliebot_tasks",
               session = %metadata.id,
@@ -638,7 +682,8 @@ impl RunProcess for TurnProcess<'_> {
             launch,
           );
         }
-        let (extra_flags, resume_session_id) = build_extra_flags(&self.features, &self.option, launch, self.item)?;
+        let (extra_flags, resume_session_id) =
+          build_extra_flags(&self.features, &self.option, launch, self.item)?;
         let mut launch_args = LaunchArgs {
           extra_flags,
           buffer_limit: Some(subprocess_buffer_bytes(&self.item.cfg)?),
@@ -657,14 +702,21 @@ impl RunProcess for TurnProcess<'_> {
           .filter(|(key, _)| key.as_str() != EXTRA_FLAGS_BACKEND_KWARG)
           .map(|(key, value)| (key.clone(), value.clone()))
           .collect();
-        let built =
-          backend_types::build_backend(Arc::clone(&self.features.hooks), &self.option, &self.item.cfg, launch_args)?;
+        let built = backend_types::build_backend(
+          Arc::clone(&self.features.hooks),
+          &self.option,
+          &self.item.cfg,
+          launch_args,
+        )?;
         crate::midturn_delivery::bind_launched(built.backend.as_ref());
-        let runner = Arc::new(AgentRunner::new(&built.backend_type, built.backend, built.launch.clone()));
+        let runner =
+          Arc::new(AgentRunner::new(&built.backend_type, built.backend, built.launch.clone()));
         self.was_built = true;
         let session_id = metadata.id.clone();
-        let (on_event, mut receiver) =
-          stream_event_channel("manager event consumer stopped", "manager event acknowledgement stopped");
+        let (on_event, mut receiver) = stream_event_channel(
+          "manager event consumer stopped",
+          "manager event acknowledgement stopped",
+        );
         let task_session_id = self
           .item
           .extra_env
@@ -703,7 +755,11 @@ impl RunProcess for TurnProcess<'_> {
         });
         let run_future = runner.run(request);
         tokio::pin!(run_future);
-        self.notices = self.features.hooks.lifecycle_for(&self.option.backend_type)?.fallback_detector(&self.option);
+        self.notices = self
+          .features
+          .hooks
+          .lifecycle_for(&self.option.backend_type)?
+          .fallback_detector(&self.option);
         let mut attempt = TurnAttemptRetry::new(&self.item.cfg, &metadata, &self.option.id)?;
         let outcome = loop {
           tokio::select! {
@@ -790,7 +846,8 @@ impl RunProcess for TurnProcess<'_> {
         self.flush_attempt_events(&mut attempt).await?;
         self.last_exit_code = Some(exit_code);
         let relayed = watch.as_deref().is_some_and(LaunchWatch::decided_relay);
-        self.failure_account_label = (exit_code != 0 && !relayed).then(|| launch.account_label.clone()).flatten();
+        self.failure_account_label =
+          (exit_code != 0 && !relayed).then(|| launch.account_label.clone()).flatten();
         if !outcome.stderr_text.is_empty() {
           tracing::warn!(target: "charliebot_tasks", session = %session_id, stderr = %outcome.stderr_text, "master_cc_stderr");
         }
@@ -873,7 +930,8 @@ pub(crate) async fn run_cc(
   let option = match resolve_run_option(item) {
     Ok(option) => option,
     Err(error) => {
-      let message = unresolved::turn_message(&item.callbacks.pool, &item.cfg, &metadata.backend, &error)?;
+      let message =
+        unresolved::turn_message(&item.callbacks.pool, &item.cfg, &metadata.backend, &error)?;
       tracing::error!(
         target: "charliebot_tasks",
         session = %metadata.id,
@@ -892,14 +950,25 @@ pub(crate) async fn run_cc(
   let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
   let fresh_native = item.task_run.fresh_native_context;
   if fresh_native {
-    item.session_meta.lock().expect("work item metadata mutex is not poisoned").cc_session_id = None;
+    item.session_meta.lock().expect("work item metadata mutex is not poisoned").cc_session_id =
+      None;
   }
   let metadata = item.session_metadata();
   let held_native_id = (!fresh_native).then(|| metadata.cc_session_id.clone()).flatten();
   let cwd = item.cfg.sessions_dir().join(&metadata.id);
-  let context = turn_launch_context(Arc::clone(&tracking), item, option.clone(), cwd.clone(), held_native_id.clone())?;
+  let context = turn_launch_context(
+    Arc::clone(&tracking),
+    item,
+    option.clone(),
+    cwd.clone(),
+    held_native_id.clone(),
+  )?;
   let env = build_master_env(item);
-  let tracker = Arc::new(Mutex::new(RunTimingTracker::new(&metadata.id, &option.backend_type, Some(&option.model))));
+  let tracker = Arc::new(Mutex::new(RunTimingTracker::new(
+    &metadata.id,
+    &option.backend_type,
+    Some(&option.model),
+  )));
   let log_dir = item.task_run.transport_dir.clone();
   let cc_session_id = Arc::new(Mutex::new(held_native_id));
   let record_persisted = Arc::new(AtomicBool::new(false));
@@ -959,7 +1028,12 @@ pub(crate) async fn run_cc(
       refusal_resets_at = refusal.resets_at.map(UtcDateTime::into_inner);
     } else if is_launch_stopped(&error)
       || is_stopped_stdin_write(&error, || {
-        process.item.callbacks.features.store.run_stop_requested(&session_id, &process.item.task_run.run_id)
+        process
+          .item
+          .callbacks
+          .features
+          .store
+          .run_stop_requested(&session_id, &process.item.task_run.run_id)
       })?
     {
       tracing::info!(target: "charliebot_tasks", session = %session_id, error = %error, "master_cc_launch_stopped");
@@ -971,11 +1045,13 @@ pub(crate) async fn run_cc(
     exit_code = process.last_exit_code.unwrap_or(1);
     if exit_code != 0 {
       let stderr = read_stderr_tail(&log_dir.join(STDERR_LOG_NAME)).await?;
-      error_msg = charliebot_agents::runs::select_error_hint(&process.error_event_messages, &stderr);
+      error_msg =
+        charliebot_agents::runs::select_error_hint(&process.error_event_messages, &stderr);
       if process.automatic_retries == backend_retry::MAX_AUTOMATIC_RETRIES {
         error_msg = error_msg.map(|message| backend_retry::exhausted_message(&message));
       }
-      (error_msg, failure) = charliebot_agents::policy_refusal::report_exit_error(error_msg, failure);
+      (error_msg, failure) =
+        charliebot_agents::policy_refusal::report_exit_error(error_msg, failure);
     }
   }
   let mut finish_extras = tracker.lock().expect("run timing mutex is not poisoned").finish_extras();
@@ -1001,7 +1077,8 @@ pub(crate) async fn run_cc(
   // An Auto session's quota end is continued on its next member, so this turn posts no "Agent error" of its own.
   let pool_member_end = is_pool_member_failure_end(&process.item.cfg, &metadata, &finish_extras);
   if !pool_member_end {
-    report_turn_error_and_salvage(&tracker, process.item, error_msg.as_deref(), quota_exhausted).await?;
+    report_turn_error_and_salvage(&tracker, process.item, error_msg.as_deref(), quota_exhausted)
+      .await?;
   }
   let was_cancelled = cancelled.lock().expect("cancel state mutex is not poisoned").is_some();
   let covered = cancelled.lock().expect("cancel state mutex is not poisoned").unwrap_or(false);
@@ -1012,7 +1089,8 @@ pub(crate) async fn run_cc(
   // This turn's end is live: its process ended under this server. A restart resumes a turn through resume_cc. The
   // notice follows the unread mark. The parent's dispatch only schedules the parent's turn, so this turn does not wait
   // for that turn to end. The finish recorder sends quota notices after it records member availability.
-  let quota_end = finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
+  let quota_end =
+    finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
   if !pool_member_end
     && !quota_end
     && let Some(message) = error_msg.as_deref()
@@ -1048,7 +1126,8 @@ fn add_auto_failure_extras(
 ) {
   let Some(message) = error_msg else { return };
   // One decision rule serves this suppression and the finish recorder's switch.
-  let failure = failure.unwrap_or_else(|| charliebot_agents::backend_pool::classify_member_failure(message, None));
+  let failure = failure
+    .unwrap_or_else(|| charliebot_agents::backend_pool::classify_member_failure(message, None));
   if !failure.records_out() {
     return;
   }
@@ -1062,7 +1141,11 @@ fn add_auto_failure_extras(
 }
 
 /// Whether the finish extras of this turn describe a pool session's member failure.
-fn is_pool_member_failure_end(cfg: &CharlieBotConfig, metadata: &SessionMetadata, extras: &Map<String, Value>) -> bool {
+fn is_pool_member_failure_end(
+  cfg: &CharlieBotConfig,
+  metadata: &SessionMetadata,
+  extras: &Map<String, Value>,
+) -> bool {
   cfg.backends.pool(&metadata.backend).is_some() && extras.contains_key(FINISH_ERROR_MESSAGE)
 }
 
@@ -1075,7 +1158,15 @@ pub(crate) fn build_fresh_translate(
   run_id: &str,
   log_dir: &Path,
 ) -> anyhow::Result<FreshTranslate> {
-  crate::midturn_delivery::fresh_translate(features, cfg, option, meta, run_kind, run_id, Some(log_dir))
+  crate::midturn_delivery::fresh_translate(
+    features,
+    cfg,
+    option,
+    meta,
+    run_kind,
+    run_id,
+    Some(log_dir),
+  )
 }
 
 /// The conversation a re-attached turn runs on: the id the follow learned, the session's recorded id, or the id the
@@ -1086,17 +1177,26 @@ fn resolved_native_id(
   metadata: &SessionMetadata,
   events: &[Value],
 ) -> Option<String> {
-  let followed = callback_cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
-  followed.filter(|id| !id.is_empty()).or_else(|| metadata.cc_session_id.clone().filter(|id| !id.is_empty())).or_else(
-    || {
+  let followed =
+    callback_cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
+  followed
+    .filter(|id| !id.is_empty())
+    .or_else(|| metadata.cc_session_id.clone().filter(|id| !id.is_empty()))
+    .or_else(|| {
       events.iter().find_map(|event| {
-        event.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
+        event
+          .get("session_id")
+          .and_then(Value::as_str)
+          .filter(|id| !id.is_empty())
+          .map(str::to_string)
       })
-    },
-  )
+    })
 }
 
-pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkItem) -> anyhow::Result<MasterRunOutcome> {
+pub(crate) async fn resume_cc(
+  tracking: Arc<dyn RunTracking>,
+  item: &mut WorkItem,
+) -> anyhow::Result<MasterRunOutcome> {
   let metadata = item.session_metadata();
   let record = item.resume_record.as_ref().context("resume item has no recorded run")?.clone();
   let is_alive = item.resume_is_alive.clone().context("resume item has no liveness probe")?;
@@ -1117,12 +1217,20 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let cfg = Arc::clone(&item.cfg);
   let cwd = cfg.sessions_dir().join(&metadata.id);
   let session_id = metadata.id.clone();
-  let buffer_limit =
-    charliebot_agents::transport::final_stdout::event_buffer_limit(&log_dir, subprocess_buffer_bytes(&cfg)?);
+  let buffer_limit = charliebot_agents::transport::final_stdout::event_buffer_limit(
+    &log_dir,
+    subprocess_buffer_bytes(&cfg)?,
+  );
   let resume_meta = metadata.clone();
   let resume_run_id = item.task_run.run_id.clone();
-  let resume_silence =
-    watchdog::resumed_turn_watch_for_manager(&features.hooks, &option, &cfg, &log_dir, &cwd, &record)?;
+  let resume_silence = watchdog::resumed_turn_watch_for_manager(
+    &features.hooks,
+    &option,
+    &cfg,
+    &log_dir,
+    &cwd,
+    &record,
+  )?;
   let mut silence_error = watchdog::recover_final_stdout_for_manager(
     &resume_silence,
     &record,
@@ -1169,8 +1277,10 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   }
   if let Some(state) = &midturn_state {
     state.settle_turn().await?;
-    let delivered =
-      crate::midturn_delivery::delivered_input_ids(&features.store.load_all_facts(&session_id)?, &resume_run_id);
+    let delivered = crate::midturn_delivery::delivered_input_ids(
+      &features.store.load_all_facts(&session_id)?,
+      &resume_run_id,
+    );
     crate::midturn_delivery::reattach_resumed(
       state,
       input_fifo,
@@ -1181,8 +1291,9 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     )
     .await?;
   }
-  let stopped_after_turn =
-    Arc::new(AtomicBool::new(input_fifo && midturn_state.as_ref().is_some_and(|state| state.turn_status().is_some())));
+  let stopped_after_turn = Arc::new(AtomicBool::new(
+    input_fifo && midturn_state.as_ref().is_some_and(|state| state.turn_status().is_some()),
+  ));
   let cancel = item.cancel.clone();
   // The resume follow's acknowledgements join the item's web-reply binding like a fresh turn's do. The item keeps its
   // own ids: the follow's acknowledgements go to a copy, so the item keeps its ids when the follow fails.
@@ -1224,7 +1335,11 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     async move {
       if let Some(state) = &handler_state {
         state.settle_turn().await.map_err(|error| std::io::Error::other(error.to_string()))?;
-        if !state.delivery_event_is_committed(&event).await.map_err(|error| std::io::Error::other(error.to_string()))? {
+        if !state
+          .delivery_event_is_committed(&event)
+          .await
+          .map_err(|error| std::io::Error::other(error.to_string()))?
+        {
           return Ok(());
         }
       }
@@ -1240,7 +1355,8 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         &event,
       )
       .map_err(|error| std::io::Error::other(error.to_string()))?;
-      let mut cc_session_id_value = cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
+      let mut cc_session_id_value =
+        cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
       handle_event(&features, &callbacks, &session_id, event.clone(), &mut cc_session_id_value)
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -1257,7 +1373,9 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     &mut translate_follow,
     &mut handle_follow_event,
     resume_silence.clone(),
-    move || follow_is_alive() && !*cancel.borrow() && !follow_stopped_after_turn.load(Ordering::Acquire),
+    move || {
+      follow_is_alive() && !*cancel.borrow() && !follow_stopped_after_turn.load(Ordering::Acquire)
+    },
     Some(&cursor_path),
     cursor_read,
     POST_RESULT_TIMEOUT,
@@ -1309,7 +1427,8 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     }
   }
   // The follow's acknowledgements join the item before any relayed turn records its own.
-  item.user_event_ids = std::mem::take(&mut *ack_ids.lock().expect("resume acknowledgement mutex is not poisoned"));
+  item.user_event_ids =
+    std::mem::take(&mut *ack_ids.lock().expect("resume acknowledgement mutex is not poisoned"));
   if cancelled {
     charliebot_services::midturn_delivery::release_run(&resume_run_id);
     // A resume follow owns no process handle. A covered run only drops this follower; an uncovered process is
@@ -1318,7 +1437,8 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     exit_code = 1;
     if !let_go {
       let pid = record.pid.context("resumed run cancellation has no process id")?;
-      let host_boot = identity::read_host_boot_time().context("reading host boot time for resumed cancellation")?;
+      let host_boot = identity::read_host_boot_time()
+        .context("reading host boot time for resumed cancellation")?;
       let alive = charliebot_agents::runs::run_alive_probe(
         Some(pid),
         record.pid_start.clone(),
@@ -1326,7 +1446,12 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         host_boot,
       );
       if alive() && silence_error.is_none() {
-        charliebot_agents::transport::kill::kill_owned_group_escalating(pid, &item.cfg.charliebot_home, alive).await;
+        charliebot_agents::transport::kill::kill_owned_group_escalating(
+          pid,
+          &item.cfg.charliebot_home,
+          alive,
+        )
+        .await;
       }
     }
     tracing::warn!(
@@ -1370,7 +1495,8 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
       error_msg = charliebot_agents::runs::select_run_error(&events, &stderr);
     }
     if let Some(pid) = record.pid {
-      let host_boot = identity::read_host_boot_time().context("reading host boot time for resumed run")?;
+      let host_boot =
+        identity::read_host_boot_time().context("reading host boot time for resumed run")?;
       let alive = charliebot_agents::runs::run_alive_probe(
         Some(pid),
         record.pid_start.clone(),
@@ -1381,7 +1507,12 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         if !stopped_after_turn.load(Ordering::Acquire) {
           tracing::warn!(target: "charliebot_tasks", session = %metadata.id, pid, "master_cc_resumed_run_hung_after_result");
         }
-        charliebot_agents::transport::kill::kill_owned_group_escalating(pid, &item.cfg.charliebot_home, alive).await;
+        charliebot_agents::transport::kill::kill_owned_group_escalating(
+          pid,
+          &item.cfg.charliebot_home,
+          alive,
+        )
+        .await;
       }
     }
     // The survivor's exit is in hand, so the launch loop may relay it. The relay watch observes the events the follow
@@ -1389,12 +1520,19 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     // to continue on another login, so it builds no watch and keeps its follow-only behavior (plan section 6).
     let held_native_id = resolved_native_id(&callback_cc_session_id, &metadata, &events);
     if let Some(native_id) = held_native_id.as_ref() {
-      *callback_cc_session_id.lock().expect("native session id mutex is not poisoned") = Some(native_id.clone());
+      *callback_cc_session_id.lock().expect("native session id mutex is not poisoned") =
+        Some(native_id.clone());
     }
     if held_native_id.is_some() && silence_error.is_none() {
       let context = LaunchContext {
         resumed: true,
-        ..turn_launch_context(Arc::clone(&tracking), item, option.clone(), cwd.clone(), held_native_id.clone())?
+        ..turn_launch_context(
+          Arc::clone(&tracking),
+          item,
+          option.clone(),
+          cwd.clone(),
+          held_native_id.clone(),
+        )?
       };
       let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
       let env = build_master_env(item);
@@ -1445,19 +1583,27 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
             error_msg = None;
             if exit_code != 0 {
               let relayed_stderr = read_stderr_tail(&stderr_path).await?;
-              error_msg =
-                charliebot_agents::runs::select_error_hint(&survivor.turn.error_event_messages, &relayed_stderr);
+              error_msg = charliebot_agents::runs::select_error_hint(
+                &survivor.turn.error_event_messages,
+                &relayed_stderr,
+              );
               if survivor.turn.automatic_retries == backend_retry::MAX_AUTOMATIC_RETRIES {
                 error_msg = error_msg.map(|message| backend_retry::exhausted_message(&message));
               }
-              (error_msg, failure) = charliebot_agents::policy_refusal::report_exit_error(error_msg, failure);
+              (error_msg, failure) =
+                charliebot_agents::policy_refusal::report_exit_error(error_msg, failure);
             }
           }
         }
         Err(error) => {
           if error.downcast_ref::<TurnCancelled>().is_some() {
             // The relayed turn already ended its process: a covered one was let go, an uncovered one terminated.
-            let covered = survivor.turn.cancelled.lock().expect("cancel state mutex is not poisoned").unwrap_or(false);
+            let covered = survivor
+              .turn
+              .cancelled
+              .lock()
+              .expect("cancel state mutex is not poisoned")
+              .unwrap_or(false);
             tracing::warn!(target: "charliebot_tasks", session = %metadata.id, covered, "master_cc_resume_relay_cancelled");
             cancelled = true;
             let_go = covered;
@@ -1486,7 +1632,12 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   if relays > 0 {
     finish_extras.insert("account_relays".to_string(), json!(relays));
   }
-  add_auto_failure_extras(error_msg.as_deref(), failure, refusal_resets_at.or(quota_resets_at), &mut finish_extras);
+  add_auto_failure_extras(
+    error_msg.as_deref(),
+    failure,
+    refusal_resets_at.or(quota_resets_at),
+    &mut finish_extras,
+  );
   if let Some(label) = failure_account_label.as_deref()
     && finish_extras.contains_key(FINISH_FAILURE_REASON)
   {
@@ -1503,18 +1654,30 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   // The parent hears a resumed non-quota end once (`refused_turn`). A quota end belongs to the finish recorder, which
   // records member availability before it builds the exhausted message. A pool member's end belongs to failover, which
   // tells the parent only when the pool is exhausted.
-  let quota_end = finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
+  let quota_end =
+    finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
   if !is_pool_member_failure_end(&item.cfg, &metadata, &finish_extras)
     && !quota_end
     && let Some(message) = error_msg.as_deref()
   {
     let handed_off = finish_extras.contains_key(FINISH_ERROR_MESSAGE);
     let dispatcher = item.callbacks.completion.dispatcher()?;
-    refused_turn::notify_resumed_turn(&features, &dispatcher, &session_id, &resume_run_id, message, handed_off).await?;
+    refused_turn::notify_resumed_turn(
+      &features,
+      &dispatcher,
+      &session_id,
+      &resume_run_id,
+      message,
+      handed_off,
+    )
+    .await?;
   }
   tracing::info!(target: "charliebot_tasks", session = %metadata.id, exit_code, finish_extras = ?finish_extras, "master_cc_resume_finished");
   Ok(MasterRunOutcome {
-    cc_session_id: callback_cc_session_id.lock().expect("native session id mutex is not poisoned").clone(),
+    cc_session_id: callback_cc_session_id
+      .lock()
+      .expect("native session id mutex is not poisoned")
+      .clone(),
     exit_code,
     error_msg,
     finish_extras,
@@ -1543,15 +1706,19 @@ mod tests {
 
   #[tokio::test]
   async fn turn_context_state_reads_the_current_shared_metadata() {
-    let session_meta =
-      Arc::new(Mutex::new(SessionMetadata::new("synthetic-session", "Synthetic", TaskProfile::Manager)));
+    let session_meta = Arc::new(Mutex::new(SessionMetadata::new(
+      "synthetic-session",
+      "Synthetic",
+      TaskProfile::Manager,
+    )));
     let read: crate::master_queue::ContextStateFn = Arc::new(|_, meta| {
       Box::pin(async move {
         let tokens = (meta.backend == "synthetic-updated-backend").then_some(17);
         Ok((tokens, None))
       })
     });
-    let context_state = turn_context_state(Some(read), "synthetic-session".to_string(), Arc::clone(&session_meta));
+    let context_state =
+      turn_context_state(Some(read), "synthetic-session".to_string(), Arc::clone(&session_meta));
 
     session_meta.lock().unwrap().backend = "synthetic-updated-backend".to_string();
 
@@ -1562,11 +1729,15 @@ mod tests {
   fn a_vertex_policy_refusal_turn_reports_its_own_error_not_an_authentication_failure() {
     let refusal = "Failed to authenticate. API Error: 403 litellm.BadRequestError: Vertex_ai_betaException \
                    BadRequestError - Request rejected in accordance with our terms of use and policies.";
-    let (message, failure) = charliebot_agents::policy_refusal::report_exit_error(Some(refusal.to_string()), None);
+    let (message, failure) =
+      charliebot_agents::policy_refusal::report_exit_error(Some(refusal.to_string()), None);
     let mut extras = Map::new();
     add_auto_failure_extras(message.as_deref(), failure, None, &mut extras);
     assert_eq!(extras[FINISH_FAILURE_REASON], json!("access_refused"));
-    assert!(!extras[FINISH_ERROR_MESSAGE].to_string().contains("Failed to authenticate"), "{extras:?}");
+    assert!(
+      !extras[FINISH_ERROR_MESSAGE].to_string().contains("Failed to authenticate"),
+      "{extras:?}"
+    );
   }
 
   #[tokio::test]
@@ -1605,7 +1776,8 @@ mod tests {
     let lifecycle = ClaudeCodeLifecycle::new();
     lifecycle.bind_pool(Arc::clone(&tasks.pool)).unwrap();
     let launch = lifecycle.place(&ctx).await.unwrap();
-    let (extra_flags, resume_session_id) = build_extra_flags(features, &option, &launch, &item).unwrap();
+    let (extra_flags, resume_session_id) =
+      build_extra_flags(features, &option, &launch, &item).unwrap();
     let launch_args = LaunchArgs {
       extra_flags,
       buffer_limit: Some(subprocess_buffer_bytes(&cfg).unwrap()),
@@ -1623,19 +1795,28 @@ mod tests {
         .collect(),
       manager_turn: false,
     };
-    let turn = backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch_args).unwrap();
+    let turn =
+      backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch_args)
+        .unwrap();
     let expected = turn.backend.build_command(&item.user_content).unwrap();
 
     // The idle path, as the trigger path builds its process for the same account.
-    let account = claude_accounts::account_by_label(&cfg, launch.account_label.as_deref()).unwrap().unwrap();
+    let account =
+      claude_accounts::account_by_label(&cfg, launch.account_label.as_deref()).unwrap().unwrap();
     let identity = IdleProcessIdentity {
       session_id: meta.id.clone(),
       cc_session_id: CC_SESSION_ID.to_string(),
       run_kind: RunKind::ManagerTurn,
     };
-    let (argv, _env) =
-      claude_idle_run::build_idle_process(Arc::clone(&features.hooks), &cfg, &option, &account, identity, &Env::new())
-        .unwrap();
+    let (argv, _env) = claude_idle_run::build_idle_process(
+      Arc::clone(&features.hooks),
+      &cfg,
+      &option,
+      &account,
+      identity,
+      &Env::new(),
+    )
+    .unwrap();
 
     let settings_index = expected.iter().position(|value| value == "--settings").unwrap();
     let turn_settings: Value = serde_json::from_str(&expected[settings_index + 1]).unwrap();
@@ -1652,9 +1833,16 @@ mod tests {
 
     let mut comparable_expected = expected.clone();
     comparable_expected[settings_index + 1] = idle_settings.to_string();
-    let format_index = comparable_expected.iter().position(|value| value == "--input-format").unwrap();
-    assert_eq!(&expected[format_index..format_index + 3], &["--input-format", "stream-json", "--replay-user-messages"]);
+    let format_index =
+      comparable_expected.iter().position(|value| value == "--input-format").unwrap();
+    assert_eq!(
+      &expected[format_index..format_index + 3],
+      &["--input-format", "stream-json", "--replay-user-messages"]
+    );
     assert!(!argv.iter().any(|value| value == "--input-format"));
-    assert_eq!(argv, [&comparable_expected[..format_index], &comparable_expected[format_index + 3..]].concat());
+    assert_eq!(
+      argv,
+      [&comparable_expected[..format_index], &comparable_expected[format_index + 3..]].concat()
+    );
   }
 }

@@ -29,19 +29,22 @@ pub fn parse_readings(answer: &str, question_count: usize) -> anyhow::Result<Vec
 /// The readings of the questions numbered `numbers`, in the order `numbers` gives: `parse_readings` for a question set
 /// that is a part of the numbered questions, such as a draft's questions (2) and (6). Each question is labelled by its
 /// own number, and the rules of `parse_readings` apply to each.
-pub fn parse_numbered_readings(answer: &str, numbers: &[usize]) -> anyhow::Result<Vec<Vec<String>>> {
+pub fn parse_numbered_readings(
+  answer: &str,
+  numbers: &[usize],
+) -> anyhow::Result<Vec<Vec<String>>> {
   let question_count = numbers.len();
   let mut readings: Vec<Vec<String>> = vec![Vec::new(); question_count];
   let mut active = None;
   for line in answer.lines() {
-    let labelled = numbers
-      .iter()
-      .enumerate()
-      .find_map(|(index, &number)| label_rest(line, number, question_count > 1).map(|rest| (index, rest)));
+    let labelled = numbers.iter().enumerate().find_map(|(index, &number)| {
+      label_rest(line, number, question_count > 1).map(|rest| (index, rest))
+    });
     let plain = plain_line(line);
     let trimmed = plain.as_str();
     if let Some((index, rest)) = labelled {
-      readings[index].push(plain_line(rest).trim_start_matches([':', '：', '.']).trim().to_string());
+      readings[index]
+        .push(plain_line(rest).trim_start_matches([':', '：', '.']).trim().to_string());
       active = Some((index, readings[index].len() - 1));
     } else if let Some((index, reading)) = active
       && !trimmed.is_empty()
@@ -104,7 +107,10 @@ pub fn before_pass_line(reading: &str) -> Option<&str> {
 /// trimmed. The number is not checked, since a cold read numbers its kind line by its own count. The kind line of the ask
 /// check reads its label here, so the label format of a kind line has one owner.
 pub fn strip_any_question_label(line: &str) -> &str {
-  line.trim().trim_start_matches(|c: char| c.is_ascii_digit() || "().、*` （）".contains(c)).trim_start()
+  line
+    .trim()
+    .trim_start_matches(|c: char| c.is_ascii_digit() || "().、*` （）".contains(c))
+    .trim_start()
 }
 
 /// The text after the label of question `number` on `line`, with the markup around the label skipped. `None` when the
@@ -112,7 +118,9 @@ pub fn strip_any_question_label(line: &str) -> &str {
 /// question.
 fn label_rest(line: &str, number: usize, multi_question: bool) -> Option<&str> {
   let body = line.trim_start_matches(is_label_markup);
-  let rest = reading_labels(number, multi_question).into_iter().find_map(|label| body.strip_prefix(label.as_str()))?;
+  let rest = reading_labels(number, multi_question)
+    .into_iter()
+    .find_map(|label| body.strip_prefix(label.as_str()))?;
   Some(rest.trim_start_matches(is_label_markup))
 }
 
@@ -142,7 +150,9 @@ pub fn is_none_verdict(text: &str) -> bool {
   if is_none_clause(clause) {
     return true;
   }
-  text[clause.len()..].strip_prefix([':', '：']).is_some_and(|after| is_none_clause(verdict_clause(after.trim_start())))
+  text[clause.len()..]
+    .strip_prefix([':', '：'])
+    .is_some_and(|after| is_none_clause(verdict_clause(after.trim_start())))
 }
 
 /// The text of `text` up to its first verdict delimiter or line break.
@@ -226,7 +236,8 @@ mod tests {
 
   #[test]
   fn an_answer_that_closes_with_pass_reports_nothing_and_a_finding_beside_a_passing_remark_stays() {
-    let passing = "(1) The status line cites its page, so none.\n**PASS**\n(2) 这是撤回计划，可以通过。\nPASS.";
+    let passing =
+      "(1) The status line cites its page, so none.\n**PASS**\n(2) 这是撤回计划，可以通过。\nPASS.";
     assert!(findings(passing, 2).unwrap().is_empty());
     let real = "(1) 「线」 is a rule term; the other words pass.\n(2) none";
     assert_eq!(findings(real, 2).unwrap(), ["「线」 is a rule term; the other words pass"]);
@@ -245,7 +256,10 @@ mod tests {
     );
 
     let current_state = "(1) none\n(2) none\n(3) none\n(4) The queue is empty now.\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
-    assert_eq!(findings(current_state, REPLY_QUESTION_COUNT).unwrap(), vec!["The queue is empty now"]);
+    assert_eq!(
+      findings(current_state, REPLY_QUESTION_COUNT).unwrap(),
+      vec!["The queue is empty now"]
+    );
   }
 
   #[test]
@@ -377,7 +391,8 @@ mod tests {
                    Each sentence reads as agent-side work.";
     assert!(findings(english, NOW_QUESTION_COUNT).unwrap().is_empty());
 
-    let chinese = "（1）无，Now 没有让用户去做的事。\n（2）无。\n（3）没有（每句都是本线的工作）\n（4）无。";
+    let chinese =
+      "（1）无，Now 没有让用户去做的事。\n（2）无。\n（3）没有（每句都是本线的工作）\n（4）无。";
     assert!(findings(chinese, NOW_QUESTION_COUNT).unwrap().is_empty());
 
     let mixed = "(1) none\u{3000}— the status names no user action.\n(2) 无；none.\n(3) none.\n(4) none, 无。";
@@ -434,8 +449,13 @@ mod tests {
 
   #[test]
   fn findings_parser_reads_a_none_verdict_and_a_label_behind_bold_marks() {
-    let none_answers =
-      ["**引用：** 无", "**(1) 无。** 请求文本里没有。", "**Quoted phrases:** None.", "**(1)** none", "引用：\nnone"];
+    let none_answers = [
+      "**引用：** 无",
+      "**(1) 无。** 请求文本里没有。",
+      "**Quoted phrases:** None.",
+      "**(1)** none",
+      "引用：\nnone",
+    ];
     for answer in none_answers {
       assert!(parse_questions(answer, 1).unwrap()[0].is_empty(), "{answer}");
     }
@@ -469,12 +489,16 @@ mod tests {
 (11) none
 (12) none"#;
 
-    assert_eq!(findings(answer, REPLY_QUESTION_COUNT).unwrap(), [r#"有三个：一是 "session" stands bare. None"#]);
+    assert_eq!(
+      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
+      [r#"有三个：一是 "session" stands bare. None"#]
+    );
   }
 
   /// Question (10) is the filler question and (11) the answer question; both are read like the other questions' findings.
   #[test]
-  fn findings_parser_reads_the_filler_question_as_the_tenth_and_the_answer_question_as_the_eleventh() {
+  fn findings_parser_reads_the_filler_question_as_the_tenth_and_the_answer_question_as_the_eleventh()
+   {
     let answer = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n\
                   (10) \"Waiting on the build.\" repeats the stored Now.\n(11) The result answers nothing asked.\n(12) none";
     assert_eq!(
@@ -489,8 +513,13 @@ mod tests {
     assert!(findings("(1) none\n(2) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("(1) none\n(2) none\n(3) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("(1) none\n(2) none\n(3) none\n(4) none", REPLY_QUESTION_COUNT).is_err());
-    assert!(findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none", REPLY_QUESTION_COUNT).is_err());
-    assert!(findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none", REPLY_QUESTION_COUNT).is_err());
+    assert!(
+      findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none", REPLY_QUESTION_COUNT).is_err()
+    );
+    assert!(
+      findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none", REPLY_QUESTION_COUNT)
+        .is_err()
+    );
     assert!(findings("No findings.", REPLY_QUESTION_COUNT).is_err());
   }
 
@@ -498,15 +527,20 @@ mod tests {
   fn findings_parser_reads_the_seventh_reply_question() {
     let answer = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) The clearance covers this page only.\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
 
-    assert_eq!(findings(answer, REPLY_QUESTION_COUNT).unwrap(), vec!["The clearance covers this page only"]);
+    assert_eq!(
+      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
+      vec!["The clearance covers this page only"]
+    );
   }
 
   #[test]
   fn findings_parser_reads_the_undo_question_as_the_twelfth_reading() {
-    let eleven_none =
-      "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
+    let eleven_none = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
     let flagged = format!("{eleven_none}\n(12) To undo it, delete the rejected line.");
-    assert_eq!(findings(&flagged, REPLY_QUESTION_COUNT).unwrap(), vec!["To undo it, delete the rejected line"]);
+    assert_eq!(
+      findings(&flagged, REPLY_QUESTION_COUNT).unwrap(),
+      vec!["To undo it, delete the rejected line"]
+    );
     let clean = format!("{eleven_none}\n(12) none");
     assert!(findings(&clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
   }
@@ -520,8 +554,14 @@ mod tests {
 
   #[test]
   fn one_question_answer_takes_its_unnumbered_lines_as_the_reading() {
-    assert_eq!(parse_questions("None. Nothing here is optional.", 1).unwrap(), vec![Vec::<String>::new()]);
-    assert_eq!(parse_questions("None.\nThe text says nothing about options.", 1).unwrap(), vec![Vec::<String>::new()]);
+    assert_eq!(
+      parse_questions("None. Nothing here is optional.", 1).unwrap(),
+      vec![Vec::<String>::new()]
+    );
+    assert_eq!(
+      parse_questions("None.\nThe text says nothing about options.", 1).unwrap(),
+      vec![Vec::<String>::new()]
+    );
     assert_eq!(
       parse_questions("The review is optional.", 1).unwrap(),
       vec![vec!["The review is optional".to_string()]]
@@ -625,7 +665,10 @@ mod tests {
 
   #[test]
   fn now_answer_refuses_a_repeated_question_whose_lines_conflict() {
-    for answer in ["(1) none\n(1) \"Please approve the change.\"", "(1) \"Please approve the change.\"\n(1) none"] {
+    for answer in [
+      "(1) none\n(1) \"Please approve the change.\"",
+      "(1) \"Please approve the change.\"\n(1) none",
+    ] {
       let response = format!("{answer}\n(2) none.\n(3) none.\n(4) none.");
       let error = parse_questions(&response, NOW_QUESTION_COUNT).unwrap_err().to_string();
       assert!(error.contains("conflicts on question 1"), "{error}");
@@ -636,7 +679,9 @@ mod tests {
     let error = parse_questions(&response, NOW_QUESTION_COUNT).unwrap_err().to_string();
     assert!(error.contains("conflicts on question 2"), "{error}");
     assert!(
-      parse_questions("(1) none\n(1) none\n(2) none\n(3) none\n(4) none", NOW_QUESTION_COUNT).unwrap()[0].is_empty()
+      parse_questions("(1) none\n(1) none\n(2) none\n(3) none\n(4) none", NOW_QUESTION_COUNT)
+        .unwrap()[0]
+        .is_empty()
     );
   }
 

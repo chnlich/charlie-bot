@@ -51,12 +51,14 @@ use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, Launch, LaunchArgs, LaunchRefused,
-  LaunchWatch, ResumeStyle, Translate, TransportKind,
+  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, Launch, LaunchArgs,
+  LaunchRefused, LaunchWatch, ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::hooks::FeatureContext;
 use charliebot_shell_harness::write_executable;
-use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, ThreadMetadata, UtcDateTime};
+use charliebot_store::metadata::{
+  SessionMetadata, TaskApprover, TaskProfile, TaskSpec, ThreadMetadata, UtcDateTime,
+};
 use charliebot_store::run_records::{RAW_LOG_NAME, RunKind, RunRecord};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::recovery::{self, PassCounters};
@@ -94,7 +96,8 @@ struct ScriptRun {
   builds: Mutex<Vec<Build>>,
 }
 
-static SCRIPT_RUNS: LazyLock<Mutex<BTreeMap<String, Arc<ScriptRun>>>> = LazyLock::new(Mutex::default);
+static SCRIPT_RUNS: LazyLock<Mutex<BTreeMap<String, Arc<ScriptRun>>>> =
+  LazyLock::new(Mutex::default);
 static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(0);
 
 /// The handle of one test's scripted processes. Its token rides on each scripted option.
@@ -107,7 +110,10 @@ impl Scripts {
   fn new(scripts: Vec<String>) -> Self {
     let token = format!("worker-test-{}", NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
     let run = Arc::new(ScriptRun { scripts: Mutex::new(scripts.into()), builds: Mutex::default() });
-    SCRIPT_RUNS.lock().expect("script registry mutex is not poisoned").insert(token.clone(), Arc::clone(&run));
+    SCRIPT_RUNS
+      .lock()
+      .expect("script registry mutex is not poisoned")
+      .insert(token.clone(), Arc::clone(&run));
     Self { token, run }
   }
 
@@ -161,7 +167,12 @@ impl AgentBackend for ScriptBackend {
   fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
     let script = self.run.scripts.lock().expect("scripts mutex is not poisoned").pop_front();
     let script = script.context("the scripted backend ran out of scripts")?;
-    self.run.builds.lock().expect("builds mutex is not poisoned").push(Build { args: self.launch.clone() });
+    self
+      .run
+      .builds
+      .lock()
+      .expect("builds mutex is not poisoned")
+      .push(Build { args: self.launch.clone() });
     Ok(vec!["/bin/sh".to_string(), "-c".to_string(), script])
   }
 
@@ -244,7 +255,8 @@ fn register_scripted_claude(registry: &mut RuntimeHooks) -> Result<(), HookError
 fn scripted_registry(state: &Arc<ClaudeAccountState>) -> anyhow::Result<RuntimeHooks> {
   CLAUDE_STATE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(state)));
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   charliebot_agents::model_pool::register(&mut registry)?;
   registry.install_package("test.worker_scripts", register_scripted_types)?;
   registry.install_package("test.worker_claude", register_scripted_claude)?;
@@ -420,7 +432,12 @@ fn option_yaml(id: &str, backend_type: &str, token: Option<&str>) -> String {
 }
 
 /// One option's YAML with its model named, so a test can give two options two rejection families.
-fn option_yaml_with_model(id: &str, backend_type: &str, model: &str, token: Option<&str>) -> String {
+fn option_yaml_with_model(
+  id: &str,
+  backend_type: &str,
+  model: &str,
+  token: Option<&str>,
+) -> String {
   let token = token.map(|token| format!("      {TOKEN_FIELD}: {token}\n")).unwrap_or_default();
   let endpoint = if backend_type == "cc-anthropic-compatible" {
     "      api_base: https://api.synthetic.example\n      context_window: 409600\n"
@@ -428,7 +445,9 @@ fn option_yaml_with_model(id: &str, backend_type: &str, model: &str, token: Opti
     ""
   };
   let fields = format!("{token}{endpoint}");
-  format!("    - id: {id}\n      label: {id}\n      type: {backend_type}\n      model: {model}\n{fields}")
+  format!(
+    "    - id: {id}\n      label: {id}\n      type: {backend_type}\n      model: {model}\n{fields}"
+  )
 }
 
 /// The `config.yaml` of a test: the Claude accounts under the root with their credentials, and the options.
@@ -443,7 +462,10 @@ fn config_text(root: &Root, labels: &[&str], options: &[String]) -> anyhow::Resu
     text.push_str("accounts:\n  claude:\n");
     for label in labels {
       plant_credentials(&root.claude(label))?;
-      text.push_str(&format!("    - label: {label}\n      config_dir: {}\n", root.claude(label).display()));
+      text.push_str(&format!(
+        "    - label: {label}\n      config_dir: {}\n",
+        root.claude(label).display()
+      ));
     }
   }
   if options.is_empty() {
@@ -530,7 +552,12 @@ impl Setup {
       .context("tasks crate manifest has no repository root ancestor")?;
     let served_repo = charliebot_tasks::test_support::served_checkout(checkout, &home)?;
     let agent_env = charliebot_agents::gh_wrapper::stub_environment(&home, "/usr/bin");
-    let features = charliebot_services::test_home::features_at(&home, &served_repo, agent_env, Arc::new(registry));
+    let features = charliebot_services::test_home::features_at(
+      &home,
+      &served_repo,
+      agent_env,
+      Arc::new(registry),
+    );
     let tasks = charliebot_tasks::test_support::task_runtime_over(Arc::clone(&features));
     if let Some(lifecycle) = CLAUDE_LIFECYCLE.with(|cell| cell.borrow_mut().take()) {
       lifecycle.bind_pool(Arc::clone(&tasks.pool))?;
@@ -539,7 +566,12 @@ impl Setup {
   }
 
   /// The spec of a task run on `option_id`, with its thread's Claude conversation when one is given.
-  fn spec(&self, root: &Root, option_id: Option<&str>, claude_session: Option<&str>) -> anyhow::Result<WorkerSpec> {
+  fn spec(
+    &self,
+    root: &Root,
+    option_id: Option<&str>,
+    claude_session: Option<&str>,
+  ) -> anyhow::Result<WorkerSpec> {
     let backend_option = option_id.map(|id| self.option(id)).transpose()?;
     let mut thread: ThreadMetadata =
       serde_json::from_value(json!({"id": "t1", "session_id": "s1", "description": "task"}))?;
@@ -548,7 +580,9 @@ impl Setup {
     }
     let session_meta = option_id
       .map(|id| {
-        serde_json::from_value::<SessionMetadata>(json!({"id": "s1", "name": "S", "profile": "manager", "backend": id}))
+        serde_json::from_value::<SessionMetadata>(
+          json!({"id": "s1", "name": "S", "profile": "manager", "backend": id}),
+        )
       })
       .transpose()?;
     Ok(WorkerSpec {
@@ -601,7 +635,11 @@ fn track_spawns(guard: &Arc<ProcessGroupGuard>) -> SpawnedFn {
 
 fn read_events(path: &Path) -> anyhow::Result<Vec<Value>> {
   let text = fs::read_to_string(path)?;
-  text.lines().filter(|line| !line.trim().is_empty()).map(|line| Ok(serde_json::from_str(line)?)).collect()
+  text
+    .lines()
+    .filter(|line| !line.trim().is_empty())
+    .map(|line| Ok(serde_json::from_str(line)?))
+    .collect()
 }
 
 fn refusal(error: anyhow::Error) -> LaunchRefused {
@@ -616,11 +654,13 @@ fn refusal(error: anyhow::Error) -> LaunchRefused {
 /// as returned, and the log holds no error.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_worker_clean_end_after_a_rejection_is_not_relayed_at_exit_zero() -> anyhow::Result<()> {
+async fn test_worker_clean_end_after_a_rejection_is_not_relayed_at_exit_zero() -> anyhow::Result<()>
+{
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![exits(&[assistant_text("done"), rate_limit("rejected", 1.0), result()], 0)]);
+  let scripts =
+    Scripts::new(vec![exits(&[assistant_text("done"), rate_limit("rejected", 1.0), result()], 0)]);
   let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
@@ -629,7 +669,10 @@ async fn test_worker_clean_end_after_a_rejection_is_not_relayed_at_exit_zero() -
   assert_eq!(scripts.builds().len(), 1, "a clean end starts no relay process");
   assert_eq!(task_worker.account_relays(), 0);
   let logged = read_events(&root.events_log())?;
-  assert!(logged.iter().all(|event| event["type"] != ET::ERROR), "the rejection is not an error: {logged:?}");
+  assert!(
+    logged.iter().all(|event| event["type"] != ET::ERROR),
+    "the rejection is not an error: {logged:?}"
+  );
   Ok(())
 }
 
@@ -637,11 +680,13 @@ async fn test_worker_clean_end_after_a_rejection_is_not_relayed_at_exit_zero() -
 /// recorded as the process returned it.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_worker_clean_end_after_a_rejection_is_not_relayed_at_exit_one() -> anyhow::Result<()> {
+async fn test_worker_clean_end_after_a_rejection_is_not_relayed_at_exit_one() -> anyhow::Result<()>
+{
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![exits(&[assistant_text("done"), rate_limit("rejected", 1.0), result()], 1)]);
+  let scripts =
+    Scripts::new(vec![exits(&[assistant_text("done"), rate_limit("rejected", 1.0), result()], 1)]);
   let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
@@ -693,7 +738,8 @@ async fn test_worker_exhaustion_names_the_option() -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_worker_stays_armed_without_a_below_line_account_and_completes() -> anyhow::Result<()> {
+async fn test_worker_stays_armed_without_a_below_line_account_and_completes() -> anyhow::Result<()>
+{
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
@@ -730,11 +776,13 @@ async fn test_worker_stays_armed_without_a_below_line_account_and_completes() ->
 /// reason. The run's end writes this message as its error text, so the run record says why the run ended.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_worker_login_failure_with_no_other_login_refuses_naming_the_account_and_reason() -> anyhow::Result<()> {
+async fn test_worker_login_failure_with_no_other_login_refuses_naming_the_account_and_reason()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![exits(&[lost_login("Failed to authenticate. Please run /login")], 1)]);
+  let scripts =
+    Scripts::new(vec![exits(&[lost_login("Failed to authenticate. Please run /login")], 1)]);
   let config = pooled_config(&root, &["main"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
@@ -773,7 +821,8 @@ fn record_failure(
 /// The instant `option` becomes selectable again from its logins' own rows, or `None` when a slot is selectable now.
 fn pool_recovery(setup: &Setup, option: &str) -> anyhow::Result<Option<OffsetDateTime>> {
   let pool = Arc::clone(&setup.tasks.pool);
-  let until = pool.selector(&setup.cfg).cooling_until(option, &SelectionContext::new(UtcDateTime::now()))?;
+  let until =
+    pool.selector(&setup.cfg).cooling_until(option, &SelectionContext::new(UtcDateTime::now()))?;
   Ok(until.map(|until| until.into_inner()))
 }
 
@@ -790,15 +839,33 @@ fn option_out_until(setup: &Setup, option: &str) -> anyhow::Result<Option<Offset
 }
 
 /// Holds `label` in the pool's ledger when `info` rejects it on `model`, as the run's relay watch holds a login.
-fn reject_login(setup: &Setup, label: &str, info: &Value, model: Option<&str>) -> anyhow::Result<()> {
+fn reject_login(
+  setup: &Setup,
+  label: &str,
+  info: &Value,
+  model: Option<&str>,
+) -> anyhow::Result<()> {
   let Some(rejection) = claude_accounts::rejection_of(info, model) else {
     return Ok(());
   };
   let pool = Arc::clone(&setup.tasks.pool);
   let member = pooled_member(label);
-  let option =
-    setup.cfg.backends.options.iter().find(|option| option.id == member).context("the login's member is configured")?;
-  claude_pool::record_rejection(&pool, &setup.cfg, option, label, &rejection, "rejected", UtcDateTime::now())
+  let option = setup
+    .cfg
+    .backends
+    .options
+    .iter()
+    .find(|option| option.id == member)
+    .context("the login's member is configured")?;
+  claude_pool::record_rejection(
+    &pool,
+    &setup.cfg,
+    option,
+    label,
+    &rejection,
+    "rejected",
+    UtcDateTime::now(),
+  )
 }
 
 /// Re-attaches a run to its live process, which wrote `events` to its raw log and exited, so the follow reads the log
@@ -822,18 +889,21 @@ fn reattach_run(
   spec.held_native_id = Some(CC_ID.to_string());
   spec.thread.started_at = Some(UtcDateTime::now());
   if keyed {
-    spec.session_meta.as_mut().context("a task run with a backend option has session metadata")?.task =
-      Some(TaskSpec {
-        goal: String::new(),
-        repo_path: None,
-        base_branch: None,
-        task_type: None,
-        keep_worktree: false,
-        cold_read: None,
-        approver: TaskApprover::User,
-        improve_host: Some("improve-host".to_string()),
-        force_push_branch: None,
-      });
+    spec
+      .session_meta
+      .as_mut()
+      .context("a task run with a backend option has session metadata")?
+      .task = Some(TaskSpec {
+      goal: String::new(),
+      repo_path: None,
+      base_branch: None,
+      task_type: None,
+      keep_worktree: false,
+      cold_read: None,
+      approver: TaskApprover::User,
+      improve_host: Some("improve-host".to_string()),
+      force_push_branch: None,
+    });
   }
   let spawns = Arc::new(AtomicUsize::new(0));
   let counter = Arc::clone(&spawns);
@@ -846,13 +916,18 @@ fn reattach_run(
 }
 
 /// Re-attaches a keyed run whose held process wrote an assistant text and a clean result.
-fn keyed_reattach(setup: &Setup, root: &Root, option_id: &str) -> anyhow::Result<(Worker, Arc<AtomicUsize>)> {
+fn keyed_reattach(
+  setup: &Setup,
+  root: &Root,
+  option_id: &str,
+) -> anyhow::Result<(Worker, Arc<AtomicUsize>)> {
   reattach_run(setup, root, option_id, &[assistant_text("working"), result()], true)
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_keyed_run_reattached_on_pooled_claude_follows_without_placement() -> anyhow::Result<()> {
+async fn test_a_keyed_run_reattached_on_pooled_claude_follows_without_placement()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
@@ -862,13 +937,18 @@ async fn test_a_keyed_run_reattached_on_pooled_claude_follows_without_placement(
 
   assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
-  assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
+  assert_eq!(
+    task_worker.account_relays(),
+    0,
+    "a keyed run cannot relay, so the follow moves no login"
+  );
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placement() -> anyhow::Result<()> {
+async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placement()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
@@ -879,7 +959,11 @@ async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placem
 
   assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
-  assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
+  assert_eq!(
+    task_worker.account_relays(),
+    0,
+    "a keyed run cannot relay, so the follow moves no login"
+  );
   Ok(())
 }
 
@@ -895,7 +979,11 @@ async fn test_a_keyed_run_reattached_on_codex_follows_without_placement() -> any
 
   assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
-  assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
+  assert_eq!(
+    task_worker.account_relays(),
+    0,
+    "a keyed run cannot relay, so the follow moves no login"
+  );
   Ok(())
 }
 
@@ -903,7 +991,8 @@ async fn test_a_keyed_run_reattached_on_codex_follows_without_placement() -> any
 /// decides the end. That end is a token shortage: the round moves to the pool's next member and records no member out.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() -> anyhow::Result<()> {
+async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() -> anyhow::Result<()>
+{
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
@@ -912,8 +1001,10 @@ async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() 
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, POOLED, &lost, true)?;
 
-  let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the lost token ends the run");
-  let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
+  let error =
+    task_worker.resume(Arc::new(|| false)).await.expect_err("the lost token ends the run");
+  let quota =
+    error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::TokenShort);
   assert_eq!(quota.resets_at, None);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
@@ -924,7 +1015,8 @@ async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() 
 /// shared row.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refused() -> anyhow::Result<()> {
+async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refused()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
@@ -934,8 +1026,10 @@ async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refuse
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, "claude-plain", &lost, false)?;
 
-  let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the refused token ends the run");
-  let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
+  let error =
+    task_worker.resume(Arc::new(|| false)).await.expect_err("the refused token ends the run");
+  let quota =
+    error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::AccessRefused);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   Ok(())
@@ -987,7 +1081,9 @@ async fn reattach_live_pool_run(
     .process_group(0)
     .spawn()?;
   setup.guard.track(live.id());
-  let pid_start = identity::pin_process_identity(live.id()).pid_start.context("the live process has a stat line")?;
+  let pid_start = identity::pin_process_identity(live.id())
+    .pid_start
+    .context("the live process has a stat line")?;
   store.record_launch(&session_id, "t1", live.id(), &pid_start).await?;
   make_transcript(&root.claude(process_login), CC_ID)?;
   let run_dir = store.run_dir(&session_id, "t1");
@@ -999,15 +1095,23 @@ async fn reattach_live_pool_run(
   fs::write(run_dir.join(RAW_LOG_NAME), raw)?;
 
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None).await?;
+  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None)
+    .await?;
   // The follow holds the run while its process lives, so the process ends only after the follow is registered.
   let key = (session_id.clone(), "t1".to_string());
   settle_until(|| Ok(setup.tasks.adapter.resume_follows().contains(&key))).await?;
   // The resume checks liveness before placement records the account. The process ends only after that record, so the
   // check sees the process alive and the run takes the live path.
   let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-  while claude_metadata::account_of(&store.load_meta(&session_id).await?.context("the session is stored")?).is_none() {
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the resumed run never recorded its account");
+  while claude_metadata::account_of(
+    &store.load_meta(&session_id).await?.context("the session is stored")?,
+  )
+  .is_none()
+  {
+    anyhow::ensure!(
+      std::time::Instant::now() < deadline,
+      "the resumed run never recorded its account"
+    );
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
   }
   live.kill()?;
@@ -1027,8 +1131,15 @@ async fn test_a_restart_reattaches_a_live_pool_run_to_its_recorded_member() -> a
   let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   // A peek reads the pool's present pick without moving its rotation, which the re-attach below then reads.
-  let present = setup.tasks.pool.selector(&setup.cfg).peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
-  assert_eq!(present.choice.map(|choice| choice.option.id).as_deref(), Some(pooled_member("main").as_str()));
+  let present = setup
+    .tasks
+    .pool
+    .selector(&setup.cfg)
+    .peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
+  assert_eq!(
+    present.choice.map(|choice| choice.option.id).as_deref(),
+    Some(pooled_member("main").as_str())
+  );
 
   let meta = reattach_live_pool_run(&setup, &root, "ext-1", Some(&pooled_member("ext-1"))).await?;
 
@@ -1041,7 +1152,8 @@ async fn test_a_restart_reattaches_a_live_pool_run_to_its_recorded_member() -> a
 /// A session with no recorded member keeps the pool's present pick, and the log names the run.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_restart_reattaches_a_live_pool_run_with_no_recorded_member_on_the_present_pick() -> anyhow::Result<()> {
+async fn test_a_restart_reattaches_a_live_pool_run_with_no_recorded_member_on_the_present_pick()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
@@ -1063,7 +1175,8 @@ async fn test_a_restart_reattaches_a_live_pool_run_with_no_recorded_member_on_th
 /// A session whose recorded member the pool no longer lists keeps the pool's present pick, and the log names the run.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_restart_reattaches_a_live_pool_run_with_an_unlisted_member_on_the_present_pick() -> anyhow::Result<()> {
+async fn test_a_restart_reattaches_a_live_pool_run_with_an_unlisted_member_on_the_present_pick()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
@@ -1138,7 +1251,9 @@ async fn drain_pool_run(
     .process_group(0)
     .spawn()?;
   setup.guard.track(process.id());
-  let pid_start = identity::pin_process_identity(process.id()).pid_start.context("the process has a stat line")?;
+  let pid_start = identity::pin_process_identity(process.id())
+    .pid_start
+    .context("the process has a stat line")?;
   store.record_launch(&session_id, "t1", process.id(), &pid_start).await?;
   process.kill()?;
   process.wait()?;
@@ -1152,13 +1267,17 @@ async fn drain_pool_run(
   fs::write(run_dir.join(RAW_LOG_NAME), raw)?;
 
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None).await?;
+  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None)
+    .await?;
   // The drain returns once the run's follow has started, so the drained run's end runs after this call. The end books
   // the refusal, then fails the session over: the retry is registered and launched on the next login, and that launch
   // sets the session's account. The session stays driven until the follow and the retry's launch have both finished,
   // so the settle ends there, and the assertions read the account after the failover.
   settle_until(|| Ok(!setup.tasks.adapter.drives_a_run_of_for_test(&session_id))).await?;
-  anyhow::ensure!(store.run_has_terminal_outcome(&session_id, "t1")?, "the drained run has no terminal outcome");
+  anyhow::ensure!(
+    store.run_has_terminal_outcome(&session_id, "t1")?,
+    "the drained run has no terminal outcome"
+  );
   store.load_meta(&session_id).await?.context("the session is still stored")
 }
 
@@ -1173,14 +1292,22 @@ fn login_marks(setup: &Setup, label: &str) -> anyhow::Result<usize> {
 /// to `main`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorded_member() -> anyhow::Result<()> {
+async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorded_member()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
   let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let present = setup.tasks.pool.selector(&setup.cfg).peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
-  assert_eq!(present.choice.map(|choice| choice.option.id).as_deref(), Some(pooled_member("main").as_str()));
+  let present = setup
+    .tasks
+    .pool
+    .selector(&setup.cfg)
+    .peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
+  assert_eq!(
+    present.choice.map(|choice| choice.option.id).as_deref(),
+    Some(pooled_member("main").as_str())
+  );
 
   let meta = drain_pool_run(
     &setup,
@@ -1197,7 +1324,11 @@ async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorde
     Some("main"),
     "the failover's retry runs on the next login"
   );
-  assert_eq!(login_marks(&setup, "ext-1")?, 1, "the quota refusal marks the login its process used");
+  assert_eq!(
+    login_marks(&setup, "ext-1")?,
+    1,
+    "the quota refusal marks the login its process used"
+  );
   assert_eq!(login_marks(&setup, "main")?, 0, "the pool's present pick takes no mark");
   Ok(())
 }
@@ -1207,14 +1338,22 @@ async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorde
 /// over to `main`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_drained_pool_run_with_a_quota_refusal_is_booked_to_its_recorded_member() -> anyhow::Result<()> {
+async fn test_a_drained_pool_run_with_a_quota_refusal_is_booked_to_its_recorded_member()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
   let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let present = setup.tasks.pool.selector(&setup.cfg).peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
-  assert_eq!(present.choice.map(|choice| choice.option.id).as_deref(), Some(pooled_member("main").as_str()));
+  let present = setup
+    .tasks
+    .pool
+    .selector(&setup.cfg)
+    .peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
+  assert_eq!(
+    present.choice.map(|choice| choice.option.id).as_deref(),
+    Some(pooled_member("main").as_str())
+  );
 
   let meta = drain_pool_run(
     &setup,
@@ -1231,14 +1370,19 @@ async fn test_a_drained_pool_run_with_a_quota_refusal_is_booked_to_its_recorded_
     Some("main"),
     "the failover's retry runs on the next login"
   );
-  assert_eq!(login_marks(&setup, "ext-1")?, 1, "the quota refusal marks the login its process used");
+  assert_eq!(
+    login_marks(&setup, "ext-1")?,
+    1,
+    "the quota refusal marks the login its process used"
+  );
   assert_eq!(login_marks(&setup, "main")?, 0, "the pool's present pick takes no mark");
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_all_logins_rejected_writes_no_option_row_and_the_logins_hold_the_model() -> anyhow::Result<()> {
+async fn test_all_logins_rejected_writes_no_option_row_and_the_logins_hold_the_model()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
@@ -1273,14 +1417,19 @@ async fn test_a_temporary_529_result_writes_no_option_row() -> anyhow::Result<()
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
   let error = task_worker.run().await.expect_err("an overloaded login fails the run");
-  let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a quota failure")?;
+  let quota =
+    error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a quota failure")?;
   assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::Quota);
   assert_eq!(scripts.builds().len(), 1, "a temporary failure is not relayed to another login");
   assert_eq!(quota.account_label(), None, "the overload names no login");
   let until = record_failure(&setup, None, &quota.to_string())?;
   assert_eq!(until, None, "a pooled option's failure without a login writes no option row");
   assert_eq!(option_out_until(&setup, &pooled_member("main"))?, None);
-  assert_eq!(pool_recovery(&setup, POOLED)?, None, "no login is held out by an overload that names none");
+  assert_eq!(
+    pool_recovery(&setup, POOLED)?,
+    None,
+    "no login is held out by an overload that names none"
+  );
   Ok(())
 }
 
@@ -1312,10 +1461,17 @@ fn hidden_codex() -> CodexHost {
 
 /// The CLI types that resolve a binary when they are built, with every binary hidden.
 fn register_hidden_binary_types(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.install_package("test.charlie_code", |registry| charlie_code::register_with_host(registry, hidden_cli()))?;
-  registry.install_package("test.antigravity", |registry| antigravity::register_with_host(registry, hidden_cli()))?;
-  registry.install_package("test.gemini", |registry| gemini::register_with_host(registry, hidden_cli()))?;
-  registry.install_package("test.codex", |registry| codex::register_with_host(registry, &hidden_codex()))
+  registry.install_package("test.charlie_code", |registry| {
+    charlie_code::register_with_host(registry, hidden_cli())
+  })?;
+  registry.install_package("test.antigravity", |registry| {
+    antigravity::register_with_host(registry, hidden_cli())
+  })?;
+  registry.install_package("test.gemini", |registry| {
+    gemini::register_with_host(registry, hidden_cli())
+  })?;
+  registry
+    .install_package("test.codex", |registry| codex::register_with_host(registry, &hidden_codex()))
 }
 
 #[tokio::test]
@@ -1323,7 +1479,8 @@ fn register_hidden_binary_types(registry: &mut RuntimeHooks) -> Result<(), HookE
 async fn test_launcher_build_still_fails_without_binaries() -> anyhow::Result<()> {
   let root = Root::new()?;
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   register_hidden_binary_types(&mut registry)?;
   let types = ["antigravity", "codex", "gemini", "charlie-code"];
   let options: Vec<String> = types
@@ -1357,7 +1514,8 @@ async fn test_launcher_build_still_fails_without_binaries() -> anyhow::Result<()
 async fn test_claude_resume_launch_still_passes_the_run_instructions_file() -> anyhow::Result<()> {
   let root = Root::new()?;
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   registry.install_package("test.claude_code", |hooks| claude_code::register(hooks).map(|_| ()))?;
   let config = config_text(&root, &[], &[option_yaml("fable", "cc-claude", None)])?;
   let setup = Setup::new(&root, registry, &config)?;
@@ -1379,9 +1537,14 @@ async fn test_claude_resume_launch_still_passes_the_run_instructions_file() -> a
 
   let resume = cmd.iter().position(|arg| arg == "--resume").context("the launch resumes")?;
   assert_eq!(cmd[resume + 1], "held-conversation");
-  let instructions =
-    cmd.iter().position(|arg| arg == "--append-system-prompt-file").context("instructions are passed")?;
-  assert_eq!(cmd[instructions + 1], root.data_dir().join(worker::HARNESS_INSTRUCTIONS_NAME).display().to_string());
+  let instructions = cmd
+    .iter()
+    .position(|arg| arg == "--append-system-prompt-file")
+    .context("instructions are passed")?;
+  assert_eq!(
+    cmd[instructions + 1],
+    root.data_dir().join(worker::HARNESS_INSTRUCTIONS_NAME).display().to_string()
+  );
   assert!(!cmd.iter().any(|arg| arg == "--input-format"));
   assert!(!cmd.iter().any(|arg| arg == "--replay-user-messages"));
   Ok(())
@@ -1396,7 +1559,8 @@ async fn test_claude_resume_launch_still_passes_the_run_instructions_file() -> a
 async fn test_worker_writes_hang_diagnostics_and_emits_event() -> anyhow::Result<()> {
   let root = Root::new()?;
   let scripts = Scripts::new(vec![holds(&[result()])]);
-  let config = config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
+  let config =
+    config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let mut frames = setup.features.store.subscribe("t1");
   let task_worker = setup
@@ -1411,19 +1575,24 @@ async fn test_worker_writes_hang_diagnostics_and_emits_event() -> anyhow::Result
   let written: Value = serde_json::from_str(&fs::read_to_string(&diag_path)?)?;
   assert!(written.is_object(), "the diagnostics the runner captured are written as an object");
   let logged = read_events(&root.events_log())?;
-  let diag_events: Vec<_> =
-    logged.iter().filter(|event| event["type"] == ET::SYSTEM && event["subtype"] == "hang_diagnostics").collect();
+  let diag_events: Vec<_> = logged
+    .iter()
+    .filter(|event| event["type"] == ET::SYSTEM && event["subtype"] == "hang_diagnostics")
+    .collect();
   assert_eq!(diag_events.len(), 1);
   assert_eq!(diag_events[0]["diagnostics_path"], diag_path.display().to_string());
   assert_eq!(diag_events[0]["exit_code"], exit_code);
   assert!(diag_events[0].get("timestamp").is_some());
   // The run's frames are queued on the thread channel; a quiet channel ends the read.
   let mut broadcast = Vec::new();
-  while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(200), frames.recv()).await {
+  while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(200), frames.recv()).await
+  {
     broadcast.push(serde_json::from_str::<Value>(&frame)?);
   }
   assert!(
-    broadcast.iter().any(|frame| frame["type"] == ET::SYSTEM && frame["subtype"] == "hang_diagnostics"),
+    broadcast
+      .iter()
+      .any(|frame| frame["type"] == ET::SYSTEM && frame["subtype"] == "hang_diagnostics"),
     "the hang diagnostics event is broadcast"
   );
   Ok(())
@@ -1434,7 +1603,8 @@ async fn test_worker_writes_hang_diagnostics_and_emits_event() -> anyhow::Result
 async fn test_worker_no_hang_diagnostics_does_not_write_file() -> anyhow::Result<()> {
   let root = Root::new()?;
   let scripts = Scripts::new(vec![exits(&[], 0)]);
-  let config = config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
+  let config =
+    config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some("worker"), None)?)?;
 
@@ -1451,7 +1621,8 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   // Resume builds its backend twice, for the stream translator and for the exit scan, and each build takes one script.
   // Resume runs neither script.
   let scripts = Scripts::new(Vec::new());
-  let config = config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
+  let config =
+    config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let mut frames = setup.features.store.subscribe("t1");
   let data = root.data_dir();
@@ -1461,7 +1632,8 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   let raw_log = data.join(RAW_LOG_NAME);
   // The launch creates the raw log before its process runs, so the silence rule reads it from the start.
   fs::write(&raw_log, "")?;
-  let agent_script = format!("printf '%s\\n' '{result_line}' >> '{}'; exec sleep {HOLD_SECONDS}", raw_log.display());
+  let agent_script =
+    format!("printf '%s\\n' '{result_line}' >> '{}'; exec sleep {HOLD_SECONDS}", raw_log.display());
   let agent = Command::new("/bin/sh")
     .args(["-c", &agent_script])
     .env(CHARLIEBOT_HOME_ENV, root.home())
@@ -1475,9 +1647,11 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   let agent = Arc::new(Mutex::new(agent));
   let mut spec = setup.spec(&root, Some("worker"), None)?;
   spec.thread.pid = Some(pid);
-  spec.thread.pid_start = charliebot_agents::transport::identity::pin_process_identity(pid).pid_start;
+  spec.thread.pid_start =
+    charliebot_agents::transport::identity::pin_process_identity(pid).pid_start;
   spec.thread.started_at = Some(UtcDateTime::now());
-  let task_worker = setup.worker(spec)?.with_hang_timeouts(Duration::from_millis(300), Duration::from_secs(2));
+  let task_worker =
+    setup.worker(spec)?.with_hang_timeouts(Duration::from_millis(300), Duration::from_secs(2));
   // The agent is this test's child. The probe reaps it once it exits, so its group id then resolves to no process.
   let probe = Arc::clone(&agent);
   let is_alive = Arc::new(move || {
@@ -1488,9 +1662,16 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   let exit_code = task_worker.resume(is_alive).await?;
 
   assert_eq!(exit_code, 0, "the raw log's result is a success");
-  assert!(data.join(worker::HANG_DIAGNOSTICS_NAME).is_file(), "the diagnostics are written beside the events log");
+  assert!(
+    data.join(worker::HANG_DIAGNOSTICS_NAME).is_file(),
+    "the diagnostics are written beside the events log"
+  );
   // SAFETY: `kill` with signal 0 sends nothing and takes no pointer, so the call only probes the group.
-  assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, -1, "the agent's process group is gone");
+  assert_eq!(
+    unsafe { libc::kill(-(pid as libc::pid_t), 0) },
+    -1,
+    "the agent's process group is gone"
+  );
   assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
   // The events log ends with its last persisted terminal event, which carries the scanned exit code. The completion
   // is only broadcast, so the thread channel carries it.
@@ -1500,7 +1681,8 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   assert_eq!(persisted_terminal["subtype"], "hang_diagnostics");
   assert_eq!(persisted_terminal["exit_code"], exit_code);
   let mut broadcast = Vec::new();
-  while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(200), frames.recv()).await {
+  while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(200), frames.recv()).await
+  {
     broadcast.push(serde_json::from_str::<Value>(&frame)?);
   }
   let completion = broadcast.last().context("the thread channel carries the completion")?;
@@ -1514,13 +1696,17 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
 async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyhow::Result<()> {
   let root = Root::new()?;
   let scripts = Scripts::new(Vec::new());
-  let config = config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
+  let config =
+    config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let data = root.data_dir();
   fs::create_dir_all(&data)?;
   let raw_path = data.join(RAW_LOG_NAME);
   fs::write(&raw_path, [])?;
-  let _limit = charliebot_agents::transport::silence::test_silence_limit(&raw_path, Duration::from_millis(150))?;
+  let _limit = charliebot_agents::transport::silence::test_silence_limit(
+    &raw_path,
+    Duration::from_millis(150),
+  )?;
   let child = Command::new("/bin/sleep")
     .arg(HOLD_SECONDS.to_string())
     .env(CHARLIEBOT_HOME_ENV, root.home())
@@ -1569,12 +1755,19 @@ async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyho
 #[ignore = "integration"]
 async fn test_error_event_with_quota_pattern_raises_and_persists() -> anyhow::Result<()> {
   let root = Root::new()?;
-  let setup =
-    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[])?)?;
+  let setup = Setup::new(
+    &root,
+    scripted_registry(&Arc::new(ClaudeAccountState::new()))?,
+    &config_text(&root, &[], &[])?,
+  )?;
   let task_worker = setup.worker(setup.spec(&root, None, None)?)?;
-  let event = json!({"type": ET::ERROR, "message": "API Error: quota exceeded for project", "content": ""});
+  let event =
+    json!({"type": ET::ERROR, "message": "API Error: quota exceeded for project", "content": ""});
 
-  let error = task_worker.process_event_for_test(event.clone(), None).await.expect_err("the quota error ends the run");
+  let error = task_worker
+    .process_event_for_test(event.clone(), None)
+    .await
+    .expect_err("the quota error ends the run");
 
   assert!(error.downcast_ref::<QuotaExhaustedError>().is_some());
   let logged = read_events(&root.events_log())?;
@@ -1585,10 +1778,14 @@ async fn test_error_event_with_quota_pattern_raises_and_persists() -> anyhow::Re
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_rejected_rate_limit_event_without_a_relay_watch_raises_with_its_reset() -> anyhow::Result<()> {
+async fn test_a_rejected_rate_limit_event_without_a_relay_watch_raises_with_its_reset()
+-> anyhow::Result<()> {
   let root = Root::new()?;
-  let setup =
-    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[])?)?;
+  let setup = Setup::new(
+    &root,
+    scripted_registry(&Arc::new(ClaudeAccountState::new()))?,
+    &config_text(&root, &[], &[])?,
+  )?;
   let task_worker = setup.worker(setup.spec(&root, None, None)?)?;
   // 2030-01-01T05:00:00Z.
   let resets_at = 1_893_512_400_i64;
@@ -1597,9 +1794,11 @@ async fn test_a_rejected_rate_limit_event_without_a_relay_watch_raises_with_its_
     "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets_at},
   });
 
-  let error = task_worker.process_event_for_test(event, None).await.expect_err("the rejection ends the run");
+  let error =
+    task_worker.process_event_for_test(event, None).await.expect_err("the rejection ends the run");
 
-  let quota = error.downcast_ref::<QuotaExhaustedError>().context("the rejection is a quota error")?;
+  let quota =
+    error.downcast_ref::<QuotaExhaustedError>().context("the rejection is a quota error")?;
   assert_eq!(quota.resets_at, Some(OffsetDateTime::from_unix_timestamp(resets_at)?));
   Ok(())
 }
@@ -1608,8 +1807,11 @@ async fn test_a_rejected_rate_limit_event_without_a_relay_watch_raises_with_its_
 #[ignore = "integration"]
 async fn test_a_rejected_rate_limit_event_under_a_relay_watch_never_raises() -> anyhow::Result<()> {
   let root = Root::new()?;
-  let setup =
-    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[])?)?;
+  let setup = Setup::new(
+    &root,
+    scripted_registry(&Arc::new(ClaudeAccountState::new()))?,
+    &config_text(&root, &[], &[])?,
+  )?;
   let task_worker = setup.worker(setup.spec(&root, None, None)?)?;
   let event = json!({
     "type": ET::RATE_LIMIT_EVENT,
@@ -1634,20 +1836,27 @@ async fn test_a_rejected_rate_limit_event_under_a_relay_watch_never_raises() -> 
 
 #[test]
 #[ignore = "integration"]
-fn anthropic_compatible_option_requires_a_resolved_model_and_keeps_its_endpoint() -> anyhow::Result<()> {
+fn anthropic_compatible_option_requires_a_resolved_model_and_keeps_its_endpoint()
+-> anyhow::Result<()> {
   let root = Root::new()?;
   fs::create_dir_all(root.home())?;
   let option = option_yaml("anthro", "cc-anthropic-compatible", None);
   fs::write(root.home().join("config.yaml"), config_text(&root, &[], &[option])?)?;
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   registry.install_package("backends.anthropic_compatible", anthropic_compatible::register)?;
   let config = registry.load_config(&root.home())?;
 
-  let refused = charliebot_tasks::spawner_backends::resolve_backend_option(&config, "anthro", Some(""));
+  let refused =
+    charliebot_tasks::spawner_backends::resolve_backend_option(&config, "anthro", Some(""));
   assert_eq!(refused.unwrap_err().to_string(), "resolved model is required");
 
-  let option = charliebot_tasks::spawner_backends::resolve_backend_option(&config, "anthro", Some("resolved-model"))?;
+  let option = charliebot_tasks::spawner_backends::resolve_backend_option(
+    &config,
+    "anthro",
+    Some("resolved-model"),
+  )?;
 
   assert_eq!(option.model, "resolved-model");
   assert_eq!(option.type_fields["api_base"].as_str(), Some("https://api.synthetic.example"));
@@ -1661,8 +1870,10 @@ async fn test_non_claude_task_build_receives_no_claude_account() -> anyhow::Resu
   for backend_type in ["codex", "cc-anthropic-compatible"] {
     let root = Root::new()?;
     let scripts = Scripts::new(vec![exits(&[assistant_text("done")], 0)]);
-    let config = config_text(&root, &[], &[option_yaml("variant", backend_type, Some(&scripts.token))])?;
-    let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
+    let config =
+      config_text(&root, &[], &[option_yaml("variant", backend_type, Some(&scripts.token))])?;
+    let setup =
+      Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
     let task_worker = setup.worker(setup.spec(&root, Some("variant"), None)?)?;
 
     assert_eq!(task_worker.run().await?, 0, "{backend_type}");
@@ -1690,8 +1901,9 @@ thread_local! {
 }
 
 fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  let host =
-    DEVIN_HOST.with(|cell| cell.borrow_mut().take()).expect("the test sets the fake Devin host before registering");
+  let host = DEVIN_HOST
+    .with(|cell| cell.borrow_mut().take())
+    .expect("the test sets the fake Devin host before registering");
   charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
@@ -1707,7 +1919,13 @@ fn stage_fake_devin(dir: &Path) -> anyhow::Result<()> {
 
 /// Stages `responses/<call>/` of the fake devin: its ACP error object (`error.json`, when `error` is not empty), its exit
 /// code and, on `succeeded`, its answer.
-fn stage_devin_response(dir: &Path, call: usize, error: &str, exit_code: i32, succeeded: bool) -> anyhow::Result<()> {
+fn stage_devin_response(
+  dir: &Path,
+  call: usize,
+  error: &str,
+  exit_code: i32,
+  succeeded: bool,
+) -> anyhow::Result<()> {
   let response = dir.join("responses").join(call.to_string());
   fs::create_dir_all(&response)?;
   if !error.is_empty() {
@@ -1728,16 +1946,20 @@ fn fake_program_bin() -> PathBuf {
     .skip(1)
     .map(|dir| dir.join("fake_program"))
     .find(|candidate| candidate.is_file())
-    .expect("cargo builds the fake-program helper into the target directory that holds the test binary")
+    .expect(
+      "cargo builds the fake-program helper into the target directory that holds the test binary",
+    )
 }
 
 /// A Setup whose registry serves the fake devin in `fake_bin` as the `devin` type and its only option.
 fn devin_setup(root: &Root, fake_bin: &Path) -> anyhow::Result<Setup> {
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
-  DEVIN_HOST
-    .with(|cell| *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() }));
+  DEVIN_HOST.with(|cell| {
+    *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() })
+  });
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   registry.install_package("test.devin", register_test_devin)?;
   let config = config_text(root, &[], &[option_yaml("devin", "devin", None)])?;
   Setup::new(root, registry, &config)
@@ -1783,9 +2005,13 @@ async fn a_devin_worker_reports_the_rate_limit_after_three_retries() -> anyhow::
 
   let error = task_worker.run().await.expect_err("the run ends in the rate-limit failure");
 
-  let quota = error.downcast_ref::<QuotaExhaustedError>().expect("the run failure keeps its quota error");
+  let quota =
+    error.downcast_ref::<QuotaExhaustedError>().expect("the run failure keeps its quota error");
   let remaining = quota.resets_at.expect("the parsed reset reaches the cooldown") - started;
-  assert!(remaining > TimeDuration::seconds(10) && remaining < TimeDuration::minutes(5), "{remaining}");
+  assert!(
+    remaining > TimeDuration::seconds(10) && remaining < TimeDuration::minutes(5),
+    "{remaining}"
+  );
   let message = quota.to_string();
   assert!(message.contains("reset in 22 seconds"), "{message}");
   assert!(message.contains("automatic retries ran out after 3 attempts"), "{message}");
@@ -1864,16 +2090,26 @@ async fn a_devin_worker_keeps_a_reset_over_the_wait_limit_for_the_cooldown() -> 
   let root = Root::new()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
-  stage_devin_response(&fake_bin, 1, &DEVIN_INCIDENT.replace("22 seconds", "600 seconds"), 1, false)?;
+  stage_devin_response(
+    &fake_bin,
+    1,
+    &DEVIN_INCIDENT.replace("22 seconds", "600 seconds"),
+    1,
+    false,
+  )?;
   let setup = devin_setup(&root, &fake_bin)?;
   let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
   let started = OffsetDateTime::now_utc();
 
   let error = task_worker.run().await.expect_err("the run ends in the rate-limit failure");
 
-  let quota = error.downcast_ref::<QuotaExhaustedError>().expect("the run failure keeps its quota error");
+  let quota =
+    error.downcast_ref::<QuotaExhaustedError>().expect("the run failure keeps its quota error");
   let remaining = quota.resets_at.expect("the parsed reset reaches the cooldown") - started;
-  assert!(remaining > TimeDuration::minutes(9) && remaining < TimeDuration::minutes(11), "{remaining}");
+  assert!(
+    remaining > TimeDuration::minutes(9) && remaining < TimeDuration::minutes(11),
+    "{remaining}"
+  );
   assert!(!quota.to_string().contains("automatic retries ran out"), "{quota}");
   assert_eq!(devin_call_count(&fake_bin)?, "1");
   Ok(())

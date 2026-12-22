@@ -37,7 +37,10 @@ impl ProcessGroupGuard {
     // 36 is PR_SET_CHILD_SUBREAPER.
     // SAFETY: `prctl` with option 36 takes integer arguments only, so it reads no memory of this process.
     if unsafe { libc::prctl(36, 1, 0, 0, 0) } != 0 {
-      panic!("process-group guard could not become a child subreaper: {}", std::io::Error::last_os_error());
+      panic!(
+        "process-group guard could not become a child subreaper: {}",
+        std::io::Error::last_os_error()
+      );
     }
     ProcessGroupGuard { processes: Mutex::new(Vec::new()) }
   }
@@ -79,7 +82,8 @@ impl ProcessGroupGuard {
 
 impl Drop for ProcessGroupGuard {
   fn drop(&mut self) {
-    let processes = self.processes.lock().expect("process-group guard mutex is not poisoned").clone();
+    let processes =
+      self.processes.lock().expect("process-group guard mutex is not poisoned").clone();
     let mut groups = BTreeMap::<i32, Vec<TrackedProcess>>::new();
     for process in processes {
       if process_is_current(&process) {
@@ -102,7 +106,9 @@ impl Drop for ProcessGroupGuard {
         if result != 0 {
           let error = std::io::Error::last_os_error();
           if error.raw_os_error() != Some(libc::ESRCH) {
-            report_cleanup_error(format!("process-group guard could not kill process group {group}: {error}"));
+            report_cleanup_error(format!(
+              "process-group guard could not kill process group {group}: {error}"
+            ));
           }
         }
       }
@@ -145,7 +151,8 @@ fn process_is_gone_or_zombie(process: &TrackedProcess) -> bool {
 
 /// Return each member's identity while its process group is still pinned by a tracked process.
 fn processes_in_group(group: i32) -> Vec<TrackedProcess> {
-  let Ok(process_dirs) = proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT)) else {
+  let Ok(process_dirs) = proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT))
+  else {
     return Vec::new();
   };
   process_dirs
@@ -172,9 +179,14 @@ fn reap_adopted_zombies(groups: &BTreeMap<i32, Vec<TrackedProcess>>) {
     if stat.pid_start != process.pid_start || stat.state != "Z" {
       continue;
     }
-    let Ok(status) = charliebot_core::proc_identity::read_status_text(process.pid) else { continue };
-    let ppid: i32 =
-      status.lines().find(|line| line.starts_with("PPid:")).and_then(|line| line[5..].trim().parse().ok()).unwrap_or(0);
+    let Ok(status) = charliebot_core::proc_identity::read_status_text(process.pid) else {
+      continue;
+    };
+    let ppid: i32 = status
+      .lines()
+      .find(|line| line.starts_with("PPid:"))
+      .and_then(|line| line[5..].trim().parse().ok())
+      .unwrap_or(0);
     if ppid == self_pid {
       let mut wait_status = 0;
       // SAFETY: `waitpid` writes its status into the live local `wait_status` and, with WNOHANG, never blocks.

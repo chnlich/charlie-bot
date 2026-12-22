@@ -28,13 +28,21 @@ pub struct TaskRuntime {
 
 impl TaskRuntime {
   /// Build the task objects over the feature context, the process-wide backend pool and the session usage owner.
-  pub fn build(features: Arc<FeatureContext>, pool: Arc<BackendPool>, usage: Arc<SessionUsage>) -> Self {
+  pub fn build(
+    features: Arc<FeatureContext>,
+    pool: Arc<BackendPool>,
+    usage: Arc<SessionUsage>,
+  ) -> Self {
     let queue = Arc::new(MasterQueue::new(Arc::clone(&pool), usage));
     Self::over_queue(features, pool, queue)
   }
 
   /// The task objects over `queue`, which the caller built over `pool`.
-  pub(crate) fn over_queue(features: Arc<FeatureContext>, pool: Arc<BackendPool>, queue: Arc<MasterQueue>) -> Self {
+  pub(crate) fn over_queue(
+    features: Arc<FeatureContext>,
+    pool: Arc<BackendPool>,
+    queue: Arc<MasterQueue>,
+  ) -> Self {
     let (completion, dispatch) = TaskCompletion::with_dispatcher(Arc::clone(&features));
     let adapter = Arc::new(TaskExecutionAdapter::new(
       Arc::clone(&features),

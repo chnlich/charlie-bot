@@ -27,7 +27,8 @@ pub(crate) fn refuse_worktree_path(entry: &str, worktree_dir: &Path) -> anyhow::
 /// next component is handled, so `..` after a symlink uses the symlink target's parent. Missing suffixes are folded
 /// lexically and appended, so a file that a run has not written yet resolves through the directory that holds it.
 fn resolve(path: &Path) -> anyhow::Result<PathBuf> {
-  let path = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
+  let path =
+    if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
   let mut resolved = PathBuf::new();
   let mut missing = Vec::new();
   for component in path.components() {
@@ -45,7 +46,8 @@ fn resolve(path: &Path) -> anyhow::Result<PathBuf> {
           Ok(canonical) => resolved = canonical,
           Err(error) if error.kind() == ErrorKind::NotFound => missing.push(name.to_os_string()),
           Err(error) => {
-            return Err(error).with_context(|| format!("resolve expected output path {}", candidate.display()));
+            return Err(error)
+              .with_context(|| format!("resolve expected output path {}", candidate.display()));
           }
         }
       }
@@ -83,8 +85,14 @@ mod tests {
     ] {
       let entry = inside.display().to_string();
       let error = refuse_worktree_path(&entry, &worktrees).unwrap_err().to_string();
-      assert!(error.contains(&format!("expected output '{entry}' is inside the task worktree directory")), "{error}");
-      assert!(error.contains("declare a path under the session directory or the run directory"), "{error}");
+      assert!(
+        error.contains(&format!("expected output '{entry}' is inside the task worktree directory")),
+        "{error}"
+      );
+      assert!(
+        error.contains("declare a path under the session directory or the run directory"),
+        "{error}"
+      );
     }
   }
 
@@ -98,7 +106,9 @@ mod tests {
     let run_dir = root.path().join("sessions/s1/data/runs/r1");
     fs::create_dir_all(&run_dir).unwrap();
 
-    for outside in [run_dir.join("report.md"), sibling.join("report.md"), root.path().join("missing/x.md")] {
+    for outside in
+      [run_dir.join("report.md"), sibling.join("report.md"), root.path().join("missing/x.md")]
+    {
       refuse_worktree_path(&outside.display().to_string(), &worktrees).unwrap();
     }
   }

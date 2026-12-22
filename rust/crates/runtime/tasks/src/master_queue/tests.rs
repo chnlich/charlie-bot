@@ -12,13 +12,17 @@ use charliebot_services::test_home::features_with_config;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::{RunKind, run_record_text};
-use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, SharedChatEvent, Store, TaskCaller, session_channel};
+use charliebot_store::{
+  CreateTask, SIDEBAR_CHANNEL, SharedChatEvent, Store, TaskCaller, session_channel,
+};
 use serde_json::{Map, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
-use crate::master_state::{MasterResumeRecord, MasterResumeRequest, TaskFinishCallback, TaskRunBinding};
+use crate::master_state::{
+  MasterResumeRecord, MasterResumeRequest, TaskFinishCallback, TaskRunBinding,
+};
 use crate::test_fixtures;
 
 mod turn_end_spy;
@@ -79,7 +83,11 @@ fn completion_of(features: &Arc<FeatureContext>) -> Arc<TaskCompletion> {
 
 /// The session usage owner over `features`, as the task objects build it.
 pub(crate) fn usage_of(features: &Arc<FeatureContext>) -> Arc<SessionUsage> {
-  Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.hooks)))
+  Arc::new(SessionUsage::new(
+    Arc::clone(&features.config),
+    Arc::clone(&features.store),
+    Arc::clone(&features.hooks),
+  ))
 }
 
 async fn append_events(store: &Store, session_id: &str, events: &[Value]) {
@@ -122,7 +130,8 @@ fn running_turn_snapshot_reads_the_shared_metadata_object() {
 async fn post_turn_persists_the_lifecycle_label_from_shared_metadata() {
   let lifecycle = Arc::new(ClaudeCodeLifecycle::new());
   let lifecycles: Vec<Arc<dyn BackendLifecycle>> = vec![lifecycle.clone()];
-  let session_meta = Arc::new(Mutex::new(SessionMetadata::new("running", "Running", TaskProfile::Manager)));
+  let session_meta =
+    Arc::new(Mutex::new(SessionMetadata::new("running", "Running", TaskProfile::Manager)));
   lifecycle.record_account_label(&mut session_meta.lock().unwrap(), Some("synthetic-a"));
   let persisted = Arc::new(Mutex::new(Vec::new()));
   let persist: PersistAccountLabelFn = {
@@ -137,7 +146,10 @@ async fn post_turn_persists_the_lifecycle_label_from_shared_metadata() {
   };
 
   let account_label =
-    persist_shared_account_label(&session_meta, &lifecycles, "running", Some(&persist)).await.unwrap().unwrap();
+    persist_shared_account_label(&session_meta, &lifecycles, "running", Some(&persist))
+      .await
+      .unwrap()
+      .unwrap();
 
   assert_eq!(account_label.label, "synthetic-a");
   assert_eq!(account_label.read_back, Some(Some("synthetic-a".to_string())));
@@ -149,8 +161,11 @@ async fn context_state_callback_uses_the_resolver_and_event_fold() {
   let home = tempfile::tempdir().unwrap();
   let features = context_features(home.path());
   let queue = Arc::new(MasterQueue::new(test_pool(), usage_of(&features)));
-  let callbacks =
-    queue.session_callbacks(Arc::clone(&features), completion_of(&features), Arc::new(|_| Ok((false, String::new()))));
+  let callbacks = queue.session_callbacks(
+    Arc::clone(&features),
+    completion_of(&features),
+    Arc::new(|_| Ok((false, String::new()))),
+  );
   let context_state = callbacks.context_state.as_ref().unwrap();
 
   append_events(
@@ -165,10 +180,12 @@ async fn context_state_callback_uses_the_resolver_and_event_fold() {
     ],
   )
   .await;
-  let (context_tokens, last_request_at) =
-    context_state("resolver-session".to_string(), manager_metadata("resolver-session", "synthetic-resolver"))
-      .await
-      .unwrap();
+  let (context_tokens, last_request_at) = context_state(
+    "resolver-session".to_string(),
+    manager_metadata("resolver-session", "synthetic-resolver"),
+  )
+  .await
+  .unwrap();
   assert_eq!(context_tokens, Some(321));
   assert_eq!(last_request_at.map(|value| value.to_str()), Some("2026-10-18T10:00:00Z".to_string()));
 
@@ -192,10 +209,12 @@ async fn context_state_callback_uses_the_resolver_and_event_fold() {
     ],
   )
   .await;
-  let (context_tokens, last_request_at) =
-    context_state("assistant-session".to_string(), manager_metadata("assistant-session", "unregistered-backend"))
-      .await
-      .unwrap();
+  let (context_tokens, last_request_at) = context_state(
+    "assistant-session".to_string(),
+    manager_metadata("assistant-session", "unregistered-backend"),
+  )
+  .await
+  .unwrap();
   assert_eq!(context_tokens, Some(150));
   assert_eq!(last_request_at.map(|value| value.to_str()), Some("2026-10-18T10:00:04Z".to_string()));
 
@@ -215,10 +234,12 @@ async fn context_state_callback_uses_the_resolver_and_event_fold() {
     ],
   )
   .await;
-  let (context_tokens, _) =
-    context_state("reading-session".to_string(), manager_metadata("reading-session", "unregistered-backend"))
-      .await
-      .unwrap();
+  let (context_tokens, _) = context_state(
+    "reading-session".to_string(),
+    manager_metadata("reading-session", "unregistered-backend"),
+  )
+  .await
+  .unwrap();
   assert_eq!(context_tokens, Some(118_234));
 
   append_events(
@@ -231,10 +252,12 @@ async fn context_state_callback_uses_the_resolver_and_event_fold() {
     ],
   )
   .await;
-  let (context_tokens, _) =
-    context_state("compact-session".to_string(), manager_metadata("compact-session", "unregistered-backend"))
-      .await
-      .unwrap();
+  let (context_tokens, _) = context_state(
+    "compact-session".to_string(),
+    manager_metadata("compact-session", "unregistered-backend"),
+  )
+  .await
+  .unwrap();
   assert_eq!(context_tokens, Some(120));
 
   append_events(
@@ -246,10 +269,12 @@ async fn context_state_callback_uses_the_resolver_and_event_fold() {
     ],
   )
   .await;
-  let (context_tokens, _) =
-    context_state("unknown-session".to_string(), manager_metadata("unknown-session", "unregistered-backend"))
-      .await
-      .unwrap();
+  let (context_tokens, _) = context_state(
+    "unknown-session".to_string(),
+    manager_metadata("unknown-session", "unregistered-backend"),
+  )
+  .await
+  .unwrap();
   assert_eq!(context_tokens, None);
 }
 
@@ -258,8 +283,11 @@ async fn queue_mark_unread_emits_one_sidebar_frame_for_a_flag_flip() {
   let home = tempfile::tempdir().unwrap();
   let features = context_features(home.path());
   let queue = Arc::new(MasterQueue::new(test_pool(), usage_of(&features)));
-  let callbacks =
-    queue.session_callbacks(Arc::clone(&features), completion_of(&features), Arc::new(|_| Ok((false, String::new()))));
+  let callbacks = queue.session_callbacks(
+    Arc::clone(&features),
+    completion_of(&features),
+    Arc::new(|_| Ok((false, String::new()))),
+  );
   let session_id = "queue-unread";
   features
     .store
@@ -326,15 +354,19 @@ async fn a_thinking_tokens_event_reaches_neither_the_session_log_nor_the_socket(
   let home = tempfile::tempdir().unwrap();
   let features = context_features(home.path());
   let queue = Arc::new(MasterQueue::new(test_pool(), usage_of(&features)));
-  let callbacks =
-    queue.session_callbacks(Arc::clone(&features), completion_of(&features), Arc::new(|_| Ok((false, String::new()))));
+  let callbacks = queue.session_callbacks(
+    Arc::clone(&features),
+    completion_of(&features),
+    Arc::new(|_| Ok((false, String::new()))),
+  );
   let session_id = "thinking-tokens";
   features.store.prime_aggregator(session_id).await.unwrap();
   let mut socket = features.store.subscribe(&session_channel(session_id));
 
   let user = json!({"type": "user", "content": "think about it"});
   let thinking = json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 50});
-  let assistant = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "reply"}]}});
+  let assistant =
+    json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "reply"}]}});
   for event in [user, thinking, assistant] {
     (callbacks.persist_and_broadcast)(session_id.to_string(), event).await.unwrap();
   }
@@ -367,7 +399,11 @@ fn refused_turn(
 ) -> MasterTurnRequest {
   let callbacks = SessionCallbacks {
     after_round: None,
-    ..queue.session_callbacks(Arc::clone(features), completion_of(features), Arc::new(|_| Ok((false, String::new()))))
+    ..queue.session_callbacks(
+      Arc::clone(features),
+      completion_of(features),
+      Arc::new(|_| Ok((false, String::new()))),
+    )
   };
   MasterTurnRequest {
     cfg: features.config.get().unwrap(),
@@ -382,9 +418,11 @@ fn refused_turn(
       transport_dir: PathBuf::from("synthetic-transport"),
       fresh_native_context: false,
     },
-    on_task_spawn: Arc::new(|_: u32, _: Option<String>| -> BoxFuture<'static, anyhow::Result<()>> {
-      Box::pin(async { Ok(()) })
-    }),
+    on_task_spawn: Arc::new(
+      |_: u32, _: Option<String>| -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+      },
+    ),
     on_task_finish,
     backend_option: None,
     extra_claude_flags: None,
@@ -469,8 +507,12 @@ async fn an_enqueue_racing_the_consumer_teardown_runs_once_and_marks_busy() {
     let session_id = format!("race-session-{delay}");
     let first_observed = Arc::new(Mutex::new(Vec::new()));
     let second_observed = Arc::new(Mutex::new(Vec::new()));
-    let first =
-      refused_turn(&queue, &features, &session_id, busy_at_finish(&features, &session_id, Arc::clone(&first_observed)));
+    let first = refused_turn(
+      &queue,
+      &features,
+      &session_id,
+      busy_at_finish(&features, &session_id, Arc::clone(&first_observed)),
+    );
     let second = refused_turn(
       &queue,
       &features,
@@ -555,9 +597,16 @@ where
 
 /// Arm the trigger path for a session's last round, as `arm_idle_after_round` does at the round's end. The session
 /// and the round both name `backend`.
-async fn arm_round(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, session_id: &str, backend: &str) {
+async fn arm_round(
+  queue: &Arc<MasterQueue>,
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  backend: &str,
+) {
   let persist: PersistAndBroadcastFn =
-    Arc::new(|_: String, _: Value| -> BoxFuture<'static, anyhow::Result<()>> { Box::pin(async { Ok(()) }) });
+    Arc::new(|_: String, _: Value| -> BoxFuture<'static, anyhow::Result<()>> {
+      Box::pin(async { Ok(()) })
+    });
   arm_idle_compaction(
     Arc::clone(features),
     Arc::downgrade(queue),
@@ -575,8 +624,14 @@ async fn arm_round(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, ses
 async fn a_worker_run_start_sends_the_running_frame_its_manager_turn_start_sends() {
   let home = tempfile::tempdir().unwrap();
   let features = context_features(home.path());
-  let parent =
-    test_fixtures::manager_session(&features, "running-frame-parent", "synthetic-resolver", None, "cc-frame").await;
+  let parent = test_fixtures::manager_session(
+    &features,
+    "running-frame-parent",
+    "synthetic-resolver",
+    None,
+    "cc-frame",
+  )
+  .await;
   let worker = test_fixtures::dispatched_worker_session(
     &features,
     &parent.id,
@@ -589,7 +644,12 @@ async fn a_worker_run_start_sends_the_running_frame_its_manager_turn_start_sends
   let guard = features.store.control_lock().await;
   features
     .store
-    .register_run_locked(&guard, &worker.id, test_fixtures::run_record(&worker.id, run_id, RunKind::Work), None)
+    .register_run_locked(
+      &guard,
+      &worker.id,
+      test_fixtures::run_record(&worker.id, run_id, RunKind::Work),
+      None,
+    )
     .await
     .unwrap();
   drop(guard);
@@ -610,7 +670,8 @@ async fn a_worker_run_start_sends_the_running_frame_its_manager_turn_start_sends
       break value;
     }
   };
-  let busy_since = features.store.busy_since(&worker.id).expect("the start opened the busy interval");
+  let busy_since =
+    features.store.busy_since(&worker.id).expect("the start opened the busy interval");
   assert_eq!(frame["has_running_tasks"], json!(true));
   assert_eq!(frame["thinking_since"], json!(busy_since.to_isoformat_text()));
 }
@@ -644,7 +705,8 @@ async fn a_turn_queued_before_the_trigger_registers_makes_it_skip() {
   let queued = test_fixtures::work_item(&queue, &features, meta.clone());
   queue.state.lock().unwrap().session_queues.entry(meta.id.clone()).or_default().push_back(queued);
 
-  let started = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, UtcDateTime::now()).unwrap();
+  let started =
+    claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, UtcDateTime::now()).unwrap();
 
   assert!(started.is_none());
   assert!(runs.lock().unwrap().is_empty());
@@ -706,7 +768,8 @@ async fn an_unpooled_session_uses_its_default_login_directory() {
   let default_dir = root.path().join("default-claude");
   test_fixtures::write_transcript(&default_dir, CC_SESSION_ID);
   let _login = ClaudeConfigDirGuard::set(&default_dir);
-  let features = test_fixtures::claude_features(&root.path().join("home"), &test_fixtures::claude_config(None));
+  let features =
+    test_fixtures::claude_features(&root.path().join("home"), &test_fixtures::claude_config(None));
   let meta = test_fixtures::manager_session(
     &features,
     "an_unpooled_session_uses_its_default_login_directory",
@@ -734,7 +797,10 @@ async fn an_unpooled_session_uses_its_default_login_directory() {
   let [run]: [RecordedRun; 1] = runs.lock().unwrap().clone().try_into().unwrap();
   assert_eq!(run.session_id, CC_SESSION_ID);
   assert_eq!(run.config_dir, default_dir);
-  assert_eq!(run.env.get(login_dirs::CLAUDE_CONFIG_DIR_ENV), Some(&default_dir.to_string_lossy().into_owned()));
+  assert_eq!(
+    run.env.get(login_dirs::CLAUDE_CONFIG_DIR_ENV),
+    Some(&default_dir.to_string_lossy().into_owned())
+  );
   assert_eq!(run.account_label, "default");
 }
 
@@ -763,7 +829,11 @@ async fn a_panicking_idle_run_leaves_no_running_entry_and_no_start_reservation()
   .await;
   let request = UtcDateTime::now().to_str();
   test_fixtures::append_reading_and_request(&features, &meta.id, 120_000, &request).await;
-  let queue = Arc::new(MasterQueue::with_compaction_runner(test_pool(), usage_of(&features), runner(panicking_run)));
+  let queue = Arc::new(MasterQueue::with_compaction_runner(
+    test_pool(),
+    usage_of(&features),
+    runner(panicking_run),
+  ));
   arm_round(&queue, &features, &meta.id, "fable").await;
 
   let started = claude_idle_compaction::IdleCompaction::shared()
@@ -803,20 +873,36 @@ pub(crate) fn pool_features(home: &Path, config_body: &str) -> Arc<FeatureContex
 
 /// A login-pool session on `claude-opus` that last ran on `POOL_MEMBER`, with a transcript and a last request. Returns
 /// the features, the session as it now stands on disk, and the request instant.
-async fn login_pool_session(root: &Path, request_id: &str) -> (Arc<FeatureContext>, SessionMetadata, UtcDateTime) {
+async fn login_pool_session(
+  root: &Path,
+  request_id: &str,
+) -> (Arc<FeatureContext>, SessionMetadata, UtcDateTime) {
   let account_dir = root.join("account-a");
   test_fixtures::write_transcript(&account_dir, CC_SESSION_ID);
-  let features = pool_features(&root.join("home"), &pool_config(&account_dir, &format!("[{POOL_MEMBER}]")));
-  let created = test_fixtures::manager_session(&features, request_id, OPUS_POOL, Some("acct-a"), CC_SESSION_ID).await;
-  charliebot_agents::model_pool::set_current_member(&features, &created.id, POOL_MEMBER).await.unwrap();
+  let features =
+    pool_features(&root.join("home"), &pool_config(&account_dir, &format!("[{POOL_MEMBER}]")));
+  let created =
+    test_fixtures::manager_session(&features, request_id, OPUS_POOL, Some("acct-a"), CC_SESSION_ID)
+      .await;
+  charliebot_agents::model_pool::set_current_member(&features, &created.id, POOL_MEMBER)
+    .await
+    .unwrap();
   let request = UtcDateTime::now();
-  test_fixtures::append_reading_and_request(&features, &created.id, 120_000, &request.to_str()).await;
+  test_fixtures::append_reading_and_request(&features, &created.id, 120_000, &request.to_str())
+    .await;
   let meta = features.store.get_session(&created.id).await.unwrap().unwrap();
   (features, meta, request)
 }
 
-fn pool_queue(features: &Arc<FeatureContext>, runs: Arc<Mutex<Vec<RecordedRun>>>) -> Arc<MasterQueue> {
-  Arc::new(MasterQueue::with_compaction_runner(test_pool(), usage_of(features), recording_runner(runs)))
+fn pool_queue(
+  features: &Arc<FeatureContext>,
+  runs: Arc<Mutex<Vec<RecordedRun>>>,
+) -> Arc<MasterQueue> {
+  Arc::new(MasterQueue::with_compaction_runner(
+    test_pool(),
+    usage_of(features),
+    recording_runner(runs),
+  ))
 }
 
 /// The instant the idle timer fires: 54 minutes after the request, the idle delay.
@@ -827,9 +913,11 @@ pub(crate) fn idle_fire_instant(request: UtcDateTime) -> UtcDateTime {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_login_pool_session_passes_the_backend_check_and_compacts_after_54_minutes() {
   let root = tempfile::tempdir().unwrap();
-  let (features, meta, request) =
-    login_pool_session(root.path(), "a_login_pool_session_passes_the_backend_check_and_compacts_after_54_minutes")
-      .await;
+  let (features, meta, request) = login_pool_session(
+    root.path(),
+    "a_login_pool_session_passes_the_backend_check_and_compacts_after_54_minutes",
+  )
+  .await;
   let runs = Arc::new(Mutex::new(Vec::new()));
   let queue = pool_queue(&features, Arc::clone(&runs));
   let item = test_fixtures::work_item(&queue, &features, meta.clone());
@@ -864,10 +952,15 @@ async fn a_backend_switch_that_lands_during_the_round_blocks_the_compaction_the_
   features.store.switch_backend(&meta.id, MIXED_POOL).await.unwrap().expect("the session exists");
   let on_disk = features.store.get_session(&meta.id).await.unwrap().unwrap();
   assert_eq!(on_disk.backend, MIXED_POOL);
-  assert_eq!(on_disk.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!(POOL_MEMBER)));
+  assert_eq!(
+    on_disk.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
+    Some(&json!(POOL_MEMBER))
+  );
   arm_idle_after_round(&queue, &turn_start, &meta.id, Some(POOL_MEMBER.to_string())).await;
 
-  let started = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap();
+  let started = claude_idle_compaction::IdleCompaction::shared()
+    .fire_at(&meta.id, idle_fire_instant(request))
+    .unwrap();
 
   assert!(started.is_none(), "a session that switched backend during the round is not compacted");
   assert!(runs.lock().unwrap().is_empty());
@@ -885,7 +978,9 @@ async fn a_switch_after_arming_is_intercepted(request_id: &str, target: &str) {
   arm_idle_after_round(&queue, &item, &meta.id, Some(POOL_MEMBER.to_string())).await;
   features.store.switch_backend(&meta.id, target).await.unwrap().expect("the session exists");
 
-  let started = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap();
+  let started = claude_idle_compaction::IdleCompaction::shared()
+    .fire_at(&meta.id, idle_fire_instant(request))
+    .unwrap();
 
   assert!(started.is_none(), "a session switched to {target} after arming is not compacted");
   assert!(runs.lock().unwrap().is_empty());
@@ -894,8 +989,11 @@ async fn a_switch_after_arming_is_intercepted(request_id: &str, target: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_after_arming_to_a_disjoint_pool_blocks_the_compaction() {
-  a_switch_after_arming_is_intercepted("a_switch_after_arming_to_a_disjoint_pool_blocks_the_compaction", FABLE_POOL)
-    .await;
+  a_switch_after_arming_is_intercepted(
+    "a_switch_after_arming_to_a_disjoint_pool_blocks_the_compaction",
+    FABLE_POOL,
+  )
+  .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -910,16 +1008,25 @@ async fn a_switch_after_arming_to_an_overlapping_pool_blocks_the_compaction() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_pool_member_at_fire_time_is_an_error_and_runs_nothing() {
   let root = tempfile::tempdir().unwrap();
-  let (features, meta, request) =
-    login_pool_session(root.path(), "a_missing_pool_member_at_fire_time_is_an_error_and_runs_nothing").await;
+  let (features, meta, request) = login_pool_session(
+    root.path(),
+    "a_missing_pool_member_at_fire_time_is_an_error_and_runs_nothing",
+  )
+  .await;
   let runs = Arc::new(Mutex::new(Vec::new()));
   let queue = pool_queue(&features, Arc::clone(&runs));
   let item = test_fixtures::work_item(&queue, &features, meta.clone());
   arm_idle_after_round(&queue, &item, &meta.id, Some(POOL_MEMBER.to_string())).await;
-  let cleared = Map::from_iter([(charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(), Value::Null)]);
-  features.store.update_slot_fields(&meta.id, charliebot_agents::model_pool::OWNER, cleared).await.unwrap();
+  let cleared =
+    Map::from_iter([(charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(), Value::Null)]);
+  features
+    .store
+    .update_slot_fields(&meta.id, charliebot_agents::model_pool::OWNER, cleared)
+    .await
+    .unwrap();
 
-  let fired = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
+  let fired =
+    claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
 
   assert!(fired.is_err(), "a pool session with no recorded member refuses the idle check");
   assert!(runs.lock().unwrap().is_empty());
@@ -929,9 +1036,11 @@ async fn a_missing_pool_member_at_fire_time_is_an_error_and_runs_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recorded_member_the_config_drops_at_fire_time_is_an_error_and_runs_nothing() {
   let root = tempfile::tempdir().unwrap();
-  let (features, meta, request) =
-    login_pool_session(root.path(), "a_recorded_member_the_config_drops_at_fire_time_is_an_error_and_runs_nothing")
-      .await;
+  let (features, meta, request) = login_pool_session(
+    root.path(),
+    "a_recorded_member_the_config_drops_at_fire_time_is_an_error_and_runs_nothing",
+  )
+  .await;
   let runs = Arc::new(Mutex::new(Vec::new()));
   let queue = pool_queue(&features, Arc::clone(&runs));
   let item = test_fixtures::work_item(&queue, &features, meta.clone());
@@ -942,9 +1051,13 @@ async fn a_recorded_member_the_config_drops_at_fire_time_is_an_error_and_runs_no
   std::fs::write(root.path().join("home/config.yaml"), edited).unwrap();
   let reloaded = features.config.get().unwrap();
   let opus = reloaded.backends.pool(OPUS_POOL).expect("the claude-opus pool is configured");
-  assert!(opus.members.iter().all(|member| member.backend != POOL_MEMBER), "the reload dropped the member");
+  assert!(
+    opus.members.iter().all(|member| member.backend != POOL_MEMBER),
+    "the reload dropped the member"
+  );
 
-  let fired = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
+  let fired =
+    claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
 
   assert!(fired.is_err(), "a recorded member the config no longer lists refuses the idle check");
   assert!(runs.lock().unwrap().is_empty());
@@ -986,13 +1099,19 @@ impl Drop for ClaudeConfigDirGuard {
 
 /// The finish callback of a resumed turn, which records the finish extras the turn ended with.
 fn finish_extras_recorder(extras: Arc<Mutex<Option<Map<String, Value>>>>) -> TaskFinishCallback {
-  Arc::new(move |_: Option<String>, _: i32, finish_extras: Map<String, Value>, _: Value, _: Option<String>| {
-    let extras = Arc::clone(&extras);
-    Box::pin(async move {
-      *extras.lock().unwrap() = Some(finish_extras);
-      Ok(false)
-    })
-  })
+  Arc::new(
+    move |_: Option<String>,
+          _: i32,
+          finish_extras: Map<String, Value>,
+          _: Value,
+          _: Option<String>| {
+      let extras = Arc::clone(&extras);
+      Box::pin(async move {
+        *extras.lock().unwrap() = Some(finish_extras);
+        Ok(false)
+      })
+    },
+  )
 }
 
 /// A reattached manager turn whose process survived the restart, wrote its whole stream and exited cleanly relays
@@ -1005,7 +1124,10 @@ async fn a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_c
   let home = root.path().join("home");
   // The turn's checkpoint reads the served repo's turn-end check list, which this home's checkout provides.
   test_fixtures::write_checkout(&home);
-  let features = test_fixtures::claude_features(&home, &test_fixtures::claude_config(Some(account_dir.as_path())));
+  let features = test_fixtures::claude_features(
+    &home,
+    &test_fixtures::claude_config(Some(account_dir.as_path())),
+  );
   let meta = test_fixtures::manager_session(
     &features,
     "a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_compaction",
@@ -1014,13 +1136,20 @@ async fn a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_c
     CC_SESSION_ID,
   )
   .await;
-  test_fixtures::append_reading_and_request(&features, &meta.id, 120_000, &UtcDateTime::now().to_str()).await;
+  test_fixtures::append_reading_and_request(
+    &features,
+    &meta.id,
+    120_000,
+    &UtcDateTime::now().to_str(),
+  )
+  .await;
   let run_id = "resume-run";
   let mut run = test_fixtures::run_record(&meta.id, run_id, RunKind::ManagerTurn);
   run.started_at = Some(UtcDateTime::now());
   let run_dir = features.store.run_dir(&meta.id, run_id);
   std::fs::create_dir_all(&run_dir).unwrap();
-  std::fs::write(features.store.run_metadata_path(&meta.id, run_id), run_record_text(&run)).unwrap();
+  std::fs::write(features.store.run_metadata_path(&meta.id, run_id), run_record_text(&run))
+    .unwrap();
   let raw_log = root.path().join("raw.ndjson");
   let stream = [
     json!({"type": "system", "subtype": "init", "session_id": CC_SESSION_ID}),
@@ -1033,8 +1162,11 @@ async fn a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_c
   let cfg = features.config.get().unwrap();
   let option = cfg.get_backend_option("fable").unwrap().clone();
   let extras = Arc::new(Mutex::new(None));
-  let callbacks =
-    queue.session_callbacks(Arc::clone(&features), completion_of(&features), Arc::new(|_| Ok((false, String::new()))));
+  let callbacks = queue.session_callbacks(
+    Arc::clone(&features),
+    completion_of(&features),
+    Arc::new(|_| Ok((false, String::new()))),
+  );
 
   let receiver = queue
     .enqueue_master_resume(MasterResumeRequest {
@@ -1056,9 +1188,11 @@ async fn a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_c
         transport_dir: run_dir,
         fresh_native_context: false,
       },
-      on_task_spawn: Arc::new(|_: u32, _: Option<String>| -> BoxFuture<'static, anyhow::Result<()>> {
-        Box::pin(async { Ok(()) })
-      }),
+      on_task_spawn: Arc::new(
+        |_: u32, _: Option<String>| -> BoxFuture<'static, anyhow::Result<()>> {
+          Box::pin(async { Ok(()) })
+        },
+      ),
       on_task_finish: finish_extras_recorder(Arc::clone(&extras)),
       extra_env: None,
       backend_option: option,

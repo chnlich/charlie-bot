@@ -29,9 +29,13 @@ mod tests {
 
   #[test]
   fn the_block_lists_each_items_text_and_context_without_its_other_fields() {
-    let block = render(&serde_json::json!([{"text": "Decide", "context": "The line waits.", "link": "x"}]));
+    let block =
+      render(&serde_json::json!([{"text": "Decide", "context": "The line waits.", "link": "x"}]));
     assert!(block.starts_with("Waiting on you: [\n  {"), "{block}");
-    assert!(block.contains("\"text\": \"Decide\"") && block.contains("\"context\": \"The line waits.\""), "{block}");
+    assert!(
+      block.contains("\"text\": \"Decide\"") && block.contains("\"context\": \"The line waits.\""),
+      "{block}"
+    );
     assert!(!block.contains("\"link\""), "{block}");
   }
 

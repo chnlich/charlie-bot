@@ -95,12 +95,16 @@ impl Venue {
   }
 
   fn origin_ref(&self, branch: &str) -> Option<String> {
-    let listed = git(&self.origin, &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{branch}")]);
+    let listed = git(
+      &self.origin,
+      &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{branch}")],
+    );
     (!listed.is_empty()).then_some(listed)
   }
 
   async fn refusal(&self) -> String {
-    let (approved, reason) = approved_branch(&self.work_run(), &self.session_dir).await.expect("the check runs");
+    let (approved, reason) =
+      approved_branch(&self.work_run(), &self.session_dir).await.expect("the check runs");
     assert_eq!(approved, None, "the delivery is refused");
     assert!(reason.starts_with("the task spec declares branch delivery, and "), "{reason}");
     reason
@@ -116,16 +120,30 @@ async fn publishing_pushes_the_task_branch_records_the_approval_and_leaves_the_b
   let record = publish(&venue.ctx(), &venue.home, None).await.expect("the branch is published");
 
   assert_eq!(record.state, land::STATE_APPROVED_NOT_LANDED);
-  assert_eq!((record.sha.as_str(), record.base.as_str(), record.pushed_at.as_deref()), (head.as_str(), "main", None));
+  assert_eq!(
+    (record.sha.as_str(), record.base.as_str(), record.pushed_at.as_deref()),
+    (head.as_str(), "main", None)
+  );
   assert_eq!(venue.origin_ref(BRANCH), Some(head.clone()), "origin holds the reviewed branch");
-  assert_eq!(venue.origin_ref("main"), Some(venue.main_tip.clone()), "the base branch does not move");
-  assert_eq!(land::read_landing_record(&venue.session_dir).expect("the record reads"), Some(record.clone()));
+  assert_eq!(
+    venue.origin_ref("main"),
+    Some(venue.main_tip.clone()),
+    "the base branch does not move"
+  );
+  assert_eq!(
+    land::read_landing_record(&venue.session_dir).expect("the record reads"),
+    Some(record.clone())
+  );
   assert!(!land::is_landed(&record.state), "an approval is not a landing");
-  assert_eq!(land::LandState::try_from(record.state.as_str()).expect("the state parses").exit_code(), 0);
+  assert_eq!(
+    land::LandState::try_from(record.state.as_str()).expect("the state parses").exit_code(),
+    0
+  );
 
   // The completion side reads git and the record only, so a second read, as a restart's replay makes, agrees.
   for _ in 0..2 {
-    let (approved, reason) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
+    let (approved, reason) =
+      approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
     assert_eq!(
       approved,
       Some((format!("origin/{BRANCH}"), head.clone(), venue.repo.display().to_string())),
@@ -142,12 +160,16 @@ async fn a_review_fix_published_by_a_second_call_replaces_the_approved_commit() 
   let fixed = commit(&venue.repo, "fix.txt", "fix\n");
 
   let stale = venue.refusal().await;
-  assert!(stale.contains("moved to") && stale.contains(&fixed), "the refusal names the unapproved tip: {stale}");
+  assert!(
+    stale.contains("moved to") && stale.contains(&fixed),
+    "the refusal names the unapproved tip: {stale}"
+  );
 
   let record = publish(&venue.ctx(), &venue.home, None).await.expect("the fixed head is published");
   assert_eq!(record.sha, fixed);
   assert_eq!(venue.origin_ref(BRANCH), Some(fixed.clone()));
-  let (approved, _) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
+  let (approved, _) =
+    approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
   assert_eq!(approved.map(|(_, commit, _)| commit), Some(fixed));
 }
 
@@ -186,7 +208,10 @@ async fn a_delivery_without_an_approval_record_does_not_complete() {
 
   let reason = venue.refusal().await;
 
-  assert!(reason.contains("holds no approval record"), "a pushed branch alone is no approval: {reason}");
+  assert!(
+    reason.contains("holds no approval record"),
+    "a pushed branch alone is no approval: {reason}"
+  );
 }
 
 #[tokio::test]
@@ -237,11 +262,18 @@ async fn a_delivery_whose_work_made_no_commit_names_the_missing_commit() {
   let mut work = venue.work_run();
   work.branch_name = Some("empty".to_string());
 
-  let (approved, reason) = approved_branch(&work, &venue.session_dir).await.expect("the check runs");
+  let (approved, reason) =
+    approved_branch(&work, &venue.session_dir).await.expect("the check runs");
 
   assert_eq!(approved, None);
-  assert!(reason.contains("made no commit on empty"), "the reason names the missing commit: {reason}");
-  assert!(!reason.contains("holds no approval record"), "a no-commit run is not an approval gap: {reason}");
+  assert!(
+    reason.contains("made no commit on empty"),
+    "the reason names the missing commit: {reason}"
+  );
+  assert!(
+    !reason.contains("holds no approval record"),
+    "a no-commit run is not an approval gap: {reason}"
+  );
 }
 
 /// INC-352: the pull request squash-merged the reviewed branch into a new commit of the base, and GitHub deleted the
@@ -260,10 +292,18 @@ async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_on_the_ba
   git(&venue.repo, &["push", "-q", "origin", "--delete", BRANCH]);
   assert_eq!(venue.origin_ref(BRANCH), None, "GitHub deleted the task branch");
 
-  let (approved, reason) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
+  let (approved, reason) =
+    approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
 
-  assert_eq!(approved, Some((format!("origin/{BRANCH}"), head, venue.repo.display().to_string())), "{reason}");
-  assert!(reason.contains(&format!("is on origin/main as {merged}")), "the reason names the merge commit: {reason}");
+  assert_eq!(
+    approved,
+    Some((format!("origin/{BRANCH}"), head, venue.repo.display().to_string())),
+    "{reason}"
+  );
+  assert!(
+    reason.contains(&format!("is on origin/main as {merged}")),
+    "the reason names the merge commit: {reason}"
+  );
 }
 
 /// INC-352 with a branch of two commits: the pull request squash-merged them into one commit of the base. No single
@@ -281,10 +321,18 @@ async fn a_multi_commit_branch_squash_merged_by_its_pull_request_completes_on_th
   git(&venue.repo, &["push", "-q", "origin", "main"]);
   git(&venue.repo, &["push", "-q", "origin", "--delete", BRANCH]);
 
-  let (approved, reason) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
+  let (approved, reason) =
+    approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
 
-  assert_eq!(approved, Some((format!("origin/{BRANCH}"), head, venue.repo.display().to_string())), "{reason}");
-  assert!(reason.contains(&format!("is on origin/main as {merged}")), "the reason names the merge commit: {reason}");
+  assert_eq!(
+    approved,
+    Some((format!("origin/{BRANCH}"), head, venue.repo.display().to_string())),
+    "{reason}"
+  );
+  assert!(
+    reason.contains(&format!("is on origin/main as {merged}")),
+    "the reason names the merge commit: {reason}"
+  );
 }
 
 /// A base that holds only the first commit's change of a two-commit branch does not deliver the branch: no base commit
@@ -309,14 +357,18 @@ async fn a_multi_commit_branch_partly_on_the_base_stays_blocked() {
 /// The delivery stays blocked when the task branch is gone from origin and the approved commit is not on the base.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_branch_delivery_whose_branch_is_gone_and_whose_commit_is_not_on_the_base_stays_blocked() {
+async fn a_branch_delivery_whose_branch_is_gone_and_whose_commit_is_not_on_the_base_stays_blocked()
+{
   let venue = Venue::new("fake-branch-delivery-value-0009");
   let head = publish(&venue.ctx(), &venue.home, None).await.expect("the branch is published").sha;
   git(&venue.repo, &["push", "-q", "origin", "--delete", BRANCH]);
 
   let reason = venue.refusal().await;
 
-  assert!(reason.contains(&format!("the approved commit {head} does not verify on origin/{BRANCH}")), "{reason}");
+  assert!(
+    reason.contains(&format!("the approved commit {head} does not verify on origin/{BRANCH}")),
+    "{reason}"
+  );
   assert!(reason.contains("and it is not on origin/main"), "the base is checked too: {reason}");
 }
 
@@ -330,12 +382,17 @@ async fn a_head_that_moved_after_the_review_started_is_recorded_for_review_befor
   let moved = commit(&venue.repo, "late.txt", "late\n");
   let start = ReviewStart { run_id: "review-run".to_string(), sha: reviewed.clone() };
 
-  let record = publish(&venue.ctx(), &venue.home, Some(&start)).await.expect("the moved head is recorded for review");
+  let record = publish(&venue.ctx(), &venue.home, Some(&start))
+    .await
+    .expect("the moved head is recorded for review");
 
   assert_eq!(record.state, land::STATE_REVIEW_NEEDED, "{record:?}");
   assert_eq!(record.sha, moved, "the record names the moved head");
   let text = record.error.as_deref().unwrap_or_default();
   assert!(text.contains(&reviewed), "the record names the review start: {text}");
   assert_eq!(venue.origin_ref(BRANCH), None, "nothing is pushed");
-  assert_eq!(land::read_landing_record(&venue.session_dir).expect("the record reads"), Some(record));
+  assert_eq!(
+    land::read_landing_record(&venue.session_dir).expect("the record reads"),
+    Some(record)
+  );
 }

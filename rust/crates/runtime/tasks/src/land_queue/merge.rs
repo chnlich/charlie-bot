@@ -15,8 +15,9 @@ use tokio::process::Command;
 use super::read::TransientRead;
 use super::reexec::ReleaseReplaced;
 use super::{
-  Cadence, Change, Claim, EntryName, GIT_TIMEOUT, Owner, Pushed, QueueOrder, Renewal, Site, Step, TURN_ENV, Take,
-  WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake, pr_merge_wake_cmd, reexec, turn_belongs_to, turn_step,
+  Cadence, Change, Claim, EntryName, GIT_TIMEOUT, Owner, Pushed, QueueOrder, Renewal, Site, Step,
+  TURN_ENV, Take, WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake, pr_merge_wake_cmd,
+  reexec, turn_belongs_to, turn_step,
 };
 
 /// The bounds of a queued landing's wait for the turn: the wait's total time, and the limit of each read of the queue
@@ -29,8 +30,10 @@ pub struct QueueWait {
 }
 
 impl QueueWait {
-  pub const WAKE: QueueWait =
-    QueueWait { bound: Duration::from_secs(WAKE_MAX_WAIT_SECS.unsigned_abs()), read_limit: GIT_TIMEOUT };
+  pub const WAKE: QueueWait = QueueWait {
+    bound: Duration::from_secs(WAKE_MAX_WAIT_SECS.unsigned_abs()),
+    read_limit: GIT_TIMEOUT,
+  };
 }
 
 /// The result of the pull request merge gate.
@@ -46,7 +49,12 @@ pub enum MergeGate {
 
 /// Reads the PR state that the queued wake must verify after it takes the turn.
 pub trait DraftState {
-  fn is_draft(&self, worktree: &Path, repo: &str, pr: u64) -> impl Future<Output = anyhow::Result<bool>>;
+  fn is_draft(
+    &self,
+    worktree: &Path,
+    repo: &str,
+    pr: u64,
+  ) -> impl Future<Output = anyhow::Result<bool>>;
 }
 
 /// GitHub's draft state reader for a queued PR merge.
@@ -60,7 +68,11 @@ impl DraftState for GitHubDraftState {
 
 /// Runs `merge_cmd` under the turn and releases the turn when the run ends: after the merge exits, and on each error
 /// that ends the run first, such as a merge that cannot start or a heartbeat that fails.
-async fn run_under_turn(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) -> anyhow::Result<i32> {
+async fn run_under_turn(
+  claim: &mut Claim,
+  merge_cmd: &str,
+  cadence: Cadence,
+) -> anyhow::Result<i32> {
   let end = merge_while_held(claim, merge_cmd, cadence).await;
   claim.release_on_end(end).await
 }
@@ -88,12 +100,16 @@ pub async fn pr_merge_gate(
     return match &view.turn {
       Some(turn) if turn.holder == holder => Ok(MergeGate::Held),
       Some(turn) => {
-        anyhow::bail!("{TURN_ENV} names {holder}, but the turn is held by {}; nothing was merged", turn.holder)
+        anyhow::bail!(
+          "{TURN_ENV} names {holder}, but the turn is held by {}; nothing was merged",
+          turn.holder
+        )
       }
       None => anyhow::bail!("{TURN_ENV} names {holder}, but no turn is held; nothing was merged"),
     };
   }
-  let merge_cmd = merge_cmd.ok_or_else(|| anyhow::anyhow!("pr-merge needs its merge command to queue or run it"))?;
+  let merge_cmd = merge_cmd
+    .ok_or_else(|| anyhow::anyhow!("pr-merge needs its merge command to queue or run it"))?;
   let mut view = site.read().await?;
   if may_take(&view, None) {
     let mut claim = Claim::direct(site, pr, head);
@@ -103,8 +119,9 @@ pub async fn pr_merge_gate(
     }
     view = site.read().await?;
   }
-  let owner = owner
-    .ok_or_else(|| anyhow::anyhow!("pr-merge refuses to enqueue without CHARLIEBOT_SESSION_ID; nothing was merged"))?;
+  let owner = owner.ok_or_else(|| {
+    anyhow::anyhow!("pr-merge refuses to enqueue without CHARLIEBOT_SESSION_ID; nothing was merged")
+  })?;
   let key = owner.token()?;
   let mut replaced = false;
   if let Some((name, beat)) = view.entry_of(pr, &key)
@@ -112,7 +129,10 @@ pub async fn pr_merge_gate(
   {
     let change = Change::Delete { refname: name.refname(), from: beat.sha.clone() };
     if let Pushed::Refused(err) = site.push(&[change], &[]).await? {
-      anyhow::bail!("could not replace the entry of the older head of PR {pr}: {}: {err}", name.refname());
+      anyhow::bail!(
+        "could not replace the entry of the older head of PR {pr}: {}: {err}",
+        name.refname()
+      );
     }
     let pending_wakes = owner.pending().await?;
     let pr_merge_wakes = pending_wakes.iter().filter(|wake| wake.message == pr_merge_wake(pr));
@@ -190,7 +210,12 @@ pub async fn poll_within<T>(
 }
 
 /// Polls the claim until it holds the turn, within `bound` of `started`, with the failed-read rules of `poll_within`.
-async fn wait_for_turn(claim: &mut Claim, cadence: Cadence, started: Instant, bound: Duration) -> anyhow::Result<()> {
+async fn wait_for_turn(
+  claim: &mut Claim,
+  cadence: Cadence,
+  started: Instant,
+  bound: Duration,
+) -> anyhow::Result<()> {
   poll_within(started, bound, cadence, async || {
     reexec::checkpoint()?;
     let step = turn_step(claim, cadence).await?;
@@ -222,7 +247,9 @@ fn bound_error(bound: Duration, last_read_error: Option<String>) -> anyhow::Erro
 /// Refuse one draft state for both the queue-entry call and its queued wake.
 fn refuse_draft(pr: u64, is_draft: bool) -> anyhow::Result<()> {
   if is_draft {
-    anyhow::bail!("PR {pr} is a draft: mark it ready for review before it merges; nothing was merged");
+    anyhow::bail!(
+      "PR {pr} is a draft: mark it ready for review before it merges; nothing was merged"
+    );
   }
   Ok(())
 }
@@ -230,9 +257,9 @@ fn refuse_draft(pr: u64, is_draft: bool) -> anyhow::Result<()> {
 /// The claim of the live waiting entry that the owner key `owner` holds for `pr`, which a queued command resumes.
 pub async fn claim_of_entry(site: &Site, owner: &str, pr: u64) -> anyhow::Result<Claim> {
   let view = site.read().await?;
-  let (name, beat) = view
-    .entry_of(pr, owner)
-    .ok_or_else(|| anyhow::anyhow!("PR {pr} has no waiting entry for {owner}; nothing was merged"))?;
+  let (name, beat) = view.entry_of(pr, owner).ok_or_else(|| {
+    anyhow::anyhow!("PR {pr} has no waiting entry for {owner}; nothing was merged")
+  })?;
   Ok(Claim::from_beat(site, &view, &name.refname(), beat))
 }
 
@@ -268,7 +295,8 @@ pub async fn acquire(
   let started = Instant::now();
   let mut claim = None;
   loop {
-    let last_read_error = match poll_entry(site, owner, pr, head, order, cadence, &mut claim).await {
+    let last_read_error = match poll_entry(site, owner, pr, head, order, cadence, &mut claim).await
+    {
       Ok(true) => return Ok(Acquired::Held),
       Ok(false) => None,
       Err(err) if err.is::<TransientRead>() => Some(format!("{err:#}")),
@@ -337,10 +365,15 @@ pub async fn release_entered<T>(
 }
 
 /// Runs `merge_cmd` under the turn, keeping the heartbeat while it runs, and returns its exit status.
-async fn merge_while_held(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) -> anyhow::Result<i32> {
+async fn merge_while_held(
+  claim: &mut Claim,
+  merge_cmd: &str,
+  cadence: Cadence,
+) -> anyhow::Result<i32> {
   let mut command = Command::new("sh");
   command.arg("-c").arg(merge_cmd).env(TURN_ENV, &claim.holder).kill_on_drop(true);
-  let mut child = command.spawn().with_context(|| format!("could not start the merge command: {merge_cmd}"))?;
+  let mut child =
+    command.spawn().with_context(|| format!("could not start the merge command: {merge_cmd}"))?;
   let status = loop {
     tokio::select! {
       status = child.wait() => break status.context("the merge command failed to report its status")?,
@@ -356,7 +389,12 @@ async fn merge_while_held(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) 
 }
 
 /// Registers the queued command of PR `pr` unless a wake for it is pending. The wake runs `merge_cmd` at the turn.
-async fn register_pr_merge_wake(owner: &Owner, pr: u64, repo: &str, merge_cmd: &str) -> anyhow::Result<()> {
+async fn register_pr_merge_wake(
+  owner: &Owner,
+  pr: u64,
+  repo: &str,
+  merge_cmd: &str,
+) -> anyhow::Result<()> {
   let message = pr_merge_wake(pr);
   if !owner.pending().await?.iter().any(|wake| wake.message == message) {
     owner.register(&message, &pr_merge_wake_cmd(pr, repo, merge_cmd), WAKE_MAX_WAIT_SECS).await?;
@@ -392,7 +430,10 @@ async fn poll_entry(
 
 /// Ends a foreground wait with `end`. A claim that exists releases its refs first, and a release that fails is named
 /// with the end's error.
-async fn end_claim(claim: Option<&mut Claim>, end: anyhow::Result<Acquired>) -> anyhow::Result<Acquired> {
+async fn end_claim(
+  claim: Option<&mut Claim>,
+  end: anyhow::Result<Acquired>,
+) -> anyhow::Result<Acquired> {
   match claim {
     Some(claim) => claim.release_on_end(end).await,
     None => end,
@@ -428,14 +469,21 @@ mod tests {
   }
 
   fn fast_cadence() -> Cadence {
-    Cadence { poll: Duration::from_millis(1), check_poll: Duration::from_millis(1), beat: Duration::from_millis(1) }
+    Cadence {
+      poll: Duration::from_millis(1),
+      check_poll: Duration::from_millis(1),
+      beat: Duration::from_millis(1),
+    }
   }
 
   /// A queued wait steps every `poll` (30 s in production) on the tokio clock, whatever the check interval is.
   #[tokio::test(start_paused = true)]
   async fn a_turn_wait_steps_every_poll_interval() {
-    let cadence =
-      Cadence { poll: Duration::from_secs(30), check_poll: Duration::from_secs(120), beat: Duration::from_secs(60) };
+    let cadence = Cadence {
+      poll: Duration::from_secs(30),
+      check_poll: Duration::from_secs(120),
+      beat: Duration::from_secs(60),
+    };
     let mut steps = Vec::new();
     poll_within(Instant::now(), Duration::from_secs(60 * 60), cadence, async || {
       steps.push(tokio::time::Instant::now());
@@ -484,7 +532,9 @@ mod tests {
   async fn a_poll_at_its_bound_names_the_last_transient_read() {
     let started = Instant::now();
     let error = poll_within::<()>(started, Duration::from_millis(20), fast_cadence(), async || {
-      Err(crate::land_queue::read::transient("git ls-remote failed in /w: fatal: hung up".to_string()))
+      Err(crate::land_queue::read::transient(
+        "git ls-remote failed in /w: fatal: hung up".to_string(),
+      ))
     })
     .await
     .unwrap_err()

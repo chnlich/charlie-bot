@@ -35,11 +35,14 @@ pub fn dispatch_refusal(spec: &TaskSpec) -> anyhow::Result<Option<String>> {
   };
   if !task_type_allows_branch_push(spec.task_type) {
     let name = spec.task_type.map_or("", |task_type| task_type.as_str());
-    return Ok(Some(format!("--force-push-branch: a {name} task has no push step, so the grant would have no effect")));
+    return Ok(Some(format!(
+      "--force-push-branch: a {name} task has no push step, so the grant would have no effect"
+    )));
   }
   if spec.repo_path.is_none() {
     return Ok(Some(
-      "--force-push-branch: a task with no repo pushes nothing, so the grant would have no effect".into(),
+      "--force-push-branch: a task with no repo pushes nothing, so the grant would have no effect"
+        .into(),
     ));
   }
   if spec.improve_host.is_some() {
@@ -58,7 +61,11 @@ pub fn dispatch_refusal(spec: &TaskSpec) -> anyhow::Result<Option<String>> {
 /// Records, on a work run of a granted task, the tip that the granted remote branch holds now, before the run's worker
 /// starts. A run keeps the tip of its first record, so a later launch of the same run leaves it. A task without a grant
 /// and a run that is not a work run record nothing.
-pub async fn record_start_tip(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<()> {
+pub async fn record_start_tip(
+  store: &Store,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> anyhow::Result<()> {
   let Some(task) = meta.task.as_ref() else {
     return Ok(());
   };
@@ -68,9 +75,13 @@ pub async fn record_start_tip(store: &Store, meta: &SessionMetadata, run: &RunRe
   if run.kind != RunKind::Work || run.force_push_start_sha.is_some() {
     return Ok(());
   }
-  let repo = task.repo_path.as_deref().ok_or_else(|| anyhow!("granted task {} names no repo", meta.id))?;
+  let repo =
+    task.repo_path.as_deref().ok_or_else(|| anyhow!("granted task {} names no repo", meta.id))?;
   let tip = remote_tip(Path::new(repo), branch).await?;
-  let fields = Map::from_iter([(charliebot_store::metadata::OBSERVATION_FORCE_PUSH_START_SHA.to_string(), json!(tip))]);
+  let fields = Map::from_iter([(
+    charliebot_store::metadata::OBSERVATION_FORCE_PUSH_START_SHA.to_string(),
+    json!(tip),
+  )]);
   store.record_observation(&meta.id, &run.id, fields).await?;
   Ok(())
 }
@@ -79,7 +90,8 @@ pub async fn record_start_tip(store: &Store, meta: &SessionMetadata, run: &RunRe
 async fn remote_tip(repo: &Path, branch: &str) -> anyhow::Result<String> {
   let reference = heads_ref(branch);
   let args = ["ls-remote", REMOTE_NAME, reference.as_str()];
-  let (ok, out, err) = git_stdout(repo, &args, subprocess_git_remote_attempt_timeout(), "git ls-remote").await;
+  let (ok, out, err) =
+    git_stdout(repo, &args, subprocess_git_remote_attempt_timeout(), "git ls-remote").await;
   if !ok {
     bail!("reading {reference} on {REMOTE_NAME} failed: {err}");
   }
@@ -109,5 +121,9 @@ pub fn prompt_clause(repo: &RepoRoot, task: Option<&TaskSpec>) -> anyhow::Result
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;
   let tokens: Tokens = vec![("{{ref}}", heads_ref(branch))];
-  Ok(Some(spawner_prompt::substitute_tokens(&sections[FORCE_PUSH_GRANT_SECTION], &tokens).trim().to_string()))
+  Ok(Some(
+    spawner_prompt::substitute_tokens(&sections[FORCE_PUSH_GRANT_SECTION], &tokens)
+      .trim()
+      .to_string(),
+  ))
 }

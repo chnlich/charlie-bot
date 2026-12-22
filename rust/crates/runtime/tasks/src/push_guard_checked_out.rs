@@ -32,7 +32,11 @@ pub fn checked_out_branches(repo: &Path) -> anyhow::Result<Vec<String>> {
     .output()
     .with_context(|| format!("run git worktree list in {}", repo.display()))?;
   if !output.status.success() {
-    bail!("git worktree list in {} failed: {}", repo.display(), String::from_utf8_lossy(&output.stderr).trim());
+    bail!(
+      "git worktree list in {} failed: {}",
+      repo.display(),
+      String::from_utf8_lossy(&output.stderr).trim()
+    );
   }
   Ok(
     String::from_utf8_lossy(&output.stdout)
@@ -86,13 +90,21 @@ pub fn head_branch(dir: &Path) -> anyhow::Result<Option<String>> {
   match output.status.code() {
     Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string())),
     Some(1) => Ok(None),
-    _ => bail!("git symbolic-ref in {} failed: {}", dir.display(), String::from_utf8_lossy(&output.stderr).trim()),
+    _ => bail!(
+      "git symbolic-ref in {} failed: {}",
+      dir.display(),
+      String::from_utf8_lossy(&output.stderr).trim()
+    ),
   }
 }
 
 /// The full ref name that a destination names: a `refs/` name as written, and a branch name as a `refs/heads/` name.
 fn full_ref(destination: &str) -> String {
-  if destination.starts_with("refs/") { destination.to_string() } else { format!("{HEADS_REF_PREFIX}{destination}") }
+  if destination.starts_with("refs/") {
+    destination.to_string()
+  } else {
+    format!("{HEADS_REF_PREFIX}{destination}")
+  }
 }
 
 /// Whether `pattern` names `name`: the same text, or a pattern with one `*`, which stands for any text.
@@ -100,7 +112,9 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
   match pattern.split_once('*') {
     None => pattern == name,
     Some((prefix, suffix)) => {
-      name.len() >= prefix.len() + suffix.len() && name.starts_with(prefix) && name.ends_with(suffix)
+      name.len() >= prefix.len() + suffix.len()
+        && name.starts_with(prefix)
+        && name.ends_with(suffix)
     }
   }
 }
@@ -138,7 +152,10 @@ mod tests {
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "root"]);
     git(&repo, &["branch", "feature"]);
     git(&repo, &["branch", "other"]);
-    git(&repo, &["worktree", "add", "-q", dir.path().join("wt").to_str().expect("utf-8 path"), "feature"]);
+    git(
+      &repo,
+      &["worktree", "add", "-q", dir.path().join("wt").to_str().expect("utf-8 path"), "feature"],
+    );
     dir
   }
 
@@ -158,7 +175,8 @@ mod tests {
   /// A bare repository at `dir/origin.git`, made by `git init --bare`.
   fn bare_repository(dir: &Path) -> PathBuf {
     let bare = dir.join("origin.git");
-    let output = Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).output().expect("git runs");
+    let output =
+      Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).output().expect("git runs");
     assert!(output.status.success());
     bare
   }
@@ -169,7 +187,10 @@ mod tests {
     let dir = repository();
     let repo = dir.path().join("repo");
     for destination in ["refs/heads/*", "*", "refs/*", "ma*", "fea*ure"] {
-      assert!(refusal(&repo, &[destination]).expect("the check runs").is_some(), "{destination} is refused");
+      assert!(
+        refusal(&repo, &[destination]).expect("the check runs").is_some(),
+        "{destination} is refused"
+      );
     }
     for destination in ["refs/heads/other/*", "feature/*", "refs/tags/*", "x*"] {
       assert_eq!(refusal(&repo, &[destination]).expect("the check runs"), None, "{destination}");
@@ -207,7 +228,10 @@ mod tests {
     let repo = dir.path();
     assert_eq!(local_repo(".", repo), Some(repo.to_path_buf()));
     assert_eq!(local_repo(repo.to_str().expect("utf-8"), Path::new("/")), Some(repo.to_path_buf()));
-    assert_eq!(local_repo(&format!("file://{}", repo.display()), Path::new("/")), Some(repo.to_path_buf()));
+    assert_eq!(
+      local_repo(&format!("file://{}", repo.display()), Path::new("/")),
+      Some(repo.to_path_buf())
+    );
     assert_eq!(local_repo("git@example.invalid:team/project.git", repo), None);
     assert_eq!(local_repo("https://example.invalid/project.git", repo), None);
   }

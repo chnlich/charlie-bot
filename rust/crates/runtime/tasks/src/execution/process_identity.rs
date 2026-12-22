@@ -20,14 +20,20 @@ use crate::worker::SpawnedFn;
 
 /// The spawn callback of a worker run: each process the run spawns is recorded as the run's newest launch, and the
 /// run's liveness is refreshed from that record.
-pub(super) fn record_spawned_process(features: Arc<FeatureContext>, session_id: String, run_id: String) -> SpawnedFn {
+pub(super) fn record_spawned_process(
+  features: Arc<FeatureContext>,
+  session_id: String,
+  run_id: String,
+) -> SpawnedFn {
   Arc::new(move |thread: ThreadMetadata| {
     let features = Arc::clone(&features);
     let session_id = session_id.clone();
     let run_id = run_id.clone();
     Box::pin(async move {
-      let pid_start =
-        thread.pid_start.as_deref().ok_or_else(|| anyhow!("run {run_id} spawned without a pinned pid_start"))?;
+      let pid_start = thread
+        .pid_start
+        .as_deref()
+        .ok_or_else(|| anyhow!("run {run_id} spawned without a pinned pid_start"))?;
       let pid = thread.pid.ok_or_else(|| anyhow!("run {run_id} spawned without a pid"))?;
       let run = features.store.record_launch(&session_id, &run_id, pid, pid_start).await?;
       note_run_liveness(&features.store, &session_id, &run).await;
@@ -50,7 +56,12 @@ pub(super) async fn terminate_latest_process(
     .ok_or_else(|| anyhow!("run {run_id} lost its record while its process was terminated"))?;
   let Some(pid) = run.pid else { return Ok(()) };
   let boot = identity::read_host_boot_time()?;
-  let is_alive = run_alive_probe(run.pid, run.pid_start.clone(), run.started_at.map(UtcDateTime::into_inner), boot);
+  let is_alive = run_alive_probe(
+    run.pid,
+    run.pid_start.clone(),
+    run.started_at.map(UtcDateTime::into_inner),
+    boot,
+  );
   let process = ProcessIdentity { pid, pid_start: run.pid_start.clone() };
   let home = features.config.get()?.charliebot_home.clone();
   if let Err(error) = kill_owned_group_escalating_for_identity(&process, &home, is_alive).await {

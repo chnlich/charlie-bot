@@ -15,8 +15,9 @@ use regex::Regex;
 use super::WebPagePath;
 use crate::git::{self, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC};
 
-static CATCH_BINDING: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"^(\}\s*)?catch\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*\{$").expect("the pattern compiles"));
+static CATCH_BINDING: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^(\}\s*)?catch\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*\{$").expect("the pattern compiles")
+});
 
 /// What one file's diff holds: its added lines, its removed lines count, and whether git reported it binary.
 #[derive(Default)]
@@ -28,11 +29,17 @@ struct FileDiff {
 
 /// Whether every page in `pages` changes only logging, comment or catch-binding lines in the range `base...head`. A
 /// page the diff does not list, or lists with no added line, is display code.
-pub async fn is_logging_only(worktree: &Path, base: &str, head: &str, pages: &[WebPagePath]) -> anyhow::Result<bool> {
+pub async fn is_logging_only(
+  worktree: &Path,
+  base: &str,
+  head: &str,
+  pages: &[WebPagePath],
+) -> anyhow::Result<bool> {
   let range = format!("{base}...{head}");
   let mut args = vec!["diff", "--no-color", "--unified=0", "--no-renames", range.as_str(), "--"];
   args.extend(pages.iter().map(|page| page.path.as_str()));
-  let (ok, bytes, err) = git::git_bytes(worktree, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git diff").await;
+  let (ok, bytes, err) =
+    git::git_bytes(worktree, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git diff").await;
   anyhow::ensure!(ok, "git diff {range} failed in {}: {err}", worktree.display());
   let files = parse_diff(&String::from_utf8_lossy(&bytes));
   Ok(pages.iter().all(|page| files.get(&page.path).is_some_and(logging_only_file)))
@@ -73,7 +80,10 @@ fn parse_diff(diff: &str) -> BTreeMap<String, FileDiff> {
 
 /// Whether one file's diff is logging only: it adds lines, removes none, is not binary, and each added line is logging.
 fn logging_only_file(file: &FileDiff) -> bool {
-  !file.binary && file.removed == 0 && !file.added.is_empty() && file.added.iter().all(|line| is_logging_line(line))
+  !file.binary
+    && file.removed == 0
+    && !file.added.is_empty()
+    && file.added.iter().all(|line| is_logging_line(line))
 }
 
 /// Whether one added line, trimmed, is one of the logging, comment or catch-binding kinds.
@@ -84,26 +94,33 @@ pub fn is_logging_line(line: &str) -> bool {
     || call_is_whole_line(line.strip_prefix("console.").and_then(identifier_call))
     || call_is_whole_line(line.strip_prefix("tracing::").and_then(identifier_macro))
     || call_is_whole_line(line.strip_prefix("log::").and_then(identifier_macro))
-    || call_is_whole_line(line.strip_prefix("eprintln!").filter(|rest| rest.starts_with('(')).map(str::to_string))
+    || call_is_whole_line(
+      line.strip_prefix("eprintln!").filter(|rest| rest.starts_with('(')).map(str::to_string),
+    )
 }
 
 /// A full-line comment: `//`, or one `/* */` or `<!-- -->` that opens and closes the line with no other text between.
 fn is_comment(line: &str) -> bool {
   let block = |open: &str, close: &str| {
-    line.strip_prefix(open).and_then(|rest| rest.strip_suffix(close)).is_some_and(|inner| !inner.contains(close))
+    line
+      .strip_prefix(open)
+      .and_then(|rest| rest.strip_suffix(close))
+      .is_some_and(|inner| !inner.contains(close))
   };
   line.starts_with("//") || block("/*", "*/") || block("<!--", "-->")
 }
 
 /// The text after `console.` that starts with `name(`: the method name, then the call's open parenthesis.
 fn identifier_call(rest: &str) -> Option<String> {
-  let name_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+  let name_end =
+    rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
   (name_end > 0 && rest[name_end..].starts_with('(')).then(|| rest[name_end..].to_string())
 }
 
 /// The text after `tracing::` or `log::` that starts with `name!(`: the macro name, then the call's open parenthesis.
 fn identifier_macro(rest: &str) -> Option<String> {
-  let name_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+  let name_end =
+    rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
   let after = rest[name_end..].strip_prefix('!')?;
   (name_end > 0 && after.starts_with('(')).then(|| after.to_string())
 }

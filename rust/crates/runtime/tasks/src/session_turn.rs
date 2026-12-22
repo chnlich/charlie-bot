@@ -6,8 +6,8 @@
 //! it. [`turn_text`] renders the same turn as one line per event with its time, applying the shared cut and bound.
 
 use charliebot_core::event_types::{
-  MASTER_DONE, TASK_CLOSE_REQUESTED, TOOL_RESULT, TOOL_USE, USER, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED,
-  WEB_STATUS_CONFIRMED,
+  MASTER_DONE, TASK_CLOSE_REQUESTED, TOOL_RESULT, TOOL_USE, USER, WEB_REPLY, WEB_STATUS,
+  WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_services::FeatureContext;
@@ -31,8 +31,13 @@ pub const RECEIVED_AT_FIELD: &str = "received_at";
 const TIMESTAMP_CHARS: usize = 19;
 
 /// The JSON style of a status payload and a tool input, as Python's `json.dumps` writes it.
-const PYTHON_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ", ", key_separator: ": ", indent: None };
+const PYTHON_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// The session's current turn: the events since the previous `master_done`, with `received_at` on each input the
 /// running run received.
@@ -67,7 +72,8 @@ pub fn split_turn(
 /// `web_status` or `web_status_confirmed` event before the last `master_done`. A log with no `master_done`, or with no
 /// such event before it, has none.
 pub fn status_checked_before_turn(loaded: &[SharedChatEvent]) -> Option<String> {
-  let type_of = |event: &SharedChatEvent| event.get("type").and_then(CompactValue::as_str).map(str::to_string);
+  let type_of =
+    |event: &SharedChatEvent| event.get("type").and_then(CompactValue::as_str).map(str::to_string);
   let start = loaded.iter().rposition(|event| type_of(event).as_deref() == Some(MASTER_DONE))?;
   let event = loaded[..start]
     .iter()
@@ -210,7 +216,11 @@ fn turn_entries(turn: &[Value], bodies: ToolBodies) -> Vec<Entry> {
       "user" => {
         for block in blocks(event) {
           if block["type"] == "tool_result" {
-            entries.push(tool_entry(bodies, format!("{at}tool result: "), text_of(&block["content"])));
+            entries.push(tool_entry(
+              bodies,
+              format!("{at}tool result: "),
+              text_of(&block["content"]),
+            ));
           }
         }
       }
@@ -232,7 +242,11 @@ fn turn_entries(turn: &[Value], bodies: ToolBodies) -> Vec<Entry> {
       WEB_STATUS => {
         let payload = text_repr::json_dumps(&event[WEB_STATUS], &PYTHON_JSON);
         let changed = text_repr::json_dumps(&event[WEB_STATUS_CHANGED], &PYTHON_JSON);
-        entries.push(Entry::new(Kind::Core, format!("{at}web_status "), format!("{payload} changed {changed}")));
+        entries.push(Entry::new(
+          Kind::Core,
+          format!("{at}web_status "),
+          format!("{payload} changed {changed}"),
+        ));
       }
       WEB_STATUS_CONFIRMED | TASK_CLOSE_REQUESTED => {
         entries.push(Entry::new(Kind::Core, at, event_type.to_string()));
@@ -274,7 +288,9 @@ fn blocks(event: &Value) -> &[Value] {
 fn text_of(content: &Value) -> String {
   match content {
     Value::String(text) => text.clone(),
-    Value::Array(items) => items.iter().filter_map(|item| item["text"].as_str()).collect::<Vec<_>>().join(""),
+    Value::Array(items) => {
+      items.iter().filter_map(|item| item["text"].as_str()).collect::<Vec<_>>().join("")
+    }
     other => text_repr::json_dumps(other, &PYTHON_JSON),
   }
 }
@@ -363,7 +379,10 @@ mod tests {
   #[test]
   fn the_status_time_is_the_newest_set_or_confirm_before_the_turn() {
     let log = |events: Vec<Value>| -> Vec<SharedChatEvent> {
-      turn(events).iter().map(|event| std::sync::Arc::new(CompactValue::from_value(event))).collect()
+      turn(events)
+        .iter()
+        .map(|event| std::sync::Arc::new(CompactValue::from_value(event)))
+        .collect()
     };
     let set = json!({"type": "web_status", "id": "s1"});
     let confirm = json!({"type": "web_status_confirmed", "id": "c1"});
@@ -395,7 +414,10 @@ mod tests {
       json!({"type": "assistant", "id": "a1", "message": {"content": [{"type": "text", "text": "the answer"}]}}),
     ]);
 
-    assert_eq!(turn_text(&events), "[2026-01-01T00:00:00] user: the question\n[2026-01-01T00:00:07] agent: the answer");
+    assert_eq!(
+      turn_text(&events),
+      "[2026-01-01T00:00:00] user: the question\n[2026-01-01T00:00:07] agent: the answer"
+    );
   }
 
   #[test]
@@ -457,9 +479,18 @@ mod tests {
     let removed = rendered.chars().count() - TURN_TEXT_CUT;
     let text = turn_text(&[event]);
     assert!(text.contains(&format!("[... {removed} chars cut ...]")), "{text}");
-    assert!(text.contains(&"a".repeat(TURN_TEXT_HEAD - 1)), "the head keeps 699 of the 1,500 characters: {text}");
-    assert!(text.contains(&"a".repeat(TURN_TEXT_TAIL)), "the tail keeps its 300 characters: {text}");
-    assert!(!text.contains(&"a".repeat(TURN_TEXT_CUT)), "no run reaches the 1,000-character cut: {text}");
+    assert!(
+      text.contains(&"a".repeat(TURN_TEXT_HEAD - 1)),
+      "the head keeps 699 of the 1,500 characters: {text}"
+    );
+    assert!(
+      text.contains(&"a".repeat(TURN_TEXT_TAIL)),
+      "the tail keeps its 300 characters: {text}"
+    );
+    assert!(
+      !text.contains(&"a".repeat(TURN_TEXT_CUT)),
+      "no run reaches the 1,000-character cut: {text}"
+    );
   }
 
   #[test]
@@ -550,10 +581,15 @@ mod tests {
 
   #[test]
   fn a_status_payload_renders_as_its_stored_json() {
-    let events = turn(vec![json!({"type": "web_status", "id": "s1", "web_status": {"goal": "Ship", "now": null},
-      "web_status_changed": ["goal"]})]);
+    let events = turn(vec![
+      json!({"type": "web_status", "id": "s1", "web_status": {"goal": "Ship", "now": null},
+      "web_status_changed": ["goal"]}),
+    ]);
     let text = turn_text(&events);
-    assert!(text.contains(r#"web_status {"goal": "Ship", "now": null} changed ["goal"]"#), "{text}");
+    assert!(
+      text.contains(r#"web_status {"goal": "Ship", "now": null} changed ["goal"]"#),
+      "{text}"
+    );
   }
 
   #[test]
@@ -582,14 +618,32 @@ mod tests {
   #[tokio::test]
   async fn split_turn_returns_the_events_after_the_last_master_done() {
     let home = tempfile::tempdir().unwrap();
-    let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-    let turns = test_fixtures::manager_session(&features, "split-turn-turns", "fable", None, "cc-split-turns").await;
-    let plain = test_fixtures::manager_session(&features, "split-turn-plain", "fable", None, "cc-split-plain").await;
+    let features = test_fixtures::claude_features(
+      &home.path().join("home"),
+      &test_fixtures::claude_config(None),
+    );
+    let turns = test_fixtures::manager_session(
+      &features,
+      "split-turn-turns",
+      "fable",
+      None,
+      "cc-split-turns",
+    )
+    .await;
+    let plain = test_fixtures::manager_session(
+      &features,
+      "split-turn-plain",
+      "fable",
+      None,
+      "cc-split-plain",
+    )
+    .await;
 
     // A log with no master_done: the turn is the whole log, which holds the session's creation event and the events
     // appended after it.
     let mut expected = turn_now(&features, &plain.id).await;
-    let p1 = json!({"type": "user", "id": "p1", "timestamp": "2026-01-01T00:00:01Z", "content": "start"});
+    let p1 =
+      json!({"type": "user", "id": "p1", "timestamp": "2026-01-01T00:00:01Z", "content": "start"});
     let p2 = json!({"type": "assistant", "id": "p2", "timestamp": "2026-01-01T00:00:02Z",
       "message": {"content": [{"type": "text", "text": "reply"}]}});
     append_all(&features, &plain.id, vec![p1.clone(), p2.clone()]).await;
@@ -598,15 +652,18 @@ mod tests {
 
     // Several master_done events: the turn is the events after the last one. A tool round and an event without a
     // type sit inside the earlier turns.
-    let t1 = json!({"type": "user", "id": "t1", "timestamp": "2026-01-01T00:01:01Z", "content": "first"});
+    let t1 =
+      json!({"type": "user", "id": "t1", "timestamp": "2026-01-01T00:01:01Z", "content": "first"});
     let m1 = json!({"type": MASTER_DONE, "id": "m1", "timestamp": "2026-01-01T00:01:02Z"});
-    let t2 = json!({"type": "user", "id": "t2", "timestamp": "2026-01-01T00:01:03Z", "content": "second"});
+    let t2 =
+      json!({"type": "user", "id": "t2", "timestamp": "2026-01-01T00:01:03Z", "content": "second"});
     let bare = json!({"id": "bare", "timestamp": "2026-01-01T00:01:04Z"});
     let t3 = json!({"type": "assistant", "id": "t3", "timestamp": "2026-01-01T00:01:05Z", "message": {"content": [
       {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}},
     ]}});
     let m2 = json!({"type": MASTER_DONE, "id": "m2", "timestamp": "2026-01-01T00:01:06Z"});
-    let t4 = json!({"type": "user", "id": "t4", "timestamp": "2026-01-01T00:01:07Z", "content": "third"});
+    let t4 =
+      json!({"type": "user", "id": "t4", "timestamp": "2026-01-01T00:01:07Z", "content": "third"});
     let t5 = json!({"type": "assistant", "id": "t5", "timestamp": "2026-01-01T00:01:08Z",
       "message": {"content": [{"type": "text", "text": "answer"}]}});
     append_all(&features, &turns.id, vec![t1, m1, t2, bare, t3, m2, t4.clone(), t5.clone()]).await;

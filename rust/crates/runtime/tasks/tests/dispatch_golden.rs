@@ -40,12 +40,24 @@ async fn write_the_same_dispatch_facts() {
 
   harness
     .dispatcher
-    .admit_input(&root.id, event_types::USER, "root message", "user", json!({"input_id":"root-input"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "root message",
+      "user",
+      json!({"input_id":"root-input"}),
+    )
     .await
     .unwrap();
   harness
     .dispatcher
-    .admit_input(&root.id, event_types::USER, "changed replay", "user", json!({"input_id":"root-input"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "changed replay",
+      "user",
+      json!({"input_id":"root-input"}),
+    )
     .await
     .unwrap();
   harness
@@ -83,7 +95,13 @@ async fn write_the_same_dispatch_facts() {
   assert!(matches!(
     harness
       .dispatcher
-      .admit_input(&worker.id, event_types::USER, "after the finish", "user", json!({"input_id":"worker-input"}))
+      .admit_input(
+        &worker.id,
+        event_types::USER,
+        "after the finish",
+        "user",
+        json!({"input_id":"worker-input"})
+      )
       .await,
     Err(charliebot_store::StoreError::Forbidden(_))
   ));
@@ -100,7 +118,14 @@ async fn write_the_same_dispatch_facts() {
   harness.dispatcher.set_executor(None);
   harness
     .dispatcher
-    .deliver_child_report(&worker.id, close_event, "completed", "synthetic close", Some(&[]), Some(&root.id))
+    .deliver_child_report(
+      &worker.id,
+      close_event,
+      "completed",
+      "synthetic close",
+      Some(&[]),
+      Some(&root.id),
+    )
     .await
     .unwrap();
   harness.dispatcher.set_executor(Some(executor));
@@ -109,14 +134,26 @@ async fn write_the_same_dispatch_facts() {
 
   harness
     .dispatcher
-    .admit_input(&root.id, event_types::USER, "failed round", "user", json!({"input_id":"failed-input"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "failed round",
+      "user",
+      json!({"input_id":"failed-input"}),
+    )
     .await
     .unwrap();
   harness.dispatcher.dispatch_pending(&root.id).await.unwrap();
 
   harness
     .dispatcher
-    .admit_input(&root.id, event_types::USER, "foreign batch", "user", json!({"input_id":"foreign-input"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "foreign batch",
+      "user",
+      json!({"input_id":"foreign-input"}),
+    )
     .await
     .unwrap();
   register_run(&harness, &root.id, "run-owner").await;
@@ -131,11 +168,21 @@ async fn write_the_same_dispatch_facts() {
     harness.dispatcher.finish_run(&root.id, "run-foreign", foreign_outcome).await,
     Err(charliebot_store::StoreError::Conflict(_))
   ));
-  harness.dispatcher.finish_run(&root.id, "run-owner", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  harness
+    .dispatcher
+    .finish_run(&root.id, "run-owner", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
 
   harness
     .dispatcher
-    .admit_input(&root.id, event_types::USER, "stopped queue", "user", json!({"input_id":"stopped-input"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "stopped queue",
+      "user",
+      json!({"input_id":"stopped-input"}),
+    )
     .await
     .unwrap();
   register_run(&harness, &root.id, "run-stopped").await;
@@ -148,7 +195,13 @@ async fn write_the_same_dispatch_facts() {
 
   harness
     .dispatcher
-    .admit_input(&root.id, event_types::USER, "report followup", "user", json!({"input_id":"report-followup"}))
+    .admit_input(
+      &root.id,
+      event_types::USER,
+      "report followup",
+      "user",
+      json!({"input_id":"report-followup"}),
+    )
     .await
     .unwrap();
   assert!(!harness.dispatcher.undelivered_report_blockers(&lost.id).unwrap().is_empty());

@@ -23,8 +23,13 @@ pub(super) struct Outcome {
 
 /// Reads the conflict of the rebase in progress in `worktree` onto `base_ref`. Call it before the rebase is aborted.
 pub(super) async fn capture(worktree: &Path, base_ref: &str) -> anyhow::Result<Conflict> {
-  let (ok, out, err) =
-    git::git_stdout(worktree, &["diff", "--name-only", "--diff-filter=U"], GIT_READ_TIMEOUT, "git diff").await;
+  let (ok, out, err) = git::git_stdout(
+    worktree,
+    &["diff", "--name-only", "--diff-filter=U"],
+    GIT_READ_TIMEOUT,
+    "git diff",
+  )
+  .await;
   if !ok {
     anyhow::bail!("git diff --name-only --diff-filter=U failed in {}: {err}", worktree.display());
   }
@@ -68,7 +73,10 @@ mod tests {
   use super::*;
 
   fn conflict(paths: &[&str]) -> Conflict {
-    Conflict { paths: paths.iter().map(|path| path.to_string()).collect(), base: "1234abcd".to_string() }
+    Conflict {
+      paths: paths.iter().map(|path| path.to_string()).collect(),
+      base: "1234abcd".to_string(),
+    }
   }
 
   #[test]
@@ -89,7 +97,11 @@ mod tests {
   fn a_conflict_at_the_last_fix_round_ends_blocked_and_names_its_paths() {
     let outcome = conflict(&["a.txt"]).outcome(MAX_FIX_ROUNDS);
     assert_eq!(outcome.state, STATE_LANDING_ERROR);
-    assert!(outcome.cause.contains("a.txt") && outcome.cause.contains("used up"), "{}", outcome.cause);
+    assert!(
+      outcome.cause.contains("a.txt") && outcome.cause.contains("used up"),
+      "{}",
+      outcome.cause
+    );
     assert!(outcome.cause.contains("1234abcd"), "{}", outcome.cause);
   }
 }

@@ -11,13 +11,15 @@ use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::text_repr::str_repr;
 use charliebot_services::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, SCOPE_NODE, SCOPE_SUBTREE};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, requester_words_heading_line};
+use charliebot_store::metadata::{
+  SessionMetadata, TaskProfile, TaskSpec, TaskType, requester_words_heading_line,
+};
 use charliebot_store::test_conditions;
 
 use super::{
-  HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE, MODEL_OVERLAYS_DIR_NAME,
-  PROMPTS_DIR_NAME, PromptEnv, PromptSource, RuleSegment, TASK_MANAGER_PROMPT_FILE, TaskPromptError,
-  VERIFY_PROMPT_FILE, WORKER_KINDS, prompt_doc_path,
+  HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE,
+  MODEL_OVERLAYS_DIR_NAME, PROMPTS_DIR_NAME, PromptEnv, PromptSource, RuleSegment,
+  TASK_MANAGER_PROMPT_FILE, TaskPromptError, VERIFY_PROMPT_FILE, WORKER_KINDS, prompt_doc_path,
 };
 use crate::session_archive::ArchiveMode;
 use crate::spawner_prompt::{self, TextReadError};
@@ -118,12 +120,22 @@ pub fn build_segments(
     if task_type == TaskType::ColdRead {
       // The cold-read exception: the cold-reader instructions alone. No overlay, contribution or local rule joins it.
       let (system_prompt, _questions) = cold_read::load_texts(repo)?;
-      return Ok((vec![segment(system_prompt, vec![base_source(&prompt_doc_path(cold_read::PROMPT_FILENAME))])], None));
+      return Ok((
+        vec![segment(
+          system_prompt,
+          vec![base_source(&prompt_doc_path(cold_read::PROMPT_FILENAME))],
+        )],
+        None,
+      ));
     }
     worker_kind_rule_segments(env, kind, meta.task.as_ref())?
   } else {
     return Err(
-      TaskPromptError::new(format!("unknown run kind {}: no managed instruction contract", str_repr(kind))).into(),
+      TaskPromptError::new(format!(
+        "unknown run kind {}: no managed instruction contract",
+        str_repr(kind)
+      ))
+      .into(),
     );
   };
   let (overlay_segments, overlay_error) = overlay_rule_segments(repo, inputs.overlay);
@@ -211,8 +223,12 @@ pub fn read_local_rule_body(
 /// Reads one managed source file. A missing or unreadable file is a named error that says why.
 fn read_source_file(path: &Path, what: &str) -> anyhow::Result<String> {
   spawner_prompt::read_text(path).map_err(|error| {
-    TaskPromptError::unreadable(format!("{what} is unavailable: {} ({})", path.display(), error.error_text(path)))
-      .into()
+    TaskPromptError::unreadable(format!(
+      "{what} is unavailable: {} ({})",
+      path.display(),
+      error.error_text(path)
+    ))
+    .into()
   })
 }
 
@@ -220,7 +236,11 @@ fn read_source_file(path: &Path, what: &str) -> anyhow::Result<String> {
 /// unreadable prompt document that names the file.
 fn read_prompt_source(repo: &RepoRoot, path: &str, what: &str) -> anyhow::Result<String> {
   spawner_prompt::read_prompt_text(repo, path).map_err(|error| {
-    TaskPromptError::unreadable(format!("{what} is unavailable: {path} ({})", error.error_text(Path::new(path)))).into()
+    TaskPromptError::unreadable(format!(
+      "{what} is unavailable: {path} ({})",
+      error.error_text(Path::new(path))
+    ))
+    .into()
   })
 }
 
@@ -235,7 +255,9 @@ fn host_supplement(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Resul
   // `Path.exists()` answers False for a missing path, or one whose parent is not a directory.
   match fs::metadata(&path) {
     Ok(_) => {}
-    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
+    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+      return Ok(None);
+    }
     Err(error) => return Err(error.into()),
   }
   Ok(Some(read_source_file(&path, "host supplement")?.replace("YOUR_SESSION_UUID", &meta.id)))
@@ -243,8 +265,12 @@ fn host_supplement(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Resul
 
 /// The joined marker sections of one template, in the order the ids list them.
 fn sections_text(repo: &RepoRoot, filename: &str, section_ids: &[&str]) -> anyhow::Result<String> {
-  let sections =
-    spawner_prompt::load_marker_sections(repo, &prompt_rel(filename), section_ids, &format!("{filename}-sections"))?;
+  let sections = spawner_prompt::load_marker_sections(
+    repo,
+    &prompt_rel(filename),
+    section_ids,
+    &format!("{filename}-sections"),
+  )?;
   Ok(section_ids.iter().map(|id| sections[*id].as_str()).collect::<Vec<&str>>().join("\n"))
 }
 
@@ -259,17 +285,25 @@ fn archive_rule_section(mode: ArchiveMode) -> &'static str {
 
 /// The manager contract at any depth: the shared base, the shared manager rules, `manager_workflows.md`, the manager
 /// template, and the host supplement.
-fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Result<Vec<RuleSegment>> {
+fn manager_rule_segments(
+  env: &PromptEnv<'_>,
+  meta: &SessionMetadata,
+) -> anyhow::Result<Vec<RuleSegment>> {
   let repo = env.checkout;
   let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &MANAGER_BASE_SECTIONS)?;
   let shared = read_prompt_source(repo, &prompt_rel(MASTER_PROMPT_FILE), "shared manager rules")?
     .replace("{{session_id}}", &meta.id);
-  let workflows = read_prompt_source(repo, &prompt_rel(MANAGER_WORKFLOWS_PROMPT_FILE), "manager workflow rules")?
-    .replace("{{session_id}}", &meta.id);
-  let archive =
-    sections_text(repo, TASK_MANAGER_PROMPT_FILE, &[archive_rule_section(session_archive::mode_of(meta)?)])?;
-  let contract = sections_text(repo, TASK_MANAGER_PROMPT_FILE, &["manager_role", "manager_boundaries"])?
-    .replace("{{archive_rule}}", archive.trim_end());
+  let workflows =
+    read_prompt_source(repo, &prompt_rel(MANAGER_WORKFLOWS_PROMPT_FILE), "manager workflow rules")?
+      .replace("{{session_id}}", &meta.id);
+  let archive = sections_text(
+    repo,
+    TASK_MANAGER_PROMPT_FILE,
+    &[archive_rule_section(session_archive::mode_of(meta)?)],
+  )?;
+  let contract =
+    sections_text(repo, TASK_MANAGER_PROMPT_FILE, &["manager_role", "manager_boundaries"])?
+      .replace("{{archive_rule}}", archive.trim_end());
   let mut segments = vec![
     segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)]),
     segment(shared, vec![base_source(&prompt_doc_path(MASTER_PROMPT_FILE))]),
@@ -304,24 +338,33 @@ fn worker_kind_rule_segments(
     ));
   } else if prompt_task_type(task) == TaskType::Verify {
     let contract = sections_text(repo, VERIFY_PROMPT_FILE, &["preamble", "scope"])?;
-    let contract = spawner_prompt::substitute_tokens(&contract, &spawner_prompt::verify_contract_tokens(repo)?);
+    let contract =
+      spawner_prompt::substitute_tokens(&contract, &spawner_prompt::verify_contract_tokens(repo)?);
     segments.push(segment(contract, vec![base_source(&prompt_doc_path(VERIFY_PROMPT_FILE))]));
   } else {
-    let worker = sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::ROLE_SECTION])?;
+    let worker =
+      sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::ROLE_SECTION])?;
     // The repo contract drops the bindings section, which renders per run. A repo-less task selects the repo-less
     // workflow and its source-files rule.
-    let repo_less = !task.and_then(|task| task.repo_path.as_deref()).is_some_and(|path| !path.is_empty());
+    let repo_less =
+      !task.and_then(|task| task.repo_path.as_deref()).is_some_and(|path| !path.is_empty());
     let ids = spawner_prompt::workflow_rule_section_ids(task, repo_less)?;
     let workflow = sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &ids)?;
-    segments.push(segment(format!("{worker}\n{workflow}"), vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
+    segments.push(segment(
+      format!("{worker}\n{workflow}"),
+      vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)],
+    ));
     if let Some(clause) = crate::force_push_grant::prompt_clause(repo, task)? {
       segments.push(segment(clause, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
     }
     // A spec that carries Requester Words also gives its worker the decisions rule; every other worker's contract
     // stays as it was.
     if task.is_some_and(|task| requester_words_heading_line(&task.goal).is_some()) {
-      let decisions =
-        sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::USER_DECISIONS_SECTION])?;
+      let decisions = sections_text(
+        repo,
+        spawner_prompt::WORKER_PROMPT_FILE,
+        &[spawner_prompt::USER_DECISIONS_SECTION],
+      )?;
       segments.push(segment(decisions, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
     }
     // A script-run spec that lists a test condition gives its worker the rule that runs and reports the listed
@@ -330,8 +373,11 @@ fn worker_kind_rule_segments(
       && prompt_task_type(Some(task)) == TaskType::ScriptRun
       && test_conditions::lists_conditions(&task.goal).map_err(anyhow::Error::msg)?
     {
-      let conditions =
-        sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::TEST_CONDITIONS_SECTION])?;
+      let conditions = sections_text(
+        repo,
+        spawner_prompt::WORKER_PROMPT_FILE,
+        &[spawner_prompt::TEST_CONDITIONS_SECTION],
+      )?;
       segments.push(segment(conditions, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
     }
   }
@@ -339,7 +385,10 @@ fn worker_kind_rule_segments(
 }
 
 /// The overlay's segment, or its read error. An undeclared overlay (`None`) contributes nothing and no error.
-fn overlay_rule_segments(repo: &RepoRoot, overlay: Option<&str>) -> (Vec<RuleSegment>, Option<OverlayError>) {
+fn overlay_rule_segments(
+  repo: &RepoRoot,
+  overlay: Option<&str>,
+) -> (Vec<RuleSegment>, Option<OverlayError>) {
   let Some(name) = overlay else {
     return (Vec::new(), None);
   };
@@ -378,7 +427,11 @@ fn segment(text: String, sources: Vec<PromptSource>) -> RuleSegment {
 }
 
 fn base_source(source_ref: &str) -> PromptSource {
-  PromptSource { scope: SCOPE_BASE.to_string(), source_ref: source_ref.to_string(), source_session_id: None }
+  PromptSource {
+    scope: SCOPE_BASE.to_string(),
+    source_ref: source_ref.to_string(),
+    source_session_id: None,
+  }
 }
 
 fn local_source(scope: &str, reference: &str, owner: &str) -> PromptSource {
@@ -413,7 +466,11 @@ mod tests {
   }
 
   fn goals(parent: Option<&str>, own: Option<&str>) -> SessionGoals {
-    SessionGoals { parent: parent.map(String::from), own: own.map(String::from), ..SessionGoals::default() }
+    SessionGoals {
+      parent: parent.map(String::from),
+      own: own.map(String::from),
+      ..SessionGoals::default()
+    }
   }
 
   /// The own Goal line a manager with no stored Goal reads: the not-set state and the `web status set` that stores
@@ -426,7 +483,10 @@ mod tests {
     let root = session("root");
     let chain = [link("root")];
 
-    assert_eq!(text_of(&root, &chain, &goals(None, Some("ship it"))), "This session's Goal: ship it");
+    assert_eq!(
+      text_of(&root, &chain, &goals(None, Some("ship it"))),
+      "This session's Goal: ship it"
+    );
     assert_eq!(text_of(&root, &chain, &goals(None, None)), GOAL_NOT_SET);
   }
 
@@ -439,7 +499,10 @@ mod tests {
       text_of(&child, &chain, &goals(Some("ship it"), Some("the middle"))),
       format!("{PARENT_GOAL_LABEL}: ship it\nThis session's Goal: the middle")
     );
-    assert_eq!(text_of(&child, &chain, &goals(None, None)), format!("{PARENT_GOAL_LABEL}: not set\n{GOAL_NOT_SET}"));
+    assert_eq!(
+      text_of(&child, &chain, &goals(None, None)),
+      format!("{PARENT_GOAL_LABEL}: not set\n{GOAL_NOT_SET}")
+    );
   }
 
   #[test]
@@ -471,7 +534,8 @@ mod tests {
     let segment = goal_of(&child, &chain, &goals);
     let refs: Vec<&str> = segment.sources.iter().map(|source| source.source_ref.as_str()).collect();
     assert_eq!(refs, ["metadata.json#task.goal", "metadata.json#web_status.goal"]);
-    let owners: Vec<Option<&str>> = segment.sources.iter().map(|source| source.source_session_id.as_deref()).collect();
+    let owners: Vec<Option<&str>> =
+      segment.sources.iter().map(|source| source.source_session_id.as_deref()).collect();
     assert_eq!(owners, [Some("root"), Some("mid")]);
     assert!(segment.sources.iter().all(|source| source.scope == SCOPE_GOAL));
   }
@@ -482,7 +546,8 @@ mod tests {
     let chain = [link("root"), link("mid"), link("worker")];
 
     let text = text_of(&worker, &chain, &goals(Some("Migrate the override."), Some("the task")));
-    let (parent_line, own_line) = text.split_once('\n').expect("a child carries the parent line, then its own line");
+    let (parent_line, own_line) =
+      text.split_once('\n').expect("a child carries the parent line, then its own line");
     assert!(parent_line.contains("background only"), "{parent_line}");
     assert!(parent_line.contains("does not widen this session"), "{parent_line}");
     assert!(parent_line.contains("task spec and session note decide"), "{parent_line}");

@@ -13,10 +13,13 @@ use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER, REPORT_TO_FIELD};
 use charliebot_store::live_append;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, run_not_found_in_task_text};
+use charliebot_store::run_records::{
+  RunKind, RunOutcome, RunOutcomeKind, RunRecord, run_not_found_in_task_text,
+};
 use charliebot_store::session_fork::CloseReportRedelivery;
 use charliebot_store::{
-  ChatEvent, ControlGuard, SharedChatEvent, Store, StoreError, StoreHookFuture, StoreResult, StructuralBlockers,
+  ChatEvent, ControlGuard, SharedChatEvent, Store, StoreError, StoreHookFuture, StoreResult,
+  StructuralBlockers,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -59,7 +62,11 @@ pub trait DispatchExecutor: Send + Sync {
 
 /// The completion operation that follows a successful durable run finish.
 pub trait RunFinishedCompletion: Send + Sync {
-  fn after_run_finished<'a>(&'a self, session_id: &'a str, run_id: &'a str) -> BoxFuture<'a, StoreResult<()>>;
+  fn after_run_finished<'a>(
+    &'a self,
+    session_id: &'a str,
+    run_id: &'a str,
+  ) -> BoxFuture<'a, StoreResult<()>>;
 }
 
 /// The task input, run claim, and child report owner over the shared store.
@@ -127,27 +134,38 @@ impl Dispatcher {
     if !event_types::INPUT_EVENT_TYPES.contains(&event_type) {
       return Err(StoreError::invalid(format!("{event_type} is not a task input type")));
     }
-    let fields_object = fields.as_object().ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;
+    let fields_object = fields
+      .as_object()
+      .ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;
     if fields_object.get(event_types::INPUT_MODE).is_some_and(|value| !value.is_null())
       && event_type != event_types::USER
     {
-      return Err(StoreError::invalid(format!("input_mode applies to a user message, not to {event_type}")));
+      return Err(StoreError::invalid(format!(
+        "input_mode applies to a user message, not to {event_type}"
+      )));
     }
     if event_type == event_types::USER && actor != ACTOR_USER {
       return Err(StoreError::forbidden("only verified operator input is a real user message"));
     }
     if event_type == event_types::SCHEDULED_TRIGGER && actor != ACTOR_SYSTEM {
-      return Err(StoreError::forbidden("only the server's own scheduler mints scheduled triggers"));
+      return Err(StoreError::forbidden(
+        "only the server's own scheduler mints scheduled triggers",
+      ));
     }
     let fields = admit_fields(&fields)?;
     let collisions: Vec<_> = fields
       .extra_fields
       .keys()
-      .filter(|key| charliebot_store::control_events::REQUEST_EVENT_CORE_FIELDS.contains(&key.as_str()))
+      .filter(|key| {
+        charliebot_store::control_events::REQUEST_EVENT_CORE_FIELDS.contains(&key.as_str())
+      })
       .cloned()
       .collect();
     if !collisions.is_empty() {
-      return Err(StoreError::invalid(format!("fields may not replace core event fields: {}", collisions.join(", "))));
+      return Err(StoreError::invalid(format!(
+        "fields may not replace core event fields: {}",
+        collisions.join(", ")
+      )));
     }
     if fields.input_id.is_some() && fields.request_id.is_some() {
       return Err(StoreError::invalid("input_id and request_id are mutually exclusive"));
@@ -162,7 +180,11 @@ impl Dispatcher {
     // The event cache loads before the lock. Under the lock, a cold cache sends the node-state read to the checkpoint.
     self.store.prime_event_cache(session_id).await?;
     let live_epoch = self.store.live_aggregator_epoch(session_id);
-    crate::session_archive::checkpoint(crate::session_archive::point::INPUT_BEFORE_ADMISSION, session_id).await;
+    crate::session_archive::checkpoint(
+      crate::session_archive::point::INPUT_BEFORE_ADMISSION,
+      session_id,
+    )
+    .await;
     let mut restore_announcements = Vec::new();
     let event = {
       let lock_holder = self.store.control_lock_holder();
@@ -171,12 +193,15 @@ impl Dispatcher {
       let meta = self.store.load_task_meta(session_id).await?;
       let state = self.store.node_state(session_id)?;
       let task_state = state.task_state()?;
-      let reopen = self.reopen_for_input(session_id, task_state, event_type, relay_from, &fields.extra_fields).await?;
+      let reopen = self
+        .reopen_for_input(session_id, task_state, event_type, relay_from, &fields.extra_fields)
+        .await?;
       self.authorize_agent_message(&meta, event_type, fields.from_session.as_deref())?;
       lap("state");
       let mut event_id = fields.input_id.clone();
       if let Some(request_id) = fields.request_id.as_deref() {
-        let stable_id = charliebot_store::control_events::stable_request_event_id(session_id, request_id);
+        let stable_id =
+          charliebot_store::control_events::stable_request_event_id(session_id, request_id);
         let stored = self.store.stored_event_sync(session_id, &stable_id)?;
         let extra_fields = Value::Object(fields.extra_fields.clone());
         if let Some(existing) = charliebot_store::control_events::replay_request_event(
@@ -209,14 +234,20 @@ impl Dispatcher {
       if let Some(request_id) = fields.request_id.as_deref() {
         payload.push((event_types::REQUEST_ID.to_string(), Value::String(request_id.to_string())));
       }
-      if let Some(uploaded_files) = fields.uploaded_files.as_ref().filter(|files| !files.is_empty()) {
-        payload.push((event_types::UPLOADED_FILES.to_string(), Value::Array(uploaded_files.clone())));
+      if let Some(uploaded_files) = fields.uploaded_files.as_ref().filter(|files| !files.is_empty())
+      {
+        payload
+          .push((event_types::UPLOADED_FILES.to_string(), Value::Array(uploaded_files.clone())));
       }
       if let Some(from_session) = fields.from_session.as_deref() {
-        payload.push((event_types::FROM_SESSION.to_string(), Value::String(from_session.to_string())));
+        payload
+          .push((event_types::FROM_SESSION.to_string(), Value::String(from_session.to_string())));
       }
       if let Some(from_session_name) = fields.from_session_name.as_deref() {
-        payload.push((event_types::FROM_SESSION_NAME.to_string(), Value::String(from_session_name.to_string())));
+        payload.push((
+          event_types::FROM_SESSION_NAME.to_string(),
+          Value::String(from_session_name.to_string()),
+        ));
       }
       if let Some(input_mode) = fields.input_mode.as_deref() {
         payload.push((event_types::INPUT_MODE.to_string(), Value::String(input_mode.to_string())));
@@ -234,10 +265,14 @@ impl Dispatcher {
         event["timestamp"] = Value::String(timestamp.to_string());
       }
       if let Some((reopen_actor, reason)) = reopen {
-        let request_id =
-          event.get("id").and_then(Value::as_str).ok_or_else(|| StoreError::new("admitted input event has no id"))?;
-        let (_restored, announcements) =
-          self.sequence_completion.restore_chain_locked(&guard, session_id, request_id, reopen_actor, reason).await?;
+        let request_id = event
+          .get("id")
+          .and_then(Value::as_str)
+          .ok_or_else(|| StoreError::new("admitted input event has no id"))?;
+        let (_restored, announcements) = self
+          .sequence_completion
+          .restore_chain_locked(&guard, session_id, request_id, reopen_actor, reason)
+          .await?;
         restore_announcements = announcements;
         lap("reopen");
       }
@@ -328,13 +363,18 @@ impl Dispatcher {
       let launched = run.pid.is_some() || facts.runs.terminal_outcome(&run.id)?.is_some();
       // A run withheld for low disk keeps its inputs claimed: the parent re-dispatches them, and no
       // later batch runs them.
-      let withheld = facts.runs.stop_requested(&run.id, Some(&launch_withheld_stop_request_id(&run.id)));
+      let withheld =
+        facts.runs.stop_requested(&run.id, Some(&launch_withheld_stop_request_id(&run.id)));
       if !launched && !withheld && facts.runs.stop_requested(&run.id, None) {
         continue;
       }
       claimed.extend(run.input_event_ids);
     }
-    Ok(deduplicate_pending_inputs(task.input_candidates.clone(), &task.confirmed_input_ids, &claimed))
+    Ok(deduplicate_pending_inputs(
+      task.input_candidates.clone(),
+      &task.confirmed_input_ids,
+      &claimed,
+    ))
   }
 
   /// Return the structural blocker for this task's pending inputs.
@@ -360,21 +400,30 @@ impl Dispatcher {
       .ok_or_else(|| StoreError::not_found(run_not_found_in_task_text(run_id, session_id)))?;
     let state = self.store.node_state(session_id)?;
     if state.runs.terminal_outcome(run_id)?.is_some() {
-      return Err(StoreError::conflict(vec![format!("run {run_id} already finished; it claims no new inputs")]));
+      return Err(StoreError::conflict(vec![format!(
+        "run {run_id} already finished; it claims no new inputs"
+      )]));
     }
     if run.pid.is_some() {
-      return Err(StoreError::conflict(vec![format!("run {run_id} already launched; it owns its bound batch")]));
+      return Err(StoreError::conflict(vec![format!(
+        "run {run_id} already launched; it owns its bound batch"
+      )]));
     }
     if state.runs.stop_requested(run_id, None) {
-      return Err(StoreError::conflict(vec![format!("run {run_id} has a durable stop request; it never launches")]));
+      return Err(StoreError::conflict(vec![format!(
+        "run {run_id} has a durable stop request; it never launches"
+      )]));
     }
     let claimable = turn_merge::claimed_at_start(&self.all_pending_inputs(session_id)?);
     let batch = match input_ids {
       None => claimable,
       Some(input_ids) => {
-        let unknown = input_ids.iter().filter(|id| !claimable.contains(id)).cloned().collect::<Vec<_>>();
+        let unknown =
+          input_ids.iter().filter(|id| !claimable.contains(id)).cloned().collect::<Vec<_>>();
         if !unknown.is_empty() {
-          return Err(StoreError::conflict(vec![inputs_not_pending_conflict(session_id, &unknown)]));
+          return Err(StoreError::conflict(vec![inputs_not_pending_conflict(
+            session_id, &unknown,
+          )]));
         }
         input_ids.to_vec()
       }
@@ -399,10 +448,14 @@ impl Dispatcher {
       .ok_or_else(|| StoreError::not_found(run_not_found_in_task_text(run_id, session_id)))?;
     let facts = self.store.node_state(session_id)?;
     if facts.runs.has_terminal_fact(run_id) {
-      return Err(StoreError::conflict(vec![format!("run {run_id} already finished; it claims no new inputs")]));
+      return Err(StoreError::conflict(vec![format!(
+        "run {run_id} already finished; it claims no new inputs"
+      )]));
     }
     if run.pid.is_none() {
-      return Err(StoreError::conflict(vec![format!("run {run_id} has no launched process to echo inputs")]));
+      return Err(StoreError::conflict(vec![format!(
+        "run {run_id} has no launched process to echo inputs"
+      )]));
     }
     if facts.runs.stop_requested(run_id, None) {
       return Ok(Vec::new());
@@ -412,12 +465,15 @@ impl Dispatcher {
       .pending_inputs(session_id)?
       .into_iter()
       .filter(|event| {
-        let id = event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
+        let id =
+          event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
         event.get("type").and_then(CompactValue::as_str) == Some(event_types::USER)
           && echoed_ids.contains(&id)
           && !claimed.contains(&id)
       })
-      .map(|event| event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string))
+      .map(|event| {
+        event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string)
+      })
       .collect::<Vec<_>>();
     if appended.is_empty() {
       return Ok(Vec::new());
@@ -455,7 +511,10 @@ impl Dispatcher {
         }
         if self.store.skip_foreign_run(session_id, &run)? {
           decision.insert("launch".to_string(), Value::Bool(false));
-          decision.insert("reason".to_string(), json!(format!("run {} was launched under another home", run.id)));
+          decision.insert(
+            "reason".to_string(),
+            json!(format!("run {} was launched under another home", run.id)),
+          );
           return Ok(Value::Object(decision));
         }
         if run.pid.is_some() {
@@ -463,7 +522,10 @@ impl Dispatcher {
             .await
             .map_err(|error| StoreError::new(error.to_string()))?;
           decision.insert("launch".to_string(), Value::Bool(false));
-          decision.insert("reason".to_string(), json!(format!("run {} already consumes this node's inputs", run.id)));
+          decision.insert(
+            "reason".to_string(),
+            json!(format!("run {} already consumes this node's inputs", run.id)),
+          );
           return Ok(Value::Object(decision));
         }
         if facts.runs.stop_requested(&run.id, None) {
@@ -472,7 +534,8 @@ impl Dispatcher {
         if run.sequence_ref.is_some() {
           continue;
         }
-        if run.kind == RunKind::ManagerTurn && run.input_event_ids.is_empty() && pending.is_empty() {
+        if run.kind == RunKind::ManagerTurn && run.input_event_ids.is_empty() && pending.is_empty()
+        {
           continue;
         }
         queued.push(run);
@@ -488,7 +551,10 @@ impl Dispatcher {
       let launched = executor.launch(session_id, &pending, Some(&run.id)).await?;
       let Some(run_id) = launched else {
         decision.insert("launch".to_string(), Value::Bool(false));
-        decision.insert("reason".to_string(), json!(format!("queued run {} was not launched by this call", run.id)));
+        decision.insert(
+          "reason".to_string(),
+          json!(format!("queued run {} was not launched by this call", run.id)),
+        );
         return Ok(Value::Object(decision));
       };
       decision.insert("launch".to_string(), Value::Bool(true));
@@ -514,7 +580,12 @@ impl Dispatcher {
     Ok(Value::Object(decision))
   }
 
-  fn executor_pending(&self, mut decision: Map<String, Value>, session_id: &str, pending: usize) -> Value {
+  fn executor_pending(
+    &self,
+    mut decision: Map<String, Value>,
+    session_id: &str,
+    pending: usize,
+  ) -> Value {
     decision.insert("launch".to_string(), Value::Bool(false));
     decision.insert("reason".to_string(), json!("execution adapters register in the next stage"));
     tracing::info!(target: "charliebot_tasks", session_id, pending, "task_input_executor_pending");
@@ -544,7 +615,12 @@ impl Dispatcher {
   }
 
   /// Persist a run's terminal fact, then run its liveness and successful completion follow-ups.
-  pub async fn finish_run(&self, session_id: &str, run_id: &str, outcome: RunOutcome) -> StoreResult<RunRecord> {
+  pub async fn finish_run(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    outcome: RunOutcome,
+  ) -> StoreResult<RunRecord> {
     if !outcome.input_event_ids.is_empty()
       && let Some(run) = self.store.read_run_sync(session_id, run_id)?
       && run.input_event_ids.is_empty()
@@ -552,7 +628,9 @@ impl Dispatcher {
       let pending = self
         .all_pending_inputs(session_id)?
         .iter()
-        .map(|event| event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string))
+        .map(|event| {
+          event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string)
+        })
         .collect::<HashSet<_>>();
       let foreign = outcome
         .input_event_ids
@@ -582,7 +660,11 @@ impl Dispatcher {
   }
 
   /// Return the newest durable finish or creation fact that can source a child report.
-  pub fn report_source_event(&self, child_session_id: &str, child_kind: &str) -> StoreResult<ChatEvent> {
+  pub fn report_source_event(
+    &self,
+    child_session_id: &str,
+    child_kind: &str,
+  ) -> StoreResult<ChatEvent> {
     let events = self.store.load_all_facts_view_sync(child_session_id)?;
     events
       .iter()
@@ -595,16 +677,24 @@ impl Dispatcher {
       })
       .cloned()
       .ok_or_else(|| {
-        StoreError::new(format!("{child_kind} {child_session_id} has no durable fact to source its report from"))
+        StoreError::new(format!(
+          "{child_kind} {child_session_id} has no durable fact to source its report from"
+        ))
       })
   }
 
   /// Return the fork or elone provenance used by one child report header.
-  pub async fn child_report_provenance(&self, child_session_id: &str) -> StoreResult<Option<String>> {
+  pub async fn child_report_provenance(
+    &self,
+    child_session_id: &str,
+  ) -> StoreResult<Option<String>> {
     let Some(child) = self.store.load_meta(child_session_id).await? else { return Ok(None) };
     let Some(parent_session_id) = child.parent_session_id.as_deref() else { return Ok(None) };
     let source = self.store.load_meta(parent_session_id).await?;
-    if source.as_ref().is_some_and(|source| source.successor_session_id.as_deref() == Some(child.id.as_str())) {
+    if source
+      .as_ref()
+      .is_some_and(|source| source.successor_session_id.as_deref() == Some(child.id.as_str()))
+    {
       Ok(Some(format!("elone of {parent_session_id}")))
     } else {
       Ok(Some(format!("clone of {parent_session_id}")))
@@ -612,7 +702,10 @@ impl Dispatcher {
   }
 
   /// Return report provenance once per distinct child in the input batch.
-  pub async fn child_report_provenances(&self, events: &[ChatEvent]) -> StoreResult<Map<String, Value>> {
+  pub async fn child_report_provenances(
+    &self,
+    events: &[ChatEvent],
+  ) -> StoreResult<Map<String, Value>> {
     let mut provenance = Map::new();
     for event in events {
       let event = event.to_value();
@@ -703,12 +796,24 @@ impl Dispatcher {
     self
       .deliver_child_report_locked_as(
         guard,
-        ChildReportInput { child_session_id, source_event, outcome, summary, result_refs, recipient, actor, deferred },
+        ChildReportInput {
+          child_session_id,
+          source_event,
+          outcome,
+          summary,
+          result_refs,
+          recipient,
+          actor,
+          deferred,
+        },
       )
       .await
   }
 
-  async fn deliver_child_report_as(&self, report_input: ChildReportInput<'_>) -> StoreResult<(ChatEvent, bool)> {
+  async fn deliver_child_report_as(
+    &self,
+    report_input: ChildReportInput<'_>,
+  ) -> StoreResult<(ChatEvent, bool)> {
     let Some(recipient) = report_input.recipient else { return Ok((ChatEvent::Null, false)) };
     let child_session_id = report_input.child_session_id;
     let epoch = self.store.prime_aggregator(recipient).await?;
@@ -740,16 +845,29 @@ impl Dispatcher {
     guard: &ControlGuard,
     report_input: ChildReportInput<'_>,
   ) -> StoreResult<(ChatEvent, bool)> {
-    let ChildReportInput { child_session_id, source_event, outcome, summary, result_refs, recipient, actor, deferred } =
-      report_input;
+    let ChildReportInput {
+      child_session_id,
+      source_event,
+      outcome,
+      summary,
+      result_refs,
+      recipient,
+      actor,
+      deferred,
+    } = report_input;
     let Some(recipient) = recipient else { return Ok((ChatEvent::Null, false)) };
     if self.store.load_meta(recipient).await?.is_none() {
       return Err(StoreError::not_found(format!("report recipient task {recipient} not found")));
     }
-    let source_event_id =
-      source_event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
-    let report_id =
-      charliebot_store::control_events::stable_child_report_id(child_session_id, &source_event_id, recipient);
+    let source_event_id = source_event
+      .get("id")
+      .and_then(CompactValue::as_str)
+      .map_or("None".to_string(), str::to_string);
+    let report_id = charliebot_store::control_events::stable_child_report_id(
+      child_session_id,
+      &source_event_id,
+      recipient,
+    );
     if let Some(existing) = self.store.stored_event_sync(recipient, &report_id)? {
       return Ok((existing, false));
     }
@@ -841,13 +959,19 @@ impl Dispatcher {
         .undelivered_close_recipients(session_id)?
         .iter()
         .map(|(close, _)| {
-          format!("has an undelivered parent report for close event {}", field_text(close.to_value().get("id")))
+          format!(
+            "has an undelivered parent report for close event {}",
+            field_text(close.to_value().get("id"))
+          )
         })
         .collect(),
     )
   }
 
-  fn undelivered_close_recipients(&self, session_id: &str) -> StoreResult<Vec<(SharedChatEvent, String)>> {
+  fn undelivered_close_recipients(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<Vec<(SharedChatEvent, String)>> {
     let close_events = self.store.node_facts(session_id)?.task()?.close_events.clone();
     let mut undelivered = Vec::new();
     for close in close_events {
@@ -861,8 +985,11 @@ impl Dispatcher {
       }
       let recipient = field_text(recipient);
       let source_event_id = field_text(close_value.get("id"));
-      let report_id =
-        charliebot_store::control_events::stable_child_report_id(session_id, &source_event_id, &recipient);
+      let report_id = charliebot_store::control_events::stable_child_report_id(
+        session_id,
+        &source_event_id,
+        &recipient,
+      );
       if self.store.stored_event_sync(&recipient, &report_id)?.is_none() {
         undelivered.push((close, recipient));
       }
@@ -887,7 +1014,9 @@ impl CloseReportRedelivery for Dispatcher {
     guard: &'a ControlGuard,
     session_id: &'a str,
   ) -> StoreHookFuture<'a, ()> {
-    Box::pin(async move { Dispatcher::recover_pending_reports_locked(self, guard, session_id).await.map(|_| ()) })
+    Box::pin(async move {
+      Dispatcher::recover_pending_reports_locked(self, guard, session_id).await.map(|_| ())
+    })
   }
 }
 
@@ -900,14 +1029,20 @@ impl SequenceDispatch for Dispatcher {
     actor: &'a str,
     fields: Value,
   ) -> BoxFuture<'a, StoreResult<ChatEvent>> {
-    Box::pin(async move { Dispatcher::admit_input(self, session_id, event_type, content, actor, fields).await })
+    Box::pin(async move {
+      Dispatcher::admit_input(self, session_id, event_type, content, actor, fields).await
+    })
   }
 
   fn dispatch_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<()>> {
     Box::pin(async move { Dispatcher::dispatch_pending(self, session_id).await.map(|_| ()) })
   }
 
-  fn report_source_event(&self, child_session_id: &str, child_kind: &str) -> StoreResult<ChatEvent> {
+  fn report_source_event(
+    &self,
+    child_session_id: &str,
+    child_kind: &str,
+  ) -> StoreResult<ChatEvent> {
     Dispatcher::report_source_event(self, child_session_id, child_kind)
   }
 
@@ -946,12 +1081,24 @@ impl SequenceDispatch for Dispatcher {
     recipient: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<(ChatEvent, bool)>> {
     Box::pin(async move {
-      Dispatcher::deliver_child_report(self, child_session_id, source_event, outcome, summary, result_refs, recipient)
-        .await
+      Dispatcher::deliver_child_report(
+        self,
+        child_session_id,
+        source_event,
+        outcome,
+        summary,
+        result_refs,
+        recipient,
+      )
+      .await
     })
   }
 
-  fn wake_parent<'a>(&'a self, parent_id: &'a str, report: ChatEvent) -> BoxFuture<'a, StoreResult<bool>> {
+  fn wake_parent<'a>(
+    &'a self,
+    parent_id: &'a str,
+    report: ChatEvent,
+  ) -> BoxFuture<'a, StoreResult<bool>> {
     Box::pin(async move { Dispatcher::wake_parent(self, parent_id, &report).await })
   }
 }
@@ -972,7 +1119,11 @@ pub async fn note_run_liveness(store: &Store, session_id: &str, run: &RunRecord)
   }
 }
 
-async fn note_run_liveness_inner(store: &Store, session_id: &str, run: &RunRecord) -> StoreResult<()> {
+async fn note_run_liveness_inner(
+  store: &Store,
+  session_id: &str,
+  run: &RunRecord,
+) -> StoreResult<()> {
   if let Some(backend) = run.backend.as_deref() {
     store.note_run_backend(session_id, backend);
   }
@@ -997,10 +1148,13 @@ pub fn unprocessed_input_blocker(pending: &[ChatEvent]) -> String {
   let ids = pending
     .iter()
     .take(8)
-    .map(|event| event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string))
+    .map(|event| {
+      event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string)
+    })
     .collect::<Vec<_>>()
     .join(", ");
-  let more = if pending.len() <= 8 { String::new() } else { format!(" (+{} more)", pending.len() - 8) };
+  let more =
+    if pending.len() <= 8 { String::new() } else { format!(" (+{} more)", pending.len() - 8) };
   format!("has unprocessed input: {ids}{more}")
 }
 
@@ -1047,7 +1201,8 @@ fn deduplicate_pending_inputs<E: AsRef<CompactValue>>(
   let mut pending = Vec::new();
   for candidate in candidates {
     let event = candidate.as_ref();
-    let input_id = event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
+    let input_id =
+      event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
     if confirmed.contains(&input_id) || claimed.contains(&input_id) {
       continue;
     }
@@ -1085,7 +1240,8 @@ struct ChildReportInput<'a> {
 }
 
 fn admit_fields(fields: &Value) -> StoreResult<AdmitFields> {
-  let object = fields.as_object().ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;
+  let object =
+    fields.as_object().ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;
   if let Some(unknown) = object.keys().find(|key| !ADMIT_FIELDS.contains(&key.as_str())) {
     return Err(StoreError::invalid(format!("unexpected task input field {unknown}")));
   }
@@ -1093,18 +1249,24 @@ fn admit_fields(fields: &Value) -> StoreResult<AdmitFields> {
     match object.get(name) {
       None | Some(Value::Null) => Ok(None),
       Some(Value::String(value)) => Ok(Some(value.clone())),
-      Some(_) => Err(StoreError::invalid(format!("task input field {name} must be a string or null"))),
+      Some(_) => {
+        Err(StoreError::invalid(format!("task input field {name} must be a string or null")))
+      }
     }
   };
   let uploaded_files = match object.get(event_types::UPLOADED_FILES) {
     None | Some(Value::Null) => None,
     Some(Value::Array(files)) => Some(files.clone()),
-    Some(_) => return Err(StoreError::invalid("task input field uploaded_files must be a list or null")),
+    Some(_) => {
+      return Err(StoreError::invalid("task input field uploaded_files must be a list or null"));
+    }
   };
   let extra_fields = match object.get("fields") {
     None | Some(Value::Null) => Map::new(),
     Some(Value::Object(fields)) => fields.clone(),
-    Some(_) => return Err(StoreError::invalid("task input field fields must be an object or null")),
+    Some(_) => {
+      return Err(StoreError::invalid("task input field fields must be an object or null"));
+    }
   };
   Ok(AdmitFields {
     input_id: optional_string(event_types::INPUT_ID)?,
@@ -1143,13 +1305,17 @@ impl ClaimEchoedInputs for Dispatcher {
     run_id: &'a str,
     echoed_ids: &'a HashSet<String>,
   ) -> BoxFuture<'a, anyhow::Result<Vec<String>>> {
-    Box::pin(async move { Ok(self.claim_echoed_user_inputs(session_id, run_id, echoed_ids).await?) })
+    Box::pin(
+      async move { Ok(self.claim_echoed_user_inputs(session_id, run_id, echoed_ids).await?) },
+    )
   }
 }
 
 #[cfg(test)]
 mod tests {
-  use super::{Dispatcher, agent_provenance, deduplicate_pending_inputs, input_event_type_for_caller};
+  use super::{
+    Dispatcher, agent_provenance, deduplicate_pending_inputs, input_event_type_for_caller,
+  };
   use crate::completion::TaskCompletion;
   use crate::test_fixtures;
   use charliebot_core::event_types;
@@ -1165,7 +1331,10 @@ mod tests {
 
   async fn features() -> (tempfile::TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().unwrap();
-    let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+    let features = test_fixtures::claude_features(
+      &home.path().join("home"),
+      &test_fixtures::claude_config(None),
+    );
     (home, features)
   }
 
@@ -1245,14 +1414,29 @@ mod tests {
   #[tokio::test]
   async fn reservation_claim_uses_memoized_facts_without_owned_history_copy() {
     let (_home, features) = features().await;
-    let meta =
-      test_fixtures::manager_session(&features, "reservation-count", "fable", None, "claude-reservation").await;
-    features.store.append_chat_event(&meta.id, json!({"id":"input-a","type":"user","content":"input"})).await.unwrap();
+    let meta = test_fixtures::manager_session(
+      &features,
+      "reservation-count",
+      "fable",
+      None,
+      "claude-reservation",
+    )
+    .await;
+    features
+      .store
+      .append_chat_event(&meta.id, json!({"id":"input-a","type":"user","content":"input"}))
+      .await
+      .unwrap();
     let guard = features.store.control_lock().await;
-    features.store.register_run_locked(&guard, &meta.id, run_record(&meta.id, "queued-a"), None).await.unwrap();
+    features
+      .store
+      .register_run_locked(&guard, &meta.id, run_record(&meta.id, "queued-a"), None)
+      .await
+      .unwrap();
     let before = features.store.history_work();
 
-    let claimed = dispatcher(&features).claim_input_batch_locked(&guard, &meta.id, "queued-a", None).unwrap();
+    let claimed =
+      dispatcher(&features).claim_input_batch_locked(&guard, &meta.id, "queued-a", None).unwrap();
 
     let after = features.store.history_work();
     assert_eq!(claimed, ["input-a"]);
@@ -1269,8 +1453,14 @@ mod tests {
   #[tokio::test]
   async fn input_replay_search_reads_the_event_index_and_no_history() {
     let (_home, features) = features().await;
-    let meta =
-      test_fixtures::manager_session(&features, "input-replay-count", "fable", None, "claude-input-replay").await;
+    let meta = test_fixtures::manager_session(
+      &features,
+      "input-replay-count",
+      "fable",
+      None,
+      "claude-input-replay",
+    )
+    .await;
     let existing = features
       .store
       .append_chat_event(&meta.id, json!({"id":"input-replay","type":"user","content":"same"}))
@@ -1281,7 +1471,13 @@ mod tests {
     let before = features.store.history_work();
 
     let replay = dispatcher(&features)
-      .admit_input(&meta.id, event_types::USER, "ignored", "user", json!({"input_id":"input-replay"}))
+      .admit_input(
+        &meta.id,
+        event_types::USER,
+        "ignored",
+        "user",
+        json!({"input_id":"input-replay"}),
+      )
       .await
       .unwrap();
 
@@ -1294,16 +1490,34 @@ mod tests {
   #[tokio::test]
   async fn request_id_replay_returns_one_event_and_conflicts_on_changed_payload() {
     let (_home, features) = features().await;
-    let meta =
-      test_fixtures::manager_session(&features, "request-replay", "fable", None, "claude-request-replay").await;
+    let meta = test_fixtures::manager_session(
+      &features,
+      "request-replay",
+      "fable",
+      None,
+      "claude-request-replay",
+    )
+    .await;
     let dispatcher = dispatcher(&features);
     let first = dispatcher
-      .admit_input(&meta.id, event_types::USER, "same", "user", json!({"request_id": "browser-send-1"}))
+      .admit_input(
+        &meta.id,
+        event_types::USER,
+        "same",
+        "user",
+        json!({"request_id": "browser-send-1"}),
+      )
       .await;
     assert!(first.is_ok(), "request_id admission failed: {first:?}");
     let first = first.unwrap();
     let replay = dispatcher
-      .admit_input(&meta.id, event_types::USER, "same", "user", json!({"request_id": "browser-send-1"}))
+      .admit_input(
+        &meta.id,
+        event_types::USER,
+        "same",
+        "user",
+        json!({"request_id": "browser-send-1"}),
+      )
       .await;
     assert!(
       replay.as_ref().is_ok_and(|event| event == &test_fixtures::stored_form(&first)),
@@ -1316,14 +1530,22 @@ mod tests {
         .load_all_facts_view_sync(&meta.id)
         .unwrap()
         .iter()
-        .filter(|event| event.get("request_id").and_then(charliebot_store::compact::CompactValue::as_str)
+        .filter(|event| event
+          .get("request_id")
+          .and_then(charliebot_store::compact::CompactValue::as_str)
           == Some("browser-send-1"))
         .count(),
       1
     );
 
     let changed = dispatcher
-      .admit_input(&meta.id, event_types::USER, "changed", "user", json!({"request_id": "browser-send-1"}))
+      .admit_input(
+        &meta.id,
+        event_types::USER,
+        "changed",
+        "user",
+        json!({"request_id": "browser-send-1"}),
+      )
       .await;
     assert!(changed.unwrap_err().to_string().contains("different type or content"));
   }
@@ -1331,8 +1553,14 @@ mod tests {
   #[tokio::test]
   async fn request_id_and_input_id_are_mutually_exclusive() {
     let (_home, features) = features().await;
-    let meta =
-      test_fixtures::manager_session(&features, "request-input-exclusive", "fable", None, "claude-exclusive").await;
+    let meta = test_fixtures::manager_session(
+      &features,
+      "request-input-exclusive",
+      "fable",
+      None,
+      "claude-exclusive",
+    )
+    .await;
     let error = dispatcher(&features)
       .admit_input(
         &meta.id,
@@ -1350,35 +1578,63 @@ mod tests {
   #[tokio::test]
   async fn an_input_with_no_body_is_refused_and_never_appended() {
     let (_home, features) = features().await;
-    let meta = test_fixtures::manager_session(&features, "empty-input", "fable", None, "claude-empty-input").await;
+    let meta =
+      test_fixtures::manager_session(&features, "empty-input", "fable", None, "claude-empty-input")
+        .await;
     let error = dispatcher(&features)
       .admit_input(&meta.id, event_types::USER, " \n", "user", json!({"input_id": "blank-message"}))
       .await
       .unwrap_err();
     assert!(error.to_string().contains("blank-message"), "{error}");
     let facts = features.store.load_all_facts_view_sync(&meta.id).unwrap();
-    assert!(facts.iter().all(|event| event["id"] != "blank-message"), "a refused input is never appended");
+    assert!(
+      facts.iter().all(|event| event["id"] != "blank-message"),
+      "a refused input is never appended"
+    );
   }
 
   #[tokio::test]
   async fn concurrent_request_id_admission_appends_one_event() {
     let (_home, features) = features().await;
-    let meta =
-      test_fixtures::manager_session(&features, "request-concurrent", "fable", None, "claude-concurrent").await;
+    let meta = test_fixtures::manager_session(
+      &features,
+      "request-concurrent",
+      "fable",
+      None,
+      "claude-concurrent",
+    )
+    .await;
     let dispatcher = dispatcher(&features);
     let (first, second) = tokio::join!(
-      dispatcher.admit_input(&meta.id, event_types::USER, "same", "user", json!({"request_id": "browser-race"}),),
-      dispatcher.admit_input(&meta.id, event_types::USER, "same", "user", json!({"request_id": "browser-race"}),),
+      dispatcher.admit_input(
+        &meta.id,
+        event_types::USER,
+        "same",
+        "user",
+        json!({"request_id": "browser-race"}),
+      ),
+      dispatcher.admit_input(
+        &meta.id,
+        event_types::USER,
+        "same",
+        "user",
+        json!({"request_id": "browser-race"}),
+      ),
     );
     assert!(first.is_ok() && second.is_ok(), "admission failed: {first:?} {second:?}");
-    assert_eq!(test_fixtures::stored_form(&first.unwrap()), test_fixtures::stored_form(&second.unwrap()));
+    assert_eq!(
+      test_fixtures::stored_form(&first.unwrap()),
+      test_fixtures::stored_form(&second.unwrap())
+    );
     assert_eq!(
       features
         .store
         .load_all_facts_view_sync(&meta.id)
         .unwrap()
         .iter()
-        .filter(|event| event.get("request_id").and_then(charliebot_store::compact::CompactValue::as_str)
+        .filter(|event| event
+          .get("request_id")
+          .and_then(charliebot_store::compact::CompactValue::as_str)
           == Some("browser-race"))
         .count(),
       1
@@ -1388,8 +1644,14 @@ mod tests {
   #[tokio::test]
   async fn request_event_replay_compares_extra_fields_and_rejects_core_collisions() {
     let (_home, features) = features().await;
-    let meta =
-      test_fixtures::manager_session(&features, "request-fields", "fable", None, "claude-request-fields").await;
+    let meta = test_fixtures::manager_session(
+      &features,
+      "request-fields",
+      "fable",
+      None,
+      "claude-request-fields",
+    )
+    .await;
     let dispatcher = dispatcher(&features);
 
     let collision = dispatcher
@@ -1407,10 +1669,12 @@ mod tests {
     );
 
     let fields = json!({"request_id": "extra-fields", "fields": {"summon": {"mention_id": "m1"}}});
-    let event = dispatcher.admit_input(&meta.id, event_types::USER, "message", "user", fields.clone()).await;
+    let event =
+      dispatcher.admit_input(&meta.id, event_types::USER, "message", "user", fields.clone()).await;
     assert!(event.is_ok(), "extra event fields were refused: {event:?}");
     let event = event.unwrap();
-    let replay = dispatcher.admit_input(&meta.id, event_types::USER, "message", "user", fields).await;
+    let replay =
+      dispatcher.admit_input(&meta.id, event_types::USER, "message", "user", fields).await;
     assert!(
       replay.as_ref().is_ok_and(|replay| replay == &test_fixtures::stored_form(&event)),
       "matching extra fields did not replay: {replay:?}"
@@ -1419,7 +1683,13 @@ mod tests {
     assert_eq!(event["summon"].to_value(), json!({"mention_id": "m1"}));
 
     let omitted = dispatcher
-      .admit_input(&meta.id, event_types::USER, "message", "user", json!({"request_id": "extra-fields"}))
+      .admit_input(
+        &meta.id,
+        event_types::USER,
+        "message",
+        "user",
+        json!({"request_id": "extra-fields"}),
+      )
       .await;
     assert!(omitted.is_err(), "omitting stored extra fields did not conflict");
     let changed = dispatcher
@@ -1436,7 +1706,9 @@ mod tests {
     assert_eq!(
       events
         .iter()
-        .filter(|event| event.get("request_id").and_then(charliebot_store::compact::CompactValue::as_str)
+        .filter(|event| event
+          .get("request_id")
+          .and_then(charliebot_store::compact::CompactValue::as_str)
           == Some("extra-fields"))
         .count(),
       1
@@ -1446,8 +1718,14 @@ mod tests {
   #[tokio::test]
   async fn close_report_scan_resolves_each_recipient_once_through_its_id_index() {
     let (_home, features) = features().await;
-    let parent =
-      test_fixtures::manager_session(&features, "report-parent-count", "fable", None, "claude-report-parent").await;
+    let parent = test_fixtures::manager_session(
+      &features,
+      "report-parent-count",
+      "fable",
+      None,
+      "claude-report-parent",
+    )
+    .await;
     let child = features
       .store
       .create_task(
@@ -1486,12 +1764,20 @@ mod tests {
     let after = features.store.history_work();
     assert_eq!(blockers.len(), 8);
     assert_eq!(after.owned_event_clones - before.owned_event_clones, 0);
-    assert_eq!(after.event_history_views - before.event_history_views, 0, "no recipient event view is scanned");
+    assert_eq!(
+      after.event_history_views - before.event_history_views,
+      0,
+      "no recipient event view is scanned"
+    );
 
     let before_again = features.store.history_work();
     let blockers_again = dispatcher.undelivered_report_blockers(&child.id).unwrap();
     let after_again = features.store.history_work();
     assert_eq!(blockers_again.len(), 8);
-    assert_eq!(after_again.full_folds - before_again.full_folds, 0, "a repeated scan reuses both folds");
+    assert_eq!(
+      after_again.full_folds - before_again.full_folds,
+      0,
+      "a repeated scan reuses both folds"
+    );
   }
 }

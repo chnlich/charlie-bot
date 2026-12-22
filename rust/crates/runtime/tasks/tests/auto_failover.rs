@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
 use charliebot_agents::slot_selector::SelectionContext;
-use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{
+  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
+};
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::account_usage::{
@@ -25,7 +27,9 @@ use charliebot_store::session_fork::HISTORY_LOCATION_NOTE;
 use charliebot_store::{CreateTask, RunRecord, TaskCaller};
 use charliebot_tasks::handoff;
 use charliebot_tasks::master_queue::PersistAndBroadcastFn;
-use charliebot_tasks::master_run::{FINISH_ERROR_MESSAGE, FINISH_FAILURE_REASON, FINISH_QUOTA_EXHAUSTED};
+use charliebot_tasks::master_run::{
+  FINISH_ERROR_MESSAGE, FINISH_FAILURE_REASON, FINISH_QUOTA_EXHAUSTED,
+};
 use charliebot_tasks::prompts::{HANDOFF_NOTE_FILENAME, LAUNCH_TEXT_FILENAME};
 use charliebot_tasks::test_support::recovery_support::{
   BACKEND_TYPE, Stack, script_option, settle_until, synthetic_run,
@@ -55,7 +59,10 @@ fn auto_set() -> PoolConfig {
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
     rule: PoolRule::Priority,
-    members: vec![PoolMember { backend: MEMBER_A.to_string() }, PoolMember { backend: MEMBER_B.to_string() }],
+    members: vec![
+      PoolMember { backend: MEMBER_A.to_string() },
+      PoolMember { backend: MEMBER_B.to_string() },
+    ],
     visible: true,
   }
 }
@@ -197,13 +204,24 @@ async fn wait_for_retry_launch(stack: &Stack, session_id: &str) -> anyhow::Resul
 
 /// Dispatch one turn on the session and return the run it registered.
 async fn dispatch_turn(stack: &Stack, session_id: &str) -> anyhow::Result<String> {
-  stack.dispatch.admit_input(session_id, event_types::USER, "fix the failing test", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(session_id, event_types::USER, "fix the failing test", "user", json!({}))
+    .await?;
   let decision = stack.dispatch.dispatch_pending(session_id).await?;
-  Ok(decision["run_id"].as_str().ok_or_else(|| anyhow::anyhow!("the dispatch names no run: {decision}"))?.to_string())
+  Ok(
+    decision["run_id"]
+      .as_str()
+      .ok_or_else(|| anyhow::anyhow!("the dispatch names no run: {decision}"))?
+      .to_string(),
+  )
 }
 
 fn retry_of<'a>(runs: &'a [RunRecord], original: &RunRecord) -> &'a RunRecord {
-  runs.iter().find(|run| run.retry_of_run_id.as_deref() == Some(original.id.as_str())).expect("the retry run")
+  runs
+    .iter()
+    .find(|run| run.retry_of_run_id.as_deref() == Some(original.id.as_str()))
+    .expect("the retry run")
 }
 
 fn original_run(runs: &[RunRecord]) -> &RunRecord {
@@ -214,7 +232,8 @@ fn original_run(runs: &[RunRecord]) -> &RunRecord {
 /// carries the absolute context paths and the four-part summary even though the session has no native id.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_quota_end_continues_the_turn_on_the_next_member_with_the_switch_note() -> anyhow::Result<()> {
+async fn a_quota_end_continues_the_turn_on_the_next_member_with_the_switch_note()
+-> anyhow::Result<()> {
   let mut failing = quota_events();
   failing.push(quota_error_result());
   let stack = auto_stack(&scripted_process(&failing, 1), &success_script()).await?;
@@ -240,16 +259,21 @@ async fn a_quota_end_continues_the_turn_on_the_next_member_with_the_switch_note(
   assert_eq!(switches[0]["summary"], handoff::SUMMARY_OK);
 
   let pool = Arc::clone(&stack.pool);
-  let remaining =
-    cooled_until(&pool, MEMBER_A)?.expect("the spent member is recorded out") - UtcDateTime::now().into_inner();
+  let remaining = cooled_until(&pool, MEMBER_A)?.expect("the spent member is recorded out")
+    - UtcDateTime::now().into_inner();
   assert!(remaining > time::Duration::minutes(29) && remaining <= DEFAULT_COOLDOWN);
 
   let stored = stack.store().read_metadata_fresh(&session.id)?.expect("the session is recorded");
-  assert_eq!(stored.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!(MEMBER_B)));
+  assert_eq!(
+    stored.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
+    Some(&json!(MEMBER_B))
+  );
 
   // The retry's input names the session chat log, the archives and the failed run's directory as absolute paths, and
   // the four summary parts. The session has no native id, so the switch note is the only context it carries.
-  let prompt = std::fs::read_to_string(stack.store().run_dir(&session.id, &retry.id).join(LAUNCH_TEXT_FILENAME))?;
+  let prompt = std::fs::read_to_string(
+    stack.store().run_dir(&session.id, &retry.id).join(LAUNCH_TEXT_FILENAME),
+  )?;
   let session_dir = stack.store().session_dir(&session.id);
   let chat_log = charliebot_store::layout::chat_events_path(&session_dir);
   let archives = charliebot_store::layout::archives_dir(&session_dir);
@@ -258,14 +282,22 @@ async fn a_quota_end_continues_the_turn_on_the_next_member_with_the_switch_note(
   assert!(prompt.contains(&chat_log.display().to_string()), "{prompt}");
   assert!(prompt.contains(&archives.display().to_string()), "{prompt}");
   assert!(prompt.contains(&failed_run_dir.display().to_string()), "{prompt}");
-  assert!(prompt.contains(&format!("the failed run's directory at {}", failed_run_dir.display())), "{prompt}");
+  assert!(
+    prompt.contains(&format!("the failed run's directory at {}", failed_run_dir.display())),
+    "{prompt}"
+  );
   assert!(prompt.contains("pool 'auto' switched from member-a to member-b"), "{prompt}");
   // A manager's retry carries the manager note: the orientation order and the sort. Its Goals sit in its prompt.
   assert!(
-    prompt.contains("get oriented from your session status, then your child tasks, then the last two turns"),
+    prompt.contains(
+      "get oriented from your session status, then your child tasks, then the last two turns"
+    ),
     "{prompt}"
   );
-  assert!(prompt.contains(&format!("Run `charliebot session tree --root {}`", session.id)), "{prompt}");
+  assert!(
+    prompt.contains(&format!("Run `charliebot session tree --root {}`", session.id)),
+    "{prompt}"
+  );
   assert!(prompt.contains("Then sort the parts of your task"), "{prompt}");
   assert!(prompt.contains("Handoff summary:"), "{prompt}");
   assert!(prompt.contains("done (1):"), "{prompt}");
@@ -306,10 +338,19 @@ async fn a_failed_summary_keeps_the_paths_and_reports_the_reason() -> anyhow::Re
   assert_eq!(switches.len(), 1);
   assert_eq!(switches[0]["summary"], "unavailable: synthetic assembly failure");
 
-  let prompt = std::fs::read_to_string(stack.store().run_dir(&session.id, &retry.id).join(LAUNCH_TEXT_FILENAME))?;
+  let prompt = std::fs::read_to_string(
+    stack.store().run_dir(&session.id, &retry.id).join(LAUNCH_TEXT_FILENAME),
+  )?;
   let session_dir = stack.store().session_dir(&session.id);
-  assert!(prompt.contains(&charliebot_store::layout::chat_events_path(&session_dir).display().to_string()), "{prompt}");
-  assert!(prompt.contains(&stack.store().run_dir(&session.id, &original.id).display().to_string()), "{prompt}");
+  assert!(
+    prompt
+      .contains(&charliebot_store::layout::chat_events_path(&session_dir).display().to_string()),
+    "{prompt}"
+  );
+  assert!(
+    prompt.contains(&stack.store().run_dir(&session.id, &original.id).display().to_string()),
+    "{prompt}"
+  );
   assert!(
     prompt.contains("Handoff summary unavailable: synthetic assembly failure"),
     "the note states the same reason as the switch record: {prompt}"
@@ -321,7 +362,8 @@ async fn a_failed_summary_keeps_the_paths_and_reports_the_reason() -> anyhow::Re
 /// reason, and hands the retry a note that names the refusal.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_access_refused_turn_continues_on_the_next_member_with_the_refusal_reason() -> anyhow::Result<()> {
+async fn an_access_refused_turn_continues_on_the_next_member_with_the_refusal_reason()
+-> anyhow::Result<()> {
   let mut failing = quota_events();
   failing.push(access_refused_result());
   let stack = auto_stack(&scripted_process(&failing, 1), &success_script()).await?;
@@ -346,7 +388,9 @@ async fn an_access_refused_turn_continues_on_the_next_member_with_the_refusal_re
   let remaining = row.out_until.into_inner() - UtcDateTime::now().into_inner();
   assert!(remaining > time::Duration::minutes(29) && remaining <= DEFAULT_COOLDOWN);
 
-  let prompt = std::fs::read_to_string(stack.store().run_dir(&session.id, &retry.id).join(LAUNCH_TEXT_FILENAME))?;
+  let prompt = std::fs::read_to_string(
+    stack.store().run_dir(&session.id, &retry.id).join(LAUNCH_TEXT_FILENAME),
+  )?;
   assert!(prompt.contains("pool 'auto' switched from member-a to member-b"), "{prompt}");
   assert!(prompt.contains("the member refused access"), "{prompt}");
   assert!(!prompt.contains("the member's quota is spent"), "{prompt}");
@@ -390,14 +434,21 @@ async fn an_exhausted_child_manager_turn_notifies_its_parent_once() -> anyhow::R
 /// E9: an exhausted turn that claimed a scheduled trigger names the cron owner's retry as the notice's closing line.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_exhausted_child_manager_turn_with_a_trigger_names_the_cron_retry() -> anyhow::Result<()> {
+async fn an_exhausted_child_manager_turn_with_a_trigger_names_the_cron_retry() -> anyhow::Result<()>
+{
   let stack = auto_stack(&success_script(), &success_script()).await?;
   let parent = auto_session(&stack, "auto-parent").await?;
   let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
   put_every_member_out(&stack)?;
   stack
     .dispatch
-    .admit_input(&child.id, event_types::SCHEDULED_TRIGGER, "scheduled check", control_events::ACTOR_SYSTEM, json!({}))
+    .admit_input(
+      &child.id,
+      event_types::SCHEDULED_TRIGGER,
+      "scheduled check",
+      control_events::ACTOR_SYSTEM,
+      json!({}),
+    )
     .await?;
   let run_id = dispatch_turn(&stack, &child.id).await?;
   settle(&stack, &child.id).await?;
@@ -422,7 +473,10 @@ async fn a_turn_with_one_member_out_runs_on_the_other_and_notifies_no_one() -> a
   let run = runs.last().ok_or_else(|| anyhow::anyhow!("the child ran no turn"))?;
   assert_eq!(run.backend.as_deref(), Some(MEMBER_B), "{run:?}");
   let parent_events = stack.run_event_values(&parent.id)?;
-  assert!(!parent_events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE), "{parent_events:?}");
+  assert!(
+    !parent_events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE),
+    "{parent_events:?}"
+  );
   Ok(())
 }
 
@@ -448,7 +502,10 @@ async fn a_live_quota_end_that_moves_to_the_next_member_notifies_no_one() -> any
   assert_eq!(runs.len(), 2, "the turn continued as one retry run: {runs:?}");
   assert_eq!(quota_failovers(&stack, &child.id)?.len(), 1, "the chat holds one switch record");
   let parent_events = stack.run_event_values(&parent.id)?;
-  assert!(!parent_events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE), "{parent_events:?}");
+  assert!(
+    !parent_events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE),
+    "{parent_events:?}"
+  );
   Ok(())
 }
 
@@ -469,39 +526,52 @@ async fn a_live_quota_end_that_exhausts_the_pool_notifies_its_parent_once() -> a
   let content = run_error_notice_text(&stack, &parent.id, &child.id, &last.id).await?;
   let cfg = stack.features.config.get()?;
   let selector = stack.pool.selector(&cfg);
-  let exhausted = selector.exhausted_message(AUTO_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?;
+  let exhausted =
+    selector.exhausted_message(AUTO_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?;
   assert!(content.contains(&exhausted), "{content}");
   assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
   let parent_events = stack.run_event_values(&parent.id)?;
-  let notices = parent_events.iter().filter(|event| event["type"] == event_types::AGENT_MESSAGE).count();
+  let notices =
+    parent_events.iter().filter(|event| event["type"] == event_types::AGENT_MESSAGE).count();
   assert_eq!(notices, 1, "one notice for the exhausted turn: {parent_events:?}");
   Ok(())
 }
 
 /// The text of the one run-error notice that `parent_id` holds for one run of `child_id`. The notice lands after the
 /// run's terminal fact, so this waits for it.
-async fn run_error_notice_text(stack: &Stack, parent_id: &str, child_id: &str, run_id: &str) -> anyhow::Result<String> {
+async fn run_error_notice_text(
+  stack: &Stack,
+  parent_id: &str,
+  child_id: &str,
+  run_id: &str,
+) -> anyhow::Result<String> {
   let notice_id = control_events::stable_run_error_notice_id(child_id, run_id);
   let notices = |stack: &Stack| -> anyhow::Result<Vec<Value>> {
     Ok(
       stack
         .run_event_values(parent_id)?
         .into_iter()
-        .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["id"].as_str() == Some(notice_id.as_str()))
+        .filter(|event| {
+          event["type"] == event_types::AGENT_MESSAGE
+            && event["id"].as_str() == Some(notice_id.as_str())
+        })
         .collect(),
     )
   };
   settle_until(|| Ok(!notices(stack)?.is_empty())).await?;
   let found = notices(stack)?;
   anyhow::ensure!(found.len() == 1, "the parent holds one notice for the run: {found:?}");
-  let text = found[0]["content"].as_str().ok_or_else(|| anyhow::anyhow!("the notice carries no text: {found:?}"))?;
+  let text = found[0]["content"]
+    .as_str()
+    .ok_or_else(|| anyhow::anyhow!("the notice carries no text: {found:?}"))?;
   Ok(text.to_string())
 }
 
 /// Test ③: with every member out, the turn ends with one error that lists each member.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_exhausted_set_ends_the_turn_with_one_error_listing_every_member() -> anyhow::Result<()> {
+async fn an_exhausted_set_ends_the_turn_with_one_error_listing_every_member() -> anyhow::Result<()>
+{
   let stack = auto_stack(&success_script(), &success_script()).await?;
   let session = auto_session(&stack, "auto-exhausted").await?;
   put_every_member_out(&stack)?;
@@ -561,7 +631,10 @@ async fn a_transient_error_ends_the_turn_without_switching_members() -> anyhow::
   let pool = Arc::clone(&stack.pool);
   assert!(cooled_until(&pool, MEMBER_A)?.is_none(), "a transient error records no member out");
   let stored = stack.store().read_metadata_fresh(&session.id)?.expect("the session is recorded");
-  assert_eq!(stored.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!(MEMBER_A)));
+  assert_eq!(
+    stored.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
+    Some(&json!(MEMBER_A))
+  );
   Ok(())
 }
 
@@ -569,7 +642,8 @@ async fn a_transient_error_ends_the_turn_without_switching_members() -> anyhow::
 /// member only because the option's billing says so.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_priority_pool_read_from_the_config_file_runs_on_its_subscription_member() -> anyhow::Result<()> {
+async fn a_priority_pool_read_from_the_config_file_runs_on_its_subscription_member()
+-> anyhow::Result<()> {
   let backends = json!({
     "options": [
       {"id": MEMBER_A, "label": "Payg", "type": BACKEND_TYPE, "model": "payg-model", "billing": "payg",
@@ -584,7 +658,11 @@ async fn a_priority_pool_read_from_the_config_file_runs_on_its_subscription_memb
   let session = auto_session(&stack, "auto-from-file").await?;
   dispatch_turn(&stack, &session.id).await?;
   let runs = settle(&stack, &session.id).await?;
-  assert_eq!(runs[0].backend.as_deref(), Some(MEMBER_B), "the subscription member runs the turn: {runs:?}");
+  assert_eq!(
+    runs[0].backend.as_deref(),
+    Some(MEMBER_B),
+    "the subscription member runs the turn: {runs:?}"
+  );
   Ok(())
 }
 
@@ -599,10 +677,16 @@ async fn a_drained_quota_end_switches_like_a_live_turn() -> anyhow::Result<()> {
     .update_slot_fields(
       &session.id,
       charliebot_agents::model_pool::OWNER,
-      Map::from_iter([(charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(), json!(MEMBER_A))]),
+      Map::from_iter([(
+        charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(),
+        json!(MEMBER_A),
+      )]),
     )
     .await?;
-  first.dispatch.admit_input(&session.id, event_types::USER, "fix the failing test", "user", json!({})).await?;
+  first
+    .dispatch
+    .admit_input(&session.id, event_types::USER, "fix the failing test", "user", json!({}))
+    .await?;
   let run = {
     let guard = first.store().control_lock().await;
     let record = RunRecord {
@@ -622,7 +706,10 @@ async fn a_drained_quota_end_switches_like_a_live_turn() -> anyhow::Result<()> {
   std::fs::write(run_dir.join(run_records::RAW_LOG_NAME), format!("{raw_text}\n"))?;
   // The process ended unseen: the next boot drains the turn from its raw log.
   let raw_deadline = std::time::SystemTime::now() - Duration::from_secs(3600);
-  std::fs::OpenOptions::new().write(true).open(run_dir.join(run_records::RAW_LOG_NAME))?.set_modified(raw_deadline)?;
+  std::fs::OpenOptions::new()
+    .write(true)
+    .open(run_dir.join(run_records::RAW_LOG_NAME))?
+    .set_modified(raw_deadline)?;
   first.launch(&session.id, &run.id, 424_821, "1-424000").await?;
   let home = Arc::clone(&first.home);
   let run_id = run.id.clone();
@@ -639,7 +726,8 @@ async fn a_drained_quota_end_switches_like_a_live_turn() -> anyhow::Result<()> {
   next.boot().await?;
   let runs = settle(&next, &session.id).await?;
 
-  let original = runs.iter().find(|candidate| candidate.id == run_id).expect("the drained run is recorded");
+  let original =
+    runs.iter().find(|candidate| candidate.id == run_id).expect("the drained run is recorded");
   let retry = retry_of(&runs, original);
   assert_eq!(retry.backend.as_deref(), Some(MEMBER_B));
   let switches = quota_failovers(&next, &session.id)?;
@@ -662,10 +750,16 @@ async fn a_refused_launch_with_quota_exhausted_switches_the_turn() -> anyhow::Re
     .update_slot_fields(
       &session.id,
       charliebot_agents::model_pool::OWNER,
-      Map::from_iter([(charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(), json!(MEMBER_A))]),
+      Map::from_iter([(
+        charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(),
+        json!(MEMBER_A),
+      )]),
     )
     .await?;
-  stack.dispatch.admit_input(&session.id, event_types::USER, "fix the failing test", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(&session.id, event_types::USER, "fix the failing test", "user", json!({}))
+    .await?;
   let run = {
     let guard = stack.store().control_lock().await;
     let record = RunRecord {
@@ -678,7 +772,8 @@ async fn a_refused_launch_with_quota_exhausted_switches_the_turn() -> anyhow::Re
     run
   };
   let meta = stack.store().read_metadata_fresh(&session.id)?.expect("the session is recorded");
-  let option = stack.cfg.get_backend_option(MEMBER_A).expect("the member is a configured option").clone();
+  let option =
+    stack.cfg.get_backend_option(MEMBER_A).expect("the member is a configured option").clone();
   let raw_log = stack.store().run_dir(&session.id, &run.id).join(run_records::RAW_LOG_NAME);
   std::fs::create_dir_all(raw_log.parent().expect("the raw log has a directory"))?;
   let persist_done: PersistAndBroadcastFn = {
@@ -691,7 +786,8 @@ async fn a_refused_launch_with_quota_exhausted_switches_the_turn() -> anyhow::Re
       }) as futures_util::future::BoxFuture<'static, anyhow::Result<()>>
     })
   };
-  let recorder = stack.adapter.manager_finish_recorder(&meta, &run.id, &option, raw_log, None, persist_done);
+  let recorder =
+    stack.adapter.manager_finish_recorder(&meta, &run.id, &option, raw_log, None, persist_done);
   let extras = Map::from_iter([
     (FINISH_QUOTA_EXHAUSTED.to_string(), json!(true)),
     (FINISH_ERROR_MESSAGE.to_string(), json!("Claude account pool has no available account")),
@@ -752,13 +848,23 @@ async fn turn_start_stack(first: BackendOption, second: BackendOption) -> anyhow
 /// The stack whose first member is pay-as-you-go and whose second member is a subscription. Its first turn runs on the
 /// first member, and its next turn returns to the second.
 async fn subscription_reset_stack() -> anyhow::Result<Stack> {
-  turn_start_stack(payg(MEMBER_A, &finished_turn_script()), subscription(MEMBER_B, &success_script())).await
+  turn_start_stack(
+    payg(MEMBER_A, &finished_turn_script()),
+    subscription(MEMBER_B, &success_script()),
+  )
+  .await
 }
 
 /// Record `member` out until `reset`, or for the default cooldown when `reset` is `None`.
 fn record_out(stack: &Stack, member: &str, reset: Option<UtcDateTime>) -> anyhow::Result<()> {
   let cfg = stack.features.config.get()?;
-  stack.pool.record_member_failure(&cfg, member, event_types::QUOTA_REASON_QUOTA_ERROR, QUOTA_ERROR, reset)?;
+  stack.pool.record_member_failure(
+    &cfg,
+    member,
+    event_types::QUOTA_REASON_QUOTA_ERROR,
+    QUOTA_ERROR,
+    reset,
+  )?;
   Ok(())
 }
 
@@ -808,9 +914,14 @@ fn assert_turn_start_note(
   cause: &str,
 ) -> anyhow::Result<String> {
   let prompt = launch_text(stack, session_id, launched_run_id)?;
-  let note = std::fs::read_to_string(stack.store().run_dir(session_id, launched_run_id).join(HANDOFF_NOTE_FILENAME))?;
+  let note = std::fs::read_to_string(
+    stack.store().run_dir(session_id, launched_run_id).join(HANDOFF_NOTE_FILENAME),
+  )?;
   assert!(prompt.starts_with(&format!("[Context reset: {cause}.\n")), "{prompt}");
-  assert!(prompt.starts_with(&note), "the launch text opens with the handoff file's note:\n{prompt}\n--\n{note}");
+  assert!(
+    prompt.starts_with(&note),
+    "the launch text opens with the handoff file's note:\n{prompt}\n--\n{note}"
+  );
   assert!(note.contains(HISTORY_LOCATION_NOTE), "{note}");
   let session_dir = stack.store().session_dir(session_id);
   let chat_log = charliebot_store::layout::chat_events_path(&session_dir);
@@ -818,8 +929,14 @@ fn assert_turn_start_note(
   let previous_dir = stack.store().run_dir(session_id, previous_run_id);
   assert!(note.contains(&format!("the session chat log at {}", chat_log.display())), "{note}");
   assert!(note.contains(&format!("its weekly archives at {}", archives.display())), "{note}");
-  assert!(note.contains(&format!("the previous run's directory at {}", previous_dir.display())), "{note}");
-  assert!(!note.contains("failed"), "the turn-start note never calls the previous run failed: {note}");
+  assert!(
+    note.contains(&format!("the previous run's directory at {}", previous_dir.display())),
+    "{note}"
+  );
+  assert!(
+    !note.contains("failed"),
+    "the turn-start note never calls the previous run failed: {note}"
+  );
   Ok(prompt)
 }
 
@@ -833,7 +950,10 @@ async fn register_pending_switch(
   to: &str,
   reason: &str,
 ) -> anyhow::Result<String> {
-  stack.dispatch.admit_input(session_id, event_types::USER, "fix the failing test", "user", json!({})).await?;
+  stack
+    .dispatch
+    .admit_input(session_id, event_types::USER, "fix the failing test", "user", json!({}))
+    .await?;
   let run = {
     let guard = stack.store().control_lock().await;
     let record = RunRecord {
@@ -861,13 +981,18 @@ async fn register_pending_switch(
     "set": AUTO_POOL_ID,
     "recovers_at": "",
   });
-  std::fs::write(stack.store().run_dir(session_id, &run.id).join(HANDOFF_NOTE_FILENAME), intent.to_string())?;
+  std::fs::write(
+    stack.store().run_dir(session_id, &run.id).join(HANDOFF_NOTE_FILENAME),
+    intent.to_string(),
+  )?;
   Ok(run.id)
 }
 
 /// The option's own quota bucket as the pool's ledger holds it at this instant, if it is out.
 fn bucket(pool: &BackendPool, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
-  pool.ledger().active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
+  pool
+    .ledger()
+    .active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
 }
 
 /// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.
@@ -1004,9 +1129,13 @@ async fn a_subscription_reset_turn_start_hands_off_the_previous_turn() -> anyhow
 /// spent quota and when it resets, and the switch record carries the summary `ok`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_spent_quota_at_a_turn_start_leaves_the_subscription_member_with_its_reset() -> anyhow::Result<()> {
-  let stack =
-    turn_start_stack(subscription(MEMBER_A, &finished_turn_script()), payg(MEMBER_B, &success_script())).await?;
+async fn a_spent_quota_at_a_turn_start_leaves_the_subscription_member_with_its_reset()
+-> anyhow::Result<()> {
+  let stack = turn_start_stack(
+    subscription(MEMBER_A, &finished_turn_script()),
+    payg(MEMBER_B, &success_script()),
+  )
+  .await?;
   let session = auto_session(&stack, "auto-turn-start-quota").await?;
   let first = dispatch_turn(&stack, &session.id).await?;
   settle(&stack, &session.id).await?;
@@ -1039,7 +1168,10 @@ async fn a_spent_quota_at_a_turn_start_leaves_the_subscription_member_with_its_r
 async fn a_near_exhaustion_turn_start_switches_to_an_under_line_member() -> anyhow::Result<()> {
   let reading: PackageRegistration = ("near-exhaustion-reading", register_near_reading);
   let stack = Stack::start_with_package(
-    vec![subscription(MEMBER_A, &finished_turn_script()), subscription(MEMBER_B, &success_script())],
+    vec![
+      subscription(MEMBER_A, &finished_turn_script()),
+      subscription(MEMBER_B, &success_script()),
+    ],
     Vec::new(),
     reading,
   )
@@ -1078,7 +1210,8 @@ async fn a_near_exhaustion_turn_start_switches_to_an_under_line_member() -> anyh
 /// same unavailable reason, and the turn runs on the new member.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_failed_turn_start_summary_still_starts_the_turn_and_states_the_reason() -> anyhow::Result<()> {
+async fn a_failed_turn_start_summary_still_starts_the_turn_and_states_the_reason()
+-> anyhow::Result<()> {
   let stack = subscription_reset_stack().await?;
   let session = auto_session(&stack, "auto-turn-start-summary-unavailable").await?;
   let first = first_turn_on_payg(&stack, &session.id).await?;
@@ -1112,9 +1245,14 @@ async fn a_pending_turn_start_intent_is_finished_before_the_launch() -> anyhow::
   let stack = subscription_reset_stack().await?;
   let session = auto_session(&stack, "auto-turn-start-pending").await?;
   let first = first_turn_on_payg(&stack, &session.id).await?;
-  let launched =
-    register_pending_switch(&stack, &session.id, MEMBER_A, MEMBER_B, event_types::QUOTA_REASON_SUBSCRIPTION_RESET)
-      .await?;
+  let launched = register_pending_switch(
+    &stack,
+    &session.id,
+    MEMBER_A,
+    MEMBER_B,
+    event_types::QUOTA_REASON_SUBSCRIPTION_RESET,
+  )
+  .await?;
   assert!(quota_failovers(&stack, &session.id)?.is_empty(), "the crash left no switch record");
 
   stack.adapter.call(&session.id, &[], Some(&launched)).await?;
@@ -1144,9 +1282,14 @@ async fn an_unreadable_turn_start_note_falls_back_to_the_history_location() -> a
   let stack = subscription_reset_stack().await?;
   let session = auto_session(&stack, "auto-turn-start-unreadable").await?;
   first_turn_on_payg(&stack, &session.id).await?;
-  let launched =
-    register_pending_switch(&stack, &session.id, MEMBER_A, MEMBER_B, event_types::QUOTA_REASON_SUBSCRIPTION_RESET)
-      .await?;
+  let launched = register_pending_switch(
+    &stack,
+    &session.id,
+    MEMBER_A,
+    MEMBER_B,
+    event_types::QUOTA_REASON_SUBSCRIPTION_RESET,
+  )
+  .await?;
   let note = stack.store().run_dir(&session.id, &launched).join(HANDOFF_NOTE_FILENAME);
   std::fs::remove_file(&note)?;
   std::fs::create_dir(&note)?;
@@ -1155,8 +1298,14 @@ async fn an_unreadable_turn_start_note_falls_back_to_the_history_location() -> a
   wait_for_launch(&stack, &session.id, &launched).await?;
   let prompt = launch_text(&stack, &session.id, &launched)?;
   assert!(prompt.contains(HISTORY_LOCATION_NOTE), "{prompt}");
-  assert!(prompt.contains("this turn starts a fresh conversation, so read the session chat history"), "{prompt}");
-  assert!(!prompt.contains("Handoff summary:"), "the unreadable note's summary is not injected: {prompt}");
+  assert!(
+    prompt.contains("this turn starts a fresh conversation, so read the session chat history"),
+    "{prompt}"
+  );
+  assert!(
+    !prompt.contains("Handoff summary:"),
+    "the unreadable note's summary is not injected: {prompt}"
+  );
   settle(&stack, &session.id).await?;
   Ok(())
 }
@@ -1169,9 +1318,14 @@ async fn a_pending_turn_start_survives_a_manual_switch_and_a_restart() -> anyhow
   let stack = subscription_reset_stack().await?;
   let session = auto_session(&stack, "auto-turn-start-manual").await?;
   let first = first_turn_on_payg(&stack, &session.id).await?;
-  let launched =
-    register_pending_switch(&stack, &session.id, MEMBER_A, MEMBER_B, event_types::QUOTA_REASON_SUBSCRIPTION_RESET)
-      .await?;
+  let launched = register_pending_switch(
+    &stack,
+    &session.id,
+    MEMBER_A,
+    MEMBER_B,
+    event_types::QUOTA_REASON_SUBSCRIPTION_RESET,
+  )
+  .await?;
   // The operator moves the session to member-a by hand, which writes the switch's audit event.
   stack.store().switch_backend(&session.id, MEMBER_A).await?.expect("the session is recorded");
   stack
@@ -1220,9 +1374,11 @@ async fn a_pending_turn_start_survives_a_manual_switch_and_a_restart() -> anyhow
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_turn_that_keeps_its_member_carries_no_switch_note() -> anyhow::Result<()> {
-  let stack =
-    turn_start_stack(subscription(MEMBER_A, &finished_turn_script()), subscription(MEMBER_B, &success_script()))
-      .await?;
+  let stack = turn_start_stack(
+    subscription(MEMBER_A, &finished_turn_script()),
+    subscription(MEMBER_B, &success_script()),
+  )
+  .await?;
   let session = auto_session(&stack, "auto-turn-kept").await?;
   let first = dispatch_turn(&stack, &session.id).await?;
   settle(&stack, &session.id).await?;
@@ -1231,7 +1387,11 @@ async fn a_turn_that_keeps_its_member_carries_no_switch_note() -> anyhow::Result
   let runs = settle(&stack, &session.id).await?;
 
   assert_eq!(run_with_id(&runs, &first).backend.as_deref(), Some(MEMBER_A));
-  assert_eq!(run_with_id(&runs, &second).backend.as_deref(), Some(MEMBER_A), "the session keeps its member");
+  assert_eq!(
+    run_with_id(&runs, &second).backend.as_deref(),
+    Some(MEMBER_A),
+    "the session keeps its member"
+  );
   assert!(quota_failovers(&stack, &session.id)?.is_empty(), "a kept member records no switch");
   assert!(!stack.store().run_dir(&session.id, &second).join(HANDOFF_NOTE_FILENAME).exists());
   assert!(!launch_text(&stack, &session.id, &second)?.contains("pool 'auto' switched"));
@@ -1263,7 +1423,11 @@ async fn a_saturated_subscription_yields_its_session_and_a_new_one() -> anyhow::
   let runs = settle(&stack, &session.id).await?;
 
   assert_eq!(run_with_id(&runs, &first).backend.as_deref(), Some(MEMBER_A));
-  assert_eq!(run_with_id(&runs, &second).backend.as_deref(), Some(MEMBER_B), "a spent member cannot take the session");
+  assert_eq!(
+    run_with_id(&runs, &second).backend.as_deref(),
+    Some(MEMBER_B),
+    "a spent member cannot take the session"
+  );
   let switches = quota_failovers(&stack, &session.id)?;
   assert_eq!(switches.len(), 1, "{switches:?}");
   assert_eq!(switches[0]["from"], MEMBER_A);
@@ -1290,7 +1454,11 @@ async fn a_pool_turn_that_ends_cleanly_after_a_rejection_is_one_run() -> anyhow:
   let rejected = json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4102462800.0}});
   let clean = json!({"type":"result","subtype":"success","is_error":false,"result":"done"});
   let script = scripted_process(
-    &[rejected, json!({"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}), clean],
+    &[
+      rejected,
+      json!({"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}),
+      clean,
+    ],
     0,
   );
   let stack = auto_stack(&script, &success_script()).await?;
@@ -1300,6 +1468,9 @@ async fn a_pool_turn_that_ends_cleanly_after_a_rejection_is_one_run() -> anyhow:
 
   assert_eq!(runs.len(), 1, "a clean end starts no retry: {runs:?}");
   assert_eq!(run_with_id(&runs, &turn).backend.as_deref(), Some(MEMBER_A));
-  assert!(quota_failovers(&stack, &session.id)?.is_empty(), "a clean end records no quota failover");
+  assert!(
+    quota_failovers(&stack, &session.id)?.is_empty(),
+    "a clean end records no quota failover"
+  );
   Ok(())
 }

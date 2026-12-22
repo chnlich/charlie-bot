@@ -23,11 +23,16 @@ pub enum ReviewerBackendDecision {
 }
 
 /// Read the worker summary for review, logging two warning events when evidence is unavailable.
-pub async fn extract_review_context(session_id: &str, run_id: &str, worker_log_path: &Path) -> Option<String> {
+pub async fn extract_review_context(
+  session_id: &str,
+  run_id: &str,
+  worker_log_path: &Path,
+) -> Option<String> {
   let session_id = session_id.to_string();
   let run_id = run_id.to_string();
   let worker_log_path = worker_log_path.to_path_buf();
-  let result = tokio::task::spawn_blocking(move || read_worker_summary_file(&worker_log_path)).await;
+  let result =
+    tokio::task::spawn_blocking(move || read_worker_summary_file(&worker_log_path)).await;
   let worker_summary = match result {
     Ok(Ok(summary)) => summary,
     Ok(Err(error)) => {
@@ -71,7 +76,12 @@ pub fn worker_error_from_events_log(events: &[Value]) -> Option<String> {
       return None;
     }
     ["message", "content"].into_iter().find_map(|key| {
-      event.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string)
+      event
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
     })
   })
 }
@@ -99,9 +109,9 @@ pub fn select_reviewer_backend(
 
   let target = match cfg.backends.calls.get(CallClass::Review) {
     Some(CallTarget::Backend(backend)) => Some(ReviewTarget::Backend(backend)),
-    None | Some(CallTarget::Session) => {
-      route.filter(|route| !route.backends.is_empty()).map(|route| ReviewTarget::Route(&route.backends))
-    }
+    None | Some(CallTarget::Session) => route
+      .filter(|route| !route.backends.is_empty())
+      .map(|route| ReviewTarget::Route(&route.backends)),
   };
   let mut excluded = vec![worker_backend.to_string()];
   excluded.extend(used_backends.iter().cloned());
@@ -166,7 +176,11 @@ enum ReviewTarget<'a> {
 }
 
 impl ReviewTarget<'_> {
-  fn select(self, selector: &SlotSelector<'_>, excluded: &[String]) -> anyhow::Result<Option<BackendOption>> {
+  fn select(
+    self,
+    selector: &SlotSelector<'_>,
+    excluded: &[String],
+  ) -> anyhow::Result<Option<BackendOption>> {
     match self {
       Self::Backend(backend) => option_of(selector, backend, reviewer_context(excluded)),
       Self::Route(backends) => {
@@ -232,8 +246,16 @@ fn reviewer_unavailable_reason(
     let availability = selector.member_state_reason(&backend, &reviewer_context(&[]))?;
     let state = if tried_backends.iter().any(|tried| tried == &backend) {
       // A tried reviewer that is out names its recovery time, as the writer backend does below.
-      let role = if backend == worker_backend { "failed reviewer (writer backend)" } else { "failed reviewer" };
-      if availability == "not selectable" { role.to_string() } else { format!("{role}; {availability}") }
+      let role = if backend == worker_backend {
+        "failed reviewer (writer backend)"
+      } else {
+        "failed reviewer"
+      };
+      if availability == "not selectable" {
+        role.to_string()
+      } else {
+        format!("{role}; {availability}")
+      }
     } else if backend == worker_backend && availability == "not selectable" {
       "writer backend".to_string()
     } else if backend == worker_backend {
@@ -285,7 +307,8 @@ pub fn select_checker_backend(
       return Ok(Some((option.id, Some(model), tried_backends.to_vec())));
     }
     Some(CallTarget::Backend(target)) => {
-      if let Some(option) = option_of(selector, target, SelectionContext::new(UtcDateTime::now()).excluding(&excluded))?
+      if let Some(option) =
+        option_of(selector, target, SelectionContext::new(UtcDateTime::now()).excluding(&excluded))?
       {
         let model = option.required_model("calls target").map_err(anyhow::Error::msg)?;
         let mut tried = tried_backends.to_vec();
@@ -294,7 +317,9 @@ pub fn select_checker_backend(
       }
     }
   }
-  if tried_backends.iter().any(|backend| backend == worker_backend) || used_backends.contains(worker_backend) {
+  if tried_backends.iter().any(|backend| backend == worker_backend)
+    || used_backends.contains(worker_backend)
+  {
     tracing::warn!(target: "charliebot_tasks", caller, tried = ?tried_backends, "reviewer_all_backends_exhausted");
     return Ok(None);
   }

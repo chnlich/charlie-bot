@@ -29,7 +29,8 @@ pub fn draft_prompt_pair(repo: &RepoRoot) -> anyhow::Result<(String, String)> {
   )?;
   let system = sections[cold_read::REPLY_SYSTEM_SECTION].trim_end_matches('\n');
   let preamble = sections[DRAFT_QUESTIONS_SECTION].trim_end_matches('\n');
-  let questions = numbered_lines(&sections[cold_read::REPLY_QUESTIONS_SECTION], &DRAFT_QUESTION_NUMBERS)?;
+  let questions =
+    numbered_lines(&sections[cold_read::REPLY_QUESTIONS_SECTION], &DRAFT_QUESTION_NUMBERS)?;
   Ok((system.to_string(), format!("{preamble}\n\n{questions}")))
 }
 
@@ -83,12 +84,16 @@ mod tests {
   #[test]
   fn the_draft_questions_are_the_reply_questions_two_and_six_verbatim() {
     let (_, questions) = draft_prompt_pair(&repo_root()).unwrap();
-    let (_, reply_questions) = cold_read::row(cold_read::REPLY).unwrap().prompt_pair(&repo_root()).unwrap();
+    let (_, reply_questions) =
+      cold_read::row(cold_read::REPLY).unwrap().prompt_pair(&repo_root()).unwrap();
 
-    let labelled: Vec<&str> = questions.lines().filter(|line| question_label(line).is_some()).collect();
+    let labelled: Vec<&str> =
+      questions.lines().filter(|line| question_label(line).is_some()).collect();
     let reply_two_and_six: Vec<&str> = reply_questions
       .lines()
-      .filter(|line| question_label(line).is_some_and(|number| DRAFT_QUESTION_NUMBERS.contains(&number)))
+      .filter(|line| {
+        question_label(line).is_some_and(|number| DRAFT_QUESTION_NUMBERS.contains(&number))
+      })
       .collect();
 
     assert_eq!(labelled, reply_two_and_six);

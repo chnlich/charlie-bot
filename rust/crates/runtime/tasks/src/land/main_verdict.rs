@@ -79,7 +79,8 @@ pub(crate) struct Verdict {
 pub(super) fn classify(findings: &[Finding], parent: &Reds) -> Verdict {
   let mut verdict = Verdict::default();
   for finding in findings {
-    let inherited = finding.failed.as_ref().is_some_and(|failed| parent.had(&finding.check, failed));
+    let inherited =
+      finding.failed.as_ref().is_some_and(|failed| parent.had(&finding.check, failed));
     let failure = NewFailure {
       check: finding.check.clone(),
       test: test_name(finding.failed.as_ref()),
@@ -141,17 +142,22 @@ fn step_name(failed: Option<&Failed>) -> Option<String> {
 /// main names. A check that main fails without naming its failures is passed only by a green head run.
 pub(crate) fn repairs(main: &Reds, head: &[ObservedRun], findings: &[Finding]) -> bool {
   main.0.iter().any(|(check, main_failed)| {
-    let head_runs = head.iter().filter(|run| &run.name == check && run.event.as_deref() == Some("pull_request"));
+    let head_runs =
+      head.iter().filter(|run| &run.name == check && run.event.as_deref() == Some("pull_request"));
     if head_runs.clone().any(|run| run.conclusion.as_deref().is_some_and(is_green)) {
       return true;
     }
     let Some(main_failed) = main_failed else {
       return false;
     };
-    let head_findings: Vec<&Finding> = findings.iter().filter(|finding| &finding.check == check).collect();
-    let known = !head_findings.is_empty() && head_findings.iter().all(|finding| finding.failed.is_some());
+    let head_findings: Vec<&Finding> =
+      findings.iter().filter(|finding| &finding.check == check).collect();
+    let known =
+      !head_findings.is_empty() && head_findings.iter().all(|finding| finding.failed.is_some());
     known
-      && main_failed.iter().any(|failed| !head_findings.iter().any(|finding| finding.failed.as_ref() == Some(failed)))
+      && main_failed
+        .iter()
+        .any(|failed| !head_findings.iter().any(|finding| finding.failed.as_ref() == Some(failed)))
   })
 }
 
@@ -166,7 +172,12 @@ pub(crate) async fn findings<R: LandRemote>(
   for run in expectation.red(runs) {
     let failures = run_failures(remote, ctx, run).await?;
     if failures.failed.is_empty() {
-      found.push(Finding { check: run.name.clone(), failed: None, url: run.url.clone(), cut_off: failures.cut_off });
+      found.push(Finding {
+        check: run.name.clone(),
+        failed: None,
+        url: run.url.clone(),
+        cut_off: failures.cut_off,
+      });
       continue;
     }
     for failed in failures.failed {
@@ -202,12 +213,17 @@ struct RunFailures {
   cut_off: Option<String>,
 }
 
-async fn run_failures<R: LandRemote>(remote: &R, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<RunFailures> {
+async fn run_failures<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  run: &ObservedRun,
+) -> anyhow::Result<RunFailures> {
   let failures = remote.failing_tests(ctx, run).await?;
   let cut_off = failures.as_ref().and_then(JobFailures::cut_off).map(str::to_string);
   let tests = failures.and_then(JobFailures::named_tests).unwrap_or_default();
   let steps = remote.failed_steps(ctx, run).await?;
-  let failed = tests.into_iter().map(Failed::Test).chain(steps.into_iter().map(Failed::Step)).collect();
+  let failed =
+    tests.into_iter().map(Failed::Test).chain(steps.into_iter().map(Failed::Step)).collect();
   Ok(RunFailures { failed, cut_off })
 }
 
@@ -241,7 +257,10 @@ pub(crate) async fn concluded_main<R: LandRemote>(
   clock: Option<&mut WatchClock>,
 ) -> anyhow::Result<ConcludedMain> {
   let commits = history::first_parent_commits(&ctx.worktree, tip, MAIN_WALK).await?;
-  concluded_walk(remote, ctx, &commits, head, clock, |own, runs| own.pending_on_main(runs).is_empty()).await
+  concluded_walk(remote, ctx, &commits, head, clock, |own, runs| {
+    own.pending_on_main(runs).is_empty()
+  })
+  .await
 }
 
 /// Walks `commits`, newest first, for the first commit whose runs `complete` accepts. A commit is judged by the checks
@@ -266,10 +285,17 @@ async fn concluded_walk<R: LandRemote>(
     let own = expectation_at(ctx, commit).await?;
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, commit).await?, commit)?;
     if let Some(clock) = clock.as_deref_mut() {
-      noted = Some(clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &own, commit, &runs).await?);
+      noted = Some(
+        clock
+          .note(|url| async move { remote.run_jobs(ctx, &url).await }, &own, commit, &runs)
+          .await?,
+      );
     }
     if complete(&own, &runs) {
-      return Ok(ConcludedMain::Found { reds: reds(remote, ctx, head, &runs).await?, commit: commit.clone() });
+      return Ok(ConcludedMain::Found {
+        reds: reds(remote, ctx, head, &runs).await?,
+        commit: commit.clone(),
+      });
     }
     passed.get_or_insert(own.pending_on_main(&runs));
   }

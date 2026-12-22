@@ -29,7 +29,9 @@ use charliebot_core::text_repr;
 use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::StoreError;
 use charliebot_store::control_events::{self};
-use charliebot_store::metadata::{COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TaskType, UtcDateTime};
+use charliebot_store::metadata::{
+  COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TaskType, UtcDateTime,
+};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use serde_json::{Value, json};
 use std::fs;
@@ -76,7 +78,8 @@ impl TaskExecutionAdapter {
     outside_stop: bool,
     source: EndSource,
   ) -> anyhow::Result<()> {
-    let result = self.after_worker_run_inner(meta, run, durable_outcome, outside_stop, source).await;
+    let result =
+      self.after_worker_run_inner(meta, run, durable_outcome, outside_stop, source).await;
     // Every end of a worker run reaches here, after its follow-up has registered any review in the worktree.
     self.remove_idle_worktree_target(&meta.id, run).await;
     // The arm is an optimization: its failure is logged and does not fail the run's chain.
@@ -90,7 +93,12 @@ impl TaskExecutionAdapter {
   /// Test hooks over the worker's delivery chain (feature `test-hooks`): one run's chain for its durable outcome, and
   /// the quota failure a launch records before its chain runs.
   #[cfg(feature = "test-hooks")]
-  pub async fn after_worker_run_for_test(&self, session_id: &str, run_id: &str, outcome: &str) -> anyhow::Result<()> {
+  pub async fn after_worker_run_for_test(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    outcome: &str,
+  ) -> anyhow::Result<()> {
     let meta = self.features.store.load_task_meta(session_id).await?;
     let run = self
       .features
@@ -101,7 +109,12 @@ impl TaskExecutionAdapter {
   }
 
   #[cfg(feature = "test-hooks")]
-  pub fn record_quota_failure_for_test(&self, session_id: &str, run_id: &str, resets_at: Option<UtcDateTime>) {
+  pub fn record_quota_failure_for_test(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    resets_at: Option<UtcDateTime>,
+  ) {
     let failure = QuotaFailure {
       resets_at,
       message: "synthetic quota error".to_string(),
@@ -155,7 +168,10 @@ impl TaskExecutionAdapter {
       };
       // A continued run leaves the owner's end step for its continuation's end, which the owner
       // awaits.
-      if outside_stop && controller.continues_outside_stop() && self.continue_outside_stop(meta, run).await? {
+      if outside_stop
+        && controller.continues_outside_stop()
+        && self.continue_outside_stop(meta, run).await?
+      {
         return Ok(());
       }
       let tree = self.sequence_tree()?;
@@ -171,7 +187,12 @@ impl TaskExecutionAdapter {
       }
       if outside_stop::is_continuation(session_id, run) {
         self
-          .report_failure_to_parent(session_id, run, durable_outcome, Some(outside_stop::SECOND_STOP_SUMMARY))
+          .report_failure_to_parent(
+            session_id,
+            run,
+            durable_outcome,
+            Some(outside_stop::SECOND_STOP_SUMMARY),
+          )
           .await?;
         return Ok(());
       }
@@ -211,14 +232,19 @@ impl TaskExecutionAdapter {
     }
     // A verify run that ends with no RESULT trailer records its backend fault whether it exited 0 or failed, before
     // any delivery branch reads the run.
-    if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed)) {
+    if matches!(
+      RunOutcomeKind::parse(durable_outcome),
+      Some(RunOutcomeKind::Success | RunOutcomeKind::Failed)
+    ) {
       self.record_empty_verify_verdict(meta, run).await?;
     }
     if run.kind == RunKind::ConditionsCheck {
       return self.after_conditions_check_run(meta, run, durable_outcome).await;
     }
     if run.kind == RunKind::Review {
-      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false, source).await;
+      return self
+        .after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false, source)
+        .await;
     }
     if run.kind == RunKind::Work
       && durable_outcome == RunOutcomeKind::Success.as_str()
@@ -228,7 +254,10 @@ impl TaskExecutionAdapter {
     }
     let task_type = meta.task.as_ref().and_then(|task| task.task_type);
     if task_type == Some(TaskType::ColdRead)
-      && matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed))
+      && matches!(
+        RunOutcomeKind::parse(durable_outcome),
+        Some(RunOutcomeKind::Success | RunOutcomeKind::Failed)
+      )
     {
       return self.after_cold_read_run(meta, run, durable_outcome).await;
     }
@@ -245,7 +274,9 @@ impl TaskExecutionAdapter {
         if completion.pause_delivery(session_id, &run.id)?.is_some() {
           return Ok(());
         }
-        if let ReviewSpawnOutcome::NoReviewer(reason) = self.maybe_spawn_review(session_id, run, None).await? {
+        if let ReviewSpawnOutcome::NoReviewer(reason) =
+          self.maybe_spawn_review(session_id, run, None).await?
+        {
           self.report_no_reviewer_to_parent(meta, run, &reason, source).await?;
         }
         return Ok(());
@@ -253,10 +284,18 @@ impl TaskExecutionAdapter {
       self.cleanup_worktree_if_delivered(session_id, run).await?;
       return Ok(());
     }
-    if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted)) {
+    if matches!(
+      RunOutcomeKind::parse(durable_outcome),
+      Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted)
+    ) {
       let mut summary = None;
-      if let Some(failure) = quota_failure.as_ref().filter(|_| durable_outcome == RunOutcomeKind::Failed.as_str()) {
-        match self.fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left).await? {
+      if let Some(failure) =
+        quota_failure.as_ref().filter(|_| durable_outcome == RunOutcomeKind::Failed.as_str())
+      {
+        match self
+          .fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left)
+          .await?
+        {
           Failover::Moved => return Ok(()),
           Failover::Exhausted(message) => summary = Some(message),
           Failover::NoMember => summary = Some(self.single_model_failure_summary(meta, run).await?),
@@ -264,7 +303,9 @@ impl TaskExecutionAdapter {
       }
       // A recovered end records its outcome and sends no report while a later run of the task claims the task's
       // next report; see `later_run_claims_report_in_store`.
-      if source == EndSource::Recovered && later_run_claims_report_in_store(&self.features.store, meta, run)? {
+      if source == EndSource::Recovered
+        && later_run_claims_report_in_store(&self.features.store, meta, run)?
+      {
         return Ok(());
       }
       self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
@@ -276,14 +317,19 @@ impl TaskExecutionAdapter {
   /// verdict: the member that produced it records a failure — a bare provider refusal sorts by the shared classifier with its stated reset
   /// time, anything else is an iteration failure — so the pool cools it instead of picking it again. A report that
   /// carries the trailer, a non-verify task, and a run with no recorded backend record nothing.
-  async fn record_empty_verify_verdict(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<()> {
+  async fn record_empty_verify_verdict(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> anyhow::Result<()> {
     if meta.task.as_ref().and_then(|task| task.task_type) != Some(TaskType::Verify) {
       return Ok(());
     }
     let Some(backend) = run.backend.as_deref().filter(|backend| !backend.is_empty()) else {
       return Ok(());
     };
-    let events_log = self.features.store.run_dir(&meta.id, &run.id).join(run_records::RUN_EVENTS_NAME);
+    let events_log =
+      self.features.store.run_dir(&meta.id, &run.id).join(run_records::RUN_EVENTS_NAME);
     let report = read_worker_summary_file(&events_log).await?.unwrap_or_default();
     if crate::verify_trailer::report_has_result_trailer(&report) {
       return Ok(());
@@ -295,14 +341,18 @@ impl TaskExecutionAdapter {
         refusal.resets_at,
         format!("verify run {} returned a provider refusal with no RESULT trailer", run.id),
       ),
-      None => {
-        (CooldownReason::IterationFailure.event_reason(), None, format!("verify run {} left no RESULT trailer", run.id))
-      }
+      None => (
+        CooldownReason::IterationFailure.event_reason(),
+        None,
+        format!("verify run {} left no RESULT trailer", run.id),
+      ),
     };
     let cfg = self.features.config.get()?;
     let selector = self.pool.selector(&cfg);
     let failed = spawner_backends::failed_run_backend_id(&cfg, &self.pool, meta, run, backend)?;
-    slot_failure::record_session_failure(&selector, meta, &failed, None, reason, &detail, resets_at, now)?;
+    slot_failure::record_session_failure(
+      &selector, meta, &failed, None, reason, &detail, resets_at, now,
+    )?;
     Ok(())
   }
 
@@ -349,10 +399,18 @@ impl TaskExecutionAdapter {
     let cfg = self.features.config.get()?;
     let pool = Arc::clone(&self.pool);
     let parent_id = meta.task_parent_id.as_deref().unwrap_or_default();
-    let selection =
-      spawner_backends::select_verify_backend(&cfg, store, parent_id, CallClass::ColdRead, &tried, &pool).await?;
+    let selection = spawner_backends::select_verify_backend(
+      &cfg,
+      store,
+      parent_id,
+      CallClass::ColdRead,
+      &tried,
+      &pool,
+    )
+    .await?;
     if let Some((backend, model, _tried)) = selection {
-      let run_id = control_events::stable_run_id(session_id, &format!("cold-read:work:{}", work_runs.len()));
+      let run_id =
+        control_events::stable_run_id(session_id, &format!("cold-read:work:{}", work_runs.len()));
       {
         let guard = store.control_lock().await;
         let record = worker_run_record(session_id, &run_id, &backend, model.as_deref());
@@ -363,7 +421,9 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     let body = self.cold_read_report(meta, run, ColdReadOutcome::AllFailed)?;
-    self.report_failure_to_parent(session_id, run, RunOutcomeKind::Failed.as_str(), Some(&body)).await
+    self
+      .report_failure_to_parent(session_id, run, RunOutcomeKind::Failed.as_str(), Some(&body))
+      .await
   }
 
   /// The success report, then the automatic completion closes the child (`_complete_cold_read`). A record that fails
@@ -374,7 +434,8 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     answer: &str,
   ) -> anyhow::Result<()> {
-    let backend_id = run.backend.as_deref().with_context(|| format!("cold-read run {} has no backend", run.id))?;
+    let backend_id =
+      run.backend.as_deref().with_context(|| format!("cold-read run {} has no backend", run.id))?;
     let record_error = match self.record_cold_read_page(meta, run, backend_id, answer).await {
       Ok(()) => None,
       Err(error) => {
@@ -395,7 +456,10 @@ impl TaskExecutionAdapter {
     };
     let body = self.cold_read_report(meta, run, outcome)?;
     let completion = Arc::clone(&self.completion);
-    match completion.evaluate_automatic_completion(&meta.id, &run.id, Some(&body), None, None, None).await {
+    match completion
+      .evaluate_automatic_completion(&meta.id, &run.id, Some(&body), None, None, None)
+      .await
+    {
       Ok(_) => Ok(()),
       Err(StoreError::Conflict(blockers)) => {
         tracing::warn!(
@@ -428,8 +492,13 @@ impl TaskExecutionAdapter {
   }
 
   /// The failed run's error for its attempt line: the error event, else its closing text, else a fallback.
-  pub(super) async fn cold_read_attempt_error(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<String> {
-    let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+  pub(super) async fn cold_read_attempt_error(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+  ) -> anyhow::Result<String> {
+    let events_log =
+      self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
     if events_log.is_file() {
       if let Some(error) = read_worker_error_file(&events_log).await? {
         return Ok(error);
@@ -449,14 +518,18 @@ impl TaskExecutionAdapter {
     error: &str,
   ) -> anyhow::Result<()> {
     let cold = cold_spec(meta, &run.id)?;
-    let evidence_path = self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
+    let evidence_path =
+      self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
     let mut evidence = if evidence_path.is_file() {
       serde_json::from_slice::<Value>(&fs::read(&evidence_path)?)?
     } else {
       json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": null })
     };
     evidence["error"] = json!(error);
-    fsutil::atomic_write_text(&evidence_path, &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON))?;
+    fsutil::atomic_write_text(
+      &evidence_path,
+      &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON),
+    )?;
     Ok(())
   }
 
@@ -485,7 +558,8 @@ impl TaskExecutionAdapter {
       if record.id == run.id {
         page_sha256 = evidence["page_sha256"].as_str().map(str::to_string);
       }
-      if let (Some(error), Some(backend)) = (evidence["error"].as_str(), record.backend.as_deref()) {
+      if let (Some(error), Some(backend)) = (evidence["error"].as_str(), record.backend.as_deref())
+      {
         attempts.push((backend.to_string(), error.to_string()));
       }
     }
@@ -522,7 +596,9 @@ impl TaskExecutionAdapter {
     let runs = store.list_run_records_sync(session_id)?;
     let existing = runs
       .iter()
-      .filter(|run| run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(work_run.id.as_str()))
+      .filter(|run| {
+        run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(work_run.id.as_str())
+      })
       .cloned()
       .collect::<Vec<_>>();
     if let Some(empty) = retry_of
@@ -606,8 +682,10 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     // A moved head's review that ended without a verdict is started once more before its failure is reported.
-    if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted))
-      && self.retry_moved_head_review(session_id, &work_run, run).await?
+    if matches!(
+      RunOutcomeKind::parse(durable_outcome),
+      Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted)
+    ) && self.retry_moved_head_review(session_id, &work_run, run).await?
     {
       return Ok(());
     }
@@ -637,13 +715,26 @@ impl TaskExecutionAdapter {
             }
             let mut summary = None;
             if let Some(failure) = quota_failure.as_ref() {
-              match self.fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left).await? {
+              match self
+                .fail_over_quota(
+                  meta,
+                  run,
+                  failure,
+                  HandoffSource::WorkerRun { run },
+                  failover_left,
+                )
+                .await?
+              {
                 Failover::Moved => return Ok(()),
                 Failover::Exhausted(message) => summary = Some(message),
-                Failover::NoMember => summary = Some(self.single_model_failure_summary(meta, run).await?),
+                Failover::NoMember => {
+                  summary = Some(self.single_model_failure_summary(meta, run).await?)
+                }
               }
             }
-            self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
+            self
+              .report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref())
+              .await?;
           }
         }
         ReviewSpawnOutcome::NotEligible => {}
@@ -691,7 +782,8 @@ impl TaskExecutionAdapter {
       let session_dir = self.features.store.session_dir(session_id);
       let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch;
       let WorkLanding { delivered, on_main, reason } = if branch_only {
-        let (landing, reason) = crate::branch_delivery::approved_branch(&work_run, &session_dir).await?;
+        let (landing, reason) =
+          crate::branch_delivery::approved_branch(&work_run, &session_dir).await?;
         WorkLanding { delivered: landing, on_main: None, reason }
       } else {
         // Before readiness, and while the boot pass's launches run, the landing read waits: its GitHub verdict can take
@@ -722,17 +814,22 @@ impl TaskExecutionAdapter {
             work_run.id,
             landed.chars().take(12).collect::<String>()
           ),
-          None => format!("review run {} ended without landing work run {} on {base}: {reason}", run.id, work_run.id),
+          None => format!(
+            "review run {} ended without landing work run {} on {base}: {reason}",
+            run.id, work_run.id
+          ),
         };
         // A review that stopped before its push states its verdict in its closing words; the
         // report quotes them.
-        let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+        let events_log =
+          self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
         let Some(verdict) = read_worker_summary_file(&events_log).await? else {
           return self.after_empty_review(session_id, run, &work_run, &head, source).await;
         };
         return self.report_blocked_review(session_id, run, &work_run, &head, &verdict).await;
       };
-      let ref_prefix = if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { "landed:" };
+      let ref_prefix =
+        if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { "landed:" };
       result_refs.push(format!("{ref_prefix}{branch}@{commit}"));
       // The delivery summary carries the landing record's evidence: the draft PR and the CI page
       // that gated the push, or the no-CI note of a landing the CI gate does not hold.
@@ -784,8 +881,9 @@ impl TaskExecutionAdapter {
     };
     // The close cites the review that landed the work: it is the newest successful run of the delivery, so its
     // conclusion leads. The reviewed work run stays in the evidence as a delivered run.
-    let completion_result =
-      completion.evaluate_automatic_completion(session_id, &run.id, None, None, None, Some(&evidence)).await;
+    let completion_result = completion
+      .evaluate_automatic_completion(session_id, &run.id, None, None, None, Some(&evidence))
+      .await;
     let cleanup_result = self.cleanup_worktree_if_delivered(session_id, &work_run).await;
     match completion_result {
       Ok(_) => cleanup_result?,

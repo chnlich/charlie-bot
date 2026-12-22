@@ -20,7 +20,9 @@ use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_tasks::branch_delivery;
 use charliebot_tasks::land::{LandOptions, STATE_APPROVED_NOT_LANDED};
 use process_guard::ProcessGroupGuard;
-use recovery_support::{Stack, SyntheticRepo, result_script, script_option, synthetic_run, task_spec_markdown};
+use recovery_support::{
+  Stack, SyntheticRepo, result_script, script_option, synthetic_run, task_spec_markdown,
+};
 use serde_json::{Value, json};
 
 const ACCESS_KEY: &str = "synthetic-access-key";
@@ -43,11 +45,18 @@ fn branch_task(repo: &Path) -> TaskSpec {
 
 fn git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
   let output = Command::new("git").arg("-C").arg(cwd).args(args).output()?;
-  anyhow::ensure!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  anyhow::ensure!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
-async fn settle(awaited: &str, mut condition: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
+async fn settle(
+  awaited: &str,
+  mut condition: impl FnMut() -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
   let deadline = Instant::now() + TEST_DEADLINE;
   while !condition()? {
     anyhow::ensure!(Instant::now() < deadline, "{awaited} did not hold before the test deadline");
@@ -56,14 +65,24 @@ async fn settle(awaited: &str, mut condition: impl FnMut() -> anyhow::Result<boo
   Ok(())
 }
 
-async fn wait_for_run(stack: &Stack, guard: &ProcessGroupGuard, session: &str, run: &str) -> anyhow::Result<()> {
+async fn wait_for_run(
+  stack: &Stack,
+  guard: &ProcessGroupGuard,
+  session: &str,
+  run: &str,
+) -> anyhow::Result<()> {
   let mut tracked = false;
   settle(&format!("the end of run {run}"), || {
-    if !tracked && let Some(pid) = stack.store().read_run_sync(session, run)?.and_then(|record| record.pid) {
+    if !tracked
+      && let Some(pid) = stack.store().read_run_sync(session, run)?.and_then(|record| record.pid)
+    {
       guard.track(pid);
       tracked = true;
     }
-    Ok(run_records::terminal_outcome(&stack.run_events(session)?, run)? == Some(RunOutcomeKind::Success))
+    Ok(
+      run_records::terminal_outcome(&stack.run_events(session)?, run)?
+        == Some(RunOutcomeKind::Success),
+    )
   })
   .await
 }
@@ -115,7 +134,8 @@ async fn register_ended_work_and_review(
 /// after it completes the task on the approved branch, the base stays where it was, and a second replay adds nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_approved_branch_delivery_completes_without_moving_the_base_and_replays_once() -> anyhow::Result<()> {
+async fn an_approved_branch_delivery_completes_without_moving_the_base_and_replays_once()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   // The landing venue reads an owner/repo path from origin's URL, which a bare directory path does not carry.
   git(&repo.repo, &["remote", "set-url", "origin", &format!("file://{}", repo.origin.display())])?;
@@ -123,18 +143,29 @@ async fn an_approved_branch_delivery_completes_without_moving_the_base_and_repla
   fs::write(stack.cfg.credentials_file(), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
   stack.dispatch.set_executor(None);
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo)))
+    .await?;
   let branch = "task/branch-delivery";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic work commit"])?;
   let commit = git(&worktree, &["rev-parse", "HEAD"])?;
   let main_tip = git(&repo.origin, &["rev-parse", "refs/heads/main"])?;
   register_ended_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
 
-  let record =
-    branch_delivery::deliver(&stack.features.hooks, stack.home.path(), &worker.id, &LandOptions::default()).await?;
-  assert_eq!((record.state.as_str(), record.sha.as_str()), (STATE_APPROVED_NOT_LANDED, commit.as_str()));
+  let record = branch_delivery::deliver(
+    &stack.features.hooks,
+    stack.home.path(),
+    &worker.id,
+    &LandOptions::default(),
+  )
+  .await?;
+  assert_eq!(
+    (record.state.as_str(), record.sha.as_str()),
+    (STATE_APPROVED_NOT_LANDED, commit.as_str())
+  );
 
   stack.node_pass(&worker.id).await?;
   settle("the completed task", || Ok(stack.store().task_state(&worker.id)? == "completed")).await?;
@@ -143,17 +174,28 @@ async fn an_approved_branch_delivery_completes_without_moving_the_base_and_repla
     .into_iter()
     .find(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
     .context("the delivery closes the task")?;
-  let refs: Vec<&str> = close["result_refs"].as_array().context("refs")?.iter().filter_map(Value::as_str).collect();
+  let refs: Vec<&str> =
+    close["result_refs"].as_array().context("refs")?.iter().filter_map(Value::as_str).collect();
   assert!(refs.contains(&format!("approved:origin/{branch}@{commit}").as_str()), "{refs:?}");
-  assert!(!refs.iter().any(|value| value.starts_with("landed:")), "a branch delivery claims no landing: {refs:?}");
-  assert_eq!(git(&repo.origin, &["rev-parse", "refs/heads/main"])?, main_tip, "the base branch does not move");
+  assert!(
+    !refs.iter().any(|value| value.starts_with("landed:")),
+    "a branch delivery claims no landing: {refs:?}"
+  );
+  assert_eq!(
+    git(&repo.origin, &["rev-parse", "refs/heads/main"])?,
+    main_tip,
+    "the base branch does not move"
+  );
   assert_eq!(git(&repo.origin, &["rev-parse", &format!("refs/heads/{branch}")])?, commit);
   settle("the child report", || Ok(child_reports(&stack, &manager.id)?.len() == 1)).await?;
   let report = &child_reports(&stack, &manager.id)?[0];
   assert_eq!(report["outcome"], "completed");
   let summary = report["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("review ok\n"), "the review's conclusion leads: {summary}");
-  assert!(summary.contains("approved, not landed: the task spec declares branch delivery"), "{summary}");
+  assert!(
+    summary.contains("approved, not landed: the task spec declares branch delivery"),
+    "{summary}"
+  );
   assert!(summary.contains("published on origin and main did not move"), "{summary}");
 
   // A second restart replays the same ended review run: the task is closed, so nothing is reported again.
@@ -172,9 +214,12 @@ async fn a_branch_delivery_without_the_reviews_approval_reports_blocked() -> any
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo)))
+    .await?;
   let branch = "task/branch-unapproved";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic work commit"])?;
   git(&worktree, &["push", "-q", "origin", branch])?;
@@ -187,7 +232,8 @@ async fn a_branch_delivery_without_the_reviews_approval_reports_blocked() -> any
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("the report has a summary")?;
   assert!(
-    summary.contains("the task spec declares branch delivery, and the task holds no approval record"),
+    summary
+      .contains("the task spec declares branch delivery, and the task holds no approval record"),
     "{summary}"
   );
   assert_ne!(stack.store().task_state(&worker.id)?, "completed");
@@ -206,17 +252,28 @@ async fn approved_marker_delivery(
   fs::write(stack.cfg.credentials_file(), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
   stack.dispatch.set_executor(None);
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo)))
+    .await?;
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   fs::write(worktree.join("MARKER.md"), "marker\n")?;
   git(&worktree, &["add", "MARKER.md"])?;
   git(&worktree, &["commit", "-m", "synthetic marker"])?;
   let commit = git(&worktree, &["rev-parse", "HEAD"])?;
   register_ended_work_and_review(stack, &worker.id, repo, branch, &worktree).await?;
-  let record =
-    branch_delivery::deliver(&stack.features.hooks, stack.home.path(), &worker.id, &LandOptions::default()).await?;
-  assert_eq!((record.state.as_str(), record.sha.as_str()), (STATE_APPROVED_NOT_LANDED, commit.as_str()));
+  let record = branch_delivery::deliver(
+    &stack.features.hooks,
+    stack.home.path(),
+    &worker.id,
+    &LandOptions::default(),
+  )
+  .await?;
+  assert_eq!(
+    (record.state.as_str(), record.sha.as_str()),
+    (STATE_APPROVED_NOT_LANDED, commit.as_str())
+  );
   Ok((manager.id, worker.id, commit))
 }
 
@@ -224,7 +281,8 @@ async fn approved_marker_delivery(
 /// branch from origin. The replay completes the task, and the report names the merge commit that holds the change.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_the_task() -> anyhow::Result<()> {
+async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_the_task()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start("exit 0").await?;
   let branch = "task/branch-squash";
@@ -242,13 +300,17 @@ async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_the_task(
     .into_iter()
     .find(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
     .context("the delivery closes the task")?;
-  let refs: Vec<&str> = close["result_refs"].as_array().context("refs")?.iter().filter_map(Value::as_str).collect();
+  let refs: Vec<&str> =
+    close["result_refs"].as_array().context("refs")?.iter().filter_map(Value::as_str).collect();
   assert!(refs.contains(&format!("approved:origin/{branch}@{commit}").as_str()), "{refs:?}");
   settle("the child report", || Ok(child_reports(&stack, &manager_id)?.len() == 1)).await?;
   let report = &child_reports(&stack, &manager_id)?[0];
   assert_eq!(report["outcome"], "completed");
   let summary = report["summary"].as_str().context("the report has a summary")?;
-  assert!(summary.contains(&format!("approved commit {commit} is on origin/main as {merged}")), "{summary}");
+  assert!(
+    summary.contains(&format!("approved commit {commit} is on origin/main as {merged}")),
+    "{summary}"
+  );
   Ok(())
 }
 
@@ -256,7 +318,8 @@ async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_the_task(
 /// blocked and does not complete the task.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_deleted_branch_delivery_whose_commit_is_not_on_the_base_stays_blocked() -> anyhow::Result<()> {
+async fn a_deleted_branch_delivery_whose_commit_is_not_on_the_base_stays_blocked()
+-> anyhow::Result<()> {
   let repo = SyntheticRepo::create()?;
   let stack = Stack::start("exit 0").await?;
   let branch = "task/branch-gone";
@@ -268,7 +331,10 @@ async fn a_deleted_branch_delivery_whose_commit_is_not_on_the_base_stays_blocked
   let report = &child_reports(&stack, &manager_id)?[0];
   assert_eq!(report["outcome"], "blocked");
   let summary = report["summary"].as_str().context("the report has a summary")?;
-  assert!(summary.contains(&format!("the approved commit {commit} does not verify on origin/{branch}")), "{summary}");
+  assert!(
+    summary.contains(&format!("the approved commit {commit} does not verify on origin/{branch}")),
+    "{summary}"
+  );
   assert!(summary.contains("and it is not on origin/main"), "{summary}");
   assert_ne!(stack.store().task_state(&worker_id)?, "completed");
   Ok(())
@@ -293,7 +359,8 @@ async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyh
   .await?;
   fs::write(stack.cfg.credentials_file(), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
   stack.dispatch.set_executor(None);
-  let worker = stack.node("worker", None, TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let worker =
+    stack.node("worker", None, TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
   let guard = ProcessGroupGuard::new();
   let record = RunRecord {
     backend: Some("fake".to_string()),
@@ -312,10 +379,12 @@ async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyh
   fs::write(control.path().join("release"), "release")?;
   wait_for_run(&stack, &guard, &worker.id, "run-work").await?;
   let review_id = control_events::stable_run_id(&worker.id, "review:run-work:1");
-  settle("the review run", || Ok(stack.store().read_run_sync(&worker.id, &review_id)?.is_some())).await?;
+  settle("the review run", || Ok(stack.store().read_run_sync(&worker.id, &review_id)?.is_some()))
+    .await?;
   wait_for_run(&stack, &guard, &worker.id, &review_id).await?;
 
-  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &review_id).join("launch_prompt.md"))?;
+  let prompt =
+    fs::read_to_string(stack.store().run_dir(&worker.id, &review_id).join("launch_prompt.md"))?;
   assert!(prompt.contains("`charliebot land` publishes the reviewed task branch"), "{prompt}");
   assert!(prompt.contains("writes nothing to the base branch"), "{prompt}");
   assert!(prompt.contains("`approved-not-landed`"), "{prompt}");
@@ -326,7 +395,9 @@ async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyh
     "the named landing steps run before `charliebot land`: {prompt}"
   );
   assert!(
-    prompt.contains("When the spec names no such step, leave the base branch untouched and never merge into it."),
+    prompt.contains(
+      "When the spec names no such step, leave the base branch untouched and never merge into it."
+    ),
     "an unnamed landing step leaves the base alone: {prompt}"
   );
   assert!(
@@ -339,7 +410,10 @@ async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyh
     ),
     "a failed landing step ends the run blocked without the command: {prompt}"
   );
-  assert!(!prompt.contains("`landed` and `landed-no-ci` complete"), "no base landing is offered: {prompt}");
+  assert!(
+    !prompt.contains("`landed` and `landed-no-ci` complete"),
+    "no base landing is offered: {prompt}"
+  );
   Ok(())
 }
 
@@ -354,19 +428,26 @@ async fn a_work_run_token_refuses_a_branch_delivery_before_it_publishes() -> any
   fs::write(stack.cfg.credentials_file(), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
   stack.dispatch.set_executor(None);
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo)))
+    .await?;
   let branch = "task/branch-delivery-refused";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir)
+    .join(charliebot_tasks::git::git_worktree_dir_name(branch));
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic work commit"])?;
   let main_tip = git(&repo.origin, &["rev-parse", "refs/heads/main"])?;
   register_ended_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
-  let claims =
-    RunTokenClaims { session_id: worker.id.clone(), run_id: "run-work".to_string(), agent: "worker".to_string() };
+  let claims = RunTokenClaims {
+    session_id: worker.id.clone(),
+    run_id: "run-work".to_string(),
+    agent: "worker".to_string(),
+  };
   let token = run_token::sign_run_token(&claims, ACCESS_KEY)?;
   let options = LandOptions { caller_run_token: Some(token), ..LandOptions::default() };
 
-  let Err(error) = branch_delivery::deliver(&stack.features.hooks, stack.home.path(), &worker.id, &options).await
+  let Err(error) =
+    branch_delivery::deliver(&stack.features.hooks, stack.home.path(), &worker.id, &options).await
   else {
     anyhow::bail!("a work run's delivery was not refused");
   };

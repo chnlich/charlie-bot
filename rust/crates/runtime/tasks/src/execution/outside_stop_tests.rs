@@ -15,11 +15,18 @@ async fn a_sequence_run_with_no_launch_text_writes_no_continuation_record() {
   let home = tempfile::tempdir().expect("temporary directory is available");
   let login = home.path().join("login");
   test_fixtures::write_login(&login);
-  let tasks =
-    test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(Some(login.as_path())));
-  let meta =
-    test_fixtures::manager_session(&tasks.features, "outside-stop-no-launch-text", "fable", None, "claude-outside")
-      .await;
+  let tasks = test_fixtures::claude_tasks(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(Some(login.as_path())),
+  );
+  let meta = test_fixtures::manager_session(
+    &tasks.features,
+    "outside-stop-no-launch-text",
+    "fable",
+    None,
+    "claude-outside",
+  )
+  .await;
   let stopped = RunRecord {
     sequence_ref: Some(SequenceRef {
       kind: "improve".to_string(),

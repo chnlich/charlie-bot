@@ -29,7 +29,9 @@ async fn remove_rust_target(worktree: &Path) -> anyhow::Result<()> {
   let rust_metadata = match std::fs::symlink_metadata(&rust) {
     Ok(metadata) => metadata,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-    Err(error) => return Err(anyhow::Error::from(error).context(format!("reading {}", rust.display()))),
+    Err(error) => {
+      return Err(anyhow::Error::from(error).context(format!("reading {}", rust.display())));
+    }
   };
   if rust_metadata.file_type().is_symlink() {
     anyhow::bail!(
@@ -41,7 +43,9 @@ async fn remove_rust_target(worktree: &Path) -> anyhow::Result<()> {
   let metadata = match std::fs::symlink_metadata(&target) {
     Ok(metadata) => metadata,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-    Err(error) => return Err(anyhow::Error::from(error).context(format!("reading {}", target.display()))),
+    Err(error) => {
+      return Err(anyhow::Error::from(error).context(format!("reading {}", target.display())));
+    }
   };
   if metadata.file_type().is_symlink() {
     anyhow::bail!("refusing to remove the symlink {}", target.display());
@@ -89,7 +93,8 @@ impl TaskExecutionAdapter {
     }
     .await;
     let Err(error) = result else { return };
-    let message = format!("removing the worktree's rust/target failed for {worktree_path}: {error:#}");
+    let message =
+      format!("removing the worktree's rust/target failed for {worktree_path}: {error:#}");
     tracing::error!(
       target: "charliebot_tasks",
       session_id,
@@ -98,7 +103,8 @@ impl TaskExecutionAdapter {
       error = %error,
       "worktree_rust_target_remove_failed"
     );
-    let event_path = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+    let event_path =
+      self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
     let event = Map::from_iter([
       ("type".to_string(), json!(event_types::ERROR)),
       ("message".to_string(), json!(message)),

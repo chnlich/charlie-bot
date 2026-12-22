@@ -17,8 +17,8 @@ use super::*;
 use crate::completion::ArchiveAuthority;
 use crate::master_queue::MasterQueue;
 use crate::master_queue::tests::{
-  MIXED_POOL, OPUS_POOL, OTHER_POOL_MEMBER, POOL_MEMBER, RecordedRun, idle_fire_instant, pool_config, pool_features,
-  recording_runner, test_pool, usage_of,
+  MIXED_POOL, OPUS_POOL, OTHER_POOL_MEMBER, POOL_MEMBER, RecordedRun, idle_fire_instant,
+  pool_config, pool_features, recording_runner, test_pool, usage_of,
 };
 use crate::{test_fixtures, test_support};
 
@@ -79,10 +79,15 @@ async fn fixed_option_session(
 ) -> (Arc<FeatureContext>, SessionMetadata) {
   let account_dir = root.join("account-a");
   test_fixtures::write_transcript(&account_dir, CC);
-  let features = test_fixtures::claude_features(&root.join("home"), &test_fixtures::claude_config(Some(&account_dir)));
-  let created = test_fixtures::manager_session(&features, request_id, "fable", Some("acct-a"), CC).await;
+  let features = test_fixtures::claude_features(
+    &root.join("home"),
+    &test_fixtures::claude_config(Some(&account_dir)),
+  );
+  let created =
+    test_fixtures::manager_session(&features, request_id, "fable", Some("acct-a"), CC).await;
   features.store.persist_cc_session_id(&created.id, CC, Some(native)).await.unwrap();
-  test_fixtures::append_reading_and_request(&features, &created.id, tokens, &request.to_str()).await;
+  test_fixtures::append_reading_and_request(&features, &created.id, tokens, &request.to_str())
+    .await;
   let meta = features.store.get_session(&created.id).await.unwrap().unwrap();
   (features, meta)
 }
@@ -113,13 +118,16 @@ async fn pool_session_on(
 ) -> (Arc<FeatureContext>, SessionMetadata) {
   let account_dir = root.join("account-a");
   test_fixtures::write_transcript(&account_dir, CC);
-  let features = pool_features(&root.join("home"), &pool_config(&account_dir, &format!("[{POOL_MEMBER}]")));
-  let created = test_fixtures::manager_session(&features, request_id, backend, Some("acct-a"), CC).await;
+  let features =
+    pool_features(&root.join("home"), &pool_config(&account_dir, &format!("[{POOL_MEMBER}]")));
+  let created =
+    test_fixtures::manager_session(&features, request_id, backend, Some("acct-a"), CC).await;
   if let Some(member) = recorded {
     model_pool::set_current_member(&features, &created.id, member).await.unwrap();
   }
   features.store.persist_cc_session_id(&created.id, CC, Some(native)).await.unwrap();
-  test_fixtures::append_reading_and_request(&features, &created.id, tokens, &request.to_str()).await;
+  test_fixtures::append_reading_and_request(&features, &created.id, tokens, &request.to_str())
+    .await;
   let meta = features.store.get_session(&created.id).await.unwrap().unwrap();
   (features, meta)
 }
@@ -165,7 +173,13 @@ async fn startup_scan_runs_in_the_background_without_waiting_for_it() {
     Ok(())
   };
 
-  assert!(service.start_scan(scan).now_or_never().expect("starting the scan does not wait for it").is_ok());
+  assert!(
+    service
+      .start_scan(scan)
+      .now_or_never()
+      .expect("starting the scan does not wait for it")
+      .is_ok()
+  );
   started_rx.await.unwrap();
   assert!(matches!(finished_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
 
@@ -185,7 +199,13 @@ async fn stopping_cancels_a_running_startup_scan() {
     std::future::pending::<anyhow::Result<()>>().await
   };
 
-  assert!(service.start_scan(scan).now_or_never().expect("starting the scan does not wait for it").is_ok());
+  assert!(
+    service
+      .start_scan(scan)
+      .now_or_never()
+      .expect("starting the scan does not wait for it")
+      .is_ok()
+  );
   started_rx.await.unwrap();
 
   service.stop().await.unwrap();
@@ -207,8 +227,10 @@ async fn start_returns_and_the_background_scan_arms_the_idle_session() {
   let late = Late::new();
   late.set(Arc::new(startup_runtime(&features, &runs)));
   let service = IdleCompactionStartupService::new(late);
-  let context =
-    ServiceContext { features: Arc::clone(&features), recovery_done: std::future::ready(()).boxed().shared() };
+  let context = ServiceContext {
+    features: Arc::clone(&features),
+    recovery_done: std::future::ready(()).boxed().shared(),
+  };
 
   service.start(context).await.unwrap();
 
@@ -252,7 +274,9 @@ async fn a_restart_inside_the_idle_window_arms_the_remaining_delay_and_compacts_
   let compacted = json!({"type": "context_compacted", "timestamp": UtcDateTime::now().to_str()});
   features.store.append_chat_event(&meta.id, compacted).await.unwrap();
   arm_startup_timers(&startup_runtime(&features, &runs)).await.unwrap();
-  assert!(IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap().is_none());
+  assert!(
+    IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap().is_none()
+  );
   assert_eq!(run_count(&runs), 1);
 }
 
@@ -278,11 +302,15 @@ async fn a_login_pool_restart_inside_the_idle_window_compacts_once_on_its_record
     .expect("the login-pool session on its recorded member passes every idle condition");
   started.await.unwrap();
   let [run]: [RecordedRun; 1] = runs.lock().unwrap().clone().try_into().unwrap();
-  assert_eq!((run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()), (CC, "acct-a", "idle"));
+  assert_eq!(
+    (run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()),
+    (CC, "acct-a", "idle")
+  );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_arms_a_pool_session_whose_recorded_member_is_a_pool_id_on_the_member_it_last_ran() {
+async fn a_restart_arms_a_pool_session_whose_recorded_member_is_a_pool_id_on_the_member_it_last_ran()
+ {
   let root = tempfile::tempdir().unwrap();
   let request = minutes_ago(30);
   let (features, meta) = pool_session_on(
@@ -305,7 +333,10 @@ async fn a_restart_arms_a_pool_session_whose_recorded_member_is_a_pool_id_on_the
     .expect("the session on the member it last ran on passes every idle condition");
   started.await.unwrap();
   let [run]: [RecordedRun; 1] = runs.lock().unwrap().clone().try_into().unwrap();
-  assert_eq!((run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()), (CC, "acct-a", "idle"));
+  assert_eq!(
+    (run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()),
+    (CC, "acct-a", "idle")
+  );
   // The record names the member the session last ran on, which is the member the timer's fire check resolves.
   let recorded = features.store.get_session(&meta.id).await.unwrap().unwrap();
   assert_eq!(recorded.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!(POOL_MEMBER)));
@@ -335,7 +366,10 @@ async fn a_restart_arms_a_pool_session_with_no_recorded_member_on_the_member_it_
     .expect("the session on the member it last ran on passes every idle condition");
   started.await.unwrap();
   let [run]: [RecordedRun; 1] = runs.lock().unwrap().clone().try_into().unwrap();
-  assert_eq!((run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()), (CC, "acct-a", "idle"));
+  assert_eq!(
+    (run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()),
+    (CC, "acct-a", "idle")
+  );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -526,10 +560,18 @@ async fn a_restart_skips_a_worker_session() {
   let root = tempfile::tempdir().unwrap();
   let account_dir = root.path().join("account-a");
   test_fixtures::write_transcript(&account_dir, CC);
-  let features =
-    test_fixtures::claude_features(&root.path().join("home"), &test_fixtures::claude_config(Some(&account_dir)));
-  let parent =
-    test_fixtures::manager_session(&features, "a_restart_skips_a_worker_session", "fable", Some("acct-a"), CC).await;
+  let features = test_fixtures::claude_features(
+    &root.path().join("home"),
+    &test_fixtures::claude_config(Some(&account_dir)),
+  );
+  let parent = test_fixtures::manager_session(
+    &features,
+    "a_restart_skips_a_worker_session",
+    "fable",
+    Some("acct-a"),
+    CC,
+  )
+  .await;
   let worker = test_fixtures::dispatched_worker_session(
     &features,
     &parent.id,
@@ -540,7 +582,13 @@ async fn a_restart_skips_a_worker_session() {
   .await;
   // The worker is otherwise a candidate: its backend is `fable`, and its last round ran on `fable`.
   features.store.persist_cc_session_id(&worker.id, CC, Some("fable")).await.unwrap();
-  test_fixtures::append_reading_and_request(&features, &worker.id, 120_000, &minutes_ago(30).to_str()).await;
+  test_fixtures::append_reading_and_request(
+    &features,
+    &worker.id,
+    120_000,
+    &minutes_ago(30).to_str(),
+  )
+  .await;
   let runs = runs();
   arm_startup_timers(&startup_runtime(&features, &runs)).await.unwrap();
 
@@ -552,10 +600,15 @@ async fn a_restart_skips_a_worker_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_skips_a_session_on_a_backend_without_idle_compaction() {
   let root = tempfile::tempdir().unwrap();
-  let features = test_fixtures::features_with(&root.path().join("home"), root.path(), OPENCODE_CONFIG, |hooks| {
-    charliebot_backends::drivers::opencode::register(hooks)?;
-    model_pool::register(hooks)
-  });
+  let features = test_fixtures::features_with(
+    &root.path().join("home"),
+    root.path(),
+    OPENCODE_CONFIG,
+    |hooks| {
+      charliebot_backends::drivers::opencode::register(hooks)?;
+      model_pool::register(hooks)
+    },
+  );
   let meta = test_fixtures::manager_session(
     &features,
     "a_restart_skips_a_session_on_a_backend_without_idle_compaction",
@@ -565,7 +618,13 @@ async fn a_restart_skips_a_session_on_a_backend_without_idle_compaction() {
   )
   .await;
   features.store.persist_cc_session_id(&meta.id, CC, Some("opencode-main")).await.unwrap();
-  test_fixtures::append_reading_and_request(&features, &meta.id, 120_000, &minutes_ago(30).to_str()).await;
+  test_fixtures::append_reading_and_request(
+    &features,
+    &meta.id,
+    120_000,
+    &minutes_ago(30).to_str(),
+  )
+  .await;
   let runs = runs();
   arm_startup_timers(&startup_runtime(&features, &runs)).await.unwrap();
 
@@ -578,9 +637,14 @@ async fn a_restart_skips_a_session_on_a_backend_without_idle_compaction() {
 async fn an_arriving_user_message_disarms_a_startup_timer() {
   let root = tempfile::tempdir().unwrap();
   let request = minutes_ago(30);
-  let (features, meta) =
-    fixed_option_session(root.path(), "an_arriving_user_message_disarms_a_startup_timer", "fable", 120_000, request)
-      .await;
+  let (features, meta) = fixed_option_session(
+    root.path(),
+    "an_arriving_user_message_disarms_a_startup_timer",
+    "fable",
+    120_000,
+    request,
+  )
+  .await;
   let runs = runs();
   arm_startup_timers(&startup_runtime(&features, &runs)).await.unwrap();
   assert!(IdleCompaction::shared().has_timer(&meta.id));
@@ -588,13 +652,20 @@ async fn an_arriving_user_message_disarms_a_startup_timer() {
   features.hooks.settle_idle_compaction(&meta.id).await.unwrap();
 
   assert!(!IdleCompaction::shared().has_timer(&meta.id));
-  assert!(IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap().is_none());
+  assert!(
+    IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap().is_none()
+  );
   assert_eq!(run_count(&runs), 0);
 }
 
 /// The Claude transcript of `cc_session_id` in the login directory `config_dir`: one main-thread request at `request`
 /// that held `tokens` of context.
-fn write_request_transcript(config_dir: &Path, cc_session_id: &str, tokens: i64, request: UtcDateTime) {
+fn write_request_transcript(
+  config_dir: &Path,
+  cc_session_id: &str,
+  tokens: i64,
+  request: UtcDateTime,
+) {
   let path = config_dir.join("projects/synthetic-project").join(format!("{cc_session_id}.jsonl"));
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   let row = json!({
@@ -623,7 +694,8 @@ fn write_worker_run(
   run.worktree_path = worktree.map(|path| path.to_string_lossy().into_owned());
   run.started_at = Some(minutes_ago(minutes));
   std::fs::create_dir_all(features.store.run_dir(session_id, run_id)).unwrap();
-  std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run)).unwrap();
+  std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run))
+    .unwrap();
 }
 
 /// Leaves a pending trigger in the session directory, which keeps the worker's task waiting on a wake.
@@ -655,8 +727,12 @@ async fn paused_worker(
 ) -> (Arc<FeatureContext>, SessionMetadata) {
   let account_dir = root.join("account-a");
   write_request_transcript(&account_dir, CC, tokens, request);
-  let features = test_fixtures::claude_features(&root.join("home"), &test_fixtures::claude_config(Some(&account_dir)));
-  let parent = test_fixtures::manager_session(&features, request_id, "fable", Some("acct-a"), CC).await;
+  let features = test_fixtures::claude_features(
+    &root.join("home"),
+    &test_fixtures::claude_config(Some(&account_dir)),
+  );
+  let parent =
+    test_fixtures::manager_session(&features, request_id, "fable", Some("acct-a"), CC).await;
   let worker = test_fixtures::dispatched_worker_session(
     &features,
     &parent.id,
@@ -673,7 +749,11 @@ async fn paused_worker(
 
 /// Checks that the worker's armed timer waits out the idle delay, fires it at `request` plus that delay, and returns
 /// the runs the fired timer started.
-async fn fire_armed_worker(runs: &Runs, session_id: &str, request: UtcDateTime) -> Vec<RecordedRun> {
+async fn fire_armed_worker(
+  runs: &Runs,
+  session_id: &str,
+  request: UtcDateTime,
+) -> Vec<RecordedRun> {
   assert!(IdleCompaction::shared().has_timer(session_id));
   settle().await;
   assert_eq!(run_count(runs), 0, "the idle delay's remaining minutes have not passed");
@@ -723,7 +803,8 @@ async fn paused_pool_worker(
   let account_dir = root.join("account-a");
   write_request_transcript(&account_dir, CC, 120_000, request);
   let features = pool_features(&root.join("home"), &pool_config(&account_dir, opus_members));
-  let parent = test_fixtures::manager_session(&features, request_id, OPUS_POOL, Some("acct-a"), CC).await;
+  let parent =
+    test_fixtures::manager_session(&features, request_id, OPUS_POOL, Some("acct-a"), CC).await;
   let worker = test_fixtures::dispatched_worker_session(
     &features,
     &parent.id,
@@ -737,7 +818,8 @@ async fn paused_pool_worker(
   run.native_session_id = Some(CC.to_string());
   run.started_at = Some(minutes_ago(45));
   std::fs::create_dir_all(features.store.run_dir(&worker.id, "work-run")).unwrap();
-  std::fs::write(features.store.run_metadata_path(&worker.id, "work-run"), run_record_text(&run)).unwrap();
+  std::fs::write(features.store.run_metadata_path(&worker.id, "work-run"), run_record_text(&run))
+    .unwrap();
   features.store.persist_native_backend(&worker.id, native).await.unwrap();
   write_pending_trigger(&features, &worker.id);
   let meta = features.store.get_session(&worker.id).await.unwrap().unwrap();
@@ -763,7 +845,10 @@ async fn a_restart_arms_a_paused_worker_whose_run_names_a_pool_on_the_member_it_
 
   let [run]: [RecordedRun; 1] = recorded.try_into().unwrap();
   assert_eq!((run.session_id.as_str(), run.account_label.as_str()), (CC, "acct-a"));
-  assert_eq!(run.model, "claude-fable-5-1", "the compaction runs on the member the conversation last ran on");
+  assert_eq!(
+    run.model, "claude-fable-5-1",
+    "the compaction runs on the member the conversation last ran on"
+  );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -784,7 +869,10 @@ async fn a_restart_arms_a_paused_worker_in_its_worktree_and_compacts_once_when_i
   let recorded = arm_and_fire_worker(&features, &worker.id, request).await;
 
   assert_eq!(recorded.len(), 1);
-  assert_eq!(recorded[0].session_id, CC, "the compaction resumes the Claude session of the worker's run");
+  assert_eq!(
+    recorded[0].session_id, CC,
+    "the compaction resumes the Claude session of the worker's run"
+  );
   assert_eq!(recorded[0].cwd, worktree);
 }
 
@@ -792,9 +880,14 @@ async fn a_restart_arms_a_paused_worker_in_its_worktree_and_compacts_once_when_i
 async fn a_restart_arms_a_paused_repo_less_worker_in_its_run_directory() {
   let root = tempfile::tempdir().unwrap();
   let request = minutes_ago(30);
-  let (features, worker) =
-    paused_worker(root.path(), "a_restart_arms_a_paused_repo_less_worker_in_its_run_directory", 120_000, request, None)
-      .await;
+  let (features, worker) = paused_worker(
+    root.path(),
+    "a_restart_arms_a_paused_repo_less_worker_in_its_run_directory",
+    120_000,
+    request,
+    None,
+  )
+  .await;
   let run_dir = features.store.run_dir(&worker.id, "work-run");
 
   let recorded = arm_and_fire_worker(&features, &worker.id, request).await;
@@ -947,7 +1040,9 @@ async fn a_worker_turn_end_below_the_compaction_threshold_compacts_nothing() {
 
   worker_idle_compaction::arm_paused_worker(&runtime.adapter, &worker.id).await.unwrap();
 
-  assert!(IdleCompaction::shared().fire_at(&worker.id, idle_fire_instant(request)).unwrap().is_none());
+  assert!(
+    IdleCompaction::shared().fire_at(&worker.id, idle_fire_instant(request)).unwrap().is_none()
+  );
   assert_eq!(run_count(&runs), 0);
 }
 
@@ -955,8 +1050,14 @@ async fn a_worker_turn_end_below_the_compaction_threshold_compacts_nothing() {
 async fn a_worker_cancel_disarms_its_armed_idle_compaction() {
   let root = tempfile::tempdir().unwrap();
   let request = minutes_ago(30);
-  let (features, worker) =
-    paused_worker(root.path(), "a_worker_cancel_disarms_its_armed_idle_compaction", 120_000, request, None).await;
+  let (features, worker) = paused_worker(
+    root.path(),
+    "a_worker_cancel_disarms_its_armed_idle_compaction",
+    120_000,
+    request,
+    None,
+  )
+  .await;
   let runs = runs();
   let runtime = startup_runtime(&features, &runs);
   worker_idle_compaction::arm_paused_worker(&runtime.adapter, &worker.id).await.unwrap();
@@ -965,12 +1066,19 @@ async fn a_worker_cancel_disarms_its_armed_idle_compaction() {
   let tasks = test_support::task_runtime_over(Arc::clone(&features));
   tasks
     .completion
-    .cancel_task(&worker.id, "cancel-worker-timer", "stop", &CallerIdentity::Operator { session_id: None })
+    .cancel_task(
+      &worker.id,
+      "cancel-worker-timer",
+      "stop",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await
     .unwrap();
 
   assert!(!IdleCompaction::shared().has_timer(&worker.id));
-  assert!(IdleCompaction::shared().fire_at(&worker.id, idle_fire_instant(request)).unwrap().is_none());
+  assert!(
+    IdleCompaction::shared().fire_at(&worker.id, idle_fire_instant(request)).unwrap().is_none()
+  );
   settle().await;
   assert_eq!(run_count(&runs), 0);
 }
@@ -979,8 +1087,14 @@ async fn a_worker_cancel_disarms_its_armed_idle_compaction() {
 async fn a_worker_archive_disarms_its_armed_idle_compaction() {
   let root = tempfile::tempdir().unwrap();
   let request = minutes_ago(30);
-  let (features, worker) =
-    paused_worker(root.path(), "a_worker_archive_disarms_its_armed_idle_compaction", 120_000, request, None).await;
+  let (features, worker) = paused_worker(
+    root.path(),
+    "a_worker_archive_disarms_its_armed_idle_compaction",
+    120_000,
+    request,
+    None,
+  )
+  .await;
   let runs = runs();
   let runtime = startup_runtime(&features, &runs);
   worker_idle_compaction::arm_paused_worker(&runtime.adapter, &worker.id).await.unwrap();
@@ -988,11 +1102,21 @@ async fn a_worker_archive_disarms_its_armed_idle_compaction() {
 
   let tasks = test_support::task_runtime_over(Arc::clone(&features));
   // A paused worker's run has ended, so its terminal outcome lets the archive pass the run check.
-  tasks.dispatch.finish_run(&worker.id, "work-run", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
-  tasks.completion.archive_subtree(&worker.id, None, "archived", &[], &[], &ArchiveAuthority::Operator).await.unwrap();
+  tasks
+    .dispatch
+    .finish_run(&worker.id, "work-run", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
+  tasks
+    .completion
+    .archive_subtree(&worker.id, None, "archived", &[], &[], &ArchiveAuthority::Operator)
+    .await
+    .unwrap();
 
   assert!(!IdleCompaction::shared().has_timer(&worker.id));
-  assert!(IdleCompaction::shared().fire_at(&worker.id, idle_fire_instant(request)).unwrap().is_none());
+  assert!(
+    IdleCompaction::shared().fire_at(&worker.id, idle_fire_instant(request)).unwrap().is_none()
+  );
   settle().await;
   assert_eq!(run_count(&runs), 0);
 }

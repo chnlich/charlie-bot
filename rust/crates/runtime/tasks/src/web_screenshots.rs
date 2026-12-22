@@ -145,7 +145,9 @@ const DEMO_PREFIX: &str = "Demo:";
 pub fn is_web_page_path(path: &str) -> bool {
   is_served_path(path)
     || (rust_pages::is_page_source(path) && !rust_pages::is_rust_page_source(path))
-    || path.strip_prefix("prompts/").is_some_and(|name| !name.contains('/') && name.ends_with("_template.html"))
+    || path
+      .strip_prefix("prompts/")
+      .is_some_and(|name| !name.contains('/') && name.ends_with("_template.html"))
 }
 
 /// The window sizes as help and refusal text writes them: each `WIDTHxHEIGHT`, in the list's order, comma-separated.
@@ -183,11 +185,16 @@ pub fn body_requirement() -> String {
 /// size, each by file name in `evidence_dir`, and unless each session view it names resolves on the live server as its
 /// marker says (`views::check_view_sessions`). The caller decides that the change alters a web page. A named file that
 /// the directory lacks, cannot be read or is not a PNG also refuses (`check_pr_body`).
-pub fn check_pr_body(pr_body: Option<&str>, evidence_dir: Option<&Path>) -> anyhow::Result<BodyContract> {
+pub fn check_pr_body(
+  pr_body: Option<&str>,
+  evidence_dir: Option<&Path>,
+) -> anyhow::Result<BodyContract> {
   // The live lookups block on a runtime of their own, which cannot start on the thread that drives `land`, so they
   // run on a thread of their own.
-  std::thread::scope(|scope| scope.spawn(|| check_pr_body_with(pr_body, evidence_dir, &live_status)).join())
-    .map_err(|_| anyhow::anyhow!("the live server check of the PR body panicked"))?
+  std::thread::scope(|scope| {
+    scope.spawn(|| check_pr_body_with(pr_body, evidence_dir, &live_status)).join()
+  })
+  .map_err(|_| anyhow::anyhow!("the live server check of the PR body panicked"))?
 }
 
 /// `check_pr_body` with the server's answers read from `status_of`.
@@ -201,7 +208,9 @@ fn check_pr_body_with(
   let required = format!("the diff changes a web page, so the PR body must {}", body_requirement());
   let named = landing_screenshot_tokens(body)
     .into_iter()
-    .map(|name| evidence_file(dir, name).with_context(|| format!("{required}; a screenshot the body names")))
+    .map(|name| {
+      evidence_file(dir, name).with_context(|| format!("{required}; a screenshot the body names"))
+    })
     .collect::<anyhow::Result<Vec<PathBuf>>>()?;
   check_screenshot_files(&named, LANDING_SHOTS_PER_SIZE)?;
   views::check_landing_sessions(&view_lines, status_of)?;
@@ -226,7 +235,9 @@ fn check_body_structure<'a>(
   })?;
   let demos = names
     .into_iter()
-    .map(|name| evidence_file(dir, name).with_context(|| format!("{required}; the body's Demo line")))
+    .map(|name| {
+      evidence_file(dir, name).with_context(|| format!("{required}; the body's Demo line"))
+    })
     .collect::<anyhow::Result<Vec<PathBuf>>>()?;
   let view_lines = views::body_view_lines(body);
   if view_lines.is_empty() {
@@ -254,15 +265,18 @@ fn evidence_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
 
 /// The live server's status for one GET of `path`, through the CLI's server client and its credential.
 pub fn live_status(path: &str) -> anyhow::Result<u16> {
-  client::get_status(path).map_err(|error| anyhow::anyhow!("cannot reach the live server: {}", error.body))
+  client::get_status(path)
+    .map_err(|error| anyhow::anyhow!("cannot reach the live server: {}", error.body))
 }
 
 /// Refuses each View line that the live server does not judge as the line says: a session view that the server's answer
 /// contradicts, and a marker on a view that names no session (`check_view_sessions`). The lookups run on a thread of
 /// their own, as `check_pr_body` runs them.
 pub fn check_landing_views(views: &[ViewLine]) -> anyhow::Result<()> {
-  std::thread::scope(|scope| scope.spawn(|| views::check_landing_sessions(views, &live_status)).join())
-    .map_err(|_| anyhow::anyhow!("the live server check of the landing's View lines panicked"))?
+  std::thread::scope(|scope| {
+    scope.spawn(|| views::check_landing_sessions(views, &live_status)).join()
+  })
+  .map_err(|_| anyhow::anyhow!("the live server check of the landing's View lines panicked"))?
 }
 
 /// Requires PNG paths to cover each window size `count_per_size` times and permits supplementary captures at other
@@ -278,7 +292,11 @@ pub fn check_screenshot_files(paths: &[PathBuf], count_per_size: usize) -> anyho
 /// Refuses a directory that does not hold `count_per_size` PNG files of each window size or contains a PNG at another
 /// size (`check_screenshot_dir`). The files that the PR body's `Demo:` lines name are exempt from that size rule: each
 /// must exist at the top level and be a PNG, and it counts toward no window size. Without a PR body no file is exempt.
-pub fn check_screenshot_dir(dir: &Path, count_per_size: usize, pr_body: Option<&str>) -> anyhow::Result<()> {
+pub fn check_screenshot_dir(
+  dir: &Path,
+  count_per_size: usize,
+  pr_body: Option<&str>,
+) -> anyhow::Result<()> {
   let demos = pr_body
     .map(demo_names)
     .unwrap_or_default()
@@ -289,22 +307,35 @@ pub fn check_screenshot_dir(dir: &Path, count_per_size: usize, pr_body: Option<&
     png_size(demo)?;
   }
   let mut sizes = Vec::new();
-  let entries =
-    std::fs::read_dir(dir).with_context(|| format!("cannot read screenshot directory {}", dir.display()))?;
+  let entries = std::fs::read_dir(dir)
+    .with_context(|| format!("cannot read screenshot directory {}", dir.display()))?;
   for entry in entries {
-    let path = entry.with_context(|| format!("cannot read screenshot directory {}", dir.display()))?.path();
-    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png")) && !demos.contains(&path) {
+    let path =
+      entry.with_context(|| format!("cannot read screenshot directory {}", dir.display()))?.path();
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+      && !demos.contains(&path)
+    {
       sizes.push((path.clone(), png_size(&path)?));
     }
   }
-  check_size_coverage(&sizes, count_per_size, &format!("screenshot directory {}", dir.display()), false)
+  check_size_coverage(
+    &sizes,
+    count_per_size,
+    &format!("screenshot directory {}", dir.display()),
+    false,
+  )
 }
 
 /// Refuses a review run whose reads (`review_reads::read_paths`, from its record `record`) show no read of a screenshot
 /// that the PR body names, and a PR body that names no screenshot, because the review then has no screenshot it must
 /// read. A read counts for a screenshot when the read path and the screenshot's path in `dir` are the same file, compared
 /// as absolute paths.
-pub fn check_review_reads(record: &Path, reads: &[PathBuf], dir: &Path, named: &[String]) -> anyhow::Result<()> {
+pub fn check_review_reads(
+  record: &Path,
+  reads: &[PathBuf],
+  dir: &Path,
+  named: &[String],
+) -> anyhow::Result<()> {
   if named.is_empty() {
     bail!(
       "the PR body names no screenshot file, so the review has no screenshot to read; name each screenshot by its file \
@@ -312,8 +343,11 @@ pub fn check_review_reads(record: &Path, reads: &[PathBuf], dir: &Path, named: &
     );
   }
   let reads: BTreeSet<PathBuf> = reads.iter().map(|read| comparable_path(read)).collect();
-  let unread: Vec<&str> =
-    named.iter().map(String::as_str).filter(|name| !reads.contains(&comparable_path(&dir.join(name)))).collect();
+  let unread: Vec<&str> = named
+    .iter()
+    .map(String::as_str)
+    .filter(|name| !reads.contains(&comparable_path(&dir.join(name))))
+    .collect();
   if unread.is_empty() {
     return Ok(());
   }
@@ -338,9 +372,11 @@ fn check_size_coverage(
   what: &str,
   allow_supplementary_sizes: bool,
 ) -> anyhow::Result<()> {
-  let required: Vec<(u32, u32)> = window_sizes().iter().map(|size| (size.width, size.height)).collect();
+  let required: Vec<(u32, u32)> =
+    window_sizes().iter().map(|size| (size.width, size.height)).collect();
   let held = |window: (u32, u32)| sizes.iter().filter(|(_, size)| *size == window).count();
-  let short: Vec<(u32, u32)> = required.iter().copied().filter(|window| held(*window) < count_per_size).collect();
+  let short: Vec<(u32, u32)> =
+    required.iter().copied().filter(|window| held(*window) < count_per_size).collect();
   let outside: Vec<String> = if allow_supplementary_sizes {
     Vec::new()
   } else {
@@ -382,7 +418,11 @@ pub(crate) fn demo_names(body: &str) -> Vec<&str> {
   body
     .lines()
     .filter_map(|line| line.trim().strip_prefix(DEMO_PREFIX))
-    .flat_map(|rest| rest.split(|c: char| c.is_whitespace() || c == ',').map(|name| name.trim_matches(PATH_WRAPPERS)))
+    .flat_map(|rest| {
+      rest
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .map(|name| name.trim_matches(PATH_WRAPPERS))
+    })
     .filter(|name| !name.is_empty())
     .collect()
 }
@@ -399,13 +439,21 @@ fn png_tokens(text: &str) -> impl Iterator<Item = &str> {
 /// out: the demo shows the page before the change, so it is not a screenshot of the changed state
 /// (`landing_screenshot_tokens`).
 fn landing_screenshot_tokens(body: &str) -> BTreeSet<&str> {
-  body.lines().filter(|line| !line.trim_start().starts_with(DEMO_PREFIX)).flat_map(png_tokens).collect()
+  body
+    .lines()
+    .filter(|line| !line.trim_start().starts_with(DEMO_PREFIX))
+    .flat_map(png_tokens)
+    .collect()
 }
 
 /// The screenshot file names that a PR body names: each token that ends in `.png`, by its file name, sorted and without
 /// repeats. An improve round's body names each screenshot by its file name (`named_screenshots`).
 pub fn named_screenshots(pr_body: &str) -> Vec<String> {
-  png_tokens(pr_body).map(|token| file_name(token).to_string()).collect::<BTreeSet<String>>().into_iter().collect()
+  png_tokens(pr_body)
+    .map(|token| file_name(token).to_string())
+    .collect::<BTreeSet<String>>()
+    .into_iter()
+    .collect()
 }
 
 /// The part of a path after its last `/`, or the whole text when it holds no `/` (`file_name`).
@@ -454,7 +502,12 @@ mod tests {
     let numbered_window_sizes = window_sizes().iter().enumerate();
     for (offset, size) in numbered_window_sizes {
       for copy in 0..count {
-        paths.push(write_png(dir, &format!("shot-{}.png", first + offset * count + copy), size.width, size.height));
+        paths.push(write_png(
+          dir,
+          &format!("shot-{}.png", first + offset * count + copy),
+          size.width,
+          size.height,
+        ));
       }
     }
     paths
@@ -469,7 +522,11 @@ mod tests {
 
   /// The file names of the PNGs in `paths`, separated by spaces, as a PR body names them.
   fn names_of(paths: &[PathBuf]) -> String {
-    paths.iter().map(|path| path.file_name().expect("a PNG has a name").to_string_lossy()).collect::<Vec<_>>().join(" ")
+    paths
+      .iter()
+      .map(|path| path.file_name().expect("a PNG has a name").to_string_lossy())
+      .collect::<Vec<_>>()
+      .join(" ")
   }
 
   #[test]
@@ -477,7 +534,8 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let shots = write_window_shots(dir.path(), 0, 1);
     let body = format!("View: /?session=abc\n{}", names_of(&shots));
-    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
+    let refusal =
+      check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
     assert!(refusal.contains("Demo"), "{refusal}");
     assert_names_every_size(&refusal);
   }
@@ -487,7 +545,10 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let shots = write_window_shots(dir.path(), 0, 1);
     let body = format!("Demo: absent.html\nView: /status\n{}", names_of(&shots));
-    let refusal = format!("{:#}", check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err());
+    let refusal = format!(
+      "{:#}",
+      check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err()
+    );
     assert!(refusal.contains("absent.html"), "{refusal}");
   }
 
@@ -497,7 +558,8 @@ mod tests {
     write_png(dir.path(), "demo.png", 10, 10);
     let shots = write_window_shots(dir.path(), 0, 1);
     let body = format!("Demo: demo.png\n{}", names_of(&shots));
-    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
+    let refusal =
+      check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
     assert!(refusal.contains("View"), "{refusal}");
   }
 
@@ -529,7 +591,8 @@ mod tests {
   fn a_body_naming_one_screenshot_at_each_window_size_passes() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = body_with_views(dir.path(), "View: /?session=abc");
-    let contract = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).expect("each window size is named");
+    let contract = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200))
+      .expect("each window size is named");
     assert_eq!(contract.demos, vec![dir.path().join("demo.png")]);
     assert_eq!(contract.views, vec![line("View: /?session=abc")]);
     assert!(check_pr_body(None, None).is_err());
@@ -538,9 +601,14 @@ mod tests {
   #[test]
   fn a_body_may_name_several_demos_on_one_line() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
-    let body = body_with_views(dir.path(), "View: /plans").replacen("Demo: demo.png", "Demo: demo.png demo-b.png", 1);
+    let body = body_with_views(dir.path(), "View: /plans").replacen(
+      "Demo: demo.png",
+      "Demo: demo.png demo-b.png",
+      1,
+    );
     write_png(dir.path(), "demo-b.png", 2255, 2168);
-    let contract = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).expect("both demos are named");
+    let contract = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200))
+      .expect("both demos are named");
     assert_eq!(contract.demos, vec![dir.path().join("demo.png"), dir.path().join("demo-b.png")]);
   }
 
@@ -548,8 +616,10 @@ mod tests {
   fn a_landing_body_may_name_supplementary_window_sizes() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let mut body = body_with_views(dir.path(), "View: /plans");
-    let extra =
-      [write_png(dir.path(), "wide-5120.png", 5120, 1440), write_png(dir.path(), "wide-3840.png", 3840, 1080)];
+    let extra = [
+      write_png(dir.path(), "wide-5120.png", 5120, 1440),
+      write_png(dir.path(), "wide-3840.png", 3840, 1080),
+    ];
     body.push_str(&format!("\nAdditional captures: {}", names_of(&extra)));
 
     check_pr_body_with(Some(&body), Some(dir.path()), &answers(200))
@@ -560,7 +630,10 @@ mod tests {
   fn a_body_naming_a_file_the_evidence_directory_lacks_is_refused_by_name() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = format!("{}\nAlso `not-saved.png`", body_with_views(dir.path(), "View: /plans"));
-    let refusal = format!("{:#}", check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err());
+    let refusal = format!(
+      "{:#}",
+      check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err()
+    );
     assert!(refusal.contains("not-saved.png"), "{refusal}");
   }
 
@@ -578,10 +651,16 @@ mod tests {
     write_png(dir.path(), "demo.png", 10, 10);
     write_window_shots(dir.path(), 0, 1);
     let demo_path = format!("Demo: {}/demo.png\nView: /plans\n", dir.path().display());
-    let refusal = format!("{:#}", check_pr_body_with(Some(&demo_path), Some(dir.path()), &answers(200)).unwrap_err());
+    let refusal = format!(
+      "{:#}",
+      check_pr_body_with(Some(&demo_path), Some(dir.path()), &answers(200)).unwrap_err()
+    );
     assert!(refusal.contains("is not a file name"), "{refusal}");
     let shot_path = format!("Demo: demo.png\nView: /plans\n{}/shot-0.png", dir.path().display());
-    let refusal = format!("{:#}", check_pr_body_with(Some(&shot_path), Some(dir.path()), &answers(200)).unwrap_err());
+    let refusal = format!(
+      "{:#}",
+      check_pr_body_with(Some(&shot_path), Some(dir.path()), &answers(200)).unwrap_err()
+    );
     assert!(refusal.contains("is not a file name"), "{refusal}");
   }
 
@@ -589,7 +668,9 @@ mod tests {
   fn a_body_naming_an_unknown_session_is_refused_with_the_reason() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = body_with_views(dir.path(), "View: /?session=5f1c0d2e-7a3b");
-    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &unknown_session_server).unwrap_err().to_string();
+    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &unknown_session_server)
+      .unwrap_err()
+      .to_string();
     assert!(refusal.contains("must name a session that the live server knows"), "{refusal}");
     assert!(refusal.contains("session 5f1c0d2e-7a3b is not one"), "{refusal}");
   }
@@ -606,7 +687,8 @@ mod tests {
   fn a_marked_view_naming_a_known_session_is_refused_with_the_marker() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = body_with_views(dir.path(), "View (not-found): /?session=abc");
-    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
+    let refusal =
+      check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
     assert!(refusal.contains("View (not-found)"), "{refusal}");
   }
 
@@ -614,9 +696,11 @@ mod tests {
   fn a_view_whose_first_session_is_known_and_last_is_not_is_refused() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = body_with_views(dir.path(), "View: /?session=abc&session=5f1c0d2e-7a3b");
-    let known_first_only =
-      |path: &str| -> anyhow::Result<u16> { Ok(if path == "/api/sessions/abc" { 200 } else { 404 }) };
-    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &known_first_only).unwrap_err().to_string();
+    let known_first_only = |path: &str| -> anyhow::Result<u16> {
+      Ok(if path == "/api/sessions/abc" { 200 } else { 404 })
+    };
+    let refusal =
+      check_pr_body_with(Some(&body), Some(dir.path()), &known_first_only).unwrap_err().to_string();
     assert!(refusal.contains("names 2 sessions"), "{refusal}");
   }
 
@@ -624,14 +708,17 @@ mod tests {
   fn a_body_whose_path_view_is_not_probed_before_the_switch() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = body_with_views(dir.path(), "View: /plans");
-    let probe_refused = |path: &str| -> anyhow::Result<u16> { bail!("the path view was probed at {path}") };
-    check_pr_body_with(Some(&body), Some(dir.path()), &probe_refused).expect("only session ids are checked at landing");
+    let probe_refused =
+      |path: &str| -> anyhow::Result<u16> { bail!("the path view was probed at {path}") };
+    check_pr_body_with(Some(&body), Some(dir.path()), &probe_refused)
+      .expect("only session ids are checked at landing");
   }
 
   #[test]
   fn a_session_view_the_server_does_not_know_is_refused_whatever_the_index_page_answers() {
-    let refusal =
-      check_view_resolves(&line("View: /?session=5f1c0d2e"), &unknown_session_server).unwrap_err().to_string();
+    let refusal = check_view_resolves(&line("View: /?session=5f1c0d2e"), &unknown_session_server)
+      .unwrap_err()
+      .to_string();
     assert!(refusal.contains("session 5f1c0d2e is not one"), "{refusal}");
   }
 
@@ -641,12 +728,14 @@ mod tests {
       assert_eq!(path, "/api/sessions/abc");
       Ok(200)
     };
-    check_view_resolves(&line("View: /?session=abc"), &known_route).expect("a known session resolves");
+    check_view_resolves(&line("View: /?session=abc"), &known_route)
+      .expect("a known session resolves");
   }
 
   #[test]
   fn a_view_that_names_no_session_is_refused_without_a_probe() {
-    let probe_refused = |path: &str| -> anyhow::Result<u16> { bail!("the view was probed at {path}") };
+    let probe_refused =
+      |path: &str| -> anyhow::Result<u16> { bail!("the view was probed at {path}") };
     for view in ["View: /?session=", "View: /?session", "View: /?session=a/../b"] {
       let refusal = check_view_resolves(&line(view), &probe_refused).unwrap_err().to_string();
       assert!(refusal.contains("is not a session id"), "{refusal}");
@@ -655,29 +744,34 @@ mod tests {
 
   #[test]
   fn a_commit_message_view_with_an_empty_session_id_is_refused_at_landing() {
-    let views = view_lines_of_message("Keep the session tab bar off the running badge\n\nView: /?session=\n");
-    let refusal = check_landing_views_with(&views, &unknown_session_server).unwrap_err().to_string();
+    let views =
+      view_lines_of_message("Keep the session tab bar off the running badge\n\nView: /?session=\n");
+    let refusal =
+      check_landing_views_with(&views, &unknown_session_server).unwrap_err().to_string();
     assert!(refusal.contains("is not a session id"), "{refusal}");
   }
 
   #[test]
   fn a_commit_message_view_naming_an_unknown_session_is_refused_at_landing() {
-    let views = view_lines_of_message("Open the missing session\n\nView: /?session=5f1c0d2e-7a3b\n");
-    let refusal = check_landing_views_with(&views, &unknown_session_server).unwrap_err().to_string();
+    let views =
+      view_lines_of_message("Open the missing session\n\nView: /?session=5f1c0d2e-7a3b\n");
+    let refusal =
+      check_landing_views_with(&views, &unknown_session_server).unwrap_err().to_string();
     assert!(refusal.contains("session 5f1c0d2e-7a3b is not one"), "{refusal}");
   }
 
   #[test]
   fn a_commit_message_view_naming_a_known_session_and_a_page_pass_at_landing() {
     let views = view_lines_of_message("Show the plans\n\nView: /?session=abc\nView: /plans\n");
-    check_landing_views_with(&views, &answers(200)).expect("a known session and a served page pass");
+    check_landing_views_with(&views, &answers(200))
+      .expect("a known session and a served page pass");
   }
 
   #[test]
   fn the_view_lines_of_a_commit_message_are_its_trimmed_values_without_blank_ones() {
-    let message =
-      "Show the plans\n\nView: /plans\nView:   \nnot a View: /x\n  View: /indented\nView: /?session=abc  \n";
-    let values: Vec<String> = view_lines_of_message(message).into_iter().map(|view| view.value).collect();
+    let message = "Show the plans\n\nView: /plans\nView:   \nnot a View: /x\n  View: /indented\nView: /?session=abc  \n";
+    let values: Vec<String> =
+      view_lines_of_message(message).into_iter().map(|view| view.value).collect();
     assert_eq!(values, vec!["/plans".to_string(), "/?session=abc".to_string()]);
   }
 
@@ -691,14 +785,19 @@ mod tests {
 
   #[test]
   fn a_body_view_sheds_the_punctuation_that_wraps_its_value() {
-    let views = views::body_view_lines("Demo: demo.png\nView: `/plans`\nView (not-found): /?session=abc.\n");
-    assert_eq!(views, vec![line("View: /plans"), ViewLine { value: "/?session=abc".to_string(), not_found: true }]);
+    let views =
+      views::body_view_lines("Demo: demo.png\nView: `/plans`\nView (not-found): /?session=abc.\n");
+    assert_eq!(
+      views,
+      vec![line("View: /plans"), ViewLine { value: "/?session=abc".to_string(), not_found: true }]
+    );
   }
 
   #[test]
   fn a_path_view_resolves_on_a_2xx_answer_only() {
     check_view_resolves(&line("View: /plans"), &answers(200)).expect("a served page resolves");
-    let refusal = check_view_resolves(&line("View: /plans"), &answers(404)).unwrap_err().to_string();
+    let refusal =
+      check_view_resolves(&line("View: /plans"), &answers(404)).unwrap_err().to_string();
     assert!(refusal.contains("GET /plans answered 404"), "{refusal}");
   }
 
@@ -711,11 +810,15 @@ mod tests {
       let refusal = check_view_resolves(&line(&text), &asked).unwrap_err().to_string();
       assert!(refusal.contains(value) && refusal.contains("`/`"), "{refusal}");
     }
-    let refusal = views::check_view_in_record(&line(&format!("View: {value}")), Path::new("/nonexistent/record"))
-      .unwrap_err()
-      .to_string();
+    let refusal = views::check_view_in_record(
+      &line(&format!("View: {value}")),
+      Path::new("/nonexistent/record"),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(refusal.contains(value) && refusal.contains("`/`"), "{refusal}");
-    let refusal = check_landing_views_with(&[line(&format!("View: {value}"))], &asked).unwrap_err().to_string();
+    let refusal =
+      check_landing_views_with(&[line(&format!("View: {value}"))], &asked).unwrap_err().to_string();
     assert!(refusal.contains(value) && refusal.contains("`/`"), "{refusal}");
   }
 
@@ -729,18 +832,30 @@ mod tests {
   fn a_round_record_judges_each_view_by_the_sessions_it_lists() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = dir.path().join("live-sessions.tsv");
-    std::fs::write(&record, "read_at\t2026-11-27T14:29:35Z\nabc\tsession name\n").expect("the record is written");
-    let judged = |text: &str| check_view_in_record(&line(text), &record).map_err(|error| error.to_string());
+    std::fs::write(&record, "read_at\t2026-11-27T14:29:35Z\nabc\tsession name\n")
+      .expect("the record is written");
+    let judged =
+      |text: &str| check_view_in_record(&line(text), &record).map_err(|error| error.to_string());
     judged("View: /?session=abc").expect("a listed session passes an unmarked view");
-    judged("View: /?%73ession=abc").expect("a percent-encoded session parameter is read like the server");
+    judged("View: /?%73ession=abc")
+      .expect("a percent-encoded session parameter is read like the server");
     judged("View: /plans").expect("a view that names no session passes");
     judged("View (not-found): /?session=zzz").expect("an unlisted session passes the marked view");
     let refusal = judged("View: /?session=zzz").unwrap_err();
-    assert!(refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"), "{refusal}");
+    assert!(
+      refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"),
+      "{refusal}"
+    );
     let refusal = judged("View: /?%73ession=zzz").unwrap_err();
-    assert!(refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"), "{refusal}");
+    assert!(
+      refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"),
+      "{refusal}"
+    );
     let refusal = judged("View (not-found): /?session=abc").unwrap_err();
-    assert!(refusal.contains("View (not-found)") && refusal.contains("session abc is one"), "{refusal}");
+    assert!(
+      refusal.contains("View (not-found)") && refusal.contains("session abc is one"),
+      "{refusal}"
+    );
     let refusal = judged("View (not-found): /plans").unwrap_err();
     assert!(refusal.contains("names a `/?session=<id>` view"), "{refusal}");
   }
@@ -758,7 +873,8 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     write_png(dir.path(), "demo.png", 10, 10);
     let body = "Demo: demo.png\nView: /".to_string();
-    let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
+    let refusal =
+      check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
     assert_names_every_size(&refusal);
   }
 
@@ -775,12 +891,14 @@ mod tests {
   fn a_directory_needs_two_screenshots_of_each_size_for_a_round() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     write_window_shots(dir.path(), 0, 1);
-    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, None).unwrap_err().to_string();
+    let refusal =
+      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, None).unwrap_err().to_string();
     assert!(refusal.contains(&format!("needs 2 at {}", window_sizes()[0])), "{refusal}");
     write_window_shots(dir.path(), 10, 1);
     check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, None).expect("two of each size pass");
     write_png(dir.path(), "extra.png", 5120, 1440);
-    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, None).unwrap_err().to_string();
+    let refusal =
+      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, None).unwrap_err().to_string();
     assert!(refusal.contains("sizes outside the set"), "{refusal}");
   }
 
@@ -799,8 +917,9 @@ mod tests {
     write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
     write_png(dir.path(), "demo.png", 2504, 1916);
     write_png(dir.path(), "extra.png", 2504, 1916);
-    let refusal =
-      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n")).unwrap_err().to_string();
+    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n"))
+      .unwrap_err()
+      .to_string();
     assert!(refusal.contains("extra.png (2504x1916)"), "{refusal}");
     assert!(!refusal.contains("demo.png (2504x1916)"), "{refusal}");
   }
@@ -811,8 +930,12 @@ mod tests {
     write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
     write_png(dir.path(), "demo-a.png", 2504, 1916);
     write_png(dir.path(), "demo-b.png", 2255, 2168);
-    check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo-a.png, `demo-b.png`\n"))
-      .expect("both named demos are exempt");
+    check_screenshot_dir(
+      dir.path(),
+      ROUND_SHOTS_PER_SIZE,
+      Some("Demo: demo-a.png, `demo-b.png`\n"),
+    )
+    .expect("both named demos are exempt");
   }
 
   #[test]
@@ -821,7 +944,8 @@ mod tests {
     write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
     write_png(dir.path(), "demo.png", 2504, 1916);
     for body in [None, Some("View: /plans\n")] {
-      let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, body).unwrap_err().to_string();
+      let refusal =
+        check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, body).unwrap_err().to_string();
       assert!(refusal.contains("demo.png (2504x1916)"), "{refusal}");
     }
   }
@@ -832,12 +956,15 @@ mod tests {
     write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
     std::fs::write(dir.path().join("demo.png"), b"this text file is longer than the PNG header")
       .expect("file is written");
-    let refusal =
-      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n")).unwrap_err().to_string();
+    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n"))
+      .unwrap_err()
+      .to_string();
     assert!(refusal.contains("demo.png"), "{refusal}");
     assert!(refusal.contains("not a PNG"), "{refusal}");
     let refusal =
-      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: absent.png\n")).unwrap_err().to_string();
+      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: absent.png\n"))
+        .unwrap_err()
+        .to_string();
     assert!(refusal.contains("absent.png"), "{refusal}");
   }
 
@@ -847,8 +974,9 @@ mod tests {
     write_window_shots(dir.path(), 0, 1);
     let first = window_sizes()[0];
     write_png(dir.path(), "demo.png", first.width, first.height);
-    let refusal =
-      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n")).unwrap_err().to_string();
+    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n"))
+      .unwrap_err()
+      .to_string();
     assert!(refusal.contains(&format!("needs 2 at {first}")), "{refusal}");
   }
 
@@ -856,7 +984,8 @@ mod tests {
   fn a_named_file_that_is_not_a_png_refuses_the_landing() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let text = dir.path().join("not-an-image.png");
-    std::fs::write(&text, b"this text file is longer than the PNG header").expect("file is written");
+    std::fs::write(&text, b"this text file is longer than the PNG header")
+      .expect("file is written");
     let refusal = check_screenshot_files(&[text], 1).unwrap_err().to_string();
     assert!(refusal.contains("not a PNG"), "{refusal}");
   }
@@ -948,7 +1077,8 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png", "b.png"], &[]);
 
-    check_record(&record, dir.path(), &["a.png".to_string(), "b.png".to_string()]).expect("both screenshots were read");
+    check_record(&record, dir.path(), &["a.png".to_string(), "b.png".to_string()])
+      .expect("both screenshots were read");
   }
 
   #[test]
@@ -969,7 +1099,8 @@ mod tests {
     let elsewhere = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(elsewhere.path(), &["a.png"], &[]);
 
-    let refusal = check_record(&record, dir.path(), &["a.png".to_string()]).expect_err("the read is elsewhere");
+    let refusal =
+      check_record(&record, dir.path(), &["a.png".to_string()]).expect_err("the read is elsewhere");
 
     assert!(refusal.to_string().contains("shows no read of a.png"), "{refusal:#}");
   }
@@ -987,7 +1118,8 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = review_record(dir.path(), &["a.png"], &[]);
 
-    let refusal = check_record(&record, dir.path(), &[]).expect_err("no screenshot is named").to_string();
+    let refusal =
+      check_record(&record, dir.path(), &[]).expect_err("no screenshot is named").to_string();
 
     assert!(refusal.contains("names no screenshot file"), "{refusal}");
   }

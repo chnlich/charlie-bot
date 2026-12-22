@@ -27,7 +27,12 @@ pub struct WebPagePath {
 /// The changed paths, in the order given, that count toward a web page change. `base` is the revision whose merge base
 /// with `head` is the old side of each listed Rust page source's comparison. None names no base, so each listed Rust
 /// page source counts as undecided.
-pub async fn web_page_paths(worktree: &Path, base: Option<&str>, head: &str, changed: &[String]) -> Vec<WebPagePath> {
+pub async fn web_page_paths(
+  worktree: &Path,
+  base: Option<&str>,
+  head: &str,
+  changed: &[String],
+) -> Vec<WebPagePath> {
   let mut pages = Vec::new();
   for path in changed {
     if rust_pages::is_rust_page_source(path) {
@@ -59,9 +64,16 @@ pub async fn range_web_pages(worktree: &Path, base_ref: &str) -> anyhow::Result<
 
 /// Whether a listed Rust page source's served code changes between the merge base of `base` and `head`. The error names
 /// why the change is undecided.
-async fn served_code_altered(worktree: &Path, base: Option<&str>, head: &str, path: &str) -> Result<bool, String> {
+async fn served_code_altered(
+  worktree: &Path,
+  base: Option<&str>,
+  head: &str,
+  path: &str,
+) -> Result<bool, String> {
   let Some(base) = base else {
-    return Err(format!("no base revision was given, so the served code of {path} cannot be compared"));
+    return Err(format!(
+      "no base revision was given, so the served code of {path} cannot be compared"
+    ));
   };
   let old_rev = merge_base(worktree, base, head).await.map_err(|error| format!("{error:#}"))?;
   let before = text_at(worktree, &old_rev, path).await.map_err(|error| format!("{error:#}"))?;
@@ -72,8 +84,13 @@ async fn served_code_altered(worktree: &Path, base: Option<&str>, head: &str, pa
 
 /// The merge base of `base` and `head`: the old side of the three-dot range.
 async fn merge_base(worktree: &Path, base: &str, head: &str) -> anyhow::Result<String> {
-  let (ok, merged, err) =
-    git::git_stdout(worktree, &merge_base_args(base, head), SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git merge-base").await;
+  let (ok, merged, err) = git::git_stdout(
+    worktree,
+    &merge_base_args(base, head),
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+    "git merge-base",
+  )
+  .await;
   anyhow::ensure!(ok, "git merge-base {base} {head} failed in {}: {err}", worktree.display());
   Ok(merged)
 }
@@ -124,17 +141,29 @@ mod tests {
     let output = Command::new("git")
       .arg("-C")
       .arg(repo)
-      .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false"])
+      .args([
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+      ])
       .args(args)
       .output()
       .expect("git runs");
-    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+      output.status.success(),
+      "git {args:?} failed: {}",
+      String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
   }
 
   fn write(repo: &Path, path: &str, text: &str) {
     let file = repo.join(path);
-    fs::create_dir_all(file.parent().expect("a file has a parent")).expect("the directory is created");
+    fs::create_dir_all(file.parent().expect("a file has a parent"))
+      .expect("the directory is created");
     fs::write(file, text).expect("the file is written");
   }
 
@@ -167,13 +196,19 @@ mod tests {
     write(dir.path(), path, &PAGE.replace("  1\n}", "  2\n}"));
     git(dir.path(), &["commit", "-q", "-am", "edit"]);
 
-    assert!(!range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty(), "{path}");
+    assert!(
+      !range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty(),
+      "{path}"
+    );
   }
 
   #[tokio::test]
   async fn a_change_inside_the_test_module_needs_no_page_evidence() {
     let (dir, base) = repository();
-    commit_page(dir.path(), &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"));
+    commit_page(
+      dir.path(),
+      &PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);"),
+    );
 
     assert!(range_web_pages(dir.path(), &base).await.expect("the range reads").is_empty());
   }
@@ -224,7 +259,10 @@ mod tests {
     let pages = web_page_paths(dir.path(), None, "HEAD", &changed).await;
 
     assert_eq!(pages.len(), 1);
-    assert!(pages[0].undecided.as_deref().is_some_and(|reason| reason.contains("no base revision")), "{pages:?}");
+    assert!(
+      pages[0].undecided.as_deref().is_some_and(|reason| reason.contains("no base revision")),
+      "{pages:?}"
+    );
   }
 
   #[tokio::test]
@@ -235,7 +273,10 @@ mod tests {
     let pages = web_page_paths(dir.path(), Some("refs/heads/absent"), "HEAD", &changed).await;
 
     assert_eq!(pages.len(), 1);
-    assert!(pages[0].undecided.as_deref().is_some_and(|reason| reason.contains("merge-base")), "{pages:?}");
+    assert!(
+      pages[0].undecided.as_deref().is_some_and(|reason| reason.contains("merge-base")),
+      "{pages:?}"
+    );
   }
 
   #[tokio::test]

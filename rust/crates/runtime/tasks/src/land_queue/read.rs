@@ -25,7 +25,10 @@ impl Site {
   pub(super) async fn read_remote(&self, args: &[&str], label: &str) -> anyhow::Result<String> {
     let (ok, out, err) = git::git_stdout(&self.worktree, args, self.read_limit, label).await;
     if !ok {
-      return Err(read_failure(format!("{label} failed in {}: {err}", self.worktree.display()), &err));
+      return Err(read_failure(
+        format!("{label} failed in {}: {err}", self.worktree.display()),
+        &err,
+      ));
     }
     Ok(out)
   }

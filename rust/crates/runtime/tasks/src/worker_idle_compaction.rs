@@ -32,7 +32,11 @@ pub(crate) struct WorkerRun {
 
 /// The identity of a worker run from its record. A review run runs in its work run's worktree, so `work_worktree` takes
 /// precedence over the review's own; a repo-less run falls back to its run directory.
-pub(crate) fn worker_run_of(run: &RunRecord, work_worktree: Option<&str>, run_dir: PathBuf) -> Option<WorkerRun> {
+pub(crate) fn worker_run_of(
+  run: &RunRecord,
+  work_worktree: Option<&str>,
+  run_dir: PathBuf,
+) -> Option<WorkerRun> {
   let resume_id = run.native_session_id.clone().filter(|id| !id.is_empty())?;
   let backend = run.backend.clone().filter(|id| !id.is_empty())?;
   let cwd = work_worktree.or(run.worktree_path.as_deref()).map(PathBuf::from).unwrap_or(run_dir);
@@ -40,7 +44,10 @@ pub(crate) fn worker_run_of(run: &RunRecord, work_worktree: Option<&str>, run_di
 }
 
 /// The latest run of a worker session, or `None` when the session has no run that names a Claude session.
-pub(crate) fn worker_run(features: &FeatureContext, session_id: &str) -> anyhow::Result<Option<WorkerRun>> {
+pub(crate) fn worker_run(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Option<WorkerRun>> {
   let store = &features.store;
   let Some(run) = store.newest_run_record_sync(session_id)? else {
     return Ok(None);
@@ -65,7 +72,11 @@ pub(crate) fn worker_eligible(task_open: bool, pending_triggers: usize, cwd_is_d
 }
 
 /// Whether the session is eligible now, judged from its task state, its pending triggers and its run's directory.
-fn eligible_now(features: &FeatureContext, session_id: &str, run: &WorkerRun) -> anyhow::Result<bool> {
+fn eligible_now(
+  features: &FeatureContext,
+  session_id: &str,
+  run: &WorkerRun,
+) -> anyhow::Result<bool> {
   let task_open = features.store.task_state(session_id)? == "open";
   let triggers = layout::triggers_dir(&features.store.session_dir(session_id));
   let (pending, _) = trigger_files::pending_trigger_state(triggers);
@@ -112,7 +123,11 @@ fn worker_emit(features: &Arc<FeatureContext>, session_id: &str) -> EmitFn {
 /// The option a run's idle compaction arms on. A pool id is no option, and the pool's pick for a new turn can differ from
 /// the member the session's conversation ran on. The timer arms on the option the session last ran on (`native_backend`),
 /// as `idle_compaction_startup` arms a manager session.
-fn run_option(cfg: &CharlieBotConfig, session: &SessionMetadata, backend: &str) -> anyhow::Result<BackendOption> {
+fn run_option(
+  cfg: &CharlieBotConfig,
+  session: &SessionMetadata,
+  backend: &str,
+) -> anyhow::Result<BackendOption> {
   let Some(pool) = cfg.backends.pool(backend) else {
     return cfg
       .get_backend_option(backend)
@@ -123,13 +138,21 @@ fn run_option(cfg: &CharlieBotConfig, session: &SessionMetadata, backend: &str) 
     .native_backend
     .as_deref()
     .filter(|id| pool.members.iter().any(|member| member.backend == *id))
-    .with_context(|| format!("session {} last ran on no member that pool {backend} lists", session.id))?;
-  cfg.get_backend_option(last_round).cloned().with_context(|| format!("backend option {last_round} is not configured"))
+    .with_context(|| {
+      format!("session {} last ran on no member that pool {backend} lists", session.id)
+    })?;
+  cfg
+    .get_backend_option(last_round)
+    .cloned()
+    .with_context(|| format!("backend option {last_round} is not configured"))
 }
 
 /// Arms the idle compaction of a worker session that is eligible now: its turn ended with a pending trigger, or a restart
 /// found it in that state. A worker that is not eligible, or whose backend keeps no idle compaction, arms nothing.
-pub(crate) async fn arm_paused_worker(adapter: &TaskExecutionAdapter, session_id: &str) -> anyhow::Result<()> {
+pub(crate) async fn arm_paused_worker(
+  adapter: &TaskExecutionAdapter,
+  session_id: &str,
+) -> anyhow::Result<()> {
   let features = &adapter.features;
   let Some(run) = worker_run(features, session_id)? else {
     return Ok(());
@@ -156,13 +179,19 @@ pub(crate) async fn arm_paused_worker(adapter: &TaskExecutionAdapter, session_id
       base_env,
       emit: worker_emit(features, session_id),
       compaction: adapter.queue.compaction.clone(),
-      gate: Arc::new(WorkerIdleStartGate { features: Arc::clone(features), drives: adapter.drives_session_fn() }),
+      gate: Arc::new(WorkerIdleStartGate {
+        features: Arc::clone(features),
+        drives: adapter.drives_session_fn(),
+      }),
     })
     .await
 }
 
 /// Arms a worker session that a server start found: a session this process drives keeps its own turn's arm.
-pub(crate) async fn arm_startup_session(runtime: &TaskRuntime, meta: &SessionMetadata) -> anyhow::Result<()> {
+pub(crate) async fn arm_startup_session(
+  runtime: &TaskRuntime,
+  meta: &SessionMetadata,
+) -> anyhow::Result<()> {
   if runtime.adapter.drives_session(&meta.id) {
     return Ok(());
   }
@@ -189,16 +218,27 @@ mod tests {
   }
 
   fn worker(kind: RunKind, cwd: &str) -> WorkerRun {
-    WorkerRun { resume_id: "cc-session".to_string(), backend: "claude-main".to_string(), kind, cwd: PathBuf::from(cwd) }
+    WorkerRun {
+      resume_id: "cc-session".to_string(),
+      backend: "claude-main".to_string(),
+      kind,
+      cwd: PathBuf::from(cwd),
+    }
   }
 
   #[test]
   fn a_work_run_resumes_in_its_own_worktree_or_its_run_directory() {
     let run_dir = PathBuf::from("/runs/run-2");
     let in_worktree = run_record("work", None, Some("/worktrees/task"));
-    assert_eq!(worker_run_of(&in_worktree, None, run_dir.clone()), Some(worker(RunKind::Work, "/worktrees/task")));
+    assert_eq!(
+      worker_run_of(&in_worktree, None, run_dir.clone()),
+      Some(worker(RunKind::Work, "/worktrees/task"))
+    );
     let repo_less = run_record("work", None, None);
-    assert_eq!(worker_run_of(&repo_less, None, run_dir.clone()), Some(worker(RunKind::Work, "/runs/run-2")));
+    assert_eq!(
+      worker_run_of(&repo_less, None, run_dir.clone()),
+      Some(worker(RunKind::Work, "/runs/run-2"))
+    );
   }
 
   #[test]

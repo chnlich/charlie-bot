@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use charliebot_core::RepoRoot;
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, CHILD_REPORT, CHILD_SESSION_ID, INPUT_EVENT_ID, STATUS_CHECKS, TURN_HOOKS, TURN_HOOKS_ID,
-  WEB_REPLY_NOTICE, WEB_STATUS,
+  AGENT_MESSAGE, CHILD_REPORT, CHILD_SESSION_ID, INPUT_EVENT_ID, STATUS_CHECKS, TURN_HOOKS,
+  TURN_HOOKS_ID, WEB_REPLY_NOTICE, WEB_STATUS,
 };
 use charliebot_core::text_repr::field_text;
 use charliebot_services::FeatureContext;
@@ -60,7 +60,10 @@ pub struct Ran {
 }
 
 /// The applicable contribution that answers the turn-end check `name`, or `None` when none of them does.
-fn answerer<'a>(contributions: &'a [Arc<dyn TurnContribution>], name: &str) -> Option<&'a Arc<dyn TurnContribution>> {
+fn answerer<'a>(
+  contributions: &'a [Arc<dyn TurnContribution>],
+  name: &str,
+) -> Option<&'a Arc<dyn TurnContribution>> {
   contributions.iter().find(|contribution| contribution.turn_end_check_names().contains(&name))
 }
 
@@ -93,7 +96,8 @@ async fn run_check(
   input: &TurnInput,
   timeout: Duration,
 ) -> Outcome {
-  match tokio::time::timeout(timeout, contribution.run_turn_end_check(name, features, input)).await {
+  match tokio::time::timeout(timeout, contribution.run_turn_end_check(name, features, input)).await
+  {
     Ok(Ok(CheckResult::Pass)) => Outcome::Pass { notice: None },
     Ok(Ok(CheckResult::Notice(message))) => Outcome::Pass { notice: Some(message) },
     Ok(Ok(CheckResult::Block(reason))) => Outcome::Block { reason },
@@ -107,9 +111,10 @@ async fn run_check(
 /// list fails the checkpoint.
 pub fn load_check_names(repo: &RepoRoot) -> anyhow::Result<Vec<String>> {
   let path = repo.path().join(HOOKS_FILE);
-  let text =
-    std::fs::read_to_string(&path).with_context(|| format!("read the turn-end check list {}", path.display()))?;
-  serde_json::from_str(&text).with_context(|| format!("parse the turn-end check list {}", path.display()))
+  let text = std::fs::read_to_string(&path)
+    .with_context(|| format!("read the turn-end check list {}", path.display()))?;
+  serde_json::from_str(&text)
+    .with_context(|| format!("parse the turn-end check list {}", path.display()))
 }
 
 /// Whether a run end belongs to an existing failure or quota handoff instead of the normal turn-end checkpoint.
@@ -152,7 +157,9 @@ fn read_log(features: &FeatureContext, session_id: &str) -> anyhow::Result<Sessi
 fn status_checks_of(meta: &SessionMetadata) -> anyhow::Result<bool> {
   match meta.extra(STATUS_CHECKS) {
     None => Ok(true),
-    Some(value) => value.as_bool().with_context(|| format!("{STATUS_CHECKS} must be true or false")),
+    Some(value) => {
+      value.as_bool().with_context(|| format!("{STATUS_CHECKS} must be true or false"))
+    }
   }
 }
 
@@ -161,7 +168,10 @@ pub use crate::session_turn::last_received_index;
 
 /// The provenance fragment of the turn's last received input when that input is a child report, else `None`. The
 /// dispatcher answers it as the prompt builder does, so the reminder quotes the report as the prompt renders it.
-async fn last_input_provenance(completion: &TaskCompletion, turn: &[Value]) -> anyhow::Result<Option<String>> {
+async fn last_input_provenance(
+  completion: &TaskCompletion,
+  turn: &[Value],
+) -> anyhow::Result<Option<String>> {
   let Some(index) = last_received_index(turn) else { return Ok(None) };
   let input = &turn[index];
   if input["type"] != CHILD_REPORT {
@@ -176,7 +186,8 @@ pub fn received_receipts(turn: &[Value]) -> anyhow::Result<Vec<Receipt>> {
   let mut receipts = Vec::new();
   for event in turn {
     let Some(received_at) = event[RECEIVED_AT_FIELD].as_str() else { continue };
-    let at = UtcDateTime::parse(received_at).with_context(|| format!("parse received_at {received_at}"))?;
+    let at = UtcDateTime::parse(received_at)
+      .with_context(|| format!("parse received_at {received_at}"))?;
     let input_event_id = event["id"].as_str().unwrap_or_default().to_string();
     receipts.push(Receipt { input_event_id, run_id: String::new(), at });
   }
@@ -186,7 +197,9 @@ pub fn received_receipts(turn: &[Value]) -> anyhow::Result<Vec<Receipt>> {
 /// Whether `event` is a `turn_hooks` record with at least one block.
 fn is_block_record(event: &Value) -> bool {
   event["type"] == TURN_HOOKS
-    && event["results"].as_array().is_some_and(|results| results.iter().any(|result| result["result"] == "block"))
+    && event["results"]
+      .as_array()
+      .is_some_and(|results| results.iter().any(|result| result["result"] == "block"))
 }
 
 /// Whether `event` shows the reason of the `turn_hooks` record `record_id`.
@@ -207,7 +220,10 @@ fn pending_block(turn: &[Value]) -> Option<usize> {
 /// How many blocks of run `run_id` continued its turn: the block records that name the run in `HANDED_BACK_TO`. The cap
 /// counts these, so a run's handbacks are its own, also in a session whose log has no `master_done` between its runs.
 fn continued_blocks(turn: &[Value], run_id: &str) -> usize {
-  turn.iter().filter(|event| is_block_record(event) && event[HANDED_BACK_TO].as_str() == Some(run_id)).count()
+  turn
+    .iter()
+    .filter(|event| is_block_record(event) && event[HANDED_BACK_TO].as_str() == Some(run_id))
+    .count()
 }
 
 /// The continuation prompt for a block record: each blocked entry's reason, opened by its name.
@@ -218,7 +234,11 @@ fn continuation_prompt(record: &Value) -> String {
     .flatten()
     .filter(|result| result["result"] == "block")
     .map(|result| {
-      format!("{}: {}", result["name"].as_str().unwrap_or_default(), result["reason"].as_str().unwrap_or_default())
+      format!(
+        "{}: {}",
+        result["name"].as_str().unwrap_or_default(),
+        result["reason"].as_str().unwrap_or_default()
+      )
     })
     .collect::<Vec<_>>()
     .join("\n\n")
@@ -232,7 +252,10 @@ async fn show_message(
   text: &str,
   record_id: Option<&str>,
 ) -> anyhow::Result<Value> {
-  let provenance = MessageProvenance { from_session: session_id.to_string(), from_session_name: sender.to_string() };
+  let provenance = MessageProvenance {
+    from_session: session_id.to_string(),
+    from_session_name: sender.to_string(),
+  };
   let mut event = features.store.build_agent_message_event(session_id, text, provenance);
   if let Some(record_id) = record_id {
     event[TURN_HOOKS_ID] = json!(record_id).into();
@@ -311,7 +334,9 @@ pub(crate) async fn checkpoint(
   let checkout = features.services.repo_root.clone();
   let names = load_check_names(&checkout)?;
   if let Some(name) = names.iter().find(|name| !features.hooks.answers_turn_end_check(name)) {
-    anyhow::bail!("turn-end check {name} in {HOOKS_FILE} is answered by no registered contribution");
+    anyhow::bail!(
+      "turn-end check {name} in {HOOKS_FILE} is answered by no registered contribution"
+    );
   }
   let input = TurnInput {
     session_id: session_id.to_string(),
@@ -331,7 +356,9 @@ pub(crate) async fn checkpoint(
   for run in &mut ran {
     let Outcome::Pass { notice: Some(message) } = &run.outcome else { continue };
     let producer = answerer(&contributions, &run.name);
-    let delivered = deliver_notice(features, completion, session_id, producer, &log.turn, &run.name, message).await;
+    let delivered =
+      deliver_notice(features, completion, session_id, producer, &log.turn, &run.name, message)
+        .await;
     if let Err(error) = delivered {
       run.outcome = Outcome::Error { message: format!("notice delivery failed: {error:#}") };
     }
@@ -390,7 +417,8 @@ async fn resume_block(
 ) -> anyhow::Result<Checkpoint> {
   let record = &log.turn[index];
   let record_id = record["id"].as_str().context("a turn_hooks record carries its id")?;
-  let shown = log.turn[index + 1..].iter().filter(|event| shows_reason_of(event, record_id)).count();
+  let shown =
+    log.turn[index + 1..].iter().filter(|event| shows_reason_of(event, record_id)).count();
   show_reasons(features, session_id, record, shown).await?;
   if continued_blocks(&log.turn[..index], run_id) >= MAX_CONTINUATIONS {
     return Ok(Checkpoint::Finish);
@@ -404,13 +432,26 @@ async fn resume_block(
 
 /// Shows the reason of each block in `record` from the `skip`-th on, one agent message per blocked entry. The message's
 /// sender is the entry's name in the hook list, so each entry labels its own blocks.
-async fn show_reasons(features: &FeatureContext, session_id: &str, record: &Value, skip: usize) -> anyhow::Result<()> {
+async fn show_reasons(
+  features: &FeatureContext,
+  session_id: &str,
+  record: &Value,
+  skip: usize,
+) -> anyhow::Result<()> {
   let record_id = record["id"].as_str().context("a turn_hooks record carries its id")?;
-  let blocks = record["results"].as_array().into_iter().flatten().filter(|result| result["result"] == "block");
+  let blocks =
+    record["results"].as_array().into_iter().flatten().filter(|result| result["result"] == "block");
   let shown_blocks = blocks.skip(skip);
   for result in shown_blocks {
     let name = result["name"].as_str().context("a turn_hooks block carries its entry name")?;
-    show_message(features, session_id, name, result["reason"].as_str().unwrap_or_default(), Some(record_id)).await?;
+    show_message(
+      features,
+      session_id,
+      name,
+      result["reason"].as_str().unwrap_or_default(),
+      Some(record_id),
+    )
+    .await?;
   }
   Ok(())
 }
@@ -423,7 +464,10 @@ async fn show_no_conversation(features: &FeatureContext, session_id: &str) -> an
 /// Persists `text` as a visible error event of the session, so the checkpoint's own notice is shown without becoming a
 /// pending input that would start another turn.
 async fn show_error(features: &FeatureContext, session_id: &str, text: &str) -> anyhow::Result<()> {
-  features.store.persist_and_broadcast(session_id, charliebot_agents::event_builders::make_error_event(text)).await?;
+  features
+    .store
+    .persist_and_broadcast(session_id, charliebot_agents::event_builders::make_error_event(text))
+    .await?;
   features.store.mark_unread(session_id).await?;
   Ok(())
 }

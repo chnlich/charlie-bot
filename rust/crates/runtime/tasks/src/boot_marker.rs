@@ -49,7 +49,9 @@ fn parse_boot_recovery_marker(raw: &[u8]) -> Result<BootMarker, &'static str> {
   };
   let pass_started_at = match fields.get("pass_started_at") {
     None => return Err("KeyError"),
-    Some(Value::String(pass_started_at)) => UtcDateTime::parse(pass_started_at).map_err(|_| "ValueError")?,
+    Some(Value::String(pass_started_at)) => {
+      UtcDateTime::parse(pass_started_at).map_err(|_| "ValueError")?
+    }
     Some(_) => return Err("TypeError"),
   };
   let failed_sessions = session_id_set(&fields, "failed_sessions")?;
@@ -58,7 +60,10 @@ fn parse_boot_recovery_marker(raw: &[u8]) -> Result<BootMarker, &'static str> {
 }
 
 /// The marker's session-id list under `key`, as a set. A missing key reads as an empty set.
-fn session_id_set(fields: &Map<String, Value>, key: &str) -> Result<BTreeSet<String>, &'static str> {
+fn session_id_set(
+  fields: &Map<String, Value>,
+  key: &str,
+) -> Result<BTreeSet<String>, &'static str> {
   match fields.get(key) {
     None => Ok(BTreeSet::new()),
     Some(Value::Array(items)) => items
@@ -91,7 +96,10 @@ pub(crate) fn write_boot_recovery_marker(
   if !refused_sessions.is_empty() {
     payload.insert("refused_sessions".to_string(), serde_json::json!(refused_sessions));
   }
-  let text = charliebot_core::text_repr::json_dumps(&Value::Object(payload), &charliebot_core::text_repr::DEFAULT_JSON);
+  let text = charliebot_core::text_repr::json_dumps(
+    &Value::Object(payload),
+    &charliebot_core::text_repr::DEFAULT_JSON,
+  );
   charliebot_core::fsutil::atomic_write_text_synced(&path, &text)
     .with_context(|| format!("writing {}", path.display()))?;
   Ok(())
@@ -110,18 +118,27 @@ mod tests {
   #[test]
   fn the_marker_write_syncs_the_temporary_file_once_before_the_rename() {
     let home = tempfile::tempdir().expect("temporary directory exists");
-    let pass_started_at = UtcDateTime::parse("2026-10-21T03:00:00.123456+00:00").expect("the synthetic time parses");
+    let pass_started_at =
+      UtcDateTime::parse("2026-10-21T03:00:00.123456+00:00").expect("the synthetic time parses");
     charliebot_core::fsutil::clear_synced_write_steps();
 
     write_boot_recovery_marker(home.path(), pass_started_at, &BTreeSet::new(), &BTreeSet::new())
       .expect("the marker writes");
 
     let steps = charliebot_core::fsutil::synced_write_steps();
-    assert_eq!(steps, ["sync", "rename"], "the temporary file syncs once, then the rename replaces the marker");
+    assert_eq!(
+      steps,
+      ["sync", "rename"],
+      "the temporary file syncs once, then the rename replaces the marker"
+    );
     let marker_path = boot_recovery_marker_path(home.path());
     let marker: Value =
-      serde_json::from_slice(&std::fs::read(&marker_path).expect("the marker exists")).expect("the marker is JSON");
+      serde_json::from_slice(&std::fs::read(&marker_path).expect("the marker exists"))
+        .expect("the marker is JSON");
     assert_eq!(marker, json!({"pass_started_at": pass_started_at.to_isoformat_text()}));
-    assert!(!marker_path.with_extension("json.tmp").exists(), "the rename consumes the temporary file");
+    assert!(
+      !marker_path.with_extension("json.tmp").exists(),
+      "the rename consumes the temporary file"
+    );
   }
 }

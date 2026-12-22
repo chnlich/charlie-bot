@@ -14,7 +14,11 @@ pub(super) static TURN_END_CALLS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::n
 struct TurnEndSpy;
 
 impl TurnContribution for TurnEndSpy {
-  fn applies_to_turn(&self, _features: &FeatureContext, _meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    _meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(true)
   }
 

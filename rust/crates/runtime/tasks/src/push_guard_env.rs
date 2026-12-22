@@ -42,7 +42,12 @@ const WRAPPER_HOOKS: [&str; 3] = [PRE_PUSH_HOOK, PRE_COMMIT_HOOK, COMMIT_MSG_HOO
 
 /// Add the wrapper's `core.hooksPath` entry to `env` when `run` is a repository work run. `inherited_count` is the
 /// number of `GIT_CONFIG_*` entries the child environment already carries, so the new entry extends them.
-pub(crate) fn apply(env: &mut Env, home: &Path, run: &RunRecord, inherited_count: usize) -> anyhow::Result<()> {
+pub(crate) fn apply(
+  env: &mut Env,
+  home: &Path,
+  run: &RunRecord,
+  inherited_count: usize,
+) -> anyhow::Result<()> {
   if run.kind != RunKind::Work || run.repo_path.as_deref().is_none_or(str::is_empty) {
     return Ok(());
   }
@@ -50,7 +55,10 @@ pub(crate) fn apply(env: &mut Env, home: &Path, run: &RunRecord, inherited_count
   write_hooks(&hooks_dir, &cli_path()?)?;
   env.insert(CONFIG_COUNT.to_string(), (inherited_count + 1).to_string());
   env.insert(format!("{CONFIG_KEY_PREFIX}{inherited_count}"), HOOKS_PATH_KEY.to_string());
-  env.insert(format!("{CONFIG_VALUE_PREFIX}{inherited_count}"), hooks_dir.to_string_lossy().into_owned());
+  env.insert(
+    format!("{CONFIG_VALUE_PREFIX}{inherited_count}"),
+    hooks_dir.to_string_lossy().into_owned(),
+  );
   Ok(())
 }
 
@@ -58,7 +66,9 @@ pub(crate) fn apply(env: &mut Env, home: &Path, run: &RunRecord, inherited_count
 /// that the agent environment is built from.
 pub(crate) fn inherited_config_count() -> anyhow::Result<usize> {
   match std::env::var(CONFIG_COUNT) {
-    Ok(raw) => raw.parse::<usize>().map_err(|_| anyhow::anyhow!("{CONFIG_COUNT} is not a count: {raw:?}")),
+    Ok(raw) => {
+      raw.parse::<usize>().map_err(|_| anyhow::anyhow!("{CONFIG_COUNT} is not a count: {raw:?}"))
+    }
     Err(VarError::NotPresent) => Ok(0),
     Err(error) => Err(anyhow::anyhow!("{CONFIG_COUNT} is not valid Unicode: {error}")),
   }
@@ -66,21 +76,24 @@ pub(crate) fn inherited_config_count() -> anyhow::Result<usize> {
 
 /// The `charliebot` binary beside this process's executable: a release directory holds the server and the CLI.
 fn cli_path() -> anyhow::Result<PathBuf> {
-  let executable =
-    std::env::current_exe().map_err(|error| anyhow::anyhow!("reading the process executable: {error}"))?;
-  let directory = executable
-    .parent()
-    .ok_or_else(|| anyhow::anyhow!("the process executable {} names no directory", executable.display()))?;
+  let executable = std::env::current_exe()
+    .map_err(|error| anyhow::anyhow!("reading the process executable: {error}"))?;
+  let directory = executable.parent().ok_or_else(|| {
+    anyhow::anyhow!("the process executable {} names no directory", executable.display())
+  })?;
   Ok(directory.join("charliebot"))
 }
 
 /// Write each wrapper as `<hooks_dir>/<hook>`, executable, unless it already holds this text with that mode.
 pub fn write_hooks(hooks_dir: &Path, cli: &Path) -> anyhow::Result<()> {
-  fs::create_dir_all(hooks_dir).map_err(|error| anyhow::anyhow!("creating {}: {error}", hooks_dir.display()))?;
+  fs::create_dir_all(hooks_dir)
+    .map_err(|error| anyhow::anyhow!("creating {}: {error}", hooks_dir.display()))?;
   for hook in WRAPPER_HOOKS {
     let path = hooks_dir.join(hook);
     let text = hook_text(hook, cli);
-    if fs::read_to_string(&path).is_ok_and(|existing| existing == text) && paths::is_executable(&path) {
+    if fs::read_to_string(&path).is_ok_and(|existing| existing == text)
+      && paths::is_executable(&path)
+    {
       continue;
     }
     fsutil::atomic_write_mode(&path, text.as_bytes(), 0o755)
@@ -205,7 +218,8 @@ mod tests {
     let hooks_dir = root.path().join("hooks");
     write_hooks(&hooks_dir, Path::new("/synthetic/charliebot")).unwrap();
     let names = |dir: &Path| {
-      let mut names: Vec<_> = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+      let mut names: Vec<_> =
+        fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
       names.sort();
       names
     };

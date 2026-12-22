@@ -21,8 +21,9 @@ use super::logging_only;
 use super::review_reads;
 use super::views;
 use super::{
-  ROUND_SHOTS_PER_SIZE, ViewLine, WebPagePath, check_body_structure, check_landing_views, check_pr_body,
-  check_review_reads, check_screenshot_dir, landing_screenshot_tokens, named_screenshots,
+  ROUND_SHOTS_PER_SIZE, ViewLine, WebPagePath, check_body_structure, check_landing_views,
+  check_pr_body, check_review_reads, check_screenshot_dir, landing_screenshot_tokens,
+  named_screenshots,
 };
 
 /// The screenshot inputs of a landing, recorded as `screenshot_check` in `landing.json`. The queued push and the push hook
@@ -52,7 +53,8 @@ pub async fn logging_only_exempt(
   if !confirmed || pages.is_empty() {
     return Ok(false);
   }
-  let base = base.context("--confirm-logging-only-web-change needs --base, which names the change's diff")?;
+  let base = base
+    .context("--confirm-logging-only-web-change needs --base, which names the change's diff")?;
   logging_only::is_logging_only(worktree, base, head, pages).await
 }
 
@@ -68,7 +70,9 @@ pub async fn judge_landing(
   registry: &RuntimeHooks,
   cfg: &CharlieBotConfig,
 ) -> anyhow::Result<Vec<ViewLine>> {
-  if pages.is_empty() || logging_only_exempt(worktree, Some(base), head, pages, check.logging_only_confirmed).await? {
+  if pages.is_empty()
+    || logging_only_exempt(worktree, Some(base), head, pages, check.logging_only_confirmed).await?
+  {
     return Ok(Vec::new());
   }
   let body = check
@@ -80,13 +84,15 @@ pub async fn judge_landing(
     })
     .transpose()?;
   let contract = check_pr_body(body.as_deref(), check.evidence_dir.as_deref())?;
-  let record = check
-    .review_record
-    .as_deref()
-    .context("the web page change needs the review run's agent.raw.ndjson, which the landing records")?;
-  let dir = check.evidence_dir.as_deref().context("the web page change needs its evidence directory")?;
-  let named: Vec<String> =
-    landing_screenshot_tokens(body.as_deref().unwrap_or_default()).into_iter().map(str::to_string).collect();
+  let record = check.review_record.as_deref().context(
+    "the web page change needs the review run's agent.raw.ndjson, which the landing records",
+  )?;
+  let dir =
+    check.evidence_dir.as_deref().context("the web page change needs its evidence directory")?;
+  let named: Vec<String> = landing_screenshot_tokens(body.as_deref().unwrap_or_default())
+    .into_iter()
+    .map(str::to_string)
+    .collect();
   let metadata = review_reads::run_metadata(record)?;
   let backend = metadata.backend.context("the review run's metadata names no backend")?;
   let format = review_reads::declared_reads(registry, cfg, &backend)?;
@@ -125,7 +131,8 @@ mod tests {
   fn a_confirmation_without_a_base_is_refused_when_the_change_has_pages() {
     let pages = vec![WebPagePath { path: "web/static/app.js".to_string(), undecided: None }];
     let worktree = Path::new(".");
-    let refusal = futures_block(logging_only_exempt(worktree, None, "HEAD", &pages, true)).unwrap_err();
+    let refusal =
+      futures_block(logging_only_exempt(worktree, None, "HEAD", &pages, true)).unwrap_err();
     assert!(refusal.to_string().contains("--base"), "{refusal:#}");
   }
 
@@ -139,6 +146,10 @@ mod tests {
 
   /// Runs a future to completion on a runtime of the test's own.
   fn futures_block<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime").block_on(future)
+    tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .expect("a runtime")
+      .block_on(future)
   }
 }

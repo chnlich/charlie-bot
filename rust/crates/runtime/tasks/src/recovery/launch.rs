@@ -67,12 +67,16 @@ async fn scan_recipients(
 ) -> anyhow::Result<Option<RecipientScans>> {
   let costs: Vec<u64> = recipients
     .iter()
-    .map(|recipient| std::fs::metadata(features.store.chat_events_path(recipient)).map_or(0, |metadata| metadata.len()))
+    .map(|recipient| {
+      std::fs::metadata(features.store.chat_events_path(recipient))
+        .map_or(0, |metadata| metadata.len())
+    })
     .collect();
   let scan_features = Arc::clone(features);
-  let (recipients, scans) =
-    blocking_batch(recipients, Some(costs), stop, move |recipient| scan_features.store.scan_live_facts(recipient))
-      .await?;
+  let (recipients, scans) = blocking_batch(recipients, Some(costs), stop, move |recipient| {
+    scan_features.store.scan_live_facts(recipient)
+  })
+  .await?;
   let Some(scans) = scans else {
     return Ok(None);
   };
@@ -101,7 +105,10 @@ async fn scan_recipients(
 /// skip proof. A node whose launch fails is recorded the way the walk records a failed state pass.
 /// A stop request ends the launches before the next node, and then nothing is written: the marker
 /// stays unwritten and the lifecycle pass stays open, so the next boot repeats the pass.
-pub(crate) async fn run(adapter: &TaskExecutionAdapter, tail: PassTail) -> anyhow::Result<PassCounters> {
+pub(crate) async fn run(
+  adapter: &TaskExecutionAdapter,
+  tail: PassTail,
+) -> anyhow::Result<PassCounters> {
   let features = Arc::clone(&adapter.features);
   let stop = features.services.startup_stop.clone();
   let PassTail {
@@ -192,7 +199,12 @@ pub(crate) async fn run(adapter: &TaskExecutionAdapter, tail: PassTail) -> anyho
 /// Logs `task_tree_recovery_done`: the counters of a pass that ran to its end, the walk's time
 /// (`elapsed_ms`), the time the launches waited for the port (`port_wait_ms`, zero when no launch
 /// waited), and the runs another home launched that the pass left alone (`foreign_runs`).
-pub(crate) fn log_pass_done(counters: &PassCounters, walk: Duration, port_wait: Duration, foreign_runs: usize) {
+pub(crate) fn log_pass_done(
+  counters: &PassCounters,
+  walk: Duration,
+  port_wait: Duration,
+  foreign_runs: usize,
+) {
   tracing::info!(
     target: "charliebot_tasks",
     elapsed_ms = walk.as_millis() as u64,

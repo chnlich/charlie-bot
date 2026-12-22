@@ -32,7 +32,11 @@ pub(super) struct Round {
 /// sha this landing wrote, as `Claim::renew_on` reads them. Otherwise the refs are gone or moved: when a newer landing
 /// call replaced the queued landing, the landing is superseded and the turn is released; otherwise the refs were
 /// removed under the holder and that is an error.
-pub(super) async fn keep_turn_alive(lane: &Lane<'_>, claim: &mut Claim, sha: &str) -> anyhow::Result<Option<QueueEnd>> {
+pub(super) async fn keep_turn_alive(
+  lane: &Lane<'_>,
+  claim: &mut Claim,
+  sha: &str,
+) -> anyhow::Result<Option<QueueEnd>> {
   let Renewal::Removed(err) = claim.renew_if_due(lane.cadence).await? else {
     return Ok(None);
   };
@@ -46,7 +50,10 @@ pub(super) async fn keep_turn_alive(lane: &Lane<'_>, claim: &mut Claim, sha: &st
     );
     return Ok(Some(QueueEnd::Superseded));
   }
-  anyhow::bail!("the landing queue refs of {} were removed while {sha} held the turn: {err}", claim.holder)
+  anyhow::bail!(
+    "the landing queue refs of {} were removed while {sha} held the turn: {err}",
+    claim.holder
+  )
 }
 
 /// The record of a landing that stops at `state` on the round's head before it writes main.

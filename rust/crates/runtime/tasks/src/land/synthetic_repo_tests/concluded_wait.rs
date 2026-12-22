@@ -21,12 +21,14 @@ async fn a_failure_waits_while_main_runs_and_is_refused_once_its_tip_concludes()
   let since = now_rfc3339();
   let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
   let head_gate::HeadGate::Refused { new, base, .. } = gate else {
     panic!("a failure the concluded tip lacks refuses the head once the tip concludes");
   };
-  let names: Vec<(String, Option<String>)> = new.into_iter().map(|failure| (failure.check, failure.test)).collect();
+  let names: Vec<(String, Option<String>)> =
+    new.into_iter().map(|failure| (failure.check, failure.test)).collect();
   assert_eq!(names, [named("rust-test", Some("x"))], "the failure is judged new");
   assert_eq!(base, tip, "the failure is judged against the tip that concluded");
 }

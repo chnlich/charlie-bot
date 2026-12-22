@@ -34,15 +34,26 @@ pub(super) fn reopened_worker(
     return Ok(false);
   }
   let created = created_request_id(features, &meta.id)?;
-  Ok(features.hooks.sequence_controllers().all(|controller| controller.resumes_reopened_worker(created.as_deref())))
+  Ok(
+    features
+      .hooks
+      .sequence_controllers()
+      .all(|controller| controller.resumes_reopened_worker(created.as_deref())),
+  )
 }
 
 /// The request id that created the session, read from its creation fact.
 fn created_request_id(features: &FeatureContext, session_id: &str) -> StoreResult<Option<String>> {
   let events = features.store.load_all_facts(session_id)?;
-  let created =
-    events.iter().find(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CREATED));
-  Ok(created.and_then(|event| event.get(event_types::REQUEST_ID)).and_then(CompactValue::as_str).map(str::to_string))
+  let created = events.iter().find(|event| {
+    event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CREATED)
+  });
+  Ok(
+    created
+      .and_then(|event| event.get(event_types::REQUEST_ID))
+      .and_then(CompactValue::as_str)
+      .map(str::to_string),
+  )
 }
 
 /// The checkout a reopened worker's run works in, and the input line that says so when the branch changed.
@@ -69,7 +80,8 @@ impl TaskExecutionAdapter {
     if backend_runs_beyond_this_host(meta) {
       return Ok(ReopenedCheckout { run: run.clone(), note: None });
     }
-    let repo_path = fs::canonicalize(task_repo).with_context(|| format!("resolving repository {task_repo}"))?;
+    let repo_path =
+      fs::canonicalize(task_repo).with_context(|| format!("resolving repository {task_repo}"))?;
     if self.branch_is_live(meta, &repo_path, branch).await? {
       let worktree = self.live_branch_worktree(cfg, &repo_path, run, branch).await?;
       let worktree_text = worktree.to_string_lossy().into_owned();
@@ -87,18 +99,27 @@ impl TaskExecutionAdapter {
       return Ok(ReopenedCheckout { run: checked_out, note: None });
     }
     let fresh = RunRecord { branch_name: None, worktree_path: None, ..run.clone() };
-    let (base, new_branch, worktree, _start_point) = self.prepare_worktree(cfg, meta, &fresh, &repo_path).await?;
+    let (base, new_branch, worktree, _start_point) =
+      self.prepare_worktree(cfg, meta, &fresh, &repo_path).await?;
     let mut checked_out = run.clone();
     checked_out.base_branch = Some(base.clone());
     checked_out.branch_name = Some(new_branch.clone());
     checked_out.worktree_path = Some(worktree.clone());
-    Ok(ReopenedCheckout { run: checked_out, note: Some(branch_gone_note(branch, &new_branch, &base, &worktree)) })
+    Ok(ReopenedCheckout {
+      run: checked_out,
+      note: Some(branch_gone_note(branch, &new_branch, &base, &worktree)),
+    })
   }
 
   /// Whether the run's branch can still carry the worker's work: the branch exists, and no landing of this task has
   /// merged it. A landing record names the landed commit and not its branch. A record whose commit predates the
   /// branch's creation belongs to an earlier branch of this task, so it does not count against this one.
-  async fn branch_is_live(&self, meta: &SessionMetadata, repo_path: &Path, branch: &str) -> anyhow::Result<bool> {
+  async fn branch_is_live(
+    &self,
+    meta: &SessionMetadata,
+    repo_path: &Path,
+    branch: &str,
+  ) -> anyhow::Result<bool> {
     if !branch_exists(repo_path, branch).await? {
       return Ok(false);
     }
@@ -122,7 +143,8 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     branch: &str,
   ) -> anyhow::Result<PathBuf> {
-    if let Some(path) = run.worktree_path.as_deref().map(PathBuf::from).filter(|path| path.is_dir()) {
+    if let Some(path) = run.worktree_path.as_deref().map(PathBuf::from).filter(|path| path.is_dir())
+    {
       return path.canonicalize().with_context(|| format!("resolving worktree {}", path.display()));
     }
     let worktree_root = PathBuf::from(&cfg.paths.worktree_dir);
@@ -135,11 +157,20 @@ impl TaskExecutionAdapter {
 }
 
 /// Whether *ancestor* is *descendant* or an ancestor of it. Git answers in exit codes: 0 when it is, 1 when it is not.
-async fn is_ancestor_or_same(repo_path: &Path, ancestor: &str, descendant: &str) -> anyhow::Result<bool> {
-  let proc =
-    git::git_proc_bytes(repo_path, &ancestry_args(ancestor, descendant), git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
-      .await
-      .map_err(|error| anyhow!("git merge-base --is-ancestor {ancestor} {descendant} failed: {}", error.text()))?;
+async fn is_ancestor_or_same(
+  repo_path: &Path,
+  ancestor: &str,
+  descendant: &str,
+) -> anyhow::Result<bool> {
+  let proc = git::git_proc_bytes(
+    repo_path,
+    &ancestry_args(ancestor, descendant),
+    git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  )
+  .await
+  .map_err(|error| {
+    anyhow!("git merge-base --is-ancestor {ancestor} {descendant} failed: {}", error.text())
+  })?;
   match proc.returncode {
     0 => Ok(true),
     1 => Ok(false),
@@ -161,11 +192,17 @@ pub(super) async fn branch_exists(repo_path: &Path, branch: &str) -> anyhow::Res
     git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
   )
   .await
-  .map_err(|error| anyhow!("git rev-parse {reference} failed in {}: {}", repo_path.display(), error.text()))?;
+  .map_err(|error| {
+    anyhow!("git rev-parse {reference} failed in {}: {}", repo_path.display(), error.text())
+  })?;
   match proc.returncode {
     0 => Ok(true),
     1 => Ok(false),
-    code => bail!("git rev-parse {reference} exited {code} in {}: {}", repo_path.display(), git::trimmed(&proc.stderr)),
+    code => bail!(
+      "git rev-parse {reference} exited {code} in {}: {}",
+      repo_path.display(),
+      git::trimmed(&proc.stderr)
+    ),
   }
 }
 

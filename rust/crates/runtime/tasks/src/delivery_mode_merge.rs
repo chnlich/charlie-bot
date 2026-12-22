@@ -13,7 +13,8 @@ use regex::Regex;
 const SCRIPT: &str = r"(?:[\w.\-]+/)*merge[_\-][\w.\-]*\.sh";
 
 /// The words that negate the instruction on the same line before its verb, so a forbidding line is not a route.
-const NEGATIONS: &[&str] = &["not", "never", "don't", "no ", "\u{7981}\u{6b62}", "\u{52ff}", "\u{4e0d}"];
+const NEGATIONS: &[&str] =
+  &["not", "never", "don't", "no ", "\u{7981}\u{6b62}", "\u{52ff}", "\u{4e0d}"];
 
 /// The Chinese route words are written as escapes: `经` and `走` precede the script token, and `合入` and `落地` follow
 /// it. The tests hold the forms in full.
@@ -57,7 +58,9 @@ mod tests {
   use charliebot_store::metadata::TaskType;
 
   fn spec(section: &str, body: &str) -> String {
-    format!("## Goal\nShip.\n\n{section}\n## Required Behavior\n{body}\n\n## Out of Scope\n- (none)\n")
+    format!(
+      "## Goal\nShip.\n\n{section}\n## Required Behavior\n{body}\n\n## Out of Scope\n- (none)\n"
+    )
   }
 
   fn implement_refusal(text: &str) -> Option<String> {
@@ -80,7 +83,8 @@ mod tests {
     for line in routes {
       for section in ["", "## Delivery\n- land\n"] {
         let text = spec(section, line);
-        let refusal = implement_refusal(&text).unwrap_or_else(|| panic!("{line} with {section:?} is refused"));
+        let refusal =
+          implement_refusal(&text).unwrap_or_else(|| panic!("{line} with {section:?} is refused"));
         assert!(refusal.contains("## Delivery") && refusal.contains("- branch"), "{refusal}");
         assert!(refusal.contains(line.trim()), "the refusal names the line: {refusal}");
       }

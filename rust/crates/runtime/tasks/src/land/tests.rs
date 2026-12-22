@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 
 use super::ci_gate::{
-  Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, RunsRead, WorkflowJobs, ci_passed_at, join_runs,
-  newest_pull_request_runs, read_check_runs, workflow_jobs,
+  Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, RunsRead, WorkflowJobs, ci_passed_at,
+  join_runs, newest_pull_request_runs, read_check_runs, workflow_jobs,
 };
 use super::expectation::{parse_all_checks, parse_pre_merge_checks};
 use super::failure_key::failure_details;
@@ -29,7 +29,8 @@ jobs:\n  rust-test: {}\n  lint:\n    name: Lint\n";
 
 #[test]
 fn a_removed_line_is_left_out_of_the_added_text() {
-  let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old fictionalmarker\n+new text\n";
+  let patch =
+    "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old fictionalmarker\n+new text\n";
   assert_eq!(added_text(patch), "diff --git a/x b/x\n+++ b/x\nnew text\n");
 }
 
@@ -43,9 +44,11 @@ fn one_commit_supplies_its_subject_and_trimmed_body() {
 
 #[test]
 fn several_commits_need_both_an_explicit_title_and_body() {
-  let commits =
-    parse_commit_messages("Add the route\n\nExplain the contract.\n\0Handle errors\n\nName the failure.\n\0");
-  let refusal = resolve_pr_text(&commits, &LandOptions::default()).expect_err("two commits need explicit text");
+  let commits = parse_commit_messages(
+    "Add the route\n\nExplain the contract.\n\0Handle errors\n\nName the failure.\n\0",
+  );
+  let refusal =
+    resolve_pr_text(&commits, &LandOptions::default()).expect_err("two commits need explicit text");
   let refusal = format!("{refusal:#}");
   assert!(refusal.contains("2 commits"), "{refusal}");
   assert!(refusal.contains("--title"), "{refusal}");
@@ -54,8 +57,11 @@ fn several_commits_need_both_an_explicit_title_and_body() {
   assert!(resolve_pr_text(&commits, &title_only).is_err());
   let body_only = LandOptions { body: Some("Why.".to_string()), ..LandOptions::default() };
   assert!(resolve_pr_text(&commits, &body_only).is_err());
-  let explicit =
-    LandOptions { title: Some("Routing".to_string()), body: Some("Why.".to_string()), ..LandOptions::default() };
+  let explicit = LandOptions {
+    title: Some("Routing".to_string()),
+    body: Some("Why.".to_string()),
+    ..LandOptions::default()
+  };
   assert_eq!(
     resolve_pr_text(&commits, &explicit).expect("explicit text resolves"),
     ResolvedPrText { title: "Routing".to_string(), body: "Why.".to_string() }
@@ -73,7 +79,10 @@ fn explicit_pr_text_replaces_commit_derived_values() {
     logging_only_confirmed: false,
   };
   let text = resolve_pr_text(&[], &options).expect("explicit values need no commit range");
-  assert_eq!(text, ResolvedPrText { title: "Resolved title".to_string(), body: "Resolved body".to_string() });
+  assert_eq!(
+    text,
+    ResolvedPrText { title: "Resolved title".to_string(), body: "Resolved body".to_string() }
+  );
 }
 
 #[test]
@@ -86,9 +95,11 @@ fn an_empty_explicit_title_fails_validation() {
 #[test]
 fn an_evidence_directory_that_is_not_a_directory_fails_validation() {
   let dir = tempfile::tempdir().expect("temporary directory is available");
-  let missing = LandOptions { evidence_dir: Some(dir.path().join("absent")), ..LandOptions::default() };
+  let missing =
+    LandOptions { evidence_dir: Some(dir.path().join("absent")), ..LandOptions::default() };
   assert!(missing.validate().is_err());
-  let present = LandOptions { evidence_dir: Some(dir.path().to_path_buf()), ..LandOptions::default() };
+  let present =
+    LandOptions { evidence_dir: Some(dir.path().to_path_buf()), ..LandOptions::default() };
   present.validate().expect("an existing directory passes");
 }
 
@@ -136,7 +147,11 @@ fn a_node_report_names_each_failing_test_by_its_file_and_name() {
   </testsuite></testsuites>"#;
   assert_eq!(
     failing_tests(xml).expect("the report parses"),
-    [TestId { binary: "web/x.test.mjs".to_string(), name: "subtracts".to_string(), detail: "x".to_string() }]
+    [TestId {
+      binary: "web/x.test.mjs".to_string(),
+      name: "subtracts".to_string(),
+      detail: "x".to_string()
+    }]
   );
 }
 
@@ -227,7 +242,8 @@ fn node_job_gh(
   });
   move |args: Vec<String>| {
     let output = if args.first().map(String::as_str) == Some("run") {
-      let dir = args.iter().position(|arg| arg == "--dir").map(|index| &args[index + 1]).expect("a --dir");
+      let dir =
+        args.iter().position(|arg| arg == "--dir").map(|index| &args[index + 1]).expect("a --dir");
       fs::write(Path::new(dir).join("selected.xml"), report).expect("the report is written");
       GhOutput { success: true, stdout: Vec::new(), stderr: String::new() }
     } else if args.iter().any(|arg| arg.contains("/artifacts?")) {
@@ -245,7 +261,8 @@ fn node_job_gh(
 
 /// A REST answer of `gh api -i`: a 200 status line, the headers, and the JSON body.
 fn http_ok(body: &Value) -> GhOutput {
-  let stdout = format!("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}").into_bytes();
+  let stdout =
+    format!("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}").into_bytes();
   GhOutput { success: true, stdout, stderr: String::new() }
 }
 
@@ -254,12 +271,17 @@ fn node_job_run() -> ObservedRun {
   ObservedRun {
     name: "node-integration".to_string(),
     conclusion: Some("failure".to_string()),
-    url: Some("https://github.com/chnlich/charlie-bot/actions/runs/49529210456/job/152488760325".to_string()),
+    url: Some(
+      "https://github.com/chnlich/charlie-bot/actions/runs/49529210456/job/152488760325"
+        .to_string(),
+    ),
     completed_at: Some("2026-12-15T11:41:32Z".to_string()),
     event: Some("push".to_string()),
     run_conclusion: None,
     run_id: Some(49529210456),
-    jobs_url: Some("https://api.github.com/repos/chnlich/charlie-bot/actions/runs/49529210456/jobs".to_string()),
+    jobs_url: Some(
+      "https://api.github.com/repos/chnlich/charlie-bot/actions/runs/49529210456/jobs".to_string(),
+    ),
     queued: false,
     started_at: None,
     rerun: false,
@@ -358,7 +380,11 @@ async fn a_junit_download_the_rate_limit_refuses_names_the_report_and_the_core_r
   let (root, _sha) = node_workflow_repo();
   let gh = |args: Vec<String>| {
     let output = if args.first().map(String::as_str) == Some("run") {
-      GhOutput { success: false, stdout: Vec::new(), stderr: "HTTP 403: API rate limit exceeded".to_string() }
+      GhOutput {
+        success: false,
+        stdout: Vec::new(),
+        stderr: "HTTP 403: API rate limit exceeded".to_string(),
+      }
     } else if args.iter().any(|arg| arg.contains("/artifacts?")) {
       http_ok(&json!({ "total_count": 1, "artifacts": [node_junit_artifact()] }))
     } else if args.iter().any(|arg| arg == "rate_limit") {
@@ -430,15 +456,22 @@ async fn read_pages(pages: Vec<Vec<Value>>) -> (PagedRead, Vec<String>) {
     let total = page.len();
     let body = json!({ "total_count": total, "check_runs": page }).to_string();
     let stdout = format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes();
-    std::future::ready(Ok::<GhOutput, anyhow::Error>(GhOutput { success: true, stdout, stderr: String::new() }))
+    std::future::ready(Ok::<GhOutput, anyhow::Error>(GhOutput {
+      success: true,
+      stdout,
+      stderr: String::new(),
+    }))
   };
-  let read = read_check_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the pages read");
+  let read = read_check_runs(&run, &EtagCache::default(), "acme/widgets", "abc123")
+    .await
+    .expect("the pages read");
   (read, endpoints.into_inner())
 }
 
 #[tokio::test]
 async fn required_checks_on_a_second_page_count() {
-  let full_page: Vec<Value> = (0..100).map(|index| json!({ "name": format!("other-{index}") })).collect();
+  let full_page: Vec<Value> =
+    (0..100).map(|index| json!({ "name": format!("other-{index}") })).collect();
   let second_page = vec![json!({ "name": "rust-test" }), json!({ "name": "Lint" })];
   let (read, endpoints) = read_pages(vec![full_page, second_page]).await;
   assert_eq!(
@@ -475,7 +508,10 @@ fn a_workflow_declares_its_events_and_the_names_of_its_jobs() {
       ".github/workflows/nightly.yml",
       "name: Nightly\non:\n  schedule:\n    - cron: '0 3 * * *'\njobs:\n  nightly: {}\n",
     ),
-    workflow(".github/workflows/triage.yml", "name: Triage\non: [push, workflow_dispatch]\njobs: {}\n"),
+    workflow(
+      ".github/workflows/triage.yml",
+      "name: Triage\non: [push, workflow_dispatch]\njobs: {}\n",
+    ),
     workflow(".github/workflows/legacy.yml", "name: Legacy\ntriggers: [push]\njobs: {}\n"),
   ];
   let found = workflow_jobs(&workflows).expect("the workflows parse");
@@ -505,8 +541,10 @@ fn a_workflow_that_does_not_parse_fails_the_gate_instead_of_dropping_out() {
 
 #[test]
 fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
-  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
-  let expectation = Expectation::of(&["rust-test".to_string(), "Lint".to_string()], &workflows).expect("both run");
+  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)])
+    .expect("the workflow parses");
+  let expectation =
+    Expectation::of(&["rust-test".to_string(), "Lint".to_string()], &workflows).expect("both run");
   let run = |name: &str, event: &str| ObservedRun {
     name: name.to_string(),
     conclusion: Some("success".to_string()),
@@ -535,8 +573,8 @@ fn main_red_checks_ignore_jobs_that_only_run_on_pull_requests() {
     workflow(".github/workflows/key.yml", "on:\n  pull_request:\njobs:\n  key-file-growth: {}\n"),
   ])
   .expect("the workflows parse");
-  let expectation =
-    Expectation::of(&["key-file-growth".to_string()], &workflows).expect("the check runs on pull requests");
+  let expectation = Expectation::of(&["key-file-growth".to_string()], &workflows)
+    .expect("the check runs on pull requests");
   let run = ObservedRun {
     id: 1,
     name: "key-file-growth".to_string(),
@@ -551,17 +589,25 @@ fn main_red_checks_ignore_jobs_that_only_run_on_pull_requests() {
     started_at: None,
     rerun: false,
   };
-  assert_eq!(expectation.red(std::slice::from_ref(&run)).len(), 1, "the pull request head has a red run");
-  assert!(expectation.red_on_main(&[run]).is_empty(), "main does not expect this pull-request-only check");
+  assert_eq!(
+    expectation.red(std::slice::from_ref(&run)).len(),
+    1,
+    "the pull request head has a red run"
+  );
+  assert!(
+    expectation.red_on_main(&[run]).is_empty(),
+    "main does not expect this pull-request-only check"
+  );
 }
 
 /// A pull request run that a newer head or a merge cancelled holds no verdict: it is no red, whether its job or its whole
 /// workflow run says so, and it is no run of its check. A cancelled push run is not superseded and stays red.
 #[test]
 fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
-  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
-  let expectation =
-    Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
+  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)])
+    .expect("the workflow parses");
+  let expectation = Expectation::of(&["rust-test".to_string()], &workflows)
+    .expect("rust-test runs on push and pull_request");
   let run = |event: &str, conclusion: &str| ObservedRun {
     id: 1,
     name: "rust-test".to_string(),
@@ -577,7 +623,8 @@ fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
     rerun: false,
   };
   // A job that had failed before its workflow run was cancelled is superseded with the run: its artifact is not read.
-  let finished = ObservedRun { run_conclusion: Some("cancelled".to_string()), ..run("pull_request", "failure") };
+  let finished =
+    ObservedRun { run_conclusion: Some("cancelled".to_string()), ..run("pull_request", "failure") };
   assert!(expectation.red(std::slice::from_ref(&finished)).is_empty());
   let cancelled = [run("pull_request", "cancelled"), run("push", "success")];
   assert!(expectation.unfinished_on_main(&cancelled).is_empty());
@@ -641,13 +688,21 @@ async fn a_merged_head_records_only_the_runs_that_really_ran() {
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[])
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
-  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
-  Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
-  let landed = record::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &observed);
+  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)])
+    .expect("the workflow parses");
+  Expectation::of(&["rust-test".to_string()], &workflows)
+    .expect("rust-test runs on push and pull_request");
+  let landed = record::with_checks(
+    record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0),
+    STATE_LANDED,
+    &observed,
+  );
   let rows: Vec<(&str, Option<&str>)> =
     landed.checks.iter().map(|row| (row.name.as_str(), row.conclusion.as_deref())).collect();
   assert_eq!(rows, [("rust-test", Some("success"))]);
@@ -671,7 +726,9 @@ async fn a_pull_request_closed_and_reopened_on_one_head_is_judged_by_the_reopene
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[])
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
@@ -694,15 +751,22 @@ async fn a_job_a_normal_pull_request_run_skips_stays_a_green_row() {
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[])
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
-  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
-  let expectation =
-    Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
+  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)])
+    .expect("the workflow parses");
+  let expectation = Expectation::of(&["rust-test".to_string()], &workflows)
+    .expect("rust-test runs on push and pull_request");
   assert!(expectation.red(&observed).is_empty());
-  let landed = record::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &observed);
+  let landed = record::with_checks(
+    record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0),
+    STATE_LANDED,
+    &observed,
+  );
   let rows: Vec<(&str, Option<&str>)> =
     landed.checks.iter().map(|row| (row.name.as_str(), row.conclusion.as_deref())).collect();
   assert_eq!(rows, [("rust-test", Some("skipped"))]);
@@ -715,7 +779,8 @@ const STATUS_JOBS: [&str; 1] = ["screenshots-status"];
 
 /// The dependency jobs of the required aggregates: no required check names them, because each aggregate merges or
 /// gates on their results and fails unless they succeeded (see the tests below).
-const DEPENDENCY_JOBS: [&str; 3] = ["rust-integration-shard", "node-integration-selected", "node-integration-support"];
+const DEPENDENCY_JOBS: [&str; 3] =
+  ["rust-integration-shard", "node-integration-selected", "node-integration-support"];
 
 /// The jobs that neither gate reads: `contract-check` holds `improve/*` pull request bodies to their `## Evidence`
 /// section, and `key-file-growth` also runs in dev/check-pre-land.sh before the landing writes.
@@ -731,7 +796,10 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   for entry in std::fs::read_dir(dir).expect("the workflows directory reads") {
     let path = entry.expect("the entry reads").path();
     let content = std::fs::read_to_string(&path).expect("the workflow reads");
-    workflows.push((format!(".github/workflows/{}", path.file_name().unwrap().to_string_lossy()), content));
+    workflows.push((
+      format!(".github/workflows/{}", path.file_name().unwrap().to_string_lossy()),
+      content,
+    ));
   }
   let all = workflow_jobs(&workflows).expect("the workflows parse");
   let gated_jobs_on = |event: &str| -> Vec<String> {
@@ -741,7 +809,9 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
       .flat_map(|workflow| workflow.jobs.iter().cloned())
       .filter(|job| {
         let job = job.as_str();
-        !STATUS_JOBS.contains(&job) && !DEPENDENCY_JOBS.contains(&job) && !NON_GATED_JOBS.contains(&job)
+        !STATUS_JOBS.contains(&job)
+          && !DEPENDENCY_JOBS.contains(&job)
+          && !NON_GATED_JOBS.contains(&job)
       })
       .collect();
     jobs.sort();
@@ -756,7 +826,8 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   pre_merge.sort();
   assert_eq!(pre_merge, gated_jobs_on("pull_request"));
   assert_eq!(pre_merge.len(), 4);
-  let release_only: Vec<&String> = required.iter().filter(|name| !pre_merge.contains(name)).collect();
+  let release_only: Vec<&String> =
+    required.iter().filter(|name| !pre_merge.contains(name)).collect();
   assert_eq!(release_only, ["node-integration", "rust-integration"]);
   let events_of = |name: &str| -> Vec<&str> {
     all
@@ -771,7 +842,10 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   }
   for name in DEPENDENCY_JOBS {
     let events = events_of(name);
-    assert!(events.contains(&"push") && !events.contains(&"pull_request"), "{name} runs on {events:?}");
+    assert!(
+      events.contains(&"push") && !events.contains(&"pull_request"),
+      "{name} runs on {events:?}"
+    );
   }
 }
 
@@ -781,7 +855,8 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
 fn the_required_integration_job_waits_for_the_shards_and_runs_after_a_failed_one() {
   let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows/integration.yml");
   let content = std::fs::read_to_string(path).expect("the integration workflow reads");
-  let doc: serde_yaml::Value = serde_yaml::from_str(&content).expect("the integration workflow parses");
+  let doc: serde_yaml::Value =
+    serde_yaml::from_str(&content).expect("the integration workflow parses");
   let job = &doc["jobs"]["rust-integration"];
   assert_eq!(job["needs"].as_str(), Some("rust-integration-shard"));
   let condition = job["if"].as_str().unwrap_or_default();
@@ -794,7 +869,8 @@ fn the_required_integration_job_waits_for_the_shards_and_runs_after_a_failed_one
 fn the_required_node_job_waits_for_the_split_jobs_and_runs_after_a_failed_one() {
   let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows/integration.yml");
   let content = std::fs::read_to_string(path).expect("the integration workflow reads");
-  let doc: serde_yaml::Value = serde_yaml::from_str(&content).expect("the integration workflow parses");
+  let doc: serde_yaml::Value =
+    serde_yaml::from_str(&content).expect("the integration workflow parses");
   let job = &doc["jobs"]["node-integration"];
   let needs: Vec<&str> = job["needs"]
     .as_sequence()
@@ -816,12 +892,16 @@ fn the_gate_reads_the_needs_of_the_required_aggregates() {
   for entry in std::fs::read_dir(dir).expect("the workflows directory reads") {
     let path = entry.expect("the entry reads").path();
     let content = std::fs::read_to_string(&path).expect("the workflow reads");
-    workflows.push((format!(".github/workflows/{}", path.file_name().unwrap().to_string_lossy()), content));
+    workflows.push((
+      format!(".github/workflows/{}", path.file_name().unwrap().to_string_lossy()),
+      content,
+    ));
   }
   let jobs = workflow_jobs(&workflows).expect("the workflows parse");
-  let required =
-    parse_all_checks(include_str!("../../../../../../dev/required-checks.txt")).expect("the required list parses");
-  let expectation = Expectation::of(&required, &jobs).expect("the required checks run on landing events");
+  let required = parse_all_checks(include_str!("../../../../../../dev/required-checks.txt"))
+    .expect("the required list parses");
+  let expectation =
+    Expectation::of(&required, &jobs).expect("the required checks run on landing events");
   for (check, dep) in [
     ("rust-integration", "rust-integration-shard"),
     ("rust-integration", "rust-integration-shard (2)"),
@@ -841,7 +921,10 @@ fn the_gate_reads_the_needs_of_the_required_aggregates() {
 fn the_required_list_marks_checks_release_only() {
   let text = "# a comment\n\n  frontend-test  \nrust-integration   release-only\n";
   assert_eq!(parse_pre_merge_checks(text).expect("the list parses"), ["frontend-test"]);
-  assert_eq!(parse_all_checks(text).expect("the list parses"), ["frontend-test", "rust-integration"]);
+  assert_eq!(
+    parse_all_checks(text).expect("the list parses"),
+    ["frontend-test", "rust-integration"]
+  );
 }
 
 /// A bare `release-only` names no check, and `release-only` as the first field marks nothing.
@@ -898,7 +981,10 @@ fn a_rebase_that_rewrote_the_head_restarts_both_clocks_and_counts_a_retry() {
   let prev = record(STATE_WAITING, "a".repeat(40).as_str(), "2026-11-10T01:00:00Z", 2);
   // The same head sha keeps the previous round's push time and retry count.
   let sha = "a".repeat(40);
-  assert_eq!(carried_pushed_at(Some(&prev), &sha, "2026-11-10T02:00:00Z"), Some("2026-11-10T01:00:00Z".to_string()));
+  assert_eq!(
+    carried_pushed_at(Some(&prev), &sha, "2026-11-10T02:00:00Z"),
+    Some("2026-11-10T01:00:00Z".to_string())
+  );
   // A rebase's rewrite starts both clocks again and counts one retry; the caller asks only
   // about a rebase that rewrote the head, so a round without one never reaches the question.
   let new_sha = "b".repeat(40);
@@ -921,7 +1007,9 @@ fn a_rebase_that_rewrote_the_head_restarts_both_clocks_and_counts_a_retry() {
 fn push_rejections_split_a_verified_move_from_the_terminal_classes() {
   // Repository rules keep their pr-merge-required answer.
   assert_eq!(
-    push_rejection_kind("remote: error: GH013: Repository rule violations found for refs/heads/main"),
+    push_rejection_kind(
+      "remote: error: GH013: Repository rule violations found for refs/heads/main"
+    ),
     PushRejection::RepositoryRules
   );
   assert_eq!(
@@ -981,7 +1069,9 @@ fn push_rejections_split_a_verified_move_from_the_terminal_classes() {
     PushRejection::Timeout
   );
   assert_eq!(
-    push_rejection_kind("git@gitee.com: Permission denied (publickey).\nfatal: Could not read from remote repository."),
+    push_rejection_kind(
+      "git@gitee.com: Permission denied (publickey).\nfatal: Could not read from remote repository."
+    ),
     PushRejection::Auth
   );
 }
@@ -1055,12 +1145,15 @@ fn a_record_with_a_retired_field_still_reads() {
   let mut record = record(STATE_LANDED, &"a".repeat(40), "2026-11-10T01:00:00Z", 0);
   record.pushed_at = Some("2026-11-10T02:00:00Z".to_string());
   let mut text = serde_json::to_value(&record).expect("the record serializes");
-  text
-    .as_object_mut()
-    .expect("the record is an object")
-    .insert("ci_passed_at".to_string(), serde_json::Value::String("2026-11-10T03:01:00Z".to_string()));
-  std::fs::write(session.path().join(LANDING_FILE_NAME), serde_json::to_string_pretty(&text).unwrap())
-    .expect("the record is written");
+  text.as_object_mut().expect("the record is an object").insert(
+    "ci_passed_at".to_string(),
+    serde_json::Value::String("2026-11-10T03:01:00Z".to_string()),
+  );
+  std::fs::write(
+    session.path().join(LANDING_FILE_NAME),
+    serde_json::to_string_pretty(&text).unwrap(),
+  )
+  .expect("the record is written");
   assert_eq!(read_landing_record(session.path()).expect("the record reads"), Some(record));
 }
 
@@ -1081,17 +1174,33 @@ fn a_landing_record_with_a_field_this_release_dropped_still_reads() {
 fn a_malformed_landing_record_is_an_error_and_a_missing_one_is_none() {
   let session = tempfile::tempdir().expect("temporary directory is available");
   assert_eq!(read_landing_record(session.path()).expect("no record reads as none"), None);
-  std::fs::write(session.path().join(LANDING_FILE_NAME), "{not json").expect("the malformed record is written");
+  std::fs::write(session.path().join(LANDING_FILE_NAME), "{not json")
+    .expect("the malformed record is written");
   assert!(read_landing_record(session.path()).is_err());
 }
 
 #[test]
 fn the_remote_url_names_the_owner_repo_path() {
-  assert_eq!(git::repo_from_remote_url("https://github.com/owner/repo.git"), Some("owner/repo".to_string()));
-  assert_eq!(git::repo_from_remote_url("git@github.com:owner/repo.git"), Some("owner/repo".to_string()));
-  assert_eq!(git::repo_from_remote_url("ssh://git@github.com/owner/repo"), Some("owner/repo".to_string()));
-  assert_eq!(git::repo_from_remote_url("ssh://git@github.com:22/owner/repo.git"), Some("owner/repo".to_string()));
-  assert_eq!(git::repo_from_remote_url("https://github.com/owner/repo/"), Some("owner/repo".to_string()));
+  assert_eq!(
+    git::repo_from_remote_url("https://github.com/owner/repo.git"),
+    Some("owner/repo".to_string())
+  );
+  assert_eq!(
+    git::repo_from_remote_url("git@github.com:owner/repo.git"),
+    Some("owner/repo".to_string())
+  );
+  assert_eq!(
+    git::repo_from_remote_url("ssh://git@github.com/owner/repo"),
+    Some("owner/repo".to_string())
+  );
+  assert_eq!(
+    git::repo_from_remote_url("ssh://git@github.com:22/owner/repo.git"),
+    Some("owner/repo".to_string())
+  );
+  assert_eq!(
+    git::repo_from_remote_url("https://github.com/owner/repo/"),
+    Some("owner/repo".to_string())
+  );
   assert_eq!(git::repo_from_remote_url("not-a-remote"), None);
 }
 
@@ -1110,9 +1219,15 @@ fn the_literal_check_reads_the_changed_files_and_the_crates_of_changed_rust_file
   fs::create_dir_all(worktree.join("scripts")).unwrap();
   fs::write(worktree.join("scripts/run.sh"), "").unwrap();
   fs::write(worktree.join("scripts/notes.txt"), "").unwrap();
-  let changed =
-    ["rust/crates/x/y/src/extra.rs".to_string(), "scripts/run.sh".to_string(), "scripts/removed.sh".to_string()];
-  assert_eq!(literal_check_paths(worktree, &changed).unwrap(), vec![crate_dir, worktree.join("scripts/run.sh")]);
+  let changed = [
+    "rust/crates/x/y/src/extra.rs".to_string(),
+    "scripts/run.sh".to_string(),
+    "scripts/removed.sh".to_string(),
+  ];
+  assert_eq!(
+    literal_check_paths(worktree, &changed).unwrap(),
+    vec![crate_dir, worktree.join("scripts/run.sh")]
+  );
   // A path under a regular file fails to stat with something other than "not found": that is an error, not a skip.
   assert!(literal_check_paths(worktree, &["scripts/notes.txt/run.sh".to_string()]).is_err());
 }
@@ -1130,7 +1245,8 @@ fn a_backend_literal_in_a_changed_file_refuses_the_landing_and_a_clean_file_pass
   let added = AddedLines::from([(PathBuf::from("scripts/run.sh"), BTreeSet::from([2]))]);
   let text = format!(
     "{:#}",
-    refuse_backend_literals(&RuntimeHooks::new(), &worktree.join("home"), worktree, &paths, &added).unwrap_err()
+    refuse_backend_literals(&RuntimeHooks::new(), &worktree.join("home"), worktree, &paths, &added)
+      .unwrap_err()
   );
   assert!(text.contains("scripts/run.sh:2") && text.contains("claude-opus-5-5"), "{text}");
 
@@ -1144,9 +1260,13 @@ pub(super) fn scripted_gh(
   answers: Vec<(&'static str, Value)>,
 ) -> impl Fn(Vec<String>) -> std::future::Ready<anyhow::Result<GhOutput>> {
   move |args: Vec<String>| {
-    let endpoint = args.iter().find(|arg| answers.iter().any(|(needle, _)| arg.contains(needle))).cloned();
+    let endpoint =
+      args.iter().find(|arg| answers.iter().any(|(needle, _)| arg.contains(needle))).cloned();
     let endpoint = endpoint.expect("the script answers one of the arguments");
-    let (_, body) = answers.iter().find(|(needle, _)| endpoint.contains(needle)).expect("the script has the endpoint");
+    let (_, body) = answers
+      .iter()
+      .find(|(needle, _)| endpoint.contains(needle))
+      .expect("the script has the endpoint");
     let stdout = format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes();
     std::future::ready(Ok(GhOutput { success: true, stdout, stderr: String::new() }))
   }
@@ -1171,7 +1291,9 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[])
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
@@ -1179,7 +1301,11 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
     observed.iter().map(|run| (run.name.as_str(), run.event.as_deref(), run.run_id)).collect();
   assert_eq!(
     joined,
-    [("rust-test", Some("push"), Some(100)), ("rust-lint", Some("pull_request"), Some(101)), ("orphan", None, None)]
+    [
+      ("rust-test", Some("push"), Some(100)),
+      ("rust-lint", Some("pull_request"), Some(101)),
+      ("orphan", None, None)
+    ]
   );
   assert_eq!(observed[0].conclusion.as_deref(), Some("success"));
   assert_eq!(observed[1].conclusion, None, "a run still going has no conclusion");
@@ -1209,13 +1335,18 @@ async fn a_pull_request_check_keeps_its_newest_run() {
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[])
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
   let kept: Vec<(i64, Option<&str>, Option<&str>)> =
     observed.iter().map(|run| (run.id, run.event.as_deref(), run.conclusion.as_deref())).collect();
-  assert_eq!(kept, [(32, Some("pull_request"), Some("success")), (33, Some("push"), Some("success"))]);
+  assert_eq!(
+    kept,
+    [(32, Some("pull_request"), Some("success")), (33, Some("push"), Some("success"))]
+  );
 }
 
 /// Two workflow runs of one check suite cannot name one event for its checks, so the read is an error.
@@ -1293,7 +1424,9 @@ fn a_failure_detail_is_its_first_message_line_without_the_process_or_locations()
 #[test]
 fn a_module_cycle_is_one_failure_per_cycle_named_by_package_and_modules() {
   let text = "thread 'no_crate_has_a_module_cycle' (243189) panicked at crates/app/structure/tests/structure.rs:3112:3:\nmodule cycle in charliebot-usage-page among 2 modules: ledger, list_usd\n  crates/features/usage/src/ledger.rs:14 ledger -> list_usd\n  crates/features/usage/src/list_usd.rs:127 list_usd -> ledger\nMove the shared definitions to a leaf module that both use, or merge the modules.\nmodule cycle in charliebot-cli among 2 modules: artifact, kept_read\n  crates/app/cli/src/artifact.rs:9 artifact -> kept_read\n  crates/app/cli/src/kept_read.rs:4 kept_read -> artifact\nMove the shared definitions to a leaf module that both use, or merge the modules.";
-  let moved = text.replace("ledger.rs:14", "ledger.rs:40").replace("structure.rs:3112:3", "structure.rs:3120:3");
+  let moved = text
+    .replace("ledger.rs:14", "ledger.rs:40")
+    .replace("structure.rs:3112:3", "structure.rs:3120:3");
   assert_eq!(
     failure_details(text, ""),
     [
@@ -1320,14 +1453,21 @@ module cycle in b among 2 modules: p, q
   s.rs:2 p -> q</failure></testcase></testsuite></testsuites>"#;
   let details: Vec<String> =
     failing_tests(xml).expect("the report parses").into_iter().map(|test| test.detail).collect();
-  assert_eq!(details, ["module cycle in a among 2 modules: m, n", "module cycle in b among 2 modules: p, q"]);
+  assert_eq!(
+    details,
+    ["module cycle in a among 2 modules: m, n", "module cycle in b among 2 modules: p, q"]
+  );
 }
 
 #[test]
 fn a_failure_that_differs_from_the_inherited_one_only_in_its_numbers_is_inherited() {
   // The recorded pair: the head fails "served 10260", and the commit it replaces fails "served 10263" of the same test.
-  let findings = [finding("session-api", Some(failure_of("first_screen_trim", "served 10260 over the budget")))];
-  let parent = reds_of(&[("session-api", Some(vec![failure_of("first_screen_trim", "served 10263 over the budget")]))]);
+  let findings =
+    [finding("session-api", Some(failure_of("first_screen_trim", "served 10260 over the budget")))];
+  let parent = reds_of(&[(
+    "session-api",
+    Some(vec![failure_of("first_screen_trim", "served 10263 over the budget")]),
+  )]);
   let verdict = classify(&findings, &parent);
   assert!(verdict.new.is_empty());
   assert_eq!(verdict.ignored.len(), 1);
@@ -1335,12 +1475,18 @@ fn a_failure_that_differs_from_the_inherited_one_only_in_its_numbers_is_inherite
 
 #[test]
 fn a_failure_of_another_test_or_with_other_words_or_that_the_parent_passes_stays_new() {
-  let parent = reds_of(&[("session-api", Some(vec![failure_of("first_screen_trim", "served 10263 over the budget")]))]);
-  let other_test = finding("session-api", Some(failure_of("other_test", "served 10260 over the budget")));
-  let other_words = finding("session-api", Some(failure_of("first_screen_trim", "served 10260 under the budget")));
+  let parent = reds_of(&[(
+    "session-api",
+    Some(vec![failure_of("first_screen_trim", "served 10263 over the budget")]),
+  )]);
+  let other_test =
+    finding("session-api", Some(failure_of("other_test", "served 10260 over the budget")));
+  let other_words =
+    finding("session-api", Some(failure_of("first_screen_trim", "served 10260 under the budget")));
   assert_eq!(classify(&[other_test], &parent).new.len(), 1);
   assert_eq!(classify(&[other_words], &parent).new.len(), 1);
-  let passed_by_parent = finding("session-api", Some(failure_of("first_screen_trim", "served 10260 over the budget")));
+  let passed_by_parent =
+    finding("session-api", Some(failure_of("first_screen_trim", "served 10260 over the budget")));
   assert_eq!(classify(&[passed_by_parent], &Reds::default()).new.len(), 1);
 }
 
@@ -1459,19 +1605,36 @@ impl LandRemote for OneHeadCheck {
     unreachable!("the wait reads only the check runs")
   }
 
-  async fn job_annotations(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<ci_gate::PagedRead> {
+  async fn job_annotations(
+    &self,
+    _ctx: &TaskLanding,
+    _run: &ObservedRun,
+  ) -> anyhow::Result<ci_gate::PagedRead> {
     unreachable!("the wait reads only the check runs")
   }
 
-  async fn failing_tests(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
+  async fn failing_tests(
+    &self,
+    _ctx: &TaskLanding,
+    _run: &ObservedRun,
+  ) -> anyhow::Result<Option<JobFailures>> {
     unreachable!("the wait reads only the check runs")
   }
 
-  async fn failed_steps(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+  async fn failed_steps(
+    &self,
+    _ctx: &TaskLanding,
+    _run: &ObservedRun,
+  ) -> anyhow::Result<Vec<String>> {
     unreachable!("the wait reads only the check runs")
   }
 
-  async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, _sha: &str) -> anyhow::Result<()> {
+  async fn close_task_prs(
+    &self,
+    _ctx: &TaskLanding,
+    _published: &str,
+    _sha: &str,
+  ) -> anyhow::Result<()> {
     unreachable!("the wait reads only the check runs")
   }
 
@@ -1483,7 +1646,11 @@ impl LandRemote for OneHeadCheck {
     unreachable!("the wait reads only the check runs")
   }
 
-  async fn pr_text(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<super::shared::ResolvedPrText> {
+  async fn pr_text(
+    &self,
+    _ctx: &TaskLanding,
+    _pr_url: &str,
+  ) -> anyhow::Result<super::shared::ResolvedPrText> {
     unreachable!("the wait reads only the check runs")
   }
 }
@@ -1560,17 +1727,30 @@ async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() 
     cadence: crate::land_queue::Cadence::PRODUCTION,
     limit_secs: super::ci_gate::TIMEOUT_SECS,
   };
-  let mut clock = WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs).expect("the clock");
-  let outcome = super::head_gate::await_head_runs(&remote, &ctx, sha, &expectation, &Reruns::new(), &mut clock, watch)
-    .await
-    .expect("the head's checks read");
+  let mut clock =
+    WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs).expect("the clock");
+  let outcome = super::head_gate::await_head_runs(
+    &remote,
+    &ctx,
+    sha,
+    &expectation,
+    &Reruns::new(),
+    &mut clock,
+    watch,
+  )
+  .await
+  .expect("the head's checks read");
   assert!(outcome.is_ok(), "the check concluded, so the head's wait returns its runs");
   let reads = remote.reads.into_inner();
   let gaps: Vec<Duration> = reads.windows(2).map(|pair| pair[1] - pair[0]).collect();
   assert_eq!(gaps, vec![Duration::from_secs(30); 10], "the wait reads every 30 s");
   // The two lists are read on each poll. Both are answered in full at the first poll and at the poll that sees the
   // check concluded, and both are answered with a 304 at each of the polls between them.
-  assert_eq!((remote.answered.get(), remote.conditional.get()), (4, 18), "answered and conditional reads");
+  assert_eq!(
+    (remote.answered.get(), remote.conditional.get()),
+    (4, 18),
+    "answered and conditional reads"
+  );
 }
 
 /// A commit with no check run still reads its workflow runs: a push run that GitHub replaced before
@@ -1586,7 +1766,9 @@ async fn a_commit_without_check_runs_reads_its_workflow_runs_too() {
     let stdout = format!("HTTP/2.0 200 OK\r\netag: \"runs\"\r\n\r\n{body}").into_bytes();
     std::future::ready(Ok(GhOutput { success: true, stdout, stderr: String::new() }))
   };
-  let observed = join_runs(&run, &EtagCache::default(), "acme/widgets", "commit", &[]).await.expect("the runs read");
+  let observed = join_runs(&run, &EtagCache::default(), "acme/widgets", "commit", &[])
+    .await
+    .expect("the runs read");
   assert!(matches!(observed, RunsRead::Runs(ref runs) if runs.is_empty()), "no run is observed");
   assert_eq!(starts.get(), 2, "the check runs and the workflow runs are each read once");
 }
@@ -1639,18 +1821,32 @@ async fn a_push_run_cancelled_before_any_job_joins_as_replaced_rows_of_its_jobs(
   let workflows = replay_workflows();
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows)
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
-  let required: Vec<String> = ["rust-test", "Lint", "contract-check", "node-integration"].map(str::to_string).into();
-  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
-    .expect("the required checks have push workflows");
-  assert_eq!(expectation.unfinished_on_main(&observed), Vec::<String>::new(), "no required push check is unsettled");
+  let required: Vec<String> =
+    ["rust-test", "Lint", "contract-check", "node-integration"].map(str::to_string).into();
+  let expectation =
+    Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+      .expect("the required checks have push workflows");
+  assert_eq!(
+    expectation.unfinished_on_main(&observed),
+    Vec::<String>::new(),
+    "no required push check is unsettled"
+  );
   assert_eq!(expectation.replaced_on_main(&observed), ["Lint", "node-integration", "rust-test"]);
-  let replaced: Vec<(&str, Option<i64>)> =
-    observed.iter().filter(|run| ci_gate::replaced(run)).map(|run| (run.name.as_str(), run.run_id)).collect();
-  assert_eq!(replaced, [("rust-test", Some(50)), ("Lint", Some(50)), ("node-integration", Some(53))]);
+  let replaced: Vec<(&str, Option<i64>)> = observed
+    .iter()
+    .filter(|run| ci_gate::replaced(run))
+    .map(|run| (run.name.as_str(), run.run_id))
+    .collect();
+  assert_eq!(
+    replaced,
+    [("rust-test", Some(50)), ("Lint", Some(50)), ("node-integration", Some(53))]
+  );
 }
 
 /// A push run still waiting for its turn has no job yet, so no check run of it exists. Each job it
@@ -1667,16 +1863,22 @@ async fn a_queued_push_run_stands_for_each_job_it_has_not_started() {
   let workflows = replay_workflows();
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows)
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
   let names: Vec<&str> = observed.iter().map(|run| run.name.as_str()).collect();
   assert_eq!(names, ["rust-test", "Lint"], "each job of the waiting run joins: {observed:?}");
-  assert!(observed.iter().all(|run| run.conclusion.is_none() && !ci_gate::replaced(run)), "{observed:?}");
+  assert!(
+    observed.iter().all(|run| run.conclusion.is_none() && !ci_gate::replaced(run)),
+    "{observed:?}"
+  );
   let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
-  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
-    .expect("the required checks have push workflows");
+  let expectation =
+    Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+      .expect("the required checks have push workflows");
   assert_eq!(
     expectation.pending_on_main(&observed),
     ["rust-test (push)", "Lint (push)"],
@@ -1715,18 +1917,30 @@ async fn an_in_progress_pull_request_run_stands_for_each_job_it_has_not_started(
   let workflows = replay_workflows();
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows)
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
   let waiting = observed.iter().find(|run| run.name == "Lint").expect("the waiting job joins");
-  assert_eq!((waiting.id, waiting.event.as_deref(), waiting.run_id), (NO_CHECK_RUN, Some("pull_request"), Some(51)));
+  assert_eq!(
+    (waiting.id, waiting.event.as_deref(), waiting.run_id),
+    (NO_CHECK_RUN, Some("pull_request"), Some(51))
+  );
   assert!(waiting.conclusion.is_none(), "{waiting:?}");
   let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
-  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
-    .expect("the required checks have pull_request workflows");
-  assert!(expectation.head_missing(&observed).is_empty(), "a waiting job is not missing: {observed:?}");
-  assert_eq!(expectation.head_running(&observed), ["rust-test (pull_request)", "Lint (pull_request)"]);
+  let expectation =
+    Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+      .expect("the required checks have pull_request workflows");
+  assert!(
+    expectation.head_missing(&observed).is_empty(),
+    "a waiting job is not missing: {observed:?}"
+  );
+  assert_eq!(
+    expectation.head_running(&observed),
+    ["rust-test (pull_request)", "Lint (pull_request)"]
+  );
 }
 
 /// A pull_request run that has registered no job gives no row: its required checks stay missing, so the head's
@@ -1742,15 +1956,21 @@ async fn a_pull_request_run_with_no_registered_job_gives_no_row() {
   let workflows = replay_workflows();
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows)
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
   assert!(observed.is_empty(), "{observed:?}");
   let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
-  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
-    .expect("the required checks have pull_request workflows");
-  assert_eq!(expectation.head_missing(&observed), ["Lint (pull_request)", "rust-test (pull_request)"]);
+  let expectation =
+    Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+      .expect("the required checks have pull_request workflows");
+  assert_eq!(
+    expectation.head_missing(&observed),
+    ["Lint (pull_request)", "rust-test (pull_request)"]
+  );
 }
 
 /// A pull_request run that concluded without registering `Lint` gives no row for it: the job will not register, so the
@@ -1769,15 +1989,18 @@ async fn a_concluded_pull_request_run_gives_no_row_for_a_job_it_never_registered
   let workflows = replay_workflows();
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows)
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
   let names: Vec<&str> = observed.iter().map(|run| run.name.as_str()).collect();
   assert_eq!(names, ["rust-test"], "{observed:?}");
   let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
-  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
-    .expect("the required checks have pull_request workflows");
+  let expectation =
+    Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+      .expect("the required checks have pull_request workflows");
   assert_eq!(expectation.head_missing(&observed), ["Lint (pull_request)"]);
   assert!(expectation.head_running(&observed).is_empty(), "{observed:?}");
 }
@@ -1798,7 +2021,9 @@ async fn an_in_progress_run_of_a_workflow_the_commit_lacks_gives_no_row() {
   let workflows = replay_workflows();
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows)
+      .await
+      .expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
@@ -1810,7 +2035,8 @@ async fn an_in_progress_run_of_a_workflow_the_commit_lacks_gives_no_row() {
 /// workflow files. A repository whose revision has no workflow directory has none, and that is not an error.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_workflow_read_that_git_cannot_answer_is_an_error_and_a_repository_without_workflows_is_not() {
+async fn a_workflow_read_that_git_cannot_answer_is_an_error_and_a_repository_without_workflows_is_not()
+ {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = root.path();
   let git = |args: &[&str]| {
@@ -1824,8 +2050,12 @@ async fn a_workflow_read_that_git_cannot_answer_is_an_error_and_a_repository_wit
   };
   git(&["init", "-q"]);
   git(&["commit", "-q", "--allow-empty", "-m", "init"]);
-  let none = super::shared::workflow_files_at(repo, "HEAD").await.expect("a repository without workflows reads");
+  let none = super::shared::workflow_files_at(repo, "HEAD")
+    .await
+    .expect("a repository without workflows reads");
   assert!(none.is_empty(), "{none:?}");
-  let err = super::shared::workflow_files_at(repo, "no-such-rev").await.expect_err("an unknown revision is an error");
+  let err = super::shared::workflow_files_at(repo, "no-such-rev")
+    .await
+    .expect_err("an unknown revision is an error");
   assert!(format!("{err:#}").contains("no-such-rev"), "{err:#}");
 }

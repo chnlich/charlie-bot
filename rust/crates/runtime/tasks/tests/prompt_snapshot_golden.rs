@@ -7,17 +7,20 @@ use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig,
+  TelegramConfig, UiConfig,
 };
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, TurnContribution};
-use charliebot_store::metadata::{ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType};
+use charliebot_store::metadata::{
+  ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType,
+};
 use charliebot_tasks::prompts::{
-  ChainLink, HOST_SUPPLEMENT_FILENAME, PromptBlock, PromptEnv, PromptSnapshot, PromptSource, RuleInputs, RuleSegment,
-  SessionGoals, assemble_snapshot, build_segments, resolve_launch_overlay,
+  ChainLink, HOST_SUPPLEMENT_FILENAME, PromptBlock, PromptEnv, PromptSnapshot, PromptSource,
+  RuleInputs, RuleSegment, SessionGoals, assemble_snapshot, build_segments, resolve_launch_overlay,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -87,7 +90,8 @@ fn register_synthetic(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 fn registry() -> RuntimeHooks {
   let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)
+    .expect("the memory entries reader registers");
   registry.install_package("test.synthetic_contribution", register_synthetic).unwrap();
   registry
 }
@@ -167,7 +171,9 @@ fn session_metadata(session: Session) -> SessionMetadata {
     goal: GOAL.to_string(),
     repo_path: task.repo_path.map(String::from),
     base_branch: None,
-    task_type: Some(serde_json::from_value::<TaskType>(json!(task.task_type)).expect("known task type")),
+    task_type: Some(
+      serde_json::from_value::<TaskType>(json!(task.task_type)).expect("known task type"),
+    ),
     keep_worktree: false,
     cold_read: cold_read_spec(task.task_type),
     approver: TaskApprover::User,
@@ -191,7 +197,9 @@ fn cold_read_spec(task_type: &str) -> Option<ColdReadSpec> {
 fn label(block: &PromptBlock) -> String {
   let source = block.sources.first().expect("a block names its source");
   match source.scope.as_str() {
-    SCOPE_BASE if source.source_ref.ends_with(HOST_SUPPLEMENT_FILENAME) => "host supplement".to_string(),
+    SCOPE_BASE if source.source_ref.ends_with(HOST_SUPPLEMENT_FILENAME) => {
+      "host supplement".to_string()
+    }
     SCOPE_BASE => source.source_ref.clone(),
     SCOPE_GOAL => SCOPE_GOAL.to_string(),
     scope => format!("{scope} {}", source.source_session_id.as_deref().unwrap_or_default()),
@@ -219,11 +227,19 @@ fn block_order(role: &Role) -> Vec<String> {
   let chain: Vec<ChainLink> = role
     .chain
     .iter()
-    .map(|(session_id, body)| ChainLink { session_id: session_id.to_string(), subtree_ref: body.map(body_ref) })
+    .map(|(session_id, body)| ChainLink {
+      session_id: session_id.to_string(),
+      subtree_ref: body.map(body_ref),
+    })
     .collect();
   let node_ref = role.node_body.map(body_ref);
   let goals = SessionGoals::default();
-  let inputs = RuleInputs { overlay: overlay.as_deref(), chain: &chain, node_ref: node_ref.as_deref(), goals: &goals };
+  let inputs = RuleInputs {
+    overlay: overlay.as_deref(),
+    chain: &chain,
+    node_ref: node_ref.as_deref(),
+    goals: &goals,
+  };
   let env = PromptEnv { cfg: &cfg, registry: &registry, checkout: &checkout };
   let (segments, overlay_error) =
     build_segments(&env, &meta, role.kind, &inputs).expect("the role's contract assembles");
@@ -268,9 +284,16 @@ fn manager_blocks_follow_the_manager_contract_then_the_scope_blocks() {
 fn worker_blocks_follow_the_workflow_contract_then_the_scope_blocks() {
   let role = Role {
     kind: "work",
-    session: Session { id: "leaf-session", task: Some(Task { repo_path: Some(REPO), task_type: "implement" }) },
+    session: Session {
+      id: "leaf-session",
+      task: Some(Task { repo_path: Some(REPO), task_type: "implement" }),
+    },
     overlay: None,
-    chain: &[("root-session", Some("root_rule")), ("mid-session", None), ("leaf-session", Some("leaf_rule"))],
+    chain: &[
+      ("root-session", Some("root_rule")),
+      ("mid-session", None),
+      ("leaf-session", Some("leaf_rule")),
+    ],
     node_body: Some("node_rule"),
     host: None,
   };
@@ -294,7 +317,10 @@ fn worker_blocks_follow_the_workflow_contract_then_the_scope_blocks() {
 fn review_blocks_follow_the_review_contract_then_the_goal() {
   let role = Role {
     kind: "review",
-    session: Session { id: "worker-session", task: Some(Task { repo_path: Some(REPO), task_type: "implement" }) },
+    session: Session {
+      id: "worker-session",
+      task: Some(Task { repo_path: Some(REPO), task_type: "implement" }),
+    },
     overlay: None,
     chain: &[],
     node_body: None,
@@ -317,13 +343,19 @@ fn review_blocks_follow_the_review_contract_then_the_goal() {
 fn verify_blocks_follow_the_verify_contract_then_the_goal() {
   let role = Role {
     kind: "work",
-    session: Session { id: "worker-session", task: Some(Task { repo_path: Some(REPO), task_type: "verify" }) },
+    session: Session {
+      id: "worker-session",
+      task: Some(Task { repo_path: Some(REPO), task_type: "verify" }),
+    },
     overlay: None,
     chain: &[],
     node_body: None,
     host: None,
   };
-  assert_eq!(block_order(&role), ["prompts/task_base.md", "prompts/verify.md", "synthetic/contribution", "goal"]);
+  assert_eq!(
+    block_order(&role),
+    ["prompts/task_base.md", "prompts/verify.md", "synthetic/contribution", "goal"]
+  );
 }
 
 /// A cold-read run's managed instructions are one block: the cold-reader contract, with no contribution or Goal block.
@@ -332,7 +364,10 @@ fn verify_blocks_follow_the_verify_contract_then_the_goal() {
 fn cold_read_blocks_are_the_cold_reader_contract_alone() {
   let role = Role {
     kind: "work",
-    session: Session { id: "worker-session", task: Some(Task { repo_path: None, task_type: "cold-read" }) },
+    session: Session {
+      id: "worker-session",
+      task: Some(Task { repo_path: None, task_type: "cold-read" }),
+    },
     overlay: None,
     chain: &[],
     node_body: None,
@@ -352,7 +387,10 @@ fn stored_snapshot() -> PromptSnapshot {
     }],
     delivery: DELIVERY_FULL.to_string(),
   };
-  assemble_snapshot(&[segment("First block.", "prompts/a.md"), segment("Second block.", "prompts/b.md")])
+  assemble_snapshot(&[
+    segment("First block.", "prompts/a.md"),
+    segment("Second block.", "prompts/b.md"),
+  ])
 }
 
 fn with_field(value: &Value, key: &str, replacement: Value) -> Value {
@@ -368,7 +406,10 @@ fn load_error(value: &Value) -> String {
 #[test]
 fn a_stored_snapshot_loads_back_unchanged() {
   let snapshot = stored_snapshot();
-  assert_eq!(PromptSnapshot::from_json_dict(&snapshot.to_json_dict()).expect("the stored form loads"), snapshot);
+  assert_eq!(
+    PromptSnapshot::from_json_dict(&snapshot.to_json_dict()).expect("the stored form loads"),
+    snapshot
+  );
 }
 
 #[test]
@@ -381,7 +422,8 @@ fn a_stored_prompt_hash_that_is_not_the_content_hash_is_refused() {
 #[test]
 fn a_stored_char_count_that_is_not_the_measured_count_is_refused() {
   let snapshot = stored_snapshot();
-  let damaged = with_field(&snapshot.to_json_dict(), "char_count", json!(snapshot.char_count() + 1));
+  let damaged =
+    with_field(&snapshot.to_json_dict(), "char_count", json!(snapshot.char_count() + 1));
   let error = load_error(&damaged);
   assert!(error.starts_with("stored prompt snapshot char_count mismatch"), "{error}");
 }

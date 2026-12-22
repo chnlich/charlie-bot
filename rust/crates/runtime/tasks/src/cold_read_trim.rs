@@ -92,7 +92,9 @@ fn kept_element_end(lower: &str, start: usize, name: &str) -> usize {
   if lower[start..open_end].ends_with("/>") {
     return open_end;
   }
-  find_tag(lower, open_end, &format!("</{name}")).and_then(|close| tag_end(lower, close)).unwrap_or(lower.len())
+  find_tag(lower, open_end, &format!("</{name}"))
+    .and_then(|close| tag_end(lower, close))
+    .unwrap_or(lower.len())
 }
 
 /// The first opening tag at or after `from` whose name is one of `names`, with that name. Comments and quoted
@@ -127,12 +129,17 @@ fn find_tag(lower: &str, from: usize, prefix: &str) -> Option<usize> {
     }
     if bytes[index..].starts_with(prefix.as_bytes()) {
       let after = index + prefix.len();
-      if bytes.get(after).is_none_or(|&byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/')) {
+      if bytes
+        .get(after)
+        .is_none_or(|&byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
+      {
         return Some(index);
       }
     }
     if bytes[index] == b'<'
-      && bytes.get(index + 1).is_some_and(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'/' | b'!' | b'?'))
+      && bytes
+        .get(index + 1)
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'/' | b'!' | b'?'))
     {
       index = tag_end(lower, index).unwrap_or(bytes.len());
     } else {
@@ -149,7 +156,11 @@ fn find_raw_closing_tag(lower: &str, from: usize, prefix: &str) -> Option<usize>
   while let Some(offset) = lower[at..].find(prefix) {
     let start = at + offset;
     let after = start + prefix.len();
-    if lower.as_bytes().get(after).is_none_or(|&byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/')) {
+    if lower
+      .as_bytes()
+      .get(after)
+      .is_none_or(|&byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
+    {
       return Some(start);
     }
     at = after;
@@ -206,7 +217,10 @@ fn data_header_end(bytes: &[u8], start: usize) -> Option<usize> {
 /// Whether a data URI header (the bytes between `data:` and the comma) carries the `;base64` parameter, whose
 /// alphabet excludes the comma a `srcset` uses between candidates.
 fn is_base64_header(header: &[u8]) -> bool {
-  header.rsplit(|&byte| byte == b';').next().is_some_and(|part| part.eq_ignore_ascii_case(b"base64"))
+  header
+    .rsplit(|&byte| byte == b';')
+    .next()
+    .is_some_and(|part| part.eq_ignore_ascii_case(b"base64"))
 }
 
 /// Whether a byte belongs to the base64 alphabet, padding included.
@@ -229,15 +243,23 @@ fn is_srcset_descriptor(token: &[u8]) -> bool {
 fn data_payload_end(bytes: &[u8], start: usize, base64: bool, wraps: bool) -> usize {
   let mut end = start;
   loop {
-    while end < bytes.len() && !DATA_PAYLOAD_END.contains(&bytes[end]) && !(base64 && bytes[end] == b',') {
+    while end < bytes.len()
+      && !DATA_PAYLOAD_END.contains(&bytes[end])
+      && !(base64 && bytes[end] == b',')
+    {
       end += 1;
     }
     if !wraps {
       return end;
     }
-    let token_start = end + bytes[end..].iter().take_while(|byte| byte.is_ascii_whitespace()).count();
-    let token_end = token_start + bytes[token_start..].iter().take_while(|&&byte| is_base64_byte(byte)).count();
-    if token_start == end || token_end == token_start || is_srcset_descriptor(&bytes[token_start..token_end]) {
+    let token_start =
+      end + bytes[end..].iter().take_while(|byte| byte.is_ascii_whitespace()).count();
+    let token_end =
+      token_start + bytes[token_start..].iter().take_while(|&&byte| is_base64_byte(byte)).count();
+    if token_start == end
+      || token_end == token_start
+      || is_srcset_descriptor(&bytes[token_start..token_end])
+    {
       return end;
     }
     end = token_end;
@@ -268,7 +290,8 @@ fn omit_data_uris(page_text: &str) -> Cow<'_, str> {
   let mut index = 0;
   while index + DATA_SCHEME.len() <= bytes.len() {
     let scheme = &bytes[index..index + DATA_SCHEME.len()];
-    if !scheme.eq_ignore_ascii_case(DATA_SCHEME) || (index > 0 && continues_name(bytes[index - 1])) {
+    if !scheme.eq_ignore_ascii_case(DATA_SCHEME) || (index > 0 && continues_name(bytes[index - 1]))
+    {
       index += 1;
       continue;
     }
@@ -320,7 +343,10 @@ BBBB
   #[test]
   fn an_unquoted_base64_payload_ends_at_its_whitespace() {
     let page = "<img src=data:image/png;base64,AAAA alt=Chart>";
-    assert_eq!(omit_data_uris(page).as_ref(), "<img src=data:image/png;base64,[4 B omitted] alt=Chart>");
+    assert_eq!(
+      omit_data_uris(page).as_ref(),
+      "<img src=data:image/png;base64,[4 B omitted] alt=Chart>"
+    );
   }
 
   #[test]
@@ -344,7 +370,9 @@ BBBB
   #[test]
   fn svg_geometry_is_replaced_and_its_title_and_text_stay() {
     let rect = r#"<rect x="0" y="0" width="5" height="5"/>"#;
-    let page = format!(r#"<svg viewBox="0 0 10 10"><title>Flow</title>{rect}<text x="1" y="9">Start</text></svg>"#);
+    let page = format!(
+      r#"<svg viewBox="0 0 10 10"><title>Flow</title>{rect}<text x="1" y="9">Start</text></svg>"#
+    );
     assert_eq!(
       sanitize_page_source(&page),
       format!(
@@ -360,7 +388,10 @@ BBBB
     let page = format!(r#"<svg><foreignObject><div>Label</div></foreignObject>{circle}</svg>"#);
     assert_eq!(
       sanitize_page_source(&page),
-      format!(r#"<svg><foreignObject><div>Label</div></foreignObject><!--[{} B svg omitted]--></svg>"#, circle.len())
+      format!(
+        r#"<svg><foreignObject><div>Label</div></foreignObject><!--[{} B svg omitted]--></svg>"#,
+        circle.len()
+      )
     );
   }
 
@@ -368,7 +399,10 @@ BBBB
   fn a_text_path_child_is_not_taken_for_a_kept_text_element() {
     let path = r##"<textPath href="#p">Curved</textPath>"##;
     let page = format!("<svg>{path}</svg>");
-    assert_eq!(sanitize_page_source(&page), format!("<svg><!--[{} B svg omitted]--></svg>", path.len()));
+    assert_eq!(
+      sanitize_page_source(&page),
+      format!("<svg><!--[{} B svg omitted]--></svg>", path.len())
+    );
   }
 
   #[test]
@@ -396,6 +430,9 @@ BBBB
   #[test]
   fn markup_in_comments_is_not_treated_as_page_content() {
     let page = "<!-- <style>example</style> --><p>可见</p><style>x</style>";
-    assert_eq!(sanitize_page_source(page), "<!-- <style>example</style> --><p>可见</p><style>[1 B omitted]</style>");
+    assert_eq!(
+      sanitize_page_source(page),
+      "<!-- <style>example</style> --><p>可见</p><style>[1 B omitted]</style>"
+    );
   }
 }

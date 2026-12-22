@@ -38,19 +38,32 @@ pub(crate) const TASK_BRANCH_PREFIX: &str = "charliebot/task-";
 /// after a dispatch from a published task branch. A start point that is a base or a sha is not one.
 pub(crate) async fn created_from_task_branch(repo: &Path, branch: &str) -> anyhow::Result<bool> {
   let reference = heads_ref(branch);
-  let (ok, output, err) =
-    git::git_stdout(repo, &["reflog", "show", "--format=%gs", &reference], READ_TIMEOUT, "git reflog show").await;
+  let (ok, output, err) = git::git_stdout(
+    repo,
+    &["reflog", "show", "--format=%gs", &reference],
+    READ_TIMEOUT,
+    "git reflog show",
+  )
+  .await;
   anyhow::ensure!(ok, "git reflog show {reference} failed in {}: {err}", repo.display());
   // The reflog lists its newest entry first, so the last line is the creation.
   let start = output.lines().last().and_then(|line| line.strip_prefix(CREATED_FROM));
-  Ok(start.is_some_and(|start| strip_remote_ref(start).unwrap_or(start).starts_with(TASK_BRANCH_PREFIX)))
+  Ok(
+    start.is_some_and(|start| {
+      strip_remote_ref(start).unwrap_or(start).starts_with(TASK_BRANCH_PREFIX)
+    }),
+  )
 }
 
 /// The commits a work branch delivers to `base`. A branch whose run made commits of its own delivers those (see
 /// `provenance`). A branch started from a task branch that made none, and that no reset dropped, delivers the inherited
 /// commits that `base` does not hold, so a commit the base holds by ancestry or as a patch-equivalent does not count.
 /// Any other branch delivers nothing.
-pub(crate) async fn delivered_commit_count(repo: &Path, branch: &str, base: &str) -> anyhow::Result<i64> {
+pub(crate) async fn delivered_commit_count(
+  repo: &Path,
+  branch: &str,
+  base: &str,
+) -> anyhow::Result<i64> {
   let tip = git::git_rev_parse(repo, branch)
     .await
     .with_context(|| format!("branch {branch} does not resolve in {}", repo.display()))?;
@@ -64,7 +77,8 @@ pub(crate) async fn delivered_commit_count(repo: &Path, branch: &str, base: &str
 /// The commits `head` adds that `base` does not hold. `git cherry` marks a commit `+` when `base` has no
 /// patch-equivalent of it.
 async fn unlanded_commit_count(repo: &Path, base: &str, head: &str) -> anyhow::Result<i64> {
-  let (ok, output, err) = git::git_stdout(repo, &["cherry", base, head], READ_TIMEOUT, "git cherry").await;
+  let (ok, output, err) =
+    git::git_stdout(repo, &["cherry", base, head], READ_TIMEOUT, "git cherry").await;
   anyhow::ensure!(ok, "git cherry {base} {head} failed in {}: {err}", repo.display());
   Ok(i64::try_from(output.lines().filter(|line| line.starts_with('+')).count())?)
 }
@@ -85,7 +99,11 @@ pub(crate) async fn no_commit_reason(
     return Ok(no_commit);
   }
   let head_branch = read(worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-  let on = if head_branch == "HEAD" { "a detached HEAD".to_string() } else { format!("branch {head_branch}") };
+  let on = if head_branch == "HEAD" {
+    "a detached HEAD".to_string()
+  } else {
+    format!("branch {head_branch}")
+  };
   let moved = git::git_rev_list_count_checked(worktree, &format!("{creation}..{head}")).await?;
   if moved == 0 {
     return Ok(format!("{no_commit}; the worktree holds {on} at {head}"));

@@ -40,14 +40,21 @@ pub fn read_spec(host: &CliHost, spec: &str) -> Result<SpecReading, String> {
   let probe = read_probe(host, CallClass::ColdRead, &prompt, &system_prompt, findings_of_answer)
     .map_err(|error| no_verdict_reason(&error))?;
   let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {
-    return Err(format!("no cold-read backend answered; attempts: [{}]", attempts_text(&probe.attempts)));
+    return Err(format!(
+      "no cold-read backend answered; attempts: [{}]",
+      attempts_text(&probe.attempts)
+    ));
   };
   let findings = findings_of_answer(&answer).map_err(|error| format!("{error:#}"))?;
   Ok(SpecReading { backend, answer, findings })
 }
 
 fn attempts_text(attempts: &[(String, String)]) -> String {
-  attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect::<Vec<_>>().join("; ")
+  attempts
+    .iter()
+    .map(|(backend, error)| format!("{backend}: {error}"))
+    .collect::<Vec<_>>()
+    .join("; ")
 }
 
 #[cfg(test)]

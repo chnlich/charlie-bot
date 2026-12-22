@@ -11,7 +11,8 @@ use serde_json::Value;
 /// The tags whose text a page marks as a term: bold and code.
 const MARK_TAGS: [&str; 3] = ["b", "strong", "code"];
 /// The punctuation that makes a marked text a sentence rather than a term.
-const SENTENCE_MARKS: [char; 14] = ['。', '，', '、', '；', '！', '？', '（', '）', '(', ')', '「', '」', '“', '”'];
+const SENTENCE_MARKS: [char; 14] =
+  ['。', '，', '、', '；', '！', '？', '（', '）', '(', ')', '「', '」', '“', '”'];
 /// The most words that a marked Latin term joins.
 const MAX_TERM_WORDS: usize = 3;
 
@@ -79,13 +80,15 @@ mod tests {
     // terms for the judge.
     let opening = "<p><b>额度暂停</b>与<b>退避</b>，<code>方向文件</code>，<b>Linear</b>，<code>T1915</code>，\
                    <b>设计保持简单</b></p>";
-    assert_eq!(marked_terms(opening).unwrap(), ["额度暂停", "退避", "方向文件", "Linear", "T1915", "设计保持简单"]);
+    assert_eq!(
+      marked_terms(opening).unwrap(),
+      ["额度暂停", "退避", "方向文件", "Linear", "T1915", "设计保持简单"]
+    );
   }
 
   #[test]
   fn a_label_a_sentence_and_a_single_letter_are_no_term() {
-    let opening =
-      "<p><b>结论：</b><b>目的在转述中丢了（3 例）</b><code>A</code><b>B</b><code>charliebot web status set</code></p>";
+    let opening = "<p><b>结论：</b><b>目的在转述中丢了（3 例）</b><code>A</code><b>B</b><code>charliebot web status set</code></p>";
     assert!(marked_terms(opening).unwrap().is_empty());
   }
 
@@ -97,6 +100,9 @@ mod tests {
 
   #[test]
   fn a_marked_term_is_listed_once_in_order_of_first_occurrence() {
-    assert_eq!(marked_terms("<b>ext-4</b> <code>ext-4</code> <b>Linear</b>").unwrap(), ["ext-4", "Linear"]);
+    assert_eq!(
+      marked_terms("<b>ext-4</b> <code>ext-4</code> <b>Linear</b>").unwrap(),
+      ["ext-4", "Linear"]
+    );
   }
 }

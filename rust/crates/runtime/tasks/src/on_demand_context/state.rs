@@ -10,7 +10,8 @@ use std::path::Path;
 
 use anyhow::Context;
 use charliebot_core::event_types::{
-  ASSISTANT, BACKEND_SWITCHED, COMPACT_BOUNDARY, CONTEXT_COMPACTED, QUOTA_FAILOVER, RESUME_CONTEXT_DROPPED, SYSTEM,
+  ASSISTANT, BACKEND_SWITCHED, COMPACT_BOUNDARY, CONTEXT_COMPACTED, QUOTA_FAILOVER,
+  RESUME_CONTEXT_DROPPED, SYSTEM,
 };
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::utc_datetime::UtcDateTime;
@@ -133,7 +134,8 @@ pub fn window<'a>(
   let mut boundary_at = None;
   for (index, event) in history.iter().enumerate() {
     if is_boundary(event) {
-      let at = event_time(event)?.ok_or_else(|| anyhow::anyhow!("a context boundary event has no timestamp"))?;
+      let at = event_time(event)?
+        .ok_or_else(|| anyhow::anyhow!("a context boundary event has no timestamp"))?;
       start = index + 1;
       boundary_at = Some(at);
     }
@@ -146,7 +148,8 @@ pub fn window<'a>(
   };
   // The window's events begin with its first run. The run that creates a native session usually stamps the session's
   // start before it ends, but a resumed run can end before its stamp, so the reads it made can precede the start.
-  let cutoff = reset_at.map(|reset| runs.iter().filter_map(|run| run.started_at).min().unwrap_or(reset));
+  let cutoff =
+    reset_at.map(|reset| runs.iter().filter_map(|run| run.started_at).min().unwrap_or(reset));
   let mut events = Vec::new();
   for event in &history[start..] {
     let at = event_time(event)?;
@@ -184,10 +187,16 @@ fn in_window(
 
 /// The deliveries recorded in the launch prompts of the window's manager runs. A run whose launch prompt does not exist
 /// was never launched and delivered nothing.
-pub fn launch_deliveries(store: &Store, session_id: &str, runs: &[RunRecord]) -> anyhow::Result<Vec<(String, Form)>> {
+pub fn launch_deliveries(
+  store: &Store,
+  session_id: &str,
+  runs: &[RunRecord],
+) -> anyhow::Result<Vec<(String, Form)>> {
   let mut delivered = Vec::new();
   for run in runs {
-    delivered.extend(launch_file_deliveries(&store.run_dir(session_id, &run.id).join(LAUNCH_TEXT_FILENAME))?);
+    delivered.extend(launch_file_deliveries(
+      &store.run_dir(session_id, &run.id).join(LAUNCH_TEXT_FILENAME),
+    )?);
   }
   Ok(delivered)
 }
@@ -202,14 +211,21 @@ fn launch_file_deliveries(path: &Path) -> anyhow::Result<Vec<(String, Form)>> {
 
 /// Append a mid-turn delivery's marker line to the launch prompt of the run that received it, so the run's launch prompt
 /// records every delivery of the run.
-pub fn append_marker(store: &Store, session_id: &str, run_id: &str, marker: &str) -> anyhow::Result<()> {
+pub fn append_marker(
+  store: &Store,
+  session_id: &str,
+  run_id: &str,
+  marker: &str,
+) -> anyhow::Result<()> {
   let path = store.run_dir(session_id, run_id).join(LAUNCH_TEXT_FILENAME);
   let mut file = OpenOptions::new()
     .append(true)
     .create(true)
     .open(&path)
     .with_context(|| format!("opening {} for the on-demand marker", path.display()))?;
-  file.write_all(format!("\n{marker}\n").as_bytes()).with_context(|| format!("writing {}", path.display()))
+  file
+    .write_all(format!("\n{marker}\n").as_bytes())
+    .with_context(|| format!("writing {}", path.display()))
 }
 
 /// The tool reads of the window's assistant events.

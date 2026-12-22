@@ -62,7 +62,11 @@ pub(super) fn status_route(
     "the landing is on GitHub, so CHARLIEBOT_REPO_ROOT must name the charlie-bot checkout the server serves",
   )?;
   let github = registry.load_config(home)?.github;
-  Ok(route_for(charliebot.eq_ignore_ascii_case(repo), github.app_token_command, github.user_token_command))
+  Ok(route_for(
+    charliebot.eq_ignore_ascii_case(repo),
+    github.app_token_command,
+    github.user_token_command,
+  ))
 }
 
 /// The route of a GitHub origin. `reader` says whether the gh gate reads the status of the landing's repository.
@@ -114,15 +118,18 @@ async fn run_token_command(program: &str, args: &[&str]) -> anyhow::Result<Outpu
     Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output(),
   )
   .await
-  .with_context(|| format!("the token command {program} timed out after {}s", TOKEN_TIMEOUT.as_secs()))?
+  .with_context(|| {
+    format!("the token command {program} timed out after {}s", TOKEN_TIMEOUT.as_secs())
+  })?
   .with_context(|| format!("the token command {program} failed to start"))?;
   Ok(output)
 }
 
 /// The token that a command printed on stdout, trimmed. `label` names the command in the error.
 fn token_from(stdout: &[u8], label: &str) -> anyhow::Result<String> {
-  let token =
-    std::str::from_utf8(stdout).with_context(|| format!("the token command {label} printed no UTF-8 token"))?.trim();
+  let token = std::str::from_utf8(stdout)
+    .with_context(|| format!("the token command {label} printed no UTF-8 token"))?
+    .trim();
   anyhow::ensure!(!token.is_empty(), "the token command {label} printed no token");
   Ok(token.to_string())
 }

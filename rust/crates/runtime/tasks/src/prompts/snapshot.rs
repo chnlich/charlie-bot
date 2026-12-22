@@ -4,15 +4,22 @@
 use std::collections::HashMap;
 
 use charliebot_core::text_repr::{self, JsonStyle, json_dumps, sha256_hex, str_repr, type_name};
-use charliebot_services::turn::{SCOPE_BASE, SCOPE_GOAL, SCOPE_MEMORY, SCOPE_NODE, SCOPE_SUBTREE, SCOPE_TASTE};
+use charliebot_services::turn::{
+  SCOPE_BASE, SCOPE_GOAL, SCOPE_MEMORY, SCOPE_NODE, SCOPE_SUBTREE, SCOPE_TASTE,
+};
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use serde_json::{Map, Value, json};
 
 use super::{PromptSource, RuleSegment, TaskPromptError};
 
 /// The canonical text the prompt hash covers: sorted keys, non-ASCII unescaped, and the default separators.
-const HASH_STYLE: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: true, item_separator: ", ", key_separator: ": ", indent: None };
+const HASH_STYLE: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: true,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// One ordered managed block: its origins, the SHA-256 of its text, its delivery, and the text itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,8 +65,9 @@ impl PromptSnapshot {
   /// Rebuilds a stored snapshot. A malformed file fails, and so does one whose recorded hash, length or body ref
   /// does not match its content.
   pub fn from_json_dict(data: &Value) -> Result<Self, TaskPromptError> {
-    let blocks = parse_blocks(data)
-      .map_err(|reason| TaskPromptError::new(format!("malformed stored prompt snapshot: {reason}")))?;
+    let blocks = parse_blocks(data).map_err(|reason| {
+      TaskPromptError::new(format!("malformed stored prompt snapshot: {reason}"))
+    })?;
     let snapshot = Self { blocks };
     let computed_hash = stored_content_hash(data);
     let stored_hash = data.get("prompt_hash");
@@ -161,8 +169,9 @@ pub struct SnapshotChange {
 /// appears in neither list. Blocks that share a label are named once: a dropped block whose label a current block
 /// still carries counts as a change of that label.
 pub fn snapshot_change(previous: &PromptSnapshot, current: &PromptSnapshot) -> SnapshotChange {
-  let absent_from =
-    |block: &PromptBlock, other: &PromptSnapshot| other.blocks.iter().all(|held| held.text != block.text);
+  let absent_from = |block: &PromptBlock, other: &PromptSnapshot| {
+    other.blocks.iter().all(|held| held.text != block.text)
+  };
   let current_labels = current.blocks.iter().map(block_label).collect::<Vec<_>>();
   let mut change = SnapshotChange::default();
   let blocks_not_in_previous = current.blocks.iter().filter(|block| absent_from(block, previous));
@@ -172,7 +181,8 @@ pub fn snapshot_change(previous: &PromptSnapshot, current: &PromptSnapshot) -> S
   let blocks_not_in_current = previous.blocks.iter().filter(|block| absent_from(block, current));
   for block in blocks_not_in_current {
     let label = block_label(block);
-    let list = if current_labels.contains(&label) { &mut change.changed } else { &mut change.removed };
+    let list =
+      if current_labels.contains(&label) { &mut change.changed } else { &mut change.removed };
     push_once(list, label);
   }
   change
@@ -248,22 +258,31 @@ fn parse_block(value: &Value) -> Result<PromptBlock, String> {
 /// A key the reader does not name is read past, since a newer release may write one and a
 /// rolled-back reader must still read the snapshot.
 fn parse_source(value: &Value) -> Result<PromptSource, String> {
-  let members: &Map<String, Value> = value
-    .as_object()
-    .ok_or_else(|| format!("PromptSource.__init__() argument after ** must be a mapping, not {}", type_name(value)))?;
-  let missing: Vec<&str> = ["scope", "source_ref"].into_iter().filter(|key| !members.contains_key(*key)).collect();
+  let members: &Map<String, Value> = value.as_object().ok_or_else(|| {
+    format!("PromptSource.__init__() argument after ** must be a mapping, not {}", type_name(value))
+  })?;
+  let missing: Vec<&str> =
+    ["scope", "source_ref"].into_iter().filter(|key| !members.contains_key(*key)).collect();
   match missing.as_slice() {
     [] => {}
-    [only] => return Err(format!("PromptSource.__init__() missing 1 required positional argument: '{only}'")),
+    [only] => {
+      return Err(format!(
+        "PromptSource.__init__() missing 1 required positional argument: '{only}'"
+      ));
+    }
     [first, second] => {
-      return Err(format!("PromptSource.__init__() missing 2 required positional arguments: '{first}' and '{second}'"));
+      return Err(format!(
+        "PromptSource.__init__() missing 2 required positional arguments: '{first}' and '{second}'"
+      ));
     }
     _ => unreachable!("two required keys"),
   }
   let session = match members.get(SOURCE_SESSION_ID_FIELD) {
     None | Some(Value::Null) => None,
     Some(Value::String(session)) => Some(session.clone()),
-    Some(other) => return Err(format!("source_session_id must be a string, not {}", type_name(other))),
+    Some(other) => {
+      return Err(format!("source_session_id must be a string, not {}", type_name(other)));
+    }
   };
   Ok(PromptSource {
     scope: string_field(value, "scope")?,
@@ -332,14 +351,20 @@ mod tests {
       segment("memory one", vec![source(SCOPE_MEMORY, "memory/one.md", None)]),
       segment("memory two", vec![source(SCOPE_MEMORY, "memory/two.md", None)]),
       segment("subtree rule", vec![source(SCOPE_SUBTREE, "prompt_bodies/x.md", Some("root"))]),
-      segment("This session's Goal: not set", vec![source(SCOPE_GOAL, "metadata.json#web_status.goal", Some("node"))]),
+      segment(
+        "This session's Goal: not set",
+        vec![source(SCOPE_GOAL, "metadata.json#web_status.goal", Some("node"))],
+      ),
     ]);
     let current = assemble_snapshot(&[
       segment("kept", vec![source(SCOPE_BASE, "prompts/kept.md", None)]),
       segment("rules v2", vec![source(SCOPE_BASE, "prompts/master.md", None)]),
       segment("memory one", vec![source(SCOPE_MEMORY, "memory/one.md", None)]),
       segment("node rule", vec![source(SCOPE_NODE, "prompt_bodies/y.md", Some("node"))]),
-      segment("This session's Goal: ship", vec![source(SCOPE_GOAL, "metadata.json#web_status.goal", Some("node"))]),
+      segment(
+        "This session's Goal: ship",
+        vec![source(SCOPE_GOAL, "metadata.json#web_status.goal", Some("node"))],
+      ),
     ]);
     let change = snapshot_change(&previous, &current);
     assert_eq!(
@@ -357,7 +382,10 @@ mod tests {
       segment("other", vec![source("base", "prompts/b.md", None)]),
       segment(
         "shared",
-        vec![source("subtree", "prompt_bodies/x.md", Some("root")), source("base", "prompts/a.md", None)],
+        vec![
+          source("subtree", "prompt_bodies/x.md", Some("root")),
+          source("base", "prompts/a.md", None),
+        ],
       ),
     ];
     let snapshot = assemble_snapshot(&segments);
@@ -376,7 +404,8 @@ mod tests {
       segment("é", vec![source("base", "prompts/b.md", None)]),
     ]);
     assert_eq!(snapshot.char_count(), "回答\n\né".chars().count());
-    let rebuilt = PromptSnapshot::from_json_dict(&snapshot.to_json_dict()).expect("a fresh snapshot round-trips");
+    let rebuilt = PromptSnapshot::from_json_dict(&snapshot.to_json_dict())
+      .expect("a fresh snapshot round-trips");
     assert_eq!(rebuilt, snapshot);
   }
 
@@ -387,7 +416,8 @@ mod tests {
     let snapshot = assemble_snapshot(&segments);
     let mut data = snapshot.to_json_dict();
     data["blocks"][0]["sources"][0]["future_field"] = json!(true);
-    data["prompt_hash"] = json!(sha256_hex(&json_dumps(&json!({"blocks": data["blocks"].clone()}), &HASH_STYLE)));
+    data["prompt_hash"] =
+      json!(sha256_hex(&json_dumps(&json!({"blocks": data["blocks"].clone()}), &HASH_STYLE)));
     assert_eq!(PromptSnapshot::from_json_dict(&data).expect("the stored snapshot reads"), snapshot);
   }
 
@@ -398,14 +428,18 @@ mod tests {
     let snapshot = assemble_snapshot(&segments);
     let mut data = snapshot.to_json_dict();
     data["blocks"][0]["future_field"] = json!(true);
-    data["prompt_hash"] = json!(sha256_hex(&json_dumps(&json!({"blocks": data["blocks"].clone()}), &HASH_STYLE)));
+    data["prompt_hash"] =
+      json!(sha256_hex(&json_dumps(&json!({"blocks": data["blocks"].clone()}), &HASH_STYLE)));
     let read = PromptSnapshot::from_json_dict(&data).expect("the stored snapshot reads");
     assert_eq!(read, snapshot);
 
     // The known fields round-trip through a write and a second read; the unknown key is not written back.
     let written = read.to_json_dict();
     assert!(written["blocks"][0].get("future_field").is_none(), "{written}");
-    assert_eq!(PromptSnapshot::from_json_dict(&written).expect("the written snapshot reads"), snapshot);
+    assert_eq!(
+      PromptSnapshot::from_json_dict(&written).expect("the written snapshot reads"),
+      snapshot
+    );
   }
 
   #[test]
@@ -413,7 +447,8 @@ mod tests {
     let segments = [segment("Manage the greeter.", vec![source("base", "prompts/a.md", None)])];
     let mut data = assemble_snapshot(&segments).to_json_dict();
     data["blocks"][0]["sources"][0]["future_field"] = json!(true);
-    let error = PromptSnapshot::from_json_dict(&data).expect_err("an edit the stored hash does not cover is refused");
+    let error = PromptSnapshot::from_json_dict(&data)
+      .expect_err("an edit the stored hash does not cover is refused");
     assert!(error.to_string().contains("hash mismatch"), "{error}");
   }
 
@@ -423,10 +458,16 @@ mod tests {
   #[test]
   fn prompt_hash_pins_the_canonical_bytes() {
     let snapshot = assemble_snapshot(&[
-      segment("Manage the greeter. — ✅\n\nSecond line\u{7f}", vec![source(SCOPE_BASE, "prompts/a.md", None)]),
+      segment(
+        "Manage the greeter. — ✅\n\nSecond line\u{7f}",
+        vec![source(SCOPE_BASE, "prompts/a.md", None)],
+      ),
       segment(
         "回答",
-        vec![source(SCOPE_SUBTREE, "prompt_bodies/x.md", Some("root")), source(SCOPE_BASE, "prompts/b.md", None)],
+        vec![
+          source(SCOPE_SUBTREE, "prompt_bodies/x.md", Some("root")),
+          source(SCOPE_BASE, "prompts/b.md", None),
+        ],
       ),
     ]);
     assert_eq!(
@@ -444,6 +485,9 @@ mod tests {
         r#""0184dbde7b1ef7ea17f64a8f3f9e3f2bc79666f3e9c4d212622cab146b6165ad"}"#,
       )
     );
-    assert_eq!(snapshot.prompt_hash(), "0184dbde7b1ef7ea17f64a8f3f9e3f2bc79666f3e9c4d212622cab146b6165ad");
+    assert_eq!(
+      snapshot.prompt_hash(),
+      "0184dbde7b1ef7ea17f64a8f3f9e3f2bc79666f3e9c4d212622cab146b6165ad"
+    );
   }
 }

@@ -20,7 +20,12 @@ pub async fn stop_live_runs(features: &FeatureContext, session_id: &str) -> Stor
     if run.pid.is_none() || !open {
       continue;
     }
-    if features.store.request_stop(session_id, &run.id, &format!("chat-cancel:{}", run.id)).await?.stop_requested {
+    if features
+      .store
+      .request_stop(session_id, &run.id, &format!("chat-cancel:{}", run.id))
+      .await?
+      .stop_requested
+    {
       requested += 1;
     }
     session_archive::checkpoint(point::CHAT_CANCEL_STOPPED, session_id).await;

@@ -117,10 +117,14 @@ async fn arm_session(
     return Ok(());
   }
   let (member, rewrite_record) = startup_member(cfg, meta)?;
-  let option = cfg.get_backend_option(&member).with_context(|| format!("backend option {member} is not configured"))?;
+  let option = cfg
+    .get_backend_option(&member)
+    .with_context(|| format!("backend option {member} is not configured"))?;
   let lifecycle = runtime.features.hooks.lifecycle_for(&option.backend_type)?;
   // A session whose last round ran on another member was switched before the restart: its cache is on that member.
-  if !lifecycle.supports_idle_compaction() || meta.native_backend.as_deref() != Some(member.as_str()) {
+  if !lifecycle.supports_idle_compaction()
+    || meta.native_backend.as_deref() != Some(member.as_str())
+  {
     return Ok(());
   }
   if runtime.queue.session_is_busy(&meta.id) || runtime.adapter.drives_session(&meta.id) {
@@ -135,7 +139,13 @@ async fn arm_session(
   }
   runtime
     .queue
-    .arm_idle_for_session(Arc::clone(&runtime.features), Arc::clone(cfg), &meta.id, &meta.backend, &member)
+    .arm_idle_for_session(
+      Arc::clone(&runtime.features),
+      Arc::clone(cfg),
+      &meta.id,
+      &meta.backend,
+      &member,
+    )
     .await
 }
 
@@ -144,13 +154,17 @@ async fn arm_session(
 /// it. A recorded member that is missing or unlisted is replaced by the option the session's last round ran on, when
 /// its pool lists that option: that round's cache is on that option. Any other pool session is refused, and the refusal
 /// names the recorded member that `backends.pools` no longer lists.
-fn startup_member(cfg: &CharlieBotConfig, meta: &SessionMetadata) -> anyhow::Result<(String, bool)> {
+fn startup_member(
+  cfg: &CharlieBotConfig,
+  meta: &SessionMetadata,
+) -> anyhow::Result<(String, bool)> {
   let backend = model_pool::session_backend_id_or_default(cfg, meta)?;
   let Some(pool) = cfg.backends.pool(&backend) else {
     return Ok((backend, false));
   };
   let lists = |option_id: &str| pool.members.iter().any(|member| member.backend == option_id);
-  let recorded = meta.extra(model_pool::POOL_MEMBER_FIELD).and_then(Value::as_str).filter(|id| !id.is_empty());
+  let recorded =
+    meta.extra(model_pool::POOL_MEMBER_FIELD).and_then(Value::as_str).filter(|id| !id.is_empty());
   if let Some(member) = recorded.filter(|id| lists(id)) {
     return Ok((member.to_string(), false));
   }
@@ -172,7 +186,11 @@ fn startup_member(cfg: &CharlieBotConfig, meta: &SessionMetadata) -> anyhow::Res
 /// Whether the session's chat log was written recently enough to hold a request inside the cache window. A session
 /// without a chat log has no request to arm from. A log that a reattached live run wrote after `now` was sampled is
 /// as recent as one written at `now`.
-fn chat_log_within_window(runtime: &TaskRuntime, session_id: &str, now: SystemTime) -> anyhow::Result<bool> {
+fn chat_log_within_window(
+  runtime: &TaskRuntime,
+  session_id: &str,
+  now: SystemTime,
+) -> anyhow::Result<bool> {
   let path = runtime.features.store.chat_events_path(session_id);
   let modified = match std::fs::metadata(&path) {
     Ok(metadata) => metadata.modified()?,

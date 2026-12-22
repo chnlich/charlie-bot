@@ -21,11 +21,18 @@ use crate::later_run::EndSource;
 /// Records a review run whose landing read must wait, and returns true when the caller must return before the read.
 /// Returns false, recording nothing, once the server is ready and no launch of the boot pass is open. A run already
 /// recorded is not recorded again.
-pub(crate) fn defer_until_ready(adapter: &TaskExecutionAdapter, session_id: &str, run: &RunRecord) -> bool {
+pub(crate) fn defer_until_ready(
+  adapter: &TaskExecutionAdapter,
+  session_id: &str,
+  run: &RunRecord,
+) -> bool {
   // The readiness check and the launch flag are read under the list's lock: the drain takes the list after both
   // clear, so a run is either recorded before that take or sees both clear and reads now.
-  let mut deferred = adapter.recovery.deferred_landings.lock().expect("deferred landing list is not poisoned");
-  if adapter.features.services.startup_stop.is_ready() && !adapter.recovery.launch_pass_open.load(Ordering::Acquire) {
+  let mut deferred =
+    adapter.recovery.deferred_landings.lock().expect("deferred landing list is not poisoned");
+  if adapter.features.services.startup_stop.is_ready()
+    && !adapter.recovery.launch_pass_open.load(Ordering::Acquire)
+  {
     return false;
   }
   if !deferred.iter().any(|landing| landing.session_id == session_id && landing.run.id == run.id) {
@@ -54,8 +61,13 @@ pub(crate) fn spawn_drain(adapter: Arc<TaskExecutionAdapter>) {
     if !adapter.features.services.startup_stop.ready().await {
       return;
     }
-    let deferred =
-      std::mem::take(&mut *adapter.recovery.deferred_landings.lock().expect("deferred landing list is not poisoned"));
+    let deferred = std::mem::take(
+      &mut *adapter
+        .recovery
+        .deferred_landings
+        .lock()
+        .expect("deferred landing list is not poisoned"),
+    );
     for landing in deferred {
       if let Err(error) = replay(&adapter, &landing).await {
         tracing::error!(

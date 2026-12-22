@@ -84,7 +84,10 @@ pub fn read_until_readable<T, E>(
 
 /// The reason that a probe answer is a reader fault: the error that `parse` gives for it. An absent answer, from a call
 /// that no backend answered, is no fault here, and the caller reports that case itself.
-pub fn answer_fault<T>(answer: Option<&str>, parse: impl Fn(&str) -> anyhow::Result<T>) -> Option<String> {
+pub fn answer_fault<T>(
+  answer: Option<&str>,
+  parse: impl Fn(&str) -> anyhow::Result<T>,
+) -> Option<String> {
   answer.and_then(|answer| parse(answer).err()).map(|error| format!("{error:#}"))
 }
 
@@ -188,7 +191,8 @@ mod tests {
 
   #[test]
   fn a_list_under_a_heading_counts_its_points_and_the_heading_is_no_point() {
-    let two = judge(&page_answer("(5)\nRe-read points:\n- the fork in section 2\n- the run's variables"));
+    let two =
+      judge(&page_answer("(5)\nRe-read points:\n- the fork in section 2\n- the run's variables"));
     assert_eq!(two.lines(), ["re-read points: 2"]);
 
     let three = judge(&page_answer("(5) Points I had to re-read:\n- a\n- b\n- c"));
@@ -207,11 +211,15 @@ mod tests {
 
   #[test]
   fn unreadable_prose_is_a_reader_fault() {
-    let prose = judge(&page_answer("(5) The page used two terms I had to look up in the sections before it."));
+    let prose = judge(&page_answer(
+      "(5) The page used two terms I had to look up in the sections before it.",
+    ));
     assert!(matches!(prose, Judgment::ReaderFault(_)));
     assert_eq!(
       prose.lines(),
-      ["reader fault: answer 5 is not a list: The page used two terms I had to look up in the sections before it."]
+      [
+        "reader fault: answer 5 is not a list: The page used two terms I had to look up in the sections before it."
+      ]
     );
 
     let empty = judge(&page_answer("(5)"));
@@ -231,11 +239,18 @@ mod tests {
   fn an_answer_missing_question_5_or_6_is_a_reader_fault_with_the_parser_message() {
     let without_5 = judge(&page_answer(""));
     assert!(matches!(without_5, Judgment::ReaderFault(_)));
-    assert!(without_5.lines()[0].starts_with("reader fault: cold-read answer must answer all 8 numbered questions"));
+    assert!(
+      without_5.lines()[0]
+        .starts_with("reader fault: cold-read answer must answer all 8 numbered questions")
+    );
 
-    let without_6 = "(1) The page is a plan.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(7) none\n(8) none";
+    let without_6 =
+      "(1) The page is a plan.\n(2) confirmed.\n(3) none\n(4) none\n(5) none\n(7) none\n(8) none";
     let judgment = judge(without_6);
-    assert!(judgment.lines()[0].starts_with("reader fault: cold-read answer must answer all 8 numbered questions"));
+    assert!(
+      judgment.lines()[0]
+        .starts_with("reader fault: cold-read answer must answer all 8 numbered questions")
+    );
   }
 
   #[test]

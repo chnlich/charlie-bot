@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::event_types::{
-  ASSISTANT, MESSAGE_CONTENT_POINTER, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH, TOOL_USE,
+  ASSISTANT, MESSAGE_CONTENT_POINTER, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH,
+  TOOL_USE,
 };
 use serde_json::Value;
 
@@ -58,8 +59,12 @@ pub fn tool_uses(event: &Value) -> Vec<ToolUse> {
             .find_map(|value| value.as_str().filter(|name| !name.is_empty()))?;
           Some(ToolUse::Skill(name.to_string()))
         }
-        READ_TOOL => input.get(TOOL_INPUT_FILE_PATH)?.as_str().map(|path| ToolUse::Read(path.to_string())),
-        SHELL_TOOL => input.get("command")?.as_str().map(|command| ToolUse::Shell(command.to_string())),
+        READ_TOOL => {
+          input.get(TOOL_INPUT_FILE_PATH)?.as_str().map(|path| ToolUse::Read(path.to_string()))
+        }
+        SHELL_TOOL => {
+          input.get("command")?.as_str().map(|command| ToolUse::Shell(command.to_string()))
+        }
         _ => None,
       }
     })
@@ -125,7 +130,8 @@ fn shell_file_reads(command: &str) -> Vec<PathBuf> {
       }
       let Some(expanded) = expand_env(word) else { continue };
       let path = PathBuf::from(expanded);
-      let resolved = if path.is_absolute() { Some(path) } else { cwd.as_ref().map(|base| base.join(&path)) };
+      let resolved =
+        if path.is_absolute() { Some(path) } else { cwd.as_ref().map(|base| base.join(&path)) };
       if let Some(file) = resolved.as_deref().and_then(existing_file) {
         files.push(file);
       }
@@ -140,7 +146,10 @@ fn shell_memory_topics(command: &str) -> Vec<String> {
   let mut topics = Vec::new();
   for segment in split_segments(command) {
     let Some(words) = shlex::split(&segment) else { continue };
-    let Some(query) = words.windows(2).position(|pair| pair[0] == "memory" && pair[1] == "query") else { continue };
+    let Some(query) = words.windows(2).position(|pair| pair[0] == "memory" && pair[1] == "query")
+    else {
+      continue;
+    };
     if !words[..query].iter().any(|word| word == "charliebot" || word.ends_with("/charliebot")) {
       continue;
     }
@@ -164,7 +173,13 @@ fn shell_memory_topics(command: &str) -> Vec<String> {
 
 /// The command split into its simple segments at `&&`, `||`, `;`, `|` and line breaks.
 fn split_segments(command: &str) -> Vec<String> {
-  command.replace("&&", "\n").replace("||", "\n").replace([';', '|'], "\n").lines().map(str::to_string).collect()
+  command
+    .replace("&&", "\n")
+    .replace("||", "\n")
+    .replace([';', '|'], "\n")
+    .lines()
+    .map(str::to_string)
+    .collect()
 }
 
 /// `word` with `$NAME` and `${NAME}` replaced by the environment's values, or `None` when a name is unset: an operand
@@ -179,7 +194,8 @@ fn expand_env(word: &str) -> Option<String> {
       let close = braced.find('}')?;
       (&braced[..close], &braced[close + 1..])
     } else {
-      let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
+      let end =
+        after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
       (&after[..end], &after[end..])
     };
     if name.is_empty() {

@@ -9,7 +9,9 @@ const QUEUE_SECS: i64 = 2 * 60 * 60;
 /// The RFC 3339 time `secs` seconds before now.
 fn seconds_ago(secs: i64) -> String {
   let format = time::format_description::well_known::Rfc3339;
-  (time::OffsetDateTime::now_utc() - time::Duration::seconds(secs)).format(&format).expect("the time formats")
+  (time::OffsetDateTime::now_utc() - time::Duration::seconds(secs))
+    .format(&format)
+    .expect("the time formats")
 }
 
 /// The reads of a check of `event` that waits for a runner for two hours and then passes, with its job listed on
@@ -20,15 +22,28 @@ fn queued_then_passing(remote: &QueueRemote, event: &str, shard: bool) -> Vec<Ve
   let started = seconds_ago(1);
   let (name, id) = if shard { ("shard (1)", 7) } else { ("rust-test", 1) };
   remote.job_created(id, &since);
-  let queued = ObservedRun { id, queued: true, started_at: Some(since.clone()), ..synthetic_run(name, event, None) };
-  let passed = ObservedRun { id, started_at: Some(started.clone()), ..synthetic_run(name, event, Some("success")) };
+  let queued = ObservedRun {
+    id,
+    queued: true,
+    started_at: Some(since.clone()),
+    ..synthetic_run(name, event, None)
+  };
+  let passed = ObservedRun {
+    id,
+    started_at: Some(started.clone()),
+    ..synthetic_run(name, event, Some("success"))
+  };
   if !shard {
     return vec![synthetic_runs(&[queued]), synthetic_runs(&[passed])];
   }
   remote.job_created(1, &started);
-  let unstarted =
-    ObservedRun { id: ci_gate::NO_CHECK_RUN, started_at: None, ..synthetic_run("rust-test", event, None) };
-  let summary = ObservedRun { started_at: Some(started), ..synthetic_run("rust-test", event, Some("success")) };
+  let unstarted = ObservedRun {
+    id: ci_gate::NO_CHECK_RUN,
+    started_at: None,
+    ..synthetic_run("rust-test", event, None)
+  };
+  let summary =
+    ObservedRun { started_at: Some(started), ..synthetic_run("rust-test", event, Some("success")) };
   let mut waiting = synthetic_runs(&[unstarted]);
   waiting.push(queued);
   let mut done = synthetic_runs(&[summary]);
@@ -49,7 +64,9 @@ async fn head_lands(shard: bool) {
   let reads = queued_then_passing(&remote, "pull_request", shard);
   remote.script(&sha, reads);
   let since = seconds_ago(QUEUE_SECS + 100);
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch_from(&since)).await.expect("the gate reads the head");
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch_from(&since))
+    .await
+    .expect("the gate reads the head");
   assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "the queue time is not CI time");
 }
 
@@ -74,9 +91,10 @@ async fn base_settles(shard: bool) {
   remote.script(&base, reads);
   let since = seconds_ago(QUEUE_SECS + 100);
   let watch = watch_from(&since);
-  let mut clock =
-    watch_clock::WatchClock::start(watch.since, CADENCE.poll, watch.limit_secs).expect("the clock starts");
-  let read = head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
+  let mut clock = watch_clock::WatchClock::start(watch.since, CADENCE.poll, watch.limit_secs)
+    .expect("the clock starts");
+  let read =
+    head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
   assert!(matches!(read, head_gate::BaseRead::Settled(_)), "the queue time is not CI time");
 }
 
@@ -104,12 +122,20 @@ async fn main_concludes(shard: bool) {
   remote.fails(&base, &failing_main, &["x"]);
   let mut reads = queued_then_passing(&remote, "push", shard);
   let done = reads.last_mut().expect("the reads end with the passing runs");
-  *done.iter_mut().find(|run| run.name == "rust-test" && run.event.as_deref() == Some("push")).expect("the run") =
+  *done
+    .iter_mut()
+    .find(|run| run.name == "rust-test" && run.event.as_deref() == Some("push"))
+    .expect("the run") =
     ObservedRun { started_at: Some(SYNTHETIC_STARTED.to_string()), ..failing_main };
   remote.script(&base, reads);
   let since = seconds_ago(QUEUE_SECS + 100);
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch_from(&since)).await.expect("the gate reads the head");
-  assert!(matches!(gate, head_gate::HeadGate::Clear { repairs: false }), "main holds the failure once it concludes");
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch_from(&since))
+    .await
+    .expect("the gate reads the head");
+  assert!(
+    matches!(gate, head_gate::HeadGate::Clear { repairs: false }),
+    "main holds the failure once it concludes"
+  );
 }
 
 #[tokio::test]
@@ -141,20 +167,27 @@ async fn a_check_that_runs_past_the_bound_ends_each_watch() {
 
   let remote = QueueRemote::new(&outside);
   remote.script(&sha, vec![still_running("pull_request")]);
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
-  let head_gate::HeadGate::Unsettled { not_started: false, named, .. } = gate else { panic!("the head times out") };
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let head_gate::HeadGate::Unsettled { not_started: false, named, .. } = gate else {
+    panic!("the head times out")
+  };
   assert!(named.contains("have not finished within 5400 s"), "{named}");
 
   remote.script(&base, vec![still_running("push")]);
-  let mut clock =
-    watch_clock::WatchClock::start(watch.since, CADENCE.poll, watch.limit_secs).expect("the clock starts");
-  let read = head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
+  let mut clock = watch_clock::WatchClock::start(watch.since, CADENCE.poll, watch.limit_secs)
+    .expect("the clock starts");
+  let read =
+    head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
   assert!(matches!(read, head_gate::BaseRead::Pending { .. }), "the base times out");
 
   let failing_head = red("rust-test", "pull_request");
   remote.fails(&sha, &failing_head, &["x"]);
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
-  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
-  let head_gate::HeadGate::Unsettled { named, .. } = gate else { panic!("the main walk times out") };
+  let gate =
+    head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+    panic!("the main walk times out")
+  };
   assert!(named.contains("have no comparison"), "{named}");
 }

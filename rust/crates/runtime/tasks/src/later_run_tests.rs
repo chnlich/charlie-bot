@@ -69,13 +69,16 @@ fn a_later_run_that_can_never_start_holds_nothing() {
   let ended = record("ended", RunKind::Work, Some("2026-12-17T10:00:00Z"));
   let stopped = record("stopped", RunKind::Work, None);
   let stopped_queued = |id: &str| id == "stopped";
-  assert!(!later_run_pending(&ended, &[ended.clone(), stopped], no_outcome, stopped_queued).unwrap());
+  assert!(
+    !later_run_pending(&ended, &[ended.clone(), stopped], no_outcome, stopped_queued).unwrap()
+  );
 }
 
 #[test]
 fn a_live_later_run_holds_even_with_a_stop_requested() {
   let ended = record("ended", RunKind::Work, Some("2026-12-17T10:00:00Z"));
-  let live = RunRecord { pid: Some(4242), ..record("live", RunKind::Work, Some("2026-12-17T11:00:00Z")) };
+  let live =
+    RunRecord { pid: Some(4242), ..record("live", RunKind::Work, Some("2026-12-17T11:00:00Z")) };
   assert!(later_run_pending(&ended, &[ended.clone(), live], no_outcome, |_| true).unwrap());
 }
 
@@ -83,18 +86,26 @@ fn a_live_later_run_holds_even_with_a_stop_requested() {
 fn an_ended_later_run_holds_nothing() {
   let ended = record("ended", RunKind::Work, Some("2026-12-17T10:00:00Z"));
   let later = record("later", RunKind::Work, Some("2026-12-17T11:00:00Z"));
-  let failed_later =
-    |id: &str| -> StoreResult<Option<RunOutcomeKind>> { Ok((id == "later").then_some(RunOutcomeKind::Failed)) };
-  assert!(!later_run_pending(&ended, &[ended.clone(), later], failed_later, never_stopped).unwrap());
+  let failed_later = |id: &str| -> StoreResult<Option<RunOutcomeKind>> {
+    Ok((id == "later").then_some(RunOutcomeKind::Failed))
+  };
+  assert!(
+    !later_run_pending(&ended, &[ended.clone(), later], failed_later, never_stopped).unwrap()
+  );
 }
 
 #[test]
 fn an_earlier_run_and_a_manager_turn_hold_nothing() {
   let ended = record("ended", RunKind::Work, Some("2026-12-17T10:00:00Z"));
-  let earlier_live = RunRecord { pid: Some(4242), ..record("earlier", RunKind::Work, Some("2026-12-17T09:00:00Z")) };
+  let earlier_live =
+    RunRecord { pid: Some(4242), ..record("earlier", RunKind::Work, Some("2026-12-17T09:00:00Z")) };
   let queued_turn = record("turn", RunKind::ManagerTurn, None);
-  assert!(!later_run_pending(&ended, &[ended.clone(), earlier_live], no_outcome, never_stopped).unwrap());
-  assert!(!later_run_pending(&ended, &[ended.clone(), queued_turn], no_outcome, never_stopped).unwrap());
+  assert!(
+    !later_run_pending(&ended, &[ended.clone(), earlier_live], no_outcome, never_stopped).unwrap()
+  );
+  assert!(
+    !later_run_pending(&ended, &[ended.clone(), queued_turn], no_outcome, never_stopped).unwrap()
+  );
 }
 
 #[test]
@@ -105,7 +116,14 @@ fn an_unstarted_ended_run_is_placed_at_its_end() {
   };
   let started_before_end =
     RunRecord { pid: Some(4242), ..record("before", RunKind::Work, Some("2026-12-17T09:30:00Z")) };
-  let started_after_end = RunRecord { pid: Some(4242), ..record("after", RunKind::Work, Some("2026-12-17T10:30:00Z")) };
-  assert!(!later_run_pending(&ended, &[ended.clone(), started_before_end], no_outcome, never_stopped).unwrap());
-  assert!(later_run_pending(&ended, &[ended.clone(), started_after_end], no_outcome, never_stopped).unwrap());
+  let started_after_end =
+    RunRecord { pid: Some(4242), ..record("after", RunKind::Work, Some("2026-12-17T10:30:00Z")) };
+  assert!(
+    !later_run_pending(&ended, &[ended.clone(), started_before_end], no_outcome, never_stopped)
+      .unwrap()
+  );
+  assert!(
+    later_run_pending(&ended, &[ended.clone(), started_after_end], no_outcome, never_stopped)
+      .unwrap()
+  );
 }

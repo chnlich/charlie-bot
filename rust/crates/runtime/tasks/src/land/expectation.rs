@@ -15,8 +15,13 @@ const RELEASE_ONLY: &str = "release-only";
 
 /// Whether `sha` holds the required-checks list. A commit before the list has no required check to conclude.
 pub(crate) async fn has_required_checks(worktree: &Path, sha: &str) -> anyhow::Result<bool> {
-  let (ok, out, err) =
-    git::git_stdout(worktree, &["ls-tree", sha, "--", REQUIRED_CHECKS_FILE], GIT_READ_TIMEOUT, "git ls-tree").await;
+  let (ok, out, err) = git::git_stdout(
+    worktree,
+    &["ls-tree", sha, "--", REQUIRED_CHECKS_FILE],
+    GIT_READ_TIMEOUT,
+    "git ls-tree",
+  )
+  .await;
   if !ok {
     anyhow::bail!("git ls-tree {sha} failed in {}: {}", worktree.display(), err.trim());
   }
@@ -27,7 +32,8 @@ pub(crate) async fn has_required_checks(worktree: &Path, sha: &str) -> anyhow::R
 /// comments, less each name marked `release-only`.
 async fn pre_merge_checks(worktree: &Path, sha: &str) -> anyhow::Result<Vec<String>> {
   let spec = format!("{sha}:{REQUIRED_CHECKS_FILE}");
-  let (ok, text, err) = git::git_stdout(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
+  let (ok, text, err) =
+    git::git_stdout(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
   if !ok {
     anyhow::bail!("{sha} holds no {REQUIRED_CHECKS_FILE}: {}", err.trim());
   }
@@ -62,7 +68,13 @@ fn parse_check_lines(text: &str) -> anyhow::Result<Vec<(String, bool)>> {
 /// The check names that the landing waits for: the check lines of dev/required-checks.txt without blanks and `#`
 /// comments, less each name marked `release-only`.
 pub(crate) fn parse_pre_merge_checks(text: &str) -> anyhow::Result<Vec<String>> {
-  Ok(parse_check_lines(text)?.into_iter().filter(|&(_, release_only)| !release_only).map(|(name, _)| name).collect())
+  Ok(
+    parse_check_lines(text)?
+      .into_iter()
+      .filter(|&(_, release_only)| !release_only)
+      .map(|(name, _)| name)
+      .collect(),
+  )
 }
 
 /// Every check name of dev/required-checks.txt, the `release-only` names included. Only tests read the full list:
@@ -76,13 +88,20 @@ pub(crate) fn parse_all_checks(text: &str) -> anyhow::Result<Vec<String>> {
 /// commit.
 pub(crate) async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectation> {
   let workflows = workflow_files_at(&ctx.worktree, sha).await?;
-  Expectation::of(&pre_merge_checks(&ctx.worktree, sha).await?, &ci_gate::workflow_jobs(&workflows)?)
+  Expectation::of(
+    &pre_merge_checks(&ctx.worktree, sha).await?,
+    &ci_gate::workflow_jobs(&workflows)?,
+  )
 }
 
 /// Checks, before a gated commit is written to main, that its required checks can be read at the commit: the required
 /// list names checks, and each one is the job of a push or pull_request workflow. A commit that the gate does not hold
 /// has no checks to read.
-pub(crate) async fn check_before_write(ctx: &TaskLanding, sha: &str, gated: bool) -> anyhow::Result<()> {
+pub(crate) async fn check_before_write(
+  ctx: &TaskLanding,
+  sha: &str,
+  gated: bool,
+) -> anyhow::Result<()> {
   if !gated {
     return Ok(());
   }

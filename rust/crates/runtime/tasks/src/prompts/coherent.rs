@@ -14,8 +14,8 @@ use charliebot_store::{ControlGuard, Store};
 use std::sync::Arc;
 
 use super::{
-  COHERENCE_PASSES, ChainLink, OverlayError, PromptEnv, PromptSnapshot, RuleInputs, RuleSegment, SessionGoals,
-  TaskPromptError, assemble_snapshot, build_segments,
+  COHERENCE_PASSES, ChainLink, OverlayError, PromptEnv, PromptSnapshot, RuleInputs, RuleSegment,
+  SessionGoals, TaskPromptError, assemble_snapshot, build_segments,
 };
 
 /// The coherent snapshot of one launch: the snapshot, the overlay read error (if any), and whether the overlay is
@@ -66,9 +66,13 @@ pub async fn capture_prompt_chain(
       .load_meta(ancestor_id)
       .await?
       .ok_or_else(|| anyhow!("task {ancestor_id} vanished during prompt assembly"))?;
-    chain.push(ChainLink { session_id: ancestor_id.clone(), subtree_ref: ancestor.subtree_prompt_ref });
+    chain.push(ChainLink {
+      session_id: ancestor_id.clone(),
+      subtree_ref: ancestor.subtree_prompt_ref,
+    });
   }
-  chain.push(ChainLink { session_id: meta.id.clone(), subtree_ref: meta.subtree_prompt_ref.clone() });
+  chain
+    .push(ChainLink { session_id: meta.id.clone(), subtree_ref: meta.subtree_prompt_ref.clone() });
   Ok((chain, meta.node_prompt_ref.clone()))
 }
 
@@ -101,8 +105,10 @@ pub async fn capture_session_goals(
 ) -> anyhow::Result<SessionGoals> {
   let (parent, parent_field) = match store.ancestor_ids(&meta.id)?.first() {
     Some(parent_id) => {
-      let parent =
-        store.load_meta(parent_id).await?.ok_or_else(|| anyhow!("task {parent_id} vanished during prompt assembly"))?;
+      let parent = store
+        .load_meta(parent_id)
+        .await?
+        .ok_or_else(|| anyhow!("task {parent_id} vanished during prompt assembly"))?;
       let field = own_goal_field(&parent);
       let goal = match own_goal(&parent, registry) {
         Ok(goal) => goal,
@@ -120,7 +126,12 @@ pub async fn capture_session_goals(
     }
     None => (None, STATUS_GOAL_FIELD),
   };
-  Ok(SessionGoals { parent, parent_field, own: own_goal(meta, registry)?, own_field: own_goal_field(meta) })
+  Ok(SessionGoals {
+    parent,
+    parent_field,
+    own: own_goal(meta, registry)?,
+    own_field: own_goal_field(meta),
+  })
 }
 
 /// Reloads `session_id` and captures its view inside one control-lock hold, so the view and the body built from the
@@ -131,8 +142,10 @@ async fn capture_under_control_lock(
   session_id: &str,
 ) -> anyhow::Result<(CapturedView, SessionMetadata)> {
   let guard = store.control_lock().await;
-  let fresh =
-    store.load_meta(session_id).await?.ok_or_else(|| anyhow!("task {session_id} vanished during prompt assembly"))?;
+  let fresh = store
+    .load_meta(session_id)
+    .await?
+    .ok_or_else(|| anyhow!("task {session_id} vanished during prompt assembly"))?;
   let (chain, node_ref) = capture_prompt_chain(store, &guard, &fresh).await?;
   let goals = capture_session_goals(store, registry, &fresh).await?;
   Ok((CapturedView { chain, node_ref, goals }, fresh))
@@ -199,7 +212,8 @@ pub async fn assemble_coherent_snapshot_for_launch(
   for _ in 0..COHERENCE_PASSES {
     let (view, fresh) = capture_under_control_lock(store, &env.registry, &meta.id).await?;
     let (built, overlay_error) =
-      build_segments_off_thread(&env, fresh.clone(), kind, overlay.as_deref(), view.clone()).await?;
+      build_segments_off_thread(&env, fresh.clone(), kind, overlay.as_deref(), view.clone())
+        .await?;
     let candidate = assemble_snapshot(&built);
     let (rebuilt, overlay_error_again) =
       build_segments_off_thread(&env, fresh, kind, overlay.as_deref(), view.clone()).await?;

@@ -112,7 +112,8 @@ pub(crate) fn is_failure(conclusion: &str) -> bool {
 /// run replaces as unsettled. A cancelled push run is not superseded here: `replaced` gives it its own reading.
 pub(crate) fn superseded(run: &ObservedRun) -> bool {
   run.event.as_deref() == Some("pull_request")
-    && (run.conclusion.as_deref() == Some("cancelled") || run.run_conclusion.as_deref() == Some("cancelled"))
+    && (run.conclusion.as_deref() == Some("cancelled")
+      || run.run_conclusion.as_deref() == Some("cancelled"))
 }
 
 /// Whether a push run holds no verdict of its commit because GitHub replaced it before it started,
@@ -130,11 +131,17 @@ pub(crate) fn replaced(run: &ObservedRun) -> bool {
 
 /// The newest push run of `name` in `runs`, which holds the highest check run id.
 pub(crate) fn newest_push<'a>(runs: &'a [ObservedRun], name: &str) -> Option<&'a ObservedRun> {
-  runs.iter().filter(|run| run.name == name && run.event.as_deref() == Some("push")).max_by_key(|run| run.id)
+  runs
+    .iter()
+    .filter(|run| run.name == name && run.event.as_deref() == Some("push"))
+    .max_by_key(|run| run.id)
 }
 
 /// The names among `names` whose newest push run in `runs` was replaced, so that the commit holds no verdict of them.
-pub(crate) fn replaced_among<'a>(runs: &[ObservedRun], names: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub(crate) fn replaced_among<'a>(
+  runs: &[ObservedRun],
+  names: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
   names.filter(|name| newest_push(runs, name).is_some_and(replaced)).map(str::to_string).collect()
 }
 
@@ -166,7 +173,8 @@ where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  read_paged(run, cache, &format!("repos/{repo}/commits/{sha}/check-runs"), Some("check_runs")).await
+  read_paged(run, cache, &format!("repos/{repo}/commits/{sha}/check-runs"), Some("check_runs"))
+    .await
 }
 
 /// Every item of a GitHub list, page by page through `run`, each page read through `cache`. `base` is the endpoint
@@ -193,7 +201,9 @@ where
           Some(key) => value.get(key).and_then(Value::as_array),
           None => value.as_array(),
         }
-        .with_context(|| format!("gh api {endpoint} printed no list in {}", key.unwrap_or("its body")))?;
+        .with_context(|| {
+          format!("gh api {endpoint} printed no list in {}", key.unwrap_or("its body"))
+        })?;
         items.extend(listed.iter().cloned());
         if listed.len() < PER_PAGE {
           return Ok(PagedRead::Items(items));
@@ -230,12 +240,17 @@ pub(crate) fn newest_pull_request_runs(runs: Vec<ObservedRun>) -> Vec<ObservedRu
   }
   let reran: BTreeSet<String> = runs
     .iter()
-    .filter(|run| run.event.as_deref() == Some("pull_request") && newest.get(&run.name).is_some_and(|id| run.id < *id))
+    .filter(|run| {
+      run.event.as_deref() == Some("pull_request")
+        && newest.get(&run.name).is_some_and(|id| run.id < *id)
+    })
     .map(|run| run.name.clone())
     .collect();
   runs
     .into_iter()
-    .filter(|run| run.event.as_deref() != Some("pull_request") || newest.get(&run.name) == Some(&run.id))
+    .filter(|run| {
+      run.event.as_deref() != Some("pull_request") || newest.get(&run.name) == Some(&run.id)
+    })
     .map(|mut run| {
       if run.event.as_deref() == Some("pull_request") {
         run.rerun = reran.contains(&run.name);
@@ -285,11 +300,14 @@ where
   };
   let mut by_suite: HashMap<i64, SuiteRun> = HashMap::new();
   for workflow_run in &workflow_runs {
-    let suite =
-      workflow_run.get("check_suite_id").and_then(Value::as_i64).context("a workflow run has no check suite")?;
+    let suite = workflow_run
+      .get("check_suite_id")
+      .and_then(Value::as_i64)
+      .context("a workflow run has no check suite")?;
     let id = workflow_run.get("id").and_then(Value::as_i64).context("a workflow run has no id")?;
     let event = string_field(workflow_run, "event").context("a workflow run has no event")?;
-    let jobs_url = string_field(workflow_run, "jobs_url").context("a workflow run has no jobs_url")?;
+    let jobs_url =
+      string_field(workflow_run, "jobs_url").context("a workflow run has no jobs_url")?;
     let run_conclusion = string_field(workflow_run, "conclusion");
     let path = string_field(workflow_run, "path");
     let joined = SuiteRun { id, path, event, jobs_url, run_conclusion };
@@ -325,7 +343,8 @@ where
       name,
       conclusion,
       url: string_field(check, "html_url"),
-      completed_at: string_field(check, "completed_at").filter(|completed_at| !completed_at.is_empty()),
+      completed_at: string_field(check, "completed_at")
+        .filter(|completed_at| !completed_at.is_empty()),
       event,
       run_conclusion,
       run_id: joined.map(|joined| joined.id),
@@ -357,7 +376,9 @@ fn unstarted_push_jobs(
 ) -> anyhow::Result<Vec<ObservedRun>> {
   let mut unstarted: Vec<(&i64, &SuiteRun)> = by_suite
     .iter()
-    .filter(|(_, run)| run.event == "push" && matches!(run.run_conclusion.as_deref(), None | Some("cancelled")))
+    .filter(|(_, run)| {
+      run.event == "push" && matches!(run.run_conclusion.as_deref(), None | Some("cancelled"))
+    })
     .collect();
   if unstarted.is_empty() {
     return Ok(Vec::new());
@@ -366,12 +387,13 @@ fn unstarted_push_jobs(
   let declared = workflow_jobs(workflows)?;
   let mut rows = Vec::new();
   for (suite, run) in unstarted {
-    let path =
-      run.path.as_deref().with_context(|| format!("workflow run {} of {sha} names no workflow file", run.id))?;
-    let workflow = declared
-      .iter()
-      .find(|workflow| workflow.path == path)
-      .with_context(|| format!("workflow run {} of {sha} ran {path}, which the commit does not hold", run.id))?;
+    let path = run
+      .path
+      .as_deref()
+      .with_context(|| format!("workflow run {} of {sha} names no workflow file", run.id))?;
+    let workflow = declared.iter().find(|workflow| workflow.path == path).with_context(|| {
+      format!("workflow run {} of {sha} ran {path}, which the commit does not hold", run.id)
+    })?;
     let held = checked.get(suite);
     for job in &workflow.jobs {
       if held.is_some_and(|names| names.contains(job)) {
@@ -423,11 +445,16 @@ fn unstarted_pull_request_jobs(
   }
   running.sort_by_key(|(suite, _)| **suite);
   let declared = workflow_jobs(workflows)?;
-  let mut named: BTreeSet<String> =
-    newest.iter().filter(|run| run.event.as_deref() == Some("pull_request")).map(|run| run.name.clone()).collect();
+  let mut named: BTreeSet<String> = newest
+    .iter()
+    .filter(|run| run.event.as_deref() == Some("pull_request"))
+    .map(|run| run.name.clone())
+    .collect();
   let mut rows = Vec::new();
   for (_, run) in running {
-    let Some(workflow) = declared.iter().find(|workflow| Some(workflow.path.as_str()) == run.path.as_deref()) else {
+    let Some(workflow) =
+      declared.iter().find(|workflow| Some(workflow.path.as_str()) == run.path.as_deref())
+    else {
       continue;
     };
     for job in &workflow.jobs {
@@ -455,7 +482,11 @@ fn unstarted_pull_request_jobs(
 
 /// The jobs of the workflow run at `jobs_url`, page by page; `RateLimited` when GitHub's rate limit holds the list. A
 /// job's `created_at` is the time it was queued, which the watch's queue clock reads.
-pub(crate) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) -> anyhow::Result<PagedRead> {
+pub(crate) async fn run_jobs(
+  workdir: &Path,
+  cache: &EtagCache,
+  jobs_url: &str,
+) -> anyhow::Result<PagedRead> {
   let path = jobs_url
     .strip_prefix(github_rest::API_BASE)
     .with_context(|| format!("the jobs URL {jobs_url} is not under {}", github_rest::API_BASE))?;
@@ -496,7 +527,11 @@ fn dependency_name(dep: &str, run_name: &str) -> bool {
 /// The check names in the dependency closure of `name`: the `needs` entries of the workflows that declare it, followed
 /// transitively. `required` names are left out: a required check's own cancelled run is the subject of `job_rerun`'s
 /// required-job rule, not of the dependency rule.
-fn dependency_closure(name: &str, required: &BTreeSet<String>, workflows: &[WorkflowJobs]) -> BTreeSet<String> {
+fn dependency_closure(
+  name: &str,
+  required: &BTreeSet<String>,
+  workflows: &[WorkflowJobs],
+) -> BTreeSet<String> {
   let mut closure = BTreeSet::new();
   let mut pending: Vec<String> = workflows
     .iter()
@@ -509,7 +544,8 @@ fn dependency_closure(name: &str, required: &BTreeSet<String>, workflows: &[Work
     if required.contains(&dep) || !closure.insert(dep.clone()) {
       continue;
     }
-    for workflow in workflows.iter().filter(|workflow| workflow.jobs.iter().any(|job| job == &dep)) {
+    for workflow in workflows.iter().filter(|workflow| workflow.jobs.iter().any(|job| job == &dep))
+    {
       if let Some(deeper) = workflow.needs.get(&dep) {
         pending.extend(deeper.iter().cloned());
       }
@@ -535,8 +571,10 @@ impl Expectation {
       events.insert(name.clone(), set);
     }
     let required: BTreeSet<String> = required.iter().cloned().collect();
-    let dependencies =
-      required.iter().map(|name| (name.clone(), dependency_closure(name, &required, workflows))).collect();
+    let dependencies = required
+      .iter()
+      .map(|name| (name.clone(), dependency_closure(name, &required, workflows)))
+      .collect();
     Ok(Self { events, dependencies })
   }
 
@@ -547,12 +585,18 @@ impl Expectation {
 
   /// Whether the dependency closure of the required check `name` holds the job `dep_name`, matrix suffix allowed.
   pub(crate) fn depends_on(&self, name: &str, dep_name: &str) -> bool {
-    self.dependencies.get(name).is_some_and(|deps| deps.iter().any(|dep| dependency_name(dep, dep_name)))
+    self
+      .dependencies
+      .get(name)
+      .is_some_and(|deps| deps.iter().any(|dep| dependency_name(dep, dep_name)))
   }
 
   /// Whether a required check runs on the event of `run`, cancelled or not.
   pub(crate) fn requires(&self, run: &ObservedRun) -> bool {
-    run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
+    run
+      .event
+      .as_ref()
+      .is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
   }
 
   /// Whether the queue time of `run` holds a required check up: an expected run, or a run of a job that a required check
@@ -588,7 +632,9 @@ impl Expectation {
       .map(|name| format!("{name} (push)"))
       .collect();
     unfinished.extend(
-      pushes().filter(|run| self.expects(run) && run.conclusion.is_none()).map(|run| format!("{} (push)", run.name)),
+      pushes()
+        .filter(|run| self.expects(run) && run.conclusion.is_none())
+        .map(|run| format!("{} (push)", run.name)),
     );
     unfinished
   }
@@ -598,7 +644,9 @@ impl Expectation {
   /// (`replaced::settle`), so the commit's own runs do not settle it.
   pub(crate) fn pending_on_main(&self, runs: &[ObservedRun]) -> Vec<String> {
     let mut pending = self.unfinished_on_main(runs);
-    pending.extend(self.replaced_on_main(runs).into_iter().map(|name| format!("{name} (push) replaced")));
+    pending.extend(
+      self.replaced_on_main(runs).into_iter().map(|name| format!("{name} (push) replaced")),
+    );
     pending
   }
 
@@ -609,7 +657,9 @@ impl Expectation {
       .events
       .iter()
       .filter(|(_, set)| set.contains("pull_request"))
-      .filter(|(name, _)| !runs.iter().any(|run| &run.name == *name && run.event.as_deref() == Some("pull_request")))
+      .filter(|(name, _)| {
+        !runs.iter().any(|run| &run.name == *name && run.event.as_deref() == Some("pull_request"))
+      })
       .map(|(name, _)| format!("{name} (pull_request)"))
       .collect()
   }
@@ -618,7 +668,11 @@ impl Expectation {
   pub(crate) fn head_running(&self, runs: &[ObservedRun]) -> Vec<String> {
     runs
       .iter()
-      .filter(|run| run.event.as_deref() == Some("pull_request") && self.expects(run) && run.conclusion.is_none())
+      .filter(|run| {
+        run.event.as_deref() == Some("pull_request")
+          && self.expects(run)
+          && run.conclusion.is_none()
+      })
       .map(|run| format!("{} (pull_request)", run.name))
       .collect()
   }
@@ -636,7 +690,10 @@ impl Expectation {
 
   /// The expected runs that concluded with a failure.
   pub(super) fn red<'a>(&self, runs: &'a [ObservedRun]) -> Vec<&'a ObservedRun> {
-    runs.iter().filter(|run| self.expects(run) && run.conclusion.as_deref().is_some_and(is_failure)).collect()
+    runs
+      .iter()
+      .filter(|run| self.expects(run) && run.conclusion.as_deref().is_some_and(is_failure))
+      .collect()
   }
 
   /// The expected red push runs of main; a check that runs only on pull requests has no main verdict.
@@ -644,7 +701,9 @@ impl Expectation {
     runs
       .iter()
       .filter(|run| {
-        run.event.as_deref() == Some("push") && self.expects(run) && run.conclusion.as_deref().is_some_and(is_failure)
+        run.event.as_deref() == Some("push")
+          && self.expects(run)
+          && run.conclusion.as_deref().is_some_and(is_failure)
       })
       .collect()
   }
@@ -658,7 +717,12 @@ pub(crate) fn ended_without_verdict(run: &ObservedRun) -> Option<String> {
     .conclusion
     .as_deref()
     .filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped"))
-    .or_else(|| run.run_conclusion.as_deref().filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped")))?;
+    .or_else(|| {
+      run
+        .run_conclusion
+        .as_deref()
+        .filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped"))
+    })?;
   let after = if run.rerun { " after its rerun" } else { "" };
   Some(format!("{} (pull_request) {conclusion}{after}", run.name))
 }
@@ -690,16 +754,25 @@ pub(crate) fn workflow_jobs(workflows: &[(String, String)]) -> anyhow::Result<Ve
 
 /// Whether some workflow file at the commit declares a `pull_request` trigger.
 pub(crate) fn declares_pull_request(workflows: &[(String, String)]) -> anyhow::Result<bool> {
-  Ok(workflow_jobs(workflows)?.iter().any(|workflow| workflow.events.iter().any(|event| event == "pull_request")))
+  Ok(
+    workflow_jobs(workflows)?
+      .iter()
+      .any(|workflow| workflow.events.iter().any(|event| event == "pull_request")),
+  )
 }
 
 /// The time of the last completed check run in a check-runs list: the pass time of the commit's CI.
 pub(crate) fn ci_passed_at(check_runs: &[Value]) -> Option<String> {
-  check_runs.iter().filter_map(|check| string_field(check, "completed_at")).filter(|at| !at.is_empty()).max()
+  check_runs
+    .iter()
+    .filter_map(|check| string_field(check, "completed_at"))
+    .filter(|at| !at.is_empty())
+    .max()
 }
 
 pub(crate) fn parse_workflow(path: &str, content: &str) -> anyhow::Result<serde_yaml::Value> {
-  serde_yaml::from_str(content).map_err(|error| anyhow::anyhow!("{path} is not valid YAML: {error}"))
+  serde_yaml::from_str(content)
+    .map_err(|error| anyhow::anyhow!("{path} is not valid YAML: {error}"))
 }
 
 /// A workflow's job check names and the `needs` edges between them, keyed by the declaring job's check name.
@@ -721,7 +794,10 @@ fn job_entries(path: &str, doc: &serde_yaml::Value) -> anyhow::Result<JobEntries
   let mut check_names = Vec::with_capacity(jobs.len());
   let mut needs = BTreeMap::new();
   for (key, job) in jobs {
-    let name = names.get(key.as_str().expect("a job key is text")).expect("every job key has a check name").clone();
+    let name = names
+      .get(key.as_str().expect("a job key is text"))
+      .expect("every job key has a check name")
+      .clone();
     check_names.push(name.clone());
     let entries = match job.get("needs") {
       None => Vec::new(),
@@ -735,12 +811,17 @@ fn job_entries(path: &str, doc: &serde_yaml::Value) -> anyhow::Result<JobEntries
             .with_context(|| format!("{path} job {} has a needs entry that is not a string", name))
         })
         .collect::<anyhow::Result<Vec<_>>>()?,
-      Some(_) => anyhow::bail!("{path} job {name} has a needs that is not a job name or a list of them"),
+      Some(_) => {
+        anyhow::bail!("{path} job {name} has a needs that is not a job name or a list of them")
+      }
     };
     if entries.is_empty() {
       continue;
     }
-    let resolved = entries.iter().map(|dep| names.get(dep).cloned().unwrap_or_else(|| dep.clone())).collect::<Vec<_>>();
+    let resolved = entries
+      .iter()
+      .map(|dep| names.get(dep).cloned().unwrap_or_else(|| dep.clone()))
+      .collect::<Vec<_>>();
     needs.insert(name, resolved);
   }
   Ok((check_names, needs))

@@ -15,7 +15,9 @@ pub(crate) async fn end_worker_processes(session_id: &str, home: &Path) -> Store
   let owned_home = home.to_path_buf();
   tokio::task::spawn_blocking(move || end_session_processes(&base_dir, &owned_session, &owned_home))
     .await
-    .map_err(|error| StoreError::new(format!("ending the processes of session {session_id} failed: {error}")))?
+    .map_err(|error| {
+      StoreError::new(format!("ending the processes of session {session_id} failed: {error}"))
+    })?
     .map_err(|error| StoreError::new(error.to_string()))
 }
 
@@ -68,11 +70,24 @@ mod tests {
       Vec::new(),
     );
 
-    assert_eq!(settled.stopped_processes, None, "an emptied-cgroup count is unknown after a failed stop");
-    assert_eq!(settled.failures.len(), 2, "both the run conflict and the process failure are reported");
+    assert_eq!(
+      settled.stopped_processes, None,
+      "an emptied-cgroup count is unknown after a failed stop"
+    );
+    assert_eq!(
+      settled.failures.len(),
+      2,
+      "both the run conflict and the process failure are reported"
+    );
     let message = settled.failures.join("\n");
-    assert!(message.contains("run identity conflict"), "the answer names the run conflict: {message}");
-    assert!(message.contains("/sys/fs/cgroup/worker-session"), "the answer names the cgroup: {message}");
+    assert!(
+      message.contains("run identity conflict"),
+      "the answer names the run conflict: {message}"
+    );
+    assert!(
+      message.contains("/sys/fs/cgroup/worker-session"),
+      "the answer names the cgroup: {message}"
+    );
     assert!(message.contains("1234"), "the answer names the pid left: {message}");
   }
 }

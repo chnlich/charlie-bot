@@ -19,9 +19,9 @@ pub fn handbacks(store: &Store, session_id: &str, run_id: &str, name: &str) -> S
       .filter(|event| event.get(HANDED_BACK_TO).and_then(CompactValue::as_str) == Some(run_id))
       .filter(|event| {
         event.get("results").map(CompactValue::to_value).is_some_and(|results| {
-          results
-            .as_array()
-            .is_some_and(|items| items.iter().any(|result| result["name"] == name && result["result"] == "block"))
+          results.as_array().is_some_and(|items| {
+            items.iter().any(|result| result["name"] == name && result["result"] == "block")
+          })
         })
       })
       .count(),

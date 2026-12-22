@@ -26,8 +26,9 @@ use charliebot_services::task_errors::task_http_error;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events;
 use charliebot_store::metadata::{
-  BACKEND_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, ColdReadSpec, KEEP_WORKTREE_FIELD, PARENT_SESSION_ID,
-  REPO_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType,
+  BACKEND_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, ColdReadSpec, KEEP_WORKTREE_FIELD,
+  PARENT_SESSION_ID, REPO_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskApprover, TaskProfile,
+  TaskSpec, TaskType,
 };
 use charliebot_store::run_records::RunOutcomeKind;
 use charliebot_store::test_conditions;
@@ -55,9 +56,13 @@ struct RequiredTaskSession(SessionMetadata);
 impl FromRequestParts<TaskRouteState> for RequiredTaskSession {
   type Rejection = Response;
 
-  async fn from_request_parts(parts: &mut Parts, state: &TaskRouteState) -> Result<Self, Self::Rejection> {
-    let Path(session_id) =
-      Path::<String>::from_request_parts(parts, state).await.map_err(IntoResponse::into_response)?;
+  async fn from_request_parts(
+    parts: &mut Parts,
+    state: &TaskRouteState,
+  ) -> Result<Self, Self::Rejection> {
+    let Path(session_id) = Path::<String>::from_request_parts(parts, state)
+      .await
+      .map_err(IntoResponse::into_response)?;
     state.0.features.store.require_session(&session_id).await.map(Self).map_err(task_http_error)
   }
 }
@@ -75,7 +80,9 @@ pub const SESSION_MESSAGE_PATH: &str = "/api/internal/session-message";
 
 /// The session-message request's field names. The route validates them in `session_relay` and the CLI builds the request
 /// from them, so each name is spelled once.
-pub use crate::session_relay::{SESSION_MESSAGE_NO_WAKE_FIELD, SESSION_MESSAGE_TARGET_SESSION_ID_FIELD};
+pub use crate::session_relay::{
+  SESSION_MESSAGE_NO_WAKE_FIELD, SESSION_MESSAGE_TARGET_SESSION_ID_FIELD,
+};
 
 /// The delegate request's field names. The route validates against them and the CLI builds the body from them, so each
 /// name is spelled once. The caller's `session_id` is the internal-request field `charliebot_cli_common::fields` owns.
@@ -98,7 +105,10 @@ pub const ARCHIVE_NON_CHILD_FIELD: &str = "non_child";
 /// Build the task orchestration routes.
 pub fn routes(runtime: &Arc<TaskRuntime>) -> Router {
   Router::new()
-    .route("/api/chat/{session_id}/upload", post_only(crate::upload::upload_file).layer(DefaultBodyLimit::disable()))
+    .route(
+      "/api/chat/{session_id}/upload",
+      post_only(crate::upload::upload_file).layer(DefaultBodyLimit::disable()),
+    )
     .route(CHAT_MESSAGE_PATH, post_only(send_message))
     .route("/api/chat/{session_id}/cancel", post_only(cancel_chat))
     .route(SESSION_RETRY_PATH, post_only(retry_run))
@@ -226,7 +236,9 @@ fn parse_delegate_request(json: Option<Value>) -> Result<DelegateRequest, Box<Re
   let sent_refused_fields = BOUND_REFUSED_FIELDS
     .iter()
     .copied()
-    .filter(|field| json.as_ref().and_then(Value::as_object).is_some_and(|object| object.contains_key(*field)))
+    .filter(|field| {
+      json.as_ref().and_then(Value::as_object).is_some_and(|object| object.contains_key(*field))
+    })
     .collect();
   let ValidatedJson(body) = ValidatedJson::<DelegateBody>::from_json(json)?;
   Ok(DelegateRequest {
@@ -239,9 +251,9 @@ fn parse_delegate_request(json: Option<Value>) -> Result<DelegateRequest, Box<Re
     keep_worktree: body.keep_worktree.unwrap_or(false),
     delegate_invocation: body.delegate_invocation,
     request_id: body.request_id,
-    cold_read: body
-      .cold_read
-      .map(|value| serde_json::from_value(value).expect("a checked cold_read matches ColdReadSpec")),
+    cold_read: body.cold_read.map(|value| {
+      serde_json::from_value(value).expect("a checked cold_read matches ColdReadSpec")
+    }),
     bound_task: body.bound_task,
     force_push_branch: body.force_push_branch,
     sent_refused_fields,
@@ -251,11 +263,18 @@ fn parse_delegate_request(json: Option<Value>) -> Result<DelegateRequest, Box<Re
 fn delegate_field_contract(request: &DelegateRequest) -> Result<(), String> {
   if request.bound_task.is_some() {
     if !request.sent_refused_fields.is_empty() {
-      return Err(format!("a bound delegation takes no {}", request.sent_refused_fields.join(", ")));
+      return Err(format!(
+        "a bound delegation takes no {}",
+        request.sent_refused_fields.join(", ")
+      ));
     }
     return Ok(());
   }
-  if request.request_id.as_deref().is_some_and(|id| id.starts_with(control_events::CRON_REQUEST_ID_PREFIX)) {
+  if request
+    .request_id
+    .as_deref()
+    .is_some_and(|id| id.starts_with(control_events::CRON_REQUEST_ID_PREFIX))
+  {
     return Err(format!(
       "a request id starting with {} belongs to a scheduled task's round; delegate with bound_task instead",
       control_events::CRON_REQUEST_ID_PREFIX
@@ -283,8 +302,8 @@ fn delegate_field_contract(request: &DelegateRequest) -> Result<(), String> {
       "{task_type} delegations take repo_path and base_branch together; give both for a repo task, neither for a repo-less one"
     ));
   }
-  if let Some(detail) =
-    crate::force_push_grant::dispatch_refusal(&delegate_task_spec(request)).map_err(|error| format!("{error:#}"))?
+  if let Some(detail) = crate::force_push_grant::dispatch_refusal(&delegate_task_spec(request))
+    .map_err(|error| format!("{error:#}"))?
   {
     return Err(detail);
   }
@@ -306,9 +325,18 @@ fn delegate_task_spec(request: &DelegateRequest) -> TaskSpec {
 }
 
 fn delegate_request_id(request: &DelegateRequest) -> String {
-  request.request_id.as_deref().filter(|request_id| !request_id.is_empty()).map(str::to_string).unwrap_or_else(|| {
-    control_events::derived_delegate_request_id(&request.session_id, request.task_type.as_str(), &request.description)
-  })
+  request
+    .request_id
+    .as_deref()
+    .filter(|request_id| !request_id.is_empty())
+    .map(str::to_string)
+    .unwrap_or_else(|| {
+      control_events::derived_delegate_request_id(
+        &request.session_id,
+        request.task_type.as_str(),
+        &request.description,
+      )
+    })
 }
 
 fn delegate_invocation_event_payload(request: &DelegateRequest) -> Value {
@@ -337,7 +365,10 @@ fn delegate_invocation_event_payload(request: &DelegateRequest) -> Value {
   })
 }
 
-async fn delegate_task(State(runtime): State<Arc<TaskRuntime>>, request: axum::http::Request<Body>) -> Response {
+async fn delegate_task(
+  State(runtime): State<Arc<TaskRuntime>>,
+  request: axum::http::Request<Body>,
+) -> Response {
   let features = Arc::clone(&runtime.features);
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
@@ -357,7 +388,12 @@ async fn delegate_task(State(runtime): State<Arc<TaskRuntime>>, request: axum::h
   };
   let session_meta = match features.store.get_session(&request.session_id).await {
     Ok(Some(meta)) => meta,
-    Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
+    Ok(None) => {
+      return responses::json(
+        StatusCode::NOT_FOUND,
+        &json!({ "detail": SESSION_NOT_FOUND_DETAIL }),
+      );
+    }
     Err(error) => return task_http_error(error),
   };
 
@@ -366,7 +402,10 @@ async fn delegate_task(State(runtime): State<Arc<TaskRuntime>>, request: axum::h
   }
   // Detach post-auth delegation from the connection future so a client timeout or disconnect cannot abort an
   // in-flight delegation between child creation and run launch.
-  let handle = tokio::spawn(async move { run_delegation(runtime, request, caller_identity, session_meta).await });
+  let handle =
+    tokio::spawn(
+      async move { run_delegation(runtime, request, caller_identity, session_meta).await },
+    );
   match handle.await {
     Ok(response) => response,
     Err(error) => {
@@ -405,9 +444,14 @@ async fn run_delegation(
     std::path::Path::new(&cfg.paths.worktree_dir),
     &allowed,
   ) {
-    return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
+    return delegate_error_response(DelegateError::Refused(
+      StatusCode::BAD_REQUEST,
+      error.to_string(),
+    ));
   }
-  if let Err(refusal) = crate::existing_pr_landing::refuse_existing_pr_landing(&task_spec.goal, task_spec.task_type) {
+  if let Err(refusal) =
+    crate::existing_pr_landing::refuse_existing_pr_landing(&task_spec.goal, task_spec.task_type)
+  {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
   if let Err(refusal) = crate::web_demo_spec::refuse_unnamed_web_demo(
@@ -431,7 +475,10 @@ async fn run_delegation(
     }
   });
   if let Err(error) = source_check {
-    return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
+    return delegate_error_response(DelegateError::Refused(
+      StatusCode::BAD_REQUEST,
+      error.to_string(),
+    ));
   }
   let pool = Arc::clone(&runtime.pool);
   // An explicit --backend names the backend. Otherwise the router chooses when backends.routing is set, and the pool
@@ -439,7 +486,10 @@ async fn run_delegation(
   let named_backend = request.backend.as_deref();
   let mut route = None;
   let routed_backend = if named_backend.is_none()
-    && matches!(request.task_type, TaskType::Implement | TaskType::QuickEdit | TaskType::ScriptRun | TaskType::Verify)
+    && matches!(
+      request.task_type,
+      TaskType::Implement | TaskType::QuickEdit | TaskType::ScriptRun | TaskType::Verify
+    )
     && cfg.backends.routing.is_some()
   {
     // The router reads the delegating session's backend id itself, pool id included: a session answer hands that id to
@@ -450,7 +500,9 @@ async fn run_delegation(
     let avoided = if request.task_type == TaskType::Verify {
       match crate::spawner_backends::session_current_member(&cfg, &session_meta) {
         Ok(member) => Some(member),
-        Err(error) => return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() })),
+        Err(error) => {
+          return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() }));
+        }
       }
     } else {
       None
@@ -465,10 +517,15 @@ async fn run_delegation(
       .map(str::to_string)
       .collect::<Vec<_>>();
     let role = request.task_type.as_str();
-    let decided = match pool.route(&cfg, role, &request.description, &candidates, Some(&session_backend)).await {
+    let decided = match pool
+      .route(&cfg, role, &request.description, &candidates, Some(&session_backend))
+      .await
+    {
       Ok(answer) => match pool.decide(&cfg, role, answer) {
         Ok(decided) => decided,
-        Err(error) => return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() })),
+        Err(error) => {
+          return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() }));
+        }
       },
       Err(error) => {
         tracing::warn!(
@@ -490,7 +547,8 @@ async fn run_delegation(
     None
   };
   // The child task's id as `create_task_locked` derives it, which keys the child's pending hold at its dispatch.
-  let child_session_id = control_events::stable_task_id(Some(&request.session_id), &delegate_request_id(&request));
+  let child_session_id =
+    control_events::stable_task_id(Some(&request.session_id), &delegate_request_id(&request));
   let resolved = if let Some(routed_backend) = routed_backend {
     crate::spawner_backends::resolve_requested_subagent_backend_model(
       &cfg,
@@ -503,16 +561,26 @@ async fn run_delegation(
     )
     .await
     .map(Some)
-  } else if matches!(request.task_type, TaskType::Verify | TaskType::ColdRead) && named_backend.is_none() {
-    let class = if request.task_type == TaskType::Verify { CallClass::Verify } else { CallClass::ColdRead };
+  } else if matches!(request.task_type, TaskType::Verify | TaskType::ColdRead)
+    && named_backend.is_none()
+  {
+    let class =
+      if request.task_type == TaskType::Verify { CallClass::Verify } else { CallClass::ColdRead };
     let class_pool = crate::spawner_backends::class_pool_id(&cfg, class).map(str::to_string);
-    crate::spawner_backends::select_verify_backend(&cfg, &features.store, &request.session_id, class, &[], &pool)
-      .await
-      .map(|resolved| {
-        resolved.map(|(backend, model, _tried_backends)| {
-          crate::spawner_backends::class_selected_backend(&cfg, class_pool.as_deref(), backend, model)
-        })
+    crate::spawner_backends::select_verify_backend(
+      &cfg,
+      &features.store,
+      &request.session_id,
+      class,
+      &[],
+      &pool,
+    )
+    .await
+    .map(|resolved| {
+      resolved.map(|(backend, model, _tried_backends)| {
+        crate::spawner_backends::class_selected_backend(&cfg, class_pool.as_deref(), backend, model)
       })
+    })
   } else {
     crate::spawner_backends::resolve_requested_subagent_backend_model(
       &cfg,
@@ -528,10 +596,26 @@ async fn run_delegation(
   };
   let subagent = match resolved {
     Ok(Some(subagent)) => subagent,
-    Ok(None) => return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": "no backend is available" })),
-    Err(error) => return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() })),
+    Ok(None) => {
+      return responses::json(
+        StatusCode::BAD_REQUEST,
+        &json!({ "detail": "no backend is available" }),
+      );
+    }
+    Err(error) => {
+      return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() }));
+    }
   };
-  match delegate_task_tree(&runtime, &request, &caller_identity, &task_spec, &subagent, route.as_ref()).await {
+  match delegate_task_tree(
+    &runtime,
+    &request,
+    &caller_identity,
+    &task_spec,
+    &subagent,
+    route.as_ref(),
+  )
+  .await
+  {
     Ok(response) => responses::json(StatusCode::OK, &response),
     Err(error) => delegate_error_response(error),
   }
@@ -562,11 +646,18 @@ async fn delegate_bound_round(
 ) -> Result<Value, DelegateError> {
   let features = &runtime.features;
   let bound_task = request.bound_task.as_deref().expect("a bound delegation names its task");
-  let readers = features.hooks.bound_round_readers().map_err(|error| DelegateError::Internal(error.to_string()))?;
+  let readers = features
+    .hooks
+    .bound_round_readers()
+    .map_err(|error| DelegateError::Internal(error.to_string()))?;
   let internal = |error: anyhow::Error| DelegateError::Internal(format!("{error:#}"));
-  let binding = (readers.binding)(features, bound_task).await.map_err(internal)?.ok_or_else(|| {
-    DelegateError::Refused(StatusCode::NOT_FOUND, format!("scheduled task {bound_task} does not exist"))
-  })?;
+  let binding =
+    (readers.binding)(features, bound_task).await.map_err(internal)?.ok_or_else(|| {
+      DelegateError::Refused(
+        StatusCode::NOT_FOUND,
+        format!("scheduled task {bound_task} does not exist"),
+      )
+    })?;
   if binding.session_id.as_deref() != Some(request.session_id.as_str()) {
     return Err(DelegateError::Refused(
       StatusCode::FORBIDDEN,
@@ -575,12 +666,21 @@ async fn delegate_bound_round(
   }
   let kind_refusal = match binding.kind {
     ScheduledKind::Prompt => None,
-    ScheduledKind::Master => Some("a mode: master task takes no bound delegation: its prompt goes to its session"),
-    ScheduledKind::Steps => Some("a steps task takes no bound delegation: the server runs its steps"),
-    ScheduledKind::Handler => Some("a handler task takes no bound delegation: the server runs its handler"),
+    ScheduledKind::Master => {
+      Some("a mode: master task takes no bound delegation: its prompt goes to its session")
+    }
+    ScheduledKind::Steps => {
+      Some("a steps task takes no bound delegation: the server runs its steps")
+    }
+    ScheduledKind::Handler => {
+      Some("a handler task takes no bound delegation: the server runs its handler")
+    }
   };
   if let Some(reason) = kind_refusal {
-    return Err(DelegateError::Refused(StatusCode::BAD_REQUEST, format!("scheduled task {bound_task}: {reason}")));
+    return Err(DelegateError::Refused(
+      StatusCode::BAD_REQUEST,
+      format!("scheduled task {bound_task}: {reason}"),
+    ));
   }
   let note = Some(request.description.as_str()).filter(|note| !note.is_empty());
   if note.is_some() && !binding.has_repo {
@@ -593,29 +693,42 @@ async fn delegate_bound_round(
     return Err(DelegateError::Refused(StatusCode::CONFLICT, reason));
   }
   // A round in flight is refused before a member of the pool is selected; the same check runs again under the lock.
-  if let Some(worker) = (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)? {
+  if let Some(worker) =
+    (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?
+  {
     return Err(round_in_flight_refusal(bound_task, &worker));
   }
   let round = match readers.round.start(features, bound_task, note).await.map_err(internal)? {
     ScheduledRoundStart::Ready(round) => round,
-    ScheduledRoundStart::Refused(message) => return Err(DelegateError::Refused(StatusCode::CONFLICT, message)),
+    ScheduledRoundStart::Refused(message) => {
+      return Err(DelegateError::Refused(StatusCode::CONFLICT, message));
+    }
   };
   let cfg = features.config.get().map_err(|error| DelegateError::Internal(error.to_string()))?;
   let mut allowed = vec![cfg.charliebot_home.as_path()];
   if let Some(repo_path) = round.task_spec.repo_path.as_deref() {
     allowed.push(std::path::Path::new(repo_path));
   }
-  crate::expected_outputs::validate_with_allowed(&round.task_spec.goal, round.task_spec.repo_path.as_deref(), &allowed)
-    .map_err(|error| {
-      DelegateError::Refused(StatusCode::BAD_REQUEST, format!("{error}; declare it in the prompt file or --note"))
-    })?;
+  crate::expected_outputs::validate_with_allowed(
+    &round.task_spec.goal,
+    round.task_spec.repo_path.as_deref(),
+    &allowed,
+  )
+  .map_err(|error| {
+    DelegateError::Refused(
+      StatusCode::BAD_REQUEST,
+      format!("{error}; declare it in the prompt file or --note"),
+    )
+  })?;
   let mut round_spec = round.task_spec.clone();
   round_spec.force_push_branch = request.force_push_branch.clone();
   if let Some(refusal) = crate::force_push_grant::dispatch_refusal(&round_spec).map_err(internal)? {
     return Err(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
   let guard = features.store.control_lock().await;
-  if let Some(worker) = (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)? {
+  if let Some(worker) =
+    (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?
+  {
     return Err(round_in_flight_refusal(bound_task, &worker));
   }
   let child = features
@@ -638,8 +751,12 @@ async fn delegate_bound_round(
     .await?;
   let created_at = Instant::now();
   if round.session_backend.is_some() {
-    let member = Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(round.run_backend))]);
-    features.store.update_task_slot_fields_locked(&guard, &child.id, model_pool::OWNER, member).await?;
+    let member =
+      Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(round.run_backend))]);
+    features
+      .store
+      .update_task_slot_fields_locked(&guard, &child.id, model_pool::OWNER, member)
+      .await?;
   }
   let run_id = control_events::stable_run_id(&child.id, &format!("{}:work", round.request_id));
   let record = RunRecord {
@@ -708,7 +825,9 @@ async fn delegate_bound_round(
 fn round_in_flight_refusal(bound_task: &str, worker: &str) -> DelegateError {
   DelegateError::Refused(
     StatusCode::CONFLICT,
-    format!("a round of scheduled task {bound_task} is in flight in worker {worker}; it starts nothing new"),
+    format!(
+      "a round of scheduled task {bound_task} is in flight in worker {worker}; it starts nothing new"
+    ),
   )
 }
 
@@ -730,7 +849,8 @@ async fn delegate_task_tree(
   let caller = caller_identity.task_caller();
   let request_id = delegate_request_id(request);
   let name = if request.task_type == TaskType::ColdRead {
-    let path = request.cold_read.as_ref().expect("cold-read field contract was checked").page_path.as_str();
+    let path =
+      request.cold_read.as_ref().expect("cold-read field contract was checked").page_path.as_str();
     Some(format!(
       "Cold read: {}",
       std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or_default()
@@ -750,15 +870,20 @@ async fn delegate_task_tree(
   };
   features.store.runtime_gate(&create_request, &caller)?;
   let guard = features.store.control_lock().await;
-  let child = features.store.create_task_locked(&guard, create_request, caller, Default::default()).await?;
+  let child =
+    features.store.create_task_locked(&guard, create_request, caller, Default::default()).await?;
   let created_at = Instant::now();
   let state = features.store.task_state(&child.id)?;
   // A reused request id replays its child only with the backend and spec the child was created with; a request that
   // differs in either starts nothing. The backend compared is the one this request resolves to, so an omitted flag
   // replays when it resolves to the same backend.
-  if let Some(detail) =
-    delegate_replay::replay_mismatch_detail(&child, &request_id, &subagent.session_backend, task_spec, &state)?
-  {
+  if let Some(detail) = delegate_replay::replay_mismatch_detail(
+    &child,
+    &request_id,
+    &subagent.session_backend,
+    task_spec,
+    &state,
+  )? {
     return Err(DelegateError::Refused(StatusCode::CONFLICT, detail));
   }
   // A finished child takes no launch, whether or not this request's work run exists: the launcher would withhold its
@@ -773,7 +898,10 @@ async fn delegate_task_tree(
     );
     return Err(DelegateError::Refused(
       StatusCode::CONFLICT,
-      format!("delegated child {} is {state}; pass a new --request-id to delegate a new worker", child.id),
+      format!(
+        "delegated child {} is {state}; pass a new --request-id to delegate a new worker",
+        child.id
+      ),
     ));
   }
   let run_id = control_events::stable_run_id(&child.id, &format!("{request_id}:work"));
@@ -783,7 +911,12 @@ async fn delegate_task_tree(
       let slot_fields = Map::from_iter([("route".to_string(), json!(route))]);
       features
         .store
-        .update_task_slot_fields_locked(&guard, &child.id, charliebot_agents::backend_pool::METADATA_OWNER, slot_fields)
+        .update_task_slot_fields_locked(
+          &guard,
+          &child.id,
+          charliebot_agents::backend_pool::METADATA_OWNER,
+          slot_fields,
+        )
         .await?;
     }
     let record = RunRecord {
@@ -824,10 +957,17 @@ async fn delegate_task_tree(
       .map_err(|error| DelegateError::Internal(error.to_string()))?;
     // A child that keeps a pool id records the member its work run launches on, under the lock that registers that run.
     if subagent.session_backend != subagent.run_backend {
-      let member = Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(subagent.run_backend))]);
-      features.store.update_task_slot_fields_locked(&guard, &child.id, model_pool::OWNER, member).await?;
+      let member =
+        Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(subagent.run_backend))]);
+      features
+        .store
+        .update_task_slot_fields_locked(&guard, &child.id, model_pool::OWNER, member)
+        .await?;
     }
-    features.store.register_run_locked(&guard, &child.id, record, task_spec_text.as_deref()).await?;
+    features
+      .store
+      .register_run_locked(&guard, &child.id, record, task_spec_text.as_deref())
+      .await?;
   }
   drop(guard);
   let adapter = Arc::clone(&runtime.adapter);
@@ -857,7 +997,10 @@ async fn delegate_task_tree(
   }))
 }
 
-async fn require_session(features: &FeatureContext, session_id: &str) -> Result<bool, Box<Response>> {
+async fn require_session(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<bool, Box<Response>> {
   match features.store.get_session(session_id).await {
     Ok(Some(_)) => Ok(true),
     Ok(None) => Ok(false),
@@ -878,7 +1021,12 @@ async fn send_message(
   };
   match require_session(&features, &session_id).await {
     Ok(true) => {}
-    Ok(false) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
+    Ok(false) => {
+      return responses::json(
+        StatusCode::NOT_FOUND,
+        &json!({ "detail": SESSION_NOT_FOUND_DETAIL }),
+      );
+    }
     Err(response) => return *response,
   }
   let caller = match caller::resolve_caller(&parts.headers, &features) {
@@ -892,8 +1040,11 @@ async fn send_message(
   let uploaded_files = request.uploaded_files;
   let input_mode = request.input_mode.unwrap_or(None);
   let event_type = dispatch::input_event_type_for_caller(&caller);
-  let (from_session, from_session_name) =
-    if event_type == charliebot_core::event_types::USER { (None, None) } else { dispatch::agent_provenance(&caller) };
+  let (from_session, from_session_name) = if event_type == charliebot_core::event_types::USER {
+    (None, None)
+  } else {
+    dispatch::agent_provenance(&caller)
+  };
   let files = uploaded_files
     .into_iter()
     .map(|file| {
@@ -935,7 +1086,10 @@ async fn send_message(
   let decision = match dispatched {
     Ok(decision) => decision,
     Err(
-      error @ (StoreError::Conflict(_) | StoreError::Forbidden(_) | StoreError::Invalid(_) | StoreError::NotFound(_)),
+      error @ (StoreError::Conflict(_)
+      | StoreError::Forbidden(_)
+      | StoreError::Invalid(_)
+      | StoreError::NotFound(_)),
     ) => {
       let message = error.to_string();
       tracing::warn!(
@@ -959,7 +1113,10 @@ async fn send_message(
     "send_message"
   );
   let Some(launch) = decision.get("launch").and_then(Value::as_bool) else {
-    return responses::internal_error("RuntimeError", "dispatch decision has no boolean launch field".to_string());
+    return responses::internal_error(
+      "RuntimeError",
+      "dispatch decision has no boolean launch field".to_string(),
+    );
   };
   let Some(input_event_id) = admitted.get("id").and_then(CompactValue::as_str) else {
     return responses::internal_error("RuntimeError", "admitted input event has no id".to_string());
@@ -969,8 +1126,9 @@ async fn send_message(
     (event_types::INPUT_EVENT_ID): input_event_id,
     "launch": launch,
   });
-  if let Some(reason) =
-    decision.get("reason").filter(|value| !value.is_null() && value.as_str().is_some_and(|text| !text.is_empty()))
+  if let Some(reason) = decision
+    .get("reason")
+    .filter(|value| !value.is_null() && value.as_str().is_some_and(|text| !text.is_empty()))
   {
     response["reason"] = reason.clone();
   }
@@ -983,7 +1141,10 @@ async fn send_message(
 /// The agent relay behind `charliebot session send`: one `agent_message` admitted into the target session, then
 /// dispatched. The sender is the verified caller: the run token's session, or the operator's caller-session header.
 /// An over-limit message is refused before any lookup.
-async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum::http::Request<Body>) -> Response {
+async fn session_message(
+  State(runtime): State<Arc<TaskRuntime>>,
+  request: axum::http::Request<Body>,
+) -> Response {
   let features = Arc::clone(&runtime.features);
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
@@ -1023,12 +1184,22 @@ async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum:
   };
   let caller = match features.store.get_session(sender_id).await {
     Ok(Some(caller)) => caller,
-    Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
+    Ok(None) => {
+      return responses::json(
+        StatusCode::NOT_FOUND,
+        &json!({ "detail": SESSION_NOT_FOUND_DETAIL }),
+      );
+    }
     Err(error) => return task_http_error(error),
   };
   match features.store.get_session(&request.target_session_id).await {
     Ok(Some(_)) => {}
-    Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "Target session not found" })),
+    Ok(None) => {
+      return responses::json(
+        StatusCode::NOT_FOUND,
+        &json!({ "detail": "Target session not found" }),
+      );
+    }
     Err(error) => return task_http_error(error),
   }
   let request_id = identity.claims().map(|claims| {
@@ -1044,7 +1215,14 @@ async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum:
     (event_types::FROM_SESSION): caller.id,
     (event_types::FROM_SESSION_NAME): caller.name,
   });
-  match session_relay::deliver(Arc::clone(&runtime.dispatch), request, sender_id.to_string(), fields).await {
+  match session_relay::deliver(
+    Arc::clone(&runtime.dispatch),
+    request,
+    sender_id.to_string(),
+    fields,
+  )
+  .await
+  {
     Ok(answer) => responses::json(StatusCode::OK, &answer),
     Err(error) => task_http_error(error),
   }
@@ -1099,7 +1277,12 @@ async fn retry_run(
   };
   match require_session(&features, &session_id).await {
     Ok(true) => {}
-    Ok(false) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
+    Ok(false) => {
+      return responses::json(
+        StatusCode::NOT_FOUND,
+        &json!({ "detail": SESSION_NOT_FOUND_DETAIL }),
+      );
+    }
     Err(response) => return *response,
   }
   let caller = match caller::resolve_caller(&parts.headers, &features) {
@@ -1136,7 +1319,10 @@ async fn retry_run(
         None,
       )
       .await?;
-      runtime.adapter.clear_upstream_refusal(&session_id).map_err(|error| StoreError::new(error.to_string()))?;
+      runtime
+        .adapter
+        .clear_upstream_refusal(&session_id)
+        .map_err(|error| StoreError::new(error.to_string()))?;
       runtime.dispatch.dispatch_pending(&session_id).await?;
       Ok::<_, StoreError>((session_id, run))
     }
@@ -1145,7 +1331,10 @@ async fn retry_run(
     Ok(pair) => pair,
     Err(error) => return task_http_error(error),
   };
-  responses::json(StatusCode::OK, &json!({ "session_id": session_id, (event_types::RUN_ID): run.id }))
+  responses::json(
+    StatusCode::OK,
+    &json!({ "session_id": session_id, (event_types::RUN_ID): run.id }),
+  )
 }
 
 #[derive(Deserialize)]
@@ -1176,7 +1365,10 @@ async fn cancel_run(
   if let CallerIdentity::Agent { claims } = &caller
     && (claims.session_id != session_id || claims.run_id != run_id)
   {
-    return responses::json(StatusCode::FORBIDDEN, &json!({ "detail": "an agent may only stop its own bound run" }));
+    return responses::json(
+      StatusCode::FORBIDDEN,
+      &json!({ "detail": "an agent may only stop its own bound run" }),
+    );
   }
   let result = match features.store.request_stop(&session_id, &run_id, &request.request_id).await {
     Ok(result) => result,
@@ -1234,10 +1426,13 @@ async fn body_session_caller(
     Ok(json) => json,
     Err(response) => return Err(*response),
   };
-  let Path(session_id) =
-    Path::<String>::from_request_parts(&mut parts, features).await.map_err(IntoResponse::into_response)?;
+  let Path(session_id) = Path::<String>::from_request_parts(&mut parts, features)
+    .await
+    .map_err(IntoResponse::into_response)?;
   let meta = features.store.require_session(&session_id).await.map_err(task_http_error)?;
-  let caller = CallerIdentity::from_request_parts(&mut parts, features).await.map_err(IntoResponse::into_response)?;
+  let caller = CallerIdentity::from_request_parts(&mut parts, features)
+    .await
+    .map_err(IntoResponse::into_response)?;
   Ok((meta, caller, json))
 }
 
@@ -1265,7 +1460,9 @@ async fn archive_task(State(runtime): State<Arc<TaskRuntime>>, request: Request<
   let non_child = fields.non_child.unwrap_or(false);
   let task_id = meta.id.clone();
   let request_id = fields.request_id;
-  let archive = async move { completion.archive_task(&task_id, &request_id, &evidence, &caller, non_child).await };
+  let archive = async move {
+    completion.archive_task(&task_id, &request_id, &evidence, &caller, non_child).await
+  };
   let (status, payload) = match detached_run::run_to_end(archive).await {
     Ok(result) => result,
     Err(error) => return task_http_error(error),
@@ -1306,20 +1503,29 @@ async fn cancel_task(State(runtime): State<Arc<TaskRuntime>>, request: Request<B
     Err(error) => return task_http_error(error),
   };
   let detail = detail.as_object_mut().expect("session detail is a JSON object");
-  let stopped_runs = result.get(completion::STOPPED_RUNS_FIELD).expect("cancel result has stopped_runs").clone();
+  let stopped_runs =
+    result.get(completion::STOPPED_RUNS_FIELD).expect("cancel result has stopped_runs").clone();
   detail.insert(completion::STOPPED_RUNS_FIELD.to_string(), stopped_runs);
-  let stopped_processes =
-    result.get(completion::STOPPED_PROCESSES_FIELD).expect("cancel result has stopped_processes").clone();
+  let stopped_processes = result
+    .get(completion::STOPPED_PROCESSES_FIELD)
+    .expect("cancel result has stopped_processes")
+    .clone();
   detail.insert(completion::STOPPED_PROCESSES_FIELD.to_string(), stopped_processes);
-  let cancelled_triggers =
-    result.get(completion::CANCELLED_TRIGGERS_FIELD).expect("cancel result has cancelled_triggers").clone();
+  let cancelled_triggers = result
+    .get(completion::CANCELLED_TRIGGERS_FIELD)
+    .expect("cancel result has cancelled_triggers")
+    .clone();
   detail.insert(completion::CANCELLED_TRIGGERS_FIELD.to_string(), cancelled_triggers);
-  let failures = result.get(completion::FAILURES_FIELD).expect("cancel result has failures").clone();
+  let failures =
+    result.get(completion::FAILURES_FIELD).expect("cancel result has failures").clone();
   detail.insert(completion::FAILURES_FIELD.to_string(), failures);
   responses::json(StatusCode::OK, &Value::Object(detail.clone()))
 }
 
-async fn acknowledge_task_inputs(State(runtime): State<Arc<TaskRuntime>>, request: Request<Body>) -> Response {
+async fn acknowledge_task_inputs(
+  State(runtime): State<Arc<TaskRuntime>>,
+  request: Request<Body>,
+) -> Response {
   let features = Arc::clone(&runtime.features);
   let (meta, caller, json) = match body_session_caller(&features, request).await {
     Ok(parts) => parts,
@@ -1331,7 +1537,13 @@ async fn acknowledge_task_inputs(State(runtime): State<Arc<TaskRuntime>>, reques
   };
   let completion = Arc::clone(&runtime.completion);
   match completion
-    .acknowledge_inputs(&meta.id, &fields.request_id, &fields.input_ids, &fields.note.unwrap_or_default(), &caller)
+    .acknowledge_inputs(
+      &meta.id,
+      &fields.request_id,
+      &fields.input_ids,
+      &fields.note.unwrap_or_default(),
+      &caller,
+    )
     .await
   {
     Ok(response) => responses::json(StatusCode::OK, &response),
@@ -1351,7 +1563,10 @@ async fn unarchive_task(
     );
   }
   let completion = Arc::clone(&runtime.completion);
-  match completion.restore_task(&meta.id, &Uuid::new_v4().to_string(), "sidebar unarchive", &caller).await {
+  match completion
+    .restore_task(&meta.id, &Uuid::new_v4().to_string(), "sidebar unarchive", &caller)
+    .await
+  {
     Ok(response) => responses::json(StatusCode::OK, &json!({ "restored": response["restored"] })),
     Err(error) => task_http_error(error),
   }
@@ -1424,15 +1639,23 @@ mod tests {
   /// and no run launches, as a home without an execution adapter records it.
   fn feature_context(hooks: RuntimeHooks) -> (tempfile::TempDir, Arc<TaskRuntime>) {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
-      .unwrap();
+    std::fs::write(
+      home.path().join(CREDENTIALS_FILENAME),
+      "charliebot:\n  access_key: synthetic-access-key\n",
+    )
+    .unwrap();
     let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
     let tasks = crate::test_support::task_runtime_over(features);
     tasks.dispatch.set_executor(None);
     (home, tasks)
   }
 
-  async fn send(router: &Router, method: Method, path: &str, body: &str) -> axum::response::Response {
+  async fn send(
+    router: &Router,
+    method: Method,
+    path: &str,
+    body: &str,
+  ) -> axum::response::Response {
     send_body(
       router,
       method,
@@ -1444,8 +1667,14 @@ mod tests {
     .await
   }
 
-  async fn send_operator(router: &Router, path: &str, body: Vec<u8>, content_type: Option<&str>) -> Response {
-    send_body(router, Method::POST, path, body, content_type, Some("Bearer synthetic-access-key")).await
+  async fn send_operator(
+    router: &Router,
+    path: &str,
+    body: Vec<u8>,
+    content_type: Option<&str>,
+  ) -> Response {
+    send_body(router, Method::POST, path, body, content_type, Some("Bearer synthetic-access-key"))
+      .await
   }
 
   /// A session message from the operator, naming `caller_session` in the caller-session header.
@@ -1480,11 +1709,15 @@ mod tests {
   }
 
   fn add_session(features: &FeatureContext, session_id: &str) {
-    let metadata = SessionMetadata::new(session_id, "Synthetic task route session", TaskProfile::Manager);
+    let metadata =
+      SessionMetadata::new(session_id, "Synthetic task route session", TaskProfile::Manager);
     let directory = features.store.session_dir(session_id);
     std::fs::create_dir_all(directory.join("data")).unwrap();
-    std::fs::write(directory.join("metadata.json"), metadata.to_json_string(&features.hooks.metadata_slots(), true))
-      .unwrap();
+    std::fs::write(
+      directory.join("metadata.json"),
+      metadata.to_json_string(&features.hooks.metadata_slots(), true),
+    )
+    .unwrap();
     std::fs::write(directory.join("data").join("chat_events.jsonl"), "").unwrap();
     features.store.invalidate_cache(session_id);
   }
@@ -1595,7 +1828,11 @@ mod tests {
       held_since: None,
     };
     let guard = features.store.control_lock().await;
-    features.store.register_run_locked(&guard, session_id, record, Some("synthetic run")).await.unwrap();
+    features
+      .store
+      .register_run_locked(&guard, session_id, record, Some("synthetic run"))
+      .await
+      .unwrap();
     drop(guard);
     features.store.record_launch(session_id, run_id, 424242, "12345").await.unwrap();
     run_token::sign_run_token(&claims, "synthetic-access-key").unwrap()
@@ -1627,18 +1864,35 @@ mod tests {
       let response = send_operator_from(&router, "synthetic-sender", body.to_vec()).await;
       assert_eq!(response.status(), StatusCode::OK);
     }
-    let response =
-      send_operator(&router, "/api/internal/session-message", body.to_vec(), Some("application/json")).await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "an operator send names no caller session");
+    let response = send_operator(
+      &router,
+      "/api/internal/session-message",
+      body.to_vec(),
+      Some("application/json"),
+    )
+    .await;
+    assert_eq!(
+      response.status(),
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "an operator send names no caller session"
+    );
 
     let events = features.store.load_chat_events_sync("synthetic-target").unwrap();
-    let agent_sends: Vec<_> =
-      events.iter().filter(|event| event.get("type").and_then(CompactValue::as_str) == Some("agent_message")).collect();
+    let agent_sends: Vec<_> = events
+      .iter()
+      .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some("agent_message"))
+      .collect();
     let expected_request_id = format!(
       "agent-send-{}",
-      &charliebot_core::text_repr::sha256_hex("synthetic-run\0session send\0synthetic-target\0same send")[..24]
+      &charliebot_core::text_repr::sha256_hex(
+        "synthetic-run\0session send\0synthetic-target\0same send"
+      )[..24]
     );
-    assert_eq!(agent_sends.len(), 3, "one agent replay and two distinct operator sends: {agent_sends:?}");
+    assert_eq!(
+      agent_sends.len(),
+      3,
+      "one agent replay and two distinct operator sends: {agent_sends:?}"
+    );
     assert_eq!(agent_sends[0]["request_id"], expected_request_id);
     assert!(agent_sends[1].get("request_id").is_none());
     assert!(agent_sends[2].get("request_id").is_none());
@@ -1669,7 +1923,11 @@ mod tests {
     // The session dependency resolves before the caller, so
     // the four completion routes answer 404 for an unknown session before any credential check.
     let route_cases = [
-      ("/api/chat/synthetic-session/message", r#"{"content":"synthetic message"}"#, StatusCode::NOT_FOUND),
+      (
+        "/api/chat/synthetic-session/message",
+        r#"{"content":"synthetic message"}"#,
+        StatusCode::NOT_FOUND,
+      ),
       ("/api/chat/synthetic-session/cancel", "", StatusCode::UNAUTHORIZED),
       (
         "/api/sessions/synthetic-session/retry",
@@ -1685,7 +1943,10 @@ mod tests {
     // The three task-completion routes take the session first, so an unknown session is 404, not 401.
     let session_first_route_cases = [
       ("/api/sessions/synthetic-session/archive", r#"{"request_id":"synthetic-request"}"#),
-      ("/api/sessions/synthetic-session/cancel", r#"{"request_id":"synthetic-request","reason":"synthetic"}"#),
+      (
+        "/api/sessions/synthetic-session/cancel",
+        r#"{"request_id":"synthetic-request","reason":"synthetic"}"#,
+      ),
       (
         "/api/sessions/synthetic-session/task-inputs/acknowledge",
         r#"{"request_id":"synthetic-request","input_ids":[]}"#,
@@ -1713,8 +1974,13 @@ mod tests {
     }
 
     // The removed close route is absent.
-    let removed =
-      send(&router, Method::POST, "/api/sessions/synthetic-session/complete", r#"{"request_id":"gone"}"#).await;
+    let removed = send(
+      &router,
+      Method::POST,
+      "/api/sessions/synthetic-session/complete",
+      r#"{"request_id":"gone"}"#,
+    )
+    .await;
     assert_eq!(removed.status(), StatusCode::NOT_FOUND);
 
     for (path, post_body) in session_first_route_cases {
@@ -1740,7 +2006,8 @@ mod tests {
     let missing_cold_read = send_operator(
       &router,
       "/api/internal/delegate",
-      br#"{"session_id":"synthetic-missing","description":"synthetic","task_type":"cold-read"}"#.to_vec(),
+      br#"{"session_id":"synthetic-missing","description":"synthetic","task_type":"cold-read"}"#
+        .to_vec(),
       Some("application/json"),
     )
     .await;
@@ -1758,7 +2025,8 @@ mod tests {
     let unknown_session = send_operator(
       &router,
       "/api/internal/delegate",
-      br#"{"session_id":"synthetic-missing","description":"synthetic","task_type":"script-run"}"#.to_vec(),
+      br#"{"session_id":"synthetic-missing","description":"synthetic","task_type":"script-run"}"#
+        .to_vec(),
       Some("application/json"),
     )
     .await;
@@ -1766,7 +2034,8 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_bound_delegation_refuses_each_field_the_unbound_path_defaults_and_a_cron_id_outside_one() {
+  async fn a_bound_delegation_refuses_each_field_the_unbound_path_defaults_and_a_cron_id_outside_one()
+   {
     let (_home, tasks) = feature_context(RuntimeHooks::new());
     let _features = &tasks.features;
     let router = routes(&tasks);
@@ -1780,13 +2049,22 @@ mod tests {
       r#""delegate_invocation":null"#,
       r#""cold_read":null"#,
     ] {
-      let body = format!(r#"{{"session_id":"synthetic-missing","description":"","bound_task":"synthetic",{field}}}"#);
-      let response =
-        send_operator(&router, "/api/internal/delegate", body.into_bytes(), Some("application/json")).await;
+      let body = format!(
+        r#"{{"session_id":"synthetic-missing","description":"","bound_task":"synthetic",{field}}}"#
+      );
+      let response = send_operator(
+        &router,
+        "/api/internal/delegate",
+        body.into_bytes(),
+        Some("application/json"),
+      )
+      .await;
       assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
     }
     let cron_id = br#"{"session_id":"synthetic-missing","description":"synthetic","request_id":"cron:synthetic:2026-11-18T00:00:00.000000+00:00:leaf"}"#;
-    let response = send_operator(&router, "/api/internal/delegate", cron_id.to_vec(), Some("application/json")).await;
+    let response =
+      send_operator(&router, "/api/internal/delegate", cron_id.to_vec(), Some("application/json"))
+        .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
   }
 
@@ -1798,7 +2076,10 @@ mod tests {
     create_upload_session(features, "synthetic-manager").await;
     features
       .store
-      .append_chat_event("synthetic-manager", json!({"type": "task_closed", "outcome": "completed"}))
+      .append_chat_event(
+        "synthetic-manager",
+        json!({"type": "task_closed", "outcome": "completed"}),
+      )
       .await
       .unwrap();
     let before_children = features.store.child_ids("synthetic-manager").unwrap();
@@ -1830,26 +2111,39 @@ mod tests {
 
     let response = router
       .clone()
-      .oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "../synthetic.txt", b"first"))
+      .oneshot(multipart_upload(
+        &format!("/api/chat/{SESSION_ID}/upload"),
+        "../synthetic.txt",
+        b"first",
+      ))
       .await
       .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();
     let saved_path = uploads_dir.join("synthetic.txt").canonicalize().unwrap();
-    assert_eq!(body, json!({"filename": "../synthetic.txt", "path": saved_path.to_string_lossy(), "size": 5}));
+    assert_eq!(
+      body,
+      json!({"filename": "../synthetic.txt", "path": saved_path.to_string_lossy(), "size": 5})
+    );
     assert_eq!(std::fs::read(&saved_path).unwrap(), b"first");
 
     let response = router
       .clone()
-      .oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "synthetic.txt", b"replacement"))
+      .oneshot(multipart_upload(
+        &format!("/api/chat/{SESSION_ID}/upload"),
+        "synthetic.txt",
+        b"replacement",
+      ))
       .await
       .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(std::fs::read(&saved_path).unwrap(), b"replacement");
 
-    let response =
-      router.oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "", b"nameless")).await.unwrap();
+    let response = router
+      .oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "", b"nameless"))
+      .await
+      .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();
@@ -1871,13 +2165,18 @@ mod tests {
     let payload: Vec<u8> = (0..2_621_443_u32).map(|index| (index % 251) as u8).collect();
 
     let response = router
-      .oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "synthetic-large.bin", &payload))
+      .oneshot(multipart_upload(
+        &format!("/api/chat/{SESSION_ID}/upload"),
+        "synthetic-large.bin",
+        &payload,
+      ))
       .await
       .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();
-    let saved_path = config.sessions_dir().join(SESSION_ID).join("uploads").join("synthetic-large.bin");
+    let saved_path =
+      config.sessions_dir().join(SESSION_ID).join("uploads").join("synthetic-large.bin");
     assert_eq!(body["size"], payload.len());
     assert_eq!(std::fs::read(saved_path).unwrap(), payload);
   }
@@ -1888,12 +2187,19 @@ mod tests {
     let (_home, tasks) = feature_context(RuntimeHooks::new());
     let _features = &tasks.features;
     let response = routes(&tasks)
-      .oneshot(multipart_upload("/api/chat/synthetic-missing-session/upload", "synthetic.txt", b"content"))
+      .oneshot(multipart_upload(
+        "/api/chat/synthetic-missing-session/upload",
+        "synthetic.txt",
+        b"content",
+      ))
       .await
       .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({ "detail": SESSION_NOT_FOUND_DETAIL }));
+    assert_eq!(
+      serde_json::from_slice::<Value>(&body).unwrap(),
+      json!({ "detail": SESSION_NOT_FOUND_DETAIL })
+    );
   }
 
   #[tokio::test]
@@ -1908,7 +2214,11 @@ mod tests {
     std::fs::write(&uploads_dir, b"not a directory").unwrap();
 
     let response = routes(&tasks)
-      .oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "synthetic.txt", b"content"))
+      .oneshot(multipart_upload(
+        &format!("/api/chat/{SESSION_ID}/upload"),
+        "synthetic.txt",
+        b"content",
+      ))
       .await
       .unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -1928,12 +2238,19 @@ mod tests {
     std::fs::create_dir_all(uploads_dir.join("synthetic.txt")).unwrap();
 
     let response = routes(&tasks)
-      .oneshot(multipart_upload(&format!("/api/chat/{SESSION_ID}/upload"), "synthetic.txt", b"content"))
+      .oneshot(multipart_upload(
+        &format!("/api/chat/{SESSION_ID}/upload"),
+        "synthetic.txt",
+        b"content",
+      ))
       .await
       .unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({ "detail": "Failed to save uploaded file" }));
+    assert_eq!(
+      serde_json::from_slice::<Value>(&body).unwrap(),
+      json!({ "detail": "Failed to save uploaded file" })
+    );
   }
 
   #[tokio::test]
@@ -1948,11 +2265,13 @@ mod tests {
     let router = routes(&tasks);
     let path = "/api/chat/synthetic-session/message";
     let valid = r#"{"content":"synthetic message","request_id":"synthetic-send-1","uploaded_files":[{"filename":"sample.txt","path":"/tmp/sample.txt","size":2}],"input_mode":"chat"}"#;
-    let response = send_operator(&router, path, valid.as_bytes().to_vec(), Some("application/json")).await;
+    let response =
+      send_operator(&router, path, valid.as_bytes().to_vec(), Some("application/json")).await;
     assert_accepted(response).await;
 
     // An absent uploaded_files key defaults to an empty list.
-    let utf16 = utf16le_json(r#"{"content":"synthetic UTF-16 message","request_id":"synthetic-send-2"}"#);
+    let utf16 =
+      utf16le_json(r#"{"content":"synthetic UTF-16 message","request_id":"synthetic-send-2"}"#);
     let response = send_operator(&router, path, utf16, Some("application/json")).await;
     assert_accepted(response).await;
 
@@ -1968,7 +2287,8 @@ mod tests {
 
     // Two files are accepted, and an uploaded file ignores its extra keys.
     let two_files = r#"{"content":"synthetic message","request_id":"synthetic-send-4","uploaded_files":[{"filename":"first.txt","path":"/tmp/first.txt","size":2},{"filename":"second.txt","path":"/tmp/second.txt","unknown":1}]}"#;
-    let response = send_operator(&router, path, two_files.as_bytes().to_vec(), Some("application/json")).await;
+    let response =
+      send_operator(&router, path, two_files.as_bytes().to_vec(), Some("application/json")).await;
     assert_accepted(response).await;
   }
 
@@ -2068,7 +2388,13 @@ mod tests {
     )
     .await;
     assert_validation(
-      send_operator(&router, path, br#"{"content":"synthetic message"}"#.to_vec(), Some("text/plain")).await,
+      send_operator(
+        &router,
+        path,
+        br#"{"content":"synthetic message"}"#.to_vec(),
+        Some("text/plain"),
+      )
+      .await,
       "model_attributes_type",
       json!(["body"]),
     )
@@ -2088,7 +2414,11 @@ mod tests {
 
     let wrong_types = [
       (r#"{"content":1}"#, "value_error", json!(["body", "content"])),
-      (r#"{"content":"x","uploaded_files":"wrong"}"#, "value_error", json!(["body", "uploaded_files"])),
+      (
+        r#"{"content":"x","uploaded_files":"wrong"}"#,
+        "value_error",
+        json!(["body", "uploaded_files"]),
+      ),
       (r#"{"content":"x","input_mode":1}"#, "value_error", json!(["body", "input_mode"])),
       (
         r#"{"content":"x","uploaded_files":[{"filename":1,"path":"x"}]}"#,
@@ -2121,8 +2451,13 @@ mod tests {
     )
     .await;
     assert_validation(
-      send_operator(&router, path, br#"{"content":"x","uploaded_files":[{}]}"#.to_vec(), Some("application/json"))
-        .await,
+      send_operator(
+        &router,
+        path,
+        br#"{"content":"x","uploaded_files":[{}]}"#.to_vec(),
+        Some("application/json"),
+      )
+      .await,
       "missing",
       json!(["body", "uploaded_files", 0, "filename"]),
     )
@@ -2151,10 +2486,12 @@ mod tests {
     let router = routes(&tasks);
     let path = "/api/chat/synthetic-request-session/message";
 
-    for (body, error_type) in
-      [(r#"{"content":"missing"}"#, "missing"), (r#"{"content":"empty","request_id":""}"#, "value_error")]
-    {
-      let response = send_operator(&router, path, body.as_bytes().to_vec(), Some("application/json")).await;
+    for (body, error_type) in [
+      (r#"{"content":"missing"}"#, "missing"),
+      (r#"{"content":"empty","request_id":""}"#, "value_error"),
+    ] {
+      let response =
+        send_operator(&router, path, body.as_bytes().to_vec(), Some("application/json")).await;
       assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
       let body = response_json(response).await;
       assert_eq!(body["detail"][0]["type"], error_type);
@@ -2181,7 +2518,9 @@ mod tests {
     let events = features.store.load_all_facts_view_sync("synthetic-request-session").unwrap();
     let inputs: Vec<_> = events
       .iter()
-      .filter(|event| event.get("request_id").and_then(CompactValue::as_str) == Some("browser-send-1"))
+      .filter(|event| {
+        event.get("request_id").and_then(CompactValue::as_str) == Some("browser-send-1")
+      })
       .collect();
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0]["id"].as_str(), first_body["input_event_id"].as_str());
@@ -2216,7 +2555,9 @@ mod tests {
     assert_eq!(
       events
         .iter()
-        .filter(|event| event.get("request_id").and_then(CompactValue::as_str) == Some("dispatch-error"))
+        .filter(
+          |event| event.get("request_id").and_then(CompactValue::as_str) == Some("dispatch-error")
+        )
         .count(),
       1
     );
@@ -2231,9 +2572,11 @@ mod tests {
     let router = routes(&tasks);
     let path = "/api/sessions/synthetic-session/retry";
     let valid = r#"{"request_id":"synthetic-request","run_id":"synthetic-run"}"#;
-    let response = send_operator(&router, path, valid.as_bytes().to_vec(), Some("application/json")).await;
+    let response =
+      send_operator(&router, path, valid.as_bytes().to_vec(), Some("application/json")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let response = send_operator(&router, path, utf16le_json(valid), Some("application/json")).await;
+    let response =
+      send_operator(&router, path, utf16le_json(valid), Some("application/json")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     assert_validation(
@@ -2291,9 +2634,13 @@ mod tests {
     .await;
     // serde stops at the first failing key in the body's order, so the field error is the only one reported. The
     // extra key is refused by its own case above.
-    let response =
-      send_operator(&router, path, br#"{"request_id":1,"run_id":"x","extra":true}"#.to_vec(), Some("application/json"))
-        .await;
+    let response = send_operator(
+      &router,
+      path,
+      br#"{"request_id":1,"run_id":"x","extra":true}"#.to_vec(),
+      Some("application/json"),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = response_json(response).await;
     assert_eq!(body["detail"][0]["type"], "value_error");
@@ -2326,9 +2673,14 @@ mod tests {
       StatusCode::NOT_FOUND
     );
     assert_eq!(
-      send_operator(&router, path, utf16le_json(r#"{"request_id":"synthetic-request"}"#), Some("application/json"))
-        .await
-        .status(),
+      send_operator(
+        &router,
+        path,
+        utf16le_json(r#"{"request_id":"synthetic-request"}"#),
+        Some("application/json")
+      )
+      .await
+      .status(),
       StatusCode::NOT_FOUND
     );
     assert_validation(
@@ -2368,14 +2720,25 @@ mod tests {
     )
     .await;
     assert_validation(
-      send_operator(&router, path, br#"{"request_id":"x","extra":true}"#.to_vec(), Some("application/json")).await,
+      send_operator(
+        &router,
+        path,
+        br#"{"request_id":"x","extra":true}"#.to_vec(),
+        Some("application/json"),
+      )
+      .await,
       "extra_forbidden",
       json!(["body", "extra"]),
     )
     .await;
     // serde stops at the first failing key in the body's order, so the field error is the only one reported.
-    let response =
-      send_operator(&router, path, br#"{"request_id":1,"extra":true}"#.to_vec(), Some("application/json")).await;
+    let response = send_operator(
+      &router,
+      path,
+      br#"{"request_id":1,"extra":true}"#.to_vec(),
+      Some("application/json"),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = response_json(response).await;
     assert_eq!(body["detail"][0]["type"], "value_error");

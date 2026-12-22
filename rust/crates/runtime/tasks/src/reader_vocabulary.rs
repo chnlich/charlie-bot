@@ -45,7 +45,11 @@ struct Group {
 /// The reader vocabulary under `repo`, with the reader's name and the host's `known_terms` when they are set. The
 /// section must hold exactly two lists of nested names: the agent-work terms first, then the known terms. Each call reads
 /// the section afresh, and the host's names and terms come in from the caller's config as that config was loaded.
-pub fn load(repo: &RepoRoot, user_name: Option<&str>, known_terms: &[String]) -> anyhow::Result<ReaderVocabulary> {
+pub fn load(
+  repo: &RepoRoot,
+  user_name: Option<&str>,
+  known_terms: &[String],
+) -> anyhow::Result<ReaderVocabulary> {
   let section = file_section(repo, VOCABULARY_FILE, VOCABULARY_HEADING)?;
   let groups = groups(&section);
   let [agent_work, known] = groups.as_slice() else {
@@ -54,32 +58,55 @@ pub fn load(repo: &RepoRoot, user_name: Option<&str>, known_terms: &[String]) ->
       groups.len()
     );
   };
-  let is_agent_work = |term: &str| agent_work.names.iter().any(|listed| listed.eq_ignore_ascii_case(term));
+  let is_agent_work =
+    |term: &str| agent_work.names.iter().any(|listed| listed.eq_ignore_ascii_case(term));
   let name = user_name.map(str::trim).filter(|name| !is_agent_work(name));
-  let host: Vec<String> =
-    known_terms.iter().map(|term| term.trim()).filter(|term| !is_agent_work(term)).map(str::to_string).collect();
+  let host: Vec<String> = known_terms
+    .iter()
+    .map(|term| term.trim())
+    .filter(|term| !is_agent_work(term))
+    .map(str::to_string)
+    .collect();
   let mut known_terms = known.names.clone();
   known_terms.extend(name.map(str::to_string));
   known_terms.extend(host.iter().cloned());
   let name_line = format!("The reader's own name: {}", user_name.map_or(NO_NAME, str::trim));
-  let host_lines: Vec<String> =
-    if host.is_empty() { Vec::new() } else { vec![format!("The host's known terms: {}", host.join(", "))] };
+  let host_lines: Vec<String> = if host.is_empty() {
+    Vec::new()
+  } else {
+    vec![format!("The host's known terms: {}", host.join(", "))]
+  };
   let block = [
-    vec![BLOCK_HEADER.to_string(), agent_work.lines.join("\n"), known.lines.join("\n"), name_line.clone()],
+    vec![
+      BLOCK_HEADER.to_string(),
+      agent_work.lines.join("\n"),
+      known.lines.join("\n"),
+      name_line.clone(),
+    ],
     host_lines.clone(),
   ]
   .concat()
   .join("\n");
   let opening_block =
-    [vec![BLOCK_HEADER.to_string(), known.lines.join("\n"), name_line], host_lines].concat().join("\n");
-  Ok(ReaderVocabulary { agent_work_terms: agent_work.names.clone(), known_terms, block, opening_block })
+    [vec![BLOCK_HEADER.to_string(), known.lines.join("\n"), name_line], host_lines]
+      .concat()
+      .join("\n");
+  Ok(ReaderVocabulary {
+    agent_work_terms: agent_work.names.clone(),
+    known_terms,
+    block,
+    opening_block,
+  })
 }
 
 /// The terms the reader knows under the server's profile: the vocabulary of its repo, with its configured user name and
 /// host known terms. The server's checks read the known terms through this function, so they match the CLI's list.
 pub fn known_terms_of_server(features: &FeatureContext) -> anyhow::Result<Vec<String>> {
   let config = features.config.get()?;
-  Ok(load(&features.services.repo_root, config.ui.user_name.as_deref(), &config.ui.known_terms)?.known_terms)
+  Ok(
+    load(&features.services.repo_root, config.ui.user_name.as_deref(), &config.ui.known_terms)?
+      .known_terms,
+  )
 }
 
 /// The block that a probe asking whether a word is unexplained carries: the known concepts, the reader's name and the
@@ -102,7 +129,9 @@ fn groups(section: &str) -> Vec<Group> {
     let Some(group) = current.as_mut() else { continue };
     group.lines.push(line.to_string());
     if let Some(item) = line.strip_prefix("  - ") {
-      group.names.extend(item.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string));
+      group
+        .names
+        .extend(item.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string));
     }
   }
   bullets.extend(current.filter(|group| !group.names.is_empty()));
@@ -135,7 +164,8 @@ mod tests {
   fn repo_with(section: &str) -> tempfile::TempDir {
     let repo = tempfile::tempdir().expect("a temporary repo");
     let guide = repo.path().join(VOCABULARY_FILE);
-    std::fs::create_dir_all(guide.parent().expect("the guide's directory")).expect("the genres directory");
+    std::fs::create_dir_all(guide.parent().expect("the guide's directory"))
+      .expect("the genres directory");
     std::fs::write(guide, format!("# Explaining to the User\n\n{section}")).expect("the guide");
     repo
   }
@@ -143,7 +173,8 @@ mod tests {
   #[test]
   fn the_two_lists_split_into_agent_work_terms_and_known_terms_with_the_user_name() {
     let repo = repo_with(SECTION);
-    let vocabulary = load(&repo_root_at(repo.path()), Some(" Morgan "), &[]).expect("the vocabulary");
+    let vocabulary =
+      load(&repo_root_at(repo.path()), Some(" Morgan "), &[]).expect("the vocabulary");
     assert_eq!(vocabulary.agent_work_terms, ["node", "父节点", "子节点", "line", "主线", "这条线"]);
     assert_eq!(vocabulary.known_terms, ["CharlieBot", "take off", "起飞", "agent", "Morgan"]);
     assert!(vocabulary.block.starts_with(BLOCK_HEADER), "{}", vocabulary.block);
@@ -152,7 +183,11 @@ mod tests {
     assert!(vocabulary.opening_block.starts_with(BLOCK_HEADER), "{}", vocabulary.opening_block);
     assert!(vocabulary.opening_block.contains("CharlieBot"), "{}", vocabulary.opening_block);
     assert!(!vocabulary.opening_block.contains("line, 主线"), "{}", vocabulary.opening_block);
-    assert!(vocabulary.opening_block.ends_with("The reader's own name: Morgan"), "{}", vocabulary.opening_block);
+    assert!(
+      vocabulary.opening_block.ends_with("The reader's own name: Morgan"),
+      "{}",
+      vocabulary.opening_block
+    );
   }
 
   #[test]
@@ -167,11 +202,21 @@ mod tests {
   fn host_known_terms_join_the_known_terms_and_both_blocks_and_an_unset_list_adds_no_line() {
     let repo = repo_with(SECTION);
     let terms = ["Harbor".to_string(), "Mira Vale".to_string()];
-    let vocabulary = load(&repo_root_at(repo.path()), Some("Morgan"), &terms).expect("the vocabulary");
-    assert_eq!(vocabulary.known_terms, ["CharlieBot", "take off", "起飞", "agent", "Morgan", "Harbor", "Mira Vale"]);
-    assert!(vocabulary.block.ends_with("The reader's own name: Morgan\nThe host's known terms: Harbor, Mira Vale"));
+    let vocabulary =
+      load(&repo_root_at(repo.path()), Some("Morgan"), &terms).expect("the vocabulary");
+    assert_eq!(
+      vocabulary.known_terms,
+      ["CharlieBot", "take off", "起飞", "agent", "Morgan", "Harbor", "Mira Vale"]
+    );
     assert!(
-      vocabulary.opening_block.ends_with("The reader's own name: Morgan\nThe host's known terms: Harbor, Mira Vale")
+      vocabulary
+        .block
+        .ends_with("The reader's own name: Morgan\nThe host's known terms: Harbor, Mira Vale")
+    );
+    assert!(
+      vocabulary
+        .opening_block
+        .ends_with("The reader's own name: Morgan\nThe host's known terms: Harbor, Mira Vale")
     );
     let unset = load(&repo_root_at(repo.path()), Some("Morgan"), &[]).expect("the vocabulary");
     assert!(!unset.block.contains("host's known terms"), "{}", unset.block);
@@ -201,7 +246,9 @@ mod tests {
 
   #[test]
   fn a_guide_without_the_vocabulary_section_is_an_error() {
-    assert!(load(&repo_root_at(repo_with("## Why Before What\n- a reason\n").path()), None, &[]).is_err());
+    assert!(
+      load(&repo_root_at(repo_with("## Why Before What\n- a reason\n").path()), None, &[]).is_err()
+    );
   }
 
   #[test]

@@ -36,11 +36,9 @@ pub const PROTECTED_PATHS: &[ProtectedPath] = &[
 
 /// The entry of the list that covers `path`: the same file, or a file under a directory entry.
 pub fn protected_entry(path: &str) -> Option<&'static ProtectedPath> {
-  PROTECTED_PATHS.iter().find(
-    |entry| {
-      if entry.path.ends_with('/') { path.starts_with(entry.path) } else { path == entry.path }
-    },
-  )
+  PROTECTED_PATHS.iter().find(|entry| {
+    if entry.path.ends_with('/') { path.starts_with(entry.path) } else { path == entry.path }
+  })
 }
 
 /// The changed paths that the list protects, in the order given.
@@ -85,7 +83,9 @@ mod tests {
 
   #[test]
   fn a_directory_entry_covers_the_files_under_it_and_a_file_entry_only_itself() {
-    assert!(protected_entry("rust/crates/runtime/tasks/src/web_screenshots/landing_check.rs").is_some());
+    assert!(
+      protected_entry("rust/crates/runtime/tasks/src/web_screenshots/landing_check.rs").is_some()
+    );
     assert!(protected_entry(".github/workflows/screenshots-status.yml").is_some());
     assert!(protected_entry("rust/crates/runtime/tasks/src/land.rs").is_some());
     assert!(protected_entry("rust/crates/runtime/tasks/src/land/shared.rs").is_none());
@@ -103,8 +103,11 @@ mod tests {
 
   #[test]
   fn the_protected_paths_keep_their_order() {
-    let changed =
-      vec!["src/a.rs".to_string(), "dev/git-hooks/pre-push".to_string(), ".github/workflows/ci.yml".to_string()];
+    let changed = vec![
+      "src/a.rs".to_string(),
+      "dev/git-hooks/pre-push".to_string(),
+      ".github/workflows/ci.yml".to_string(),
+    ];
     assert_eq!(protected_paths(&changed), ["dev/git-hooks/pre-push", ".github/workflows/ci.yml"]);
   }
 }

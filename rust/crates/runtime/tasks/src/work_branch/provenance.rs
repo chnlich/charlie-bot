@@ -68,29 +68,45 @@ struct Folded {
 
 /// Folds the moves, oldest first, from the creation point.
 fn fold_moves(creation: &str, moves: &[Move]) -> Folded {
-  moves.iter().fold(Folded { start: creation.to_string(), made: false, reset: false }, |state, mv| match mv {
-    Move::Made => Folded { made: true, ..state },
-    Move::Kept => state,
-    Move::Rebased { onto } => Folded { start: onto.clone(), ..state },
-    Move::Reset { sha } => Folded { start: sha.clone(), made: false, reset: true },
-  })
+  moves.iter().fold(
+    Folded { start: creation.to_string(), made: false, reset: false },
+    |state, mv| match mv {
+      Move::Made => Folded { made: true, ..state },
+      Move::Kept => state,
+      Move::Rebased { onto } => Folded { start: onto.clone(), ..state },
+      Move::Reset { sha } => Folded { start: sha.clone(), made: false, reset: true },
+    },
+  )
 }
 
 /// The commits `branch` counts as its own, given its current tip `tip` and the `target` it delivers to. The count can
 /// include the base's commits: see the known limit in the module doc.
-pub(crate) async fn own_commits(repo: &Path, branch: &str, tip: &str, target: &str) -> anyhow::Result<OwnCommits> {
+pub(crate) async fn own_commits(
+  repo: &Path,
+  branch: &str,
+  tip: &str,
+  target: &str,
+) -> anyhow::Result<OwnCommits> {
   let (creation, moves) = read_moves(repo, branch, target).await?;
   let folded = fold_moves(&creation, &moves);
-  let count =
-    if folded.made { git::git_rev_list_count_checked(repo, &format!("{}..{tip}", folded.start)).await? } else { 0 };
+  let count = if folded.made {
+    git::git_rev_list_count_checked(repo, &format!("{}..{tip}", folded.start)).await?
+  } else {
+    0
+  };
   Ok(OwnCommits { count, reset: folded.reset })
 }
 
 /// The creation point and the moves that followed it, read from the branch's reflog. `target` decides whether a
 /// fast-forward marks a commit: one whose new tip the target holds marks none.
-async fn read_moves(repo: &Path, branch: &str, target: &str) -> anyhow::Result<(String, Vec<Move>)> {
+async fn read_moves(
+  repo: &Path,
+  branch: &str,
+  target: &str,
+) -> anyhow::Result<(String, Vec<Move>)> {
   let entries = reflog_entries(repo, branch).await?;
-  let (creation, later) = entries.split_first().with_context(|| format!("branch {branch} has no reflog entry"))?;
+  let (creation, later) =
+    entries.split_first().with_context(|| format!("branch {branch} has no reflog entry"))?;
   let mut moves = Vec::with_capacity(later.len());
   let mut previous = creation.0.as_str();
   for (sha, subject) in later {
@@ -104,9 +120,9 @@ async fn read_moves(repo: &Path, branch: &str, target: &str) -> anyhow::Result<(
       let adds_run_commits = !is_rebase(subject) && !is_ancestor(repo, sha, target).await?;
       if adds_run_commits { Move::Made } else { Move::Kept }
     } else if is_rebase(subject) {
-      let (_, onto) = subject
-        .rsplit_once(" onto ")
-        .with_context(|| format!("the rebase entry {subject:?} of branch {branch} names no base"))?;
+      let (_, onto) = subject.rsplit_once(" onto ").with_context(|| {
+        format!("the rebase entry {subject:?} of branch {branch} names no base")
+      })?;
       Move::Rebased { onto: onto.to_string() }
     } else {
       Move::Reset { sha: sha.clone() }
@@ -154,11 +170,18 @@ async fn reflog_entries(repo: &Path, branch: &str) -> anyhow::Result<Vec<(String
 
 /// Whether `ancestor` is an ancestor of `descendant`. Git answers in its exit status: 0 when it is, 1 when it is not.
 async fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> anyhow::Result<bool> {
-  let proc = git::git_proc_bytes(repo, &ancestry_args(ancestor, descendant), git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
-    .await
-    .map_err(|error| {
-      anyhow::anyhow!("the ancestry check of {ancestor} against {descendant} failed: {}", error.text())
-    })?;
+  let proc = git::git_proc_bytes(
+    repo,
+    &ancestry_args(ancestor, descendant),
+    git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  )
+  .await
+  .map_err(|error| {
+    anyhow::anyhow!(
+      "the ancestry check of {ancestor} against {descendant} failed: {}",
+      error.text()
+    )
+  })?;
   match proc.returncode {
     0 => Ok(true),
     1 => Ok(false),
@@ -181,7 +204,10 @@ mod tests {
 
   #[test]
   fn a_commit_counts_from_the_creation_point() {
-    assert_eq!(fold_moves("A", &[Move::Made]), Folded { start: "A".into(), made: true, reset: false });
+    assert_eq!(
+      fold_moves("A", &[Move::Made]),
+      Folded { start: "A".into(), made: true, reset: false }
+    );
   }
 
   #[test]
@@ -212,14 +238,24 @@ mod tests {
 
   #[test]
   fn a_fast_forward_keeps_the_run_and_its_start() {
-    assert_eq!(fold_moves("A", &[Move::Made, Move::Kept]), Folded { start: "A".into(), made: true, reset: false });
+    assert_eq!(
+      fold_moves("A", &[Move::Made, Move::Kept]),
+      Folded { start: "A".into(), made: true, reset: false }
+    );
   }
 
   fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
       .arg("-C")
       .arg(dir)
-      .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "-c", "commit.gpgsign=false"])
+      .args([
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.test",
+        "-c",
+        "commit.gpgsign=false",
+      ])
       .args(args)
       .env("GIT_CONFIG_GLOBAL", "/dev/null")
       .env("GIT_CONFIG_NOSYSTEM", "1")

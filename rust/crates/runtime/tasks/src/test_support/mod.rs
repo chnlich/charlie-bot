@@ -26,7 +26,10 @@ mod synthetic_outputs;
 pub struct NoPendingTriggers;
 
 impl PendingTriggerCancel for NoPendingTriggers {
-  fn cancel_pending<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
+  fn cancel_pending<'a>(
+    &'a self,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
     Box::pin(async { PendingTriggerCancelOutcome::default() })
   }
 }
@@ -44,8 +47,11 @@ pub fn task_runtime_with_triggers(
 ) -> Arc<TaskRuntime> {
   let home = features.config.get().expect("the fixture config loads").charliebot_home.clone();
   let pool = build_pool(&home, Arc::clone(&features.hooks), false);
-  let usage =
-    Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.hooks)));
+  let usage = Arc::new(SessionUsage::new(
+    Arc::clone(&features.config),
+    Arc::clone(&features.store),
+    Arc::clone(&features.hooks),
+  ));
   let tasks = Arc::new(TaskRuntime::build(features, pool, usage));
   tasks.completion.set_trigger_owner(triggers);
   tasks
@@ -56,7 +62,10 @@ pub fn task_runtime_with_triggers(
 pub struct FailingPendingTriggers;
 
 impl PendingTriggerCancel for FailingPendingTriggers {
-  fn cancel_pending<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
+  fn cancel_pending<'a>(
+    &'a self,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
     Box::pin(async {
       PendingTriggerCancelOutcome {
         cancelled: Vec::new(),
@@ -90,7 +99,9 @@ pub fn served_checkout(repo: &Path, home: &Path) -> anyhow::Result<PathBuf> {
 /// Writes the synthetic operator's access key to the home's credentials file. Run-token signing reads
 /// it, and every agent environment is built from a run token: a fresh run and a relaunched worker run
 /// both need it, so each test stack writes it before its first launch.
-pub fn write_access_key_file(cfg: &charliebot_core::config::CharlieBotConfig) -> anyhow::Result<()> {
+pub fn write_access_key_file(
+  cfg: &charliebot_core::config::CharlieBotConfig,
+) -> anyhow::Result<()> {
   std::fs::write(cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")?;
   Ok(())
 }

@@ -33,7 +33,13 @@ async fn a_probe_git_cannot_answer_is_an_error_and_not_a_commit_main_lacks() {
 
   assert_eq!(missing_from_main(repo, "main", &sha).await.expect("the probe answers"), None);
   let absent = missing_from_main(repo, "main", &"f".repeat(40)).await.expect("the probe answers");
-  assert!(absent.is_some_and(|reason| reason.contains("holds no object")), "the absent commit is named");
+  assert!(
+    absent.is_some_and(|reason| reason.contains("holds no object")),
+    "the absent commit is named"
+  );
   let unresolved = missing_from_main(repo, "no-such-branch", &sha).await;
-  assert!(unresolved.is_err(), "a target that does not resolve is not a verdict on the commit: {unresolved:?}");
+  assert!(
+    unresolved.is_err(),
+    "a target that does not resolve is not a verdict on the commit: {unresolved:?}"
+  );
 }

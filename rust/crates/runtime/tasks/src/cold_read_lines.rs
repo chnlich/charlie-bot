@@ -37,7 +37,10 @@ pub fn join_lines(raw: &str, spans: &[(usize, usize)]) -> (String, Vec<(usize, u
 
 /// The joined offset of the first kept character at or after the raw offset `at`.
 fn start_in_joined(kept: &[KeptLine], at: usize) -> Option<usize> {
-  kept.iter().find(|&&(line, len, _)| at < line + len).map(|&(line, _, joined)| joined + at.saturating_sub(line))
+  kept
+    .iter()
+    .find(|&&(line, len, _)| at < line + len)
+    .map(|&(line, _, joined)| joined + at.saturating_sub(line))
 }
 
 /// The joined offset after the last kept character before the raw offset `at`.

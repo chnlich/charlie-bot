@@ -62,16 +62,18 @@ pub fn check(file: &str, session_id: &str, home: &Path) -> Result<PathBuf, Strin
 /// The freshness rule: an existing file's mtime is not before the run's `started_at`. A file that does not exist yet
 /// fails later, in the read itself; only an existing file's mtime is checked.
 fn fresh(resolved: &Path, file: &str, caller: &CallerIdentity) -> Result<(), String> {
-  let started = caller
-    .run
-    .started_at
-    .ok_or_else(|| format!("the current run has no started_at timestamp; refusing --file {file}"))?;
+  let started = caller.run.started_at.ok_or_else(|| {
+    format!("the current run has no started_at timestamp; refusing --file {file}")
+  })?;
   let started_time = started.into_inner();
   let started_subsecond = Duration::from_nanos(u64::from(started_time.nanosecond()));
   let started_at = SystemTime::from(started_time);
   let started_floor = started_at - started_subsecond;
-  let metadata = std::fs::metadata(resolved).map_err(|error| format!("cannot read --file {file} metadata: {error}"))?;
-  let mtime = metadata.modified().map_err(|error| format!("cannot read --file {file} modification time: {error}"))?;
+  let metadata = std::fs::metadata(resolved)
+    .map_err(|error| format!("cannot read --file {file} metadata: {error}"))?;
+  let mtime = metadata
+    .modified()
+    .map_err(|error| format!("cannot read --file {file} modification time: {error}"))?;
   if mtime < started_floor {
     return Err(format!(
       "{file} predates the current run (modified {}, run started {}): --file takes a file this run wrote",
@@ -137,9 +139,16 @@ mod tests {
     let session_dir = home.path().join("sessions").join(SESSION);
     let run_dir = session_dir.join("data").join("runs").join(RUN);
     std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-key\n").unwrap();
-    std::fs::write(session_dir.join("metadata.json"), json!({"name": "synthetic", "profile": "worker"}).to_string())
-      .unwrap();
+    std::fs::write(
+      home.path().join("credentials.yaml"),
+      "charliebot:\n  access_key: synthetic-key\n",
+    )
+    .unwrap();
+    std::fs::write(
+      session_dir.join("metadata.json"),
+      json!({"name": "synthetic", "profile": "worker"}).to_string(),
+    )
+    .unwrap();
     std::fs::write(
       run_dir.join("metadata.json"),
       json!({"id": RUN, "session_id": SESSION, "started_at": started_at}).to_string(),
@@ -150,7 +159,11 @@ mod tests {
 
   fn token_for(session_id: &str) -> String {
     run_token::sign_run_token(
-      &RunTokenClaims { session_id: session_id.to_string(), run_id: RUN.to_string(), agent: "worker".to_string() },
+      &RunTokenClaims {
+        session_id: session_id.to_string(),
+        run_id: RUN.to_string(),
+        agent: "worker".to_string(),
+      },
       "synthetic-key",
     )
     .unwrap()

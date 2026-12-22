@@ -16,7 +16,11 @@ fn unlisted_task(root: &Path) -> (TaskLanding, PathBuf, String) {
 /// A workflow run of a pull_request workflow that concluded `conclusion`, or is still going when it is `None`. Its id
 /// orders it among the runs of its name.
 fn workflow_run(name: &str, conclusion: Option<&str>, id: i64) -> ObservedRun {
-  ObservedRun { run_conclusion: conclusion.map(str::to_string), id, ..synthetic_run(name, "pull_request", conclusion) }
+  ObservedRun {
+    run_conclusion: conclusion.map(str::to_string),
+    id,
+    ..synthetic_run(name, "pull_request", conclusion)
+  }
 }
 
 /// The watch of a head judged from now, with the synthetic cadence and a bound of ten minutes.
@@ -34,9 +38,13 @@ async fn a_pr_head_without_the_required_list_merges_with_no_check_read() {
   let remote = QueueRemote::new(&work);
   remote.script(&sha, vec![vec![workflow_run("rust-test", Some("failure"), 1)]]);
   let since = now_rfc3339();
-  let gate =
-    head_gate::judge_pr_head(&remote, &ctx, &sha, fresh_watch(&since)).await.expect("the gate judges the head");
-  assert!(matches!(gate, head_gate::PrHeadGate::NotHeld), "a head without the list is not held by the gate");
+  let gate = head_gate::judge_pr_head(&remote, &ctx, &sha, fresh_watch(&since))
+    .await
+    .expect("the gate judges the head");
+  assert!(
+    matches!(gate, head_gate::PrHeadGate::NotHeld),
+    "a head without the list is not held by the gate"
+  );
   assert_eq!(remote.reads_of(&sha), 0, "no check of the head is read");
 }
 
@@ -47,7 +55,9 @@ async fn a_pr_head_without_the_required_list_merges_with_no_check_read() {
 async fn a_queued_head_without_the_required_list_records_landed_no_ci_with_no_check_read() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_unlisted_task(root.path(), SESSION_NO_LIST).await;
-  let ctx = TaskLanding::load(&home, SESSION_NO_LIST, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_NO_LIST, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   remote.script(&sha, vec![vec![workflow_run("rust-test", Some("failure"), 1)]]);
@@ -65,7 +75,9 @@ async fn a_queued_head_without_the_required_list_records_landed_no_ci_with_no_ch
 async fn a_queued_head_that_the_rebase_gives_the_required_list_is_not_written() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_unlisted_task(root.path(), SESSION_NO_LIST).await;
-  let ctx = TaskLanding::load(&home, SESSION_NO_LIST, &test_config(&home)).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_NO_LIST, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   fs::create_dir(outside.join("dev")).expect("the dev directory is created");
   push_main_writing(&outside, "dev/required-checks.txt", "rust-test\n").await;
@@ -93,7 +105,9 @@ async fn a_head_that_cannot_be_read_is_an_error_naming_the_head() {
   let missing = "0".repeat(40);
   let since = now_rfc3339();
   match head_gate::judge_pr_head(&remote, &ctx, &missing, fresh_watch(&since)).await {
-    Err(error) => assert!(format!("{error:#}").contains(&missing), "the error names the head: {error:#}"),
+    Err(error) => {
+      assert!(format!("{error:#}").contains(&missing), "the error names the head: {error:#}")
+    }
     Ok(_) => panic!("a head that cannot be read is not judged"),
   }
   assert_eq!(remote.reads_of(&missing), 0, "no check of an unread head is read");

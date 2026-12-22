@@ -31,8 +31,9 @@ use charliebot_agents::slot_reservation::herd_reservation_enabled;
 use charliebot_agents::usage::SessionUsage;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CONFIG_FILENAME, CallClass, CallTarget, CallsConfig, CharlieBotConfig, PathsConfig,
-  PoolConfig, PoolMember, PoolRule, Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CONFIG_FILENAME, CallClass, CallTarget, CallsConfig,
+  CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
+  TelegramConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
@@ -46,8 +47,8 @@ use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::RuntimeServices;
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle,
-  Translate, TransportKind,
+  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env,
+  LaunchArgs, ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::hooks::FeatureContext;
@@ -63,8 +64,9 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records;
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, SequenceArchiveHook,
-  SequenceBindingMover, SequenceListingFields, Store, StoreError, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
+  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks,
+  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreError,
+  StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -76,7 +78,8 @@ mod controllers;
 mod disk_stacks;
 pub use controllers::*;
 use controllers::{
-  probe_log_path, read_marker_at, register_loop_controller, register_probe_controller, write_marker_at,
+  probe_log_path, read_marker_at, register_loop_controller, register_probe_controller,
+  write_marker_at,
 };
 
 /// The backend type every synthetic option of these tests uses.
@@ -97,7 +100,11 @@ pub const BACKEND_ID: &str = "fake";
 struct TestHooks;
 
 impl AccountLabelKeeper for TestHooks {
-  fn record_account_label(&self, _meta: &mut SessionMetadata, _label: Option<&str>) -> StoreResult<bool> {
+  fn record_account_label(
+    &self,
+    _meta: &mut SessionMetadata,
+    _label: Option<&str>,
+  ) -> StoreResult<bool> {
     Ok(false)
   }
 
@@ -122,7 +129,11 @@ impl SequenceArchiveHook for TestHooks {
 }
 
 impl SequenceBindingMover for TestHooks {
-  fn move_bindings<'a>(&'a self, _source_session_id: &'a str, _new_session_id: &'a str) -> StoreHookFuture<'a, bool> {
+  fn move_bindings<'a>(
+    &'a self,
+    _source_session_id: &'a str,
+    _new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool> {
     Box::pin(async { Ok(false) })
   }
 }
@@ -140,7 +151,10 @@ impl SequenceListingFields for TestHooks {
     Ok(HashMap::new())
   }
 
-  fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+  fn sequence_subtree_roots(
+    &self,
+    _metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>> {
     Ok(HashMap::new())
   }
 
@@ -164,7 +178,8 @@ struct ScriptRun {
   builds: Mutex<Vec<Build>>,
 }
 
-static SCRIPT_RUNS: LazyLock<Mutex<BTreeMap<String, Arc<ScriptRun>>>> = LazyLock::new(Mutex::default);
+static SCRIPT_RUNS: LazyLock<Mutex<BTreeMap<String, Arc<ScriptRun>>>> =
+  LazyLock::new(Mutex::default);
 static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(0);
 
 /// One build of a scripted backend: the launch it was given, and the prompt its process was sent.
@@ -177,7 +192,12 @@ pub struct Build {
 impl Build {
   /// Whether the prompt its process was sent contains `text`.
   pub fn prompt_contains(&self, text: &str) -> bool {
-    self.prompt.lock().expect("prompt mutex is not poisoned").as_deref().is_some_and(|prompt| prompt.contains(text))
+    self
+      .prompt
+      .lock()
+      .expect("prompt mutex is not poisoned")
+      .as_deref()
+      .is_some_and(|prompt| prompt.contains(text))
   }
 }
 
@@ -192,14 +212,18 @@ impl Scripts {
   pub fn new(scripts: Vec<String>) -> Self {
     let token = format!("recovery-test-{}", NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
     let run = Arc::new(ScriptRun { scripts: Mutex::new(scripts.into()), builds: Mutex::default() });
-    SCRIPT_RUNS.lock().expect("script registry is not poisoned").insert(token.clone(), Arc::clone(&run));
+    SCRIPT_RUNS
+      .lock()
+      .expect("script registry is not poisoned")
+      .insert(token.clone(), Arc::clone(&run));
     Self { token, run }
   }
 
   /// A backend option of `backend_type` whose builds take this queue's scripts.
   pub fn option(&self, id: &str, backend_type: &str) -> BackendOption {
     let mut type_fields = Mapping::new();
-    type_fields.insert(YamlValue::String(TOKEN_FIELD.to_string()), YamlValue::String(self.token.clone()));
+    type_fields
+      .insert(YamlValue::String(TOKEN_FIELD.to_string()), YamlValue::String(self.token.clone()));
     BackendOption {
       id: id.to_string(),
       label: id.to_string(),
@@ -236,7 +260,11 @@ impl BackendFactory for ScriptFactory {
         script: Script::Fixed(script),
         launch,
         prompt,
-        final_stdout: option.type_fields.get("final_stdout").and_then(YamlValue::as_bool).unwrap_or(false),
+        final_stdout: option
+          .type_fields
+          .get("final_stdout")
+          .and_then(YamlValue::as_bool)
+          .unwrap_or(false),
       }));
     }
     let token = option
@@ -346,14 +374,20 @@ impl Translate for IdentityTranslate {
 
 /// Registers the scripted backend types. Their review runs read images unless an option sets
 /// `enable_review_image_reads: false` (`script_option_without_image_reads`).
-pub fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
-  for (type_name, resume_reloads_instructions) in
-    [(BACKEND_TYPE, true), (FIXED_INSTRUCTIONS_BACKEND_TYPE, false), (IMPROVE_KIND_BACKEND_TYPE, true)]
-  {
+pub fn register_scripted_backend(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
+  for (type_name, resume_reloads_instructions) in [
+    (BACKEND_TYPE, true),
+    (FIXED_INSTRUCTIONS_BACKEND_TYPE, false),
+    (IMPROVE_KIND_BACKEND_TYPE, true),
+  ] {
     registry.backend_type(BackendTypeRegistration {
       type_name,
       traits: BackendTraits {
-        review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool { per_option: true },
+        review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool {
+          per_option: true,
+        },
         resume: ResumeStyle::CliFlag,
         restart_reattach: false,
         preassigned_session_id: false,
@@ -438,7 +472,8 @@ pub fn script_option_without_image_reads(id: &str, script: &str) -> BackendOptio
 
 pub fn script_option(id: &str, script: &str) -> BackendOption {
   let mut type_fields = Mapping::new();
-  type_fields.insert(YamlValue::String("script".to_string()), YamlValue::String(script.to_string()));
+  type_fields
+    .insert(YamlValue::String("script".to_string()), YamlValue::String(script.to_string()));
   BackendOption {
     id: id.to_string(),
     label: id.to_string(),
@@ -486,7 +521,12 @@ pub fn rotation_pools(members: Vec<String>) -> (Vec<PoolConfig>, CallsConfig) {
   (pools, calls.into_iter().collect())
 }
 
-fn config(home: &Path, options: Vec<BackendOption>, pool: Vec<String>, min_free_disk_gib: i64) -> CharlieBotConfig {
+fn config(
+  home: &Path,
+  options: Vec<BackendOption>,
+  pool: Vec<String>,
+  min_free_disk_gib: i64,
+) -> CharlieBotConfig {
   let (pools, calls) = rotation_pools(pool);
   CharlieBotConfig {
     charliebot_home: home.to_path_buf(),
@@ -533,11 +573,17 @@ pub struct FollowUpFault {
 }
 
 impl RunFinishedCompletion for FollowUpFault {
-  fn after_run_finished<'a>(&'a self, session_id: &'a str, run_id: &'a str) -> BoxFuture<'a, StoreResult<()>> {
+  fn after_run_finished<'a>(
+    &'a self,
+    session_id: &'a str,
+    run_id: &'a str,
+  ) -> BoxFuture<'a, StoreResult<()>> {
     Box::pin(async move {
       if self.remaining.load(Ordering::SeqCst) > 0 {
         self.remaining.fetch_sub(1, Ordering::SeqCst);
-        return Err(StoreError::new(self.message.lock().expect("fault message is not poisoned").clone()));
+        return Err(StoreError::new(
+          self.message.lock().expect("fault message is not poisoned").clone(),
+        ));
       }
       RunFinishedCompletion::after_run_finished(self.inner.as_ref(), session_id, run_id).await
     })
@@ -586,17 +632,24 @@ impl Drop for Stack {
   }
 }
 
-fn track_processes_for_sessions(guard: &process_guard::ProcessGroupGuard, home: &Path, session_ids: &HashSet<String>) {
+fn track_processes_for_sessions(
+  guard: &process_guard::ProcessGroupGuard,
+  home: &Path,
+  session_ids: &HashSet<String>,
+) {
   if session_ids.is_empty() {
     return;
   }
-  let session_environment =
-    session_ids.iter().map(|session_id| format!("{SESSION_ID_ENV}={session_id}").into_bytes()).collect::<HashSet<_>>();
+  let session_environment = session_ids
+    .iter()
+    .map(|session_id| format!("{SESSION_ID_ENV}={session_id}").into_bytes())
+    .collect::<HashSet<_>>();
   let home_environment = format!("{CHARLIEBOT_HOME_ENV}={}", home.display()).into_bytes();
   let entries = match proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT)) {
     Ok(entries) => entries,
     Err(error) => {
-      let message = format!("test process cleanup could not read {}: {error}", proc_identity::PROC_ROOT);
+      let message =
+        format!("test process cleanup could not read {}: {error}", proc_identity::PROC_ROOT);
       if std::thread::panicking() {
         eprintln!("{message}");
       } else {
@@ -609,7 +662,9 @@ fn track_processes_for_sessions(guard: &process_guard::ProcessGroupGuard, home: 
     let (pid, process_dir) = match entry {
       Ok(entry) => entry,
       Err(error) => {
-        report_process_scan_error(format!("test process cleanup could not read a /proc entry: {error}"));
+        report_process_scan_error(format!(
+          "test process cleanup could not read a /proc entry: {error}"
+        ));
         return;
       }
     };
@@ -627,7 +682,9 @@ fn track_processes_for_sessions(guard: &process_guard::ProcessGroupGuard, home: 
         continue;
       }
       Err(error) => {
-        report_process_scan_error(format!("test process cleanup could not read pid {pid} environment: {error}"));
+        report_process_scan_error(format!(
+          "test process cleanup could not read pid {pid} environment: {error}"
+        ));
         return;
       }
     };
@@ -782,10 +839,21 @@ impl Stack {
   }
 
   /// A stack of a server that is ready, so a boot pass's replays run as they do once the listener is bound.
-  async fn assemble(home: Arc<TempDir>, cfg: CharlieBotConfig, registry: RuntimeHooks) -> anyhow::Result<Stack> {
+  async fn assemble(
+    home: Arc<TempDir>,
+    cfg: CharlieBotConfig,
+    registry: RuntimeHooks,
+  ) -> anyhow::Result<Stack> {
     let startup = charliebot_services::StartupStop::default();
     startup.mark_ready();
-    Stack::assemble_with_hooks(home, cfg, Arc::new(registry), Arc::new(EmptyRuntimeEventHooks), startup).await
+    Stack::assemble_with_hooks(
+      home,
+      cfg,
+      Arc::new(registry),
+      Arc::new(EmptyRuntimeEventHooks),
+      startup,
+    )
+    .await
   }
 
   async fn assemble_with_hooks(
@@ -817,14 +885,17 @@ impl Stack {
       .nth(4)
       .context("tasks crate manifest has no repository root ancestor")?;
     let served_repo = super::served_checkout(checkout, &cfg.charliebot_home)?;
-    let agent_base =
-      AgentBaseEnvironment { values: Stack::agent_base_env(&cfg.charliebot_home, &served_repo, "/usr/bin")? };
+    let agent_base = AgentBaseEnvironment {
+      values: Stack::agent_base_env(&cfg.charliebot_home, &served_repo, "/usr/bin")?,
+    };
     let served = Arc::new(Mutex::new((*cfg).clone()));
     let config_source = Arc::clone(&served);
     let config_reload = HotReload::new(
       cfg.config_file(),
       "recovery_config_reload_failed",
-      Box::new(move || Ok(config_source.lock().expect("served configuration is not poisoned").clone())),
+      Box::new(move || {
+        Ok(config_source.lock().expect("served configuration is not poisoned").clone())
+      }),
     );
     let credential_home = cfg.charliebot_home.clone();
     let credentials_reload = HotReload::new(
@@ -833,8 +904,10 @@ impl Stack {
       Box::new(move || load_credentials(&credential_home)),
     );
     let repo_root = RepoRoot::new(Some(served_repo.clone().into_os_string()))?;
-    let templating = Arc::new(Templating::new(&served_repo, &served_repo, registry.page_packages(), None));
-    let services = RuntimeServices::new(Arc::new(repo_root), templating, Arc::new(agent_base), startup);
+    let templating =
+      Arc::new(Templating::new(&served_repo, &served_repo, registry.page_packages(), None));
+    let services =
+      RuntimeServices::new(Arc::new(repo_root), templating, Arc::new(agent_base), startup);
     let features = Arc::new(FeatureContext::new(
       Arc::new(config_reload),
       Arc::new(credentials_reload),
@@ -844,8 +917,11 @@ impl Stack {
     ));
     // The objects `TaskRuntime::build` assembles, with the run-finish completion behind a fault seam.
     let pool = build_pool(&cfg.charliebot_home, Arc::clone(&registry), herd_reservation_enabled()?);
-    let usage =
-      Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&registry)));
+    let usage = Arc::new(SessionUsage::new(
+      Arc::clone(&features.config),
+      Arc::clone(&features.store),
+      Arc::clone(&registry),
+    ));
     let queue = Arc::new(MasterQueue::new(Arc::clone(&pool), Arc::clone(&usage)));
     let completion = Arc::new(TaskCompletion::new(Arc::clone(&features)));
     let fault = Arc::new(FollowUpFault {
@@ -866,11 +942,12 @@ impl Stack {
     completion.set_trigger_owner(pending_triggers);
     let free_gib: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
     let probe_gib = Arc::clone(&free_gib);
-    let probe: FreeDiskProbe =
-      Arc::new(move |path: &Path| match *probe_gib.lock().expect("free disk reading is not poisoned") {
+    let probe: FreeDiskProbe = Arc::new(move |path: &Path| {
+      match *probe_gib.lock().expect("free disk reading is not poisoned") {
         Some(gib) => Ok(gib),
         None => free_disk_gib(path),
-      });
+      }
+    });
     let adapter = Arc::new(
       TaskExecutionAdapter::new(
         Arc::clone(&features),
@@ -909,8 +986,12 @@ impl Stack {
   /// Change the served disk-headroom threshold. The config file carries the change as well, so the reload check sees a
   /// new fingerprint and re-runs the loader, which serves the new value.
   pub fn set_min_free_disk_gib(&self, min_free_disk_gib: i64) -> anyhow::Result<()> {
-    self.served.lock().expect("served configuration is not poisoned").server.min_free_disk_gib = min_free_disk_gib;
-    std::fs::write(self.cfg.config_file(), format!("server:\n  min_free_disk_gib: {min_free_disk_gib}\n"))?;
+    self.served.lock().expect("served configuration is not poisoned").server.min_free_disk_gib =
+      min_free_disk_gib;
+    std::fs::write(
+      self.cfg.config_file(),
+      format!("server:\n  min_free_disk_gib: {min_free_disk_gib}\n"),
+    )?;
     Ok(())
   }
 
@@ -964,7 +1045,8 @@ impl Stack {
     backend: &str,
   ) -> anyhow::Result<SessionMetadata> {
     let task = task.or_else(|| {
-      (profile == TaskProfile::Worker).then(|| TaskSpec { goal: request_id.to_string(), ..TaskSpec::default() })
+      (profile == TaskProfile::Worker)
+        .then(|| TaskSpec { goal: request_id.to_string(), ..TaskSpec::default() })
     });
     let meta = self
       .store()
@@ -987,7 +1069,12 @@ impl Stack {
   }
 
   /// Persist a queued run on `session_id`, as the reservation of a launch does before any process exists.
-  pub async fn queue_run(&self, session_id: &str, run_id: &str, kind: RunKind) -> anyhow::Result<RunRecord> {
+  pub async fn queue_run(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    kind: RunKind,
+  ) -> anyhow::Result<RunRecord> {
     let record = RunRecord {
       backend: Some(BACKEND_ID.to_string()),
       model: Some(format!("{BACKEND_ID}-model")),
@@ -998,7 +1085,11 @@ impl Stack {
 
   /// Persist a run record through the control lock, as a reservation does.
   /// One create through the store, under the operator's caller, with the task spec text recorded with it.
-  pub async fn register_with_task_spec(&self, record: RunRecord, task_spec: &str) -> anyhow::Result<RunRecord> {
+  pub async fn register_with_task_spec(
+    &self,
+    record: RunRecord,
+    task_spec: &str,
+  ) -> anyhow::Result<RunRecord> {
     let session_id = record.session_id.clone();
     let guard = self.store().control_lock().await;
     Ok(self.store().register_run_locked(&guard, &session_id, record, Some(task_spec)).await?)
@@ -1038,12 +1129,23 @@ impl Stack {
   }
 
   /// Record the launched process identity of a run, as the launch does once the process exists.
-  pub async fn launch(&self, session_id: &str, run_id: &str, pid: u32, pid_start: &str) -> anyhow::Result<RunRecord> {
+  pub async fn launch(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    pid: u32,
+    pid_start: &str,
+  ) -> anyhow::Result<RunRecord> {
     Ok(self.store().record_launch(session_id, run_id, pid, pid_start).await?)
   }
 
   /// Persist a run's terminal fact through the dispatcher's finish path.
-  pub async fn finish(&self, session_id: &str, run_id: &str, outcome: RunOutcomeKind) -> anyhow::Result<RunRecord> {
+  pub async fn finish(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    outcome: RunOutcomeKind,
+  ) -> anyhow::Result<RunRecord> {
     if outcome == RunOutcomeKind::Success {
       write_synthetic_conclusion(self.store(), session_id, run_id)?;
     }
@@ -1051,7 +1153,12 @@ impl Stack {
   }
 
   /// Persist a failed run's terminal fact with the error that ended it, through the dispatcher's finish path.
-  pub async fn finish_with_error(&self, session_id: &str, run_id: &str, error: &str) -> anyhow::Result<RunRecord> {
+  pub async fn finish_with_error(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    error: &str,
+  ) -> anyhow::Result<RunRecord> {
     let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
     outcome.error = Some(error.to_string());
     Ok(self.dispatch.finish_run(session_id, run_id, outcome).await?)
@@ -1068,7 +1175,12 @@ impl Stack {
       write_synthetic_conclusion(self.store(), session_id, run_id)?;
     }
     let guard = self.store().control_lock().await;
-    Ok(self.store().record_finish_locked(&guard, session_id, run_id, RunOutcome::new(outcome)).await?)
+    Ok(
+      self
+        .store()
+        .record_finish_locked(&guard, session_id, run_id, RunOutcome::new(outcome))
+        .await?,
+    )
   }
 
   /// The boot pass: every node of this home, through the startup step the server runs.
@@ -1079,7 +1191,8 @@ impl Stack {
   /// One node's pass with no driver in this process, as the boot pass runs it.
   pub async fn node_pass(&self, session_id: &str) -> anyhow::Result<PassCounters> {
     let mut counters = PassCounters::default();
-    recovery::reconcile_node(&self.features, &self.adapter, session_id, &mut counters, None).await?;
+    recovery::reconcile_node(&self.features, &self.adapter, session_id, &mut counters, None)
+      .await?;
     Ok(counters)
   }
 
@@ -1111,15 +1224,26 @@ impl SyntheticRepo {
     let origin = dir.path().join("origin.git");
     run_git(
       dir.path(),
-      &["init", "--bare", "--initial-branch=main", origin.to_str().context("origin path is UTF-8")?],
+      &[
+        "init",
+        "--bare",
+        "--initial-branch=main",
+        origin.to_str().context("origin path is UTF-8")?,
+      ],
     )?;
-    run_git(dir.path(), &["init", "--initial-branch=main", repo.to_str().context("repo path is UTF-8")?])?;
+    run_git(
+      dir.path(),
+      &["init", "--initial-branch=main", repo.to_str().context("repo path is UTF-8")?],
+    )?;
     run_git(&repo, &["config", "user.email", "synthetic@example.com"])?;
     run_git(&repo, &["config", "user.name", "Synthetic"])?;
     std::fs::write(repo.join("README.md"), "synthetic repository\n")?;
     run_git(&repo, &["add", "README.md"])?;
     run_git(&repo, &["commit", "-m", "synthetic seed"])?;
-    run_git(&repo, &["remote", "add", REMOTE_NAME, origin.to_str().context("origin path is UTF-8")?])?;
+    run_git(
+      &repo,
+      &["remote", "add", REMOTE_NAME, origin.to_str().context("origin path is UTF-8")?],
+    )?;
     run_git(&repo, &["push", "-u", REMOTE_NAME, "main"])?;
     Ok(SyntheticRepo { _dir: dir, repo, origin })
   }
@@ -1131,7 +1255,11 @@ impl SyntheticRepo {
     }
     run_git(
       &self.repo,
-      &worktree_add_new_branch_args(branch, path.to_str().context("worktree path is UTF-8")?, &remote_ref("main")),
+      &worktree_add_new_branch_args(
+        branch,
+        path.to_str().context("worktree path is UTF-8")?,
+        &remote_ref("main"),
+      ),
     )?;
     Ok(())
   }
@@ -1141,7 +1269,10 @@ impl SyntheticRepo {
   pub fn name_origin_as_github(&self) -> anyhow::Result<()> {
     const GITHUB_ORIGIN: &str = "https://github.com/synthetic/repo.git";
     run_git(&self.repo, &["config", "remote.origin.url", GITHUB_ORIGIN])?;
-    run_git(&self.repo, &["config", &format!("url.{}.insteadOf", self.origin.display()), GITHUB_ORIGIN])
+    run_git(
+      &self.repo,
+      &["config", &format!("url.{}.insteadOf", self.origin.display()), GITHUB_ORIGIN],
+    )
   }
 
   /// Push the current worktree's branch tip to the published `main` ref.
@@ -1268,7 +1399,11 @@ impl SequenceController for CronRecoveryProbe {
     "cron"
   }
 
-  fn redrive<'a>(&'a self, _session_id: &'a str, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn redrive<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -1298,10 +1433,15 @@ impl SequenceController for CronRecoveryProbe {
     _outcome: Option<&'a str>,
     _tree: &'a dyn SequenceTree,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
-    Box::pin(async move { Ok(run.sequence_ref.as_ref().is_some_and(|sequence| sequence.kind == "cron")) })
+    Box::pin(async move {
+      Ok(run.sequence_ref.as_ref().is_some_and(|sequence| sequence.kind == "cron"))
+    })
   }
 
-  fn reconcile_interrupted<'a>(&'a self, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -1313,7 +1453,11 @@ impl SequenceController for CronRecoveryProbe {
     false
   }
 
-  fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
+  fn listing_fields(
+    &self,
+    _session_ids: &[String],
+    _now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>> {
     HashMap::new()
   }
 }
@@ -1354,10 +1498,15 @@ pub fn stage_raw_error(
 }
 
 /// Poll until `condition` holds, failing after ten seconds.
-pub async fn settle_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
+pub async fn settle_until(
+  mut condition: impl FnMut() -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
   let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
   while !condition()? {
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the condition did not hold within ten seconds");
+    anyhow::ensure!(
+      std::time::Instant::now() < deadline,
+      "the condition did not hold within ten seconds"
+    );
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
   }
   Ok(())
@@ -1366,13 +1515,21 @@ pub async fn settle_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -
 impl Stack {
   /// Poll one run until its terminal fact and its end record both landed (the launch is fire-and-forget), then return
   /// the fact's outcome.
-  pub async fn wait_terminal(&self, session_id: &str, run_id: &str) -> anyhow::Result<RunOutcomeKind> {
+  pub async fn wait_terminal(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> anyhow::Result<RunOutcomeKind> {
     settle_until(|| {
-      let landed = self.store().read_run_sync(session_id, run_id)?.is_some_and(|run| run.ended_at.is_some());
+      let landed =
+        self.store().read_run_sync(session_id, run_id)?.is_some_and(|run| run.ended_at.is_some());
       Ok(landed && run_records::terminal_outcome(&self.run_events(session_id)?, run_id)?.is_some())
     })
     .await?;
-    Ok(run_records::terminal_outcome(&self.run_events(session_id)?, run_id)?.expect("the wait saw a terminal fact"))
+    Ok(
+      run_records::terminal_outcome(&self.run_events(session_id)?, run_id)?
+        .expect("the wait saw a terminal fact"),
+    )
   }
 
   /// The `child_report` facts a manager node holds, in order.
@@ -1400,7 +1557,14 @@ impl Stack {
 
   /// The ids of the node's runs of one kind, in record order.
   pub fn run_ids_of_kind(&self, session_id: &str, kind: RunKind) -> anyhow::Result<Vec<String>> {
-    Ok(self.run_records(session_id)?.into_iter().filter(|run| run.kind == kind).map(|run| run.id).collect())
+    Ok(
+      self
+        .run_records(session_id)?
+        .into_iter()
+        .filter(|run| run.kind == kind)
+        .map(|run| run.id)
+        .collect(),
+    )
   }
 }
 
@@ -1432,7 +1596,10 @@ pub fn synthetic_git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
 }
 
 /// One JSON request to the delegated-worker route, authenticated as the synthetic operator.
-pub async fn post_delegate(router: &axum::Router, body: Value) -> anyhow::Result<(StatusCode, Value)> {
+pub async fn post_delegate(
+  router: &axum::Router,
+  body: Value,
+) -> anyhow::Result<(StatusCode, Value)> {
   post_delegate_as(router, body, "Bearer synthetic-access-key").await
 }
 
@@ -1482,7 +1649,8 @@ async fn post_json(
   if let Some(caller_session) = caller_session {
     request = request.header(CALLER_SESSION_HEADER, caller_session);
   }
-  let response = router.clone().oneshot(request.body(Body::from(serde_json::to_vec(&body)?))?).await?;
+  let response =
+    router.clone().oneshot(request.body(Body::from(serde_json::to_vec(&body)?))?).await?;
   let status = response.status();
   // A plain-text failure carries its kind and detail as an extension (`responses::internal_error`).
   let failure = response

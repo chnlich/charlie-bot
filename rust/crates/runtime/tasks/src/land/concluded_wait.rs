@@ -34,24 +34,25 @@ pub(crate) async fn await_concluded<R: LandRemote>(
 ) -> anyhow::Result<ConcludedWait> {
   loop {
     let round = Instant::now();
-    let (pending, noted) = match main_verdict::concluded_main(remote, ctx, tip, head, Some(clock)).await {
-      Ok(ConcludedMain::Found { commit, reds }) => {
-        return Ok(ConcludedWait::Found { commit, reds });
-      }
-      Ok(ConcludedMain::NoneConcluded { pending, noted }) => (pending, noted),
-      Err(error) => match error.downcast::<RateLimited>() {
-        Ok(limited) => {
-          if clock.wait_out(limited.reset).await {
-            continue;
+    let (pending, noted) =
+      match main_verdict::concluded_main(remote, ctx, tip, head, Some(clock)).await {
+        Ok(ConcludedMain::Found { commit, reds }) => {
+          return Ok(ConcludedWait::Found { commit, reds });
+        }
+        Ok(ConcludedMain::NoneConcluded { pending, noted }) => (pending, noted),
+        Err(error) => match error.downcast::<RateLimited>() {
+          Ok(limited) => {
+            if clock.wait_out(limited.reset).await {
+              continue;
+            }
+            return Ok(ConcludedWait::Pending { pending: vec![watch_clock::reason(&limited)] });
           }
-          return Ok(ConcludedWait::Pending { pending: vec![watch_clock::reason(&limited)] });
-        }
-        Err(error) => {
-          let expired = error.downcast::<QueueExpired>()?;
-          return Ok(ConcludedWait::Pending { pending: vec![expired.to_string()] });
-        }
-      },
-    };
+          Err(error) => {
+            let expired = error.downcast::<QueueExpired>()?;
+            return Ok(ConcludedWait::Pending { pending: vec![expired.to_string()] });
+          }
+        },
+      };
     // A walk that read no commit's runs has no run to wait for: the pinned tip holds no required list.
     if noted.is_none_or(|noted| clock.ci_elapsed(noted) > watch.limit_secs) {
       return Ok(ConcludedWait::Pending { pending });

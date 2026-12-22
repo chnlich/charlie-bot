@@ -37,6 +37,11 @@ impl TaskExecutionAdapter {
   /// Whether an end of the run is open.
   pub(super) fn run_end_open(&self, session_id: &str, run_id: &str) -> bool {
     let key = (session_id.to_string(), run_id.to_string());
-    self.launches.lock().expect("task execution launch state is not poisoned").ends_open.contains_key(&key)
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .ends_open
+      .contains_key(&key)
   }
 }

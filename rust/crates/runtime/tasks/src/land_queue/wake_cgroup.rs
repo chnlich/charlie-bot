@@ -13,8 +13,9 @@ use charliebot_agents::transport::cgroup::{SessionCgroupConfig, prepare_session_
 /// is an error that names the session and its cgroup: a wake never starts outside a session cgroup.
 pub(crate) fn ensure(config: &SessionCgroupConfig, session_id: &str) -> anyhow::Result<PathBuf> {
   let cgroup = session_cgroup_dir(&config.base_dir, session_id);
-  let placed = prepare_session_cgroup(config, Some(session_id))
-    .with_context(|| format!("session {session_id}: cgroup {} cannot be created", cgroup.display()))?;
+  let placed = prepare_session_cgroup(config, Some(session_id)).with_context(|| {
+    format!("session {session_id}: cgroup {} cannot be created", cgroup.display())
+  })?;
   placed.map(|placed| placed.path).ok_or_else(|| {
     anyhow::anyhow!(
       "session {session_id}: cgroup {} cannot be placed, because cgroup control is off (the session memory cap is 0) \
@@ -31,7 +32,8 @@ pub(crate) fn test_config(root: &std::path::Path) -> SessionCgroupConfig {
   let base_dir = root.join("cgroup-base");
   let slice = charliebot_core::cgroup::agents_slice_dir(&base_dir);
   std::fs::create_dir_all(&slice).expect("the agents slice is created");
-  std::fs::write(slice.join("cgroup.subtree_control"), "").expect("the slice's control file is written");
+  std::fs::write(slice.join("cgroup.subtree_control"), "")
+    .expect("the slice's control file is written");
   SessionCgroupConfig {
     base_dir,
     memory_max_mb: 64,
@@ -56,7 +58,8 @@ mod tests {
   #[test]
   fn a_wake_is_placed_under_the_base_that_the_runs_of_its_session_are_given() {
     let home = tempfile::tempdir().expect("temporary directory is available");
-    let config = load_config(home.path(), &ConfigSchema::default()).expect("the profile configuration loads");
+    let config =
+      load_config(home.path(), &ConfigSchema::default()).expect("the profile configuration loads");
     let placed = SessionCgroupConfig::from_config(&config);
     assert_eq!(
       session_cgroup_dir(&placed.base_dir, "task-session"),

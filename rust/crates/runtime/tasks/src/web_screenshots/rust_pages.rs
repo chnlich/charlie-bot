@@ -33,35 +33,35 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/artifacts/src/artifact_view.rs", // artifact pages under /absolute_filepath/
   "rust/crates/features/artifacts/src/cli/wrap.rs", // the page the artifact wrap verb writes
   "rust/crates/features/artifacts/src/plan_diff.rs", // revision marks of an artifact page (?diff=)
-  "rust/crates/features/diff_view/src/page.rs", // /diff
-  "rust/crates/features/files/src/document.rs", // the shell of every /absolute_filepath/ page
+  "rust/crates/features/diff_view/src/page.rs",   // /diff
+  "rust/crates/features/files/src/document.rs",   // the shell of every /absolute_filepath/ page
   "rust/crates/features/files/src/error_page.rs", // the 403 page under /absolute_filepath/
-  "rust/crates/features/files/src/internals.rs", // the directory listing under /absolute_filepath/
-  "rust/crates/features/files/src/listing.rs", // the listing rows under /absolute_filepath/
+  "rust/crates/features/files/src/internals.rs",  // the directory listing under /absolute_filepath/
+  "rust/crates/features/files/src/listing.rs",    // the listing rows under /absolute_filepath/
   "rust/crates/features/host_auth/src/already_signed_in.rs", // the 200 page of a Start on a login that is signed in
   "rust/crates/features/host_auth/src/api.rs", // the routes of /host-auth and its rows, and of their Start
   "rust/crates/features/host_auth/src/concurrent_wait.rs", // the 409 wait page of a login's start
   "rust/crates/features/host_auth/src/page.rs", // /host-auth
   "rust/crates/features/slack_auto_reply/src/routes.rs", // /slack-auto-reply, the list page
-  "rust/crates/features/trace/src/api.rs", // /perfetto and /perfetto/merged
-  "rust/crates/features/usage/src/api.rs", // GET /api/ext-usage, the body of the usage panel
+  "rust/crates/features/trace/src/api.rs",     // /perfetto and /perfetto/merged
+  "rust/crates/features/usage/src/api.rs",     // GET /api/ext-usage, the body of the usage panel
   "rust/crates/features/usage/src/ext_usage.rs", // the usage panel's cache, its annotated entries and its poll loop
   "rust/crates/features/usage/src/initial_strip.rs", // GET /'s first paint of the usage strip and its inline readings
   "rust/crates/features/usage/src/calendar.rs", // the /token-usage calendar: the instance-zone weeks and stamps it prints
   "rust/crates/features/usage/src/page.rs",     // /token-usage
   "rust/crates/features/usage/src/page_rows.rs", // the /token-usage rows: the ledger's rows folded into one per model
-  "rust/crates/features/usage/src/poller.rs",   // the usage panel's service: the accounts each round reads, its frames
-  "rust/crates/features/usage/src/usd.rs",      // the /token-usage list-price equivalent of each week's rows
-  "rust/crates/features/voice/src/api.rs",      // /voice-recordings
-  "rust/crates/infra/compat/src/jinja.rs",      // the template environment every page renders through
-  "rust/crates/infra/compat/src/responses.rs",  // the HTML response helper
+  "rust/crates/features/usage/src/poller.rs", // the usage panel's service: the accounts each round reads, its frames
+  "rust/crates/features/usage/src/usd.rs", // the /token-usage list-price equivalent of each week's rows
+  "rust/crates/features/voice/src/api.rs", // /voice-recordings
+  "rust/crates/infra/compat/src/jinja.rs", // the template environment every page renders through
+  "rust/crates/infra/compat/src/responses.rs", // the HTML response helper
   "rust/crates/infra/html/src/page_assembly.rs", // the page assembly of the artifact wrap verb
-  "rust/crates/runtime/services/src/icons.rs",  // icon markup of pages and the directory listing
+  "rust/crates/runtime/services/src/icons.rs", // icon markup of pages and the directory listing
   "rust/crates/runtime/services/src/inlined_markup.rs", // the served form of every page's markup
   "rust/crates/runtime/services/src/render.rs", // every page render: render_page, render_globals
   "rust/crates/runtime/services/src/templating.rs", // the template engine: sources, watch, asset digests
   "rust/crates/runtime/services/src/templating/minified_inline_script.rs", // every page's served inline scripts
-  "rust/crates/runtime/services/src/usage.rs",  // the usage panel's keys and the QuotaAccount boundary
+  "rust/crates/runtime/services/src/usage.rs", // the usage panel's keys and the QuotaAccount boundary
 ];
 
 /// Whether `path`, a repository-relative path with `/` separators, is a page source the classifier counts.
@@ -147,10 +147,11 @@ mod harness {
 
   /// The HTML element names whose tag in a string literal marks markup.
   const ELEMENTS: &[&str] = &[
-    "a", "article", "aside", "body", "button", "code", "details", "div", "em", "footer", "form", "h1", "h2", "h3",
-    "h4", "h5", "h6", "head", "header", "html", "iframe", "img", "input", "li", "link", "main", "meta", "nav", "ol",
-    "p", "pre", "script", "section", "select", "small", "span", "strong", "style", "summary", "svg", "table", "tbody",
-    "td", "textarea", "th", "thead", "tr", "ul",
+    "a", "article", "aside", "body", "button", "code", "details", "div", "em", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "html", "iframe", "img", "input", "li",
+    "link", "main", "meta", "nav", "ol", "p", "pre", "script", "section", "select", "small",
+    "span", "strong", "style", "summary", "svg", "table", "tbody", "td", "textarea", "th", "thead",
+    "tr", "ul",
   ];
 
   /// The marker alternatives other than the element tags, each a regular expression. They name an HTML content type or
@@ -170,13 +171,16 @@ mod harness {
   /// Every marker in one pattern: the alternatives above and an element tag from `ELEMENTS`, followed by a tag's end.
   static MARKER: LazyLock<Regex> = LazyLock::new(|| {
     let elements = format!("<(?:{})[ />]", ELEMENTS.join("|"));
-    let alternatives: Vec<&str> = MARKER_ALTERNATIVES.iter().copied().chain([elements.as_str()]).collect();
-    Regex::new(&alternatives.join("|")).expect("the marker alternatives are valid regular expressions")
+    let alternatives: Vec<&str> =
+      MARKER_ALTERNATIVES.iter().copied().chain([elements.as_str()]).collect();
+    Regex::new(&alternatives.join("|"))
+      .expect("the marker alternatives are valid regular expressions")
   });
 
   /// The inline test module: a column-0 `#[cfg(test)]` line directly before a `mod name {` line.
   static INLINE_TEST_MODULE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^#\[cfg\(test\)\]\nmod [A-Za-z0-9_]+ *\{").expect("the test module pattern is valid")
+    Regex::new(r"(?m)^#\[cfg\(test\)\]\nmod [A-Za-z0-9_]+ *\{")
+      .expect("the test module pattern is valid")
   });
 
   /// The directories the scan does not enter: build output and test code.
@@ -225,7 +229,8 @@ mod harness {
       let entries = fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))?;
       for entry in entries {
         let path = entry.with_context(|| format!("cannot read {}", dir.display()))?.path();
-        let name = path.file_name().expect("a directory entry has a name").to_string_lossy().into_owned();
+        let name =
+          path.file_name().expect("a directory entry has a name").to_string_lossy().into_owned();
         if path.is_dir() {
           if !SKIPPED_DIRS.contains(&name.as_str()) {
             pending.push(path);
@@ -234,7 +239,8 @@ mod harness {
         }
         let holds_marker = match path.extension().and_then(|extension| extension.to_str()) {
           Some("rs") if !name.ends_with("tests.rs") && !name.ends_with("test_support.rs") => {
-            let text = fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            let text = fs::read_to_string(&path)
+              .with_context(|| format!("cannot read {}", path.display()))?;
             marks_html(&text)
           }
           Some("html") => true,
@@ -250,7 +256,11 @@ mod harness {
 
   fn relative_path(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).expect("a scanned path lies under the root");
-    relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+    relative
+      .components()
+      .map(|part| part.as_os_str().to_string_lossy().into_owned())
+      .collect::<Vec<_>>()
+      .join("/")
   }
 
   /// Whether a file's code holds a page marker. The code ends where the inline test module starts.
@@ -270,7 +280,10 @@ mod harness {
 
   /// The repository root: the checkout that holds this crate, four levels above its crate directory.
   fn repository_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate lies in a repository")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .expect("the crate lies in a repository")
   }
 
   /// Writes each `(path, text)` under a fresh repository root and returns the root.
@@ -278,13 +291,15 @@ mod harness {
     let root = tempfile::tempdir().expect("a temporary directory");
     for (path, text) in files {
       let file = root.path().join(path);
-      fs::create_dir_all(file.parent().expect("a file has a parent")).expect("the directory is created");
+      fs::create_dir_all(file.parent().expect("a file has a parent"))
+        .expect("the directory is created");
       fs::write(file, text).expect("the file is written");
     }
     root
   }
 
-  const PAGE: &str = "pub fn answer() -> Response {\n  responses::html(String::from(\"<p>hello</p>\"))\n}\n";
+  const PAGE: &str =
+    "pub fn answer() -> Response {\n  responses::html(String::from(\"<p>hello</p>\"))\n}\n";
 
   #[test]
   fn a_rust_source_that_answers_html_fails_until_it_is_listed() {
@@ -293,13 +308,13 @@ mod harness {
     let refusal = check_page_sources(root.path(), &[], &[]).unwrap_err().to_string();
 
     assert!(refusal.contains("rust/crates/x/src/page.rs builds HTML"), "{refusal}");
-    check_page_sources(root.path(), &["rust/crates/x/src/page.rs"], &[]).expect("a listed page passes");
+    check_page_sources(root.path(), &["rust/crates/x/src/page.rs"], &[])
+      .expect("a listed page passes");
   }
 
   #[test]
   fn plain_rust_test_code_and_comments_are_not_pages() {
-    let test_only =
-      "#[cfg(test)]\nmod tests {\n  fn page() -> Response {\n    responses::html(String::new())\n  }\n}\n";
+    let test_only = "#[cfg(test)]\nmod tests {\n  fn page() -> Response {\n    responses::html(String::new())\n  }\n}\n";
     let root = tree(&[
       ("rust/crates/x/src/lib.rs", "pub fn plain() -> u8 {\n  1\n}\n"),
       ("rust/crates/x/src/inline.rs", test_only),
@@ -316,16 +331,24 @@ mod harness {
   fn an_exempt_source_must_still_hold_a_marker() {
     let root = tree(&[("rust/crates/x/src/plain.rs", "pub fn plain() -> u8 {\n  1\n}\n")]);
 
-    let refusal = check_page_sources(root.path(), &[], &[("rust/crates/x/src/plain.rs", "no longer builds HTML")])
-      .unwrap_err()
-      .to_string();
+    let refusal = check_page_sources(
+      root.path(),
+      &[],
+      &[("rust/crates/x/src/plain.rs", "no longer builds HTML")],
+    )
+    .unwrap_err()
+    .to_string();
 
-    assert!(refusal.contains("rust/crates/x/src/plain.rs is in NOT_PAGE_SOURCES but holds no page marker"));
+    assert!(
+      refusal
+        .contains("rust/crates/x/src/plain.rs is in NOT_PAGE_SOURCES but holds no page marker")
+    );
   }
 
   #[test]
   fn the_repository_lists_every_page_source() {
-    check_page_sources(repository_root(), PAGE_SOURCES, NOT_PAGE_SOURCES).expect("the tree's page sources are listed");
+    check_page_sources(repository_root(), PAGE_SOURCES, NOT_PAGE_SOURCES)
+      .expect("the tree's page sources are listed");
   }
 }
 
@@ -361,7 +384,8 @@ mod served_code_tests {
   #[test]
   fn a_served_item_moved_into_a_test_module_alters_served_code() {
     let before = "#[cfg(test)]\nmod tests {\n  fn check() {}\n}\npub fn served() -> u8 {\n  1\n}\n";
-    let moved = "#[cfg(test)]\nmod tests {\n  fn check() {}\n  pub fn served() -> u8 {\n    1\n  }\n}\n";
+    let moved =
+      "#[cfg(test)]\nmod tests {\n  fn check() {}\n  pub fn served() -> u8 {\n    1\n  }\n}\n";
 
     assert!(alters_served_code(before, moved).expect("both texts parse"));
   }

@@ -43,7 +43,11 @@ pub(crate) fn waits(retries: usize, reset: Duration) -> bool {
 /// Whether a temporary failure of one attempt reruns the same input on the same backend. The bound must have room,
 /// the attempt must have produced no output (a reply or a tool call already reached the user or an external system, and
 /// a rerun would repeat it), and no other member of the run's pool may take the input.
-pub(crate) fn retries_temporary_failure(retries: usize, produced_output: bool, other_member: bool) -> bool {
+pub(crate) fn retries_temporary_failure(
+  retries: usize,
+  produced_output: bool,
+  other_member: bool,
+) -> bool {
   retries < MAX_TEMPORARY_RETRIES && !produced_output && !other_member
 }
 
@@ -67,13 +71,17 @@ pub(crate) fn is_synthetic_api_error(event: &Value) -> bool {
 /// Whether a stream event is output that a rerun would repeat: an assistant text block with words, or a tool call.
 /// Synthetic API errors, thinking, system and status events are not output.
 pub(crate) fn is_output_event(event: &Value) -> bool {
-  if is_synthetic_api_error(event) || event.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>") {
+  if is_synthetic_api_error(event)
+    || event.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
+  {
     return false;
   }
   event.get("type").and_then(Value::as_str) == Some(ET::ASSISTANT)
     && event.pointer(ET::MESSAGE_CONTENT_POINTER).and_then(Value::as_array).is_some_and(|blocks| {
       blocks.iter().any(|block| match block.get("type").and_then(Value::as_str) {
-        Some("text") => block.get("text").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()),
+        Some("text") => {
+          block.get("text").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty())
+        }
         Some(ET::TOOL_USE) => true,
         _ => false,
       })
@@ -91,12 +99,9 @@ pub(crate) fn has_other_failover_member(
   let Some(pool_id) = spawner_backends::failover_pool_id(cfg, meta, review, failed_backend)? else {
     return Ok(false);
   };
-  Ok(
-    cfg
-      .backends
-      .pool(&pool_id)
-      .is_some_and(|pool| pool.members.iter().any(|member| member.backend.as_str() != failed_backend)),
-  )
+  Ok(cfg.backends.pool(&pool_id).is_some_and(|pool| {
+    pool.members.iter().any(|member| member.backend.as_str() != failed_backend)
+  }))
 }
 
 /// Whether a turn's error text and launch verdict mark a spent quota. A refused launch carries its own verdict; any
@@ -153,7 +158,11 @@ pub(crate) struct TurnAttemptRetry {
 }
 
 impl TurnAttemptRetry {
-  pub(crate) fn new(cfg: &CharlieBotConfig, meta: &SessionMetadata, option_id: &str) -> anyhow::Result<Self> {
+  pub(crate) fn new(
+    cfg: &CharlieBotConfig,
+    meta: &SessionMetadata,
+    option_id: &str,
+  ) -> anyhow::Result<Self> {
     Ok(Self {
       candidate: None,
       held_api_error_events: Vec::new(),
@@ -183,14 +192,19 @@ impl TurnAttemptRetry {
     temporary_retries: usize,
   ) -> Option<String> {
     if let Some(delay) = retry_after {
-      self.candidate = Some(RetryCandidate { event: event.clone(), message, delay, temporary: false });
+      self.candidate =
+        Some(RetryCandidate { event: event.clone(), message, delay, temporary: false });
       return None;
     }
     if is_temporary_failure(event, &message)
       && retries_temporary_failure(temporary_retries, self.attempt_output, self.has_other_member)
     {
-      self.candidate =
-        Some(RetryCandidate { event: event.clone(), message, delay: TEMPORARY_RETRY_BACKOFF, temporary: true });
+      self.candidate = Some(RetryCandidate {
+        event: event.clone(),
+        message,
+        delay: TEMPORARY_RETRY_BACKOFF,
+        temporary: true,
+      });
       return None;
     }
     self.candidate = None;
@@ -243,12 +257,18 @@ impl TurnAttemptRetry {
     temporary_retries: &mut usize,
   ) -> Option<(Duration, Value)> {
     match outcome {
-      Ok(outcome) => {
-        self.take_retry_step(outcome.exit_code.unwrap_or(-1), backend_type, automatic_retries, temporary_retries)
-      }
-      Err(error) => {
-        self.take_launch_error_retry_step(&error.to_string(), backend_type, automatic_retries, temporary_retries)
-      }
+      Ok(outcome) => self.take_retry_step(
+        outcome.exit_code.unwrap_or(-1),
+        backend_type,
+        automatic_retries,
+        temporary_retries,
+      ),
+      Err(error) => self.take_launch_error_retry_step(
+        &error.to_string(),
+        backend_type,
+        automatic_retries,
+        temporary_retries,
+      ),
     }
   }
 
@@ -281,8 +301,10 @@ pub(crate) fn rotate_preassigned_session_id(
   backend_kwargs.insert(CLAUDE_SESSION_ID_FIELD.to_string(), json!(fresh_id));
   if let Some(backend_type) = backend_type {
     let lifecycle = features.hooks.lifecycle_for(backend_type)?;
-    lifecycle
-      .assign_thread_native_id(&mut thread.lock().expect("thread metadata mutex is not poisoned"), Some(&fresh_id));
+    lifecycle.assign_thread_native_id(
+      &mut thread.lock().expect("thread metadata mutex is not poisoned"),
+      Some(&fresh_id),
+    );
   }
   Ok(())
 }
@@ -295,7 +317,10 @@ pub(crate) fn record_output_if_any(produced_output: &AtomicBool, event: &Value) 
 }
 
 /// Clears `produced_output` and `failure_messages` before a worker process attempt runs.
-pub(crate) fn reset_worker_attempt(produced_output: &AtomicBool, failure_messages: &Mutex<Vec<String>>) {
+pub(crate) fn reset_worker_attempt(
+  produced_output: &AtomicBool,
+  failure_messages: &Mutex<Vec<String>>,
+) {
   produced_output.store(false, Ordering::Release);
   failure_messages.lock().expect("failure message mutex is not poisoned").clear();
 }
@@ -313,7 +338,9 @@ pub(crate) fn worker_temporary_retry_backend(
   let meta = meta.lock().expect("the session metadata mutex is not poisoned").clone();
   let other = has_other_failover_member(cfg, &meta, review, option_id)?;
   let produced = produced_output.load(Ordering::Acquire);
-  Ok(retries_temporary_failure(temporary_retries, produced, other).then(|| backend_type.to_string()))
+  Ok(
+    retries_temporary_failure(temporary_retries, produced, other).then(|| backend_type.to_string()),
+  )
 }
 
 /// Retry attempt counters shared by worker process loops.
@@ -338,13 +365,24 @@ pub(crate) type WorkerScope<'a> = (
 pub(crate) async fn plan_worker_retry(
   (temporary, failure, retry_after): (bool, MemberFailure, Option<Duration>),
   (cfg, features, meta, thread, review, option): WorkerScope<'_>,
-  (produced_output, backend_kwargs, retries): (&AtomicBool, &mut Map<String, Value>, &mut RetryCounters),
+  (produced_output, backend_kwargs, retries): (
+    &AtomicBool,
+    &mut Map<String, Value>,
+    &mut RetryCounters,
+  ),
 ) -> anyhow::Result<Option<(Option<Value>, Duration)>> {
   let (option_id, backend_type) = (option.map(|(id, _)| id), option.map(|(_, ty)| ty));
   if temporary
     && let (Some(option_id), Some(backend_type), Some(meta)) = (option_id, backend_type, meta)
-    && let Some(backend) =
-      worker_temporary_retry_backend(cfg, meta, review, option_id, backend_type, retries.temporary, produced_output)?
+    && let Some(backend) = worker_temporary_retry_backend(
+      cfg,
+      meta,
+      review,
+      option_id,
+      backend_type,
+      retries.temporary,
+      produced_output,
+    )?
   {
     retries.temporary += 1;
     rotate_preassigned_session_id(backend_kwargs, features, Some(backend_type), thread)?;
@@ -364,7 +402,11 @@ pub(crate) async fn plan_worker_retry(
 
 /// Finalizes a worker `QuotaExhaustedError` message after stated-reset retries are exhausted or inapplicable.
 pub(crate) fn terminal_quota_message(automatic_retries: usize, message: &str) -> String {
-  if automatic_retries == MAX_AUTOMATIC_RETRIES { exhausted_message(message) } else { message.to_string() }
+  if automatic_retries == MAX_AUTOMATIC_RETRIES {
+    exhausted_message(message)
+  } else {
+    message.to_string()
+  }
 }
 
 #[cfg(test)]
@@ -376,7 +418,10 @@ mod tests {
   #[test]
   fn a_temporary_failure_is_not_a_quota_end() {
     assert!(is_quota_end("API Error: 402 Insufficient Balance", None));
-    assert!(is_quota_end("API Error: 402 litellm.BadRequestError: OpenAIException - Insufficient Balance", None));
+    assert!(is_quota_end(
+      "API Error: 402 litellm.BadRequestError: OpenAIException - Insufficient Balance",
+      None
+    ));
     assert!(is_quota_end("Claude account pool has no available account", Some(true)));
     assert!(!is_quota_end("500 Internal Server Error: quota exhausted", None));
     assert!(!is_quota_end("at capacity; service unavailable", None));
@@ -404,7 +449,8 @@ mod tests {
   #[test]
   fn thinking_and_synthetic_api_errors_are_not_output() {
     let thinking = json!({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "hm"}]}});
-    let blank = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "  "}]}});
+    let blank =
+      json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "  "}]}});
     let synthetic_api_error = json!({
       "type": "assistant",
       "is_api_error_message": true,
@@ -414,8 +460,10 @@ mod tests {
       "type": "assistant",
       "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}
     });
-    let text = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}});
-    let tool = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "send"}]}});
+    let text =
+      json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}});
+    let tool =
+      json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "send"}]}});
     assert!(!is_output_event(&thinking));
     assert!(!is_output_event(&blank));
     assert!(!is_output_event(&synthetic_api_error));

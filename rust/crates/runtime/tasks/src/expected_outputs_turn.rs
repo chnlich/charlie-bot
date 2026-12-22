@@ -21,7 +21,11 @@ pub fn register(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
 pub struct ExpectedOutputsTurn;
 
 impl TurnContribution for ExpectedOutputsTurn {
-  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(meta.profile == TaskProfile::Worker)
   }
 
@@ -38,7 +42,9 @@ impl TurnContribution for ExpectedOutputsTurn {
     Box::pin(async move {
       match name {
         TURN_END_CHECK => check_outputs(features, input).await,
-        other => anyhow::bail!("the expected-outputs contribution answers no turn-end check named {other}"),
+        other => {
+          anyhow::bail!("the expected-outputs contribution answers no turn-end check named {other}")
+        }
       }
     })
   }
@@ -46,7 +52,10 @@ impl TurnContribution for ExpectedOutputsTurn {
 
 /// Blocks the turn while the run's declared outputs are missing, and passes otherwise. A turn whose exit is not judged
 /// passes: a failed run gets no handback, and the close settles its outputs as it always has.
-async fn check_outputs(features: &FeatureContext, input: &TurnInput) -> anyhow::Result<CheckResult> {
+async fn check_outputs(
+  features: &FeatureContext,
+  input: &TurnInput,
+) -> anyhow::Result<CheckResult> {
   if !input.exit_is_judged() {
     return Ok(CheckResult::Pass);
   }
@@ -55,13 +64,12 @@ async fn check_outputs(features: &FeatureContext, input: &TurnInput) -> anyhow::
   if store.task_state(&input.session_id)? != "open" {
     return Ok(CheckResult::Pass);
   }
-  let meta = store
-    .load_meta(&input.session_id)
-    .await?
-    .with_context(|| format!("session {} has no metadata for its turn-end check", input.session_id))?;
-  let run = store
-    .read_run_sync(&input.session_id, &input.run_id)?
-    .with_context(|| format!("run {} is not recorded in session {}", input.run_id, input.session_id))?;
+  let meta = store.load_meta(&input.session_id).await?.with_context(|| {
+    format!("session {} has no metadata for its turn-end check", input.session_id)
+  })?;
+  let run = store.read_run_sync(&input.session_id, &input.run_id)?.with_context(|| {
+    format!("run {} is not recorded in session {}", input.run_id, input.session_id)
+  })?;
   if crate::worker_blocker::read_report(&store.run_dir(&meta.id, &run.id))?.is_some() {
     return Ok(CheckResult::Pass);
   }

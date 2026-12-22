@@ -51,7 +51,9 @@ pub async fn name_after_round(
       .to_string();
     let assistant_response = events
       .iter()
-      .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::ASSISTANT))
+      .filter(|event| {
+        event.get("type").and_then(CompactValue::as_str) == Some(event_types::ASSISTANT)
+      })
       .map(|event| extract_text_from_message(event))
       .collect::<String>();
     Ok::<_, StoreError>((user_message, assistant_response))
@@ -62,7 +64,9 @@ pub async fn name_after_round(
     return Ok(());
   }
   let groups = features.store.list_group_names()?;
-  if let Err(error) = maybe_auto_name(features, cfg, &meta, &user_message, &assistant_response, &groups, pool).await {
+  if let Err(error) =
+    maybe_auto_name(features, cfg, &meta, &user_message, &assistant_response, &groups, pool).await
+  {
     tracing::warn!(target: "charliebot_tasks", session_id = %session_id, error = %error, "autonamer_failed");
   }
   Ok(())
@@ -112,10 +116,11 @@ pub async fn maybe_auto_name(
   let prompt = prompt.as_str();
   let system_prompt = system_prompt.as_str();
   let session_id = session_meta.id.as_str();
-  let generated = generate_from_light_backends(cfg, session_id, Arc::clone(&pool), |choice| async move {
-    generate_name(features, cfg, &choice, prompt, system_prompt, session_id).await
-  })
-  .await?;
+  let generated =
+    generate_from_light_backends(cfg, session_id, Arc::clone(&pool), |choice| async move {
+      generate_name(features, cfg, &choice, prompt, system_prompt, session_id).await
+    })
+    .await?;
   let Some((name, group)) = generated else {
     return Ok(());
   };
@@ -158,7 +163,14 @@ where
         let refusal = provider_refusal::classify(&detail, None, now);
         if let Some(reason) = refusal.failure.availability_reason() {
           let selector = pool.selector(cfg);
-          slot_failure::record_slot_failure(&selector, &slot, reason, &detail, refusal.resets_at, now)?;
+          slot_failure::record_slot_failure(
+            &selector,
+            &slot,
+            reason,
+            &detail,
+            refusal.resets_at,
+            now,
+          )?;
         }
       }
     }
@@ -174,8 +186,10 @@ async fn generate_name(
   system_prompt: &str,
   session_id: &str,
 ) -> anyhow::Result<String> {
-  let launch = LaunchArgs { cgroup_session_id: Some(session_id.to_string()), ..LaunchArgs::default() };
-  let built = backend_types::build_backend(Arc::clone(&features.hooks), &choice.option, cfg, launch)?;
+  let launch =
+    LaunchArgs { cgroup_session_id: Some(session_id.to_string()), ..LaunchArgs::default() };
+  let built =
+    backend_types::build_backend(Arc::clone(&features.hooks), &choice.option, cfg, launch)?;
   let base_env = agent_environment::spawn_base_environment(features)?;
   let env = slot_environment::with_slot_env(&base_env.values, &features.hooks, cfg, &choice.slot)?;
   charliebot_agents::one_shot_text(
@@ -240,11 +254,14 @@ async fn apply_name_to_session(
 }
 
 pub fn is_default_session_name(name: &str) -> bool {
-  Regex::new(r"^[CE]*(Session \d+|\d+: )$").expect("default session-name expression is valid").is_match(name)
+  Regex::new(r"^[CE]*(Session \d+|\d+: )$")
+    .expect("default session-name expression is valid")
+    .is_match(name)
 }
 
 pub fn prefix_session_number_if_default(session_name: &str, name: &str) -> String {
-  let expression = Regex::new(r"^([CE]*)Session (\d+)$").expect("session-number expression is valid");
+  let expression =
+    Regex::new(r"^([CE]*)Session (\d+)$").expect("session-number expression is valid");
   let captures = expression.captures(session_name);
   let Some(captures) = captures else { return name.to_string() };
   format!("{}{}: {name}", &captures[1], &captures[2])
@@ -288,13 +305,17 @@ pub fn fuzzy_match_group(group: &str, existing_groups: &[String]) -> String {
 }
 
 fn strip_markdown_fences(text: &str) -> &str {
-  let expression = Regex::new(r"(?s)^```(?:json)?\s*\n?(.*?)\n?\s*```$").expect("markdown-fence expression is valid");
+  let expression = Regex::new(r"(?s)^```(?:json)?\s*\n?(.*?)\n?\s*```$")
+    .expect("markdown-fence expression is valid");
   let Some(captures) = expression.captures(text) else { return text };
   captures.get(1).map_or(text, |body| body.as_str())
 }
 
 fn extract_text_from_message(event: &CompactValue) -> String {
-  let Some(blocks) = event.get("message").and_then(|message| message.get("content")).and_then(CompactValue::as_array)
+  let Some(blocks) = event
+    .get("message")
+    .and_then(|message| message.get("content"))
+    .and_then(CompactValue::as_array)
   else {
     return String::new();
   };
@@ -316,7 +337,8 @@ mod tests {
   use charliebot_agents::slot_reservation::ReservationTable;
   use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
   use charliebot_core::config::{
-    BackendOption, BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+    BackendOption, BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig,
+    TelegramConfig, UiConfig,
   };
   use charliebot_services::RuntimeHooks;
   use charliebot_store::metadata::UtcDateTime;
@@ -339,7 +361,14 @@ mod tests {
   /// The option a selection of `backend_id` runs on now, read without moving the rotation.
   fn select_id(pool: &BackendPool, cfg: &CharlieBotConfig, backend_id: &str) -> String {
     let ctx = SelectionContext::new(UtcDateTime::now());
-    pool.selector(cfg).peek(backend_id, &ctx).unwrap().choice.expect("a member is selectable").option.id
+    pool
+      .selector(cfg)
+      .peek(backend_id, &ctx)
+      .unwrap()
+      .choice
+      .expect("a member is selectable")
+      .option
+      .id
   }
 
   /// A configuration whose two options `ids` are also the pool, with the routing section `routing`.
@@ -385,8 +414,14 @@ mod tests {
       backends: BackendsConfig {
         routing,
         options,
-        pools: crate::test_support::recovery_support::rotation_pools(ids.map(str::to_string).to_vec()).0,
-        calls: crate::test_support::recovery_support::rotation_pools(ids.map(str::to_string).to_vec()).1,
+        pools: crate::test_support::recovery_support::rotation_pools(
+          ids.map(str::to_string).to_vec(),
+        )
+        .0,
+        calls: crate::test_support::recovery_support::rotation_pools(
+          ids.map(str::to_string).to_vec(),
+        )
+        .1,
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
       telegram: TelegramConfig { chat_id: None },
@@ -442,7 +477,10 @@ mod tests {
 
     assert_eq!(*calls.lock().unwrap(), ["light-a".to_string(), "light-b".to_string()]);
     assert_eq!(generated, Some(("Synthetic title".to_string(), Some("Research".to_string()))));
-    let state = pool.selector(&cfg).member_state_reason("light-a", &SelectionContext::new(UtcDateTime::now())).unwrap();
+    let state = pool
+      .selector(&cfg)
+      .member_state_reason("light-a", &SelectionContext::new(UtcDateTime::now()))
+      .unwrap();
     assert!(state.starts_with("access_refused"), "the refused backend is recorded out: {state}");
     assert_eq!(select_id(&pool, &cfg, ROTATION_POOL_ID), "light-b");
   }
@@ -456,7 +494,10 @@ mod tests {
     let generated = generate_from_light_backends(&cfg, "session-a", Arc::clone(&pool), |choice| {
       let calls = Arc::clone(&calls);
       async move {
-        calls.lock().expect("scripted call log lock is not poisoned").push(choice.option.id.clone());
+        calls
+          .lock()
+          .expect("scripted call log lock is not poisoned")
+          .push(choice.option.id.clone());
         if choice.option.id == "light-a" {
           Err(anyhow::anyhow!("429 quota exceeded"))
         } else {

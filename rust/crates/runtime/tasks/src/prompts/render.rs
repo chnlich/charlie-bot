@@ -53,8 +53,13 @@ pub fn render_worktree_bindings(
     &[section],
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;
-  let tokens: Tokens =
-    spawner_prompt::worktree_binding_tokens(intro_line, branch_name, base_branch_origin, wt_path, repo_path);
+  let tokens: Tokens = spawner_prompt::worktree_binding_tokens(
+    intro_line,
+    branch_name,
+    base_branch_origin,
+    wt_path,
+    repo_path,
+  );
   Ok(spawner_prompt::substitute_tokens(&sections[section], &tokens))
 }
 
@@ -103,10 +108,14 @@ pub fn review_task_context(
 
 /// The conditions check's context: the spec, the work report's paths, and the log pointer. Its rules say it changes no
 /// file, commits nothing, reruns no script and starts no other run; its run kind has no landing path or fix round.
-pub fn conditions_check_task_context(worker_log_path: &Path, spec_text: &str, work_report: Option<&str>) -> String {
-  let report = work_report
-    .filter(|report| !report.trim().is_empty())
-    .unwrap_or("(the work Run left no final report; read the scripts the spec's Test Conditions name)");
+pub fn conditions_check_task_context(
+  worker_log_path: &Path,
+  spec_text: &str,
+  work_report: Option<&str>,
+) -> String {
+  let report = work_report.filter(|report| !report.trim().is_empty()).unwrap_or(
+    "(the work Run left no final report; read the scripts the spec's Test Conditions name)",
+  );
   format!(
     "## Context\n\
 This is a conditions check of a finished script-run task. Read the spec, the work report and each script it names; \
@@ -129,7 +138,8 @@ pub fn repo_less_review_task_context(
   let report = work_report
     .filter(|report| !report.trim().is_empty())
     .unwrap_or("(the work Run left no final report; judge the paths the task names)");
-  let later = if later_messages.is_empty() { String::new() } else { format!("\n\n{later_messages}") };
+  let later =
+    if later_messages.is_empty() { String::new() } else { format!("\n\n{later_messages}") };
   format!(
     "## Context\n\
 This task changed host paths directly; it has no repository, so there is no diff to read and\n\

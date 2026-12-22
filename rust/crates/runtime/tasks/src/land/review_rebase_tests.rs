@@ -2,7 +2,8 @@
 //! that keeps moving ends blocked instead of queuing reviews without end; a moved head past that count lands as usual.
 
 use super::record::{
-  LandingRecord, MAX_FIX_ROUNDS, STATE_CI_FAILED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, fix_rounds_left,
+  LandingRecord, MAX_FIX_ROUNDS, STATE_CI_FAILED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED,
+  fix_rounds_left,
 };
 use super::review_rebase::moved_head;
 
@@ -32,7 +33,9 @@ fn record(state: &str, fix_rounds: i64, wrote: bool) -> LandingRecord {
 /// The fix rounds and prior write that a moved head's record carries, or `None` when the head lands as usual past the
 /// chain's fix rounds.
 fn round(prev: Option<&LandingRecord>, head: &str) -> Option<(i64, Option<String>)> {
-  moved_head(prev, head).expect("the chain count reads").map(|moved| (moved.fix_rounds, moved.prior_write))
+  moved_head(prev, head)
+    .expect("the chain count reads")
+    .map(|moved| (moved.fix_rounds, moved.prior_write))
 }
 
 /// A moved head that the review-needed record of a call names.
@@ -44,7 +47,12 @@ const NEWER: &str = "e1e1e1";
 /// `round` gives that call.
 fn recorded_moved_head(head: &str) -> LandingRecord {
   let (fix_rounds, prior_write) = round(None, head).expect("the first call opens a round");
-  LandingRecord { sha: head.to_string(), fix_rounds, prior_write, ..record(STATE_REVIEW_NEEDED, 0, false) }
+  LandingRecord {
+    sha: head.to_string(),
+    fix_rounds,
+    prior_write,
+    ..record(STATE_REVIEW_NEEDED, 0, false)
+  }
 }
 
 #[test]
@@ -91,7 +99,11 @@ fn a_moved_head_opens_a_review_exactly_while_the_launch_states_a_fix_round_left(
     let prev = record(STATE_REVIEW_NEEDED, fix_rounds, false);
     let left = fix_rounds_left(Some(&prev));
     assert_eq!(left, MAX_FIX_ROUNDS - fix_rounds, "a record at {fix_rounds} rounds leaves {left}");
-    assert_eq!(round(Some(&prev), MOVED).is_some(), left >= 1, "the refusal follows the rounds left: {left}");
+    assert_eq!(
+      round(Some(&prev), MOVED).is_some(),
+      left >= 1,
+      "the refusal follows the rounds left: {left}"
+    );
   }
 }
 

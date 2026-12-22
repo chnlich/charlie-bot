@@ -35,8 +35,8 @@ use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
 use charliebot_store::run_records::{
-  self, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_NATIVE_SESSION_ID, OBSERVATION_REPO_PATH,
-  OBSERVATION_WORKTREE_PATH, RunKind, RunOutcomeKind, RunRecord,
+  self, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_NATIVE_SESSION_ID,
+  OBSERVATION_REPO_PATH, OBSERVATION_WORKTREE_PATH, RunKind, RunOutcomeKind, RunRecord,
 };
 use charliebot_store::{NodeFacts, RunFacts, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
@@ -59,9 +59,13 @@ impl TaskExecutionAdapter {
     let session_id = meta.id.as_str();
     let run_id = run.id.as_str();
     let run_dir = self.features.store.run_dir(session_id, run_id);
-    let events = self.features.store.chat_events_by_ids_in_history_order_sync(session_id, &run.input_event_ids)?;
+    let events = self
+      .features
+      .store
+      .chat_events_by_ids_in_history_order_sync(session_id, &run.input_event_ids)?;
     let provenances = self.dispatch.child_report_provenances(&events).await?;
-    let (mut content, uploaded_files) = compose_input_prompt(&self.features, meta, &events, &provenances)?;
+    let (mut content, uploaded_files) =
+      compose_input_prompt(&self.features, meta, &events, &provenances)?;
     if content.is_empty() {
       anyhow::bail!("run {run_id} claimed no consumable input; nothing to execute");
     }
@@ -89,11 +93,21 @@ impl TaskExecutionAdapter {
       option,
       reloads_instructions,
     );
-    let on_demand = crate::on_demand_context::select_for_turn(&self.features, &wake_meta, &content, fresh_native)?.text;
+    let on_demand = crate::on_demand_context::select_for_turn(
+      &self.features,
+      &wake_meta,
+      &content,
+      fresh_native,
+    )?
+    .text;
     let mut prompt = content;
     if let Some((previous, reason)) = auto_switch_source(&self.features, meta, run, option)? {
-      let handoff =
-        crate::handoff::handoff(&self.features, &wake_meta, HandoffSource::ManagerRun { run: &previous }, &reason)?;
+      let handoff = crate::handoff::handoff(
+        &self.features,
+        &wake_meta,
+        HandoffSource::ManagerRun { run: &previous },
+        &reason,
+      )?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
     } else if let Some(note) = self.turn_start_note(&wake_meta, run).await? {
       prompt = format!("{note}\n\n{prompt}");
@@ -101,7 +115,13 @@ impl TaskExecutionAdapter {
       let reason = manager_continuation::reset_reason(&wake_meta, option);
       let note = match previous_launched_manager_run(&self.features, &wake_meta.id, run_id)? {
         Some(previous)
-          if manager_continuation::carries_handoff_summary(&self.features, cfg, &wake_meta, option, &previous)? =>
+          if manager_continuation::carries_handoff_summary(
+            &self.features,
+            cfg,
+            &wake_meta,
+            option,
+            &previous,
+          )? =>
         {
           crate::handoff::handoff(
             &self.features,
@@ -114,10 +134,13 @@ impl TaskExecutionAdapter {
         _ => session_anchors::manager_context_reset_note(&wake_meta.id, &reason),
       };
       prompt = format!("{note}\n\n{prompt}");
-    } else if !fresh_native && wake_meta.native_prompt_hash.as_deref().is_some_and(|recorded| recorded != prompt_hash) {
+    } else if !fresh_native
+      && wake_meta.native_prompt_hash.as_deref().is_some_and(|recorded| recorded != prompt_hash)
+    {
       // The conversation continues under changed instructions, so the turn's input names the change.
       let previous_run = previous_launched_manager_run(&self.features, &wake_meta.id, run_id);
-      let note = manager_continuation::instructions_changed_note(previous_run, &wake_meta, run_id, snapshot);
+      let note =
+        manager_continuation::instructions_changed_note(previous_run, &wake_meta, run_id, snapshot);
       prompt = format!("{note}\n\n{prompt}");
     }
     if !on_demand.is_empty() {
@@ -153,7 +176,8 @@ impl TaskExecutionAdapter {
       let session_id = spawn_session.clone();
       let run_id = spawn_run.clone();
       Box::pin(async move {
-        let pid_start = pid_start.ok_or_else(|| anyhow!("run {run_id} spawned without a pinned pid_start"))?;
+        let pid_start =
+          pid_start.ok_or_else(|| anyhow!("run {run_id} spawned without a pinned pid_start"))?;
         features.store.record_launch(&session_id, &run_id, pid, &pid_start).await?;
         features
           .store
@@ -216,10 +240,13 @@ impl TaskExecutionAdapter {
     let task_type = prompts::prompt_task_type(meta.task.as_ref());
     let facts = self.features.store.node_state(session_id)?;
     let continuation = self.run_continuation(meta, run, option, snapshot, &facts, &facts.runs)?;
-    let reopened = run.kind == RunKind::Work && reopen::reopened_worker(&self.features, meta, &facts)?;
-    let checkout = if reopened { Some(self.reopened_checkout(cfg, meta, run).await?) } else { None };
+    let reopened =
+      run.kind == RunKind::Work && reopen::reopened_worker(&self.features, meta, &facts)?;
+    let checkout =
+      if reopened { Some(self.reopened_checkout(cfg, meta, run).await?) } else { None };
     let run = checkout.as_ref().map_or(run, |checkout| &checkout.run);
-    let continued = continuation.as_ref().is_some_and(|continuation| continuation.native_id.is_some());
+    let continued =
+      continuation.as_ref().is_some_and(|continuation| continuation.native_id.is_some());
     crate::force_push_grant::record_start_tip(&self.features.store, meta, run).await?;
     let context = if run.kind == RunKind::Review {
       let work_run = self
@@ -276,13 +303,20 @@ impl TaskExecutionAdapter {
         )
         .await?;
     }
-    let reset = continuation
-      .as_ref()
-      .and_then(|continuation| continuation.reset_reason.as_deref().map(|reason| (&continuation.previous, reason)));
+    let reset = continuation.as_ref().and_then(|continuation| {
+      continuation.reset_reason.as_deref().map(|reason| (&continuation.previous, reason))
+    });
     if let Some((previous, reason)) = reset {
-      let handoff = crate::handoff::handoff(&self.features, meta, HandoffSource::WorkerRun { run: previous }, reason)?;
+      let handoff = crate::handoff::handoff(
+        &self.features,
+        meta,
+        HandoffSource::WorkerRun { run: previous },
+        reason,
+      )?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
-    } else if let Some((previous, from)) = worker_failover_source(&self.features, meta, run, option)? {
+    } else if let Some((previous, from)) =
+      worker_failover_source(&self.features, meta, run, option)?
+    {
       let reason = {
         let cfg = self.features.config.get()?;
         Arc::clone(&self.pool)
@@ -318,7 +352,8 @@ impl TaskExecutionAdapter {
       .backend_type_of(&option.backend_type)
       .ok_or_else(|| anyhow!("unknown backend type {}", option.backend_type))?;
     let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
-    let held_native_id = continuation.as_ref().and_then(|continuation| continuation.native_id.clone());
+    let held_native_id =
+      continuation.as_ref().and_then(|continuation| continuation.native_id.clone());
     if registration.traits.preassigned_session_id {
       let preassigned = held_native_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
       lifecycle.assign_thread_native_id(&mut binding, Some(&preassigned));
@@ -335,11 +370,10 @@ impl TaskExecutionAdapter {
     }
 
     let run_dir = self.features.store.run_dir(session_id, run_id);
-    let fresh_run = self
-      .features
-      .store
-      .read_run_sync(session_id, run_id)?
-      .ok_or_else(|| anyhow!("run {run_id} lost its record while its launch context was built"))?;
+    let fresh_run =
+      self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
+        anyhow!("run {run_id} lost its record while its launch context was built")
+      })?;
     let worktree = if matches!(run.kind, RunKind::Review | RunKind::ConditionsCheck) {
       self
         .features
@@ -350,8 +384,11 @@ impl TaskExecutionAdapter {
       fresh_run.worktree_path.clone()
     };
     let working_dir = worktree.map_or_else(|| run_dir.clone(), PathBuf::from);
-    let on_spawned =
-      process_identity::record_spawned_process(Arc::clone(&self.features), session_id.to_string(), run_id.to_string());
+    let on_spawned = process_identity::record_spawned_process(
+      Arc::clone(&self.features),
+      session_id.to_string(),
+      run_id.to_string(),
+    );
     let mut worker = Worker::new(
       Arc::clone(&self.features),
       WorkerSpec {
@@ -446,11 +483,9 @@ impl TaskExecutionAdapter {
     // is recorded by `request_stop` for a SIGTERM-ended run, and `continue_outside_stop` checks it
     // under the lock.
     let outside_stop = self.ended_from_outside(meta, run, option, exit_code).await?;
-    let fresh = self
-      .features
-      .store
-      .read_run_sync(&meta.id, &run.id)?
-      .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(&run.id, &meta.id)))?;
+    let fresh = self.features.store.read_run_sync(&meta.id, &run.id)?.ok_or_else(|| {
+      StoreError::not_found(run_records::run_not_found_in_task_text(&run.id, &meta.id))
+    })?;
     self.after_worker_run(meta, &fresh, &durable, outside_stop, source).await
   }
 
@@ -502,7 +537,9 @@ impl TaskExecutionAdapter {
         .insert((session_id.to_string(), run_id.to_string()), failure);
     } else if error.downcast_ref::<SilentTurnError>().is_some() {
       tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %error, "task_run_silence_ended");
-      if let Err(record_error) = self.record_launch_error_event(session_id, run_id, &error.to_string(), None).await {
+      if let Err(record_error) =
+        self.record_launch_error_event(session_id, run_id, &error.to_string(), None).await
+      {
         tracing::error!(
           target: "charliebot_tasks",
           session_id,
@@ -526,7 +563,9 @@ impl TaskExecutionAdapter {
       return Ok(());
     };
     let facts = self.features.store.node_state(&meta.id)?;
-    if !facts.task()?.close_events.is_empty() && !reopen::reopened_worker(&self.features, meta, &facts)? {
+    if !facts.task()?.close_events.is_empty()
+      && !reopen::reopened_worker(&self.features, meta, &facts)?
+    {
       return Ok(());
     }
     run.repo_path = latest.repo_path.clone();
@@ -538,7 +577,8 @@ impl TaskExecutionAdapter {
       && !self.blocked_report_since_run(meta, &latest)?
     {
       // A wake continues the latest review and reads the head that review reads (`continued_review`).
-      let continued = crate::work_commits::continued_review(&self.features.store, &meta.id, &latest).await?;
+      let continued =
+        crate::work_commits::continued_review(&self.features.store, &meta.id, &latest).await?;
       run.work_commits = continued.work_commits;
       run.review_start_sha = continued.review_start_sha;
       run.kind = RunKind::Review;
@@ -553,7 +593,11 @@ impl TaskExecutionAdapter {
   /// run delivered describes that run, so it does not keep `run` from continuing the review that came before it.
   /// A record without its time is not later than the run: a run without a start time has no start that a report can
   /// be at or after, and a report without a timestamp is not counted. Each such record is logged once per check.
-  pub(super) fn blocked_report_since_run(&self, meta: &SessionMetadata, run: &RunRecord) -> StoreResult<bool> {
+  pub(super) fn blocked_report_since_run(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> StoreResult<bool> {
     let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(false) };
     let session_id = meta.id.as_str();
     let Some(started_at) = run.started_at else {
@@ -562,7 +606,8 @@ impl TaskExecutionAdapter {
     };
     for event in self.features.store.load_all_facts_view_sync(parent_id)?.iter() {
       if event.get("type").and_then(CompactValue::as_str) != Some(event_types::CHILD_REPORT)
-        || event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str) != Some(session_id)
+        || event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str)
+          != Some(session_id)
         || event.get("outcome").and_then(CompactValue::as_str) != Some("blocked")
       {
         continue;
@@ -578,8 +623,9 @@ impl TaskExecutionAdapter {
         );
         continue;
       };
-      let delivered_at = UtcDateTime::parse(timestamp)
-        .map_err(|error| StoreError::invalid(format!("child report timestamp {timestamp:?}: {error}")))?;
+      let delivered_at = UtcDateTime::parse(timestamp).map_err(|error| {
+        StoreError::invalid(format!("child report timestamp {timestamp:?}: {error}"))
+      })?;
       if delivered_at >= started_at {
         return Ok(true);
       }
@@ -631,7 +677,9 @@ impl TaskExecutionAdapter {
         return Ok(None);
       }
     } else if run.kind == RunKind::Work {
-      if !facts.task()?.close_events.is_empty() && !reopen::reopened_worker(&self.features, meta, facts)? {
+      if !facts.task()?.close_events.is_empty()
+        && !reopen::reopened_worker(&self.features, meta, facts)?
+      {
         return Ok(None);
       }
     } else if !(run.kind == RunKind::Iteration && continuation) {
@@ -640,14 +688,17 @@ impl TaskExecutionAdapter {
     }
     // A previous run whose prompt snapshot is gone cannot show that its prompt matches this run's, so this run starts
     // fresh from the session's chat.
-    let snapshot_missing = previous.prompt_snapshot_ref.as_deref().is_some_and(|path| !Path::new(path).is_file());
+    let snapshot_missing =
+      previous.prompt_snapshot_ref.as_deref().is_some_and(|path| !Path::new(path).is_file());
     let prior_hash = previous
       .prompt_snapshot_ref
       .as_deref()
       .filter(|_| !snapshot_missing)
       .map(|path| -> anyhow::Result<String> {
-        let text = fs::read_to_string(path).with_context(|| format!("reading prompt snapshot {path}"))?;
-        let snapshot: Value = serde_json::from_str(&text).with_context(|| format!("parsing prompt snapshot {path}"))?;
+        let text =
+          fs::read_to_string(path).with_context(|| format!("reading prompt snapshot {path}"))?;
+        let snapshot: Value =
+          serde_json::from_str(&text).with_context(|| format!("parsing prompt snapshot {path}"))?;
         snapshot
           .get("prompt_hash")
           .and_then(Value::as_str)
@@ -672,7 +723,9 @@ impl TaskExecutionAdapter {
       return Ok(None);
     }
     let reset_reason = match previous.native_session_id.as_deref().filter(|_| matched) {
-      _ if snapshot_missing => Some(session_anchors::PROMPT_SNAPSHOT_MISSING_RESET_REASON.to_string()),
+      _ if snapshot_missing => {
+        Some(session_anchors::PROMPT_SNAPSHOT_MISSING_RESET_REASON.to_string())
+      }
       None => Some(unresumed_reason(&previous, option)),
       // A reopened worker's conversation is a transcript that may have left this host, which the resume cannot read.
       Some(id) if reopened && !self.native_conversation_held(option, id)? => {
@@ -685,9 +738,17 @@ impl TaskExecutionAdapter {
   }
 
   /// Whether the backend of *option* still holds the native conversation *native_id* on this host.
-  fn native_conversation_held(&self, option: &BackendOption, native_id: &str) -> anyhow::Result<bool> {
+  fn native_conversation_held(
+    &self,
+    option: &BackendOption,
+    native_id: &str,
+  ) -> anyhow::Result<bool> {
     let cfg = self.features.config.get()?;
-    self.features.hooks.lifecycle_for(&option.backend_type)?.holds_native_conversation(&cfg, native_id)
+    self
+      .features
+      .hooks
+      .lifecycle_for(&option.backend_type)?
+      .holds_native_conversation(&cfg, native_id)
   }
 
   pub(super) async fn prepare_worktree(
@@ -697,14 +758,18 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     repo_path: &Path,
   ) -> anyhow::Result<(String, String, String, String)> {
-    let (base_branch, remote_tip) =
-      match run.base_branch.clone().or_else(|| meta.task.as_ref().and_then(|task| task.base_branch.clone())) {
-        Some(base_branch) => (base_branch, None),
-        None => {
-          let (default_branch, remote_tip) = git::git_remote_default_branch_and_tip(repo_path).await?;
-          (remote_ref(&default_branch), remote_tip)
-        }
-      };
+    let (base_branch, remote_tip) = match run
+      .base_branch
+      .clone()
+      .or_else(|| meta.task.as_ref().and_then(|task| task.base_branch.clone()))
+    {
+      Some(base_branch) => (base_branch, None),
+      None => {
+        let (default_branch, remote_tip) =
+          git::git_remote_default_branch_and_tip(repo_path).await?;
+        (remote_ref(&default_branch), remote_tip)
+      }
+    };
     let branch_name = run.branch_name.clone().unwrap_or_else(|| {
       format!("{TASK_BRANCH_PREFIX}{}-{}", OffsetDateTime::now_utc().unix_timestamp(), &run.id[..8])
     });
@@ -712,24 +777,33 @@ impl TaskExecutionAdapter {
     fs::create_dir_all(&worktree_root)
       .with_context(|| format!("creating worktree root {}", worktree_root.display()))?;
     let worktree_path = worktree_root.join(git::git_worktree_dir_name(&branch_name));
-    let resolution = git::resolve_base_branch(repo_path, &base_branch, remote_tip.as_deref()).await?;
+    let resolution =
+      git::resolve_base_branch(repo_path, &base_branch, remote_tip.as_deref()).await?;
     let task_type = meta.task.as_ref().and_then(|task| task.task_type);
     // The record names the landing base. The start point is the requested base, which the worktree is cut from and
     // which the returned value keeps for the worker's prompt. Only a landing task resolves a landing base: a task
     // branch start lands on its owner's base, which the owner's own preparation judged for publication, so only
     // another landing base is judged here. A task that never lands keeps the requested base.
     let landing_base = if delivery_mode::lands(task_type) {
-      work_branch::landing_base(&self.features.store, repo_path, meta.task_parent_id.as_deref(), &base_branch).await?
+      work_branch::landing_base(
+        &self.features.store,
+        repo_path,
+        meta.task_parent_id.as_deref(),
+        &base_branch,
+      )
+      .await?
     } else {
       base_branch.clone()
     };
     let landing_published = landing_base != base_branch || resolution.published;
     // Judged before the worktree exists: a landing base that origin lacks would fail the review's landing after the
     // whole work.
-    delivery_mode::require_published_base(task_type, &landing_base, landing_published).map_err(anyhow::Error::msg)?;
+    delivery_mode::require_published_base(task_type, &landing_base, landing_published)
+      .map_err(anyhow::Error::msg)?;
     git::git_add_worktree(repo_path, &resolution, &branch_name, &worktree_path).await?;
-    let worktree_path =
-      worktree_path.canonicalize().with_context(|| format!("resolving worktree {}", worktree_path.display()))?;
+    let worktree_path = worktree_path
+      .canonicalize()
+      .with_context(|| format!("resolving worktree {}", worktree_path.display()))?;
     self
       .features
       .store
@@ -744,28 +818,43 @@ impl TaskExecutionAdapter {
         ]),
       )
       .await?;
-    Ok((base_branch, branch_name, worktree_path.to_string_lossy().into_owned(), resolution.start_point))
+    Ok((
+      base_branch,
+      branch_name,
+      worktree_path.to_string_lossy().into_owned(),
+      resolution.start_point,
+    ))
   }
 
-  pub(super) async fn worker_outcome(&self, run_dir: &Path, option: &BackendOption) -> anyhow::Result<String> {
+  pub(super) async fn worker_outcome(
+    &self,
+    run_dir: &Path,
+    option: &BackendOption,
+  ) -> anyhow::Result<String> {
     if !self.result_succeeded(run_dir, option).await? {
       return Ok(RunOutcomeKind::Failed.as_str().to_string());
     }
     // A run that could run no command did no work, whatever its result says; see `no_work`.
     let events_path = run_dir.join(run_records::RUN_EVENTS_NAME);
-    let ended_without_work = tokio::task::spawn_blocking(move || no_work::ended_without_work(&events_path))
-      .await
-      .context("joining run no-work reader")??;
+    let ended_without_work =
+      tokio::task::spawn_blocking(move || no_work::ended_without_work(&events_path))
+        .await
+        .context("joining run no-work reader")??;
     let outcome = if ended_without_work { RunOutcomeKind::Failed } else { RunOutcomeKind::Success };
     Ok(outcome.as_str().to_string())
   }
 
   /// Whether the run's result event reports success: the raw log's result, else the events log's.
-  pub(super) async fn result_succeeded(&self, run_dir: &Path, option: &BackendOption) -> anyhow::Result<bool> {
+  pub(super) async fn result_succeeded(
+    &self,
+    run_dir: &Path,
+    option: &BackendOption,
+  ) -> anyhow::Result<bool> {
     let raw_path = run_dir.join(run_records::RAW_LOG_NAME);
     if raw_path.is_file() {
       let translate = crate::native_session::fresh_translate(&self.features, option, Some(run_dir));
-      let (_, result, _) = charliebot_agents::transport::recovery::scan_result_exit(&raw_path, translate)?;
+      let (_, result, _) =
+        charliebot_agents::transport::recovery::scan_result_exit(&raw_path, translate)?;
       if result.as_ref().is_some_and(result_success) {
         return Ok(true);
       }
@@ -813,11 +902,20 @@ mod tests {
   #[tokio::test]
   async fn dispatch_manager_turn_reads_its_batch_from_a_large_history() {
     let home = tempfile::tempdir().unwrap();
-    let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+    let features = test_fixtures::claude_features(
+      &home.path().join("home"),
+      &test_fixtures::claude_config(None),
+    );
     let tasks = task_runtime_over(features);
     let features = &tasks.features;
-    let meta =
-      test_fixtures::manager_session(features, "dispatch-large-history", "fable", None, "claude-dispatch").await;
+    let meta = test_fixtures::manager_session(
+      features,
+      "dispatch-large-history",
+      "fable",
+      None,
+      "claude-dispatch",
+    )
+    .await;
     features
       .store
       .append_chat_event(
@@ -828,10 +926,14 @@ mod tests {
       .unwrap();
     features
       .store
-      .append_chat_event(&meta.id, json!({"id":"dispatch-input", "type":"user", "content":"Run the queued task"}))
+      .append_chat_event(
+        &meta.id,
+        json!({"id":"dispatch-input", "type":"user", "content":"Run the queued task"}),
+      )
       .await
       .unwrap();
-    let scan = features.store.scan_live_facts(&meta.id).unwrap().expect("the history scan completes");
+    let scan =
+      features.store.scan_live_facts(&meta.id).unwrap().expect("the history scan completes");
     assert!(features.store.seal_scanned_facts(&meta.id, &scan).unwrap());
     features.store.evict_recovery_history(&meta.id);
 
@@ -859,10 +961,17 @@ mod tests {
       .await
       .expect_err("the occupied run path stops the test before it starts a backend");
 
-    assert!(error.to_string().contains("dispatch-large-history-run"), "the failure names its run path: {error:#}");
+    assert!(
+      error.to_string().contains("dispatch-large-history-run"),
+      "the failure names its run path: {error:#}"
+    );
     let after = features.store.history_work();
     assert_eq!(after.file_reads - before.file_reads, 0, "dispatch reads no whole chat log");
     assert_eq!(after.full_folds - before.full_folds, 0, "dispatch selects from sealed task facts");
-    assert_eq!(after.event_history_views - before.event_history_views, 0, "dispatch creates no whole-history view");
+    assert_eq!(
+      after.event_history_views - before.event_history_views,
+      0,
+      "dispatch creates no whole-history view"
+    );
   }
 }

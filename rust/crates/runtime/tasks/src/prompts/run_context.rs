@@ -7,7 +7,8 @@ use charliebot_core::event_types;
 use charliebot_store::Store;
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
-  OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF, run_not_found_in_task_text,
+  OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF,
+  run_not_found_in_task_text,
 };
 use serde_json::{Value, json};
 
@@ -40,12 +41,17 @@ impl Display for ContextReadError {
 impl std::error::Error for ContextReadError {}
 
 /// The historical context payload of one run (`mode: historical`), or the status and detail of why it cannot be read.
-pub fn read_run_context(store: &Store, session_id: &str, run_id: &str) -> Result<Value, ContextReadError> {
+pub fn read_run_context(
+  store: &Store,
+  session_id: &str,
+  run_id: &str,
+) -> Result<Value, ContextReadError> {
   let run = store
     .read_run_sync(session_id, run_id)
     .map_err(|error| ContextReadError::internal(error.to_string()))?
     .ok_or_else(|| ContextReadError::not_found(run_not_found_in_task_text(run_id, session_id)))?;
-  let snapshot = match run.prompt_snapshot_ref.as_deref().filter(|reference| !reference.is_empty()) {
+  let snapshot = match run.prompt_snapshot_ref.as_deref().filter(|reference| !reference.is_empty())
+  {
     Some(reference) => stored_snapshot(Path::new(reference), reference)?,
     None => Value::Null,
   };
@@ -83,15 +89,20 @@ fn resolved_ref(reference: Option<&str>) -> Value {
 /// Reads and validates a stored snapshot file, and returns its canonical payload.
 fn stored_snapshot(path: &Path, reference: &str) -> Result<Value, ContextReadError> {
   if !path.is_file() {
-    return Err(ContextReadError::internal(format!("stored prompt snapshot missing at {reference}")));
+    return Err(ContextReadError::internal(format!(
+      "stored prompt snapshot missing at {reference}"
+    )));
   }
   let text = read_text(path).map_err(|error| {
-    ContextReadError::internal(format!("stored prompt snapshot unreadable at {reference}: {}", error.error_text(path)))
+    ContextReadError::internal(format!(
+      "stored prompt snapshot unreadable at {reference}: {}",
+      error.error_text(path)
+    ))
   })?;
   let stored = serde_json::from_str::<Value>(&text).map_err(|error| {
     ContextReadError::internal(format!("stored prompt snapshot unreadable at {reference}: {error}"))
   })?;
-  let snapshot =
-    PromptSnapshot::from_json_dict(&stored).map_err(|error| ContextReadError::internal(error.to_string()))?;
+  let snapshot = PromptSnapshot::from_json_dict(&stored)
+    .map_err(|error| ContextReadError::internal(error.to_string()))?;
   Ok(snapshot.to_json_dict())
 }

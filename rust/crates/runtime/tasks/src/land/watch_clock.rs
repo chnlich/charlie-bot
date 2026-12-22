@@ -36,7 +36,8 @@ use time::format_description::well_known::Rfc3339;
 use tokio::time::Instant;
 
 use super::ci_gate::{
-  Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, QUEUE_WAIT, RATE_LIMIT_WAIT, RunsRead, TIMEOUT_SECS,
+  Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, QUEUE_WAIT, RATE_LIMIT_WAIT, RunsRead,
+  TIMEOUT_SECS,
 };
 
 /// A read that GitHub's rate limit refused. The read may be made again at `reset`, an epoch second.
@@ -77,7 +78,11 @@ pub(crate) struct QueueExpired {
 
 impl Display for QueueExpired {
   fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-    let tail = format!("{} s for runners in total, past the {} s the watch allows", self.waited, QUEUE_WAIT.as_secs());
+    let tail = format!(
+      "{} s for runners in total, past the {} s the watch allows",
+      self.waited,
+      QUEUE_WAIT.as_secs()
+    );
     write!(f, "{} never got a runner: they waited {tail}", self.queued.join(", "))
   }
 }
@@ -105,7 +110,9 @@ struct QueueSpan {
 pub(crate) fn runs_of(read: RunsRead, commit: &str) -> anyhow::Result<Vec<ObservedRun>> {
   match read {
     RunsRead::Runs(runs) => Ok(runs),
-    RunsRead::RateLimited { reset } => Err(RateLimited::new(format!("the checks of {commit}"), reset)?.into()),
+    RunsRead::RateLimited { reset } => {
+      Err(RateLimited::new(format!("the checks of {commit}"), reset)?.into())
+    }
   }
 }
 
@@ -157,15 +164,18 @@ impl WatchClock {
 
   /// The seconds of wall time since the push that the rate-limit waits and the queue spans cover, each second once.
   fn left_out(&self, now: OffsetDateTime) -> i64 {
-    let waits =
-      self.waits.iter().map(|(start, wait)| (*start, *start + time::Duration::seconds_f64(wait.as_secs_f64())));
+    let waits = self
+      .waits
+      .iter()
+      .map(|(start, wait)| (*start, *start + time::Duration::seconds_f64(wait.as_secs_f64())));
     let queued = self.spans.values().map(|span| (span.start, span.end.unwrap_or(span.read)));
     union_secs(waits.chain(queued).collect(), self.pushed_at, now)
   }
 
   /// The seconds during which some required check of the watch waited for a runner, each second once.
   fn queued_secs(&self, now: OffsetDateTime) -> i64 {
-    let queued = self.spans.values().map(|span| (span.start, span.end.unwrap_or(span.read))).collect();
+    let queued =
+      self.spans.values().map(|span| (span.start, span.end.unwrap_or(span.read))).collect();
     union_secs(queued, self.pushed_at, now)
   }
 
@@ -180,8 +190,10 @@ impl WatchClock {
   pub(crate) fn plan(&mut self, reset: i64) -> Option<Duration> {
     let now = OffsetDateTime::now_utc();
     let until_reset = (reset - now.unix_timestamp()).max(0);
-    let wait =
-      Duration::from_secs(u64::try_from(until_reset).expect("a clamped second count is not negative")).max(self.poll);
+    let wait = Duration::from_secs(
+      u64::try_from(until_reset).expect("a clamped second count is not negative"),
+    )
+    .max(self.poll);
     if self.limited() + wait > RATE_LIMIT_WAIT {
       return None;
     }
@@ -226,8 +238,12 @@ impl WatchClock {
     }
     let read = OffsetDateTime::now_utc();
     self.spans.retain(|(held, _), span| held != sha || span.end.is_some());
-    for run in runs.iter().filter(|run| expectation.waits_for_runner(run) && run.id != NO_CHECK_RUN) {
-      let started = run.started_at.as_deref().with_context(|| format!("{} of {sha} has no start time", run.name))?;
+    for run in runs.iter().filter(|run| expectation.waits_for_runner(run) && run.id != NO_CHECK_RUN)
+    {
+      let started = run
+        .started_at
+        .as_deref()
+        .with_context(|| format!("{} of {sha} has no start time", run.name))?;
       let started = parse_time(started)?;
       let span = if run.queued {
         Some((started, None))
@@ -247,8 +263,12 @@ impl WatchClock {
     let now = OffsetDateTime::now_utc();
     let waited = self.queued_secs(now);
     let bound = i64::try_from(QUEUE_WAIT.as_secs()).expect("the queue bound fits an i64");
-    let mut queued: Vec<String> =
-      self.spans.values().filter(|span| span.end.is_none()).map(|span| span.label.clone()).collect();
+    let mut queued: Vec<String> = self
+      .spans
+      .values()
+      .filter(|span| span.end.is_none())
+      .map(|span| span.label.clone())
+      .collect();
     if waited > bound && !queued.is_empty() {
       queued.sort();
       return Err(QueueExpired { queued, waited }.into());
@@ -278,16 +298,26 @@ impl WatchClock {
       }
     };
     for job in &jobs {
-      let id = job.get("id").and_then(Value::as_i64).context("a job of a workflow run has no id")?;
-      let at = string_field(job, "created_at").with_context(|| format!("job {id} has no created_at"))?;
+      let id =
+        job.get("id").and_then(Value::as_i64).context("a job of a workflow run has no id")?;
+      let at =
+        string_field(job, "created_at").with_context(|| format!("job {id} has no created_at"))?;
       self.created.insert(id, parse_time(&at)?);
     }
-    self.created.get(&run.id).copied().with_context(|| format!("job {} is not among the jobs at {jobs_url}", run.name))
+    self
+      .created
+      .get(&run.id)
+      .copied()
+      .with_context(|| format!("job {} is not among the jobs at {jobs_url}", run.name))
   }
 }
 
 /// The total seconds that `spans` cover within [`from`, `to`], each second once however many spans cover it.
-fn union_secs(mut spans: Vec<(OffsetDateTime, OffsetDateTime)>, from: OffsetDateTime, to: OffsetDateTime) -> i64 {
+fn union_secs(
+  mut spans: Vec<(OffsetDateTime, OffsetDateTime)>,
+  from: OffsetDateTime,
+  to: OffsetDateTime,
+) -> i64 {
   spans.sort_by_key(|(start, _)| *start);
   let mut covered = from;
   let mut total = 0;
@@ -310,7 +340,8 @@ fn span_label(run: &ObservedRun, sha: &str) -> String {
 
 /// The instant of an RFC 3339 time, such as a push time or a GitHub timestamp.
 pub(crate) fn parse_time(text: &str) -> anyhow::Result<OffsetDateTime> {
-  OffsetDateTime::parse(text, &Rfc3339).map_err(|error| anyhow::anyhow!("{text} is not RFC 3339: {error}"))
+  OffsetDateTime::parse(text, &Rfc3339)
+    .map_err(|error| anyhow::anyhow!("{text} is not RFC 3339: {error}"))
 }
 
 /// The rate-limited time that one landing step's own reads may wait in total. A step that makes a read outside a watch,
@@ -341,7 +372,8 @@ fn now_secs() -> i64 {
   {
     if let Some((epoch, started)) = PAUSED_CLOCK.with(std::cell::Cell::get) {
       return epoch
-        + i64::try_from(started.elapsed().as_secs()).expect("a paused test clock runs fewer than i64 seconds");
+        + i64::try_from(started.elapsed().as_secs())
+          .expect("a paused test clock runs fewer than i64 seconds");
     }
   }
   OffsetDateTime::now_utc().unix_timestamp()
@@ -390,7 +422,9 @@ mod tests {
 
   /// The RFC 3339 time `secs` seconds before now.
   fn seconds_ago(secs: i64) -> String {
-    (OffsetDateTime::now_utc() - time::Duration::seconds(secs)).format(&Rfc3339).expect("the time formats")
+    (OffsetDateTime::now_utc() - time::Duration::seconds(secs))
+      .format(&Rfc3339)
+      .expect("the time formats")
   }
 
   /// The instant `secs` seconds after the epoch.
@@ -400,9 +434,11 @@ mod tests {
 
   #[test]
   fn a_limit_is_waited_out_to_its_reset_and_left_out_of_the_ci_time() {
-    let mut clock =
-      WatchClock::start(&seconds_ago(100), Duration::from_millis(5), TIMEOUT_SECS).expect("the push time parses");
-    let wait = clock.plan(OffsetDateTime::now_utc().unix_timestamp() + 30).expect("30 s is within the allowance");
+    let mut clock = WatchClock::start(&seconds_ago(100), Duration::from_millis(5), TIMEOUT_SECS)
+      .expect("the push time parses");
+    let wait = clock
+      .plan(OffsetDateTime::now_utc().unix_timestamp() + 30)
+      .expect("30 s is within the allowance");
     assert!((Duration::from_secs(29)..=Duration::from_secs(30)).contains(&wait), "{wait:?}");
     let (start, _) = clock.waits[0];
     let end = start + time::Duration::seconds_f64(wait.as_secs_f64());
@@ -414,11 +450,14 @@ mod tests {
 
   #[test]
   fn a_limit_past_the_allowance_is_not_waited_for_and_counts_nothing() {
-    let mut clock =
-      WatchClock::start(&seconds_ago(100), Duration::from_millis(5), TIMEOUT_SECS).expect("the push time parses");
+    let mut clock = WatchClock::start(&seconds_ago(100), Duration::from_millis(5), TIMEOUT_SECS)
+      .expect("the push time parses");
     let far = OffsetDateTime::now_utc().unix_timestamp() + 7200;
     assert_eq!(clock.plan(far), None);
-    assert!(clock.plan(OffsetDateTime::now_utc().unix_timestamp() + 60).is_some(), "nothing was counted");
+    assert!(
+      clock.plan(OffsetDateTime::now_utc().unix_timestamp() + 60).is_some(),
+      "nothing was counted"
+    );
   }
 
   #[test]
@@ -436,8 +475,8 @@ mod tests {
   #[test]
   fn a_rate_limit_inside_a_queue_span_is_left_out_once() {
     let now = OffsetDateTime::now_utc();
-    let mut clock =
-      WatchClock::start(&seconds_ago(300), Duration::from_millis(5), TIMEOUT_SECS).expect("the push time parses");
+    let mut clock = WatchClock::start(&seconds_ago(300), Duration::from_millis(5), TIMEOUT_SECS)
+      .expect("the push time parses");
     clock.waits.push((now - time::Duration::seconds(200), Duration::from_secs(60)));
     let start = now - time::Duration::seconds(200);
     let label = String::from("Build (push) of sha");
@@ -471,7 +510,8 @@ mod tests {
   async fn a_read_wait_past_the_allowance_is_the_rate_limit_error_with_its_reset() {
     let mut waits = ReadWait::default();
     let reset = OffsetDateTime::now_utc().unix_timestamp() + 2 * RATE_LIMIT_WAIT.as_secs() as i64;
-    let error = waits.wait_out("the checks of abc", reset).await.expect_err("the wait is past the allowance");
+    let error =
+      waits.wait_out("the checks of abc", reset).await.expect_err("the wait is past the allowance");
     let limited = error.downcast::<RateLimited>().expect("the error is the rate limit");
     assert_eq!(limited.reset, reset);
   }

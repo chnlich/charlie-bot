@@ -38,7 +38,9 @@ pub fn is_plan_page(file_name: &str) -> bool {
 /// The page's opening content: plan section 1, or the opening conclusion selected by the page genre.
 pub fn page_opening<'a>(page: &'a str, file_name: &str) -> anyhow::Result<&'a str> {
   let file_name = file_name.rsplit('/').next().unwrap_or(file_name);
-  if file_name.starts_with(Genre::Sitrep.file_prefix()) || file_name.starts_with(Genre::Debug.file_prefix()) {
+  if file_name.starts_with(Genre::Sitrep.file_prefix())
+    || file_name.starts_with(Genre::Debug.file_prefix())
+  {
     return first_element_source(page, "header", "p", Some("sub"));
   }
   first_section(page)
@@ -79,11 +81,15 @@ fn first_element_source<'a>(
           }
         } else {
           let has_class = class.is_none_or(|class| {
-            arguments[1].as_array().expect("a start-tag event has attributes").iter().any(|attribute| {
-              let pair = attribute.as_array().expect("an attribute has a pair");
-              pair[0].as_str() == Some("class")
-                && pair[1].as_str().is_some_and(|classes| classes.split_ascii_whitespace().any(|value| value == class))
-            })
+            arguments[1].as_array().expect("a start-tag event has attributes").iter().any(
+              |attribute| {
+                let pair = attribute.as_array().expect("an attribute has a pair");
+                pair[0].as_str() == Some("class")
+                  && pair[1].as_str().is_some_and(|classes| {
+                    classes.split_ascii_whitespace().any(|value| value == class)
+                  })
+              },
+            )
           });
           let in_ancestor = stack.iter().any(|open_tag| open_tag == ancestor_tag);
           if event_tag == tag && has_class && (ancestor_tag.is_empty() || in_ancestor) {
@@ -109,7 +115,8 @@ fn first_element_source<'a>(
           active.depth -= 1;
           if active.depth == 0 {
             let start = active.start;
-            let end = page[event.byte_offset..].find('>').map(|offset| event.byte_offset + offset + 1);
+            let end =
+              page[event.byte_offset..].find('>').map(|offset| event.byte_offset + offset + 1);
             result = end.map(|end| (start, end));
             matched = None;
           }
@@ -140,7 +147,12 @@ fn first_element_source<'a>(
 
 /// The judge input that every vote receives: the VISIBLE TEXT, the READER VOCABULARY block, a CANDIDATES block with one
 /// term per line, then the questions.
-pub fn judge_input(visible: &str, vocabulary_block: &str, candidates: &[String], questions: &str) -> String {
+pub fn judge_input(
+  visible: &str,
+  vocabulary_block: &str,
+  candidates: &[String],
+  questions: &str,
+) -> String {
   format!(
     "{VISIBLE_TEXT_HEADER}\n{visible}\n\n{vocabulary_block}\n\nCANDIDATES\n{}\n\n{questions}",
     candidates.join("\n")
@@ -188,7 +200,11 @@ pub struct OpeningVerdict {
 }
 
 /// The verdict of one opening block; see `trace_opening`.
-pub fn check_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningVerdict> {
+pub fn check_opening(
+  host: &CliHost,
+  opening: &str,
+  session_dir: &Path,
+) -> anyhow::Result<OpeningVerdict> {
   let trace = trace_opening(host, opening, session_dir)?;
   let marked = cold_read_coined::marked_terms(opening)?;
   let coined = trace.failed.iter().filter(|term| marked.contains(term)).cloned().collect();
@@ -200,24 +216,38 @@ pub fn check_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
 /// and each attempt of a call runs inside it. A call that no light backend answers fails the check, with each failed
 /// attempt in the message; an answer that is off-form is read again (`cold_read_reread::read_until_readable`), and the
 /// last off-form read ends the check with a reader-fault error.
-pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningTrace> {
+pub fn trace_opening(
+  host: &CliHost,
+  opening: &str,
+  session_dir: &Path,
+) -> anyhow::Result<OpeningTrace> {
   let budget = ReadBudget::new(cold_read::COLD_READ_TOTAL_TIMEOUT);
   let VisibleText { text: visible, code_spans } = cold_read::visible_page(opening)?;
-  let vocabulary =
-    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
+  let vocabulary = reader_vocabulary::load(
+    &host.repo_root,
+    host.cfg.ui.user_name.as_deref(),
+    &host.cfg.ui.known_terms,
+  )?;
   let (judge_system, judge_questions) =
     cold_read::row(OPENING).expect("the opening row is registered").prompt_pair(&host.repo_root)?;
 
   let mut session_dirs = vec![session_dir.to_path_buf()];
-  session_dirs.extend(cold_read_opening_terms::linked_session_dirs(opening, &host.cfg.sessions_dir())?);
+  session_dirs
+    .extend(cold_read_opening_terms::linked_session_dirs(opening, &host.cfg.sessions_dir())?);
   let segments = cold_read_opening_terms::quoted_segments(&visible)?;
   let user_texts = cold_read_opening_terms::user_texts(&session_dirs, &segments, || {
     cold_read_probe::budget_left(&budget, &[]).map(|_| ())
   })?;
   let marked = cold_read_coined::marked_terms(opening)?;
   let fork_labels = cold_read_opening_terms::fork_labels(opening)?;
-  let selection =
-    cold_read_opening_terms::select(&visible, &code_spans, &vocabulary, &marked, &user_texts, &fork_labels)?;
+  let selection = cold_read_opening_terms::select(
+    &visible,
+    &code_spans,
+    &vocabulary,
+    &marked,
+    &user_texts,
+    &fork_labels,
+  )?;
   let findings: Vec<String> = selection.findings.iter().map(|term| term.text.clone()).collect();
   let candidates = selection.candidate_texts();
   if cold_read_judge_vote::vote_count(&candidates) == 0 {
@@ -235,7 +265,8 @@ pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
     });
   }
 
-  let judge_prompt = judge_input(&visible, &vocabulary.opening_block, &candidates, &judge_questions);
+  let judge_prompt =
+    judge_input(&visible, &vocabulary.opening_block, &candidates, &judge_questions);
   let votes = judge_votes(host, &judge_prompt, &judge_system, &candidates, budget.remaining())?;
   let mut judge_reads = Vec::new();
   let mut judge_replies = Vec::new();
@@ -284,7 +315,10 @@ fn judge_votes(
     let handles: Vec<_> = (0..cold_read_judge_vote::vote_count(candidates))
       .map(|_| scope.spawn(|| judge_vote(host, prompt, system_prompt, candidates, total)))
       .collect();
-    handles.into_iter().map(|handle| handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    handles
+      .into_iter()
+      .map(|handle| handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+      .collect()
   })
 }
 
@@ -302,12 +336,17 @@ fn judge_vote(
   let answer = cold_read_reread::read_until_readable(
     total,
     |read_budget| {
-      let (answer, call) = runtime.block_on(ask(host, "judge", prompt, system_prompt, read_budget))?;
+      let (answer, call) =
+        runtime.block_on(ask(host, "judge", prompt, system_prompt, read_budget))?;
       calls.push(call);
       reads.push(answer.clone());
       Ok(answer)
     },
-    |answer| cold_read_opening_terms::failed_terms(answer, candidates).err().map(|error| format!("{error:#}")),
+    |answer| {
+      cold_read_opening_terms::failed_terms(answer, candidates)
+        .err()
+        .map(|error| format!("{error:#}"))
+    },
     |tries, reason| anyhow::anyhow!("cold-read reader fault after {tries} reads: {reason}"),
   )?;
   let failed = cold_read_opening_terms::failed_terms(&answer, candidates)?;
@@ -332,8 +371,11 @@ async fn ask(
     attempts: probe.attempts.clone(),
   };
   let Some(answer) = probe.answer else {
-    let attempts: Vec<String> =
-      probe.attempts.iter().map(|(backend, error)| format!("attempt {backend} failed: {error}")).collect();
+    let attempts: Vec<String> = probe
+      .attempts
+      .iter()
+      .map(|(backend, error)| format!("attempt {backend} failed: {error}"))
+      .collect();
     anyhow::bail!("no light backend answered the opening check\n{}", attempts.join("\n"));
   };
   Ok((answer, trace))
@@ -373,8 +415,7 @@ mod tests {
     RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
   }
 
-  const PLAN_OPENING: &str =
-    "现行长期变更单只覆盖 A–D；可成交评测需要同批快照，所以在 D 读回后增加 E，并请用户批准完整修订单。";
+  const PLAN_OPENING: &str = "现行长期变更单只覆盖 A–D；可成交评测需要同批快照，所以在 D 读回后增加 E，并请用户批准完整修订单。";
 
   fn plan_page(opening: &str) -> String {
     format!(
@@ -387,7 +428,10 @@ mod tests {
   #[test]
   fn first_section_takes_the_first_section_with_its_nested_content() {
     let page = "<section><h2>1</h2><div><section>inner</section></div></section><section><h2>2</h2></section>";
-    assert_eq!(first_section(page).unwrap(), "<section><h2>1</h2><div><section>inner</section></div></section>");
+    assert_eq!(
+      first_section(page).unwrap(),
+      "<section><h2>1</h2><div><section>inner</section></div></section>"
+    );
   }
 
   #[test]
@@ -410,14 +454,21 @@ mod tests {
     for file_name in ["sitrep_topic_v1.html", "debug_topic_v1.html"] {
       assert_eq!(page_opening(page, file_name).unwrap(), "<p class=\"sub\">The conclusion.</p>");
     }
-    assert_eq!(page_opening(page, "plan_01.html").unwrap(), "<section><h2>1</h2><p>More detail.</p></section>");
+    assert_eq!(
+      page_opening(page, "plan_01.html").unwrap(),
+      "<section><h2>1</h2><p>More detail.</p></section>"
+    );
   }
 
   #[test]
   fn the_check_reads_only_the_first_section_so_a_later_explanation_does_not_count() {
     let page = plan_page(PLAN_OPENING);
-    let input =
-      judge_input(&cold_read::visible_text(first_section(&page).unwrap()).unwrap(), "BLOCK", &[], "questions");
+    let input = judge_input(
+      &cold_read::visible_text(first_section(&page).unwrap()).unwrap(),
+      "BLOCK",
+      &[],
+      "questions",
+    );
     assert!(input.contains(PLAN_OPENING), "{input}");
     assert!(!input.contains("后文解释"), "{input}");
     assert!(input.ends_with("\n\nCANDIDATES\n\n\nquestions"), "{input}");
@@ -434,7 +485,8 @@ mod tests {
   #[test]
   fn an_unexplained_opening_names_each_term_in_the_refusal() {
     let terms = ["长期变更单".to_string(), "同批快照".to_string()];
-    let verdict = OpeningVerdict { failed: terms.to_vec(), agent_work: Vec::new(), coined: Vec::new() };
+    let verdict =
+      OpeningVerdict { failed: terms.to_vec(), agent_work: Vec::new(), coined: Vec::new() };
     let lines = refusal_lines("plan_01.html", &verdict);
     assert_eq!(lines.len(), terms.len());
     for term in terms {
@@ -448,9 +500,13 @@ mod tests {
   fn code_refusal(visible: &str) -> Vec<String> {
     let repo = repo_root_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
     let vocabulary = reader_vocabulary::load(&repo, None, &[]).unwrap();
-    let selection = cold_read_opening_terms::select(visible, &[], &vocabulary, &[], &[], &[]).unwrap();
-    let verdict =
-      OpeningVerdict { failed: selection.failed(&[]), agent_work: selection.agent_work.clone(), coined: Vec::new() };
+    let selection =
+      cold_read_opening_terms::select(visible, &[], &vocabulary, &[], &[], &[]).unwrap();
+    let verdict = OpeningVerdict {
+      failed: selection.failed(&[]),
+      agent_work: selection.agent_work.clone(),
+      coined: Vec::new(),
+    };
     refusal_lines("sitrep_01.html", &verdict)
   }
 
@@ -476,10 +532,14 @@ mod tests {
   fn an_unlisted_ordinary_word_is_refused_and_the_refusal_asks_for_plain_words_not_a_gloss() {
     // A word that the reader does not know, and that the host list does not hold, is refused as before. The refusal asks
     // for plain words in its place and offers no bracket.
-    let verdict = OpeningVerdict { failed: vec!["Harbor review".into()], agent_work: vec![], coined: vec![] };
+    let verdict =
+      OpeningVerdict { failed: vec!["Harbor review".into()], agent_work: vec![], coined: vec![] };
     let lines = refusal_lines("plan", &verdict);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("Harbor review") && lines[0].contains("replace it with plain words"), "{lines:?}");
+    assert!(
+      lines[0].contains("Harbor review") && lines[0].contains("replace it with plain words"),
+      "{lines:?}"
+    );
     assert!(!lines[0].contains("gloss"), "{lines:?}");
   }
 
@@ -505,7 +565,8 @@ mod tests {
     let vocabulary = reader_vocabulary::load(&repo, Some("Morgan"), &[]).unwrap();
     let page = plan_page("CharlieBot 的 manager 与 Morgan 的 worker 在这份计划里推进。");
     let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
-    let selection = cold_read_opening_terms::select(&visible, &[], &vocabulary, &[], &[], &[]).unwrap();
+    let selection =
+      cold_read_opening_terms::select(&visible, &[], &vocabulary, &[], &[], &[]).unwrap();
     assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
     // The heading's own words are the judge's to decide; the concept and the name are known, so no candidate holds them.
     for known in ["CharlieBot", "manager", "worker", "Morgan"] {
@@ -520,12 +581,16 @@ mod tests {
     let repo = repo_root_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
     let page = plan_page("Harbor review 的结果与 Mira Vale 的回复在这份计划里。");
     let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
-    let listed = reader_vocabulary::load(&repo, None, &["Harbor review".into(), "Mira Vale".into()]).unwrap();
+    let listed =
+      reader_vocabulary::load(&repo, None, &["Harbor review".into(), "Mira Vale".into()]).unwrap();
     let selection = cold_read_opening_terms::select(&visible, &[], &listed, &[], &[], &[]).unwrap();
     assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
     // The heading's own words ("Problem", "Goal") are the judge's to decide, as the test above says.
     for listed_name in ["Harbor review", "Mira Vale"] {
-      assert!(!selection.candidate_texts().iter().any(|candidate| candidate == listed_name), "{listed_name}");
+      assert!(
+        !selection.candidate_texts().iter().any(|candidate| candidate == listed_name),
+        "{listed_name}"
+      );
     }
     let unset = reader_vocabulary::load(&repo, None, &[]).unwrap();
     let selection = cold_read_opening_terms::select(&visible, &[], &unset, &[], &[], &[]).unwrap();

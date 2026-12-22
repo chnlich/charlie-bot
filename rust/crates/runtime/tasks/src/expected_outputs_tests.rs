@@ -74,7 +74,10 @@ fn tmpfs_expected_outputs_are_refused_outside_the_allowed_root() {
   use std::os::unix::fs::symlink;
 
   let home = tempfile::Builder::new().prefix("outputs-home-").tempdir().expect("a temporary home");
-  let outside = tempfile::Builder::new().prefix("outputs-outside-").tempdir().expect("a separate temporary directory");
+  let outside = tempfile::Builder::new()
+    .prefix("outputs-outside-")
+    .tempdir()
+    .expect("a separate temporary directory");
   let worktrees = home.path().join("worktrees");
   let allowed_file = home.path().join("sessions/s1/data/runs/r1/report.md");
   let outside_file = outside.path().join("report.md");
@@ -85,8 +88,13 @@ fn tmpfs_expected_outputs_are_refused_outside_the_allowed_root() {
 
   let outside_spec = format!("## Expected Outputs\n- {}", outside_file.display());
   let validation_error =
-    validate_for_task(&outside_spec, None, TaskType::Implement, &worktrees, &[home.path()]).unwrap_err().to_string();
-  assert!(validation_error.contains("tmpfs root outside the allowed directories"), "{validation_error}");
+    validate_for_task(&outside_spec, None, TaskType::Implement, &worktrees, &[home.path()])
+      .unwrap_err()
+      .to_string();
+  assert!(
+    validation_error.contains("tmpfs root outside the allowed directories"),
+    "{validation_error}"
+  );
 
   let allowed_spec = format!("## Expected Outputs\n- {}", allowed_file.display());
   validate_for_task(&allowed_spec, None, TaskType::Implement, &worktrees, &[home.path()])
@@ -96,14 +104,20 @@ fn tmpfs_expected_outputs_are_refused_outside_the_allowed_root() {
   symlink(&outside_file, &symlink_file).unwrap();
   let symlink_spec = format!("## Expected Outputs\n- {}", symlink_file.display());
   let symlink_error =
-    validate_for_task(&symlink_spec, None, TaskType::Implement, &worktrees, &[home.path()]).unwrap_err().to_string();
+    validate_for_task(&symlink_spec, None, TaskType::Implement, &worktrees, &[home.path()])
+      .unwrap_err()
+      .to_string();
   assert!(symlink_error.contains("tmpfs root outside the allowed directories"), "{symlink_error}");
 }
 
 #[test]
 fn configured_repository_root_is_allowed_without_allowing_other_tmpfs_paths() {
-  let repo = tempfile::Builder::new().prefix("outputs-repo-").tempdir().expect("a temporary repository");
-  let outside = tempfile::Builder::new().prefix("outputs-outside-").tempdir().expect("an unrelated temporary root");
+  let repo =
+    tempfile::Builder::new().prefix("outputs-repo-").tempdir().expect("a temporary repository");
+  let outside = tempfile::Builder::new()
+    .prefix("outputs-outside-")
+    .tempdir()
+    .expect("an unrelated temporary root");
   let repo_output = repo.path().join("artifacts/report.md");
   let outside_output = outside.path().join("other.md");
   let repo_spec = format!("## Expected Outputs\n- {}", repo_output.display());
@@ -135,7 +149,8 @@ fn declared_entries_refuses_an_unallowed_tmpfs_output_and_admits_the_configured_
   };
 
   declare("- /tmp/unrelated-outside.txt\n");
-  let error = declared_entries(&run, Some(&session_task), &allowed).expect_err("an unallowed tmpfs output is refused");
+  let error = declared_entries(&run, Some(&session_task), &allowed)
+    .expect_err("an unallowed tmpfs output is refused");
   assert!(error.to_string().contains("tmpfs root outside the allowed directories"), "{error}");
 
   for inside in [session_dir.join("report.md"), home.join("report.md"), repo.join("report.md")] {

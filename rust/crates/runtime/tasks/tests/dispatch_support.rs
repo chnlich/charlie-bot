@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig,
+  TelegramConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
@@ -19,9 +20,9 @@ use charliebot_services::{FeatureContext, HookError, RuntimeHooks, RuntimeServic
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, ChatEvent, ControlGuard, CreateTask, EmptyRuntimeEventHooks,
-  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreError, StoreHookFuture, StoreHooks,
-  StoreResult, TaskCaller,
+  AccountLabelKeeper, AnchorFieldReconciler, ChatEvent, ControlGuard, CreateTask,
+  EmptyRuntimeEventHooks, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store,
+  StoreError, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
 };
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher, RunFinishedCompletion};
 use futures_util::future::BoxFuture;
@@ -47,7 +48,11 @@ impl TestHooks {
 }
 
 impl AccountLabelKeeper for TestHooks {
-  fn record_account_label(&self, _meta: &mut SessionMetadata, _label: Option<&str>) -> StoreResult<bool> {
+  fn record_account_label(
+    &self,
+    _meta: &mut SessionMetadata,
+    _label: Option<&str>,
+  ) -> StoreResult<bool> {
     Ok(false)
   }
 
@@ -61,7 +66,9 @@ impl AnchorFieldReconciler for TestHooks {
     attempted.cc_session_id = disk.cc_session_id.clone();
     attempted.cc_session_started_at = disk.cc_session_started_at;
     attempted.native_backend = disk.native_backend.clone();
-    if let Some(observer) = self.on_session_save.lock().expect("session-save observer lock is not poisoned").as_ref() {
+    if let Some(observer) =
+      self.on_session_save.lock().expect("session-save observer lock is not poisoned").as_ref()
+    {
       observer(attempted);
     }
     Ok(())
@@ -75,7 +82,11 @@ impl SequenceArchiveHook for TestHooks {
 }
 
 impl SequenceBindingMover for TestHooks {
-  fn move_bindings<'a>(&'a self, _source_session_id: &'a str, _new_session_id: &'a str) -> StoreHookFuture<'a, bool> {
+  fn move_bindings<'a>(
+    &'a self,
+    _source_session_id: &'a str,
+    _new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool> {
     Box::pin(async { Ok(false) })
   }
 }
@@ -93,7 +104,10 @@ impl SequenceListingFields for TestHooks {
     Ok(HashMap::new())
   }
 
-  fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+  fn sequence_subtree_roots(
+    &self,
+    _metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>> {
     Ok(HashMap::new())
   }
 
@@ -147,25 +161,30 @@ impl ScriptedCompletion {
           })
           .collect::<Vec<_>>();
         if lifecycle.last().is_some_and(|event| {
-          event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some("task_reopened")
-            && event.get("request_id").and_then(charliebot_store::compact::CompactValue::as_str) == Some(request_id)
+          event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+            == Some("task_reopened")
+            && event.get("request_id").and_then(charliebot_store::compact::CompactValue::as_str)
+              == Some(request_id)
         }) {
           restored.push(node_id);
           continue;
         }
         let last_close = history.iter().rev().find(|event| {
-          event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some("task_closed")
+          event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+            == Some("task_closed")
         });
-        let close_id =
-          last_close.and_then(|event| event.get("id")).and_then(charliebot_store::compact::CompactValue::as_str);
-        let event_scope =
-          close_id.map_or_else(|| request_id.to_string(), |close_id| format!("{request_id}:{close_id}"));
+        let close_id = last_close
+          .and_then(|event| event.get("id"))
+          .and_then(charliebot_store::compact::CompactValue::as_str);
+        let event_scope = close_id
+          .map_or_else(|| request_id.to_string(), |close_id| format!("{request_id}:{close_id}"));
         let payload = vec![
           ("request_id".to_string(), json!(request_id)),
           ("closed_event_id".to_string(), close_id.map_or(Value::Null, |id| json!(id))),
           ("reason".to_string(), json!(reason)),
         ];
-        let event_id = charliebot_store::control_events::stable_reopen_event_id(&node_id, &event_scope);
+        let event_id =
+          charliebot_store::control_events::stable_reopen_event_id(&node_id, &event_scope);
         let event = charliebot_store::control_events::build_control_event(
           "task_reopened",
           actor,
@@ -215,8 +234,15 @@ impl SequenceCompletion for ScriptedCompletion {
   ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
     Box::pin(async move {
       let guard = self.store.control_lock().await;
-      let (restored, announcements) =
-        self.restore(&guard, session_id, request_id, charliebot_store::control_events::ACTOR_USER, reason).await?;
+      let (restored, announcements) = self
+        .restore(
+          &guard,
+          session_id,
+          request_id,
+          charliebot_store::control_events::ACTOR_USER,
+          reason,
+        )
+        .await?;
       drop(guard);
       for (node_id, event, epoch) in announcements {
         self.store.announce_appended_event(&node_id, &event, epoch).await?;
@@ -247,7 +273,11 @@ impl SequenceCompletion for ScriptedCompletion {
 }
 
 impl RunFinishedCompletion for ScriptedCompletion {
-  fn after_run_finished<'a>(&'a self, _session_id: &'a str, _run_id: &'a str) -> BoxFuture<'a, StoreResult<()>> {
+  fn after_run_finished<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _run_id: &'a str,
+  ) -> BoxFuture<'a, StoreResult<()>> {
     Box::pin(async move {
       self.after_finish_count.fetch_add(1, Ordering::Relaxed);
       if self.return_conflict.load(Ordering::Relaxed) {
@@ -268,7 +298,11 @@ pub struct ScriptedExecutor {
 }
 
 impl ScriptedExecutor {
-  pub fn new(store: Arc<Store>, dispatcher: &Arc<Dispatcher>, outcomes: Vec<RunOutcomeKind>) -> ScriptedExecutor {
+  pub fn new(
+    store: Arc<Store>,
+    dispatcher: &Arc<Dispatcher>,
+    outcomes: Vec<RunOutcomeKind>,
+  ) -> ScriptedExecutor {
     ScriptedExecutor {
       store,
       dispatcher: Arc::downgrade(dispatcher),
@@ -287,13 +321,19 @@ impl DispatchExecutor for ScriptedExecutor {
     launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
-      let dispatcher = self.dispatcher.upgrade().ok_or_else(|| StoreError::new("scripted dispatcher was dropped"))?;
+      let dispatcher = self
+        .dispatcher
+        .upgrade()
+        .ok_or_else(|| StoreError::new("scripted dispatcher was dropped"))?;
       let run_id = match launch_run_id {
         Some(run_id) => run_id.to_string(),
         None => {
           let run_id = format!("run-{}", self.next_run.fetch_add(1, Ordering::Relaxed) + 1);
           let guard = self.store.control_lock().await;
-          self.store.register_run_locked(&guard, session_id, new_run(session_id, &run_id), None).await?;
+          self
+            .store
+            .register_run_locked(&guard, session_id, new_run(session_id, &run_id), None)
+            .await?;
           drop(guard);
           run_id
         }
@@ -326,12 +366,17 @@ pub struct Harness {
 
 /// The origin slots a thread session carries; the tests that name a session kind set them through the store.
 fn register_origin_slots(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  for (owner, field) in [("slack", "slack_origin"), ("discord", "discord_origin"), ("feishu", "feishu_origin")] {
+  for (owner, field) in
+    [("slack", "slack_origin"), ("discord", "discord_origin"), ("feishu", "feishu_origin")]
+  {
     registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
       owner,
       on: charliebot_core::metadata_slot::MetadataFile::Session,
       after: None,
-      fields: vec![charliebot_core::metadata_slot::SlotField { name: field, default: serde_json::Value::Null }],
+      fields: vec![charliebot_core::metadata_slot::SlotField {
+        name: field,
+        default: serde_json::Value::Null,
+      }],
     })?;
     registry.thread_origin_field(owner, field)?;
   }
@@ -344,7 +389,8 @@ impl Harness {
     let cfg = Arc::new(config(home.path()));
     let mut registry = RuntimeHooks::new();
     register_origin_slots(&mut registry).expect("origin slots register");
-    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("memory entries reader registers");
+    charliebot_tasks::test_support::empty_memory::register(&mut registry)
+      .expect("memory entries reader registers");
     let registry = Arc::new(registry);
     let hooks = Arc::new(TestHooks::default());
     let store = Arc::new(
@@ -370,15 +416,19 @@ impl Harness {
     let sequence_completion: Arc<dyn SequenceCompletion> = completion.clone();
     let run_completion: Arc<dyn RunFinishedCompletion> = completion.clone();
     let config_value = Arc::clone(&cfg);
-    let config_reload =
-      HotReload::new(cfg.config_file(), "test_config_reload_failed", Box::new(move || Ok((*config_value).clone())));
+    let config_reload = HotReload::new(
+      cfg.config_file(),
+      "test_config_reload_failed",
+      Box::new(move || Ok((*config_value).clone())),
+    );
     let credential_home = cfg.charliebot_home.clone();
     let credentials_reload = HotReload::new(
       cfg.credentials_file(),
       "test_credentials_reload_failed",
       Box::new(move || load_credentials(&credential_home)),
     );
-    let repo_root = RepoRoot::new(Some(home.path().as_os_str().to_owned())).expect("the temporary home is a path");
+    let repo_root = RepoRoot::new(Some(home.path().as_os_str().to_owned()))
+      .expect("the temporary home is a path");
     let services = RuntimeServices::new(
       Arc::new(repo_root),
       Arc::new(Templating::new(home.path(), home.path(), registry.page_packages(), None)),
@@ -392,8 +442,12 @@ impl Harness {
       Arc::clone(&registry),
       services,
     ));
-    let dispatcher =
-      Arc::new(Dispatcher::new(Arc::clone(&store), Arc::clone(&features), sequence_completion, run_completion));
+    let dispatcher = Arc::new(Dispatcher::new(
+      Arc::clone(&store),
+      Arc::clone(&features),
+      sequence_completion,
+      run_completion,
+    ));
     Harness { _home: home, registry, store, completion, dispatcher, features, hooks }
   }
 
@@ -412,8 +466,10 @@ impl Harness {
           task_parent_id: parent.map(str::to_string),
           profile,
           // A worker's task text is its Goal source, so a worker request with none gets one named by its request id.
-          task: (profile == TaskProfile::Worker)
-            .then(|| charliebot_store::metadata::TaskSpec { goal: name.to_string(), ..Default::default() }),
+          task: (profile == TaskProfile::Worker).then(|| charliebot_store::metadata::TaskSpec {
+            goal: name.to_string(),
+            ..Default::default()
+          }),
           name: Some(name.to_string()),
           backend: Some(BACKEND_ID.to_string()),
           group: None,
@@ -476,10 +532,14 @@ impl Harness {
   }
 
   pub async fn set_successor(&self, session_id: &str, successor_id: &str) {
-    let mut meta = self.store.get_session(session_id).await.unwrap().expect("source session exists");
+    let mut meta =
+      self.store.get_session(session_id).await.unwrap().expect("source session exists");
     meta.successor_session_id = Some(successor_id.to_string());
-    fs::write(self.store.metadata_path(session_id), meta.to_json_string(&self.registry.metadata_slots(), true))
-      .expect("successor metadata writes");
+    fs::write(
+      self.store.metadata_path(session_id),
+      meta.to_json_string(&self.registry.metadata_slots(), true),
+    )
+    .expect("successor metadata writes");
     self.store.invalidate_cache(session_id);
     self.store.invalidate_tree_index();
   }
@@ -487,8 +547,11 @@ impl Harness {
   pub async fn set_history_parent(&self, session_id: &str, parent_id: &str) {
     let mut meta = self.store.get_session(session_id).await.unwrap().expect("child session exists");
     meta.parent_session_id = Some(parent_id.to_string());
-    fs::write(self.store.metadata_path(session_id), meta.to_json_string(&self.registry.metadata_slots(), true))
-      .expect("parent metadata writes");
+    fs::write(
+      self.store.metadata_path(session_id),
+      meta.to_json_string(&self.registry.metadata_slots(), true),
+    )
+    .expect("parent metadata writes");
     self.store.invalidate_cache(session_id);
   }
 
@@ -497,7 +560,8 @@ impl Harness {
       nodes
         .iter()
         .map(|(label, session_id)| {
-          let event_text = fs::read_to_string(self.store.chat_events_path(session_id)).expect("event log exists");
+          let event_text =
+            fs::read_to_string(self.store.chat_events_path(session_id)).expect("event log exists");
           let events = event_text.lines().map(str::to_string).collect::<Vec<_>>();
           let runs = self
             .store
@@ -506,7 +570,8 @@ impl Harness {
             .iter()
             .map(|run| {
               serde_json::from_str::<Value>(
-                &fs::read_to_string(self.store.run_metadata_path(session_id, &run.id)).expect("run record exists"),
+                &fs::read_to_string(self.store.run_metadata_path(session_id, &run.id))
+                  .expect("run record exists"),
               )
               .expect("run record JSON parses")
             })
@@ -551,8 +616,14 @@ pub fn config(home: &Path) -> CharlieBotConfig {
       scratch_dir: "/synthetic/scripts".to_string(),
     },
     backends: BackendsConfig {
-      pools: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![BACKEND_ID.to_string()]).0,
-      calls: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![BACKEND_ID.to_string()]).1,
+      pools: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![
+        BACKEND_ID.to_string(),
+      ])
+      .0,
+      calls: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![
+        BACKEND_ID.to_string(),
+      ])
+      .1,
       routing: None,
       options: vec![BackendOption {
         id: BACKEND_ID.to_string(),
@@ -613,7 +684,9 @@ pub fn new_run(session_id: &str, run_id: &str) -> RunRecord {
 }
 
 pub fn input_fields(fields: &[(&str, Value)]) -> Value {
-  Value::Object(Map::from_iter(fields.iter().map(|(key, value)| ((*key).to_string(), value.clone()))))
+  Value::Object(Map::from_iter(
+    fields.iter().map(|(key, value)| ((*key).to_string(), value.clone())),
+  ))
 }
 
 pub async fn register_run(harness: &Harness, session_id: &str, run_id: &str) {
@@ -627,5 +700,8 @@ pub async fn register_run(harness: &Harness, session_id: &str, run_id: &str) {
 
 pub async fn claim(harness: &Harness, session_id: &str, run_id: &str) -> Vec<String> {
   let guard = harness.store.control_lock().await;
-  harness.dispatcher.claim_input_batch_locked(&guard, session_id, run_id, None).expect("run claims pending input")
+  harness
+    .dispatcher
+    .claim_input_batch_locked(&guard, session_id, run_id, None)
+    .expect("run claims pending input")
 }

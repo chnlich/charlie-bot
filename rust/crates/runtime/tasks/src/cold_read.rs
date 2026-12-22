@@ -11,14 +11,16 @@ use serde_json::Value;
 
 pub use crate::cold_read_checks::{
   ColdReadRow, REPLY_SHA256_FIELD, RefusalRule, TASK_CONDITIONS, TASK_CONDITIONS_QUESTIONS_SECTION,
-  TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY, THREAD_REPLY_QUESTIONS_SECTION, THREAD_REPLY_SYSTEM_SECTION,
-  TURN_RECORD_HEADER, thread_reply_probe_input,
+  TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY, THREAD_REPLY_QUESTIONS_SECTION,
+  THREAD_REPLY_SYSTEM_SECTION, TURN_RECORD_HEADER, thread_reply_probe_input,
 };
 use crate::cold_read_checks::{TASK_CONDITIONS_ROW, THREAD_REPLY_ROW};
 use crate::cold_read_format::ITEM_JSON;
 use crate::cold_read_lines::join_lines;
 use crate::cold_read_links::Links;
-pub use crate::cold_read_probe::{COLD_READ_TOTAL_TIMEOUT, LightProbe, PROBE_TIMEOUT, run_probe, run_probe_within};
+pub use crate::cold_read_probe::{
+  COLD_READ_TOTAL_TIMEOUT, LightProbe, PROBE_TIMEOUT, run_probe, run_probe_within,
+};
 use crate::cold_read_reread;
 use crate::cold_read_trim::sanitize_page_source;
 use crate::spawner_prompt;
@@ -145,7 +147,8 @@ impl ColdReadRow {
 }
 
 /// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
-pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS];
+pub const RECORDED_NAMES: &[&str] =
+  &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS];
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -173,8 +176,12 @@ pub fn load_prompt_pair(
   system_section: &str,
   questions_section: &str,
 ) -> anyhow::Result<(String, String)> {
-  let sections =
-    spawner_prompt::load_marker_sections(repo, &prompt_path(), &[system_section, questions_section], "cold-read")?;
+  let sections = spawner_prompt::load_marker_sections(
+    repo,
+    &prompt_path(),
+    &[system_section, questions_section],
+    "cold-read",
+  )?;
   Ok((
     sections[system_section].trim_end_matches('\n').to_string(),
     sections[questions_section].trim_end_matches('\n').to_string(),
@@ -231,8 +238,12 @@ pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
     /// Where the text of this element starts in the raw text, when it is a visible `code` element.
     code_start: Option<usize>,
   }
-  let mut frames =
-    vec![Frame { tag: "#root".to_owned(), content_visible: true, summary_visible: true, code_start: None }];
+  let mut frames = vec![Frame {
+    tag: "#root".to_owned(),
+    content_visible: true,
+    summary_visible: true,
+    code_start: None,
+  }];
   let mut text = String::new();
   // Each code element's range in the raw text, before the lines are joined.
   let mut code_raw = Vec::new();
@@ -240,11 +251,9 @@ pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
     EventKind::StartTag | EventKind::StartEndTag => {
       let arguments = event.args.as_array().expect("a start-tag event has arguments");
       let tag = arguments[0].as_str().expect("a start-tag event has a tag").to_owned();
-      let attribute_names = arguments[1]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|attribute| attribute.as_array().and_then(|pair| pair.first()).and_then(Value::as_str));
+      let attribute_names = arguments[1].as_array().into_iter().flatten().filter_map(|attribute| {
+        attribute.as_array().and_then(|pair| pair.first()).and_then(Value::as_str)
+      });
       let parent = frames.last().expect("the root frame stays on the stack");
       let parent_content = parent.content_visible;
       let (content_visible, summary_visible) = match tag.as_str() {
@@ -253,7 +262,8 @@ pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
           (parent_content && !folded, parent_content)
         }
         "summary" => {
-          let visible = if parent.tag == "details" { parent.summary_visible } else { parent_content };
+          let visible =
+            if parent.tag == "details" { parent.summary_visible } else { parent_content };
           (visible, visible)
         }
         "style" | "script" => (false, false),
@@ -272,7 +282,8 @@ pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
     }
     EventKind::EndTag => {
       let tag = event.args[0].as_str().expect("an end-tag event has a tag");
-      if let Some(position) = (1..frames.len()).rev().find(|&position| frames[position].tag == tag) {
+      if let Some(position) = (1..frames.len()).rev().find(|&position| frames[position].tag == tag)
+      {
         for frame in frames.drain(position..) {
           code_raw.extend(frame.code_start.map(|start| (start, text.len())));
         }
@@ -355,7 +366,12 @@ pub fn ask_probe_input(
 /// The whole input for a cold read of plain text: the text with its link addresses hidden (`cold_read_links`), the LINK
 /// TARGETS block when it has a link, the READER VOCABULARY block (`reader_vocabulary`), the SHORTHAND
 /// RULE block (`cold_read_shorthand`), then the questions. The Now line reads through it.
-pub fn text_probe_input(text: &str, vocabulary: &str, rule: &str, questions: &str) -> anyhow::Result<String> {
+pub fn text_probe_input(
+  text: &str,
+  vocabulary: &str,
+  rule: &str,
+  questions: &str,
+) -> anyhow::Result<String> {
   let mut links = Links::default();
   let mut blocks = vec![links.hide(text)?];
   blocks.extend(links.block());
@@ -380,7 +396,12 @@ pub const REPLY_UNDO_QUESTION_SECTION: &str = "reply_undo_question";
 
 /// The whole input for a cold read of a draft card: the draft text, the READER VOCABULARY block, the SHORTHAND RULE
 /// block, then the questions.
-pub fn draft_probe_input(text: &str, vocabulary_block: &str, rule: &str, questions: &str) -> String {
+pub fn draft_probe_input(
+  text: &str,
+  vocabulary_block: &str,
+  rule: &str,
+  questions: &str,
+) -> String {
   format!("{text}\n\n{vocabulary_block}\n\n{rule}\n\n{questions}")
 }
 
@@ -420,15 +441,20 @@ pub fn reply_probe_input(
     format!("{TURN_RECORD_HEADER}\n{}", turn.turn_text),
   ]);
   if !turn.recent_replies.is_empty() {
-    let lines: Vec<String> =
-      turn.recent_replies.iter().enumerate().map(|(index, reply)| format!("{}. {reply}", index + 1)).collect();
+    let lines: Vec<String> = turn
+      .recent_replies
+      .iter()
+      .enumerate()
+      .map(|(index, reply)| format!("{}. {reply}", index + 1))
+      .collect();
     blocks.push(format!("{RECENT_WEB_REPLIES_HEADER}\n{}", lines.join("\n")));
   }
   blocks.extend(turn.current_now.map(|now| format!("{CURRENT_NOW_HEADER}\n{now}")));
   blocks.extend(turn.user_message.map(|message| format!("{USER_MESSAGE_HEADER}\n{message}")));
   blocks.extend(turn.goal.map(|goal| format!("{SESSION_GOAL_HEADER}\n{goal}")));
   if !turn.unread_sources.is_empty() {
-    let lines: Vec<String> = turn.unread_sources.iter().map(|source| format!("- {source}")).collect();
+    let lines: Vec<String> =
+      turn.unread_sources.iter().map(|source| format!("- {source}")).collect();
     blocks.push(format!("{UNREAD_SOURCES_HEADER}\n{}", lines.join("\n")));
   }
   blocks.push(questions.to_string());
@@ -444,7 +470,12 @@ pub fn reply_probe_numbers(asks_answer: bool) -> Vec<usize> {
 
 /// The questions of a reply probe: the numbered questions of the reply prompt, then the answer question (question 11)
 /// when `asks_answer` holds, then the undo question (question 12).
-pub fn reply_probe_questions(questions: &str, answer_question: &str, undo_question: &str, asks_answer: bool) -> String {
+pub fn reply_probe_questions(
+  questions: &str,
+  answer_question: &str,
+  undo_question: &str,
+  asks_answer: bool,
+) -> String {
   let answer = if asks_answer { format!("\n{answer_question}") } else { String::new() };
   format!("{questions}{answer}\n{undo_question}")
 }
@@ -489,7 +520,9 @@ fn remaining_lists(remaining: &Value, previous: Option<&Value>, waiting: &Value)
     None => "none".to_string(),
   };
   let previous = match previous {
-    Some(previous) => format!("\nPrevious remaining: {}", text_repr::json_dumps(previous, &ITEM_JSON)),
+    Some(previous) => {
+      format!("\nPrevious remaining: {}", text_repr::json_dumps(previous, &ITEM_JSON))
+    }
     None => String::new(),
   };
   let list = text_repr::json_dumps(remaining, &ITEM_JSON);
@@ -528,7 +561,9 @@ pub fn format_report(
     lines.push(format!("attempt {backend} failed: {error}"));
   }
   match outcome {
-    ColdReadOutcome::AllFailed => lines.push(format!("every model failed ({} tried)", attempts.len())),
+    ColdReadOutcome::AllFailed => {
+      lines.push(format!("every model failed ({} tried)", attempts.len()))
+    }
     ColdReadOutcome::Answered { backend_id, answer } => {
       lines.push(format!("backend {backend_id}"));
       lines.extend(cold_read_reread::judge(answer).lines());
@@ -585,8 +620,7 @@ mod tests {
 
   #[test]
   fn visible_text_drops_a_nested_folds_body() {
-    let page =
-      "<details><summary>Outer</summary><details><summary>Inner</summary><p>Inner body.</p></details></details>";
+    let page = "<details><summary>Outer</summary><details><summary>Inner</summary><p>Inner body.</p></details></details>";
     let text = visible_text(page).unwrap();
     assert!(text.contains("Outer"), "{text}");
     assert!(!text.contains("Inner"), "{text}");
@@ -598,16 +632,21 @@ mod tests {
     let page = "<p>在<code>/srv/x</code>。</p><details><summary>S</summary><code>folded</code></details>\
                 <p>a <code>b/c/d</code> e <code>open";
     let visible = visible_page(page).unwrap();
-    let texts: Vec<&str> = visible.code_spans.iter().map(|&(start, end)| &visible.text[start..end]).collect();
+    let texts: Vec<&str> =
+      visible.code_spans.iter().map(|&(start, end)| &visible.text[start..end]).collect();
     assert_eq!(texts, ["/srv/x", "b/c/d", "open"], "{:?}", visible.text);
   }
 
   #[test]
   fn probe_input_keeps_a_page_source_without_style_script_or_svg_before_the_visible_text_block() {
     let input = probe_input(FOLDED_PAGE, "VOCAB", "rule", "questions", "the trigger").unwrap();
-    let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
+    let (source, rest) =
+      input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
     assert_eq!(source, format!("{FOLDED_PAGE}\n\n"));
-    assert!(source.contains("Folded body."), "the folded body stays in the source for the other questions");
+    assert!(
+      source.contains("Folded body."),
+      "the folded body stays in the source for the other questions"
+    );
     assert!(rest.contains("Fold title"), "{rest}");
     assert!(!rest.contains("Folded body."), "{rest}");
   }
@@ -620,7 +659,8 @@ mod tests {
   #[test]
   fn probe_input_strips_style_script_and_svg_geometry_and_keeps_the_labels_and_tags() {
     let input = probe_input(STYLED_PAGE, "VOCAB", "rule", "questions", "the trigger").unwrap();
-    let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
+    let (source, rest) =
+      input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
     assert!(source.contains("<style>[12 B omitted]</style>"), "{source}");
     assert!(source.contains("<script>[8 B omitted]</script>"), "{source}");
     assert!(!source.contains("color:red") && !source.contains("var x=1"), "{source}");
@@ -640,8 +680,11 @@ mod tests {
   #[test]
   fn ask_probe_input_strips_the_linked_pages_style_and_svg_geometry() {
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(STYLED_PAGE), "VOCAB", "rule", "boundaries", "questions").unwrap();
-    let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
+    let input =
+      ask_probe_input(&item, Some(STYLED_PAGE), "VOCAB", "rule", "boundaries", "questions")
+        .unwrap();
+    let (source, rest) =
+      input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
     assert!(source.contains("<style>[12 B omitted]</style>"), "{source}");
     assert!(!source.contains("color:red") && !source.contains("<rect"), "{source}");
     assert!(rest.contains("Chart label"), "{rest}");
@@ -651,11 +694,15 @@ mod tests {
   #[test]
   fn ask_probe_input_carries_the_linked_pages_visible_text_block_and_the_questions() {
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(FOLDED_PAGE), "VOCAB", "rule", "boundaries", "questions").unwrap();
-    let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
+    let input =
+      ask_probe_input(&item, Some(FOLDED_PAGE), "VOCAB", "rule", "boundaries", "questions")
+        .unwrap();
+    let (source, rest) =
+      input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
     assert!(source.contains("Folded body."), "{source}");
     assert!(!rest.contains("Folded body."), "{rest}");
-    let without_page = ask_probe_input(&item, None, "VOCAB", "rule", "boundaries", "questions").unwrap();
+    let without_page =
+      ask_probe_input(&item, None, "VOCAB", "rule", "boundaries", "questions").unwrap();
     assert!(!without_page.contains(VISIBLE_TEXT_HEADER), "{without_page}");
     assert!(without_page.ends_with("\n\nquestions"), "{without_page}");
   }
@@ -680,7 +727,10 @@ mod tests {
     let input = probe_input(&page, "VOCAB", "rule", "questions", "the trigger").unwrap();
     assert!(input.len() < 50 * 1024, "the probe input is {} bytes", input.len());
     assert!(input.contains("The monitor line chart"), "the alt text stays in the source");
-    assert!(input.contains(INLINE_PNG_PLACEHOLDER), "the placeholder states the media type and the omitted size");
+    assert!(
+      input.contains(INLINE_PNG_PLACEHOLDER),
+      "the placeholder states the media type and the omitted size"
+    );
     assert!(!input.contains("AAAA"), "no payload byte reaches the prompt");
     assert!(input.contains("Before the chart.") && input.contains("After the chart."), "{input}");
   }
@@ -689,7 +739,8 @@ mod tests {
   fn ask_probe_input_omits_an_inline_image_in_the_linked_page() {
     let page = page_with_inline_png(64 * 1024);
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(&page), "VOCAB", "rule", "boundaries", "questions").unwrap();
+    let input =
+      ask_probe_input(&item, Some(&page), "VOCAB", "rule", "boundaries", "questions").unwrap();
     assert!(input.len() < 50 * 1024, "the ask probe input is {} bytes", input.len());
     assert!(input.contains("The monitor line chart"), "{input}");
     assert!(input.contains(INLINE_PNG_PLACEHOLDER), "{input}");
@@ -710,7 +761,8 @@ mod tests {
       r#"<img src="data:image/jpeg;base64,[4 B omitted]" alt="kept alt">"#,
     );
     let input = probe_input(page, "VOCAB", "rule", "questions", "the trigger").unwrap();
-    let (source, _) = input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
+    let (source, _) =
+      input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
     assert_eq!(source, format!("{expected}\n\n"));
   }
 
@@ -738,7 +790,8 @@ mod tests {
     .unwrap();
 
     assert_eq!(
-      load_prompt_pair(&repo_root_at(repo.path()), NOW_SYSTEM_SECTION, NOW_QUESTIONS_SECTION).unwrap(),
+      load_prompt_pair(&repo_root_at(repo.path()), NOW_SYSTEM_SECTION, NOW_QUESTIONS_SECTION)
+        .unwrap(),
       ("Now system".to_string(), "Now question".to_string())
     );
   }
@@ -766,7 +819,10 @@ mod tests {
       assert_eq!((registered.name, registered.refusal), (name, refusal));
     }
     assert!(row("unknown-check").is_none());
-    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS]);
+    assert_eq!(
+      RECORDED_NAMES,
+      [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS]
+    );
   }
 
   /// Every registry row's prompt pair resolves from the sections it names, and no row shares a section with another.
@@ -800,8 +856,10 @@ mod tests {
   /// The parsed reply prompt numbers exactly `REPLY_QUESTION_COUNT` questions in order.
   #[test]
   fn the_reply_questions_number_exactly_the_reply_question_count() {
-    let repo = repo_root_at(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root"));
-    let (_, questions) = row(REPLY).expect("the reply row is registered").prompt_pair(&repo).unwrap();
+    let repo =
+      repo_root_at(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root"));
+    let (_, questions) =
+      row(REPLY).expect("the reply row is registered").prompt_pair(&repo).unwrap();
     let (answer_question, undo_question) = load_reply_tail_questions(&repo).unwrap();
     let numbers = format!("{questions}\n{answer_question}\n{undo_question}")
       .lines()
@@ -814,7 +872,8 @@ mod tests {
   #[test]
   fn the_now_questions_number_exactly_the_now_question_count() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
-    let (_, questions) = row(NOW).expect("the Now row is registered").prompt_pair(&repo_root_at(repo)).unwrap();
+    let (_, questions) =
+      row(NOW).expect("the Now row is registered").prompt_pair(&repo_root_at(repo)).unwrap();
     for number in 1..=NOW_QUESTION_COUNT {
       assert!(questions.contains(&format!("({number})")), "the Now questions lack ({number})");
     }
@@ -822,7 +881,8 @@ mod tests {
   }
 
   #[test]
-  fn the_reply_probe_input_is_the_text_the_blocks_the_turn_record_the_message_the_goal_then_the_questions() {
+  fn the_reply_probe_input_is_the_text_the_blocks_the_turn_record_the_message_the_goal_then_the_questions()
+   {
     let turn = ReplyTurn {
       turn_text: "[t] agent: done",
       recent_replies: &[],
@@ -831,9 +891,15 @@ mod tests {
       goal: Some("Make A fast"),
       unread_sources: &[],
     };
-    let input =
-      reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "ACTION BOUNDARIES", turn, "questions")
-        .unwrap();
+    let input = reply_probe_input(
+      "reply text",
+      "READER VOCABULARY",
+      "SHORTHAND RULE",
+      "ACTION BOUNDARIES",
+      turn,
+      "questions",
+    )
+    .unwrap();
     assert_eq!(
       input,
       "reply text\n\nREADER VOCABULARY\n\nSHORTHAND RULE\n\nACTION BOUNDARIES\n\nTURN RECORD\n[t] agent: done\n\nUSER MESSAGE\nWhy is A slow?\n\nSESSION GOAL\nMake A fast\n\nquestions"
@@ -852,7 +918,8 @@ mod tests {
       goal: None,
       unread_sources: &[],
     };
-    let input = reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", turn, "questions").unwrap();
+    let input =
+      reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", turn, "questions").unwrap();
     assert_eq!(
       input,
       "reply text\n\nVOCAB\n\nRULE\n\nBOUNDARIES\n\nTURN RECORD\nturn\n\nRECENT WEB REPLIES\n1. first reply\n2. second reply\n\nCURRENT NOW\nWaiting on the build.\n\nUSER MESSAGE\nWhy?\n\nquestions"
@@ -865,12 +932,18 @@ mod tests {
       goal: None,
       unread_sources: &[],
     };
-    let bare = reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", bare_turn, "questions").unwrap();
-    assert!(!bare.contains(RECENT_WEB_REPLIES_HEADER) && !bare.contains(CURRENT_NOW_HEADER), "{bare}");
+    let bare =
+      reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", bare_turn, "questions")
+        .unwrap();
+    assert!(
+      !bare.contains(RECENT_WEB_REPLIES_HEADER) && !bare.contains(CURRENT_NOW_HEADER),
+      "{bare}"
+    );
   }
 
   #[test]
-  fn the_reply_probe_leaves_question_eleven_out_when_the_turn_has_no_message_and_the_session_no_goal() {
+  fn the_reply_probe_leaves_question_eleven_out_when_the_turn_has_no_message_and_the_session_no_goal()
+   {
     let turn = ReplyTurn {
       turn_text: "turn",
       recent_replies: &[],
@@ -879,16 +952,35 @@ mod tests {
       goal: None,
       unread_sources: &[],
     };
-    let questions =
-      reply_probe_questions("(1) first\n(10) last", "(11) What does the result answer?", "(12) Undo?", false);
-    let input =
-      reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "BOUNDARIES", turn, &questions).unwrap();
+    let questions = reply_probe_questions(
+      "(1) first\n(10) last",
+      "(11) What does the result answer?",
+      "(12) Undo?",
+      false,
+    );
+    let input = reply_probe_input(
+      "reply text",
+      "READER VOCABULARY",
+      "SHORTHAND RULE",
+      "BOUNDARIES",
+      turn,
+      &questions,
+    )
+    .unwrap();
     assert!(input.ends_with("\n\n(1) first\n(10) last\n(12) Undo?"), "{input}");
-    assert!(!input.contains("(11)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
+    assert!(
+      !input.contains("(11)")
+        && !input.contains(USER_MESSAGE_HEADER)
+        && !input.contains(SESSION_GOAL_HEADER)
+    );
     assert_eq!(reply_probe_numbers(false), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]);
 
-    let with_goal =
-      reply_probe_questions("(1) first\n(10) last", "(11) What does the result answer?", "(12) Undo?", true);
+    let with_goal = reply_probe_questions(
+      "(1) first\n(10) last",
+      "(11) What does the result answer?",
+      "(12) Undo?",
+      true,
+    );
     assert!(with_goal.ends_with("\n(11) What does the result answer?\n(12) Undo?"), "{with_goal}");
     assert_eq!(reply_probe_numbers(true), (1..=REPLY_QUESTION_COUNT).collect::<Vec<_>>());
   }
@@ -903,7 +995,8 @@ mod tests {
   }
 
   #[test]
-  fn the_remaining_probe_input_is_the_lists_then_the_waiting_items_then_the_turn_record_then_the_questions() {
+  fn the_remaining_probe_input_is_the_lists_then_the_waiting_items_then_the_turn_record_then_the_questions()
+   {
     let input = remaining_probe_input(
       &serde_json::json!(["Revised milestone"]),
       Some(&serde_json::json!(["Milestone"])),
@@ -912,17 +1005,35 @@ mod tests {
       "questions",
     );
     assert!(input.starts_with("[\n  \"Revised milestone\"\n]"), "{input}");
-    assert!(input.contains("\nPrevious remaining: [\n  \"Milestone\"\n]\nWaiting on you: [\n  {"), "{input}");
+    assert!(
+      input.contains("\nPrevious remaining: [\n  \"Milestone\"\n]\nWaiting on you: [\n  {"),
+      "{input}"
+    );
     assert!(input.ends_with("\n\n[2026-01-01T00:00:00] agent: done\n\nquestions"), "{input}");
   }
 
   #[test]
-  fn the_remaining_probe_input_carries_no_previous_line_and_an_empty_waiting_block_when_none_is_listed() {
-    let input =
-      remaining_probe_input(&serde_json::json!(["Milestone"]), None, &serde_json::json!([]), "turn", "questions");
-    assert!(input.starts_with("[\n  \"Milestone\"\n]\nLast remaining item: \"Milestone\"\n"), "{input}");
+  fn the_remaining_probe_input_carries_no_previous_line_and_an_empty_waiting_block_when_none_is_listed()
+   {
+    let input = remaining_probe_input(
+      &serde_json::json!(["Milestone"]),
+      None,
+      &serde_json::json!([]),
+      "turn",
+      "questions",
+    );
+    assert!(
+      input.starts_with("[\n  \"Milestone\"\n]\nLast remaining item: \"Milestone\"\n"),
+      "{input}"
+    );
     assert!(input.contains("\nWaiting on you: []\n\nturn\n\nquestions"), "{input}");
-    let empty = remaining_probe_input(&serde_json::json!([]), None, &serde_json::json!([]), "turn", "questions");
+    let empty = remaining_probe_input(
+      &serde_json::json!([]),
+      None,
+      &serde_json::json!([]),
+      "turn",
+      "questions",
+    );
     assert!(empty.starts_with("[]\nLast remaining item: none\n"), "{empty}");
   }
 
@@ -945,6 +1056,9 @@ mod tests {
     assert!(tail.contains("Previous remaining: []\nWaiting on you: []"), "{tail}");
     assert!(tail.ends_with("remaining questions"), "{tail}");
     let without = settle_probe_input(&items, "turn", "questions");
-    assert!(!without.contains("Milestone"), "the settle probe input stays unchanged without remaining: {without}");
+    assert!(
+      !without.contains("Milestone"),
+      "the settle probe input stays unchanged without remaining: {without}"
+    );
   }
 }

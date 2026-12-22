@@ -64,7 +64,8 @@ mod tests {
   use super::ends_a_glossed_run;
 
   const ITEM_TEXT: &str = "修复测速脚本里清凭证那段代码的PR草稿已备好";
-  const CONTEXT: &str = "合并后用golden eval测速脚本（大家做速度对比用的那套脚本）跑的代理测试启动时查到凭证就退出";
+  const CONTEXT: &str =
+    "合并后用golden eval测速脚本（大家做速度对比用的那套脚本）跑的代理测试启动时查到凭证就退出";
 
   #[test]
   fn a_term_that_ends_a_glossed_run_is_explained_wherever_the_gloss_stands() {
@@ -95,7 +96,10 @@ mod tests {
   #[test]
   fn a_gloss_of_another_term_and_a_coined_label_without_a_gloss_explain_nothing() {
     assert!(!ends_a_glossed_run("代理测试", &[CONTEXT]));
-    assert!(!ends_a_glossed_run("代理测试", &["代理测试 golden eval测速脚本（大家做速度对比用的那套脚本）"]));
+    assert!(!ends_a_glossed_run(
+      "代理测试",
+      &["代理测试 golden eval测速脚本（大家做速度对比用的那套脚本）"]
+    ));
     assert!(!ends_a_glossed_run("F12", &["复测用 F12 的结果，见上一轮"]));
   }
 }

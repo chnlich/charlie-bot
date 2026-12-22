@@ -32,7 +32,8 @@ impl TaskExecutionAdapter {
       .list_run_records_sync(session_id)?
       .into_iter()
       .filter(|record| {
-        record.kind == RunKind::Review && record.review_of_run_id.as_deref() == Some(work_run.id.as_str())
+        record.kind == RunKind::Review
+          && record.review_of_run_id.as_deref() == Some(work_run.id.as_str())
       })
       .collect::<Vec<_>>();
     if follower_of(run, &reviews).is_some() {
@@ -46,15 +47,16 @@ impl TaskExecutionAdapter {
       // A retry also follows a failed first review: only an empty first review makes both
       // runs empty.
       let events = store.load_all_facts(session_id)?;
-      let verdict = if run_records::terminal_outcome(&events, &first_id)? == Some(RunOutcomeKind::Success) {
-        format!(
-          "The review was retried once, and both runs left no closing words: review runs \
+      let verdict =
+        if run_records::terminal_outcome(&events, &first_id)? == Some(RunOutcomeKind::Success) {
+          format!(
+            "The review was retried once, and both runs left no closing words: review runs \
            {first_id} and {}, so the verdict is unknown.",
-          run.id
-        )
-      } else {
-        NO_CLOSING_WORDS.to_string()
-      };
+            run.id
+          )
+        } else {
+          NO_CLOSING_WORDS.to_string()
+        };
       return self.report_blocked_review(session_id, run, work_run, head, &verdict).await;
     }
     match self.maybe_spawn_review(session_id, work_run, Some(run)).await? {
@@ -66,7 +68,9 @@ impl TaskExecutionAdapter {
         if success_report_held(&self.features.store, session_id, run, source).await? {
           return self.cleanup_worktree_if_delivered(session_id, work_run).await;
         }
-        let verdict = format!("{NO_CLOSING_WORDS} No reviewer backend is selectable for its one retry: {reason}");
+        let verdict = format!(
+          "{NO_CLOSING_WORDS} No reviewer backend is selectable for its one retry: {reason}"
+        );
         self.report_blocked_review(session_id, run, work_run, head, &verdict).await
       }
     }

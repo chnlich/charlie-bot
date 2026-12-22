@@ -7,7 +7,9 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
+use charliebot_services::sequence::{
+  QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
+};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records;
 use charliebot_store::run_records::RunRecord;
@@ -57,7 +59,8 @@ impl SyntheticLoop {
     }
     let events = tree.load_events_sync(child_id)?;
     if events.iter().any(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some(event_types::TASK_CLOSED)
+      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some(event_types::TASK_CLOSED)
     }) {
       return Ok(false);
     }
@@ -67,13 +70,18 @@ impl SyntheticLoop {
       return Ok(false);
     }
     for run in &runs {
-      if run.pid.is_none() && !terminal(&run.id) && !run_records::stop_requested_in_events(&events, &run.id, None) {
+      if run.pid.is_none()
+        && !terminal(&run.id)
+        && !run_records::stop_requested_in_events(&events, &run.id, None)
+      {
         tree.request_stop(child_id, &run.id, &format!("loop-close:{}", run.id)).await?;
       }
     }
-    let evidence =
-      json!({"summary": close.summary, (event_types::RESULT_REFS): close.result_refs, (event_types::RUN_IDS): []});
-    tree.completion().close_sequence_child(child_id, "synthetic-loop-close", &close.outcome, &evidence).await?;
+    let evidence = json!({"summary": close.summary, (event_types::RESULT_REFS): close.result_refs, (event_types::RUN_IDS): []});
+    tree
+      .completion()
+      .close_sequence_child(child_id, "synthetic-loop-close", &close.outcome, &evidence)
+      .await?;
     Ok(true)
   }
 }
@@ -83,7 +91,11 @@ impl SequenceController for SyntheticLoop {
     LOOP_KIND
   }
 
-  fn redrive<'a>(&'a self, _session_id: &'a str, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn redrive<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -121,14 +133,19 @@ impl SequenceController for SyntheticLoop {
     })
   }
 
-  fn reconcile_interrupted<'a>(&'a self, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let sessions = tree.config().sessions_dir();
-      let mut children =
-        std::fs::read_dir(&sessions)?.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>()?;
+      let mut children = std::fs::read_dir(&sessions)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
       children.sort();
       for child in children {
-        let Some(child_id) = child.file_name().and_then(|name| name.to_str()).map(str::to_string) else {
+        let Some(child_id) = child.file_name().and_then(|name| name.to_str()).map(str::to_string)
+        else {
           continue;
         };
         let Some(mut marker) = read_marker_at(tree.config(), &child_id)? else {
@@ -152,7 +169,11 @@ impl SequenceController for SyntheticLoop {
     false
   }
 
-  fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
+  fn listing_fields(
+    &self,
+    _session_ids: &[String],
+    _now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>> {
     HashMap::new()
   }
 }
@@ -171,7 +192,10 @@ pub struct SyntheticProbe;
 
 impl SyntheticProbe {
   fn record(cfg: &CharlieBotConfig, session_id: &str, call: &str) -> anyhow::Result<()> {
-    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(probe_log_path(cfg, session_id))?;
+    let mut log = std::fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(probe_log_path(cfg, session_id))?;
     writeln!(log, "{call}")?;
     Ok(())
   }
@@ -182,7 +206,11 @@ impl SequenceController for SyntheticProbe {
     PROBE_KIND
   }
 
-  fn redrive<'a>(&'a self, _session_id: &'a str, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn redrive<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -202,7 +230,9 @@ impl SequenceController for SyntheticProbe {
     _quota: Option<&'a QuotaFailure>,
     tree: &'a dyn SequenceTree,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move { SyntheticProbe::record(tree.config(), session_id, &format!("after_run {}", run.id)) })
+    Box::pin(async move {
+      SyntheticProbe::record(tree.config(), session_id, &format!("after_run {}", run.id))
+    })
   }
 
   fn recover_run<'a>(
@@ -222,7 +252,10 @@ impl SequenceController for SyntheticProbe {
     })
   }
 
-  fn reconcile_interrupted<'a>(&'a self, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -234,7 +267,11 @@ impl SequenceController for SyntheticProbe {
     false
   }
 
-  fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
+  fn listing_fields(
+    &self,
+    _session_ids: &[String],
+    _now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>> {
     HashMap::new()
   }
 }
@@ -251,7 +288,10 @@ pub(super) fn marker_path(cfg: &CharlieBotConfig, session_id: &str) -> PathBuf {
   cfg.sessions_dir().join(session_id).join(LOOP_MARKER)
 }
 
-pub(super) fn read_marker_at(cfg: &CharlieBotConfig, session_id: &str) -> anyhow::Result<Option<LoopMarker>> {
+pub(super) fn read_marker_at(
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+) -> anyhow::Result<Option<LoopMarker>> {
   let path = marker_path(cfg, session_id);
   if !path.is_file() {
     return Ok(None);
@@ -259,7 +299,11 @@ pub(super) fn read_marker_at(cfg: &CharlieBotConfig, session_id: &str) -> anyhow
   Ok(Some(serde_json::from_str(&std::fs::read_to_string(&path)?)?))
 }
 
-pub(super) fn write_marker_at(cfg: &CharlieBotConfig, session_id: &str, marker: &LoopMarker) -> anyhow::Result<()> {
+pub(super) fn write_marker_at(
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+  marker: &LoopMarker,
+) -> anyhow::Result<()> {
   std::fs::write(marker_path(cfg, session_id), serde_json::to_string(marker)?)?;
   Ok(())
 }

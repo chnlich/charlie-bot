@@ -28,8 +28,8 @@ use super::job_rerun::{self, Reruns};
 use super::main_verdict::{self, ConcludedMain, Failed, Finding, Reds, Watch};
 use super::queue_round::{Lane, Round, stopped_record};
 use super::record::{
-  LandingRecord, NewFailure, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDING_ERROR,
-  STATE_WAITING, errored, with_checks, write_queued_record,
+  LandingRecord, NewFailure, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT,
+  STATE_LANDING_ERROR, STATE_WAITING, errored, with_checks, write_queued_record,
 };
 use super::replaced::{self, Settle};
 use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
@@ -69,11 +69,13 @@ pub(crate) async fn await_head<R: LandRemote>(
   let mut clock = WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs)?;
   let mut reruns = Reruns::new();
   loop {
-    let mut runs = match await_head_runs(remote, ctx, sha, &expectation, &reruns, &mut clock, watch).await? {
-      Ok(runs) => runs,
-      Err(gate) => return Ok(gate),
-    };
-    job_rerun::clear_lone_cancellations(remote, ctx, &expectation, &reruns, &mut clock, &mut runs).await;
+    let mut runs =
+      match await_head_runs(remote, ctx, sha, &expectation, &reruns, &mut clock, watch).await? {
+        Ok(runs) => runs,
+        Err(gate) => return Ok(gate),
+      };
+    job_rerun::clear_lone_cancellations(remote, ctx, &expectation, &reruns, &mut clock, &mut runs)
+      .await;
     // A cancelled job that a required check needs, and a needed job that ended with no verdict, make the check's own
     // result provisional: GitHub reruns the check's job with the dependency's, so the failure or cancellation the
     // check shows meanwhile is not the head's verdict. The head is judged without those checks' runs.
@@ -97,7 +99,10 @@ pub(crate) async fn await_head<R: LandRemote>(
         Err(error) => match error.downcast::<RateLimited>() {
           Ok(limited) => {
             if !clock.wait_out(limited.reset).await {
-              let named = format!("the checks of {sha} could not be judged: {}", watch_clock::reason(&limited));
+              let named = format!(
+                "the checks of {sha} could not be judged: {}",
+                watch_clock::reason(&limited)
+              );
               return Ok(HeadGate::Unsettled { runs, not_started: false, named });
             }
           }
@@ -111,7 +116,9 @@ pub(crate) async fn await_head<R: LandRemote>(
     // The judgment saw `judged`, which leaves out the checks a provisional dependency makes wait; the gate still
     // reports every run the head showed.
     let gate = match gate {
-      HeadGate::Unsettled { not_started, named, .. } => HeadGate::Unsettled { runs: runs.clone(), not_started, named },
+      HeadGate::Unsettled { not_started, named, .. } => {
+        HeadGate::Unsettled { runs: runs.clone(), not_started, named }
+      }
       HeadGate::Refused { new, base, .. } => HeadGate::Refused { runs: runs.clone(), new, base },
       clear => clear,
     };
@@ -125,7 +132,8 @@ pub(crate) async fn await_head<R: LandRemote>(
       if let Err(error) = job_rerun::rerun_jobs(remote, ctx, &dep_candidates, &mut reruns).await {
         let limited = error.downcast::<RateLimited>()?;
         if !clock.wait_out(limited.reset).await {
-          let named = format!("the jobs of {sha} could not be rerun: {}", watch_clock::reason(&limited));
+          let named =
+            format!("the jobs of {sha} could not be rerun: {}", watch_clock::reason(&limited));
           return Ok(HeadGate::Unsettled { runs, not_started: false, named });
         }
       }
@@ -147,7 +155,8 @@ pub(crate) async fn await_head<R: LandRemote>(
     if let Err(error) = job_rerun::rerun_jobs(remote, ctx, &candidates, &mut reruns).await {
       let limited = error.downcast::<RateLimited>()?;
       if !clock.wait_out(limited.reset).await {
-        let named = format!("the jobs of {sha} could not be rerun: {}", watch_clock::reason(&limited));
+        let named =
+          format!("the jobs of {sha} could not be rerun: {}", watch_clock::reason(&limited));
         return Ok(HeadGate::Unsettled { runs, not_started: false, named });
       }
     }
@@ -203,14 +212,22 @@ pub(super) async fn await_head_runs<R: LandRemote>(
       return Ok(Ok(runs));
     }
     if !missing.is_empty() && elapsed > NOT_STARTED_SECS {
-      let named =
-        format!("the checks of {sha} have not started {elapsed} s after the head's push: {}", missing.join(", "));
+      let named = format!(
+        "the checks of {sha} have not started {elapsed} s after the head's push: {}",
+        missing.join(", ")
+      );
       return Ok(Err(HeadGate::Unsettled { runs, not_started: true, named }));
     }
     if elapsed > watch.limit_secs {
-      let awaited =
-        missing.into_iter().chain(running).chain(rerunning).chain(dependencies).collect::<Vec<_>>().join(", ");
-      let named = format!("the checks of {sha} have not finished within {} s: {awaited}", watch.limit_secs);
+      let awaited = missing
+        .into_iter()
+        .chain(running)
+        .chain(rerunning)
+        .chain(dependencies)
+        .collect::<Vec<_>>()
+        .join(", ");
+      let named =
+        format!("the checks of {sha} have not finished within {} s: {awaited}", watch.limit_secs);
       return Ok(Err(HeadGate::Unsettled { runs, not_started: false, named }));
     }
     watch_clock::sleep_to_next_check(watch.cadence.check_poll, round).await;
@@ -220,7 +237,11 @@ pub(super) async fn await_head_runs<R: LandRemote>(
 /// The unsettled result of a read that GitHub's rate limit holds past the watch's allowance.
 fn rate_limited_gate(sha: &str, reset: i64) -> anyhow::Result<HeadGate> {
   let limited = RateLimited::new(format!("the checks of {sha}"), reset)?;
-  Ok(HeadGate::Unsettled { runs: Vec::new(), not_started: false, named: watch_clock::reason(&limited) })
+  Ok(HeadGate::Unsettled {
+    runs: Vec::new(),
+    not_started: false,
+    named: watch_clock::reason(&limited),
+  })
 }
 
 /// Judges the failures of a head whose checks have all concluded: against main's newest concluded commit, and, when that
@@ -248,7 +269,16 @@ async fn judge_head<R: LandRemote>(
     };
     return Ok(HeadGate::Clear { repairs });
   }
-  let (commit, reds) = match concluded_wait::await_concluded(remote, ctx, &tip, expectation, clock, watch).await? {
+  let (commit, reds) = match concluded_wait::await_concluded(
+    remote,
+    ctx,
+    &tip,
+    expectation,
+    clock,
+    watch,
+  )
+  .await?
+  {
     ConcludedWait::Found { commit, reds } => (commit, reds),
     ConcludedWait::Pending { pending } => {
       let named = format!(
@@ -353,7 +383,9 @@ pub(super) async fn await_base<R: LandRemote>(
           match replaced::settle(remote, ctx, base, &expectation, &runs, clock).await? {
             Settle::Settled(verdicts) => {
               let verdict_runs = replaced::with_verdict_runs(&runs, &verdicts);
-              return Ok(BaseRead::Settled(main_verdict::reds(remote, ctx, &expectation, &verdict_runs).await?));
+              return Ok(BaseRead::Settled(
+                main_verdict::reds(remote, ctx, &expectation, &verdict_runs).await?,
+              ));
             }
             Settle::Waiting { pending } => pending,
           }
@@ -405,21 +437,33 @@ pub(crate) async fn queue_order<R: LandRemote>(
       let record = with_checks(stopped_record(lane, round, STATE_WAITING), STATE_CI_FAILED, &runs);
       LandingRecord { new_failures: Some(new), base_before: Some(base), ..record }
     }
-    HeadGate::Unsettled { runs, not_started, named } => unsettled(lane, round, &runs, not_started, named),
+    HeadGate::Unsettled { runs, not_started, named } => {
+      unsettled(lane, round, &runs, not_started, named)
+    }
   };
   Ok(Err(gate_stop(ctx, start_sha, record)?))
 }
 
 /// The record of a queued head whose gate did not settle within its bound: its state names the check that never started
 /// or never concluded, and `named` gives the reason.
-fn unsettled(lane: &Lane<'_>, round: &Round, runs: &[ObservedRun], not_started: bool, named: String) -> LandingRecord {
+fn unsettled(
+  lane: &Lane<'_>,
+  round: &Round,
+  runs: &[ObservedRun],
+  not_started: bool,
+  named: String,
+) -> LandingRecord {
   let state = if not_started { STATE_CI_NOT_STARTED } else { STATE_CI_TIMEOUT };
   let record = with_checks(stopped_record(lane, round, STATE_WAITING), state, runs);
   LandingRecord { error: Some(named), ..record }
 }
 
 /// Ends a queued command that the gate stopped before the queue: its record replaces `waiting` and names the cause.
-fn gate_stop(ctx: &TaskLanding, start_sha: &str, record: LandingRecord) -> anyhow::Result<QueueEnd> {
+fn gate_stop(
+  ctx: &TaskLanding,
+  start_sha: &str,
+  record: LandingRecord,
+) -> anyhow::Result<QueueEnd> {
   if !write_queued_record(&ctx.session_dir, start_sha, &record)? {
     return Ok(QueueEnd::Superseded);
   }
@@ -446,7 +490,8 @@ pub(crate) async fn judge_pr_head<R: LandRemote>(
   sha: &str,
   watch: Watch<'_>,
 ) -> anyhow::Result<PrHeadGate> {
-  if gate_applicability(&ctx.repo_path, &ctx.worktree, &ctx.base_branch, sha).await? == GateApplicability::NotApplicable
+  if gate_applicability(&ctx.repo_path, &ctx.worktree, &ctx.base_branch, sha).await?
+    == GateApplicability::NotApplicable
   {
     return Ok(PrHeadGate::NotHeld);
   }
@@ -496,23 +541,44 @@ mod tests {
       ci_gate::join_runs(&run, &self.cache, "acme/widgets", sha, &[]).await
     }
 
-    async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
+    async fn run_jobs(
+      &self,
+      _ctx: &TaskLanding,
+      _jobs_url: &str,
+    ) -> anyhow::Result<ci_gate::PagedRead> {
       unreachable!("the check started before the push, so the wait reads no jobs")
     }
 
-    async fn job_annotations(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<ci_gate::PagedRead> {
+    async fn job_annotations(
+      &self,
+      _ctx: &TaskLanding,
+      _run: &ObservedRun,
+    ) -> anyhow::Result<ci_gate::PagedRead> {
       unreachable!("the wait reads only the check runs")
     }
 
-    async fn failing_tests(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
+    async fn failing_tests(
+      &self,
+      _ctx: &TaskLanding,
+      _run: &ObservedRun,
+    ) -> anyhow::Result<Option<JobFailures>> {
       unreachable!("the wait reads only the check runs")
     }
 
-    async fn failed_steps(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+    async fn failed_steps(
+      &self,
+      _ctx: &TaskLanding,
+      _run: &ObservedRun,
+    ) -> anyhow::Result<Vec<String>> {
       unreachable!("the wait reads only the check runs")
     }
 
-    async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, _sha: &str) -> anyhow::Result<()> {
+    async fn close_task_prs(
+      &self,
+      _ctx: &TaskLanding,
+      _published: &str,
+      _sha: &str,
+    ) -> anyhow::Result<()> {
       unreachable!("the wait reads only the check runs")
     }
 
@@ -571,7 +637,11 @@ mod tests {
 
   /// Waits on the one check of `SHA`, which concludes `done_after` into the wait, with the given check interval and read
   /// latency. Returns the times of the wait's reads on the tokio clock and the `gh` processes they started.
-  async fn wait_on_one_check(check_poll: Duration, latency: Duration, done_after: Duration) -> (Vec<Instant>, usize) {
+  async fn wait_on_one_check(
+    check_poll: Duration,
+    latency: Duration,
+    done_after: Duration,
+  ) -> (Vec<Instant>, usize) {
     let remote = OneCheck {
       done_at: Instant::now() + done_after,
       latency,
@@ -591,12 +661,15 @@ mod tests {
     )
     .expect("the expectation");
     let since = now_rfc3339();
-    let cadence = Cadence { poll: Duration::from_secs(30), check_poll, beat: Duration::from_secs(60) };
+    let cadence =
+      Cadence { poll: Duration::from_secs(30), check_poll, beat: Duration::from_secs(60) };
     let watch = Watch { since: &since, cadence, limit_secs: ci_gate::TIMEOUT_SECS };
-    let mut clock = WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs).expect("the clock");
-    let outcome = await_head_runs(&remote, &ctx, SHA, &expectation, &Reruns::new(), &mut clock, watch)
-      .await
-      .expect("the wait reads the checks");
+    let mut clock =
+      WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs).expect("the clock");
+    let outcome =
+      await_head_runs(&remote, &ctx, SHA, &expectation, &Reruns::new(), &mut clock, watch)
+        .await
+        .expect("the wait reads the checks");
     assert!(outcome.is_ok(), "the check concluded, so the wait returns its runs");
     (remote.reads.into_inner(), remote.gh_starts.get())
   }
@@ -612,14 +685,17 @@ mod tests {
   #[tokio::test(start_paused = true)]
   async fn a_waiting_landing_reads_its_checks_every_120_seconds() {
     let thirty_minutes = Duration::from_secs(30 * 60);
-    let (reads, starts) = wait_on_one_check(Duration::from_secs(120), Duration::ZERO, thirty_minutes).await;
+    let (reads, starts) =
+      wait_on_one_check(Duration::from_secs(120), Duration::ZERO, thirty_minutes).await;
     assert_eq!(gaps(&reads), vec![Duration::from_secs(120); 15]);
     assert_eq!((reads.len(), starts), (16, 32));
     let slow = Duration::from_secs(5);
-    let (slow_reads, slow_starts) = wait_on_one_check(Duration::from_secs(120), slow, thirty_minutes).await;
+    let (slow_reads, slow_starts) =
+      wait_on_one_check(Duration::from_secs(120), slow, thirty_minutes).await;
     assert_eq!(gaps(&slow_reads), vec![Duration::from_secs(120); 15]);
     assert_eq!((slow_reads.len(), slow_starts), (16, 32));
-    let (before, before_starts) = wait_on_one_check(Duration::from_secs(30), Duration::ZERO, thirty_minutes).await;
+    let (before, before_starts) =
+      wait_on_one_check(Duration::from_secs(30), Duration::ZERO, thirty_minutes).await;
     assert_eq!((before.len(), before_starts), (61, 122));
   }
 }

@@ -54,7 +54,10 @@ pub(crate) fn replayed_failure_superseded(
     return Ok(false);
   };
   for other in run_records {
-    if other.kind != RunKind::Review || other.id == run.id || other.started_at.is_some_and(|started| started <= own) {
+    if other.kind != RunKind::Review
+      || other.id == run.id
+      || other.started_at.is_some_and(|started| started <= own)
+    {
       continue;
     }
     if outcome_of(&other.id)?.is_some() || other.pid.is_some() || !stop_requested(&other.id) {

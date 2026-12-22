@@ -27,10 +27,19 @@ pub async fn git_create_worktree(
 /// Attach a worktree at `wt_path` to the existing local branch `branch_name`. Git prunes first: the registration of a
 /// worktree whose directory is gone would make git refuse the branch as checked out elsewhere. The branch keeps its
 /// commits; nothing is reset.
-pub async fn git_attach_worktree(repo_path: &Path, branch_name: &str, wt_path: &Path) -> anyhow::Result<()> {
+pub async fn git_attach_worktree(
+  repo_path: &Path,
+  branch_name: &str,
+  wt_path: &Path,
+) -> anyhow::Result<()> {
   let add_lock = worktree_add_lock(repo_path);
   let _permit = add_lock.lock().await;
-  run_worktree_git(repo_path, &worktree_prune_args(), &format!("pruning worktrees before {branch_name}")).await?;
+  run_worktree_git(
+    repo_path,
+    &worktree_prune_args(),
+    &format!("pruning worktrees before {branch_name}"),
+  )
+  .await?;
   let wt_text = wt_path.display().to_string();
   let add = worktree_add_existing_branch_args(&wt_text, branch_name);
   run_worktree_git(repo_path, &add, &format!("attaching {branch_name} at {wt_text}")).await
@@ -41,9 +50,14 @@ async fn run_worktree_git(repo_path: &Path, args: &[&str], what: &str) -> anyhow
   let proc = match git_proc_bytes(repo_path, args, subprocess_git_write_timeout()).await {
     Ok(proc) => proc,
     Err(GitProcError::TimedOut) => {
-      anyhow::bail!("git worktree command timed out after {}s while {what}", secs_text(subprocess_git_write_timeout()))
+      anyhow::bail!(
+        "git worktree command timed out after {}s while {what}",
+        secs_text(subprocess_git_write_timeout())
+      )
     }
-    Err(GitProcError::Spawn(error)) => anyhow::bail!("git worktree command failed to spawn while {what}: {error}"),
+    Err(GitProcError::Spawn(error)) => {
+      anyhow::bail!("git worktree command failed to spawn while {what}: {error}")
+    }
   };
   if proc.returncode != 0 {
     anyhow::bail!("git worktree command failed while {what}: {}", trimmed(&proc.stderr));
@@ -88,8 +102,9 @@ pub async fn git_add_worktree(
     }
     let out = trimmed(&proc.stdout);
     let err = trimmed(&proc.stderr);
-    let transient =
-      WORKTREE_LOCK_RETRY_MARKERS.iter().any(|marker| format!("{out}\n{err}").to_lowercase().contains(marker));
+    let transient = WORKTREE_LOCK_RETRY_MARKERS
+      .iter()
+      .any(|marker| format!("{out}\n{err}").to_lowercase().contains(marker));
     if !transient || attempt == WORKTREE_ADD_ATTEMPTS {
       tracing::error!(
         target: "charliebot_tasks",

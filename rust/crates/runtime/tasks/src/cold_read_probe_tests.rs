@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig,
+  TelegramConfig, UiConfig,
 };
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
-  TransportKind,
+  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
+  ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::UtcDateTime;
@@ -208,8 +209,14 @@ fn probe_cfg(ids: [&str; 2]) -> CharlieBotConfig {
     backends: BackendsConfig {
       routing: None,
       options,
-      pools: crate::test_support::recovery_support::rotation_pools(ids.map(str::to_string).to_vec()).0,
-      calls: crate::test_support::recovery_support::rotation_pools(ids.map(str::to_string).to_vec()).1,
+      pools: crate::test_support::recovery_support::rotation_pools(
+        ids.map(str::to_string).to_vec(),
+      )
+      .0,
+      calls: crate::test_support::recovery_support::rotation_pools(
+        ids.map(str::to_string).to_vec(),
+      )
+      .1,
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
@@ -233,7 +240,10 @@ fn probe_host(ids: [&str; 2]) -> (tempfile::TempDir, CliHost) {
     base_env: charliebot_services::child_env::AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
-        (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), "/synthetic/gh-wrapper/gh".to_string()),
+        (
+          charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(),
+          "/synthetic/gh-wrapper/gh".to_string(),
+        ),
       ]),
     },
     pool: Arc::new(charliebot_agents::backend_pool::BackendPool::new(
@@ -261,7 +271,10 @@ async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
     base_env: charliebot_services::child_env::AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
-        (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), "/synthetic/gh-wrapper/gh".to_string()),
+        (
+          charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(),
+          "/synthetic/gh-wrapper/gh".to_string(),
+        ),
       ]),
     },
     pool: std::sync::Arc::new(charliebot_agents::backend_pool::BackendPool::new(
@@ -277,7 +290,10 @@ async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
 
   assert_eq!(
     probe.attempts,
-    [("alpha".to_string(), "RuntimeError: ".to_string()), ("beta".to_string(), "RuntimeError: kaput".to_string())]
+    [
+      ("alpha".to_string(), "RuntimeError: ".to_string()),
+      ("beta".to_string(), "RuntimeError: kaput".to_string())
+    ]
   );
   assert_eq!(probe.backend_id, None);
   assert_eq!(probe.answer, None);
@@ -306,7 +322,10 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
     base_env: charliebot_services::child_env::AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
-        (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), "/synthetic/gh-wrapper/gh".to_string()),
+        (
+          charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(),
+          "/synthetic/gh-wrapper/gh".to_string(),
+        ),
       ]),
     },
     pool: std::sync::Arc::clone(&pool),
@@ -321,8 +340,10 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
     "the probe tries every member after a refusal"
   );
   assert!(probe.attempts.iter().all(|(_, error)| error.contains("Failed to authenticate")));
-  let state =
-    pool.selector(&host.cfg).member_state_reason("alpha", &SelectionContext::new(UtcDateTime::now())).unwrap();
+  let state = pool
+    .selector(&host.cfg)
+    .member_state_reason("alpha", &SelectionContext::new(UtcDateTime::now()))
+    .unwrap();
   assert!(state.starts_with("access_refused"), "the refused member is recorded out: {state}");
   assert_eq!(probe.backend_id, None);
   assert_eq!(probe.answer, None);
@@ -347,7 +368,10 @@ async fn standalone_quota_answer_cools_the_member_and_uses_the_next_one() {
     .unwrap()
     .expect("the standalone quota error cools its member");
   let remaining = (out_until.into_inner() - started.into_inner()).whole_seconds();
-  assert!((4_546..=4_549).contains(&remaining), "cooldown ends in {remaining}s instead of near 4547s");
+  assert!(
+    (4_546..=4_549).contains(&remaining),
+    "cooldown ends in {remaining}s instead of near 4547s"
+  );
 }
 
 #[tokio::test]
@@ -366,7 +390,12 @@ async fn quota_discussion_in_a_normal_answer_does_not_cool_its_member() {
     assert_eq!(probe.backend_id.as_deref(), Some(id));
     assert_eq!(probe.answer.as_deref(), Some(answer));
     assert!(
-      host.pool.selector(&host.cfg).cooling_until(id, &SelectionContext::new(UtcDateTime::now())).unwrap().is_none(),
+      host
+        .pool
+        .selector(&host.cfg)
+        .cooling_until(id, &SelectionContext::new(UtcDateTime::now()))
+        .unwrap()
+        .is_none(),
       "normal answer {answer:?} unexpectedly cooled its member"
     );
   }
@@ -402,7 +431,10 @@ async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
   let budget = ReadBudget::new(Duration::from_millis(200));
   let started = tokio::time::Instant::now();
 
-  let error = run_probe_within(&host, "prompt", "system", &budget).await.err().expect("the probe ends at the limit");
+  let error = run_probe_within(&host, "prompt", "system", &budget)
+    .await
+    .err()
+    .expect("the probe ends at the limit");
 
   let message = format!("{error:#}");
   assert!(error.is::<ReadBudgetSpent>(), "{message}");
@@ -432,8 +464,16 @@ async fn a_remaining_attempt_runs_to_its_limit_and_the_next_member_gets_the_rest
   assert!(message.contains("total limit of 300 s"), "{message}");
   assert!(message.contains("hang-a: RuntimeError: no answer before the timeout"), "{message}");
   assert!(message.contains("hang-b: RuntimeError: no answer before the timeout"), "{message}");
-  assert_eq!(message.matches("hang-a: ").count(), 1, "hang-a ran again before the total: {message}");
-  assert_eq!(message.matches("hang-b: ").count(), 1, "hang-b ran again before the total: {message}");
+  assert_eq!(
+    message.matches("hang-a: ").count(),
+    1,
+    "hang-a ran again before the total: {message}"
+  );
+  assert_eq!(
+    message.matches("hang-b: ").count(),
+    1,
+    "hang-b ran again before the total: {message}"
+  );
   assert_eq!(started.elapsed(), COLD_READ_TOTAL_TIMEOUT);
 }
 
@@ -453,7 +493,10 @@ async fn a_remaining_attempt_gets_only_the_time_left_in_the_total() {
   let message = format!("{error:#}");
   assert!(error.is::<ReadBudgetSpent>(), "{message}");
   assert!(message.contains("hang-a: RuntimeError: no answer before the timeout"), "{message}");
-  assert!(!message.contains("hang-b"), "the second member ran after the total was spent: {message}");
+  assert!(
+    !message.contains("hang-b"),
+    "the second member ran after the total was spent: {message}"
+  );
   assert_eq!(started.elapsed(), Duration::from_secs(100));
 }
 
@@ -474,10 +517,19 @@ async fn a_cold_read_attempt_still_runs_to_its_60_second_limit() {
 
 #[test]
 fn reset_duration_parser_reads_provider_formats() {
-  let examples =
-    [("1h15m47s", 4_547), ("1h0m16s", 3_616), ("54m34s", 3_274), ("45s", 45), ("2h", 7_200), ("1d2h3m4s", 93_784)];
+  let examples = [
+    ("1h15m47s", 4_547),
+    ("1h0m16s", 3_616),
+    ("54m34s", 3_274),
+    ("45s", 45),
+    ("2h", 7_200),
+    ("1d2h3m4s", 93_784),
+  ];
   for (text, seconds) in examples {
-    assert_eq!(parse_reset_duration(&format!("Resets in {text}.")), Some(Duration::from_secs(seconds)));
+    assert_eq!(
+      parse_reset_duration(&format!("Resets in {text}.")),
+      Some(Duration::from_secs(seconds))
+    );
   }
 
   assert_eq!(parse_reset_duration("rEsEtS   iN  1 H 15 M 47 S."), Some(Duration::from_secs(4_547)));
@@ -486,7 +538,8 @@ fn reset_duration_parser_reads_provider_formats() {
 
 #[test]
 fn reset_duration_parser_rejects_missing_invalid_and_zero_values() {
-  for text in ["no reset time", "Resets in 3w", "Resets in 0s", "Resets in 1h5q", "Resets in 1m2h"] {
+  for text in ["no reset time", "Resets in 3w", "Resets in 0s", "Resets in 1h5q", "Resets in 1m2h"]
+  {
     assert_eq!(parse_reset_duration(text), None, "{text}");
   }
 }
@@ -501,14 +554,26 @@ fn reset_duration_becomes_an_absolute_utc_time() {
 
 #[test]
 fn each_no_verdict_error_gives_its_own_reason() {
-  let spent = budget_left(&ReadBudget::new(Duration::ZERO), &[("probe".to_string(), "timed out".to_string())])
-    .expect_err("a spent budget ends the read");
+  let spent = budget_left(
+    &ReadBudget::new(Duration::ZERO),
+    &[("probe".to_string(), "timed out".to_string())],
+  )
+  .expect_err("a spent budget ends the read");
   let timed_out = no_verdict_reason(&spent);
-  assert!(timed_out.starts_with("did not answer in time: cold read reached its total limit"), "{timed_out}");
+  assert!(
+    timed_out.starts_with("did not answer in time: cold read reached its total limit"),
+    "{timed_out}"
+  );
   assert!(timed_out.contains("probe: timed out"), "{timed_out}");
 
   let Err(off_form) = read_until_answer(
-    |_| Ok(LightProbe { attempts: Vec::new(), backend_id: Some("probe".to_string()), answer: Some("off".to_string()) }),
+    |_| {
+      Ok(LightProbe {
+        attempts: Vec::new(),
+        backend_id: Some("probe".to_string()),
+        answer: Some("off".to_string()),
+      })
+    },
     |_: &str| -> anyhow::Result<()> { Err(anyhow!("answer 5 is not a list")) },
   ) else {
     panic!("three off-form answers end the read");
@@ -524,8 +589,7 @@ fn each_no_verdict_error_gives_its_own_reason() {
 
 #[test]
 fn only_the_whole_provider_quota_error_answer_matches() {
-  let error =
-    "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h15m47s.";
+  let error = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h15m47s.";
   assert!(is_standalone_quota_error(error));
   assert!(is_standalone_quota_error(
     "Warning: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 45s"

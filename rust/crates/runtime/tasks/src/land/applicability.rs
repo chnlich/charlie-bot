@@ -26,9 +26,10 @@ pub(crate) async fn gate_applicability(
   published_base: &str,
   head: &str,
 ) -> anyhow::Result<GateApplicability> {
-  let (default_branch, _) = git::git_remote_default_branch_and_tip(repo_path)
-    .await
-    .map_err(|error| anyhow::anyhow!("cannot read the default branch of {}: {error}", repo_path.display()))?;
+  let (default_branch, _) =
+    git::git_remote_default_branch_and_tip(repo_path).await.map_err(|error| {
+      anyhow::anyhow!("cannot read the default branch of {}: {error}", repo_path.display())
+    })?;
   if default_branch != published_base {
     return Ok(GateApplicability::NotApplicable);
   }

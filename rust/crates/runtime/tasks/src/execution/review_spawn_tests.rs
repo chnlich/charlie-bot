@@ -27,7 +27,8 @@ use super::TaskExecutionAdapter;
 const WORK_RUN: &str = "run-work";
 
 /// The closing words of the head's review in the incident: the reason and the questions it leaves open.
-const HEAD_VERDICT: &str = "BLOCKED: the disk floor refuses the repro. Question: may the floor be lowered?";
+const HEAD_VERDICT: &str =
+  "BLOCKED: the disk floor refuses the repro. Question: may the floor be lowered?";
 /// The closing words of a later review of the same head, a short follow-up.
 const FOLLOW_UP: &str = "BLOCKED again: the disk floor still refuses.";
 
@@ -56,7 +57,8 @@ impl Fixture {
       .into_iter()
       .filter(|event| {
         event.get("type").and_then(CompactValue::as_str) == Some(event_types::CHILD_REPORT)
-          && event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str) == Some(self.meta.id.as_str())
+          && event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str)
+            == Some(self.meta.id.as_str())
       })
       .collect()
   }
@@ -67,7 +69,13 @@ impl Fixture {
     self
       .tasks
       .pool
-      .record_member_failure(&cfg, "fable", event_types::QUOTA_REASON_QUOTA_ERROR, "synthetic quota error", None)
+      .record_member_failure(
+        &cfg,
+        "fable",
+        event_types::QUOTA_REASON_QUOTA_ERROR,
+        "synthetic quota error",
+        None,
+      )
       .expect("the quota failure records");
   }
 
@@ -86,9 +94,12 @@ impl Fixture {
       .iter()
       .filter(|event| {
         event.get("type").and_then(CompactValue::as_str) == Some(event_types::CHILD_REPORT)
-          && event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str) == Some(self.meta.id.as_str())
+          && event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str)
+            == Some(self.meta.id.as_str())
       })
-      .map(|event| event.get("summary").and_then(CompactValue::as_str).unwrap_or_default().to_string())
+      .map(|event| {
+        event.get("summary").and_then(CompactValue::as_str).unwrap_or_default().to_string()
+      })
       .collect()
   }
 
@@ -96,8 +107,11 @@ impl Fixture {
   async fn finish_review(&self, run_id: &str, outcome: &str, verdict: &str) {
     let run_dir = self.tasks.features.store.run_dir(&self.meta.id, run_id);
     std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(run_dir.join(RUN_EVENTS_NAME), format!("{}\n", json!({"type": "result", "result": verdict})))
-      .unwrap();
+    std::fs::write(
+      run_dir.join(RUN_EVENTS_NAME),
+      format!("{}\n", json!({"type": "result", "result": verdict})),
+    )
+    .unwrap();
     self.record_outcome(run_id, outcome).await;
   }
 
@@ -107,7 +121,10 @@ impl Fixture {
       .tasks
       .features
       .store
-      .append_chat_event(&self.meta.id, json!({"type":"run_finished","run_id":run_id,"outcome":outcome}))
+      .append_chat_event(
+        &self.meta.id,
+        json!({"type":"run_finished","run_id":run_id,"outcome":outcome}),
+      )
       .await
       .unwrap();
   }
@@ -179,7 +196,9 @@ impl Fixture {
       .list_run_records_sync(&self.meta.id)
       .unwrap()
       .into_iter()
-      .filter(|run| run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(WORK_RUN))
+      .filter(|run| {
+        run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(WORK_RUN)
+      })
       .collect()
   }
 
@@ -242,7 +261,10 @@ impl Fixture {
     drop(guard);
     if let Some(outcome) = outcome {
       store
-        .append_chat_event(&self.meta.id, json!({"type":"run_finished","run_id":run.id,"outcome":outcome}))
+        .append_chat_event(
+          &self.meta.id,
+          json!({"type":"run_finished","run_id":run.id,"outcome":outcome}),
+        )
         .await
         .unwrap();
     }
@@ -263,9 +285,15 @@ async fn fixture_with_login(request_id: &str, with_login: bool) -> Fixture {
   let login = home.path().join("login");
   test_fixtures::write_login(&login);
   let config_login = with_login.then_some(login.as_path());
-  let tasks = test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(config_login));
+  let tasks = test_fixtures::claude_tasks(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(config_login),
+  );
   tasks.adapter.let_go_launches().await.expect("the launches are held");
-  assert!(tasks.features.services.startup_stop.mark_ready(), "the server is ready, so a landing is not deferred");
+  assert!(
+    tasks.features.services.startup_stop.mark_ready(),
+    "the server is ready, so a landing is not deferred"
+  );
   let parent = test_fixtures::manager_session(
     &tasks.features,
     &format!("{request_id}-parent"),
@@ -274,7 +302,13 @@ async fn fixture_with_login(request_id: &str, with_login: bool) -> Fixture {
     "claude-review-parent",
   )
   .await;
-  let meta = test_fixtures::child_manager_session(&tasks.features, &parent.id, request_id, "claude-review-spawn").await;
+  let meta = test_fixtures::child_manager_session(
+    &tasks.features,
+    &parent.id,
+    request_id,
+    "claude-review-spawn",
+  )
+  .await;
   let work = RunRecord {
     kind: RunKind::Work,
     repo_path: Some("/synthetic/repo".to_string()),
@@ -288,7 +322,10 @@ async fn fixture_with_login(request_id: &str, with_login: bool) -> Fixture {
   store.register_run_locked(&guard, &meta.id, work.clone(), None).await.unwrap();
   drop(guard);
   store
-    .append_chat_event(&meta.id, json!({"type":"run_finished","run_id":WORK_RUN,"outcome":"success"}))
+    .append_chat_event(
+      &meta.id,
+      json!({"type":"run_finished","run_id":WORK_RUN,"outcome":"success"}),
+    )
     .await
     .unwrap();
   Fixture { _home: home, tasks, parent_id: parent.id, meta, work }
@@ -303,7 +340,12 @@ fn first_start() -> String {
 }
 
 /// A review of the moved head that its own attempt registered, recorded with `outcome`.
-async fn moved_review(fixture: &Fixture, attempt: usize, backend: &str, outcome: &str) -> RunRecord {
+async fn moved_review(
+  fixture: &Fixture,
+  attempt: usize,
+  backend: &str,
+  outcome: &str,
+) -> RunRecord {
   let head = moved_head();
   fixture.register_review(&fixture.review_id(attempt), backend, Some(&head), Some(outcome)).await
 }
@@ -353,7 +395,11 @@ async fn a_review_that_already_reads_the_moved_head_starts_no_second_one() {
     .unwrap();
   assert!(started, "the run's end is the head's last end: it reports and ends the follow-up");
   assert_eq!(fixture.reviews().len(), 1, "no review is added");
-  assert_eq!(fixture.report_summaries().len(), 1, "the head's review ended without landing: one report");
+  assert_eq!(
+    fixture.report_summaries().len(),
+    1,
+    "the head's review ended without landing: one report"
+  );
 }
 
 #[tokio::test]
@@ -405,7 +451,10 @@ async fn a_moved_head_with_no_selectable_reviewer_reports_blocked_and_queues_non
     .await
     .unwrap();
   assert!(started, "a blocked report ends the follow-up");
-  assert!(fixture.reviews_reading(&moved_head()).is_empty(), "no review of the moved head is queued");
+  assert!(
+    fixture.reviews_reading(&moved_head()).is_empty(),
+    "no review of the moved head is queued"
+  );
 }
 
 #[tokio::test]
@@ -416,10 +465,22 @@ async fn a_moved_head_review_that_fails_is_started_once_more() {
   let failed = moved_review(&fixture, 2, "reviewer-b", "failed").await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &failed, "failed", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &failed,
+      "failed",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "the failed review is started once more");
+  assert_eq!(
+    fixture.reviews_reading(&moved_head()).len(),
+    2,
+    "the failed review is started once more"
+  );
 }
 
 #[tokio::test]
@@ -430,10 +491,22 @@ async fn a_moved_head_review_that_is_interrupted_is_started_once_more() {
   let stopped = moved_review(&fixture, 2, "reviewer-b", "interrupted").await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &stopped, "interrupted", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &stopped,
+      "interrupted",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "the stopped review is started once more");
+  assert_eq!(
+    fixture.reviews_reading(&moved_head()).len(),
+    2,
+    "the stopped review is started once more"
+  );
 }
 
 #[tokio::test]
@@ -445,10 +518,22 @@ async fn a_moved_head_review_that_fails_with_no_other_reviewer_is_not_retried() 
   let failed = moved_review(&fixture, 2, "reviewer-b", "failed").await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &failed, "failed", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &failed,
+      "failed",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "no retry of the moved head is queued");
+  assert_eq!(
+    fixture.reviews_reading(&moved_head()).len(),
+    1,
+    "no retry of the moved head is queued"
+  );
 }
 
 #[tokio::test]
@@ -463,7 +548,11 @@ async fn a_moved_head_review_whose_retry_also_fails_is_not_started_a_third_time(
     .after_review_run(&fixture.meta, &retry, "failed", None, Vec::new(), false, EndSource::Observed)
     .await
     .unwrap();
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "the retry is the last attempt of the moved head");
+  assert_eq!(
+    fixture.reviews_reading(&moved_head()).len(),
+    2,
+    "the retry is the last attempt of the moved head"
+  );
 }
 
 #[tokio::test]
@@ -473,12 +562,23 @@ async fn a_first_review_that_fails_is_retried_at_the_first_review_start() {
   let failed = first_review_run_failed(&fixture).await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &failed, "failed", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &failed,
+      "failed",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
   let retries = fixture.reviews_reading(&first_start());
   assert_eq!(retries.len(), 2, "the first review and its retry both start at the first start");
-  assert!(retries.iter().any(|run| run.id == fixture.review_id(2)), "the retry takes the next attempt number");
+  assert!(
+    retries.iter().any(|run| run.id == fixture.review_id(2)),
+    "the retry takes the next attempt number"
+  );
 }
 
 /// The first review of the work run, recorded as failed.
@@ -493,7 +593,10 @@ async fn a_recovered_failed_review_starts_no_follow_up_while_a_later_run_is_queu
   let failed = first_review_run_failed(&fixture).await;
   let store = &fixture.tasks.features.store;
   let guard = store.control_lock().await;
-  let later = RunRecord { started_at: None, ..super::worker_run_record(&fixture.meta.id, "run-later", "fable", None) };
+  let later = RunRecord {
+    started_at: None,
+    ..super::worker_run_record(&fixture.meta.id, "run-later", "fable", None)
+  };
   store.register_run_locked(&guard, &fixture.meta.id, later, None).await.unwrap();
   drop(guard);
   fixture
@@ -518,12 +621,21 @@ async fn a_head_review_held_by_a_trigger_is_reported_once_when_its_wake_ends() {
   // The head's review that the first review queues (`a_moved_head_with_a_selectable_reviewer_queues_one_review_...`
   // checks the queueing). It is registered with a start time, as a launched run has one: the wake continues the last
   // run of the listing, which orders by start time.
-  let head_review = fixture.register_review(&fixture.review_id(2), "reviewer-b", Some(&moved_head()), None).await;
+  let head_review =
+    fixture.register_review(&fixture.review_id(2), "reviewer-b", Some(&moved_head()), None).await;
   fixture.finish_review(&head_review.id, "success", HEAD_VERDICT).await;
   fixture.park_trigger();
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &head_review, "success", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &head_review,
+      "success",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
   assert!(fixture.report_summaries().is_empty(), "the pending trigger holds the report");
@@ -540,9 +652,21 @@ async fn a_head_review_held_by_a_trigger_is_reported_once_when_its_wake_ends() {
 
   let reports = fixture.report_summaries();
   assert_eq!(reports.len(), 1, "the wake's end sends the one report");
-  assert!(reports[0].contains(HEAD_VERDICT), "the report carries the head review's verdict: {}", reports[0]);
-  assert!(reports[0].contains(FOLLOW_UP), "the report carries the wake's follow-up too: {}", reports[0]);
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "the wake continues the head's review and queues none");
+  assert!(
+    reports[0].contains(HEAD_VERDICT),
+    "the report carries the head review's verdict: {}",
+    reports[0]
+  );
+  assert!(
+    reports[0].contains(FOLLOW_UP),
+    "the report carries the wake's follow-up too: {}",
+    reports[0]
+  );
+  assert_eq!(
+    fixture.reviews_reading(&moved_head()).len(),
+    2,
+    "the wake continues the head's review and queues none"
+  );
 }
 
 #[tokio::test]
@@ -578,7 +702,10 @@ async fn a_moved_head_review_queued_after_the_old_review_wakes_reads_the_head_wh
     .after_review_run(&fixture.meta, &old, "success", None, Vec::new(), false, EndSource::Observed)
     .await
     .unwrap();
-  assert!(fixture.reviews_reading(&moved_head()).is_empty(), "the pending trigger holds the follow-up: no review yet");
+  assert!(
+    fixture.reviews_reading(&moved_head()).is_empty(),
+    "the pending trigger holds the follow-up: no review yet"
+  );
 
   fixture.fire_trigger();
   let wake = fixture.wake_run("run-old-wake").await;
@@ -597,7 +724,10 @@ async fn a_moved_head_review_queued_after_the_old_review_wakes_reads_the_head_wh
 
   let queued = fixture.reviews_reading(&moved_head());
   assert_eq!(queued.len(), 1, "the wake's end queues exactly one review of the moved head");
-  assert!(queued[0].input_event_ids.is_empty(), "the queued review claims no input and starts fresh");
+  assert!(
+    queued[0].input_event_ids.is_empty(),
+    "the queued review claims no input and starts fresh"
+  );
 
   let cfg = fixture.tasks.features.config.get().unwrap();
   let retry = crate::task_sessions::create_retry(
@@ -623,25 +753,46 @@ async fn a_review_of_the_current_head_that_ends_blocked_reports_its_verdict_once
   let fixture = fixture("moved-head-blocked-report").await;
   fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
   let first = first_review(&fixture, "reviewer-a").await;
-  let head_review = fixture.register_review(&fixture.review_id(2), "reviewer-b", Some(&moved_head()), None).await;
+  let head_review =
+    fixture.register_review(&fixture.review_id(2), "reviewer-b", Some(&moved_head()), None).await;
   fixture.finish_review(&head_review.id, "success", HEAD_VERDICT).await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &head_review, "success", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &head_review,
+      "success",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
 
   let reports = fixture.report_summaries();
   assert_eq!(reports.len(), 1, "the head's review that ended blocked is reported");
-  assert!(reports[0].contains(HEAD_VERDICT), "the report quotes the head's verdict: {}", reports[0]);
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "no review is queued again for the head");
+  assert!(
+    reports[0].contains(HEAD_VERDICT),
+    "the report quotes the head's verdict: {}",
+    reports[0]
+  );
+  assert_eq!(
+    fixture.reviews_reading(&moved_head()).len(),
+    1,
+    "no review is queued again for the head"
+  );
 
   fixture
     .adapter()
     .spawn_moved_head_review(&fixture.meta.id, &fixture.work, &first, EndSource::Observed)
     .await
     .unwrap();
-  assert_eq!(fixture.report_summaries().len(), 1, "a replayed end of the first review sends no second report");
+  assert_eq!(
+    fixture.report_summaries().len(),
+    1,
+    "a replayed end of the first review sends no second report"
+  );
 }
 
 #[tokio::test]
@@ -651,11 +802,22 @@ async fn a_review_queued_for_a_moved_head_sends_no_report() {
   let first = first_review(&fixture, "reviewer-a").await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &first, "success", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &first,
+      "success",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
   assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "the head's review is queued");
-  assert!(fixture.report_summaries().is_empty(), "a queued review ends the follow-up without a report");
+  assert!(
+    fixture.report_summaries().is_empty(),
+    "a queued review ends the follow-up without a report"
+  );
 }
 
 /// A backend option that runs `backend`, as a reviewer's launch reads it.
@@ -677,7 +839,14 @@ fn continues_earlier_run(fixture: &Fixture, run: &RunRecord, backend: &str) -> b
   let facts = fixture.tasks.features.store.node_state(&fixture.meta.id).unwrap();
   fixture
     .adapter()
-    .run_continuation(&fixture.meta, run, &option(backend), &PromptSnapshot::default(), &facts, &facts.runs)
+    .run_continuation(
+      &fixture.meta,
+      run,
+      &option(backend),
+      &PromptSnapshot::default(),
+      &facts,
+      &facts.runs,
+    )
     .unwrap()
     .is_some()
 }
@@ -690,7 +859,8 @@ async fn a_review_the_server_spawns_inherits_no_earlier_review_conversation() {
   // The head's review ended with no verdict, and the server spawns its retry on another backend. The retry is not the
   // head's first review, so the finished head review's conversation and handoff must not reach it either.
   moved_review(&fixture, 2, "reviewer-b", "success").await;
-  let retry = fixture.register_review(&fixture.review_id(3), "reviewer-a", Some(&moved_head()), None).await;
+  let retry =
+    fixture.register_review(&fixture.review_id(3), "reviewer-a", Some(&moved_head()), None).await;
   assert!(
     !continues_earlier_run(&fixture, &retry, "reviewer-a"),
     "a spawned review starts fresh: an earlier review's conversation, handoff and landing record are not its own"
@@ -707,7 +877,8 @@ async fn a_trigger_wake_of_a_review_keeps_the_conversation_it_follows() {
   let snapshot_path = snapshot.path().join("prompt_snapshot.json");
   let hash = PromptSnapshot::default().prompt_hash();
   std::fs::write(&snapshot_path, json!({"prompt_hash": hash}).to_string()).unwrap();
-  let mut followed = fixture.review_record(&fixture.review_id(2), "reviewer-b", Some(&moved_head()));
+  let mut followed =
+    fixture.review_record(&fixture.review_id(2), "reviewer-b", Some(&moved_head()));
   followed.native_session_id = Some("native-review-2".to_string());
   followed.model = Some("claude-review".to_string());
   followed.prompt_snapshot_ref = Some(snapshot_path.to_string_lossy().into_owned());
@@ -733,8 +904,10 @@ async fn an_outside_stop_continuation_of_a_review_resumes_the_review_it_continue
   stopped.model = Some("claude-review".to_string());
   stopped.prompt_snapshot_ref = Some(snapshot_path.to_string_lossy().into_owned());
   fixture.register_run_finished(stopped, Some("interrupted")).await;
-  let continuation_id = TaskExecutionAdapter::outside_stop_continuation_id(&fixture.meta.id, &stopped_id);
-  let mut continuation = fixture.review_record(&continuation_id, "reviewer-a", Some(&first_start()));
+  let continuation_id =
+    TaskExecutionAdapter::outside_stop_continuation_id(&fixture.meta.id, &stopped_id);
+  let mut continuation =
+    fixture.review_record(&continuation_id, "reviewer-a", Some(&first_start()));
   continuation.retry_of_run_id = Some(stopped_id);
   assert!(
     continues_earlier_run(&fixture, &continuation, "reviewer-a"),
@@ -764,19 +937,35 @@ async fn a_moved_head_review_that_ends_with_no_verdict_is_started_once_more() {
   let silent = moved_review(&fixture, 2, "reviewer-b", "success").await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &silent, "success", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &silent,
+      "success",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
 
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "the silent review is started once more");
-  let retry = fixture.reviews_reading(&moved_head()).into_iter().find(|run| run.id == fixture.review_id(3));
+  assert_eq!(
+    fixture.reviews_reading(&moved_head()).len(),
+    2,
+    "the silent review is started once more"
+  );
+  let retry =
+    fixture.reviews_reading(&moved_head()).into_iter().find(|run| run.id == fixture.review_id(3));
   let retry = retry.expect("the retry takes the next attempt number");
   assert_eq!(
     fixture.adapter().queued_moved_head(&fixture.meta.id, &retry).unwrap(),
     Some(moved_head()),
     "the retry's prompt names the head: the landing record there belongs to the earlier review"
   );
-  assert!(fixture.report_summaries().is_empty(), "the retry is queued, so the parent gets no report yet");
+  assert!(
+    fixture.report_summaries().is_empty(),
+    "the retry is queued, so the parent gets no report yet"
+  );
 }
 
 #[tokio::test]
@@ -787,20 +976,41 @@ async fn a_moved_head_retry_that_also_ends_with_no_verdict_is_reported_once() {
   let silent = moved_review(&fixture, 2, "reviewer-b", "success").await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &silent, "success", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &silent,
+      "success",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
-  let retry = fixture.reviews_reading(&moved_head()).into_iter().find(|run| run.id == fixture.review_id(3));
+  let retry =
+    fixture.reviews_reading(&moved_head()).into_iter().find(|run| run.id == fixture.review_id(3));
   let retry = retry.expect("the retry is queued");
 
   fixture.record_outcome(&retry.id, "success").await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &retry, "success", None, Vec::new(), false, EndSource::Observed)
+    .after_review_run(
+      &fixture.meta,
+      &retry,
+      "success",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Observed,
+    )
     .await
     .unwrap();
 
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "no third review of the head is queued");
+  assert_eq!(
+    fixture.reviews_reading(&moved_head()).len(),
+    2,
+    "no third review of the head is queued"
+  );
   let reports = fixture.report_summaries();
   assert_eq!(reports.len(), 1, "the head's two silent reviews end in one report");
   for id in [fixture.review_id(2), fixture.review_id(3)] {
@@ -816,7 +1026,11 @@ async fn a_moved_head_that_landed_gets_no_retry_of_its_silent_review() {
   let silent = moved_review(&fixture, 2, "reviewer-b", "success").await;
   // The head's checks failed after the review ended, so the record no longer names the head as review-needed.
   fixture.write_landing("ci-failed", &moved_head());
-  let retried = fixture.adapter().retry_moved_head_review(&fixture.meta.id, &fixture.work, &silent).await.unwrap();
+  let retried = fixture
+    .adapter()
+    .retry_moved_head_review(&fixture.meta.id, &fixture.work, &silent)
+    .await
+    .unwrap();
   assert!(!retried, "a record that is no longer review-needed starts no retry");
   assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "no review is queued");
 }
@@ -841,7 +1055,10 @@ async fn a_recovered_success_with_no_reviewer_holds_its_report_while_a_later_run
   fixture.exhaust_work_backend();
   let store = &fixture.tasks.features.store;
   let guard = store.control_lock().await;
-  let later = RunRecord { started_at: None, ..super::worker_run_record(&fixture.meta.id, "run-later", "fable", None) };
+  let later = RunRecord {
+    started_at: None,
+    ..super::worker_run_record(&fixture.meta.id, "run-later", "fable", None)
+  };
   store.register_run_locked(&guard, &fixture.meta.id, later, None).await.unwrap();
   drop(guard);
   fixture
@@ -849,7 +1066,10 @@ async fn a_recovered_success_with_no_reviewer_holds_its_report_while_a_later_run
     .after_worker_run_inner(&fixture.meta, &fixture.work, "success", false, EndSource::Recovered)
     .await
     .unwrap();
-  assert!(fixture.child_reports().is_empty(), "the no-reviewer report waits for the queued later run's own end");
+  assert!(
+    fixture.child_reports().is_empty(),
+    "the no-reviewer report waits for the queued later run's own end"
+  );
 }
 
 #[tokio::test]
@@ -867,32 +1087,59 @@ async fn a_recovered_success_with_no_reviewer_is_not_held_by_a_later_failed_run(
     .await
     .unwrap();
   let reports = fixture.child_reports();
-  assert_eq!(reports.len(), 1, "a later failed run, already ended, does not hold the success's blocked report");
+  assert_eq!(
+    reports.len(),
+    1,
+    "a later failed run, already ended, does not hold the success's blocked report"
+  );
   assert_eq!(reports[0].get("outcome").and_then(CompactValue::as_str), Some("blocked"));
 }
 
 #[tokio::test]
 async fn a_recovered_interrupted_review_reports_once_when_no_later_run_waits() {
   let fixture = fixture("interrupted-review-recovered").await;
-  let stopped =
-    fixture.register_review(&fixture.review_id(2), "reviewer-a", Some(&first_start()), Some("interrupted")).await;
+  let stopped = fixture
+    .register_review(&fixture.review_id(2), "reviewer-a", Some(&first_start()), Some("interrupted"))
+    .await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &stopped, "interrupted", None, Vec::new(), false, EndSource::Recovered)
+    .after_review_run(
+      &fixture.meta,
+      &stopped,
+      "interrupted",
+      None,
+      Vec::new(),
+      false,
+      EndSource::Recovered,
+    )
     .await
     .unwrap();
   let reports = fixture.child_reports();
-  assert_eq!(reports.len(), 1, "the interrupted review's report goes out when no later run of the task waits");
+  assert_eq!(
+    reports.len(),
+    1,
+    "the interrupted review's report goes out when no later run of the task waits"
+  );
   assert_eq!(reports[0].get("outcome").and_then(CompactValue::as_str), Some("interrupted"));
 }
 
 /// A failed review whose sibling review already succeeded: the sibling's success carries the outcome only for a replay.
 async fn failed_review_beside_a_succeeded_sibling(fixture: &Fixture, replaying: bool) {
   first_review(fixture, "reviewer-a").await;
-  let failed = fixture.register_review(&fixture.review_id(2), "reviewer-b", Some(&first_start()), Some("failed")).await;
+  let failed = fixture
+    .register_review(&fixture.review_id(2), "reviewer-b", Some(&first_start()), Some("failed"))
+    .await;
   fixture
     .adapter()
-    .after_review_run(&fixture.meta, &failed, "failed", None, Vec::new(), replaying, EndSource::Recovered)
+    .after_review_run(
+      &fixture.meta,
+      &failed,
+      "failed",
+      None,
+      Vec::new(),
+      replaying,
+      EndSource::Recovered,
+    )
     .await
     .unwrap();
 }
@@ -910,5 +1157,8 @@ async fn a_launch_refused_failed_review_with_a_succeeded_sibling_still_reports()
 async fn a_replayed_failed_review_with_a_succeeded_sibling_sends_nothing() {
   let fixture = fixture("replayed-review-sibling").await;
   failed_review_beside_a_succeeded_sibling(&fixture, true).await;
-  assert!(fixture.child_reports().is_empty(), "the sibling's success carries the replayed failure's outcome");
+  assert!(
+    fixture.child_reports().is_empty(),
+    "the sibling's success carries the replayed failure's outcome"
+  );
 }

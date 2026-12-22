@@ -52,7 +52,11 @@ fn run_record(session_id: &str, run_id: String) -> RunRecord {
   }
 }
 
-async fn add_runs(features: &charliebot_services::hooks::FeatureContext, meta: &SessionMetadata, count: usize) {
+async fn add_runs(
+  features: &charliebot_services::hooks::FeatureContext,
+  meta: &SessionMetadata,
+  count: usize,
+) {
   let guard = features.store.control_lock().await;
   for index in 0..count {
     let run = run_record(&meta.id, format!("{}-synthetic-run-{index:03}", meta.id));
@@ -70,10 +74,11 @@ async fn a_close_request_replay_answers_from_the_facts_as_the_raw_history_does()
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let node = test_fixtures::manager_session(features, "replay-node", "fable", None, "claude-replay").await;
-  let closed = |id: &str, request_id: &str| json!({"id": id, "type": "task_closed", "request_id": request_id});
-  let requested =
-    |id: &str, request_id: &str| json!({"id": id, "type": "task_close_requested", "request_id": request_id});
+  let node =
+    test_fixtures::manager_session(features, "replay-node", "fable", None, "claude-replay").await;
+  let closed =
+    |id: &str, request_id: &str| json!({"id": id, "type": "task_closed", "request_id": request_id});
+  let requested = |id: &str, request_id: &str| json!({"id": id, "type": "task_close_requested", "request_id": request_id});
   for event in [
     closed("closed-before-clone", "before-clone"),
     json!({"id": "repeated", "type": "user", "content": "first line with the id"}),
@@ -87,7 +92,8 @@ async fn a_close_request_replay_answers_from_the_facts_as_the_raw_history_does()
     features.store.append_chat_event(&node.id, event).await.unwrap();
   }
   let completion = TaskCompletion::new(std::sync::Arc::clone(features));
-  let request_ids = ["before-clone", "behind-a-repeated-id", "pending", "closed", "without-id", "absent"];
+  let request_ids =
+    ["before-clone", "behind-a-repeated-id", "pending", "closed", "without-id", "absent"];
   let scanned: Vec<_> = request_ids
     .iter()
     .map(|request_id| completion.replay_close_request_scanned(&node.id, request_id).unwrap())
@@ -96,14 +102,21 @@ async fn a_close_request_replay_answers_from_the_facts_as_the_raw_history_does()
   features.store.evict_recovery_history(&node.id);
   let reads = features.store.history_work().file_reads;
 
-  let folded: Vec<_> =
-    request_ids.iter().map(|request_id| completion.replay_close_request(&node.id, request_id).unwrap()).collect();
+  let folded: Vec<_> = request_ids
+    .iter()
+    .map(|request_id| completion.replay_close_request(&node.id, request_id).unwrap())
+    .collect();
 
   assert_eq!(folded, scanned);
-  let statuses: Vec<_> = scanned.iter().map(|answer| answer.as_ref().map(|(status, _)| *status)).collect();
+  let statuses: Vec<_> =
+    scanned.iter().map(|answer| answer.as_ref().map(|(status, _)| *status)).collect();
   assert_eq!(statuses, [Some(200), Some(202), Some(202), Some(200), Some(200), None]);
   assert_eq!(scanned[3].as_ref().unwrap().1[CLOSED_EVENT_ID_FIELD], "closed-first");
-  assert_eq!(features.store.history_work().file_reads, reads, "the sealed facts answer without reading the log");
+  assert_eq!(
+    features.store.history_work().file_reads,
+    reads,
+    "the sealed facts answer without reading the log"
+  );
 }
 
 #[tokio::test]
@@ -114,7 +127,9 @@ async fn delivery_outcomes_reuse_sealed_facts_for_many_runs() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let parent = test_fixtures::manager_session(features, "delivery-parent", "fable", None, "claude-parent").await;
+  let parent =
+    test_fixtures::manager_session(features, "delivery-parent", "fable", None, "claude-parent")
+      .await;
   let child = features
     .store
     .create_task(
@@ -158,15 +173,16 @@ async fn delivery_outcomes_reuse_sealed_facts_for_many_runs() {
   features.store.evict_recovery_history(&child.id);
   let before: HistoryWork = features.store.history_work();
 
-  let outcomes = TaskCompletion::new(std::sync::Arc::clone(features)).delivery_run_outcomes(&parent).unwrap();
+  let outcomes =
+    TaskCompletion::new(std::sync::Arc::clone(features)).delivery_run_outcomes(&parent).unwrap();
 
   let after = features.store.history_work();
   assert_eq!(outcomes.0.len(), 15);
   // Node-state folds from the tree index also count in `full_folds`; the outcomes read only node facts.
-  let facts_folds =
-    (after.full_folds - before.full_folds) - (after.node_state_full_folds - before.node_state_full_folds);
-  let facts_events =
-    (after.folded_events - before.folded_events) - (after.node_state_folded_events - before.node_state_folded_events);
+  let facts_folds = (after.full_folds - before.full_folds)
+    - (after.node_state_full_folds - before.node_state_full_folds);
+  let facts_events = (after.folded_events - before.folded_events)
+    - (after.node_state_folded_events - before.node_state_folded_events);
   assert_eq!(facts_folds, 0, "the parent and child facts remain sealed after event-cache eviction");
   assert_eq!(facts_events, 0, "sealed facts avoid refolding either history");
 }
@@ -181,7 +197,9 @@ async fn an_archive_close_check_reads_no_log_when_the_log_grows() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let node = test_fixtures::manager_session(features, "archive-close-node", "fable", None, "claude-archive").await;
+  let node =
+    test_fixtures::manager_session(features, "archive-close-node", "fable", None, "claude-archive")
+      .await;
   features
     .store
     .append_chat_event(
@@ -203,15 +221,29 @@ async fn an_archive_close_check_reads_no_log_when_the_log_grows() {
   features.store.evict_recovery_history(&node.id);
   let before: HistoryWork = features.store.history_work();
 
-  let answered = super::close_request_answered(&features.store, &node.id, "unsuccessful:run-a").unwrap();
-  let unanswered = super::close_request_answered(&features.store, &node.id, "unsuccessful:run-b").unwrap();
+  let answered =
+    super::close_request_answered(&features.store, &node.id, "unsuccessful:run-a").unwrap();
+  let unanswered =
+    super::close_request_answered(&features.store, &node.id, "unsuccessful:run-b").unwrap();
 
   let after = features.store.history_work();
   assert!(answered);
   assert!(!unanswered);
-  assert_eq!(after.file_reads - before.file_reads, 0, "the archive's close check reads no whole chat log");
-  assert_eq!(after.full_folds - before.full_folds, 0, "the archive's close check selects from sealed task facts");
-  assert_eq!(after.event_history_views - before.event_history_views, 0, "the close check builds no history view");
+  assert_eq!(
+    after.file_reads - before.file_reads,
+    0,
+    "the archive's close check reads no whole chat log"
+  );
+  assert_eq!(
+    after.full_folds - before.full_folds,
+    0,
+    "the archive's close check selects from sealed task facts"
+  );
+  assert_eq!(
+    after.event_history_views - before.event_history_views,
+    0,
+    "the close check builds no history view"
+  );
 }
 
 /// The index build walks every session of the home, and a send to any session waits for the control lock. So an archive
@@ -224,13 +256,26 @@ async fn an_archive_builds_the_tree_index_before_it_takes_the_control_lock() {
     &test_fixtures::claude_config(None),
   ));
   let store = &tasks.features.store;
-  let task = test_fixtures::manager_session(&tasks.features, "archive-index", "fable", None, "claude-archive").await;
+  let task = test_fixtures::manager_session(
+    &tasks.features,
+    "archive-index",
+    "fable",
+    None,
+    "claude-archive",
+  )
+  .await;
   let completion = TaskCompletion::with_dispatcher(std::sync::Arc::clone(&tasks.features)).0;
   let held = store.control_lock().await;
   let builds = store.task_tree_index_build_count();
 
-  let mut archive =
-    Box::pin(completion.archive_subtree(&task.id, Some("archive"), "done", &[], &[], &ArchiveAuthority::Operator));
+  let mut archive = Box::pin(completion.archive_subtree(
+    &task.id,
+    Some("archive"),
+    "done",
+    &[],
+    &[],
+    &ArchiveAuthority::Operator,
+  ));
   assert!(futures_util::poll!(archive.as_mut()).is_pending(), "the archive waits for the lock");
   assert_eq!(store.task_tree_index_build_count() - builds, 1, "the index is built during the wait");
 
@@ -246,7 +291,9 @@ async fn restore_chain_loads_no_history_of_a_closed_node() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let parent = test_fixtures::manager_session(features, "restore-parent", "fable", None, "claude-parent").await;
+  let parent =
+    test_fixtures::manager_session(features, "restore-parent", "fable", None, "claude-parent")
+      .await;
   let child = features
     .store
     .create_task(
@@ -295,7 +342,11 @@ async fn restore_chain_loads_no_history_of_a_closed_node() {
 
   let after = features.store.history_work();
   assert_eq!(restored, [parent.id.clone(), child.id.clone()]);
-  assert_eq!(after.event_history_views - before.event_history_views, 0, "the restore reads back to the newest close");
+  assert_eq!(
+    after.event_history_views - before.event_history_views,
+    0,
+    "the restore reads back to the newest close"
+  );
   assert_eq!(after.owned_event_clones - before.owned_event_clones, 0);
 }
 
@@ -307,7 +358,8 @@ async fn completion_blockers_check_stop_during_tree_index_build() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let root = test_fixtures::manager_session(features, "stop-root", "fable", None, "claude-parent").await;
+  let root =
+    test_fixtures::manager_session(features, "stop-root", "fable", None, "claude-parent").await;
   let child = features
     .store
     .create_task(
@@ -358,7 +410,11 @@ async fn completion_blockers_check_stop_during_tree_index_build() {
 
   assert!(blockers.is_none(), "a stopped blocker scan returns no partial blocker list");
   assert_eq!(checks, 5, "completion checks the stop during task-index directory scanning");
-  assert_eq!(features.store.task_tree_index_build_count(), builds_before, "the partial task index is discarded");
+  assert_eq!(
+    features.store.task_tree_index_build_count(),
+    builds_before,
+    "the partial task index is discarded"
+  );
 }
 
 /// A live manager turn of `session_id`: a registered run record with the test process as its launched child.
@@ -377,10 +433,17 @@ async fn live_manager_turn(
   features.store.read_run_sync(session_id, run_id).unwrap().unwrap()
 }
 
-async fn append_pending_input(features: &charliebot_services::hooks::FeatureContext, session_id: &str, input_id: &str) {
+async fn append_pending_input(
+  features: &charliebot_services::hooks::FeatureContext,
+  session_id: &str,
+  input_id: &str,
+) {
   features
     .store
-    .append_chat_event(session_id, json!({"id": input_id, "type": "user", "content": "synthetic mid-turn input"}))
+    .append_chat_event(
+      session_id,
+      json!({"id": input_id, "type": "user", "content": "synthetic mid-turn input"}),
+    )
     .await
     .unwrap();
 }
@@ -425,23 +488,36 @@ async fn self_archive_excludes_the_midturn_input_the_live_run_delivered() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let meta = test_fixtures::manager_session(features, "self-archive-live", "fable", None, "claude-self-archive").await;
+  let meta = test_fixtures::manager_session(
+    features,
+    "self-archive-live",
+    "fable",
+    None,
+    "claude-self-archive",
+  )
+  .await;
   let run = live_manager_turn(features, &meta.id, "self-archive-run").await;
   append_pending_input(features, &meta.id, "in-midturn").await;
   write_delivered_echo(features, &meta.id, &run.id, "in-midturn").await;
 
   let completion = Arc::clone(&tasks.completion);
-  let (status, answer) =
-    completion.archive_own_task(&meta.id, "self-archive-1", &self_archive_evidence(&run.id), &run.id).await.unwrap();
+  let (status, answer) = completion
+    .archive_own_task(&meta.id, "self-archive-1", &self_archive_evidence(&run.id), &run.id)
+    .await
+    .unwrap();
   assert_eq!(status, 202, "the delivered mid-turn input does not block the self-archive");
   assert_eq!(answer["status"], json!("pending_run_finish"));
   assert_eq!(features.store.task_state(&meta.id).unwrap(), "open");
 
   // The run ends with exit 0 and claims the input it echoed; the saved close then completes.
   let guard = features.store.control_lock().await;
-  features.store.claim_input_events_locked(&guard, &meta.id, &run.id, &["in-midturn".to_string()]).unwrap();
-  let mut outcome =
-    charliebot_store::run_records::RunOutcome::new(charliebot_store::run_records::RunOutcomeKind::Success);
+  features
+    .store
+    .claim_input_events_locked(&guard, &meta.id, &run.id, &["in-midturn".to_string()])
+    .unwrap();
+  let mut outcome = charliebot_store::run_records::RunOutcome::new(
+    charliebot_store::run_records::RunOutcomeKind::Success,
+  );
   outcome.exit_code = Some(0);
   features.store.record_finish_locked(&guard, &meta.id, &run.id, outcome).await.unwrap();
   drop(guard);
@@ -458,21 +534,30 @@ async fn self_archive_waits_when_the_run_ends_without_claiming_its_midturn_input
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let meta =
-    test_fixtures::manager_session(features, "self-archive-failed", "fable", None, "claude-self-archive").await;
+  let meta = test_fixtures::manager_session(
+    features,
+    "self-archive-failed",
+    "fable",
+    None,
+    "claude-self-archive",
+  )
+  .await;
   let run = live_manager_turn(features, &meta.id, "self-archive-run").await;
   append_pending_input(features, &meta.id, "in-midturn").await;
   write_delivered_echo(features, &meta.id, &run.id, "in-midturn").await;
 
   let completion = Arc::clone(&tasks.completion);
-  let (status, _) =
-    completion.archive_own_task(&meta.id, "self-archive-1", &self_archive_evidence(&run.id), &run.id).await.unwrap();
+  let (status, _) = completion
+    .archive_own_task(&meta.id, "self-archive-1", &self_archive_evidence(&run.id), &run.id)
+    .await
+    .unwrap();
   assert_eq!(status, 202);
 
   // The run ends non-zero and never claims the delivered input: it stays pending and the task stays open.
   let guard = features.store.control_lock().await;
-  let mut outcome =
-    charliebot_store::run_records::RunOutcome::new(charliebot_store::run_records::RunOutcomeKind::Failed);
+  let mut outcome = charliebot_store::run_records::RunOutcome::new(
+    charliebot_store::run_records::RunOutcomeKind::Failed,
+  );
   outcome.exit_code = Some(1);
   features.store.record_finish_locked(&guard, &meta.id, &run.id, outcome).await.unwrap();
   drop(guard);
@@ -483,7 +568,9 @@ async fn self_archive_waits_when_the_run_ends_without_claiming_its_midturn_input
     .pending_inputs(&meta.id)
     .unwrap()
     .iter()
-    .filter_map(|event| event.get("id").and_then(charliebot_store::CompactValue::as_str).map(str::to_string))
+    .filter_map(|event| {
+      event.get("id").and_then(charliebot_store::CompactValue::as_str).map(str::to_string)
+    })
     .collect::<Vec<_>>();
   assert_eq!(pending, ["in-midturn"], "the unclaimed input stays pending for the next turn");
 }
@@ -497,8 +584,14 @@ async fn self_archive_still_blocks_on_an_input_queued_for_the_next_turn() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let meta =
-    test_fixtures::manager_session(features, "self-archive-queued", "fable", None, "claude-self-archive").await;
+  let meta = test_fixtures::manager_session(
+    features,
+    "self-archive-queued",
+    "fable",
+    None,
+    "claude-self-archive",
+  )
+  .await;
   let run = live_manager_turn(features, &meta.id, "self-archive-run").await;
   append_pending_input(features, &meta.id, "in-midturn").await;
   append_pending_input(features, &meta.id, "in-queued").await;
@@ -513,7 +606,10 @@ async fn self_archive_still_blocks_on_an_input_queued_for_the_next_turn() {
     charliebot_store::StoreError::Conflict(blockers) => {
       let joined = blockers.join("\n");
       assert!(joined.contains("has unprocessed input: in-queued"), "{joined}");
-      assert!(!joined.contains("in-midturn"), "the delivered input is not named as unprocessed: {joined}");
+      assert!(
+        !joined.contains("in-midturn"),
+        "the delivered input is not named as unprocessed: {joined}"
+      );
     }
     error => panic!("expected a close conflict, got {error:?}"),
   }

@@ -53,7 +53,8 @@ pub fn no_reader_line(sha: &str, repo: &str) -> String {
 /// The POST of the success status. A per-call client, since a landing writes one status.
 async fn post_success(api_base: &str, token: &str, repo: &str, sha: &str) -> anyhow::Result<()> {
   charliebot_core::tls::ensure_crypto_provider();
-  let http = Client::builder().timeout(REQUEST_TIMEOUT).build().context("cannot build the HTTP client")?;
+  let http =
+    Client::builder().timeout(REQUEST_TIMEOUT).build().context("cannot build the HTTP client")?;
   let payload = json!({
     "state": "success",
     "context": SCREENSHOTS_CONTEXT,
@@ -100,10 +101,13 @@ mod tests {
 
   #[tokio::test]
   async fn the_status_posts_success_to_the_head_commit_with_the_token() {
-    let (base, handle) = serve_once("HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let (base, handle) =
+      serve_once("HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let sha = "a".repeat(40);
 
-    post_success(&base, "synthetic-token", "owner/repo", &sha).await.expect("the status is written");
+    post_success(&base, "synthetic-token", "owner/repo", &sha)
+      .await
+      .expect("the status is written");
 
     let request = handle.join().expect("the server finishes");
     assert!(request.starts_with(&format!("POST /repos/owner/repo/statuses/{sha} ")), "{request}");
@@ -111,16 +115,22 @@ mod tests {
       request.contains("authorization: Bearer synthetic-token")
         || request.contains("Authorization: Bearer synthetic-token")
     );
-    assert!(request.contains("\"state\":\"success\"") && request.contains(SCREENSHOTS_CONTEXT), "{request}");
+    assert!(
+      request.contains("\"state\":\"success\"") && request.contains(SCREENSHOTS_CONTEXT),
+      "{request}"
+    );
   }
 
   #[tokio::test]
   async fn a_refused_status_fails_and_names_the_status() {
-    let (base, handle) =
-      serve_once("HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno");
+    let (base, handle) = serve_once(
+      "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno",
+    );
     let sha = "b".repeat(40);
 
-    let refusal = post_success(&base, "synthetic-token", "owner/repo", &sha).await.expect_err("the status is refused");
+    let refusal = post_success(&base, "synthetic-token", "owner/repo", &sha)
+      .await
+      .expect_err("the status is refused");
 
     handle.join().expect("the server finishes");
     assert!(refusal.to_string().contains("422"), "{refusal:#}");

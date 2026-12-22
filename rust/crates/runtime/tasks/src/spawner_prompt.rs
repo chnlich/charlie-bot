@@ -82,8 +82,10 @@ impl TextReadError {
   /// The text of the exception for a read of `path`.
   pub fn error_text(&self, path: &Path) -> String {
     match self {
-      Self::Io(error) => charliebot_core::os_error::errno_text(error, &str_repr(&path.display().to_string()))
-        .unwrap_or_else(|| error.to_string()),
+      Self::Io(error) => {
+        charliebot_core::os_error::errno_text(error, &str_repr(&path.display().to_string()))
+          .unwrap_or_else(|| error.to_string())
+      }
       Self::Decode(message) => message.clone(),
     }
   }
@@ -111,7 +113,8 @@ pub fn read_prompt_text(repo: &RepoRoot, path: &str) -> Result<String, TextReadE
 }
 
 fn decode_text(bytes: Vec<u8>) -> Result<String, TextReadError> {
-  let text = String::from_utf8(bytes).map_err(|error| TextReadError::Decode(error.utf8_error().to_string()))?;
+  let text = String::from_utf8(bytes)
+    .map_err(|error| TextReadError::Decode(error.utf8_error().to_string()))?;
   Ok(universal_newlines(&text))
 }
 
@@ -269,14 +272,18 @@ pub fn repo_less_workflow_sections(task_type: TaskType) -> Option<&'static [&'st
 
 /// The persistent workflow rule sections of one work Run (`workflow_rule_section_ids`). The repo case drops the
 /// bindings section, which renders per run; a repo-less task with no repo-less workflow falls back to the repo case.
-pub fn workflow_rule_section_ids(task: Option<&TaskSpec>, repo_less: bool) -> anyhow::Result<Vec<&'static str>> {
+pub fn workflow_rule_section_ids(
+  task: Option<&TaskSpec>,
+  repo_less: bool,
+) -> anyhow::Result<Vec<&'static str>> {
   let task_type = task.and_then(|task| task.task_type).unwrap_or(TaskType::Implement);
   if repo_less && let Some(ids) = repo_less_workflow_sections(task_type) {
     let mut sections = ids.to_vec();
     sections.extend([TASK_SPEC_SOURCE_FILES_COMMON_SECTION, REPO_LESS_SOURCE_FILES_SECTION]);
     return Ok(sections);
   }
-  let ids = task_workflow_sections(task).ok_or_else(|| anyhow!("no workflow sections for task type {task_type:?}"))?;
+  let ids = task_workflow_sections(task)
+    .ok_or_else(|| anyhow!("no workflow sections for task type {task_type:?}"))?;
   let mut sections = ids[1..].to_vec();
   sections.extend([TASK_SPEC_SOURCE_FILES_COMMON_SECTION, TASK_SPEC_SOURCE_FILES_SECTION]);
   Ok(sections)
@@ -345,7 +352,8 @@ pub fn load_marker_sections(
     _ => TaskPromptError::unreadable(format!("cannot read {path}: {}", error.error_text(Path::new(path)))),
   })?;
   let sections = split_sections(&text);
-  let missing: Vec<&str> = required.iter().copied().filter(|id| !sections.contains_key(*id)).collect();
+  let missing: Vec<&str> =
+    required.iter().copied().filter(|id| !sections.contains_key(*id)).collect();
   if !missing.is_empty() {
     return Err(
       TaskPromptError::unreadable(format!(
@@ -410,7 +418,8 @@ pub fn load_worker_prompt_sections(repo: &RepoRoot) -> anyhow::Result<HashMap<St
     );
   }
   let merged: HashMap<String, String> = base.into_iter().chain(worker).collect();
-  let missing: Vec<&str> = required_worker_sections().into_iter().filter(|id| !merged.contains_key(*id)).collect();
+  let missing: Vec<&str> =
+    required_worker_sections().into_iter().filter(|id| !merged.contains_key(*id)).collect();
   if !missing.is_empty() {
     return Err(
       TaskPromptError::unreadable(format!(
@@ -445,7 +454,8 @@ fn resolve_path(path: &Path) -> io::Result<PathBuf> {
       let Some(name) = path.file_name() else {
         return Err(error);
       };
-      let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+      let parent =
+        path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
       Ok(resolve_path(parent)?.join(name))
     }
     Err(error) => Err(error),
@@ -482,7 +492,8 @@ mod tests {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
     let repo = tempfile::tempdir().expect("temp repo");
     fs::create_dir(repo.path().join("prompts")).expect("prompts dir");
-    fs::copy(checkout.join("prompts/task_base.md"), repo.path().join("prompts/task_base.md")).expect("task base");
+    fs::copy(checkout.join("prompts/task_base.md"), repo.path().join("prompts/task_base.md"))
+      .expect("task base");
     let worker = fs::read_to_string(checkout.join(WORKER_PROMPT_PATH)).expect("worker prompt");
     let marker = format!("<!-- section: {WORKFLOW_ORIGIN_PUSH_SECTION} -->");
     let mut kept = String::new();
@@ -497,20 +508,24 @@ mod tests {
       }
     }
     assert!(!kept.contains(&marker), "the fixture must drop the section");
-    fs::write(repo.path().join(WORKER_PROMPT_PATH), kept).expect("worker prompt without the section");
-    let error =
-      load_worker_prompt_sections(&checkout_at(repo.path())).expect_err("a worker prompt lacking the section fails");
+    fs::write(repo.path().join(WORKER_PROMPT_PATH), kept)
+      .expect("worker prompt without the section");
+    let error = load_worker_prompt_sections(&checkout_at(repo.path()))
+      .expect_err("a worker prompt lacking the section fails");
     assert!(error.to_string().contains(WORKFLOW_ORIGIN_PUSH_SECTION), "{error}");
   }
 
   #[test]
   fn missing_worker_prompt_names_the_path_and_the_stale_checkout() {
     let repo = tempfile::tempdir().expect("temp repo");
-    let error =
-      load_worker_prompt_sections(&checkout_at(repo.path())).expect_err("a checkout without prompts/worker.md fails");
+    let error = load_worker_prompt_sections(&checkout_at(repo.path()))
+      .expect_err("a checkout without prompts/worker.md fails");
     let message = error.to_string();
     assert!(message.contains("predates the worker-prompt extraction commit"), "{message}");
-    assert!(message.contains(&repo.path().join("prompts/worker.md").display().to_string()), "{message}");
+    assert!(
+      message.contains(&repo.path().join("prompts/worker.md").display().to_string()),
+      "{message}"
+    );
   }
 
   #[test]
@@ -518,8 +533,8 @@ mod tests {
   fn missing_plan_template_resolves_to_its_absolute_path() {
     let repo = tempfile::tempdir().expect("temp repo");
     fs::create_dir(repo.path().join("prompts")).expect("prompts dir");
-    let tokens =
-      verify_contract_tokens(&checkout_at(repo.path())).expect("a missing template still has a resolved path");
+    let tokens = verify_contract_tokens(&checkout_at(repo.path()))
+      .expect("a missing template still has a resolved path");
     let actual = tokens
       .iter()
       .find(|(name, _)| *name == "{{canonical_template_path}}")

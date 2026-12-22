@@ -77,7 +77,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_backend_check::added_lines::{AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines};
+use charliebot_backend_check::added_lines::{
+  AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines,
+};
 use charliebot_backend_check::{Vocabulary, gate};
 use charliebot_core::git::{COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK, remote_ref};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
@@ -143,10 +145,10 @@ pub use head_gate::PrHeadGate;
 use main_verdict::Watch;
 use queue_round::{Lane, Round, stopped_record};
 pub use record::{
-  LANDING_FILE_NAME, LandingRecord, MAX_FIX_ROUNDS, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
-  STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
-  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, STATE_WAITING, names_landed_commit,
-  read_landing_record,
+  LANDING_FILE_NAME, LandingRecord, MAX_FIX_ROUNDS, NewFailure, QueueEnd,
+  STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED,
+  STATE_LANDED_NO_CI, STATE_LANDING_ERROR, STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT,
+  STATE_REVIEW_NEEDED, STATE_WAITING, names_landed_commit, read_landing_record,
 };
 use record::{chain_after, superseded, write_queued_record};
 pub(crate) use record::{fix_rounds_left, write_landing_record};
@@ -155,8 +157,8 @@ use review_rebase::ReviewCheck;
 pub use shared::LandOptions;
 pub(crate) use shared::now_rfc3339;
 use shared::{
-  GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout, remote_main_tip,
-  resolve_pr_text,
+  GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json,
+  gh_stdout, remote_main_tip, resolve_pr_text,
 };
 pub(crate) use shared::{TaskLanding, fetch_base, head_sha};
 use task_branch::origin_tip;
@@ -266,15 +268,17 @@ impl LeakStage {
       std::process::id(),
       OffsetDateTime::now_utc().unix_timestamp_nanos()
     ));
-    DirBuilder::new()
-      .mode(0o700)
-      .create(&dir)
-      .map_err(|error| anyhow::anyhow!("cannot create the leak check directory {}: {error}", dir.display()))?;
+    DirBuilder::new().mode(0o700).create(&dir).map_err(|error| {
+      anyhow::anyhow!("cannot create the leak check directory {}: {error}", dir.display())
+    })?;
     let stage = LeakStage { dir, home: home.to_path_buf() };
-    for (name, text) in [("check-skills-host-leak.sh", LEAK_SCANNER), ("leak-patterns.sh", LEAK_PATTERNS)] {
+    for (name, text) in
+      [("check-skills-host-leak.sh", LEAK_SCANNER), ("leak-patterns.sh", LEAK_PATTERNS)]
+    {
       let path = stage.dir.join(name);
-      std::fs::write(&path, text)
-        .map_err(|error| anyhow::anyhow!("cannot write the leak scanner {}: {error}", path.display()))?;
+      std::fs::write(&path, text).map_err(|error| {
+        anyhow::anyhow!("cannot write the leak scanner {}: {error}", path.display())
+      })?;
     }
     Ok(stage)
   }
@@ -299,25 +303,35 @@ impl Drop for LeakStage {
 /// Runs the scanner under bash with the profile home as `CHARLIEBOT_HOME`, its standard input read from *input* when
 /// given. Returns the exit code, the standard output and the standard error. A scanner that cannot start is an error
 /// that names it, and so is one that does not finish in time.
-async fn run_scanner(stage: &LeakStage, args: &[&str], input: Option<&Path>) -> anyhow::Result<(i32, Vec<u8>, String)> {
+async fn run_scanner(
+  stage: &LeakStage,
+  args: &[&str],
+  input: Option<&Path>,
+) -> anyhow::Result<(i32, Vec<u8>, String)> {
   let scanner = stage.scanner();
   let mut command = Command::new("bash");
   command.arg(&scanner).args(args).env(CHARLIEBOT_HOME_ENV, &stage.home).kill_on_drop(true);
   if let Some(path) = input {
-    let file = File::open(path)
-      .map_err(|error| anyhow::anyhow!("cannot open the text for the leak check {}: {error}", path.display()))?;
+    let file = File::open(path).map_err(|error| {
+      anyhow::anyhow!("cannot open the text for the leak check {}: {error}", path.display())
+    })?;
     command.stdin(Stdio::from(file));
   }
   let output = tokio::time::timeout(LEAK_SCAN_TIMEOUT, command.output())
     .await
     .map_err(|_| {
-      anyhow::anyhow!("the leak scanner {} timed out after {}s", scanner.display(), LEAK_SCAN_TIMEOUT.as_secs())
+      anyhow::anyhow!(
+        "the leak scanner {} timed out after {}s",
+        scanner.display(),
+        LEAK_SCAN_TIMEOUT.as_secs()
+      )
     })?
-    .map_err(|error| anyhow::anyhow!("cannot run the leak scanner {} with bash: {error}", scanner.display()))?;
-  let code = output
-    .status
-    .code()
-    .ok_or_else(|| anyhow::anyhow!("the leak scanner {} was killed by a signal", scanner.display()))?;
+    .map_err(|error| {
+      anyhow::anyhow!("cannot run the leak scanner {} with bash: {error}", scanner.display())
+    })?;
+  let code = output.status.code().ok_or_else(|| {
+    anyhow::anyhow!("the leak scanner {} was killed by a signal", scanner.display())
+  })?;
   Ok((code, output.stdout, String::from_utf8_lossy(&output.stderr).trim().to_string()))
 }
 
@@ -329,18 +343,24 @@ struct CheckedText {
 }
 
 /// Writes each text into the stage and returns its `field<TAB>path` list file there.
-fn write_check_list(stage: &LeakStage, name: &str, texts: &[CheckedText]) -> anyhow::Result<PathBuf> {
+fn write_check_list(
+  stage: &LeakStage,
+  name: &str,
+  texts: &[CheckedText],
+) -> anyhow::Result<PathBuf> {
   let mut list = String::new();
   let indexed_texts = texts.iter().enumerate();
   for (index, checked) in indexed_texts {
     let path = stage.dir.join(format!("{name}-text-{index}"));
-    std::fs::write(&path, &checked.text)
-      .map_err(|error| anyhow::anyhow!("cannot write the text for the leak check {}: {error}", path.display()))?;
+    std::fs::write(&path, &checked.text).map_err(|error| {
+      anyhow::anyhow!("cannot write the text for the leak check {}: {error}", path.display())
+    })?;
     list.push_str(&format!("{}\t{}\n", checked.field, path.display()));
   }
   let list_path = stage.dir.join(format!("{name}-list"));
-  std::fs::write(&list_path, list)
-    .map_err(|error| anyhow::anyhow!("cannot write the leak check list {}: {error}", list_path.display()))?;
+  std::fs::write(&list_path, list).map_err(|error| {
+    anyhow::anyhow!("cannot write the leak check list {}: {error}", list_path.display())
+  })?;
   Ok(list_path)
 }
 
@@ -351,14 +371,18 @@ async fn check_texts(stage: &LeakStage, texts: &[CheckedText]) -> anyhow::Result
   let list_path = write_check_list(stage, "cred", texts)?;
   let values = stage.values().display().to_string();
   let list_path = list_path.display().to_string();
-  let (code, stdout, stderr) = run_scanner(stage, &["--credential-check-list", &values, &list_path], None).await?;
+  let (code, stdout, stderr) =
+    run_scanner(stage, &["--credential-check-list", &values, &list_path], None).await?;
   match code {
     0 => Ok(()),
     CREDENTIAL_HIT_EXIT => anyhow::bail!(
       "landing refused before any push or PR create: {}; the kind named is the reason",
       String::from_utf8_lossy(&stdout).trim()
     ),
-    _ => anyhow::bail!("the leak scanner refused the check of {} texts (exit {code}): {stderr}", texts.len()),
+    _ => anyhow::bail!(
+      "the leak scanner refused the check of {} texts (exit {code}): {stderr}",
+      texts.len()
+    ),
   }
 }
 
@@ -381,7 +405,10 @@ async fn check_leak_texts(
   let (code, stdout, stderr) = run_scanner(stage, &args, None).await?;
   match code {
     0 => Ok(()),
-    1 => anyhow::bail!("landing refused before any push or PR create: {}", String::from_utf8_lossy(&stdout).trim()),
+    1 => anyhow::bail!(
+      "landing refused before any push or PR create: {}",
+      String::from_utf8_lossy(&stdout).trim()
+    ),
     _ => anyhow::bail!("the leak scanner refused the {name} check (exit {code}): {stderr}"),
   }
 }
@@ -417,8 +444,13 @@ fn added_text(patch: &str) -> String {
 /// directory or a missing hook would skip them silently, so the landing verifies the configured directory before
 /// trusting the push. An unset `core.hooksPath` is not an error: a checkout without hooks pins nothing.
 async fn check_hooks_path(repo_path: &Path) -> anyhow::Result<()> {
-  let (ok, configured, _) =
-    git::git_stdout(repo_path, &["config", "--get", "core.hooksPath"], GIT_READ_TIMEOUT, "git config").await;
+  let (ok, configured, _) = git::git_stdout(
+    repo_path,
+    &["config", "--get", "core.hooksPath"],
+    GIT_READ_TIMEOUT,
+    "git config",
+  )
+  .await;
   if !ok || configured.is_empty() {
     return Ok(());
   }
@@ -467,7 +499,8 @@ fn designated_doc(path: &str, manifest_paths: &BTreeSet<String>) -> bool {
 /// Reads the blob of *path* at *sha*; a read failure is an error that names both.
 async fn blob_at(worktree: &Path, sha: &str, path: &str) -> anyhow::Result<Vec<u8>> {
   let spec = format!("{sha}:{path}");
-  let (ok, blob, err) = git::git_bytes(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
+  let (ok, blob, err) =
+    git::git_bytes(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
   if !ok {
     anyhow::bail!("git show {spec} failed in {}: {err}", worktree.display());
   }
@@ -491,24 +524,30 @@ pub(crate) async fn outbound_checks(
   let stage = LeakStage::create(home)?;
   let (code, values, stderr) = run_scanner(&stage, &["--credential-values"], None).await?;
   if code != 0 {
-    anyhow::bail!("the leak scanner could not read the credential values under {}: {stderr}", home.display());
+    anyhow::bail!(
+      "the leak scanner could not read the credential values under {}: {stderr}",
+      home.display()
+    );
   }
-  std::fs::write(stage.values(), values)
-    .map_err(|error| anyhow::anyhow!("cannot write the credential values {}: {error}", stage.values().display()))?;
+  std::fs::write(stage.values(), values).map_err(|error| {
+    anyhow::anyhow!("cannot write the credential values {}: {error}", stage.values().display())
+  })?;
 
   let declared = base_declares_scanner(worktree, base_ref).await;
   let mut cred_texts: Vec<CheckedText> = Vec::new();
   let mut all_texts: Vec<CheckedText> = Vec::new();
   let mut doc_texts: Vec<CheckedText> = Vec::new();
   let range = format!("{base_ref}..HEAD");
-  let (ok, shas, err) = git::git_stdout(worktree, &["rev-list", &range], GIT_READ_TIMEOUT, "git rev-list").await;
+  let (ok, shas, err) =
+    git::git_stdout(worktree, &["rev-list", &range], GIT_READ_TIMEOUT, "git rev-list").await;
   if !ok {
     anyhow::bail!("git rev-list {range} failed in {}: {err}", worktree.display());
   }
   let sha_lines = shas.lines().filter(|line| !line.is_empty());
   for sha in sha_lines {
     let (ok, message, err) =
-      git::git_stdout(worktree, &["show", "-s", "--format=%B", sha], GIT_READ_TIMEOUT, "git show").await;
+      git::git_stdout(worktree, &["show", "-s", "--format=%B", sha], GIT_READ_TIMEOUT, "git show")
+        .await;
     if !ok {
       anyhow::bail!("git show {sha} failed in {}: {err}", worktree.display());
     }
@@ -517,13 +556,18 @@ pub(crate) async fn outbound_checks(
     if declared {
       all_texts.push(CheckedText { field: field.clone(), text: message.clone().into_bytes() });
       doc_texts.push(CheckedText { field, text: message.into_bytes() });
-      let (ok, identity, err) =
-        git::git_stdout(worktree, &["show", "-s", "--format=%an <%ae>%n%cn <%ce>", sha], GIT_READ_TIMEOUT, "git show")
-          .await;
+      let (ok, identity, err) = git::git_stdout(
+        worktree,
+        &["show", "-s", "--format=%an <%ae>%n%cn <%ce>", sha],
+        GIT_READ_TIMEOUT,
+        "git show",
+      )
+      .await;
       if !ok {
         anyhow::bail!("git show identity {sha} failed in {}: {err}", worktree.display());
       }
-      all_texts.push(CheckedText { field: format!("commit {sha} identity"), text: identity.into_bytes() });
+      all_texts
+        .push(CheckedText { field: format!("commit {sha} identity"), text: identity.into_bytes() });
     }
     let (ok, diff, err) = git::git_stdout(
       worktree,
@@ -560,7 +604,8 @@ pub(crate) async fn outbound_checks(
       for manifest in manifest_lines {
         let text = String::from_utf8(blob_at(worktree, sha, manifest).await?)
           .map_err(|_| anyhow::anyhow!("the doc manifest {sha}:{manifest} is not UTF-8"))?;
-        manifest_paths.extend(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string));
+        manifest_paths
+          .extend(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string));
       }
     }
 
@@ -591,18 +636,28 @@ pub(crate) async fn outbound_checks(
       }
     }
   }
-  cred_texts.push(CheckedText { field: "branch name".to_string(), text: branch_name.as_bytes().to_vec() });
+  cred_texts
+    .push(CheckedText { field: "branch name".to_string(), text: branch_name.as_bytes().to_vec() });
   if declared {
-    all_texts.push(CheckedText { field: "branch name".to_string(), text: branch_name.as_bytes().to_vec() });
+    all_texts.push(CheckedText {
+      field: "branch name".to_string(),
+      text: branch_name.as_bytes().to_vec(),
+    });
   }
   if let Some(text) = pr_text {
-    cred_texts.push(CheckedText { field: "PR title".to_string(), text: text.title.clone().into_bytes() });
-    cred_texts.push(CheckedText { field: "PR body".to_string(), text: text.body.clone().into_bytes() });
+    cred_texts
+      .push(CheckedText { field: "PR title".to_string(), text: text.title.clone().into_bytes() });
+    cred_texts
+      .push(CheckedText { field: "PR body".to_string(), text: text.body.clone().into_bytes() });
     if declared {
-      all_texts.push(CheckedText { field: "PR title".to_string(), text: text.title.clone().into_bytes() });
-      all_texts.push(CheckedText { field: "PR body".to_string(), text: text.body.clone().into_bytes() });
-      doc_texts.push(CheckedText { field: "PR title".to_string(), text: text.title.clone().into_bytes() });
-      doc_texts.push(CheckedText { field: "PR body".to_string(), text: text.body.clone().into_bytes() });
+      all_texts
+        .push(CheckedText { field: "PR title".to_string(), text: text.title.clone().into_bytes() });
+      all_texts
+        .push(CheckedText { field: "PR body".to_string(), text: text.body.clone().into_bytes() });
+      doc_texts
+        .push(CheckedText { field: "PR title".to_string(), text: text.title.clone().into_bytes() });
+      doc_texts
+        .push(CheckedText { field: "PR body".to_string(), text: text.body.clone().into_bytes() });
     }
   }
 
@@ -628,7 +683,8 @@ fn literal_check_paths(worktree: &Path, changed: &[String]) -> anyhow::Result<Ve
       Ok(_) => {}
       Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => {
-        return Err(error).with_context(|| format!("cannot read the changed path {}", file.display()));
+        return Err(error)
+          .with_context(|| format!("cannot read the changed path {}", file.display()));
       }
     }
     let is_rust = file.extension().is_some_and(|ext| ext == "rs");
@@ -673,9 +729,14 @@ fn refuse_backend_literals(
     ));
   }
   if !memory.is_empty() {
-    let lines: Vec<String> =
-      memory.iter().map(|hit| format!("memory-entry hit: {}", gate::describe(hit, roots.repo.as_deref()))).collect();
-    refusals.push(format!("a hardcoded backend choice in the memory store's entries:\n{}", lines.join("\n")));
+    let lines: Vec<String> = memory
+      .iter()
+      .map(|hit| format!("memory-entry hit: {}", gate::describe(hit, roots.repo.as_deref())))
+      .collect();
+    refusals.push(format!(
+      "a hardcoded backend choice in the memory store's entries:\n{}",
+      lines.join("\n")
+    ));
   }
   if refusals.is_empty() {
     return Ok(());
@@ -695,15 +756,21 @@ async fn backend_literal_check(
   let changed = git::changed_paths(worktree, &format!("{base_ref}...HEAD")).await?;
   let default_ref = default_branch_ref(worktree).await?;
   let added = landing_added_lines(worktree, base_ref, &default_ref).await?;
-  refuse_backend_literals(registry, home, worktree, &literal_check_paths(worktree, &changed)?, &added)
+  refuse_backend_literals(
+    registry,
+    home,
+    worktree,
+    &literal_check_paths(worktree, &changed)?,
+    &added,
+  )
 }
 
 /// The default branch's remote-tracking ref, fetched so that the comparison reads its current tip. A default branch
 /// that cannot be read, fetched or resolved is an error: the check never narrows to the task base alone.
 async fn default_branch_ref(worktree: &Path) -> anyhow::Result<String> {
-  let (branch, _) = git::git_remote_default_branch_and_tip(worktree)
-    .await
-    .map_err(|error| anyhow::anyhow!("cannot read the default branch of {}: {error}", worktree.display()))?;
+  let (branch, _) = git::git_remote_default_branch_and_tip(worktree).await.map_err(|error| {
+    anyhow::anyhow!("cannot read the default branch of {}: {error}", worktree.display())
+  })?;
   fetch_base(worktree, &branch).await?;
   let reference = remote_ref(&branch);
   git::git_rev_parse(worktree, &reference)
@@ -714,7 +781,11 @@ async fn default_branch_ref(worktree: &Path) -> anyhow::Result<String> {
 
 /// The lines a landing adds: those that the three-dot diff against the task base and the three-dot diff against the
 /// default branch both mark as added. Each diff numbers the head's lines, so the two sets compare line for line.
-async fn landing_added_lines(worktree: &Path, base_ref: &str, default_ref: &str) -> anyhow::Result<AddedLines> {
+async fn landing_added_lines(
+  worktree: &Path,
+  base_ref: &str,
+  default_ref: &str,
+) -> anyhow::Result<AddedLines> {
   let against_base = added_lines(worktree, &format!("{base_ref}...HEAD")).await?;
   let against_default = added_lines(worktree, &format!("{default_ref}...HEAD")).await?;
   let mut both = AddedLines::new();
@@ -737,7 +808,8 @@ async fn added_lines(worktree: &Path, range: &str) -> anyhow::Result<AddedLines>
   if !ok {
     anyhow::bail!("git diff {range} failed in {}: {err}", worktree.display());
   }
-  parse_added_lines(&out).with_context(|| format!("reading git diff {range} in {}", worktree.display()))
+  parse_added_lines(&out)
+    .with_context(|| format!("reading git diff {range} in {}", worktree.display()))
 }
 
 /// Run one landing call. A gated head that passes its checks, and every ungated head, goes to the landing queue: the
@@ -752,8 +824,11 @@ pub async fn land(
   options: &LandOptions,
 ) -> anyhow::Result<LandingRecord> {
   options.validate()?;
-  let caller =
-    crate::landing_caller::verify_land_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
+  let caller = crate::landing_caller::verify_land_caller(
+    home,
+    options.caller_run_token.as_deref(),
+    Some(task_session_id),
+  )?;
   let session_cgroup = SessionCgroupConfig::from_config(&registry.load_config(home)?);
   let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
   let mut options = options.clone();
@@ -786,7 +861,9 @@ async fn land_in(
   {
     return standing::read_back(ctx, record.clone(), Some(&landed_head)).await;
   }
-  if let Some(record) = prev.as_ref().filter(|record| record.sha == landed_head && record.state == STATE_WAITING) {
+  if let Some(record) =
+    prev.as_ref().filter(|record| record.sha == landed_head && record.state == STATE_WAITING)
+  {
     let wakes = ctx.queue_owner().pending().await?;
     if land_queue::queued_command_pending(&wakes, &record.sha) {
       return Ok(record.clone());
@@ -813,12 +890,15 @@ async fn land_in(
     ReviewCheck::Lands { approval } => approval,
   };
   // The change a review approved stays the chain's approved change until a later review approves another one.
-  let approved_sha = approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone()));
+  let approved_sha =
+    approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone()));
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
-  let commit_views: Vec<ViewLine> =
-    commits.iter().flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body)).collect();
+  let commit_views: Vec<ViewLine> = commits
+    .iter()
+    .flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body))
+    .collect();
   web_screenshots::check_landing_views(&commit_views)?;
   let pr_body = report_body(&ctx.worktree, published, options).await?;
   let FirstCall { views, check: screenshot_check } =
@@ -832,12 +912,21 @@ async fn land_in(
   let (fix_rounds, prior_write) = chain_after(prev.as_ref())?;
   // The checks of the message and PR text run before the first change to the branch: a text they refuse leaves the head
   // where the session pushed it. The checks after the rebase and squash read the head those steps wrote.
-  let pre_change_text = if pre_change_gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
-    Some(resolve_draft_pr_text(&ctx.worktree, published, options).await?)
-  } else {
-    None
-  };
-  outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, pre_change_text.as_ref()).await?;
+  let pre_change_text =
+    if pre_change_gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
+      Some(resolve_draft_pr_text(&ctx.worktree, published, options).await?)
+    } else {
+      None
+    };
+  outbound_checks(
+    home,
+    &ctx.worktree,
+    &ctx.repo_path,
+    &ctx.branch_name,
+    &base_ref,
+    pre_change_text.as_ref(),
+  )
+  .await?;
   let mut retries = prev.as_ref().map_or(0, |record| record.rebase_retries);
   match rebase_onto_base(&ctx.worktree, &base_ref).await? {
     RebaseStep::Conflict => {
@@ -880,25 +969,31 @@ async fn land_in(
   pre_land::check(&ctx.worktree, &base_ref).await?;
   let sha = head_sha(&ctx.worktree).await?;
   // The gate judges the head that is written: the rebase or squash may have brought the required list to a stale head.
-  let gated =
-    matches!(gate_applicability(&ctx.repo_path, &ctx.worktree, published, &sha).await?, GateApplicability::Applies);
+  let gated = matches!(
+    gate_applicability(&ctx.repo_path, &ctx.worktree, published, &sha).await?,
+    GateApplicability::Applies
+  );
   // Refused here, before any record or queued command names the head, so no `waiting` record outlives the refusal.
   expectation::check_before_write(ctx, &sha, gated).await?;
   let head_pushed_at = carried_pushed_at(prev.as_ref(), &sha, &now_rfc3339());
-  let queue_ref = prev.as_ref().filter(|record| record.sha == sha).and_then(|record| record.queue_ref.clone());
+  let queue_ref =
+    prev.as_ref().filter(|record| record.sha == sha).and_then(|record| record.queue_ref.clone());
   // A gated head that the rebase left with no commit of its own already holds its change on the base. No draft PR can
   // be opened for it, so it is armed without one, and the queued landing records the base commit that holds the change.
   // The head the rebase and squash wrote is checked before anything pushes it. Its title and body were checked before the
   // first change, and the head's messages and diffs are the ones the push sends.
   // A head that the rebase or squash made gated has its PR text checked here, since it was not gated before the change.
-  let post_change_text =
-    if pre_change_text.is_none() && gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
-      Some(resolve_draft_pr_text(&ctx.worktree, published, options).await?)
-    } else {
-      None
-    };
+  let post_change_text = if pre_change_text.is_none()
+    && gated
+    && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty()
+  {
+    Some(resolve_draft_pr_text(&ctx.worktree, published, options).await?)
+  } else {
+    None
+  };
   let checked_text = pre_change_text.as_ref().or(post_change_text.as_ref());
-  outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, checked_text).await?;
+  outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, checked_text)
+    .await?;
   let (pr_url, pr_number) = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
     let pr_text = resolve_draft_pr_text(&ctx.worktree, published, options).await?;
     push_task_branch(ctx, &ctx.branch_name).await?;
@@ -934,7 +1029,13 @@ async fn land_in(
   // The record comes first: the queued command reads it before it writes main, and a repeat call re-arms from it when
   // the registration failed.
   write_landing_record(&ctx.session_dir, &record)?;
-  land_queue::arm_landing(&ctx.queue_site(), &ctx.queue_owner(), u64::try_from(pr_number)?, &record.sha).await?;
+  land_queue::arm_landing(
+    &ctx.queue_site(),
+    &ctx.queue_owner(),
+    u64::try_from(pr_number)?,
+    &record.sha,
+  )
+  .await?;
   Ok(record)
 }
 
@@ -947,11 +1048,18 @@ pub(crate) fn is_landed(state: &str) -> bool {
 /// base lacks, or the head merged onto the base that the write replaced is the write's tree. The patch alone can
 /// differ: its context holds the lines around the change, so a main that moved near the change gives the write another
 /// patch.
-async fn main_holds_head(worktree: &Path, base_ref: &str, record: &LandingRecord) -> anyhow::Result<bool> {
+async fn main_holds_head(
+  worktree: &Path,
+  base_ref: &str,
+  record: &LandingRecord,
+) -> anyhow::Result<bool> {
   if !history::has_unlanded_commits(worktree, base_ref).await? {
     return Ok(true);
   }
-  let base = record.base_before.as_deref().context("a record written to main names no base before the write")?;
+  let base = record
+    .base_before
+    .as_deref()
+    .context("a record written to main names no base before the write")?;
   squash::merges_to_tree_of(worktree, base, &record.sha).await
 }
 
@@ -972,15 +1080,27 @@ impl LandRemote for GitHub {
     github_retry::run_jobs(&ctx.worktree, &self.reads, jobs_url).await
   }
 
-  async fn failing_tests(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
+  async fn failing_tests(
+    &self,
+    ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> anyhow::Result<Option<JobFailures>> {
     github_retry::failing_tests(&ctx.worktree, &ctx.repo, run).await
   }
 
-  async fn failed_steps(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+  async fn failed_steps(
+    &self,
+    ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> anyhow::Result<Vec<String>> {
     github_retry::failed_steps(&ctx.worktree, &ctx.repo, run).await
   }
 
-  async fn job_annotations(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<PagedRead> {
+  async fn job_annotations(
+    &self,
+    ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> anyhow::Result<PagedRead> {
     github_retry::job_annotations(&ctx.worktree, &self.reads, &ctx.repo, run.id).await
   }
 
@@ -988,7 +1108,12 @@ impl LandRemote for GitHub {
     job_rerun::github_rerun(&ctx.worktree, &ctx.repo, &self.reads, run).await
   }
 
-  async fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> anyhow::Result<()> {
+  async fn close_task_prs(
+    &self,
+    ctx: &TaskLanding,
+    published: &str,
+    sha: &str,
+  ) -> anyhow::Result<()> {
     // Each try lists the task's open PRs again first, so a try after a lost answer closes only what is still open.
     github_retry::retry_transient("closing the task's pull requests", async || {
       close_task_prs(ctx, published, sha).await
@@ -1016,7 +1141,13 @@ pub async fn pr_head_gate(
 ) -> anyhow::Result<PrHeadGate> {
   let ctx = TaskLanding::for_pull_request(worktree, repo, base_branch);
   let since = now_rfc3339();
-  head_gate::judge_pr_head(&GitHub::default(), &ctx, sha, Watch { since: &since, cadence, limit_secs }).await
+  head_gate::judge_pr_head(
+    &GitHub::default(),
+    &ctx,
+    sha,
+    Watch { since: &since, cadence, limit_secs },
+  )
+  .await
 }
 
 /// The command `charliebot land queue run --sha` runs: enters the queue, takes the turn when it is the earliest entry,
@@ -1057,10 +1188,11 @@ async fn queued_landing<R: LandRemote>(
   // Only the head `charliebot land` recorded may run: a `--sha` that names any other commit never passed the landing's
   // checks, including the review-start comparison, so the call is refused before a scratch worktree exists.
   record::require_queued_head(&ctx.session_dir, start_sha)?;
-  let scratch = match LandingWorktree::add(&ctx.repo_path, &landing_worktree::root_in(home), start_sha).await {
-    Ok(scratch) => scratch,
-    Err(error) => return record::end_queued(&ctx.session_dir, &held.sha, Err(error)),
-  };
+  let scratch =
+    match LandingWorktree::add(&ctx.repo_path, &landing_worktree::root_in(home), start_sha).await {
+      Ok(scratch) => scratch,
+      Err(error) => return record::end_queued(&ctx.session_dir, &held.sha, Err(error)),
+    };
   let scratch_ctx = TaskLanding { worktree: scratch.path().to_path_buf(), ..ctx.clone() };
   let end = tokio::select! {
     end = queued_landing_in(&scratch_ctx, registry, home, start_sha, remote, cadence, &mut held) => end,
@@ -1075,7 +1207,9 @@ async fn queued_landing<R: LandRemote>(
   let end = match held.claim.as_mut() {
     Some(claim) => claim.release_on_end(end).await,
     None => match held.entering.take() {
-      Some((site, pr, owner)) => land_queue::merge::release_entered(&site, &owner, pr, start_sha, end).await,
+      Some((site, pr, owner)) => {
+        land_queue::merge::release_entered(&site, &owner, pr, start_sha, end).await
+      }
       None => end,
     },
   };
@@ -1137,11 +1271,12 @@ async fn queued_landing_in<R: LandRemote>(
   held.entering = Some((site.clone(), name.pr, name.owner.clone()));
   // The enter and the turn share one bound. A failed queue read that the wait can retry keeps the entry.
   let started = Instant::now();
-  let entered = land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {
-    land_queue::reexec::checkpoint()?;
-    Claim::enter_or_resume(&site, &name, &round.sha).await.map(Some)
-  })
-  .await?;
+  let entered =
+    land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {
+      land_queue::reexec::checkpoint()?;
+      Claim::enter_or_resume(&site, &name, &round.sha).await.map(Some)
+    })
+    .await?;
   let claim = held.claim.insert(entered);
   let mut waiting = stopped_record(&lane, &round, STATE_WAITING);
   waiting.queue_ref = Some(claim.holder.clone());
@@ -1215,7 +1350,10 @@ async fn hold_and_publish<R: LandRemote>(
         abort_rebase(&ctx.worktree).await;
         claim.release().await?;
         let outcome = conflict?.outcome(lane.prev.fix_rounds);
-        let record = LandingRecord { error: Some(outcome.cause), ..stopped_record(lane, round, outcome.state) };
+        let record = LandingRecord {
+          error: Some(outcome.cause),
+          ..stopped_record(lane, round, outcome.state)
+        };
         if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
           return Ok(QueueEnd::Superseded);
         }
@@ -1283,7 +1421,10 @@ async fn hold_and_publish<R: LandRemote>(
         let tip = remote_main_tip(&ctx.worktree, &published).await?;
         if tip == tested_base {
           claim.release().await?;
-          anyhow::bail!("the landing queue refused the write of {} to {published}: {err}", round.sha);
+          anyhow::bail!(
+            "the landing queue refused the write of {} to {published}: {err}",
+            round.sha
+          );
         }
         tracing::info!(target: "charliebot_tasks", base_tip = %tip, "land_queue_main_moved_rebase");
       }
@@ -1330,7 +1471,11 @@ async fn settle_written<R: LandRemote>(
   *record_sha = record.sha.clone();
   post_written_status(lane, route, &record.sha).await;
   remote.close_task_prs(ctx, &published, &record.sha).await.map_err(|error| {
-    anyhow::anyhow!("{published} holds {} and landing.json reads {}, but {error:#}", record.sha, record.state)
+    anyhow::anyhow!(
+      "{published} holds {} and landing.json reads {}, but {error:#}",
+      record.sha,
+      record.state
+    )
   })?;
   Ok(QueueEnd::Record(Box::new(record)))
 }
@@ -1358,7 +1503,11 @@ async fn post_written_status(lane: &Lane<'_>, route: &StatusRoute, sha: &str) {
 
 /// The PR body a landing is judged on: the explicit body, else the body of the branch's single commit. A branch of
 /// several commits without an explicit body has none (`report_body`).
-async fn report_body(worktree: &Path, published_base: &str, options: &LandOptions) -> anyhow::Result<Option<String>> {
+async fn report_body(
+  worktree: &Path,
+  published_base: &str,
+  options: &LandOptions,
+) -> anyhow::Result<Option<String>> {
   if let Some(body) = &options.body {
     return Ok(Some(body.clone()));
   }
@@ -1375,12 +1524,15 @@ async fn carry_view_trailers(worktree: &Path, views: &[ViewLine]) -> anyhow::Res
   if views.is_empty() {
     return Ok(());
   }
-  let (ok, message, err) = git::git_stdout(worktree, &["log", "-1", "--format=%B"], GIT_READ_TIMEOUT, "git log").await;
+  let (ok, message, err) =
+    git::git_stdout(worktree, &["log", "-1", "--format=%B"], GIT_READ_TIMEOUT, "git log").await;
   if !ok {
     anyhow::bail!("reading the head commit message failed in {}: {err}", worktree.display());
   }
-  let missing: Vec<&ViewLine> =
-    views.iter().filter(|view| !message.lines().any(|line| line.trim() == view.to_string())).collect();
+  let missing: Vec<&ViewLine> = views
+    .iter()
+    .filter(|view| !message.lines().any(|line| line.trim() == view.to_string()))
+    .collect();
   if missing.is_empty() {
     return Ok(());
   }
@@ -1390,15 +1542,21 @@ async fn carry_view_trailers(worktree: &Path, views: &[ViewLine]) -> anyhow::Res
     amended.push_str(&format!("{view}\n"));
   }
   let args = ["commit", "--amend", "-q", "-m", amended.as_str()];
-  let (ok, _, err) = git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git commit --amend").await;
+  let (ok, _, err) =
+    git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git commit --amend").await;
   if !ok {
-    anyhow::bail!("writing the View trailers into the head commit failed in {}: {err}", worktree.display());
+    anyhow::bail!(
+      "writing the View trailers into the head commit failed in {}: {err}",
+      worktree.display()
+    );
   }
   Ok(())
 }
 
 async fn abort_rebase(worktree: &Path) {
-  let (ok, _, err) = git::git_stdout(worktree, &["rebase", "--abort"], GIT_WRITE_TIMEOUT, "git rebase --abort").await;
+  let (ok, _, err) =
+    git::git_stdout(worktree, &["rebase", "--abort"], GIT_WRITE_TIMEOUT, "git rebase --abort")
+      .await;
   if !ok {
     tracing::warn!(target: "charliebot_tasks", worktree = %worktree.display(), error = %err, "land_rebase_abort_failed");
   }
@@ -1414,7 +1572,8 @@ async fn rebase_onto_base(worktree: &Path, base_ref: &str) -> anyhow::Result<Reb
   if history::has_merge(worktree, base_ref).await? {
     return Ok(RebaseStep::Squash);
   }
-  let (ok, out, err) = git::git_stdout(worktree, &["rebase", base_ref], GIT_WRITE_TIMEOUT, "git rebase").await;
+  let (ok, out, err) =
+    git::git_stdout(worktree, &["rebase", base_ref], GIT_WRITE_TIMEOUT, "git rebase").await;
   if ok {
     return Ok(RebaseStep::Rewrote);
   }
@@ -1495,7 +1654,9 @@ async fn ensure_draft_pr(
     .await;
     if let Err(create_error) = created {
       let concurrent = open_task_prs(ctx, repo).await.map_err(|list_error| {
-        anyhow::anyhow!("gh pr create failed: {create_error:#}; checking for an open PR failed: {list_error:#}")
+        anyhow::anyhow!(
+          "gh pr create failed: {create_error:#}; checking for an open PR failed: {list_error:#}"
+        )
       })?;
       if concurrent.is_empty() {
         return Err(create_error);
@@ -1504,21 +1665,26 @@ async fn ensure_draft_pr(
     }
   }
 
-  let pr =
-    gh_json(&ctx.worktree, &["pr", "view", &ctx.branch_name, "--repo", repo, "--json", "number,url,state,title,body"])
-      .await?;
+  let pr = gh_json(
+    &ctx.worktree,
+    &["pr", "view", &ctx.branch_name, "--repo", repo, "--json", "number,url,state,title,body"],
+  )
+  .await?;
   if string_field(&pr, "state").as_deref() != Some("OPEN") {
     anyhow::bail!("gh pr view {} did not return an open PR", ctx.branch_name);
   }
-  let current_title = string_field(&pr, "title").ok_or_else(|| anyhow::anyhow!("gh pr view printed no title"))?;
+  let current_title =
+    string_field(&pr, "title").ok_or_else(|| anyhow::anyhow!("gh pr view printed no title"))?;
   let current_body = match pr.get("body") {
     Some(Value::String(body)) => body.as_str(),
     Some(Value::Null) => "",
     _ => anyhow::bail!("gh pr view printed no body"),
   };
   if current_title != text.title || current_body != text.body {
-    let number =
-      pr.get("number").and_then(Value::as_i64).ok_or_else(|| anyhow::anyhow!("gh pr view printed no number"))?;
+    let number = pr
+      .get("number")
+      .and_then(Value::as_i64)
+      .ok_or_else(|| anyhow::anyhow!("gh pr view printed no number"))?;
     // `gh pr edit` fails on gh 2.101 before its write (the Projects (classic) lookup), so an open PR's
     // title and body go through the REST pull endpoint.
     gh_stdout(
@@ -1541,8 +1707,10 @@ async fn ensure_draft_pr(
 
 fn pr_url_and_number(pr: &Value) -> anyhow::Result<(String, i64)> {
   let url = string_field(pr, "url").ok_or_else(|| anyhow::anyhow!("gh pr view printed no url"))?;
-  let number =
-    pr.get("number").and_then(Value::as_i64).ok_or_else(|| anyhow::anyhow!("gh pr view printed no number"))?;
+  let number = pr
+    .get("number")
+    .and_then(Value::as_i64)
+    .ok_or_else(|| anyhow::anyhow!("gh pr view printed no number"))?;
   Ok((url, number))
 }
 
@@ -1578,7 +1746,11 @@ async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow
   let mut refusals = Vec::new();
   for pr in &open {
     let number = pr.number.to_string();
-    let closed = gh_stdout(&ctx.worktree, &["pr", "close", &number, "--repo", &ctx.repo, "--comment", &comment]).await;
+    let closed = gh_stdout(
+      &ctx.worktree,
+      &["pr", "close", &number, "--repo", &ctx.repo, "--comment", &comment],
+    )
+    .await;
     if let Err(error) = closed {
       // GitHub can mark the PR merged while the close runs, which refuses the close; the read-back decides.
       refusals.push(format!("#{number}: {error:#}"));
@@ -1587,7 +1759,11 @@ async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow
   let left = open_task_prs(ctx, &ctx.repo).await?;
   if !left.is_empty() {
     let numbers = left.iter().map(|pr| format!("#{}", pr.number)).collect::<Vec<_>>().join(", ");
-    anyhow::bail!("PR {numbers} of {} still reads open after the close ({})", ctx.branch_name, refusals.join("; "));
+    anyhow::bail!(
+      "PR {numbers} of {} still reads open after the close ({})",
+      ctx.branch_name,
+      refusals.join("; ")
+    );
   }
   for refusal in &refusals {
     tracing::info!(target: "charliebot_tasks", branch = %ctx.branch_name, refusal = %refusal, "land_pr_close_refused");
@@ -1598,7 +1774,18 @@ async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow
 async fn open_task_prs(ctx: &TaskLanding, repo: &str) -> anyhow::Result<Vec<OpenPr>> {
   let listed = gh_json(
     &ctx.worktree,
-    &["pr", "list", "--repo", repo, "--head", &ctx.branch_name, "--state", "open", "--json", "number,headRefOid"],
+    &[
+      "pr",
+      "list",
+      "--repo",
+      repo,
+      "--head",
+      &ctx.branch_name,
+      "--state",
+      "open",
+      "--json",
+      "number,headRefOid",
+    ],
   )
   .await?;
   let rows = listed.as_array().ok_or_else(|| anyhow::anyhow!("gh pr list printed no array"))?;

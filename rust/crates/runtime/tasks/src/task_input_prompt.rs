@@ -16,14 +16,19 @@ use crate::dispatch::deferred_delivery;
 /// The parent's typed task input for a child report: a header naming the task, its provenance, its send time when it is
 /// deferred, and its outcome, then the summary.
 pub fn child_report_text(report: &Value, provenance: Option<&str>) -> String {
-  let mut header = format!("[Report from task {}", field_text(report.get(event_types::CHILD_SESSION_ID)));
+  let mut header =
+    format!("[Report from task {}", field_text(report.get(event_types::CHILD_SESSION_ID)));
   if let Some(provenance) = provenance {
     header.push_str(&format!(" ({provenance})"));
   }
   if let Some(note) = deferred_delivery::delivery_note(&ChatEvent::from(report.clone())) {
     header.push_str(&format!(", {note}"));
   }
-  format!("{header} | outcome {}] {}", field_text(report.get("outcome")), truthy_field_text(report.get("summary")))
+  format!(
+    "{header} | outcome {}] {}",
+    field_text(report.get("outcome")),
+    truthy_field_text(report.get("summary"))
+  )
 }
 
 /// The text an input event carries, without the framing line the prompt adds for its kind. A child report has no
@@ -37,7 +42,10 @@ pub fn input_text(event: &Value, provenance: Option<&str>) -> String {
 }
 
 /// The provenance fragment of a child report event's child, or `None` for any other input.
-fn report_provenance_of<'a>(event: &Value, report_provenance: &'a Map<String, Value>) -> Option<&'a str> {
+fn report_provenance_of<'a>(
+  event: &Value,
+  report_provenance: &'a Map<String, Value>,
+) -> Option<&'a str> {
   if event["type"] != event_types::CHILD_REPORT {
     return None;
   }
@@ -68,7 +76,12 @@ pub fn compose_input_prompt(
           .get(event_types::FROM_SESSION_NAME)
           .and_then(CompactValue::as_str)
           .filter(|name| !name.is_empty())
-          .or_else(|| event.get(event_types::FROM_SESSION).and_then(CompactValue::as_str).filter(|id| !id.is_empty()))
+          .or_else(|| {
+            event
+              .get(event_types::FROM_SESSION)
+              .and_then(CompactValue::as_str)
+              .filter(|id| !id.is_empty())
+          })
           .unwrap_or("unknown");
         let opener = match features.hooks.agent_message_source(meta, &value)? {
           Some(opener) => opener,
@@ -125,7 +138,8 @@ mod tests {
   fn each_user_message_of_a_web_session_opens_with_the_user_message_line() {
     let home = tempfile::tempdir().unwrap();
     let meta = SessionMetadata::new("session", "Web", TaskProfile::Manager);
-    let events = [user_message("909c6592-first", "first"), user_message("a1b2c3d4-second", "second")];
+    let events =
+      [user_message("909c6592-first", "first"), user_message("a1b2c3d4-second", "second")];
 
     let (content, _) = compose_input_prompt(&features(&home), &meta, &events, &Map::new()).unwrap();
 
@@ -173,7 +187,8 @@ mod tests {
       "input_mode": "voice",
     }));
 
-    let (content, _) = compose_input_prompt(&features(&home), &meta, &[dictated], &Map::new()).unwrap();
+    let (content, _) =
+      compose_input_prompt(&features(&home), &meta, &[dictated], &Map::new()).unwrap();
 
     let mut lines = content.lines();
     assert_eq!(lines.next(), Some("[User message]"));
@@ -189,11 +204,18 @@ mod tests {
     charliebot_services::thread_origin::register_origin_field("slack", "slack_origin");
     let home = tempfile::tempdir().unwrap();
     let mut thread = SessionMetadata::new("thread", "Slack", TaskProfile::Manager);
-    thread.extra.insert("slack_origin".to_string(), json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1.0"}));
+    thread.extra.insert(
+      "slack_origin".to_string(),
+      json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1.0"}),
+    );
 
-    let (content, _) =
-      compose_input_prompt(&features(&home), &thread, &[user_message("909c6592-typed", "the typed text")], &Map::new())
-        .unwrap();
+    let (content, _) = compose_input_prompt(
+      &features(&home),
+      &thread,
+      &[user_message("909c6592-typed", "the typed text")],
+      &Map::new(),
+    )
+    .unwrap();
 
     assert_eq!(content, "[User message]\nthe typed text");
   }

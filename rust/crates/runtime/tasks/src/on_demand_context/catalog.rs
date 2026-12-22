@@ -145,12 +145,17 @@ pub fn scan(roots: &Roots<'_>, memory: &[MemoryEntryView]) -> anyhow::Result<Cat
   }
   let master_memory: Vec<&MemoryEntryView> = memory
     .iter()
-    .filter(|view| !view.is_resident && view.audience.iter().any(|audience| audience == MASTER_AUDIENCE))
+    .filter(|view| {
+      !view.is_resident && view.audience.iter().any(|audience| audience == MASTER_AUDIENCE)
+    })
     .collect();
   catalog.topics = master_memory.iter().map(|view| view.topic.clone()).collect();
   let slugs: Vec<&str> = master_memory.iter().map(|view| view.slug.as_str()).collect();
-  let skill_names: Vec<&str> =
-    global_skills.iter().chain(repo_skills.iter().map(|(_, skill)| skill)).map(|skill| skill.name.as_str()).collect();
+  let skill_names: Vec<&str> = global_skills
+    .iter()
+    .chain(repo_skills.iter().map(|(_, skill)| skill))
+    .map(|skill| skill.name.as_str())
+    .collect();
   let ownership = Ownership::new(&catalog.repos, &catalog.topics, &skill_names, &slugs);
   for view in master_memory {
     catalog.items.push(memory_item(view, &ownership));
@@ -180,7 +185,11 @@ struct SkillDir {
 }
 
 /// The repository document at `path`, or `None` when the file does not exist, is a redirect stub, or was seen already.
-fn repo_doc_item(repo: &str, path: &Path, seen: &mut BTreeSet<PathBuf>) -> anyhow::Result<Option<Item>> {
+fn repo_doc_item(
+  repo: &str,
+  path: &Path,
+  seen: &mut BTreeSet<PathBuf>,
+) -> anyhow::Result<Option<Item>> {
   let Some(canonical) = existing_canonical(path)? else { return Ok(None) };
   if !seen.insert(canonical.clone()) {
     return Ok(None);
@@ -224,7 +233,11 @@ fn memory_item(view: &MemoryEntryView, ownership: &Ownership) -> Item {
 
 /// The skill at `skill`, or `None` when its file was seen already under another path or its front matter does not
 /// parse. A malformed front matter is logged and the skill skipped, so one bad file cannot fail every manager turn.
-fn skill_item(repo: Option<&str>, skill: &SkillDir, seen: &mut BTreeSet<PathBuf>) -> anyhow::Result<Option<Item>> {
+fn skill_item(
+  repo: Option<&str>,
+  skill: &SkillDir,
+  seen: &mut BTreeSet<PathBuf>,
+) -> anyhow::Result<Option<Item>> {
   let Some(canonical) = existing_canonical(&skill.skill_file)? else { return Ok(None) };
   if !seen.insert(canonical.clone()) {
     return Ok(None);
@@ -249,7 +262,11 @@ fn skill_item(repo: Option<&str>, skill: &SkillDir, seen: &mut BTreeSet<PathBuf>
   Ok(Some(Item {
     key,
     kind,
-    title: if header.description.is_empty() { skill.name.clone() } else { header.description.clone() },
+    title: if header.description.is_empty() {
+      skill.name.clone()
+    } else {
+      header.description.clone()
+    },
     path: Some(canonical),
     repo: repo.map(str::to_string),
     skill: Some(skill.name.clone()),
@@ -275,7 +292,8 @@ fn skill_dirs(root: &Path) -> anyhow::Result<Vec<SkillDir>> {
 pub(super) fn skill_header(text: &str, path: &Path) -> anyhow::Result<SkillHeader> {
   let Some(rest) = text.strip_prefix("---\n") else { return Ok(SkillHeader::default()) };
   let Some(end) = rest.find("\n---") else { return Ok(SkillHeader::default()) };
-  serde_yaml::from_str(&rest[..end]).with_context(|| format!("reading the skill header of {}", path.display()))
+  serde_yaml::from_str(&rest[..end])
+    .with_context(|| format!("reading the skill header of {}", path.display()))
 }
 
 /// The child directories of `dir`, sorted by name.

@@ -54,7 +54,10 @@ pub fn verdict_of(conclusion: &str) -> Option<Verdict> {
 
 /// The work run's delivery given its check. `judgment` is the verdict with the conclusion it came from, or the reason
 /// the check gave none. `fallback_note` says the check ran on the work run's backend, when it did.
-pub fn delivery(judgment: Result<(Verdict, &str), String>, fallback_note: Option<&str>) -> Delivery {
+pub fn delivery(
+  judgment: Result<(Verdict, &str), String>,
+  fallback_note: Option<&str>,
+) -> Delivery {
   let note = fallback_note.map(|note| format!("\n\n{note}")).unwrap_or_default();
   match judgment {
     Ok((Verdict::Mismatch, conclusion)) => Delivery::Blocked(format!("{conclusion}{note}")),
@@ -82,7 +85,10 @@ mod tests {
 
   #[test]
   fn none_or_no_section_or_another_task_type_gets_no_check() {
-    assert_eq!(requires_check(Some(&spec(TaskType::ScriptRun, "## Test Conditions\n\n- (none)\n"))), Ok(false));
+    assert_eq!(
+      requires_check(Some(&spec(TaskType::ScriptRun, "## Test Conditions\n\n- (none)\n"))),
+      Ok(false)
+    );
     assert_eq!(requires_check(Some(&spec(TaskType::ScriptRun, "## Goal\n\nRun.\n"))), Ok(false));
     assert_eq!(requires_check(Some(&spec(TaskType::Implement, LISTED))), Ok(false));
     assert_eq!(requires_check(None), Ok(false));

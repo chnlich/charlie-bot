@@ -28,8 +28,7 @@ pub const SESSION_MESSAGE_TARGET_SESSION_ID_FIELD: &str = "target_session_id";
 pub const SESSION_MESSAGE_NO_WAKE_FIELD: &str = event_types::NO_WAKE;
 
 /// The detail of a session message whose request names no caller: neither a run token nor a caller-session header.
-pub const NO_CALLER_SESSION_DETAIL: &str =
-  "the session message names no caller: the request has neither a run token nor a caller-session header";
+pub const NO_CALLER_SESSION_DETAIL: &str = "the session message names no caller: the request has neither a run token nor a caller-session header";
 
 /// The body of a session-message request. `no_wake` sends the message without waking the target.
 #[derive(Deserialize)]
@@ -51,7 +50,8 @@ pub async fn queue_no_wake(
   let (target, content) = (&request.target_session_id, &request.content);
   deferred_delivery::mark_deferred(&mut fields)?;
   let admit_started = Instant::now();
-  let (admitted, admit_steps) = time_steps(dispatch.admit_session_message(target, content, sender_id, fields)).await;
+  let (admitted, admit_steps) =
+    time_steps(dispatch.admit_session_message(target, content, sender_id, fields)).await;
   admitted?;
   tracing::info!(
     target: "charliebot_tasks",
@@ -80,7 +80,8 @@ pub async fn deliver(
     let target = &request.target_session_id;
     let admit_started = Instant::now();
     let (admitted, admit_steps) =
-      time_steps(dispatch.admit_session_message(target, &request.content, &sender_id, fields)).await;
+      time_steps(dispatch.admit_session_message(target, &request.content, &sender_id, fields))
+        .await;
     admitted?;
     let admit_ms = elapsed_ms(admit_started);
     session_archive::checkpoint(point::SESSION_MESSAGE_ADMITTED, target).await;

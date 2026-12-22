@@ -22,18 +22,27 @@ enum Action {
 static HELD: Mutex<Vec<(&'static str, String, Action)>> = Mutex::new(Vec::new());
 
 fn push(point: &'static str, session_id: &str, action: Action) {
-  HELD.lock().expect("the interleave slots are never poisoned").push((point, session_id.to_string(), action));
+  HELD.lock().expect("the interleave slots are never poisoned").push((
+    point,
+    session_id.to_string(),
+    action,
+  ));
 }
 
 fn take(point: &'static str, session_id: &str) -> Option<Action> {
   let mut held = HELD.lock().expect("the interleave slots are never poisoned");
-  let index =
-    held.iter().position(|(held_point, held_session, _)| *held_point == point && held_session == session_id)?;
+  let index = held
+    .iter()
+    .position(|(held_point, held_session, _)| *held_point == point && held_session == session_id)?;
   Some(held.remove(index).2)
 }
 
 /// Hold `point` of `session_id` for one action that runs without the control lock.
-pub fn hold(point: &'static str, session_id: &str, action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static) {
+pub fn hold(
+  point: &'static str,
+  session_id: &str,
+  action: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static,
+) {
   push(point, session_id, Action::Outside(Box::new(action)));
 }
 

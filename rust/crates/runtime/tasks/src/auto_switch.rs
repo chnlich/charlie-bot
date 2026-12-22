@@ -11,7 +11,9 @@
 use anyhow::anyhow;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::model_pool::{self, MemberChange};
-use charliebot_agents::quota_ledger::{CooldownReason, REASON_TOKEN_SHORT, switch_cause, switch_recovery_label};
+use charliebot_agents::quota_ledger::{
+  CooldownReason, REASON_TOKEN_SHORT, switch_cause, switch_recovery_label,
+};
 use charliebot_agents::slot_reservation::session_hold_key;
 use charliebot_agents::slot_selector::{SelectionContext, SwitchMode, format_minutes, log_switch};
 use charliebot_core::slot::Slot;
@@ -56,8 +58,10 @@ pub async fn switch_member(
   let failed = model_pool::slot_for_session_member(&selector, &cfg, session, from)?;
   // A member with a login that can still run is not out: the failed login holds its own rejection, so the member keeps
   // its place. The selector records no option row for an account-backed member.
-  let own_login_runs =
-    selector.peek(from, &SelectionContext::new(now))?.choice.is_some_and(|choice| choice.slot.account_label.is_some());
+  let own_login_runs = selector
+    .peek(from, &SelectionContext::new(now))?
+    .choice
+    .is_some_and(|choice| choice.slot.account_label.is_some());
   let held = match failure.reason.as_deref() {
     Some(reason) if !own_login_runs => {
       let reason = CooldownReason::from_event_reason(reason)
@@ -97,8 +101,11 @@ pub async fn switch_member(
     }
     None => (None, String::new()),
   };
-  let reason =
-    format!("pool '{pool_id}' switched from {from} to {}: {}{recovery}", choice.option.id, switch_cause(reason_code),);
+  let reason = format!(
+    "pool '{pool_id}' switched from {from} to {}: {}{recovery}",
+    choice.option.id,
+    switch_cause(reason_code),
+  );
   let handoff = handoff::handoff(features, session, source, &reason)?;
   log_switch(Some(&failed), &choice.slot, SwitchMode::Handoff, reason_code, &selection.skipped);
   let change = MemberChange {

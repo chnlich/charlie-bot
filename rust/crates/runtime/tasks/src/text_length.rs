@@ -6,7 +6,9 @@
 pub fn weighted_length(text: &str) -> usize {
   text
     .chars()
-    .map(|c| if matches!(c as u32, 0x3000..=0x303F | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF) { 2 } else { 1 })
+    .map(|c| {
+      if matches!(c as u32, 0x3000..=0x303F | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF) { 2 } else { 1 }
+    })
     .sum()
 }
 

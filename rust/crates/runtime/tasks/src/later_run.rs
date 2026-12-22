@@ -56,7 +56,11 @@ pub(crate) fn later_run_claims_report_in_store(
 
 /// Whether the parent already holds a report from `run`'s session that names `run` itself, as a failed run's own report
 /// does. A replay of such a failed run owes the parent nothing more.
-pub(crate) fn run_reported_in_store(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> StoreResult<bool> {
+pub(crate) fn run_reported_in_store(
+  store: &Store,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> StoreResult<bool> {
   let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(false) };
   let parent_facts = store.load_all_facts(parent_id)?;
   Ok(parent_facts.iter().any(|event| child_report_names_run(event, &meta.id, &[run.id.as_str()])))
@@ -64,12 +68,21 @@ pub(crate) fn run_reported_in_store(store: &Store, meta: &SessionMetadata, run: 
 
 /// Whether a later run of `run`'s task is queued or live, read from the store. A recovered end of a failed or
 /// interrupted run waits for it, as the startup replay does: that later run's end owns the task's next step.
-pub(crate) fn later_run_pending_in_store(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> StoreResult<bool> {
+pub(crate) fn later_run_pending_in_store(
+  store: &Store,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> StoreResult<bool> {
   let runs = store.list_run_records_sync(&meta.id)?;
   let node = store.node_facts(&meta.id)?;
   let task = node.task()?;
   let run_facts = store.run_facts(&meta.id)?;
-  later_run_pending(run, &runs, |id| task.terminal_run_outcome(id), |id| run_facts.stop_requested(id, None))
+  later_run_pending(
+    run,
+    &runs,
+    |id| task.terminal_run_outcome(id),
+    |id| run_facts.stop_requested(id, None),
+  )
 }
 
 /// Whether the parent report of a successful run's no-reviewer result stays unsent. A recovered end holds it only while a
@@ -88,7 +101,11 @@ pub(crate) async fn success_report_held(
   Ok(later_run_pending_in_store(store, &meta, run)?)
 }
 
-async fn recovered_end_meta(store: &Store, session_id: &str, run: &RunRecord) -> anyhow::Result<SessionMetadata> {
+async fn recovered_end_meta(
+  store: &Store,
+  session_id: &str,
+  run: &RunRecord,
+) -> anyhow::Result<SessionMetadata> {
   store
     .load_meta(session_id)
     .await?
@@ -104,7 +121,9 @@ fn child_report_names_run(event: &CompactValue, child_id: &str, run_ids: &[&str]
   }
   event.get(event_types::RESULT_REFS).and_then(CompactValue::as_array).is_some_and(|refs| {
     refs.iter().filter_map(CompactValue::as_str).any(|result_ref| {
-      run_ids.iter().any(|id| result_ref == format!("run:{id}") || result_ref == format!("review:{id}"))
+      run_ids
+        .iter()
+        .any(|id| result_ref == format!("run:{id}") || result_ref == format!("review:{id}"))
     })
   })
 }
@@ -134,14 +153,20 @@ pub(crate) fn later_run_follows_in_store(
 
 /// The runs of `kinds` that follow `run`: runs that started after it, or never started, as `follower_of` orders them.
 /// An ended `run` that never started is placed at its end.
-fn later_runs<'a>(run: &RunRecord, run_records: &'a [RunRecord], kinds: &[RunKind]) -> Vec<&'a RunRecord> {
+fn later_runs<'a>(
+  run: &RunRecord,
+  run_records: &'a [RunRecord],
+  kinds: &[RunKind],
+) -> Vec<&'a RunRecord> {
   let Some(position) = run.started_at.or(run.ended_at) else {
     return Vec::new();
   };
   run_records
     .iter()
     .filter(|other| {
-      kinds.contains(&other.kind) && other.id != run.id && !other.started_at.is_some_and(|started| started <= position)
+      kinds.contains(&other.kind)
+        && other.id != run.id
+        && !other.started_at.is_some_and(|started| started <= position)
     })
     .collect()
 }
@@ -203,7 +228,9 @@ pub(crate) fn replay_skips(
   outcome_of: impl Fn(&str) -> StoreResult<Option<RunOutcomeKind>> + Copy,
   stop_requested: impl Fn(&str) -> bool + Copy,
 ) -> StoreResult<bool> {
-  if end_waits_for_later_run(run, outcome) && later_run_pending(run, run_records, outcome_of, stop_requested)? {
+  if end_waits_for_later_run(run, outcome)
+    && later_run_pending(run, run_records, outcome_of, stop_requested)?
+  {
     return Ok(true);
   }
   if run.kind != RunKind::Review {

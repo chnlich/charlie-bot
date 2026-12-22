@@ -10,7 +10,8 @@
 
 /// The marks that end a path token, besides whitespace and characters that are not ASCII. They are the closing and
 /// separating marks of a phrase. Other ASCII marks, such as `:`, `+` and `=`, are file-name characters.
-const PATH_END_MARKS: [char; 14] = ['"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '|'];
+const PATH_END_MARKS: [char; 14] =
+  ['"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '|'];
 
 /// Whether a character may stand in a path token: printable ASCII that does not end the token.
 fn is_path_char(c: char) -> bool {

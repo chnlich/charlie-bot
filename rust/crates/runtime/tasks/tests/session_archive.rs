@@ -49,7 +49,8 @@ impl Harness {
     fs::write(home.path().join("config.yaml"), config).expect("config writes");
     let late = Late::default();
     let mut registry = RuntimeHooks::new();
-    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+    charliebot_tasks::test_support::empty_memory::register(&mut registry)
+      .expect("the memory entries reader registers");
     registry
       .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late))
       .expect("runtime tasks register");
@@ -59,7 +60,10 @@ impl Harness {
           owner: "slack",
           on: charliebot_core::metadata_slot::MetadataFile::Session,
           after: None,
-          fields: vec![charliebot_core::metadata_slot::SlotField { name: "slack_origin", default: Value::Null }],
+          fields: vec![charliebot_core::metadata_slot::SlotField {
+            name: "slack_origin",
+            default: Value::Null,
+          }],
         })?;
         registry.thread_origin_field("slack", "slack_origin")
       })
@@ -77,7 +81,12 @@ impl Harness {
     }
   }
 
-  async fn create_manager(&self, request_id: &str, parent: Option<&str>, slots: Map<String, Value>) -> SessionMetadata {
+  async fn create_manager(
+    &self,
+    request_id: &str,
+    parent: Option<&str>,
+    slots: Map<String, Value>,
+  ) -> SessionMetadata {
     self
       .features
       .store
@@ -100,7 +109,13 @@ impl Harness {
   }
 
   async fn create_ttl(&self, request_id: &str, inbound_at: UtcDateTime) -> SessionMetadata {
-    self.create_manager(request_id, None, session_archive::create_slot_values("ttl", Some(inbound_at)).unwrap()).await
+    self
+      .create_manager(
+        request_id,
+        None,
+        session_archive::create_slot_values("ttl", Some(inbound_at)).unwrap(),
+      )
+      .await
   }
 
   async fn finish_run_at(&self, session_id: &str, run_id: &str, ended_at: UtcDateTime) {
@@ -113,7 +128,12 @@ impl Harness {
       .expect("the run registers");
     let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
     outcome.ended_at = Some(ended_at);
-    self.features.store.record_finish_locked(&guard, session_id, run_id, outcome).await.expect("the run finishes");
+    self
+      .features
+      .store
+      .record_finish_locked(&guard, session_id, run_id, outcome)
+      .await
+      .expect("the run finishes");
   }
 
   async fn state(&self, session_id: &str) -> String {
@@ -143,8 +163,11 @@ fn run_record(session_id: &str, run_id: &str) -> RunRecord {
 fn live_run(session_id: &str, run_id: &str) -> RunRecord {
   let mut run = run_record(session_id, run_id);
   run.pid = Some(std::process::id());
-  run.pid_start =
-    Some(charliebot_core::proc_identity::read_pid_stat(std::process::id()).expect("the test process exists").pid_start);
+  run.pid_start = Some(
+    charliebot_core::proc_identity::read_pid_stat(std::process::id())
+      .expect("the test process exists")
+      .pid_start,
+  );
   run
 }
 
@@ -220,17 +243,28 @@ async fn unfinished_subtree_work_defers_every_due_ttl_archive() {
     fire_reason: None,
     renewed_at: Vec::new(),
   };
-  trigger_files::write_trigger(&h.features.store.session_dir(&pending_trigger.id), &trigger).unwrap();
+  trigger_files::write_trigger(&h.features.store.session_dir(&pending_trigger.id), &trigger)
+    .unwrap();
 
   let queued = h.create_ttl("ttl-queued-input", hours_ago(2)).await;
   h.dispatcher
-    .admit_input(&queued.id, event_types::AGENT_MESSAGE, "queued", "agent", json!({"input_id": "queued-input"}))
+    .admit_input(
+      &queued.id,
+      event_types::AGENT_MESSAGE,
+      "queued",
+      "agent",
+      json!({"input_id": "queued-input"}),
+    )
     .await
     .unwrap();
 
   let running = h.create_ttl("ttl-running-run", hours_ago(2)).await;
   let guard = h.features.store.control_lock().await;
-  h.features.store.register_run_locked(&guard, &running.id, live_run(&running.id, "live-run"), None).await.unwrap();
+  h.features
+    .store
+    .register_run_locked(&guard, &running.id, live_run(&running.id, "live-run"), None)
+    .await
+    .unwrap();
   drop(guard);
 
   let parent = h.create_ttl("ttl-open-child", hours_ago(2)).await;
@@ -246,20 +280,34 @@ async fn unfinished_subtree_work_defers_every_due_ttl_archive() {
 async fn a_ttl_manager_cannot_archive_itself_and_a_saved_close_request_stays_inert() {
   let h = Harness::new(60);
   let session = h
-    .create_manager("ttl-self-refusal", None, session_archive::create_slot_values("ttl", Some(hours_ago(2))).unwrap())
+    .create_manager(
+      "ttl-self-refusal",
+      None,
+      session_archive::create_slot_values("ttl", Some(hours_ago(2))).unwrap(),
+    )
     .await;
   let guard = h.features.store.control_lock().await;
-  h.features.store.register_run_locked(&guard, &session.id, live_run(&session.id, "run-1"), None).await.unwrap();
+  h.features
+    .store
+    .register_run_locked(&guard, &session.id, live_run(&session.id, "run-1"), None)
+    .await
+    .unwrap();
   drop(guard);
 
-  let result =
-    h.completion.archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false).await;
+  let result = h
+    .completion
+    .archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false)
+    .await;
   assert!(matches!(result, Err(StoreError::Conflict(_))), "{result:?}");
   assert_eq!(h.state(&session.id).await, "open");
 
   let saved = h.create_manager("ttl-close-request", None, Map::new()).await;
   let guard = h.features.store.control_lock().await;
-  h.features.store.register_run_locked(&guard, &saved.id, live_run(&saved.id, "run-1"), None).await.unwrap();
+  h.features
+    .store
+    .register_run_locked(&guard, &saved.id, live_run(&saved.id, "run-1"), None)
+    .await
+    .unwrap();
   drop(guard);
   let (status, _) = h
     .completion
@@ -267,10 +315,19 @@ async fn a_ttl_manager_cannot_archive_itself_and_a_saved_close_request_stays_ine
     .await
     .expect("self mode stores the close request");
   assert_eq!(status, 202);
-  session_archive::write_fields(&h.features.store, &saved.id, "ttl", Some(hours_ago(2))).await.unwrap();
-  h.dispatcher.finish_run(&saved.id, "run-1", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  session_archive::write_fields(&h.features.store, &saved.id, "ttl", Some(hours_ago(2)))
+    .await
+    .unwrap();
+  h.dispatcher
+    .finish_run(&saved.id, "run-1", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
 
-  assert_eq!(h.state(&saved.id).await, "open", "the ttl mode leaves saved close requests incomplete");
+  assert_eq!(
+    h.state(&saved.id).await,
+    "open",
+    "the ttl mode leaves saved close requests incomplete"
+  );
 }
 
 #[tokio::test]
@@ -280,7 +337,9 @@ async fn validation_boundaries_refuse_bad_modes_and_surface_corrupt_reads() {
   assert!(session_archive::create_slot_values("ttl", None).is_err());
 
   let session = h.create_manager("validation-target", None, Map::new()).await;
-  assert!(session_archive::write_fields(&h.features.store, &session.id, "forever", None).await.is_err());
+  assert!(
+    session_archive::write_fields(&h.features.store, &session.id, "forever", None).await.is_err()
+  );
   let unchanged = h.features.store.load_task_meta(&session.id).await.unwrap();
   assert_eq!(session_archive::mode_of(&unchanged).unwrap(), ArchiveMode::SelfMode);
 
@@ -301,7 +360,8 @@ fn metadata_without_the_slot_round_trips_the_archive_fields_for_rollback() {
   meta.set_extra(session_archive::INBOUND_FIELD, json!("2026-01-01T00:00:00Z"));
 
   let written = meta.to_json_string(&[], true);
-  let read = SessionMetadata::from_json(&written, None).expect("metadata without the slot still reads");
+  let read =
+    SessionMetadata::from_json(&written, None).expect("metadata without the slot still reads");
 
   assert_eq!(read.extra(session_archive::MODE_FIELD), Some(&json!("ttl")));
   assert_eq!(read.extra(session_archive::INBOUND_FIELD), Some(&json!("2026-01-01T00:00:00Z")));
@@ -314,7 +374,10 @@ fn the_registered_slot_exposes_self_as_the_default() {
     slot.fields.into_iter().map(|field| (field.name.to_string(), field.default)).collect();
   assert_eq!(fields[session_archive::MODE_FIELD], json!("self"));
   assert_eq!(fields[session_archive::INBOUND_FIELD], Value::Null);
-  assert_eq!(thread_origin::platform_of(&SessionMetadata::new("plain", "plain", TaskProfile::Manager)), None);
+  assert_eq!(
+    thread_origin::platform_of(&SessionMetadata::new("plain", "plain", TaskProfile::Manager)),
+    None
+  );
 }
 
 #[test]
@@ -323,7 +386,8 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
-    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+    charliebot_tasks::test_support::empty_memory::register(&mut registry)
+      .expect("the memory entries reader registers");
     registry
       .install_package("runtime.tasks", |hooks| {
         charliebot_tasks::register(hooks, &charliebot_services::Late::default())
@@ -337,7 +401,8 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
-    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+    charliebot_tasks::test_support::empty_memory::register(&mut registry)
+      .expect("the memory entries reader registers");
     registry
       .install_package("runtime.tasks", |hooks| {
         charliebot_tasks::register(hooks, &charliebot_services::Late::default())
@@ -360,19 +425,33 @@ fn ttl_slots(inbound_at: UtcDateTime) -> Map<String, Value> {
 }
 
 fn task_closed_count(h: &Harness, session_id: &str) -> usize {
-  h.features.store.load_all_facts(session_id).unwrap().iter().filter(|event| event["type"] == "task_closed").count()
+  h.features
+    .store
+    .load_all_facts(session_id)
+    .unwrap()
+    .iter()
+    .filter(|event| event["type"] == "task_closed")
+    .count()
 }
 
 async fn register_live(h: &Harness, session_id: &str, run_id: &str) {
   let guard = h.features.store.control_lock().await;
-  h.features.store.register_run_locked(&guard, session_id, live_run(session_id, run_id), None).await.unwrap();
+  h.features
+    .store
+    .register_run_locked(&guard, session_id, live_run(session_id, run_id), None)
+    .await
+    .unwrap();
 }
 
 async fn finish_run_at_locked(h: &Harness, session_id: &str, run_id: &str, ended_at: UtcDateTime) {
   let guard = h.features.store.control_lock().await;
   let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
   outcome.ended_at = Some(ended_at);
-  h.features.store.record_finish_locked(&guard, session_id, run_id, outcome).await.expect("the run finishes");
+  h.features
+    .store
+    .record_finish_locked(&guard, session_id, run_id, outcome)
+    .await
+    .expect("the run finishes");
 }
 
 #[tokio::test]
@@ -402,7 +481,9 @@ async fn a_change_inside_the_final_lock_writes_no_close_fact() {
             session_archive::write_fields_locked(&store, guard, &id, "self", None).await.unwrap();
           }
           FinalChange::Deadline => {
-            session_archive::write_inbound_locked(&store, guard, &id, UtcDateTime::now()).await.unwrap();
+            session_archive::write_inbound_locked(&store, guard, &id, UtcDateTime::now())
+              .await
+              .unwrap();
           }
           FinalChange::Blocker => {
             store.register_run_locked(guard, &id, live_run(&id, "late-run"), None).await.unwrap();
@@ -426,7 +507,13 @@ async fn a_queued_input_and_the_commit_gate_race_both_ways() {
   interleave::hold(point::ARCHIVE_BEFORE_COMMIT, &session.id, move || {
     Box::pin(async move {
       dispatcher
-        .admit_input(&id, event_types::AGENT_MESSAGE, "queued", "agent", json!({"input_id": "queued-input"}))
+        .admit_input(
+          &id,
+          event_types::AGENT_MESSAGE,
+          "queued",
+          "agent",
+          json!({"input_id": "queued-input"}),
+        )
         .await
         .unwrap();
     })
@@ -444,8 +531,16 @@ async fn a_queued_input_and_the_commit_gate_race_both_ways() {
       assert_eq!(archive_scanner::scan_once(&tasks).await.unwrap(), 1);
     })
   });
-  let result =
-    h.dispatcher.admit_input(&id, event_types::AGENT_MESSAGE, "late", "agent", json!({"input_id": "late-input"})).await;
+  let result = h
+    .dispatcher
+    .admit_input(
+      &id,
+      event_types::AGENT_MESSAGE,
+      "late",
+      "agent",
+      json!({"input_id": "late-input"}),
+    )
+    .await;
   assert!(matches!(result, Err(StoreError::Archived(_))), "{result:?}");
   assert_eq!(h.state(&session.id).await, "archived");
   assert!(h.dispatcher.pending_inputs(&session.id).unwrap().is_empty());
@@ -459,7 +554,9 @@ async fn a_restarted_server_recomputes_the_same_mode_inbound_time_and_deadline()
   let before = h.features.store.load_task_meta(&session.id).await.unwrap();
   let inbound_before = session_archive::inbound_at_of(&before).unwrap();
   let activity_before =
-    session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id)).await.unwrap();
+    session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id))
+      .await
+      .unwrap();
 
   let h = h.restart();
 
@@ -467,7 +564,9 @@ async fn a_restarted_server_recomputes_the_same_mode_inbound_time_and_deadline()
   assert_eq!(session_archive::mode_of(&after).unwrap(), ArchiveMode::Ttl);
   assert_eq!(session_archive::inbound_at_of(&after).unwrap(), inbound_before);
   assert_eq!(
-    session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id)).await.unwrap(),
+    session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id))
+      .await
+      .unwrap(),
     activity_before
   );
   assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
@@ -480,7 +579,9 @@ async fn a_crash_after_the_inbound_write_keeps_the_deadline_on_the_persisted_clo
   let session = h.create_ttl("ttl-crash-before-rearm", hours_ago(3)).await;
   // The follow admission wrote its inbound time, then the process died before it armed the trigger.
   let guard = h.features.store.control_lock().await;
-  session_archive::write_inbound_locked(&h.features.store, &guard, &session.id, UtcDateTime::now()).await.unwrap();
+  session_archive::write_inbound_locked(&h.features.store, &guard, &session.id, UtcDateTime::now())
+    .await
+    .unwrap();
   drop(guard);
 
   let h = h.restart();
@@ -499,8 +600,10 @@ async fn a_thread_manager_and_a_web_manager_follow_the_same_ttl_policy() {
 
   for session in [&web, &thread] {
     register_live(&h, &session.id, "run-1").await;
-    let result =
-      h.completion.archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false).await;
+    let result = h
+      .completion
+      .archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false)
+      .await;
     assert!(matches!(result, Err(StoreError::Conflict(_))), "{} {result:?}", session.id);
   }
   assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);

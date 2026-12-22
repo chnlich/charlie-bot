@@ -37,7 +37,9 @@ pub use wake::{apply_sequence_wake_duties, native_continuation_matches};
 pub use model::RunEndPoint;
 use model::*;
 pub(crate) use model::{DeferredLanding, ReviewSpawnOutcome};
-pub use model::{RUN_END_LANDING_RETRY_INTERVAL, TaskExecutionAdapter, closed_task_stop_request_id};
+pub use model::{
+  RUN_END_LANDING_RETRY_INTERVAL, TaskExecutionAdapter, closed_task_stop_request_id,
+};
 pub(crate) use support::canonical_task_spec_text;
 use support::*;
 pub(crate) use worker_follow::{ResumeWait, WorkerResume};
@@ -64,8 +66,8 @@ use charliebot_store::ChatEvent;
 use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{
-  self, OBSERVATION_EVENTS_REF, OBSERVATION_MODEL, OBSERVATION_NATIVE_SESSION_ID, OBSERVATION_RAW_LOG_REF,
-  OBSERVATION_RESULT_REF, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
+  self, OBSERVATION_EVENTS_REF, OBSERVATION_MODEL, OBSERVATION_NATIVE_SESSION_ID,
+  OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
 };
 use charliebot_store::{StoreError, StoreResult};
 use futures_util::future::BoxFuture;
@@ -77,7 +79,9 @@ use crate::dispatch::{DispatchExecutor, Dispatcher};
 use crate::git;
 use crate::handoff::{self};
 use crate::kept_worktree_detach;
-use crate::master_queue::{MasterQueue, PersistAndBroadcastFn, SessionCallbacks, TaskTreeActivityFn};
+use crate::master_queue::{
+  MasterQueue, PersistAndBroadcastFn, SessionCallbacks, TaskTreeActivityFn,
+};
 use crate::master_state::TaskFinishCallback;
 use crate::push_guard_env;
 use crate::run_error;
@@ -113,10 +117,19 @@ impl TaskExecutionAdapter {
 }
 
 /// Whether the launch state's in-flight launches or the recovery's resume follows drive a run of `session_id`.
-fn drives_session_in(launches: &Mutex<LaunchState>, recovery: &RecoveryState, session_id: &str) -> bool {
+fn drives_session_in(
+  launches: &Mutex<LaunchState>,
+  recovery: &RecoveryState,
+  session_id: &str,
+) -> bool {
   let of_node = |(session, _): &LaunchKey| session == session_id;
   launches.lock().expect("task execution launch state is not poisoned").inflight.iter().any(of_node)
-    || recovery.resume_follows.lock().expect("resume follow set is not poisoned").iter().any(of_node)
+    || recovery
+      .resume_follows
+      .lock()
+      .expect("resume follow set is not poisoned")
+      .iter()
+      .any(of_node)
 }
 
 impl TaskExecutionAdapter {
@@ -130,7 +143,8 @@ impl TaskExecutionAdapter {
   pub(crate) fn drives_session_fn(&self) -> DrivesFn {
     let launches = Arc::clone(&self.launches);
     let recovery = Arc::clone(&self.recovery);
-    let drives: DrivesFn = Arc::new(move |session_id: &str| drives_session_in(&launches, &recovery, session_id));
+    let drives: DrivesFn =
+      Arc::new(move |session_id: &str| drives_session_in(&launches, &recovery, session_id));
     drives
   }
 
@@ -198,18 +212,23 @@ impl TaskExecutionAdapter {
         return Ok(None);
       }
       if let Some(launch_run_id) = launch_run_id {
-        let run = self
-          .features
-          .store
-          .read_run_sync(session_id, launch_run_id)?
-          .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(launch_run_id, session_id)))?;
+        let run =
+          self.features.store.read_run_sync(session_id, launch_run_id)?.ok_or_else(|| {
+            StoreError::not_found(run_records::run_not_found_in_task_text(
+              launch_run_id,
+              session_id,
+            ))
+          })?;
         if state.runs.terminal_outcome(&run.id)?.is_some()
           || run.pid.is_some()
           || state.runs.stop_requested(&run.id, None)
         {
           return Ok(None);
         }
-        if run.kind == RunKind::ManagerTurn && run.input_event_ids.is_empty() && !pending_inputs.is_empty() {
+        if run.kind == RunKind::ManagerTurn
+          && run.input_event_ids.is_empty()
+          && !pending_inputs.is_empty()
+        {
           self.dispatch.claim_input_batch_locked(&guard, session_id, &run.id, None)?;
         } else if run.kind == RunKind::ManagerTurn
           && run.input_event_ids.is_empty()
@@ -228,14 +247,15 @@ impl TaskExecutionAdapter {
         }
         let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
         // Turn start runs before the run is built, so the run records the member this turn runs on.
-        let (change, exhausted) = match model_pool::start_turn(&self.features, &self.pool, &cfg, &mut meta)
-          .await
-          .map_err(|error| StoreError::invalid(error.to_string()))?
-        {
-          model_pool::TurnStart::Kept => (None, None),
-          model_pool::TurnStart::Changed(change) => (Some(change), None),
-          model_pool::TurnStart::Exhausted(message) => (None, Some(message)),
-        };
+        let (change, exhausted) =
+          match model_pool::start_turn(&self.features, &self.pool, &cfg, &mut meta)
+            .await
+            .map_err(|error| StoreError::invalid(error.to_string()))?
+          {
+            model_pool::TurnStart::Kept => (None, None),
+            model_pool::TurnStart::Changed(change) => (Some(change), None),
+            model_pool::TurnStart::Exhausted(message) => (None, Some(message)),
+          };
         let (backend, model) = match &exhausted {
           Some(_) => (String::new(), None),
           None => spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
@@ -250,7 +270,10 @@ impl TaskExecutionAdapter {
             let mut run = manager_run_record(session_id, &run_id, &backend, model.as_deref());
             if exhausted.is_some() {
               // The turn never names a member: it ends with the exhausted error.
-              run.backend = meta.extra(model_pool::POOL_MEMBER_FIELD).and_then(Value::as_str).map(str::to_string);
+              run.backend = meta
+                .extra(model_pool::POOL_MEMBER_FIELD)
+                .and_then(Value::as_str)
+                .map(str::to_string);
             }
             run
           } else {
@@ -259,7 +282,11 @@ impl TaskExecutionAdapter {
             run
           };
           let task_spec = canonical_task_spec_text(meta.task.as_ref())?;
-          self.features.store.register_run_locked(&guard, session_id, run, task_spec.as_deref()).await?;
+          self
+            .features
+            .store
+            .register_run_locked(&guard, session_id, run, task_spec.as_deref())
+            .await?;
         }
         match self.dispatch.claim_input_batch_locked(&guard, session_id, &run_id, None) {
           Ok(bound) if !bound.is_empty() => {}
@@ -278,14 +305,18 @@ impl TaskExecutionAdapter {
           if meta.profile == TaskProfile::Manager {
             let intent = change.event();
             let run_dir = self.features.store.run_dir(session_id, &run_id);
-            handoff::write_pending_switch(&run_dir, &intent).map_err(|error| StoreError::new(format!("{error:#}")))?;
+            handoff::write_pending_switch(&run_dir, &intent)
+              .map_err(|error| StoreError::new(format!("{error:#}")))?;
             switch_intent = Some((meta.clone(), intent));
           } else {
-            member_event = Some(self.features.store.append_control_fact(&guard, session_id, change.event()).await?);
+            member_event = Some(
+              self.features.store.append_control_fact(&guard, session_id, change.event()).await?,
+            );
           }
         }
         if let Some(message) = exhausted {
-          let single_model_worker = meta.profile == TaskProfile::Worker && cfg.backends.pool(&meta.backend).is_none();
+          let single_model_worker =
+            meta.profile == TaskProfile::Worker && cfg.backends.pool(&meta.backend).is_none();
           exhausted_turn = Some((run_id.clone(), message, single_model_worker));
         }
       }
@@ -339,13 +370,16 @@ impl TaskExecutionAdapter {
         .map_err(|error| StoreError::new(format!("{error:#}")))?;
       if single_model_worker {
         // The parent learns the model and its recovery time from the same report a run's failure sends.
-        let run = self
-          .features
-          .store
-          .read_run_sync(session_id, &run_id)?
-          .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(&run_id, session_id)))?;
+        let run = self.features.store.read_run_sync(session_id, &run_id)?.ok_or_else(|| {
+          StoreError::not_found(run_records::run_not_found_in_task_text(&run_id, session_id))
+        })?;
         self
-          .report_failure_to_parent(session_id, &run, RunOutcomeKind::Failed.as_str(), Some(&message))
+          .report_failure_to_parent(
+            session_id,
+            &run,
+            RunOutcomeKind::Failed.as_str(),
+            Some(&message),
+          )
           .await
           .map_err(|error| StoreError::new(format!("{error:#}")))?;
       }
@@ -375,7 +409,11 @@ impl TaskExecutionAdapter {
     Ok(false)
   }
 
-  async fn cleanup_worktree_if_delivered(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<()> {
+  async fn cleanup_worktree_if_delivered(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+  ) -> anyhow::Result<()> {
     let Some(meta) = self.features.store.load_meta(session_id).await? else { return Ok(()) };
     if meta.task.as_ref().is_some_and(|task| task.keep_worktree) {
       // The worktree stays for the process that needs it. Its branch is released once no other run of the task still
@@ -395,8 +433,10 @@ impl TaskExecutionAdapter {
     if let Err(error) = self.features.hooks.settle_idle_compaction(session_id).await {
       tracing::warn!(target: "charliebot_tasks", session = %session_id, error = ?error, "worktree_cleanup_idle_compaction_failed");
     }
-    let fields =
-      Map::from_iter([(event_types::RUN_ID.to_string(), json!(run.id)), ("session".to_string(), json!(session_id))]);
+    let fields = Map::from_iter([
+      (event_types::RUN_ID.to_string(), json!(run.id)),
+      ("session".to_string(), json!(session_id)),
+    ]);
     let run_dir = self.features.store.run_dir(session_id, &run.id);
     git::git_worktree_remove_reporting(
       run.repo_path.as_deref(),
@@ -421,7 +461,11 @@ impl TaskExecutionAdapter {
       let activity = features.store.task_tree_activity(id)?;
       Ok((activity.has_running_tasks, activity.work_state))
     });
-    self.queue.session_callbacks(Arc::clone(&self.features), Arc::clone(&self.completion), tree_activity)
+    self.queue.session_callbacks(
+      Arc::clone(&self.features),
+      Arc::clone(&self.completion),
+      tree_activity,
+    )
   }
 
   /// The finish recorder both manager-turn paths hand the master queue: it records the run's evidence, lands the
@@ -459,7 +503,11 @@ impl TaskExecutionAdapter {
         let finished: anyhow::Result<bool> = async {
           // The finish recorder claims only the inputs the live Run delivered, as its persisted events name them, so a
           // queued message the live Run never took stays pending for the next turn.
-          let delivered = features.store.run_turn_facts_sync(&session_id, &run_id, &[event_types::INPUT_DELIVERED])?;
+          let delivered = features.store.run_turn_facts_sync(
+            &session_id,
+            &run_id,
+            &[event_types::INPUT_DELIVERED],
+          )?;
           let delivered = crate::midturn_delivery::delivered_input_ids(&delivered, &run_id);
           crate::midturn_delivery::claim_finish_inputs(
             dispatch.as_ref(),
@@ -495,7 +543,11 @@ impl TaskExecutionAdapter {
 
           let guard = features.store.control_lock().await;
           if features.store.run_has_terminal_outcome(&session_id, &run_id)? {
-            let recorded = features.store.run_turn_facts_sync(&session_id, &run_id, &[event_types::MASTER_DONE])?;
+            let recorded = features.store.run_turn_facts_sync(
+              &session_id,
+              &run_id,
+              &[event_types::MASTER_DONE],
+            )?;
             if recorded.is_empty() {
               persist_done(session_id.clone(), done_event).await?;
             }
@@ -521,7 +573,10 @@ impl TaskExecutionAdapter {
           outcome.ended_at = ended_at;
           outcome.error = run_error_text;
           persist_done(session_id.clone(), done_event).await?;
-          features.store.record_finish_locked(&guard, &session_id, &run_id, outcome.clone()).await?;
+          features
+            .store
+            .record_finish_locked(&guard, &session_id, &run_id, outcome.clone())
+            .await?;
           drop(guard);
 
           dispatch.finish_run(&session_id, &run_id, outcome).await?;
@@ -552,11 +607,27 @@ impl TaskExecutionAdapter {
   /// Whether this process already drives `run_id`: its launch is in flight, or a resume follow holds it.
   pub(crate) fn drives_run(&self, session_id: &str, run_id: &str) -> bool {
     let key = (session_id.to_string(), run_id.to_string());
-    self.launches.lock().expect("task execution launch state is not poisoned").inflight.contains(&key)
-      || self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").contains(&key)
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .inflight
+      .contains(&key)
+      || self
+        .recovery
+        .resume_follows
+        .lock()
+        .expect("resume follow set is not poisoned")
+        .contains(&key)
   }
 
-  pub(crate) fn child_env(&self, session_id: &str, run_id: &str, agent: &str, run: &RunRecord) -> StoreResult<Env> {
+  pub(crate) fn child_env(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    agent: &str,
+    run: &RunRecord,
+  ) -> StoreResult<Env> {
     let key = self
       .features
       .credentials
@@ -576,7 +647,13 @@ impl TaskExecutionAdapter {
       &key,
     )
     .map_err(|error| StoreError::new(error.to_string()))?;
-    let home = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?.charliebot_home.clone();
+    let home = self
+      .features
+      .config
+      .get()
+      .map_err(|error| StoreError::new(error.to_string()))?
+      .charliebot_home
+      .clone();
     let mut env = Env::from([
       (launch_loop::SESSION_ID_ENV.to_string(), session_id.to_string()),
       (
@@ -586,8 +663,8 @@ impl TaskExecutionAdapter {
       (RUN_TOKEN_ENV.to_string(), token),
       (CHARLIEBOT_HOME_ENV.to_string(), home.to_string_lossy().into_owned()),
     ]);
-    let inherited_count =
-      push_guard_env::inherited_config_count().map_err(|error| StoreError::new(error.to_string()))?;
+    let inherited_count = push_guard_env::inherited_config_count()
+      .map_err(|error| StoreError::new(error.to_string()))?;
     push_guard_env::apply(&mut env, &home, run, inherited_count)
       .map_err(|error| StoreError::new(format!("{error:#}")))?;
     Ok(env)
@@ -631,11 +708,9 @@ impl SequenceExecutor for TaskExecutionAdapter {
       if let Some(outcome) = terminal.filter(|_| !self.run_end_open(session_id, run_id)) {
         return Ok(SequenceLaunchSettlement { outcome: Some(outcome), withheld: None });
       }
-      let run = self
-        .features
-        .store
-        .read_run_sync(session_id, run_id)?
-        .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
+      let run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
+        StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
+      })?;
       if run.pid.is_some() {
         let outcome = self.await_terminal(session_id, run_id).await?;
         return Ok(SequenceLaunchSettlement { outcome: Some(outcome), withheld: None });
@@ -649,15 +724,23 @@ impl SequenceExecutor for TaskExecutionAdapter {
       if let Some(receiver) = receiver.as_mut() {
         loop {
           if let Some(settlement) = receiver.borrow().clone() {
-            return Ok(SequenceLaunchSettlement { outcome: settlement.outcome, withheld: settlement.withheld });
+            return Ok(SequenceLaunchSettlement {
+              outcome: settlement.outcome,
+              withheld: settlement.withheld,
+            });
           }
-          receiver.changed().await.map_err(|_| StoreError::new(format!("run {run_id} launch settlement closed")))?;
+          receiver
+            .changed()
+            .await
+            .map_err(|_| StoreError::new(format!("run {run_id} launch settlement closed")))?;
         }
       }
       if let Some(outcome) = self.terminal_outcome(session_id, run_id)? {
         return Ok(SequenceLaunchSettlement { outcome: Some(outcome), withheld: None });
       }
-      Err(StoreError::new(format!("run {run_id} settled without a terminal fact or launch verdict")))
+      Err(StoreError::new(format!(
+        "run {run_id} settled without a terminal fact or launch verdict"
+      )))
     })
   }
 }

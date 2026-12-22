@@ -9,7 +9,8 @@ use serde_json::Value;
 pub fn tool_input_first_line(tool: &Value) -> String {
   let rendered = match tool.get("input") {
     Some(Value::Object(input)) => {
-      let is_bash = matches!(tool.get("name").and_then(Value::as_str), Some(SHELL_TOOL) | Some("bash"));
+      let is_bash =
+        matches!(tool.get("name").and_then(Value::as_str), Some(SHELL_TOOL) | Some("bash"));
       match (is_bash, input.get("command")) {
         (true, Some(Value::String(command))) => command.clone(),
         _ => text_repr::json_dumps(&Value::Object(input.clone()), &ONE_LINE_JSON),

@@ -14,8 +14,9 @@ The address behind each link handle of the text above. The user sees a link's la
 identifier or a path in an address is not in the text. Read the addresses to check sources and decision links.";
 
 /// A decision line's link field that names a handle.
-static LINK_FIELD: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"LINK:[\s`<\[(]*link(\d+)[`>\])]*").expect("the link field pattern is valid"));
+static LINK_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"LINK:[\s`<\[(]*link(\d+)[`>\])]*").expect("the link field pattern is valid")
+});
 
 /// The addresses that one probe input has hidden, each listed once, in the order of its handle.
 #[derive(Default)]
@@ -61,8 +62,12 @@ impl Links {
 
   /// The block that lists the addresses, or `None` when the input holds no link.
   pub(crate) fn block(&self) -> Option<String> {
-    let lines: Vec<String> =
-      self.addresses.iter().enumerate().map(|(index, address)| format!("link{} = {address}", index + 1)).collect();
+    let lines: Vec<String> = self
+      .addresses
+      .iter()
+      .enumerate()
+      .map(|(index, address)| format!("link{} = {address}", index + 1))
+      .collect();
     (!lines.is_empty()).then(|| format!("{HEADER}\n{}", lines.join("\n")))
   }
 }
@@ -75,7 +80,10 @@ pub fn restore_link_fields(text: &str, answer: &str) -> anyhow::Result<String> {
   Ok(
     LINK_FIELD
       .replace_all(answer, |captures: &Captures| {
-        let address = captures[1].parse::<usize>().ok().and_then(|number| links.addresses.get(number.checked_sub(1)?));
+        let address = captures[1]
+          .parse::<usize>()
+          .ok()
+          .and_then(|number| links.addresses.get(number.checked_sub(1)?));
         address.map_or_else(|| captures[0].to_string(), |address| format!("LINK: {address}"))
       })
       .into_owned(),
@@ -91,14 +99,22 @@ mod tests {
   fn a_link_address_leaves_the_text_and_the_label_and_a_bare_address_stay() {
     let text = "See [the plan](/?session=abc#draft-1) and [again](</?session=abc#draft-1>) or https://x.test/run-7.";
     let mut links = Links::default();
-    assert_eq!(links.hide(text).unwrap(), "See [the plan](link1) and [again](<link1>) or https://x.test/run-7.");
-    assert!(links.block().unwrap().ends_with("\nlink1 = /?session=abc#draft-1"), "{:?}", links.block());
+    assert_eq!(
+      links.hide(text).unwrap(),
+      "See [the plan](link1) and [again](<link1>) or https://x.test/run-7."
+    );
+    assert!(
+      links.block().unwrap().ends_with("\nlink1 = /?session=abc#draft-1"),
+      "{:?}",
+      links.block()
+    );
   }
 
   #[test]
   fn a_decision_line_gets_its_address_back() {
     let text = "[Approve?](https://x.test/plan.html#fork-1)";
-    let answer = "(9) Approve? | KIND: takeoff | LINK: link1\n(9) Other? | KIND: takeoff | LINK: link2";
+    let answer =
+      "(9) Approve? | KIND: takeoff | LINK: link1\n(9) Other? | KIND: takeoff | LINK: link2";
     assert_eq!(
       restore_link_fields(text, answer).unwrap(),
       "(9) Approve? | KIND: takeoff | LINK: https://x.test/plan.html#fork-1\n(9) Other? | KIND: takeoff | LINK: link2"

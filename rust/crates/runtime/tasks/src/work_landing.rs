@@ -80,7 +80,9 @@ pub(crate) async fn landing_for_work(
       on_main: Some(commit),
       reason: note,
     }),
-    Ok(Delivery::Refused { reason }) => Ok(WorkLanding { delivered: None, on_main: Some(commit), reason }),
+    Ok(Delivery::Refused { reason }) => {
+      Ok(WorkLanding { delivered: None, on_main: Some(commit), reason })
+    }
     Err(error) => Ok(WorkLanding {
       delivered: None,
       on_main: Some(commit),
@@ -114,16 +116,25 @@ async fn branch_commit(
   let creation = match git::git_branch_creation_point(repo, branch_name).await {
     Ok(creation) => creation,
     Err(error) => {
-      return Ok(Err(format!("the creation point of work branch {branch_name} cannot be read: {error:#}")));
+      return Ok(Err(format!(
+        "the creation point of work branch {branch_name} cannot be read: {error:#}"
+      )));
     }
   };
   let own = match work_branch::own_commits(repo, branch_name, &tip, target).await {
     Ok(own) => own,
-    Err(error) => return Ok(Err(format!("counting the commits of work branch {branch_name} failed: {error:#}"))),
+    Err(error) => {
+      return Ok(Err(format!(
+        "counting the commits of work branch {branch_name} failed: {error:#}"
+      )));
+    }
   };
   if own.count == 0 {
     if own.reset || !work_branch::created_from_task_branch(repo, branch_name).await? {
-      return Ok(Err(work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?));
+      return Ok(Err(
+        work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation)
+          .await?,
+      ));
     }
     let fact = record_fact(record);
     return Ok(Err(format!(

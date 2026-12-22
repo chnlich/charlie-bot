@@ -1,6 +1,6 @@
 use super::{
-  TaskExecutionAdapter, free_disk_gib, free_disk_gib_from_statvfs, is_out_of_space_error, native_continuation_matches,
-  nearest_existing_ancestor,
+  TaskExecutionAdapter, free_disk_gib, free_disk_gib_from_statvfs, is_out_of_space_error,
+  native_continuation_matches, nearest_existing_ancestor,
 };
 use charliebot_core::config::BackendOption;
 use charliebot_store::control_events;
@@ -23,7 +23,8 @@ fn out_of_space_text_from_a_flattened_store_error_is_found() {
     std::io::Error::from_raw_os_error(libc::ENOSPC)
   ));
   assert!(is_out_of_space_error(&flattened));
-  let other = charliebot_store::StoreError::new("/synthetic/home/sessions: Permission denied (os error 13)");
+  let other =
+    charliebot_store::StoreError::new("/synthetic/home/sessions: Permission denied (os error 13)");
   assert!(!is_out_of_space_error(&other));
 }
 
@@ -63,7 +64,15 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
     visible: true,
   };
   let matches = |held: Option<&str>, hash: &str, backend: &str, model: &str, reloads: bool| {
-    native_continuation_matches(held, Some(hash), Some(backend), Some(model), "snapshot-hash", &option, reloads)
+    native_continuation_matches(
+      held,
+      Some(hash),
+      Some(backend),
+      Some(model),
+      "snapshot-hash",
+      &option,
+      reloads,
+    )
   };
   let (held, backend, model) = (Some("native-session"), "synthetic-backend", "synthetic-model");
   for reloads in [false, true] {
@@ -74,8 +83,24 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
   }
   assert!(matches(held, "old-hash", backend, model, true));
   assert!(!matches(held, "old-hash", backend, model, false));
-  assert!(native_continuation_matches(held, None, Some(backend), Some(model), "snapshot-hash", &option, true));
-  assert!(!native_continuation_matches(held, None, Some(backend), Some(model), "snapshot-hash", &option, false));
+  assert!(native_continuation_matches(
+    held,
+    None,
+    Some(backend),
+    Some(model),
+    "snapshot-hash",
+    &option,
+    true
+  ));
+  assert!(!native_continuation_matches(
+    held,
+    None,
+    Some(backend),
+    Some(model),
+    "snapshot-hash",
+    &option,
+    false
+  ));
 }
 
 #[tokio::test]
@@ -86,7 +111,8 @@ async fn the_startup_step_inserts_the_master_queue_that_reports_an_idle_session(
   use charliebot_services::RuntimeHooks;
 
   let home = tempfile::tempdir().expect("temporary directory exists");
-  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+  let features =
+    charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
   let tasks = task_runtime_over(Arc::clone(&features));
 
   let busy = crate::master_queue::session_is_busy(&tasks.queue, "synthetic-session");
@@ -107,7 +133,8 @@ async fn a_running_turn_reports_the_session_busy_and_acknowledges_a_delivered_in
 
   let home = tempfile::tempdir().expect("temporary directory exists");
   crate::test_fixtures::write_checkout(home.path());
-  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+  let features =
+    charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
   let tasks = task_runtime_over(Arc::clone(&features));
 
   let queue = Arc::clone(&tasks.queue);
@@ -142,7 +169,11 @@ async fn a_running_turn_reports_the_session_busy_and_acknowledges_a_delivered_in
   let session_id = "synthetic-running-session";
   let request = MasterTurnRequest {
     cfg: features.config.get().expect("the config loads"),
-    session_meta: SessionMetadata::new(session_id, "Synthetic running session", TaskProfile::Manager),
+    session_meta: SessionMetadata::new(
+      session_id,
+      "Synthetic running session",
+      TaskProfile::Manager,
+    ),
     user_content: "synthetic turn".to_string(),
     callbacks,
     user_event_ids: vec!["input-first".to_string(), "input-second".to_string()],
@@ -203,11 +234,20 @@ async fn await_terminal_reuses_one_node_state_fold_across_polls() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let meta = test_fixtures::manager_session(features, "await-terminal-count", "fable", None, "claude-await").await;
-  features.store.append_chat_event(&meta.id, json!({"type":"user","content":"synthetic input"})).await.unwrap();
+  let meta =
+    test_fixtures::manager_session(features, "await-terminal-count", "fable", None, "claude-await")
+      .await;
   features
     .store
-    .append_chat_event(&meta.id, json!({"type":"run_finished","run_id":"terminal-count","outcome":"success"}))
+    .append_chat_event(&meta.id, json!({"type":"user","content":"synthetic input"}))
+    .await
+    .unwrap();
+  features
+    .store
+    .append_chat_event(
+      &meta.id,
+      json!({"type":"run_finished","run_id":"terminal-count","outcome":"success"}),
+    )
     .await
     .unwrap();
   let adapter = Arc::clone(&tasks.adapter);
@@ -240,9 +280,20 @@ async fn launch_history_helpers_reuse_one_facts_fold_and_shared_event_list() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let meta = test_fixtures::manager_session(features, "launch-history-count", "fable", None, "claude-launch").await;
+  let meta = test_fixtures::manager_session(
+    features,
+    "launch-history-count",
+    "fable",
+    None,
+    "claude-launch",
+  )
+  .await;
   for (id, content) in [("input-a", "first input"), ("input-b", "second input")] {
-    features.store.append_chat_event(&meta.id, json!({"id":id,"type":"user","content":content})).await.unwrap();
+    features
+      .store
+      .append_chat_event(&meta.id, json!({"id":id,"type":"user","content":content}))
+      .await
+      .unwrap();
   }
   let guard = features.store.control_lock().await;
   let mut previous = super::worker_run_record(&meta.id, "run-a", "fable", None);
@@ -272,16 +323,39 @@ async fn launch_history_helpers_reuse_one_facts_fold_and_shared_event_list() {
 
   let mut inherited = current.clone();
   adapter.inherit_worker_continuation(&meta, &mut inherited).await.unwrap();
-  assert!(adapter.run_continuation(&meta, &current, &option, &snapshot, &facts, &facts.runs).unwrap().is_some());
+  assert!(
+    adapter
+      .run_continuation(&meta, &current, &option, &snapshot, &facts, &facts.runs)
+      .unwrap()
+      .is_some()
+  );
   assert_eq!(adapter.batch_only_context(&meta, &current).await.unwrap(), "second input");
   assert_eq!(adapter.work_description(&meta, &current).await.unwrap(), "second input");
-  assert!(adapter.later_messages_section(&meta, &current, &history).await.unwrap().contains("second input"));
+  assert!(
+    adapter
+      .later_messages_section(&meta, &current, &history)
+      .await
+      .unwrap()
+      .contains("second input")
+  );
 
   let after = features.store.history_work();
-  assert_eq!(after.full_folds - before.full_folds, 1, "the launch's repeated fact queries share one node fold");
-  assert_eq!(after.event_history_views - before.event_history_views, 1, "all builders reuse one history view");
+  assert_eq!(
+    after.full_folds - before.full_folds,
+    1,
+    "the launch's repeated fact queries share one node fold"
+  );
+  assert_eq!(
+    after.event_history_views - before.event_history_views,
+    1,
+    "all builders reuse one history view"
+  );
   assert_eq!(after.folded_events - before.folded_events, event_count);
-  assert_eq!(after.owned_event_clones - before.owned_event_clones, 0, "builders select from the shared event list");
+  assert_eq!(
+    after.owned_event_clones - before.owned_event_clones,
+    0,
+    "builders select from the shared event list"
+  );
   assert_eq!(current.kind, RunKind::Work);
 }
 
@@ -302,8 +376,14 @@ async fn worker_input_builders_read_no_log_when_the_log_grows() {
     &test_fixtures::claude_config(None),
   ));
   let features = &tasks.features;
-  let meta =
-    test_fixtures::manager_session(features, "worker-input-large-history", "fable", None, "claude-worker").await;
+  let meta = test_fixtures::manager_session(
+    features,
+    "worker-input-large-history",
+    "fable",
+    None,
+    "claude-worker",
+  )
+  .await;
   features
     .store
     .append_chat_event(
@@ -314,7 +394,10 @@ async fn worker_input_builders_read_no_log_when_the_log_grows() {
     .unwrap();
   features
     .store
-    .append_chat_event(&meta.id, json!({"id":"worker-input","type":"user","content":"Run the worker task"}))
+    .append_chat_event(
+      &meta.id,
+      json!({"id":"worker-input","type":"user","content":"Run the worker task"}),
+    )
     .await
     .unwrap();
   let scan = features.store.scan_live_facts(&meta.id).unwrap().expect("the history scan completes");
@@ -332,8 +415,16 @@ async fn worker_input_builders_read_no_log_when_the_log_grows() {
   assert_eq!(batch, "Run the worker task");
   assert_eq!(description, "Run the worker task");
   assert_eq!(after.file_reads - before.file_reads, 0, "the worker's inputs read no whole chat log");
-  assert_eq!(after.full_folds - before.full_folds, 0, "the worker's inputs select from sealed task facts");
-  assert_eq!(after.event_history_views - before.event_history_views, 0, "the worker's inputs build no history view");
+  assert_eq!(
+    after.full_folds - before.full_folds,
+    0,
+    "the worker's inputs select from sealed task facts"
+  );
+  assert_eq!(
+    after.event_history_views - before.event_history_views,
+    0,
+    "the worker's inputs build no history view"
+  );
 }
 
 /// The replay looks for the retry a failover registers. The store gives that retry the stable run id of the request,

@@ -22,7 +22,11 @@ const ACCESS_KEY: &str = "synthetic-key";
 /// A home whose operator key verifies tokens, and one session with one run of `kind`, with the token that names it.
 fn home_with_run(kind: &str) -> (tempfile::TempDir, String) {
   let home = tempfile::tempdir().unwrap();
-  fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n")).unwrap();
+  fs::write(
+    home.path().join("credentials.yaml"),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .unwrap();
   let session_dir = sessions_dir_in(home.path()).join("synthetic-session");
   fs::create_dir_all(&session_dir).unwrap();
   fs::write(
@@ -32,7 +36,8 @@ fn home_with_run(kind: &str) -> (tempfile::TempDir, String) {
   .unwrap();
   let run_dir = layout::runs_dir(&session_dir).join("synthetic-run");
   fs::create_dir_all(&run_dir).unwrap();
-  let record = format!(r#"{{"id":"synthetic-run","session_id":"synthetic-session","kind":"{kind}"}}"#);
+  let record =
+    format!(r#"{{"id":"synthetic-run","session_id":"synthetic-session","kind":"{kind}"}}"#);
   fs::write(run_dir.join(run_records::RUN_METADATA_NAME), record).unwrap();
   let claims = RunTokenClaims {
     session_id: "synthetic-session".to_string(),
@@ -46,7 +51,8 @@ fn home_with_run(kind: &str) -> (tempfile::TempDir, String) {
 #[test]
 fn a_web_page_landing_without_a_token_is_refused() {
   let home = tempfile::tempdir().unwrap();
-  let error = require_review_caller(home.path(), None).expect_err("a call with no token is refused");
+  let error =
+    require_review_caller(home.path(), None).expect_err("a call with no token is refused");
   assert!(format!("{error:#}").contains("carries no token"), "{error:#}");
 }
 
@@ -70,7 +76,14 @@ fn a_web_page_landing_from_the_review_run_names_its_event_stream() {
 /// Runs git in `dir` with a synthetic identity, and returns its trimmed stdout; a failing git call fails the test.
 pub(super) fn git_in(dir: &Path, args: &[&str]) -> String {
   let output = Command::new("git")
-    .args(["-c", "user.name=synthetic", "-c", "user.email=synthetic@example.invalid", "-c", "commit.gpgsign=false"])
+    .args([
+      "-c",
+      "user.name=synthetic",
+      "-c",
+      "user.email=synthetic@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+    ])
     .args(args)
     .current_dir(dir)
     .output()
@@ -131,8 +144,9 @@ fn the_screenshots_status_is_written_with_no_gh_on_path() {
   let token_command = root.path().join("token-command");
   write_executable(&token_command, "#!/bin/sh\nprintf 'synthetic-token\\n'\n");
   let sha = "c".repeat(40);
-  let (base, request) =
-    status_post::serve_once("HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  let (base, request) = status_post::serve_once(
+    "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+  );
 
   let child = Command::new(std::env::current_exe().unwrap())
     .args(["--exact", "land::review_gate_tests::screenshots_status_child"])
@@ -170,7 +184,9 @@ async fn screenshots_status_child() {
   let app = std::env::var(STATUS_TOKEN_COMMAND_ENV).expect("the token command is named");
   let sha = std::env::var(STATUS_SHA_ENV).expect("the head sha is named");
   let commands = TokenCommands { app, host: None };
-  status_post::write_success(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+  status_post::write_success(&base, &commands, "owner/repo", &sha)
+    .await
+    .expect("the status is written");
 }
 
 /// A stand-in token command that prints `token` on stdout and exits `status`. Returns its path.
@@ -180,7 +196,8 @@ fn token_script(root: &Path, name: &str, status: i32, token: &str) -> String {
   path.display().to_string()
 }
 
-const SUCCESS_RESPONSE: &str = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const SUCCESS_RESPONSE: &str =
+  "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// The App is installed on the repository: the status goes out under the App token, not the host identity.
 #[tokio::test]
@@ -193,7 +210,9 @@ async fn a_status_with_the_app_installed_posts_with_the_app_token() {
   let (base, request) = status_post::serve_once(SUCCESS_RESPONSE);
   let sha = "d".repeat(40);
 
-  status_post::write_success(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+  status_post::write_success(&base, &commands, "owner/repo", &sha)
+    .await
+    .expect("the status is written");
 
   let request = request.join().expect("the stand-in GitHub finishes");
   assert!(request.contains("Bearer synthetic-app-token"), "{request}");
@@ -211,7 +230,9 @@ async fn a_status_without_the_app_installed_posts_with_the_host_identity() {
   let (base, request) = status_post::serve_once(SUCCESS_RESPONSE);
   let sha = "e".repeat(40);
 
-  status_post::write_success(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+  status_post::write_success(&base, &commands, "owner/repo", &sha)
+    .await
+    .expect("the status is written");
 
   let request = request.join().expect("the stand-in GitHub finishes");
   assert!(request.contains("Bearer synthetic-host-token"), "{request}");
@@ -225,7 +246,10 @@ async fn a_status_whose_app_token_fails_stops_before_any_write() {
   let root = tempfile::tempdir().unwrap();
   let host_ran = root.path().join("host-ran");
   let host = root.path().join("host-token");
-  write_executable(&host, format!("#!/bin/sh\n: > '{}'\nprintf 'synthetic-host-token\\n'\n", host_ran.display()));
+  write_executable(
+    &host,
+    format!("#!/bin/sh\n: > '{}'\nprintf 'synthetic-host-token\\n'\n", host_ran.display()),
+  );
   let commands = TokenCommands {
     app: token_script(root.path(), "app-token", 1, "synthetic-app-token"),
     host: Some(host.display().to_string()),
@@ -237,7 +261,10 @@ async fn a_status_whose_app_token_fails_stops_before_any_write() {
     .expect_err("the status write stops");
 
   let message = format!("{refusal:#}");
-  assert!(message.contains("--write owner/repo") && message.contains("exit status: 1"), "{message}");
+  assert!(
+    message.contains("--write owner/repo") && message.contains("exit status: 1"),
+    "{message}"
+  );
   assert!(!host_ran.exists(), "the host identity was asked after the App token failed");
 }
 
@@ -245,7 +272,11 @@ async fn a_status_whose_app_token_fails_stops_before_any_write() {
 fn home_with_app_token_command(command: Option<&str>) -> tempfile::TempDir {
   let home = tempfile::tempdir().unwrap();
   if let Some(command) = command {
-    fs::write(home.path().join("config.yaml"), format!("github:\n  app_token_command: {command}\n")).unwrap();
+    fs::write(
+      home.path().join("config.yaml"),
+      format!("github:\n  app_token_command: {command}\n"),
+    )
+    .unwrap();
   }
   home
 }
@@ -281,6 +312,7 @@ fn a_github_origin_no_gate_reads_writes_no_status() {
 #[test]
 fn a_non_github_origin_writes_no_status_and_prints_no_line() {
   let home = home_with_app_token_command(Some("/synthetic/app-token"));
-  let route = status_route(false, None, "owner/repo", &RuntimeHooks::new(), home.path()).expect("the route resolves");
+  let route = status_route(false, None, "owner/repo", &RuntimeHooks::new(), home.path())
+    .expect("the route resolves");
   assert_eq!(route, StatusRoute::NoGithub);
 }

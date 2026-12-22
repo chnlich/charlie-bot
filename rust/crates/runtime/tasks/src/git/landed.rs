@@ -4,9 +4,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use charliebot_core::git::{REMOTE_NAME, merge_base_args, output_within, remote_url_key, strip_remote_ref};
+use charliebot_core::git::{
+  REMOTE_NAME, merge_base_args, output_within, remote_url_key, strip_remote_ref,
+};
 
-use super::{SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_fetch, git_proc_bytes, git_stdout, repo_from_remote_url, trimmed};
+use super::{
+  SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_fetch, git_proc_bytes, git_stdout, repo_from_remote_url,
+  trimmed,
+};
 
 /// Whether *branch*'s commits past *creation* have reached *target*, each commit by ancestry or by a
 /// patch-equivalent commit. Returns the commit of *target* that holds the branch's tip: the tip itself
@@ -33,22 +38,30 @@ pub async fn git_verify_branch_landed(
   }
   let range = format!("{creation}..{tip}");
   let not_target = format!("^{target}");
-  let missing = git_stdout_lines(repo_path, &["rev-list", "--reverse", &range, &not_target], branch).await?;
+  let missing =
+    git_stdout_lines(repo_path, &["rev-list", "--reverse", &range, &not_target], branch).await?;
   if missing.is_empty() {
     return Ok(tip.to_string());
   }
-  let base =
-    match git_proc_bytes(repo_path, &merge_base_args(creation, target), SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
-      Ok(proc) if proc.returncode == 0 => trimmed(&proc.stdout),
-      Ok(proc) => {
-        return Err(format!(
-          "no merge base of {creation} and {target} in {}: {}",
-          repo_path.display(),
-          trimmed(&proc.stderr)
-        ));
-      }
-      Err(error) => return Err(format!("git merge-base {creation} {target} failed: {}", error.text())),
-    };
+  let base = match git_proc_bytes(
+    repo_path,
+    &merge_base_args(creation, target),
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  )
+  .await
+  {
+    Ok(proc) if proc.returncode == 0 => trimmed(&proc.stdout),
+    Ok(proc) => {
+      return Err(format!(
+        "no merge base of {creation} and {target} in {}: {}",
+        repo_path.display(),
+        trimmed(&proc.stderr)
+      ));
+    }
+    Err(error) => {
+      return Err(format!("git merge-base {creation} {target} failed: {}", error.text()));
+    }
+  };
   let branch_patches = patch_ids_of_log(repo_path, &[&range, &not_target], branch).await?;
   let base_range = format!("{base}..{target}");
   let base_patches = patch_ids_of_log(repo_path, &[&base_range], target).await?;
@@ -61,7 +74,10 @@ pub async fn git_verify_branch_landed(
   let mut tip_base = String::new();
   let mut unmatched = None;
   for commit in &missing {
-    let matched = branch_patches.iter().find(|(_, own)| own == commit).and_then(|(patch, _)| base_commit_of.get(patch));
+    let matched = branch_patches
+      .iter()
+      .find(|(_, own)| own == commit)
+      .and_then(|(patch, _)| base_commit_of.get(patch));
     match matched {
       Some(base_commit) => tip_base = base_commit.clone(),
       None => {
@@ -85,13 +101,21 @@ pub async fn git_verify_branch_landed(
 
 /// The `(patch-id, commit)` pairs of the non-merge commits in the log of *revs*, computed with zero
 /// context so changes to neighboring lines do not change the patch identity.
-async fn patch_ids_of_log(repo_path: &Path, revs: &[&str], label: &str) -> Result<Vec<(String, String)>, String> {
+async fn patch_ids_of_log(
+  repo_path: &Path,
+  revs: &[&str],
+  label: &str,
+) -> Result<Vec<(String, String)>, String> {
   let mut args = vec!["log", "-p", "-U0", "--no-merges", "--no-color", "--no-ext-diff"];
   args.extend_from_slice(revs);
   let log = match git_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
     Ok(proc) if proc.returncode == 0 => proc.stdout,
     Ok(proc) => {
-      return Err(format!("git log of {label} failed in {}: {}", repo_path.display(), trimmed(&proc.stderr)));
+      return Err(format!(
+        "git log of {label} failed in {}: {}",
+        repo_path.display(),
+        trimmed(&proc.stderr)
+      ));
     }
     Err(error) => return Err(format!("git log of {label} failed: {}", error.text())),
   };
@@ -110,9 +134,17 @@ async fn patch_ids_of_log(repo_path: &Path, revs: &[&str], label: &str) -> Resul
 /// The `git patch-id --stable` output of *input*, a log or a diff with its patches. `label` names the input in
 /// errors.
 async fn patch_id_output(repo_path: &Path, input: Vec<u8>, label: &str) -> Result<String, String> {
-  let run = output_within(repo_path, &["patch-id", "--stable"], Some(input), &[], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC);
+  let run = output_within(
+    repo_path,
+    &["patch-id", "--stable"],
+    Some(input),
+    &[],
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  );
   match run.await {
-    Ok(Some(output)) if output.status.success() => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+    Ok(Some(output)) if output.status.success() => {
+      Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
     Ok(Some(output)) => Err(format!(
       "git patch-id of {label} failed in {}: {}",
       repo_path.display(),
@@ -140,7 +172,11 @@ async fn squash_commit_of(
   {
     Ok(proc) if proc.returncode == 0 => proc.stdout,
     Ok(proc) => {
-      return Err(format!("git diff {creation} {tip} failed in {}: {}", repo_path.display(), trimmed(&proc.stderr)));
+      return Err(format!(
+        "git diff {creation} {tip} failed in {}: {}",
+        repo_path.display(),
+        trimmed(&proc.stderr)
+      ));
     }
     Err(error) => return Err(format!("git diff {creation} {tip} failed: {}", error.text())),
   };
@@ -153,14 +189,21 @@ async fn squash_commit_of(
 }
 
 /// The non-empty lines of a git command's stdout, or the failure as the reason.
-async fn git_stdout_lines(repo_path: &Path, args: &[&str], label: &str) -> Result<Vec<String>, String> {
+async fn git_stdout_lines(
+  repo_path: &Path,
+  args: &[&str],
+  label: &str,
+) -> Result<Vec<String>, String> {
   match git_proc_bytes(repo_path, args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
-    Ok(proc) if proc.returncode == 0 => {
-      Ok(trimmed(&proc.stdout).lines().filter(|line| !line.is_empty()).map(str::to_string).collect())
-    }
-    Ok(proc) => {
-      Err(format!("git {} failed for {label} in {}: {}", args[0], repo_path.display(), trimmed(&proc.stderr)))
-    }
+    Ok(proc) if proc.returncode == 0 => Ok(
+      trimmed(&proc.stdout).lines().filter(|line| !line.is_empty()).map(str::to_string).collect(),
+    ),
+    Ok(proc) => Err(format!(
+      "git {} failed for {label} in {}: {}",
+      args[0],
+      repo_path.display(),
+      trimmed(&proc.stderr)
+    )),
     Err(error) => Err(format!("git {} failed for {label}: {}", args[0], error.text())),
   }
 }
@@ -193,10 +236,13 @@ pub(crate) async fn origin_repo_info(repo_path: &Path) -> anyhow::Result<(String
   if !ok {
     anyhow::bail!("git config {key} failed in {}: {err}", repo_path.display());
   }
-  let url =
-    configured.lines().next().ok_or_else(|| anyhow::anyhow!("origin of {} names no URL", repo_path.display()))?;
-  let repo = repo_from_remote_url(url)
-    .ok_or_else(|| anyhow::anyhow!("origin's URL {url} in {} names no owner/repo path", repo_path.display()))?;
+  let url = configured
+    .lines()
+    .next()
+    .ok_or_else(|| anyhow::anyhow!("origin of {} names no URL", repo_path.display()))?;
+  let repo = repo_from_remote_url(url).ok_or_else(|| {
+    anyhow::anyhow!("origin's URL {url} in {} names no owner/repo path", repo_path.display())
+  })?;
   Ok((repo, remote_url_is_github(url)))
 }
 
@@ -214,7 +260,9 @@ mod tests {
 
   #[test]
   fn an_origin_is_on_github_only_when_its_host_is_github_com() {
-    for url in ["https://github.com/o/r.git", "git@github.com:o/r.git", "ssh://git@github.com:22/o/r"] {
+    for url in
+      ["https://github.com/o/r.git", "git@github.com:o/r.git", "ssh://git@github.com:22/o/r"]
+    {
       assert!(remote_url_is_github(url), "{url}");
     }
     for url in ["git@gitee.com:o/r.git", "https://github.example.com/o/r", "/srv/git/r.git"] {
@@ -227,10 +275,15 @@ mod tests {
     fs::write(repo.join(file), body).expect("synthetic file is written");
     assert!(git(repo, &["add", "."]).status.success());
     assert!(git(repo, &["commit", "-q", "-m", file]).status.success());
-    String::from_utf8(git(repo, &["rev-parse", "HEAD"]).stdout).expect("git sha is UTF-8").trim().to_string()
+    String::from_utf8(git(repo, &["rev-parse", "HEAD"]).stdout)
+      .expect("git sha is UTF-8")
+      .trim()
+      .to_string()
   }
 
-  async fn verify_landing_with_adjacent_change(changed_patch: bool) -> (Result<String, String>, String, String) {
+  async fn verify_landing_with_adjacent_change(
+    changed_patch: bool,
+  ) -> (Result<String, String>, String, String) {
     let root = tempfile::tempdir().expect("temporary directory is available");
     let repo = root.path();
     assert!(git(repo, &["init", "-q", "-b", "main"]).status.success());
@@ -290,7 +343,8 @@ mod tests {
     let mut pick = vec!["cherry-pick"];
     pick.extend(added.lines());
     assert!(git(repo, &pick).status.success());
-    let base_tip = String::from_utf8(git(repo, &["rev-parse", "HEAD"]).stdout).expect("git sha is UTF-8");
+    let base_tip =
+      String::from_utf8(git(repo, &["rev-parse", "HEAD"]).stdout).expect("git sha is UTF-8");
     let base_tip = base_tip.trim().to_string();
     assert_ne!(base_tip, tip);
 

@@ -59,7 +59,9 @@ where
       is_alive,
       || {
         is_cancelled()
-          || recover_silence.as_ref().is_some_and(|watch| !watch.keeps_running(true) && watch.confirm_end().is_some())
+          || recover_silence
+            .as_ref()
+            .is_some_and(|watch| !watch.keeps_running(true) && watch.confirm_end().is_some())
       },
       charliebot_agents::transport::follow::TAIL_POLL_INTERVAL,
     )
@@ -109,8 +111,9 @@ pub(super) async fn end_if_silent<C>(
 where
   C: Fn() -> bool,
 {
-  let message =
-    watch.as_ref().and_then(|watch| if progress_confirmed { watch.end().message() } else { watch.confirm_end() });
+  let message = watch
+    .as_ref()
+    .and_then(|watch| if progress_confirmed { watch.end().message() } else { watch.confirm_end() });
   let Some(message) = message else { return Ok(None) };
   if is_cancelled() || features.store.run_has_terminal_outcome(session_id, run_id)? {
     return Ok(None);

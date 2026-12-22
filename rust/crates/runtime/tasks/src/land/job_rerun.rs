@@ -64,7 +64,10 @@ pub(crate) async fn clear_lone_cancellations<R: LandRemote>(
     .collect();
   for run_id in cancelled_runs {
     let mut alone = true;
-    for run in runs.iter().filter(|run| run.run_id == Some(run_id) && run.conclusion.as_deref() == Some("cancelled")) {
+    for run in runs
+      .iter()
+      .filter(|run| run.run_id == Some(run_id) && run.conclusion.as_deref() == Some("cancelled"))
+    {
       if !reached_time_limit(remote, ctx, run, clock).await {
         alone = false;
         break;
@@ -100,7 +103,10 @@ async fn reached_time_limit<R: LandRemote>(
         }
       }
       Err(error) => {
-        eprintln!("the annotations of {} could not be read, so it is not rerun: {error:#}", run.name);
+        eprintln!(
+          "the annotations of {} could not be read, so it is not rerun: {error:#}",
+          run.name
+        );
         return false;
       }
     }
@@ -109,7 +115,11 @@ async fn reached_time_limit<R: LandRemote>(
 
 /// The cancelled required jobs of `runs` that the wait reruns now: a pull_request run that GitHub cancelled on its own,
 /// that is not itself a rerun, and whose check this wait has not rerun yet.
-pub(crate) fn rerun_candidates(expectation: &Expectation, runs: &[ObservedRun], reruns: &Reruns) -> Vec<ObservedRun> {
+pub(crate) fn rerun_candidates(
+  expectation: &Expectation,
+  runs: &[ObservedRun],
+  reruns: &Reruns,
+) -> Vec<ObservedRun> {
   runs
     .iter()
     .filter(|run| not_yet_rerun(run, reruns) && expectation.requires(run))
@@ -123,7 +133,9 @@ pub(crate) fn rerun_candidates(expectation: &Expectation, runs: &[ObservedRun], 
 pub(crate) fn rerun_pending(runs: &[ObservedRun], reruns: &Reruns) -> Vec<String> {
   runs
     .iter()
-    .filter(|run| run.event.as_deref() == Some("pull_request") && run.conclusion.as_deref() == Some("cancelled"))
+    .filter(|run| {
+      run.event.as_deref() == Some("pull_request") && run.conclusion.as_deref() == Some("cancelled")
+    })
     .filter(|run| !run.rerun && reruns.contains(&run.name))
     .map(|run| format!("{} (pull_request)", run.name))
     .collect()
@@ -151,7 +163,9 @@ pub(crate) fn dependency_candidates(
 pub(crate) fn dependencies_running(expectation: &Expectation, runs: &[ObservedRun]) -> Vec<String> {
   runs
     .iter()
-    .filter(|run| run.event.as_deref() == Some("pull_request") && expectation.is_dependency(&run.name))
+    .filter(|run| {
+      run.event.as_deref() == Some("pull_request") && expectation.is_dependency(&run.name)
+    })
     .filter(|run| run.conclusion.is_none())
     .map(|run| format!("{} (pull_request)", run.name))
     .collect()
@@ -160,10 +174,15 @@ pub(crate) fn dependencies_running(expectation: &Expectation, runs: &[ObservedRu
 /// The dependency jobs of `runs` whose newest pull_request run ended with no verdict: cancelled or skipped, as the job
 /// or as its whole workflow run. A required check that needs one shows a provisional result, so the head gate neither
 /// judges that result nor reruns the job again; it ends unsettled and names the job (`ended_without_verdict`).
-pub(crate) fn dependencies_ended_without_verdict(expectation: &Expectation, runs: &[ObservedRun]) -> Vec<ObservedRun> {
+pub(crate) fn dependencies_ended_without_verdict(
+  expectation: &Expectation,
+  runs: &[ObservedRun],
+) -> Vec<ObservedRun> {
   runs
     .iter()
-    .filter(|run| run.event.as_deref() == Some("pull_request") && expectation.is_dependency(&run.name))
+    .filter(|run| {
+      run.event.as_deref() == Some("pull_request") && expectation.is_dependency(&run.name)
+    })
     .filter(|run| ci_gate::ended_without_verdict(run).is_some())
     .cloned()
     .collect()
@@ -191,7 +210,10 @@ pub(super) async fn github_rerun(
   reads: &EtagCache,
   run: &ObservedRun,
 ) -> anyhow::Result<()> {
-  let jobs_url = run.jobs_url.as_deref().with_context(|| format!("the run of {} joins no workflow run", run.name))?;
+  let jobs_url = run
+    .jobs_url
+    .as_deref()
+    .with_context(|| format!("the run of {} joins no workflow run", run.name))?;
   let jobs = match ci_gate::run_jobs(workdir, reads, jobs_url).await? {
     PagedRead::Items(jobs) => jobs,
     PagedRead::RateLimited { reset } => {
@@ -202,8 +224,12 @@ pub(super) async fn github_rerun(
     .iter()
     .find(|job| job.get("name").and_then(Value::as_str) == Some(run.name.as_str()))
     .with_context(|| format!("the workflow run at {jobs_url} lists no job named {}", run.name))?;
-  let id = job.get("id").and_then(Value::as_i64).with_context(|| format!("the job {} has no id", run.name))?;
-  gh_stdout(workdir, &["api", &format!("repos/{repo}/actions/jobs/{id}/rerun"), "-X", "POST"]).await?;
+  let id = job
+    .get("id")
+    .and_then(Value::as_i64)
+    .with_context(|| format!("the job {} has no id", run.name))?;
+  gh_stdout(workdir, &["api", &format!("repos/{repo}/actions/jobs/{id}/rerun"), "-X", "POST"])
+    .await?;
   Ok(())
 }
 
@@ -234,7 +260,11 @@ mod tests {
 
   /// A run of `name` on `event` with `conclusion`, for the dependency tests.
   fn named(name: &str, event: &str, conclusion: Option<&str>) -> ObservedRun {
-    ObservedRun { name: name.to_string(), conclusion: conclusion.map(str::to_string), ..job(event, "success") }
+    ObservedRun {
+      name: name.to_string(),
+      conclusion: conclusion.map(str::to_string),
+      ..job(event, "success")
+    }
   }
 
   /// The expectation of `rust-integration` and `node-integration`, each of which `needs` the jobs of its split.
@@ -269,7 +299,8 @@ mod tests {
       jobs: vec!["rust-test".to_string()],
       needs: BTreeMap::new(),
     }];
-    let expectation = Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on pull_request");
+    let expectation = Expectation::of(&["rust-test".to_string()], &workflows)
+      .expect("rust-test runs on pull_request");
     let cancelled = job("pull_request", "cancelled");
     let none = Reruns::new();
     assert_eq!(rerun_candidates(&expectation, std::slice::from_ref(&cancelled), &none).len(), 1);
@@ -282,10 +313,15 @@ mod tests {
     assert!(rerun_candidates(&expectation, &[job("push", "cancelled")], &none).is_empty());
     let mut rerun_once = Reruns::new();
     rerun_once.insert("rust-test".to_string());
-    assert!(rerun_candidates(&expectation, std::slice::from_ref(&cancelled), &rerun_once).is_empty());
+    assert!(
+      rerun_candidates(&expectation, std::slice::from_ref(&cancelled), &rerun_once).is_empty()
+    );
     // While GitHub has not listed the rerun, the wait holds the head for the cancelled job's name, and a listed rerun
     // holds it no longer.
-    assert_eq!(rerun_pending(std::slice::from_ref(&cancelled), &rerun_once), ["rust-test (pull_request)"]);
+    assert_eq!(
+      rerun_pending(std::slice::from_ref(&cancelled), &rerun_once),
+      ["rust-test (pull_request)"]
+    );
     assert!(rerun_pending(std::slice::from_ref(&rerun), &rerun_once).is_empty());
     assert!(rerun_pending(std::slice::from_ref(&cancelled), &none).is_empty());
   }
@@ -303,12 +339,19 @@ mod tests {
       "node-integration-support",
     ] {
       let cancelled = named(name, "pull_request", Some("cancelled"));
-      assert_eq!(dependency_candidates(&expectation, std::slice::from_ref(&cancelled), &none).len(), 1, "{name}");
+      assert_eq!(
+        dependency_candidates(&expectation, std::slice::from_ref(&cancelled), &none).len(),
+        1,
+        "{name}"
+      );
     }
     // A dependency that failed keeps the failure judgment; one that succeeded or still runs is no candidate.
     for conclusion in [Some("failure"), Some("success"), None] {
       let run = named("rust-integration-shard (2)", "pull_request", conclusion);
-      assert!(dependency_candidates(&expectation, std::slice::from_ref(&run), &none).is_empty(), "{conclusion:?}");
+      assert!(
+        dependency_candidates(&expectation, std::slice::from_ref(&run), &none).is_empty(),
+        "{conclusion:?}"
+      );
     }
     // A workflow run that GitHub cancelled as a whole was cancelled on purpose, so its jobs are not rerun.
     let whole = ObservedRun {
@@ -317,15 +360,26 @@ mod tests {
     };
     assert!(dependency_candidates(&expectation, std::slice::from_ref(&whole), &none).is_empty());
     // A run that is itself a rerun, a push job, a check outside the closure, and a rerun this wait made are not.
-    let rerun = ObservedRun { rerun: true, ..named("node-integration-selected", "pull_request", Some("cancelled")) };
+    let rerun = ObservedRun {
+      rerun: true,
+      ..named("node-integration-selected", "pull_request", Some("cancelled"))
+    };
     assert!(dependency_candidates(&expectation, std::slice::from_ref(&rerun), &none).is_empty());
     assert!(
-      dependency_candidates(&expectation, &[named("node-integration-selected", "push", Some("cancelled"))], &none)
-        .is_empty()
+      dependency_candidates(
+        &expectation,
+        &[named("node-integration-selected", "push", Some("cancelled"))],
+        &none
+      )
+      .is_empty()
     );
     assert!(
-      dependency_candidates(&expectation, &[named("contract-check", "pull_request", Some("cancelled"))], &none)
-        .is_empty()
+      dependency_candidates(
+        &expectation,
+        &[named("contract-check", "pull_request", Some("cancelled"))],
+        &none
+      )
+      .is_empty()
     );
     let mut rerun_once = Reruns::new();
     rerun_once.insert("node-integration-selected".to_string());
@@ -340,7 +394,12 @@ mod tests {
     // The required checks' own cancelled jobs are not dependency candidates: `rerun_candidates` owns them.
     for name in ["rust-integration", "node-integration"] {
       assert!(
-        dependency_candidates(&expectation, &[named(name, "pull_request", Some("cancelled"))], &none).is_empty(),
+        dependency_candidates(
+          &expectation,
+          &[named(name, "pull_request", Some("cancelled"))],
+          &none
+        )
+        .is_empty(),
         "{name}"
       );
     }
@@ -358,13 +417,25 @@ mod tests {
     );
     let concluded = named("rust-integration-shard (2)", "pull_request", Some("success"));
     assert!(dependencies_running(&expectation, std::slice::from_ref(&concluded)).is_empty());
-    assert!(dependencies_running(&expectation, &[named("rust-integration-shard (2)", "push", None)]).is_empty());
-    assert!(dependencies_running(&expectation, &[named("contract-check", "pull_request", None)]).is_empty());
+    assert!(
+      dependencies_running(&expectation, &[named("rust-integration-shard (2)", "push", None)])
+        .is_empty()
+    );
+    assert!(
+      dependencies_running(&expectation, &[named("contract-check", "pull_request", None)])
+        .is_empty()
+    );
     // A dependency whose newest run ended with no verdict names itself for the unsettled wait.
     let cancelled = named("node-integration-support", "pull_request", Some("cancelled"));
-    assert_eq!(dependencies_ended_without_verdict(&expectation, std::slice::from_ref(&cancelled)).len(), 1);
+    assert_eq!(
+      dependencies_ended_without_verdict(&expectation, std::slice::from_ref(&cancelled)).len(),
+      1
+    );
     let skipped = named("node-integration-selected", "pull_request", Some("skipped"));
-    assert_eq!(dependencies_ended_without_verdict(&expectation, std::slice::from_ref(&skipped)).len(), 1);
+    assert_eq!(
+      dependencies_ended_without_verdict(&expectation, std::slice::from_ref(&skipped)).len(),
+      1
+    );
     for conclusion in [Some("success"), Some("failure"), None] {
       let run = named("node-integration-support", "pull_request", conclusion);
       assert!(
@@ -373,8 +444,11 @@ mod tests {
       );
     }
     assert!(
-      dependencies_ended_without_verdict(&expectation, &[named("contract-check", "pull_request", Some("cancelled"))])
-        .is_empty()
+      dependencies_ended_without_verdict(
+        &expectation,
+        &[named("contract-check", "pull_request", Some("cancelled"))]
+      )
+      .is_empty()
     );
   }
 }

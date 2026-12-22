@@ -23,9 +23,13 @@ pub(crate) async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow:
 
 /// The sha origin's `branch` holds, or None when origin has no such branch.
 pub(super) async fn origin_tip(ctx: &TaskLanding, branch: &str) -> anyhow::Result<Option<String>> {
-  let (ok, out, err) =
-    git::git_stdout(&ctx.worktree, &["ls-remote", REMOTE_NAME, &heads_ref(branch)], GIT_READ_TIMEOUT, "git ls-remote")
-      .await;
+  let (ok, out, err) = git::git_stdout(
+    &ctx.worktree,
+    &["ls-remote", REMOTE_NAME, &heads_ref(branch)],
+    GIT_READ_TIMEOUT,
+    "git ls-remote",
+  )
+  .await;
   if !ok {
     anyhow::bail!("git ls-remote origin {branch} failed: {err}");
   }
@@ -52,8 +56,13 @@ async fn push_once(ctx: &TaskLanding, branch: &str, retried: bool) -> anyhow::Re
   // must not exist on origin. Without that, git falls back to the local `refs/remotes/origin/<branch>`, which still
   // holds a merged tip and makes the push fail as `stale info`.
   let lease = if tip.is_some() {
-    let (fetched, _, fetch_err) =
-      git::git_stdout(&ctx.worktree, &["fetch", REMOTE_NAME, branch], GIT_WRITE_TIMEOUT, "git fetch task branch").await;
+    let (fetched, _, fetch_err) = git::git_stdout(
+      &ctx.worktree,
+      &["fetch", REMOTE_NAME, branch],
+      GIT_WRITE_TIMEOUT,
+      "git fetch task branch",
+    )
+    .await;
     if !fetched {
       anyhow::bail!("git fetch origin {branch} failed: {fetch_err}");
     }
@@ -62,7 +71,15 @@ async fn push_once(ctx: &TaskLanding, branch: &str, retried: bool) -> anyhow::Re
     format!("--force-with-lease={}:", heads_ref(branch))
   };
   let refspec = format!("HEAD:{}", heads_ref(branch));
-  land_push::push_task_branch(&ctx.worktree, REMOTE_NAME, branch, &refspec, &lease, GIT_PUSH_TIMEOUT).await
+  land_push::push_task_branch(
+    &ctx.worktree,
+    REMOTE_NAME,
+    branch,
+    &refspec,
+    &lease,
+    GIT_PUSH_TIMEOUT,
+  )
+  .await
 }
 
 /// Runs `attempt` through the retry of `github_retry`, then names the tries in a final error. `attempt` gets `true` on
@@ -86,7 +103,9 @@ fn next_try(tries: &Cell<usize>) -> bool {
 
 /// A final error names how many tries the push took. A push that ran once keeps its own message.
 fn named_tries<T>(outcome: anyhow::Result<T>, tries: usize) -> anyhow::Result<T> {
-  outcome.map_err(|error| if tries > 1 { anyhow::anyhow!("{error:#} (after {tries} tries)") } else { error })
+  outcome.map_err(|error| {
+    if tries > 1 { anyhow::anyhow!("{error:#} (after {tries} tries)") } else { error }
+  })
 }
 
 #[cfg(test)]
@@ -131,7 +150,11 @@ mod tests {
     let text = format!("{error:#}");
     assert!(text.contains(TIMED_OUT), "{text}");
     assert!(text.ends_with("(after 15 tries)"), "{text}");
-    assert_eq!(calls.get(), 15, "five doubling pauses, eight of 60s, and one of 58s make the bound");
+    assert_eq!(
+      calls.get(),
+      15,
+      "five doubling pauses, eight of 60s, and one of 58s make the bound"
+    );
     assert_eq!(started.elapsed(), RETRY_BOUND);
   }
 

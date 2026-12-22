@@ -45,11 +45,17 @@ pub(crate) enum Verdict {
 
 /// Decide one send. `path` runs from the target up to, not including, the sender. `sender_is_running_manager` says whether
 /// the sender is an open manager, which is the only caller that may reopen.
-pub(crate) fn verdict(sender_is_running_manager: bool, path: &[PathNode], no_wake: bool) -> Verdict {
+pub(crate) fn verdict(
+  sender_is_running_manager: bool,
+  path: &[PathNode],
+  no_wake: bool,
+) -> Verdict {
   if !sender_is_running_manager || path.iter().any(|node| !node.manager) {
     return Verdict::Ended;
   }
-  if let Some(node) = path.iter().find(|node| node.task_state == "archived" && !reopenable_by_agent(node)) {
+  if let Some(node) =
+    path.iter().find(|node| node.task_state == "archived" && !reopenable_by_agent(node))
+  {
     return Verdict::ArchivedByUser(node.session_id.clone());
   }
   if path.iter().any(|node| node.task_state != "open" && node.task_state != "archived") {
@@ -68,7 +74,9 @@ pub(crate) fn outcome(target: &str, verdict: Verdict) -> StoreResult<()> {
   match verdict {
     Verdict::Reopen => Ok(()),
     Verdict::Ended => Err(StoreError::archived(target)),
-    Verdict::ArchivedByUser(node) => Err(StoreError::archived_refusal(user_archive_sentence(target, &node))),
+    Verdict::ArchivedByUser(node) => {
+      Err(StoreError::archived_refusal(user_archive_sentence(target, &node)))
+    }
     Verdict::NoWake => Err(StoreError::archived_refusal(format!(
       "task {target} has ended and is archived; a message without --no-wake reopens the session, so send it without \
        --no-wake."
@@ -82,7 +90,9 @@ fn user_archive_sentence(target: &str, archived: &str) -> String {
   } else {
     format!("task {target} sits below {archived}, which was archived by the user")
   };
-  format!("{subject}; an agent cannot reopen it. The user's Unarchive click on {target} reopens it.")
+  format!(
+    "{subject}; an agent cannot reopen it. The user's Unarchive click on {target} reopens it."
+  )
 }
 
 impl Dispatcher {
@@ -97,7 +107,14 @@ impl Dispatcher {
   ) -> StoreResult<ChatEvent> {
     let admission = Admission { relay_from: Some(sender), on_admitted: || {} };
     self
-      .admit_input_with_admission(session_id, event_types::AGENT_MESSAGE, content, ACTOR_AGENT, fields, admission)
+      .admit_input_with_admission(
+        session_id,
+        event_types::AGENT_MESSAGE,
+        content,
+        ACTOR_AGENT,
+        fields,
+        admission,
+      )
       .await
   }
 
@@ -148,7 +165,10 @@ impl Dispatcher {
           sender
         }
       };
-      self.sequence_completion.restore_chain_locked(&guard, session_id, request_id, actor, reason).await?
+      self
+        .sequence_completion
+        .restore_chain_locked(&guard, session_id, request_id, actor, reason)
+        .await?
     };
     for (node_id, event, epoch) in announcements {
       self.store.announce_appended_event(&node_id, &event, epoch).await?;
@@ -160,7 +180,12 @@ impl Dispatcher {
 /// Refuse a `session send` from `sender` to the archived `target` unless the sender is a running manager and the target and
 /// every node between it and the sender is a manager that no user archived. Reads the store and writes nothing; the caller
 /// holds the control lock.
-pub async fn check_session_reopen(store: &Store, sender: &str, target: &str, no_wake: bool) -> StoreResult<()> {
+pub async fn check_session_reopen(
+  store: &Store,
+  sender: &str,
+  target: &str,
+  no_wake: bool,
+) -> StoreResult<()> {
   if !store.task_below_caller(sender, target)? {
     return Err(StoreError::archived(target));
   }
@@ -201,7 +226,8 @@ mod tests {
   #[test]
   fn an_archive_by_the_session_its_manager_or_the_server_reopens_each_archived_node() {
     for actor in [ACTOR_SYSTEM, ACTOR_AGENT, ACTOR_SERVER] {
-      let path = [node("grandchild", "archived", Some(actor)), node("child", "archived", Some(actor))];
+      let path =
+        [node("grandchild", "archived", Some(actor)), node("child", "archived", Some(actor))];
       assert_eq!(verdict(true, &path, false), Verdict::Reopen, "{actor}");
     }
   }
@@ -212,7 +238,8 @@ mod tests {
     assert_eq!(verdict(true, &by_user, false), Verdict::ArchivedByUser("child".to_string()));
     let unknown = [node("child", "archived", None)];
     assert_eq!(verdict(true, &unknown, false), Verdict::ArchivedByUser("child".to_string()));
-    let ancestor = [node("child", "archived", Some(ACTOR_AGENT)), node("parent", "archived", Some(ACTOR_USER))];
+    let ancestor =
+      [node("child", "archived", Some(ACTOR_AGENT)), node("parent", "archived", Some(ACTOR_USER))];
     assert_eq!(verdict(true, &ancestor, false), Verdict::ArchivedByUser("parent".to_string()));
   }
 
@@ -231,8 +258,15 @@ mod tests {
   fn the_refusal_for_a_user_archive_names_the_user_and_the_unarchive_click() {
     let refusal = outcome("child", Verdict::ArchivedByUser("child".to_string())).unwrap_err();
     let text = refusal.to_string();
-    assert!(text.contains("archived by the user") && text.contains("Unarchive click on child"), "{text}");
-    let below = outcome("child", Verdict::ArchivedByUser("parent".to_string())).unwrap_err().to_string();
-    assert!(below.contains("sits below parent") && below.contains("Unarchive click on child"), "{below}");
+    assert!(
+      text.contains("archived by the user") && text.contains("Unarchive click on child"),
+      "{text}"
+    );
+    let below =
+      outcome("child", Verdict::ArchivedByUser("parent".to_string())).unwrap_err().to_string();
+    assert!(
+      below.contains("sits below parent") && below.contains("Unarchive click on child"),
+      "{below}"
+    );
   }
 }

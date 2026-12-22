@@ -26,7 +26,11 @@ impl TasteHooks for PassingTasteHooks {
     Ok(None)
   }
 
-  fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+  fn library_ids_in(
+    &self,
+    _texts: &[&str],
+    _home: &Path,
+  ) -> anyhow::Result<std::collections::BTreeSet<String>> {
     Ok(std::collections::BTreeSet::new())
   }
 

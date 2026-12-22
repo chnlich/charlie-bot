@@ -26,8 +26,10 @@ pub const WAKE_MAX_WAIT_SECS: i64 = 14400;
 /// checks of its head, then waits for its turn for up to `WAKE_MAX_WAIT_SECS` and writes main. The watch runs at most
 /// `TIMEOUT_SECS` of counted time, `QUEUE_WAIT` of runner queue time and `RATE_LIMIT_WAIT` of rate-limit time, so the
 /// wake outlives the watch and the turn.
-pub const LANDING_WAKE_MAX_WAIT_SECS: i64 =
-  WAKE_MAX_WAIT_SECS + QUEUE_WAIT.as_secs() as i64 + TIMEOUT_SECS + RATE_LIMIT_WAIT.as_secs() as i64;
+pub const LANDING_WAKE_MAX_WAIT_SECS: i64 = WAKE_MAX_WAIT_SECS
+  + QUEUE_WAIT.as_secs() as i64
+  + TIMEOUT_SECS
+  + RATE_LIMIT_WAIT.as_secs() as i64;
 
 /// The bound of one `charliebot` call that registers or cancels a wake.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -69,8 +71,10 @@ impl Owner {
       if stored.get("status").and_then(Value::as_str) != Some("pending") {
         continue;
       }
-      let id =
-        stored.get("id").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("{} has no id", path.display()))?;
+      let id = stored
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("{} has no id", path.display()))?;
       let message = stored.get("message").and_then(Value::as_str).unwrap_or_default();
       wakes.push(PendingWake { id: id.to_string(), message: message.to_string() });
     }
@@ -107,7 +111,10 @@ impl Owner {
 /// ref names and heartbeat messages in place of the id, so the pushed text carries no session id. Sixteen digits, 64
 /// bits, keep the entries of distinct sessions apart. An empty id names no session, so it is an error.
 pub fn owner_token(session_id: &str) -> anyhow::Result<String> {
-  anyhow::ensure!(!session_id.is_empty(), "the landing queue needs a session id to name its entry; nothing was queued");
+  anyhow::ensure!(
+    !session_id.is_empty(),
+    "the landing queue needs a session id to name its entry; nothing was queued"
+  );
   let digest = charliebot_core::text_repr::sha256_bytes_hex(session_id.as_bytes());
   Ok(digest[..16].to_string())
 }
@@ -191,9 +198,11 @@ mod tests {
       .register("land queue 0123456789ab", "true", WAKE_MAX_WAIT_SECS)
       .await
       .expect("the stub accepts the registration");
-    let named = fs::read_to_string(dir.path().join("session.txt")).expect("the stub recorded its session");
+    let named =
+      fs::read_to_string(dir.path().join("session.txt")).expect("the stub recorded its session");
     assert_eq!(named, "task-session");
-    let placed = fs::read_to_string(dir.path().join("cgroup.txt")).expect("the stub recorded its cgroup");
+    let placed =
+      fs::read_to_string(dir.path().join("cgroup.txt")).expect("the stub recorded its cgroup");
     assert_eq!(PathBuf::from(placed), expected);
     assert!(expected.is_dir(), "the session cgroup is created: {}", expected.display());
   }
@@ -227,7 +236,10 @@ mod tests {
   #[tokio::test]
   async fn a_wake_registered_from_a_run_takes_the_placed_cgroup_not_the_runs_variable() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
-    let stub = write_stub(dir.path(), "printf '%s' \"$CHARLIEBOT_SESSION_CGROUP\" > \"$(dirname \"$0\")/cgroup.txt\"");
+    let stub = write_stub(
+      dir.path(),
+      "printf '%s' \"$CHARLIEBOT_SESSION_CGROUP\" > \"$(dirname \"$0\")/cgroup.txt\"",
+    );
     let _run = RunCgroupVariable::set(&dir.path().join("run-variable"));
     let session_cgroup = test_config(dir.path());
     let expected = session_cgroup_dir(&session_cgroup.base_dir, "task-session");
@@ -242,7 +254,8 @@ mod tests {
       .register("land queue 0123456789ab", "true", WAKE_MAX_WAIT_SECS)
       .await
       .expect("the stub accepts the registration");
-    let placed = fs::read_to_string(dir.path().join("cgroup.txt")).expect("the stub recorded its cgroup");
+    let placed =
+      fs::read_to_string(dir.path().join("cgroup.txt")).expect("the stub recorded its cgroup");
     assert_eq!(PathBuf::from(placed), expected);
     assert!(expected.is_dir(), "the session cgroup is created: {}", expected.display());
   }

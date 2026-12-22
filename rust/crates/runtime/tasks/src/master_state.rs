@@ -17,20 +17,28 @@ use charliebot_agents::backend_pool::BackendPool;
 
 use crate::completion::TaskCompletion;
 
-pub type PersistAndBroadcastFn = Arc<dyn Fn(String, Value) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type PersistAndBroadcastFn =
+  Arc<dyn Fn(String, Value) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 pub type MarkUnreadFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
-pub type PersistNativeIdFn =
-  Arc<dyn Fn(String, String, Option<String>) -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
+pub type PersistNativeIdFn = Arc<
+  dyn Fn(String, String, Option<String>) -> BoxFuture<'static, anyhow::Result<Option<String>>>
+    + Send
+    + Sync,
+>;
 pub type PersistAccountLabelFn =
   Arc<dyn Fn(String, String) -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
 pub type ContextStateFn = Arc<
-  dyn Fn(String, SessionMetadata) -> BoxFuture<'static, anyhow::Result<(Option<i64>, Option<UtcDateTime>)>>
+  dyn Fn(
+      String,
+      SessionMetadata,
+    ) -> BoxFuture<'static, anyhow::Result<(Option<i64>, Option<UtcDateTime>)>>
     + Send
     + Sync,
 >;
 pub type TaskTreeActivityFn = Arc<dyn Fn(&str) -> anyhow::Result<(bool, String)> + Send + Sync>;
-pub type AfterRoundFn =
-  Arc<dyn Fn(Arc<CharlieBotConfig>, String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type AfterRoundFn = Arc<
+  dyn Fn(Arc<CharlieBotConfig>, String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync,
+>;
 
 /// Session block callbacks used by a manager turn.
 #[derive(Clone)]
@@ -77,12 +85,19 @@ pub struct MasterResumeRecord {
   pub user_event_ids: Vec<String>,
 }
 
-pub type TaskSpawnCallback = Arc<dyn Fn(u32, Option<String>) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type TaskSpawnCallback =
+  Arc<dyn Fn(u32, Option<String>) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 /// Persist a manager finish transaction and return whether it also persisted `master_done`. The arguments are the native
 /// session id, the exit code, the finish extras, the `master_done` event, and the error text that ended the turn, which
 /// the run record keeps.
 pub type TaskFinishCallback = Arc<
-  dyn Fn(Option<String>, i32, Map<String, Value>, Value, Option<String>) -> BoxFuture<'static, anyhow::Result<bool>>
+  dyn Fn(
+      Option<String>,
+      i32,
+      Map<String, Value>,
+      Value,
+      Option<String>,
+    ) -> BoxFuture<'static, anyhow::Result<bool>>
     + Send
     + Sync,
 >;

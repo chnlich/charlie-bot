@@ -37,15 +37,19 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
-    let (backend, model, _tried) = match self.select_reviewer(session_id, work_run, &[], &used_backends).await? {
-      ReviewerBackendDecision::Selected(selection) => selection,
-      ReviewerBackendDecision::Unavailable { reason } => {
-        drop(guard);
-        let reason = format!("no reviewer backend could run the check: {reason}");
-        return self.complete_work(meta, work_run, None, conditions_check::delivery(Err(reason), None)).await;
-      }
-    };
-    let run_id = control_events::stable_run_id(session_id, &format!("conditions_check:{}", work_run.id));
+    let (backend, model, _tried) =
+      match self.select_reviewer(session_id, work_run, &[], &used_backends).await? {
+        ReviewerBackendDecision::Selected(selection) => selection,
+        ReviewerBackendDecision::Unavailable { reason } => {
+          drop(guard);
+          let reason = format!("no reviewer backend could run the check: {reason}");
+          return self
+            .complete_work(meta, work_run, None, conditions_check::delivery(Err(reason), None))
+            .await;
+        }
+      };
+    let run_id =
+      control_events::stable_run_id(session_id, &format!("conditions_check:{}", work_run.id));
     let record = RunRecord {
       kind: RunKind::ConditionsCheck,
       review_of_run_id: Some(work_run.id.clone()),
@@ -58,7 +62,12 @@ impl TaskExecutionAdapter {
       ..worker_run_record(session_id, &run_id, "", None)
     };
     store
-      .register_run_locked(&guard, session_id, record, Some(&format!("conditions check of work run {}", work_run.id)))
+      .register_run_locked(
+        &guard,
+        session_id,
+        record,
+        Some(&format!("conditions check of work run {}", work_run.id)),
+      )
       .await?;
     drop(guard);
     self.launch(session_id, &run_id)?;
@@ -74,10 +83,11 @@ impl TaskExecutionAdapter {
     let work_run = self.work_run_of_check(session_id, check_run)?;
     let meta = self.features.store.load_meta(session_id).await?;
     let task = meta.as_ref().and_then(|meta| meta.task.as_ref());
-    let spec = review_text::review_spec_text(
-      task.ok_or_else(|| anyhow!("conditions check {} needs its node's task record for the spec", check_run.id))?,
-    )?;
-    let worker_log_path = self.features.store.run_dir(session_id, &work_run.id).join(RUN_EVENTS_NAME);
+    let spec = review_text::review_spec_text(task.ok_or_else(|| {
+      anyhow!("conditions check {} needs its node's task record for the spec", check_run.id)
+    })?)?;
+    let worker_log_path =
+      self.features.store.run_dir(session_id, &work_run.id).join(RUN_EVENTS_NAME);
     let report = review::extract_review_context(session_id, &work_run.id, &worker_log_path).await;
     Ok(prompts::conditions_check_task_context(&worker_log_path, &spec, report.as_deref()))
   }
@@ -101,7 +111,10 @@ impl TaskExecutionAdapter {
     let judgment = match (durable_outcome == RunOutcomeKind::Success.as_str(), conclusion) {
       (true, Some(conclusion)) => match conditions_check::verdict_of(&conclusion) {
         Some(verdict) => Ok((verdict, conclusion)),
-        None => Err("the check's conclusion does not begin with one of the three CONDITIONS lines".to_string()),
+        None => Err(
+          "the check's conclusion does not begin with one of the three CONDITIONS lines"
+            .to_string(),
+        ),
       },
       (true, None) => Err("the check run wrote no conclusion".to_string()),
       (false, _) => Err(format!("the check run ended {durable_outcome}")),
@@ -112,7 +125,8 @@ impl TaskExecutionAdapter {
         check_run.backend.as_deref().unwrap_or_default()
       )
     });
-    let judgment = judgment.as_ref().map(|(verdict, text)| (*verdict, text.as_str())).map_err(String::clone);
+    let judgment =
+      judgment.as_ref().map(|(verdict, text)| (*verdict, text.as_str())).map_err(String::clone);
     let delivery = conditions_check::delivery(judgment, fallback.as_deref());
     self.complete_work(meta, &work_run, Some(&check_run.id), delivery).await
   }
@@ -133,7 +147,14 @@ impl TaskExecutionAdapter {
       Delivery::Complete(summary) => {
         match self
           .completion
-          .evaluate_automatic_completion(session_id, &work_run.id, Some(&summary), Some(&refs), None, None)
+          .evaluate_automatic_completion(
+            session_id,
+            &work_run.id,
+            Some(&summary),
+            Some(&refs),
+            None,
+            None,
+          )
           .await
         {
           Ok(_) => Ok(()),
@@ -147,14 +168,21 @@ impl TaskExecutionAdapter {
       Delivery::Blocked(summary) => {
         // A blocked report is posted with its summary as it stands, so the work run's own report is appended here. A
         // complete one is judged against the same report by `evaluate_automatic_completion`, which prepends the check.
-        let report = crate::expected_outputs::assess_delivery(&self.features.store, meta, work_run).await;
+        let report =
+          crate::expected_outputs::assess_delivery(&self.features.store, meta, work_run).await;
         let summary = format!("{summary}\n\n{}", report.summary);
-        self.report_failure_to_parent_with_refs(session_id, work_run, "blocked", &summary, &refs).await
+        self
+          .report_failure_to_parent_with_refs(session_id, work_run, "blocked", &summary, &refs)
+          .await
       }
     }
   }
 
-  fn work_run_of_check(&self, session_id: &str, check_run: &RunRecord) -> anyhow::Result<RunRecord> {
+  fn work_run_of_check(
+    &self,
+    session_id: &str,
+    check_run: &RunRecord,
+  ) -> anyhow::Result<RunRecord> {
     let work_id = check_run.review_of_run_id.as_deref().unwrap_or_default();
     self
       .features
@@ -182,7 +210,8 @@ mod tests {
     };
     assert!(is_check_of(&check, "w1"));
     assert!(!is_check_of(&check, "w2"));
-    let review = RunRecord { kind: RunKind::Review, review_of_run_id: Some("w1".into()), ..check.clone() };
+    let review =
+      RunRecord { kind: RunKind::Review, review_of_run_id: Some("w1".into()), ..check.clone() };
     assert!(!is_check_of(&review, "w1"));
   }
 }

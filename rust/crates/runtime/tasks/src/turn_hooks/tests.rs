@@ -63,11 +63,15 @@ async fn answer(name: &str, input: &TurnInput) -> anyhow::Result<CheckResult> {
     "pass-after-continuation" => Ok(if continued { CheckResult::Pass } else { block }),
     "always-blocks" | "always-blocks-two" | "web-status" => Ok(block),
     // Blocks, and on a failed continuation answers its second miss with a notice.
-    "notice-after-failed-continuation" => {
-      Ok(if input.continuation_failed { CheckResult::Notice("failed continuation".to_string()) } else { block })
-    }
+    "notice-after-failed-continuation" => Ok(if input.continuation_failed {
+      CheckResult::Notice("failed continuation".to_string())
+    } else {
+      block
+    }),
     // Blocks until the turn holds a continuation's event, then passes with a notice.
-    "notice-after-continuation" => Ok(if continued { CheckResult::Notice("needs a look".to_string()) } else { block }),
+    "notice-after-continuation" => {
+      Ok(if continued { CheckResult::Notice("needs a look".to_string()) } else { block })
+    }
     "fails" => anyhow::bail!("the check failed"),
     "refuses-the-run" => Ok(CheckResult::Fail("the report still does not parse".to_string())),
     "hangs" => {
@@ -83,7 +87,11 @@ async fn answer(name: &str, input: &TurnInput) -> anyhow::Result<CheckResult> {
 struct AttachingTurns;
 
 impl TurnContribution for AttachingTurns {
-  fn applies_to_turn(&self, _features: &FeatureContext, _meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    _meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(true)
   }
 
@@ -111,7 +119,10 @@ impl TurnContribution for AttachingTurns {
       if !turn.iter().any(|event| event["type"] == USER) {
         return Ok(false);
       }
-      features.store.persist_and_broadcast(session_id, json!({"type": ATTACHED_NOTICE, "content": message})).await?;
+      features
+        .store
+        .persist_and_broadcast(session_id, json!({"type": ATTACHED_NOTICE, "content": message}))
+        .await?;
       Ok(true)
     })
   }
@@ -123,16 +134,31 @@ fn register_attaching_turns(registry: &mut RuntimeHooks) -> Result<(), HookError
 
 /// A manager session in a fresh checkout at `home` whose turn-end list is `hooks`. Its turns are owned by
 /// `AttachingTurns`. The task objects that the session's turns and notices reach are returned with it.
-async fn checkpoint_session(home: &Path, hooks: &str, request_id: &str) -> (Arc<TaskRuntime>, SessionMetadata) {
-  let features =
-    crate::test_fixtures::features_with(home, home, &crate::test_fixtures::claude_config(None), |registry| {
+async fn checkpoint_session(
+  home: &Path,
+  hooks: &str,
+  request_id: &str,
+) -> (Arc<TaskRuntime>, SessionMetadata) {
+  let features = crate::test_fixtures::features_with(
+    home,
+    home,
+    &crate::test_fixtures::claude_config(None),
+    |registry| {
       charliebot_backends::drivers::claude_code::register(registry)?;
       register_attaching_turns(registry)
-    });
+    },
+  );
   crate::test_fixtures::write_checkout(home);
   let tasks = crate::test_support::task_runtime_over(features);
   std::fs::write(home.join(HOOKS_FILE), hooks).unwrap();
-  let meta = crate::test_fixtures::manager_session(&tasks.features, request_id, "fable", None, "cc-synthetic").await;
+  let meta = crate::test_fixtures::manager_session(
+    &tasks.features,
+    request_id,
+    "fable",
+    None,
+    "cc-synthetic",
+  )
+  .await;
   (tasks, meta)
 }
 
@@ -143,7 +169,10 @@ fn pending_events(tasks: &TaskRuntime, session_id: &str) -> Vec<Value> {
 }
 
 fn pending_ids(tasks: &TaskRuntime, session_id: &str) -> Vec<String> {
-  pending_events(tasks, session_id).iter().map(|event| event["id"].as_str().unwrap().to_string()).collect()
+  pending_events(tasks, session_id)
+    .iter()
+    .map(|event| event["id"].as_str().unwrap().to_string())
+    .collect()
 }
 
 async fn append(features: &FeatureContext, session_id: &str, event: Value) {
@@ -168,7 +197,10 @@ fn a_block_continues_with_each_blocked_entry_named_in_the_prompt() {
       block_result("web-status", "set the status"),
     ]),
   );
-  assert_eq!(continuation_prompt(&record), "web-reply: answer the question\n\nweb-status: set the status");
+  assert_eq!(
+    continuation_prompt(&record),
+    "web-reply: answer the question\n\nweb-status: set the status"
+  );
 }
 
 #[test]
@@ -185,24 +217,38 @@ fn failure_and_quota_finish_extras_skip_the_normal_checkpoint() {
 #[tokio::test]
 async fn a_check_past_its_time_limit_is_an_error() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, _meta) = checkpoint_session(home.path(), &hooks(&["hangs"]), "turn-hooks-timeout").await;
+  let (tasks, _meta) =
+    checkpoint_session(home.path(), &hooks(&["hangs"]), "turn-hooks-timeout").await;
   let features = &tasks.features;
   let contributions: Vec<Arc<dyn TurnContribution>> = vec![Arc::new(AttachingTurns)];
 
-  let ran =
-    run_checks(&["hangs".to_string()], &contributions, features, &input(vec![]), Duration::from_millis(20)).await;
+  let ran = run_checks(
+    &["hangs".to_string()],
+    &contributions,
+    features,
+    &input(vec![]),
+    Duration::from_millis(20),
+  )
+  .await;
 
-  assert!(matches!(&ran[0].outcome, Outcome::Error { message } if message.starts_with("timed out")), "{:?}", ran[0]);
+  assert!(
+    matches!(&ran[0].outcome, Outcome::Error { message } if message.starts_with("timed out")),
+    "{:?}",
+    ran[0]
+  );
   assert!(ran[0].duration_ms >= 20, "the timed-out check ran for its limit: {:?}", ran[0]);
 }
 
 #[tokio::test]
 async fn a_list_name_no_contribution_answers_fails_the_checkpoint() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) = checkpoint_session(home.path(), &hooks(&["no-such-check"]), "turn-hooks-unknown").await;
+  let (tasks, meta) =
+    checkpoint_session(home.path(), &hooks(&["no-such-check"]), "turn-hooks-unknown").await;
   let features = &tasks.features;
 
-  let error = checkpoint(features, &tasks.completion, &meta.id, "synthetic-run", &meta, 0, true).await.unwrap_err();
+  let error = checkpoint(features, &tasks.completion, &meta.id, "synthetic-run", &meta, 0, true)
+    .await
+    .unwrap_err();
   assert!(format!("{error:#}").contains("no-such-check"), "{error:#}");
 }
 
@@ -239,7 +285,8 @@ fn the_cap_counts_only_the_blocks_each_run_handed_back() {
     event[HANDED_BACK_TO] = json!(run);
     event
   };
-  let turn: Vec<Value> = (0..MAX_CONTINUATIONS).map(|_| handed_to("run-a")).chain([handed_to("run-b")]).collect();
+  let turn: Vec<Value> =
+    (0..MAX_CONTINUATIONS).map(|_| handed_to("run-a")).chain([handed_to("run-b")]).collect();
   assert_eq!(continued_blocks(&turn, "run-a"), MAX_CONTINUATIONS);
   assert_eq!(continued_blocks(&turn, "run-b"), 1);
   assert_eq!(continued_blocks(&turn[..0], "run-a"), 0);
@@ -247,8 +294,10 @@ fn the_cap_counts_only_the_blocks_each_run_handed_back() {
 
 #[test]
 fn a_received_input_carries_its_receipt_time() {
-  let turn =
-    [json!({"type": "user", "id": "u1", "received_at": "2026-01-01T00:00:01Z"}), json!({"type": "user", "id": "u2"})];
+  let turn = [
+    json!({"type": "user", "id": "u1", "received_at": "2026-01-01T00:00:01Z"}),
+    json!({"type": "user", "id": "u2"}),
+  ];
   let receipts = received_receipts(&turn).unwrap();
   assert_eq!(receipts.len(), 1);
   assert_eq!(receipts[0].input_event_id, "u1");
@@ -268,15 +317,21 @@ fn status_checks_read_on_unless_the_session_stores_false() {
 #[tokio::test]
 async fn a_block_replays_without_a_second_record_until_its_continuation_runs_then_passes() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) = checkpoint_session(home.path(), &hooks(&["pass-after-continuation"]), "turn-hooks-pass").await;
+  let (tasks, meta) =
+    checkpoint_session(home.path(), &hooks(&["pass-after-continuation"]), "turn-hooks-pass").await;
   let features = &tasks.features;
   let session_id = &meta.id;
 
-  let first = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap();
+  let first = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+    .await
+    .unwrap();
   assert_eq!(first, Checkpoint::Continue("pass-after-continuation: needs work".to_string()));
 
   // A restart before the continuation ran replays the same block: no second record and no second reason.
-  let replayed = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap();
+  let replayed =
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap();
   assert_eq!(replayed, first);
   let turn = turn_events(features, session_id);
   assert_eq!(count_of(&turn, TURN_HOOKS), 1);
@@ -284,7 +339,9 @@ async fn a_block_replays_without_a_second_record_until_its_continuation_runs_the
 
   append(features, session_id, json!({"type": "continuation_ran", "id": "c1"})).await;
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   let turn = turn_events(features, session_id);
@@ -292,24 +349,43 @@ async fn a_block_replays_without_a_second_record_until_its_continuation_runs_the
   assert_eq!(count_of(&turn, AGENT_MESSAGE), 1);
   let last_record = turn.iter().rev().find(|event| event["type"] == TURN_HOOKS).unwrap();
   assert_eq!(last_record["results"][0]["result"], "pass");
-  assert!(last_record["results"][0]["duration_ms"].is_u64(), "each result carries its duration: {last_record}");
+  assert!(
+    last_record["results"][0]["duration_ms"].is_u64(),
+    "each result carries its duration: {last_record}"
+  );
 }
 
 #[tokio::test]
 async fn a_continuation_that_errors_reaches_its_block_as_the_second_miss() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) =
-    checkpoint_session(home.path(), &hooks(&["notice-after-failed-continuation"]), "turn-hooks-failed").await;
+  let (tasks, meta) = checkpoint_session(
+    home.path(),
+    &hooks(&["notice-after-failed-continuation"]),
+    "turn-hooks-failed",
+  )
+  .await;
   let features = &tasks.features;
   let session_id = &meta.id;
 
-  let first = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap();
-  assert_eq!(first, Checkpoint::Continue("notice-after-failed-continuation: needs work".to_string()));
-  append(features, session_id, json!({"type": "assistant_error", "id": "e1", "content": "Agent error"})).await;
+  let first = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+    .await
+    .unwrap();
+  assert_eq!(
+    first,
+    Checkpoint::Continue("notice-after-failed-continuation: needs work".to_string())
+  );
+  append(
+    features,
+    session_id,
+    json!({"type": "assistant_error", "id": "e1", "content": "Agent error"}),
+  )
+  .await;
 
   // The continuation exited with an error: its checkpoint judges that block's second miss, passing with the notice.
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 1, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 1, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   let turn = turn_events(features, session_id);
@@ -321,17 +397,32 @@ async fn a_continuation_that_errors_reaches_its_block_as_the_second_miss() {
 #[tokio::test]
 async fn a_block_that_never_passes_continues_eight_times_then_the_turn_ends() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) = checkpoint_session(home.path(), &hooks(&["always-blocks"]), "turn-hooks-cap").await;
+  let (tasks, meta) =
+    checkpoint_session(home.path(), &hooks(&["always-blocks"]), "turn-hooks-cap").await;
   let features = &tasks.features;
   let session_id = &meta.id;
 
   for continuation in 1..=MAX_CONTINUATIONS {
-    let answer = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap();
-    assert_eq!(answer, Checkpoint::Continue("always-blocks: needs work".to_string()), "continuation {continuation}");
-    append(features, session_id, json!({"type": "continuation_ran", "id": format!("c{continuation}")})).await;
+    let answer =
+      checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+        .await
+        .unwrap();
+    assert_eq!(
+      answer,
+      Checkpoint::Continue("always-blocks: needs work".to_string()),
+      "continuation {continuation}"
+    );
+    append(
+      features,
+      session_id,
+      json!({"type": "continuation_ran", "id": format!("c{continuation}")}),
+    )
+    .await;
   }
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   let turn = turn_events(features, session_id);
@@ -347,7 +438,9 @@ async fn a_failing_check_is_shown_and_ends_the_turn_without_continuing() {
   let session_id = &meta.id;
 
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   let turn = turn_events(features, session_id);
@@ -355,17 +448,24 @@ async fn a_failing_check_is_shown_and_ends_the_turn_without_continuing() {
   assert_eq!(record["results"][0]["result"], "error");
   let errors: Vec<&Value> = turn.iter().filter(|event| event["type"] == ERROR).collect();
   assert_eq!(errors.len(), 1);
-  assert!(errors[0]["message"].as_str().unwrap().starts_with("Turn-end check fails failed: "), "{}", errors[0]);
+  assert!(
+    errors[0]["message"].as_str().unwrap().starts_with("Turn-end check fails failed: "),
+    "{}",
+    errors[0]
+  );
 }
 
 #[tokio::test]
 async fn a_refusal_fails_the_run_with_its_reason_and_hands_nothing_back() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) = checkpoint_session(home.path(), &hooks(&["refuses-the-run"]), "turn-hooks-refusal").await;
+  let (tasks, meta) =
+    checkpoint_session(home.path(), &hooks(&["refuses-the-run"]), "turn-hooks-refusal").await;
   let features = &tasks.features;
   let session_id = &meta.id;
 
-  let error = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap_err();
+  let error = checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+    .await
+    .unwrap_err();
   assert!(error.to_string().contains("the report still does not parse"), "{error}");
   let turn = turn_events(features, session_id);
   let record = turn.iter().find(|event| event["type"] == TURN_HOOKS).unwrap();
@@ -377,13 +477,19 @@ async fn a_refusal_fails_the_run_with_its_reason_and_hands_nothing_back() {
 #[tokio::test]
 async fn a_block_reason_shows_before_a_later_entry_errors_and_ends_the_turn() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) =
-    checkpoint_session(home.path(), &hooks(&["always-blocks", "fails"]), "turn-hooks-block-then-error").await;
+  let (tasks, meta) = checkpoint_session(
+    home.path(),
+    &hooks(&["always-blocks", "fails"]),
+    "turn-hooks-block-then-error",
+  )
+  .await;
   let features = &tasks.features;
   let session_id = &meta.id;
 
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   let turn = turn_events(features, session_id);
@@ -395,7 +501,10 @@ async fn a_block_reason_shows_before_a_later_entry_errors_and_ends_the_turn() {
         && event["content"] == "needs work"
     })
     .expect("the block's reason is shown to the agent");
-  let error = turn.iter().position(|event| event["type"] == ERROR).expect("the failing check's error is shown");
+  let error = turn
+    .iter()
+    .position(|event| event["type"] == ERROR)
+    .expect("the failing check's error is shown");
   assert!(reason < error, "the reason shows before the error that ends the turn");
   assert_eq!(count_of(&turn, TURN_HOOKS), 1);
 }
@@ -403,12 +512,15 @@ async fn a_block_reason_shows_before_a_later_entry_errors_and_ends_the_turn() {
 #[tokio::test]
 async fn a_block_without_a_conversation_ends_the_turn_with_a_message() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) = checkpoint_session(home.path(), &hooks(&["always-blocks"]), "turn-hooks-no-chat").await;
+  let (tasks, meta) =
+    checkpoint_session(home.path(), &hooks(&["always-blocks"]), "turn-hooks-no-chat").await;
   let features = &tasks.features;
   let session_id = &meta.id;
 
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, false).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, false)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   let turn = turn_events(features, session_id);
@@ -420,14 +532,19 @@ async fn a_block_without_a_conversation_ends_the_turn_with_a_message() {
 #[tokio::test]
 async fn each_block_of_a_web_session_is_shown_under_its_own_entry_name() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) =
-    checkpoint_session(home.path(), &hooks(&["always-blocks", "always-blocks-two", "web-status"]), "turn-hooks-sender")
-      .await;
+  let (tasks, meta) = checkpoint_session(
+    home.path(),
+    &hooks(&["always-blocks", "always-blocks-two", "web-status"]),
+    "turn-hooks-sender",
+  )
+  .await;
   let features = &tasks.features;
   let session_id = &meta.id;
 
   assert!(matches!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Continue(_)
   ));
   let turn = turn_events(features, session_id);
@@ -442,31 +559,43 @@ async fn each_block_of_a_web_session_is_shown_under_its_own_entry_name() {
 #[tokio::test]
 async fn a_trigger_turn_notice_is_recorded_once_and_admits_no_input() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) =
-    checkpoint_session(home.path(), &hooks(&["notice-after-continuation"]), "turn-hooks-trigger-notice").await;
+  let (tasks, meta) = checkpoint_session(
+    home.path(),
+    &hooks(&["notice-after-continuation"]),
+    "turn-hooks-trigger-notice",
+  )
+  .await;
   let features = &tasks.features;
   let session_id = &meta.id;
-  append(features, session_id, json!({"type": SCHEDULED_TRIGGER, "id": "t1", "content": "wake"})).await;
+  append(features, session_id, json!({"type": SCHEDULED_TRIGGER, "id": "t1", "content": "wake"}))
+    .await;
   let pending_before = pending_ids(&tasks, session_id);
 
   assert!(matches!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Continue(_)
   ));
   append(features, session_id, json!({"type": "continuation_ran", "id": "c1"})).await;
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   // A restart before the turn ends replays the check: the turn already holds its notice, so none is recorded again.
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
 
   let turn = turn_events(features, session_id);
   assert_eq!(count_of(&turn, ATTACHED_NOTICE), 0);
-  let notices: Vec<&Value> = turn.iter().filter(|event| event["content"] == "needs a look").collect();
+  let notices: Vec<&Value> =
+    turn.iter().filter(|event| event["content"] == "needs a look").collect();
   assert_eq!(notices.len(), 1);
   assert_eq!(notices[0]["type"], WEB_REPLY_NOTICE);
   assert!(notices[0][WEB_REPLY_NOTICE][INPUT_EVENT_ID].is_null(), "no user message is linked");
@@ -478,33 +607,55 @@ async fn a_trigger_turn_notice_is_recorded_once_and_admits_no_input() {
 async fn a_turn_notice_propagates_up_three_levels_without_waking_its_source() {
   let home = tempfile::tempdir().unwrap();
   let (tasks, grandparent) =
-    checkpoint_session(home.path(), &hooks(&["notice-after-continuation"]), "turn-hooks-parent").await;
+    checkpoint_session(home.path(), &hooks(&["notice-after-continuation"]), "turn-hooks-parent")
+      .await;
   tasks.dispatch.set_executor(None);
   let features = &tasks.features;
-  let parent =
-    crate::test_fixtures::child_manager_session(features, &grandparent.id, "turn-hooks-parent-child", "cc-parent")
-      .await;
-  let child = crate::test_fixtures::child_manager_session(features, &parent.id, "turn-hooks-child", "cc-child").await;
+  let parent = crate::test_fixtures::child_manager_session(
+    features,
+    &grandparent.id,
+    "turn-hooks-parent-child",
+    "cc-parent",
+  )
+  .await;
+  let child = crate::test_fixtures::child_manager_session(
+    features,
+    &parent.id,
+    "turn-hooks-child",
+    "cc-child",
+  )
+  .await;
   let session_id = &child.id;
-  append(features, session_id, json!({"type": SCHEDULED_TRIGGER, "id": "t1", "content": "wake"})).await;
+  append(features, session_id, json!({"type": SCHEDULED_TRIGGER, "id": "t1", "content": "wake"}))
+    .await;
   let child_pending = pending_ids(&tasks, session_id);
 
   assert!(matches!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &child, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &child, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Continue(_)
   ));
   append(features, session_id, json!({"type": "continuation_ran", "id": "c1"})).await;
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &child, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &child, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   // A restart before the turn ends replays the check: the child keeps one notice and the parent one input.
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &child, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &child, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
 
-  assert_eq!(pending_ids(&tasks, session_id), child_pending, "the child's notice starts no child turn");
+  assert_eq!(
+    pending_ids(&tasks, session_id),
+    child_pending,
+    "the child's notice starts no child turn"
+  );
   let from_child: Vec<Value> = pending_events(&tasks, &parent.id)
     .into_iter()
     .filter(|event| event["type"] == AGENT_MESSAGE && event[FROM_SESSION] == child.id)
@@ -515,16 +666,22 @@ async fn a_turn_notice_propagates_up_three_levels_without_waking_its_source() {
   // Run the parent's checkpoint against the child's input; its own second miss sends one notice to its parent.
   let parent_pending = pending_ids(&tasks, &parent.id);
   assert!(matches!(
-    checkpoint(features, &tasks.completion, &parent.id, "synthetic-run", &parent, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, &parent.id, "synthetic-run", &parent, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Continue(_)
   ));
   append(features, &parent.id, json!({"type": "continuation_ran", "id": "parent-c1"})).await;
   assert_eq!(
-    checkpoint(features, &tasks.completion, &parent.id, "synthetic-run", &parent, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, &parent.id, "synthetic-run", &parent, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
   assert_eq!(
-    checkpoint(features, &tasks.completion, &parent.id, "synthetic-run", &parent, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, &parent.id, "synthetic-run", &parent, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
 
@@ -534,34 +691,57 @@ async fn a_turn_notice_propagates_up_three_levels_without_waking_its_source() {
     .filter(|event| event["type"] == WEB_REPLY_NOTICE && event["content"] == "needs a look")
     .collect();
   assert_eq!(parent_notices.len(), 1, "the parent records its own notice once");
-  assert!(parent_notices[0][WEB_REPLY_NOTICE][INPUT_EVENT_ID].is_null(), "the notice does not link an input");
-  assert_eq!(pending_ids(&tasks, &parent.id), parent_pending, "the parent's notice starts no parent turn");
-  assert_eq!(pending_ids(&tasks, session_id), child_pending, "the child's notice starts no child turn");
+  assert!(
+    parent_notices[0][WEB_REPLY_NOTICE][INPUT_EVENT_ID].is_null(),
+    "the notice does not link an input"
+  );
+  assert_eq!(
+    pending_ids(&tasks, &parent.id),
+    parent_pending,
+    "the parent's notice starts no parent turn"
+  );
+  assert_eq!(
+    pending_ids(&tasks, session_id),
+    child_pending,
+    "the child's notice starts no child turn"
+  );
 
   let from_parent: Vec<Value> = pending_events(&tasks, &grandparent.id)
     .into_iter()
     .filter(|event| event["type"] == AGENT_MESSAGE && event[FROM_SESSION] == parent.id)
     .collect();
   assert_eq!(from_parent.len(), 1, "the grandparent holds the parent's notice once");
-  assert!(from_parent[0]["content"].as_str().unwrap().contains("needs a look"), "{}", from_parent[0]);
+  assert!(
+    from_parent[0]["content"].as_str().unwrap().contains("needs a look"),
+    "{}",
+    from_parent[0]
+  );
 }
 
 #[tokio::test]
 async fn a_user_message_turn_notice_attaches_through_the_contribution_and_posts_none() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, meta) =
-    checkpoint_session(home.path(), &hooks(&["notice-after-continuation"]), "turn-hooks-user-notice").await;
+  let (tasks, meta) = checkpoint_session(
+    home.path(),
+    &hooks(&["notice-after-continuation"]),
+    "turn-hooks-user-notice",
+  )
+  .await;
   let features = &tasks.features;
   let session_id = &meta.id;
   append(features, session_id, json!({"type": USER, "id": "u1", "content": "the question"})).await;
 
   assert!(matches!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Continue(_)
   ));
   append(features, session_id, json!({"type": "continuation_ran", "id": "c1"})).await;
   assert_eq!(
-    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true).await.unwrap(),
+    checkpoint(features, &tasks.completion, session_id, "synthetic-run", &meta, 0, true)
+      .await
+      .unwrap(),
     Checkpoint::Finish
   );
 
@@ -569,14 +749,20 @@ async fn a_user_message_turn_notice_attaches_through_the_contribution_and_posts_
   assert_eq!(count_of(&turn, ATTACHED_NOTICE), 1);
   let attached = turn.iter().find(|event| event["type"] == ATTACHED_NOTICE).unwrap();
   assert_eq!(attached["content"], "needs a look");
-  assert!(turn.iter().all(|event| event["content"] != "needs a look" || event["type"] == ATTACHED_NOTICE));
+  assert!(
+    turn.iter().all(|event| event["content"] != "needs a look" || event["type"] == ATTACHED_NOTICE)
+  );
 }
 
 /// A contribution that answers `web-status` on every manager session, as the web contribution does.
 struct ManagerChecks;
 
 impl TurnContribution for ManagerChecks {
-  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(meta.profile == charliebot_store::metadata::TaskProfile::Manager)
   }
 
@@ -598,7 +784,11 @@ impl TurnContribution for ManagerChecks {
 struct ThreadChecks;
 
 impl TurnContribution for ThreadChecks {
-  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(meta.extra("slack_origin").is_some_and(|origin| !origin.is_null()))
   }
 
@@ -621,8 +811,12 @@ impl TurnContribution for ThreadChecks {
 #[tokio::test]
 async fn each_check_runs_on_the_applicable_contribution_that_names_it() {
   let home = tempfile::tempdir().unwrap();
-  let (tasks, _meta) =
-    checkpoint_session(home.path(), &hooks(&["web-status", "thread-reply", "unlisted"]), "turn-hooks-composable").await;
+  let (tasks, _meta) = checkpoint_session(
+    home.path(),
+    &hooks(&["web-status", "thread-reply", "unlisted"]),
+    "turn-hooks-composable",
+  )
+  .await;
   let features = &tasks.features;
   let web: Arc<dyn TurnContribution> = Arc::new(ManagerChecks);
   let slack: Arc<dyn TurnContribution> = Arc::new(ThreadChecks);

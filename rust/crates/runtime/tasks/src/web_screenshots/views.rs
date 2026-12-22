@@ -14,7 +14,8 @@ use anyhow::{Context, bail};
 use charliebot_cli_common::route;
 
 /// The punctuation that wraps a path in prose or a Markdown list, which a named path sheds (`PATH_WRAPPERS`).
-pub const PATH_WRAPPERS: &[char] = &['`', '\'', '"', '(', ')', '[', ']', '<', '>', ',', ';', ':', '.'];
+pub const PATH_WRAPPERS: &[char] =
+  &['`', '\'', '"', '(', ')', '[', ']', '<', '>', ',', ';', ':', '.'];
 
 /// The HTTP status the server answers for one GET of a path.
 pub type StatusOf = dyn Fn(&str) -> anyhow::Result<u16> + Sync;
@@ -53,7 +54,10 @@ impl ViewLine {
     };
     let mut sessions = route::session_params(query);
     if sessions.len() > 1 {
-      bail!("the View line `{self}` names {} sessions, but a View line opens one session", sessions.len());
+      bail!(
+        "the View line `{self}` names {} sessions, but a View line opens one session",
+        sessions.len()
+      );
     }
     Ok(sessions.pop())
   }
@@ -100,7 +104,8 @@ pub fn view_lines_of_message(message: &str) -> Vec<ViewLine> {
 
 /// Whether `session` has the shape of a session id: letters, digits, `-` and `_`. The id becomes a path segment.
 fn is_session_id(session: &str) -> bool {
-  !session.is_empty() && session.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+  !session.is_empty()
+    && session.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 /// Whether the live server knows `session`: its session route answers 2xx for a known session and 404 for an unknown
@@ -110,7 +115,9 @@ pub fn live_session_known(session: &str, status_of: &StatusOf) -> anyhow::Result
   match status_of(&path)? {
     200..=299 => Ok(true),
     404 => Ok(false),
-    status => bail!("cannot tell whether the live server knows session {session}: GET {path} answered {status}"),
+    status => bail!(
+      "cannot tell whether the live server knows session {session}: GET {path} answered {status}"
+    ),
   }
 }
 
@@ -129,7 +136,9 @@ fn check_session_view(
   match (known(session)?, view.not_found) {
     (true, false) | (false, true) => Ok(()),
     (false, false) => {
-      bail!("the View line `{view}` must name a session that {source} knows, but session {session} is not one")
+      bail!(
+        "the View line `{view}` must name a session that {source} knows, but session {session} is not one"
+      )
     }
     (true, true) => bail!(
       "the View line `{view}` carries the `{NOT_FOUND_VIEW_PREFIX}` marker, so its session must be one that {source} \
@@ -149,7 +158,9 @@ pub fn check_view_sessions(
   match view.session()? {
     Some(session) => check_session_view(view, &session, source, known),
     None if view.not_found => {
-      bail!("the View line `{view}` carries the `{NOT_FOUND_VIEW_PREFIX}` marker, which names a `/?session=<id>` view")
+      bail!(
+        "the View line `{view}` carries the `{NOT_FOUND_VIEW_PREFIX}` marker, which names a `/?session=<id>` view"
+      )
     }
     None => Ok(()),
   }
@@ -177,13 +188,18 @@ pub fn check_record_sessions(views: &[ViewLine], record: &Path) -> anyhow::Resul
 pub fn check_view_resolves(view: &ViewLine, status_of: &StatusOf) -> anyhow::Result<()> {
   check_view_form(view)?;
   if view.not_found || view.session()?.is_some() {
-    return check_view_sessions(view, "the live server", |session| live_session_known(session, status_of));
+    return check_view_sessions(view, "the live server", |session| {
+      live_session_known(session, status_of)
+    });
   }
   let status = status_of(&view.value)?;
   if (200..300).contains(&status) {
     return Ok(());
   }
-  bail!("the View line `{view}` must name a view on the live server, but GET {} answered {status}, not 2xx", view.value)
+  bail!(
+    "the View line `{view}` must name a view on the live server, but GET {} answered {status}, not 2xx",
+    view.value
+  )
 }
 
 /// The read time and the session ids of a live sessions record: its first line is `read_at<TAB><time>`, and each
@@ -196,8 +212,11 @@ fn read_record(record: &Path) -> anyhow::Result<(String, BTreeSet<String>)> {
   let Some(read_at) = header.strip_prefix("read_at\t") else {
     bail!("the live sessions record {} does not open with its read time", record.display());
   };
-  let sessions =
-    lines.filter_map(|line| line.split('\t').next()).filter(|id| !id.is_empty()).map(str::to_string).collect();
+  let sessions = lines
+    .filter_map(|line| line.split('\t').next())
+    .filter(|id| !id.is_empty())
+    .map(str::to_string)
+    .collect();
   Ok((read_at.to_string(), sessions))
 }
 

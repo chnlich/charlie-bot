@@ -42,7 +42,9 @@ impl TaskExecutionAdapter {
       let home = self.features.config.get()?.charliebot_home.clone();
       kill::kill_owned_group_escalating_for_identity(&identity, &home, || is_alive())
         .await
-        .with_context(|| format!("ending the live process of refused run {} before it closes", run.id))?;
+        .with_context(|| {
+          format!("ending the live process of refused run {} before it closes", run.id)
+        })?;
     }
     // The launch path names a backend that does not resolve as a `ValueError`; the refusal lands under the same label.
     self.land_launch_failure(meta, run, error, "ValueError").await;
@@ -58,7 +60,9 @@ impl TaskExecutionAdapter {
       } else {
         refusal
       };
-      self.report_failure_to_parent(session_id, run, RunOutcomeKind::Failed.as_str(), Some(&summary)).await?;
+      self
+        .report_failure_to_parent(session_id, run, RunOutcomeKind::Failed.as_str(), Some(&summary))
+        .await?;
     }
     Ok(())
   }

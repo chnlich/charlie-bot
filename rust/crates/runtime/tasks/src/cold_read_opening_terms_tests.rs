@@ -6,7 +6,13 @@ use crate::cold_read_opening::first_section;
 
 fn vocabulary() -> ReaderVocabulary {
   ReaderVocabulary {
-    agent_work_terms: vec!["line".into(), "这条线".into(), "放行".into(), "主线".into(), "Waiting on you".into()],
+    agent_work_terms: vec![
+      "line".into(),
+      "这条线".into(),
+      "放行".into(),
+      "主线".into(),
+      "Waiting on you".into(),
+    ],
     known_terms: vec!["CharlieBot".into(), "take off".into(), "Chao".into()],
     block: String::new(),
     opening_block: String::new(),
@@ -42,7 +48,8 @@ fn ellipsis_mark() -> char {
 #[test]
 #[ignore = "integration"]
 fn an_unexplained_agent_work_term_is_a_finding_and_a_known_term_is_nothing() {
-  let (findings, candidates) = decided("CharlieBot 的 manager 写了这条线，Chao 放行。line 也是", &[], &[]);
+  let (findings, candidates) =
+    decided("CharlieBot 的 manager 写了这条线，Chao 放行。line 也是", &[], &[]);
   assert_eq!(findings, ["这条线", "放行", "line"]);
   assert_eq!(candidates, ["manager"]);
 }
@@ -82,12 +89,14 @@ fn a_latin_agent_work_term_matches_only_as_a_whole_word() {
 
 #[test]
 fn a_quote_the_user_wrote_is_exempt_and_its_text_elsewhere_too() {
-  let visible = "「所有agent都应该follow my intention」是用户的话，「读意图」不是，然后 读意图 出现";
+  let visible =
+    "「所有agent都应该follow my intention」是用户的话，「读意图」不是，然后 读意图 出现";
   let user = ["我说：所有agent都应该follow my intention rather than what I expressed"];
   let (findings, candidates) = decided(visible, &[], &user);
   assert_eq!(findings, ["读意图"]);
   assert!(candidates.is_empty(), "{candidates:?}");
-  let (findings, _) = decided("「re-login needed」是用户的话；另一处 re-login needed", &[], &["re-login needed"]);
+  let (findings, _) =
+    decided("「re-login needed」是用户的话；另一处 re-login needed", &[], &["re-login needed"]);
   assert!(findings.is_empty(), "{findings:?}");
 }
 
@@ -97,7 +106,8 @@ fn an_unfound_quote_is_explained_when_a_gloss_follows_its_first_occurrence() {
   assert!(findings.is_empty(), "{findings:?}");
   assert!(candidates.is_empty(), "{candidates:?}");
   // A later repeat of the quote does not change its first occurrence, which holds no gloss here.
-  let (findings, _) = decided("「这台主机上有没有人用」，之后「这台主机上有没有人用」（指主机）", &[], &[]);
+  let (findings, _) =
+    decided("「这台主机上有没有人用」，之后「这台主机上有没有人用」（指主机）", &[], &[]);
   assert_eq!(findings, ["这台主机上有没有人用"]);
   assert_eq!(decided("「这台主机上有没有人用」", &[], &[]).0, ["这台主机上有没有人用"]);
 }
@@ -111,7 +121,8 @@ fn a_quoted_agent_work_term_stays_a_finding_when_a_gloss_or_a_fork_label_follows
   let (findings, _) = decided("「这条线」（指线程）后，这条线 又出现", &[], &[]);
   assert_eq!(findings, ["这条线"]);
   let labels = ["line 的处理".to_string()];
-  let selection = select("「line 的处理」（指线程）", &[], &vocabulary(), &[], &[], &labels).unwrap();
+  let selection =
+    select("「line 的处理」（指线程）", &[], &vocabulary(), &[], &[], &labels).unwrap();
   assert_eq!(selection.failed(&[]), ["line 的处理"]);
   let user = ["我说：这条线先放着"];
   assert!(decided("「这条线」（指线程）后", &[], &user).0.is_empty());
@@ -122,7 +133,8 @@ fn an_unfound_quote_with_a_label_its_own_option_line_defines_is_explained() {
   // The waiting genre's fork option line names its label with text after it and no gloss. The undo text repeats
   // the label with a unit word, and that repeat is explained by the same definition.
   let labels = ["管理会话也用 200K".to_string()];
-  let visible = "「管理会话也用 200K」这 12 个会话改回普通分组；撤销：回复“管理会话也用 200K token”，我再切回";
+  let visible =
+    "「管理会话也用 200K」这 12 个会话改回普通分组；撤销：回复“管理会话也用 200K token”，我再切回";
   let selection = select(visible, &[], &vocabulary(), &[], &[], &labels).unwrap();
   assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
   // A label that no option line defines stays a finding, and so does a quote that holds no label.
@@ -185,8 +197,9 @@ fn a_number_in_a_formula_takes_the_role_its_sentence_gives_before_the_formula() 
   // its role. The page run showed this miss: the first visible 149–159K sat in a formula sentence and stayed a
   // candidate.
   let times = times_sign();
-  let visible =
-    format!("200K token 的上限。压缩后第 1 次调用约 61K token。推算，偏大的一轮：61 + 2{times}59 = 179K token");
+  let visible = format!(
+    "200K token 的上限。压缩后第 1 次调用约 61K token。推算，偏大的一轮：61 + 2{times}59 = 179K token"
+  );
   let (_, candidates) = decided(&visible, &[], &[]);
   assert_eq!(candidates, ["200K token"]);
 }
@@ -250,7 +263,8 @@ fn a_marked_term_with_its_gloss_at_first_use_is_no_candidate_and_its_words_are_n
 
 #[test]
 fn a_marked_term_without_its_gloss_is_a_candidate_and_its_words_are_none() {
-  let (findings, candidates) = decided("构建目录，即 rust/target 和 web/target。", &["rust/target", "web/target"], &[]);
+  let (findings, candidates) =
+    decided("构建目录，即 rust/target 和 web/target。", &["rust/target", "web/target"], &[]);
   assert!(findings.is_empty(), "{findings:?}");
   assert_eq!(candidates, ["rust/target", "web/target"]);
 }
@@ -259,7 +273,8 @@ fn a_marked_term_without_its_gloss_is_a_candidate_and_its_words_are_none() {
 // split the run into a shorter phrase that is a candidate.
 #[test]
 fn a_glossed_marked_term_does_not_split_a_long_latin_run_into_a_candidate() {
-  let (findings, candidates) = decided("保留 keep the big rust/target（编译输出目录）。", &["rust/target"], &[]);
+  let (findings, candidates) =
+    decided("保留 keep the big rust/target（编译输出目录）。", &["rust/target"], &[]);
   assert!(findings.is_empty(), "{findings:?}");
   assert!(candidates.is_empty(), "{candidates:?}");
 }
@@ -273,18 +288,23 @@ fn a_marked_term_counts_only_when_the_opening_contains_it_outside_quotes() {
 
 #[test]
 #[ignore = "integration"]
-fn a_marked_term_whose_first_occurrence_is_glossed_is_explained_and_an_unglossed_one_reaches_the_judge() {
+fn a_marked_term_whose_first_occurrence_is_glossed_is_explained_and_an_unglossed_one_reaches_the_judge()
+ {
   assert!(decided("按意图做事（指意图）", &["按意图做事"], &[]).1.is_empty());
   assert_eq!(decided("这条线（指线程）后再说", &["这条线"], &[]).0, ["这条线"]);
   assert!(decided("这条线（指线程）后再说", &["这条线"], &[]).1.is_empty());
   assert_eq!(decided("按意图做事，然后 ext-4: 说明", &["按意图做事"], &[]).1, ["按意图做事"]);
   // Only the first occurrence decides: a gloss after a bare first use explains nothing.
-  assert_eq!(decided("按意图做事，之后按意图做事（指意图）", &["按意图做事"], &[]).1, ["按意图做事"]);
+  assert_eq!(
+    decided("按意图做事，之后按意图做事（指意图）", &["按意图做事"], &[]).1,
+    ["按意图做事"]
+  );
   assert!(decided("ext-4（指账号）", &[], &[]).1.is_empty());
 }
 
 #[test]
-fn a_marked_term_explained_at_its_first_use_passes_and_an_unexplained_one_reaches_the_judge_and_fails() {
+fn a_marked_term_explained_at_its_first_use_passes_and_an_unexplained_one_reaches_the_judge_and_fails()
+ {
   let (findings, candidates) = decided("tool-a（指远程构建机）后再说", &["tool-a"], &[]);
   assert!(findings.is_empty() && candidates.is_empty(), "{findings:?} {candidates:?}");
 
@@ -299,7 +319,10 @@ fn repeated_runs_on_one_opening_select_the_same_terms() {
   let visible = "tool-a（指远程构建机）上跑 run-b，hot-d 与 line 在 run-b 里；ext-4 的 hot-d 同样";
   let marked = ["tool-a", "run-b", "hot-d"];
   let first = decided(visible, &marked, &[]);
-  assert_eq!(first, (vec!["line".to_string()], vec!["run-b".to_string(), "hot-d".into(), "ext-4".into()]));
+  assert_eq!(
+    first,
+    (vec!["line".to_string()], vec!["run-b".to_string(), "hot-d".into(), "ext-4".into()])
+  );
   for _ in 0..5 {
     assert_eq!(decided(visible, &marked, &[]), first);
   }
@@ -336,7 +359,10 @@ fn a_marked_single_latin_letter_reaches_the_judge() {
 fn a_latin_identifier_with_an_underscore_is_one_term_and_a_gloss_after_it_explains_it() {
   // The underscore joins the identifier's parts as a dot or a colon does: no fragment of it
   // becomes a candidate.
-  assert_eq!(decided("这次要包含 im:message.group_msg；之后再说", &[], &[]).1, ["im:message.group_msg"]);
+  assert_eq!(
+    decided("这次要包含 im:message.group_msg；之后再说", &[], &[]).1,
+    ["im:message.group_msg"]
+  );
   assert!(decided("这次要包含 im:message.group_msg（读群消息的权限）", &[], &[]).1.is_empty());
 }
 
@@ -385,9 +411,11 @@ fn a_waiting_page_with_glossed_fork_labels_has_no_finding_and_no_identifier_part
 #[test]
 #[ignore = "integration"]
 fn a_marked_known_term_reaches_the_judge() {
-  let vocabulary = ReaderVocabulary { known_terms: vec!["take off".into(), "起飞".into()], ..vocabulary() };
+  let vocabulary =
+    ReaderVocabulary { known_terms: vec!["take off".into(), "起飞".into()], ..vocabulary() };
   let marked = ["起飞".to_string(), "take off".to_string()];
-  let selection = select("现在起飞，take off 之后再看", &[], &vocabulary, &marked, &[], &[]).unwrap();
+  let selection =
+    select("现在起飞，take off 之后再看", &[], &vocabulary, &marked, &[], &[]).unwrap();
   assert!(selection.findings.is_empty());
   assert_eq!(selection.candidate_texts(), ["起飞", "take off"]);
 }
@@ -399,7 +427,10 @@ fn an_unclosed_quote_mark_is_an_error() {
 
 #[test]
 fn latin_phrases_join_at_most_three_words_and_keep_identifiers_with_letters() {
-  assert_eq!(latin("improve loop, ext-4、A1–A9、12-09、d7645e8f"), ["improve loop", "ext-4", "A1–A9", "d7645e8f"]);
+  assert_eq!(
+    latin("improve loop, ext-4、A1–A9、12-09、d7645e8f"),
+    ["improve loop", "ext-4", "A1–A9", "d7645e8f"]
+  );
   assert_eq!(latin("the lead session 与"), ["the lead session"]);
 }
 
@@ -428,7 +459,10 @@ fn known_terms_are_removed_before_the_latin_words_join() {
   assert!(decided("CharlieBot take off 的结果", &[], &[]).1.is_empty());
   assert!(decided("charliebot TAKE OFF 的结果", &[], &[]).1.is_empty());
   assert_eq!(decided("CharlieBot take off ok 写的", &[], &[]).1, ["ok"]);
-  assert_eq!(decided("CharlieBot manager 写的 improve loop", &[], &[]).1, ["manager", "improve loop"]);
+  assert_eq!(
+    decided("CharlieBot manager 写的 improve loop", &[], &[]).1,
+    ["manager", "improve loop"]
+  );
   // A known word that is only part of a longer word is not removed.
   assert_eq!(decided("CharlieBotX 写的", &[], &[]).1, ["CharlieBotX"]);
 }
@@ -446,11 +480,19 @@ fn failed_terms_follows_the_judge_form() {
 #[test]
 fn each_of_the_five_verdicts_passes_or_fails_its_candidate() {
   let candidates = vec!["mvecset".to_string()];
-  for (verdict, fails) in
-    [("EXPLAINED", false), ("PUBLIC", false), ("KNOWN", false), ("INTERNAL", true), ("UNKNOWN", true)]
-  {
+  for (verdict, fails) in [
+    ("EXPLAINED", false),
+    ("PUBLIC", false),
+    ("KNOWN", false),
+    ("INTERNAL", true),
+    ("UNKNOWN", true),
+  ] {
     let expected: Vec<String> = if fails { candidates.clone() } else { Vec::new() };
-    assert_eq!(failed_terms(&format!("mvecset | {verdict}"), &candidates).unwrap(), expected, "{verdict}");
+    assert_eq!(
+      failed_terms(&format!("mvecset | {verdict}"), &candidates).unwrap(),
+      expected,
+      "{verdict}"
+    );
   }
 }
 
@@ -466,24 +508,38 @@ fn a_verdict_outside_the_five_words_is_a_reader_fault() {
 fn a_dimension_names_no_term_and_an_identifier_beside_it_is_one() {
   assert_eq!(latin("3D mvecset"), ["mvecset"]);
   let latin_only = ReaderVocabulary { agent_work_terms: Vec::new(), ..vocabulary() };
-  assert_eq!(select("3D 与 mvecset 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts(), ["mvecset"]);
-  assert!(select("3D 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts().is_empty());
+  assert_eq!(
+    select("3D 与 mvecset 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts(),
+    ["mvecset"]
+  );
+  assert!(
+    select("3D 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts().is_empty()
+  );
 }
 
 #[test]
 fn a_dimension_of_any_number_of_digits_names_no_term_and_a_longer_word_with_d_does() {
   let latin_only = ReaderVocabulary { agent_work_terms: Vec::new(), ..vocabulary() };
   assert_eq!(latin("12D mvecset"), ["mvecset"]);
-  assert!(select("12D 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts().is_empty());
-  assert_eq!(select("3DGS 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts(), ["3DGS"]);
+  assert!(
+    select("12D 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts().is_empty()
+  );
+  assert_eq!(
+    select("3DGS 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts(),
+    ["3DGS"]
+  );
 }
 
 #[test]
 fn a_marked_dimension_is_no_candidate_and_a_marked_name_beside_it_is() {
   let latin_only = ReaderVocabulary { agent_work_terms: Vec::new(), ..vocabulary() };
   let marked = ["3D".to_string(), "12D".to_string()];
-  assert!(select("3D 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts().is_empty());
-  assert!(select("12D 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts().is_empty());
+  assert!(
+    select("3D 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts().is_empty()
+  );
+  assert!(
+    select("12D 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts().is_empty()
+  );
   let marked = ["3D".to_string(), "mvecset".to_string()];
   assert_eq!(
     select("3D 与 mvecset 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts(),
@@ -494,7 +550,9 @@ fn a_marked_dimension_is_no_candidate_and_a_marked_name_beside_it_is() {
 #[test]
 #[ignore = "integration"]
 fn the_failures_come_back_in_order_of_first_occurrence_across_code_and_judge() {
-  let selection = select("放行的 ext-4 与「不转告」", &[], &vocabulary(), &["ext-4".to_string()], &[], &[]).unwrap();
+  let selection =
+    select("放行的 ext-4 与「不转告」", &[], &vocabulary(), &["ext-4".to_string()], &[], &[])
+      .unwrap();
   assert_eq!(selection.candidate_texts(), ["ext-4"]);
   assert_eq!(selection.failed(&["ext-4".to_string()]), ["放行", "ext-4", "不转告"]);
   assert_eq!(selection.failed(&[]), ["放行", "不转告"]);
@@ -519,7 +577,10 @@ fn a_session_id_is_a_finding_unless_its_first_occurrence_is_glossed() {
 
 #[test]
 fn a_uuid_and_a_commit_hash_are_ids_and_a_short_word_is_not() {
-  assert_eq!(decided("见 d7645e8f-da69-5dc9-a149-f303ec84fe07", &[], &[]).0, ["d7645e8f-da69-5dc9-a149-f303ec84fe07"]);
+  assert_eq!(
+    decided("见 d7645e8f-da69-5dc9-a149-f303ec84fe07", &[], &[]).0,
+    ["d7645e8f-da69-5dc9-a149-f303ec84fe07"]
+  );
   assert_eq!(decided("提交 9f49fffd13", &[], &[]).0, ["9f49fffd13"]);
   assert!(decided("ext-4 与 UTC 与 A1 与 deadbeef", &[], &[]).0.is_empty());
 }
@@ -527,8 +588,13 @@ fn a_uuid_and_a_commit_hash_are_ids_and_a_short_word_is_not() {
 #[test]
 #[ignore = "integration"]
 fn an_id_never_reaches_the_judge_inside_a_phrase() {
-  let (_, candidates) = decided("improve d7645e8f loop 与 总控会话 57bbd09d", &["总控会话 57bbd09d"], &[]);
-  assert!(candidates.iter().all(|candidate| !candidate.contains("d7645e8f") && !candidate.contains("57bbd09d")));
+  let (_, candidates) =
+    decided("improve d7645e8f loop 与 总控会话 57bbd09d", &["总控会话 57bbd09d"], &[]);
+  assert!(
+    candidates
+      .iter()
+      .all(|candidate| !candidate.contains("d7645e8f") && !candidate.contains("57bbd09d"))
+  );
   assert_eq!(candidates, ["improve", "loop"]);
 }
 
@@ -559,7 +625,8 @@ fn a_linked_session_must_be_a_session_id_with_a_log() {
   assert!(linked_session_dirs(&format!("?session={id}\""), &sessions).is_err(), "no log");
   let log = sessions.join(id).join("data");
   std::fs::create_dir_all(&log).unwrap();
-  std::fs::write(log.join("chat_events.jsonl"), "{\"type\": \"user\", \"content\": \"x\"}\n").unwrap();
+  std::fs::write(log.join("chat_events.jsonl"), "{\"type\": \"user\", \"content\": \"x\"}\n")
+    .unwrap();
   assert_eq!(
     linked_session_dirs(&format!("?session={id}\"&amp;?session={id}\""), &sessions).unwrap(),
     [sessions.join(id)]
@@ -631,7 +698,8 @@ fn a_fork_option_label_is_defined_by_its_option_line_wherever_the_waiting_page_r
   // defines its label, and the top paragraph and the recommendation repeat it. The precedent's
   // im:message.group_msg makes im:message.group a prefix that is no term of its own. Each decision
   // comes on each of eight runs.
-  for (publish, hold) in [("已发布", "先不弄"), ("后台新版本已发布", "暂时不用飞书")] {
+  for (publish, hold) in [("已发布", "先不弄"), ("后台新版本已发布", "暂时不用飞书")]
+  {
     let page = feishu_waiting_page(publish, hold, "");
     let labels = [publish, hold, "im:message.group"];
     let opening = first_section(&page).unwrap();
@@ -710,7 +778,10 @@ fn each_path_form_is_an_address_and_its_names_are_no_candidate() {
 fn ci_cd_and_slash_joined_words_are_not_paths() {
   // Neither has a path start, so each word is judged as before paths were addresses.
   assert_eq!(decided("CI/CD 流程", &[], &[]).1, ["CI", "CD"]);
-  assert_eq!(decided("input/output/feishu_name 之后", &[], &[]).1, ["input", "output", "feishu_name"]);
+  assert_eq!(
+    decided("input/output/feishu_name 之后", &[], &[]).1,
+    ["input", "output", "feishu_name"]
+  );
 }
 
 #[test]
@@ -735,21 +806,24 @@ fn a_path_starts_at_a_boundary_with_a_path_form_and_ends_at_a_non_path_character
 
   // `x~/` and `y/$H/` start inside a word, so they are no path; `~/c` and `./x` start after a space or a mark.
   let text = "x~/a y/$H/b 与 ~/c（d） 和 ./x ../y /k/l";
-  let spans: Vec<&str> = path_spans(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect();
+  let spans: Vec<&str> =
+    path_spans(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect();
   assert_eq!(spans, ["~/c", "./x", "../y", "/k/l"]);
   // `/k` with no second `/`, `$H` with no slash, and a URL's `//host/x` start no path.
   let text = "/k 与 $H 与 http://host/x";
   assert!(path_spans(text, &[]).is_empty());
   // `:`, `+` and `=` are file-name marks, so they stay in the token; `,` and `)` end it.
   let text = "在:~/a/b:c+d=e,f 与 (~/g)";
-  let spans: Vec<&str> = path_spans(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect();
+  let spans: Vec<&str> =
+    path_spans(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect();
   assert_eq!(spans, ["~/a/b:c+d=e", "~/g"]);
 }
 
 #[test]
 fn a_file_name_mark_inside_a_path_does_not_end_the_path() {
   // `feishu_name` follows a `:` and a `+` inside the path, so it is no candidate; `bot` follows a comma and is plain.
-  let (findings, candidates) = decided("备份在 ~/scripts/a:feishu_name+x=y/cfg，bot 说明", &[], &[]);
+  let (findings, candidates) =
+    decided("备份在 ~/scripts/a:feishu_name+x=y/cfg，bot 说明", &[], &[]);
   assert!(findings.is_empty(), "{findings:?}");
   assert_eq!(candidates, ["bot"]);
 }

@@ -46,7 +46,11 @@ pub struct LightProbe {
 /// `run_probe`: sends `prompt` to each member of the `backends.calls.probe` target in turn, each attempt bounded by
 /// `PROBE_TIMEOUT`. A backend that fails is recorded and the next member tried; a quota failure cools that member. Fails
 /// when the key is unset.
-pub async fn run_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> anyhow::Result<LightProbe> {
+pub async fn run_probe(
+  host: &CliHost,
+  prompt: &str,
+  system_prompt: &str,
+) -> anyhow::Result<LightProbe> {
   probe_members(host, CallClass::Probe, prompt, system_prompt, None, PROBE_TIMEOUT).await
 }
 
@@ -96,10 +100,16 @@ async fn probe_members(
 ) -> anyhow::Result<LightProbe> {
   let target = host.cfg.backends.calls.get(call_class);
   if target.is_none() {
-    bail!("no {} backend resolvable: backends.calls.{} is unset", call_class.key(), call_class.key());
+    bail!(
+      "no {} backend resolvable: backends.calls.{} is unset",
+      call_class.key(),
+      call_class.key()
+    );
   }
   let mut attempts = Vec::new();
-  for choice in backend_pool::one_shot_members(&host.cfg, Arc::clone(&host.pool), call_class.key(), target) {
+  for choice in
+    backend_pool::one_shot_members(&host.cfg, Arc::clone(&host.pool), call_class.key(), target)
+  {
     let choice = choice?;
     let option = choice.option;
     let timeout = match budget {
@@ -107,14 +117,24 @@ async fn probe_members(
       None => attempt_limit,
     };
     let selector = host.pool.selector(&host.cfg);
-    let env = slot_environment::with_slot_env(&host.base_env.values, &host.registry, &host.cfg, &choice.slot)?;
-    let (error_type, outcome) =
-      match backend_types::build_backend(Arc::clone(&host.registry), &option, &host.cfg, LaunchArgs::default()) {
-        Ok(built) => {
-          ("RuntimeError", one_shot_text(built, &env, prompt, system_prompt, Some(timeout), &host.startup_stop).await)
-        }
-        Err(error) => ("ValueError", Err(error)),
-      };
+    let env = slot_environment::with_slot_env(
+      &host.base_env.values,
+      &host.registry,
+      &host.cfg,
+      &choice.slot,
+    )?;
+    let (error_type, outcome) = match backend_types::build_backend(
+      Arc::clone(&host.registry),
+      &option,
+      &host.cfg,
+      LaunchArgs::default(),
+    ) {
+      Ok(built) => (
+        "RuntimeError",
+        one_shot_text(built, &env, prompt, system_prompt, Some(timeout), &host.startup_stop).await,
+      ),
+      Err(error) => ("ValueError", Err(error)),
+    };
     let (error_type, message) = match outcome {
       Ok(answer) if cold_read_probe_failure::is_standalone_quota_error(&answer) => {
         ("RuntimeError", format!("provider returned a quota error as the final answer: {answer}"))
@@ -132,7 +152,14 @@ async fn probe_members(
     let now = UtcDateTime::now();
     let refusal = provider_refusal::classify(&message, None, now);
     if let Some(reason) = refusal.failure.availability_reason() {
-      slot_failure::record_slot_failure(&selector, &choice.slot, reason, &message, refusal.resets_at, now)?;
+      slot_failure::record_slot_failure(
+        &selector,
+        &choice.slot,
+        reason,
+        &message,
+        refusal.resets_at,
+        now,
+      )?;
     }
     attempts.push((option.id, format!("{error_type}: {message}")));
     if let Some(budget) = budget {
@@ -177,7 +204,8 @@ impl std::error::Error for ReaderFaultSpent {}
 pub fn budget_left(budget: &ReadBudget, attempts: &[(String, String)]) -> anyhow::Result<Duration> {
   let left = budget.remaining();
   if left.is_zero() {
-    let tried = attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect::<Vec<_>>();
+    let tried =
+      attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect::<Vec<_>>();
     return Err(
       ReadBudgetSpent {
         message: format!(
@@ -221,7 +249,16 @@ pub fn read_probe<T>(
   parse: impl Fn(&str) -> anyhow::Result<T>,
 ) -> anyhow::Result<LightProbe> {
   read_until_answer(
-    |budget| block_on(run_probe_within_class(host, call_class, prompt, system_prompt, budget, PROBE_TIMEOUT)),
+    |budget| {
+      block_on(run_probe_within_class(
+        host,
+        call_class,
+        prompt,
+        system_prompt,
+        budget,
+        PROBE_TIMEOUT,
+      ))
+    },
     parse,
   )
 }
@@ -241,14 +278,21 @@ pub fn no_verdict_reason(error: &anyhow::Error) -> String {
 
 /// The failed attempts of a probe, each with its backend, in order.
 pub fn attempts_text(attempts: &[(String, String)]) -> String {
-  attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect::<Vec<_>>().join("; ")
+  attempts
+    .iter()
+    .map(|(backend, error)| format!("{backend}: {error}"))
+    .collect::<Vec<_>>()
+    .join("; ")
 }
 
 /// The probe input of a draft card: the text, the READER VOCABULARY block, the SHORTHAND RULE block, then `questions`.
 pub fn text_probe_prompt(host: &CliHost, text: &str, questions: &str) -> anyhow::Result<String> {
   let rule = cold_read_shorthand::text_rule(host, text)?;
-  let vocabulary =
-    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
+  let vocabulary = reader_vocabulary::load(
+    &host.repo_root,
+    host.cfg.ui.user_name.as_deref(),
+    &host.cfg.ui.known_terms,
+  )?;
   Ok(cold_read::draft_probe_input(text, &vocabulary.block, &rule, questions))
 }
 

@@ -25,9 +25,9 @@ use charliebot_tasks::existing_pr_landing::EXISTING_PR_ROUTE;
 use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, cold_read_body, init_repo_with_origin, post_delegate,
-  post_delegate_as, post_internal_as_operator, result_script, settle_until, synthetic_git, task_spec_markdown,
-  write_sitrep,
+  BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, cold_read_body,
+  init_repo_with_origin, post_delegate, post_delegate_as, post_internal_as_operator, result_script,
+  settle_until, synthetic_git, task_spec_markdown, write_sitrep,
 };
 use serde_json::{Map, Value, json};
 
@@ -127,14 +127,20 @@ fn install_router(stack: &Stack, answer: &str) -> anyhow::Result<()> {
   let path = stack.cfg.charliebot_home.join("synthetic-router.sh");
   std::fs::write(&path, format!("set -eu\ncat >/dev/null\nprintf '%s' '{answer}'\n"))?;
   let mut cfg = (*stack.cfg).clone();
-  cfg.backends.routing =
-    Some(charliebot_core::config::RoutingConfig { command: vec!["/bin/sh".to_string(), path.display().to_string()] });
+  cfg.backends.routing = Some(charliebot_core::config::RoutingConfig {
+    command: vec!["/bin/sh".to_string(), path.display().to_string()],
+  });
   stack.replace_config(cfg)
 }
 
 /// A string field of a response body.
 fn text(body: &Value, key: &str) -> anyhow::Result<String> {
-  Ok(body[key].as_str().ok_or_else(|| anyhow::anyhow!("the body names no {key}: {body}"))?.to_string())
+  Ok(
+    body[key]
+      .as_str()
+      .ok_or_else(|| anyhow::anyhow!("the body names no {key}: {body}"))?
+      .to_string(),
+  )
 }
 
 /// The stored session `session_id`.
@@ -148,8 +154,16 @@ fn run_of(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<RunRe
 }
 
 /// Wait until the run's process exists, and track it so the guard kills it when the test ends.
-async fn track_launch(stack: &Stack, guard: &ProcessGroupGuard, session_id: &str, run_id: &str) -> anyhow::Result<()> {
-  settle_until(|| Ok(stack.store().read_run_sync(session_id, run_id)?.is_some_and(|run| run.pid.is_some()))).await?;
+async fn track_launch(
+  stack: &Stack,
+  guard: &ProcessGroupGuard,
+  session_id: &str,
+  run_id: &str,
+) -> anyhow::Result<()> {
+  settle_until(|| {
+    Ok(stack.store().read_run_sync(session_id, run_id)?.is_some_and(|run| run.pid.is_some()))
+  })
+  .await?;
   let pid = run_of(stack, session_id, run_id)?.pid.expect("the launch records its pid");
   guard.track(pid);
   Ok(())
@@ -179,8 +193,10 @@ async fn assert_launched_in_pool(
     .run_events(&parent)?
     .into_iter()
     .find(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some(event_types::TASK_DELEGATED)
-        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str) == Some(run_id.as_str())
+      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some(event_types::TASK_DELEGATED)
+        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str)
+          == Some(run_id.as_str())
     })
     .expect("the parent holds the delegation event of the launched run");
   assert_eq!(
@@ -202,7 +218,11 @@ async fn assert_first_run(
   let (session_id, run_id) = (text(response, "session_id")?, text(response, "run_id")?);
   track_launch(stack, guard, &session_id, &run_id).await?;
   assert_eq!(session_of(stack, &session_id).await?.backend, child_backend, "the child record");
-  assert_eq!(run_of(stack, &session_id, &run_id)?.backend.as_deref(), Some(run_backend), "the first run");
+  assert_eq!(
+    run_of(stack, &session_id, &run_id)?.backend.as_deref(),
+    Some(run_backend),
+    "the first run"
+  );
   Ok(())
 }
 
@@ -229,8 +249,11 @@ async fn settle_runs(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
 
 /// An `Authorization` header carrying a run token for `run_id`, signed with the synthetic access key.
 fn run_token_header(session_id: &str, run_id: &str, agent: &str) -> anyhow::Result<String> {
-  let claims =
-    RunTokenClaims { session_id: session_id.to_string(), run_id: run_id.to_string(), agent: agent.to_string() };
+  let claims = RunTokenClaims {
+    session_id: session_id.to_string(),
+    run_id: run_id.to_string(),
+    agent: agent.to_string(),
+  };
   Ok(format!("Bearer {}", run_token::sign_run_token(&claims, "synthetic-access-key")?))
 }
 
@@ -266,7 +289,11 @@ async fn authorized_ancestor_delegates_without_a_local_user_message() -> anyhow:
   assert_eq!(replay["run_id"], run_id.as_str());
 
   stack.wait_terminal(&leaf, &run_id).await?;
-  assert_eq!(stack.store().child_ids(&child.id)?, vec![leaf], "one leaf for the operation and its replay");
+  assert_eq!(
+    stack.store().child_ids(&child.id)?,
+    vec![leaf],
+    "one leaf for the operation and its replay"
+  );
   assert_eq!(scripts.builds().len(), 1, "one process for the operation and its replay");
   Ok(())
 }
@@ -322,8 +349,12 @@ async fn root_manager_without_user_message_delegates_worker() -> anyhow::Result<
     .await?;
   let auth = run_token_header(&root.id, "root-run", "manager-agent")?;
   let guard = ProcessGroupGuard::new();
-  let (status, body) =
-    post_delegate_as(&routes::routes(&stack.tasks), delegate_body(&root.id, &repo, "quick-edit"), &auth).await?;
+  let (status, body) = post_delegate_as(
+    &routes::routes(&stack.tasks),
+    delegate_body(&root.id, &repo, "quick-edit"),
+    &auth,
+  )
+  .await?;
   assert_eq!(status, StatusCode::OK, "{body}");
   let (leaf, run_id) = (text(&body, "session_id")?, text(&body, "run_id")?);
   track_launch(&stack, &guard, &leaf, &run_id).await?;
@@ -361,9 +392,13 @@ async fn closed_ancestor_refuses_delegation() -> anyhow::Result<()> {
   drop(guard);
 
   let (status, body) =
-    post_delegate(&routes::routes(&stack.tasks), delegate_body(&child.id, &repo, "quick-edit")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&child.id, &repo, "quick-edit"))
+      .await?;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-  assert!(text(&body, "detail")?.contains(&root.id), "the refusal names the closed ancestor: {body}");
+  assert!(
+    text(&body, "detail")?.contains(&root.id),
+    "the refusal names the closed ancestor: {body}"
+  );
   assert!(scripts.builds().is_empty());
   assert!(stack.store().child_ids(&child.id)?.is_empty());
   Ok(())
@@ -383,7 +418,8 @@ async fn worker_caller_cannot_delegate() -> anyhow::Result<()> {
   user_message(&stack, &root.id, "Take off. Ship the feature.").await?;
 
   let (status, body) =
-    post_delegate(&routes::routes(&stack.tasks), delegate_body(&worker.id, &repo, "quick-edit")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&worker.id, &repo, "quick-edit"))
+      .await?;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
   assert!(text(&body, "detail")?.contains(&worker.id), "the refusal names the worker: {body}");
   assert!(scripts.builds().is_empty());
@@ -401,15 +437,24 @@ async fn foreign_run_token_cannot_delegate() -> anyhow::Result<()> {
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
   user_message(&stack, &root.id, "Take off. Ship the feature.").await?;
-  let agents_child = node(&stack, "agent-leaf", Some(&child.id), TaskProfile::Worker, BACKEND_ID).await?;
+  let agents_child =
+    node(&stack, "agent-leaf", Some(&child.id), TaskProfile::Worker, BACKEND_ID).await?;
   stack.queue_run(&agents_child.id, "agent-run", RunKind::Work).await?;
   stack.launch(&agents_child.id, "agent-run", 424_242, "ps-agent-run").await?;
   let auth = run_token_header(&agents_child.id, "agent-run", "worker")?;
 
-  let (status, body) =
-    post_delegate_as(&routes::routes(&stack.tasks), delegate_body(&child.id, &repo, "quick-edit"), &auth).await?;
+  let (status, body) = post_delegate_as(
+    &routes::routes(&stack.tasks),
+    delegate_body(&child.id, &repo, "quick-edit"),
+    &auth,
+  )
+  .await?;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-  assert_eq!(stack.store().child_ids(&child.id)?, vec![agents_child.id.clone()], "no worker was created");
+  assert_eq!(
+    stack.store().child_ids(&child.id)?,
+    vec![agents_child.id.clone()],
+    "no worker was created"
+  );
   assert!(scripts.builds().is_empty());
   Ok(())
 }
@@ -417,12 +462,14 @@ async fn foreign_run_token_cannot_delegate() -> anyhow::Result<()> {
 /// An open manager without a user message launches both verify and repo tasks, and closing the root blocks both.
 #[tokio::test]
 #[ignore = "integration"]
-async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_root_blocks_both() -> anyhow::Result<()>
-{
+async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_root_blocks_both()
+-> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
-  let scripts =
-    Scripts::new(vec![result_script("verdict: no\nRESULT: 1 mismatch (0 approval)"), result_script("leaf done")]);
+  let scripts = Scripts::new(vec![
+    result_script("verdict: no\nRESULT: 1 mismatch (0 approval)"),
+    result_script("leaf done"),
+  ]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
@@ -436,7 +483,8 @@ async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_r
     Some(RunOutcomeKind::Success)
   );
 
-  let (status, leaf) = post_delegate(&router, delegate_body(&child.id, &repo, "quick-edit")).await?;
+  let (status, leaf) =
+    post_delegate(&router, delegate_body(&child.id, &repo, "quick-edit")).await?;
   assert_eq!(status, StatusCode::OK, "{leaf}");
   let leaf_id = text(&leaf, "session_id")?;
   settle_runs(&stack, &leaf_id).await?;
@@ -456,7 +504,8 @@ async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_r
 
   let (blocked_verify, _) = post_delegate(&router, verify_body(&child.id)).await?;
   assert_eq!(blocked_verify, StatusCode::FORBIDDEN);
-  let (blocked_repo, _) = post_delegate(&router, delegate_body(&child.id, &repo, "quick-edit")).await?;
+  let (blocked_repo, _) =
+    post_delegate(&router, delegate_body(&child.id, &repo, "quick-edit")).await?;
   assert_eq!(blocked_repo, StatusCode::FORBIDDEN);
   assert_eq!(stack.store().child_ids(&child.id)?, vec![text(&verify, "session_id")?, leaf_id]);
   Ok(())
@@ -467,7 +516,8 @@ async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_r
 /// the route that merges the pull request.
 #[tokio::test]
 #[ignore = "integration"]
-async fn implement_spec_that_lands_a_pull_request_is_refused_and_quick_edit_passes() -> anyhow::Result<()> {
+async fn implement_spec_that_lands_a_pull_request_is_refused_and_quick_edit_passes()
+-> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![result_script("merged")]);
@@ -493,7 +543,8 @@ async fn implement_spec_that_lands_a_pull_request_is_refused_and_quick_edit_pass
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn implement_spec_naming_a_web_path_is_refused_until_it_names_its_demo() -> anyhow::Result<()> {
+async fn implement_spec_naming_a_web_path_is_refused_until_it_names_its_demo() -> anyhow::Result<()>
+{
   let dir = tempfile::tempdir()?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let scripts = Scripts::new(vec![result_script("done")]);
@@ -534,7 +585,8 @@ async fn agent_run_token_delegates_verify_without_a_takeoff() -> anyhow::Result<
   stack.launch(&child.id, "child-run", 424_242, "ps-child-run").await?;
   let auth = run_token_header(&child.id, "child-run", "manager-agent")?;
 
-  let (status, verify) = post_delegate_as(&routes::routes(&stack.tasks), verify_body(&child.id), &auth).await?;
+  let (status, verify) =
+    post_delegate_as(&routes::routes(&stack.tasks), verify_body(&child.id), &auth).await?;
   assert_eq!(status, StatusCode::OK, "{verify}");
   let leaf = session_of(&stack, &text(&verify, "session_id")?).await?;
   assert_eq!(leaf.profile, TaskProfile::Worker);
@@ -543,7 +595,10 @@ async fn agent_run_token_delegates_verify_without_a_takeoff() -> anyhow::Result<
   assert_eq!(task.task_type, Some(TaskType::Verify));
   assert!(task.repo_path.is_none());
   let run = settled_verify_run(&stack, &verify).await?;
-  assert_eq!(run_records::terminal_outcome(&stack.run_events(&leaf.id)?, &run.id)?, Some(RunOutcomeKind::Success));
+  assert_eq!(
+    run_records::terminal_outcome(&stack.run_events(&leaf.id)?, &run.id)?,
+    Some(RunOutcomeKind::Success)
+  );
   assert_eq!(scripts.builds().len(), 1);
   Ok(())
 }
@@ -570,11 +625,13 @@ async fn delegate_task_returns_403_when_manager_is_closed() -> anyhow::Result<()
   drop(guard);
 
   let (status, body) =
-    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement"))
+      .await?;
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
   assert!(stack.store().child_ids(&manager.id)?.is_empty());
   let delegated = stack.run_events(&manager.id)?.iter().any(|event| {
-    event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some(event_types::TASK_DELEGATED)
+    event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+      == Some(event_types::TASK_DELEGATED)
   });
   assert!(!delegated, "no delegation fact was written");
   assert!(scripts.builds().is_empty());
@@ -647,7 +704,10 @@ async fn repo_scoped_types_take_repo_and_base_together() -> anyhow::Result<()> {
       });
       let (status, response) = post_delegate(&router, body).await?;
       assert_eq!(status, StatusCode::BAD_REQUEST, "{task_type} with only the {half}: {response}");
-      assert!(text(&response, "detail")?.contains("together"), "{task_type} with only the {half}: {response}");
+      assert!(
+        text(&response, "detail")?.contains("together"),
+        "{task_type} with only the {half}: {response}"
+      );
     }
   }
   assert!(stack.store().child_ids(&manager.id)?.is_empty());
@@ -675,7 +735,10 @@ async fn repo_less_request_passes_the_schema_gate() -> anyhow::Result<()> {
     let (status, response) = post_delegate(&router, body).await?;
     assert_eq!(status, StatusCode::OK, "{task_type}: {response}");
     let child = session_of(&stack, &text(&response, "session_id")?).await?;
-    assert!(child.task.as_ref().is_some_and(|task| task.repo_path.is_none()), "{task_type} is repo-less");
+    assert!(
+      child.task.as_ref().is_some_and(|task| task.repo_path.is_none()),
+      "{task_type} is repo-less"
+    );
     stack.wait_terminal(&child.id, &text(&response, "run_id")?).await?;
   }
   Ok(())
@@ -708,7 +771,8 @@ async fn verify_no_backend_defaults_to_first_differing_preference() -> anyhow::R
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
+  let (status, response) =
+    post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_eq!(settled_verify_run(&stack, &response).await?.backend.as_deref(), Some("codex-o3"));
   Ok(())
@@ -717,12 +781,14 @@ async fn verify_no_backend_defaults_to_first_differing_preference() -> anyhow::R
 /// A session backend outside the pool leaves the first pool member.
 #[tokio::test]
 #[ignore = "integration"]
-async fn verify_no_backend_session_backend_not_in_preference_uses_first_entry() -> anyhow::Result<()> {
+async fn verify_no_backend_session_backend_not_in_preference_uses_first_entry() -> anyhow::Result<()>
+{
   let scripts = Scripts::new(vec![result_script("verdict: yes")]);
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "kimi-k2.5").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
+  let (status, response) =
+    post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_eq!(settled_verify_run(&stack, &response).await?.backend.as_deref(), Some("opus"));
   Ok(())
@@ -736,7 +802,8 @@ async fn verify_no_backend_empty_preference_keeps_session_backend() -> anyhow::R
   let stack = stack_with(&scripts, &OPTIONS, &[]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "codex-o3").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
+  let (status, response) =
+    post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_eq!(settled_verify_run(&stack, &response).await?.backend.as_deref(), Some("codex-o3"));
   Ok(())
@@ -802,7 +869,10 @@ async fn delegate_child_and_its_later_runs_keep_the_requested_backend() -> anyho
   // The first work run settled; the parent's message reserves the next one.
   stack.record_terminal(&child, &first_id, RunOutcomeKind::Success).await?;
   let message = json!({"from_session": manager.id});
-  stack.dispatch.admit_input(&child, event_types::AGENT_MESSAGE, "one more tweak", "agent", message).await?;
+  stack
+    .dispatch
+    .admit_input(&child, event_types::AGENT_MESSAGE, "one more tweak", "agent", message)
+    .await?;
   let decision = stack.dispatch.dispatch_pending(&child).await?;
   assert_eq!(decision["launch"], true);
   let follow_id = text(&decision, "run_id")?;
@@ -821,11 +891,16 @@ async fn verify_delegate_child_records_the_cross_model_backend() -> anyhow::Resu
   let stack = stack_with(&scripts, &OPTIONS, &["opus", "codex-o3"]).await?;
   let manager = node(&stack, "pm", None, TaskProfile::Manager, "opus").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
+  let (status, response) =
+    post_delegate(&routes::routes(&stack.tasks), verify_body(&manager.id)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   let first = settled_verify_run(&stack, &response).await?;
   assert_eq!(first.backend.as_deref(), Some("codex-o3"), "the first run");
-  assert_eq!(session_of(&stack, &text(&response, "session_id")?).await?.backend, ROTATION_POOL_ID, "the child record");
+  assert_eq!(
+    session_of(&stack, &text(&response, "session_id")?).await?.backend,
+    ROTATION_POOL_ID,
+    "the child record"
+  );
   Ok(())
 }
 
@@ -843,7 +918,8 @@ async fn implement_delegate_without_backend_resolves_to_the_parent_backend() -> 
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
 
   let (status, response) =
-    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement"))
+      .await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_launched_in_pool(&stack, &guard, &response, "opus").await?;
   Ok(())
@@ -863,7 +939,8 @@ async fn pool_runs_unnamed_workers_and_leaves_named_and_verify_routing() -> anyh
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
   let router = routes::routes(&stack.tasks);
 
-  let (status, unnamed) = post_delegate(&router, delegate_body(&manager.id, &repo, "implement")).await?;
+  let (status, unnamed) =
+    post_delegate(&router, delegate_body(&manager.id, &repo, "implement")).await?;
   assert_eq!(status, StatusCode::OK, "{unnamed}");
   assert_launched_in_pool(&stack, &guard, &unnamed, "opus").await?;
 
@@ -893,7 +970,8 @@ async fn an_unpinned_implement_takes_the_routers_answer() -> anyhow::Result<()> 
   user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
 
   let (status, response) =
-    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement")).await?;
+    post_delegate(&routes::routes(&stack.tasks), delegate_body(&manager.id, &repo, "implement"))
+      .await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   assert_launched_on(&stack, &guard, &response, "kimi-k2.5").await?;
   let child = session_of(&stack, &text(&response, "session_id")?).await?;
@@ -917,7 +995,8 @@ async fn cold_read_delegation_from_a_manager_succeeds_without_takeoff() -> anyho
   let stack = stack_with(&scripts, &["opus", "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = node(&stack, "root", None, TaskProfile::Manager, "opus").await?;
 
-  let (status, response) = post_delegate(&routes::routes(&stack.tasks), cold_read_body(&manager.id, &page)).await?;
+  let (status, response) =
+    post_delegate(&routes::routes(&stack.tasks), cold_read_body(&manager.id, &page)).await?;
   assert_eq!(status, StatusCode::OK, "{response}");
   let child = session_of(&stack, &text(&response, "session_id")?).await?;
   assert_eq!(child.task_parent_id.as_deref(), Some(manager.id.as_str()));
@@ -997,13 +1076,28 @@ async fn other_task_types_reject_cold_read() -> anyhow::Result<()> {
 }
 
 /// One relay from `from` to `to` carrying `content`, as `charliebot session send` posts it from `from`.
-async fn relay(stack: &Stack, from: &str, to: &str, content: &str) -> anyhow::Result<(StatusCode, Value)> {
+async fn relay(
+  stack: &Stack,
+  from: &str,
+  to: &str,
+  content: &str,
+) -> anyhow::Result<(StatusCode, Value)> {
   relay_as(stack, Some(from), json!({"target_session_id": to, "content": content})).await
 }
 
 /// One session-message body posted as the operator, naming `caller` as the caller session when it is given.
-async fn relay_as(stack: &Stack, caller: Option<&str>, body: Value) -> anyhow::Result<(StatusCode, Value)> {
-  post_internal_as_operator(&routes::routes(&stack.tasks), "/api/internal/session-message", body, caller).await
+async fn relay_as(
+  stack: &Stack,
+  caller: Option<&str>,
+  body: Value,
+) -> anyhow::Result<(StatusCode, Value)> {
+  post_internal_as_operator(
+    &routes::routes(&stack.tasks),
+    "/api/internal/session-message",
+    body,
+    caller,
+  )
+  .await
 }
 
 /// The `agent_message` events admitted into `session_id`, in order.
@@ -1100,7 +1194,8 @@ async fn archive_without_actor(stack: &Stack, session_id: &str) -> anyhow::Resul
     &[],
     &[],
   );
-  let fields = close.as_object_mut().ok_or_else(|| anyhow::anyhow!("a close fact is a JSON object"))?;
+  let fields =
+    close.as_object_mut().ok_or_else(|| anyhow::anyhow!("a close fact is a JSON object"))?;
   fields.remove(control_events::ACTOR_FIELD);
   append_close(stack, session_id, close).await
 }
@@ -1127,7 +1222,10 @@ fn reopened_facts(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<Value>>
 /// Asserts that a refused relay left `session_id` archived, with no restore record and no admitted message.
 fn assert_still_archived(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
   assert_eq!(stack.store().task_state(session_id)?, "archived");
-  assert!(reopened_facts(stack, session_id)?.is_empty(), "a refused relay writes no restore record");
+  assert!(
+    reopened_facts(stack, session_id)?.is_empty(),
+    "a refused relay writes no restore record"
+  );
   assert!(admitted_messages(stack, session_id)?.is_empty(), "a refused relay admits no message");
   Ok(())
 }
@@ -1141,14 +1239,24 @@ async fn user_turn(stack: &Stack, session_id: &str, content: &str) -> anyhow::Re
 
 /// Waits until `scripts` has launched `launches` runs and every run of `session_id` has ended. A user message starts its
 /// run after the call returns, so the launch count is the wait, and the run records settle after it.
-async fn settle_launches(stack: &Stack, scripts: &Scripts, session_id: &str, launches: usize) -> anyhow::Result<()> {
+async fn settle_launches(
+  stack: &Stack,
+  scripts: &Scripts,
+  session_id: &str,
+  launches: usize,
+) -> anyhow::Result<()> {
   settle_until(|| Ok(scripts.builds().len() >= launches)).await?;
   settle_runs(stack, session_id).await
 }
 
 /// Runs the turn that an agent archive leaves pending on the archiving manager. The scripts pop in the order of the
 /// launches, so this turn runs before the relayed one. `launches` counts every turn launched so far, this one included.
-async fn settle_archive_notice(stack: &Stack, scripts: &Scripts, manager: &str, launches: usize) -> anyhow::Result<()> {
+async fn settle_archive_notice(
+  stack: &Stack,
+  scripts: &Scripts,
+  manager: &str,
+  launches: usize,
+) -> anyhow::Result<()> {
   stack.dispatch.dispatch_pending(manager).await?;
   settle_launches(stack, scripts, manager, launches).await
 }
@@ -1175,9 +1283,14 @@ async fn assert_relay_reopens(
   settle_runs(stack, child).await?;
   let builds = scripts.builds();
   assert_eq!(builds.len(), launches + 1, "the relayed message runs exactly one turn");
-  assert_eq!(builds[launches].launch.extra_flags, ["--resume", native_id], "the turn resumes the held conversation");
+  assert_eq!(
+    builds[launches].launch.extra_flags,
+    ["--resume", native_id],
+    "the turn resumes the held conversation"
+  );
   let input_id = text(&admitted[0], "id")?;
-  let claims = stack.run_records(child)?.iter().filter(|run| run.input_event_ids.contains(&input_id)).count();
+  let claims =
+    stack.run_records(child)?.iter().filter(|run| run.input_event_ids.contains(&input_id)).count();
   assert_eq!(claims, 1, "one run claims the message");
   Ok(())
 }
@@ -1186,8 +1299,12 @@ async fn assert_relay_reopens(
 /// conversation.
 #[tokio::test]
 #[ignore = "integration"]
-async fn session_send_reopens_a_child_that_archived_itself_and_resumes_its_conversation() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![native_result_script("child-native", "first turn"), result_script("second turn")]);
+async fn session_send_reopens_a_child_that_archived_itself_and_resumes_its_conversation()
+-> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![
+    native_result_script("child-native", "first turn"),
+    result_script("second turn"),
+  ]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
@@ -1201,7 +1318,8 @@ async fn session_send_reopens_a_child_that_archived_itself_and_resumes_its_conve
 /// conversation.
 #[tokio::test]
 #[ignore = "integration"]
-async fn session_send_reopens_a_child_its_manager_archived_and_resumes_its_conversation() -> anyhow::Result<()> {
+async fn session_send_reopens_a_child_its_manager_archived_and_resumes_its_conversation()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![
     native_result_script("child-native", "first turn"),
     result_script("root notice"),
@@ -1233,7 +1351,8 @@ async fn session_send_reopens_a_grandchild_under_an_archived_child() -> anyhow::
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
-  let grandchild = node(&stack, "grandchild", Some(&child.id), TaskProfile::Manager, BACKEND_ID).await?;
+  let grandchild =
+    node(&stack, "grandchild", Some(&child.id), TaskProfile::Manager, BACKEND_ID).await?;
   user_turn(&stack, &grandchild.id, "start the plan").await?;
   settle_launches(&stack, &scripts, &grandchild.id, 1).await?;
   let authority = ArchiveAuthority::Agent { caller_task_id: root.id.clone() };
@@ -1260,7 +1379,14 @@ async fn session_send_refuses_a_session_the_user_archived() -> anyhow::Result<()
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
   stack
     .completion
-    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &child.id,
+      Some("archive-child"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await?;
 
   let (status, body) = relay(&stack, &root.id, &child.id, "status please").await?;
@@ -1286,7 +1412,14 @@ async fn session_send_refuses_a_child_below_an_ancestor_the_user_archived() -> a
   let authority = ArchiveAuthority::Agent { caller_task_id: middle.id.clone() };
   stack
     .completion
-    .archive_subtree(&child.id, Some("archive-child"), "archived by the middle", &[], &[], &authority)
+    .archive_subtree(
+      &child.id,
+      Some("archive-child"),
+      "archived by the middle",
+      &[],
+      &[],
+      &authority,
+    )
     .await?;
   archive_with_actor(&stack, &middle.id, control_events::ACTOR_USER).await?;
 
@@ -1329,7 +1462,14 @@ async fn session_send_outside_the_callers_subtree_restores_nothing() -> anyhow::
   let authority = ArchiveAuthority::Agent { caller_task_id: other.id.clone() };
   stack
     .completion
-    .archive_subtree(&target.id, Some("archive-target"), "archived by its manager", &[], &[], &authority)
+    .archive_subtree(
+      &target.id,
+      Some("archive-target"),
+      "archived by its manager",
+      &[],
+      &[],
+      &authority,
+    )
     .await?;
 
   let (status, body) = relay(&stack, &caller.id, &target.id, "status please").await?;
@@ -1349,7 +1489,14 @@ async fn session_send_refuses_an_archived_worker_as_before() -> anyhow::Result<(
   let authority = ArchiveAuthority::Agent { caller_task_id: root.id.clone() };
   stack
     .completion
-    .archive_subtree(&worker.id, Some("archive-worker"), "archived by the root", &[], &[], &authority)
+    .archive_subtree(
+      &worker.id,
+      Some("archive-worker"),
+      "archived by the root",
+      &[],
+      &[],
+      &authority,
+    )
     .await?;
 
   let (status, body) = relay(&stack, &root.id, &worker.id, "status please").await?;
@@ -1368,17 +1515,22 @@ async fn session_send_no_wake_to_an_archived_child_reopens_nothing() -> anyhow::
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
   archive_with_actor(&stack, &child.id, control_events::ACTOR_SYSTEM).await?;
 
-  let body_in = json!({"target_session_id": &child.id, "content": "status please", "no_wake": true});
+  let body_in =
+    json!({"target_session_id": &child.id, "content": "status please", "no_wake": true});
   let (status, body) = relay_as(&stack, Some(&root.id), body_in).await?;
   assert_eq!(status, StatusCode::CONFLICT, "{body}");
-  assert!(text(&body, "detail")?.contains("a message without --no-wake reopens the session"), "{body}");
+  assert!(
+    text(&body, "detail")?.contains("a message without --no-wake reopens the session"),
+    "{body}"
+  );
   assert_still_archived(&stack, &child.id)
 }
 
 /// Two relays at the same time restore the child once, and each message is delivered and claimed by one run.
 #[tokio::test]
 #[ignore = "integration"]
-async fn concurrent_session_sends_restore_the_child_once_and_deliver_each_message_once() -> anyhow::Result<()> {
+async fn concurrent_session_sends_restore_the_child_once_and_deliver_each_message_once()
+-> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("first update"), result_script("second update")]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
@@ -1400,7 +1552,8 @@ async fn concurrent_session_sends_restore_the_child_once_and_deliver_each_messag
   let admitted = admitted_messages(&stack, &child.id)?;
   assert_eq!(admitted.len(), 2);
   settle_runs(&stack, &child.id).await?;
-  let claimed: Vec<String> = stack.run_records(&child.id)?.into_iter().flat_map(|run| run.input_event_ids).collect();
+  let claimed: Vec<String> =
+    stack.run_records(&child.id)?.into_iter().flat_map(|run| run.input_event_ids).collect();
   for message in &admitted {
     let input_id = text(message, "id")?;
     assert_eq!(claimed.iter().filter(|id| **id == input_id).count(), 1, "{message}");
@@ -1420,7 +1573,14 @@ async fn user_message_reopens_a_session_the_user_archived() -> anyhow::Result<()
   settle_launches(&stack, &scripts, &child.id, 1).await?;
   stack
     .completion
-    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .archive_subtree(
+      &child.id,
+      Some("archive-child"),
+      "archived by the user",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
     .await?;
   user_turn(&stack, &child.id, "back to work").await?;
   assert_eq!(stack.store().task_state(&child.id)?, "open");
@@ -1452,9 +1612,15 @@ async fn session_message_relay_admits_and_dispatches_a_task_input() -> anyhow::R
   assert_eq!(admitted[0]["from_session_name"], caller.name);
   settle_runs(&stack, &target.id).await?;
   let input_id = text(&admitted[0], "id")?;
-  let turns =
-    stack.run_records(&target.id)?.into_iter().filter(|run| run.kind == RunKind::ManagerTurn).collect::<Vec<_>>();
-  assert!(turns.iter().any(|run| run.input_event_ids.contains(&input_id)), "a turn claims the relayed input");
+  let turns = stack
+    .run_records(&target.id)?
+    .into_iter()
+    .filter(|run| run.kind == RunKind::ManagerTurn)
+    .collect::<Vec<_>>();
+  assert!(
+    turns.iter().any(|run| run.input_event_ids.contains(&input_id)),
+    "a turn claims the relayed input"
+  );
   Ok(())
 }
 
@@ -1622,7 +1788,10 @@ async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Res
     &closed_child.id,
     None,
     None,
-    [("outcome".to_string(), json!("cancelled")), ("summary".to_string(), json!("cancelled before run"))],
+    [
+      ("outcome".to_string(), json!("cancelled")),
+      ("summary".to_string(), json!("cancelled before run")),
+    ],
   );
   stack.store().append_control_fact(&lock, &closed_child.id, close).await?;
   drop(lock);
@@ -1697,7 +1866,8 @@ async fn delegate_repeat_of_finished_child_returns_409_and_starts_no_run() -> an
 /// no second process.
 #[tokio::test]
 #[ignore = "integration"]
-async fn delegate_replay_with_the_same_request_id_and_spec_returns_the_open_child() -> anyhow::Result<()> {
+async fn delegate_replay_with_the_same_request_id_and_spec_returns_the_open_child()
+-> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
@@ -1725,7 +1895,8 @@ async fn delegate_replay_with_the_same_request_id_and_spec_returns_the_open_chil
 /// the child keeps its first spec, and no second process or run is recorded.
 #[tokio::test]
 #[ignore = "integration"]
-async fn delegate_reused_request_id_with_a_different_spec_is_refused_while_the_child_runs() -> anyhow::Result<()> {
+async fn delegate_reused_request_id_with_a_different_spec_is_refused_while_the_child_runs()
+-> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
@@ -1754,7 +1925,10 @@ async fn delegate_reused_request_id_with_a_different_spec_is_refused_while_the_c
   assert!(detail.contains(&child) && detail.contains("--request-id"), "{detail}");
   assert_eq!(scripts.builds().len(), 1, "the refused spec launches no process");
   assert_eq!(stack.run_records(&child)?.len(), runs, "the refused spec records no run");
-  assert_eq!(session_of(&stack, &child).await?.task.expect("the child keeps its spec").goal, original);
+  assert_eq!(
+    session_of(&stack, &child).await?.task.expect("the child keeps its spec").goal,
+    original
+  );
   Ok(())
 }
 
@@ -1762,7 +1936,8 @@ async fn delegate_reused_request_id_with_a_different_spec_is_refused_while_the_c
 /// and starts nothing: the child keeps its first backend and spec, and no second process or run is recorded.
 #[tokio::test]
 #[ignore = "integration"]
-async fn delegate_reused_request_id_with_a_different_backend_is_refused_while_the_child_runs() -> anyhow::Result<()> {
+async fn delegate_reused_request_id_with_a_different_backend_is_refused_while_the_child_runs()
+-> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let dir = tempfile::tempdir()?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
@@ -1790,7 +1965,10 @@ async fn delegate_reused_request_id_with_a_different_backend_is_refused_while_th
   assert_eq!(stack.run_records(&child)?.len(), runs, "the refused backend records no run");
   let stored = session_of(&stack, &child).await?;
   assert_eq!(stored.backend, "codex-o3", "the child keeps its first backend");
-  assert_eq!(stored.task.expect("the child keeps its spec").goal, task_spec_markdown("## Goal\n\nfix the thing"));
+  assert_eq!(
+    stored.task.expect("the child keeps its spec").goal,
+    task_spec_markdown("## Goal\n\nfix the thing")
+  );
   Ok(())
 }
 
@@ -1856,8 +2034,10 @@ async fn delegate_task_completes_when_client_disconnects_mid_route() -> anyhow::
   assert_eq!(run_of(&stack, &child_id, &run_id)?.backend.as_deref(), Some("kimi-k2.5"));
   settle_until(|| {
     Ok(stack.run_events(&manager.id)?.iter().any(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some(event_types::TASK_DELEGATED)
-        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str) == Some(run_id.as_str())
+      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some(event_types::TASK_DELEGATED)
+        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str)
+          == Some(run_id.as_str())
     }))
   })
   .await?;
@@ -1883,9 +2063,13 @@ async fn delegate_task_completes_when_future_dropped_under_control_lock() -> any
   let mut body = delegate_body(&manager.id, &repo, "implement");
   body["request_id"] = json!("drop-under-lock");
   let lock = stack.store().control_lock().await;
-  let timed_out = tokio::time::timeout(std::time::Duration::from_millis(50), post_delegate(&router, body)).await;
+  let timed_out =
+    tokio::time::timeout(std::time::Duration::from_millis(50), post_delegate(&router, body)).await;
   assert!(timed_out.is_err(), "request must block on control_lock until dropped");
-  assert!(stack.store().child_ids(&manager.id)?.is_empty(), "no child exists before delegate acquires control_lock");
+  assert!(
+    stack.store().child_ids(&manager.id)?.is_empty(),
+    "no child exists before delegate acquires control_lock"
+  );
   drop(lock);
 
   let child_id = control_events::stable_task_id(Some(&manager.id), "drop-under-lock");
@@ -1893,8 +2077,10 @@ async fn delegate_task_completes_when_future_dropped_under_control_lock() -> any
   track_launch(&stack, &guard, &child_id, &run_id).await?;
   settle_until(|| {
     Ok(stack.run_events(&manager.id)?.iter().any(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some(event_types::TASK_DELEGATED)
-        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str) == Some(run_id.as_str())
+      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some(event_types::TASK_DELEGATED)
+        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str)
+          == Some(run_id.as_str())
     }))
   })
   .await?;
@@ -1904,20 +2090,26 @@ async fn delegate_task_completes_when_future_dropped_under_control_lock() -> any
 /// A task spec whose `## Source Files` section names each of `sources`.
 fn spec_with_sources(sources: &[String]) -> String {
   let entries: String = sources.iter().map(|source| format!("- {source}\n")).collect();
-  format!("## Goal\n\nsynthetic task\n\n## Source Files\n{entries}\n## Expected Outputs\n- (none)\n")
+  format!(
+    "## Goal\n\nsynthetic task\n\n## Source Files\n{entries}\n## Expected Outputs\n- (none)\n"
+  )
 }
 
 /// The route refuses a repository task whose source is the target repository or a local copy of it, and that refusal
 /// names no child. The copy shares the origin's address, so it is the same repository to the check.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_source_in_a_local_copy_of_the_target_repository_is_refused_by_the_route() -> anyhow::Result<()> {
+async fn a_source_in_a_local_copy_of_the_target_repository_is_refused_by_the_route()
+-> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let (repo, origin) = init_repo_with_origin(dir.path())?;
   std::fs::create_dir_all(repo.join("src"))?;
   std::fs::write(repo.join("src/code.rs"), "code\n")?;
   let copy = dir.path().join("copy");
-  synthetic_git(dir.path(), &["clone", "-q", &origin.display().to_string(), &copy.display().to_string()])?;
+  synthetic_git(
+    dir.path(),
+    &["clone", "-q", &origin.display().to_string(), &copy.display().to_string()],
+  )?;
   std::fs::create_dir_all(copy.join("src"))?;
   std::fs::write(copy.join("src/code.rs"), "code\n")?;
   let scripts = Scripts::new(Vec::new());
@@ -1930,7 +2122,10 @@ async fn a_source_in_a_local_copy_of_the_target_repository_is_refused_by_the_rou
     body["description"] = json!(spec_with_sources(&[source.display().to_string()]));
     let (status, response) = post_delegate(&router, body).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{source:?}: {response}");
-    assert!(text(&response, "detail")?.contains("in the task body relative to the worktree"), "{response}");
+    assert!(
+      text(&response, "detail")?.contains("in the task body relative to the worktree"),
+      "{response}"
+    );
   }
   assert!(stack.store().child_ids(&manager.id)?.is_empty());
   Ok(())
@@ -1940,7 +2135,8 @@ async fn a_source_in_a_local_copy_of_the_target_repository_is_refused_by_the_rou
 /// child.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_repo_less_implement_naming_a_workspace_checkout_is_refused_by_the_route() -> anyhow::Result<()> {
+async fn a_repo_less_implement_naming_a_workspace_checkout_is_refused_by_the_route()
+-> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let workspace = dir.path().join("workspace");
   let checkout = workspace.join("project");
@@ -1974,7 +2170,8 @@ async fn a_repo_less_implement_naming_a_workspace_checkout_is_refused_by_the_rou
 /// that names only host paths, and a repo-less script-run that names a checkout's path.
 #[tokio::test]
 #[ignore = "integration"]
-async fn sources_outside_the_repository_and_repo_less_script_runs_still_delegate() -> anyhow::Result<()> {
+async fn sources_outside_the_repository_and_repo_less_script_runs_still_delegate()
+-> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let workspace = dir.path().join("workspace");

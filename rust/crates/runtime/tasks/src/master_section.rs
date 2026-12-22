@@ -18,7 +18,8 @@ pub fn master_section(repo: &RepoRoot, heading: &str) -> anyhow::Result<String> 
 /// one that appears twice, is an error.
 pub fn file_section(repo: &RepoRoot, relative: &str, heading: &str) -> anyhow::Result<String> {
   let path = repo.served_path(relative);
-  let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+  let text =
+    std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
   section_of(&text, heading).with_context(|| format!("in {}", path.display()))
 }
 
@@ -29,12 +30,14 @@ fn section_of(text: &str, heading: &str) -> anyhow::Result<String> {
   };
   let lines: Vec<&str> = text.lines().collect();
   let levels = line_levels(&lines);
-  let starts: Vec<usize> = (0..lines.len()).filter(|&index| lines[index].trim_end() == heading).collect();
+  let starts: Vec<usize> =
+    (0..lines.len()).filter(|&index| lines[index].trim_end() == heading).collect();
   let [start] = starts.as_slice() else {
     bail!("`{heading}` must appear once, found {} times", starts.len());
   };
-  let end =
-    (start + 1..lines.len()).find(|&index| levels[index].is_some_and(|other| other <= level)).unwrap_or(lines.len());
+  let end = (start + 1..lines.len())
+    .find(|&index| levels[index].is_some_and(|other| other <= level))
+    .unwrap_or(lines.len());
   Ok(lines[*start..end].join("\n").trim_end().to_string())
 }
 

@@ -1,5 +1,5 @@
 //! The hold that an enabled scheduled task puts on the session it binds. The scheduler skips each fire whose bound
-//! session is archived and wakes nobody, so only the user archives such a session.
+//! session is closed and wakes nobody, so only the user closes such a session.
 
 use charliebot_services::hooks::{BoundTask, FeatureContext};
 use charliebot_store::{StoreError, StoreResult};

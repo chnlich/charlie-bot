@@ -1368,6 +1368,10 @@ impl TaskCompletion {
       Some(parent_id) => Some(self.store().prime_aggregator(parent_id).await?),
       None => None,
     };
+    let bindings = match caller {
+      CallerIdentity::Operator { .. } => CronBindings::default(),
+      CallerIdentity::Agent { .. } => CronBindings::read(&self.features)?,
+    };
     let (fresh_meta, close_event, report, report_created) = {
       let guard = self.store().control_lock().await;
       let state = self.store().task_state(session_id)?;
@@ -1380,7 +1384,9 @@ impl TaskCompletion {
         return with_cancel_outcome(replay, Vec::new(), PendingTriggerCancelOutcome::default());
       }
       let fresh_meta = self.store().load_task_meta(session_id).await?;
-      let blockers = sorted_unique(self.cancellation_blockers(session_id)?);
+      let mut blockers = self.cancellation_blockers(session_id)?;
+      blockers.extend(bindings.blockers(&[session_id.to_string()]));
+      let blockers = sorted_unique(blockers);
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
       }

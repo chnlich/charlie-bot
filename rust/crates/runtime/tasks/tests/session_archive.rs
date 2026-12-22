@@ -731,3 +731,43 @@ async fn the_scanner_defers_a_due_ttl_subtree_that_holds_a_bound_session() {
   assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
   assert_eq!(h.state(&parent.id).await, "open");
 }
+
+#[tokio::test]
+async fn an_agent_cancel_of_a_bound_child_manager_is_refused_and_the_other_cancels_go_through() {
+  let h = Harness::new(60);
+  let parent = h.create_manager("cancel-parent", None, Map::new()).await;
+  let bound = h.create_manager("cancel-bound", Some(&parent.id), Map::new()).await;
+  let unbound = h.create_manager("cancel-unbound", Some(&parent.id), Map::new()).await;
+  h.start_run(&parent.id, "run-1").await;
+  let caller = agent(&parent.id, "run-1");
+  h.bind("nightly-sweep", &bound.id);
+
+  let refused = h.completion.cancel_task(&bound.id, "agent-cancel", "obsolete", &caller).await;
+
+  let Err(StoreError::Conflict(blockers)) = refused else { panic!("{refused:?}") };
+  assert!(blockers.iter().any(|blocker| blocker.contains("'nightly-sweep'")), "{blockers:?}");
+  assert_eq!(h.state(&bound.id).await, "open");
+
+  h.completion
+    .cancel_task(&unbound.id, "unbound-cancel", "obsolete", &caller)
+    .await
+    .expect("an agent cancels an unbound child");
+  assert_ne!(h.state(&unbound.id).await, "open");
+
+  // A disabled task leaves the reader's answer.
+  fs::remove_file(h.home.path().join("bound_tasks")).expect("the binding is removed");
+  h.completion
+    .cancel_task(&bound.id, "after-disable", "obsolete", &caller)
+    .await
+    .expect("an agent cancels after the task is disabled");
+  assert_ne!(h.state(&bound.id).await, "open");
+
+  let kept = h.create_manager("cancel-by-user", Some(&parent.id), Map::new()).await;
+  h.bind("nightly-sweep", &kept.id);
+  let user = CallerIdentity::Operator { session_id: None };
+  h.completion
+    .cancel_task(&kept.id, "user-cancel", "done", &user)
+    .await
+    .expect("the user cancels a bound session");
+  assert_ne!(h.state(&kept.id).await, "open");
+}

@@ -247,7 +247,7 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
 }
 // The row's one line: the date, the model label, then the row's notes (the listener's note), which cut at their end
 // first. The line sits on slate-850, where slate-500 holds about 3.4:1; slate-400 is still quieter than the name and
-// holds about 6.3:1. The label is renderBackendLabel's: a pool shows its stub, and its member cuts at the end.
+// holds about 6.3:1. The label is renderBackendLabel's.
 function renderSessionTimeLine(s, timeIso, timeHtml, staticTime = false, notes = '') {
   const label = sessionBackendLabel(s);
   // A static row formats its time once at build. Without data-time it stays
@@ -468,13 +468,12 @@ function renderSessionItem(s, filter, options = {}) {
       ]),
       ...(s.status === 'archived' ? [] : [renderWaitingMarks(s)]),
   ].join('\n    ');
-  // A tree row with child tasks leads with the chevron that expands them;
-  // a row without child tasks leads with nothing, so its title starts at its
-  // tree level's edge. A worker row draws the worker glyph instead, never a
-  // chevron. A flat row (the search results) draws neither. The Archived tab
-  // paints through this tree, so its rows lead the same way. The lead holds
-  // no slot of its own: styles.css reserves 30 px only for a row that shows
-  // a status mark, and the mark sits right before the name on the title line.
+  // A tree row with child tasks leads with the chevron that expands them. A
+  // worker row draws the worker glyph instead, never a chevron. Any other row,
+  // and a flat row (the search results) that is no worker, leaves the lead
+  // empty; styles.css keeps the slot's width for it all the same. The Archived
+  // tab paints through this tree, so its rows lead the same way. The status
+  // marks are not in the lead: they sit right before the name.
   // The count beside the chevron uses direct children whose profile is not
   // 'worker'. Worker leaves still nest, and the chevron title still counts
   // every child task. Only the all and threads paints draw the count.

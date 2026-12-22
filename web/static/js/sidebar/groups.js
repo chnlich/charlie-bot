@@ -388,56 +388,55 @@ function expandSessionGroup(key) {
   localStorage.setItem(SESSION_GROUP_COLLAPSED_STORAGE_KEY, JSON.stringify(collapsedState));
 }
 
-// The short form of a pool name for a row's line: its first word, with more words while the stub is under four
-// characters or ends in a separator. A name the stub reaches whole stays whole; a shorter stub ends in an ellipsis.
-function poolStub(poolName) {
-  const minChars = 4;
-  const words = poolName.split(' ');
-  let stub = words[0];
-  for (let i = 1; i < words.length && (stub.length < minChars || stub.endsWith('·')); i += 1) {
-    stub += ` ${words[i]}`;
-  }
-  return stub === poolName ? stub : `${stub}…`;
+// A readable name for a backend id that the label table no longer holds: the leading tool and gateway words drop,
+// each word takes a capital (or its brand spelling), and a run of bare numbers reads as one version.
+const RETIRED_ID_PREFIXES = new Set(['claude', 'codex', 'oc', 'aigw']);
+const RETIRED_ID_SPELLINGS = new Map([['gpt', 'GPT'], ['deepseek', 'DeepSeek']]);
+
+function retiredBackendName(backendId) {
+  const words = backendId.split('-');
+  while (words.length > 1 && RETIRED_ID_PREFIXES.has(words[0])) words.shift();
+  return words
+    .map((word) => RETIRED_ID_SPELLINGS.get(word) || word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+    .replace(/(\d) (?=\d+(?: |$))/g, '$1.');
 }
 
 // Model label for a session row, from the one label function. A worker row carries the pool id in `pool` when its
-// backend is a pool, since its `backend` then holds the member its run uses. A pool row's label is "pool → member"
-// (with the model after the member). On the row's line it shows the member alone when the member already begins with
-// the pool name, and otherwise the pool's stub, the arrow and the member (renderBackendLabel). The full label is the
-// title. A single-option row shows the option without the backend-family prefix, because beside the date the 320px
-// sidebar leaves only ~67px. Returns null when the session carries no backend id.
+// backend is a pool, since its `backend` then holds the member its run uses. A pool row's line shows the pool name,
+// the arrow and the member's compact label (renderBackendLabel). A single-option row shows the option without the
+// backend-family prefix, because beside the date the 320px sidebar leaves little room. An id the label table does not
+// hold shows retiredBackendName. The title is the full label. Returns null when the session carries no backend id.
 function sessionBackendLabel(session) {
   const backendId = (session && session.backend) || '';
   if (!backendId) return null;
   const sessionBackend = session.pool || backendId;
   const pool = isPoolBackend(sessionBackend);
   const full = sessionModelLabel(sessionBackend, session.pool_member, session.native_model, 'full');
-  if (!pool) return { full, display: sessionModelLabel(sessionBackend, null, null, 'compact'), pool };
+  if (!BACKEND_LABELS[sessionBackend]) return { full, display: retiredBackendName(sessionBackend), pool };
+  const compact = sessionModelLabel(sessionBackend, session.pool_member, null, 'compact');
+  if (!pool) return { full, display: compact, pool };
   const poolName = sessionModelLabel(sessionBackend, null, null, 'full');
-  if (full === poolName) return { full, pool, poolStub: '', memberText: full };
+  if (compact === poolName) return { full, pool, poolName, memberText: '' };
   const prefix = `${poolName} → `;
-  if (!full.startsWith(prefix)) throw new Error(`Pool label "${full}" does not begin with "${prefix}"`);
-  const memberText = full.slice(prefix.length);
-  if (memberText.startsWith(poolName)) return { full, pool, poolStub: '', memberText };
-  return { full, pool, poolStub: poolStub(poolName), memberText };
+  if (!compact.startsWith(prefix)) throw new Error(`Pool label "${compact}" does not begin with "${prefix}"`);
+  return { full, pool, poolName, memberText: compact.slice(prefix.length) };
 }
 
-// A backend label as a row's line draws it. A pool label is its stub, then a tail of the arrow and the member text, or
-// the member text alone when the member already begins with the pool name. The tail yields before the stub, so a
-// squeezed line keeps the stub's ellipsis and drops the arrow with the member. A single option draws its one text. The
-// title is the full label either way. extraClass adds the caller's colour.
+// A backend label as a row's line draws it. A pool label is the pool name, then the arrow and the member when the
+// label names one; styles.css decides which part yields on a short line. A single option draws its one text. The title
+// is the full label either way. extraClass adds the caller's colour.
 function renderBackendLabel(label, extraClass = '') {
   const title = ` title="${escapeHtmlAttr(label.full)}"`;
   if (!label.pool) {
     return `<span class="session-backend truncate min-w-0 ${extraClass}"${title}>${escapeHtml(label.display)}</span>`;
   }
-  const member = `<span class="session-backend-member truncate">${escapeHtml(label.memberText)}</span>`;
-  if (!label.poolStub) {
-    return `<span class="session-backend session-backend-label min-w-0 ${extraClass}"${title}>${member}</span>`;
-  }
-  const stub = `<span class="session-backend-pool">${escapeHtml(label.poolStub)}</span>`;
-  const tail = `<span class="session-backend-tail"><span class="session-backend-arrow">→</span>${member}</span>`;
-  return `<span class="session-backend session-backend-label min-w-0 ${extraClass}"${title}>${stub}${tail}</span>`;
+  const poolName = `<span class="session-backend-pool">${escapeHtml(label.poolName)}</span>`;
+  const member = label.memberText
+    ? `<span class="session-backend-arrow"> → </span>`
+      + `<span class="session-backend-member truncate">${escapeHtml(label.memberText)}</span>`
+    : '';
+  return `<span class="session-backend session-backend-label min-w-0 ${extraClass}"${title}>${poolName}${member}</span>`;
 }
 
   Sidebar.groupsParts = {

@@ -458,12 +458,9 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
      clipping, and a second tap collapses it. The selector beats Tailwind's `.truncate` utility, which the page loads
      after this file. */
   .session-backend.session-backend--full { white-space: normal; overflow: visible; text-overflow: clip; min-width: 0; }
-  .session-row .session-backend-label.session-backend--full { overflow: visible; }
-  .session-backend--full > span { white-space: normal; overflow: visible; text-overflow: clip; }
-  .session-row .session-backend-label.session-backend--full .session-backend-tail { overflow: visible; }
-  .session-row .session-backend-label.session-backend--full .session-backend-member {
-    white-space: normal; overflow: visible; text-overflow: clip;
-  }
+  /* A pool label's parts read as running text when shown whole, so they wrap like any other label. */
+  .session-row .session-backend-label.session-backend--full { display: block; overflow: visible; }
+  .session-row .session-backend-label.session-backend--full > span { white-space: normal; overflow: visible; }
 }
 .diff-modal-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,0.6);
@@ -494,17 +491,14 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
    from the row's padding edge right-to-left in reverse DOM order.
    nth-last-of-type keeps non-button trailing spans out of the count. */
 .session-row { position: relative; }
-/* The lead holds the tree chevron, the child count or a worker's icon, on the title line. A row whose lead has content,
-   or that shows a status mark, keeps the 30 px slot, so its marks and title start where a chevron row's do. A row with
-   neither has no slot (T1867: no reserved space on a row without an icon), so its title starts at the row's edge. The
-   mark rule is more specific than the empty-lead rule, so it wins for a marked row whose lead is empty. */
+/* The lead holds the tree chevron, the child count or a worker's icon, on the title line. Every row keeps the 30 px
+   slot, empty or not, so the first thing on the title line (the first status mark, or the title) and the start of the
+   second line sit at one x in a tree level. The status marks stay outside the slot: a row without marks keeps no room
+   for them (T1867). */
 .session-row > .session-lead {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 4px;
-  flex-shrink: 0; height: 20px; align-self: flex-start;
+  flex-shrink: 0; min-width: 30px; height: 20px; align-self: flex-start;
 }
-.session-row > .session-lead:not(:has(> *)) { display: none; }
-.session-row > .session-lead:has(> *) { min-width: 30px; }
-.session-row:has(.session-marks > :not(.hidden)) > .session-lead { display: flex; min-width: 30px; }
 /* The status marks (activity, unread, bell, plan, registered badges, waiting) sit right before the name on the title
    line, in render order, so each icon stands beside the name it belongs to. They never shrink or wrap: the title text
    (the name with its active tag and title badges) takes the rest of the line and the name truncates first. A row with
@@ -517,17 +511,17 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 .session-row > .session-row-name { order: 1; }
 .session-row > button { order: 3; }
 /* The date, the model label and the listener note share the row's second line (renderSessionTimeLine and
-   renderSessionScheduleLine). The line never wraps, so every row stays 44 px. The note cuts first. A pool label is its
-   stub and a tail of the arrow and the member, or the member alone when the member already begins with the pool name.
-   When the line is short the tail yields first (the arrow goes with the member, which cuts at its end); the stub keeps
-   its width and cuts with its own ellipsis. Each full text is the title attribute. */
+   renderSessionScheduleLine). The line never wraps, so every row stays 44 px. The note cuts first. A pool label is the
+   pool name, the arrow and the member. When the line is short the pool name yields first, with its own
+   ellipsis, and the arrow only after it. The member keeps its width, so it is cut only when it alone is wider than the
+   line. The arrow's spaces are inside its box, not margins, so they yield with it. Each full text is the title
+   attribute. */
 .session-row .session-backend-label { display: flex; min-width: 0; overflow: hidden; }
-.session-row .session-backend-pool { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-row .session-backend-pool { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .session-row .session-backend-pool,
-.session-row .session-backend-arrow { white-space: nowrap; }
-.session-row .session-backend-tail { flex: 0 1000 auto; min-width: 0; display: flex; overflow: hidden; }
-.session-row .session-backend-arrow { flex: none; margin: 0 0.25em; }
-.session-row .session-backend-member { flex: 0 1 auto; min-width: 0; }
+.session-row .session-backend-arrow { white-space: pre; }
+.session-row .session-backend-arrow { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.session-row .session-backend-member { flex: none; max-width: 100%; }
 .session-row .listener-note { flex: 0 1000 auto; min-width: 0; margin-top: 0; overflow: hidden; }
 /* The title reads at weight 500. The metadata line is 13 px on the same 16 px line box, so the row keeps its 44 px
    height, its top offset and its bottom edge. The title keeps the flexible space and ends in an ellipsis. */

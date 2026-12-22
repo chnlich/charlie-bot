@@ -125,7 +125,7 @@ Each step is high-consequence (it waits for the user's explicit `take off`) or r
 
 High-consequence steps:
 - deleting unbacked-up data, or an irreversible external transmission;
-- a message in the user's name that reaches other people, except a reply that starts with `[AI auto reply]`;
+- a message in the user's name that reaches other people, except an `[AI auto reply]` reply that External System Writes sends without a click;
 - spending beyond the user's budget, or displacing others' queued cluster work;
 - widening agent authority: a credential, a standing approval, or rule text that sets what needs approval;
 - merging into a shared main branch, unless a memory entry in `$CHARLIEBOT_HOME/memory/entries/` grants that repository a direct-merge condition and the PR meets it; or a step an active rule names for the user's approval.

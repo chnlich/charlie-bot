@@ -8,6 +8,7 @@ use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_store::{ChatEvent, Store, layout};
+use charliebot_tasks::completion::RUN_REF_PREFIX;
 use serde_json::Value;
 
 use crate::fork_tag::{self, Kind};
@@ -15,27 +16,26 @@ use crate::fork_tag::{self, Kind};
 /// The scope line that marks a delegation as a taste-match check.
 pub(crate) const SCOPE_LINE: &str = "Scope: taste-match.";
 
-/// The run field a delegation event records for its first run.
-const THREAD_FIELD: &str = "thread_id";
-
 /// The report outcome of a child that finished its work.
 pub const COMPLETED: &str = "completed";
 
-/// A child's report of its delegation: how it ended, its summary, and when it was recorded (RFC 3339, absent only on a
-/// report the store did not stamp).
+/// A child's report of its delegation: how it ended, its summary, the run it names, and when it was recorded (RFC 3339,
+/// absent only on a report the store did not stamp).
 #[derive(Debug, Clone)]
 pub struct ChildReport {
   pub outcome: String,
   pub summary: String,
+  /// The run that the report's `result_refs` names: the run that finished the child's work, which after a quota
+  /// failover is not the delegated one.
+  pub run: Option<String>,
   pub timestamp: Option<String>,
 }
 
-/// One taste-match check that the session delegated: the child, its first run, the items its spec checked, and its
-/// report once the child has reported.
+/// One taste-match check that the session delegated: the child, the items its spec checked, and its report once the
+/// child has reported.
 #[derive(Debug, Clone)]
 pub struct TasteCheck {
   pub child: String,
-  pub run: Option<String>,
   /// The normalized question of each checked open fork, without its tag. `checked[k]` is the fork tagged `[F{k+1}]`.
   pub checked: Vec<String>,
   /// The normalized text of each checked settled line, without its tag. `settled[k]` is the line tagged `[S{k+1}]`.
@@ -143,13 +143,7 @@ pub fn lineage_checks(events: &[Value], page: &Path) -> Vec<TasteCheck> {
       }
       let description = event.get("description")?.as_str()?;
       let (checked, settled) = checked_items(description);
-      Some(TasteCheck {
-        child,
-        run: event.get(THREAD_FIELD).and_then(Value::as_str).map(str::to_owned),
-        checked,
-        settled,
-        report: None,
-      })
+      Some(TasteCheck { child, checked, settled, report: None })
     })
     .collect();
   for check in &mut checks {
@@ -209,6 +203,13 @@ fn child_report(events: &[Value], child: &str) -> Option<ChildReport> {
   Some(ChildReport {
     outcome: report.get("outcome").and_then(Value::as_str).unwrap_or_default().to_owned(),
     summary: report.get("summary").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    run: report
+      .get(event_types::RESULT_REFS)
+      .and_then(Value::as_array)
+      .into_iter()
+      .flatten()
+      .find_map(|reference| reference.as_str()?.strip_prefix(RUN_REF_PREFIX))
+      .map(str::to_owned),
     timestamp: report.get("timestamp").and_then(Value::as_str).map(str::to_owned),
   })
 }
@@ -307,7 +308,6 @@ mod tests {
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].checked, vec!["Which store?", "Which label?"]);
     assert_eq!(checks[0].completed_report().map(|r| r.summary.as_str()), Some("RESULT: clean"));
-    assert_eq!(checks[0].run.as_deref(), Some("run-c1"));
   }
 
   #[test]

@@ -262,7 +262,9 @@ fn refusal(page: &Path, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use serde_json::Value;
+  use charliebot_store::run_conclusion::REPORT_FILE_NAME;
+  use serde_json::{Value, json};
+  use std::fs;
 
   use crate::test_support::{
     Home, SESSION, active_row, delegation, delegation_listing, registry, report, report_at,
@@ -633,6 +635,22 @@ mod tests {
         "{needle}: {reason}"
       );
     }
+  }
+
+  /// As in child session fab70a11: the delegated run ended at a quota failover and a second run finished the check.
+  #[test]
+  fn the_verdicts_come_from_the_run_that_the_child_report_names() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let run_dir = check_history::child_run_dir(home.path(), "c1", "run-second");
+    fs::create_dir_all(&run_dir).unwrap();
+    let verdicts = format!("confirmed | [F1] Which store? | {UNCOVERED}\nRESULT: clean");
+    fs::write(run_dir.join(REPORT_FILE_NAME), verdicts).unwrap();
+    let mut completed = report("c1", "completed", "work run run-second delivered");
+    completed["result_refs"] = json!(["run:run-second"]);
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), completed]);
+
+    assert_eq!(gate(&home, &page), None);
   }
 
   #[test]

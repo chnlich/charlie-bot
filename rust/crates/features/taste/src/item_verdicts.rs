@@ -167,7 +167,7 @@ fn verdict_index(
 }
 
 /// The verdict text of a completed check: its summary when the summary holds a whole report, else the conclusion of
-/// the child's run. A summary the report parser rejects is judged as it stands.
+/// the run its report names. A summary the report parser rejects is judged as it stands.
 fn report_text(
   home: &Path,
   check: &TasteCheck,
@@ -176,7 +176,7 @@ fn report_text(
   if verdict_report::is_complete(&report.summary) {
     return Ok(Some(report.summary.clone()));
   }
-  let Some(run) = &check.run else {
+  let Some(run) = &report.run else {
     return Ok(None);
   };
   read_run_conclusion(&check_history::child_run_dir(home, &check.child, run))

@@ -1,57 +1,39 @@
 # Code
 
-Programming philosophy and code style rules. Workers follow these when
-implementing; master includes them as constraints in task specs.
+Code rules. Workers follow these when implementing; the master includes them as constraints in task specs.
 
-## Diagnosis and Planning
+## Planning
 
-- State the issue, and for a bug the analysis and fix approach, before any code change. Research the system first,
-  write one plan, then implement; if an edit turns out wrong, stop and report it instead of silently reverting into a
-  different approach. Search for prior-art frameworks before inventing a new refactor structure; learn how they
-  organize their abstractions.
+- Before any code change, state the issue, and for a bug the analysis and fix approach. When an edit turns out wrong,
+  stop and report it instead of silently switching approach. Before inventing a new refactor structure, search for
+  prior art.
 
-## Implementation Philosophy
+## Implementation
 
-- Take the minimal clean diff that solves the problem: no speculative abstractions, dead code, or layers for "might
-  need later"; less code is better, readability over cleverness.
-- Keep each piece of logic, rule, or config in exactly one place. When
-  writing convention checks, point the checker at the authoritative
-  definition rather than restating the rule and maintaining a second copy.
-- Phrase guidance as correct usage; reserve prohibition for hard invariants.
-  For rule text a model reads, follow `skills/writing-style/genres/model-text.md`.
+- Take the minimal clean diff that solves the problem: no speculative abstractions or dead code.
+- Keep each piece of logic, rule or config in one place; a convention check points at the authoritative definition.
+- Phrase guidance as correct usage; reserve prohibition for hard invariants. For rule text a model reads, follow
+  `skills/writing-style/genres/model-text.md`.
 
-## Code Style
+## Style
 
-- When branching on strings or options, handle every known case explicitly
-  and keep the final `else` as a fail-loud unreachable or error path.
-- Keep the public API or user-entry surface in its own module, separate from
-  internals and build or setup files. Expose a deliberate interface.
-- Group related state and behavior into a class or methods instead of
-  scattered free functions; wrap external helpers behind a small in-house API.
+- When branching on strings or options, handle every known case and keep the final `else` as a fail-loud path.
+- Keep the public API or user-entry surface in its own module, apart from internals and build or setup files.
+- Group related state and behavior into a class; wrap external helpers behind a small in-house API.
 - Prefer an enum when a value has more than two states.
-- Name each code identifier, config field and environment variable with enough context for a newcomer to read
-  its meaning at a glance.
+- Name each identifier, config field and environment variable so a newcomer reads its meaning.
 - Store computed or derivable values on demand.
-- Pass every value explicitly at each call and construction site, structure fields included:
-  neither add a default that lets a site omit what it passes, nor drop an explicit argument to lean on a default;
-  when all sites pass the same value, the repetition is what keeps that value visible, and it stays.
+- Pass every value explicitly at each call and construction site, structure fields included: add no default that lets a
+  site omit it, and drop no explicit argument to lean on a default, even when all sites pass the same value.
 
 ## Comments and docstrings
 
-- A comment tells the next editor what to keep true, since the code already states what it does: the constraint
-  that rules out the simpler form, the outside fact the code is pinned to, the invariant the code cannot show.
-- Name that outside fact concretely enough for a reader to re-check whether it still holds: the library behavior,
-  the version boundary, the measured cost.
-- A docstring states what the thing is and what a caller relies on, in that order; the shape of the data
-  (what each count, vector, or field is) comes before any rule about it.
-- A private vocabulary (a coined term, a symbol, a fitted quantity) has one home: the module docstring states the
-  notation, the equations, and a glossary once, and every other comment uses those names and points there.
-  A term that appears nowhere in that home is replaced by the ordinary word.
-- Write for readers who are not native speakers and did not attend the design discussion.
-  Keep one idea per sentence and prefer ordinary words to metaphor.
-  Use a formula when it states the relation more clearly.
-  A configuration key's comment states what the operator changes and what they will see.
-- Everything about the change, its motive included, lives in the commit message and the PR, which blame reaches
-  from any line; a comment that narrates a change duplicates them and goes stale at the next one.
-- Examples in code name a shape, never a run: job numbers, ticket codenames, and hostnames date the comment
-  and mean nothing to the next reader.
+- A comment tells the next editor what to keep true: the constraint that rules out the simpler form, the outside fact
+  the code is pinned to (concrete enough to re-check), the invariant the code cannot show.
+- A docstring states what the thing is, then what a caller relies on; the shape of the data comes before rules about it.
+- A private vocabulary has one home, the module docstring; other comments use those names, and a term absent from that
+  home is replaced by the ordinary word.
+- Write for non-native readers who missed the design discussion: one idea per sentence, ordinary words. A config key's
+  comment states what the operator changes and what they will see.
+- Everything about the change lives in the commit message and PR. Examples in code name a shape, never a run, job
+  number, codename or hostname.

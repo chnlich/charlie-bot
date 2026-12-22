@@ -166,7 +166,7 @@ pub use task_reparent::{AGENT_REPARENT_SCOPE_REFUSAL, CALLER_SESSION_ID_FIELD};
 pub use task_tree::{
   AGENT_CREATE_SCOPE_REFUSAL, CreateTask, NodeFacts, PatchTask, PromptScope, StructuralBlockers,
   TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller, TaskFacts, TaskState, TaskTreeActivity,
-  TaskTreePage, TaskTreeRow, TaskTreeSnapshot, task_spec_hash,
+  TaskTreePage, TaskTreeRow, TaskTreeSnapshot, is_staging_name, staging_dir_name, task_spec_hash,
 };
 pub use tree_index_hold::hold_tree_index_age;
 pub use waiting_clicks::ClickRecord;

@@ -7,6 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use charliebot_store::is_staging_name;
 use charliebot_store::layout;
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 
@@ -31,9 +32,11 @@ fn vanish_if_armed(session_dir: &Path) {
 
 /// Every pending trigger under `sessions_root` with the path of its file, one session directory at a time in name order.
 /// A session without a trigger directory has none. A sessions directory that cannot be listed, a session that vanishes
-/// after the listing, or a trigger file that does not read as a trigger record, is an error. This scan reads each listed
-/// file directly: the shared trigger-directory memo skips a file that vanishes between listing and stat, but a guard
-/// must fail on that partial read.
+/// after the listing, or a trigger file that does not read as a trigger record, is an error. Each listed directory
+/// whose name `is_staging_name` accepts is skipped: a create's staging directory holds no trigger, and the rename that
+/// publishes the session can land between the listing and the read. This scan reads each listed file directly: the
+/// shared trigger-directory memo skips a file that vanishes between listing and stat, but a guard must fail on that
+/// partial read.
 pub fn pending_in_sessions(sessions_root: &Path) -> Result<Vec<(PathBuf, PendingTrigger)>> {
   let listing = || format!("reading sessions directory {}", sessions_root.display());
   let mut session_dirs = Vec::new();
@@ -50,6 +53,9 @@ pub fn pending_in_sessions(sessions_root: &Path) -> Result<Vec<(PathBuf, Pending
     let dir = layout::triggers_dir(&session_dir);
     #[cfg(test)]
     vanish_if_armed(&session_dir);
+    if session_dir.file_name().is_some_and(|name| is_staging_name(&name.to_string_lossy())) {
+      continue;
+    }
     let entries = match fs::read_dir(&dir) {
       Ok(entries) => entries,
       Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -92,7 +98,25 @@ fn require_listed_session(session_dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_store::metadata::UtcDateTime;
+  use charliebot_store::staging_dir_name;
+
   use super::*;
+
+  fn pending_trigger(session_id: &str) -> PendingTrigger {
+    PendingTrigger {
+      id: "synthetic-trigger".to_string(),
+      session_id: session_id.to_string(),
+      fire_at: UtcDateTime::now(),
+      message: "synthetic wake".to_string(),
+      created_at: UtcDateTime::now(),
+      status: TriggerStatus::Pending,
+      fired_at: None,
+      watch_targets: Vec::new(),
+      fire_reason: None,
+      renewed_at: Vec::new(),
+    }
+  }
 
   #[test]
   fn test_a_session_that_vanishes_after_the_listing_fails_the_read() {
@@ -109,6 +133,30 @@ mod tests {
   fn test_a_session_without_a_trigger_directory_has_no_pending_triggers() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("session-a")).unwrap();
+    assert!(pending_in_sessions(root.path()).unwrap().is_empty());
+  }
+
+  #[test]
+  fn test_a_staging_directory_that_vanishes_after_the_listing_is_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let staging = root.path().join(staging_dir_name("synthetic"));
+    fs::create_dir_all(layout::triggers_dir(&staging)).unwrap();
+    let session = root.path().join("session-a");
+    let trigger = pending_trigger("session-a");
+    trigger_files::write_trigger(&session, &trigger).unwrap();
+    VANISH_BEFORE_READ.with(|armed| *armed.borrow_mut() = Some(staging.clone()));
+    let pending = pending_in_sessions(root.path()).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].0, trigger_files::trigger_path(&session, &trigger.id));
+    assert!(!staging.exists(), "the hook did not reach the staging directory");
+  }
+
+  #[test]
+  fn test_a_staging_directory_gives_no_trigger_and_no_error() {
+    let root = tempfile::tempdir().unwrap();
+    let staging = root.path().join(staging_dir_name("synthetic"));
+    let trigger = pending_trigger("session-a");
+    trigger_files::write_trigger(&staging, &trigger).unwrap();
     assert!(pending_in_sessions(root.path()).unwrap().is_empty());
   }
 }

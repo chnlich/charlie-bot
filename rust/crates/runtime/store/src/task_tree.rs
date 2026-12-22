@@ -3723,7 +3723,7 @@ const STAGING_PREFIX: &str = ".task-";
 const STAGING_SUFFIX: &str = ".tmp";
 
 /// The unpublished create's staging directory name.
-fn staging_dir_name(task_id: &str) -> String {
+pub fn staging_dir_name(task_id: &str) -> String {
   format!(
     "{STAGING_PREFIX}{}-{}-{}{STAGING_SUFFIX}",
     task_id,
@@ -3733,7 +3733,7 @@ fn staging_dir_name(task_id: &str) -> String {
 }
 
 /// Whether `name` is an unpublished create's staging directory, which a listing of the sessions directory skips.
-pub(crate) fn is_staging_name(name: &str) -> bool {
+pub fn is_staging_name(name: &str) -> bool {
   name.starts_with(STAGING_PREFIX) && name.ends_with(STAGING_SUFFIX)
 }
 

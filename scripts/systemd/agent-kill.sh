@@ -125,6 +125,10 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/charliebot-agent-kill-load
 ExecStop=/usr/bin/rm -rf /sys/fs/bpf/charliebot-agent-kill
+# A oneshot unit has no start timeout by default, and every user login waits for this unit. A hung loader is
+# killed and the unit fails; the two timeouts add up when the loader ignores SIGTERM.
+TimeoutStartSec=10
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target

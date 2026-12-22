@@ -13,9 +13,11 @@ use crate::listener::arrival;
 use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::clock;
+use crate::listener::live;
 use crate::listener::mention;
 use crate::listener::operator_dm as dm_flow;
 use crate::listener::operator_dm_unreceived::answer_unreceived;
+use crate::listener::own_thread;
 use crate::listener::place::split_key;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
@@ -127,9 +129,9 @@ pub async fn accept_gateway_message(
   let origin = origin_of_message(client, guild_id, channel_id, &message.id).await?;
   let thread = gateway_message(value)?;
   if !mentioned {
-    return Ok(backfill::accept_arrival(adapter, handles, &origin, &thread).await?);
+    return Ok(live::accept_live(adapter, handles, &origin, &thread).await?);
   }
-  let Some(target) = arrival::resolve(features, &DISCORD, &origin)? else {
+  let Some(target) = own_thread::resolve_mention(adapter, features, &origin, &thread).await? else {
     return Ok(None);
   };
   mention::take_mention(adapter, handles, &target, &origin, &thread).await?;

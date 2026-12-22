@@ -215,7 +215,9 @@ pub fn id_after(platform: &ThreadPlatform, id: &str, point: &str) -> bool {
 
 /// The summon's listener step, under the control lock (`consume_mention`): a thread nobody listens to starts listening
 /// in `session_id` at the mention, and a listener of this session moves its read point to the mention when that is
-/// newer. A thread that another session listens to keeps that listener; the mention is still answered in this session.
+/// newer. A thread that another session listens to keeps that listener; the mention is still answered in this session. A
+/// top-level mention that another session's channel listener left to this one moves that listener's read point of the
+/// thread, so its catch-up does not take the answered mention as unread.
 pub async fn claim_thread_for_mention(
   platform: &ThreadPlatform,
   features: &FeatureContext,
@@ -227,6 +229,16 @@ pub async fn claim_thread_for_mention(
   let (key, thread) = thread_place(platform, origin)?;
   let home = home_of(features)?;
   let guard = features.store.control_lock().await;
+  let channel_key = (platform.listener.channel_key_of)(origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name))
+  })?;
+  if platform.id_key.bare(mention_id) == thread
+    && let Some(mut channel) = listener_files::read_listener(&home, platform.name, &channel_key)?
+    && channel.session_id != session_id
+  {
+    channel.read_points.insert(thread.clone(), mention_id.to_string());
+    listener_files::write_listener(&home, platform.name, &channel_key, &channel, &guard)?;
+  }
   // One place per session: a session that already listens to another place answers this mention in its thread without
   // taking the thread, so the thread stays unlistened and the session's own place is unchanged.
   if let Some((held, _)) = listener_files::listener_of_session(&home, platform.name, session_id)?

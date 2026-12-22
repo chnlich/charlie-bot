@@ -10,13 +10,14 @@ use crate::listener::arrival::Target;
 use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::clock;
+use crate::listener::live;
 use crate::listener::mention;
-use crate::listener::operator_dm;
 use crate::listener::operator_dm_unreceived::answer_unreceived;
+use crate::listener::own_thread;
 use crate::listener::place::split_key;
 use crate::listener::policy::is_new_message_subtype;
 use crate::listener::skip_log::{self, Refusal};
-use crate::thread_base::{ThreadAdapter, ThreadReplyError, arm_follow_trigger};
+use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
@@ -127,17 +128,7 @@ async fn accept_message(
   if message.bot_id.is_none() && names_bot(&message.text, &bot_user_id(&client).await?) {
     return accept_mention_message(&adapter, handles, &target, &origin, &message).await;
   }
-  // An operator's message in the session's operator-DM place reopens an archived session, as an `@` does.
-  if operator_dm::takes_reopen(&adapter, features, &target, &origin, &message).await? {
-    return operator_dm::land_reopened(&adapter, handles, &target, &origin, &message).await;
-  }
-  let landed = backfill::land_taken(&adapter, features, &target, &origin, &message).await?;
-  if landed.is_none() {
-    return Ok(None);
-  }
-  let log_fields = adapter.log_fields(&adapter.address_of(&origin));
-  arm_follow_trigger(&SLACK, handles, &target.session_id, &log_fields).await?;
-  Ok(Some(target.session_id))
+  live::accept_live(&adapter, handles, &origin, &message).await
 }
 
 /// The message event of a person's `@` in a listened place. Slack sends that `@` as a `message` and as an `app_mention`,
@@ -151,7 +142,9 @@ async fn accept_mention_message(
   origin: &Value,
   message: &ThreadMessage,
 ) -> Result<Option<String>, ThreadReplyError> {
-  if !backfill::takes(adapter.as_ref(), &target.session_id, message).await? {
+  if !backfill::takes(adapter.as_ref(), &target.session_id, message).await?
+    || !own_thread::takes_mention(adapter, &handles.features, target, origin, message).await?
+  {
     return Ok(None);
   }
   let taken = mention::take_mention(adapter, handles, target, origin, message).await?;
@@ -227,7 +220,7 @@ fn log_workspace_mismatch(
 
 /// The acceptance of one `@` in a listened place: the mention lands in the listening session, and a person's mention
 /// starts its round at once (`mention::take_mention`); a bot's joins the batch. Returns the session, or None when no
-/// listened place names the mention's thread or channel, so the summon path takes it.
+/// listened place takes the mention (`own_thread::takes_mention`), so the summon path takes it.
 pub(crate) async fn handle_mention(
   event: &Value,
   team_id: &str,
@@ -236,12 +229,13 @@ pub(crate) async fn handle_mention(
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
   let origin = message_origin(event, team_id)?;
-  let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
-    return Ok(None);
-  };
   let message = thread_message(event)?;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
+  let Some(target) = own_thread::resolve_mention(&adapter, features, &origin, &message).await?
+  else {
+    return Ok(None);
+  };
   mention::take_mention(&adapter, handles, &target, &origin, &message).await?;
   Ok(Some(target.session_id))
 }

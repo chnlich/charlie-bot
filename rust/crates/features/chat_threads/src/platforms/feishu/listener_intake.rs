@@ -12,9 +12,11 @@ use crate::listener::arrival;
 use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::clock;
+use crate::listener::live;
 use crate::listener::mention;
 use crate::listener::operator_dm as shared_dm;
 use crate::listener::operator_dm_unreceived::answer_unreceived;
+use crate::listener::own_thread;
 use crate::listener::place::split_key;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
@@ -106,12 +108,12 @@ pub async fn accept_message(
   }
   let origin = origin_of_message(message)?;
   let thread = gateway_thread_message(message)?;
-  Ok(backfill::accept_arrival(adapter, handles, &origin, &thread).await?)
+  Ok(live::accept_live(adapter, handles, &origin, &thread).await?)
 }
 
 /// The acceptance of one person's `@` in a listened place: the mention lands in the listening session, and starts its
-/// round at once (`mention::take_mention`). Returns the session, or None when no listened place names the mention's
-/// topic or group, so the summon path takes it.
+/// round at once (`mention::take_mention`). Returns the session, or None when no listened place takes the mention
+/// (`own_thread::takes_mention`), so the summon path takes it.
 pub async fn accept_mention(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -122,10 +124,10 @@ pub async fn accept_mention(
     return Ok(None);
   }
   let origin = origin_of_message(message)?;
-  let Some(target) = arrival::resolve(features, &FEISHU, &origin)? else {
+  let thread = gateway_thread_message(message)?;
+  let Some(target) = own_thread::resolve_mention(adapter, features, &origin, &thread).await? else {
     return Ok(None);
   };
-  let thread = gateway_thread_message(message)?;
   mention::take_mention(adapter, handles, &target, &origin, &thread).await?;
   Ok(Some(target.session_id))
 }

@@ -1343,7 +1343,7 @@ fn unrouted_backend(cfg: &CharlieBotConfig) -> Option<String> {
   }
 }
 
-/// Read thread messages after the session's read point and before `mention_id`, oldest first.
+/// Read thread messages after the session's own read point and before `mention_id`, oldest first.
 async fn summon_backlog(
   adapter: &dyn ThreadAdapter,
   features: &FeatureContext,
@@ -1357,7 +1357,10 @@ async fn summon_backlog(
   })?;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let messages = adapter.read_thread(origin, &config).await.map_err(ThreadReplyError::failure)?;
-  let read_point = arrival::read_point(features, platform, origin)?;
+  // Another session's read point, an archived channel listener's included, says nothing about what this one has read.
+  let read_point = arrival::holding_file(features, platform, origin)?
+    .filter(|(_, file)| file.session_id == session_id)
+    .and_then(|(target, file)| file.read_points.get(&target.read_key).cloned());
   Ok(unread_before_mention(&messages, read_point.as_deref(), mention_id, platform.id_key))
 }
 

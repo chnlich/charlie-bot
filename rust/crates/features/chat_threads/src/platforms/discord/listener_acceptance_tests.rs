@@ -455,3 +455,79 @@ async fn a_bot_post_with_no_record_in_an_archived_thread_logs_no_session_archive
 
   assert!(!capture.text().contains("session_archived"), "{}", capture.text());
 }
+
+#[tokio::test]
+async fn an_at_outside_its_threads_opens_a_new_session_and_leaves_an_archived_channel_listener_archived()
+ {
+  let home = Home::new(true).await;
+  describe_places(&home);
+  home.archived_under_archived_parent("s-channel").await;
+  let (earlier, mention_id) = (recent_snowflake(1), recent_snowflake(2));
+  home
+    .listen(
+      &DISCORD,
+      CHANNEL_KEY,
+      "s-channel",
+      "Discord #general",
+      read_points(THREAD_OLD, Some(&earlier)),
+    )
+    .await;
+  let payload = mention(&mention_id, THREAD_OLD, "please answer");
+  home.fake().channels.insert(
+    THREAD_OLD.to_string(),
+    vec![
+      message(&earlier, THREAD_OLD, OTHER_USER, false, "earlier human message"),
+      payload.clone(),
+    ],
+  );
+
+  let session = handle(&home, &payload).await.expect("the summon takes the @");
+
+  assert_ne!(session, "s-channel");
+  assert_eq!(home.archived_with_parent("s-channel"), (true, true));
+  assert!(!home.stored("s-channel").contains("please answer"));
+  let stored = home.stored(&session);
+  assert!(stored.contains("earlier human message"), "{stored}");
+}
+
+/// A home whose archived channel listener posted in `THREAD_OLD`.
+async fn archived_listener_with_its_thread() -> Home {
+  let home = Home::new(true).await;
+  describe_places(&home);
+  home.archived_under_archived_parent("s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let post = recent_snowflake(1);
+  own_post::record_post(&home.features, &DISCORD, &post, "s-channel")
+    .await
+    .expect("the own post records");
+  home
+    .fake()
+    .channels
+    .insert(THREAD_OLD.to_string(), vec![message(&post, THREAD_OLD, BOT_USER, true, "an answer")]);
+  home
+}
+
+#[tokio::test]
+async fn an_at_in_its_own_thread_reopens_an_archived_channel_listener() {
+  let home = archived_listener_with_its_thread().await;
+
+  let session = handle(&home, &mention(&recent_snowflake(2), THREAD_OLD, "please answer")).await;
+
+  assert_eq!(session.as_deref(), Some("s-channel"));
+  assert_eq!(home.archived_with_parent("s-channel"), (false, false));
+  assert!(home.stored("s-channel").contains("please answer"));
+}
+
+#[tokio::test]
+async fn only_the_operators_message_in_its_own_thread_reopens_an_archived_channel_listener() {
+  let home = archived_listener_with_its_thread().await;
+  let other = message(&recent_snowflake(2), THREAD_OLD, OTHER_USER, false, "from a colleague");
+  assert_eq!(handle(&home, &other).await, None);
+  assert_eq!(home.archived_with_parent("s-channel"), (true, true));
+
+  let operator =
+    message(&recent_snowflake(3), THREAD_OLD, ALLOWED_USER, false, "from the operator");
+  assert_eq!(handle(&home, &operator).await.as_deref(), Some("s-channel"));
+  assert_eq!(home.archived_with_parent("s-channel"), (false, false));
+  assert!(home.stored("s-channel").contains("from the operator"));
+}

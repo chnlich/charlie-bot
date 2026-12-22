@@ -12,7 +12,8 @@ use charliebot_html::{EscapeContext, escape};
 use charliebot_services::FeatureContext;
 use charliebot_services::templating::TemplateValue;
 use charliebot_services::usage::{
-  CLAUDE_PROVIDER_ID, PANEL_EXPIRED, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_PROVIDER_LABEL,
+  BarTone, CLAUDE_PROVIDER_ID, PANEL_BAR_TONE, PANEL_COOLDOWNS, PANEL_EXPIRED,
+  PANEL_LOGIN_REQUIRED, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_PROVIDER_LABEL, PANEL_RESERVED_PCT,
   PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
 };
 use charliebot_store::metadata::UtcDateTime;
@@ -285,7 +286,7 @@ fn summary_reading(data: &Map<String, Value>) -> Reading<'_> {
   Reading {
     text: format!("{pct}%{plan}"),
     pct: Some(pct),
-    tone: window.get("bar_tone").and_then(Value::as_str),
+    tone: window.get(PANEL_BAR_TONE).and_then(Value::as_str),
   }
 }
 
@@ -300,7 +301,7 @@ fn pool_reading<'a>(accounts: &[Account<'a>]) -> Pool<'a> {
     if lowest.as_ref().is_none_or(|known| utilization < known.utilization) {
       lowest = Some(Lowest {
         utilization,
-        tone: window.get("bar_tone").and_then(Value::as_str),
+        tone: window.get(PANEL_BAR_TONE).and_then(Value::as_str),
         label: text(account.data, "account").unwrap_or(account.key).to_string(),
       });
     }
@@ -400,24 +401,26 @@ fn clock_text(at_ms: i64) -> Result<String, String> {
 /// `_isHealthyLogin`: a live reading that no refusal, whole-login cooldown, near-full window or 5-hour-plus-reserved
 /// share has taken out of service.
 fn is_healthy_login(data: &Map<String, Value>) -> bool {
-  if truthy(data.get("pending")) || truthy(data.get("error")) || truthy(data.get("login_required"))
+  if truthy(data.get("pending"))
+    || truthy(data.get("error"))
+    || truthy(data.get(PANEL_LOGIN_REQUIRED))
   {
     return false;
   }
-  if array_field(data, "cooldowns")
+  if array_field(data, PANEL_COOLDOWNS)
     .iter()
     .any(|cooldown| cooldown.get("scope").and_then(Value::as_str) == Some("*"))
   {
     return false;
   }
-  let near_full = array_field(data, PANEL_WINDOWS)
-    .iter()
-    .any(|window| window.get("bar_tone").and_then(Value::as_str) == Some("near_full"));
+  let near_full = array_field(data, PANEL_WINDOWS).iter().any(|window| {
+    window.get(PANEL_BAR_TONE).and_then(Value::as_str) == Some(BarTone::NearFull.as_str())
+  });
   if near_full {
     return false;
   }
   let five_hour_pct = five_hour_window(data).and_then(utilization).unwrap_or(0.0);
-  let reserved = data.get("reserved_pct").and_then(Value::as_f64).unwrap_or(0.0);
+  let reserved = data.get(PANEL_RESERVED_PCT).and_then(Value::as_f64).unwrap_or(0.0);
   five_hour_pct + reserved < 100.0
 }
 
@@ -432,12 +435,12 @@ fn five_hour_window(data: &Map<String, Value>) -> Option<&Value> {
 
 /// The text class of a bar tone, as `_TONE_TEXT_CLASS` maps it; an unknown tone fails as `_toneClass` throws.
 fn tone_text_class(tone: Option<&str>) -> Result<&'static str, String> {
-  match tone {
-    Some("ok") => Ok("text-green-400"),
-    Some("warn") => Ok("text-yellow-400"),
-    Some("near_full") => Ok("text-red-400"),
-    Some("imminent_reset") => Ok("text-imminent-reset"),
-    other => Err(format!("ext_usage: unknown bar_tone {}", other.unwrap_or("undefined"))),
+  match tone.and_then(BarTone::from_name) {
+    Some(BarTone::Ok) => Ok("text-green-400"),
+    Some(BarTone::Warn) => Ok("text-yellow-400"),
+    Some(BarTone::NearFull) => Ok("text-red-400"),
+    Some(BarTone::ImminentReset) => Ok("text-imminent-reset"),
+    None => Err(format!("ext_usage: unknown {PANEL_BAR_TONE} {}", tone.unwrap_or("undefined"))),
   }
 }
 

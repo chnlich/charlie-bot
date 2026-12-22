@@ -36,6 +36,14 @@ pub const PANEL_SCOPE_LABEL: &str = "scope_label";
 pub const PANEL_EXPIRED: &str = "expired";
 pub const PANEL_WINDOW_NAME: &str = "window_name";
 pub const PANEL_STATUS_ROWS: &str = "status_rows";
+/// One window's usage bar tone, a [`BarTone`] name.
+pub const PANEL_BAR_TONE: &str = "bar_tone";
+/// The login directory of an account that needs a new login.
+pub const PANEL_LOGIN_REQUIRED: &str = "login_required";
+/// The share of the five-hour window, in percent, that running work holds on the account.
+pub const PANEL_RESERVED_PCT: &str = "reserved_pct";
+/// The account's running cooldowns, one object per scope.
+pub const PANEL_COOLDOWNS: &str = "cooldowns";
 
 /// The label a quota source gives the account that its config does not name. The producer's label and its provider
 /// form the `<provider>:<label>` cache key of one account.
@@ -51,27 +59,55 @@ pub const NEAR_EXHAUSTION_RESET_HORIZON: time::Duration = time::Duration::minute
 /// The utilization, as a share, at and above which a usage bar turns amber.
 pub const BAR_WARN_UTILIZATION: f64 = 0.50;
 
+/// The tone of a usage bar. The browser's `ext_usage.js` spells the same names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarTone {
+  Ok,
+  Warn,
+  NearFull,
+  ImminentReset,
+}
+
+impl BarTone {
+  /// The tone's name in the panel payload.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Ok => "ok",
+      Self::Warn => "warn",
+      Self::NearFull => "near_full",
+      Self::ImminentReset => "imminent_reset",
+    }
+  }
+
+  /// The tone that `name` names in a panel payload.
+  pub fn from_name(name: &str) -> Option<Self> {
+    [Self::Ok, Self::Warn, Self::NearFull, Self::ImminentReset]
+      .into_iter()
+      .find(|tone| tone.as_str() == name)
+  }
+}
+
 /// The tone of one usage bar at `now`, from the window's utilization in percent and its reset.
 ///
-/// A bar at 100% is `near_full`. A bar at the warning line is `near_full` while its reset lies more than
-/// [`NEAR_EXHAUSTION_RESET_HORIZON`] ahead, `imminent_reset` while the reset lies within it, and `warn` when no reset is
-/// stated or the reset has passed. A bar from the amber line to the warning line is `warn`, and a lower bar is `ok`.
+/// A bar at 100% is `NearFull`. A bar at the warning line is `NearFull` while its reset lies more than
+/// [`NEAR_EXHAUSTION_RESET_HORIZON`] ahead, `ImminentReset` while the reset lies within it, and `Warn` when no reset is
+/// stated or the reset has passed. A bar from the amber line to the warning line is `Warn`, and a lower bar is `Ok`.
 pub fn bar_tone(
   utilization_pct: f64,
   resets_at: Option<OffsetDateTime>,
   now: OffsetDateTime,
-) -> &'static str {
+) -> BarTone {
   if utilization_pct >= 100.0 {
-    return "near_full";
+    return BarTone::NearFull;
   }
   if utilization_pct >= WARNING_UTILIZATION * 100.0 {
     return match resets_at.map(|reset| reset - now) {
-      Some(until_reset) if until_reset > NEAR_EXHAUSTION_RESET_HORIZON => "near_full",
-      Some(until_reset) if until_reset > time::Duration::ZERO => "imminent_reset",
-      Some(_) | None => "warn",
+      Some(until_reset) if until_reset > NEAR_EXHAUSTION_RESET_HORIZON => BarTone::NearFull,
+      Some(until_reset) if until_reset > time::Duration::ZERO => BarTone::ImminentReset,
+      Some(_) | None => BarTone::Warn,
     };
   }
-  if utilization_pct >= BAR_WARN_UTILIZATION * 100.0 { "warn" } else { "ok" }
+  if utilization_pct >= BAR_WARN_UTILIZATION * 100.0 { BarTone::Warn } else { BarTone::Ok }
 }
 
 /// The length of the weekly quota window, in minutes: the seven-day window each backend's quota panel states with
@@ -425,42 +461,48 @@ mod bar_tone_tests {
   #[test]
   fn a_full_bar_is_near_full_whatever_its_reset() {
     let now = datetime!(2026-12-04 10:00 UTC);
-    assert_eq!(bar_tone(100.0, Some(now + time::Duration::minutes(20)), now), "near_full");
-    assert_eq!(bar_tone(100.0, None, now), "near_full");
+    assert_eq!(bar_tone(100.0, Some(now + time::Duration::minutes(20)), now), BarTone::NearFull);
+    assert_eq!(bar_tone(100.0, None, now), BarTone::NearFull);
   }
 
   #[test]
   fn a_bar_at_the_warning_line_is_warn_without_a_reset_and_split_by_the_horizon_with_one() {
     let now = datetime!(2026-12-04 10:00 UTC);
-    assert_eq!(bar_tone(95.0, None, now), "warn", "no stated reset is never near full");
-    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(24)), now), "imminent_reset");
+    assert_eq!(bar_tone(95.0, None, now), BarTone::Warn, "no stated reset is never near full");
+    assert_eq!(
+      bar_tone(95.0, Some(now + time::Duration::minutes(24)), now),
+      BarTone::ImminentReset
+    );
     assert_eq!(
       bar_tone(95.0, Some(now + time::Duration::minutes(45)), now),
-      "imminent_reset",
+      BarTone::ImminentReset,
       "45 minutes is inside"
     );
-    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(46)), now), "near_full");
+    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(46)), now), BarTone::NearFull);
   }
 
   #[test]
   fn a_bar_whose_reset_has_passed_is_warn_not_imminent() {
     let now = datetime!(2026-12-04 10:00 UTC);
-    assert_eq!(bar_tone(95.0, Some(now), now), "warn");
+    assert_eq!(bar_tone(95.0, Some(now), now), BarTone::Warn);
   }
 
   #[test]
   fn a_scoped_window_follows_the_same_rule() {
     let now = datetime!(2026-12-04 10:00 UTC);
-    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(10)), now), "imminent_reset");
-    assert_eq!(bar_tone(95.0, Some(now + time::Duration::hours(2)), now), "near_full");
+    assert_eq!(
+      bar_tone(95.0, Some(now + time::Duration::minutes(10)), now),
+      BarTone::ImminentReset
+    );
+    assert_eq!(bar_tone(95.0, Some(now + time::Duration::hours(2)), now), BarTone::NearFull);
   }
 
   #[test]
   fn the_amber_band_is_warn_and_the_low_band_is_ok() {
     let now = datetime!(2026-12-04 10:00 UTC);
-    assert_eq!(bar_tone(49.9, None, now), "ok");
-    assert_eq!(bar_tone(50.0, None, now), "warn");
-    assert_eq!(bar_tone(89.9, None, now), "warn");
+    assert_eq!(bar_tone(49.9, None, now), BarTone::Ok);
+    assert_eq!(bar_tone(50.0, None, now), BarTone::Warn);
+    assert_eq!(bar_tone(89.9, None, now), BarTone::Warn);
   }
 }
 

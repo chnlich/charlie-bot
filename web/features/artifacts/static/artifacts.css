@@ -131,11 +131,13 @@
 /* The plan toolbar's controls keep a minimum width: the version select, the
    "Compare with previous" label and both buttons never shrink, and a native
    select shrinks to its arrow. Their sum exceeds a phone's viewport, so below
-   640 px the plan selector takes the first line and the rest wrap beneath it. */
+   640 px the plan selector takes the first line and the rest wrap beneath it.
+   The narrower gap and side padding let the rest share one line at 411 px. */
 @media (max-width: 639px) {
   #plan-toolbar {
     flex-wrap: wrap;
-    row-gap: 0.25rem;
+    gap: 0.25rem;
+    padding-inline: 0.5rem;
   }
   #plan-selector {
     flex-basis: 100%;

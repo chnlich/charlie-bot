@@ -107,9 +107,15 @@ impl Candidate {
   }
 }
 
-/// One user message of a session's chat log.
+/// One real user message's position in a session's chat log.
 struct UserMessage {
   index: usize,
+  /// `None` for a message older than the window, which counts only as the reply to a thumbs-down round.
+  in_window: Option<WindowMessage>,
+}
+
+/// The fields a candidate carries from a user message at or after the window's start.
+struct WindowMessage {
   event_id: String,
   timestamp: OffsetDateTime,
   text: String,
@@ -156,7 +162,7 @@ where
       continue;
     }
     let ratings = round_ratings(&session_dir)?;
-    let scan = scan_chat_log(&session_dir, &ratings)?;
+    let scan = scan_chat_log(&session_dir, since, &ratings)?;
     candidates.extend(session_candidates(
       &session_id,
       &session_dir,
@@ -226,10 +232,15 @@ struct ChatScan {
 
 /// The scan of one session's chat log, in file order. A line that is not JSON is skipped, as
 /// `chat_events::find_in_log` skips it: an append can tear a line. A JSON value that is not an object fails the
-/// scan. A real user message, as `event_types::is_real_user_message` selects it, and a web reply need the fields
-/// a candidate carries, or the scan fails with the line's location. A tool-result echo is not a real user message
-/// and is skipped.
-fn scan_chat_log(session_dir: &Path, ratings: &[Rating]) -> anyhow::Result<ChatScan> {
+/// scan. A web reply needs its content and timestamp. A real user message, as `event_types::is_real_user_message`
+/// selects it, needs its timestamp, and one at or after `since` also needs the other fields a candidate carries. A
+/// missing field fails the scan with the line's location. An older user message keeps only its position. A
+/// tool-result echo is not a real user message and is skipped.
+fn scan_chat_log(
+  session_dir: &Path,
+  since: OffsetDateTime,
+  ratings: &[Rating],
+) -> anyhow::Result<ChatScan> {
   let path = layout::chat_events_path(session_dir);
   let lines = match chat_events::read_lines(&path, LineRule::Lines) {
     Ok(lines) => lines,
@@ -270,13 +281,18 @@ fn scan_chat_log(session_dir: &Path, ratings: &[Rating]) -> anyhow::Result<ChatS
     if !event_types::is_real_user_message(&event) {
       continue;
     }
-    scan.users.push(UserMessage {
-      index,
-      event_id: required_str(&event, "id", &location)?.to_string(),
-      timestamp: event_time(&event, &location)?,
-      text: required_str(&event, "content", &location)?.to_string(),
-      previous_web_reply: previous_web_reply.clone(),
-    });
+    let timestamp = event_time(&event, &location)?;
+    let in_window = if timestamp < since {
+      None
+    } else {
+      Some(WindowMessage {
+        event_id: required_str(&event, "id", &location)?.to_string(),
+        timestamp,
+        text: required_str(&event, "content", &location)?.to_string(),
+        previous_web_reply: previous_web_reply.clone(),
+      })
+    };
+    scan.users.push(UserMessage { index, in_window });
   }
   Ok(scan)
 }
@@ -308,22 +324,21 @@ fn session_candidates<F>(
 where
   F: Fn(&Path) -> anyhow::Result<Option<Vec<Value>>>,
 {
-  let downvote_replies: BTreeSet<&str> = scan
+  // The first user message after each thumbs-down round, older ones included: an old reply takes the mark with it.
+  let downvote_replies: BTreeSet<usize> = scan
     .ratings
     .iter()
     .filter(|rating| rating.thumbs_down && rating.index != usize::MAX)
     .filter_map(|rating| scan.users.iter().find(|user| user.index > rating.index))
-    .map(|user| user.event_id.as_str())
+    .map(|user| user.index)
     .collect();
   let mut candidates = Vec::new();
-  for user in &scan.users {
-    if user.timestamp < since {
-      continue;
-    }
+  for UserMessage { index, in_window } in &scan.users {
+    let Some(user) = in_window else { continue };
     let is_comment = COMMENT_PREFIXES.iter().any(|prefix| user.text.starts_with(prefix));
     let source = if is_comment {
       CandidateSource::Comments
-    } else if downvote_replies.contains(user.event_id.as_str()) {
+    } else if downvote_replies.contains(index) {
       CandidateSource::DownvoteReplies
     } else {
       CandidateSource::Chat
@@ -690,6 +705,37 @@ mod fixture_tests {
     let message = format!("{error:#}");
     assert!(message.contains("chat_events.jsonl:8"), "{message}");
     assert!(message.contains("`id`"), "{message}");
+  }
+
+  /// Inserts a user message older than the window, with no `id`, before the fixture's line `position`.
+  fn insert_old_message_without_id(sessions: &Path, position: usize) {
+    let log = sessions.join(SESSION).join("data/chat_events.jsonl");
+    let mut lines: Vec<String> =
+      fs::read_to_string(&log).unwrap().lines().map(str::to_string).collect();
+    let old =
+      json!({"type": "user", "content": "old message", "timestamp": "2026-10-15T11:00:00+00:00"});
+    lines.insert(position, old.to_string());
+    fs::write(&log, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+  }
+
+  #[test]
+  fn an_old_user_message_without_an_id_leaves_the_candidates_unchanged() {
+    let (_temp, sessions) = fixture();
+    let before = collect(&sessions, since(), &CandidateSource::all(), &read_plans).unwrap();
+    insert_old_message_without_id(&sessions, 1);
+    let after = collect(&sessions, since(), &CandidateSource::all(), &read_plans).unwrap();
+    assert_eq!(after, before);
+  }
+
+  #[test]
+  fn an_old_reply_to_a_thumbs_down_round_leaves_later_messages_unmarked() {
+    let (_temp, sessions) = fixture();
+    // Line 4 follows the rated `m1` round.
+    insert_old_message_without_id(&sessions, 4);
+    let candidates = collect(&sessions, since(), &CandidateSource::all(), &read_plans).unwrap();
+    let reply =
+      candidates.iter().find(|candidate| candidate.reference == SourceRef::Event("u2".into()));
+    assert_eq!(reply.unwrap().source, CandidateSource::Chat);
   }
 
   #[test]

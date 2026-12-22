@@ -8,11 +8,12 @@ use charliebot_core::list_price::TokenCounts;
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::layout::{DATA_DIR_NAME, RUNS_DIR_NAME};
 use charliebot_store::metadata::{
-  SCHEDULE_CRON, SCHEDULED_TASK, TASK_PARENT_ID_FIELD, TASK_TYPE_FIELD, read_metadata_value,
+  EXIT_CODE_FIELD, SCHEDULE_CRON, SCHEDULED_TASK, TASK_PARENT_ID_FIELD, TASK_TYPE_FIELD,
+  read_metadata_value,
 };
 use charliebot_store::run_records::{
-  NATIVE_SESSION_ID_FIELD, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD, RUN_METADATA_NAME,
-  read_run_metadata,
+  ENDED_AT_FIELD, NATIVE_SESSION_ID_FIELD, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD,
+  RUN_METADATA_NAME, STARTED_AT_FIELD, read_run_metadata,
 };
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
@@ -111,9 +112,9 @@ fn parse_run(value: &Value, path: &Path, directory: PathBuf) -> anyhow::Result<R
     id,
     session_id,
     kind,
-    started_at: timestamp_field(value, "started_at", path)?,
-    ended_at: timestamp_field(value, "ended_at", path)?,
-    exit_code: value.get("exit_code").and_then(Value::as_i64).map(|code| code as i32),
+    started_at: timestamp_field(value, STARTED_AT_FIELD, path)?,
+    ended_at: timestamp_field(value, ENDED_AT_FIELD, path)?,
+    exit_code: value.get(EXIT_CODE_FIELD).and_then(Value::as_i64).map(|code| code as i32),
     retry_of: string_field(value, RETRY_OF_RUN_ID_FIELD).map(str::to_string),
     review_of: string_field(value, REVIEW_OF_RUN_ID_FIELD).map(str::to_string),
     native_session_id: string_field(value, NATIVE_SESSION_ID_FIELD).map(str::to_string),

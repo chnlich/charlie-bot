@@ -19,6 +19,7 @@ use charliebot_cli_common::{json_out, route};
 use charliebot_core::paging;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::metadata::TaskProfile;
+use charliebot_store::run_records::STARTED_AT_FIELD;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -292,7 +293,7 @@ fn has_started_run(session_id: &str) -> Result<bool, CliExit> {
   let mut cursor = None;
   loop {
     let page = runs_page(session_id, cursor.as_deref())?;
-    if page.items.iter().any(|run| run.get("started_at").is_some_and(Value::is_string)) {
+    if page.items.iter().any(|run| run.get(STARTED_AT_FIELD).is_some_and(Value::is_string)) {
       return Ok(true);
     }
     match page.next_cursor {

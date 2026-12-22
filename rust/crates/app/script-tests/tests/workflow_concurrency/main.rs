@@ -3,6 +3,7 @@
 //! and the closed event of the pull request cancels the runs of its head. The pushes to main of one workflow share its
 //! group and are never cancelled, so a newer push replaces a pending run instead of cancelling a running one. A manual
 //! run and a scheduled run each get a group of their own and are never cancelled, and the closed event starts no job.
+//! The Integration workflow has no pull_request trigger; its aggregate jobs are checked on push and manual runs.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -402,30 +403,32 @@ fn a_closed_pull_request_starts_no_job_and_every_other_event_starts_each_job() {
 }
 
 /// The aggregate jobs of the Integration workflow are the required checks: they must not start while their run is
-/// cancelled — a merge or a newer head cancels the run — or their check steps would read the cancelled jobs and
-/// conclude the commit red. `!cancelled()` refuses that start; `always()` still runs them, and fails them, after a
-/// job of a run that is not cancelled.
+/// cancelled, or their check steps would read the cancelled jobs and conclude the commit red. `!cancelled()` refuses
+/// that start; `always()` still runs them, and fails them, after a job of a run that is not cancelled.
 #[test]
 fn the_aggregate_integration_jobs_do_not_start_on_a_cancelled_run() {
-  let (path, doc) = pull_request_workflows()
-    .into_iter()
-    .find(|(path, _)| path.ends_with("integration.yml"))
-    .expect("the Integration workflow");
+  let path = harness::repo_root().join(".github/workflows/integration.yml");
+  let text =
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+  let doc: Value = serde_yaml::from_str(&text)
+    .unwrap_or_else(|error| panic!("{} parses: {error}", path.display()));
+  let path = path.display().to_string();
   let workflow = name_of(&path, &doc);
-  let head = Event::pull_request("synchronize", 42, 1);
 
   for job in ["rust-integration", "node-integration"] {
     let condition = doc["jobs"][job]["if"]
       .as_str()
       .unwrap_or_else(|| panic!("{path} job {job} has no if condition"));
-    assert!(
-      !evaluate(condition, &head.cancelled_run().context(&workflow)).truthy(),
-      "{path} job {job} starts on a cancelled run"
-    );
-    assert!(
-      evaluate(condition, &head.context(&workflow)).truthy(),
-      "{path} job {job} skips a head whose run is not cancelled"
-    );
+    for event in [Event::plain("push", 100), Event::plain("workflow_dispatch", 101)] {
+      assert!(
+        !evaluate(condition, &event.cancelled_run().context(&workflow)).truthy(),
+        "{path} job {job} starts on a cancelled run"
+      );
+      assert!(
+        evaluate(condition, &event.context(&workflow)).truthy(),
+        "{path} job {job} skips a run that is not cancelled"
+      );
+    }
   }
 }
 

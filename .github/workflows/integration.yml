@@ -1,21 +1,13 @@
 name: Integration
 
-# Concurrency: the runs of one pull request share a group, so a newer head cancels the runs of the older head, and the
-# `closed` event of a merged or closed pull request cancels the runs of its head. The closed run starts no job: each
-# job's `if` skips it, and a skipped job is green. The pushes to main share one group per workflow and are never
-# cancelled: the group keeps one run going and one pending, and a newer pending run replaces an older pending run
-# that has not started. A manual run and a scheduled run get a group of their own and are never cancelled.
+# Concurrency: the pushes to main share one group per workflow and are never cancelled: the group keeps one run going
+# and one pending, and a newer pending run replaces an older pending run that has not started. A manual run gets a
+# group of its own and is never cancelled.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || github.event_name == 'push' && format('{0}-main', github.workflow) || format('{0}-run-{1}', github.workflow, github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
+  group: ${{ github.event_name == 'push' && format('{0}-main', github.workflow) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: false
 
 on:
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - closed
   push:
     branches:
       - main
@@ -26,7 +18,6 @@ jobs:
   # builds the workspace itself. `count` deals each test binary's tests across the shards in turn: it balanced the
   # recorded per-test times better than `slice` or `hash`. The rust-integration job below is the one required check.
   rust-integration-shard:
-    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -42,7 +33,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -152,12 +142,12 @@ jobs:
 
   # The required check. It merges the shard reports into the rust-integration-junit artifact that the land path reads,
   # then fails unless every shard succeeded. A shard that failed or was cancelled still gets its report merged, so the
-  # land path can name the failing tests. `!cancelled()` keeps the job from starting while its run is cancelled — a
-  # merge or a newer head cancels the run — where its `Check the shards` step would read the cancelled shards and
-  # conclude the commit red. A shard cancelled while the run is not cancelled still fails the job.
+  # land path can name the failing tests. `!cancelled()` keeps the job from starting while its run is cancelled, where
+  # its `Check the shards` step would read the cancelled shards and conclude the commit red. A shard cancelled while
+  # the run is not cancelled still fails the job.
   rust-integration:
     needs: rust-integration-shard
-    if: always() && github.event.action != 'closed' && !cancelled()
+    if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -167,7 +157,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -215,7 +204,6 @@ jobs:
   # parallel. Each half selects the tests itself and uploads its JUnit reports under its own artifact name; the
   # node-integration job below is the one required check and merges them into the artifact the land path reads.
   node-integration-selected:
-    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -227,7 +215,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -284,7 +271,6 @@ jobs:
           if-no-files-found: error
 
   node-integration-support:
-    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -296,7 +282,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -442,14 +427,13 @@ jobs:
 
   # The required check. It merges the split jobs' JUnit reports into the node-integration-junit artifact that the land
   # path reads, then fails unless both split jobs succeeded. `!cancelled()` keeps the job from starting while its run
-  # is cancelled — a merge or a newer head cancels the run — where its `Check the split jobs` step would read the
-  # cancelled split jobs and conclude the commit red. A split job cancelled while the run is not cancelled still fails
-  # the job. An empty selection runs no suite and uploads no report, so the download and the upload are skipped then.
+  # is cancelled, where its `Check the split jobs` step would read the cancelled split jobs and conclude the commit red.
+  # A split job cancelled while the run is not cancelled still fails the job. An empty selection runs no suite and uploads no report, so the download and the upload are skipped then.
   node-integration:
     needs:
       - node-integration-selected
       - node-integration-support
-    if: always() && github.event.action != 'closed' && !cancelled()
+    if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

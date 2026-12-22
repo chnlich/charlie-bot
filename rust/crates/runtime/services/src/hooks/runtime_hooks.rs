@@ -193,6 +193,9 @@ pub struct RuntimeHooks {
   /// The one reader of the sessions that enabled scheduled tasks bind to a named handler, which `features/cron`
   /// registers and each handler's feature reads for its own sessions.
   pub(crate) handler_sessions: HookTable<HandlerSessionsFn>,
+  /// The one reader of each enabled scheduled task's bound session, which `features/cron` registers and the archive
+  /// of `runtime/tasks` reads.
+  pub(crate) bound_tasks: HookTable<BoundTasksFn>,
   /// The one drafts service, which `features/drafts` registers and the features that draft call through.
   pub(crate) draft_ops: HookTable<Arc<dyn DraftOps>>,
   /// The one reader of the Slack auto-reply's automatic-send state, which `features/chat_threads` registers and the
@@ -456,6 +459,17 @@ pub type BoundNextFireFn = fn(&Arc<FeatureContext>, UtcDateTime) -> anyhow::Resu
 /// The reader of the sessions that enabled scheduled tasks bind to one named handler (`handler_sessions`). A feature
 /// reads each such session's log without reading the cron files itself.
 pub type HandlerSessionsFn = fn(&FeatureContext, &str) -> anyhow::Result<Vec<String>>;
+
+/// One enabled scheduled task and the session it binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundTask {
+  pub task: String,
+  pub session_id: String,
+}
+
+/// The reader of every enabled scheduled task that binds a session (`bound_tasks`). A task whose file is broken is
+/// left out.
+pub type BoundTasksFn = fn(&FeatureContext) -> anyhow::Result<Vec<BoundTask>>;
 
 /// The reader of the login record of every probed host (`host_auth.host_logins`). An unreadable state file is an error.
 pub type HostLoginsFn = fn(&FeatureContext) -> anyhow::Result<Vec<HostLogin>>;

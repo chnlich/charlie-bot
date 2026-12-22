@@ -7,6 +7,7 @@ use axum::http::{Request, StatusCode, header};
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::event_types;
 use charliebot_core::run_token::{self, RunTokenClaims};
+use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::route_claims::RouteClaims;
 use charliebot_store::metadata::{
@@ -1213,4 +1214,39 @@ async fn an_agent_run_now_of_an_unbound_builtin_task_checks_its_manager_auto_bin
   assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
   assert_eq!(features.store.task_state(&node.id).unwrap(), "archived");
   assert!(reopens(&features, &node.id).is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_archives_a_subtree_with_a_bound_child_only_after_the_task_is_disabled() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "archive-hold-caller").await.unwrap();
+  let parent = child_manager(&features, &caller.id, "archive-hold-parent").await.unwrap();
+  let child = child_manager(&features, &parent.id, "archive-hold-child").await.unwrap();
+  let claims = RunTokenClaims {
+    session_id: caller.id.clone(),
+    run_id: "run-1".to_string(),
+    agent: "synthetic".into(),
+  };
+  let agent = CallerIdentity::Agent { claims };
+  let body = |enabled: bool| json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "session_id": child.id, "enabled": enabled});
+  write_task(home.path(), "nightly-sweep", &body(true));
+
+  let refused =
+    tasks.completion.archive_task(&parent.id, "first", &Default::default(), &agent, false).await;
+
+  let Err(StoreError::Conflict(blockers)) = refused else { panic!("{refused:?}") };
+  assert!(
+    blockers.iter().any(|line| line.contains("'nightly-sweep'") && line.contains(&child.id)),
+    "{blockers:?}"
+  );
+  assert_eq!(features.store.task_state(&parent.id).unwrap(), "open");
+
+  write_task(home.path(), "nightly-sweep", &body(false));
+  tasks
+    .completion
+    .archive_task(&parent.id, "second", &Default::default(), &agent, false)
+    .await
+    .expect("a disabled task blocks nothing");
+  assert_eq!(features.store.task_state(&child.id).unwrap(), "archived");
 }

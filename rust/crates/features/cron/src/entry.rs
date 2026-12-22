@@ -43,6 +43,7 @@ pub fn register(hooks: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(
   hooks.lost_trigger(trigger_retry::on_lost_turn)?;
   hooks.bound_next_fire(scheduler::sessions_with_next_fire)?;
   hooks.handler_sessions(crate::handler_bindings::bound_sessions)?;
+  hooks.bound_tasks(crate::handler_bindings::bound_tasks)?;
   hooks.service(Arc::new(SchedulerService::new(scheduler)))?;
   hooks.sequence_controller("cron", Arc::new(CronSequenceController::new(tasks.clone())))?;
   crate::run_log_compaction::register(hooks)?;

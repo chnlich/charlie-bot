@@ -1,6 +1,7 @@
 //! The registry value and the typed contracts whose registrations it owns.
 
 mod auto_reply_status;
+mod bound_tasks;
 mod contracts;
 mod draft_ops;
 mod handler_sessions;

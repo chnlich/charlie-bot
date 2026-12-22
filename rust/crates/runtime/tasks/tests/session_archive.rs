@@ -6,7 +6,7 @@ use std::sync::Arc;
 use charliebot_core::event_types;
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::hooks::FeatureContext;
+use charliebot_services::hooks::{BoundTask, FeatureContext};
 use charliebot_services::{Late, RuntimeHooks, thread_origin};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
@@ -21,6 +21,20 @@ use charliebot_tasks::test_support::task_runtime_over;
 
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+
+/// The `bound_tasks` reader of this harness: one enabled task per `<task> <session id>` line of `bound_tasks` under
+/// the home.
+fn read_bound_tasks(features: &FeatureContext) -> anyhow::Result<Vec<BoundTask>> {
+  let path = features.config.get()?.charliebot_home.join("bound_tasks");
+  let lines = fs::read_to_string(path).unwrap_or_default();
+  Ok(
+    lines
+      .lines()
+      .filter_map(|line| line.split_once(' '))
+      .map(|(task, session_id)| BoundTask { task: task.into(), session_id: session_id.into() })
+      .collect(),
+  )
+}
 
 /// A runtime stack over one temporary home, with the real metadata slot and config section registered.
 struct Harness {
@@ -54,6 +68,7 @@ impl Harness {
     registry
       .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late))
       .expect("runtime tasks register");
+    registry.bound_tasks(read_bound_tasks).expect("the bound tasks reader registers");
     registry
       .install_package("test.thread_origin", |registry| {
         registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
@@ -79,6 +94,34 @@ impl Harness {
       dispatcher: Arc::clone(&tasks.dispatch),
       tasks,
     }
+  }
+
+  /// Make the enabled task `task` the only one, bound to `session_id`.
+  fn bind(&self, task: &str, session_id: &str) {
+    let line = format!("{task} {session_id}\n");
+    fs::write(self.home.path().join("bound_tasks"), line).expect("the binding writes");
+  }
+
+  async fn start_run(&self, session_id: &str, run_id: &str) {
+    let guard = self.features.store.control_lock().await;
+    self
+      .features
+      .store
+      .register_run_locked(&guard, session_id, live_run(session_id, run_id), None)
+      .await
+      .expect("the run registers");
+  }
+
+  /// Record `run_id` as succeeded without the dispatcher's end-of-run work.
+  async fn end_run(&self, session_id: &str, run_id: &str) {
+    let guard = self.features.store.control_lock().await;
+    let outcome = RunOutcome::new(RunOutcomeKind::Success);
+    self
+      .features
+      .store
+      .record_finish_locked(&guard, session_id, run_id, outcome)
+      .await
+      .expect("the run finishes");
   }
 
   async fn create_manager(
@@ -614,4 +657,77 @@ async fn a_thread_manager_and_a_web_manager_follow_the_same_ttl_policy() {
   assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 2);
   assert_eq!(h.state(&web.id).await, "archived");
   assert_eq!(h.state(&thread.id).await, "archived");
+}
+
+#[tokio::test]
+async fn a_bound_session_refuses_its_own_archive_request_and_stays_open_to_the_user() {
+  let h = Harness::new(60);
+  let session = h.create_manager("bound-own", None, Map::new()).await;
+  h.start_run(&session.id, "run-1").await;
+  h.bind("nightly-sweep", &session.id);
+
+  let refused = h
+    .completion
+    .archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false)
+    .await;
+
+  let Err(StoreError::Conflict(blockers)) = refused else { panic!("{refused:?}") };
+  assert!(blockers.iter().any(|blocker| blocker.contains("'nightly-sweep'")), "{blockers:?}");
+  h.end_run(&session.id, "run-1").await;
+  let user = CallerIdentity::Operator { session_id: None };
+  h.completion
+    .archive_task(&session.id, "user-archive", &evidence(), &user, false)
+    .await
+    .expect("the user archives a bound session");
+  assert_eq!(h.state(&session.id).await, "archived");
+}
+
+#[tokio::test]
+async fn an_accepted_archive_request_does_not_close_a_session_bound_since() {
+  let h = Harness::new(60);
+  let session = h.create_manager("bound-later", None, Map::new()).await;
+  h.start_run(&session.id, "run-1").await;
+  let (status, _) = h
+    .completion
+    .archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false)
+    .await
+    .expect("an unbound session accepts the request");
+  assert_eq!(status, 202);
+  h.bind("nightly-sweep", &session.id);
+
+  h.end_run(&session.id, "run-1").await;
+  let blockers = h.completion.recheck_close_requests(&session.id, "run-1").await;
+
+  assert_eq!(h.state(&session.id).await, "open", "{blockers:?}");
+}
+
+#[tokio::test]
+async fn the_scanner_defers_a_due_ttl_subtree_that_holds_a_bound_session() {
+  let h = Harness::new(60);
+  let parent = h.create_ttl("ttl-bound-parent", hours_ago(2)).await;
+  let child = h.create_manager("ttl-bound-child", Some(&parent.id), Map::new()).await;
+  h.features
+    .store
+    .append_control_fact(
+      &h.features.store.control_lock().await,
+      &child.id,
+      charliebot_store::control_events::archived_close_event(
+        &child.id,
+        "child-archive",
+        "archived by the user",
+        None,
+        None,
+        None,
+        charliebot_store::control_events::ACTOR_USER,
+        &[],
+        &[],
+      ),
+    )
+    .await
+    .unwrap();
+  h.features.store.invalidate_tree_index();
+  h.bind("nightly-sweep", &child.id);
+
+  assert_eq!(archive_scanner::scan_once(&h.tasks).await.unwrap(), 0);
+  assert_eq!(h.state(&parent.id).await, "open");
 }

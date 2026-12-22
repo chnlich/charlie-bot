@@ -150,11 +150,10 @@ const EXCEPTIONS = [
   ]),
   ...byFile('rust/crates/runtime/tasks/src/cold_read_trim.rs', [
     ['let rect = r#"<rect', COLD_READ_FIXTURE_REASON],
-    ['let page = format!(r#"<svg viewBox=', COLD_READ_FIXTURE_REASON],
+    ['r#"<svg viewBox="0 0 10 10"><title>Flow</title>{rect}', COLD_READ_FIXTURE_REASON],
     ['r#"<svg viewBox="0 0 10 10"><title>Flow</title><!--[{} B svg omitted]-->', COLD_READ_FIXTURE_REASON],
     ['let circle = r#"<circle', COLD_READ_FIXTURE_REASON],
-    ['let page = format!(r#"<svg><foreignObject>', COLD_READ_FIXTURE_REASON],
-    ['format!(r#"<svg><foreignObject>', COLD_READ_FIXTURE_REASON],
+    ['r#"<svg><foreignObject>', COLD_READ_FIXTURE_REASON],
     ['let page = format!("<svg>{path}</svg>");', COLD_READ_FIXTURE_REASON],
     ['format!("<svg><!--[{} B svg omitted]--></svg>"', COLD_READ_FIXTURE_REASON],
     ['let page = r#"<svg data-note=', COLD_READ_FIXTURE_REASON],

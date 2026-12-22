@@ -230,7 +230,7 @@ none = true
 # The unit-test time gate's own tests run the gate on its rust and node reruns, against stubs. A change to the gate
 # or to those tests selects them.
 [[entry]]
-paths = ["dev/check-unit-test-time.mjs", "rust/crates/app/script-tests/tests/unit_test_time/**"]
+paths = ["dev/check-unit-test-time.mjs", "rust/crates/app/script-tests/tests/unit_test_time/**", "rust/crates/runtime/tasks/tests/fixtures/unit-test-time*.xml"]
 rust = "binary_id(charliebot-script-tests::unit_test_time)"
 
 [[entry]]

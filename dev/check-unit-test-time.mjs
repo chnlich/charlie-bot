@@ -21,8 +21,12 @@
 // time cap. A node rerun is one `node --test` per suspect, on the suspect's own file, with `--test-name-pattern` set to
 // its name, escaped and anchored at both ends.
 // Lines go to stdout, and to $GITHUB_STEP_SUMMARY when the environment sets it.
+// Each test the check fails is also a failing testcase of unit-test-time.xml beside the --junit report: CI uploads both
+// files in the job's JUnit artifact, where the landing gate reads the failures by test name. A failure's message is the
+// same at every measured time and limit, so the gate compares a slow test by binary id and name alone. A run that
+// cannot measure (no usable report, or a failed rerun) writes no such file.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -34,6 +38,9 @@ const DEFAULT_ALONE_LIMIT_S = 0.15;
 const RERUN_TIMEOUT_MS = 55 * 60_000;
 const RUST_FILTER_CHUNK_BYTES = 64 * 1024;
 const RUNNER_DIRECTORY = { rust: 'rust', node: 'web' };
+const FAILURES_FILE = 'unit-test-time.xml';
+const OVER_LIMIT = 'unit test over its time limit alone';
+const FAILED_ALONE = 'unit test failed alone';
 
 // A bad command line throws a UsageError. main prints the usage and sets the exit code, so every exit here goes
 // through process.exitCode: a process that exits while its stdout is still queued on a pipe loses the end of it.
@@ -57,6 +64,8 @@ function main() {
     process.exitCode = 2;
     return;
   }
+  const failuresFile = path.join(path.dirname(options.junit), FAILURES_FILE);
+  rmSync(failuresFile, { force: true });
   let testcases;
   try {
     testcases = readTestcases(options.junit, options.runner);
@@ -78,6 +87,7 @@ function main() {
   let stillOverAlone = 0;
   let failedAlone = 0;
   let checkFailed = false;
+  const failures = [];
   if (suspects.length > 0) {
     const rerun = rerunAlone(suspects, limitOf, options);
     if (rerun.error !== undefined) {
@@ -90,6 +100,10 @@ function main() {
         const shortest = Math.min(...times);
         const aloneTimes = times.map((time) => `${formatTime(time)} s`).join(', ');
         const failed = rows.some((row) => row.failed);
+        const messages = [];
+        if (shortest > limitOf(suspect)) messages.push(OVER_LIMIT);
+        if (failed) messages.push(FAILED_ALONE);
+        if (messages.length > 0) failures.push({ ...suspect, messages });
         const measured =
           `${suspect.binaryId} ${suspect.name} ${formatTime(suspect.time)} s parallel, ${aloneTimes} alone` +
           ` (shortest ${formatTime(shortest)} s)`;
@@ -133,6 +147,7 @@ function main() {
     );
   }
   report(lines);
+  if (!checkFailed) writeFailures(failuresFile, failures);
   if (checkFailed || stillOverAlone > 0 || failedAlone > 0) {
     process.exitCode = 1;
   }
@@ -231,6 +246,19 @@ function report(lines) {
   if (summary) {
     appendFileSync(summary, `## Unit-test time check\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n`);
   }
+}
+
+function writeFailures(file, failures) {
+  const testcases = failures.map(({ binaryId, name, messages }) => {
+    const children = messages.map((message) => `      <failure message="${message}"/>\n`).join('');
+    return `    <testcase name="${escapeXml(name)}" classname="${escapeXml(binaryId)}">\n${children}    </testcase>\n`;
+  });
+  writeFileSync(file, `<testsuites>\n  <testsuite name="unit-test-time">\n${testcases.join('')}  </testsuite>\n</testsuites>\n`);
+}
+
+// A literal tab or line break in an attribute reads back as a space, so each is written as a reference.
+function escapeXml(text) {
+  return text.replace(/[&<>"\t\n\r]/g, (char) => `&#${char.codePointAt(0)};`);
 }
 
 function formatTime(seconds) {

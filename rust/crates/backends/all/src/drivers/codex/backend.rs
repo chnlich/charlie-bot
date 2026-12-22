@@ -65,10 +65,12 @@ fn bash_guard_hook_args() -> [String; 3] {
   [
     "--config".to_string(),
     format!(
-      r#"hooks.PreToolUse=[{{matcher="{}",hooks=[{{type="command",command="charliebot scan-guard"}},{{type="command",command="charliebot kill-guard"}},{{type="command",command="{}"}}]}},{{matcher="{}",hooks=[{{type="command",command="charliebot scan-guard"}}]}}]"#,
-      event_types::SHELL_TOOL,
-      charliebot_agents::foreground::HOOK_COMMAND,
-      event_types::APPLY_PATCH_TOOL
+      r#"hooks.PreToolUse=[{{matcher="{shell}",hooks=[{{type="command",command="{scan}"}},{{type="command",command="{kill}"}},{{type="command",command="{cap}"}}]}},{{matcher="{patch}",hooks=[{{type="command",command="{scan}"}}]}}]"#,
+      shell = event_types::SHELL_TOOL,
+      scan = charliebot_agents::foreground::SCAN_GUARD_COMMAND,
+      kill = charliebot_agents::foreground::KILL_GUARD_COMMAND,
+      cap = charliebot_agents::foreground::HOOK_COMMAND,
+      patch = event_types::APPLY_PATCH_TOOL
     ),
     "--dangerously-bypass-hook-trust".to_string(),
   ]

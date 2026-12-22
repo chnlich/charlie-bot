@@ -332,10 +332,11 @@ The launch exits 7 when a round dependency is missing, and its stderr names the 
 Neither exit starts a round.
 An exit 8 moves the round to another pool member when the pool has one; an exit 7 does not, because another member would miss the same item.
 
-Right after the host answers the preflight's ssh check, the launch reads the host's five-minute load average, the second field of the host's `/proc/loadavg`, before it resolves the direction, builds the payload or starts the runner.
+Right after the host answers the preflight's ssh check, the launch reads the host's capacity in one ssh call: the five-minute load average, the second field of the host's `/proc/loadavg`, and MemAvailable, the second field of the `MemAvailable:` line of the host's `/proc/meminfo`, before it resolves the direction, builds the payload or starts the runner.
 A read that fails or an answer that does not parse fails the preflight with exit 3, as an unanswered ssh call does.
-At 10.00 or higher the launch exits 10: no agent and no scope start, no input beyond the preflight's ssh answer and load read reaches the host, and stderr names the host, the measured load5, the fixed threshold of 10 and that the round was not started.
-Exit 10 is a host-capacity skip, not a defect in the round's content: the threshold is one fixed value for every direction and member, and a later launch runs the round once the host's load falls below it.
+At a load5 of 10.00 or higher, or a MemAvailable below the fixed floor of 25000 MiB — the round's 19G memory cap plus about 5 GB — the launch exits 10: no agent and no scope start, no input beyond the preflight's ssh answer and capacity read reaches the host, and stderr names the host, each measured value that crossed its bound and that the round was not started; when both bounds refuse, the one exit 10 names both measured values.
+Exit 10 is a host-capacity skip, not a defect in the round's content: each bound is one fixed value for every direction and member, and a later launch runs the round once the host's load and memory recover.
+Every process of a running round on the improve host runs at `oom_score_adj` 500: the scope's leader raises the value as the round starts and every process the round starts inherits it, the serve-trial scopes included, so a host-wide OOM kill ends the round before the account's service managers, which sit at 100. The heartbeat watch and the wrapper that ends the scope keep their own values, and a raise that fails keeps the round from starting.
 
 ## A dropped connection
 

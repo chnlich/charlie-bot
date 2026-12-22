@@ -141,15 +141,18 @@ if [[ ${SSH_FAIL_SEND:-0} == 1 && $remote == *'umask 077; mkdir -p'* ]]; then
   printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
   exit 255
 fi
-# The improve host's load average, which the launcher's preflight reads from /proc/loadavg: FAKE_REMOTE_LOADAVG holds
-# the host's loadavg line, and FAKE_REMOTE_LOADAVG_FAIL makes the read fail at the transport. The default stays under
-# the launcher's gate, so no test depends on the load of the host it runs on.
+# The improve host's capacity answer, which the launcher's preflight reads with one call for /proc/loadavg and
+# /proc/meminfo: FAKE_REMOTE_LOADAVG holds the host's loadavg line, FAKE_REMOTE_MEMAVAILABLE its MemAvailable in kB,
+# and FAKE_REMOTE_CAPACITY_FAIL makes the read fail at the transport. The defaults stay under the launcher's gates,
+# so no test depends on the load or memory of the host it runs on.
 if [[ $remote == *'/proc/loadavg'* ]]; then
-  if [[ ${FAKE_REMOTE_LOADAVG_FAIL:-0} == 1 ]]; then
+  if [[ ${FAKE_REMOTE_CAPACITY_FAIL:-0} == 1 ]]; then
     printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
     exit 255
   fi
   printf '%s\n' "${FAKE_REMOTE_LOADAVG:-0.10 0.20 0.30 1/100 1000}"
+  printf 'MemTotal:       131072000 kB\nMemFree:        33554432 kB\nMemAvailable:   %s kB\n' \
+    "${FAKE_REMOTE_MEMAVAILABLE:-33554432}"
   exit 0
 fi
 if [[ ${SSH_FAIL_EVIDENCE_LISTING:-0} == 1 && $remote == *'-printf "%y\0%s'* ]]; then

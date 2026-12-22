@@ -337,8 +337,9 @@ impl TaskExecutionAdapter {
   /// Every such end records its failed slot. A pool-id session first takes the one member-switch path
   /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input. When the
   /// session's backend has no member left, the inputs run on the default manager pool, or wait for the earliest
-  /// recovery (`quota_fallback`). Only an end that leaves the failed backend selectable posts the error, tells the
-  /// parent of a launched run (`refused_turn`), and reports the turn's scheduled-trigger inputs to their owner
+  /// recovery (`quota_fallback`). Two ends run nothing again: one that leaves the failed backend selectable, and a
+  /// policy refusal after which every backend has refused these inputs. Such an end posts the error, tells the parent
+  /// of a launched run (`refused_turn`), and reports the turn's scheduled-trigger inputs to their owner
   /// (`report_lost_trigger`).
   pub(super) async fn auto_quota_failover(
     &self,
@@ -373,16 +374,19 @@ impl TaskExecutionAdapter {
     // A pool session first moves to the next member of its own pool; a turn already on the default pool does not.
     let on_own_pool = cfg.backends.pool(&own).is_some()
       && run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
+    let refused = self.policy_refused_backends(&meta.id, run_id)?;
     if on_own_pool {
+      // A member that refused these inputs stays left, also after its cooldown.
+      let left = refused.clone();
       match self
-        .fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, Vec::new())
+        .fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, left)
         .await?
       {
         Failover::Moved | Failover::NoMember => return Ok(()),
         Failover::Exhausted(_) => {}
       }
     }
-    if self.continue_elsewhere(meta, &run).await? {
+    if self.continue_elsewhere(meta, &run, &refused).await? {
       return Ok(());
     }
     // Nothing runs these inputs again: post the error that the turn held back, and tell the parent.
@@ -411,20 +415,27 @@ impl TaskExecutionAdapter {
   }
 
   /// Run the inputs of a manager run that ended on a member failure again: on the default pool or the recovered own
-  /// backend now, or as a queued retry that waits. Returns false when the own backend that failed stays selectable.
+  /// backend now, or as a queued retry that waits. Returns false when the own backend that failed stays selectable, and
+  /// when every backend has refused the inputs on policy (`refused`).
   async fn continue_elsewhere(
     &self,
     meta: &SessionMetadata,
     run: &RunRecord,
+    refused: &[String],
   ) -> anyhow::Result<bool> {
     let cfg = self.features.config.get()?;
-    let route = self.manager_route(&cfg, meta, run.backend.as_deref()).await?;
+    if self.every_backend_refused(&cfg, meta, refused).await? {
+      return Ok(false);
+    }
+    let route = self.manager_route(&cfg, meta, run.backend.as_deref(), refused).await?;
     let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
     let failed_on_own =
       run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
     let backend = match &route {
-      Route::Own if failed_on_own => return Ok(false),
-      Route::Own => Some(spawner_backends::session_current_member(&cfg, meta)?),
+      Route::Own(None) if failed_on_own => return Ok(false),
+      Route::Own(None) => Some(spawner_backends::session_current_member(&cfg, meta)?),
+      Route::Own(Some(own)) if run.backend.as_ref() == Some(&own.member) => return Ok(false),
+      Route::Own(Some(own)) => Some(own.member.clone()),
       Route::Fallback(fallback) => Some(fallback.member.clone()),
       Route::Wait(_) => None,
     };
@@ -444,7 +455,7 @@ impl TaskExecutionAdapter {
         self.announce_fallback(meta, &retry.id, &fallback).await?;
         self.launch(&meta.id, &retry.id)?;
       }
-      Route::Own => self.launch(&meta.id, &retry.id)?,
+      Route::Own(_) => self.launch(&meta.id, &retry.id)?,
     }
     Ok(true)
   }

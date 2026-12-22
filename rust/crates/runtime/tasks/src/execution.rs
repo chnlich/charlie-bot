@@ -200,6 +200,7 @@ impl TaskExecutionAdapter {
       .route_of_dispatch(session_id, !pending_inputs.is_empty(), launch_run_id)
       .await
       .map_err(|error| StoreError::invalid(format!("{error:#}")))?;
+    let mut own_member = None;
     let fallback = match route {
       Some(Route::Wait(wait)) => {
         self
@@ -212,8 +213,9 @@ impl TaskExecutionAdapter {
         self.end_wait(session_id);
         Some(fallback)
       }
-      Some(Route::Own) => {
+      Some(Route::Own(member)) => {
         self.end_wait(session_id);
+        own_member = member;
         None
       }
       None => None,
@@ -280,6 +282,19 @@ impl TaskExecutionAdapter {
               &fallback.member,
               &fallback.model,
             )?;
+          } else if let Some(own) = &own_member {
+            self.features.store.set_queued_run_backend_locked(
+              &guard,
+              session_id,
+              &run.id,
+              &own.member,
+              &own.model,
+            )?;
+            if cfg.backends.pool(&meta.backend).is_some() {
+              model_pool::set_current_member(&self.features, session_id, &own.member)
+                .await
+                .map_err(|error| StoreError::new(format!("{error:#}")))?;
+            }
           } else if !recorded.is_empty()
             && !quota_fallback::is_own(
               &cfg,

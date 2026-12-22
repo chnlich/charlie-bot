@@ -286,9 +286,10 @@ fi
 # The run lock: this run holds it from here to its end, so its builds, trial servers and steps run with no other run
 # on the host. This shell runs this script again under the lock, from the caller's directory with the marker set, and
 # exits with that copy's status. A run whose wait runs out while another run holds the lock exits 75 and names the
-# holder; the copy's own 75 (a side that did not get the bench lock) passes through with its message.
+# holder, or says why the holder is unreadable; the copy's own 75 (a side that did not get the bench lock) passes
+# through with its message.
 if [[ -z ${POOR_NETWORK_RUN_LOCKED:-} ]]; then
-  holder=$(bench_lock_holder "$BENCH_RUN_LOCK_FILE") || exit $?
+  holder=$(bench_lock_holder_text "$BENCH_RUN_LOCK_FILE")
   if [[ -n $holder ]]; then
     echo "poor-network: waiting up to $lock_wait s for the run lock, held by $holder"
   else
@@ -299,7 +300,7 @@ if [[ -z ${POOR_NETWORK_RUN_LOCKED:-} ]]; then
   status=0
   bench_run_lock_run "$lock_wait" bash "$SCRIPT_DIR/run.sh" "${invocation_args[@]}" || status=$?
   if ((status == BENCH_LOCK_TIMEOUT_EXIT)); then
-    holder=$(bench_lock_holder "$BENCH_RUN_LOCK_FILE") || exit $?
+    holder=$(bench_lock_holder_text "$BENCH_RUN_LOCK_FILE")
     [[ -z $holder ]] || die "$BENCH_LOCK_TIMEOUT_EXIT" "the run lock was not taken within $lock_wait s; held by $holder"
   fi
   exit "$status"

@@ -68,7 +68,9 @@ A run takes the host's run lock before its builds and holds it to its end, so tw
 builds and trial servers included. The run lock is `pn-runs/.bench-run.lock` under the user's passwd home, wherever the
 bench lock is, so a run with a scratch bench lock still takes the host's run lock. A test that runs a poor-network run
 names its scratch run lock with `BENCH_RUN_LOCK_FILE`. A run whose wait runs out while another run holds the lock exits
-75 and names the holder. The run lock excludes only another poor-network run. An improve side takes the bench lock
+75 and names the holder. A holder that the run cannot read (the runner's signal scope hides a process outside it)
+is reported as unreadable with the reader's reason, and the run still waits for the lock; a yield past `--lock-wait`
+names it the same way. The run lock excludes only another poor-network run. An improve side takes the bench lock
 alone, so it still runs between a run's steps.
 
 The runner refuses a run of `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run lock, which `e9ba1d6535`
@@ -896,9 +898,9 @@ on the link's schedule, and its end follows that byte.
 The step-gate tests check the yield rule (a process queued behind the lock gets it after the step it waits for, and
 nothing yields when nothing waits), the yield's wait (a holder that keeps the lock past 60 s does not fail the yield, a
 queued process on a free lock fails once 60 s of lock-free time pass, and a yield past its budget throws with the waiting
-pids and the holder), the cap kill (a capped step's browsers and proxies stop, and the step runs once
-more), the descriptor's close-on-exec, that closing the gate releases the lock, and that a test whose assertion fails
-while it holds the gate leaves the gate free for the next test. The segment tests check the rate
+pids and the holder, or why the holder is unreadable), the cap kill (a capped step's browsers and proxies stop, and the
+step runs once more), the descriptor's close-on-exec, that closing the gate releases the lock, and that a test whose
+assertion fails while it holds the gate leaves the gate free for the next test. The segment tests check the rate
 gate: a probe outside 3.0 to 10.0 is discarded and rerun once, and a probe inside the range passes whatever its ratio to
 other probes; a second failure is exit 5 with the discarded segments kept in `units[]`. They also check which reads and
 median each row carries, which unit starts each segment, that a probe runs inside its unit's step so one hold covers

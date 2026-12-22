@@ -327,12 +327,13 @@ export class BenchGate {
     return stdout.trim() === '' ? null : Number(stdout.trim());
   }
 
-  // The error of a yield that ran past its budget: it names the pids queued now and the lock's holder.
+  // The error of a yield that ran past its budget: it names the pids queued now and the lock's holder, or why the
+  // holder is unreadable.
   async #budgetError(stage) {
     const waiting = await this.waiters();
-    const { code, stdout, stderr } = await lockCall('bench_lock_holder', []);
+    const { code, stdout, stderr } = await lockCall('bench_lock_holder_text', []);
     if (code !== 0) {
-      throw new Error(`bench_lock_holder failed (${code}): ${stderr.trim()}`);
+      throw new Error(`bench_lock_holder_text failed (${code}): ${stderr.trim()}`);
     }
     return new LockWaitTimeout(
       `the yield's ${this.#lockWaitSeconds} s budget ran out before the ${stage}: ` +

@@ -3,7 +3,8 @@
 The repository guide wins over this section where the two differ.
 - **Fail fast**: raise the error where it occurs. An explicit user choice that cannot be parsed or delivered stops with
   the error; a default applies only where the user made no choice. Guard only cases that can happen.
-- **Switch names**: an on/off switch is named for the feature it turns on (`ENABLE_X`, `USE_X`) and has a default.
+- **Switch names**: an on/off switch is named for the feature it turns on (`ENABLE_X`, `USE_X`) and has a default;
+  the value 0 or false turns it off.
 - **One owner**: each responsibility has one owning module, and new code that can stand alone gets its own.
 - **Optimizations**: each lives in its own module, with its switch inside the component it targets; the model file keeps
   its original form and reaches it through one-line calls.
@@ -24,8 +25,8 @@ Compare schemas alone. Name each stated feature it drops, the fact about the nee
 and the schema that would add it back: in a plan's Schema section, beside a page's recommendation, or in a delivery
 report for a choice made without asking the user. Bring a feature back when that fact stops holding or the user asks.
 Keep the options of an established external interface, and keep a safety check at a trust boundary in its smallest form
-(one flag or field the caller sets; a confirmation before an agent acts outside its own scope is one). Mechanism
-complexity (fallbacks, retries, layered checks) is outside this rule.
+(one flag or field the caller sets, and the boundary refuses a call that lacks it; a confirmation before an agent acts
+outside its own scope is one). Mechanism complexity (fallbacks, retries, layered checks) is outside this rule.
 
 <!-- section: shared_rules -->
 ## What CharlieBot Is For
@@ -55,7 +56,7 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
   `charliebot session trigger --watch login:<name> --max-wait 604800 --message "<what the login unblocks, in the user's language>"`
   and file no Waiting on you item for it: the open watches give the user one ask per row. A registration refused because
   the login works means the read that failed needs repair. Register again if the watch ends while the row still needs the
-  user. Never send the user a device code.
+  user; when the row is gone, report the blocker. Never send the user a device code.
 
 <!-- section: worker_runtime_guards -->
 ## Worker Runtime Guards

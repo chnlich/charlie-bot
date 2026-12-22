@@ -15,5 +15,8 @@ we know. It is short, true today, and said once, and it trusts the agent with
 the method. The user's decisions and approval limits stay in force. The writing
 guide for the improved text is `skills/writing-style/genres/model-text.md`.
 
+Before the new text goes live, an independent reader confirms that each user decision, limit and fact of the old text
+still stands somewhere.
+
 Finish with the text improved, and one page that shows the user what changed
 and why.

@@ -4,7 +4,8 @@
 # cover the pass-through of unrelated bytes (including a missing final newline), the window.SESSIONS_ROOT quoted
 # value at its whitespace forms, the complete trial-tree path segment inside longer paths, file: URLs and quoted
 # values, and the segments that must stay: a prefix or suffix, a commit part that is not 12 lowercase hex digits,
-# uppercase hex, and a uid that is not decimal.
+# uppercase hex, and a uid that is not decimal. The default manager session fixtures cover its masked values in the
+# page bootstrap and the listing, and each neighbouring value that must still differ.
 #
 #   dev/improve/served-bytes-mask.test.sh
 set -uo pipefail
@@ -139,6 +140,50 @@ cat >"$FIXTURES/trial-tree-shape.in" <<'EOF'
 EOF
 cp -- "$FIXTURES/trial-tree-shape.in" "$FIXTURES/trial-tree-shape.want"
 check trial-tree-shape
+
+echo '== served-bytes-mask: the default manager session'
+
+MANAGER=5c8c312d-fd22-5991-8bc8-ed8fa419a76a
+OTHER=11111111-2222-4333-8444-555555555555
+# pack_ids <uuid>...: the listing's id column, the ids' bytes as one base64url string.
+pack_ids() {
+  printf '%s' "$@" | tr -d - | perl -MMIME::Base64=encode_base64url -0777 -ne 'print encode_base64url(pack("H*", $_))'
+}
+# page <session id> <created_at> <event id> <first minute> <second delta> <second event id>: the two chat page lines
+# that carry session values, in the server's spelling. <session id> is both the open session and the first row.
+page() {
+  printf '    const SESSION_BOOTSTRAP = {"messages": [{"text": "a } \\" {"}], "session": {"created_at": "%s", ' "$2"
+  printf '"created_by_event": {"event_id": "%s", "session_id": "%s"}, "id": "%s", ' "$3" "$1" "$1"
+  printf '"round_ratings": {}, "updated_at": "%s"}, "usage": {"model": ""}};\n' "$2"
+  printf '    const INITIAL_SESSIONS = {"$encoded":{"id": "uuid-b64", "updated_at": "delta"},'
+  printf '"created_by_event":[{"event_id": "%s", "session_id": "%s"},{"event_id": "%s", "session_id": "%s"}],' \
+    "$3" "$1" "$6" "$OTHER"
+  printf '"id":"%s","updated_at":[%s,%s,-1440]};\n' "$(pack_ids "$1" "$OTHER")" "$4" "$5"
+}
+EVENT_A=aaaaaaaa-0000-4000-8000-000000000001
+EVENT_B=bbbbbbbb-0000-4000-8000-000000000002
+EVENT_C=cccccccc-0000-4000-8000-000000000003
+T1=2026-01-01T10:00:00.000001Z
+T2=2026-01-01T10:05:00.000002Z
+# The second row's minute is 1000 in both trials: 1600 - 600 and 1605 - 605.
+page "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" | "$MASK" >"$ROOT/trial-one"
+page "$MANAGER" "$T2" "$EVENT_B" 1605 -605 "$EVENT_C" | "$MASK" >"$ROOT/trial-two"
+expect_same manager-values-equal "$ROOT/trial-one" "$ROOT/trial-two"
+
+# differs <name> <page arguments>...: the masked page is not the masked page of the first trial.
+differs() {
+  page "${@:2}" | "$MASK" >"$ROOT/$1"
+  if cmp -s -- "$ROOT/trial-one" "$ROOT/$1"; then fail "$1"; else pass "$1"; fi
+}
+differs second-row-time "$MANAGER" "$T1" "$EVENT_A" 1600 -599 "$EVENT_C"
+differs second-row-event-id "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_B"
+
+# Without the manager session the page passes through, so another session's creation time and event id still differ.
+page "$OTHER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" >"$FIXTURES/no-manager.in"
+cp -- "$FIXTURES/no-manager.in" "$FIXTURES/no-manager.want"
+check no-manager
+page "$OTHER" "$T2" "$EVENT_A" 1600 -600 "$EVENT_C" | "$MASK" >"$ROOT/other-created-at"
+if cmp -s -- "$FIXTURES/no-manager.in" "$ROOT/other-created-at"; then fail other-created-at; else pass other-created-at; fi
 
 if (( failures > 0 )); then
   printf 'served-bytes-mask tests: %s failed\n' "$failures" >&2

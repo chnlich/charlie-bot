@@ -67,10 +67,11 @@ getting it.
 A run takes the host's run lock before its builds and holds it to its end, so two poor-network runs never overlap,
 builds and trial servers included. The run lock is `pn-runs/.bench-run.lock` under the user's passwd home, wherever the
 bench lock is, so a run with a scratch bench lock still takes the host's run lock. A test that runs a poor-network run
-names its scratch run lock with `BENCH_RUN_LOCK_FILE`. A run whose wait runs out while another run holds the lock exits
-75 and names the holder. A holder that the run cannot read (the runner's signal scope hides a process outside it)
-is reported as unreadable with the reader's reason, and the run still waits for the lock; a yield past `--lock-wait`
-names it the same way. The run lock excludes only another poor-network run. An improve side takes the bench lock
+names its scratch run lock with `BENCH_RUN_LOCK_FILE`. A run whose wait runs out exits 75 and
+names the holder. A holder that the run cannot read (the runner's signal scope hides a process outside it) is reported
+as unreadable with the reader's reason, and the run still waits for the lock. A holder that `/proc/locks` leaves out
+(the runner's PID namespace hides a lock whose owner is outside it) is reported as not visible from the run. The run
+lock excludes only another poor-network run. An improve side takes the bench lock
 alone, so it still runs between a run's steps.
 
 The runner refuses a run of `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run lock, which `e9ba1d6535`

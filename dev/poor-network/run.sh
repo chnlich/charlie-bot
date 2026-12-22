@@ -284,10 +284,11 @@ if ((detach)); then
 fi
 
 # The run lock: this run holds it from here to its end, so its builds, trial servers and steps run with no other run
-# on the host. This shell runs this script again under the lock, from the caller's directory with the marker set, and
-# exits with that copy's status. A run whose wait runs out while another run holds the lock exits 75 and names the
-# holder, or says why the holder is unreadable; the copy's own 75 (a side that did not get the bench lock) passes
-# through with its message.
+# on the host. This shell runs this script again under the lock, from the caller's directory, and exits with that copy's
+# status. POOR_NETWORK_RUN_LOCKED names a marker file that the copy removes once it holds the lock, so a 75 with the
+# marker left is the run lock's wait running out; the copy's own 75 (a side that did not get the bench lock) passes
+# through with its message. A wait that runs out names the holder, says why the holder is unreadable, or says that no
+# holder is visible: a PID namespace's /proc/locks leaves out a lock whose owner is outside it.
 if [[ -z ${POOR_NETWORK_RUN_LOCKED:-} ]]; then
   holder=$(bench_lock_holder_text "$BENCH_RUN_LOCK_FILE")
   if [[ -n $holder ]]; then
@@ -295,16 +296,25 @@ if [[ -z ${POOR_NETWORK_RUN_LOCKED:-} ]]; then
   else
     echo "poor-network: waiting up to $lock_wait s for the run lock"
   fi
-  export POOR_NETWORK_RUN_LOCKED=1
+  export POOR_NETWORK_RUN_LOCKED="$out_dir/.run-lock-wait-$$"
+  : >"$POOR_NETWORK_RUN_LOCKED"
   cd "$invocation_dir"
   status=0
   bench_run_lock_run "$lock_wait" bash "$SCRIPT_DIR/run.sh" "${invocation_args[@]}" || status=$?
-  if ((status == BENCH_LOCK_TIMEOUT_EXIT)); then
+  if ((status == BENCH_LOCK_TIMEOUT_EXIT)) && [[ -e $POOR_NETWORK_RUN_LOCKED ]]; then
+    rm -- "$POOR_NETWORK_RUN_LOCKED"
     holder=$(bench_lock_holder_text "$BENCH_RUN_LOCK_FILE")
-    [[ -z $holder ]] || die "$BENCH_LOCK_TIMEOUT_EXIT" "the run lock was not taken within $lock_wait s; held by $holder"
+    if [[ -n $holder ]]; then
+      holder="held by $holder"
+    else
+      holder="the holder is not visible from here"
+    fi
+    die "$BENCH_LOCK_TIMEOUT_EXIT" "the run lock was not taken within $lock_wait s; $holder"
   fi
+  rm -f -- "$POOR_NETWORK_RUN_LOCKED"
   exit "$status"
 fi
+rm -f -- "$POOR_NETWORK_RUN_LOCKED"
 
 # The Chrome the bench drives. chrome-binary.mjs holds the rule for it, and the tests use the same rule. The trial
 # replaces HOME for its own tree, so the discovery happens here.

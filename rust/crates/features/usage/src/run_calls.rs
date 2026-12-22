@@ -11,6 +11,7 @@ use charliebot_core::event_types::{
   USAGE_CACHE_CREATION_INPUT_TOKENS, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS,
   USAGE_OUTPUT_TOKENS,
 };
+use charliebot_core::model_id::SYNTHETIC_MODEL;
 use charliebot_services::usage::{RecordKind, cache_write_1h_split};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
@@ -144,7 +145,7 @@ fn messages(objects: &[Value]) -> anyhow::Result<Vec<Call>> {
     else {
       continue;
     };
-    if model == "<synthetic>" {
+    if model == SYNTHETIC_MODEL {
       continue;
     }
     let record_id = format!("{CALL_PREFIX}{id}");

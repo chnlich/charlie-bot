@@ -12,6 +12,7 @@ use charliebot_agents::runner::{AgentRunner, RunOutcome};
 use charliebot_agents::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types as ET;
+use charliebot_core::model_id::SYNTHETIC_MODEL;
 use charliebot_services::backend::{CLAUDE_SESSION_ID_FIELD, LaunchWatch};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata};
@@ -72,7 +73,7 @@ pub(crate) fn is_synthetic_api_error(event: &Value) -> bool {
 /// Synthetic API errors, thinking, system and status events are not output.
 pub(crate) fn is_output_event(event: &Value) -> bool {
   if is_synthetic_api_error(event)
-    || event.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
+    || event.pointer("/message/model").and_then(Value::as_str) == Some(SYNTHETIC_MODEL)
   {
     return false;
   }

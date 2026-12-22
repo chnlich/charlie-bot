@@ -6,12 +6,12 @@ use std::collections::HashSet;
 
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
+use charliebot_core::model_id::SYNTHETIC_MODEL;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::backend::FallbackDetector;
 use serde_json::{Value, json};
 
 /// Claude Code's own error messages carry this model id; it names no serving model.
-const SYNTHETIC_MODEL: &str = "<synthetic>";
 /// The families a subagent shares with the session's configured model. A subagent on another family is a deliberate
 /// choice and writes no notice.
 const SUBAGENT_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];

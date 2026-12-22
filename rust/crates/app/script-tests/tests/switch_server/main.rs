@@ -15,6 +15,7 @@ mod probe;
 mod release_lock;
 #[path = "../common/world.rs"]
 mod shared_world;
+mod skills;
 mod world;
 
 use std::fs::{self, OpenOptions};
@@ -1491,6 +1492,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/check-request.sh",
     "switch/cleanup.sh",
     "switch/back-run.sh",
+    "switch/skill-sync.sh",
     "switch/target-tree.sh",
   ] {
     let dest = scripts.join(path);
@@ -1653,6 +1655,8 @@ fn test_switch_back_keeps_the_serving_new_release_when_the_old_release_rejects_t
 
   assert_eq!(run.code, 5, "{}", world.report(&run));
   let report = world.report(&run);
+  // The serving release's own CLI rejects the key this fixture adds, so only the attempt is asserted.
+  assert!(report.contains("skill sync"), "{report}");
   assert!(
     report.contains(&format!("--check-config of {} rejects the home", world.old_sha))
       && report.contains("unknown config key(s) 'github'"),

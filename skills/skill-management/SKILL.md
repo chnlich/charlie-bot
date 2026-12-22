@@ -44,6 +44,9 @@ OpenCode and charlie-code need no target: both scan `~/.claude/skills/` and `~/.
 
 `<charlie-bot-repo>/scripts/sync-skills.sh` symlinks each canonical skill into the targets; it never overwrites a
 non-symlink entry or a dotfile. The entry point file is `SKILL.md`, case-sensitive.
+`scripts/setup.sh` runs it at setup, and `scripts/switch-server.sh` runs the clone's copy once a switch leaves a
+release serving; run it by hand after a skill change outside a switch, such as a host skill under
+`$CHARLIEBOT_HOME/skills/`.
 
 ## Host-Specific Content Boundary
 

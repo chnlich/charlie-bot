@@ -209,6 +209,8 @@ impl World {
     // The switch's live capture stage runs beside it, and the stage calls the page capture beside itself.
     copy_repo_file("scripts/live-capture.sh", &scripts.join("live-capture.sh"));
     copy_repo_file("scripts/live-shot.mjs", &scripts.join("live-shot.mjs"));
+    // The switch's skill sync runs the clone's copy once a release stays serving.
+    copy_repo_file("scripts/sync-skills.sh", &scripts.join("sync-skills.sh"));
     // The page capture imports the request guard, the page facts and the input profile from the checkout's dev/improve,
     // one directory above its scripts.
     let improve = sandbox.dir("clone/dev/improve");
@@ -239,6 +241,7 @@ impl World {
       "scripts/switch/delegation-removal.sh",
       &scripts.join("switch/delegation-removal.sh"),
     );
+    copy_repo_file("scripts/switch/skill-sync.sh", &scripts.join("switch/skill-sync.sh"));
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the systemd directory");
@@ -359,6 +362,21 @@ impl World {
     fs::create_dir_all(&agents_slice).expect("the fake agents slice cgroup");
     fs::write(agents_slice.join("cgroup.controllers"), "cpu memory pids io\n")
       .expect("the fake controllers");
+    // The skill sync's Claude discovery probe: the stand-in writes the debug line the real claude prints, with the
+    // ancestor root's link count as the project count, so the probe's comparison passes. A test that needs the
+    // probe to fail stubs claude again.
+    sandbox.stub(
+      "claude",
+      r#"debug=
+while [ $# -gt 0 ]; do
+  if [ "$1" = --debug-file ]; then debug=$2; shift 2; else shift; fi
+done
+skills="${CHARLIEBOT_HOME:-}/.claude/skills"
+n=$(find "$skills" -mindepth 1 -maxdepth 1 -type l 2>/dev/null | wc -l)
+[ -z "$debug" ] || printf 'Loaded %s unique skills (project: %s)\n' "$n" "$n" >> "$debug"
+exit 0
+"#,
+    );
     let (reservation, port_listener) =
       port_reservation::reserve_port().expect("a reserved port for the fake release server");
     let port = port_listener.local_addr().expect("the fake release server's address").port();
@@ -735,6 +753,7 @@ record_session_reads() {
     mkdir -p "$GAP_DIR" && cp "$GAP_RECORD" "$GAP_DIR/metadata.json"
   fi
 }
+sync_skills() { :; }
 switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
 switch_forward
 "#;
@@ -842,6 +861,7 @@ wait_ready() { :; }
 serving() { :; }
 probe_turn() { :; }
 delegation_check() { $DELEGATION; }
+sync_skills() { :; }
 LIVE_STUB
 switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
 switch_forward

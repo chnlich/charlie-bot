@@ -79,6 +79,13 @@
 # (the live server refuses the run's token): the stage keeps the captures, writes the pending record, and the switch
 # exits 8. The record's command finishes the judge from a live run (`scripts/live-capture.sh`, "pending command").
 #
+# A switch that leaves the new release serving (checks passed, or exit 5 or 6) runs the clone's
+# scripts/sync-skills.sh once that server answers, so the agent skill directories match the skills/ of the commit the
+# clone then holds. The call goes through the clone, not the exported scripts
+# tree, because the export holds scripts/ alone and only the clone sees that commit's skills/. A switch back runs
+# the same step in the previous release's own tree. A failed sync changes nothing: the switch log and the final
+# line name it.
+#
 # The switch back is a switch to the previous release, run by that release's own scripts tree: the forward switch
 # restores any --config backup, exports the previous commit's tree and runs its `switch-server.sh rust <previous
 # commit>` (scripts/switch/back-run.sh). That run checks, stops, moves and reads back as any switch does. It skips the
@@ -192,6 +199,8 @@ fi
 . "$SCRIPT_DIR/switch/cleanup.sh"
 # The switch back's hand-off to the previous release's own scripts tree.
 . "$SCRIPT_DIR/switch/back-run.sh"
+# The skill sync a switch that leaves a release serving runs once the new server answers.
+. "$SCRIPT_DIR/switch/skill-sync.sh"
 # The target scripts tree remains outside the checkout while the clone moves.
 SLICE_INSTALL="$SCRIPT_DIR/install-slice-units.sh"
 SYSTEMD_USER="$SCRIPT_DIR/systemd-user.sh"
@@ -1658,8 +1667,9 @@ new_serving() {
 # 6: only the release's operator can tell a bad release from a bad gateway, and a switch back on a false alarm costs a
 # second restart of every live session.
 keep_new() {
+  sync_skills
   log "SWITCH KEPT, MODEL CHECK FAILED: $1 failed on both attempts (${CHECK_ERROR:-no error text});" \
-    "$WANT serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)"
+    "$WANT serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)$(skill_sync_summary)"
   exit 6
 }
 
@@ -1765,25 +1775,26 @@ switch_forward() {
   serving "$WANT" || die "the new server failed its readback"
   adopted || die "a live run was not adopted"
   post_ready_checks
+  sync_skills
   live_capture_stage
   local capture_rc=$?
   if [ "$capture_rc" -ne 0 ] && [ "$capture_rc" -ne 8 ]; then
-    log "live capture stage failed; the new release keeps serving, nothing is switched back; $(cleanup_summary)"
+    log "live capture stage failed; the new release keeps serving, nothing is switched back; $(cleanup_summary)$(skill_sync_summary)"
     exit 7
   fi
   local head
   head="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
   if [ "$DIED_RUNS" -gt 0 ]; then
     log "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: $WANT serves port $PORT; clone at $head;" \
-      "$(cleanup_summary)"
+      "$(cleanup_summary)$(skill_sync_summary)"
     exit 4
   fi
   if [ "$capture_rc" -eq 8 ]; then
     log "SWITCH COMPLETE, LIVE JUDGE PENDING: $WANT serves port $PORT; clone at $head;" \
-      "the judge waits for a live run; $(cleanup_summary)"
+      "the judge waits for a live run; $(cleanup_summary)$(skill_sync_summary)"
     exit 8
   fi
-  log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head; $(cleanup_summary)"
+  log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head; $(cleanup_summary)$(skill_sync_summary)"
   exit 0
 }
 

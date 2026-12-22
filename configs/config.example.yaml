@@ -295,17 +295,21 @@ slack:
 # sets its own commands here and no repository file names a host path.
 # user_token_command prints the operator's own GitHub token, which the draft
 # sender uses for a pull request or comment in the operator's name, and which a
-# landing's status write takes on the CharlieBot repository where the App is not
-# installed; unset, a GitHub draft cannot be sent and such a landing stops.
+# landing's status write takes as the host identity; unset, a GitHub draft cannot
+# be sent.
 # app_token_command is the agent gh wrapper's App token command: the executable
 # (one path, `~` expanded) the wrapper runs with `--write <owner>/<repo>` to mint
 # the agent GitHub App's installation token for a text-carrying write or a GraphQL
 # mutation, and a landing's status write runs the same way; absent, the wrapper
 # passes every call through as the host's stored gh login. A landing on the
 # CharlieBot repository (the GitHub origin of CHARLIEBOT_REPO_ROOT, whose
-# charliebot/screenshots status the gh gate reads) writes that status when this
-# key is set and prints one line that names this key when it is unset. A landing
-# on any other GitHub repository writes no status and prints one line that names
+# charliebot/screenshots status the gh gate reads) writes that status: under the
+# App where this command finds it installed, and as the host identity where the
+# key is absent or the command exits 3. The host identity is user_token_command's
+# token; where that is unset, a host without this key uses its stored gh login,
+# and an exit 3 writes no status. A status that cannot be written leaves the
+# commit landed, and the landing prints a warning. A landing on any other GitHub
+# repository writes no status and prints one line that names
 # that repository. The server reads the key from the live config when it spawns
 # each agent process, so a key added, changed or removed here reaches the next
 # agent spawn without a server restart.

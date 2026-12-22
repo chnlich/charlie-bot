@@ -183,7 +183,7 @@ async fn screenshots_status_child() {
   let base = base.into_string().expect("the stand-in base is text");
   let app = std::env::var(STATUS_TOKEN_COMMAND_ENV).expect("the token command is named");
   let sha = std::env::var(STATUS_SHA_ENV).expect("the head sha is named");
-  let commands = TokenCommands { app, host: None };
+  let commands = TokenCommands { app: Some(app), host: None };
   status_post::write_success(&base, &commands, "owner/repo", &sha)
     .await
     .expect("the status is written");
@@ -204,7 +204,7 @@ const SUCCESS_RESPONSE: &str =
 async fn a_status_with_the_app_installed_posts_with_the_app_token() {
   let root = tempfile::tempdir().unwrap();
   let commands = TokenCommands {
-    app: token_script(root.path(), "app-token", 0, "synthetic-app-token"),
+    app: Some(token_script(root.path(), "app-token", 0, "synthetic-app-token")),
     host: Some(token_script(root.path(), "host-token", 0, "synthetic-host-token")),
   };
   let (base, request) = status_post::serve_once(SUCCESS_RESPONSE);
@@ -224,7 +224,7 @@ async fn a_status_with_the_app_installed_posts_with_the_app_token() {
 async fn a_status_without_the_app_installed_posts_with_the_host_identity() {
   let root = tempfile::tempdir().unwrap();
   let commands = TokenCommands {
-    app: token_script(root.path(), "app-token", 3, "synthetic-app-token"),
+    app: Some(token_script(root.path(), "app-token", 3, "synthetic-app-token")),
     host: Some(token_script(root.path(), "host-token", 0, "synthetic-host-token")),
   };
   let (base, request) = status_post::serve_once(SUCCESS_RESPONSE);
@@ -251,7 +251,7 @@ async fn a_status_whose_app_token_fails_stops_before_any_write() {
     format!("#!/bin/sh\n: > '{}'\nprintf 'synthetic-host-token\\n'\n", host_ran.display()),
   );
   let commands = TokenCommands {
-    app: token_script(root.path(), "app-token", 1, "synthetic-app-token"),
+    app: Some(token_script(root.path(), "app-token", 1, "synthetic-app-token")),
     host: Some(host.display().to_string()),
   };
   let sha = "f".repeat(40);
@@ -281,22 +281,13 @@ fn home_with_app_token_command(command: Option<&str>) -> tempfile::TempDir {
   home
 }
 
-/// The CharlieBot repository on a host that sets the App token command writes the status with that command, and the
-/// host identity's token rides along for a repository the App is not installed on.
+/// The CharlieBot repository writes the status on every host, with the token commands that the host sets.
 #[test]
-fn a_reader_origin_with_the_token_command_writes_the_status() {
-  let app = "/synthetic/app-token".to_string();
-  let route = route_for(true, Some(app.clone()), None);
-  assert_eq!(route, StatusRoute::Write(TokenCommands { app, host: None }));
-}
-
-/// The CharlieBot repository on a host without the App token command writes no status, and the landing prints the line
-/// that names the setting.
-#[test]
-fn a_reader_origin_without_the_token_command_prints_the_unset_line() {
-  assert_eq!(route_for(true, None, None), StatusRoute::Unset);
-  let line = status_post::unset_line(&"d".repeat(40));
-  assert!(line.contains("github.app_token_command"), "{line}");
+fn a_reader_origin_writes_the_status_with_or_without_the_token_command() {
+  for app in [Some("/synthetic/app-token".to_string()), None] {
+    let route = route_for(true, app.clone(), None);
+    assert_eq!(route, StatusRoute::Write(TokenCommands { app, host: None }));
+  }
 }
 
 /// A GitHub repository that no gate reads writes no status even where the App token command is set, so a refused write

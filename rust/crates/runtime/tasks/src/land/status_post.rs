@@ -3,7 +3,7 @@
 //! reads (`write_credential::status_route`).
 //!
 //! The write is one REST call with the token that `write_credential::write_token` chooses for the repository: the App's
-//! where the App is installed, the host identity's where it is not. It does not run through `gh`: the agent's gh
+//! where the host's App token command finds the App installed, else the host identity's. It does not run through `gh`: the agent's gh
 //! wrapper refuses every agent write of a commit status, and the landing is not an agent call.
 
 use std::time::Duration;
@@ -33,13 +33,10 @@ pub(super) async fn write_success(
   post_success(api_base, &token, repo, sha).await
 }
 
-/// The line that a landing on the CharlieBot repository prints when the host sets no App token command. The landing
-/// then writes no status, so GitHub has none for `sha`, and the line names the setting that governs the write.
-pub fn unset_line(sha: &str) -> String {
-  format!(
-    "the {SCREENSHOTS_CONTEXT} status on {sha} was not written: github.app_token_command is unset on this host, so \
-     GitHub has no status for the commit"
-  )
+/// The warning that a landing prints when its status write fails: `main` holds `sha`, and GitHub has no status for it.
+/// `error` names what the host lacks.
+pub fn failed_line(sha: &str, error: &anyhow::Error) -> String {
+  format!("warning: the {SCREENSHOTS_CONTEXT} status on {sha} was not written: {error:#}")
 }
 
 /// The line that a landing on a GitHub repository other than the CharlieBot repository prints. No gate reads the status
@@ -74,7 +71,10 @@ async fn post_success(api_base: &str, token: &str, repo: &str, sha: &str) -> any
   let status = response.status();
   if !status.is_success() {
     let body = response.text().await.unwrap_or_default();
-    bail!("GitHub refused the {SCREENSHOTS_CONTEXT} status on {sha} with {status}: {body}");
+    bail!(
+      "GitHub refused the {SCREENSHOTS_CONTEXT} status on {sha} with {status}; the token's identity needs commit status \
+       write access on {repo}: {body}"
+    );
   }
   Ok(())
 }

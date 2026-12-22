@@ -3,16 +3,19 @@
 //! that choice: a landing's GitHub write that needs a token calls `write_token`, and no other code in the landing runs
 //! a token command.
 //!
-//! The choice follows the exit contract of the agent gh wrapper (`rust/crates/runtime/agents/gh_wrapper/gh`). The App
-//! token command exits 0 and prints the token where the App is installed. It exits 3 where the App is not installed,
-//! and the write then takes the host identity: the token that `github.user_token_command` prints, the login the wrapper
-//! leaves to the host's gh. Any other exit stops the write with its error, so no write falls back to the host identity.
+//! The choice follows the agent gh wrapper (`rust/crates/runtime/agents/gh_wrapper/gh`). The host identity is the token
+//! that `github.user_token_command` prints when it is set. Without `github.app_token_command`, the wrapper passes every
+//! call through as the host's stored `gh` login, so the write takes the host identity, and that login's token where
+//! `user_token_command` is unset. With the App token command set, exit 0 prints the App's token. Exit 3 says the App is
+//! not installed, and the write then takes the `user_token_command` token. Any other exit stops the write with its
+//! error, so no write falls back to the host identity.
 
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use charliebot_core::gh::GH_PROGRAM;
 use charliebot_services::RuntimeHooks;
 use tokio::process::Command;
 
@@ -24,9 +27,9 @@ const TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TokenCommands {
   /// `github.app_token_command`, run as `<app> --write <owner>/<repo>`.
-  pub(super) app: String,
-  /// `github.user_token_command`, the host identity's token. A write to a repository without the App stops when
-  /// it is unset.
+  pub(super) app: Option<String>,
+  /// `github.user_token_command`, the host identity's token. Where it is unset, a host without the App token command
+  /// uses its stored `gh` login, and a write that the command answers with exit 3 stops.
   pub(super) host: Option<String>,
 }
 
@@ -37,14 +40,12 @@ pub(super) enum StatusRoute {
   NoGithub,
   /// The origin is a GitHub repository that no gate reads the status of: the landing writes none.
   NoReader,
-  /// The origin is the CharlieBot repository and the host sets no App token command: the landing writes none.
-  Unset,
   /// The landing writes the status with these token commands.
   Write(TokenCommands),
 }
 
 /// The status route of a landing. The gh gate reads the status only on the CharlieBot repository, so a landing writes
-/// one only there, and only where the host's App token command under `home` can write it. `origin_on_github` decides
+/// one only there, with the token commands of the host config under `home`. `origin_on_github` decides
 /// whether a status applies at all. A GitHub origin needs `charliebot_repo`, the venue's CharlieBot repository, to tell
 /// the two apart; `repo` is the landing's own repository. The fields are passed in rather than the venue, so this
 /// module imports nothing from `shared`, which imports `status_post`.
@@ -74,18 +75,21 @@ pub(super) fn route_for(reader: bool, app: Option<String>, host: Option<String>)
   if !reader {
     return StatusRoute::NoReader;
   }
-  match app {
-    Some(app) => StatusRoute::Write(TokenCommands { app, host }),
-    None => StatusRoute::Unset,
-  }
+  StatusRoute::Write(TokenCommands { app, host })
 }
 
-/// The token that a write to `repo` (`owner/name`) goes out with: the App's where the App is installed, the host
-/// identity's where it is not. Any other exit of the App token command stops the write with its error.
+/// The token that a write to `repo` (`owner/name`) goes out with: the App's where the host sets the App token command
+/// and the App is installed, else the host identity's.
 pub(super) async fn write_token(commands: &TokenCommands, repo: &str) -> anyhow::Result<String> {
-  let output = run_token_command(&commands.app, &["--write", repo]).await?;
+  let Some(app) = &commands.app else {
+    return match &commands.host {
+      Some(host) => host_token(host).await,
+      None => gh_login_token().await,
+    };
+  };
+  let output = run_token_command(app, &["--write", repo]).await?;
   match output.status.code() {
-    Some(0) => token_from(&output.stdout, &format!("{} --write {repo}", commands.app)),
+    Some(0) => token_from(&output.stdout, &format!("{app} --write {repo}")),
     Some(APP_NOT_INSTALLED) => {
       let host = commands.host.as_deref().with_context(|| {
         format!(
@@ -95,8 +99,19 @@ pub(super) async fn write_token(commands: &TokenCommands, repo: &str) -> anyhow:
       })?;
       host_token(host).await
     }
-    _ => bail!("the App token command {} --write {repo} exited {}", commands.app, output.status),
+    _ => bail!("the App token command {app} --write {repo} exited {}", output.status),
   }
+}
+
+/// The token of the host's stored `gh` login, read from the `gh` on PATH that the landing's other GitHub calls run.
+async fn gh_login_token() -> anyhow::Result<String> {
+  let lacks = "this host has no GitHub token: github.user_token_command is unset and `gh` holds no login to read \
+               (set the key or run `gh auth login`)";
+  let output = run_token_command(GH_PROGRAM, &["auth", "token", "--hostname", "github.com"])
+    .await
+    .context(lacks)?;
+  anyhow::ensure!(output.status.success(), "{lacks}: `gh auth token` exited {}", output.status);
+  token_from(&output.stdout, "gh auth token").context(lacks)
 }
 
 /// The host identity's token. `command` is a command line run without a shell, as the draft sender runs the same key.

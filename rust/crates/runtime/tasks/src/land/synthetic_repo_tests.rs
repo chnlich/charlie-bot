@@ -4121,7 +4121,7 @@ async fn queued_landing_child() {
 /// Runs the queued landing of `sha` in a child process whose origin is GitHub, under `home`. `checkout` is the CharlieBot
 /// checkout that the child's status route names through `CHARLIEBOT_REPO_ROOT`, or None for a host that names none, and
 /// `status_api` is the GitHub API base that its status write posts to. Returns how the landing ended and what the child
-/// printed on stderr.
+/// printed on stderr. `gh_dir` is searched ahead of PATH, so the child reads its stand-in `gh`.
 fn github_landing_child(
   home: &Path,
   sha: &str,
@@ -4129,6 +4129,7 @@ fn github_landing_child(
   result: &Path,
   checkout: Option<&Path>,
   status_api: &str,
+  gh_dir: Option<&Path>,
 ) -> (String, String) {
   let mut command = Command::new(std::env::current_exe().expect("the test binary path reads"));
   command
@@ -4148,6 +4149,10 @@ fn github_landing_child(
     Some(checkout) => command.env(REPO_ROOT_ENV, checkout),
     None => command.env_remove(REPO_ROOT_ENV),
   };
+  if let Some(dir) = gh_dir {
+    let path = std::env::var("PATH").expect("the test has a PATH");
+    command.env("PATH", format!("{}:{path}", dir.display()));
+  }
   let output = command.output().expect("the child starts");
   assert!(output.status.success(), "the child exits: {}", String::from_utf8_lossy(&output.stderr));
   let outcome = fs::read_to_string(result).expect("the child wrote its outcome");
@@ -4275,6 +4280,7 @@ async fn a_landing_on_a_repository_no_gate_reads_writes_no_status() {
     &root.path().join("result.txt"),
     Some(&checkout),
     &status_api,
+    None,
   );
 
   assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
@@ -4313,6 +4319,7 @@ async fn a_landing_on_the_status_reader_lands_when_the_status_is_refused() {
     &root.path().join("result.txt"),
     Some(&checkout),
     &status_api,
+    None,
   );
 
   assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
@@ -4339,66 +4346,117 @@ async fn a_landing_on_the_status_reader_lands_when_the_status_is_refused() {
   assert_ne!(tip, main_before, "main holds the rebased commit");
 }
 
-/// The landing on the status reader's repository prints the status line when the host sets no App token command. When
-/// the host sets one, the route takes the write instead: a command that does not exist fails that write here, which
-/// only warns since main already holds the commit, and the line is absent.
+/// A stand-in GitHub API that accepts one commit status. The handle returns the request's head.
+fn accepting_status_endpoint() -> (String, std::thread::JoinHandle<String>) {
+  use std::io::Write;
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port is free");
+  let base = format!("http://{}/", listener.local_addr().expect("the listener has an address"));
+  let handle = std::thread::spawn(move || {
+    let (mut stream, _) = listener.accept().expect("the request arrives");
+    let head = read_request(&mut stream);
+    stream
+      .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      .expect("the answer writes");
+    head
+  });
+  (base, handle)
+}
+
+/// On a host without the App token command, the landing on the status reader's repository posts the status with the
+/// host identity: `github.user_token_command`'s token when set, else the token of the stored `gh` login.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_github_landing_prints_the_status_line_only_without_the_app_token_command() {
-  // No write reaches this endpoint: the unset route prints the line, and the missing command fails before the POST.
-  let unreached_api = "http://127.0.0.1:1/";
-  let unset_root = tempfile::tempdir().expect("temporary directory is available");
-  let (unset_home, _, unset_sha) = queued_task(unset_root.path(), SESSION_SIGNAL).await;
-  let unset_remote = task_clone(unset_root.path(), "outside");
-  let unset_checkout =
-    checkout_with_origin(unset_root.path(), &synthetic_origin_url(unset_root.path()));
-  let (unset_outcome, unset_stderr) = github_landing_child(
-    &unset_home,
-    &unset_sha,
-    &unset_remote,
-    &unset_root.path().join("result.txt"),
-    Some(&unset_checkout),
-    unreached_api,
-  );
-  assert!(
-    unset_outcome.starts_with("record "),
-    "the unset landing ends with a record: {unset_outcome}"
-  );
-  let line = status_post::unset_line(&unset_sha);
-  assert!(
-    unset_stderr.lines().any(|printed| printed == line),
-    "the unset landing prints the line: {unset_stderr}"
-  );
+async fn a_landing_without_the_app_token_command_posts_the_status_as_the_host_identity() {
+  for (user_command, token) in [(true, "synthetic-user-token"), (false, "synthetic-gh-token")] {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let (home, _, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+    if user_command {
+      let command = root.path().join("user-token");
+      write_executable(&command, "#!/bin/sh\nprintf 'synthetic-user-token\\n'\n");
+      fs::write(
+        home.join("config.yaml"),
+        format!("github:\n  user_token_command: {}\n", command.display()),
+      )
+      .expect("the config is written");
+    }
+    let gh_dir = gh_login_stub(root.path(), Some("synthetic-gh-token"));
+    let remote = task_clone(root.path(), "outside");
+    let checkout = checkout_with_origin(root.path(), &synthetic_origin_url(root.path()));
+    let (status_api, request) = accepting_status_endpoint();
 
-  let set_root = tempfile::tempdir().expect("temporary directory is available");
-  let (set_home, _, set_sha) = queued_task(set_root.path(), SESSION_SIGNAL).await;
-  let missing_command = set_root.path().join("no-such-app-token-command");
-  fs::write(
-    set_home.join("config.yaml"),
-    format!("github:\n  app_token_command: {}\n", missing_command.display()),
-  )
-  .expect("the config is written");
-  let set_remote = task_clone(set_root.path(), "outside");
-  let set_main_before = origin_main(&set_remote);
-  let set_checkout = checkout_with_origin(set_root.path(), &synthetic_origin_url(set_root.path()));
-  let (set_outcome, set_stderr) = github_landing_child(
-    &set_home,
-    &set_sha,
-    &set_remote,
-    &set_root.path().join("result.txt"),
-    Some(&set_checkout),
-    unreached_api,
-  );
-  assert_eq!(
-    set_outcome,
-    format!("record {STATE_LANDED}"),
-    "the set landing takes the write, whose failure only warns after main holds the commit: {set_outcome}"
-  );
-  assert_ne!(origin_main(&set_remote), set_main_before, "the written commit stays on main");
-  assert!(
-    !set_stderr.contains("was not written"),
-    "the set landing prints no status line: {set_stderr}"
-  );
+    let (outcome, stderr) = github_landing_child(
+      &home,
+      &sha,
+      &remote,
+      &root.path().join("result.txt"),
+      Some(&checkout),
+      &status_api,
+      Some(&gh_dir),
+    );
+
+    assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
+    assert!(!stderr.contains("was not written"), "no warning: {stderr}");
+    let request = request.join().expect("the stand-in GitHub finishes");
+    let landed = origin_main(&remote);
+    assert!(request.contains(&format!("/statuses/{landed} ")), "{request}");
+    assert!(request.contains(&format!("Bearer {token}")), "{request}");
+  }
+}
+
+/// With neither a token command nor a `gh` login, the landing stays `landed` and warns: the warning names the commit,
+/// the missing status and what the host lacks. A set App token command that fails warns the same way.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_that_cannot_read_a_token_lands_and_warns() {
+  for (app_command, lacks) in [(false, "gh auth login"), (true, "no-such-app-token-command")] {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let (home, _, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+    if app_command {
+      let missing = root.path().join("no-such-app-token-command");
+      fs::write(
+        home.join("config.yaml"),
+        format!("github:\n  app_token_command: {}\n", missing.display()),
+      )
+      .expect("the config is written");
+    }
+    let gh_dir = gh_login_stub(root.path(), None);
+    let remote = task_clone(root.path(), "outside");
+    let main_before = origin_main(&remote);
+    let checkout = checkout_with_origin(root.path(), &synthetic_origin_url(root.path()));
+
+    // No write reaches this endpoint: the token read fails first.
+    let (outcome, stderr) = github_landing_child(
+      &home,
+      &sha,
+      &remote,
+      &root.path().join("result.txt"),
+      Some(&checkout),
+      "http://127.0.0.1:1/",
+      Some(&gh_dir),
+    );
+
+    assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
+    let landed = origin_main(&remote);
+    assert_ne!(landed, main_before, "the written commit stays on main");
+    assert!(
+      stderr.lines().any(|line| {
+        line.contains(&landed) && line.contains("charliebot/screenshots") && line.contains(lacks)
+      }),
+      "the landing warns: {stderr}"
+    );
+  }
+}
+
+/// A directory holding a stand-in `gh` whose stored login has `token`, or no login for None.
+fn gh_login_stub(root: &Path, token: Option<&str>) -> PathBuf {
+  let directory = root.join("gh-stub");
+  fs::create_dir_all(&directory).expect("the stub directory is created");
+  let answer = match token {
+    Some(token) => format!("[ \"$*\" = 'auth token --hostname github.com' ] && echo '{token}'"),
+    None => "exit 1".to_string(),
+  };
+  write_executable(&directory.join("gh"), format!("#!/bin/sh\n{answer}\n"));
+  directory
 }
 
 /// A GitHub landing on a host that names no CharlieBot checkout cannot read its status route, so it is refused before
@@ -4419,6 +4477,7 @@ async fn a_landing_whose_status_route_cannot_be_read_is_refused_before_its_write
     &root.path().join("result.txt"),
     None,
     "http://127.0.0.1:1/",
+    None,
   );
 
   assert!(

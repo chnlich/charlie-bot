@@ -1751,7 +1751,6 @@ fn a_hook_refused_base_push_fails_on_the_first_round_with_the_hooks_message() {
 
   assert_eq!(output.status.code(), Some(1));
   let stderr = String::from_utf8_lossy(&output.stderr);
-  // The CharlieBot repository without the App token command prints its status line, before the JSON error.
   let json_error = stderr.lines().last().expect("the failure prints a JSON error");
   let parsed = serde_json::from_str::<Value>(json_error)
     .expect("the failure's last stderr line is a JSON error");

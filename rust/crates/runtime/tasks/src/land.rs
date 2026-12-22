@@ -1491,11 +1491,11 @@ async fn post_written_status(lane: &Lane<'_>, route: &StatusRoute, sha: &str) {
         status_post::write_success(&ctx.status_api, commands, &ctx.repo, sha).await
       })
       .await;
+      // `charliebot land` installs no log subscriber, so the warning goes to its stderr.
       if let Err(error) = posted {
-        tracing::warn!(target: "charliebot_tasks", error = %error, "land_status_post_failed");
+        eprintln!("{}", status_post::failed_line(sha, &error));
       }
     }
-    StatusRoute::Unset => eprintln!("{}", status_post::unset_line(sha)),
     StatusRoute::NoReader => eprintln!("{}", status_post::no_reader_line(sha, &ctx.repo)),
     StatusRoute::NoGithub => {}
   }

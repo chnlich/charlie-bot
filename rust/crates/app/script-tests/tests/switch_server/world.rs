@@ -232,11 +232,12 @@ impl World {
     copy_repo_file("scripts/home-paths.sh", &scripts.join("home-paths.sh"));
     copy_repo_file("scripts/release/lock.sh", &scripts.join("release/lock.sh"));
     copy_repo_file("scripts/release/executor.sh", &scripts.join("release/executor.sh"));
-    // The switch sources its config views, its live-run recorder, its delegation removal, the back run and the target
-    // tree that it exports, from beside itself, as it does the lock.
+    // The switch sources its config views, its live-run recorder, its delegation removal, the back run, the pane lookup
+    // and the target tree that it exports, from beside itself, as it does the lock.
     fs::create_dir(scripts.join("switch")).expect("the switch scripts directory");
     copy_repo_file("scripts/switch/target-tree.sh", &scripts.join("switch/target-tree.sh"));
     copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
+    copy_repo_file("scripts/switch/pane-lookup.sh", &scripts.join("switch/pane-lookup.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/readback.sh", &scripts.join("switch/readback.sh"));
     copy_repo_file("scripts/switch/prior-check.sh", &scripts.join("switch/prior-check.sh"));
@@ -1237,6 +1238,24 @@ preflight
     harness::run(&mut command)
   }
 
+  /// The switch's preflight with the port listener, the pane lookup and tmux all real. Only the run-records file and
+  /// the release root's real path are set, as the switch's command line sets them. Its live runs go to
+  /// `preflight.runs`.
+  pub fn real_pane_preflight(&self, target_sha: &str) -> Run {
+    let script = r#"source "$1" rust "$2"
+RUNS_FILE="$3"
+RELEASES_REAL="$(readlink -f "$RELEASES_DIR")"
+preflight
+"#;
+    let mut command = harness::command("bash", &self.env);
+    command
+      .args(["-c", script, "bash"])
+      .arg(self.switch_script())
+      .arg(target_sha)
+      .arg(self.root().join("preflight.runs"));
+    harness::run(&mut command)
+  }
+
   /// The run of `body` in a shell that has sourced the switch script, with the world's disk, cgroup and proc
   /// roots: the disk functions' own unit under test.
   pub fn disk_command(&self, body: &str) -> Run {
@@ -1514,6 +1533,53 @@ preflight
     let child = harness::spawn(&mut command);
     self.live.push(child);
     wait_until(|| !self.listener_pids().is_empty(), Duration::from_secs(10));
+  }
+
+  /// The old release's server in a session of its own, with no controlling terminal. It is this test's own child,
+  /// which the world's drop stops.
+  pub fn start_release_without_terminal(&mut self) {
+    let listener = self.take_port_listener().expect("the release server listener is still held");
+    let mut command =
+      harness::command(self.releases.join(&self.old_sha).join("charliebot-server"), &self.env);
+    command
+      .env(USE_INHERITED_LISTENER_ENV, "1")
+      .stdin(Stdio::from(OwnedFd::from(listener)))
+      .stdout(Stdio::null())
+      .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe; the child calls it before exec.
+    unsafe {
+      command.pre_exec(|| nix::unistd::setsid().map(drop).map_err(std::io::Error::from));
+    }
+    self.live.push(harness::spawn(&mut command));
+    wait_until(|| !self.listener_pids().is_empty(), Duration::from_secs(10));
+  }
+
+  /// Types a command into `pane` that runs the old release's server in the pane's foreground job with no launcher,
+  /// and leaves the server to the nearest subreaper. Closing the pane hangs the whole job up.
+  pub fn start_server_without_launcher(&self, pane: &str) {
+    // The server binds the port itself, so the held listener goes first; the reservation keeps the port.
+    drop(self.take_port_listener().expect("the release server listener is still held"));
+    let command = format!(
+      "bash -c '(env CHARLIEBOT_HOME={} CHARLIEBOT_RELEASES_DIR={} CHARLIEBOT_LOG_DIR={} {} >/dev/null 2>&1 &); \
+       sleep 300'",
+      quote(&self.home),
+      quote(&self.releases),
+      quote(&self.logs),
+      quote(&self.releases.join(&self.old_sha).join("charliebot-server"))
+    );
+    self.tmux(&["send-keys", "-t", pane, command.as_str(), "Enter"]);
+    wait_until(|| self.listener_pids().len() == 1, Duration::from_secs(30));
+  }
+
+  /// The terminal of `pane`, as tmux reports it (`/dev/pts/N`).
+  pub fn pane_tty(&self, pane: &str) -> String {
+    self.tmux(&["display-message", "-p", "-t", pane, "#{pane_tty}"])
+  }
+
+  /// Makes every server scope's command outlive its parent, the shape the launcher leaves once its pipeline subshell
+  /// ends.
+  pub fn detach_server_scopes(&self) {
+    fs::write(self.sandbox.bin().join("systemd-run.detach"), "").expect("the detach flag");
   }
 
   /// The id of a pane started on the private tmux server, with a shell in the clone.

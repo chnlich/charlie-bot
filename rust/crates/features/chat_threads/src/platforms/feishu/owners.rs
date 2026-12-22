@@ -2,7 +2,7 @@
 //! them; `has_operator` answers whether one of them is among a member list the caller fetched. The reply side reads
 //! the group's member list fresh on every call and keeps nothing, so a membership change is seen on the next call.
 
-use std::collections::BTreeMap;
+use indexmap::IndexMap;
 
 use anyhow::Context;
 use charliebot_services::FeatureContext;
@@ -12,7 +12,7 @@ use crate::platforms::feishu::members::ChatMember;
 use crate::platforms::feishu::package::NAME;
 
 /// Whether a person `allowed` (the `feishu.allowed_users` map, open_id → name) names is among the fetched `members`.
-pub(crate) fn has_operator(members: &[ChatMember], allowed: &BTreeMap<String, String>) -> bool {
+pub(crate) fn has_operator(members: &[ChatMember], allowed: &IndexMap<String, String>) -> bool {
   members.iter().any(|member| allowed.contains_key(&member.open_id))
 }
 
@@ -29,8 +29,8 @@ mod tests {
   const LISTED: &str = "ou_synthetic_listed";
   const OTHER: &str = "ou_synthetic_other";
 
-  fn allowed() -> BTreeMap<String, String> {
-    BTreeMap::from([(LISTED.to_string(), "Listed".to_string())])
+  fn allowed() -> IndexMap<String, String> {
+    IndexMap::from([(LISTED.to_string(), "Listed".to_string())])
   }
 
   fn member(open_id: &str) -> ChatMember {

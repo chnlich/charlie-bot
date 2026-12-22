@@ -12,6 +12,7 @@ use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
 use crate::driver::ChannelDriver;
+use crate::listener::place::split_key;
 use crate::listener::session_place::{listens_to_place, whole_channel_id};
 use crate::platforms::feishu::adapter::{Bot, backfill_lost_summons};
 use crate::platforms::feishu::api_base::api_base_of;
@@ -20,6 +21,7 @@ use crate::platforms::feishu::listener::run_listener;
 use crate::platforms::feishu::listener_intake;
 use crate::platforms::feishu::listener_platform;
 use crate::platforms::feishu::metadata::feishu_origin;
+use crate::platforms::feishu::operator_dm;
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
 use crate::platforms::feishu::thread_contract::{
@@ -91,6 +93,11 @@ impl ChannelDriver for FeishuDriver {
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
     owners::is_operator(features, sender)
   }
+
+  /// A direct-message place's chat id carries the `.dm` suffix; the listener key's second field is the chat id.
+  fn operator_dm_key(key: &str) -> bool {
+    split_key(key, 3).is_some_and(|parts| operator_dm::is_dm_chat_id(parts[1]))
+  }
 }
 
 fn configured_settings(config: &FeishuConfig, credentials: &Credentials) -> bool {
@@ -113,9 +120,8 @@ impl crate::driver::OriginFixture for FeishuDriver {
 
 #[cfg(test)]
 mod gate_tests {
-  use std::collections::BTreeMap;
-
   use charliebot_core::credentials::load_credentials;
+  use indexmap::IndexMap;
 
   use super::*;
 
@@ -132,7 +138,7 @@ mod gate_tests {
       credentials("feishu:\n  app_id: cli_synthetic\n  app_secret: synthetic-secret\n");
     let (_dir, no_secret) = credentials("feishu:\n  app_id: cli_synthetic\n  app_secret: \"\"\n");
     let allowed = FeishuConfig {
-      allowed_users: BTreeMap::from([(
+      allowed_users: IndexMap::from([(
         "ou_0000000000000000000000000000000000000001".to_string(),
         "tester".to_string(),
       )]),

@@ -5,7 +5,7 @@
 //! A group's messages belong to the group's listener: a top-level message is the root of its own topic, and a reply
 //! belongs to the topic its root names. A topic's listener, when one exists, takes its replies first.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::listener::arrival;
@@ -13,6 +13,7 @@ use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::clock;
 use crate::listener::mention;
+use crate::listener::operator_dm as shared_dm;
 use crate::listener::place::split_key;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
@@ -21,6 +22,7 @@ use anyhow::Context;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use crate::platforms::feishu::adapter::{
@@ -33,6 +35,7 @@ use crate::platforms::feishu::event::Message;
 use crate::platforms::feishu::fields::{
   CHAT_ID, CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY, THREAD_ID,
 };
+use crate::platforms::feishu::operator_dm;
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 /// The message of a gateway event as the listener reads it: its composite id, its sender (a person, or a bot's app), and
@@ -254,18 +257,50 @@ fn text_of<'a>(item: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError
     .ok_or_else(|| ThreadReplyError::failure(format!("a Feishu message has no {field}")))
 }
 
+/// The acceptance of the operator's message in their one-to-one chat with the bot. Its `root_id` names the chain it
+/// answers; a message that answers nothing starts its own. The chain's listener takes it, and one that reaches no
+/// listener gets the shared no-receiver answer.
+async fn accept_direct(
+  adapter: &Arc<dyn ThreadAdapter>,
+  handles: &Arc<Handles>,
+  message: &Message,
+) -> anyhow::Result<Option<String>> {
+  let features = &handles.features;
+  let origin = json!({
+    (TENANT_KEY): message.tenant_key,
+    (CHAT_ID): operator_dm::dm_chat_id(&message.chat_id),
+    (ROOT_ID): message.root_id.as_deref().unwrap_or(&message.message_id),
+    (THREAD_ID): message.thread_id,
+  });
+  let thread = gateway_thread_message(message)?;
+  let Some(target) = arrival::resolve(features, &FEISHU, &origin)? else {
+    return Ok(shared_dm::answer_unreceived(adapter, handles, &origin, &thread).await?);
+  };
+  if shared_dm::takes_reopen(adapter, features, &target, &origin, &thread).await? {
+    return Ok(shared_dm::land_reopened(adapter, handles, &target, &origin, &thread).await?);
+  }
+  Ok(backfill::accept_arrival(adapter, handles, &origin, &thread).await?)
+}
+
 /// The routing of one parsed event to the shared core. A group message reaches the listened place it names. A person's
 /// `@` is taken by a listened place first; otherwise it opens or reattaches the session, once the sender is a person
 /// `feishu.allowed_users` lists. Returns the session the event reached, or None when no session took it.
 pub async fn route_inbound(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  allowed: &BTreeMap<String, String>,
+  allowed: &IndexMap<String, String>,
   inbound: Inbound,
 ) -> anyhow::Result<Option<String>> {
   match inbound {
     Inbound::Drop(_) => Ok(None),
     Inbound::Listened(message) => accept_message(adapter, handles, &message).await,
+    Inbound::Direct(message) => {
+      // Another person's direct message reaches no session.
+      if operator_dm::operator(&handles.features)?.as_deref() != Some(message.sender_id.as_str()) {
+        return Ok(None);
+      }
+      accept_direct(adapter, handles, &message).await
+    }
     Inbound::Summon(message) => {
       if let Some(session) = accept_mention(adapter, handles, &message).await? {
         return Ok(Some(session));

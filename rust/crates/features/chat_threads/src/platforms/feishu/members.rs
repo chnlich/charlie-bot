@@ -3,7 +3,7 @@
 //! reads the list fresh on every call, and each label batch or read resolves names through its own fresh list. The
 //! bot's identity is kept for the process.
 
-use std::collections::BTreeMap;
+use indexmap::IndexMap;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -66,7 +66,7 @@ pub fn name_of<'a>(members: &'a [ChatMember], open_id: &str) -> Option<&'a str> 
 /// the operator aliases, the app id, and the bot's name (None when it could not be read or is empty).
 pub struct LabelContext {
   pub members: Option<Arc<Vec<ChatMember>>>,
-  pub allowed: BTreeMap<String, String>,
+  pub allowed: IndexMap<String, String>,
   pub app_id: String,
   pub bot_name: Option<String>,
 }
@@ -78,7 +78,7 @@ impl LabelContext {
   pub async fn fetch(
     client: &FeishuClient,
     messages: &[ThreadMessage],
-    allowed: BTreeMap<String, String>,
+    allowed: IndexMap<String, String>,
     app_id: String,
   ) -> Self {
     let chat_id = if messages.iter().any(|message| message.user.is_some()) {
@@ -131,7 +131,7 @@ impl LabelContext {
 /// when the member read failed), the bot's identity (None when the bot read failed), and the app id of the bot's own
 /// posts.
 pub struct GroupDirectory<'a> {
-  pub allowed: &'a BTreeMap<String, String>,
+  pub allowed: &'a IndexMap<String, String>,
   pub members: Vec<ChatMember>,
   pub bot: Option<BotInfo>,
   pub app_id: String,
@@ -142,7 +142,7 @@ pub struct GroupDirectory<'a> {
 pub async fn directory<'a>(
   client: &FeishuClient,
   chat_id: &str,
-  allowed: &'a BTreeMap<String, String>,
+  allowed: &'a IndexMap<String, String>,
   app_id: String,
 ) -> GroupDirectory<'a> {
   let members = match chat_members_all(client, chat_id).await {

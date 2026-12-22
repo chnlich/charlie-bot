@@ -3,7 +3,9 @@
 //! name two members share is never rewritten.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
+
+use indexmap::IndexMap;
 
 use crate::platforms::feishu::members::ChatMember;
 
@@ -20,7 +22,7 @@ struct Candidate {
 /// Rewrite each `@<name>` in `text` that names one group member into Feishu's `<at user_id="...">name</at>` tag.
 /// `members` is the group's member list and `allowed` the configured operator aliases; a member's group name and each
 /// alias that belongs to a member are candidates, longest first.
-pub fn rewrite(text: &str, members: &[ChatMember], allowed: &BTreeMap<String, String>) -> String {
+pub fn rewrite(text: &str, members: &[ChatMember], allowed: &IndexMap<String, String>) -> String {
   if !text.contains('@') {
     return text.to_string();
   }
@@ -62,7 +64,7 @@ pub fn rewrite(text: &str, members: &[ChatMember], allowed: &BTreeMap<String, St
 /// The mention candidates of one reply, longest key first: each member's group name, and each configured alias whose
 /// open_id is a member. A key two distinct members share names neither, so every candidate under it is dropped; `all`
 /// in any ASCII case is never a candidate, so `@all` cannot ping everyone by accident.
-fn candidates(members: &[ChatMember], allowed: &BTreeMap<String, String>) -> Vec<Candidate> {
+fn candidates(members: &[ChatMember], allowed: &IndexMap<String, String>) -> Vec<Candidate> {
   let by_id: HashMap<&str, &ChatMember> =
     members.iter().map(|member| (member.open_id.as_str(), member)).collect();
   let mut out = Vec::new();
@@ -200,7 +202,7 @@ mod tests {
     ChatMember { open_id: open_id.to_string(), name: name.to_string() }
   }
 
-  fn allowed(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+  fn allowed(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
     pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
   }
 
@@ -208,7 +210,7 @@ mod tests {
   fn a_feishu_name_rewrites_to_a_native_at_tag() {
     let members = vec![member("ou_alice", "Alice"), member("ou_zhang", "张三")];
     assert_eq!(
-      rewrite("hi @Alice and @张三", &members, &BTreeMap::new()),
+      rewrite("hi @Alice and @张三", &members, &IndexMap::new()),
       "hi <at user_id=\"ou_alice\">Alice</at> and <at user_id=\"ou_zhang\">张三</at>"
     );
   }
@@ -217,7 +219,7 @@ mod tests {
   fn an_ascii_name_matches_case_insensitively() {
     let members = vec![member("ou_alice", "Alice")];
     assert_eq!(
-      rewrite("@ALICE hi", &members, &BTreeMap::new()),
+      rewrite("@ALICE hi", &members, &IndexMap::new()),
       "<at user_id=\"ou_alice\">Alice</at> hi"
     );
   }
@@ -253,7 +255,7 @@ mod tests {
   fn the_longest_name_matches_first() {
     let members = vec![member("ou_short", "Al"), member("ou_long", "Alice")];
     assert_eq!(
-      rewrite("@Alice hi", &members, &BTreeMap::new()),
+      rewrite("@Alice hi", &members, &IndexMap::new()),
       "<at user_id=\"ou_long\">Alice</at> hi"
     );
   }
@@ -262,7 +264,7 @@ mod tests {
   fn several_mentions_in_one_message_all_rewrite() {
     let members = vec![member("ou_alice", "Alice"), member("ou_bob", "Bob")];
     assert_eq!(
-      rewrite("@Alice and @Bob, @Alice again", &members, &BTreeMap::new()),
+      rewrite("@Alice and @Bob, @Alice again", &members, &IndexMap::new()),
       "<at user_id=\"ou_alice\">Alice</at> and <at user_id=\"ou_bob\">Bob</at>, \
        <at user_id=\"ou_alice\">Alice</at> again"
     );
@@ -273,38 +275,38 @@ mod tests {
     let members = vec![member("ou_alice", "Alice")];
     let text = "<at user_id=\"ou_other\">Someone</at> and @Alice";
     assert_eq!(
-      rewrite(text, &members, &BTreeMap::new()),
+      rewrite(text, &members, &IndexMap::new()),
       "<at user_id=\"ou_other\">Someone</at> and <at user_id=\"ou_alice\">Alice</at>"
     );
     let inside = "<at user_id=\"ou_other\">@Alice</at>";
-    assert_eq!(rewrite(inside, &members, &BTreeMap::new()), inside);
+    assert_eq!(rewrite(inside, &members, &IndexMap::new()), inside);
   }
 
   #[test]
   fn an_email_and_a_partial_ascii_name_stay_as_written() {
     let members = vec![member("ou_alice", "Alice")];
-    assert_eq!(rewrite("mail a@alice.com", &members, &BTreeMap::new()), "mail a@alice.com");
-    assert_eq!(rewrite("@Alice123 hi", &members, &BTreeMap::new()), "@Alice123 hi");
-    assert_eq!(rewrite("x@Alice hi", &members, &BTreeMap::new()), "x@Alice hi");
+    assert_eq!(rewrite("mail a@alice.com", &members, &IndexMap::new()), "mail a@alice.com");
+    assert_eq!(rewrite("@Alice123 hi", &members, &IndexMap::new()), "@Alice123 hi");
+    assert_eq!(rewrite("x@Alice hi", &members, &IndexMap::new()), "x@Alice hi");
   }
 
   #[test]
   fn at_all_is_never_rewritten() {
     let members = vec![member("ou_all", "all"), member("ou_alice", "Alice")];
-    assert_eq!(rewrite("@all hi", &members, &BTreeMap::new()), "@all hi");
-    assert_eq!(rewrite("@All hi", &members, &BTreeMap::new()), "@All hi");
+    assert_eq!(rewrite("@all hi", &members, &IndexMap::new()), "@all hi");
+    assert_eq!(rewrite("@All hi", &members, &IndexMap::new()), "@All hi");
   }
 
   #[test]
   fn a_name_two_members_share_is_never_rewritten() {
     let members = vec![member("ou_a", "Alice"), member("ou_b", "Alice")];
-    assert_eq!(rewrite("@Alice hi", &members, &BTreeMap::new()), "@Alice hi");
+    assert_eq!(rewrite("@Alice hi", &members, &IndexMap::new()), "@Alice hi");
   }
 
   #[test]
   fn case_variants_that_match_the_same_name_are_never_rewritten() {
     let members = vec![member("ou_a", "Alice"), member("ou_b", "ALICE")];
-    assert_eq!(rewrite("@Alice hi", &members, &BTreeMap::new()), "@Alice hi");
+    assert_eq!(rewrite("@Alice hi", &members, &IndexMap::new()), "@Alice hi");
   }
 
   #[test]
@@ -319,7 +321,7 @@ mod tests {
   fn a_cjk_name_matches_exactly_without_case_rules() {
     let members = vec![member("ou_zhang", "张三"), member("ou_li", "李四")];
     assert_eq!(
-      rewrite("@张三和@李四", &members, &BTreeMap::new()),
+      rewrite("@张三和@李四", &members, &IndexMap::new()),
       "<at user_id=\"ou_zhang\">张三</at>和<at user_id=\"ou_li\">李四</at>"
     );
   }

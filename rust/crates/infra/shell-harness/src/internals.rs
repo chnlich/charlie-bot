@@ -97,6 +97,13 @@ case "$unit_name" in
     exec setsid -w "${arguments[@]:separator+1}"
     ;;
 esac
+# With a file named systemd-run.detach beside this stub, a server scope's command outlives its parent: the stub exits
+# and leaves the command to the nearest subreaper, in the launcher's process group and on its terminal. The test that
+# writes the file makes itself that subreaper.
+if [[ $unit_name == charliebot-server-* && -f ${BASH_SOURCE[0]%/*}/systemd-run.detach ]]; then
+  "${arguments[@]:separator+1}" &
+  exit 0
+fi
 exec "${arguments[@]:separator+1}"
 "#;
 

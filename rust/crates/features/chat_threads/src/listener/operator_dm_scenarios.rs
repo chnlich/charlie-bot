@@ -115,7 +115,8 @@ pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its
     .listener(fixture.platform(), &fixture.listener_key(&root))
     .expect("the DM place registers");
   assert_eq!(file.session_id, "s-dm");
-  assert_eq!(file.read_points.get(&root), Some(&root), "the read point starts at the root");
+  let thread = fixture.platform().id_key.bare(&root);
+  assert_eq!(file.read_points.get(thread), Some(&root), "the read point starts at the root");
 
   send(&fixture, "s-dm", "more", "second", None).await.expect("the second text posts");
   let posted = fixture.posted();

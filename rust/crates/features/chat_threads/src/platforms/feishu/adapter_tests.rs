@@ -5,7 +5,7 @@ use crate::platforms::feishu::test_support::{Answer, Home, Stub, serve};
 use charliebot_compat::http_client;
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::session_archive;
-use std::collections::BTreeMap;
+use indexmap::IndexMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -217,7 +217,7 @@ async fn label_context_fetch_resolves_a_member_added_since_the_previous_call() {
   let first = members::LabelContext::fetch(
     &client,
     std::slice::from_ref(&message),
-    BTreeMap::new(),
+    IndexMap::new(),
     "cli_label_refresh".to_string(),
   )
   .await;
@@ -226,7 +226,7 @@ async fn label_context_fetch_resolves_a_member_added_since_the_previous_call() {
   let second = members::LabelContext::fetch(
     &client,
     std::slice::from_ref(&message),
-    BTreeMap::new(),
+    IndexMap::new(),
     "cli_label_refresh".to_string(),
   )
   .await;
@@ -380,7 +380,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
     Bot::new(Arc::clone(&home.handles), stub.base_url.clone()),
     client.clone(),
   ));
-  let allowed = BTreeMap::new();
+  let allowed = IndexMap::new();
 
   let follow =
     Inbound::Listened(thread_event("om_follow", &follow_time, "follow-up without a mention"));

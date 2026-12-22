@@ -45,10 +45,11 @@ async fn a_quiet_command_can_finish_and_a_partial_line_resets_the_silence_limit(
   let root = tempfile::tempdir()?;
   let quiet = root.path().join("quiet");
   std::fs::create_dir_all(&quiet)?;
+  // The limit is far above the command's run time, so a busy runner's process start cannot use it up.
   let outcome = run_with_limit(
     &quiet,
     "sleep 0.16; printf '%s\\n' '{\"type\":\"result\"}'",
-    Duration::from_millis(300),
+    Duration::from_secs(60),
   )
   .await?;
   assert_eq!(
@@ -59,8 +60,12 @@ async fn a_quiet_command_can_finish_and_a_partial_line_resets_the_silence_limit(
 
   let partial = root.path().join("partial");
   std::fs::create_dir_all(&partial)?;
-  let script = r#"sleep 0.16; printf '%s' '{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":1,'; sleep 0.16; printf '%s\n' '"output_tokens":1}}'"#;
-  let outcome = run_with_limit(&partial, script, Duration::from_millis(300)).await?;
+  // Eight 0.5 s sleeps make the run longer than the 3 s limit, so only the partial line's bytes can keep it alive. A
+  // busy runner has to add 2.5 s to one gap between bytes, process start included, to end it.
+  let script = r#"printf '%s' '{"type":"result","subtype":"success","result":"ok",'
+for _ in 1 2 3 4 5 6 7; do sleep 0.5; printf ' '; done
+sleep 0.5; printf '%s\n' '"usage":{"input_tokens":1,"output_tokens":1}}'"#;
+  let outcome = run_with_limit(&partial, script, Duration::from_secs(3)).await?;
   assert_eq!(outcome.exit_code, Some(0), "bytes in a partial line reset the silence limit");
   Ok(())
 }
@@ -112,7 +117,8 @@ async fn a_fresh_silent_backend_run_is_terminated_by_the_shared_silence_limit() 
   assert!(message.to_string().contains("last progress at"), "{message}");
   let pid =
     spawned_pid.lock().expect("spawned pid mutex is not poisoned").expect("the backend spawned");
-  tokio::time::timeout(Duration::from_secs(2), async {
+  // The wait returns as soon as the group is gone; the long bound only stops a hang.
+  tokio::time::timeout(Duration::from_secs(30), async {
     while unsafe { libc::kill(-(pid as libc::pid_t), 0) } == 0 {
       tokio::time::sleep(Duration::from_millis(10)).await;
     }

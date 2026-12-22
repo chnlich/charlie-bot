@@ -59,6 +59,12 @@ pub trait ChannelDriver: Send + Sync + 'static {
 
   /// Whether `sender`, a platform user id, is the operator's account on this platform.
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool>;
+
+  /// Whether the listener file `key` names the operator's direct-message place, read from the stored key alone: the
+  /// pending-wake check asks it without a platform call. A platform whose keys cannot show it answers false.
+  fn operator_dm_key(_key: &str) -> bool {
+    false
+  }
 }
 
 /// A platform's synthetic thread origins for the shared tests: a complete origin, and one that misses a field.

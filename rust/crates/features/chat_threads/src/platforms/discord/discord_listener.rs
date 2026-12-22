@@ -136,6 +136,7 @@ impl Bot {
       request_id,
       run_started_at,
       &[],
+      None,
     )
     .await
   }

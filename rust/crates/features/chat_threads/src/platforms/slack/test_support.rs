@@ -221,6 +221,7 @@ impl FakeApi {
       .route("/api/conversations.history", get(channel_history))
       .route("/api/conversations.members", get(channel_members))
       .route("/api/conversations.info", get(channel_info))
+      .route("/api/conversations.open", post(conversations_open))
       .route("/api/users.info", get(user_info))
       .route("/api/files.getUploadURLExternal", post(get_upload_url))
       .route("/api/files.completeUploadExternal", post(complete_upload))
@@ -629,6 +630,11 @@ async fn channel_members(
   Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
   state.record("GET", "/api/conversations.members", json!(query));
+  // A bot token without `im:read` cannot list a direct message's members.
+  if query.get("channel").is_some_and(|channel| channel.starts_with('D')) {
+    return Json(json!({"ok": false, "error": "missing_scope", "needed": "im:read"}))
+      .into_response();
+  }
   if let Some(error) =
     state.members_error.lock().expect("the member error slot is never poisoned").clone()
   {
@@ -644,6 +650,15 @@ async fn channel_members(
     if index + 1 < pages.len() { format!("page-{}", index + 1) } else { String::new() };
   Json(json!({"ok": true, "members": members, "response_metadata": {"next_cursor": next_cursor}}))
     .into_response()
+}
+
+/// `conversations.open` answers the channel `D_TEST` for any user set: the existing channel, as Slack answers it.
+async fn conversations_open(
+  State(state): State<Arc<FakeState>>,
+  Json(body): Json<Value>,
+) -> Json<Value> {
+  state.record("POST", "/api/conversations.open", body);
+  Json(json!({"ok": true, "channel": {"id": "D_TEST"}}))
 }
 
 async fn channel_info(

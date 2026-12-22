@@ -5,14 +5,13 @@ use std::sync::Arc;
 
 use charliebot_session_api::Handles;
 use charliebot_store::ChatEvent;
-use charliebot_store::metadata::SessionStatus;
 use serde_json::{Value, json};
 
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target};
+use crate::listener::reopen::{catch_up_reopened, reopen_if_archived};
 use crate::thread_base::{
-  ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger,
-  cancel_armed_follow_triggers,
+  ThreadAdapter, ThreadReplyError, arm_follow_trigger, cancel_armed_follow_triggers,
 };
 use crate::thread_entry::{self, spawn_logged};
 use crate::thread_message::ThreadMessage;
@@ -42,7 +41,7 @@ pub async fn take_mention(
     return Ok(None);
   }
   let request_id = format!("{}-mention:{}", platform.name, mention.id);
-  let stored = if reopen_if_archived(handles, session_id, &request_id).await? {
+  let stored = if reopen_if_archived(handles, session_id, &request_id, true).await? {
     // The reopened session takes the unread messages above its read points first. The mention moves a read point, so a
     // message left below it would never be read. The catch-up lands the mention too when the place holds it, so the
     // mention is then read from the log, whichever of the two stored it.
@@ -85,48 +84,4 @@ pub async fn take_mention(
     adapter_for_ack.add_ack(&block).await
   });
   Ok(Some(stored))
-}
-
-/// The reopened session's catch-up of its listened places, run before the mention moves a read point: the platform's
-/// reopen hook (`ListenerPlatform::session_reopened`), the same catch-up the reopen starts in the background.
-async fn catch_up_reopened(
-  handles: &Arc<Handles>,
-  platform: &ThreadPlatform,
-  session_id: &str,
-) -> Result<(), ThreadReplyError> {
-  let features = &handles.features;
-  let hook = features
-    .hooks
-    .listener_platforms()
-    .find(|(name, _)| *name == platform.name)
-    .map(|(_, hook)| hook)
-    .ok_or_else(|| {
-      ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name))
-    })?;
-  hook.session_reopened(session_id).await.map_err(ThreadReplyError::failure)
-}
-
-/// Reopen an archived session for an `@` in its listened place, the steps a summon takes (`accept_summon`): a session
-/// archived itself is unarchived, and the chain of the input reopens, an archived ancestor's included. Returns whether
-/// the session was archived. A session whose chain is open is left as it is.
-async fn reopen_if_archived(
-  handles: &Arc<Handles>,
-  session_id: &str,
-  request_id: &str,
-) -> Result<bool, ThreadReplyError> {
-  let features = &handles.features;
-  let Some(meta) = features.store.get_session(session_id).await? else {
-    return Ok(false);
-  };
-  if !archived_for_follow(features, &meta).await? {
-    return Ok(false);
-  }
-  if meta.status == SessionStatus::Archived {
-    features.store.unarchive_session(session_id).await?;
-    features.store.broadcast_task_tree_changed(session_id).await?;
-  }
-  archive_policy::write_binding_policy(features, session_id).await?;
-  let dispatcher = &handles.tasks.dispatch;
-  dispatcher.reopen_chain_for_input(session_id, request_id, "listened place mention").await?;
-  Ok(true)
 }

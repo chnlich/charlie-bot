@@ -1,6 +1,5 @@
 //! The file-link checks of a thread reply: the refusal of a file-server link the place's members can read
-//! (`assert_no_file_server_links`), and the application-route links the readback names (`application_route_links`,
-//! `operator_only_note`).
+//! (`assert_no_file_server_links`), and the application-route links the readback names (`application_route_links`).
 
 use axum::http::StatusCode;
 use charliebot_compat::file_urls::{self, FileLink, FileLinkForm, ScanContext};
@@ -21,15 +20,36 @@ pub async fn assert_no_file_server_links(
 ) -> Result<(), ThreadReplyError> {
   let findings =
     file_urls::scan_file_links(text, scan_context).map_err(ThreadReplyError::failure)?;
+  // The operator's own direct-message place reads as operator-and-bot without a member read the platform may not
+  // allow; every other place asks the adapter.
   let audience = if findings.iter().any(|finding| finding.form == FileLinkForm::Canonical) {
-    adapter.link_audience(address).await?
+    if adapter.is_operator_dm(address).await? {
+      LinkAudience::OperatorAndBot
+    } else {
+      adapter.link_audience(address).await?
+    }
   } else {
     LinkAudience::OperatorAndBot
   };
-  for finding in &findings {
+  refuse_findings(&findings, &audience)
+}
+
+/// The same check for a reply whose operator-DM place is not open yet: the audience is the operator and the bot, so the
+/// check needs no address, and it runs before anything posts.
+pub(super) fn assert_operator_dm_links(
+  text: &str,
+  scan_context: &ScanContext,
+) -> Result<(), ThreadReplyError> {
+  let findings =
+    file_urls::scan_file_links(text, Some(scan_context)).map_err(ThreadReplyError::failure)?;
+  refuse_findings(&findings, &LinkAudience::OperatorAndBot)
+}
+
+fn refuse_findings(findings: &[FileLink], audience: &LinkAudience) -> Result<(), ThreadReplyError> {
+  for finding in findings {
     let link = &finding.link;
     if finding.form == FileLinkForm::Canonical
-      && let LinkAudience::Unverified(reason) = &audience
+      && let LinkAudience::Unverified(reason) = audience
     {
       return Err(ThreadReplyError::refused(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -79,15 +99,4 @@ pub fn application_route_links(text: &str, port: u16) -> Vec<String> {
     }
   }
   routes
-}
-
-/// The readback's one line naming the application-route links that reach the operator alone (`operator_only_note`).
-pub fn operator_only_note(links: &[String]) -> Option<String> {
-  if links.is_empty() {
-    return None;
-  }
-  Some(format!(
-    "Application-route links stay as written; the operator alone can open them: {}",
-    links.join(", ")
-  ))
 }

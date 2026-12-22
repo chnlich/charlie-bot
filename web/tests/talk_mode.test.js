@@ -121,9 +121,8 @@ function pageDom({missing = []} = {}) {
   const ids = [
     'tab-talk', 'talk-state', 'talk-log', 'talk-notice', 'talk-retry', 'talk-toggle', 'talk-start', 'talk-main',
     'talk-pending', 'talk-pending-text', 'talk-pending-who', 'talk-pending-rule', 'talk-mic-title', 'talk-mic-text',
-    'talk-mic-status', 'talk-parked-title', 'talk-parked-status', 'talk-chief-name', 'talk-chief-text',
-    'talk-chief-status', 'talk-parked', 'talk-title', 'talk-parked-note', 'talk-parked-label', 'talk-chief-label',
-    'header-session-name',
+    'talk-mic-status', 'talk-chief-name', 'talk-chief-text', 'talk-chief-status',
+    'talk-title', 'talk-parked-note', 'talk-chief-label', 'header-session-name',
   ];
   for (const id of ids) {
     if (missing.includes(id)) continue;
@@ -306,14 +305,23 @@ test('a shell boot without talk=1 leaves the session empty', () => {
 // ---------------------------------------------------------------------------
 
 // The controller stub keeps the real one's mode rule: pause acts only while listening, resume only while paused,
-// so the adapter's hide/show composition is what the assertions measure.
-function fakeController() {
+// so the adapter's hide/show composition is what the assertions measure. `startResult` is the microphone's answer:
+// true once listening, false when it refused, and a function for a start the test releases itself. A pause or an
+// end during the wait answers null, as the real controller does.
+function fakeController(startResult = true) {
   const calls = [];
   const controller = {
     calls,
     proposal: null,
     mode: 'idle',
-    async start(chief) { calls.push(['start', chief]); controller.mode = 'listening'; },
+    async start(chief) {
+      calls.push(['start', chief]);
+      controller.mode = 'listening';
+      const result = typeof startResult === 'function' ? await startResult() : startResult;
+      if (controller.mode !== 'listening') return null;
+      controller.mode = result === true ? 'listening' : 'idle';
+      return result === true;
+    },
     stop() { calls.push(['stop']); controller.mode = 'idle'; },
     pause() {
       if (controller.mode !== 'listening') return;
@@ -345,6 +353,7 @@ function loadAdapter({
   visibility = 'visible',
   micState = 'granted',
   talkSession = CHIEF,
+  startResult = true,
 } = {}) {
   const {document, elements} = pageDom();
   document.visibilityState = visibility;
@@ -413,6 +422,7 @@ function loadAdapter({
       return {
         currentTime: 0,
         destination: {},
+        resume: () => Promise.resolve(),
         createOscillator: () => ({frequency: {value: 0}, connect: () => ({connect: () => {}}), start: () => {}, stop: () => {}}),
         createGain: () => ({gain: {value: 0}, connect: () => ({})}),
       };
@@ -438,7 +448,7 @@ function loadAdapter({
       throw new Error(`unexpected fetch ${path}`);
     },
     createTalkController: (deps) => {
-      const controller = fakeController();
+      const controller = fakeController(startResult);
       controllers.push(controller);
       controllerDeps.push(deps);
       return controller;
@@ -484,14 +494,13 @@ test('the adapter registers the talk tab that keeps the session and hides the ch
   assert.equal(typeof tab.onHide, 'function');
 });
 
-test('the start screen names the configured session and fills the parked memory', async () => {
-  const adapter = loadAdapter({stored: {'charliebot-talk-parked-confirmed': '1'}});
+test('the start screen names the configured session', async () => {
+  const adapter = loadAdapter();
   tabOf(adapter).onShow();
   await drain();
   const el = adapter.elements;
   assert.equal(el.get('talk-title').textContent, 'Talk to the chief');
   assert.equal(el.get('talk-chief-name').textContent, 'Chief session');
-  assert.equal(el.get('talk-parked').checked, true);
   assert.equal(el.get('talk-toggle').textContent, 'Start talking');
   assert.equal(el.get('talk-toggle').disabled, false);
 });
@@ -503,7 +512,7 @@ test('the chief row falls back to the configured id while its name is not on scr
   assert.equal(adapter.elements.get('talk-chief-name').textContent, CHIEF);
 });
 
-test('the setup cards fill their states: microphone permission, parked test and chief', async () => {
+test('the setup cards fill their states: microphone permission and chief', async () => {
   const adapter = loadAdapter();
   tabOf(adapter).onShow();
   await drain();
@@ -511,16 +520,9 @@ test('the setup cards fill their states: microphone permission, parked test and 
   assert.equal(el.get('talk-mic-title').textContent, 'Microphone access');
   assert.equal(el.get('talk-mic-text').textContent.includes('microphone'), true);
   assert.equal(el.get('talk-mic-status').textContent, 'Allowed');
-  assert.equal(el.get('talk-parked-title').textContent, 'Parked test');
-  assert.equal(el.get('talk-parked-status').textContent, 'Required');
   assert.equal(el.get('talk-chief-text').textContent, 'The server\'s default session.');
   assert.equal(el.get('talk-chief-status').textContent, 'Default session');
   assert.equal(el.get('talk-pending-rule').textContent, 'Say yes to send. Anything else keeps it unsent.');
-
-  // Checking the parked test flips its pill to the confirmed state.
-  el.get('talk-parked').checked = true;
-  el.get('talk-parked')._fire('change');
-  assert.equal(el.get('talk-parked-status').textContent, 'Confirmed');
 });
 
 test('the microphone card reports the permission state honestly', async () => {
@@ -581,7 +583,6 @@ test('a session switch while another tab shows leaves the flag off', async () =>
 async function startViaToggle(adapter) {
   tabOf(adapter).onShow();
   await drain();
-  adapter.elements.get('talk-parked').checked = true;
   adapter.elements.get('talk-toggle')._fire('click');
   await drain();
 }
@@ -601,8 +602,9 @@ test('a repeated entry while a talk runs builds no second controller and opens n
   tab.onShow();
   adapter.context.talkEnter('tab');
   await drain();
-  await startViaToggle(adapter);
+  assert.equal(adapter.controllers.length, 1, 'the entry started the talk');
   adapter.context.talkEnter('sidebar');
+  adapter.context.talkEnter('home');
   await drain();
   assert.equal(adapter.controllers.length, 1);
   assert.deepEqual(adapter.switches, []);
@@ -614,7 +616,6 @@ test('an entry from another session opens the configured session before the talk
       sessionId: 'session-other',
       sessionName: 'Other session',
       url: '/?session=session-other',
-      stored: {'charliebot-talk-parked-confirmed': '1'},
     });
     tabOf(adapter).onShow();
     adapter.context.talkEnter(source);
@@ -637,7 +638,6 @@ test('a repeated entry while the configured open is in flight stacks no second s
   const adapter = loadAdapter({
     sessionId: 'session-other',
     url: '/?session=session-other',
-    stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('tab');
@@ -654,7 +654,6 @@ test('an entry whose open fails starts no talk when the person opens the configu
     sessionId: 'session-other',
     sessionName: 'Other session',
     url: '/?session=session-other',
-    stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('tab');
@@ -683,7 +682,6 @@ test('a failed open of the configured session refuses Start: no controller, the 
     sessionId: 'session-other',
     sessionName: 'Other session',
     url: '/?session=session-other',
-    stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('tab');
@@ -692,7 +690,6 @@ test('a failed open of the configured session refuses Start: no controller, the 
   await drain();
   assert.equal(noticeShown(adapter), true);
   // The person's own Start is refused rather than sent to the session whose open is known to have failed.
-  adapter.elements.get('talk-parked').checked = true;
   adapter.elements.get('talk-toggle')._fire('click');
   await drain();
   assert.equal(adapter.controllers.length, 0);
@@ -703,7 +700,6 @@ test('a configured session whose paint throws refuses the entry and Start; its l
     sessionId: 'session-other',
     sessionName: 'Other session',
     url: '/?session=session-other',
-    stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('tab');
@@ -719,7 +715,6 @@ test('a configured session whose paint throws refuses the entry and Start; its l
   adapter.document._fire('charliebot:session-rendered', {detail: {sessionId: CHIEF}});
   await drain();
   assert.equal(noticeShown(adapter), false);
-  adapter.elements.get('talk-parked').checked = true;
   adapter.elements.get('talk-toggle')._fire('click');
   await drain();
   assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
@@ -737,7 +732,6 @@ test('a configured session that opens after a failure clears the refusal and Sta
   adapter.switchesPending[1].land();
   await drain();
   assert.equal(noticeShown(adapter), false);
-  adapter.elements.get('talk-parked').checked = true;
   adapter.elements.get('talk-toggle')._fire('click');
   await drain();
   assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
@@ -750,7 +744,6 @@ test('a failed open of another session leaves the configured session startable',
   adapter.document._fire('charliebot:session-open-failed', {detail: {sessionId: 'session-other'}});
   await drain();
   assert.equal(noticeShown(adapter), false);
-  adapter.elements.get('talk-parked').checked = true;
   adapter.elements.get('talk-toggle')._fire('click');
   await drain();
   assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
@@ -761,7 +754,6 @@ test('an entry on the shell navigates to the configured session before any start
     sessionId: null,
     sessionName: null,
     url: '/?session=',
-    stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('sidebar');
@@ -775,32 +767,96 @@ test('an entry on the shell navigates to the configured session before any start
   assert.equal(adapter.controllers.length, 0);
 });
 
-test('an entry gesture auto-starts only with the parked test and a granted microphone', async () => {
-  const ready = loadAdapter({stored: {'charliebot-talk-parked-confirmed': '1'}});
-  tabOf(ready).onShow();
-  ready.context.talkEnter('tab');
-  await drain();
-  assert.equal(ready.controllers.length, 1);
-  assert.deepEqual(ready.controllers[0].calls[0], ['start', CHIEF]);
-
-  for (const [name, options] of [
-    ['no parked memory', {stored: {}}],
-    ['microphone not granted', {stored: {'charliebot-talk-parked-confirmed': '1'}, micState: 'prompt'}],
-    ['an unknown source', {stored: {'charliebot-talk-parked-confirmed': '1'}, source: 'bogus'}],
-  ]) {
-    const adapter = loadAdapter(options);
+test('an entry gesture auto-starts the talk with no further tap, whether the microphone is granted or undecided', async () => {
+  for (const micState of ['granted', 'prompt']) {
+    const adapter = loadAdapter({micState});
     tabOf(adapter).onShow();
-    adapter.context.talkEnter(options.source || 'tab');
+    adapter.context.talkEnter('tab');
     await drain();
-    assert.equal(adapter.controllers.length, 0, name);
+    assert.equal(adapter.controllers.length, 1, micState);
+    assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF], micState);
   }
+
+  // A source that is no entry gesture opens the session but waits for the person.
+  const adapter = loadAdapter();
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('bogus');
+  await drain();
+  assert.equal(adapter.controllers.length, 0);
+});
+
+test('an entry with a denied microphone starts nothing: the notice and the one button wait on the start screen', async () => {
+  const adapter = loadAdapter({micState: 'denied'});
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  assert.equal(adapter.controllers.length, 0);
+  assert.equal(noticeShown(adapter), true);
+  assert.equal(adapter.elements.get('talk-toggle').textContent, 'Start talking');
+  // The same button stays live: the press starts the talk, and the microphone's own refusal would land it back.
+  adapter.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.equal(adapter.controllers.length, 1);
+});
+
+test('a refused microphone prompt leaves no running talk: the start screen takes the one button back', async () => {
+  const adapter = loadAdapter({startResult: false});
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  assert.equal(adapter.controllers.length, 1);
+  assert.deepEqual(adapter.controllers[0].calls.map((c) => c[0]), ['start', 'stop']);
+  const el = adapter.elements;
+  assert.equal(el.get('talk-main').hidden, true);
+  assert.equal(el.get('talk-start').hidden, false);
+  assert.equal(el.get('talk-toggle').textContent, 'Start talking');
+  // And the page does not start again by itself.
+  await drain();
+  assert.equal(adapter.controllers.length, 1);
+});
+
+test('ending a talk leaves the page idle: it does not restart by itself', async () => {
+  const adapter = loadAdapter();
+  await startViaToggle(adapter);
+  assert.equal(adapter.controllers.length, 1);
+  adapter.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.deepEqual(adapter.controllers[0].calls.map((c) => c[0]), ['start', 'stop']);
+  assert.equal(adapter.controllers.length, 1);
+  assert.equal(adapter.elements.get('talk-toggle').textContent, 'Start talking');
+});
+
+test('a double entry tap starts one talk', async () => {
+  const adapter = loadAdapter();
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  adapter.context.talkEnter('sidebar');
+  await drain();
+  assert.equal(adapter.controllers.length, 1);
+  assert.deepEqual(adapter.controllers[0].calls.filter((c) => c[0] === 'start'), [['start', CHIEF]]);
+});
+
+test('a Chat tap during the microphone wait keeps the microphone off', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const adapter = loadAdapter({startResult: () => gate});
+  const tab = tabOf(adapter);
+  tab.onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  assert.equal(adapter.controllers.length, 1, 'the start reached the microphone wait');
+  // The person taps Chat while the microphone's answer is pending: the tab hides and the controller pauses.
+  tab.onHide();
+  release(true);
+  await drain();
+  assert.deepEqual(adapter.controllers[0].calls.map((c) => c[0]), ['start', 'pause']);
+  assert.equal(adapter.controllers[0].mode, 'paused');
 });
 
 test('an entry without a gesture opens the configured session but does not auto-start', async () => {
   const adapter = loadAdapter({
     sessionId: 'session-other',
     url: '/?session=session-other',
-    stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   adapter.context.talkEnter(null);
   adapter.context.talkEnter('share');
@@ -817,7 +873,6 @@ test('an auto-start on a shell whose URL names the configured session opens it, 
     sessionId: null,
     sessionName: null,
     url: '/?session=' + CHIEF,
-    stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('home');
@@ -839,7 +894,6 @@ test('a failed open on a shell leaves no wait: a later pick of the configured se
     sessionId: null,
     sessionName: null,
     url: '/?session=' + CHIEF,
-    stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('home');
@@ -848,7 +902,6 @@ test('a failed open on a shell leaves no wait: a later pick of the configured se
   await drain();
   assert.equal(adapter.controllers.length, 0);
   assert.equal(noticeShown(adapter), true);
-  adapter.elements.get('talk-parked').checked = true;
   adapter.elements.get('talk-toggle')._fire('click');
   await drain();
   assert.equal(adapter.controllers.length, 0);
@@ -862,7 +915,7 @@ test('a failed open on a shell leaves no wait: a later pick of the configured se
 });
 
 test('a Chat tap during the auto-start wait keeps the microphone off: no controller starts on a hidden tab', async () => {
-  const adapter = loadAdapter({stored: {'charliebot-talk-parked-confirmed': '1'}});
+  const adapter = loadAdapter();
   const tab = tabOf(adapter);
   tab.onShow();
   adapter.context.talkEnter('tab');
@@ -873,7 +926,7 @@ test('a Chat tap during the auto-start wait keeps the microphone off: no control
 });
 
 test('a tab shown again during the auto-start wait still auto-starts the talk', async () => {
-  const adapter = loadAdapter({stored: {'charliebot-talk-parked-confirmed': '1'}});
+  const adapter = loadAdapter();
   const tab = tabOf(adapter);
   tab.onShow();
   adapter.context.talkEnter('tab');
@@ -884,19 +937,9 @@ test('a tab shown again during the auto-start wait still auto-starts the talk', 
   assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
 });
 
-test('the start gates show their notices on the start screen', async () => {
-  const noParked = loadAdapter();
-  tabOf(noParked).onShow();
-  await drain();
-  noParked.elements.get('talk-toggle')._fire('click');
-  await drain();
-  assert.match(noParked.elements.get('talk-notice').textContent, /parked test/);
-  assert.equal(noParked.controllers.length, 0);
-
-  // With no session open the start still sends to the configured session: the gate is the parked test alone.
+test('the start sends to the configured session even with no session open', async () => {
   const noSession = loadAdapter({sessionId: null, sessionName: null, url: '/?session='});
   tabOf(noSession).onShow();
-  noSession.elements.get('talk-parked').checked = true;
   noSession.elements.get('talk-toggle')._fire('click');
   await drain();
   assert.deepEqual(noSession.controllers[0].calls[0], ['start', CHIEF]);
@@ -966,7 +1009,6 @@ test('the chief row keeps the configured session while the page browses another'
   await drain();
   // The configured id shows while its name is not on screen; the send target never moved.
   assert.equal(adapter.elements.get('talk-chief-name').textContent, CHIEF);
-  adapter.elements.get('talk-parked').checked = true;
   adapter.elements.get('talk-toggle')._fire('click');
   await drain();
   assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
@@ -985,4 +1027,50 @@ test('the welcome reset ends a running talk: the microphone stops with its surfa
   await drain();
   assert.equal(controller.calls.filter((c) => c[0] === 'resume').length, 0);
   assert.equal(adapter.controllers.length, 1);
+});
+
+test('a start from the button clears the notice an earlier blocked microphone left', async () => {
+  const adapter = loadAdapter({micState: 'denied'});
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  assert.equal(noticeShown(adapter), true);
+  // The person allows the microphone in the browser settings and presses the button.
+  adapter.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.equal(adapter.controllers.length, 1);
+  assert.equal(noticeShown(adapter), false);
+});
+
+test('a microphone opened after a stop is closed and never replaces the later start\'s stream', async () => {
+  const context = vm.createContext({console});
+  vm.runInContext(readPackageStatic('features', 'talk', 'talk-audio.js'), context);
+  const pending = [];
+  const streams = [];
+  const mic = context.talkMic(
+    {getUserMedia: () => new Promise((resolve) => pending.push(resolve))},
+    () => ({
+      state: 'running',
+      sampleRate: 48000,
+      destination: {},
+      resume: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+      createMediaStreamSource: () => ({connect: () => {}}),
+      createScriptProcessor: () => ({connect: () => {}, disconnect: () => {}}),
+    }),
+  );
+  const open = () => {
+    const track = {live: true, stop: () => { track.live = false; }};
+    streams.push(track);
+    return {getTracks: () => [track]};
+  };
+  // Start, pause and resume while the permission prompt still waits.
+  const first = mic.start(() => {});
+  mic.stop();
+  const second = mic.start(() => {});
+  for (const resolve of pending) resolve(open());
+  await Promise.all([first, second]);
+  assert.deepEqual(streams.map((track) => track.live), [false, true]);
+  mic.stop();
+  assert.deepEqual(streams.map((track) => track.live), [false, false]);
 });

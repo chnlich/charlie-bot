@@ -191,31 +191,62 @@ function talkMic(mediaDevices, audioContextFactory) {
   let stream = null;
   let context = null;
   let processor = null;
+  // Counts stops. A start whose wait spans a stop is superseded: what it opens late is closed, never kept, so a later
+  // start cannot overwrite a live stream that no stop would reach.
+  let stops = 0;
+  function stop() {
+    stops += 1;
+    if (processor) {
+      processor.onaudioprocess = null;
+      processor.disconnect();
+    }
+    if (stream) for (const track of stream.getTracks()) track.stop();
+    if (context) context.close();
+    processor = null;
+    stream = null;
+    context = null;
+  }
   return {
     async start(onChunk) {
-      stream = await mediaDevices.getUserMedia({
-        audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
-      });
+      const startedAt = stops;
       context = audioContextFactory();
-      const source = context.createMediaStreamSource(stream);
-      const sampleRate = context.sampleRate;
-      processor = context.createScriptProcessor(4096, 1, 1);
-      processor.onaudioprocess = (event) => {
-        onChunk(new Float32Array(event.inputBuffer.getChannelData(0)), sampleRate);
+      const own = context;
+      // A context plays only while it runs: resume is tried before the permission wait and again after it, so the
+      // entry tap's gesture and the prompt's own allow each get a chance to start it. An older webkit's resume can
+      // answer nothing or throw, and a context that will not start costs only the sound, never the microphone.
+      const resume = () => {
+        try {
+          Promise.resolve(own.resume())
+            .catch((error) => console.warn('talk: the microphone audio context did not start', error));
+        } catch (error) {
+          console.warn('talk: the microphone audio context did not start', error);
+        }
       };
-      source.connect(processor);
-      processor.connect(context.destination);
-    },
-    stop() {
-      if (processor) {
-        processor.onaudioprocess = null;
-        processor.disconnect();
+      resume();
+      try {
+        const opened = await mediaDevices.getUserMedia({
+          audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
+        });
+        if (startedAt !== stops) {
+          for (const track of opened.getTracks()) track.stop();
+          return;
+        }
+        stream = opened;
+        resume();
+        const source = context.createMediaStreamSource(stream);
+        const sampleRate = context.sampleRate;
+        processor = context.createScriptProcessor(4096, 1, 1);
+        processor.onaudioprocess = (event) => {
+          onChunk(new Float32Array(event.inputBuffer.getChannelData(0)), sampleRate);
+        };
+        source.connect(processor);
+        processor.connect(context.destination);
+      } catch (error) {
+        // A refused prompt leaves nothing running; a superseded start was already cleaned up by its stop.
+        if (startedAt === stops) stop();
+        throw error;
       }
-      if (stream) for (const track of stream.getTracks()) track.stop();
-      if (context) context.close();
-      processor = null;
-      stream = null;
-      context = null;
     },
+    stop,
   };
 }

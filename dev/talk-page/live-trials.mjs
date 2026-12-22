@@ -307,7 +307,6 @@ async function startTalk(page, chief, spec) {
     && !document.getElementById('tab-talk').classList.contains('hidden')
     && !!document.getElementById('talk-start')`, 'the talk tab on its start screen', 30000);
   await page.evaluate(`window.__buildMic(${JSON.stringify(spec)})`);
-  await page.evaluate(`document.getElementById('talk-parked').checked = true; true`);
   const at = await page.evaluate(`(() => {
     const r = document.getElementById('talk-toggle').getBoundingClientRect();
     return {x: r.x + r.width / 2, y: r.y + r.height / 2};

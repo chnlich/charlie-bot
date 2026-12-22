@@ -1,1 +1,0 @@
-../../../dev/cron/tenx_project/prompt.md

@@ -3234,26 +3234,18 @@ fn test_cron_prompt_gate_refuses_a_task_whose_prompt_the_target_commit_lacks() {
   );
 }
 
-/// A commit of this repository's development cron prompts and of the old `prompts/cron/` links to them.
+/// A commit of this repository's development cron prompts.
 #[test]
-fn test_cron_prompt_gate_accepts_the_dev_cron_paths_and_the_old_links_to_them() {
+fn test_cron_prompt_gate_accepts_the_dev_cron_paths() {
   let sandbox = Sandbox::new();
   let clone = sandbox.dir("clone");
   git_in(&clone, &["init", "-q"]);
-  let paths = [
-    "dev/cron/failure_triage.md",
-    "dev/cron/tenx_project/prompt.md",
-    "prompts/cron/failure_triage.md",
-    "prompts/cron/tenx_project/prompt.md",
-  ];
+  let paths = ["dev/cron/failure_triage.md", "dev/cron/tenx_project/prompt.md"];
   let cron = sandbox.dir("home/config.d/cron.d");
   for (index, path) in paths.iter().enumerate() {
     let target = clone.join(path);
     fs::create_dir_all(target.parent().expect("a parent")).expect("the prompt directory");
-    match fs::read_link(harness::repo_root().join(path)) {
-      Ok(link) => std::os::unix::fs::symlink(link, &target).expect("the prompt link"),
-      Err(_) => harness::copy_file(&harness::repo_root().join(path), &target),
-    }
+    harness::copy_file(&harness::repo_root().join(path), &target);
     fs::write(cron.join(format!("task-{index}.yaml")), format!("prompt_file: {path}\n"))
       .expect("the task file");
   }

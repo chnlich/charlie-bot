@@ -24,8 +24,9 @@ Check, in order of importance:
 6. Import form in Python files: import modules and access members as `module.attr` (Google style 2.2);
    flag direct class/function imports (`from x import Klass`) that the diff introduces.
    Rust and web diffs have no equivalent rule.
-7. Screenshots: when the task file has an `EVIDENCE:` line, read every screenshot file that the pull request body
-   names, and compare each after image with its before image. Compare at the sizes and states that
+7. Screenshots: when the task file has an `EVIDENCE:` line, its `IMAGE:` lines list each image that the pull request
+   body names. Before you write the verdict, open every listed file, a copy of another image included, and compare
+   each after image with its before image. Compare at the sizes and states that
    `AGENTS.md`, Web UI Changes, sets. A direction file named on the task's `DIRECTION:` line adds its own
    criteria. Report overlap with page content, clipping and missing controls; a finding names the after image by its
    file name.

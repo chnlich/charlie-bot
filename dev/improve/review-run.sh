@@ -7,8 +7,9 @@
 # landing.md Step 6 is the only caller. The round makes scratch under its
 # TMPDIR; evidence is the round's own directory.
 #
-# start reads the PR head and assigns the next order from the records in
-# evidence. It writes <scratch>/task.md through review-task.sh and records the
+# start reads the PR head and body in one call and assigns the next order
+# from the records in evidence. It writes <scratch>/body.md, writes
+# <scratch>/task.md through review-task.sh from that body, and records the
 # order, head and start time in <scratch>/review.start. It starts the keeper
 # with round-job.sh, so the review runs in the round cgroup. It returns after
 # the review writes its pid to <scratch>/review.pid.
@@ -220,7 +221,7 @@ keep_review() {
 # start_review <scratch> <PR> <evidence>: write the task and start records,
 # then start the keeper as a round job.
 start_review() {
-  local scratch=$1 pr=$2 evidence=$3 repo head order job i
+  local scratch=$1 pr=$2 evidence=$3 repo view head order job i
   [[ -d $scratch ]] || fail "the scratch directory is missing: $scratch"
   [[ ! -e $scratch/review.pid ]] || fail "a review already started in $scratch"
   [[ -d $evidence ]] || fail "the evidence directory is missing: $evidence"
@@ -233,13 +234,15 @@ start_review() {
   evidence=$(realpath -e -- "$evidence")
   oom_kills >/dev/null
   repo=$(round_repository review-run "$IMPROVE_LAUNCH_DIR") || exit 1
-  head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid) \
-    || fail "cannot read the head of PR $pr in $repo; no review started"
+  view=$(gh pr view "$pr" --repo "$repo" --json headRefOid,body) \
+    || fail "cannot read the head and body of PR $pr in $repo; no review started"
+  head=$(jq -r .headRefOid <<<"$view")
   [[ $head =~ ^[0-9a-f]{40}$ ]] || fail "the head of PR $pr is not a full 40-character sha: $head"
   order=$(review_order "$evidence")
   rm -rf -- "$evidence/review-codex"
   rm -f -- "$evidence/review.status" "$evidence/review-events.ndjson"
-  "$script_dir/review-task.sh" "$scratch/task.md" "$pr" "$evidence"
+  jq -r .body <<<"$view" >"$scratch/body.md"
+  "$script_dir/review-task.sh" "$scratch/task.md" "$pr" "$evidence" "$scratch/body.md"
   cat >"$scratch/review.start" <<EOF
 order=$order
 head=$head

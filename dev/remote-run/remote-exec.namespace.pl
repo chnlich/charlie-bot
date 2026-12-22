@@ -87,6 +87,7 @@ sub run_in_namespace {
     # Its own process group: a signal to the runner's group reaches the runner alone, which asks for the stop. A
     # signal to sudo would end unshare and, with it, every process of the run at once.
     setpgrp(0, 0) or fail(2, "cannot leave the runner's process group: $!");
+    join_memory_limit();    # Every process of the namespace starts under the limit.
     exec(namespace_prefix(), $^X, abs_path($0), '--namespaced', $path) or fail(127, "cannot start sudo: $!");
   }
   my $stop_requested;
@@ -98,7 +99,9 @@ sub run_in_namespace {
     select undef, undef, undef, 0.1;
   }
   my $status = $?;
+  my $limit_status = memory_limit_status();
   rmtree $temp_dir;    # The inner run removes it; this covers a namespace that ended before it could.
+  return $limit_status if defined $limit_status;
   my $code = $status & 127 ? 128 + ($status & 127) : $status >> 8;
   # The inner run stops as for SIGTERM; report the signal that the runner itself received.
   return 128 + $shutdown_signal if defined $shutdown_signal && $code == 128 + 15;

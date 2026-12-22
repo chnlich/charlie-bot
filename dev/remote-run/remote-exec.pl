@@ -31,6 +31,14 @@
 # included: a host that runs out of memory ends them before this account's service manager. This program keeps its own
 # value. A command whose value cannot be raised does not start.
 #
+# A command run has one memory limit of 20 GiB, without swap. Every process the runner starts for the command counts
+# toward it, the preparation steps and the sccache server included, and so do the files they write to TMPDIR. This
+# program itself does not, and neither does a process that the command starts through the user service manager. In the
+# PID-namespace form every process of the namespace counts, and the program outside the namespace does not. When
+# the kernel ends a process of the run because of the limit, the run exits nonzero and one stderr line says so. A run
+# whose limit cannot be set does not start. The limit and its code are remote-exec.limit.pl, which this program loads
+# and which is synced beside it.
+#
 # A tree's owner record and the tree change together under the tree owner lock: a claim writes the record and
 # then creates the tree, and a sweep drops a record whose tree is missing or removes the tree and then its records.
 # The sweep therefore never sees a claim half done. A tree's last-use record is written as the runner claims, syncs or
@@ -61,6 +69,8 @@ my $SLOT_POLL_SECONDS = 0.5;
 my $OWNER_LOCK_POLL_SECONDS = 0.2;
 my $SLOT_WARN_AFTER_SECONDS = 5.0;
 my $SLOT_COUNT = 4;
+# The exit status of a run that reached its memory limit: that of a SIGKILL.
+my $MEMORY_LIMIT_STATUS = 137;
 # The oom_score_adj of every process a command run starts: above this account's service manager (100), so a host that
 # runs out of memory ends the run's processes first.
 my $COMMAND_OOM_SCORE_ADJ = 500;
@@ -95,6 +105,7 @@ my $PR_SET_NO_NEW_PRIVS = 38;
 our $shutdown_signal;   # The number of the first signal received, once received.
 my $signal_scope_on;    # The run's signal-scope decision: undef until signal_scope_on() decides, then 0 or 1.
 my $descendant_stop_failed = 0;
+my $memory_limit_hit = 0;    # Set once memory_limit_reached() has reported the limit.
 our $base;              # The runner's state directory on this host, under $HOME. remote-exec.sweep.pl reads it.
 our $outer_lock;        # In a namespaced run, the state file whose lock the outer runner holds while it wants the run.
 
@@ -958,6 +969,7 @@ sub scoped_capture {
     open(STDOUT, '>&', $writer) or exit 127;
     close $writer;
     %ENV = %$env;
+    join_memory_limit();
     raise_oom_score($argv[0]);
     apply_signal_scope();
     open(STDERR, '>', '/dev/null');
@@ -978,6 +990,7 @@ sub run_step {
   if ($pid == 0) {
     chdir $cwd or fail(2, "the $label step cannot enter $cwd: $!");
     %ENV = %$env;
+    join_memory_limit();
     raise_oom_score("the $label step");
     apply_signal_scope();
     exec @argv or fail(127, "cannot start the $label step: $!");
@@ -1001,9 +1014,30 @@ sub run_step {
     return;
   }
   my $status = $?;
+  return if check_memory_limit();
   fail($status >> 8 ? $status >> 8 : 2, "the $label step failed with status $status")
     if $status != 0;
   return;
+}
+
+sub check_memory_limit {
+  $memory_limit_hit ||= memory_limit_reached();
+  return $memory_limit_hit;
+}
+
+# After a namespaced run: the run's exit status when it reached its memory limit, else undef. The namespace's processes
+# can still be ending, so this waits for them before the caller removes TMPDIR.
+sub memory_limit_status {
+  return unless check_memory_limit();
+  $descendant_stop_failed ||= stop_descendants();
+  return $descendant_stop_failed ? 2 : $MEMORY_LIMIT_STATUS;
+}
+
+# The run's exit status when it must end before the next step starts, else undef.
+sub early_exit_status {
+  return unless $memory_limit_hit || defined $shutdown_signal;
+  return 2 if $descendant_stop_failed;
+  return $memory_limit_hit ? $MEMORY_LIMIT_STATUS : 128 + $shutdown_signal;
 }
 
 # Install node_modules once: the lockfile says the tree needs them, and the upload leaves a remote
@@ -1117,6 +1151,7 @@ sub main {
   }
   if (@ARGV == 2 && $ARGV[0] eq '--namespaced') {
     load_module('namespace');
+    load_module('limit');
     install_signal_handlers();
     prctl_or_die($PR_SET_CHILD_SUBREAPER, 1);
     my @run = enter_namespaced_run($ARGV[1]);
@@ -1132,13 +1167,23 @@ sub main {
     claim_build_tree(@ARGV);
     return 0;
   }
+  # --run-tree starts this program again inside the run's memory scope, as --run-tree-scoped with the pid of the parent
+  # it started under, ahead of the same two arguments.
+  my $scoped = @ARGV == 4 && $ARGV[0] eq '--run-tree-scoped';
   fail(2, 'usage: remote-exec --run-tree <tree path> <base64 command payload>')
-    unless @ARGV == 3 && $ARGV[0] eq '--run-tree';
+    unless $scoped || (@ARGV == 3 && $ARGV[0] eq '--run-tree');
+  load_module('limit');
   shift @ARGV;
+  if (!$scoped) {
+    my $parent = getppid();
+    # The setting survives the exec calls: a parent that dies before the handlers are in place ends this process.
+    prctl_or_die($PR_SET_PDEATHSIG, $SIGTERM_NUMBER);
+    exec_in_memory_scope($^X, abs_path($0), '--run-tree-scoped', $parent, @ARGV);
+  }
+  my $parent_pid = shift @ARGV;
   my $requested_tree = shift @ARGV;
   my $payload = shift @ARGV;
   install_signal_handlers();
-  my $parent_pid = getppid();
   prctl_or_die($PR_SET_CHILD_SUBREAPER, 1);
   prctl_or_die($PR_SET_PDEATHSIG, $SIGTERM_NUMBER);
   # The parent died between the fork and the prctl call: take the signal now.
@@ -1149,6 +1194,7 @@ sub main {
   fail(2, "visible tree path does not match the command payload: $requested_tree != $tree")
     unless $requested_tree eq $tree;
   my ($name) = tree_request('driver', $requested_tree);
+  enter_memory_limit();
   my $activity_lock = lock_tree_activity($name, 1);
   write_last_use($name, now_seconds());
   my $status = run_command_in_tree($tree, $relative_dir, $python_version, $argv);
@@ -1175,15 +1221,13 @@ sub run_prepared {
   my ($tree, $cwd, $python_version, $argv, $temp_dir) = @_;
   my $env = build_environment($python_version, $temp_dir);
 
-  install_node_modules($env, $tree);
-  if (defined $shutdown_signal) {
+  for my $step (sub { install_node_modules($env, $tree) }, sub { install_toolchain($env, $tree, $cwd) }) {
+    $step->();
+    my $early = early_exit_status();
+    next unless defined $early;
+    $descendant_stop_failed ||= stop_descendants();
     rmtree $temp_dir;
-    return $descendant_stop_failed ? 2 : 128 + $shutdown_signal;
-  }
-  install_toolchain($env, $tree, $cwd);
-  if (defined $shutdown_signal) {
-    rmtree $temp_dir;
-    return $descendant_stop_failed ? 2 : 128 + $shutdown_signal;
+    return $early;
   }
 
   my $cargo = "$base/cargo/bin/cargo";
@@ -1234,6 +1278,7 @@ sub run_prepared {
   if ($command_pid == 0) {
     chdir $cwd or fail(127, "cannot enter the command directory $cwd: $!");
     %ENV = %$env;
+    join_memory_limit();
     raise_oom_score('the command');
     apply_signal_scope();
     exec @command or fail(127, "cannot start the command: $!");
@@ -1260,6 +1305,7 @@ sub run_prepared {
 
   # Every exit after the start stops what the command left running, adopted orphans included.
   $descendant_stop_failed ||= stop_descendants();
+  check_memory_limit();
   if (defined $slot_handle) {
     release_slot($slot_handle, $slot_started_at, $slot_wait_seconds, $slot_acquired_at, $argv);
   }
@@ -1267,6 +1313,7 @@ sub run_prepared {
   # A process the command left behind outlived its stop wait: the tree stays held, so the runner reports 2 in place of
   # the command's own code.
   return 2 if $descendant_stop_failed;
+  return $MEMORY_LIMIT_STATUS if $memory_limit_hit;
   return 128 + $shutdown_signal if !defined $status;
   return $status & 127 ? 128 + ($status & 127) : $status >> 8;
 }

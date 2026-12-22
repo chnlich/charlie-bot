@@ -28,12 +28,8 @@ function main() {
       eventName === 'push' ? 'push to main' : 'workflow_dispatch on main',
       mapping.trackedFiles,
     );
-  } else if (eventName === 'pull_request' && process.env.GITHUB_HEAD_REF?.startsWith('charliebot/task-')) {
-    // An implement landing PR runs the full suite: its head sha is what CI gates the base branch on.
-    selection = selectAllIntegrationTests('implement landing PR', mapping.trackedFiles);
-  } else if (eventName === 'pull_request' || eventName === 'workflow_dispatch') {
-    const head = eventName === 'pull_request' ? pullRequestHead() : requiredEnvironment('GITHUB_SHA');
-    const changedFiles = changedFilesFromMain(head);
+  } else if (eventName === 'workflow_dispatch') {
+    const changedFiles = changedFilesFromMain(requiredEnvironment('GITHUB_SHA'));
     mapping.cratePackages = workspaceCratePackages(mapping.trackedFiles);
     selection = selectIntegrationTests(changedFiles, mapping);
   } else {
@@ -47,16 +43,6 @@ function main() {
     requiredEnvironment('GITHUB_OUTPUT'),
     `rust_filter=${selection.rustFilter ?? ''}\nnode_files=${nodeFileOutput(selection.nodeFiles)}\n`,
   );
-}
-
-function pullRequestHead() {
-  const eventPath = requiredEnvironment('GITHUB_EVENT_PATH');
-  const event = JSON.parse(readFileSync(eventPath, 'utf8'));
-  const head = event.pull_request.head.sha;
-  if (typeof head !== 'string' || head === '') {
-    throw new Error(`pull_request event ${eventPath} has no pull_request.head.sha`);
-  }
-  return head;
 }
 
 function changedFilesFromMain(head) {

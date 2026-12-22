@@ -29,6 +29,7 @@ static LOGIN_CHECKS: StdMutex<Vec<(PathBuf, String, StubAnswer)>> = StdMutex::ne
 fn login_row(name: &str, state: RowState) -> HostLoginRow {
   HostLoginRow {
     name: name.to_string(),
+    label: format!("{name} label"),
     alias: Some(name.to_string()),
     state,
     detail: "Synthetic readback".to_string(),
@@ -414,7 +415,10 @@ async fn the_derived_reader_gives_one_item_per_needs_user_row_held_by_the_ranked
     .find(|row| row.link.as_deref() == Some("/host-auth#login:rancher"))
     .expect("the rancher row");
   assert_eq!(rancher.session_id, "session-a", "the earliest single-login watch holds");
-  assert_eq!(rancher.text, "synthetic wake");
+  assert_eq!(
+    rancher.text, "synthetic wake",
+    "a single-login holder keeps its message beside a multi-login watch"
+  );
   let context = rancher.context.as_deref().expect("the item carries its readback context");
   assert!(context.starts_with("Readback: Synthetic readback"), "{context}");
   assert!(context.contains("Also waiting (2):"), "{context}");
@@ -426,6 +430,7 @@ async fn the_derived_reader_gives_one_item_per_needs_user_row_held_by_the_ranked
     .find(|row| row.link.as_deref() == Some("/host-auth#login:okta"))
     .expect("the okta row");
   assert_eq!(okta.session_id, "session-multi");
+  assert_eq!(okta.text, "Log in to okta label");
   assert_eq!(rows.len(), 2, "{rows:?}");
 
   // The holder's watch ends: the next ranked watcher of the row takes the item over.
@@ -456,6 +461,29 @@ async fn the_derived_reader_gives_one_item_per_needs_user_row_held_by_the_ranked
     "{rows:?}"
   );
   assert_eq!(rows.len(), 1, "only okta still needs the user: {rows:?}");
+}
+
+#[tokio::test]
+async fn a_watch_on_several_logins_names_each_login_in_its_own_item() {
+  let (home, features) = login_features();
+  add_named_session(&features, "session-multi", "Session Multi");
+  let manager = manager_over(&features);
+  set_login_rows(
+    home.path(),
+    vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::NeedsUser)],
+  );
+  save_login_watch(&manager, "session-multi", "tr-m", &["rancher", "okta"], "2026-12-04T09:00:00Z")
+    .await;
+
+  let rows = derived_waiting_rows(&features).await.expect("the derived rows read");
+
+  let mut texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+  texts.sort_unstable();
+  assert_eq!(texts, ["Log in to okta label", "Log in to rancher label"]);
+  for row in &rows {
+    let context = row.context.as_deref().expect("the item carries its context");
+    assert!(context.ends_with("\nServes: synthetic wake"), "{context}");
+  }
 }
 
 #[tokio::test]

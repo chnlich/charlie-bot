@@ -350,6 +350,7 @@ pub fn catalog(state: &State, logins: &[BrowserLoginConfig]) -> anyhow::Result<V
       let row = login_row(state, &hosts, login, None)?;
       Ok(HostLoginRow {
         name: login.name.clone(),
+        label: login.label.clone(),
         alias: login.host.clone(),
         state: row.state,
         detail: row.detail,

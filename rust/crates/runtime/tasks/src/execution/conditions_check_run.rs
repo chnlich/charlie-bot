@@ -14,6 +14,7 @@ use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunOutcomeKind, Ru
 use super::model::*;
 use super::support::*;
 use crate::conditions_check::{self, Delivery};
+use crate::later_run::later_run_follows_in_store;
 use crate::prompts;
 use crate::review::{self, ReviewerBackendDecision};
 use crate::review_text;
@@ -36,7 +37,12 @@ impl TaskExecutionAdapter {
     if runs.iter().any(|run| is_check_of(run, &work_run.id)) {
       return Ok(());
     }
-    let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
+    // An earlier check's backend stays open to this one: a second check must not fall back to the work run's backend.
+    let used_backends = runs
+      .iter()
+      .filter(|run| run.kind != RunKind::ConditionsCheck)
+      .filter_map(|run| run.backend.clone())
+      .collect::<HashSet<_>>();
     let (backend, model, _tried) =
       match self.select_reviewer(session_id, work_run, &[], &used_backends).await? {
         ReviewerBackendDecision::Selected(selection) => selection,
@@ -93,7 +99,8 @@ impl TaskExecutionAdapter {
   }
 
   /// The end of a conditions check: its conclusion's first line decides the work run's delivery. A check that ends
-  /// without a verdict leaves the work run complete, with the reason in its summary.
+  /// without a verdict leaves the work run complete, with the reason in its summary. A check of a work run that another
+  /// work run follows decides nothing.
   pub(super) async fn after_conditions_check_run(
     &self,
     meta: &SessionMetadata,
@@ -102,6 +109,9 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let work_run = self.work_run_of_check(session_id, check_run)?;
+    if later_run_follows_in_store(&self.features.store, session_id, &work_run, &[RunKind::Work])? {
+      return Ok(());
+    }
     let conclusion = if durable_outcome == RunOutcomeKind::Success.as_str() {
       let events_log = self.features.store.run_dir(session_id, &check_run.id).join(RUN_EVENTS_NAME);
       super::support::read_worker_summary_file(&events_log).await?
@@ -132,7 +142,8 @@ impl TaskExecutionAdapter {
   }
 
   /// Delivers the work run's result: a complete run finishes its task, and a blocked one reports its summary to the
-  /// parent. Both name the work run and, when a check ran, the check run among their result refs.
+  /// parent. A trigger or an input that is pending by now pauses either delivery. Both deliveries name the work run and,
+  /// when a check ran, the check run among their result refs.
   async fn complete_work(
     &self,
     meta: &SessionMetadata,
@@ -141,6 +152,9 @@ impl TaskExecutionAdapter {
     delivery: Delivery,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
+    if self.completion.pause_delivery(session_id, &work_run.id)?.is_some() {
+      return Ok(());
+    }
     let mut refs = vec![format!("run:{}", work_run.id)];
     refs.extend(check_run_id.map(|id| format!("review:{id}")));
     match delivery {

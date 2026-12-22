@@ -262,10 +262,14 @@ impl TaskExecutionAdapter {
       return self.after_cold_read_run(meta, run, durable_outcome).await;
     }
     // A script-run work run whose spec lists a test condition waits for its conditions check, which decides its delivery.
+    // A run that pauses on a trigger or an input has delivered nothing yet: the work run that follows gets the check.
     if run.kind == RunKind::Work
       && durable_outcome == RunOutcomeKind::Success.as_str()
       && conditions_check::requires_check(meta.task.as_ref()).map_err(anyhow::Error::msg)?
     {
+      if self.completion.pause_delivery(session_id, &run.id)?.is_some() {
+        return Ok(());
+      }
       return self.start_conditions_check(meta, run).await;
     }
     if durable_outcome == RunOutcomeKind::Success.as_str() {

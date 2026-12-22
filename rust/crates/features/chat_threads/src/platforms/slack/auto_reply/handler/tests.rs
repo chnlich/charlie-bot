@@ -549,7 +549,11 @@ async fn a_dm_and_a_private_channel_are_drafted_under_the_default_config_and_sen
 async fn an_operator_answer_between_the_decision_and_the_send_sends_nothing() {
   let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(660)])).await;
   harness.inject_before_send(|world| {
-    world.messages.push(operator_post(PUBLIC_CHANNEL, 90, "I will take this one."));
+    world.messages.push(operator_post(
+      PUBLIC_CHANNEL,
+      90,
+      &format!("<@{COLLEAGUE}> I will take this one."),
+    ));
   });
   harness.run().await;
   assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the decision reached the send check");
@@ -1289,7 +1293,11 @@ async fn an_operator_reply_inside_a_thread_burst_costs_no_read_on_later_runs() {
 async fn a_held_automatic_draft_the_operator_answered_costs_no_read_on_later_runs() {
   let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(660)])).await;
   harness.inject_before_send(|world| {
-    world.messages.push(operator_post(PUBLIC_CHANNEL, 90, "I will take this one."));
+    world.messages.push(operator_post(
+      PUBLIC_CHANNEL,
+      90,
+      &format!("<@{COLLEAGUE}> I will take this one."),
+    ));
   });
   harness.run().await;
   assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the decision reached the send check");
@@ -1341,7 +1349,11 @@ async fn an_operator_answer_to_a_top_level_burst_that_ends_in_its_own_thread_cos
   ));
   let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
   harness.inject_before_send(|world| {
-    world.messages.push(operator_post(PUBLIC_CHANNEL, 600, "I will take this one."));
+    world.messages.push(operator_post(
+      PUBLIC_CHANNEL,
+      600,
+      &format!("<@{COLLEAGUE}> I will take this one."),
+    ));
   });
   harness.run().await;
   assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the decision reached the send check");

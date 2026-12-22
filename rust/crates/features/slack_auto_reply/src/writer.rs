@@ -86,7 +86,7 @@ async fn call(model: &BackendRuleModel<'_>, prompt: &str, system: &str) -> anyho
     class: CallClass::Thread,
     timeout: RULE_CALL_TIMEOUT,
   };
-  tool_less_text(&call, prompt, system).await
+  Ok(tool_less_text(&call, prompt, system).await?.text)
 }
 
 #[cfg(test)]

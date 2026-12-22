@@ -1,6 +1,8 @@
-//! The operator's first answer to a burst: the earliest message from the operator after the burst's last message, within a
-//! week, where the burst's place can hold one. A top-level burst's answer may stand at the top level or in the thread of
-//! any of its top-level messages. A thread burst's answer stands in that thread. An AI reply is not an answer.
+//! The operator's answers to a burst, and the operator's posts in its place. An answer is the earliest message from the
+//! operator after the burst's last message, within a week, where the burst's place can hold one: a top-level burst's
+//! answer stands in the direct message or group direct message, at the top level of a channel only when it names the
+//! asker, or in the thread of any of the burst's top-level messages; a thread burst's answer stands in that thread. An
+//! AI reply is not an answer. The automatic reply finds its own earlier post among every operator post in the place.
 
 use anyhow::Result;
 use serde_json::Value;
@@ -21,7 +23,7 @@ pub async fn first_answer(
   burst: &Burst,
 ) -> Result<Option<(SlackTs, String)>> {
   let mut answers = Vec::new();
-  for (ts, text) in operator_posts_after(slack, operator, burst).await? {
+  for (ts, text) in answers_after(slack, operator, burst).await? {
     if !fixed_text::is_ai_reply(&text) {
       answers.push((ts, text));
     }
@@ -29,19 +31,44 @@ pub async fn first_answer(
   Ok(answers.into_iter().min_by_key(|(ts, _)| *ts))
 }
 
-/// Every message of the operator that `burst` can hold an answer in, after its last message and within a week: its
-/// time and text, automatic replies included. The order is the order of Slack's replies.
+/// The operator's posts that answer `burst`: its time and text, automatic replies included, in the order of Slack's
+/// replies.
+pub async fn answers_after(
+  slack: &SlackReader,
+  operator: &str,
+  burst: &Burst,
+) -> Result<Vec<(SlackTs, String)>> {
+  posts_after(slack, operator, burst, true).await
+}
+
+/// Every message of the operator in the place `burst` can hold an answer in, after its last message and within a week:
+/// its time and text, automatic replies included, in the order of Slack's replies. A top-level post in a channel is
+/// listed here whether or not it answers the burst; `answers_after` keeps only the ones that do.
 pub async fn operator_posts_after(
   slack: &SlackReader,
   operator: &str,
   burst: &Burst,
+) -> Result<Vec<(SlackTs, String)>> {
+  posts_after(slack, operator, burst, false).await
+}
+
+async fn posts_after(
+  slack: &SlackReader,
+  operator: &str,
+  burst: &Burst,
+  paired_only: bool,
 ) -> Result<Vec<(SlackTs, String)>> {
   let after = burst.last.ts;
   let until = after.plus_secs(ANSWER_WINDOW_SECS);
   let mut replies: Vec<Value> = Vec::new();
   match burst.place {
     BurstPlace::TopLevel => {
-      replies.extend(slack.history(&burst.channel, after, until).await?);
+      let direct = paired_only && is_direct(slack, &burst.channel).await?;
+      for reply in slack.history(&burst.channel, after, until).await? {
+        if !paired_only || direct || names_asker(&reply, &burst.asker)? {
+          replies.push(reply);
+        }
+      }
       for (root, message) in &burst.messages {
         if message::reply_root(message)?.is_none() {
           replies.extend(slack.thread(&burst.channel, *root).await?);
@@ -59,4 +86,16 @@ pub async fn operator_posts_after(
     posts.push((ts, message::text(message)?.to_string()));
   }
   Ok(posts)
+}
+
+/// Whether the burst's channel is a direct message or a group direct message, where every post of the operator's is an
+/// answer to the burst.
+async fn is_direct(slack: &SlackReader, channel: &str) -> Result<bool> {
+  let info = slack.channel(channel).await?;
+  Ok(message::flag(&info, "is_im")? || message::flag(&info, "is_mpim")?)
+}
+
+/// Whether a channel post names `asker` with a mention. A post to the channel at large answers no one burst.
+fn names_asker(message: &Value, asker: &str) -> Result<bool> {
+  Ok(message::text(message)?.contains(&format!("<@{asker}>")))
 }

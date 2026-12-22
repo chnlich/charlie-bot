@@ -154,10 +154,18 @@ impl GithubReader {
   /// yet.
   pub async fn commit_at(&self, full_name: &str, as_of: SlackTs) -> Result<Option<String>> {
     let query = [("until", as_of.rfc3339()?), ("per_page", "1".to_string())];
-    let commits = self
-      .get(&format!("repos/{full_name}/commits"), &query)
-      .await?
-      .with_context(|| format!("GitHub commits of {full_name} are not found"))?;
+    let commits = match self.get(&format!("repos/{full_name}/commits"), &query).await {
+      // GitHub answers 409 for a repository that holds no commit at all.
+      Err(error)
+        if error.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status)
+          == Some(StatusCode::CONFLICT) =>
+      {
+        return Ok(None);
+      }
+      commits => {
+        commits?.with_context(|| format!("GitHub commits of {full_name} are not found"))?
+      }
+    };
     let list = commits
       .as_array()
       .with_context(|| format!("GitHub commits of {full_name} are not a list"))?;

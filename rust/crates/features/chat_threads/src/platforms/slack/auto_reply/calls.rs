@@ -3,9 +3,13 @@
 //! the run.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use anyhow::{Context, Result};
-use charliebot_agents::tool_less_pool::{ToolLessCall, tool_less_text};
+use charliebot_agents::tool_less_pool::{ToolLessAnswer, ToolLessCall, tool_less_text};
 use charliebot_tasks::prompts::{
   SLACK_AUTO_REPLY_CHECK, SLACK_AUTO_REPLY_CLASSIFY, SLACK_AUTO_REPLY_WRITE,
 };
@@ -13,7 +17,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::material::Rendered;
+use super::material::{Newer, Rendered};
 
 /// The class a classifier names. It is the model's word, and the pipeline maps it to a decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -60,6 +64,50 @@ pub struct Verdict {
   pub pass: bool,
 }
 
+/// A draft that the checker or the citation check refused, and why. The writer is given it once more.
+#[derive(Serialize)]
+pub struct Refused {
+  pub draft: String,
+  pub reasons: Vec<String>,
+}
+
+/// When `CHARLIEBOT_AUTO_REPLY_TRACE_DIR` names a directory, every call's prompt, system text, raw answers and the
+/// backend that gave each are appended there as JSON lines, for replay diagnosis. The file holds private messages, so it is created at mode 0600.
+/// Production leaves the variable unset.
+fn trace(
+  role: &str,
+  call: &ToolLessCall<'_>,
+  prompt: &str,
+  system: &str,
+  first: &ToolLessAnswer,
+  second: Option<&ToolLessAnswer>,
+) -> Result<()> {
+  let Some(dir) = std::env::var_os("CHARLIEBOT_AUTO_REPLY_TRACE_DIR") else {
+    return Ok(());
+  };
+  let record = serde_json::json!({
+    "role": role,
+    "class": format!("{:?}", call.class),
+    "system": system,
+    "prompt": prompt,
+    "first": first.text,
+    "first_backend": first.option_id,
+    "second": second.map(|answer| &answer.text),
+    "second_backend": second.map(|answer| &answer.option_id),
+  });
+  let path = Path::new(&dir).join("calls.jsonl");
+  let mut file = OpenOptions::new()
+    .create(true)
+    .append(true)
+    .mode(0o600)
+    .open(&path)
+    .with_context(|| format!("cannot open the call trace {}", path.display()))?;
+  // One write per record, so calls that run at the same time do not interleave their lines.
+  file
+    .write_all(format!("{record}\n").as_bytes())
+    .with_context(|| format!("cannot write the call trace {}", path.display()))
+}
+
 /// A repository the classifier may pick.
 #[derive(Serialize)]
 pub struct Choice<'a> {
@@ -68,62 +116,99 @@ pub struct Choice<'a> {
 }
 
 /// Classifies `message` in its `conversation`, picks the `repositories` that can hold its sources and proposes the
-/// searches that find them.
+/// searches that find them. `place` says where the conversation is: a direct message, a group direct message or a
+/// channel.
 pub async fn classify(
   call: &ToolLessCall<'_>,
   operator: OperatorName<'_>,
   repositories: &[Choice<'_>],
   message: &str,
   conversation: &[Rendered],
+  place: &str,
 ) -> Result<Classification> {
   let prompt = format!(
-    "{}\n\n{}\n\n{}\n\n{}",
+    "{}\n\n{}\n\n{}\n\n{}\n\n{}",
     data_block("OPERATOR", &operator)?,
+    data_block("PLACE", &place)?,
     data_block("REPOSITORIES", &repositories)?,
     data_block("CONVERSATION", &conversation)?,
     data_block("MESSAGE", &message)?
   );
-  let answer = tool_less_text(call, &prompt, SLACK_AUTO_REPLY_CLASSIFY).await?;
-  parse(&answer, "classifier")
+  ask(call, &prompt, SLACK_AUTO_REPLY_CLASSIFY, "classifier").await
 }
 
-/// Writes a reply to `message` from `material`. `preferences` is the operator's own note, which sets tone and scope.
+/// Writes a reply to `message` from `material`. `newer` names the sources that held newer material than the message's
+/// time and were left out. `preferences` is the operator's own note, which sets tone and scope. `refused` is the draft
+/// that the checks refused in an earlier round, with the reasons.
 pub async fn write(
   call: &ToolLessCall<'_>,
   operator: OperatorName<'_>,
   message: &str,
   material: &[Rendered],
+  newer: &[Newer],
   preferences: Option<&str>,
+  refused: Option<&Refused>,
 ) -> Result<Draft> {
   let system = match preferences {
     Some(note) => format!("{SLACK_AUTO_REPLY_WRITE}\n\nOPERATOR PREFERENCES:\n{note}"),
     None => SLACK_AUTO_REPLY_WRITE.to_string(),
   };
-  let prompt = format!(
-    "{}\n\n{}\n\n{}",
+  let mut blocks = vec![
     data_block("OPERATOR", &operator)?,
     data_block("MESSAGE", &message)?,
-    data_block("MATERIAL", &material)?
-  );
-  let answer = tool_less_text(call, &prompt, &system).await?;
-  parse(&answer, "writer")
+    data_block("MATERIAL", &material)?,
+  ];
+  if !newer.is_empty() {
+    blocks.push(data_block("NEWER_SOURCES", &newer)?);
+  }
+  if let Some(refused) = refused {
+    blocks.push(data_block("REFUSED", refused)?);
+  }
+  ask(call, &blocks.join("\n\n"), &system, "writer").await
 }
 
-/// Checks `draft` against `message` and the material it cites.
+/// Checks `draft` against `message` and the material it cites. `newer` names the sources that held newer material than
+/// the message's time and were left out.
 pub async fn check(
   call: &ToolLessCall<'_>,
   message: &str,
   material: &[Rendered],
+  newer: &[Newer],
   draft: &str,
 ) -> Result<Verdict> {
-  let prompt = format!(
-    "{}\n\n{}\n\n{}",
-    data_block("MESSAGE", &message)?,
-    data_block("MATERIAL", &material)?,
-    data_block("DRAFT", &draft)?
-  );
-  let answer = tool_less_text(call, &prompt, SLACK_AUTO_REPLY_CHECK).await?;
-  parse(&answer, "checker")
+  let mut blocks = vec![data_block("MESSAGE", &message)?, data_block("MATERIAL", &material)?];
+  if !newer.is_empty() {
+    blocks.push(data_block("NEWER_SOURCES", &newer)?);
+  }
+  blocks.push(data_block("DRAFT", &draft)?);
+  ask(call, &blocks.join("\n\n"), SLACK_AUTO_REPLY_CHECK, "checker").await
+}
+
+/// The parsed answer of one tool-less call. A malformed answer is asked once more, and it is logged; a second malformed
+/// answer fails the run.
+async fn ask<T: DeserializeOwned>(
+  call: &ToolLessCall<'_>,
+  prompt: &str,
+  system: &str,
+  role: &str,
+) -> Result<T> {
+  let first = tool_less_text(call, prompt, system).await?;
+  match parse(&first.text, role) {
+    Ok(value) => {
+      trace(role, call, prompt, system, &first, None)?;
+      Ok(value)
+    }
+    Err(error) => {
+      tracing::info!(
+        event = "slack_auto_reply_malformed_answer",
+        role,
+        "the {role} answer was asked once more: {error:#}"
+      );
+      let again = tool_less_text(call, prompt, system).await?;
+      trace(role, call, prompt, system, &first, Some(&again))?;
+      parse(&again.text, role)
+    }
+  }
 }
 
 /// A labelled block of JSON data. The value is serialized as JSON, so every string in it stays inside its quotes and

@@ -23,16 +23,16 @@ use serde_json::Value;
 
 use super::audience::{self, Audience};
 use super::burst_read::{self, Burst};
-use super::calls::{self, Choice, ModelKind, OperatorName};
+use super::calls::{self, Choice, ModelKind, OperatorName, Refused, Verdict};
 use super::citations::{self, Names};
-use super::decision::{Decision, Kind, SkipReason, SourceKind};
+use super::decision::{Decision, Kind, SkipReason, Source, SourceKind};
 use super::fixed_text::{self, Language};
 use super::found_files::FoundFiles;
 use super::github::{
   GITHUB_API_BASE, GithubReader, Hit, README, RepoFile, Repository, linked_issues, owner,
 };
 use super::job_source::{JobSource, JobTime};
-use super::material::{self, Item, Material, Rendered};
+use super::material::{self, Item, Material, Newer, Rendered};
 use super::message::{self, MessageRef};
 use super::passages;
 use super::reader::{Operator, SearchSort, SlackReader};
@@ -239,7 +239,7 @@ impl<'a> Pipeline<'a> {
 
     let burst_text = burst.text()?;
     let language = fixed_text::language_of(&burst_text);
-    let mut material = conversation(burst)?;
+    let mut material = conversation(burst, self.operator_id())?;
     let listed = self.listed_repositories().await?;
     let names = Names::of(&listed);
     let repositories: Vec<Repository> =
@@ -249,15 +249,28 @@ impl<'a> Pipeline<'a> {
       .map(|repo| Choice { name: &repo.full_name, description: &repo.description })
       .collect();
     let conversation = material.rendered()?;
-    let mut classified =
-      calls::classify(&self.probe(), self.operator_name(), &choices, &burst_text, &conversation)
-        .await?;
+    let place = place_of(&channel);
+    let mut classified = calls::classify(
+      &self.probe(),
+      self.operator_name(),
+      &choices,
+      &burst_text,
+      &conversation,
+      place,
+    )
+    .await?;
     if classified.kind == ModelKind::NoReply && classified.waiting_for.trim().is_empty() {
       // Silence is the small model's word alone unless the writer's model agrees: a sender who waits for the operator
       // is handed over, whatever the small model said.
-      classified =
-        calls::classify(&self.writer(), self.operator_name(), &choices, &burst_text, &conversation)
-          .await?;
+      classified = calls::classify(
+        &self.writer(),
+        self.operator_name(),
+        &choices,
+        &burst_text,
+        &conversation,
+        place,
+      )
+      .await?;
     }
     match classified.kind {
       ModelKind::NoReply if classified.waiting_for.trim().is_empty() => {
@@ -313,34 +326,98 @@ impl<'a> Pipeline<'a> {
     started: Instant,
   ) -> Result<Decision> {
     let newer = material.newer_kinds();
+    let newer_rendered = material.newer_rendered();
     if !material.has_source() {
       // No source settles any part of the message, so the writer has nothing to write from, and the
       // burst goes to the operator.
       return Ok(self.handed_over(SkipReason::NeedsOperator, language, started, newer));
     }
     let rendered = material.rendered()?;
-    let preferences = self.preferences.as_deref();
-    let draft =
-      calls::write(&self.writer(), self.operator_name(), message, &rendered, preferences).await?;
+    // A draft that the checks refuse is written once more, with the reasons. A second refusal is a hand-over.
+    let round =
+      match self.draft_round(message, material, &rendered, &newer_rendered, names, None).await? {
+        Round::Refused(refused) => {
+          self
+            .draft_round(message, material, &rendered, &newer_rendered, names, Some(&refused))
+            .await?
+        }
+        round => round,
+      };
+    let (reply, sources, left_for_operator) = match round {
+      Round::Passed { reply, sources, left_for_operator } => (reply, sources, left_for_operator),
+      Round::Handed(reason) => return Ok(self.handed_over(reason, language, started, newer)),
+      Round::Refused(_) => {
+        return Ok(self.handed_over(SkipReason::CheckFailed, language, started, newer));
+      }
+    };
+    let answered = Decision {
+      kind: Kind::Answer,
+      reply: Some(fixed_text::marked(&reply)),
+      sources,
+      skip_reason: None,
+      job_info_missing: false,
+      newer_source_kinds: newer,
+      elapsed: started.elapsed(),
+    };
+    if !left_for_operator {
+      return Ok(answered);
+    }
+    // The answered part goes out, and the burst still waits for the operator.
+    let rest = fixed_text::rest_over(language, &self.operator_name);
+    Ok(Decision {
+      kind: Kind::NeedsOperator,
+      reply: Some(fixed_text::marked(&format!("{reply}\n{rest}"))),
+      skip_reason: Some(SkipReason::NeedsOperator),
+      ..answered
+    })
+  }
+
+  /// Writes one draft of the reply, from `refused` when it is given, and checks it: the sources it cites, the checker,
+  /// and the citation check.
+  async fn draft_round(
+    &self,
+    message: &str,
+    material: &Material,
+    rendered: &[Rendered],
+    newer: &[Newer],
+    names: &Names,
+    refused: Option<&Refused>,
+  ) -> Result<Round> {
+    let draft = calls::write(
+      &self.writer(),
+      self.operator_name(),
+      message,
+      rendered,
+      newer,
+      self.preferences.as_deref(),
+      refused,
+    )
+    .await?;
     let reply = draft.reply.trim();
     if reply.is_empty() {
       // The material does not answer the message: the writer gives no reply, and the burst goes to
       // the operator.
-      return Ok(self.handed_over(SkipReason::NeedsOperator, language, started, newer));
+      return Ok(Round::Handed(SkipReason::NeedsOperator));
     }
     let sources = material.sources(&draft.used)?;
     if sources.is_empty() {
       // An answer rests on the material it cites. A reply that cites no citable source is a
       // hand-over.
-      return Ok(self.handed_over(SkipReason::NeedsOperator, language, started, newer));
+      return Ok(Round::Handed(SkipReason::NeedsOperator));
     }
     let cited: Vec<Rendered> =
-      rendered.into_iter().filter(|item| draft.used.contains(&item.n)).collect();
-    let verdict = calls::check(&self.writer(), message, &cited, reply).await?;
-    let unsupported = verdict.facts.values().filter(|source| source.trim().is_empty()).count();
-    if !verdict.pass || unsupported > 0 {
-      tracing::info!(event = "slack_auto_reply_check_failed", failed = ?verdict.failed, unsupported, "the checker refused the draft");
-      return Ok(self.handed_over(SkipReason::CheckFailed, language, started, newer));
+      rendered.iter().filter(|item| draft.used.contains(&item.n)).cloned().collect();
+    let verdict = calls::check(&self.writer(), message, &cited, newer, reply).await?;
+    let unsupported: Vec<&String> = verdict
+      .facts
+      .iter()
+      .filter(|(_, source)| source.trim().is_empty())
+      .map(|(fact, _)| fact)
+      .collect();
+    if !verdict.pass || !unsupported.is_empty() {
+      tracing::info!(event = "slack_auto_reply_check_failed", failed = ?verdict.failed, unsupported = unsupported.len(), "the checker refused the draft");
+      let reasons = checker_reasons(&verdict, &unsupported);
+      return Ok(Round::Refused(Refused { draft: reply.to_string(), reasons }));
     }
     let shared = material.shared_texts(&draft.used)?;
     if let Some(refusal) =
@@ -351,27 +428,13 @@ impl<'a> Pipeline<'a> {
         refusal,
         "the draft names or cites what colleagues cannot open or read as current"
       );
-      return Ok(self.handed_over(SkipReason::CheckFailed, language, started, newer));
+      let reasons = vec![refusal.to_string()];
+      return Ok(Round::Refused(Refused { draft: reply.to_string(), reasons }));
     }
-    let answered = Decision {
-      kind: Kind::Answer,
-      reply: Some(fixed_text::marked(reply)),
+    Ok(Round::Passed {
+      reply: reply.to_string(),
       sources,
-      skip_reason: None,
-      job_info_missing: false,
-      newer_source_kinds: newer,
-      elapsed: started.elapsed(),
-    };
-    if !draft.left_for_operator {
-      return Ok(answered);
-    }
-    // The answered part goes out, and the burst still waits for the operator.
-    let rest = fixed_text::rest_over(language, &self.operator_name);
-    Ok(Decision {
-      kind: Kind::NeedsOperator,
-      reply: Some(fixed_text::marked(&format!("{reply}\n{rest}"))),
-      skip_reason: Some(SkipReason::NeedsOperator),
-      ..answered
+      left_for_operator: draft.left_for_operator,
     })
   }
 
@@ -426,7 +489,12 @@ impl<'a> Pipeline<'a> {
           }
           let time = message::ts(hit)?;
           if time > as_of {
-            material.note_newer(SourceKind::SlackSearch);
+            // The hint names the newer post but not its text: the reply answers as of the burst's
+            // time, and a newer post's words must not reach the models.
+            let user = hit.get("username").and_then(Value::as_str).unwrap_or("?");
+            let link = hit.get("permalink").and_then(Value::as_str).unwrap_or("");
+            let hint = format!("{user} {link}");
+            material.note_newer(SourceKind::SlackSearch, hint.trim());
             continue;
           }
           let link = sources::link_of(hit.get("permalink").and_then(Value::as_str));
@@ -478,7 +546,7 @@ impl<'a> Pipeline<'a> {
         None => None,
       };
       let (Some(commit), Some(text)) = (commit, text) else {
-        material.note_newer(SourceKind::GithubCode);
+        material.note_newer(SourceKind::GithubCode, &format!("{} {}", file.full_name, file.path));
         continue;
       };
       let RepoFile { full_name, path } = &file;
@@ -626,12 +694,36 @@ impl Lookup<'_> {
 
 /// Admits one issue or pull request when its repository is readable, and records a newer one by
 /// kind. Says whether it was admitted.
+/// One writing of the reply and its checks.
+enum Round {
+  /// The reply passed the checks. `left_for_operator` says that a part of the message still waits for the operator.
+  Passed { reply: String, sources: Vec<Source>, left_for_operator: bool },
+  /// The material gives no answer, or the reply cites no source: a hand-over.
+  Handed(SkipReason),
+  /// The checker or the citation check refused the draft, and the reasons go to the writer.
+  Refused(Refused),
+}
+
+/// The reasons that a checker refusal gives the writer: the checker's failed rules, and each fact that no words of the
+/// material state. A refusal that names neither still gives one reason.
+fn checker_reasons(verdict: &Verdict, unsupported: &[&String]) -> Vec<String> {
+  let mut reasons: Vec<String> =
+    verdict.failed.iter().map(|rule| format!("the checker failed its rule {rule}")).collect();
+  reasons.extend(
+    unsupported.iter().map(|fact| format!("no words of the material state this fact: {fact}")),
+  );
+  if reasons.is_empty() {
+    reasons.push("the checker did not pass the draft".to_string());
+  }
+  reasons
+}
+
 fn admit_issue(material: &mut Material, lookup: &Lookup<'_>, hit: Hit) -> bool {
   if !lookup.reads(&hit.full_name) {
     return false;
   }
   if hit.updated > lookup.as_of {
-    material.note_newer(hit.kind);
+    material.note_newer(hit.kind, hit.link.as_deref().unwrap_or(hit.text.as_str()));
     return false;
   }
   material.admit(Item {
@@ -645,17 +737,37 @@ fn admit_issue(material: &mut Material, lookup: &Lookup<'_>, hit: Hit) -> bool {
   true
 }
 
-/// The messages of the burst's conversation as the first items of its material.
-fn conversation(burst: &Burst) -> Result<Material> {
+/// Where the burst's messages were sent, as the classifier reads it: a direct message with the operator, a group
+/// direct message, or a channel.
+fn place_of(channel: &Value) -> &'static str {
+  if channel.get("is_im").and_then(Value::as_bool) == Some(true) {
+    "dm"
+  } else if channel.get("is_mpim").and_then(Value::as_bool) == Some(true) {
+    "group_dm"
+  } else {
+    "channel"
+  }
+}
+
+/// The messages of the burst's conversation as the first items of its material. The operator's own posts are labelled
+/// `operator`, so the models read them as the operator's words. An AI reply in the operator's name is not the
+/// operator's word, and keeps the sender's id.
+fn conversation(burst: &Burst, operator: &str) -> Result<Material> {
   let mut material = Material::default();
   for (time, conversation_message) in &burst.context {
     let text = message::text(conversation_message)?;
+    let ai_reply = fixed_text::is_ai_reply(text);
+    let speaker = if message::user(conversation_message) == Some(operator) && !ai_reply {
+      "operator"
+    } else {
+      message::speaker(conversation_message)?
+    };
     material.admit(Item {
       kind: SourceKind::Conversation,
-      text: format!("{}: {text}", message::speaker(conversation_message)?),
+      text: format!("{speaker}: {text}"),
       link: None,
       time: *time,
-      context_only: fixed_text::is_ai_reply(text),
+      context_only: ai_reply,
       host: None,
     });
   }

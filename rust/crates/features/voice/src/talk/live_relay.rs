@@ -52,6 +52,22 @@ const SEND_BOUND: Duration = Duration::from_secs(30);
 /// one is not held noticeably longer than that.
 const CLOSE_BOUND: Duration = Duration::from_secs(2);
 
+/// The close bound in force: `CLOSE_BOUND`, or the shorter one a test sets for its own thread.
+fn close_bound() -> Duration {
+  #[cfg(test)]
+  if let Some(bound) = hooks::SHORT_CLOSE_BOUND.get() {
+    return bound;
+  }
+  CLOSE_BOUND
+}
+
+/// Runs one frame's send. A test build marks it in flight, so a test can wait until a send stands still.
+async fn in_flight<F: std::future::Future>(send: F) -> F::Output {
+  #[cfg(test)]
+  let _mark = hooks::SendMark::new();
+  send.await
+}
+
 /// The relay slot. The server has one login, so one open relay is one per logged-in user. A relay that arrives ends the
 /// newest relay, then waits until that relay has closed both its sockets, and only then opens its own.
 pub(crate) struct RelaySlot {
@@ -260,12 +276,12 @@ async fn copy_to_live(
       }
       None => return (Close::none(), Ender::Relay),
     };
-    match timeout(SEND_BOUND, sender.send(message)).await {
+    match timeout(SEND_BOUND, in_flight(sender.send(message))).await {
       Ok(Ok(())) => {}
       Ok(Err(error)) => {
         // A send fails once the live socket has closed. The other direction then reads that close and passes its code
         // on, so it gets the time to do so.
-        tokio::time::sleep(CLOSE_BOUND).await;
+        tokio::time::sleep(close_bound()).await;
         return (live_lost(&error, key), Ender::Live);
       }
       Err(elapsed) => return (live_lost(&elapsed, key), Ender::Relay),
@@ -287,7 +303,7 @@ async fn copy_to_phone(
       Some(Err(error)) => return (live_lost(&error, key), Ender::Live),
       None => return (Close::new(CLOSE_INTERNAL, LIVE_LOST), Ender::Live),
     };
-    match timeout(SEND_BOUND, out.send(message)).await {
+    match timeout(SEND_BOUND, in_flight(out.send(message))).await {
       Ok(Ok(())) => {}
       Ok(Err(error)) => {
         tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_write_failed");
@@ -308,7 +324,7 @@ async fn refuse(socket: WebSocket, reason: &str) {
 }
 
 async fn close_phone(out: &mut SplitSink<WebSocket, Message>, close: &Close) {
-  match timeout(CLOSE_BOUND, out.send(close.to_phone())).await {
+  match timeout(close_bound(), out.send(close.to_phone())).await {
     Ok(Ok(())) => {}
     Ok(Err(error)) => {
       tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_close_failed");
@@ -320,7 +336,7 @@ async fn close_phone(out: &mut SplitSink<WebSocket, Message>, close: &Close) {
 /// Flushes the page socket after the page's own close. The socket queued its close reply, with the page's code, when
 /// the close arrived; a close of ours would fail once the socket is closing, and the reply would never leave.
 async fn flush_phone(out: &mut SplitSink<WebSocket, Message>) {
-  match timeout(CLOSE_BOUND, out.flush()).await {
+  match timeout(close_bound(), out.flush()).await {
     Ok(Ok(())) => {}
     Ok(Err(error)) => {
       tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_phone_close_failed");
@@ -331,7 +347,7 @@ async fn flush_phone(out: &mut SplitSink<WebSocket, Message>) {
 
 /// Closes the live socket. A socket that does not finish in time is dropped with its `Sender`.
 async fn close_live(sender: &Sender, close: &Close, key: &str) {
-  match timeout(CLOSE_BOUND, sender.send(close.to_live())).await {
+  match timeout(close_bound(), sender.send(close.to_live())).await {
     Ok(Ok(())) => {}
     Ok(Err(error)) => {
       tracing::debug!(
@@ -372,6 +388,39 @@ fn sendable(code: u16) -> Option<u16> {
   (!RESERVED_CODES.contains(&code)).then_some(code)
 }
 
+/// What a test sets and reads in a running relay. A `#[tokio::test]` runs its relay on the test's own thread, so each
+/// test sees only its own values.
+#[cfg(test)]
+mod hooks {
+  use std::cell::Cell;
+  use std::time::Duration;
+
+  thread_local! {
+    /// The close bound a test gives its relay in place of `CLOSE_BOUND`.
+    pub(super) static SHORT_CLOSE_BOUND: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// The number of the send in flight, if one is.
+    pub(super) static SENDING: Cell<Option<u64>> = const { Cell::new(None) };
+    static SENDS: Cell<u64> = const { Cell::new(0) };
+  }
+
+  /// Marks one send as in flight until it is dropped.
+  pub(super) struct SendMark;
+
+  impl SendMark {
+    pub(super) fn new() -> Self {
+      SENDS.set(SENDS.get() + 1);
+      SENDING.set(Some(SENDS.get()));
+      Self
+    }
+  }
+
+  impl Drop for SendMark {
+    fn drop(&mut self) {
+      SENDING.set(None);
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use axum::Router;
@@ -380,15 +429,16 @@ mod tests {
   use charliebot_core::test_support::LogCapture;
   use futures_util::{SinkExt, StreamExt};
   use tokio::io::{AsyncRead, AsyncWrite};
-  use tokio::net::{TcpListener, TcpStream};
+  use tokio::net::{TcpListener, TcpSocket, TcpStream};
   use tokio_tungstenite::tungstenite::Message as TestMessage;
   use tokio_tungstenite::tungstenite::handshake::server::{
     ErrorResponse, Request, Response as HandshakeResponse,
   };
   use tokio_tungstenite::tungstenite::http::StatusCode;
   use tokio_tungstenite::tungstenite::protocol::CloseFrame as TestClose;
-  use tokio_tungstenite::{WebSocketStream, accept_hdr_async, connect_async};
+  use tokio_tungstenite::{WebSocketStream, accept_hdr_async, client_async, connect_async};
 
+  use super::hooks::{SENDING, SHORT_CLOSE_BOUND};
   use super::*;
 
   const KEY: &str = "synthetic-gateway-key";
@@ -419,9 +469,24 @@ mod tests {
     format!("ws://{address}/relay")
   }
 
+  /// The receive buffer of a side that reads nothing. A fixed small one fills at once and then takes nothing more.
+  const STUCK_BUFFER: u32 = 16 * 1024;
+
   /// A fake live service at a local address: the URL the relay opens, and its listener.
   async fn live_server() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the fake live service");
+    live_at(listener)
+  }
+
+  /// A fake live service whose accepted sockets take little before their reader must read.
+  fn small_buffer_live_server() -> (TcpListener, String) {
+    let socket = TcpSocket::new_v4().expect("a socket");
+    socket.set_recv_buffer_size(STUCK_BUFFER).expect("set the receive buffer");
+    socket.bind("127.0.0.1:0".parse().expect("an address")).expect("bind the fake live service");
+    live_at(socket.listen(8).expect("listen"))
+  }
+
+  fn live_at(listener: TcpListener) -> (TcpListener, String) {
     let url = format!("ws://{}/interactions/live", listener.local_addr().expect("the address"));
     (listener, url)
   }
@@ -609,19 +674,40 @@ mod tests {
     });
   }
 
-  /// Time for a flood to fill the buffers between its sender and the side that reads nothing.
-  const FILL: Duration = Duration::from_millis(500);
+  /// Waits until one send stands still: the same send is in flight at each of several looks, with the runtime free to
+  /// move bytes between them. A side that reads nothing brings this about once every buffer before it is full.
+  async fn a_send_stalls() {
+    const LOOK: Duration = Duration::from_millis(5);
+    const SAME_LOOKS: u32 = 4;
+    timeout(async {
+      let (mut seen, mut same) = (None, 0);
+      while same < SAME_LOOKS {
+        tokio::time::sleep(LOOK).await;
+        let sending = SENDING.get();
+        same = if sending.is_some() && sending == seen { same + 1 } else { 0 };
+        seen = sending;
+      }
+    })
+    .await;
+  }
 
   #[tokio::test]
   async fn a_new_relay_takes_over_from_a_page_that_reads_nothing() {
+    SHORT_CLOSE_BOUND.set(Some(Duration::from_millis(10)));
     let log = LogCapture::default();
     let _capture = log.install();
     let (listener, live) = live_server().await;
     let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
-    let (_stuck_phone, _) = timeout(connect_async(&page)).await.expect("the first page connects");
+    let socket = TcpSocket::new_v4().expect("a socket");
+    socket.set_recv_buffer_size(STUCK_BUFFER).expect("set the receive buffer");
+    let address = page["ws://".len()..].split('/').next().expect("the relay address");
+    let stream =
+      timeout(socket.connect(address.parse().expect("an address"))).await.expect("connect");
+    let (_stuck_phone, _) =
+      timeout(client_async(&page, stream)).await.expect("the first page connects");
     let (first_live, _) = accept_live(&listener).await;
     flood(first_live);
-    tokio::time::sleep(FILL).await;
+    a_send_stalls().await;
 
     let (_second, _) = timeout(connect_async(&page)).await.expect("the second page connects");
     let _second_live = accept_live(&listener).await;
@@ -630,14 +716,15 @@ mod tests {
 
   #[tokio::test]
   async fn a_new_relay_takes_over_from_a_live_side_that_reads_nothing() {
+    SHORT_CLOSE_BOUND.set(Some(Duration::from_millis(10)));
     let log = LogCapture::default();
     let _capture = log.install();
-    let (listener, live) = live_server().await;
+    let (listener, live) = small_buffer_live_server();
     let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
     let (phone, _) = timeout(connect_async(&page)).await.expect("the first page connects");
     let _stuck_live = accept_live(&listener).await;
     flood(phone);
-    tokio::time::sleep(FILL).await;
+    a_send_stalls().await;
 
     let (_second, _) = timeout(connect_async(&page)).await.expect("the second page connects");
     let _second_live = accept_live(&listener).await;

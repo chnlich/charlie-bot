@@ -1384,7 +1384,7 @@ async fn the_bootstrap_route_names_the_untrimmed_wire_size() {
 
 /// Writes `events` to the session's chat log in one write. A store append syncs the log after each event, and on a disk
 /// each sync waits for the drive's flush, so a fixture of many events would cost a flush per event. These tests read
-/// the log the way the bootstrap does, and the store's own tests cover the append. Each line takes the id and the log
+/// the log the way the routes do, and the store's own tests cover the append. Each line takes the id and the log
 /// time that the store's append fills in when the event leaves them out. The store caches a log once a read loads it,
 /// and only its own appends update that cache, so a fixture is written before the test first loads the log.
 fn append_all(features: &FeatureContext, session_id: &str, events: Vec<Value>) {
@@ -2481,16 +2481,12 @@ async fn an_events_page_serves_a_limit_past_the_old_page_size() {
   let features = Arc::clone(&handles.features);
   let meta =
     create_node(&features.store, "events-page-large-limit", None, TaskProfile::Manager).await;
-  for index in 0..300 {
-    features
-      .store
-      .append_chat_event(
-        &meta.id,
-        json!({"type": "user", "id": format!("u{index}"), "content": format!("question {index}")}),
-      )
-      .await
-      .unwrap();
-  }
+  let events = (0..300)
+    .map(
+      |index| json!({"type": "user", "id": format!("u{index}"), "content": format!("question {index}")}),
+    )
+    .collect();
+  append_all(&features, &meta.id, events);
   let page = events_page_body(&features, &meta.id, "before=1000&limit=400").await;
   assert_eq!(page["messages"].as_array().unwrap().len(), 300);
   assert_eq!(page["has_more"], json!(false));

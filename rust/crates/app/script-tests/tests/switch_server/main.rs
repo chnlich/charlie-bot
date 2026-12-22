@@ -35,6 +35,7 @@ use charliebot_core::logline;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill, killpg};
+use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 use regex::Regex;
 use release_lock::LockHolder;
@@ -1493,6 +1494,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/check-request.sh",
     "switch/cleanup.sh",
     "switch/back-run.sh",
+    "switch/pane-lookup.sh",
     "switch/skill-sync.sh",
     "switch/target-tree.sh",
   ] {
@@ -2926,6 +2928,94 @@ fn test_preflight_exits_2_when_the_target_has_no_switch_helper() {
   );
   assert_eq!(world.home_snapshot(), home_before, "{}", world.report(&run));
   assert!(world.report(&run).contains("lacks the switch-helper"), "{}", world.report(&run));
+}
+
+// ---- the pane lookup: a server whose parent is not the launcher ----------------------------------------------------
+
+/// Makes this test process the subreaper of everything it starts, so a server that loses its parent comes here and
+/// not to the host's user manager. Call it before the tmux server starts.
+fn adopt_orphans() {
+  // SAFETY: PR_SET_CHILD_SUBREAPER takes an integer and touches no memory.
+  assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0, "become a subreaper");
+}
+
+/// The fields of `ps -o <format>` for `pid`.
+fn ps_fields(env: &Env, pid: u32, format: &str) -> Vec<String> {
+  let mut command = harness::command("ps", env);
+  command.args(["-o", format, "-p", &pid.to_string()]);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  run.stdout.split_whitespace().map(str::to_string).collect()
+}
+
+/// The pid of the port's one listener, once this test process has adopted it.
+fn adopted_listener(world: &World) -> u32 {
+  let listener = *world.listener_pids().iter().next().expect("the listener");
+  let me = std::process::id().to_string();
+  wait_until(|| ps_fields(&world.env, listener, "ppid=") == [me.as_str()], Duration::from_secs(10));
+  listener
+}
+
+/// Closes the world's panes and reaps the adopted server, so the test leaves no process behind.
+fn close_and_reap(world: World, listener: u32) {
+  drop(world);
+  let pid = Pid::from_raw(listener as i32);
+  wait_until(
+    || {
+      waitpid(pid, Some(WaitPidFlag::WNOHANG)).expect("wait for the server")
+        != WaitStatus::StillAlive
+    },
+    Duration::from_secs(10),
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_pane_lookup_finds_the_pane_of_a_server_left_to_the_subreaper() {
+  adopt_orphans();
+  let world = World::new();
+  world.detach_server_scopes();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let listener = adopted_listener(&world);
+
+  let run = world.real_pane_preflight(&world.new_sha);
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains(&format!("pane {pane};")), "{}", world.report(&run));
+  close_and_reap(world, listener);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_pane_lookup_refuses_a_listener_with_no_terminal() {
+  let mut world = World::new();
+  world.start_pane();
+  world.start_release_without_terminal();
+  let listener = *world.listener_pids().iter().next().expect("the listener");
+  assert_eq!(ps_fields(&world.env, listener, "tty="), ["?"], "the server kept a terminal");
+
+  let run = world.real_pane_preflight(&world.new_sha);
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(run.stdout.contains("no tmux pane runs the server"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_pane_lookup_refuses_a_pane_without_a_launcher() {
+  adopt_orphans();
+  let world = World::new();
+  let pane = world.start_pane();
+  world.start_server_without_launcher(&pane);
+  let listener = adopted_listener(&world);
+  // The server is in the foreground of the pane's terminal, so only the missing launcher can refuse it.
+  let fields = ps_fields(&world.env, listener, "tty=,pgrp=,tpgid=");
+  assert_eq!(format!("/dev/{}", fields[0]), world.pane_tty(&pane));
+  assert_eq!(fields[1], fields[2], "the server is not in the foreground group");
+
+  let run = world.real_pane_preflight(&world.new_sha);
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(run.stdout.contains("no tmux pane runs the server"), "{}", world.report(&run));
+  close_and_reap(world, listener);
 }
 
 // ---- the switch on a real pane --------------------------------------------------------------------------------------

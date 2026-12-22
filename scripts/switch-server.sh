@@ -199,6 +199,8 @@ fi
 . "$SCRIPT_DIR/switch/cleanup.sh"
 # The switch back's hand-off to the previous release's own scripts tree.
 . "$SCRIPT_DIR/switch/back-run.sh"
+# The tmux pane that runs the server.
+. "$SCRIPT_DIR/switch/pane-lookup.sh"
 # The skill sync a switch that leaves a release serving runs once the new server answers.
 . "$SCRIPT_DIR/switch/skill-sync.sh"
 # The target scripts tree remains outside the checkout while the clone moves.
@@ -427,21 +429,6 @@ process_gone() { ! kill -0 "$1" 2> /dev/null; }
 
 # wait_gone PID SECONDS: succeeds once PID has exited.
 wait_gone() { poll "$2" process_gone "$1"; }
-
-# The tmux pane whose process is an ancestor of PID: the launcher runs under the pane's shell.
-pane_of_pid() {
-  local pid=$1 panes pane
-  panes="$(tm list-panes -a -F '#{pane_pid} #{pane_id}' 2> /dev/null)"
-  while [ "${pid:-0}" -gt 1 ]; do
-    pane="$(awk -v p="$pid" '$1 == p { print $2 }' <<<"$panes")"
-    if [ -n "$pane" ]; then
-      echo "$pane"
-      return 0
-    fi
-    pid="$(ps -o ppid= -p "$pid" | tr -d ' ')"
-  done
-  return 1
-}
 
 # impl_of_pid PID: rust <sha> or unknown, from the argv of the process. A release binary is named by its
 # real path under the release root, so the current link resolves to the sha directory.

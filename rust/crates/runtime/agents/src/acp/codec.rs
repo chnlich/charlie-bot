@@ -9,6 +9,13 @@
 //!  - usage: the turn's usage rides the `result` event that the turn end emits. Each response's usage is one request's
 //!    own count (`outputTokens` already includes `thoughtTokens`, and counts are not running totals across requests), so
 //!    the turn sums each response once.
+//!
+//! The agent streams its text and thinking in small chunks, and each CharlieBot event is one stored row. The codec holds
+//! consecutive chunks of one kind as the open text and emits it as one event when something else closes it: a chunk of
+//! the other kind, an update that emits an event, or the response to a prompt. An update that emits nothing, such as
+//! `usage_update`, leaves it open. A process that ends with no response leaves the text in the codec, and the follower
+//! takes it with `take_open_text`. The open text lives in memory only: a restarted follower rebuilds it by reading the
+//! output before its cursor again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -37,6 +44,23 @@ pub const SESSION_ID: u64 = 2;
 /// The request id of the session's setup request (`session/set_model` or an agent-specific option), written when the
 /// handshake selects it.
 pub const SESSION_SETUP_ID: u64 = 3;
+
+/// The stream a chunk belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChunkKind {
+  Message,
+  Thought,
+}
+
+impl ChunkKind {
+  /// The event that stores a whole run of chunks of this kind.
+  fn event(self, text: &str) -> Value {
+    match self {
+      Self::Message => make_text_event(text),
+      Self::Thought => json!({"type": event_types::THINKING, "content": text}),
+    }
+  }
+}
 
 /// The session the prompts go to. The handshake fills it before the first prompt is written.
 pub type SharedSession = Arc<Mutex<Option<String>>>;
@@ -78,6 +102,8 @@ pub struct AcpCodec {
   /// The agent text since the prompt's latest tool call, keyed by the latest prompt id written when each chunk arrived.
   /// The turn's result is the final prompt's entry, so text before a tool call is narration and is not the answer.
   texts: BTreeMap<u64, String>,
+  /// The open text: the chunks of one kind that no event has carried yet.
+  open_text: Option<(ChunkKind, String)>,
   /// The highest prompt id whose response was error-free: it names the turn's final answer.
   final_prompt: Option<u64>,
   /// Whether the initial prompt, or the continuation that recovered it, was answered error-free: the turn's status.
@@ -104,6 +130,7 @@ impl AcpCodec {
       outstanding: BTreeSet::new(),
       undelivered: Vec::new(),
       texts: BTreeMap::new(),
+      open_text: None,
       final_prompt: None,
       initial_succeeded: None,
       recovery: Recovery::default(),
@@ -198,6 +225,11 @@ impl AcpCodec {
     if !self.outstanding.remove(&id) {
       return Observed { events, signals };
     }
+    // A prompt's response ends its text, whether it succeeded, failed or is continued.
+    let closed = self.close_text();
+    if emit {
+      events.extend(closed);
+    }
     let recovery_prompt = error.and_then(|error| self.dialect.as_ref()?.recovery_prompt(error));
     match error {
       Some(error) if recovery_prompt.is_some_and(|text| self.recovery.take_over(text)) => {
@@ -246,6 +278,39 @@ impl AcpCodec {
     Observed { events, signals }
   }
 
+  /// Adds one chunk to the open text, and returns the event of the other kind's text that the chunk closes.
+  fn hold_chunk(&mut self, kind: ChunkKind, text: &str) -> Option<Value> {
+    if text.is_empty() {
+      return None;
+    }
+    match &mut self.open_text {
+      Some((open_kind, open)) if *open_kind == kind => {
+        open.push_str(text);
+        None
+      }
+      _ => {
+        let closed = self.close_text();
+        self.open_text = Some((kind, text.to_string()));
+        closed
+      }
+    }
+  }
+
+  /// The event of the open text, which is then no longer held.
+  fn close_text(&mut self) -> Option<Value> {
+    self.open_text.take().map(|(kind, text)| kind.event(&text))
+  }
+
+  /// `events` with the open text's event first, when there are events to order it against.
+  fn after_text(&mut self, mut events: Vec<Value>) -> Vec<Value> {
+    if !events.is_empty()
+      && let Some(text) = self.close_text()
+    {
+      events.insert(0, text);
+    }
+    events
+  }
+
   /// The events of one `session/update` notification, and the agent text it carries. A dialect that claims the
   /// update kind reads it itself and its usage delta joins the turn's.
   fn update(&mut self, raw: &Value) -> Vec<Value> {
@@ -263,23 +328,19 @@ impl AcpCodec {
       && let Some(output) = dialect.update(update)
     {
       self.usage.add(&output.usage);
-      return output.events;
+      return self.after_text(output.events);
     }
-    match update.get("sessionUpdate").and_then(Value::as_str) {
+    let events = match update.get("sessionUpdate").and_then(Value::as_str) {
       Some("agent_message_chunk") => {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
         if let Some(latest) = self.latest_prompt() {
           self.texts.entry(latest).or_default().push_str(text);
         }
-        if text.is_empty() { Vec::new() } else { vec![make_text_event(text)] }
+        return self.hold_chunk(ChunkKind::Message, text).into_iter().collect();
       }
       Some("agent_thought_chunk") => {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
-        if text.is_empty() {
-          Vec::new()
-        } else {
-          vec![json!({"type": event_types::THINKING, "content": text})]
-        }
+        return self.hold_chunk(ChunkKind::Thought, text).into_iter().collect();
       }
       Some("tool_call") => {
         let input =
@@ -306,7 +367,8 @@ impl AcpCodec {
         })]
       }
       _ => Vec::new(),
-    }
+    };
+    self.after_text(events)
   }
 
   /// The prompt id of the most recent prompt written, or `None` before the first one.
@@ -401,6 +463,10 @@ impl MidturnCodec for AcpCodec {
     Ok(())
   }
 
+  fn take_open_text(&mut self) -> Vec<Value> {
+    self.close_text().into_iter().collect()
+  }
+
   fn turn_may_end(&self) -> bool {
     self.outstanding.is_empty() && self.recovery.owed().is_none()
   }
@@ -429,12 +495,13 @@ impl MidturnCodec for AcpCodec {
     self.outstanding = ids.iter().copied().collect();
     // The replayed answers take no delivery: `restore_undelivered` names the writes that still await one, because a
     // write logged after an answer before the cursor must not be claimed by that answer.
-    if cursor > 0 {
-      self.replay_open = false;
-    }
     // Output before the checkpoint was projected by the process that wrote it. Its requests and usage still count.
     for raw in read_output_before(&transport_dir.join(RAW_LOG_NAME), cursor)? {
       self.process(&raw, false);
+    }
+    // Set after the replay: the history that `session/load` sends before its response must not join the open text.
+    if cursor > 0 {
+      self.replay_open = false;
     }
     Ok(())
   }
@@ -538,13 +605,13 @@ mod tests {
       codec.encode_input("m2", "Also BRAVO1").unwrap().expect("the turn takes the message");
     assert_eq!(message.key, "5");
 
-    let observed = codec.observe(&chunk("final BRAVO1")).unwrap();
-    assert_eq!(observed.events, vec![make_text_event("final BRAVO1")]);
+    codec.observe(&chunk("final BRAVO1")).unwrap();
     let answered_initial = codec.observe(&response(4, usage(100, 10, 5))).unwrap();
     assert_eq!(answered_initial.signals, vec![MidturnSignal::Delivered(vec!["5".to_string()])]);
-    assert!(
-      answered_initial.events.is_empty(),
-      "the answer to the prompt that was superseded ends nothing"
+    assert_eq!(
+      answered_initial.events,
+      vec![make_text_event("final BRAVO1")],
+      "the answer to the superseded prompt closes its text and ends no turn"
     );
 
     let last = codec.observe(&response(5, usage(200, 20, 7))).unwrap();
@@ -688,8 +755,8 @@ mod tests {
       true,
     );
     codec.encode_prompt("Next").unwrap();
-    let live = codec.observe(&chunk("new answer")).unwrap();
-    assert_eq!(live.events, vec![make_text_event("new answer")]);
+    codec.observe(&chunk("new answer")).unwrap();
+    assert_eq!(codec.take_open_text(), vec![make_text_event("new answer")]);
   }
 
   #[test]
@@ -763,15 +830,16 @@ mod tests {
   fn the_result_is_the_text_after_the_last_tool_call() {
     let mut codec = codec();
     codec.encode_prompt("Check the codec").unwrap();
-    let preamble = codec.observe(&chunk("I will check the codec.")).unwrap();
-    assert_eq!(preamble.events, vec![make_text_event("I will check the codec.")]);
-    codec.observe(&tool_call("call-1")).unwrap();
+    codec.observe(&chunk("I will check the codec.")).unwrap();
+    let call = codec.observe(&tool_call("call-1")).unwrap();
+    assert_eq!(call.events[0], make_text_event("I will check the codec."));
     codec.observe(&chunk("The codec is ")).unwrap();
     codec.observe(&chunk("fine.")).unwrap();
     let ended = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
     assert_eq!(ended.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
-    assert_eq!(ended.events[0]["type"], event_types::RESULT);
-    assert_eq!(ended.events[0]["result"], "The codec is fine.");
+    assert_eq!(ended.events[0], make_text_event("The codec is fine."));
+    assert_eq!(ended.events[1]["type"], event_types::RESULT);
+    assert_eq!(ended.events[1]["result"], "The codec is fine.");
   }
 
   #[test]
@@ -784,7 +852,77 @@ mod tests {
     codec
       .observe(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}}))
       .unwrap();
-    let live = codec.observe(&chunk("live answer")).unwrap();
-    assert_eq!(live.events, vec![make_text_event("live answer")]);
+    codec.observe(&chunk("live answer")).unwrap();
+    assert_eq!(codec.take_open_text(), vec![make_text_event("live answer")]);
+  }
+
+  fn update(update: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": "session/update",
+      "params": {"sessionId": "session-1", "update": update}})
+  }
+
+  fn thought(text: &str) -> Value {
+    update(
+      json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}}),
+    )
+  }
+
+  #[test]
+  fn a_run_of_chunks_is_one_row_that_closes_before_the_next_action() {
+    let mut codec = codec();
+    codec.encode_prompt("Check").unwrap();
+    let thinking = |text: &str| json!({"type": event_types::THINKING, "content": text});
+    let mut rows = Vec::new();
+    for notification in [
+      thought("Let me "),
+      thought("look."),
+      chunk("I will "),
+      update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2})),
+      chunk("check."),
+      tool_call("call-1"),
+    ] {
+      rows.extend(codec.observe(&notification).unwrap().events);
+    }
+    assert_eq!(rows[..2], [thinking("Let me look."), make_text_event("I will check.")]);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["type"], event_types::TOOL_USE);
+  }
+
+  #[test]
+  fn text_open_at_a_prompt_response_or_a_failed_turn_is_stored_once() {
+    for answer in [
+      response(4, usage(1, 1, 0)),
+      json!({"jsonrpc": "2.0", "id": 4, "error": {"message": "quota exhausted"}}),
+    ] {
+      let mut codec = codec();
+      codec.encode_prompt("Check").unwrap();
+      codec.observe(&chunk("Half ")).unwrap();
+      codec.observe(&chunk("done")).unwrap();
+      let ended = codec.observe(&answer).unwrap();
+      assert_eq!(ended.events[0], make_text_event("Half done"));
+      let texts = ended.events.iter().filter(|event| event["type"] == event_types::ASSISTANT);
+      assert_eq!(texts.count(), 1);
+      assert!(codec.take_open_text().is_empty());
+    }
+  }
+
+  #[test]
+  fn a_codec_resumed_within_a_run_of_chunks_keeps_each_chunk_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let session_answer =
+      json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}});
+    let before = [chunk("replayed history"), session_answer, chunk("Said before "), chunk("the ")]
+      .iter()
+      .map(|line| format!("{line}\n"))
+      .collect::<String>();
+    std::fs::write(dir.path().join(RAW_LOG_NAME), &before).unwrap();
+
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let mut codec = AcpCodec::new(session);
+    codec.resume(&["4".to_string()], dir.path(), before.len() as u64).unwrap();
+    codec.observe(&chunk("restart.")).unwrap();
+    let ended = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
+    assert_eq!(ended.events[0], make_text_event("Said before the restart."));
+    assert_eq!(ended.events[1]["result"], "Said before the restart.");
   }
 }

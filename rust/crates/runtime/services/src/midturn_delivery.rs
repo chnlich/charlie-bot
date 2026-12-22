@@ -105,6 +105,12 @@ pub trait MidturnCodec: Send {
   /// One raw output event, read in order.
   fn observe(&mut self, raw: &Value) -> anyhow::Result<Observed>;
 
+  /// The events of agent text that the codec read and still holds, which it then no longer holds. A codec that emits
+  /// each piece of text as it reads it keeps the default.
+  fn take_open_text(&mut self) -> Vec<Value> {
+    Vec::new()
+  }
+
   /// Whether the turn may end now: no written request still awaits its answer.
   fn turn_may_end(&self) -> bool;
 
@@ -509,6 +515,13 @@ impl DeliveryState {
       }
     }
     Ok(events)
+  }
+
+  /// The events of the agent text the codec still holds. A follower takes them once it reads no more output of a turn
+  /// that it will not hand to another follower. A follower that lets its process go leaves them: the next one reads the
+  /// same output again.
+  pub fn take_open_text(&self) -> Vec<Value> {
+    self.codec.lock().expect("mid-turn codec mutex is not poisoned").take_open_text()
   }
 
   /// Writes the codec's owed system inputs, then applies a candidate turn end under the write lock. The input closes only when no written request still awaits its

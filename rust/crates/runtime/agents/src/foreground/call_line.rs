@@ -9,6 +9,14 @@ pub fn call_command(command: &str) -> String {
   format!("charliebot foreground-call --cmd-hex {}", encode_hex(command))
 }
 
+/// The hex argument of a command that is a whole call line: the text `call_command` writes, followed by hex digits
+/// alone. Shell syntax cannot sit in those digits, so a compound that names a call line never matches.
+pub fn call_line_hex(line: &str) -> Option<&str> {
+  line
+    .strip_prefix(call_command("").as_str())
+    .filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// Hex-encode `text`, two lowercase digits for each byte.
 pub fn encode_hex(text: &str) -> String {
   text.bytes().fold(String::with_capacity(text.len() * 2), |mut out, byte| {

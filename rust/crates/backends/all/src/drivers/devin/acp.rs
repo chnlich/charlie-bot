@@ -7,6 +7,8 @@
 //!   `title` and `kind` as fallbacks. Its input is `rawInput` and its id `toolCallId`.
 //! - A tool's output arrives in `content[].content.text` of `in_progress` `tool_call_update`s; the `completed` update
 //!   carries none. The dialect caches the latest text and emits it with the result, so the output is not lost.
+//! - `rawInput.command` of an `exec` call is the input after the foreground-cap hook rewrote it, a call line. The
+//!   dialect stores the command that the line carries, so readers and checks see which command ran.
 //! - `usage_update` reports each model inference twice — once bare and once with
 //!   `_meta."cognition.ai/subagent_context"` — with identical counts, and the prompt response's `usage` covers only
 //!   the final inference. The dialect counts each distinct signature once across consecutive `usage_update`s, so the
@@ -20,6 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use charliebot_agents::acp::codec::{AcpDialect, DialectOutput};
+use charliebot_agents::foreground::{call_line_hex, decode_hex};
 use charliebot_core::event_types;
 use charliebot_services::acp_usage::Usage;
 use charliebot_services::backend::Translate;
@@ -87,8 +90,14 @@ impl DevinDialect {
       return DialectOutput::default();
     }
     let name = tool_name(update);
-    let input =
+    let mut input =
       update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null);
+    if let Some(command) = input.get_mut("command")
+      && let Some(written) =
+        command.as_str().and_then(call_line_hex).and_then(|hex| decode_hex(hex).ok())
+    {
+      *command = Value::String(written);
+    }
     let call = self.tools.entry(id.clone()).or_default();
     if !name.is_empty() {
       call.name = name.clone();
@@ -280,6 +289,25 @@ mod tests {
         "input": {"command": "ls", "timeout": 1000},
       })]
     );
+  }
+
+  #[test]
+  fn a_call_line_is_stored_as_the_command_it_carries() {
+    let written = "cd /tmp && echo 'é'";
+    let line = charliebot_agents::foreground::call_command(written);
+    // An odd length, a shell suffix and a multi-byte character after the prefix are no call line.
+    let malformed = ["abc", "6c73 && ls", "aéb"]
+      .map(|tail| format!("charliebot foreground-call --cmd-hex {tail}"));
+    let cases = std::iter::once((line, written.to_string()))
+      .chain(malformed.map(|command| (command.clone(), command)));
+    for (reported, stored) in cases {
+      let notification = update(
+        "tool_call",
+        json!({"toolCallId": "call-1", "rawInput": {"command": reported, "timeout": 5}}),
+      );
+      let output = dialect().update(&notification["params"]["update"]).unwrap();
+      assert_eq!(output.events[0]["input"], json!({"command": stored, "timeout": 5}));
+    }
   }
 
   #[test]

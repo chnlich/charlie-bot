@@ -1302,6 +1302,12 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let mut refusal_resets_at = None;
   let mut quota_resets_at = None;
   let mut failure_account_label: Option<String> = None;
+  // A follow that lets its process go leaves the held text to the next follower, which reads it again.
+  if !let_go && let Some(state) = &midturn_state {
+    for event in state.take_open_text() {
+      handle_follow_event(event).await?;
+    }
+  }
   // The follow's acknowledgements join the item before any relayed turn records its own.
   item.user_event_ids = std::mem::take(&mut *ack_ids.lock().expect("resume acknowledgement mutex is not poisoned"));
   if cancelled {

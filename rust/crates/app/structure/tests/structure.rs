@@ -1671,6 +1671,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::metadata::BASE_BRANCH_FIELD`.",
   },
   OwnerRow {
+    name: "reply_sha256",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::cold_read::REPLY_SHA256_FIELD`, the digest key of a recorded reply check.",
+  },
+  OwnerRow {
     name: "task_type",
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::TASK_TYPE_FIELD`.",

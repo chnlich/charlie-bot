@@ -28,8 +28,9 @@ function talkCompleteFrame() {
 
 // Reads one server frame into the event the page acts on, or null for a frame the page does not use. The live socket
 // sends binary messages, which the page takes as ArrayBuffers (binaryType 'arraybuffer'); a text message arrives as a
-// string. `sources` maps each transcript id to its speaker ('user' or 'model') and is kept for the socket's life.
-function talkParseFrame(raw, sources) {
+// string. One utterance arrives as a start naming its speaker ('user' or 'model'), any number of final deltas that each
+// carry the next piece of its words, and a stop, all under one transcript id.
+function talkParseFrame(raw) {
   const frame = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw));
   switch (frame.event_type) {
     case 'interaction.connected':
@@ -37,11 +38,12 @@ function talkParseFrame(raw, sources) {
     case 'output.audio.append':
       return {type: 'audio', data: frame.data};
     case 'output.transcript.start':
-      sources.set(frame.transcript_id, frame.source);
-      return frame.source === 'model' ? {type: 'turn'} : null;
+      return {type: 'transcriptStart', id: frame.transcript_id, source: frame.source};
     case 'output.transcript.delta':
       if (frame.transcription_type === 'interim') return null;
-      return {type: 'transcript', source: sources.get(frame.transcript_id), text: frame.text || ''};
+      return {type: 'transcriptDelta', id: frame.transcript_id, text: frame.text || ''};
+    case 'output.transcript.stop':
+      return {type: 'transcriptStop', id: frame.transcript_id};
     case 'function_call':
       return {type: 'call', name: frame.name, args: frame.arguments || {}, callId: frame.call_id};
     case 'output.interrupted':

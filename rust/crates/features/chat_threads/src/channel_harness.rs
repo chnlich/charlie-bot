@@ -17,6 +17,7 @@ use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::trigger_files::TriggerStatus;
 use charliebot_store::{ChatEvent, CreateTask, StoreResult, TaskCaller};
+use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::dispatch::DispatchExecutor;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -210,6 +211,48 @@ impl ChannelHome {
   /// A manager session with no chat origin.
   pub(crate) async fn plain_session(&self, session_id: &str) -> SessionMetadata {
     self.create_session(session_id, &format!("session {session_id}"), Map::new()).await
+  }
+
+  /// The archived manager session `session_id` under the archived parent `<session_id>-parent`.
+  pub(crate) async fn archived_under_archived_parent(&self, session_id: &str) {
+    let parent = format!("{session_id}-parent");
+    self.plain_session(&parent).await;
+    let child = CreateTask {
+      request_id: format!("session-{session_id}"),
+      task_parent_id: Some(parent.clone()),
+      profile: TaskProfile::Manager,
+      task: None,
+      name: Some(format!("session {session_id}")),
+      backend: Some(self.backend.to_string()),
+      group: None,
+      session_id: Some(session_id.to_string()),
+    };
+    self
+      .features
+      .store
+      .create_task(child, self.caller.clone(), Map::new())
+      .await
+      .expect("the child session is created");
+    self
+      .handles
+      .tasks
+      .completion
+      .archive_subtree(
+        &parent,
+        Some(&format!("archive-{parent}")),
+        "archived by the user",
+        &[],
+        &[],
+        &ArchiveAuthority::Operator,
+      )
+      .await
+      .expect("the subtree archives");
+  }
+
+  /// Whether `session_id` and its parent from `archived_under_archived_parent` are archived, in that order.
+  pub(crate) fn archived_with_parent(&self, session_id: &str) -> (bool, bool) {
+    let archived = |id: &str| self.features.store.archived_of(id).expect("the task state reads");
+    (archived(session_id), archived(&format!("{session_id}-parent")))
   }
 
   /// A manager session whose origin slot holds `origin` in `platform`'s stored shape.

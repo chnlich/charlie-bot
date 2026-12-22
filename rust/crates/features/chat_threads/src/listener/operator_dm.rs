@@ -1,8 +1,9 @@
 //! The operator's direct-message place: the one-to-one chat between the bot and the operator. A session with no
 //! listened place and no origin thread opens it through `slack reply`-style sends (`open_operator_dm` on the
 //! adapter), registers the root message's thread as its listened place (`register`), and the operator's replies then
-//! land like any listened message. `operator_dm_unreceived` takes an operator message that resolves to no place. An archived session reopens for the
-//! operator's message in its operator-DM place (`takes_reopen`, `land_reopened`), the `@` path's steps.
+//! land like any listened message. `operator_dm_unreceived` takes an operator message that resolves to no place. An
+//! archived session reopens for the operator's message in its operator-DM place or its own thread (`takes_reopen`,
+//! `land_reopened`), the `@` path's steps.
 //!
 //! The listener file keeps the platform's ordinary thread key — the DM channel id sits in the channel position — so
 //! the place is recognisable from the stored key alone (`ChannelDriver::operator_dm_key`), which the pending-wake
@@ -22,7 +23,8 @@ use serde_json::{Value, json};
 use crate::listener::arrival::{self, Target};
 use crate::listener::backfill;
 use crate::listener::operator_dm_place::{is_operator_dm_place, is_operator_message};
-use crate::listener::reopen::{catch_up_reopened, reopen_if_archived};
+use crate::listener::own_thread;
+use crate::listener::reopen::reopen_if_archived;
 use crate::listener::reply::ReplyTarget;
 use crate::reply_event::reply_receipt;
 use crate::thread_base::{
@@ -259,8 +261,8 @@ async fn replayed_receipt(
   Ok(existing.map(|event| reply_receipt(&event, operator_only_links, platform)))
 }
 
-/// Whether `message` takes the archived-session reopen of its operator-DM place: the sender is the operator and the
-/// session is archived. Every other place and every other sender keeps the archived skip.
+/// Whether `message` takes the archived-session reopen: the sender is the operator, the session is archived, and the
+/// place is the operator DM or the session's own thread (`own_thread`). Everything else keeps the archived skip.
 pub async fn takes_reopen(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &FeatureContext,
@@ -272,16 +274,20 @@ pub async fn takes_reopen(
   if !is_operator_message(features, platform.name, message)? {
     return Ok(false);
   }
-  if !is_operator_dm_place(adapter, origin).await? {
-    return Ok(false);
-  }
   let Some(meta) = features.store.get_session(&target.session_id).await? else {
     return Ok(false);
   };
-  archived_for_follow(features, &meta).await
+  if !archived_for_follow(features, &meta).await? {
+    return Ok(false);
+  }
+  Ok(
+    target.thread
+      || is_operator_dm_place(adapter, origin).await?
+      || own_thread::is_own_thread(adapter, features, target, origin, message).await?,
+  )
 }
 
-/// Land one operator message into its registered operator-DM place after `takes_reopen` answered true: the session
+/// Land one operator message into its listened place after `takes_reopen` answered true: the session
 /// reopens as the `@` path reopens it (archived ancestors included, archive mode kept) and its listened places catch
 /// up first so no message below the moved read point is lost — the catch-up lands the message too when the place
 /// holds it, so it is then read from the log; a message the catch-up missed takes the ordinary land. A session that
@@ -298,7 +304,7 @@ pub async fn land_reopened(
   let session_id = target.session_id.as_str();
   let request_id = format!("{}-dm:{}", platform.name, message.id);
   let stored = if reopen_if_archived(handles, session_id, &request_id, false).await? {
-    catch_up_reopened(handles, platform, session_id).await?;
+    own_thread::catch_up_reopened(adapter, handles, target, origin).await?;
     match arrival::stored_arrival(features, platform, session_id, &message.id)? {
       stored @ Some(_) => stored,
       // The catch-up did not hold the message (a platform whose reopen reads nothing of the place, or a read that

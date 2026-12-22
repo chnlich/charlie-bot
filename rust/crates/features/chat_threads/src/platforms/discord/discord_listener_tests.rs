@@ -982,6 +982,7 @@ async fn test_archived_session_skips_an_unmentioned_message() {
   home.thread_session(&sid, origin(THREAD), None).await;
   home.features.store.archive_session(&sid).await.unwrap();
   let mut payload = message("1000000000000000100", THREAD);
+  payload["author"]["id"] = json!(OTHER_USER);
   payload["mentions"] = json!([]);
   payload["content"] = json!("the follow-up");
   assert_eq!(
@@ -1024,6 +1025,7 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
   assert_eq!(home.features.store.task_state(&sid).unwrap(), "archived");
 
   let mut follow = message(&follow_id, THREAD);
+  follow["author"]["id"] = json!(OTHER_USER);
   follow["mentions"] = json!([]);
   follow["content"] = json!("the follow-up");
   assert_eq!(
@@ -1036,7 +1038,7 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
   home.fake().channels.insert(
     THREAD.to_string(),
     vec![
-      thread_message(&follow_id, ALLOWED_USER, false, "the follow-up"),
+      thread_message(&follow_id, OTHER_USER, false, "the follow-up"),
       thread_message(&mention_id, ALLOWED_USER, false, "plan the release"),
     ],
   );

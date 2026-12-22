@@ -316,39 +316,158 @@ async fn a_channel_listener_backfills_the_top_level_posts_missed_at_connect() {
   );
 }
 
+/// A thread message as the thread read returns it.
+fn reply_in(user: &str, ts: &str, text: &str) -> Value {
+  json!({"ts": ts, "user": user, "text": text})
+}
+
+/// A thread root that `session_id` posted.
+fn post_of(session_id: &str, ts: &str) -> Value {
+  json!({"ts": ts, "user": "U_BOT", "text": "an answer", "metadata": {
+    "event_type": "charliebot_post",
+    "event_payload": {"key": "reply#1", "session_id": session_id}
+  }})
+}
+
+fn app_mention(ts: &str, thread_ts: Option<&str>) -> Value {
+  let mut event = json!({
+    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": ts, "text": "<@U_BOT> please answer",
+  });
+  if let Some(thread_ts) = thread_ts {
+    event["thread_ts"] = json!(thread_ts);
+  }
+  event
+}
+
 #[tokio::test]
-async fn an_at_reopens_an_archived_channel_listener_and_its_missed_posts_land_before_the_mention() {
+async fn an_at_in_its_own_thread_reopens_an_archived_channel_listener_and_its_missed_posts_land_first()
+ {
   let api = FakeApi::start(&[]).await;
   // The reopen's catch-up builds its client from the features, so it reads the fake.
   let home = Home::with_api(&api);
-  home.plain_session("s-channel").await;
+  home.archived_under_archived_parent("s-channel").await;
   listen_channel(&home, "s-channel", Some(&recent_ts(1))).await;
-  home.features.store.archive_session("s-channel").await.unwrap();
-  let missed = recent_ts(2);
-  let mention_ts = recent_ts(3);
-  api.set_channel_history(vec![
-    channel_message("U_OTHER", &missed, "posted while archived", json!({})),
-    channel_message("U_ALLOWED", &mention_ts, "<@U_BOT> please answer", json!({})),
-  ]);
-  let mention = json!({
-    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": mention_ts, "text": "<@U_BOT> please answer",
-  });
+  let (root, missed, mention_ts) = (recent_ts(2), recent_ts(3), recent_ts(4));
+  api.set_channel_history(vec![channel_message(
+    "U_OTHER",
+    &missed,
+    "posted while archived",
+    json!({}),
+  )]);
+  api.set_thread_messages(vec![post_of("s-channel", &root)]);
 
-  let answered =
-    handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+  let answered = handle_app_mention(
+    &app_mention(&mention_ts, Some(&root)),
+    Some(TEAM),
+    &home.handles,
+    Arc::clone(&api.client),
+  )
+  .await
+  .unwrap();
 
   assert_eq!(answered.as_deref(), Some("s-channel"));
-  assert_eq!(
-    home.features.store.task_state("s-channel").unwrap(),
-    "open",
-    "the @ reopens the listener's session"
-  );
+  assert_eq!(home.archived_with_parent("s-channel"), (false, false), "the @ reopens");
   let stored = home.stored("s-channel");
-  assert!(
-    stored.contains("posted while archived"),
-    "the missed post lands before the @ moves the read point: {stored}"
-  );
-  assert!(stored.contains("please answer"), "the @ lands once: {stored}");
+  let missed_at = stored.find("posted while archived").expect("the missed post lands");
+  let mention_at = stored.find("please answer").expect("the @ lands");
+  assert!(missed_at < mention_at, "the missed post lands before the @: {stored}");
+}
+
+#[tokio::test]
+async fn an_at_outside_its_threads_opens_a_new_session_and_leaves_an_archived_channel_listener_archived()
+ {
+  // Slack sends one `@` as both events, in no fixed order.
+  for (in_thread, message_first) in [(false, false), (false, true), (true, false), (true, true)] {
+    let case = format!("in_thread={in_thread} message_first={message_first}");
+    let api = FakeApi::start(&[]).await;
+    let home = Home::with_api(&api);
+    home.archived_under_archived_parent("s-channel").await;
+    let (root, earlier, mention_ts) = (recent_ts(1), recent_ts(2), recent_ts(3));
+    let thread = if in_thread { root.clone() } else { mention_ts.clone() };
+    // The channel listener had read the thread up to the earlier message.
+    let points = BTreeMap::from([(String::new(), root.clone()), (root.clone(), earlier.clone())]);
+    home.listen(&SLACK, CHANNEL_KEY, "s-channel", "Slack #synthetic-room", points).await;
+    api.set_thread_messages(if in_thread {
+      vec![
+        reply_in("U_OTHER", &root, "root words"),
+        reply_in("U_OTHER", &earlier, "earlier human message"),
+        reply_in("U_ALLOWED", &mention_ts, "<@U_BOT> please answer"),
+      ]
+    } else {
+      vec![reply_in("U_ALLOWED", &mention_ts, "<@U_BOT> please answer")]
+    });
+    let mention = app_mention(&mention_ts, in_thread.then_some(root.as_str()));
+    let mut message = mention.clone();
+    message["type"] = json!("message");
+    let capture = LogCapture::default();
+    let _guard = capture.install();
+
+    let new_session = summon_session_id(TEAM, CHANNEL, &thread);
+    for is_message in [message_first, !message_first] {
+      let client = Arc::clone(&api.client);
+      if is_message {
+        handle_message(&message, Some(TEAM), &home.handles, client).await.unwrap();
+      } else {
+        let answered =
+          handle_app_mention(&mention, Some(TEAM), &home.handles, client).await.unwrap();
+        assert_eq!(answered.as_deref(), Some(new_session.as_str()), "{case}");
+      }
+    }
+
+    assert_eq!(home.archived_with_parent("s-channel"), (true, true), "{case}");
+    assert!(!home.stored("s-channel").contains("please answer"), "{case}");
+    let stored = home.stored(&new_session);
+    assert!(stored.contains("please answer"), "{case}: {stored}");
+    assert_eq!(in_thread, stored.contains("earlier human message"), "{case}: {stored}");
+    wait_until(|| !home.launches().is_empty()).await;
+    assert_eq!(home.launches().len(), 1, "one round: {case}");
+    assert!(!capture.text().contains("workspace_mismatch"), "{case}: {}", capture.text());
+
+    if !in_thread {
+      // The new session gives the thread up, and the channel listener reopens: the answered `@` is not unread work.
+      unlisten_thread(&home, &thread).await;
+      home.features.store.unarchive_session("s-channel").await.unwrap();
+      let dispatch = &home.handles.tasks.dispatch;
+      dispatch
+        .reopen_chain_for_input("s-channel", "unarchive", "unarchived by the user")
+        .await
+        .unwrap();
+      api.set_channel_history(vec![message.clone()]);
+      // The fake serves one reply list for every thread, and the `@` has no replies.
+      api.set_thread_messages(Vec::new());
+      catch_up_session(&home.handles, "s-channel").await.unwrap();
+      assert!(!home.stored("s-channel").contains("please answer"), "{case}");
+    }
+  }
+}
+
+#[tokio::test]
+async fn only_the_operators_message_in_its_own_thread_reopens_an_archived_channel_listener() {
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  home.archived_under_archived_parent("s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let root = recent_ts(1);
+  let reply =
+    |user: &str, ts: &str, text: &str| channel_message(user, ts, text, json!({"thread_ts": root}));
+  let take = async |event: Value| {
+    handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap()
+  };
+
+  // A thread the session never posted in, and a top-level post.
+  api.set_thread_messages(vec![reply_in("U_OTHER", &root, "root words")]);
+  assert_eq!(take(reply("U_ALLOWED", &recent_ts(2), "elsewhere")).await, None);
+  let top = channel_message("U_ALLOWED", &recent_ts(3), "top-level", json!({}));
+  assert_eq!(take(top).await, None);
+  // Another person in the session's own thread.
+  api.set_thread_messages(vec![post_of("s-channel", &root)]);
+  assert_eq!(take(reply("U_OTHER", &recent_ts(4), "from a colleague")).await, None);
+  assert_eq!(home.archived_with_parent("s-channel"), (true, true));
+
+  let landed = take(reply("U_ALLOWED", &recent_ts(5), "from the operator")).await;
+  assert_eq!(landed.as_deref(), Some("s-channel"));
+  assert_eq!(home.archived_with_parent("s-channel"), (false, false));
+  assert!(home.stored("s-channel").contains("from the operator"));
 }
 
 #[tokio::test]

@@ -423,8 +423,8 @@ pub async fn load_chat_events(
   blocking(features, move |store| store.load_chat_events_shared_sync(&session_id)).await
 }
 
-/// Whether a session is archived, by its own status or by an archived task ancestor. A non-mention message to an
-/// archived session is skipped: only a mention reopens it (`accept_summon`).
+/// Whether a session is archived, by its own status or by an archived task ancestor. What reopens one is decided in
+/// `listener::own_thread` and `listener::operator_dm::takes_reopen`.
 pub async fn archived_for_follow(
   features: &FeatureContext,
   meta: &SessionMetadata,

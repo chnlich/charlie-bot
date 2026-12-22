@@ -822,3 +822,110 @@ async fn a_message_from_a_sender_of_unknown_type_in_a_listened_group_logs_its_re
   assert!(line.contains("message_id=om_synthetic_anonymous"), "{line}");
   assert!(line.contains("result=unknown_sender"), "{line}");
 }
+
+/// A stub whose topic `TOPIC_THREAD` lists `items`.
+async fn topic_stub(items: Vec<Value>) -> Stub {
+  serve(move |request| {
+    if request.target.contains("container_id_type=thread") {
+      Answer::json(json!({"code": 0, "data": {"items": items, "has_more": false}}))
+    } else if request.target.contains("/members")
+      || request.target.contains("container_id_type=chat")
+    {
+      Answer::json(json!({"code": 0, "data": {"items": [], "has_more": false}}))
+    } else if request.target.ends_with("/messages/om_synthetic_at") {
+      // A top-level message has no topic thread yet.
+      Answer::json(json!({"code": 0, "data": {"items": [{"message_id": "om_synthetic_at"}]}}))
+    } else {
+      Answer::json(json!({"code": 0, "data": {}}))
+    }
+  })
+  .await
+}
+
+/// The archived group listener `s-group` under an archived parent, with the read points it is given.
+async fn listen_archived_group(home: &Home, points: std::collections::BTreeMap<String, String>) {
+  home.archived_under_archived_parent("s-group").await;
+  home.listen(&FEISHU, GROUP_KEY, "s-group", "Feishu release room", points).await;
+}
+
+#[tokio::test]
+async fn an_at_outside_its_threads_opens_a_new_session_and_leaves_an_archived_group_listener_archived()
+ {
+  for in_topic in [false, true] {
+    let mention_time = recent_millis(10);
+    let stub = topic_stub(vec![
+      thread_item("om_synthetic_early", "1700000001000", TOPIC_THREAD, "earlier human message"),
+      thread_item("om_synthetic_at", &mention_time, TOPIC_THREAD, "please answer"),
+    ])
+    .await;
+    let home = Home::with_api(&stub);
+    listen_archived_group(&home, read_points(ROOT, Some("1700000001000-om_synthetic_early"))).await;
+    let topic = in_topic.then_some((ROOT, TOPIC_THREAD));
+    let payload =
+      person(ALLOWED_USER, message("om_synthetic_at", &mention_time, topic, "please answer", true));
+
+    let session = route_inner(&home, &stub, &payload, &allowed_users())
+      .await
+      .expect("the event routes")
+      .expect("the summon takes the @");
+
+    assert_ne!(session, "s-group", "in_topic={in_topic}");
+    assert_eq!(home.archived_with_parent("s-group"), (true, true), "in_topic={in_topic}");
+    assert!(!home.stored("s-group").contains("please answer"), "in_topic={in_topic}");
+    let stored = home.stored(&session);
+    assert_eq!(in_topic, stored.contains("earlier human message"), "{stored}");
+    if !in_topic {
+      let file = home.listener(&FEISHU, GROUP_KEY).expect("the group listener stays");
+      assert_eq!(
+        file.read_points.get("om_synthetic_at"),
+        Some(&format!("{mention_time}-om_synthetic_at")),
+        "the answered @ is read for the group listener"
+      );
+    }
+  }
+}
+
+/// A home whose archived group listener posted in the topic `ROOT`, with the stub that lists the topic.
+async fn archived_listener_with_its_topic() -> (Home, Stub) {
+  let stub =
+    topic_stub(vec![thread_item("om_synthetic_post", "1700000001000", TOPIC_THREAD, "an answer")])
+      .await;
+  let home = Home::with_api(&stub);
+  listen_archived_group(&home, read_points("", None)).await;
+  own_post::record_post(&home.features, &FEISHU, "om_synthetic_post", "s-group")
+    .await
+    .expect("the own post records");
+  (home, stub)
+}
+
+#[tokio::test]
+async fn an_at_in_its_own_topic_reopens_an_archived_group_listener() {
+  let (home, stub) = archived_listener_with_its_topic().await;
+  let topic = Some((ROOT, TOPIC_THREAD));
+  let payload =
+    person(MEMBER, message("om_synthetic_at", &recent_millis(10), topic, "please answer", true));
+
+  assert_eq!(route(&home, &stub, &payload).await.as_deref(), Some("s-group"));
+  assert_eq!(home.archived_with_parent("s-group"), (false, false));
+  assert!(home.stored("s-group").contains("please answer"));
+}
+
+#[tokio::test]
+async fn only_the_operators_message_in_its_own_topic_reopens_an_archived_group_listener() {
+  let (home, stub) = archived_listener_with_its_topic().await;
+  let topic = Some((ROOT, TOPIC_THREAD));
+  let other = person(
+    MEMBER,
+    message("om_synthetic_other", &recent_millis(10), topic, "from a colleague", false),
+  );
+  assert_eq!(route(&home, &stub, &other).await, None);
+  assert_eq!(home.archived_with_parent("s-group"), (true, true));
+
+  let operator = person(
+    ALLOWED_USER,
+    message("om_synthetic_operator", &recent_millis(20), topic, "from the operator", false),
+  );
+  assert_eq!(route(&home, &stub, &operator).await.as_deref(), Some("s-group"));
+  assert_eq!(home.archived_with_parent("s-group"), (false, false));
+  assert!(home.stored("s-group").contains("from the operator"));
+}

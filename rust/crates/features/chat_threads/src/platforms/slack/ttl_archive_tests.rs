@@ -1,5 +1,5 @@
-//! The TTL archive path through Slack's real summon and follow entries: a TTL-archived thread skips an unmentioned
-//! follow-up, an @ reopens it, and the reopened round carries the follow-up.
+//! The TTL archive path through Slack's real summon and follow entries: a TTL-archived thread skips another person's
+//! unmentioned follow-up, an @ reopens it, and the reopened round carries the follow-up.
 
 use std::sync::Arc;
 
@@ -39,7 +39,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
   let follow = json!({
-    "type": "message", "channel": "C_TEST", "user": "U_ALLOWED", "thread_ts": TS, "ts": follow_ts,
+    "type": "message", "channel": "C_TEST", "user": "U_OTHER", "thread_ts": TS, "ts": follow_ts,
     "text": "follow-up without a mention",
   });
   let armed =
@@ -50,7 +50,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
 
   api.set_thread_messages(vec![
     json!({"type": "message", "user": "U_ALLOWED", "ts": TS, "text": "first question"}),
-    json!({"type": "message", "user": "U_ALLOWED", "ts": follow_ts, "text": "follow-up without a mention"}),
+    json!({"type": "message", "user": "U_OTHER", "ts": follow_ts, "text": "follow-up without a mention"}),
     json!({"type": "message", "user": "U_ALLOWED", "ts": mention_ts, "text": "please answer"}),
   ]);
   let mention = json!({

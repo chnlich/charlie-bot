@@ -27,6 +27,7 @@ use super::roots::{Vanished, children_of};
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{guards, keys};
 use crate::config::{ClassConfig, ClassName};
+use crate::realpath_memo::RealpathMemo;
 
 /// The run files a closed or archived session keeps: the run record, the report and findings the review path reads, and
 /// the kept conclusion. The names of the last three are the store's run-conclusion constants.
@@ -47,6 +48,8 @@ pub(super) fn select(
     return Ok(ClassScan { candidates: Vec::new(), kept: Vec::new(), expired: false });
   };
   let real_root = paths::realpath(&sessions);
+  // The entries of a run share their parent, which is resolved once; the delete stage rechecks each entry afresh.
+  let parents = RealpathMemo::default();
   let mut candidates = Vec::new();
   for session in children.into_iter().filter(|child| child.metadata.is_dir()) {
     if deadline.expired() {
@@ -77,7 +80,7 @@ pub(super) fn select(
         if is_kept(&entry.path) {
           continue;
         }
-        let own = check_entry(&real_root, &entry.path, protected)?;
+        let own = check_entry(&real_root, &entry.path, protected, Some(&parents))?;
         let Some(scan) = TreeScan::of(&own)? else {
           continue;
         };
@@ -104,10 +107,10 @@ pub(super) fn check_entry(
   real_root: &Path,
   entry: &Path,
   protected: &[PathBuf],
+  parents: Option<&RealpathMemo>,
 ) -> Result<PathBuf> {
-  let outside_store: Vec<PathBuf> =
-    protected.iter().filter(|path| path.as_path() != real_root).cloned().collect();
-  let own = guards::check_entry(real_root, entry, &outside_store)?;
+  let outside_store = protected.iter().filter(|path| path.as_path() != real_root);
+  let own = guards::check_entry(real_root, entry, outside_store, parents)?;
   let in_a_run = own
     .parent()
     .and_then(layout::session_dir_of_run)

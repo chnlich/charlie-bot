@@ -1,16 +1,17 @@
 //! The delete stage of the standing classes. Each selected path gets one outcome. Before the first delete, every path's
 //! root and protected checks run, so one bad path stops the run with nothing removed. Then, largest candidates first,
-//! the run stops at the deadline, rechecks each path, and removes it. A process-held path, a path with a socket or
-//! named pipe, and a path that changed after the scan are kept. An unlinked uv cache file is removed only under the
-//! cache's lock, which is never waited for: a held lock keeps the file, and a file linked since the scan is kept. A
-//! failed delete is recorded and the run goes on. A path whose entries vanish before or during its removal is gone, not
-//! failed. A failed guard read stops the run at that path, and the paths after it are not run.
+//! the run stops at the deadline, rechecks each path, and removes it. A process-held path (see `process_snapshot`), a
+//! path with a socket or named pipe, and a path that changed after the scan are kept. An unlinked uv cache file is
+//! removed only under the cache's lock, which is never waited for: a held lock keeps the file, and a file linked since
+//! the scan is kept. A failed delete is recorded and the run goes on. A path whose entries vanish before or during its
+//! removal is gone, not failed. A failed guard read stops the run at that path, and the paths after it are not run.
 
 use std::fs;
 use std::fs::Metadata;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -21,6 +22,7 @@ use charliebot_services::session_path_removal::SessionPathRemovalFn;
 use super::age::TreeScan;
 use super::deadline::Deadline;
 use super::priority::{self, Planned};
+use super::process_snapshot::ProcessSnapshot;
 use super::records::{PathOutcome, PathResult};
 use super::run_files;
 use super::types::AgeLine;
@@ -28,7 +30,7 @@ use super::uv_lock::{self, Admit};
 use super::{ClassSelection, age, guards};
 use crate::config::ClassName;
 use crate::freed::Ledger;
-use crate::process::{self, UnreadableProcesses};
+use crate::process::UnreadableProcesses;
 use crate::realpath_memo::RealpathMemo;
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
@@ -62,20 +64,24 @@ pub(crate) fn apply_with_ledger(
   ledger: &mut Ledger,
 ) -> ApplyOutcome {
   let planned: Vec<Planned<'_>> = priority::ordered(selections);
-  let bad_root = planned.iter().find_map(|item| check_candidate(item, ctx.protected).err());
+  // Candidates share parents, which this pass resolves once; `remove` rechecks each path afresh.
+  let parents = RealpathMemo::default();
+  let bad_root =
+    planned.iter().find_map(|item| check_candidate(item, ctx.protected, Some(&parents)).err());
   if let Some(error) = bad_root {
     return stopped_at(&planned, Vec::new(), UnreadableProcesses::new(), format!("{error:#}"));
   }
   let mut outcomes = Vec::new();
   let mut unreadable = UnreadableProcesses::new();
-  // The stage's realpaths: every removal's process check resolves the same raw paths, so the memo lasts the stage.
+  // The stage's realpaths: every process-table read resolves the same raw paths, so the memo lasts the stage.
   let memo = RealpathMemo::default();
+  let mut processes = ProcessSnapshot::new(ctx.proc_root, &memo);
   let planned_by_position = planned.iter().enumerate();
   for (position, item) in planned_by_position {
     if ctx.deadline.expired() {
       return stopped_at(&planned[position..], outcomes, unreadable, ctx.deadline.stop_reason());
     }
-    match remove(item, ctx, &mut unreadable, ledger, &memo) {
+    match remove(item, ctx, &mut unreadable, ledger, &mut processes) {
       Ok((result, freed)) => outcomes.push(outcome(item, result, freed)),
       Err(error) => {
         return stopped_at(&planned[position..], outcomes, unreadable, format!("{error:#}"));
@@ -92,19 +98,16 @@ fn remove(
   ctx: &ApplyContext<'_>,
   unreadable: &mut UnreadableProcesses,
   ledger: &mut Ledger,
-  memo: &RealpathMemo,
+  processes: &mut ProcessSnapshot<'_>,
 ) -> Result<(PathResult, u64)> {
   let path = &item.candidate.path;
-  check_candidate(item, ctx.protected)?;
+  check_candidate(item, ctx.protected, None)?;
   let metadata = match fs::symlink_metadata(path) {
     Ok(metadata) => metadata,
     Err(error) if age::is_gone(&error) => return Ok((PathResult::Gone, 0)),
     Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
   };
-  let (used, unreadable_now) =
-    process::in_use_paths(std::slice::from_ref(path), ctx.proc_root, memo)?;
-  unreadable.extend(unreadable_now);
-  if used.contains(path) {
+  if processes.holds(path, Instant::now(), unreadable)? {
     return Ok((PathResult::Kept("in-use".to_string()), 0));
   }
   // The tree scan does not follow links, so a link is aged, and checked for IPC entries, as the link itself. A tree
@@ -163,12 +166,16 @@ fn remove(
 
 /// The entry check of a selected path, by the class that selected it: a `run_files` entry has its own guard, and every
 /// other entry the two-way protected check.
-fn check_candidate(item: &Planned<'_>, protected: &[PathBuf]) -> Result<PathBuf> {
+fn check_candidate(
+  item: &Planned<'_>,
+  protected: &[PathBuf],
+  parents: Option<&RealpathMemo>,
+) -> Result<PathBuf> {
   let root = &item.candidate.root;
   let path = &item.candidate.path;
   match item.class {
-    ClassName::RunFiles => run_files::check_entry(root, path, protected),
-    _ => guards::check_entry(root, path, protected),
+    ClassName::RunFiles => run_files::check_entry(root, path, protected, parents),
+    _ => guards::check_entry(root, path, protected, parents),
   }
 }
 

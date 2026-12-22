@@ -5,6 +5,7 @@ pub mod config;
 mod entry;
 mod freed;
 mod git;
+mod mention_index;
 mod process;
 mod realpath_memo;
 mod references;

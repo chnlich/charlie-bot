@@ -1,6 +1,7 @@
-//! The in-use stage of a list run. The delete stage checks each path against the process table just before it removes
-//! the path. A list run checks every candidate against the same table, through the same `process::in_use_paths`, so it
-//! stops on each read error the delete stage stops on, and it names each candidate the delete stage keeps as in use.
+//! The in-use stage of a list run. The delete stage checks each path against a recent read of the process table (see
+//! `process_snapshot`) before it removes the path. A list run checks every candidate against one read, through the same
+//! `process::HeldPaths`, so it stops on each read error the delete stage stops on, and it names each candidate the
+//! delete stage keeps as in use.
 
 use std::path::{Path, PathBuf};
 

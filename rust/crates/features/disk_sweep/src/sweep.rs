@@ -17,6 +17,7 @@ use tokio::runtime::Handle;
 use crate::config::{self, ClassName, DiskSweepConfig};
 use crate::freed::{Ledger, TreeInodes};
 use crate::git::WorktreeInspection;
+use crate::mention_index::MentionIndex;
 use crate::process::UnreadableProcesses;
 use crate::realpath_memo::RealpathMemo;
 use crate::standing::deadline::Deadline;
@@ -469,9 +470,11 @@ fn scan_worktrees(
   }
   // The command runs once per scan. Its failure returns here, before any removal, so the whole sweep removes nothing.
   if let Some(command) = &roots.disk_sweep.reference_command {
-    let records = references::load(command)?;
+    let records = MentionIndex::new(references::load(command)?);
     for row in &mut rows {
-      if row.action != SweepAction::Skip && references::names(&records, &row.path) {
+      if row.action != SweepAction::Skip
+        && records.first_naming(&references::path_forms(&row.path)).is_some()
+      {
         row.mark_skipped("external-reference");
       }
     }

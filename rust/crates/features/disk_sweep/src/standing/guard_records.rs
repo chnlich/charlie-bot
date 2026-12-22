@@ -4,7 +4,7 @@
 use anyhow::Result;
 use charliebot_core::config::sessions_dir_in;
 
-use super::references::NamingRecord;
+use super::references::ReferenceIndex;
 use super::types::Inputs;
 use super::{
   references,
@@ -17,7 +17,7 @@ pub(super) struct GuardRecords {
   pub(super) resume_ids: Ids,
   /// The records that name paths: each pending trigger, the host config, each cron file, each systemd unit and each
   /// crontab, with its file.
-  pub(super) references: Vec<NamingRecord>,
+  pub(super) references: ReferenceIndex,
 }
 
 impl GuardRecords {

@@ -69,10 +69,11 @@ pub(crate) async fn await_head<R: LandRemote>(
   let mut clock = WatchClock::start(watch.since, watch.cadence.poll)?;
   let mut reruns = Reruns::new();
   loop {
-    let runs = match await_head_runs(remote, ctx, sha, &expectation, &reruns, &mut clock, watch).await? {
+    let mut runs = match await_head_runs(remote, ctx, sha, &expectation, &reruns, &mut clock, watch).await? {
       Ok(runs) => runs,
       Err(gate) => return Ok(gate),
     };
+    job_rerun::clear_lone_cancellations(remote, ctx, &expectation, &reruns, &mut clock, &mut runs).await;
     // A cancelled job that a required check needs, and a needed job that ended with no verdict, make the check's own
     // result provisional: GitHub reruns the check's job with the dependency's, so the failure or cancellation the
     // check shows meanwhile is not the head's verdict. The head is judged without those checks' runs.
@@ -472,6 +473,10 @@ mod tests {
     }
 
     async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
+      unreachable!("the wait reads only the check runs")
+    }
+
+    async fn job_annotations(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<ci_gate::PagedRead> {
       unreachable!("the wait reads only the check runs")
     }
 

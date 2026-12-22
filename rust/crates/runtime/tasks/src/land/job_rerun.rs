@@ -5,7 +5,12 @@
 //! the landing without a rerun; only a head that clears the judgment has its cancelled jobs rerun. Each check is rerun at
 //! most once by one wait: the wait records the check name, and holds the head while GitHub has not yet listed the new
 //! run. A job whose rerun is cancelled too is not rerun again: its newest run is marked `rerun`, and the head ends
-//! unsettled. A run that GitHub cancelled as a whole (a newer head or a merge cancelled its workflow run) is not rerun.
+//! unsettled. A run that GitHub cancelled as a whole (a newer head, a merge or a person cancelled it) is not rerun.
+//!
+//! A workflow run concluded `cancelled` is not always one cancelled as a whole: GitHub concludes it so too when a job
+//! reaches its time limit and no job fails. The job's annotations tell the two apart (`clear_lone_cancellations`). A
+//! job at its limit carries `TIME_LIMIT_ANNOTATION`. A job of a whole-run cancel names the higher priority request or
+//! the person who canceled the run, or has no annotation.
 //!
 //! A cancelled job that a required check `needs` makes the check's own result provisional: GitHub reruns the check's
 //! job with the dependency's, so a clear head reruns the dependency once and waits for the replacement runs. While
@@ -21,20 +26,94 @@ use serde_json::Value;
 
 use super::ci_gate::{self, Expectation, ObservedRun, PagedRead};
 use super::shared::{LandRemote, TaskLanding, gh_stdout};
-use super::watch_clock::RateLimited;
+use super::watch_clock::{RateLimited, WatchClock};
 use crate::github_api::EtagCache;
 
 /// The check names whose cancelled job one wait has rerun.
 pub(crate) type Reruns = BTreeSet<String>;
+
+/// How GitHub starts the failure annotation of a job that reached its `timeout-minutes`.
+const TIME_LIMIT_ANNOTATION: &str = "The job has exceeded the maximum execution time";
+
+/// A cancelled pull_request job that is not itself a rerun and that this wait has not rerun.
+fn not_yet_rerun(run: &ObservedRun, reruns: &Reruns) -> bool {
+  run.event.as_deref() == Some("pull_request")
+    && run.conclusion.as_deref() == Some("cancelled")
+    && !run.rerun
+    && !reruns.contains(&run.name)
+}
+
+/// Clears `run_conclusion` on every row of each workflow run that concluded `cancelled` only because jobs reached their
+/// time limit, so the gate reads those rows as it reads the rows of any run that was not cancelled. A run is read only
+/// when it holds a job that would otherwise be rerun, and it is cleared only when every one of its cancelled jobs
+/// carries `TIME_LIMIT_ANNOTATION`: a run cancelled after one of its jobs reached the limit keeps its conclusion. A run
+/// whose annotations cannot be read keeps its conclusion too.
+pub(crate) async fn clear_lone_cancellations<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  expectation: &Expectation,
+  reruns: &Reruns,
+  clock: &mut WatchClock,
+  runs: &mut [ObservedRun],
+) {
+  let cancelled_runs: BTreeSet<i64> = runs
+    .iter()
+    .filter(|run| run.run_conclusion.as_deref() == Some("cancelled") && not_yet_rerun(run, reruns))
+    .filter(|run| expectation.requires(run) || expectation.is_dependency(&run.name))
+    .filter_map(|run| run.run_id)
+    .collect();
+  for run_id in cancelled_runs {
+    let mut alone = true;
+    for run in runs.iter().filter(|run| run.run_id == Some(run_id) && run.conclusion.as_deref() == Some("cancelled")) {
+      if !reached_time_limit(remote, ctx, run, clock).await {
+        alone = false;
+        break;
+      }
+    }
+    if alone {
+      for run in runs.iter_mut().filter(|run| run.run_id == Some(run_id)) {
+        run.run_conclusion = None;
+      }
+    }
+  }
+}
+
+/// Whether the annotations of `run`'s job show that it reached its time limit. A rate limit is waited out on `clock`.
+/// A read that fails, or that the rate limit holds past the allowance, shows nothing.
+async fn reached_time_limit<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  run: &ObservedRun,
+  clock: &mut WatchClock,
+) -> bool {
+  loop {
+    match remote.job_annotations(ctx, run).await {
+      Ok(PagedRead::Items(annotations)) => {
+        return annotations
+          .iter()
+          .filter_map(|annotation| annotation.get("message").and_then(Value::as_str))
+          .any(|message| message.starts_with(TIME_LIMIT_ANNOTATION));
+      }
+      Ok(PagedRead::RateLimited { reset }) => {
+        if !clock.wait_out(reset).await {
+          return false;
+        }
+      }
+      Err(error) => {
+        eprintln!("the annotations of {} could not be read, so it is not rerun: {error:#}", run.name);
+        return false;
+      }
+    }
+  }
+}
 
 /// The cancelled required jobs of `runs` that the wait reruns now: a pull_request run that GitHub cancelled on its own,
 /// that is not itself a rerun, and whose check this wait has not rerun yet.
 pub(crate) fn rerun_candidates(expectation: &Expectation, runs: &[ObservedRun], reruns: &Reruns) -> Vec<ObservedRun> {
   runs
     .iter()
-    .filter(|run| run.event.as_deref() == Some("pull_request") && expectation.requires(run))
-    .filter(|run| run.conclusion.as_deref() == Some("cancelled") && run.run_conclusion.as_deref() != Some("cancelled"))
-    .filter(|run| !run.rerun && !reruns.contains(&run.name))
+    .filter(|run| not_yet_rerun(run, reruns) && expectation.requires(run))
+    .filter(|run| run.run_conclusion.as_deref() != Some("cancelled"))
     .cloned()
     .collect()
 }
@@ -61,9 +140,8 @@ pub(crate) fn dependency_candidates(
 ) -> Vec<ObservedRun> {
   runs
     .iter()
-    .filter(|run| run.event.as_deref() == Some("pull_request") && expectation.is_dependency(&run.name))
-    .filter(|run| run.conclusion.as_deref() == Some("cancelled") && run.run_conclusion.as_deref() != Some("cancelled"))
-    .filter(|run| !run.rerun && !reruns.contains(&run.name))
+    .filter(|run| not_yet_rerun(run, reruns) && expectation.is_dependency(&run.name))
+    .filter(|run| run.run_conclusion.as_deref() != Some("cancelled"))
     .cloned()
     .collect()
 }

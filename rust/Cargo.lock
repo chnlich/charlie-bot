@@ -1345,6 +1345,7 @@ dependencies = [
  "charliebot-shell-harness",
  "charliebot-store",
  "charliebot-tasks",
+ "charliebot-user-text-checks",
  "charliebot-voice",
  "charliebot-web-reply",
  "flate2",

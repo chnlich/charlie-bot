@@ -16,7 +16,7 @@ pub(crate) const DECISION_INDEX: usize = 8;
 
 /// The findings of the decision question's readings: one per listed sentence that is judged `other`, or whose link is not
 /// a decision page. A line reads `<sentence> | KIND: <kind> | LINK: <link>`, with `none` for a link that is absent. A
-/// reading that says `none` lists no sentence.
+/// reading that says `none` lists no sentence, and neither does one that closes with `PASS` over no listed line.
 pub(crate) fn findings(
   readings: &[String],
   page_genre: PageGenreFn,
@@ -24,7 +24,11 @@ pub(crate) fn findings(
   let mut findings = Vec::new();
   let mut none_count = 0;
   for reading in readings {
-    let trimmed = reading.trim();
+    let trimmed = match cold_read_answer::before_pass_line(reading) {
+      Some(above) if !above.contains("| LINK:") => "",
+      Some(above) => above.trim(),
+      None => reading.trim(),
+    };
     if trimmed.is_empty()
       || (!trimmed.contains("| LINK:") && cold_read_answer::is_none_verdict(trimmed))
     {
@@ -87,6 +91,17 @@ mod tests {
 
   fn findings_of(line: &str) -> Vec<String> {
     findings(&[line.to_string()], read_page_genre_fixture).expect("the line parses")
+  }
+
+  #[test]
+  fn a_reading_that_closes_with_pass_lists_no_sentence_and_a_listed_line_above_it_is_still_judged()
+  {
+    assert!(findings_of("PASS").is_empty());
+    assert!(
+      findings_of("The reply only reports a result, so it asks no decision.\nPASS.").is_empty()
+    );
+    let listed = findings_of(&format!("{QUESTION} | KIND: takeoff | LINK: none\nPASS"));
+    assert_eq!(listed.len(), 1, "{listed:?}");
   }
 
   #[test]

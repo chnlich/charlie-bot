@@ -247,7 +247,7 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
     goal: goal.as_deref(),
     unread_sources: &[],
   };
-  let prompt = cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &boundaries, turn, &questions);
+  let prompt = cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &boundaries, turn, &questions)?;
   row_probe(&host, cold_read::REPLY, &prompt, &system, |answer| {
     parse_verdict(
       cold_read_answer::parse_numbered_readings(answer, &numbers)
@@ -269,7 +269,7 @@ fn now(text_file: &str) -> anyhow::Result<()> {
   let text = std::fs::read_to_string(text_file)?;
   let rule = cold_read_shorthand::text_rule(&host, &text)?;
   let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui)?;
-  let prompt = cold_read::text_probe_input(&text, &vocabulary, &rule, &questions);
+  let prompt = cold_read::text_probe_input(&text, &vocabulary, &rule, &questions)?;
   row_probe(&host, cold_read::NOW, &prompt, &system, |answer| {
     parse_verdict(cold_read_answer::parse_questions(answer, cold_read::NOW_QUESTION_COUNT))
   })

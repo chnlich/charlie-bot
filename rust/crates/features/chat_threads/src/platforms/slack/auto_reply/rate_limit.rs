@@ -5,6 +5,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
+use charliebot_core::github_rest::{RATE_LIMIT_REMAINING_HEADER, RATE_LIMIT_RESET_HEADER};
 use http::{HeaderMap, StatusCode};
 
 /// The longest total wait one GitHub read spends on rate limits. A message whose wait is longer is
@@ -61,10 +62,10 @@ fn wait_from(status: StatusCode, headers: &HeaderMap, now: u64) -> Option<Durati
   if let Some(seconds) = number(headers, "retry-after") {
     return Some(Duration::from_secs(seconds.max(1)));
   }
-  if headers.get("x-ratelimit-remaining").and_then(|value| value.to_str().ok()) != Some("0") {
+  if headers.get(RATE_LIMIT_REMAINING_HEADER).and_then(|value| value.to_str().ok()) != Some("0") {
     return None;
   }
-  let reset = number(headers, "x-ratelimit-reset")?;
+  let reset = number(headers, RATE_LIMIT_RESET_HEADER)?;
   Some(Duration::from_secs(reset.saturating_sub(now).max(1)))
 }
 

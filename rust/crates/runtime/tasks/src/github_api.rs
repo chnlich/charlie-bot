@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use charliebot_core::gh::GH_PROGRAM;
+use charliebot_core::github_rest::{RATE_LIMIT_REMAINING_HEADER, RATE_LIMIT_RESET_HEADER};
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::process::Command;
@@ -147,8 +148,8 @@ fn outcome(endpoint: &str, output: GhOutput) -> anyhow::Result<RestOutcome> {
       Ok(RestOutcome::Body { value, etag: header(head, "etag") })
     }
     304 => Ok(RestOutcome::NotModified),
-    403 | 429 if header(head, "x-ratelimit-remaining").as_deref() == Some("0") => {
-      let reset = header(head, "x-ratelimit-reset")
+    403 | 429 if header(head, RATE_LIMIT_REMAINING_HEADER).as_deref() == Some("0") => {
+      let reset = header(head, RATE_LIMIT_RESET_HEADER)
         .with_context(|| {
           format!("gh api {endpoint} answered a rate-limit {status} with no X-RateLimit-Reset")
         })?

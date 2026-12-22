@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // The icon rule's table checks (plan 4.2, the long-term rule). Each icon a CharlieBot page shows is drawn by the
 // icon module from web/static/icons/icons.json and the Lucide files it names. The scan itself — the repository-wide
-// test that keeps icons off the pages' own source — reads every scanned source and runs as an integration suite,
-// web/tests/icon_rule.integration.test.js; this file holds the three checks that fit the unit-time gate. The
+// test that keeps icons off the pages' own source — reads every scanned source and runs as a source-scan suite,
+// web/tests/icon_rule.source.test.js; this file holds the three checks that fit the unit-time gate. The
 // scanner and the failure text live in icon_rule_scan.js.
 // ---------------------------------------------------------------------------
 'use strict';

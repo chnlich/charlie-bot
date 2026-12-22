@@ -2218,10 +2218,15 @@ fn behavior_defaults() -> Map<String, Value> {
 
 /// A release directory with its binaries, library and checksums, as an install writes them.
 pub fn install_release(releases: &Path, sha: &str) {
+  install_release_of(releases, sha, &fake_release_server(), &fake_charliebot());
+}
+
+/// [`install_release`] with `server` and `cli` as the release's two binaries.
+fn install_release_of(releases: &Path, sha: &str, server: &Path, cli: &Path) {
   let release = releases.join(sha);
   fs::create_dir_all(&release).expect("the release directory");
-  binaries::link(&fake_release_server(), &release.join("charliebot-server"));
-  binaries::link(&fake_charliebot(), &release.join("charliebot"));
+  binaries::link(server, &release.join("charliebot-server"));
+  binaries::link(cli, &release.join("charliebot"));
   fs::write(release.join("libfake.so"), b"fake shared object").expect("the library");
   write_checksums(&release);
   write_behavior(&release, &[]);
@@ -2440,13 +2445,18 @@ pub fn step_target_sha() -> String {
 fn replacing_a_binary_in_one_release_leaves_the_other_release_unchanged() {
   let sandbox = Sandbox::new();
   let releases = sandbox.dir("releases");
+  // Small stand-ins: reading and comparing the built binaries takes far longer than a unit test may.
+  let (server, cli) =
+    (sandbox.root().join("stand-in-server"), sandbox.root().join("stand-in-charliebot"));
+  fs::write(&server, "stand-in server").expect("the stand-in server");
+  fs::write(&cli, "stand-in CLI").expect("the stand-in CLI");
   let _binaries = binaries::hold();
-  install_release(&releases, "first");
-  install_release(&releases, "second");
+  install_release_of(&releases, "first", &server, &cli);
+  install_release_of(&releases, "second", &server, &cli);
 
   replace_charliebot(&releases.join("first"), "exit 2\n");
 
   let unchanged = fs::read(releases.join("second/charliebot")).expect("the second release's CLI");
-  let built = fs::read(fake_charliebot()).expect("the built CLI");
+  let built = fs::read(&cli).expect("the stand-in CLI");
   assert!(unchanged == built, "the second release's charliebot changed");
 }

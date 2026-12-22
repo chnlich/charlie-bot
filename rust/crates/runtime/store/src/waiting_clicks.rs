@@ -2,6 +2,7 @@
 //! pressed: the first `↳` line directly below the click's `▸` line. The task fold keeps one click record per item, and
 //! an append reads the same lines to mark the session's sidebar row for a fresh probe.
 
+use charliebot_core::event_types;
 use serde_json::{Value, json};
 
 use crate::compact::CompactValue;
@@ -15,6 +16,9 @@ const DONE_LABEL: &str = "Done";
 /// The label of the reply click. It closes its item as a done click does, and a later Explain, Rewrite, Consolidate or
 /// Update click on the item leaves it closed.
 const REPLY_LABEL: &str = "Reply";
+/// The label of the record a complete page answer writes for each item it closes. It closes its item as a reply click
+/// does: the item stays closed until its text, context or link changes and gives it a new id.
+const ANSWER_LABEL: &str = "Answer";
 /// The header line of a status click message.
 const HEADER: &str = "[Status · Waiting on you]";
 /// The mark that opens an answer line below a click line.
@@ -38,9 +42,9 @@ impl ClickRecord {
     self.label == DONE_LABEL
   }
 
-  /// Whether the click closes its item: a done click or a reply click.
+  /// Whether the click closes its item: a done click, a reply click or a page answer.
   pub fn closes_item(&self) -> bool {
-    self.label == DONE_LABEL || self.label == REPLY_LABEL
+    self.label == DONE_LABEL || self.label == REPLY_LABEL || self.label == ANSWER_LABEL
   }
 }
 
@@ -53,7 +57,32 @@ pub(crate) fn fold_click_message(
   for click in status_waiting_clicks(event, session_id)? {
     record_click(records, click);
   }
+  for click in answered_item_clicks(event)? {
+    record_click(records, click);
+  }
   Ok(())
+}
+
+/// The `Answer` records of a user event's `answered_items` field: one per item id the server computed for a complete
+/// page answer. A malformed field names no record, so a hand-edited log cannot close an item it does not list.
+pub(crate) fn answered_item_clicks(event: &ChatEvent) -> StoreResult<Vec<ClickRecord>> {
+  let Some(items) = event.get(event_types::ANSWERED_ITEMS).and_then(CompactValue::as_array) else {
+    return Ok(Vec::new());
+  };
+  let timestamp = event.get("timestamp").and_then(CompactValue::as_str);
+  let at = timestamp.map(parse_message_time).transpose()?;
+  Ok(
+    items
+      .iter()
+      .filter_map(|item| item.as_str())
+      .filter(|item_id| valid_item_id(item_id))
+      .map(|item_id| ClickRecord {
+        item_id: item_id.to_string(),
+        label: ANSWER_LABEL.to_string(),
+        at,
+      })
+      .collect(),
+  )
 }
 
 /// Record one click. A done record stays as it is, so a later click on its item changes nothing. A reply record stays

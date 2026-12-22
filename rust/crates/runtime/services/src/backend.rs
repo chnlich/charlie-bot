@@ -112,6 +112,7 @@ impl RuntimeHooks {
       held_runs: HookTable::new("held run reader"),
       taste_hooks: HookTable::new("taste hooks"),
       page_forks: HookTable::new("page forks reader"),
+      page_answer_close: HookTable::new("page answer close"),
       page_genre: HookTable::new("page genre reader"),
       user_dm: HookTable::new("user dm"),
       owner_dm: HookTable::new("owner dm"),

@@ -35,6 +35,7 @@ mod memory_slots;
 pub mod midturn_delivery;
 mod must_schedule;
 pub mod option_model;
+pub mod page_answer;
 pub mod page_genre;
 pub mod pages;
 mod render;

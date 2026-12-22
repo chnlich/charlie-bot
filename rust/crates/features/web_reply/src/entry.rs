@@ -28,6 +28,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(WebReplySidebar))?;
   registry.config_section(config::section())?;
   registry.service(Arc::new(GoalSweep::default()))?;
+  registry.register_page_answer_close(crate::status::page_answer::close())?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
       owner: event_types::WEB_REPLY,

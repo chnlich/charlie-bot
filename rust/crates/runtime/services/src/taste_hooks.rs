@@ -81,6 +81,9 @@ pub struct ApproverAnswer {
 pub trait PageForksReader: Send + Sync {
   /// The normalized question of each open fork of `page`, in page order.
   fn open_fork_questions(&self, page: &Path) -> anyhow::Result<Vec<String>>;
+  /// The normalized `span.fn` number of each open fork of `page`, in page order; `None` for an open fork with no
+  /// number, which no page pick can name.
+  fn open_fork_numbers(&self, page: &Path) -> anyhow::Result<Vec<Option<String>>>;
   /// The normalized text of each line of the page's settled block (`details#settled`), in page order.
   fn settled_lines(&self, page: &Path) -> anyhow::Result<Vec<String>>;
   /// The answers the approver marked on the page's resolved forks, in page order.

@@ -135,6 +135,9 @@ pub const SLACK_ACK: &str = "slack_ack";
 pub const DISCORD_ACK: &str = "discord_ack";
 pub const FEISHU_ACK: &str = "feishu_ack";
 pub const WEB_STATUS: &str = "web_status";
+/// The stored user event's list of Waiting on you item ids that a complete page answer closed. Only the server
+/// writes it; a client-sent value is a core-field collision.
+pub const ANSWERED_ITEMS: &str = "answered_items";
 /// The session field that turns the status checks of a turn's end off when it is `false`. A session created with it
 /// false owes no status set or confirm; its web reply check still applies. Unset, the checks apply.
 pub const STATUS_CHECKS: &str = "status_checks";

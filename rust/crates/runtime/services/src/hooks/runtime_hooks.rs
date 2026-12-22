@@ -211,6 +211,8 @@ pub struct RuntimeHooks {
   pub(crate) taste_hooks: HookTable<Arc<dyn TasteHooks>>,
   /// The one page-forks reader, which `features/artifacts` registers.
   pub(crate) page_forks: HookTable<Arc<dyn PageForksReader>>,
+  /// The one page-answer close, which `features/web_reply` registers.
+  pub(crate) page_answer_close: HookTable<PageAnswerClose>,
   /// The one page-genre reader, which `features/artifacts` registers.
   pub(crate) page_genre: HookTable<PageGenreFn>,
   /// The one runner that DMs a user, which `features/chat_threads` (the Slack platform) registers.
@@ -503,6 +505,23 @@ pub type SudoPendingCountFn = fn(&FeatureContext) -> anyhow::Result<usize>;
 pub struct SudoRequestReaders {
   pub is_pending: SudoIsPendingFn,
   pub home_pending_count: SudoPendingCountFn,
+}
+
+/// The page-answer close's item-id read: the ids of the session's stored Waiting on you items that a complete page
+/// answer of `content` closes; empty for every other input, and for every failure of the page check.
+pub type AnsweredItemsFn =
+  for<'a> fn(&'a FeatureContext, &'a str, &'a str) -> BoxFuture<'a, anyhow::Result<Vec<String>>>;
+
+/// The page-answer close's notice send: the `web_status_subtree` notice to the session's own page and its ancestors'
+/// pages, sent after the event that carries the close is stored.
+pub type NotifyAnsweredFn =
+  for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+
+/// The page-answer close of `features/web_reply`, which `runtime/tasks` calls at the admission of a user message.
+#[derive(Clone, Copy)]
+pub struct PageAnswerClose {
+  pub answered_items: AnsweredItemsFn,
+  pub notify_answered: NotifyAnsweredFn,
 }
 
 /// The reader of a scheduled task's binding by name, or `None` when no valid task has that name.

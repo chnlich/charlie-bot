@@ -35,6 +35,25 @@ pub fn open_fork_questions(page: &Path) -> anyhow::Result<Vec<String>> {
   Ok(questions)
 }
 
+/// The normalized `span.fn` number of each open fork of the page at `page`, in page order: the text of the first
+/// `span.fn` inside the fork's first `p.q`, whitespace collapsed, or `None` for an open fork with no number. The open
+/// forks come from `artifact_check::open_forks`, whose resolved predicate is the shared one of `fork_resolved.rs`.
+pub fn open_fork_numbers(page: &Path) -> anyhow::Result<Vec<Option<String>>> {
+  let nodes = parse_page(page)?;
+  let numbers = artifact_check::open_forks(&nodes)
+    .into_iter()
+    .map(|(_, fork)| {
+      let number = find(&nodes, fork, "p", &["q"])
+        .first()
+        .copied()
+        .and_then(|question| find(&nodes, question, "span", &["fn"]).first().copied())
+        .map(|number| str_methods::collapse_whitespace(&element_text(&nodes, number)));
+      number.filter(|number| !number.is_empty())
+    })
+    .collect();
+  Ok(numbers)
+}
+
 /// The text of each line of the page's settled block, in page order, whitespace collapsed.
 pub fn settled_lines(page: &Path) -> anyhow::Result<Vec<String>> {
   Ok(fork_resolved_shape::settled_lines(&parse_page(page)?))
@@ -157,6 +176,10 @@ pub struct PageForks;
 impl PageForksReader for PageForks {
   fn open_fork_questions(&self, page: &Path) -> anyhow::Result<Vec<String>> {
     open_fork_questions(page)
+  }
+
+  fn open_fork_numbers(&self, page: &Path) -> anyhow::Result<Vec<Option<String>>> {
+    open_fork_numbers(page)
   }
 
   fn settled_lines(&self, page: &Path) -> anyhow::Result<Vec<String>> {

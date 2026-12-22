@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,6 +32,7 @@ use charliebot_services::backend::{
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::child_env::AgentBaseEnvironment;
+use charliebot_services::held_run_hooks::{HeldRunReason, HeldRunsReader};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::templating::Templating;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
@@ -290,6 +291,10 @@ fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charlieb
 }
 
 fn registry() -> Arc<RuntimeHooks> {
+  Arc::new(base_registry())
+}
+
+fn base_registry() -> RuntimeHooks {
   let mut registry = RuntimeHooks::new();
   charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
@@ -299,6 +304,30 @@ fn registry() -> Arc<RuntimeHooks> {
     })
     .unwrap();
   registry.install_package("charliebot.web_reply", charliebot_web_reply::register).unwrap();
+  registry
+}
+
+/// The bound-next-fire reader of these tests: no scheduled task binds a session, so the pending-wake check reads an
+/// empty set.
+fn no_bound_next_fire(_features: &Arc<FeatureContext>, _now: UtcDateTime) -> anyhow::Result<HashSet<String>> {
+  Ok(HashSet::new())
+}
+
+/// The held-run reader of these tests: no run is held.
+struct NoHeldRuns;
+
+impl HeldRunsReader for NoHeldRuns {
+  fn held_run_reasons(&self) -> anyhow::Result<Vec<HeldRunReason>> {
+    Ok(Vec::new())
+  }
+}
+
+/// The standard registry plus the readers the pending-wake check needs. Without them the check errors on its missing
+/// readers, and an error ends the turn where a block would continue it.
+fn registry_with_wake_readers() -> Arc<RuntimeHooks> {
+  let mut registry = base_registry();
+  registry.bound_next_fire(no_bound_next_fire).expect("the bound next fire reader registers once");
+  registry.register_held_runs(Arc::new(NoHeldRuns)).expect("the held run reader registers once");
   Arc::new(registry)
 }
 
@@ -1301,6 +1330,109 @@ async fn a_status_confirmed_within_the_day_ends_the_turn_without_a_status_remind
   Ok(())
 }
 
+/// One manager turn through the real launch path on the web-reply and pending-wake checks, whose user message
+/// carries `request_id` when one is given and whose session stores `status_checks` as given. Returns the prompts the
+/// backend launches saw, the `turn_hooks` records and the session's events.
+async fn web_check_turn(
+  session_id: &str,
+  request_id: Option<&str>,
+  status_checks: bool,
+) -> anyhow::Result<(Vec<String>, Vec<Value>, Vec<Value>)> {
+  let temp = tempfile::tempdir()?;
+  let checkout = checks_checkout(temp.path(), &["web-reply", "pending-wake"])?;
+  let prompt_capture = temp.path().join("backend-prompts.jsonl");
+  let script = scripted_process(
+    &[
+      json!({"type":"system","subtype":"init","session_id":"synthetic-native-session"}),
+      json!({"type":"assistant","message":{"content":[{"type":"text","text":"synthetic answer"}]}}),
+      json!({"type":"result","subtype":"success","result":"","usage":{"input_tokens":1,"output_tokens":1}}),
+    ],
+    0,
+    "",
+  )?;
+  let mut option = backend_option(script);
+  option.type_fields.insert(
+    YamlValue::String("prompt_capture".to_string()),
+    YamlValue::String(prompt_capture.to_string_lossy().into_owned()),
+  );
+  let registry = registry_with_wake_readers();
+  let home = temp.path().join("home");
+  let (cfg, tasks) = config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), &checkout)?;
+  let features = &tasks.features;
+  let mut meta = session_meta(session_id, "web", "fresh");
+  meta.extra.insert(event_types::STATUS_CHECKS.to_string(), json!(status_checks));
+  save_session_metadata(features, &registry, &meta)?;
+  let mut input = json!({"id":"hook-input","type":event_types::USER,"content":"the question"});
+  if let Some(request_id) = request_id {
+    input[event_types::REQUEST_ID] = json!(request_id);
+  }
+  features.store.persist_and_broadcast(&meta.id, input).await?;
+  let mut run =
+    charliebot_tasks::test_support::recovery_support::synthetic_run(&meta.id, "run-hook-input", RunKind::ManagerTurn);
+  run.input_event_ids.push("hook-input".to_string());
+  run.started_at = Some(UtcDateTime::now());
+  let guard = features.store.control_lock().await;
+  features.store.register_run_locked(&guard, &meta.id, run, None).await?;
+  drop(guard);
+  let queue = Arc::clone(&tasks.queue);
+  run_turn(
+    queue.clone(),
+    cfg,
+    meta.clone(),
+    callbacks(&tasks, Arc::new(Mutex::new(Vec::new()))),
+    "hook-input".to_string(),
+    option,
+  )
+  .await?;
+  queue.shutdown().await?;
+  let prompts = std::fs::read_to_string(prompt_capture)?
+    .lines()
+    .map(serde_json::from_str::<String>)
+    .collect::<Result<Vec<_>, _>>()?;
+  let events: Vec<Value> =
+    features.store.load_chat_events_sync(&meta.id)?.iter().map(|event| event.to_value()).collect();
+  let records: Vec<Value> = events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).cloned().collect();
+  Ok((prompts, records, events))
+}
+
+/// The turn the switch's probe wakes ends with its one answer: the probe's request id marks the turn, and the
+/// web-reply and pending-wake checks stand down for it, so no follow-up prompt continues the run. The session keeps
+/// the probe's own shape, with its status checks off as `scripts/switch-server.sh` creates it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_switch_probe_turn_ends_without_the_web_follow_ups() -> anyhow::Result<()> {
+  let (prompts, records, events) =
+    web_check_turn("turn-hook-probe", Some("switch-server-probe:turn-hook-probe"), false).await?;
+  assert_eq!(prompts.len(), 1, "the probe turn launches no continuation: {prompts:?}");
+  assert_eq!(records.len(), 1, "the turn reaches its checkpoint once");
+  for name in ["web-reply", "pending-wake"] {
+    assert_eq!(entry_result(&records[0], name)["result"], "pass", "{name}");
+  }
+  let follow_ups = events
+    .iter()
+    .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event[event_types::TURN_HOOKS_ID].is_string())
+    .count();
+  assert_eq!(follow_ups, 0, "no check follow-up reaches the session: {events:?}");
+  assert!(events.iter().any(|event| event["type"] == event_types::MASTER_DONE));
+  Ok(())
+}
+
+/// The same turn without the probe's request id is an ordinary web turn: both checks block, their reasons continue
+/// the conversation once, and the continuation's checkpoint passes with the notices.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unmarked_web_turn_still_gets_the_web_follow_ups() -> anyhow::Result<()> {
+  let (prompts, records, _events) = web_check_turn("turn-hook-web", Some("browser-send-1"), true).await?;
+  assert_eq!(prompts.len(), 2, "the blocked turn launches one continuation: {prompts:?}");
+  assert_eq!(records.len(), 2, "the initial run and its continuation each reach the checkpoint");
+  for name in ["web-reply", "pending-wake"] {
+    assert_eq!(entry_result(&records[0], name)["result"], "block", "{name}");
+    assert_eq!(entry_result(&records[1], name)["result"], "pass", "{name}");
+  }
+  assert!(prompts[1].contains("web-reply: ") && prompts[1].contains("pending-wake: "), "{prompts:?}");
+  Ok(())
+}
+
 /// The id of the priority pool that the pool tests name, and of its one member.
 const PRIORITY_POOL_ID: &str = "human-communication";
 const POOL_MEMBER_ID: &str = "pool-member";
@@ -1335,14 +1467,16 @@ fn pool_member(capture: &Path, fail_continuation: bool) -> anyhow::Result<Backen
 /// A checkout whose turn-end list is the served web checks, and whose prompts are the repository's. The list names the
 /// checks that `registry()` answers in process, so the checks run are this tree's whatever the host's PATH holds.
 fn web_checks_checkout(temp: &Path) -> anyhow::Result<PathBuf> {
+  checks_checkout(temp, &["web-reply", "web-status", "status-reread"])
+}
+
+/// A checkout whose turn-end list is `names`, the checks the registries of this file answer in process.
+fn checks_checkout(temp: &Path, names: &[&str]) -> anyhow::Result<PathBuf> {
   let checkout = temp.join("checkout");
   std::fs::create_dir_all(checkout.join("hooks"))?;
   std::fs::create_dir_all(checkout.join("prompts"))?;
   std::fs::write(checkout.join("prompts/web_reply.md"), "Synthetic web reply rules")?;
-  std::fs::write(
-    checkout.join("hooks/turn_end.json"),
-    json!(["web-reply", "web-status", "status-reread"]).to_string(),
-  )?;
+  std::fs::write(checkout.join("hooks/turn_end.json"), json!(names).to_string())?;
   Ok(checkout)
 }
 

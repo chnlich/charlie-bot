@@ -600,6 +600,15 @@ exit 0
     fs::read_to_string(path).expect("the bodies log").lines().map(String::from).collect()
   }
 
+  /// The `request_id` of each chat message the stand-in server served, oldest first.
+  pub fn fake_server_request_ids(&self) -> Vec<String> {
+    let path = self.root().join("server").join("request_ids.log");
+    if !path.is_file() {
+      return Vec::new();
+    }
+    fs::read_to_string(path).expect("the request ids log").lines().map(String::from).collect()
+  }
+
   /// The readback's adoption check, over the run records in `runs_file` and one launch's output.
   pub fn adopted(&self, runs_file: &Path, launch_output: &str) -> Run {
     let (launch_log, work) = self.launch_files(launch_output);

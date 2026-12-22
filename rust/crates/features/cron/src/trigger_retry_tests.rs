@@ -79,23 +79,26 @@ async fn bound_task(tasks: &Arc<TaskRuntime>, timezone: &str) -> SessionMetadata
   node
 }
 
-fn utc_whole_second(moment: DateTime<Utc>) -> DateTime<Utc> {
-  Utc.timestamp_opt(moment.timestamp(), 0).unwrap()
+fn lost_turn(
+  node: &SessionMetadata,
+  run_id: &str,
+  trigger: CompactValue,
+  resets_at: Option<UtcDateTime>,
+) -> LostTurn {
+  LostTurn {
+    session_id: node.id.clone(),
+    run_id: run_id.to_string(),
+    triggers: vec![trigger],
+    resets_at,
+    reason: "pool 'auto' has no selectable member".to_string(),
+  }
 }
 
-#[tokio::test]
-async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_the_second_failure()
-{
-  let log = LogCapture::default();
-  let _log_guard = log.install();
-  let (_home, tasks) = feature_context_with_auto(&["member-a"]);
-  let features = Arc::clone(&tasks.features);
-  install_turn_execution(&tasks);
-  // The fire's turn runs through the task execution adapter, so an exhausted pool ends the turn as it does in a server.
-  let reset = utc_whole_second(Utc::now() + Duration::hours(2));
-  let reset_utc =
-    UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
-  let cfg = features.config.get().unwrap();
+/// Hold `member-a` out on its quota until `until`.
+fn put_out(tasks: &TaskRuntime, until: DateTime<Utc>) {
+  let cfg = tasks.features.config.get().unwrap();
+  let until =
+    UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(until.timestamp()).unwrap());
   tasks
     .pool
     .record_member_failure(
@@ -103,31 +106,68 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
       "member-a",
       CooldownReason::QuotaError.event_reason(),
       "Claude account pool has no available account",
-      Some(reset_utc),
+      Some(until),
     )
     .unwrap();
-  let node = bound_task(&tasks, "America/Los_Angeles").await;
+}
+
+fn utc_whole_second(moment: DateTime<Utc>) -> DateTime<Utc> {
+  Utc.timestamp_opt(moment.timestamp(), 0).unwrap()
+}
+
+#[tokio::test]
+async fn a_fire_on_an_exhausted_pool_waits_for_the_reset_and_records_no_retry() {
+  let (_home, tasks) = feature_context_with_auto(&["member-a"]);
+  let features = Arc::clone(&tasks.features);
+  install_turn_execution(&tasks);
+  put_out(&tasks, Utc::now() + Duration::hours(2));
+  let node = bound_task(&tasks, "UTC").await;
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
 
-  // The fire's turn finds no selectable member and ends with the pool's error. Its trigger input is consumed.
+  scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
+
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the trigger input waits");
+  assert!(trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none());
+  assert!(events_of_type(&features, &node.id, event_types::ASSISTANT_ERROR).is_empty());
+  assert_eq!(events_of_type(&features, &node.id, event_types::MODEL_FALLBACK_NOTICE).len(), 1);
+}
+
+#[tokio::test]
+async fn a_lost_fire_is_retried_once_at_the_reset_and_fails_on_the_second_failure() {
+  let log = LogCapture::default();
+  let _log_guard = log.install();
+  let (_home, tasks) = feature_context_with_auto(&["member-a"]);
+  let features = Arc::clone(&tasks.features);
+  // No executor: the fire's trigger input stays queued, and the lost turn is handed over below.
+  install_execution(&tasks).await;
+  let reset = utc_whole_second(Utc::now() + Duration::hours(2));
+  let reset_utc =
+    UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
+  let node = bound_task(&tasks, "America/Los_Angeles").await;
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
   let original = events_of_type(&features, &node.id, event_types::SCHEDULED_TRIGGER);
   assert_eq!(original.len(), 1, "one trigger input: {original:?}");
-  assert!(pending_inputs(&tasks, &node.id).is_empty(), "the failed turn claimed the trigger input");
+  trigger_retry::on_lost_turn(
+    &features,
+    lost_turn(&node, "failed-turn", original[0].clone(), Some(reset_utc)),
+  )
+  .await
+  .unwrap();
   let pending = trigger_retry::pending_retry(&features, TASK, &node.id)
     .unwrap()
     .expect("the lost fire has a retry");
-  assert_eq!(pending.resume_at, reset_utc, "the retry resumes at the reset the pool names");
+  assert_eq!(pending.resume_at, reset_utc, "the retry resumes at the reset the failure names");
   assert!(retry_inputs(&features, &node.id).is_empty(), "nothing is re-admitted before the reset");
 
-  // Before the reset no retry is admitted; at the reset the same input is admitted once. The pool is still out in real
-  // time, so the retry's turn fails as well and the fire is recorded as failed.
+  // Before the reset no retry is admitted; at the reset the same input is admitted once. The retry's turn is lost too,
+  // so the fire is recorded as failed.
   scheduler.tick_at(reset - Duration::minutes(1)).await.unwrap();
   assert!(retry_inputs(&features, &node.id).is_empty(), "no retry before the reset");
   scheduler.tick_at(reset).await.unwrap();
   let retries = retry_inputs(&features, &node.id);
   assert_eq!(retries.len(), 1, "the retry is admitted once: {retries:?}");
-  // The server log names the admitted retry as delivered, with the fire's due time: the firing its input id names,
+  // The server log names the admitted retry, deferred with no executor, with the fire's due time: the firing its input id names,
   // without the retry suffix.
   let (_, retried) = parse_firing_ref(&pending.input_id).unwrap();
   let due = retried.strip_suffix(trigger_retry::RETRY_SUFFIX).unwrap();
@@ -135,7 +175,7 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
   let lines: Vec<&str> = text
     .lines()
     .filter(|line| {
-      line.contains("scheduled_fire_delivered") && line.contains(&format!("due=\"{due}\""))
+      line.contains("scheduled_fire_deferred") && line.contains(&format!("due=\"{due}\""))
     })
     .collect();
   assert_eq!(lines.len(), 1, "{text}");
@@ -168,6 +208,12 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
     "decided_at is in America/Los_Angeles: {decided_at}"
   );
   assert!(trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none());
+  trigger_retry::on_lost_turn(
+    &features,
+    lost_turn(&node, "failed-retry", retries[0].clone(), None),
+  )
+  .await
+  .unwrap();
   let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, LAST_RUN_STATUS), Some(json!("failed")));
   let errors = events_of_type(&features, &node.id, event_types::ASSISTANT_ERROR);

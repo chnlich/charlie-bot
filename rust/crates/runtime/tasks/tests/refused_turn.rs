@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::{BackendOption, PoolBilling, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
 use charliebot_core::test_support::{RecordedEvents, install_events};
@@ -24,10 +23,10 @@ use charliebot_services::backend::{
   BackendLifecycle, BackendTraits, Launch, LaunchContext, LaunchRefused, MemberFailure, ResumeStyle,
 };
 use charliebot_services::{HookError, RuntimeHooks};
-use charliebot_store::control_events::{self, ACTOR_SYSTEM, ACTOR_USER};
+use charliebot_store::control_events::{self, ACTOR_USER};
 use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
-use charliebot_tasks::completion::{RUN_NOT_RERUN_CLOSING, TRIGGER_RETRY_CLOSING};
+use charliebot_tasks::completion::RUN_NOT_RERUN_CLOSING;
 use charliebot_tasks::test_support::recovery_support::{
   BACKEND_ID, Stack, last_child_report, script_option, scripted_type, settle_until,
   stage_raw_error, synthetic_run, task_spec_markdown,
@@ -89,6 +88,23 @@ async fn wait_for_notice(
 fn the_notice_text(notices: &[Value]) -> anyhow::Result<&str> {
   anyhow::ensure!(notices.len() == 1, "the parent holds one notice for the run: {notices:?}");
   notices[0]["content"].as_str().context("the notice carries its text")
+}
+
+/// The turn's input waits for a recovery: the session holds one waiting line and no error, and the parent no notice.
+async fn assert_waits_without_notice(
+  stack: &Stack,
+  parent_id: &str,
+  child_id: &str,
+) -> anyhow::Result<()> {
+  let of_type = |id: &str, kind: &str| -> anyhow::Result<usize> {
+    Ok(stack.run_event_values(id)?.iter().filter(|event| event["type"] == kind).count())
+  };
+  settle_until(|| Ok(of_type(child_id, event_types::MODEL_FALLBACK_NOTICE)? > 0)).await?;
+  tokio::time::sleep(NO_NOTICE_GRACE).await;
+  assert_eq!(of_type(child_id, event_types::MODEL_FALLBACK_NOTICE)?, 1);
+  assert_eq!(of_type(child_id, event_types::ASSISTANT_ERROR)?, 0);
+  assert_eq!(of_type(parent_id, event_types::AGENT_MESSAGE)?, 0);
+  Ok(())
 }
 
 /// The run's terminal outcome is recorded once the turn has ended.
@@ -157,49 +173,19 @@ async fn f1_a_resumed_turn_on_a_bare_upstream_error_notifies_the_parent_once() -
   Ok(())
 }
 
-/// F1g: a gateway's rejection text, which the quota classification reads, ends a resumed child manager turn. The
-/// finish recorder sends the parent's one notice after it records the model's recovery time.
+/// F1g: a gateway's rejection text, which the quota classification reads, ends a resumed child manager turn. The input
+/// waits for the model's recovery, so the parent hears nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn f1g_a_resumed_turn_on_a_gateway_quota_rejection_notifies_the_parent_once()
+async fn f1g_a_resumed_turn_on_a_gateway_quota_rejection_waits_and_notifies_no_one()
 -> anyhow::Result<()> {
   let stack = Stack::start("exit 0").await?;
   stack.write_access_key()?;
   let text = "API Error: Request rejected (429) · No deployments available for selected model";
-  let (parent, child, run_id) =
+  let (parent, child, _) =
     drained_child_turn(&stack, &result_error_event(text), event_types::USER, ACTOR_USER).await?;
 
-  let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
-  let content = the_notice_text(&notices)?;
-  let cfg = stack.features.config.get()?;
-  let selector = stack.pool.selector(&cfg);
-  let exhausted =
-    selector.exhausted_message(BACKEND_ID, &SelectionContext::new(UtcDateTime::now()))?;
-  assert!(content.contains(&exhausted), "{content}");
-  Ok(())
-}
-
-/// F2: an upstream 401 ends a resumed child manager turn that claimed a scheduled trigger. The parent's one notice
-/// names the cron owner's retry as the closing line, since the turn handed the trigger over.
-#[tokio::test]
-#[ignore = "integration"]
-async fn f2_a_resumed_turn_on_a_401_with_a_trigger_names_the_cron_retry() -> anyhow::Result<()> {
-  let stack = Stack::start("exit 0").await?;
-  stack.write_access_key()?;
-  let (parent, child, run_id) = drained_child_turn(
-    &stack,
-    &result_error_event("API Error: 401 Unauthorized"),
-    event_types::SCHEDULED_TRIGGER,
-    ACTOR_SYSTEM,
-  )
-  .await?;
-
-  let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
-  let content = the_notice_text(&notices)?;
-  assert!(content.contains("API Error: 401 Unauthorized"), "{content}");
-  assert!(content.contains(&format!("- {} ", event_types::SCHEDULED_TRIGGER)), "{content}");
-  assert!(content.ends_with(TRIGGER_RETRY_CLOSING), "{content}");
-  Ok(())
+  assert_waits_without_notice(&stack, &parent, &child).await
 }
 
 /// F3: a restart after the resumed turn's notice admits no second notice: the run ended, so no resume reruns it.
@@ -296,61 +282,25 @@ fn register_spent_quota(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   ))
 }
 
-/// E3: a child manager whose launch is refused on a spent quota never started its process. Its parent hears the refusal
-/// once, with the input the turn consumed.
+/// E3: a child manager whose launch is refused on a spent quota never started its process. The input waits for the
+/// recovery, so the parent hears nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn e3_a_child_manager_refused_at_launch_on_a_spent_quota_notifies_its_parent_once()
+async fn e3_a_child_manager_refused_at_launch_on_a_spent_quota_waits_and_notifies_no_one()
 -> anyhow::Result<()> {
   let (stack, parent, child) = spent_quota_stack_with_child().await?;
-  let run_id = refuse_child_turn(&stack, &child).await?;
+  refuse_child_turn(&stack, &child).await?;
 
-  let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
-  let content = the_notice_text(&notices)?;
-  assert!(content.contains("quota exhausted"), "{content}");
-  assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
-  assert!(content.ends_with(RUN_NOT_RERUN_CLOSING), "{content}");
-  Ok(())
-}
-
-/// E9: a child manager's launch is refused on a spent quota while its turn holds a child report. A report carries its
-/// text in `summary` and has no `content`, so the parent's notice quotes the report and the refusal reaches the parent.
-#[tokio::test]
-#[ignore = "integration"]
-async fn e9_a_refused_turn_that_holds_a_child_report_notifies_its_parent_once() -> anyhow::Result<()>
-{
-  let (stack, parent, child) = spent_quota_stack_with_child().await?;
-  let grandchild = stack.node("grandchild", Some(&child), TaskProfile::Worker, None).await?;
-  let source = stack.dispatch.report_source_event(&grandchild.id, "task")?;
-  stack
-    .dispatch
-    .deliver_child_report(
-      &grandchild.id,
-      source,
-      "blocked",
-      "the review ended blocked",
-      None,
-      Some(child.as_str()),
-    )
-    .await?;
-  let decision = stack.dispatch.dispatch_pending(&child).await?;
-  let run_id = decision["run_id"].as_str().context("the child's turn launched a run")?.to_string();
-
-  let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
-  let content = the_notice_text(&notices)?;
-  assert!(content.contains(&format!("- {} ", event_types::CHILD_REPORT)), "{content}");
-  assert!(content.contains("the review ended blocked"), "{content}");
-  assert!(content.ends_with(RUN_NOT_RERUN_CLOSING), "{content}");
-  Ok(())
+  assert_waits_without_notice(&stack, &parent, &child).await
 }
 
 /// F5: a resumed turn that relays to another login whose every place is refused on a spent quota ends on that refusal,
-/// and its parent gets one notice for the quota end. The relay runs only when the run holds a native session id, which
+/// and the input waits for the recovery, so the parent hears nothing. The relay runs only when the run holds a native session id, which
 /// the raw log carries on its result event.
 #[tokio::test]
 #[ignore = "integration"]
-async fn f5_a_resumed_relay_refused_on_a_spent_quota_notifies_its_parent_once() -> anyhow::Result<()>
-{
+async fn f5_a_resumed_relay_refused_on_a_spent_quota_waits_and_notifies_no_one()
+-> anyhow::Result<()> {
   let option = BackendOption {
     backend_type: "spent_quota".to_string(),
     ..script_option(BACKEND_ID, "exit 0")
@@ -383,11 +333,7 @@ async fn f5_a_resumed_relay_refused_on_a_spent_quota_notifies_its_parent_once() 
   stack.node_pass(&child.id).await?;
   wait_for_run_end(&stack, &child.id, run_id).await?;
 
-  let notices = wait_for_notice(&stack, &parent.id, &child.id, run_id).await?;
-  let content = the_notice_text(&notices)?;
-  assert!(content.contains("quota exhausted"), "{content}");
-  assert!(content.ends_with(RUN_NOT_RERUN_CLOSING), "{content}");
-  Ok(())
+  assert_waits_without_notice(&stack, &parent.id, &child.id).await
 }
 
 /// The script of a process that prints the spent-quota result line and exits on failure.
@@ -396,12 +342,11 @@ fn spent_quota_script() -> String {
   format!("printf '%s\\n' '{}'\nexit 1\n", result.to_string().replace('\'', r"'\''"))
 }
 
-/// E4: a manager turn that launched its process and then ends on a spent quota is a live end. Its parent hears one
-/// notice for the run, naming the model's availability and the input the turn consumed. The finish recorder sends G
-/// after it records the recovery time.
+/// E4: a manager turn that launched its process and then ends on a spent quota waits for the recovery with its input,
+/// so its parent hears nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn e4_a_launched_turn_that_ends_on_a_spent_quota_notifies_its_parent_once()
+async fn e4_a_launched_turn_that_ends_on_a_spent_quota_waits_and_notifies_no_one()
 -> anyhow::Result<()> {
   let stack = Stack::start(&spent_quota_script()).await?;
   stack.write_access_key()?;
@@ -411,62 +356,9 @@ async fn e4_a_launched_turn_that_ends_on_a_spent_quota_notifies_its_parent_once(
     .dispatch
     .admit_input(&child.id, event_types::USER, "run the turn", ACTOR_USER, json!({}))
     .await?;
-  let decision = stack.dispatch.dispatch_pending(&child.id).await?;
-  let run_id = decision["run_id"].as_str().context("the child's turn launched a run")?.to_string();
-  wait_for_run_end(&stack, &child.id, &run_id).await?;
+  stack.dispatch.dispatch_pending(&child.id).await?;
 
-  let notices = wait_for_notice(&stack, &parent.id, &child.id, &run_id).await?;
-  let content = the_notice_text(&notices)?;
-  let cfg = stack.features.config.get()?;
-  let selector = stack.pool.selector(&cfg);
-  let exhausted =
-    selector.exhausted_message(BACKEND_ID, &SelectionContext::new(UtcDateTime::now()))?;
-  assert!(content.contains(&exhausted), "{content}");
-  assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
-  assert!(content.ends_with(RUN_NOT_RERUN_CLOSING), "{content}");
-  tokio::time::sleep(NO_NOTICE_GRACE).await;
-  assert_eq!(
-    run_error_notices(&stack, &parent.id, &child.id, &run_id)?.len(),
-    1,
-    "one notice per run"
-  );
-
-  let errors = stack
-    .run_event_values(&child.id)?
-    .into_iter()
-    .filter(|event| event["type"] == event_types::ASSISTANT_ERROR)
-    .collect::<Vec<_>>();
-  assert_eq!(errors.len(), 1, "{errors:?}");
-  assert!(
-    errors[0]["content"].as_str().is_some_and(|text| text.contains(QUOTA_ERROR)),
-    "{errors:?}"
-  );
-  Ok(())
-}
-
-/// G1: a launched root turn that ends on a spent quota shows its error on the session and sends no notice: the root has
-/// no parent to tell.
-#[tokio::test]
-#[ignore = "integration"]
-async fn g1_a_launched_root_turn_that_ends_on_a_spent_quota_notifies_no_one() -> anyhow::Result<()>
-{
-  let stack = Stack::start(&spent_quota_script()).await?;
-  stack.write_access_key()?;
-  let root = stack.node("root", None, TaskProfile::Manager, None).await?;
-  stack
-    .dispatch
-    .admit_input(&root.id, event_types::USER, "run the turn", ACTOR_USER, json!({}))
-    .await?;
-  let decision = stack.dispatch.dispatch_pending(&root.id).await?;
-  let run_id = decision["run_id"].as_str().context("the root's turn launched a run")?.to_string();
-  wait_for_run_end(&stack, &root.id, &run_id).await?;
-  tokio::time::sleep(NO_NOTICE_GRACE).await;
-
-  let events = stack.run_event_values(&root.id)?;
-  let errors = events.iter().filter(|event| event["type"] == event_types::ASSISTANT_ERROR).count();
-  assert_eq!(errors, 1, "the root shows its error once: {events:?}");
-  assert!(!events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE), "{events:?}");
-  Ok(())
+  assert_waits_without_notice(&stack, &parent.id, &child.id).await
 }
 
 /// The Auto pool of the pool tests: both members run `script`.
@@ -535,22 +427,17 @@ async fn drained_pool_turn(stack: &Stack) -> anyhow::Result<(String, String, Str
   Ok((parent.id, child.id, run_id.to_string()))
 }
 
-/// F6e: a resumed pool turn whose spent quota leaves no selectable member notifies its parent once. Member B is out
-/// before the restart, so the member A end exhausts the pool, and the input is already consumed.
+/// F6e: a resumed pool turn whose spent quota leaves no selectable member keeps its input for the recovery. Member B is
+/// out before the restart, so the member A end exhausts the pool.
 #[tokio::test]
 #[ignore = "integration"]
-async fn f6e_a_resumed_pool_turn_that_exhausts_its_pool_notifies_the_parent_once()
+async fn f6e_a_resumed_pool_turn_that_exhausts_its_pool_waits_and_notifies_no_one()
 -> anyhow::Result<()> {
   let stack = pool_stack("exit 0").await?;
   record_out(&stack, MEMBER_B)?;
-  let (parent, child, run_id) = drained_pool_turn(&stack).await?;
+  let (parent, child, _) = drained_pool_turn(&stack).await?;
 
-  let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
-  let content = the_notice_text(&notices)?;
-  assert!(content.contains("has no selectable member"), "{content}");
-  assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
-  assert!(content.ends_with(RUN_NOT_RERUN_CLOSING), "{content}");
-  Ok(())
+  assert_waits_without_notice(&stack, &parent, &child).await
 }
 
 /// F6m: a resumed pool turn whose spent quota moves its input to the next member sends its parent nothing. The retry
@@ -735,28 +622,6 @@ async fn archive_session(stack: &Stack, session_id: &str) -> anyhow::Result<()> 
 /// The `refused_turn_notice` lines the test thread logged, as their recorded fields.
 fn refused_turn_notice_lines(events: &RecordedEvents) -> Vec<BTreeMap<String, String>> {
   events.events().into_iter().filter(|event| event["message"] == "refused_turn_notice").collect()
-}
-
-/// E: the notice a refused launch sends logs one `refused_turn_notice` line that names the child, the parent, the run,
-/// the notice id and the part `e`.
-#[tokio::test]
-#[ignore = "integration"]
-async fn e3_the_refused_launch_notice_logs_one_refused_turn_notice_line() -> anyhow::Result<()> {
-  let events = RecordedEvents::default();
-  let _capture = install_events(Arc::new(events.clone()));
-  let (stack, parent, child) = spent_quota_stack_with_child().await?;
-  let run_id = refuse_child_turn(&stack, &child).await?;
-  wait_for_notice(&stack, &parent, &child, &run_id).await?;
-
-  settle_until(|| Ok(!refused_turn_notice_lines(&events).is_empty())).await?;
-  let lines = refused_turn_notice_lines(&events);
-  assert_eq!(lines.len(), 1, "{lines:?}");
-  assert_eq!(lines[0]["session_id"], child);
-  assert_eq!(lines[0]["parent_id"], parent);
-  assert_eq!(lines[0]["run_id"], run_id);
-  assert_eq!(lines[0]["notice_id"], control_events::stable_run_error_notice_id(&child, &run_id));
-  assert_eq!(lines[0]["part"], "e");
-  Ok(())
 }
 
 /// A run-error notice is admitted once for a stable run id. A repeated end and a notice to an archived parent add no

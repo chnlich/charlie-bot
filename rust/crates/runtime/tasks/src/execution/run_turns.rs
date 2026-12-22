@@ -5,6 +5,7 @@ use super::manager_continuation;
 use super::model::*;
 use super::outside_stop;
 use super::process_identity;
+use super::quota_fallback;
 use super::reopen;
 use super::support::*;
 use super::wake::*;
@@ -101,7 +102,18 @@ impl TaskExecutionAdapter {
     )?
     .text;
     let mut prompt = content;
-    if let Some((previous, reason)) = auto_switch_source(&self.features, meta, run, option)? {
+    let quota_fallback::FallbackPrompt { model_note, switched } =
+      self.fallback_prompt(&wake_meta, run, &option.id)?;
+    if let Some((previous, reason)) = switched {
+      let source = if run.retry_of_run_id.is_some() {
+        HandoffSource::ManagerRun { run: &previous }
+      } else {
+        HandoffSource::ManagerTurnStart { run: &previous }
+      };
+      let handoff = crate::handoff::handoff(&self.features, &wake_meta, source, &reason)?;
+      prompt = format!("{}\n\n{prompt}", handoff.note);
+    } else if let Some((previous, reason)) = auto_switch_source(&self.features, meta, run, option)?
+    {
       let handoff = crate::handoff::handoff(
         &self.features,
         &wake_meta,
@@ -142,6 +154,9 @@ impl TaskExecutionAdapter {
       let note =
         manager_continuation::instructions_changed_note(previous_run, &wake_meta, run_id, snapshot);
       prompt = format!("{note}\n\n{prompt}");
+    }
+    if let Some(model_note) = model_note {
+      prompt = format!("{model_note}\n\n{prompt}");
     }
     if !on_demand.is_empty() {
       prompt = format!("{prompt}\n\n{on_demand}");

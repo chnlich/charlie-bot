@@ -915,6 +915,25 @@ impl Store {
     self.register_run_locked(guard, session_id, run, task_spec_text).await
   }
 
+  /// Move a queued run that never launched to another backend and model, under the control lock.
+  pub fn set_queued_run_backend_locked(
+    &self,
+    guard: &ControlGuard,
+    session_id: &str,
+    run_id: &str,
+    backend: &str,
+    model: &str,
+  ) -> StoreResult<()> {
+    self.require_control_guard(guard)?;
+    let mut run = require_run(self, session_id, run_id)?;
+    if run.pid.is_some() || self.node_state(session_id)?.runs.terminal_outcome(run_id)?.is_some() {
+      return Err(StoreError::conflict(vec![format!("run {run_id} has launched or ended")]));
+    }
+    run.backend = Some(backend.to_string());
+    run.model = Some(model.to_string());
+    self.write_run_record(session_id, &run)
+  }
+
   /// Persist the newest process identity of a launch, or refuse the launch of a run with a stop request.
   ///
   /// A refused run is recorded as stopped (`Interrupted`) before the refusal returns, so a stop request stays in force

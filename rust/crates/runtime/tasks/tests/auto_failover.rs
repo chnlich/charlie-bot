@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
-use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::{
   BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
 };
@@ -20,7 +19,6 @@ use charliebot_services::backend::Env;
 use charliebot_services::{HookError, RuntimeHooks};
 
 type PackageRegistration = (&'static str, fn(&mut RuntimeHooks) -> Result<(), HookError>);
-use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind};
 use charliebot_store::session_fork::HISTORY_LOCATION_NOTE;
@@ -404,58 +402,30 @@ fn put_every_member_out(stack: &Stack) -> anyhow::Result<()> {
   record_out(stack, MEMBER_B, Some(reset))
 }
 
-/// E1: a child manager whose pool has every member out at turn start ends its turn with the exhausted error, and its
-/// parent hears it once. The turn never launched a process, so the notice names the exhausted pool and the input the
-/// turn consumed.
+/// E1: a child manager whose pool has every member out at turn start keeps its input pending for the recovery, so no
+/// run starts and its parent hears nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_exhausted_child_manager_turn_notifies_its_parent_once() -> anyhow::Result<()> {
-  let stack = auto_stack(&success_script(), &success_script()).await?;
-  let parent = auto_session(&stack, "auto-parent").await?;
-  let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
-  put_every_member_out(&stack)?;
-  let run_id = dispatch_turn(&stack, &child.id).await?;
-  settle(&stack, &child.id).await?;
-
-  let errors = stack
-    .run_event_values(&child.id)?
-    .into_iter()
-    .filter(|event| event["type"] == event_types::ASSISTANT_ERROR)
-    .collect::<Vec<_>>();
-  assert_eq!(errors.len(), 1, "the exhausted turn ends with one error: {errors:?}");
-  assert_eq!(errors[0]["quota_exhausted"], json!(true));
-  let content = run_error_notice_text(&stack, &parent.id, &child.id, &run_id).await?;
-  assert!(content.contains("has no selectable member"), "{content}");
-  assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
-  assert!(content.contains("fix the failing test"), "{content}");
-  Ok(())
-}
-
-/// E9: an exhausted turn that claimed a scheduled trigger names the cron owner's retry as the notice's closing line.
-#[tokio::test]
-#[ignore = "integration"]
-async fn an_exhausted_child_manager_turn_with_a_trigger_names_the_cron_retry() -> anyhow::Result<()>
-{
+async fn an_exhausted_child_manager_turn_waits_and_notifies_no_one() -> anyhow::Result<()> {
   let stack = auto_stack(&success_script(), &success_script()).await?;
   let parent = auto_session(&stack, "auto-parent").await?;
   let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
   put_every_member_out(&stack)?;
   stack
     .dispatch
-    .admit_input(
-      &child.id,
-      event_types::SCHEDULED_TRIGGER,
-      "scheduled check",
-      control_events::ACTOR_SYSTEM,
-      json!({}),
-    )
+    .admit_input(&child.id, event_types::USER, "fix the failing test", "user", json!({}))
     .await?;
-  let run_id = dispatch_turn(&stack, &child.id).await?;
-  settle(&stack, &child.id).await?;
+  stack.dispatch.dispatch_pending(&child.id).await?;
 
-  let content = run_error_notice_text(&stack, &parent.id, &child.id, &run_id).await?;
-  assert!(content.contains(&format!("- {} ", event_types::SCHEDULED_TRIGGER)), "{content}");
-  assert!(content.contains(charliebot_tasks::completion::TRIGGER_RETRY_CLOSING), "{content}");
+  assert!(stack.run_records(&child.id)?.is_empty(), "no member runs");
+  assert_eq!(stack.dispatch.pending_inputs(&child.id)?.len(), 1);
+  let events = stack.run_event_values(&child.id)?;
+  assert!(!events.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR), "{events:?}");
+  let parent_events = stack.run_event_values(&parent.id)?;
+  assert!(
+    !parent_events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE),
+    "{parent_events:?}"
+  );
   Ok(())
 }
 
@@ -509,93 +479,25 @@ async fn a_live_quota_end_that_moves_to_the_next_member_notifies_no_one() -> any
   Ok(())
 }
 
-/// G, live: a live quota end on the last member exhausts the pool. The first member's end moved the input and sent
-/// nothing, so the parent hears exactly one notice, for the run whose end exhausted the pool.
+/// G, live: a live quota end on the last member exhausts the pool. The input waits for the recovery, and the parent
+/// hears nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_live_quota_end_that_exhausts_the_pool_notifies_its_parent_once() -> anyhow::Result<()> {
+async fn a_live_quota_end_that_exhausts_the_pool_waits_and_notifies_no_one() -> anyhow::Result<()> {
   let stack = auto_stack(&spent_quota_script(), &spent_quota_script()).await?;
   let parent = auto_session(&stack, "auto-parent").await?;
   let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
   dispatch_turn(&stack, &child.id).await?;
-  wait_for_retry_launch(&stack, &child.id).await?;
-  let runs = settle(&stack, &child.id).await?;
+  // The first member's end moves the input to the second, whose end leaves a queued retry that waits.
+  settle_until(|| Ok(stack.run_records(&child.id)?.len() == 3)).await?;
 
-  assert_eq!(runs.len(), 2, "the second member's end is the last run: {runs:?}");
-  let last = retry_of(&runs, original_run(&runs));
-  let content = run_error_notice_text(&stack, &parent.id, &child.id, &last.id).await?;
-  let cfg = stack.features.config.get()?;
-  let selector = stack.pool.selector(&cfg);
-  let exhausted =
-    selector.exhausted_message(AUTO_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?;
-  assert!(content.contains(&exhausted), "{content}");
-  assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
+  let runs = stack.run_records(&child.id)?;
+  assert_eq!(runs.iter().filter(|run| run.pid.is_none()).count(), 1, "{runs:?}");
   let parent_events = stack.run_event_values(&parent.id)?;
-  let notices =
-    parent_events.iter().filter(|event| event["type"] == event_types::AGENT_MESSAGE).count();
-  assert_eq!(notices, 1, "one notice for the exhausted turn: {parent_events:?}");
-  Ok(())
-}
-
-/// The text of the one run-error notice that `parent_id` holds for one run of `child_id`. The notice lands after the
-/// run's terminal fact, so this waits for it.
-async fn run_error_notice_text(
-  stack: &Stack,
-  parent_id: &str,
-  child_id: &str,
-  run_id: &str,
-) -> anyhow::Result<String> {
-  let notice_id = control_events::stable_run_error_notice_id(child_id, run_id);
-  let notices = |stack: &Stack| -> anyhow::Result<Vec<Value>> {
-    Ok(
-      stack
-        .run_event_values(parent_id)?
-        .into_iter()
-        .filter(|event| {
-          event["type"] == event_types::AGENT_MESSAGE
-            && event["id"].as_str() == Some(notice_id.as_str())
-        })
-        .collect(),
-    )
-  };
-  settle_until(|| Ok(!notices(stack)?.is_empty())).await?;
-  let found = notices(stack)?;
-  anyhow::ensure!(found.len() == 1, "the parent holds one notice for the run: {found:?}");
-  let text = found[0]["content"]
-    .as_str()
-    .ok_or_else(|| anyhow::anyhow!("the notice carries no text: {found:?}"))?;
-  Ok(text.to_string())
-}
-
-/// Test ③: with every member out, the turn ends with one error that lists each member.
-#[tokio::test]
-#[ignore = "integration"]
-async fn an_exhausted_set_ends_the_turn_with_one_error_listing_every_member() -> anyhow::Result<()>
-{
-  let stack = auto_stack(&success_script(), &success_script()).await?;
-  let session = auto_session(&stack, "auto-exhausted").await?;
-  put_every_member_out(&stack)?;
-  dispatch_turn(&stack, &session.id).await?;
-  let runs = settle(&stack, &session.id).await?;
-
-  let errors = stack
-    .run_events(&session.id)?
-    .iter()
-    .map(|event| event.to_value())
-    .filter(|event| event["type"] == event_types::ASSISTANT_ERROR)
-    .collect::<Vec<_>>();
-  assert_eq!(errors.len(), 1, "one error ends the turn: {errors:?}");
-  assert_eq!(errors[0]["quota_exhausted"], json!(true));
-  let content = errors[0]["content"].as_str().expect("the error carries text");
-  for line in [
-    "- member-a (subscription): quota_error, recovers at 2999-01-02T03:04+00:00",
-    "- member-b (subscription): quota_error, recovers at 2999-01-02T03:04+00:00",
-  ] {
-    assert!(content.contains(line), "{content}");
-  }
-  assert_eq!(runs.len(), 1, "the exhausted turn launches no member: {runs:?}");
-  assert_eq!(runs[0].pid, None);
-  assert!(quota_failovers(&stack, &session.id)?.is_empty());
+  assert!(
+    !parent_events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE),
+    "{parent_events:?}"
+  );
   Ok(())
 }
 

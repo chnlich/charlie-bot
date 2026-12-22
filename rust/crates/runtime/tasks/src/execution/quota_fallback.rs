@@ -1,0 +1,443 @@
+//! The backend a manager turn runs on while its session's own backend has no selectable member.
+//!
+//! A turn tries the session's own backend first. When it has no selectable member, for any reason, the turn runs on a
+//! member of the default manager pool (`backends.calls.new_session`). When that is out too, or is the own backend, no
+//! input is consumed: the input stays pending (a launched run's inputs stay on a queued retry run), and a timer held in
+//! memory dispatches the session at the earliest recovery, or after the default cooldown when no skip states one. A new
+//! input, a backend change and a server start decide again from the current state. The session's `backend` value never
+//! changes.
+
+use std::sync::Arc;
+
+use anyhow::anyhow;
+use charliebot_agents::model_pool;
+use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
+use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
+use charliebot_core::config::{CharlieBotConfig, LabelStyle};
+use charliebot_core::event_types;
+use charliebot_store::compact::CompactValue;
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::run_records::{RunKind, RunOutcomeKind, RunRecord};
+use serde_json::json;
+
+use super::model::TaskExecutionAdapter;
+use super::support::previous_launched_manager_run;
+use crate::spawner_backends;
+
+/// The longest one timer sleep, so a wait of days survives a wall-clock step.
+const MAX_WAIT_SLEEP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Where a manager turn runs.
+#[derive(Debug)]
+pub(super) enum Route {
+  /// On the session's own backend: it has a selectable member.
+  Own,
+  /// On `member` of the default manager pool, because the own backend has no selectable member.
+  Fallback(Fallback),
+  /// On nothing until `Wait::at`.
+  Wait(Wait),
+}
+
+#[derive(Debug)]
+pub(super) struct Fallback {
+  pub(super) member: String,
+  pub(super) model: String,
+  own: String,
+  answering: String,
+  outage: Outage,
+}
+
+#[derive(Debug)]
+pub(super) struct Wait {
+  pub(super) at: UtcDateTime,
+  own: (String, Outage),
+  default: Option<(String, Outage)>,
+}
+
+/// Why a backend has no selectable member, from the skip that recovers first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Outage {
+  cause: Cause,
+  /// The recovery that skip states.
+  until: Option<UtcDateTime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+  Quota,
+  /// A lost login or a refused access.
+  Access,
+  Other,
+}
+
+impl Cause {
+  /// The words after `is` or `are`.
+  fn words(self) -> &'static str {
+    match self {
+      Cause::Quota => "out of quota",
+      Cause::Access => "unavailable (login or access refused)",
+      Cause::Other => "unavailable",
+    }
+  }
+}
+
+impl Outage {
+  /// The words after `is`, with the recovery time of a spent quota.
+  fn state(self) -> String {
+    match (self.cause, self.until) {
+      (Cause::Quota, Some(until)) => format!("out of quota until {}", time_text(until)),
+      _ => self.cause.words().to_string(),
+    }
+  }
+}
+
+/// What a manager turn's prompt states and carries about a switch between the own backend and the default pool.
+pub(super) struct FallbackPrompt {
+  /// The line that says which model is out and which runs, for a turn on the default pool.
+  pub(super) model_note: Option<String>,
+  /// The previous turn's run, with the reason this turn starts on another backend, when the switch hands off.
+  pub(super) switched: Option<(RunRecord, String)>,
+}
+
+/// Whether `backend_id` is the session's own backend or a member of it.
+pub(super) fn is_own(cfg: &CharlieBotConfig, own: &str, backend_id: &str) -> bool {
+  backend_id == own
+    || cfg
+      .backends
+      .pool(own)
+      .is_some_and(|pool| pool.members.iter().any(|member| member.backend == backend_id))
+}
+
+/// The label of a backend as the page shows it: a pool's label, or one option's.
+fn label(cfg: &CharlieBotConfig, backend_id: &str) -> String {
+  cfg.backends.session_model_label(backend_id, "", LabelStyle::Full)
+}
+
+fn time_text(at: UtcDateTime) -> String {
+  format!("{} UTC", format_minutes(at).replace('T', " ").trim_end_matches("+00:00"))
+}
+
+#[cfg(feature = "test-hooks")]
+impl TaskExecutionAdapter {
+  /// Set the clock the quota routing reads, and wake the armed timers.
+  pub fn set_quota_clock_for_test(&self, now: UtcDateTime) {
+    *self.quota_clock.lock().expect("quota clock is not poisoned") = Some(now);
+    self.quota_wake.notify_waiters();
+  }
+}
+
+impl TaskExecutionAdapter {
+  /// The wall clock the quota routing and its timer read.
+  pub(super) fn quota_now(&self) -> UtcDateTime {
+    #[cfg(feature = "test-hooks")]
+    if let Some(now) = *self.quota_clock.lock().expect("quota clock is not poisoned") {
+      return now;
+    }
+    UtcDateTime::now()
+  }
+
+  /// Why `backend_id` has no selectable member, or `None` when it has one.
+  fn outage(
+    &self,
+    cfg: &CharlieBotConfig,
+    backend_id: &str,
+    ctx: &SelectionContext,
+  ) -> anyhow::Result<Option<Outage>> {
+    let selection = self.pool.selector(cfg).peek(backend_id, ctx)?;
+    if selection.choice.is_some() {
+      return Ok(None);
+    }
+    let first =
+      selection.skipped.iter().min_by_key(|skip| (skip.recovers_at.is_none(), skip.recovers_at));
+    let cause = match first.map(|skip| skip.code) {
+      Some(event_types::QUOTA_REASON_QUOTA_ERROR) => Cause::Quota,
+      Some(event_types::QUOTA_REASON_ACCESS_REFUSED | "credentials_absent") => Cause::Access,
+      _ => Cause::Other,
+    };
+    Ok(Some(Outage { cause, until: first.and_then(|skip| skip.recovers_at) }))
+  }
+
+  /// Route one manager turn of `meta`. `failed` names a member that just ended on a member failure, which the default
+  /// pool does not take again.
+  pub(super) async fn manager_route(
+    &self,
+    cfg: &CharlieBotConfig,
+    meta: &SessionMetadata,
+    failed: Option<&str>,
+  ) -> anyhow::Result<Route> {
+    let own = model_pool::session_backend_id_or_default(cfg, meta)?;
+    let now = self.quota_now();
+    let mut ctx = model_pool::session_selection(meta, now);
+    let Some(own_outage) = self.outage(cfg, &own, &ctx)? else { return Ok(Route::Own) };
+    let own_label = label(cfg, &own);
+    // A skip that states no recovery is read again after the default cooldown.
+    let unstated = UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN);
+    let own_at = own_outage.until.unwrap_or(unstated);
+    let default = cfg.backends.new_session_backend().filter(|default| *default != own);
+    let Some(default) = default else {
+      return Ok(Route::Wait(Wait { at: own_at, own: (own_label, own_outage), default: None }));
+    };
+    ctx =
+      ctx.excluding(&spawner_backends::switch_exclusions(cfg, &self.features.store, meta).await?);
+    // The default pool's outage is read without the failed member excluded, so it states why that member is out.
+    let unexcluded = ctx.clone();
+    ctx.excluded_options.extend(failed.map(str::to_string));
+    ctx.pending_hold_key = Some(charliebot_agents::slot_reservation::session_hold_key(&meta.id));
+    if let Some(choice) = self.pool.selector(cfg).select(&default, &ctx)?.choice {
+      let model =
+        choice.option.required_model("manager fallback").map_err(|error| anyhow!(error))?;
+      return Ok(Route::Fallback(Fallback {
+        answering: label(cfg, &choice.option.id),
+        member: choice.option.id,
+        model,
+        own: own_label,
+        outage: own_outage,
+      }));
+    }
+    let default_outage = self
+      .outage(cfg, &default, &unexcluded)?
+      .unwrap_or(Outage { cause: Cause::Other, until: None });
+    Ok(Route::Wait(Wait {
+      at: default_outage.until.map_or(own_at, |at| at.min(own_at)),
+      own: (own_label, own_outage),
+      default: Some((label(cfg, &default), default_outage)),
+    }))
+  }
+
+  /// The route of the turn a dispatch is about to start, or `None` when the call starts no manager turn.
+  pub(super) async fn route_of_dispatch(
+    &self,
+    session_id: &str,
+    has_pending: bool,
+    launch_run_id: Option<&str>,
+  ) -> anyhow::Result<Option<Route>> {
+    let meta = self.features.store.load_task_meta(session_id).await?;
+    if meta.profile != TaskProfile::Manager
+      || self.features.store.node_state(session_id)?.task_state()? != "open"
+      || self.features.store.closed_ancestor_blocker(session_id)?.is_some()
+    {
+      return Ok(None);
+    }
+    if let Some(run_id) = launch_run_id {
+      let Some(run) = self.features.store.read_run_sync(session_id, run_id)? else {
+        return Ok(None);
+      };
+      let facts = self.features.store.node_state(session_id)?;
+      if run.kind != RunKind::ManagerTurn
+        || run.pid.is_some()
+        || run.sequence_ref.is_some()
+        || facts.runs.terminal_outcome(run_id)?.is_some()
+        || facts.runs.stop_requested(run_id, None)
+        || (run.input_event_ids.is_empty() && !has_pending)
+      {
+        return Ok(None);
+      }
+    } else if !has_pending {
+      return Ok(None);
+    }
+    let cfg = self.features.config.get()?;
+    Ok(Some(self.manager_route(&cfg, &meta, None).await?))
+  }
+
+  /// The last manager turn before `run_id` that answered. A failed turn on the own backend leaves the answering
+  /// backend unchanged.
+  fn last_answered_run(&self, session_id: &str, run_id: &str) -> anyhow::Result<Option<RunRecord>> {
+    let facts = self.features.store.node_state(session_id)?;
+    let mut answered = None;
+    for run in self.features.store.list_run_records_sync(session_id)? {
+      if run.id != run_id
+        && run.kind == RunKind::ManagerTurn
+        && run.started_at.is_some()
+        && facts.runs.terminal_outcome(&run.id)? == Some(RunOutcomeKind::Success)
+        && answered.as_ref().is_none_or(|last: &RunRecord| last.started_at < run.started_at)
+      {
+        answered = Some(run);
+      }
+    }
+    Ok(answered)
+  }
+
+  /// Write the grey line for a turn that starts on the default pool, once per change of the answering backend.
+  pub(super) async fn announce_fallback(
+    &self,
+    meta: &SessionMetadata,
+    run_id: &str,
+    fallback: &Fallback,
+  ) -> anyhow::Result<()> {
+    let cfg = self.features.config.get()?;
+    let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
+    let previous = self.last_answered_run(&meta.id, run_id)?;
+    let same_answer = previous.and_then(|run| run.backend).is_some_and(|backend| {
+      !is_own(&cfg, &own, &backend) && label(&cfg, &backend) == fallback.answering
+    });
+    if same_answer {
+      return Ok(());
+    }
+    let until = match fallback.outage {
+      Outage { cause: Cause::Quota, until: Some(_) } => "until then",
+      _ => "until it is back",
+    };
+    let content = format!(
+      "{} is {}. {} answers {until}.",
+      fallback.own,
+      fallback.outage.state(),
+      fallback.answering
+    );
+    self
+      .features
+      .store
+      .persist_and_broadcast(
+        &meta.id,
+        json!({"type": event_types::MODEL_FALLBACK_NOTICE, "content": content}),
+      )
+      .await?;
+    Ok(())
+  }
+
+  /// Start the wait: write its line and arm the timer that dispatches the session at `wait.at`. A wait for the same
+  /// reason as the last waiting line, with no turn answered since, writes no second line.
+  pub(super) async fn begin_wait(&self, session_id: &str, wait: &Wait) -> anyhow::Result<()> {
+    let (own, own_outage) = &wait.own;
+    let reason = match &wait.default {
+      Some((default, outage)) if outage.cause == own_outage.cause => {
+        format!("{own} and {default} are {}", outage.cause.words())
+      }
+      Some((default, outage)) => {
+        format!("{own} is {} and {default} is {}", own_outage.cause.words(), outage.cause.words())
+      }
+      None => format!("{own} is {}", own_outage.cause.words()),
+    };
+    let lead = format!("{reason}. This message waits and runs at ");
+    if !self.has_waiting_line(session_id, &lead)? {
+      self
+        .features
+        .store
+        .persist_and_broadcast(
+          session_id,
+          json!({
+            "type": event_types::MODEL_FALLBACK_NOTICE,
+            "content": format!("{lead}{}.", time_text(wait.at)),
+          }),
+        )
+        .await?;
+    }
+    tracing::info!(
+      target: "charliebot_tasks",
+      session_id,
+      resume_at = %wait.at.to_isoformat_text(),
+      "manager_quota_wait"
+    );
+    self.arm_quota_wait(session_id, wait.at);
+    Ok(())
+  }
+
+  fn has_waiting_line(&self, session_id: &str, lead: &str) -> anyhow::Result<bool> {
+    let events = self.features.store.load_chat_events_sync(session_id)?;
+    let Some(line) = events.iter().rev().find(|event| {
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::MODEL_FALLBACK_NOTICE)
+    }) else {
+      return Ok(false);
+    };
+    if !line
+      .get("content")
+      .and_then(CompactValue::as_str)
+      .is_some_and(|text| text.starts_with(lead))
+    {
+      return Ok(false);
+    }
+    let written = line.get("timestamp").and_then(CompactValue::as_str).unwrap_or_default();
+    let written = UtcDateTime::parse(written)?;
+    Ok(
+      self
+        .last_answered_run(session_id, "")?
+        .is_none_or(|run| run.started_at.is_none_or(|started| started < written)),
+    )
+  }
+
+  fn arm_quota_wait(&self, session_id: &str, at: UtcDateTime) {
+    let mut waits = self.quota_waits.lock().expect("quota wait map is not poisoned");
+    if let Some(previous) = waits.remove(session_id) {
+      previous.abort();
+    }
+    if self.features.services.startup_stop.is_cancelled() {
+      return;
+    }
+    let adapter = self.clone();
+    let session = session_id.to_string();
+    let woken = Arc::clone(&self.quota_wake);
+    waits.insert(
+      session_id.to_string(),
+      tokio::spawn(async move {
+        loop {
+          let notified = woken.notified();
+          let now = adapter.quota_now();
+          if now >= at {
+            break;
+          }
+          let left = (at.into_inner() - now.into_inner()).unsigned_abs();
+          tokio::select! {
+            () = tokio::time::sleep(left.min(MAX_WAIT_SLEEP)) => {}
+            () = notified => {}
+          }
+        }
+        // The entry leaves the map first, so a dispatch that waits again does not abort this task.
+        adapter.quota_waits.lock().expect("quota wait map is not poisoned").remove(&session);
+        if let Err(error) = adapter.dispatch.dispatch_pending(&session).await {
+          tracing::error!(target: "charliebot_tasks", session_id = %session, error = %error, "manager_quota_wait_dispatch_failed");
+        }
+      }),
+    );
+  }
+
+  /// Drop the wait of a session whose turn can start.
+  pub(super) fn end_wait(&self, session_id: &str) {
+    if let Some(wait) =
+      self.quota_waits.lock().expect("quota wait map is not poisoned").remove(session_id)
+    {
+      wait.abort();
+    }
+  }
+
+  /// Abort every armed timer at the server's let-go.
+  pub(super) fn end_all_waits(&self) {
+    for (_, wait) in self.quota_waits.lock().expect("quota wait map is not poisoned").drain() {
+      wait.abort();
+    }
+  }
+
+  /// The prompt additions of a turn on `option_id`.
+  pub(super) fn fallback_prompt(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    option_id: &str,
+  ) -> anyhow::Result<FallbackPrompt> {
+    let cfg = self.features.config.get()?;
+    let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
+    let on_default = !is_own(&cfg, &own, option_id);
+    let note = if on_default {
+      let ctx = model_pool::session_selection(meta, self.quota_now());
+      let state =
+        self.outage(&cfg, &own, &ctx)?.map_or_else(|| "not answering".to_string(), Outage::state);
+      Some(format!(
+        "[{} is {state}. This turn runs on {}, not on {}.]",
+        label(&cfg, &own),
+        label(&cfg, option_id),
+        label(&cfg, &own)
+      ))
+    } else {
+      None
+    };
+    let previous = previous_launched_manager_run(&self.features, &meta.id, &run.id)?;
+    let switched = previous.and_then(|previous| {
+      let from = previous.backend.clone().filter(|from| !from.is_empty())?;
+      let from_default = !is_own(&cfg, &own, &from);
+      (from != option_id && (on_default || from_default)).then(|| {
+        let reason =
+          format!("this turn switched from {} to {}", label(&cfg, &from), label(&cfg, option_id));
+        (previous, reason)
+      })
+    });
+    Ok(FallbackPrompt { model_note: note, switched })
+  }
+}

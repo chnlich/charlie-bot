@@ -218,3 +218,15 @@ pub(super) fn manager_run_record(
     held_since: None,
   }
 }
+
+/// The last manager turn that launched on the session before `current_run_id`. A turn that never launched has no start
+/// time, so an exhausted turn that ended without a member is skipped.
+pub(super) fn previous_launched_manager_run(
+  features: &FeatureContext,
+  session_id: &str,
+  current_run_id: &str,
+) -> StoreResult<Option<RunRecord>> {
+  Ok(features.store.list_run_records_sync(session_id)?.into_iter().rfind(|run| {
+    run.id != current_run_id && run.kind == RunKind::ManagerTurn && run.started_at.is_some()
+  }))
+}

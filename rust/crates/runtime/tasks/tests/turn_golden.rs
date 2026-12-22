@@ -2123,7 +2123,7 @@ async fn manager_does_not_retry_after_output_or_on_400_bad_request() -> anyhow::
 
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn manager_stops_after_three_automatic_retries_and_shows_the_original_error()
+async fn manager_stops_after_three_automatic_retries_and_posts_no_error_of_its_own()
 -> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let fake_bin = temp.path().join("fake-bin");
@@ -2154,14 +2154,8 @@ async fn manager_stops_after_three_automatic_retries_and_shows_the_original_erro
       .unwrap()
       .contains("devin rate limited, retrying automatically in 22 s (retry 3/3)")
   );
-  let error = values
-    .iter()
-    .find(|event| event["type"] == event_types::ASSISTANT_ERROR)
-    .context("the exhausted manager turn reports its error")?;
-  assert!(error["content"].as_str().unwrap().contains("reset in 22 seconds"));
-  assert!(
-    error["content"].as_str().unwrap().contains("automatic retries ran out after 3 attempts")
-  );
+  // The model is out after the retries, so the turn leaves its error to the finish recorder, which runs the input again.
+  assert!(!values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR), "{values:?}");
   assert_eq!(std::fs::read_to_string(fake_bin.join("call-count"))?.trim(), "4");
   Ok(())
 }

@@ -1067,6 +1067,12 @@ fn render_builtin<E: EventFields>(
       }
     }
     ChatEventType::ModelFallbackNotice => {
+      // A notice that states its own line (a manager's quota fallback) renders it as it is.
+      if let Some(content) = event.field("content").filter(|value| is_truthy(*value)) {
+        return Ok(Some(json!({
+          "role": event_types::MODEL_FALLBACK_NOTICE, "content": content.to_owned_value()
+        })));
+      }
       let configured = event
         .field(event_types::CONFIGURED_MODEL)
         .filter(|value| is_truthy(*value))

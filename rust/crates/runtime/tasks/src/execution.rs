@@ -17,6 +17,7 @@ mod model;
 mod outside_stop;
 mod process_identity;
 mod prompt_retry;
+mod quota_fallback;
 mod reopen;
 mod review_spawn;
 mod run_end;
@@ -26,6 +27,8 @@ mod support;
 mod wake;
 mod worker_finalize;
 mod worker_follow;
+
+use quota_fallback::Route;
 
 pub use disk::{FreeDiskProbe, free_disk_gib, is_out_of_space_error};
 #[cfg(test)]
@@ -166,6 +169,10 @@ impl TaskExecutionAdapter {
       held_run_pass: Arc::new(tokio::sync::Mutex::new(())),
       recovery: Arc::new(RecoveryState::default()),
       quota_failures: Arc::new(Mutex::new(HashMap::new())),
+      quota_waits: Arc::new(Mutex::new(HashMap::new())),
+      quota_wake: Arc::new(tokio::sync::Notify::new()),
+      #[cfg(feature = "test-hooks")]
+      quota_clock: Arc::new(Mutex::new(None)),
       failover_left: Arc::new(Mutex::new(HashMap::new())),
       free_disk: Arc::new(free_disk_gib),
     }
@@ -189,6 +196,28 @@ impl TaskExecutionAdapter {
     if self.features.services.startup_stop.is_cancelled() {
       return Ok(None);
     }
+    let route = self
+      .route_of_dispatch(session_id, !pending_inputs.is_empty(), launch_run_id)
+      .await
+      .map_err(|error| StoreError::invalid(format!("{error:#}")))?;
+    let fallback = match route {
+      Some(Route::Wait(wait)) => {
+        self
+          .begin_wait(session_id, &wait)
+          .await
+          .map_err(|error| StoreError::new(format!("{error:#}")))?;
+        return Ok(None);
+      }
+      Some(Route::Fallback(fallback)) => {
+        self.end_wait(session_id);
+        Some(fallback)
+      }
+      Some(Route::Own) => {
+        self.end_wait(session_id);
+        None
+      }
+      None => None,
+    };
     let mut scheduled = None;
     let mut member_event: Option<ChatEvent> = None;
     // A manager's turn-start switch persists its intent under the control lock and records its event after the lock,
@@ -239,6 +268,62 @@ impl TaskExecutionAdapter {
           tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "queued_run_void_reservation");
           return Ok(None);
         }
+        if run.kind == RunKind::ManagerTurn {
+          let cfg =
+            self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
+          let recorded = run.backend.as_deref().unwrap_or_default();
+          if let Some(fallback) = &fallback {
+            self.features.store.set_queued_run_backend_locked(
+              &guard,
+              session_id,
+              &run.id,
+              &fallback.member,
+              &fallback.model,
+            )?;
+          } else if !recorded.is_empty()
+            && !quota_fallback::is_own(
+              &cfg,
+              &model_pool::session_backend_id_or_default(&cfg, &meta)
+                .map_err(|error| StoreError::invalid(error.to_string()))?,
+              recorded,
+            )
+          {
+            // The queued run was routed to the default pool before the own backend recovered.
+            match model_pool::start_turn(
+              &self.features,
+              &self.pool,
+              &cfg,
+              &mut meta,
+              self.quota_now(),
+            )
+            .await
+            .map_err(|error| StoreError::invalid(error.to_string()))?
+            {
+              model_pool::TurnStart::Exhausted(_) => {}
+              turn => {
+                let (backend, model) =
+                  spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
+                    .map_err(|error| StoreError::invalid(error.to_string()))?;
+                self.features.store.set_queued_run_backend_locked(
+                  &guard,
+                  session_id,
+                  &run.id,
+                  &backend,
+                  model.as_deref().unwrap_or_default(),
+                )?;
+                if let model_pool::TurnStart::Changed(change) = turn {
+                  let intent = change.event();
+                  handoff::write_pending_switch(
+                    &self.features.store.run_dir(session_id, &run.id),
+                    &intent,
+                  )
+                  .map_err(|error| StoreError::new(format!("{error:#}")))?;
+                  switch_intent = Some((meta.clone(), intent));
+                }
+              }
+            }
+          }
+        }
         run_id = run.id;
       } else {
         let pending_now = self.dispatch.pending_inputs(session_id)?;
@@ -246,19 +331,29 @@ impl TaskExecutionAdapter {
           return Ok(None);
         }
         let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
-        // Turn start runs before the run is built, so the run records the member this turn runs on.
-        let (change, exhausted) =
-          match model_pool::start_turn(&self.features, &self.pool, &cfg, &mut meta)
-            .await
-            .map_err(|error| StoreError::invalid(error.to_string()))?
+        // Turn start runs before the run is built, so the run records the member this turn runs on. A turn on the
+        // default pool leaves the session's own member as it is.
+        let (change, exhausted) = match &fallback {
+          Some(_) => (None, None),
+          None => match model_pool::start_turn(
+            &self.features,
+            &self.pool,
+            &cfg,
+            &mut meta,
+            self.quota_now(),
+          )
+          .await
+          .map_err(|error| StoreError::invalid(error.to_string()))?
           {
             model_pool::TurnStart::Kept => (None, None),
             model_pool::TurnStart::Changed(change) => (Some(change), None),
             model_pool::TurnStart::Exhausted(message) => (None, Some(message)),
-          };
-        let (backend, model) = match &exhausted {
-          Some(_) => (String::new(), None),
-          None => spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
+          },
+        };
+        let (backend, model) = match (&fallback, &exhausted) {
+          (Some(fallback), _) => (fallback.member.clone(), Some(fallback.model.clone())),
+          (None, Some(_)) => (String::new(), None),
+          (None, None) => spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
             .map_err(|error| StoreError::invalid(error.to_string()))?,
         };
         let mut input_ids = turn_merge::claimed_at_start(&pending_now);
@@ -344,6 +439,15 @@ impl TaskExecutionAdapter {
     }
     if let Some(event) = member_event {
       self.features.store.announce_appended_event(session_id, &event, member_epoch).await?;
+    }
+    if let Some(fallback) = &fallback
+      && let Some((_, scheduled_run)) = &scheduled
+    {
+      let meta = self.features.store.load_task_meta(session_id).await?;
+      self
+        .announce_fallback(&meta, scheduled_run, fallback)
+        .await
+        .map_err(|error| StoreError::new(format!("{error:#}")))?;
     }
     if let Some((run_id, message, single_model_worker)) = exhausted_turn {
       // The turn ends with this one error and its input is consumed: the retry the user would resend has no member

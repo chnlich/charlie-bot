@@ -2,7 +2,6 @@
 //! withheld or failed launch record.
 
 use super::disk::*;
-use super::failover::*;
 use super::held_reason::shortfall_text;
 use super::launch_decision::LaunchDecision;
 use super::launch_not_found;
@@ -360,6 +359,7 @@ impl TaskExecutionAdapter {
   /// that has no process and re-attaches one that has (`recovery::reconcile_node`). A launch that finished before the
   /// cancel keeps its own result. The first panicked launch task is returned after every task has ended.
   pub(crate) async fn let_go_launches(&self) -> anyhow::Result<()> {
+    self.end_all_waits();
     // The flag and the aborts share one lock, so a reader that sees the flag sees every launch already aborted.
     let tasks = {
       let mut state = self.launches.lock().expect("task execution launch state is not poisoned");

@@ -22,7 +22,7 @@ use charliebot_services::backend::{
 };
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::StoreError;
-use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, UtcDateTime};
+use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{CURSOR_NAME, RunKind, STDERR_LOG_NAME};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -1075,9 +1075,7 @@ pub(crate) async fn run_cc(
     finish_extras.insert(FINISH_FAILURE_ACCOUNT_LABEL.to_string(), json!(label));
   }
   let quota_exhausted = failure.map(|failure| failure == MemberFailure::Quota);
-  // An Auto session's quota end is continued on its next member, so this turn posts no "Agent error" of its own.
-  let pool_member_end = is_pool_member_failure_end(&process.item.cfg, &metadata, &finish_extras);
-  if !pool_member_end {
+  if !is_manager_member_end(&metadata, &finish_extras) {
     report_turn_error_and_salvage(&tracker, process.item, error_msg.as_deref(), quota_exhausted)
       .await?;
   }
@@ -1089,11 +1087,9 @@ pub(crate) async fn run_cc(
   }
   // This turn's end is live: its process ended under this server. A restart resumes a turn through resume_cc. The
   // notice follows the unread mark. The parent's dispatch only schedules the parent's turn, so this turn does not wait
-  // for that turn to end. The finish recorder sends quota notices after it records member availability.
-  let quota_end =
-    finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
-  if !pool_member_end
-    && !quota_end
+  // for that turn to end. A member failure belongs to the finish recorder, which tells the parent only when the inputs
+  // do not run again.
+  if !is_manager_member_end(&metadata, &finish_extras)
     && let Some(message) = error_msg.as_deref()
   {
     notify_parent_of_run_error(process.item, message).await?;
@@ -1141,13 +1137,10 @@ fn add_auto_failure_extras(
   }
 }
 
-/// Whether the finish extras of this turn describe a pool session's member failure.
-fn is_pool_member_failure_end(
-  cfg: &CharlieBotConfig,
-  metadata: &SessionMetadata,
-  extras: &Map<String, Value>,
-) -> bool {
-  cfg.backends.pool(&metadata.backend).is_some() && extras.contains_key(FINISH_ERROR_MESSAGE)
+/// Whether this turn is a manager's member failure. Its finish recorder continues it, waits it out or posts the error,
+/// so the turn posts none of its own.
+fn is_manager_member_end(metadata: &SessionMetadata, extras: &Map<String, Value>) -> bool {
+  metadata.profile == TaskProfile::Manager && extras.contains_key(FINISH_FAILURE_REASON)
 }
 
 pub(crate) fn build_fresh_translate(
@@ -1649,21 +1642,16 @@ pub(crate) async fn resume_cc(
   {
     finish_extras.insert(FINISH_FAILURE_ACCOUNT_LABEL.to_string(), json!(label));
   }
-  // The drain takes the same path as a live turn: an Auto quota end continues on the next member silently.
-  if !is_pool_member_failure_end(&item.cfg, &metadata, &finish_extras) {
+  // The drain takes the same path as a live turn: a member failure posts no error of its own.
+  if !is_manager_member_end(&metadata, &finish_extras) {
     let quota_exhausted = failure.map(|failure| failure == MemberFailure::Quota);
     report_turn_error_and_salvage(&tracker, item, error_msg.as_deref(), quota_exhausted).await?;
   }
   if !let_go {
     mark_turn_end_unread(item, error_msg.as_deref(), exit_code, &finish_extras).await?;
   }
-  // The parent hears a resumed non-quota end once (`refused_turn`). A quota end belongs to the finish recorder, which
-  // records member availability before it builds the exhausted message. A pool member's end belongs to failover, which
-  // tells the parent only when the pool is exhausted.
-  let quota_end =
-    finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
-  if !is_pool_member_failure_end(&item.cfg, &metadata, &finish_extras)
-    && !quota_end
+  // The parent hears a resumed end once (`refused_turn`). A member failure belongs to the finish recorder.
+  if !is_manager_member_end(&metadata, &finish_extras)
     && let Some(message) = error_msg.as_deref()
   {
     let handed_off = finish_extras.contains_key(FINISH_ERROR_MESSAGE);

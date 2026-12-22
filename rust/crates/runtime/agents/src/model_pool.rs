@@ -145,9 +145,10 @@ pub async fn start_turn(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   meta: &mut SessionMetadata,
+  now: UtcDateTime,
 ) -> anyhow::Result<TurnStart> {
   let selector = pool.selector(cfg);
-  match decide_turn(&selector, cfg, meta, UtcDateTime::now(), true)? {
+  match decide_turn(&selector, cfg, meta, now, true)? {
     TurnDecision::Keep(_) => Ok(TurnStart::Kept),
     TurnDecision::Move { member, change, switch } => {
       if cfg.backends.pool(&meta.backend).is_some() {

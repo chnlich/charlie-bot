@@ -3,23 +3,20 @@
 //! Each send takes the run's run-error id, and a run ends in exactly one of these owners, split by its launch:
 //! E: a manager turn that never launched its process (`started_at` is empty) and ended on a quota handoff. The handoff
 //! reports it here before its own early returns.
-//! G: a manager turn that launched and ended on a quota end with no member left, or on an exhausted pool. The finish
-//! recorder sends it after recording the slot failure, so a single-model quota notice includes its recovery time.
+//! G: a manager turn that launched and ended on a member failure whose inputs do not run again.
 //! F: a resumed manager turn that ended on a non-quota upstream error, which the resume path sends.
-//! A failover to the next pool member sends nothing, because the same inputs run on that member.
+//! A run whose inputs run again, on another backend or after a wait, sends nothing.
 
 use anyhow::Context;
-use charliebot_agents::backend_pool::BackendPool;
 
 use crate::dispatch::Dispatcher;
-use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::event_types;
 use charliebot_core::text_repr::one_line_text;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_FIELD};
-use charliebot_store::metadata::{TaskProfile, UtcDateTime};
+use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::RunRecord;
 
 use crate::completion::{RUN_NOT_RERUN_CLOSING, TRIGGER_RETRY_CLOSING};
@@ -92,9 +89,8 @@ pub(crate) async fn notify_resumed_turn(
     .await
 }
 
-/// G: tell the parent of a launched manager run that ended on a member failure with no member left to move it to: a
-/// quota end of a single-model session, or an exhausted pool. A run that never launched is E's, so this sends nothing
-/// for it. The turn's claimed trigger, if any, belongs to its cron owner, as in E.
+/// G: tell the parent of a launched manager run that ended on a member failure whose inputs do not run again. A run
+/// that never launched is E's, so this sends nothing for it. The turn's claimed trigger, if any, belongs to its cron owner, as in E.
 pub(crate) async fn notify_launched_member_failure(
   features: &FeatureContext,
   dispatcher: &Dispatcher,
@@ -111,22 +107,6 @@ pub(crate) async fn notify_launched_member_failure(
   }
   let inputs = claimed_inputs(features, session_id, &run)?;
   send(features, dispatcher, session_id, run_id, error, &inputs, closing(true, &inputs), "g").await
-}
-
-/// G: build the current exhausted line after the finish recorder records a quota end, then tell the parent of a
-/// launched single-model manager run. The slot selector reads its recovery time from the quota ledger.
-pub(crate) async fn notify_launched_quota_end(
-  features: &FeatureContext,
-  dispatcher: &Dispatcher,
-  pool: &BackendPool,
-  session_id: &str,
-  run_id: &str,
-  backend_id: &str,
-) -> anyhow::Result<()> {
-  let cfg = features.config.get()?;
-  let selector = pool.selector(&cfg);
-  let error = selector.exhausted_message(backend_id, &SelectionContext::new(UtcDateTime::now()))?;
-  notify_launched_member_failure(features, dispatcher, session_id, run_id, &error).await
 }
 
 /// The closing line: a turn that handed off with a claimed scheduled trigger leaves it to the cron owner's retry.

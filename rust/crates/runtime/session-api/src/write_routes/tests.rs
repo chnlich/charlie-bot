@@ -184,8 +184,14 @@ async fn switch_answers_404_for_a_missing_session() {
   let features = Arc::clone(&handles.features);
   let (headers, body) = json_request(json!({"backend": "claude"}));
 
-  let response =
-    switch_backend(State(features), AxumPath("ghost".to_string()), headers, body).await;
+  let response = switch_backend(
+    State(features),
+    State(SessionRouteState(Arc::clone(&handles))),
+    AxumPath("ghost".to_string()),
+    headers,
+    body,
+  )
+  .await;
   let (status, detail) = answer(response).await;
 
   assert_eq!(status, StatusCode::NOT_FOUND);
@@ -199,9 +205,17 @@ async fn switch_refuses_an_unknown_backend_and_a_body_without_one() {
   let node = create_node(&features.store, "node", None, TaskProfile::Manager).await;
 
   let (headers, body) = json_request(json!({"backend": "missing"}));
-  let (status, detail) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
-      .await;
+  let (status, detail) = answer(
+    switch_backend(
+      State(features.clone()),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id.clone()),
+      headers,
+      body,
+    )
+    .await,
+  )
+  .await;
   assert_eq!(status, StatusCode::BAD_REQUEST);
   assert_eq!(
     detail,
@@ -209,8 +223,17 @@ async fn switch_refuses_an_unknown_backend_and_a_body_without_one() {
   );
 
   let (headers, body) = json_request(json!({}));
-  let (status, detail) =
-    answer(switch_backend(State(features), AxumPath(node.id), headers, body).await).await;
+  let (status, detail) = answer(
+    switch_backend(
+      State(features),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id),
+      headers,
+      body,
+    )
+    .await,
+  )
+  .await;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
   assert_eq!(detail["detail"][0]["loc"], json!(["body", "backend"]));
   assert_eq!(detail["detail"][0]["type"], "missing");
@@ -228,9 +251,17 @@ async fn backend_switch_same_target_is_quiet_and_new_target_broadcasts_and_audit
   let mut session = features.store.subscribe(&session_channel(&node.id));
 
   let (headers, body) = json_request(json!({"backend": "synthetic-a"}));
-  let (status, result) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
-      .await;
+  let (status, result) = answer(
+    switch_backend(
+      State(features.clone()),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id.clone()),
+      headers,
+      body,
+    )
+    .await,
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(result["backend"], "synthetic-a");
   assert!(
@@ -241,9 +272,17 @@ async fn backend_switch_same_target_is_quiet_and_new_target_broadcasts_and_audit
   );
 
   let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
-  let (status, result) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
-      .await;
+  let (status, result) = answer(
+    switch_backend(
+      State(features.clone()),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id.clone()),
+      headers,
+      body,
+    )
+    .await,
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(result["backend"], "synthetic-b");
   let sidebar_frame: Value =
@@ -287,9 +326,17 @@ async fn backend_switch_backfills_the_native_backend_before_auditing() {
   let mut session = features.store.subscribe(&session_channel(&node.id));
   let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
 
-  let (status, result) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
-      .await;
+  let (status, result) = answer(
+    switch_backend(
+      State(features.clone()),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id.clone()),
+      headers,
+      body,
+    )
+    .await,
+  )
+  .await;
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(result["backend"], "synthetic-b");
@@ -318,9 +365,17 @@ async fn a_backend_switch_reads_back_at_once_through_the_session_detail_route() 
   assert_eq!(before["backend"], "synthetic-a");
 
   let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
-  let (status, _) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
-      .await;
+  let (status, _) = answer(
+    switch_backend(
+      State(features.clone()),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id.clone()),
+      headers,
+      body,
+    )
+    .await,
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
 
   let (status, after) =
@@ -934,9 +989,17 @@ async fn create_and_switch_accept_auto_only_when_the_config_lists_it() {
 
   let node = create_node(&features.store, "auto-switch-node", None, TaskProfile::Manager).await;
   let (headers, body) = json_request(json!({"backend": "auto"}));
-  let (status, switched) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
-      .await;
+  let (status, switched) = answer(
+    switch_backend(
+      State(features.clone()),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id.clone()),
+      headers,
+      body,
+    )
+    .await,
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(switched["backend"], "auto");
   assert_eq!(features.store.read_metadata_fresh(&node.id).unwrap().unwrap().backend, "auto");

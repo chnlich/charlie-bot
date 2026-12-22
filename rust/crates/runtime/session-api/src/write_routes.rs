@@ -202,6 +202,7 @@ pub(crate) async fn create_session(
 /// the `backend_switched` audit event.
 pub(crate) async fn switch_backend(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
   headers: HeaderMap,
   body: Body,
@@ -215,7 +216,13 @@ pub(crate) async fn switch_backend(
     Err(error) => return store_error(error),
   };
   match switch(&features, &session_id, parent, json).await {
-    Ok(meta) => model_response(&features.store, &meta),
+    Ok(meta) => {
+      // Inputs that wait for quota are decided again under the new backend.
+      if let Err(error) = handles.0.tasks.dispatch.dispatch_pending(&session_id).await {
+        return store_error(error);
+      }
+      model_response(&features.store, &meta)
+    }
     Err(response) => response,
   }
 }

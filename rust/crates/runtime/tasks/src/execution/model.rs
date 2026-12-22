@@ -183,6 +183,13 @@ pub struct TaskExecutionAdapter {
   /// The members a failover chain has left, keyed by the retry run the failover registered. A token shortage records no
   /// member out, so the chain carries the members its earlier runs left to the next switch.
   pub(super) failover_left: Arc<Mutex<HashMap<LaunchKey, Vec<String>>>>,
+  /// The armed timer of each session that waits for quota.
+  pub(super) quota_waits: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+  /// Wakes the quota timers when a test moves their clock.
+  pub(super) quota_wake: Arc<tokio::sync::Notify>,
+  /// Test hook: the clock the quota routing reads in place of the wall clock.
+  #[cfg(feature = "test-hooks")]
+  pub(super) quota_clock: Arc<Mutex<Option<charliebot_store::metadata::UtcDateTime>>>,
   /// The free GiB the headroom check reads for a path: the filesystem, unless the adapter was built with another
   /// reading.
   pub(super) free_disk: FreeDiskProbe,

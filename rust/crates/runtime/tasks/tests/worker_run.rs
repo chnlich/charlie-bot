@@ -4922,13 +4922,14 @@ async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result
     result_script("round done"),
     result_script("report noted"),
   ]);
-  let options = ["fake", "fake2", "fake3"]
+  let mut options = ["fake", "fake2", "fake3"]
     .map(|id| BackendOption { model: "fake-model".to_string(), ..scripts.option(id, BACKEND_TYPE) })
     .to_vec();
+  options.push(scripts.option(PARENT_BACKEND, BACKEND_TYPE));
   let members = ["fake", "fake2", "fake3"].map(str::to_string).to_vec();
   let stack = Stack::start_with(options, members).await?;
   stack.write_access_key()?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let manager = stack.node_on("root", None, TaskProfile::Manager, None, PARENT_BACKEND).await?;
   let goal = format!("Synthetic round prompt.\n\n## Session note\n\n{DISPATCH_NOTE}\n");
   let task = TaskSpec {
     goal: goal.clone(),
@@ -5390,6 +5391,9 @@ async fn launch_named_temporary_worker(event: &Value) -> anyhow::Result<ErrorEve
   launch_scripted_worker(&vec![launch; 1 + TEMPORARY_RERUNS], ErrorEventPool::Named).await
 }
 
+/// The parent manager's own model in the worker failure tests.
+const PARENT_BACKEND: &str = "parent-model";
+
 /// Launch an implement worker whose launches run `launches` in order, then the manager's turn after the failure report
 /// prints one result. A pool-chosen worker takes the pool's first member; a named worker takes `fake`.
 async fn launch_scripted_worker(
@@ -5399,9 +5403,10 @@ async fn launch_scripted_worker(
   let mut all = launches.to_vec();
   all.push(result_script("manager noted"));
   let scripts = Scripts::new(all);
-  let options = ["fake", "fake2"]
+  let mut options = ["fake", "fake2"]
     .map(|id| BackendOption { model: "fake-model".to_string(), ..scripts.option(id, BACKEND_TYPE) })
     .to_vec();
+  options.push(scripts.option(PARENT_BACKEND, BACKEND_TYPE));
   let stack = match pool {
     ErrorEventPool::Named | ErrorEventPool::Rotate => {
       Stack::start_with(options, vec!["fake".to_string(), "fake2".to_string()]).await?
@@ -5424,7 +5429,7 @@ async fn launch_scripted_worker(
     }
   };
   stack.write_access_key()?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let manager = stack.node_on("root", None, TaskProfile::Manager, None, PARENT_BACKEND).await?;
   let pool_id = match pool {
     ErrorEventPool::Named => None,
     ErrorEventPool::Rotate => Some(ROTATION_POOL_ID),
@@ -5957,7 +5962,8 @@ async fn refused_manager_turn(backend: &str) -> anyhow::Result<Stack> {
   stack.dispatch.admit_input(&manager.id, event_types::USER, "continue", "user", json!({})).await?;
   let run = launched_run_id(&stack.dispatch.dispatch_pending(&manager.id).await?)?;
   assert_eq!(stack.wait_terminal(&manager.id, &run).await?, RunOutcomeKind::Failed);
-  settle_node(&stack, &manager.id).await?;
+  // The turn's input now waits for the recovery, so the node does not settle.
+  settle_until(|| Ok(stack.run_records(&manager.id)?.len() == 2)).await?;
   Ok(stack)
 }
 

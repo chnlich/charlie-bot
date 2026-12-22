@@ -2,6 +2,7 @@
 //! re-launches the run on the next pool member.
 
 use super::model::*;
+use super::quota_fallback::{self, Route};
 use super::support::*;
 use crate::auto_switch::{self, MemberSwitch};
 use crate::handoff::HandoffSource;
@@ -9,7 +10,8 @@ use crate::later_run::{EndSource, later_run_claims_report_in_store, success_repo
 use crate::master_run;
 use crate::refused_turn;
 use crate::spawner_backends;
-use anyhow::{Context, anyhow};
+use anyhow::anyhow;
+use charliebot_agents::model_pool;
 use charliebot_agents::quota_ledger::{CooldownReason, switch_cause, switch_recovery_label};
 use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::SelectionContext;
@@ -17,11 +19,11 @@ use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::QuotaFailure;
+use charliebot_store::StoreError;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunRecord};
-use charliebot_store::{StoreError, StoreResult};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -330,14 +332,14 @@ impl TaskExecutionAdapter {
     Ok(format!("run {} failed without a reportable output", run.id))
   }
 
-  /// Continue a pool session's manager turn on its next member when this run ended on a member's spent quota.
+  /// Run a manager turn's inputs again when the turn ended on a member failure.
   ///
-  /// Every quota end records its failed slot. A pool-id session uses the one member-switch path
-  /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input and launches.
-  /// When no member is selectable the turn ends with one error that lists every member, and the parent of a launched
-  /// run hears that error (`refused_turn`). A concrete session records its failed slot and ends its turn with the quota
-  /// error, as every other run does. Each end that leaves the turn failed reports the turn's scheduled-trigger inputs to
-  /// their owner (`report_lost_trigger`).
+  /// Every such end records its failed slot. A pool-id session first takes the one member-switch path
+  /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input. When the
+  /// session's backend has no member left, the inputs run on the default manager pool, or wait for the earliest
+  /// recovery (`quota_fallback`). Only an end that leaves the failed backend selectable posts the error, tells the
+  /// parent of a launched run (`refused_turn`), and reports the turn's scheduled-trigger inputs to their owner
+  /// (`report_lost_trigger`).
   pub(super) async fn auto_quota_failover(
     &self,
     meta: &SessionMetadata,
@@ -366,57 +368,85 @@ impl TaskExecutionAdapter {
         UtcDateTime::now(),
       )?;
     }
-    if self.features.config.get()?.backends.pool(&meta.backend).is_none() {
-      if failure.reason.as_deref() == Some(event_types::QUOTA_REASON_QUOTA_ERROR)
-        && run.started_at.is_some()
+    let cfg = self.features.config.get()?;
+    let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
+    // A pool session first moves to the next member of its own pool; a turn already on the default pool does not.
+    let on_own_pool = cfg.backends.pool(&own).is_some()
+      && run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
+    if on_own_pool {
+      match self
+        .fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, Vec::new())
+        .await?
       {
-        let backend =
-          run.backend.as_deref().filter(|backend| !backend.is_empty()).with_context(|| {
-            format!("run {run_id} records no backend; refusing to notify its parent")
-          })?;
-        refused_turn::notify_launched_quota_end(
-          &self.features,
-          &self.dispatch,
-          &self.pool,
-          &meta.id,
-          run_id,
-          backend,
-        )
-        .await?;
+        Failover::Moved | Failover::NoMember => return Ok(()),
+        Failover::Exhausted(_) => {}
       }
-      return self.report_lost_trigger(&meta.id, run_id, &failure.message).await;
     }
-    match self
-      .fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, Vec::new())
-      .await?
-    {
-      Failover::Moved => Ok(()),
-      Failover::Exhausted(message) => {
-        self
-          .features
-          .store
-          .persist_and_broadcast(
-            &meta.id,
-            json!({
-              "type": event_types::ASSISTANT_ERROR,
-              "content": message.clone(),
-              event_types::QUOTA_EXHAUSTED: true,
-            }),
-          )
-          .await?;
-        tracing::warn!(target: "charliebot_tasks", session_id = %meta.id, run_id, "auto_set_exhausted_mid_turn");
-        refused_turn::notify_launched_member_failure(
-          &self.features,
-          &self.dispatch,
-          &meta.id,
-          run_id,
-          &message,
-        )
-        .await?;
-        self.report_lost_trigger(&meta.id, run_id, &message).await
+    if self.continue_elsewhere(meta, &run).await? {
+      return Ok(());
+    }
+    // Nothing runs these inputs again: post the error that the turn held back, and tell the parent.
+    self
+      .features
+      .store
+      .persist_and_broadcast(
+        &meta.id,
+        json!({
+          "type": event_types::ASSISTANT_ERROR,
+          "content": failure.message.clone(),
+          event_types::QUOTA_EXHAUSTED:
+            failure.reason.as_deref() == Some(event_types::QUOTA_REASON_QUOTA_ERROR),
+        }),
+      )
+      .await?;
+    refused_turn::notify_launched_member_failure(
+      &self.features,
+      &self.dispatch,
+      &meta.id,
+      run_id,
+      &failure.message,
+    )
+    .await?;
+    self.report_lost_trigger(&meta.id, run_id, &failure.message).await
+  }
+
+  /// Run the inputs of a manager run that ended on a member failure again: on the default pool or the recovered own
+  /// backend now, or as a queued retry that waits. Returns false when the own backend that failed stays selectable.
+  async fn continue_elsewhere(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> anyhow::Result<bool> {
+    let cfg = self.features.config.get()?;
+    let route = self.manager_route(&cfg, meta, run.backend.as_deref()).await?;
+    let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
+    let failed_on_own =
+      run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
+    let backend = match &route {
+      Route::Own if failed_on_own => return Ok(false),
+      Route::Own => Some(spawner_backends::session_current_member(&cfg, meta)?),
+      Route::Fallback(fallback) => Some(fallback.member.clone()),
+      Route::Wait(_) => None,
+    };
+    let retry = crate::task_sessions::create_retry(
+      &self.features.store,
+      &cfg,
+      &meta.id,
+      &Self::failover_request_id(&meta.id, &run.id),
+      &run.id,
+      backend.as_deref(),
+      Some(run.input_event_ids.clone()),
+    )
+    .await?;
+    match route {
+      Route::Wait(wait) => self.begin_wait(&meta.id, &wait).await?,
+      Route::Fallback(fallback) => {
+        self.announce_fallback(meta, &retry.id, &fallback).await?;
+        self.launch(&meta.id, &retry.id)?;
       }
-      Failover::NoMember => Ok(()),
+      Route::Own => self.launch(&meta.id, &retry.id)?,
     }
+    Ok(true)
   }
 }
 
@@ -440,18 +470,6 @@ pub(super) fn auto_quota_failure(extras: &Map<String, Value>) -> Option<QuotaFai
     .and_then(Value::as_str)
     .map(str::to_string);
   Some(QuotaFailure { resets_at, message, reason: Some(reason), account_label })
-}
-
-/// The last manager turn that launched on the session before `current_run_id`. A turn that never launched has no start
-/// time, so an exhausted turn that ended without a member is skipped.
-pub(super) fn previous_launched_manager_run(
-  features: &FeatureContext,
-  session_id: &str,
-  current_run_id: &str,
-) -> StoreResult<Option<RunRecord>> {
-  Ok(features.store.list_run_records_sync(session_id)?.into_iter().rfind(|run| {
-    run.id != current_run_id && run.kind == RunKind::ManagerTurn && run.started_at.is_some()
-  }))
 }
 
 /// The failed run an Auto switch retry continues, with the reason its fresh conversation starts, when this run is a

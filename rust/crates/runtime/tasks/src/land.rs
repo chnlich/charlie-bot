@@ -95,6 +95,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::git;
 use crate::github_api::EtagCache;
 use crate::land_push::{PushRejection, push_rejection_kind};
+use crate::land_queue::reexec::ReleaseReplaced;
 use crate::land_queue::{self, Cadence, Claim, EntryName, Pushed, Renewal, Site, Step};
 use crate::landing_caller::ReviewGuard;
 use crate::landing_worktree::{self, LandingWorktree};
@@ -1201,7 +1202,7 @@ async fn queued_landing<R: LandRemote>(
   };
   // A queue step found this process on a replaced binary. The re-executed command resumes the entry that `held` names,
   // so this end writes no record and releases nothing; the scratch worktree drops on return.
-  if end.as_ref().is_err_and(|error| error.is::<land_queue::reexec::ReleaseReplaced>()) {
+  if end.as_ref().is_err_and(|error| error.is::<ReleaseReplaced>()) {
     return end;
   }
   let end = match held.claim.as_mut() {

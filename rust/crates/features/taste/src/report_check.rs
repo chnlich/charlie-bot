@@ -1,7 +1,9 @@
 //! The turn-end check of a taste-match verify run: the run's final report must parse as a verdict report before its
 //! turn ends. The first refused report hands the same run back with every fault it holds, each with the rule it breaks,
 //! and with the form and allowed verdicts that the parser enforces, so one rewrite can settle them all. A report that
-//! still does not parse after that rewrite fails the run with its faults. Every other turn passes.
+//! still does not parse after that rewrite fails the run with its faults. Every other turn passes. The check judges only
+//! a turn that exited 0, a rewrite turn included: a turn with any other exit wrote no new report, so the run ends failed
+//! with its own exit code and error.
 
 use anyhow::Context;
 use charliebot_services::FeatureContext;
@@ -24,10 +26,10 @@ pub fn judges(meta: &SessionMetadata) -> bool {
   meta.task.as_ref().and_then(|task| task.task_type) == Some(TaskType::Verify)
 }
 
-/// Runs the report check for the turn `input`. It passes every turn except one that ends a taste-match verify run whose
-/// final report does not parse; for that turn, `answer` decides between a handback and a failure of the run.
+/// Runs the report check for the turn `input`. It passes every turn except one that exited 0 and ends a taste-match
+/// verify run whose final report does not parse; for that turn, `answer` decides between a handback and a failure of the run.
 pub async fn check(features: &FeatureContext, input: &TurnInput) -> anyhow::Result<CheckResult> {
-  if !input.exit_is_judged() {
+  if input.exit_code != 0 {
     return Ok(CheckResult::Pass);
   }
   let store = &features.store;
@@ -125,8 +127,20 @@ fn allowed_table() -> String {
 #[cfg(test)]
 mod tests {
   use std::collections::{BTreeMap, BTreeSet};
+  use std::sync::Arc;
+
+  use charliebot_core::event_types;
+  use charliebot_services::{HookError, RuntimeHooks};
+  use charliebot_store::metadata::{TaskProfile, TaskSpec};
+  use charliebot_store::run_records::{RunKind, RunOutcomeKind};
+  use charliebot_tasks::test_support::recovery_support::{
+    BACKEND_ID, BACKEND_TYPE, Scripts, Stack, result_script, settle_until, synthetic_run,
+    task_spec_markdown,
+  };
+  use serde_json::{Value, json};
 
   use super::*;
+  use crate::turn_contribution::TasteTurn;
   use crate::verdict_report::Category;
 
   /// The report of taste check `5eb4f4d1`: its verdict lines are sound, but its verdict words are backticked and its
@@ -310,5 +324,117 @@ mod tests {
       }
     }
     rows
+  }
+
+  /// A report with no `RESULT:` trailer, which the parser refuses.
+  const REFUSED: &str =
+    "confirmed | [F1] Which store? | uncovered; none | no active precedent matches";
+
+  fn register_report_check(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+    registry.turn_contribution("taste", Arc::new(TasteTurn))
+  }
+
+  /// A stack whose served hook list names this check, and whose backend runs `scripts` in order.
+  async fn checked_stack(scripts: &Scripts) -> anyhow::Result<Stack> {
+    let stack = Stack::start_with_package(
+      vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+      vec![BACKEND_ID.to_string()],
+      ("tests.report_check", register_report_check),
+    )
+    .await?;
+    stack.write_access_key()?;
+    let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
+    std::fs::write(list, json!([REPORT_CHECK]).to_string())?;
+    Ok(stack)
+  }
+
+  /// The task spec of a taste-match verify run.
+  fn taste_spec() -> TaskSpec {
+    TaskSpec {
+      goal: task_spec_markdown(&format!("Judge the open decisions. {SCOPE_LINE}")),
+      task_type: Some(TaskType::Verify),
+      ..TaskSpec::default()
+    }
+  }
+
+  #[tokio::test]
+  async fn a_failed_rewrite_turn_passes_the_check_and_a_clean_one_fails_it() -> anyhow::Result<()> {
+    let stack = checked_stack(&Scripts::new(Vec::new())).await?;
+    let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+    let worker =
+      stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(taste_spec())).await?;
+    let store = &stack.features.store;
+    let mut record = synthetic_run(&worker.id, "run-taste", RunKind::Work);
+    record.backend = Some(BACKEND_ID.to_string());
+    {
+      let guard = store.control_lock().await;
+      store.register_run_locked(&guard, &worker.id, record, Some(&taste_spec().goal)).await?;
+    }
+    let run_dir = store.run_dir(&worker.id, "run-taste");
+    std::fs::create_dir_all(&run_dir)?;
+    let report = json!({"type": "result", "subtype": "success", "result": REFUSED});
+    std::fs::write(run_dir.join(RUN_EVENTS_NAME), format!("{report}\n"))?;
+    let handback = json!({
+      "type": event_types::TURN_HOOKS,
+      "results": [{"name": REPORT_CHECK, "result": "block"}],
+      (turn_handbacks::HANDED_BACK_TO): "run-taste",
+    });
+    store.persist_and_broadcast(&worker.id, handback).await?;
+    let mut input = TurnInput {
+      session_id: worker.id.clone(),
+      run_id: "run-taste".to_string(),
+      colleague_read_only: false,
+      parent_approved: false,
+      exit_code: 1,
+      continuation_failed: true,
+      status: Value::Null,
+      status_checked_at: None,
+      status_checks: true,
+      last_input_provenance: None,
+      turn: Vec::new(),
+    };
+
+    assert_eq!(check(&stack.features, &input).await?, CheckResult::Pass);
+    input.exit_code = 0;
+    input.continuation_failed = false;
+    let CheckResult::Fail(reason) = check(&stack.features, &input).await? else {
+      panic!("a clean rewrite turn with a refused report fails the run");
+    };
+    assert!(reason.contains("no RESULT: trailer line"), "{reason}");
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_rewrite_turn_that_fails_ends_the_run_with_its_own_exit_code_and_error()
+  -> anyhow::Result<()> {
+    let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+    let first = format!("printf '%s\\n' '{init}'; {}", result_script(REFUSED));
+    let error = "Agent error: the model ended its turn without a response";
+    let failure =
+      json!({"type": "result", "subtype": "success", "is_error": true, "result": error});
+    let second = format!("printf '%s\\n' '{init}'; printf '%s\\n' '{failure}'; exit 1");
+    let scripts = Scripts::new(vec![first, second]);
+    let stack = checked_stack(&scripts).await?;
+    let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+    let worker =
+      stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(taste_spec())).await?;
+    stack
+      .dispatch
+      .admit_input(&worker.id, event_types::USER, "Judge the page.", "user", json!({}))
+      .await?;
+    let decision = stack.dispatch.dispatch_pending(&worker.id).await?;
+    let run_id = decision["run_id"].as_str().context("the dispatch launched a run")?;
+
+    assert_eq!(stack.wait_terminal(&worker.id, run_id).await?, RunOutcomeKind::Failed);
+    assert_eq!(scripts.builds().len(), 2, "the refused report is handed back once");
+    let run =
+      stack.store().read_run_sync(&worker.id, run_id)?.context("the failed run is recorded")?;
+    assert_eq!(run.exit_code, Some(1), "{run:?}");
+    assert_eq!(run.error.as_deref(), Some(error), "{run:?}");
+    settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+    let reports = stack.child_reports(&manager.id)?;
+    assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
+    Ok(())
   }
 }

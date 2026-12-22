@@ -90,7 +90,7 @@ fn logs_newest_first(
     if deadline.expired() {
       return Ok(None);
     }
-    let own = guards::check_entry(real_root, &child.path, protected)?;
+    let own = guards::check_entry(real_root, &child.path, protected, None)?;
     if child.metadata.file_type().is_symlink() {
       continue;
     }

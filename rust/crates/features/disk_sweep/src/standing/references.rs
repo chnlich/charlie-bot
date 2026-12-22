@@ -1,7 +1,7 @@
 //! The reference guard: a unit that a pending trigger, the host config, a cron file, a systemd unit or a crontab names
-//! is kept. The guard matches the paths a record writes literally, as `references::names` does (`~/…`, the absolute
-//! path or the real path). A record that cannot be read fails the whole run, and so does one that is gone after the
-//! load found it present.
+//! is kept. The guard matches the paths a record writes literally, in the forms `references::path_forms` gives (`~/…`,
+//! the absolute path or the real path). A record that cannot be read fails the whole run, and so does one that is gone
+//! after the load found it present.
 
 use std::borrow::Cow;
 use std::fs::{self, Metadata};
@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::observed;
 use super::types::{Candidate, HostServices, Inputs};
+use crate::mention_index::MentionIndex;
 
 /// The command that prints the user's crontab. With no crontab it exits 1 and says `no crontab for <user>` on stderr.
 pub(super) const USER_CRONTAB_COMMAND: &str = "crontab -l";
@@ -41,15 +42,30 @@ const UNIT_SUFFIXES: [&str; 11] = [
 ];
 
 /// A record that names paths, with the file it was read from: the file is what a keep report names.
-pub(super) struct NamingRecord {
-  pub(super) source: PathBuf,
-  pub(super) value: Value,
+struct NamingRecord {
+  source: PathBuf,
+  value: Value,
+}
+
+/// The records the guard matches, indexed for lookup by path.
+pub(super) struct ReferenceIndex {
+  /// The file of each record, in record order.
+  sources: Vec<PathBuf>,
+  mentions: MentionIndex,
+}
+
+impl ReferenceIndex {
+  fn new(records: Vec<NamingRecord>) -> Self {
+    let (sources, values): (Vec<_>, Vec<_>) =
+      records.into_iter().map(|record| (record.source, record.value)).unzip();
+    Self { sources, mentions: MentionIndex::new(values) }
+  }
 }
 
 /// The records the guard matches: each pending trigger, the host config file if present, every YAML file directly
 /// under `config.d/cron.d/`, the systemd units of the user and the system, and the crontabs. A file or directory that
 /// the load finds absent names nothing; one it finds present and then cannot read fails the run.
-pub(super) fn load(inputs: &Inputs, sessions: &Path) -> Result<Vec<NamingRecord>> {
+pub(super) fn load(inputs: &Inputs, sessions: &Path) -> Result<ReferenceIndex> {
   let home = &inputs.home;
   let mut records = Vec::new();
   for (source, trigger) in pending_in_sessions(sessions)? {
@@ -66,18 +82,15 @@ pub(super) fn load(inputs: &Inputs, sessions: &Path) -> Result<Vec<NamingRecord>
   }
   records.extend(unit_records(&inputs.services)?);
   records.extend(crontab_records(&inputs.services)?);
-  Ok(records)
+  Ok(ReferenceIndex::new(records))
 }
 
 /// The file of the first record that names a member of `unit`, or `None` when no record names one. A member is named
 /// when a record writes its path, as `~/…`, absolutely or by its real path.
-pub(super) fn naming(records: &[NamingRecord], unit: &[Candidate]) -> Option<PathBuf> {
+pub(super) fn naming(records: &ReferenceIndex, unit: &[Candidate]) -> Option<PathBuf> {
   unit.iter().find_map(|candidate| {
     let forms = crate::references::path_forms(&candidate.path);
-    records
-      .iter()
-      .find(|record| crate::references::value_names(&record.value, &forms))
-      .map(|record| record.source.clone())
+    records.mentions.first_naming(&forms).map(|record| records.sources[record].clone())
   })
 }
 

@@ -2628,10 +2628,10 @@ fn test_run_files_still_refuses_other_protected_paths_and_entries_outside_a_run(
   let real_sessions = fs::canonicalize(&sessions).unwrap();
   let chat = stale.join("data").join("chat_events.jsonl");
   for entry in [stale.clone(), stale.join("memo.md"), chat] {
-    let error = super::run_files::check_entry(&real_sessions, &entry, &[]).unwrap_err();
+    let error = super::run_files::check_entry(&real_sessions, &entry, &[], None).unwrap_err();
     assert!(format!("{error:#}").contains("not inside a run directory"), "{error:#}");
   }
-  let kept = super::run_files::check_entry(&real_sessions, &run.join("report.md"), &[]);
+  let kept = super::run_files::check_entry(&real_sessions, &run.join("report.md"), &[], None);
   assert!(format!("{:#}", kept.unwrap_err()).contains("is a file a closed session keeps"));
 }
 

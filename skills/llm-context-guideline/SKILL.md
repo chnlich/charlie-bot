@@ -35,7 +35,8 @@ only these:
 Everything else stays out, general engineering and statistical reasoning included; when in doubt, reject the candidate
 and name it in the PR page. An entry records what holds across models, fixes and runs. Ephemeral identifiers and
 incident telemetry stay in logs and `LESSONS.md`. Repository knowledge belongs in the owning repo's docs or skill, with
-at most a pointer line in an entry, unless the exception in `## Commit message prefixes` applies.
+at most a pointer line in an entry, unless the exception in `## Commit message prefixes` applies. Project knowledge and
+domain conventions belong with their project or domain, in its skill or its domain topic.
 
 - Name the project work, the reader and the delivery path that the entry changes. A cluster or host fact enters only
   when it binds every project there; session-wide rules go in resident topics. When a natural home is blocked, fix the

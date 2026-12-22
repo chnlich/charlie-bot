@@ -8,7 +8,7 @@ version: 1.0.0
 
 - Correctness first: verify it after every change, and on the target infrastructure before the iteration concludes.
 - Measure before you optimize: repeated, warmed-up measurements decide the bottleneck and the remaining headroom.
-- Zero progress is a valid outcome: record what was tried and the metrics.
+- Zero progress is a valid outcome: record the metrics. Record each failed approach; new evidence is what reopens it.
 - Make one logical change per iteration, so each effect is attributable.
 
 ## Limits

@@ -73,8 +73,9 @@ The catch-up step is exactly one insert of the missed messages and exactly one s
 in the same render run as the completion signal — the catch-up line (`#catch-up-line`) leaving, or, when the line
 does not show before the first newer frame, the page setting `data-catch-up="done"` on `#messages`. When the list
 cannot scroll in the frame that paints the insert, the frame is at the bottom without a scroll, and the step needs
-none. Findings include a rewrite of content on the screen that counts under the attribution rule, a second scroll,
-a scroll that stops above the bottom, and a hide and return of the catch-up line or the freshness mark. A visible
+none. The catch-up line, when it shows, shows from before the first newer frame. Findings include a rewrite of content
+on the screen that counts under the attribution rule, a second scroll, a scroll that stops above the bottom, and a hide
+and return of the catch-up line or the freshness mark. A visible
 move after the completion signal does not count, except an insert of a message whose id the server held at the warm
 open — the judge names that finding `marker before catch-up end`.
 

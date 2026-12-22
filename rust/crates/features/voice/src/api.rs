@@ -66,6 +66,7 @@ pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
     )
     .route("/api/voice/{session_id}/startup", post_only(post_voice_startup))
     .route("/api/voice/talk", post_only(talk::create_session))
+    .route("/api/voice/talk/speak", post_only(talk::speak))
     .route("/api/voice/recordings", get_only(list_voice_recordings))
     .route(RECORDINGS_PAGE_PATH, get_only(recordings_page))
     .with_state(Arc::clone(features))
@@ -80,11 +81,12 @@ pub(crate) fn matches(path: &str) -> bool {
     return false;
   };
   let mut segments = rest.split('/');
-  if !segments.next().is_some_and(|segment| !segment.is_empty()) {
+  let Some(first) = segments.next().filter(|segment| !segment.is_empty()) else {
     return false;
-  }
+  };
   match segments.next() {
     None => true,
+    Some("speak") if first == "talk" => segments.next().is_none(),
     Some("startup") | Some("recordings") => segments.next().is_none(),
     Some(_) => false,
   }

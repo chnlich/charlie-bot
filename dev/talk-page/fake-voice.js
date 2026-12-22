@@ -10,7 +10,7 @@ module.exports = `
   // The target opens on about:blank first, which has no media devices; the fakes apply to the talk page's document.
   if (!location.href.startsWith('http')) return;
   const state = window.__fake = {
-    socket: null, sockets: 0, sent: [], chat: [], tokens: 0, tokenFails: 0, lastTalkBody: null, reads: [], sessions: [],
+    socket: null, sockets: 0, sent: [], spoken: [], micGain: null, chat: [], tokens: 0, tokenFails: 0, lastTalkBody: null, reads: [], sessions: [],
     micPermission: 'granted', micBlocked: false, micStreams: [], chatDown: false, pageSession: null,
   };
   const json = (body, status = 200) =>
@@ -28,6 +28,13 @@ module.exports = `
         return json({detail: 'synthetic token failure'}, 503);
       }
       return json({id: 'synthetic-interaction-' + state.tokens, url: 'wss://fake.invalid/live', token: 'synthetic-token'});
+    }
+    if (url.pathname === '/api/voice/talk/speak') {
+      state.spoken.push(JSON.parse(init.body).text);
+      // Half a second of audible 24 kHz PCM16: a square wave.
+      const samples = new Int16Array(12000);
+      for (let i = 0; i < samples.length; i++) samples[i] = i % 100 < 50 ? 3000 : -3000;
+      return new Response(samples.buffer, {status: 200});
     }
     if (url.pathname === '/api/sessions/tree') {
       const items = state.sessions.map((s) => ({
@@ -101,6 +108,14 @@ module.exports = `
     }
   }
   window.WebSocket = FakeSocket;
+  // The person speaks: the microphone is loud for a moment, then quiet long enough for the page to hear the speech end.
+  window.__voice = async () => {
+    if (!state.micGain) return;
+    state.micGain.value = 0.5;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    state.micGain.value = 0;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  };
   window.__emit = (frame) => state.socket.emit(frame);
 
   navigator.permissions.query = async () => ({state: state.micPermission});
@@ -113,6 +128,7 @@ module.exports = `
     gain.gain.value = 0;
     oscillator.connect(gain).connect(destination);
     oscillator.start();
+    state.micGain = gain.gain;
     state.micStreams.push(destination.stream);
     return destination.stream;
   };

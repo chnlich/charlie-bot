@@ -95,7 +95,7 @@ mod tests {
     };
 
     let configured = render(
-      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n    session: session-1\n",
+      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n    session: session-1\n    speech_model: synthetic-speech\n",
     );
     assert!(configured.contains("href=\"/?session=&amp;talk=1&amp;from=sidebar\""), "{configured}");
     let no_session = render(

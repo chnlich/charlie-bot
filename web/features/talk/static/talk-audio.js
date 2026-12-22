@@ -15,8 +15,8 @@ const TALK_MIN_RMS = 0.001;
 const TALK_NOISE_RISE_MS = 3000;
 // Speech ends after this many quiet milliseconds.
 const TALK_SPEECH_END_MS = 700;
-// The microphone audio kept while the socket is down, sent first on the next connection.
-const TALK_PREBUFFER_MS = 1500;
+// The silence kept while the socket is down and no speech is buffered: the lead-in of the words that may follow.
+const TALK_LEAD_MS = 1500;
 // Model audio below this RMS is silence (about -66 dBFS). The model holds its line with zeros between turns; those
 // zeros are not speech, so they neither play nor keep a reading or a quiet connection open.
 const TALK_SILENCE_RMS = 0.0005;
@@ -89,6 +89,7 @@ function talkSpeechDetector() {
   let floor = null;
   let quietCount = 0;
   let lastLoud = -Infinity;
+  let startedAt = null;
   let loudSince = null;
   let loudMin = Infinity;
   return {
@@ -123,6 +124,7 @@ function talkSpeechDetector() {
       }
       if (!speaking) {
         speaking = true;
+        startedAt = nowMs;
         return 'start';
       }
       return null;
@@ -130,18 +132,23 @@ function talkSpeechDetector() {
     speaking() {
       return speaking;
     },
+    // How long the speech now heard has been loud, from its first loud chunk to its last.
+    loudMs() {
+      return speaking ? lastLoud - startedAt : 0;
+    },
   };
 }
 
-// The microphone frames kept while no socket is open: the newest TALK_PREBUFFER_MS of them, in arrival order.
-function talkPreBuffer() {
+// The microphone frames kept while no socket is open, in arrival order: the newest `speechKeepMs` of them while they
+// hold speech, else the newest TALK_LEAD_MS. A quiet wait then sends no long silence ahead of the next words.
+function talkPreBuffer(speechKeepMs) {
   let frames = [];
   let totalMs = 0;
   return {
-    push(frame, durationMs) {
-      frames.push({frame, durationMs});
+    push(frame, durationMs, speech) {
+      frames.push({frame, durationMs, speech});
       totalMs += durationMs;
-      while (totalMs > TALK_PREBUFFER_MS && frames.length > 1) {
+      while (frames.length > 1 && totalMs > (frames.some((item) => item.speech) ? speechKeepMs : TALK_LEAD_MS)) {
         totalMs -= frames.shift().durationMs;
       }
     },

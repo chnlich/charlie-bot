@@ -3,6 +3,7 @@
 //! the token path the answer also holds a token that works for that one session, and the page connects to the live
 //! service with it. On the relay path (`voice.talk.use_relay`) the page connects to `/ws/talk/relay`, which holds the
 //! key. Either way the key never reaches the browser.
+//! `POST /api/voice/talk/speak` speaks a waiting message to the page with `voice.talk.speech_model`.
 
 pub(crate) mod block;
 mod languages;
@@ -12,6 +13,7 @@ mod live_relay;
 mod live_shared;
 mod route;
 mod settings;
+mod speak;
 
 pub(crate) use live_relay::{RELAY_PATH, handler as relay_handler};
 pub(crate) use route::create_session;
@@ -19,3 +21,4 @@ pub use settings::talk_configured;
 pub(crate) use settings::{
   check_talk_credential, talk_enabled_global, talk_session_global, talk_table_global,
 };
+pub(crate) use speak::speak;

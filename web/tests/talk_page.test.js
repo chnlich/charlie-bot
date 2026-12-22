@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const {
-  CHIEF, TABLE, stamp, noticeText, settle, json, SPEECH_CHUNK, SILENT_CHUNK, build, started, speaking, ended, utterance, proposal,
+  CHIEF, TABLE, stamp, noticeText, settle, json, SPEECH_CHUNK, SILENT_CHUNK, build, started, speaking, speech, ended, utterance, proposal,
   results, CHUNK_SAMPLES, CHUNK_MS, hear,
 } = require('./lib/talk_harness');
 
@@ -79,21 +79,222 @@ test('a connection with no speech stays open for the quiet window, then closes',
   assert.equal(h.controller.state().connected, false);
 });
 
-test('the model audio stops at once when the speech detector hears the user, before the model reacts', async () => {
+test('on a listening connection the model\'s own speech is never played or logged; the page says the exact proposed text', async () => {
   const h = build();
   await started(h);
-  h.mic.feed(false);
-  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  const say = () => {
+    speaking(h.sockets[0], ['昨晚的测速跑完了，请说对。'], 'm1', 'model');
+    h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+    ended(h.sockets[0], 'm1');
+  };
+  say();
+  assert.equal(h.playback.plays, 0);
+  await proposal(h.sockets[0], '昨晚的测速跑完了没有');
+  say();
+  assert.deepEqual(h.server.spoken, ['昨晚的测速跑完了没有']);
+  assert.equal(h.playback.plays, 1, 'only the page\'s own speech played');
+  assert.deepEqual(h.ui.lines, [['Talk', `昨晚的测速跑完了没有 ${TABLE.sentences.confirm}`]]);
+});
+
+test('speech stops the page\'s speech at once, and a yes said during or after it sends once', async () => {
+  const h = build();
+  await started(h);
+  const long = [1, 2, 3].map(() => new Uint8Array(Buffer.from(SPEECH_CHUNK, 'base64')));
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  h.server.speechReply = async () => {
+    const answer = speech(long.slice(0, 1));
+    const reader = answer.body.getReader();
+    let reads = 0;
+    answer.body.getReader = () => ({cancel: async () => {}, read: async () => {
+      reads += 1;
+      if (reads === 1) return reader.read();
+      await held;
+      return reads === 2 ? {done: false, value: long[1]} : {done: true};
+    }});
+    return answer;
+  };
+  await proposal(h.sockets[0], 'Move it to another machine.');
   assert.equal(h.playback.busy(), true);
+  h.mic.feed(false);
   h.mic.feed(true);
-  assert.equal(h.playback.stops, 1);
-  assert.equal(h.playback.busy(), false);
+  assert.equal(h.playback.busy(), false, 'the speech stops');
+  release();
+  await settle();
+  assert.equal(h.playback.plays, 1, 'its later audio stays silent');
+  utterance(h.sockets[0], 'yes');
+  await settle();
+  utterance(h.sockets[0], 'yes', 'u2');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 1);
+});
+
+test('a yes before the speech begins sends nothing; the speech waits for quiet, and the next yes sends', async () => {
+  const h = build();
+  await started(h);
+  let answer;
+  h.server.speechReply = () => new Promise((resolve) => { answer = resolve; });
+  await proposal(h.sockets[0], 'Move it to another machine.');
+  speaking(h.sockets[0], ['yes'], 'u1');
+  h.mic.feed(false);
+  h.mic.feed(true);
+  answer(speech([new Uint8Array(Buffer.from(SPEECH_CHUNK, 'base64'))]));
+  await settle();
+  assert.equal(h.playback.plays, 0, 'nothing plays over the person');
+  ended(h.sockets[0], 'u1');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0);
+  h.clock.t += 800;
+  h.mic.feed(false);
+  assert.equal(h.playback.plays, 1, 'the speech starts once the person is quiet');
+  utterance(h.sockets[0], 'yes', 'u2');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 1);
+});
+
+test('a speech that fails, holds no sound or never begins ends the waiting message with the low sound', async () => {
+  const replies = [
+    async () => json({error: 'the speech service answered 500'}, 502),
+    async () => speech([new Uint8Array(960)]),
+    () => new Promise(() => {}),
+  ];
+  for (const reply of replies) {
+    const h = build();
+    await started(h);
+    h.server.speechReply = reply;
+    await proposal(h.sockets[0], 'Move it to another machine.');
+    h.clock.t += 11000;
+    await h.controller.tick();
+    await settle();
+    assert.equal(h.controller.state().proposal, null);
+    assert.equal(h.ui.notice, noticeText(h, 'readbackFailed'));
+    assert.deepEqual(h.cues, ['notice']);
+    utterance(h.sockets[0], 'yes');
+    await settle();
+    assert.equal(h.server.chatCalls.length, 0);
+  }
+});
+
+// Lets the model's time for its call run out, and the page fetch and start the speech of what it proposes itself.
+async function noCall(h) {
+  h.clock.t += 6500;
+  await h.controller.tick();
+  await settle();
+}
+
+test('words that lead to no call are proposed as their transcript, said back, and sent on a yes', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], ['move the ', 'speed check']);
+  h.clock.t += 5000;
+  await h.controller.tick();
+  assert.deepEqual(h.server.spoken, [], 'the model still has time for its call');
+  await noCall(h);
+  assert.deepEqual(h.server.spoken, ['move the speed check']);
+  utterance(h.sockets[0], 'yes', 'u2');
+  await settle();
+  assert.equal(h.server.chatCalls[0].body.content.split('\n')[0], 'move the speed check');
+  assert.deepEqual(h.cues, ['accepted']);
+});
+
+test('a call that arrives after the page proposed the transcript changes nothing, before and after the yes', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], 'move the speed check');
+  await noCall(h);
+  await proposal(h.sockets[0], 'Move the speed test.', 'late1');
+  speaking(h.sockets[0], ['ye', 's'], 'u2');
+  await proposal(h.sockets[0], 'Move the speed test.', 'late2');
+  ended(h.sockets[0], 'u2');
+  await settle();
+  await proposal(h.sockets[0], 'Move the speed test.', 'late3');
+  assert.deepEqual(h.server.spoken, ['move the speed check']);
+  assert.equal(h.server.chatCalls.length, 1);
+  assert.equal(h.server.chatCalls[0].body.content.split('\n')[0], 'move the speed check');
+  assert.equal(h.controller.state().proposal, null);
+  utterance(h.sockets[0], 'ask Priya', 'u3');
+  await proposal(h.sockets[0], 'Ask Priya.', 'c3');
+  assert.equal(h.controller.state().proposal.text, 'Ask Priya.', 'a call for new words counts again');
+});
+
+test('sentences said before any call are all proposed, and a correction with no call is proposed too', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], 'move the speed check');
+  h.clock.t += 2000;
+  utterance(h.sockets[0], '对', 'u2');
+  utterance(h.sockets[0], 'and tell Priya', 'u3');
+  await noCall(h);
+  assert.deepEqual(h.server.spoken, ['move the speed check and tell Priya']);
+  utterance(h.sockets[0], 'no, tell Marcus', 'u4');
+  await noCall(h);
+  assert.equal(h.controller.state().proposal.text, 'no, tell Marcus');
+});
+
+test('words whose transcript ends late keep the connection open until they are proposed', async () => {
+  const h = build();
+  await started(h);
+  h.clock.t += 3000;
+  utterance(h.sockets[0], 'move the speed check');
+  h.clock.t += 5500;
+  await h.controller.tick();
+  await noCall(h);
+  assert.deepEqual(h.server.spoken, ['move the speed check']);
+});
+
+test('a reply that arrives waits for words with no call, and a restart close says they were not sent', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: false, parent: null}]);
+  utterance(h.sockets[0], 'move the speed check');
+  h.server.rows[1].has_unread = true;
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.'}]);
+  h.clock.t += 2000;
+  await h.controller.tick();
+  await settle();
+  assert.equal(h.sockets.length, 1, 'no reading takes the connection from the words');
+  h.sockets[0].close(1012);
+  await settle();
+  assert.equal(h.ui.notice, noticeText(h, 'notSent'));
+});
+
+test('an approval word in a transcript is refused, and a late call after it changes nothing', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], 'take off now');
+  await noCall(h);
+  assert.deepEqual([h.cues, h.ui.notice], [['notice'], noticeText(h, 'refused')]);
+  await proposal(h.sockets[0], 'Leave now.');
+  assert.equal(h.controller.state().proposal, null);
+  assert.deepEqual(h.server.spoken, []);
+});
+
+test('a refusal before the transcript ends keeps its notice and its one sound', async () => {
+  const h = build();
+  await started(h);
+  speaking(h.sockets[0], ['take off'], 'u1');
+  await proposal(h.sockets[0], 'Take off.');
+  ended(h.sockets[0], 'u1');
+  await noCall(h);
+  assert.deepEqual([h.cues, h.ui.notice], [['notice'], noticeText(h, 'refused')]);
+  assert.deepEqual(h.server.spoken, []);
+});
+
+test('a yes alone proposes nothing, and words with nothing usable are reported as not taken', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], '对');
+  await noCall(h);
+  assert.deepEqual(h.server.spoken, []);
+  utterance(h.sockets[0], '……', 'u2');
+  await noCall(h);
+  assert.equal(h.ui.notice, noticeText(h, 'nothingTaken'));
+  assert.deepEqual(h.server.spoken, []);
 });
 
 test('a proposal is not sent before the yes, and the model cannot send it', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move the speed check to another machine.');
+  await proposal(h.sockets[0], 'Move the speed check to another machine.');
   await settle();
   assert.equal(h.server.chatCalls.length, 0);
   assert.equal(h.controller.state().proposal.text, 'Move the speed check to another machine.');
@@ -108,7 +309,7 @@ test('a yes sends the said-back text once to the chief, with the page sentences,
     new Promise((resolve) => {
       release = () => resolve(json({}));
     });
-  proposal(h.sockets[0], 'Move the speed check to another machine.');
+  await proposal(h.sockets[0], 'Move the speed check to another machine.');
   await settle();
   utterance(h.sockets[0], '对。');
   await settle();
@@ -136,7 +337,7 @@ test('a yes is judged on the whole utterance, once it has ended', async () => {
   for (const [pieces, sends] of cases) {
     const h = build();
     await started(h);
-    proposal(h.sockets[0], 'Move it to another machine.');
+    await proposal(h.sockets[0], 'Move it to another machine.');
     await settle();
     speaking(h.sockets[0], pieces);
     await settle();
@@ -152,7 +353,7 @@ test('an utterance that started before the proposal neither confirms nor ends it
     const h = build();
     await started(h);
     speaking(h.sockets[0], [said], 'u1');
-    proposal(h.sockets[0], 'Move it to another machine.');
+    await proposal(h.sockets[0], 'Move it to another machine.');
     ended(h.sockets[0], 'u1');
     await settle();
     assert.equal(h.server.chatCalls.length, 0);
@@ -173,11 +374,11 @@ test('an utterance is one line of the log and of the next connection context, th
       text: ' 昨晚的'});
     ended(h.sockets[0], 'u1');
     ended(h.sockets[0], 'm1');
-    assert.deepEqual(h.ui.lines, [['You', '帮我 看 一下 昨晚的'], ['Talk', '好的。']]);
+    assert.deepEqual(h.ui.lines, [['You', '帮我 看 一下 昨晚的']]);
     h.sockets[0].close(1012);
     await h.controller.retry();
     await settle();
-    assert.equal(h.server.liveCreated[1].context, 'You: 帮我 看 一下 昨晚的\nTalk: 好的。');
+    assert.equal(h.server.liveCreated[1].context, 'You: 帮我 看 一下 昨晚的');
   });
 
 test('a connection that never answers counts as dropped, and the next try waits for the retry delay', async () => {
@@ -210,7 +411,7 @@ test('a connection that never answers counts as dropped, and the next try waits 
 test('a second yes after the send sends nothing more', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move it to another machine.');
+  await proposal(h.sockets[0], 'Move it to another machine.');
   await settle();
   utterance(h.sockets[0], '对', 'u1');
   await settle();
@@ -222,7 +423,7 @@ test('a second yes after the send sends nothing more', async () => {
 test('words about a session outside the chief tree go once to the chief, which routes them; the page sends them nowhere else', async () => {
   const h = build();
   await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: false, parent: null}]);
-  proposal(h.sockets[0], "Rerun last night's speed check on another machine.");
+  await proposal(h.sockets[0], "Rerun last night's speed check on another machine.");
   await settle();
   utterance(h.sockets[0], '对', 'u1');
   await settle();
@@ -243,7 +444,7 @@ test('an approval word never reaches the chief, whatever the model proposes and 
   await started(h);
   const texts = ['起飞吧', '按推荐', 'take off now', 'Please go with the recommended option'];
   for (const [i, text] of texts.entries()) {
-    proposal(h.sockets[0], text, `c${i}`);
+    await proposal(h.sockets[0], text, `c${i}`);
     await settle();
     utterance(h.sockets[0], '对', `u${i}`);
     await settle();
@@ -258,7 +459,7 @@ test('an approval word never reaches the chief, whatever the model proposes and 
 test('the approval match ignores case, spaces and punctuation', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'T-A-K E  O F F!');
+  await proposal(h.sockets[0], 'T-A-K E  O F F!');
   await settle();
   utterance(h.sockets[0], '对');
   await settle();
@@ -374,6 +575,54 @@ test('a reply whose audio does not start within fifteen seconds is read again on
   assert.equal(h.controller.state().queued, 1, 'the reply without audio is queued for one more reading');
 });
 
+test('a connection that opens after four seconds still gets the words said meanwhile, from the first frame, in order',
+  async () => {
+    const h = build();
+    await h.controller.start(CHIEF);
+    await settle();
+    for (let i = 0; i < 40; i++) {
+      h.clock.t += CHUNK_MS;
+      h.mic.onChunk(new Float32Array(CHUNK_SAMPLES).fill(i ? 0.3 + i * 0.01 : 0), 16000);
+    }
+    h.sockets[0].open();
+    h.sockets[0].emit({event_type: 'interaction.connected', id: 'live-1'});
+    const levels = h.sockets[0].sent.filter((frame) => frame.event_type === 'input.audio.append')
+      .map((frame) => Buffer.from(frame.data, 'base64').readInt16LE(0));
+    assert.equal(levels.length, 40);
+    // The first chunk sets the noise floor; the 30 loud ones after it are the words.
+    const words = levels.slice(1, 31);
+    assert.ok(words.every((level, i) => level > (i ? words[i - 1] : 0)), words.join(' '));
+  });
+
+test('the eight quiet seconds of a waiting message count from the end of its speech, though the model says nothing',
+  async () => {
+    for (const yes of [true, false]) {
+      const h = build();
+      await started(h);
+      await proposal(h.sockets[0], 'Move it to another machine.');
+      assert.equal(h.playback.plays, 1, 'the page speaks the message');
+      for (let t = 0; t < 12000; t += 500) {
+        h.clock.t += 500;
+        await h.controller.tick();
+      }
+      h.playback.finish();
+      h.clock.t += 7000;
+      await h.controller.tick();
+      assert.equal(h.sockets[0].closed, false, 'still inside the eight seconds after the speech');
+      if (yes) {
+        utterance(h.sockets[0], 'yes');
+        await settle();
+        assert.equal(h.server.chatCalls.length, 1);
+      } else {
+        h.clock.t += 1500;
+        await h.controller.tick();
+        assert.equal(h.sockets[0].closed, true);
+        assert.equal(h.ui.notice, noticeText(h, 'notSent'));
+        assert.deepEqual(h.cues, ['notice']);
+      }
+    }
+  });
+
 test('speech reopens a quiet connection, and the chunks kept while it was down are sent first', async () => {
   const h = build();
   await started(h);
@@ -402,8 +651,6 @@ test('a hidden page stops the microphone and the socket, and returning listens a
   await settle();
   assert.equal(h.mic.started, 2);
   assert.ok(h.ui.notices.some((line) => line.includes(noticeText(h, 'resumed'))));
-  const resumed = h.server.liveCreated.at(-1);
-  assert.ok(resumed.context.includes(TABLE.notes.resumed), 'the next session is told the talk had stopped');
 });
 
 test('a microphone the browser refuses ends the start false: no talk runs, and the notice names the block and the fix', async () => {
@@ -474,7 +721,7 @@ test('a yes during thirty seconds of lost network sends once, under one request 
     if (h.clock.t < 100000 + 30000) throw new TypeError('network down');
     return json({});
   };
-  proposal(h.sockets[0], 'Move it to another machine.');
+  await proposal(h.sockets[0], 'Move it to another machine.');
   await settle();
   utterance(h.sockets[0], '对');
   await settle();
@@ -512,7 +759,15 @@ test('a stored message the server has not taken is put to the person, and a yes 
   const h = build({storeItems: {[`charliebot-pending-send-${CHIEF}`]: stored}});
   await started(h);
   assert.equal(h.controller.state().proposal.requestId, 'abcdef0123456789');
-  utterance(h.sockets[0], '对');
+  assert.deepEqual(h.server.spoken, ['Move it to another machine.'], 'the stored message is said back');
+  h.sockets[0].close(1012);
+  await h.controller.retry();
+  await settle();
+  h.sockets[1].open();
+  h.sockets[1].emit({event_type: 'interaction.connected', id: 'live-2'});
+  await settle();
+  assert.equal(h.server.spoken.length, 2, 'it is said back again on the next connection');
+  utterance(h.sockets[1], '对');
   await settle();
   assert.equal(h.server.chatCalls.length, 1);
   assert.equal(h.server.chatCalls[0].body.request_id, 'abcdef0123456789');
@@ -520,7 +775,7 @@ test('a stored message the server has not taken is put to the person, and a yes 
   assert.equal(h.context.readPendingSends(CHIEF).length, 0, 'the stored message leaves the phone once taken');
 });
 
-test('a token failure ends a restored proposal, so the retry tells the model the stored text and a yes sends only what it said back', async () => {
+test('a token failure ends a restored proposal, and the retry says the stored message back', async () => {
   const stored = JSON.stringify([{request_id: 'abcdef0123456789', content: `Move it to another machine.\n${TABLE.sentences.voice}`}]);
   const h = build({storeItems: {[`charliebot-pending-send-${CHIEF}`]: stored}});
   h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];
@@ -535,8 +790,10 @@ test('a token failure ends a restored proposal, so the retry tells the model the
   h.mic.feed(true);
   await settle();
   assert.equal(h.server.liveCreated.length, 1, 'the retry opens one session');
-  assert.ok(h.server.liveCreated[0].context.includes('Move it to another machine.'),
-    'the retry tells the model the stored text, so the model says it back before a yes');
+  h.sockets[0].open();
+  h.sockets[0].emit({event_type: 'interaction.connected', id: 'live-1'});
+  await settle();
+  assert.deepEqual(h.server.spoken, ['Move it to another machine.'], 'the retry says the stored message back');
 });
 
 test('the session list follows every cursor, lists the children of each open session, and leaves closed sessions out', async () => {
@@ -603,9 +860,9 @@ test('a stored text with an approval word is refused at the send gate and never 
 test('an empty call after a proposal leaves no proposal waiting: a yes sends nothing', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
+  await proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
   await settle();
-  proposal(h.sockets[0], '   ', 'c2');
+  await proposal(h.sockets[0], '   ', 'c2');
   await settle();
   assert.equal(h.controller.state().proposal, null);
   utterance(h.sockets[0], '对', 'u1');
@@ -616,9 +873,9 @@ test('an empty call after a proposal leaves no proposal waiting: a yes sends not
 test('a refused call after a proposal leaves no proposal waiting: a yes sends nothing', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
+  await proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
   await settle();
-  proposal(h.sockets[0], 'Take off now.', 'c2');
+  await proposal(h.sockets[0], 'Take off now.', 'c2');
   await settle();
   utterance(h.sockets[0], '对', 'u1');
   await settle();
@@ -629,7 +886,7 @@ test('a refused call after a proposal leaves no proposal waiting: a yes sends no
 test('a yes after the person moves to another subject sends nothing', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
+  await proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
   await settle();
   utterance(h.sockets[0], '我们说点别的', 'u1');
   await settle();
@@ -641,7 +898,7 @@ test('a yes after the person moves to another subject sends nothing', async () =
 test('a waiting proposal ends when its connection closes without a yes', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move it to another machine.', 'c1');
+  await proposal(h.sockets[0], 'Move it to another machine.', 'c1');
   await settle();
   h.sockets[0].close();
   await settle();
@@ -663,10 +920,11 @@ test('a waiting proposal ends when its connection closes without a yes', async (
 test('a quiet close drops the waiting label, says it was not sent once, and a later yes sends nothing', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move it to another machine.', 'c1');
+  await proposal(h.sockets[0], 'Move it to another machine.', 'c1');
   await settle();
   assert.equal(h.ui.states.at(-1), 'waiting');
   const cuesBefore = h.cues.length;
+  h.playback.finish();
   h.clock.t += 9000;
   await h.controller.tick();
   await settle();
@@ -688,7 +946,7 @@ test('a quiet close drops the waiting label, says it was not sent once, and a la
 test('a waiting proposal ends when the page is hidden, and a yes after returning sends nothing', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move it to another machine.', 'c1');
+  await proposal(h.sockets[0], 'Move it to another machine.', 'c1');
   await settle();
   h.controller.pause();
   await h.controller.resume();
@@ -702,7 +960,7 @@ test('a waiting proposal ends when the page is hidden, and a yes after returning
 test('a reload keeps no unconfirmed proposal: a yes after the page starts again sends nothing', async () => {
   const h = build();
   await started(h);
-  proposal(h.sockets[0], 'Move it to another machine.', 'c1');
+  await proposal(h.sockets[0], 'Move it to another machine.', 'c1');
   await settle();
   h.controller.stop();
   await h.controller.start(CHIEF);
@@ -710,28 +968,6 @@ test('a reload keeps no unconfirmed proposal: a yes after the page starts again 
   utterance(h.sockets.at(-1), '对', 'u1');
   await settle();
   assert.equal(h.server.chatCalls.length, 0);
-});
-
-// The person's speech cuts the model's turn off: the page stops the sound at once, the turn's audio that still arrives
-// stays silent, and the model's answer, a new turn, plays whole.
-test('after the speech cuts the model off, its cut-off audio stays silent and the answer is heard whole', async () => {
-  const h = build();
-  await started(h);
-  h.sockets[0].emit({event_type: 'output.transcript.start', transcript_id: 'm1', source: 'model'});
-  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
-  assert.equal(h.playback.plays, 1, 'the model turn plays');
-  h.mic.feed(false);
-  h.mic.feed(true);
-  assert.equal(h.playback.stops >= 1, true, 'the sound stops at once');
-  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
-  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
-  assert.equal(h.playback.plays, 1, 'the cut-off turn stays silent');
-  h.mic.feed(false);
-  utterance(h.sockets[0], '那就这样', 'u1');
-  h.sockets[0].emit({event_type: 'output.transcript.start', transcript_id: 'm2', source: 'model'});
-  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
-  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
-  assert.equal(h.playback.plays, 3, 'the answer plays, all of its audio');
 });
 
 const LOUD_CHUNK = new Float32Array(CHUNK_SAMPLES).fill(0.5);
@@ -754,7 +990,7 @@ test('speech that cuts a reply off leaves it unread, and it is read again once f
   assert.equal(reading.closed, true, 'the cut reading closes');
   assert.deepEqual(h.server.reads, [], 'the cut reply leaves its session unread');
   assert.equal(h.controller.state().queued, 1, 'the cut reply waits for its second reading');
-  utterance(h.sockets.at(-1), '我们说点别的', 'u1');
+  utterance(h.sockets.at(-1), '对', 'u1');
   await quietFor(h, 3000);
   const again = h.server.liveCreated.filter((body) => body.text === 'Speed check: First.');
   assert.equal(again.length, 2, 'the reply is read again, from its beginning');
@@ -926,7 +1162,7 @@ test('an approval word in its traditional or English form is refused, and nothin
   await started(h);
   const texts = ['我们起飛吧', '按推薦吧', 'Let us go with the recommended one'];
   for (const [i, text] of texts.entries()) {
-    proposal(h.sockets[0], text, `c${i}`);
+    await proposal(h.sockets[0], text, `c${i}`);
     await settle();
     utterance(h.sockets[0], '对', `u${i}`);
     await settle();
@@ -1107,7 +1343,8 @@ test('a restart close (1012) while listening reconnects with no notice, and the 
   const h = build();
   await started(h);
   utterance(h.sockets[0], 'the first thing I said', 'u1');
-  await settle();
+  // A refused call answers the words, so nothing is unsent when the connection restarts.
+  await proposal(h.sockets[0], 'Take off.');
   const notices = h.ui.notices.length;
   const reports = h.reports.length;
   h.sockets[0].close(1012);
@@ -1153,6 +1390,24 @@ test('any other close keeps the connection-dropped notice', async () => {
   assert.ok(h.ui.notice.includes(noticeText(h, 'connectionDropped')), 'the page says the connection dropped');
 });
 
+test('an error or a hidden page under unfinished words reports their loss once', async () => {
+  const h = build();
+  await started(h);
+  speaking(h.sockets[0], ['move the speed check']);
+  const failed = await heardAfter(h, () => h.sockets[0].emit({event_type: 'error', error: {message: 'synthetic'}}));
+  assert.deepEqual(failed.cues, ['notice']);
+  assert.equal(failed.notices.length, 1);
+  assert.ok(failed.notices[0].includes(noticeText(h, 'notSent')), 'the one notice says the words were not sent');
+
+  const hidden = build();
+  await started(hidden);
+  speaking(hidden.sockets[0], ['move the speed check']);
+  assert.deepEqual(await heardAfter(hidden, () => hidden.controller.pause()), {cues: [], notices: []});
+  const back = await heardAfter(hidden, () => hidden.controller.resume());
+  assert.deepEqual(back.cues, ['notice']);
+  assert.ok(back.notices[0].includes(noticeText(hidden, 'notSent')), 'the return says the words were not sent');
+});
+
 // The sounds and the notices that `act` adds.
 async function heardAfter(h, act) {
   const cues = h.cues.length;
@@ -1186,7 +1441,7 @@ test('a yes begun before the message appeared says it is still waiting, and the 
     const h = build();
     await started(h);
     speaking(h.sockets[0], pieces, 'u1');
-    proposal(h.sockets[0], 'Move it to another machine.');
+    await proposal(h.sockets[0], 'Move it to another machine.');
     const early = await heardAfter(h, () => ended(h.sockets[0], 'u1'));
     assert.deepEqual(early, {cues: ['notice'], notices: [noticeText(h, 'yesStillWaiting')]});
     assert.equal(h.server.chatCalls.length, 0);
@@ -1204,4 +1459,86 @@ test('words that only contain a yes word give no notice', async () => {
     const heard = await heardAfter(h, () => utterance(h.sockets[0], said, `u${i}`));
     assert.deepEqual(heard, {cues: [], notices: []}, said);
   }
+});
+
+// A misheard yes reaches the page as one other word. Proposing it would ask the person to confirm a message nobody
+// said.
+// Moves the clock `ms` on and lets the page act once.
+async function after(h, ms) {
+  h.clock.t += ms;
+  await h.controller.tick();
+  await settle();
+}
+
+// Microphone chunks of loud or quiet audio, 100 ms each. The detector takes its noise floor from the first chunk.
+function sound(h, loud, chunks) {
+  for (let i = 0; i < chunks; i++) {
+    h.clock.t += CHUNK_MS;
+    h.mic.feed(loud);
+  }
+}
+
+test('one word that led to no call is never proposed: a waiting message it ended gets one notice and one sound', async () => {
+  for (const word of ['在', 'Yeah.']) {
+    const h = build();
+    await started(h);
+    await proposal(h.sockets[0], 'Move it to another machine.');
+    utterance(h.sockets[0], word);
+    await after(h, 7000);
+    assert.deepEqual(h.server.spoken, ['Move it to another machine.'], word);
+    assert.equal(h.ui.notice, noticeText(h, 'notSent'), word);
+    assert.deepEqual(h.cues, ['notice'], word);
+  }
+});
+
+test('one word with no message waiting is not proposed, and the page says once that nothing was taken', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], '在');
+  await after(h, 7000);
+  assert.deepEqual(h.server.spoken, []);
+  assert.equal(h.ui.notice, noticeText(h, 'nothingTaken'));
+  assert.deepEqual(h.cues, ['notice']);
+});
+
+// The transcript can be later than the connection's quiet window: not begun, or begun and not finished.
+test('a connection that closes on words with no finished transcript says once that they were not sent', async () => {
+  for (const begun of [false, true]) {
+    const h = build();
+    await started(h);
+    sound(h, false, 1);
+    sound(h, true, 10);
+    if (begun) speaking(h.sockets[0], ['Has that']);
+    sound(h, false, 8);
+    await after(h, 9000);
+    assert.equal(h.sockets[0].closed, true, `begun ${begun}`);
+    assert.equal(h.ui.notice, noticeText(h, 'notSent'), `begun ${begun}`);
+    assert.deepEqual(h.cues, ['notice'], `begun ${begun}`);
+  }
+});
+
+test('a short bump, and speech whose transcript finished, leave a quiet close silent', async () => {
+  for (const loud of [3, 10]) {
+    const h = build();
+    await started(h);
+    sound(h, false, 1);
+    sound(h, true, loud);
+    if (loud > 3) {
+      utterance(h.sockets[0], '跳过一下这个');
+      await proposal(h.sockets[0], 'Take off now.');
+    }
+    const cues = h.cues.length;
+    sound(h, false, 8);
+    await after(h, 9000);
+    assert.equal(h.sockets[0].closed, true);
+    assert.equal(h.cues.length, cues);
+  }
+});
+
+test('a skip word with no reply to skip says that nothing was taken', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], 'next');
+  assert.equal(h.ui.notice, noticeText(h, 'nothingTaken'));
+  assert.deepEqual(h.cues, ['notice']);
 });

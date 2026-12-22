@@ -24,6 +24,9 @@ pub(crate) struct TalkSettings {
   /// The default main session the talk page opens and sends to: the `voice.talk.session` key. Unset, the talk
   /// entries and tab stay hidden.
   pub(crate) session: Option<String>,
+  /// The model that speaks a waiting message back at `endpoint`: the `voice.talk.speech_model` key. Unset, the talk
+  /// entries and tab stay hidden.
+  pub(crate) speech_model: Option<String>,
 }
 
 /// The block as the file writes it. [`TalkSettings::try_from`] checks it into [`TalkSettings`].
@@ -43,6 +46,10 @@ pub(crate) struct RawTalkSettings {
   /// present, it must be a non-empty session id.
   #[serde(default, deserialize_with = "session_id")]
   session: Option<String>,
+  /// The `voice.talk.speech_model` key. Absent, the talk entries stay hidden; present, it must be a non-empty model
+  /// name.
+  #[serde(default, deserialize_with = "speech_model")]
+  speech_model: Option<String>,
 }
 
 impl TryFrom<RawTalkSettings> for TalkSettings {
@@ -64,22 +71,48 @@ impl TryFrom<RawTalkSettings> for TalkSettings {
         text_repr::str_repr(&credential)
       )
     })?;
-    Ok(Self { model, endpoint, credential, use_relay: raw.use_relay, session: raw.session })
+    Ok(Self {
+      model,
+      endpoint,
+      credential,
+      use_relay: raw.use_relay,
+      session: raw.session,
+      speech_model: raw.speech_model,
+    })
   }
 }
 
-/// `voice.talk.session` as the file writes it: absent is `None`, which leaves the talk entries hidden; a present
-/// value must be a non-empty session id, so an empty one fails the parse with the field named.
 fn session_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
   D: Deserializer<'de>,
 {
+  optional_name(deserializer, "session", "a session id")
+}
+
+fn speech_model<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+  D: Deserializer<'de>,
+{
+  optional_name(deserializer, "speech_model", "a model name")
+}
+
+/// An optional name of the block as the file writes it: absent is `None`, which leaves the talk entries hidden; a
+/// present value must be a non-empty string, so an empty one fails the parse with the field named.
+fn optional_name<'de, D>(
+  deserializer: D,
+  field: &str,
+  kind: &str,
+) -> Result<Option<String>, D::Error>
+where
+  D: Deserializer<'de>,
+{
+  let error = <D::Error as serde::de::Error>::custom;
   match Value::deserialize(deserializer)? {
-    Value::String(id) if !id.trim().is_empty() => Ok(Some(id.trim().to_string())),
+    Value::String(name) if !name.trim().is_empty() => Ok(Some(name.trim().to_string())),
     Value::Null | Value::String(_) => {
-      Err(<D::Error as serde::de::Error>::custom("voice.talk.session is empty in config.yaml"))
+      Err(error(format!("voice.talk.{field} is empty in config.yaml")))
     }
-    _ => Err(<D::Error as serde::de::Error>::custom("voice.talk.session must be a session id")),
+    _ => Err(error(format!("voice.talk.{field} must be {kind}"))),
   }
 }
 

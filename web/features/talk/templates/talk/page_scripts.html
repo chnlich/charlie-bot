@@ -15,7 +15,7 @@
     }
   })();
 
-  // The talk surface loads on the first entry, as the terminal tab does: eleven modules and one stylesheet cost
+  // The talk surface loads on the first entry, as the terminal tab does: twelve modules and one stylesheet cost
   // nothing to a reader who never opens it. The order is the standalone page's script order, which the modules'
   // load-time reads depend on; talk-page.js registers the tab, so the switch that follows finds it.
   const TALK_SCRIPTS = [
@@ -27,6 +27,7 @@
     '/static/features/talk/talk-send.js',
     '/static/features/talk/talk-live.js',
     '/static/features/talk/talk-audio.js',
+    '/static/features/talk/talk-readback.js',
     '/static/features/talk/talk-sessions.js',
     '/static/features/talk/talk-controller.js',
     '/static/features/talk/talk-page.js',

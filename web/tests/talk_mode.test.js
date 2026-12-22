@@ -23,6 +23,7 @@ const TALK_SCRIPTS = [
   'talk-send.js',
   'talk-live.js',
   'talk-audio.js',
+  'talk-readback.js',
   'talk-sessions.js',
   'talk-controller.js',
   'talk-page.js',

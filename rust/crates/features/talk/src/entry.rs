@@ -1,7 +1,7 @@
 //! The registration entry of the talk feature: its web tree. The Talk tab of the session page lives in
 //! `web/features/talk`; `install_package` lists that tree's page parts and static files after this call. The live
 //! session the tab opens is `POST /api/voice/talk` in the voice package, which also owns the `voice.talk.session`
-//! gate the tab's entries read.
+//! and `voice.talk.speech_model` gate the tab's entries read.
 
 use charliebot_services::{HookError, RuntimeHooks};
 

@@ -17,3 +17,15 @@ function talkIsWord(text, words) {
   const normalized = talkNormalize(text);
   return words.some((word) => normalized === talkNormalize(word));
 }
+
+// Whether an utterance is one word: one Chinese character, or one word of another script.
+function talkIsOneWord(text) {
+  const parts = String(text).replace(/\p{Script=Han}/gu, ' $& ').split(/\s+/);
+  return parts.filter((part) => /[\p{L}\p{N}]/u.test(part)).length === 1;
+}
+
+// Whether an utterance's words so far can still turn out to be one of the words.
+function talkBeginsWord(text, words) {
+  const normalized = talkNormalize(text);
+  return words.some((word) => talkNormalize(word).startsWith(normalized));
+}

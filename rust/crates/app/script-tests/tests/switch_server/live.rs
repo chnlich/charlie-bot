@@ -1754,6 +1754,51 @@ fn test_judge_task_file_and_working_dir_include_commit_diff_views_and_pngs() {
   }
 }
 
+/// The added lines are two bytes per character, so the diff is over the limit in bytes and under it in characters.
+#[test]
+#[ignore = "integration"]
+fn test_judge_reads_a_diff_too_large_for_the_task_file_from_commit_diff() {
+  let (world, pid) = setup_judge_world();
+  fs::write(world.clone.join("large_fixture.txt"), format!("{}\n", "é".repeat(60)).repeat(1_800))
+    .expect("write the large fixture");
+  world.git(&world.clone, &["add", "large_fixture.txt"]);
+  let (target, short) = commit_with_file_and_views(&world, "Reformat the fixtures", &["/plans"]);
+  let record_dir = world.root().join("judge-record");
+  let record_dir_str = record_dir.display().to_string();
+
+  let run = world.switch_forward_live(
+    &target,
+    pid,
+    &drain_line("run-live"),
+    "/plans",
+    &[
+      ("FAKE_JUDGE_RECORD_DIR", &record_dir_str),
+      ("FAKE_JUDGE_STDOUT", "VERDICT /plans shows Plans view unaffected.\n"),
+    ],
+  );
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(
+    run.stdout.contains(&format!("live view check: commit {short} view /plans shows")),
+    "{}",
+    world.report(&run)
+  );
+  let shot_dir = world.logs.join("live-screenshots/switch_test").join(&short);
+  let commit_diff = fs::read_to_string(shot_dir.join("commit.diff")).expect("commit.diff");
+  let diff = world.git(&world.clone, &["diff", &format!("{target}~1..{target}")]);
+  assert!(diff.len() > 200_000 && diff.chars().count() < 200_000, "{}", diff.len());
+  assert_eq!(commit_diff.trim_end(), diff.trim_end());
+
+  let task_md = fs::read_to_string(record_dir.join("task.md")).expect("task.md");
+  assert!(task_md.len() < 200_000, "task.md is {} bytes", task_md.len());
+  assert!(task_md.contains("commit.diff"), "{task_md}");
+  assert!(task_md.contains(&commit_diff.len().to_string()), "{task_md}");
+  assert!(!task_md.contains("diff --git"), "{task_md}");
+  assert!(task_md.contains("Reformat the fixtures"), "{task_md}");
+  assert!(task_md.contains("large_fixture.txt |"), "{task_md}");
+  assert!(task_md.contains("- View: /plans"), "{task_md}");
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_two_views_sharing_first_80_chars_produce_distinct_png_filenames() {

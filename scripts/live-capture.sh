@@ -30,7 +30,8 @@
 # also failed, as above.
 #
 # Each commit's captures and judge files stay in STAGE_DIR/<short sha>/: the PNG of each view at each size, `task.md`,
-# `answer.txt`, `judge.stderr` and `events.ndjson`.
+# `answer.txt`, `judge.stderr` and `events.ndjson`. A commit whose diff is over DIFF_INLINE_MAX_BYTES also keeps
+# `commit.diff`, which the judge reads in place of a diff inside `task.md`.
 
 set -uo pipefail
 
@@ -44,6 +45,8 @@ LOG_DIR="${CHARLIEBOT_LOG_DIR:-$CHARLIEBOT_SERVER_LOG_HOME}"
 
 # The record a stage whose run has ended leaves in STAGE_DIR: the command that a live run runs to judge its captures.
 PENDING_FILE=pending-judge.txt
+# The largest diff, in bytes, that `task.md` carries itself: the judge refuses a prompt that is too long.
+DIFF_INLINE_MAX_BYTES=200000
 # The detail the live server gives a run token whose run has ended (`RUN_IDENTITY_UNKNOWN_DETAIL`, run_identity.rs).
 RUN_ENDED_DETAIL="run token does not reference an active run"
 
@@ -123,7 +126,7 @@ capture_commit() {
   local short=$1 lines=$2 line view resolved size width height dir path err
   dir="$STAGE_DIR/$short"
   mkdir -p "$dir" || die "cannot create $dir"
-  rm -f "$dir/task.md" "$dir/answer.txt" "$dir/judge.stderr" "$dir/events.ndjson"
+  rm -f "$dir/task.md" "$dir/commit.diff" "$dir/answer.txt" "$dir/judge.stderr" "$dir/events.ndjson"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     view=${line#*: }
@@ -155,24 +158,34 @@ capture_commit() {
 }
 
 # write_live_view_task PROMPT SHA SHORT DIR VIEWS SIZES: write `task.md` inside DIR for the `judge` call, carrying the
-# prompt, commit message, first-parent diff stat and full diff, and each View with its PNG filenames.
+# prompt, commit message, first-parent diff stat and full diff, and each View with its PNG filenames. A diff over
+# DIFF_INLINE_MAX_BYTES stays whole in `commit.diff` inside DIR, and `task.md` names that file in place of the diff.
 write_live_view_task() {
   local prompt=$1 sha=$2 short=$3 dir=$4 views=$5 sizes=$6
-  local message diff_stat diff_full view size
+  local message diff_stat diff_bytes diff_section view size
   message="$(git -C "$REPO_ROOT" log -1 --format=%B "$sha")" || return 1
   if git -C "$REPO_ROOT" rev-parse --verify -q "${sha}~1" > /dev/null 2>&1; then
     diff_stat="$(git -C "$REPO_ROOT" diff --stat "${sha}~1..${sha}")" || return 1
-    diff_full="$(git -C "$REPO_ROOT" diff "${sha}~1..${sha}")" || return 1
+    git -C "$REPO_ROOT" diff "${sha}~1..${sha}" > "$dir/commit.diff" || return 1
   else
     diff_stat="$(git -C "$REPO_ROOT" diff-tree --root --stat --no-commit-id "$sha")" || return 1
-    diff_full="$(git -C "$REPO_ROOT" diff-tree --root -p --no-commit-id "$sha")" || return 1
+    git -C "$REPO_ROOT" diff-tree --root -p --no-commit-id "$sha" > "$dir/commit.diff" || return 1
+  fi
+  diff_bytes="$(wc -c < "$dir/commit.diff")" || return 1
+  if [ "$diff_bytes" -le "$DIFF_INLINE_MAX_BYTES" ]; then
+    diff_section="$(cat "$dir/commit.diff")" || return 1
+    diff_section='```diff'$'\n'"$diff_section"$'\n''```'
+    rm "$dir/commit.diff" || return 1
+  else
+    diff_section="The diff is $diff_bytes bytes, too large for this task file."
+    diff_section+=" \`commit.diff\` in this directory holds all of it."
   fi
   {
     printf '%s\n\n' "$prompt"
     printf '## Commit %s\n\n' "$short"
     printf '### Message\n```\n%s\n```\n\n' "$message"
     printf '### Changed paths\n```\n%s\n```\n\n' "$diff_stat"
-    printf '### Diff of the commit\n```diff\n%s\n```\n\n' "$diff_full"
+    printf '### Diff of the commit\n%s\n\n' "$diff_section"
     printf '### View lines and screenshots\n'
     while IFS= read -r view; do
       [ -n "$view" ] || continue

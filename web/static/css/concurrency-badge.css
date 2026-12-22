@@ -5,17 +5,14 @@
  * stylesheet, concurrency-badge-panel.css, which the badge loads on its first open.
  */
 .cb-slot { position: relative; display: flex; align-items: center; margin-left: auto; flex: 0 0 auto }
-/* A page with no top bar: the fragment's own slot is the bar. */
-body > .cb-slot { justify-content: flex-end; margin-left: 0; padding: 8px 24px;
-  border-bottom: 1px solid rgba(128, 138, 152, .28); background: rgba(255, 255, 255, .55) }
-/* On a phone the body padding is the page's content gutter — 14 px on home and token usage, 24 px on approval
-   and host auth. The page content fills the body's content box. The bar then keeps only its vertical
-   padding, so the badge ends on the same edge as the content below it instead of a further 24 px inside. */
-@media (max-width: 760px) { body > .cb-slot { padding-left: 0; padding-right: 0 } }
-@media (prefers-color-scheme: dark) {
-  body > .cb-slot { background: rgba(18, 18, 19, .55); border-bottom-color: rgba(128, 138, 152, .3) }
-}
-body.dark > .cb-slot { background: rgba(15, 23, 42, .55); border-bottom-color: rgba(148, 163, 184, .25) }
+/* A page with no top bar: the badge shares the line of the page's title. The slot is one title line high and gives
+   that height back, so it adds no row; it ends on the right edge of the centered page column (--col, from
+   partials/standalone_base_styles.html). The slot lies over the title, so only the badge takes the pointer, and the
+   title keeps room for it. */
+body > .cb-slot { justify-content: flex-end; height: 35px; margin: 0 0 -35px; pointer-events: none;
+  padding: 0 max(0px, calc((100% - var(--col)) / 2)) }
+body > .cb-slot > .cb-anchor { pointer-events: auto }
+body > .cb-slot ~ .wrap > h1 { padding-right: 108px }
 .cb-anchor { position: relative; display: flex; align-items: center }
 /* The badge's outline is the only mark of its box. The tinted fill differs from the bar behind it by 1.13:1 on
    a light page and 1.18:1 on the chat header. The 3:1 floor WCAG 1.4.11 sets for a control rules out a

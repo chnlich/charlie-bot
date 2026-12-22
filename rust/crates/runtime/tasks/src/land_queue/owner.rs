@@ -22,10 +22,10 @@ use tokio::process::Command;
 /// pull request merge wake keeps as its whole wait.
 pub const WAKE_MAX_WAIT_SECS: i64 = 14400;
 
-/// The longest wait a queued landing command registers, in seconds. The command waits for its turn for up to
-/// `WAKE_MAX_WAIT_SECS`, then writes main and observes the commit's CI under the same `timeout`. The watch of that CI
-/// runs at most `TIMEOUT_SECS` of counted time, `QUEUE_WAIT` of runner queue time and `RATE_LIMIT_WAIT` of
-/// rate-limit time, so the wake outlives all three.
+/// The longest wait a queued landing command registers, in seconds. Under one `timeout`, the command watches the
+/// checks of its head, then waits for its turn for up to `WAKE_MAX_WAIT_SECS` and writes main. The watch runs at most
+/// `TIMEOUT_SECS` of counted time, `QUEUE_WAIT` of runner queue time and `RATE_LIMIT_WAIT` of rate-limit time, so the
+/// wake outlives the watch and the turn.
 pub const LANDING_WAKE_MAX_WAIT_SECS: i64 =
   WAKE_MAX_WAIT_SECS + QUEUE_WAIT.as_secs() as i64 + TIMEOUT_SECS + RATE_LIMIT_WAIT.as_secs() as i64;
 

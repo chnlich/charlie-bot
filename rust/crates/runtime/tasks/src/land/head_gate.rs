@@ -33,7 +33,7 @@ use super::record::{
 };
 use super::replaced::{self, Settle};
 use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
-use super::watch_clock::{self, RateLimited, WatchClock};
+use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
 use crate::land_queue::{QueueOrder, order_at_front, order_now};
 use crate::review_text;
 
@@ -66,7 +66,7 @@ pub(crate) async fn await_head<R: LandRemote>(
   watch: Watch<'_>,
 ) -> anyhow::Result<HeadGate> {
   let expectation = expectation_at(ctx, sha).await?;
-  let mut clock = WatchClock::start(watch.since, watch.cadence.poll)?;
+  let mut clock = WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs)?;
   let mut reruns = Reruns::new();
   loop {
     let mut runs = match await_head_runs(remote, ctx, sha, &expectation, &reruns, &mut clock, watch).await? {
@@ -94,13 +94,18 @@ pub(crate) async fn await_head<R: LandRemote>(
     let gate = loop {
       match judge_head(remote, ctx, sha, &expectation, judged, &mut clock, watch).await {
         Ok(gate) => break gate,
-        Err(error) => {
-          let limited = error.downcast::<RateLimited>()?;
-          if !clock.wait_out(limited.reset).await {
-            let named = format!("the checks of {sha} could not be judged: {}", watch_clock::reason(&limited));
+        Err(error) => match error.downcast::<RateLimited>() {
+          Ok(limited) => {
+            if !clock.wait_out(limited.reset).await {
+              let named = format!("the checks of {sha} could not be judged: {}", watch_clock::reason(&limited));
+              return Ok(HeadGate::Unsettled { runs, not_started: false, named });
+            }
+          }
+          Err(error) => {
+            let named = error.downcast::<QueueExpired>()?.to_string();
             return Ok(HeadGate::Unsettled { runs, not_started: false, named });
           }
-        }
+        },
       }
     };
     // The judgment saw `judged`, which leaves out the checks a provisional dependency makes wait; the gate still
@@ -163,7 +168,6 @@ pub(super) async fn await_head_runs<R: LandRemote>(
 ) -> anyhow::Result<Result<Vec<ObservedRun>, HeadGate>> {
   loop {
     let round = tokio::time::Instant::now();
-    let elapsed = clock.ci_elapsed();
     let runs = match remote.observed_runs(ctx, sha).await? {
       RunsRead::Runs(runs) => pull_request_runs(runs),
       RunsRead::RateLimited { reset } => {
@@ -173,6 +177,24 @@ pub(super) async fn await_head_runs<R: LandRemote>(
         return Ok(Err(rate_limited_gate(sha, reset)?));
       }
     };
+    let read_jobs = |url: String| async move { remote.run_jobs(ctx, &url).await };
+    let noted = match clock.note(read_jobs, expectation, sha, &runs).await {
+      Ok(noted) => noted,
+      Err(error) => match error.downcast::<RateLimited>() {
+        Ok(limited) => {
+          if clock.wait_out(limited.reset).await {
+            continue;
+          }
+          let named = watch_clock::reason(&limited);
+          return Ok(Err(HeadGate::Unsettled { runs, not_started: false, named }));
+        }
+        Err(error) => {
+          let named = error.downcast::<QueueExpired>()?.to_string();
+          return Ok(Err(HeadGate::Unsettled { runs, not_started: false, named }));
+        }
+      },
+    };
+    let elapsed = clock.ci_elapsed(noted);
     let missing = expectation.head_missing(&runs);
     let running = expectation.head_running(&runs);
     let rerunning = job_rerun::rerun_pending(&runs, reruns);
@@ -320,21 +342,23 @@ pub(super) async fn await_base<R: LandRemote>(
   let expectation = expectation_at(ctx, base).await?;
   loop {
     let round = tokio::time::Instant::now();
-    let elapsed = clock.ci_elapsed();
-    let pending = match remote.observed_runs(ctx, base).await? {
+    let (pending, noted) = match remote.observed_runs(ctx, base).await? {
       RunsRead::Runs(runs) => {
+        let read_jobs = |url: String| async move { remote.run_jobs(ctx, &url).await };
+        let noted = clock.note(read_jobs, &expectation, base, &runs).await?;
         let unfinished = expectation.unfinished_on_main(&runs);
-        if !unfinished.is_empty() {
+        let pending = if !unfinished.is_empty() {
           unfinished
         } else {
-          match replaced::settle(remote, ctx, base, &expectation, &runs).await? {
+          match replaced::settle(remote, ctx, base, &expectation, &runs, clock).await? {
             Settle::Settled(verdicts) => {
               let verdict_runs = replaced::with_verdict_runs(&runs, &verdicts);
               return Ok(BaseRead::Settled(main_verdict::reds(remote, ctx, &expectation, &verdict_runs).await?));
             }
             Settle::Waiting { pending } => pending,
           }
-        }
+        };
+        (pending, noted)
       }
       RunsRead::RateLimited { reset } => {
         if clock.wait_out(reset).await {
@@ -345,7 +369,7 @@ pub(super) async fn await_base<R: LandRemote>(
         });
       }
     };
-    if elapsed > watch.limit_secs {
+    if clock.ci_elapsed(noted) > watch.limit_secs {
       return Ok(BaseRead::Pending { pending });
     }
     watch_clock::sleep_to_next_check(watch.cadence.check_poll, round).await;
@@ -473,7 +497,7 @@ mod tests {
     }
 
     async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
-      unreachable!("the wait reads only the check runs")
+      unreachable!("the check started before the push, so the wait reads no jobs")
     }
 
     async fn job_annotations(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<ci_gate::PagedRead> {
@@ -569,7 +593,7 @@ mod tests {
     let since = now_rfc3339();
     let cadence = Cadence { poll: Duration::from_secs(30), check_poll, beat: Duration::from_secs(60) };
     let watch = Watch { since: &since, cadence, limit_secs: ci_gate::TIMEOUT_SECS };
-    let mut clock = WatchClock::start(watch.since, watch.cadence.poll).expect("the clock");
+    let mut clock = WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs).expect("the clock");
     let outcome = await_head_runs(&remote, &ctx, SHA, &expectation, &Reruns::new(), &mut clock, watch)
       .await
       .expect("the wait reads the checks");

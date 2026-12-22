@@ -1164,6 +1164,41 @@ async fn test_a_failed_standing_delete_reports_the_failure_line_and_the_full_sum
   assert!(bad.is_dir());
 }
 
+/// The handler's error stays short however many deletes fail.
+#[tokio::test]
+async fn test_many_failed_deletes_name_five_paths_and_their_total() {
+  let root = tempdir().unwrap();
+  let mut roots = fixture(root.path());
+  let scripts = root.path().join("scripts");
+  fs::create_dir_all(&scripts).unwrap();
+  let now = utc("2026-05-20T00:00:00Z");
+  let old_time = SystemTime::UNIX_EPOCH
+    + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
+  for index in 0..1000 {
+    // An empty directory is the cheapest candidate, which keeps 1,000 of them inside the unit test time limit.
+    let bad = scripts.join(format!("bad-{index:04}"));
+    fs::create_dir(&bad).unwrap();
+    set_tree_mtime(&bad, old_time);
+  }
+  roots.disk_sweep = serde_json::from_value(json!({
+    "classes": {"scripts_dirs": {"roots": [scripts.to_str().unwrap()], "unchanged_hours": 72}},
+    "protected": [],
+    "run_deadline_seconds": 300,
+  }))
+  .unwrap();
+  let _restore = RestorePermissions(scripts.clone());
+  fs::set_permissions(&scripts, Permissions::from_mode(0o555)).unwrap();
+
+  let report =
+    run_sweep(roots, SweepMode::Apply, now, never_expires(), remove_worktree, None).await.unwrap();
+  let message = crate::entry::handler_result(&report).unwrap_err().to_string();
+
+  let (first, rest) = message.split_once('\n').expect("the summary follows the failure line");
+  assert_eq!(first.matches(&format!("{}/bad-", scripts.display())).count(), 5 * 2, "{first}");
+  assert!(first.ends_with("; total failures: 1000"), "{first}");
+  assert_eq!(rest, report.apply_summary());
+}
+
 /// An apply run records one line per path it considered, the class and the bytes its removal freed, and its summary
 /// names each class that ran and the record file.
 #[tokio::test]

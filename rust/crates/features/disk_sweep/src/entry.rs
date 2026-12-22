@@ -50,13 +50,21 @@ fn run_handler(
   .boxed()
 }
 
+/// The most failed paths the handler's error names. The record file holds one row for every path.
+const NAMED_FAILURE_LIMIT: usize = 5;
+
 /// The handler's result: a run with a failed path or a stop stays an error, and the summary a clean run reports follows
 /// the failure and stop lines, so the scheduler's error event still carries it.
 pub(crate) fn handler_result(report: &SweepReport) -> anyhow::Result<String> {
   let mut problems = Vec::new();
   let failures = report.failures();
   if !failures.is_empty() {
-    problems.push(format!("disk_sweep failed: {}", failures.join("; ")));
+    let named = &failures[..failures.len().min(NAMED_FAILURE_LIMIT)];
+    problems.push(format!(
+      "disk_sweep failed: {}; total failures: {}",
+      named.join("; "),
+      failures.len()
+    ));
   }
   if let Some(reason) = &report.stopped {
     problems.push(format!("disk_sweep stopped: {reason}"));

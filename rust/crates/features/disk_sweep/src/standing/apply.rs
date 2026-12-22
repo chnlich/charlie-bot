@@ -1,7 +1,8 @@
 //! The delete stage of the standing classes. Each selected path gets one outcome. Before the first delete, every path's
 //! root and protected checks run, so one bad path stops the run with nothing removed. Then, largest candidates first,
 //! the run stops at the deadline, rechecks each path, and removes it. A process-held path (see `process_snapshot`), a
-//! path with a socket or named pipe, and a path that changed after the scan are kept. An unlinked uv cache file is
+//! path with a socket or named pipe, a path that changed after the scan, and a path that a guard of the session path removal
+//! hook refuses are kept. An unlinked uv cache file is
 //! removed only under the cache's lock, which is never waited for: a held lock keeps the file, and a file linked since
 //! the scan is kept. A failed delete is recorded and the run goes on. A path whose entries vanish before or during its
 //! removal is gone, not failed. A failed guard read stops the run at that path, and the paths after it are not run.
@@ -17,7 +18,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
-use charliebot_services::session_path_removal::SessionPathRemovalFn;
+use charliebot_services::session_path_removal::{SessionPathRemoval, SessionPathRemovalFn};
 
 use super::age::TreeScan;
 use super::deadline::Deadline;
@@ -149,7 +150,13 @@ fn remove(
     let remove = ctx
       .session_remove
       .context("a session class selected a path with no session path removal hook registered")?;
-    remove(ctx.home, path).map(|()| Removal::Removed)
+    match remove(ctx.home, path) {
+      Ok(SessionPathRemoval::Kept(guard)) => {
+        return Ok((PathResult::Kept(guard.code().to_string()), 0));
+      }
+      Ok(SessionPathRemoval::Removed) => Ok(Removal::Removed),
+      Err(error) => Err(error),
+    }
   } else {
     delete(path, &metadata)
   }

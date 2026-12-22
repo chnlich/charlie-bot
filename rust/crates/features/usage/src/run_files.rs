@@ -3,11 +3,13 @@
 //! log, prompt snapshot and raw log are gone.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
+use charliebot_services::session_path_removal::{RemovalGuard, SessionPathRemoval};
 use charliebot_services::usage::file_signature;
 use charliebot_store::layout;
 use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
@@ -20,11 +22,10 @@ use crate::ledger::{UsageLedger, default_ledger_path};
 /// The run entries the removal never takes: the record the guards read, and the conclusion that stays after the files go.
 const KEPT_RUN_ENTRY_NAMES: [&str; 2] = [RUN_METADATA_NAME, CONCLUSION_FILE_NAME];
 
-/// Removes `path`, one entry of an ended run's directory under the profile home `home`, and returns nothing on success.
+/// Removes `path`, one entry of an ended run's directory under the profile home `home`, or names the guard that keeps it.
 /// This is the session path removal hook the server registers. The run must have ended, keep its conclusion, and, when
 /// it has a raw log, have that log's usage captured for this host: the capture is what reads the usage out of the log.
-/// The path stays and the error names why when a guard fails.
-pub fn remove_session_path(home: &Path, path: &Path) -> anyhow::Result<()> {
+pub fn remove_session_path(home: &Path, path: &Path) -> anyhow::Result<SessionPathRemoval> {
   let run_dir = run_dir_of(home, path)?;
   let ledger = UsageLedger::open_read_only(default_ledger_path(home))?;
   remove_run_entry(&ledger, &host_name()?, run_dir, path)
@@ -56,52 +57,56 @@ fn remove_run_entry(
   host: &str,
   run_dir: &Path,
   path: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<SessionPathRemoval> {
   let name = path.file_name().and_then(|name| name.to_str());
   if name.is_some_and(|name| KEPT_RUN_ENTRY_NAMES.contains(&name)) {
     bail!("{} is a kept run file, so it stays", path.display());
   }
-  let record = read_run_record_file(&run_dir.join(RUN_METADATA_NAME))
-    .with_context(|| format!("reading the record of run {}", run_dir.display()))?;
+  let record = match read_run_record_file(&run_dir.join(RUN_METADATA_NAME)) {
+    Ok(record) => record,
+    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+      return Ok(SessionPathRemoval::Kept(RemovalGuard::NoRunRecord));
+    }
+    Err(error) => {
+      return Err(error)
+        .with_context(|| format!("reading the record of run {}", run_dir.display()));
+    }
+  };
   if record.ended_at.is_none() {
-    bail!("run {} has not ended, so its files stay", record.id);
+    return Ok(SessionPathRemoval::Kept(RemovalGuard::RunNotEnded));
   }
   if !run_dir.join(CONCLUSION_FILE_NAME).is_file() {
-    bail!("the conclusion of run {} is not kept, so its files stay", record.id);
+    return Ok(SessionPathRemoval::Kept(RemovalGuard::NoConclusion));
   }
-  check_usage_captured(ledger, host, run_dir, &record.id)?;
+  if !is_usage_captured(ledger, host, run_dir)? {
+    return Ok(SessionPathRemoval::Kept(RemovalGuard::UsageNotCaptured));
+  }
   let metadata =
     fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
   if metadata.is_dir() {
-    fs::remove_dir_all(path).with_context(|| format!("deleting {}", path.display()))
+    fs::remove_dir_all(path).with_context(|| format!("deleting {}", path.display()))?;
   } else {
-    fs::remove_file(path).with_context(|| format!("deleting {}", path.display()))
+    fs::remove_file(path).with_context(|| format!("deleting {}", path.display()))?;
   }
+  Ok(SessionPathRemoval::Removed)
 }
 
-/// Refuses a run whose raw log the ledger has not captured in its current state for `host`. A run with no raw log has no
-/// usage to capture.
-fn check_usage_captured(
-  ledger: &UsageLedger,
-  host: &str,
-  run_dir: &Path,
-  run_id: &str,
-) -> anyhow::Result<()> {
+/// Whether the ledger has captured the run's raw log in its current state for `host`. A run with no raw log has no usage
+/// to capture, so it counts as captured.
+fn is_usage_captured(ledger: &UsageLedger, host: &str, run_dir: &Path) -> anyhow::Result<bool> {
   let plain_raw_log: PathBuf = run_dir.join(RAW_LOG_NAME);
   let Some(metadata) = run_logs::stored_metadata(&plain_raw_log)? else {
-    return Ok(());
+    return Ok(true);
   };
   let key = paths::utf8(&plain_raw_log)
     .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", plain_raw_log.display()))?;
   let stat = file_signature(&metadata);
   let state = ledger.captured_sig(host, key)?;
   let current = state.as_deref();
-  let captured = current == Some(stat.as_str())
-    || current.and_then(|sig| sig.strip_prefix("p2:")) == Some(stat.as_str());
-  if !captured {
-    bail!("the usage of run {} is not captured, so its files stay", run_id);
-  }
-  Ok(())
+  Ok(
+    current == Some(stat.as_str())
+      || current.and_then(|sig| sig.strip_prefix("p2:")) == Some(stat.as_str()),
+  )
 }
 
 #[cfg(test)]
@@ -112,6 +117,8 @@ mod tests {
   use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
   use charliebot_store::run_logs::RAW_LOG_NAME;
   use charliebot_store::run_records::{RUN_EVENTS_NAME, RUN_METADATA_NAME};
+
+  use charliebot_services::session_path_removal::{RemovalGuard, SessionPathRemoval};
 
   use super::{remove_run_entry, remove_session_path};
   use crate::capture::host_name;
@@ -135,19 +142,22 @@ mod tests {
   }
 
   /// Removes each entry of `run` that the disk sweep selects (every entry but the record and the conclusion), and
-  /// returns how many it removed. The first refusal stops the run.
-  fn remove_selected(ledger: &UsageLedger, host: &str, run: &Path) -> anyhow::Result<usize> {
-    let mut removed = 0;
+  /// returns each removal's result.
+  fn remove_selected(
+    ledger: &UsageLedger,
+    host: &str,
+    run: &Path,
+  ) -> anyhow::Result<Vec<SessionPathRemoval>> {
+    let mut results = Vec::new();
     for entry in fs::read_dir(run)? {
       let path = entry?.path();
       let name = path.file_name().unwrap().to_str().unwrap();
       if name == RUN_METADATA_NAME || name == CONCLUSION_FILE_NAME {
         continue;
       }
-      remove_run_entry(ledger, host, run, &path)?;
-      removed += 1;
+      results.push(remove_run_entry(ledger, host, run, &path)?);
     }
-    Ok(removed)
+    Ok(results)
   }
 
   #[test]
@@ -155,7 +165,10 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let ledger = UsageLedger::open(root.path().join("ledger.sqlite")).unwrap();
     let run = ended_run(root.path());
-    assert!(remove_selected(&ledger, HOST, &run).is_err());
+    assert_eq!(
+      remove_selected(&ledger, HOST, &run).unwrap(),
+      [SessionPathRemoval::Kept(RemovalGuard::UsageNotCaptured); 2]
+    );
     assert!(run.join(RAW_LOG_NAME).is_file());
     assert!(run.join(RUN_EVENTS_NAME).is_file());
   }
@@ -182,7 +195,10 @@ mod tests {
     let run = ended_run(root.path());
     fs::remove_file(run.join(CONCLUSION_FILE_NAME)).unwrap();
     capture(&mut ledger, HOST, &run);
-    assert!(remove_selected(&ledger, HOST, &run).is_err());
+    assert_eq!(
+      remove_selected(&ledger, HOST, &run).unwrap(),
+      [SessionPathRemoval::Kept(RemovalGuard::NoConclusion); 2]
+    );
     assert!(run.join(RAW_LOG_NAME).is_file());
     assert!(run.join(RUN_EVENTS_NAME).is_file());
   }
@@ -194,7 +210,7 @@ mod tests {
     let run = ended_run(root.path());
     let raw_log = run.join(RAW_LOG_NAME);
     capture(&mut ledger, HOST, &run);
-    assert_eq!(remove_selected(&ledger, HOST, &run).unwrap(), 2);
+    assert_eq!(remove_selected(&ledger, HOST, &run).unwrap(), [SessionPathRemoval::Removed; 2]);
     assert!(!raw_log.exists());
     assert!(!run.join(RUN_EVENTS_NAME).exists());
     assert!(run.join(RUN_METADATA_NAME).is_file());
@@ -208,8 +224,21 @@ mod tests {
     let run = ended_run(root.path());
     fs::write(run.join(RUN_METADATA_NAME), r#"{"id":"run-1","session_id":"s-1","kind":"work"}"#)
       .unwrap();
-    assert!(remove_selected(&ledger, HOST, &run).is_err());
+    assert_eq!(
+      remove_selected(&ledger, HOST, &run).unwrap(),
+      [SessionPathRemoval::Kept(RemovalGuard::RunNotEnded); 2]
+    );
     assert!(run.join(RAW_LOG_NAME).is_file());
+  }
+
+  #[test]
+  fn a_run_record_that_holds_invalid_json_is_a_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let ledger = UsageLedger::open(root.path().join("ledger.sqlite")).unwrap();
+    let run = ended_run(root.path());
+    fs::write(run.join(RUN_METADATA_NAME), "{not json").unwrap();
+    assert!(remove_selected(&ledger, HOST, &run).is_err());
+    assert!(run.join(RAW_LOG_NAME).is_file() && run.join(RUN_EVENTS_NAME).is_file());
   }
 
   #[test]

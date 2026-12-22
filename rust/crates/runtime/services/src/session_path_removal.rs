@@ -8,7 +8,36 @@
 
 use std::path::Path;
 
+/// What the removal did with a path it did not fail on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionPathRemoval {
+  Removed,
+  /// A guard keeps the path, which stays as it was.
+  Kept(RemovalGuard),
+}
+
+/// The guard that keeps a path of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovalGuard {
+  NoRunRecord,
+  RunNotEnded,
+  NoConclusion,
+  UsageNotCaptured,
+}
+
+impl RemovalGuard {
+  /// The reason code the disk sweep records and counts for a path this guard keeps.
+  pub fn code(self) -> &'static str {
+    match self {
+      Self::NoRunRecord => "no-run-record",
+      Self::RunNotEnded => "run-not-ended",
+      Self::NoConclusion => "no-conclusion",
+      Self::UsageNotCaptured => "usage-not-captured",
+    }
+  }
+}
+
 /// The removal of one path inside the sessions of the profile home `home`. The path must lie in a run directory of a
 /// session under that home. A file or a directory tree is removed as one entry; a symbolic link is removed as a link.
-/// An error leaves the path as it was.
-pub type SessionPathRemovalFn = fn(home: &Path, path: &Path) -> anyhow::Result<()>;
+/// An error is a failed removal: an unreadable record or ledger, a refused delete, or a path the removal never takes.
+pub type SessionPathRemovalFn = fn(home: &Path, path: &Path) -> anyhow::Result<SessionPathRemoval>;

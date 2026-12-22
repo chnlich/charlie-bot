@@ -13,6 +13,7 @@
 //! run's chain of failover retries, so a later input starts with none.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::anyhow;
 use charliebot_agents::model_pool;
@@ -30,7 +31,7 @@ use super::support::previous_launched_manager_run;
 use crate::{master_run, spawner_backends};
 
 /// The longest one timer sleep, so a wait of days survives a wall-clock step.
-const MAX_WAIT_SLEEP: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_WAIT_SLEEP: Duration = Duration::from_secs(60);
 
 /// Where a manager turn runs.
 #[derive(Debug)]

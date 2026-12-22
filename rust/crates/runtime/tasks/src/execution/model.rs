@@ -7,6 +7,8 @@ use crate::dispatch::Dispatcher;
 use crate::master_queue::MasterQueue;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::QuotaFailure;
+#[cfg(feature = "test-hooks")]
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::RunRecord;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
@@ -19,7 +21,6 @@ use std::time::Duration;
 
 use crate::completion::TaskCompletion;
 use charliebot_agents::backend_pool::BackendPool;
-#[cfg(feature = "test-hooks")]
 use tokio::sync::Notify;
 use tokio::sync::watch::Sender;
 use tokio::task::JoinHandle;
@@ -186,10 +187,10 @@ pub struct TaskExecutionAdapter {
   /// The armed timer of each session that waits for quota.
   pub(super) quota_waits: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
   /// Wakes the quota timers when a test moves their clock.
-  pub(super) quota_wake: Arc<tokio::sync::Notify>,
+  pub(super) quota_wake: Arc<Notify>,
   /// Test hook: the clock the quota routing reads in place of the wall clock.
   #[cfg(feature = "test-hooks")]
-  pub(super) quota_clock: Arc<Mutex<Option<charliebot_store::metadata::UtcDateTime>>>,
+  pub(super) quota_clock: Arc<Mutex<Option<UtcDateTime>>>,
   /// The free GiB the headroom check reads for a path: the filesystem, unless the adapter was built with another
   /// reading.
   pub(super) free_disk: FreeDiskProbe,

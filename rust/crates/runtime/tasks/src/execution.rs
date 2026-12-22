@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::foreground::{SESSION_CGROUP_ENV, session_cgroup_dir};
 use charliebot_agents::launch_loop;
-use charliebot_agents::model_pool;
+use charliebot_agents::model_pool::{self, TurnStart};
 use charliebot_core::cgroup::system_cgroup_base_dir;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
@@ -75,7 +75,8 @@ use charliebot_store::run_records::{
 use charliebot_store::{StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
-use tokio::sync::watch;
+use tokio::sync::Notify;
+use tokio::sync::watch::{self, Sender};
 
 use crate::completion::TaskCompletion;
 use crate::dispatch::{DispatchExecutor, Dispatcher};
@@ -170,7 +171,7 @@ impl TaskExecutionAdapter {
       recovery: Arc::new(RecoveryState::default()),
       quota_failures: Arc::new(Mutex::new(HashMap::new())),
       quota_waits: Arc::new(Mutex::new(HashMap::new())),
-      quota_wake: Arc::new(tokio::sync::Notify::new()),
+      quota_wake: Arc::new(Notify::new()),
       #[cfg(feature = "test-hooks")]
       quota_clock: Arc::new(Mutex::new(None)),
       failover_left: Arc::new(Mutex::new(HashMap::new())),
@@ -314,7 +315,7 @@ impl TaskExecutionAdapter {
             .await
             .map_err(|error| StoreError::invalid(error.to_string()))?
             {
-              model_pool::TurnStart::Exhausted(_) => {}
+              TurnStart::Exhausted(_) => {}
               turn => {
                 let (backend, model) =
                   spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
@@ -326,7 +327,7 @@ impl TaskExecutionAdapter {
                   &backend,
                   model.as_deref().unwrap_or_default(),
                 )?;
-                if let model_pool::TurnStart::Changed(change) = turn {
+                if let TurnStart::Changed(change) = turn {
                   let intent = change.event();
                   handoff::write_pending_switch(
                     &self.features.store.run_dir(session_id, &run.id),
@@ -360,9 +361,9 @@ impl TaskExecutionAdapter {
           .await
           .map_err(|error| StoreError::invalid(error.to_string()))?
           {
-            model_pool::TurnStart::Kept => (None, None),
-            model_pool::TurnStart::Changed(change) => (Some(change), None),
-            model_pool::TurnStart::Exhausted(message) => (None, Some(message)),
+            TurnStart::Kept => (None, None),
+            TurnStart::Changed(change) => (Some(change), None),
+            TurnStart::Exhausted(message) => (None, Some(message)),
           },
         };
         let (backend, model) = match (&fallback, &exhausted) {
@@ -838,7 +839,7 @@ impl SequenceExecutor for TaskExecutionAdapter {
       let key = (session_id.to_string(), run_id.to_string());
       let mut receiver = {
         let state = self.launches.lock().expect("task execution launch state is not poisoned");
-        state.settlements.get(&key).map(watch::Sender::subscribe)
+        state.settlements.get(&key).map(Sender::subscribe)
       };
       if let Some(receiver) = receiver.as_mut() {
         loop {

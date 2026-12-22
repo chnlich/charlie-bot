@@ -2407,6 +2407,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::github_rest::API_VERSION`, the REST API version that every call requests.",
   },
   OwnerRow {
+    name: "x-ratelimit-remaining",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::RATE_LIMIT_REMAINING_HEADER`.",
+  },
+  OwnerRow {
+    name: "x-ratelimit-reset",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::RATE_LIMIT_RESET_HEADER`.",
+  },
+  OwnerRow {
     name: ".zst",
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_logs::COMPRESSED_SUFFIX`, the suffix of a compressed run log.",

@@ -866,6 +866,26 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "last_seen_seq",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::LAST_SEEN_SEQ`.",
+  },
+  OwnerRow {
+    name: "received_index",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::RECEIVED_INDEX`.",
+  },
+  OwnerRow {
+    name: "force_push_start_sha",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::OBSERVATION_FORCE_PUSH_START_SHA`.",
+  },
+  OwnerRow {
+    name: "oldest_message_ordinal",
+    owner: "runtime/session-api",
+    hint: "Use `charliebot_session_api::api::OLDEST_MESSAGE_ORDINAL_FIELD`.",
+  },
+  OwnerRow {
     name: "server_",
     owner: "infra/core",
     hint: "Read a server log's file name through `charliebot_core::log_dir::server_log_stamp`.",

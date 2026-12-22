@@ -47,14 +47,14 @@ use charliebot_core::config::{CharlieBotConfig, SESSIONS_DIR_NAME, sessions_dir_
 use charliebot_core::event_types;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataSlot};
 use charliebot_services::RuntimeHooks;
-use charliebot_session_api::api::HAS_MORE_FIELD;
+use charliebot_session_api::api::{HAS_MORE_FIELD, OLDEST_MESSAGE_ORDINAL_FIELD};
 use charliebot_session_api::detail::{
   NEW_SINCE_SEEN_COUNT_FIELD, OLDER_FOR_YOU_FIELD, build_bootstrap_payload,
 };
 use charliebot_session_api::{TranscriptEntry, load_worker_transcript};
 use charliebot_store::Store;
 use charliebot_store::layout;
-use charliebot_store::metadata::{ARCHIVE_OFFSET, read_metadata_value};
+use charliebot_store::metadata::{ARCHIVE_OFFSET, LAST_SEEN_SEQ, read_metadata_value};
 use charliebot_store::projection::EVENT_COUNT_FIELD;
 
 #[path = "new-since-replay/shared.rs"]
@@ -349,7 +349,7 @@ impl Replay<'_> {
       let seen = last_seen_for_open.zip(new_since_seen_count);
       let window = OpenWindow {
         total,
-        oldest_ordinal: value["oldest_message_ordinal"].as_u64().unwrap_or(0) as usize,
+        oldest_ordinal: value[OLDEST_MESSAGE_ORDINAL_FIELD].as_u64().unwrap_or(0) as usize,
         has_more,
         seen,
         messages: &messages,
@@ -364,7 +364,7 @@ impl Replay<'_> {
         "history_lines": history_lines,
         HAS_MORE_FIELD: has_more,
         "max_event_index": max_event_index,
-        "last_seen_seq": last_seen_for_open,
+        LAST_SEEN_SEQ: last_seen_for_open,
         NEW_SINCE_SEEN_COUNT_FIELD: new_since_seen_count,
         (EVENT_COUNT_FIELD): value[EVENT_COUNT_FIELD].as_u64(),
         "messages": messages,
@@ -507,7 +507,7 @@ fn write_metadata(
 ) -> Result<(), String> {
   let mut value = metadata_value.clone();
   value[ARCHIVE_OFFSET] = json!(archive_offset);
-  value["last_seen_seq"] = json!(last_seen_seq);
+  value[LAST_SEEN_SEQ] = json!(last_seen_seq);
   let text = serde_json::to_string(&value).map_err(|error| error.to_string())?;
   fs::write(meta_path, text).map_err(|error| format!("metadata.json: {error}"))
 }

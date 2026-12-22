@@ -269,7 +269,7 @@ fi
 source="${@: -2:1}"
 destination="${@: -1}"
 case "$source" in
-  */remote-exec.pl|*/remote-exec.room.pl|*/remote-exec.sweep.pl|*/remote-exec.namespace.pl)
+  */remote-exec.pl|*/remote-exec.room.pl|*/remote-exec.sweep.pl|*/remote-exec.namespace.pl|*/remote-exec.limit.pl)
     # The sync copies the program with its modules to the host's probe home, which the make-room
     # request runs in, and to the shared stand-in home when the test sets one.
     host="${destination%%:*}"
@@ -6365,4 +6365,112 @@ fn a_command_and_its_grandchild_run_at_the_command_oom_score() {
     "{}",
     String::from_utf8_lossy(&run.stderr)
   );
+}
+
+/// Copies the runner and its limit module into the sandbox with a limit of 200 MiB in place of the program's constant,
+/// which no setting changes.
+fn small_limit_runner(sandbox: &Sandbox) -> PathBuf {
+  let dir = sandbox.dir("small-limit");
+  let scripts = harness::repo_root().join(SCRIPTS);
+  fs::copy(remote_exec_pl(), dir.join("remote-exec.pl")).expect("copy the runner");
+  let module =
+    fs::read_to_string(scripts.join("remote-exec.limit.pl")).expect("read the limit module");
+  let constant = "my $MEMORY_LIMIT_BYTES = 20 * 1024**3;";
+  assert!(module.contains(constant), "the limit module lost its constant");
+  let small = module.replace(constant, "my $MEMORY_LIMIT_BYTES = 200 * 1024**2;");
+  fs::write(dir.join("remote-exec.limit.pl"), small).expect("write the limit module");
+  fs::copy(scripts.join("remote-exec.namespace.pl"), dir.join("remote-exec.namespace.pl"))
+    .expect("copy the namespace module");
+  dir.join("remote-exec.pl")
+}
+
+/// The cgroup directory of the shell that runs this, as a shell expression.
+const OWN_CGROUP: &str = "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)";
+
+/// Runs `script` under the small limit and asserts the limit's line, the nonzero status, and a removed TMPDIR.
+fn assert_run_reaches_the_limit(script: &str) {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let env = remote_exec_env(&sandbox);
+  let temp_record = sandbox.root().join("tmpdir");
+  let script = format!("echo \"$TMPDIR\" >'{}'; {script}", temp_record.display());
+  let tree = sandbox.root().join("scripts/remote-run/trees/proj");
+  let mut command = Command::new("perl");
+  command.arg(small_limit_runner(&sandbox)).arg("--run-tree").arg(tree);
+  command.arg(payload(".", "", &["sh", "-c", &script]));
+  command.env_clear();
+  command.envs(&env);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 137, "{}", run.describe());
+  let line =
+    "remote-exec: the run reached its memory limit of 200 MiB, so the kernel ended its processes\n";
+  assert!(run.stderr.contains(line), "{}", run.describe());
+  let temp = fs::read_to_string(&temp_record).expect("the command recorded its TMPDIR");
+  assert!(!Path::new(temp.trim()).exists(), "TMPDIR is left: {temp}");
+}
+
+/// Allocates 400 MiB of anonymous memory, as a shell command.
+const ALLOCATE: &str = "perl -e '$n = 400 * 1024 * 1024; $x = q(a) x $n; sleep 1'";
+
+#[test]
+#[ignore = "integration"]
+fn a_command_that_allocates_over_the_limit_ends_the_run() {
+  assert_run_reaches_the_limit(&format!("exec {ALLOCATE}"));
+}
+
+#[test]
+#[ignore = "integration"]
+fn tmpdir_files_over_the_limit_end_the_run() {
+  assert_run_reaches_the_limit(
+    "exec dd if=/dev/zero of=\"$TMPDIR/big\" bs=1M count=400 status=none",
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_command_that_hides_the_kill_still_fails_the_run() {
+  assert_run_reaches_the_limit(&format!("{ALLOCATE}; exit 0"));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_grandchild_that_allocates_over_the_limit_ends_the_run() {
+  assert_run_reaches_the_limit(&format!(
+    "cat >\"$TMPDIR/allocate\" <<'END'\n{ALLOCATE}\nEND\nsh -c 'sh \"$TMPDIR/allocate\"; true'; exit 0"
+  ));
+}
+
+/// The command's cgroup carries the limit and no swap, and the runner is alone in the cgroup beside it.
+#[test]
+#[ignore = "integration"]
+fn a_command_runs_under_the_limit_and_the_runner_does_not() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let env = remote_exec_env(&sandbox);
+  let script = format!(
+    "cat {OWN_CGROUP}/memory.max {OWN_CGROUP}/memory.swap.max; cut -d: -f3 /proc/self/cgroup; \
+     wc -l <{OWN_CGROUP}/../runner/cgroup.procs"
+  );
+  let run = run_remote_exec(&env, &payload(".", "", &["sh", "-c", &script]));
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let lines: Vec<&str> = run.stdout.lines().collect();
+  let [max, swap, own, runners] = lines[..] else { panic!("{}", run.describe()) };
+  assert_eq!((max, swap), ("21474836480", "0"), "{}", run.describe());
+  assert!(own.ends_with("/command"), "{}", run.describe());
+  assert_eq!(runners, "1", "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_run_whose_limit_cannot_be_set_does_not_start() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  sandbox.stub("systemd-run", "echo 'Failed to connect to bus' >&2\nexit 1\n");
+  let env = remote_exec_env(&sandbox);
+  let started = sandbox.root().join("started");
+  let run = run_remote_exec(&env, &payload(".", "", &["touch", &started.display().to_string()]));
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("cannot set the memory limit"), "{}", run.describe());
+  assert!(run.stderr.contains("Failed to connect to bus"), "{}", run.describe());
+  assert!(!started.exists(), "the command started: {}", run.describe());
 }

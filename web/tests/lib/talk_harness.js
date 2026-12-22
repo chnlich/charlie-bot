@@ -240,7 +240,11 @@ function build({storeItems = {}} = {}) {
       this.states.push(key);
     },
     addLine(label, line) {
-      this.lines.push([label, line]);
+      const row = [label, line];
+      this.lines.push(row);
+      return (next) => {
+        row[1] = next;
+      };
     },
     // The notice on the screen now, or null when none is shown.
     notice: null,
@@ -306,9 +310,22 @@ async function started(h, rows = []) {
   await settle();
 }
 
+// The start of one utterance, and one frame for each piece of its words.
+function speaking(socket, pieces, id = 'u1', source = 'user') {
+  socket.emit({event_type: 'output.transcript.start', transcript_id: id, source});
+  for (const text of pieces) {
+    socket.emit({event_type: 'output.transcript.delta', transcript_id: id, transcription_type: 'final', text});
+  }
+}
+
+function ended(socket, id = 'u1') {
+  socket.emit({event_type: 'output.transcript.stop', transcript_id: id});
+}
+
+// A whole utterance of the person: its start, its pieces and its stop.
 function utterance(socket, said, id = 'u1') {
-  socket.emit({event_type: 'output.transcript.start', transcript_id: id, source: 'user'});
-  socket.emit({event_type: 'output.transcript.delta', transcript_id: id, transcription_type: 'final', text: said});
+  speaking(socket, [said].flat(), id);
+  ended(socket, id);
 }
 
 function proposal(socket, text, callId = 'c1') {
@@ -341,5 +358,5 @@ async function hear(h, samples) {
 
 module.exports = {
   CHIEF, TALK_MODULES, TABLE, stamp, noticeText, settle, json, loadTalkContext, fakeServer, SPEECH_CHUNK,
-  SILENT_CHUNK, fakeSocket, build, started, utterance, proposal, results, CHUNK_SAMPLES, CHUNK_MS, hear,
+  SILENT_CHUNK, fakeSocket, build, started, speaking, ended, utterance, proposal, results, CHUNK_SAMPLES, CHUNK_MS, hear,
 };

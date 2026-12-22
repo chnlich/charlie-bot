@@ -574,18 +574,27 @@ impl ThreadAdapter for FeishuThreadAdapter {
       let client = self.client().await.map_err(ThreadReplyError::failure)?;
       let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
       let created = client.send_to_user(&operator, text, &uuid).await.map_err(api_failure)?;
+      // The message exists from here on, so every failure names it: a blind retry would post a second one.
+      let message_id = created[MESSAGE_ID].as_str().ok_or_else(|| {
+        posted_failure(format!(
+          "the Feishu direct message is posted, but its answer names no {MESSAGE_ID}"
+        ))
+      })?;
       let field = |value: &Value, name: &str| {
         value.as_str().map(str::to_string).ok_or_else(|| {
-          ThreadReplyError::failure(format!("the Feishu direct message names no {name}"))
+          posted_failure(format!(
+            "the Feishu direct message is posted as {message_id}, but its answer names no {name}"
+          ))
         })
       };
-      let message_id = field(&created[MESSAGE_ID], MESSAGE_ID)?;
       let create_time = field(&created[CREATE_TIME], CREATE_TIME)?;
       let chat_id = field(&created[CHAT_ID], CHAT_ID)?;
       let tenant_key = field(&created[SENDER][TENANT_KEY], TENANT_KEY)?;
-      own_post::record_post(features, &FEISHU, &message_id, session_id)
-        .await
-        .map_err(ThreadReplyError::failure)?;
+      own_post::record_post(features, &FEISHU, message_id, session_id).await.map_err(|_| {
+        posted_failure(format!(
+          "the Feishu direct message is posted as {message_id}, but its post record failed"
+        ))
+      })?;
       *self.opened_root.lock().expect("the root slot is never poisoned") =
         Some(post_key.to_string());
       Ok(Some(OperatorDm {
@@ -594,7 +603,7 @@ impl ThreadAdapter for FeishuThreadAdapter {
           (CHAT_ID): operator_dm::dm_chat_id(&chat_id),
           (ROOT_ID): message_id,
         }),
-        root_id: composite_id(&create_time, &message_id),
+        root_id: composite_id(&create_time, message_id),
       }))
     })
   }
@@ -718,6 +727,12 @@ impl Bot {
       })?;
     Ok(())
   }
+}
+
+/// A failure after a direct message is posted: a 500 whose text reaches the caller, unlike `ThreadReplyError::failure`.
+fn posted_failure(detail: String) -> ThreadReplyError {
+  tracing::error!(error = %detail, "thread_entry_failed");
+  ThreadReplyError::refused(StatusCode::INTERNAL_SERVER_ERROR, detail)
 }
 
 /// A failed Feishu call as a refusal: 502 with Feishu's message, or the unhandled failure for any other error.

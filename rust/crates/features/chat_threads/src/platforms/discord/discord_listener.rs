@@ -1,7 +1,6 @@
 //! The Discord side of the shared thread entrypoint: the gateway listener,
 //! summon handler, `DISCORD` platform and `DiscordThreadAdapter` the shared thread core works through.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -9,6 +8,7 @@ use crate::listener::own_post;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, DISCORD_NAMESPACE};
+use crate::thread_base::OperatorDm;
 use crate::thread_entry::{
   self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
 };
@@ -20,8 +20,8 @@ use charliebot_core::event_types::MENTION_ID;
 use charliebot_core::str_methods;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
-use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
+use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -34,7 +34,9 @@ use crate::platforms::discord::discord_client::{
 };
 use crate::platforms::discord::listener_intake::{self, thread_message};
 use crate::platforms::discord::metadata::DiscordOrigin;
+use crate::platforms::discord::operator_dm;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
+use crate::platforms::discord::post_lookup;
 use crate::platforms::discord::presence;
 pub use crate::platforms::discord::thread_contract::{
   DISCORD, FOLLOW_TRIGGER_PREFIX, MAX_POST_CHARS, READ_COMMAND, REPLY_COMMAND,
@@ -115,7 +117,7 @@ impl Bot {
 
   /// The readback the CLI prints from posting `text` to the session's Discord thread (`post_reply`).
   pub async fn post_reply(&self, session_id: &str, text: &str) -> Result<Value, ThreadReplyError> {
-    self.post_reply_with_caller_context(session_id, text, None, None, None).await
+    self.post_reply_with_caller_context(session_id, text, None, None, None, None).await
   }
 
   /// A reply posted bound to the verified caller's run request.
@@ -126,6 +128,7 @@ impl Bot {
     thread: Option<&str>,
     request_id: Option<&str>,
     run_started_at: Option<&str>,
+    agent_session: Option<&str>,
   ) -> Result<Value, ThreadReplyError> {
     thread_entry::post_reply_to_thread(
       &self.adapter(),
@@ -136,7 +139,7 @@ impl Bot {
       request_id,
       run_started_at,
       &[],
-      None,
+      agent_session,
     )
     .await
   }
@@ -176,6 +179,11 @@ impl DiscordThreadAdapter {
     Ok(id.as_str())
   }
 
+  /// The messages of the thread `origin` names, oldest first: a DM place's reply chain, else the thread's listing.
+  pub(crate) async fn listing(&self, origin: &Value) -> anyhow::Result<Vec<Message>> {
+    operator_dm::listing(self.client().await?, &self.bot.handles.features, origin).await
+  }
+
   /// The thread's starter message, read from the parent channel. A thread started from a parent-channel message keeps
   /// that message out of its own listing. A 404 means the thread has no starter there, or the starter was deleted: None.
   pub(crate) async fn starter_message(
@@ -207,6 +215,10 @@ impl ThreadAdapter for DiscordThreadAdapter {
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let thread = str_field(address, THREAD_ID)?;
+      if operator_dm::is_dm(address) {
+        let (client, features) = (self.client().await?, &self.bot.handles.features);
+        return operator_dm::post(client, features, address, text, post_key, session_id).await;
+      }
       own_post::record_post(&self.bot.handles.features, &DISCORD, &nonce_of(post_key), session_id)
         .await?;
       let client = self.client().await?;
@@ -253,36 +265,12 @@ impl ThreadAdapter for DiscordThreadAdapter {
     messages: Option<&'a [ThreadMessage]>,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async move {
-      let client = self.client().await?;
       let bot_user_id = self.bot_user_id().await?;
-      let created_after = UtcDateTime::parse(created_after)?;
       let thread = match messages {
         Some(messages) => messages.to_vec(),
-        None => client
-          .all_messages(str_field(address, THREAD_ID)?)
-          .await?
-          .into_iter()
-          .map(|message| ThreadMessage {
-            author_name: Some(listener_intake::display_name(&message.author)),
-            id: message.id,
-            user: Some(message.author.id),
-            text: message.content.unwrap_or_default(),
-            created_at: Some(message.timestamp),
-            metadata: None,
-            bot_id: None,
-          })
-          .collect(),
+        None => self.listing(address).await?.iter().map(thread_message).collect(),
       };
-      for message in thread {
-        if message.user.as_deref() == Some(bot_user_id) && message.text == text {
-          let timestamp =
-            message.created_at.as_deref().context("Discord thread message has no timestamp")?;
-          if UtcDateTime::parse(timestamp)? >= created_after {
-            return Ok(true);
-          }
-        }
-      }
-      Ok(false)
+      post_lookup::holds_post(address, &thread, bot_user_id, text, created_after)
     })
   }
 
@@ -311,9 +299,10 @@ impl ThreadAdapter for DiscordThreadAdapter {
       let channel_target = origin.get(CHANNEL_ID).and_then(Value::as_str).is_some_and(|channel| {
         origin.get(PARENT_CHANNEL_ID).and_then(Value::as_str) == Some(channel)
       });
+      let listing = self.listing(origin).await;
       let origin = origin_of(origin)?;
       let client = self.client().await?;
-      let messages = match client.all_messages(&origin.thread_id).await {
+      let messages = match listing {
         Ok(messages) => messages,
         Err(error) if channel_target && is_not_found(&error) => {
           vec![client.get_message(&origin.parent_channel_id, &origin.thread_id).await?]
@@ -339,6 +328,10 @@ impl ThreadAdapter for DiscordThreadAdapter {
   ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
     Box::pin(async move {
       let mut messages = self.read_thread(origin, config).await?;
+      // A DM chain's listing already starts at its root.
+      if operator_dm::is_dm(origin) {
+        return Ok(messages);
+      }
       let origin = origin_of(origin)?;
       if !messages.iter().any(|message| message.id == origin.thread_id)
         && let Some(starter) = self.starter_message(&origin).await?
@@ -367,10 +360,34 @@ impl ThreadAdapter for DiscordThreadAdapter {
     })
   }
 
+  fn open_operator_dm<'a>(
+    &'a self,
+    text: &'a str,
+    post_key: &'a str,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, Result<Option<OperatorDm>, ThreadReplyError>> {
+    Box::pin(async move {
+      let client = self.client().await.map_err(ThreadReplyError::failure)?;
+      let features = &self.bot.handles.features;
+      operator_dm::open(client, features, text, post_key, session_id).await.map(Some)
+    })
+  }
+
+  fn is_operator_dm<'a>(
+    &'a self,
+    address: &'a Value,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async move {
+      let client = self.client().await.map_err(ThreadReplyError::failure)?;
+      operator_dm::is_operator_place(client, &self.bot.handles.features, address).await
+    })
+  }
+
   fn address_of(&self, origin: &Value) -> Value {
     let parsed = origin_of(origin)
       .expect("a stored discord_origin names its guild, parent channel and thread");
-    let channel = origin.get(CHANNEL_ID).and_then(Value::as_str).unwrap_or(&parsed.thread_id);
+    let fallback = operator_dm::default_channel(origin, &parsed);
+    let channel = origin.get(CHANNEL_ID).and_then(Value::as_str).unwrap_or(fallback);
     json!({
       (GUILD_ID): parsed.guild_id,
       (PARENT_CHANNEL_ID): parsed.parent_channel_id,
@@ -435,6 +452,10 @@ pub async fn handle_message_create(
   let Some(guild_id) = guild_id else {
     if !eligible_gateway_message(message, allowed_users) {
       return Ok(None);
+    }
+    let adapter = listener_adapter(handles, client.as_ref().clone());
+    if let Some(taken) = listener_intake::accept_dm(&adapter, handles, &client, message).await? {
+      return Ok(taken);
     }
     if mentioned {
       client
@@ -538,7 +559,7 @@ pub async fn handle_message_create(
 }
 
 /// Whether a raw gateway message is a human-authored plain message or reply from an allowed user.
-fn eligible_gateway_message(message: &Value, allowed_users: &BTreeMap<String, String>) -> bool {
+fn eligible_gateway_message(message: &Value, allowed_users: &IndexMap<String, String>) -> bool {
   let author = message.get("author").filter(|value| !value.is_null());
   let bot = author
     .and_then(|author| author.get("bot"))

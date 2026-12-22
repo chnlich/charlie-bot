@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const {
-  CHIEF, TABLE, stamp, noticeText, settle, json, SPEECH_CHUNK, SILENT_CHUNK, build, started, utterance, proposal,
+  CHIEF, TABLE, stamp, noticeText, settle, json, SPEECH_CHUNK, SILENT_CHUNK, build, started, speaking, ended, utterance, proposal,
   results, CHUNK_SAMPLES, CHUNK_MS, hear,
 } = require('./lib/talk_harness');
 
@@ -126,6 +126,85 @@ test('a yes sends the said-back text once to the chief, with the page sentences,
   await settle();
   assert.ok(h.cues.includes('accepted'));
   assert.equal(h.controller.state().proposal, null);
+});
+
+test('a yes is judged on the whole utterance, once it has ended', async () => {
+  const cases = [
+    [['对'], 1], [['对', '，', '先别发'], 0], [['对,', ' 先', ' 别发'], 0], [['对', '不起'], 0], [['yes', ' but not now'], 0],
+    [['不', ' 对'], 0],
+  ];
+  for (const [pieces, sends] of cases) {
+    const h = build();
+    await started(h);
+    proposal(h.sockets[0], 'Move it to another machine.');
+    await settle();
+    speaking(h.sockets[0], pieces);
+    await settle();
+    assert.equal(h.server.chatCalls.length, 0, `nothing is sent before the stop of ${JSON.stringify(pieces)}`);
+    ended(h.sockets[0]);
+    await settle();
+    assert.equal(h.server.chatCalls.length, sends, JSON.stringify(pieces));
+  }
+});
+
+test('an utterance that started before the proposal neither confirms nor ends it', async () => {
+  for (const said of ['对', '帮我把测速挪到别的机器上']) {
+    const h = build();
+    await started(h);
+    speaking(h.sockets[0], [said], 'u1');
+    proposal(h.sockets[0], 'Move it to another machine.');
+    ended(h.sockets[0], 'u1');
+    await settle();
+    assert.equal(h.server.chatCalls.length, 0);
+    assert.equal(h.ui.states.at(-1), 'waiting');
+    utterance(h.sockets[0], '对', 'u2');
+    await settle();
+    assert.equal(h.server.chatCalls.length, 1);
+  }
+});
+
+test('an utterance is one line of the log and of the next connection context, though the model starts in between',
+  async () => {
+    const h = build();
+    await started(h);
+    speaking(h.sockets[0], ['帮我', ' 看', ' 一下'], 'u1');
+    speaking(h.sockets[0], ['好的', '。'], 'm1', 'model');
+    h.sockets[0].emit({event_type: 'output.transcript.delta', transcript_id: 'u1', transcription_type: 'final',
+      text: ' 昨晚的'});
+    ended(h.sockets[0], 'u1');
+    ended(h.sockets[0], 'm1');
+    assert.deepEqual(h.ui.lines, [['You', '帮我 看 一下 昨晚的'], ['Talk', '好的。']]);
+    h.sockets[0].close(1012);
+    await h.controller.retry();
+    await settle();
+    assert.equal(h.server.liveCreated[1].context, 'You: 帮我 看 一下 昨晚的\nTalk: 好的。');
+  });
+
+test('a connection that never answers counts as dropped, and the next try waits for the retry delay', async () => {
+  const h = build();
+  h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];
+  h.server.events.set(CHIEF, [{event_index: 0, role: 'user', content: 'start'}]);
+  await h.controller.start(CHIEF);
+  await settle();
+  h.sockets[0].open();
+  h.clock.t += 9000;
+  h.controller.tick();
+  assert.equal(h.sockets[0].closed, false, 'a slow answer is still awaited');
+  h.clock.t += 2000;
+  h.controller.tick();
+  await settle();
+  assert.equal(h.sockets[0].closed, true);
+  assert.ok(h.ui.notice.includes(noticeText(h, 'connectionDropped')));
+  assert.ok(h.cues.includes('notice'));
+  assert.equal(h.ui.states.at(-1), 'offline');
+  h.mic.feed(false);
+  h.mic.feed(true);
+  await settle();
+  assert.equal(h.sockets.length, 1, 'no new try before the delay has passed');
+  h.clock.t += 60000;
+  await h.controller.retry();
+  await settle();
+  assert.equal(h.sockets.length, 2);
 });
 
 test('a second yes after the send sends nothing more', async () => {

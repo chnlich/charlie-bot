@@ -1,6 +1,8 @@
 //! The Devin logins as an account provider. A `billing: subscription` option runs under the login of its `data_home`, or
 //! under the host's own login (`main`) when it names none. A paid model draws on that login's plan pool, whose daily and
 //! weekly windows the status endpoint reports. A free model has no plan window, so it is held by its own option bucket.
+//! Before the first status read after a start, no model is known to be free, so every subscription option also checks its
+//! own bucket: a free model's saved hold stays in force across a restart.
 //!
 //! The provider reads the status that the usage source already fetched and starts no request of its own.
 
@@ -57,8 +59,9 @@ impl AccountProvider for DevinAccountProvider {
     Ok(vec![ProviderAccount { label: login.label().to_string(), config_dir: None }])
   }
 
-  /// A paid model's bucket is its login's plan pool. A free model, which the catalog names, and a pay-as-you-go option are
-  /// held by their own bucket.
+  /// A paid model's bucket is its login's plan pool, then its own bucket, which keeps the hold of a model that no status
+  /// read has named free yet. A free model, which the catalog names, and a pay-as-you-go option are held by their own
+  /// bucket alone.
   fn quota_buckets(
     &self,
     _cfg: &CharlieBotConfig,
@@ -72,11 +75,13 @@ impl AccountProvider for DevinAccountProvider {
     {
       return Ok(option_bucket(option));
     }
-    Ok(vec![QuotaBucketKey::Account {
+    let mut buckets = vec![QuotaBucketKey::Account {
       provider: PROVIDER_ID.to_string(),
       account: label.to_string(),
       scope: ALL_MODELS.to_string(),
-    }])
+    }];
+    buckets.extend(option_bucket(option));
+    Ok(buckets)
   }
 
   fn read_usage(
@@ -185,6 +190,20 @@ mod tests {
     }
   }
 
+  fn own_bucket(option_id: &str) -> QuotaBucketKey {
+    QuotaBucketKey::Option { option_id: option_id.into() }
+  }
+
+  #[test]
+  fn before_a_status_read_a_free_model_still_checks_the_bucket_that_holds_it() {
+    let cfg = synthetic_config(SYNTHETIC_HOME);
+    let free = option("free", FREE_MODEL, Some(PoolBilling::Subscription));
+    let held = provider_with_reading().quota_buckets(&cfg, &free, Some("main")).unwrap();
+    let unread =
+      DevinAccountProvider::new(logins()).quota_buckets(&cfg, &free, Some("main")).unwrap();
+    assert!(held.iter().all(|bucket| unread.contains(bucket)), "{unread:?}");
+  }
+
   #[test]
   fn only_a_subscription_option_runs_under_the_host_login() {
     let cfg = synthetic_config(SYNTHETIC_HOME);
@@ -215,11 +234,7 @@ mod tests {
     );
     assert_eq!(
       provider.quota_buckets(&cfg, &company, Some("team-login")).unwrap(),
-      [QuotaBucketKey::Account {
-        provider: "devin".into(),
-        account: "team-login".into(),
-        scope: "*".into()
-      }]
+      [account_bucket("team-login"), own_bucket("company")]
     );
     let now = at("2026-11-07T10:00:00Z");
     assert!(provider.read_usage(&cfg, &company, "main", now).is_err());
@@ -249,11 +264,11 @@ mod tests {
     );
     assert_eq!(
       provider.quota_buckets(&cfg, &pro, Some("login-a")).unwrap(),
-      [account_bucket("login-a")]
+      [account_bucket("login-a"), own_bucket("swe-pro")]
     );
     assert_eq!(
       provider.quota_buckets(&cfg, &flash, Some("login-b")).unwrap(),
-      [account_bucket("login-b")]
+      [account_bucket("login-b"), own_bucket("swe-flash")]
     );
     // Login-a's reading belongs to login-a alone: login-b has none, and neither option reads
     // the other's login.
@@ -271,11 +286,7 @@ mod tests {
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
     assert_eq!(
       provider.quota_buckets(&cfg, &paid, Some("main")).unwrap(),
-      [QuotaBucketKey::Account {
-        provider: "devin".into(),
-        account: "main".into(),
-        scope: "*".into()
-      }]
+      [account_bucket("main"), own_bucket("paid")]
     );
     let free = option("free", FREE_MODEL, Some(PoolBilling::Subscription));
     assert_eq!(

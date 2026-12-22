@@ -435,7 +435,8 @@ async function pollActiveSessionView(opts) {
       globalThis.stopThinking();
     }
   } catch (err) {
-    console.error('pollActiveSessionView failed:', err);
+    // A session switch aborted the read of the session it left.
+    if (err.name !== 'AbortError') console.error('pollActiveSessionView failed:', err);
   } finally {
     viewState.activeSessionViewPollInflight = false;
     globalThis.ensureActiveSessionViewPolling();

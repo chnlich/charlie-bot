@@ -52,9 +52,9 @@ continuation that fails, fails as below.
 
 A nonzero exit or any other refused `session/prompt` fails the turn with the agent's error. When the error text carries
 `"cognition.ai/retryable": true` and states `reset in N seconds`, `retry_after` returns the duration and its
-calculated absolute time. The daily-limit form `reset in H hours M minutes (at <date> UTC)` preserves the stated
+calculated absolute time. The form `reset in H hours M minutes (at [<date>] HH:MM UTC)` preserves the stated
 absolute time for the manager or worker's cooling record even when the reset is beyond `backend_retry`'s
-automatic-wait limit. The wait limit decides whether the run retries; it does not change the cooling time.
+automatic-wait limit. A clock with no date names its next occurrence. The wait limit decides whether the run retries; it does not change the cooling time.
 
 ### The print-mode capture
 

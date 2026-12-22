@@ -82,6 +82,7 @@ pub mod run_logs;
 mod run_record;
 pub mod run_records;
 mod run_stop_target;
+mod run_text;
 mod run_turn_facts;
 mod scan_flight;
 #[cfg(test)]

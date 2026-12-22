@@ -173,6 +173,19 @@ fn the_newest_summary_wins_whichever_kind_carries_it() {
 }
 
 #[test]
+fn an_iteration_summary_joins_a_continued_row() {
+  let mut rest = assistant_text(" The rest.");
+  rest["continues_text"] = json!(true);
+  let events = [rest, assistant_text("First sentence.")];
+
+  let summary =
+    judgment::extract_iteration_summary_from_events(events.iter().cloned(), 3, "failed")
+      .expect("the summary reads");
+
+  assert_eq!(summary, "First sentence. The rest.");
+}
+
+#[test]
 fn the_candidate_prefilter_keeps_the_judgments_inputs() {
   // Over a log with both writer shapes, a giant tool_result line, a type-less line, blank and malformed lines, the
   // newest-first walk keeps the candidate types and the type-less line. The kept lines arrive in newest-first order.

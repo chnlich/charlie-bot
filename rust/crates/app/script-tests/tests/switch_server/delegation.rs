@@ -987,6 +987,7 @@ fn test_switch_keeps_the_new_release_and_exits_6_when_the_model_fails_the_delega
 
   assert_eq!(run.code, 6, "{}", world.report(&run));
   let report = world.report(&run);
+  assert!(report.contains("skill sync: the agent skill directories match"), "{report}");
   assert!(
     report.contains(&format!(
       "SWITCH KEPT, MODEL CHECK FAILED: delegation_check failed on both attempts ({GATEWAY_ERROR}); rust {} serves \

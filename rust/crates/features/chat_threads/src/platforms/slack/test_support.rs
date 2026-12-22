@@ -182,6 +182,7 @@ pub(crate) struct FakeState {
   files_refused: AtomicBool,
   share_refused: AtomicBool,
   delete_refused: AtomicBool,
+  identity_refused: AtomicBool,
   rejected_post_keys: Mutex<HashSet<String>>,
   uploads: Mutex<Vec<(String, Vec<u8>)>>,
 }
@@ -325,6 +326,11 @@ impl FakeApi {
   /// Makes `files.completeUploadExternal` answer `not_in_channel`, so the pictures are not shared into the thread.
   pub(crate) fn set_share_refused(&self, refused: bool) {
     self.state.share_refused.store(refused, Ordering::SeqCst);
+  }
+
+  /// Makes `auth.test` answer `invalid_auth`, so the bot identity cannot be looked up.
+  pub(crate) fn set_identity_refused(&self) {
+    self.state.identity_refused.store(true, Ordering::SeqCst);
   }
 
   /// Makes `chat.delete` answer `cant_delete_message`, so a posted text stays in the thread.
@@ -518,6 +524,9 @@ async fn open_connection(State(state): State<Arc<FakeState>>) -> Response {
 
 async fn auth_test(State(state): State<Arc<FakeState>>) -> Json<Value> {
   state.record("POST", "/api/auth.test", Value::Null);
+  if state.identity_refused.load(Ordering::SeqCst) {
+    return Json(json!({"ok": false, "error": "invalid_auth"}));
+  }
   Json(json!({"ok": true, "team_id": "T_TEST", "user_id": "U_BOT", "bot_id": "B_BOT"}))
 }
 

@@ -33,13 +33,12 @@
 //! runs as `spawn_logged` tasks, which log a failure as `background_task_failed`.
 
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::Context;
 use axum::http::StatusCode;
@@ -69,7 +68,6 @@ use chrono::Utc;
 use chrono_tz::Tz;
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
 use crate::archive_policy;
@@ -95,9 +93,14 @@ mod ack;
 pub use ack::ack_messages;
 mod file_links;
 pub use crate::reply_event::operator_only_note;
+pub use crate::session_lock::session_lock_for;
 pub use file_links::{application_route_links, assert_no_file_server_links};
 mod turn_end;
 pub use turn_end::clear_turn_acks;
+mod delivery;
+pub use delivery::post_with_retry;
+#[cfg(feature = "test-support")]
+pub(crate) use delivery::{clear_keyed_post_retry_delays, install_keyed_post_retry_delays};
 mod pictures;
 mod post;
 pub use post::{post_reply, post_reply_with_caller_context, post_reply_with_request_id};
@@ -107,11 +110,6 @@ mod quiet_round;
 const REDLINE_DOC: &str = "thread_reply_redline.md";
 /// The reply-format doc every platform's contract carries.
 const REPLY_FORMAT_DOC: &str = "thread_reply_format.md";
-/// Waits between the retries of one platform call. Exhausting them logs an error, not a raise.
-const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
-/// The retry delays a test installed through `test_support::keyed_post_retry_delays_for_test`. None reads RETRY_DELAYS.
-#[cfg(feature = "test-support")]
-static TEST_RETRY_DELAYS: StdMutex<Option<[Duration; 2]>> = StdMutex::new(None);
 /// How much of an unread message's text the 412 refusal carries.
 /// The house timezone of session display names.
 /// The instance zone as a chrono zone: the zone the thread dates print in.
@@ -131,21 +129,6 @@ pub const NO_REPLY_NOTICE: &str = "No reply was posted for this mention. If an a
   will be posted in this thread; otherwise mention me again for a thread answer.";
 static PARAGRAPH_SEPARATOR_RE: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\n{2,}").expect("valid pattern"));
-static SESSION_LOCKS: LazyLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> =
-  LazyLock::new(|| StdMutex::new(HashMap::new()));
-
-/// Return the process-local lock shared by reply, summon, and audit work for one session.
-pub fn session_lock_for(session_id: &str) -> Arc<Mutex<()>> {
-  let mut locks = SESSION_LOCKS.lock().expect("thread session lock map is not poisoned");
-  locks.retain(|_, lock| lock.strong_count() > 0);
-  if let Some(lock) = locks.get(session_id).and_then(Weak::upgrade) {
-    return lock;
-  }
-  let lock = Arc::new(Mutex::new(()));
-  locks.insert(session_id.to_string(), Arc::downgrade(&lock));
-  lock
-}
-
 pub use crate::thread_event::ThreadEventData;
 
 /// Read one prompts doc fresh from disk, with universal newlines and both-sided whitespace trimmed.
@@ -440,73 +423,6 @@ pub fn pending_summon_mention_ids<E: Borrow<ChatEvent>>(
   Ok(pending)
 }
 
-/// Post one keyed thread reply, retrying on failure. True when the platform accepted it (`post_with_retry`). Exhausting
-/// the retries logs `<name>_post_gave_up` and returns false: the caller decides what a failed post means.
-/// Find one keyed post before sending. Slack checks again after a failed write to recover accepted posts.
-pub async fn post_with_retry(
-  adapter: &dyn ThreadAdapter,
-  address: &Value,
-  text: &str,
-  session_id: &str,
-  post_key: &str,
-  created_after: &str,
-  messages: Option<&[ThreadMessage]>,
-) -> anyhow::Result<bool> {
-  let platform = adapter.platform();
-  if adapter.find_own_post_by_key(address, post_key, text, created_after, messages).await? {
-    return Ok(true);
-  }
-  let retry_delays = keyed_post_retry_delays();
-  let attempts = retry_delays.len() + 1;
-  for attempt in 1..=attempts {
-    match adapter.post(address, text, post_key, session_id).await {
-      Ok(()) => return Ok(true),
-      Err(error) => {
-        if platform.recheck_after_failed_post
-          && adapter.find_own_post_by_key(address, post_key, text, created_after, None).await?
-        {
-          return Ok(true);
-        }
-        if attempt == attempts {
-          let event = format!("{}_post_gave_up", platform.name);
-          let thread = adapter.log_fields(address);
-          tracing::error!(%event, session = session_id, thread = %thread, attempts, error = %error);
-          return Ok(false);
-        }
-        let event = format!("{}_post_retry", platform.name);
-        let thread = adapter.log_fields(address);
-        tracing::warn!(%event, session = session_id, thread = %thread, attempt, error = %error);
-        tokio::time::sleep(retry_delays[attempt - 1]).await;
-      }
-    }
-  }
-  unreachable!("the final keyed-post attempt returns")
-}
-
-/// The delays between a platform's keyed-post retries: the installed test value, else RETRY_DELAYS.
-#[cfg(feature = "test-support")]
-fn keyed_post_retry_delays() -> [Duration; 2] {
-  TEST_RETRY_DELAYS
-    .lock()
-    .expect("the keyed-post retry delays are never poisoned")
-    .unwrap_or(RETRY_DELAYS)
-}
-
-#[cfg(not(feature = "test-support"))]
-fn keyed_post_retry_delays() -> [Duration; 2] {
-  RETRY_DELAYS
-}
-
-#[cfg(feature = "test-support")]
-pub(crate) fn install_keyed_post_retry_delays(delays: [Duration; 2]) {
-  *TEST_RETRY_DELAYS.lock().expect("the keyed-post retry delays are never poisoned") = Some(delays);
-}
-
-#[cfg(feature = "test-support")]
-pub(crate) fn clear_keyed_post_retry_delays() {
-  *TEST_RETRY_DELAYS.lock().expect("the keyed-post retry delays are never poisoned") = None;
-}
-
 /// Clear the summon ack once its question is closed (`ack_clear`). The remove runs as its own logged task, and a block
 /// without the platform's mention key has no ack to clear.
 pub fn ack_clear(adapter: &Arc<dyn ThreadAdapter>, block: &Value, session_id: &str) {
@@ -611,8 +527,42 @@ pub async fn post_reply_to_thread(
   pictures: &[PathBuf],
   agent_session: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
-  let features = &handles.features;
   let _session_guard = session_lock_for(session_id).lock_owned().await;
+  let mut started = None;
+  send_reply(
+    adapter,
+    handles,
+    session_id,
+    text,
+    thread,
+    request_id,
+    run_started_at,
+    pictures,
+    agent_session,
+    &mut started,
+  )
+  .await
+  .map_err(|error| match &started {
+    Some(dm) => dm.name_in(error),
+    None => error,
+  })
+}
+
+/// The body of `post_reply_to_thread`, under its session lock. `started` receives the direct message this call started.
+#[allow(clippy::too_many_arguments)]
+async fn send_reply(
+  adapter: &Arc<dyn ThreadAdapter>,
+  handles: &Arc<Handles>,
+  session_id: &str,
+  text: &str,
+  thread: Option<&str>,
+  request_id: Option<&str>,
+  run_started_at: Option<&str>,
+  pictures: &[PathBuf],
+  agent_session: Option<&str>,
+  started: &mut Option<operator_dm::StartedDm>,
+) -> Result<Value, ThreadReplyError> {
+  let features = &handles.features;
   let findings = features.unglossed_findings(&[text]).map_err(ThreadReplyError::failure)?;
   if let Some(reason) = cold_read_advice::refusal_of(&findings) {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
@@ -655,7 +605,8 @@ pub async fn post_reply_to_thread(
       operator_only_links: &operator_only_links,
     };
     if let Some(receipt) =
-      operator_dm::start_place(adapter, handles, platform, &mut reply_target, &start).await?
+      operator_dm::start_place(adapter, handles, platform, &mut reply_target, started, &start)
+        .await?
     {
       return Ok(receipt);
     }
@@ -703,39 +654,16 @@ pub async fn post_reply_to_thread(
     Some(ids) => ids,
     None => pictures::upload(adapter, pictures).await?,
   };
-  let numbered_bodies = bodies.iter().enumerate();
-  for (index, body) in numbered_bodies {
-    let refusal = match post_with_retry(
-      adapter.as_ref(),
-      &address,
-      body,
-      session_id,
-      &post_keys[index],
-      &created_after,
-      Some(&thread_messages),
-    )
-    .await
-    {
-      Ok(true) => continue,
-      Ok(false) => {
-        let attempts = RETRY_DELAYS.len() + 1;
-        ThreadReplyError::refused(
-          StatusCode::BAD_GATEWAY,
-          format!(
-            "{} did not accept chunk {} of {} after {attempts} attempts; nothing was persisted",
-            platform.display_name,
-            index + 1,
-            bodies.len()
-          ),
-        )
-      }
-      Err(error) => ThreadReplyError::failure(error),
-    };
-    return Err(
-      pictures::refuse_chunk(adapter, &address, &post_keys[..=index], &picture_ids, refusal).await,
-    );
-  }
-  let picture_links = pictures::share(adapter, &address, &picture_ids, &post_keys).await?;
+  let outgoing = delivery::Outgoing {
+    address: &address,
+    session_id,
+    bodies: &bodies,
+    post_keys: &post_keys,
+    created_after: &created_after,
+    thread_messages: &thread_messages,
+    picture_ids: &picture_ids,
+  };
+  let picture_links = delivery::deliver(adapter, handles, started, &outgoing).await?;
 
   let chars = text.chars().count();
   drop(bound);

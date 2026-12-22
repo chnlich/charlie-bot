@@ -9,7 +9,7 @@ use charliebot_cli_common::request::Request;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::headers::{CONTENT_TYPE, FORM_URLENCODED};
 use reqwest::Url;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::platforms::slack::config::read_section;
 use crate::platforms::slack::slack_client::CHAT_POST_MESSAGE;
@@ -83,8 +83,7 @@ fn parameters(request: &Request) -> Result<Vec<(String, Value)>, CliExit> {
     None => body.trim_ascii_start().starts_with(b"{"),
   };
   if json {
-    let object: serde_json::Map<String, Value> =
-      serde_json::from_slice(body).map_err(|_| unparsed())?;
+    let object: Map<String, Value> = serde_json::from_slice(body).map_err(|_| unparsed())?;
     parameters.extend(object);
   } else {
     let body = std::str::from_utf8(body).map_err(|_| unparsed())?;

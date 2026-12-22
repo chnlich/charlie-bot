@@ -5,7 +5,7 @@
 // PATH in order, and refuses an incomplete set by name. The round's own environment is pinned by the improve_remote
 // golden, which a round run produces, not by this file.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -219,6 +219,111 @@ test('the entry refuses a live kit without scripts/release/trial.sh by name with
     const calls = fs.existsSync(f.log) ? fs.readFileSync(f.log, 'utf8') : '';
     assert.equal(calls, '', `a command started on a refused run:\n${calls}`);
     assert.equal(fs.existsSync(f.out), false, 'a refused run wrote the timeline file');
+  } finally {
+    cleanup(f);
+  }
+});
+
+const FLOOR_KB = 25000 * 1024;
+
+// A round host on which a side passes every check: the pinned tree is prebuilt, so nothing is cloned or built, and a
+// stub trial-side.sh stands for the trial. The side composes its own PATH, so the later steps' stubs sit under HOME.
+function readyHost(f, { availableKb = FLOOR_KB, trialSide = 'exit 0', scopeResult = 'success' } = {}) {
+  roundHost(f);
+  const put = (file, body) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  };
+  const liveDir = path.join(f.home, 'improve', 'runner', 'bin', LIVE_REVISION);
+  const kit = path.join(liveDir, 'kit');
+  put(path.join(kit, 'scripts', 'release', 'trial.sh'), '');
+  put(path.join(kit, 'scripts', 'home-paths.sh'), '');
+  put(path.join(kit, 'dev', 'improve', 'trial-side.sh'), `printf '%s\\n' "$*" >"\${HOME}/trial-args"\n${trialSide}`);
+  fs.mkdirSync(path.join(liveDir, 'skills'));
+  put(path.join(f.home, '.cache', 'ms-playwright', 'chromium-1248', 'chrome-linux-x64', 'chrome'), '');
+  const root = path.join(f.home, 'improve', 'outside-round');
+  fs.mkdirSync(path.join(root, 'repo.git'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'trees', TREE_COMMIT), { recursive: true });
+  const build = path.join(root, 'build', TREE_COMMIT);
+  for (const name of ['charliebot-server', 'charliebot', 'mock-home']) put(path.join(build, name), '');
+  fs.writeFileSync(path.join(build, 'charliebot-server.source-commit'), `${TREE_COMMIT}\n`);
+
+  const bin = path.join(f.home, '.local', 'bin');
+  for (const name of ['charlie-code', 'mock-home', 'node', 'ss', 'pgrep', 'cargo', 'flock']) put(path.join(bin, name), '');
+  put(path.join(bin, 'git'), `[[ " $* " != *" rev-parse "* ]] || echo ${TREE_COMMIT}`);
+  put(path.join(bin, 'systemd-run'),
+    'printf \'%s\\n\' "$@" >"${HOME}/scope-args"\nwhile [[ $1 != -- ]]; do shift; done\nshift\nexec "$@"');
+  put(path.join(bin, 'systemctl'), `printf 'LoadState=loaded\\nActiveState=inactive\\nResult=${scopeResult}\\n'`);
+  const meminfo = availableKb === null ? 'exit 1' : `echo 'MemAvailable:   ${availableKb} kB'; exit 0`;
+  put(path.join(bin, 'cat'), `[[ $* != '-- /proc/meminfo' ]] || { ${meminfo}; }\nexec /bin/cat "$@"`);
+}
+
+const pageLoad = (f) => baseArgs(f, 'page-load', ['--label', 'after']);
+const recorded = (f, name) => path.join(f.home, name);
+
+test('below the memory floor exits 10, an unreadable reading exits 3, and neither starts anything', () => {
+  for (const [availableKb, status, said] of [
+    [FLOOR_KB - 1, 10, /^capacity-skip: .* MemAvailable 24999 MiB, below the fixed floor of 25000 MiB/],
+    [null, 3, /cannot read \/proc\/meminfo/],
+    ['unknown', 3, /cannot parse MemAvailable/],
+  ]) {
+    const f = fixture();
+    try {
+      readyHost(f, { availableKb });
+      const run = runEntry(f, pageLoad(f));
+      assert.equal(run.status, status, run.stderr);
+      assert.match(run.stderr, said);
+      assert.equal(run.stderr.includes('capacity-skip'), status === 10, run.stderr);
+      assert.equal(fs.existsSync(f.log), false, 'a skipped side started a command');
+      for (const made of ['scope-args', 'trial-args', 'improve/outside-round/runs', 'improve/outside-round/setup.lock']) {
+        assert.equal(fs.existsSync(recorded(f, made)), false, `a skipped side made ${made}`);
+      }
+    } finally {
+      cleanup(f);
+    }
+  }
+});
+
+test('at the floor the trial runs in the capped scope with its own server scope, and its status passes through', () => {
+  const f = fixture();
+  try {
+    readyHost(f, { trialSide: 'exit 7' });
+    const run = runEntry(f, pageLoad(f));
+    assert.equal(run.status, 7, run.stderr);
+    const scope = fs.readFileSync(recorded(f, 'scope-args'), 'utf8').split('\n');
+    for (const arg of ['--scope', 'MemoryMax=16G', 'MemorySwapMax=0']) assert.ok(scope.includes(arg), `${arg}: ${scope}`);
+    const trial = fs.readFileSync(recorded(f, 'trial-args'), 'utf8');
+    assert.match(trial, /^--serve --seed-home /);
+    assert.equal(trial.includes('--in-caller-scope'), false, trial);
+    assert.equal(run.stderr.includes('oom-kill'), false, run.stderr);
+  } finally {
+    cleanup(f);
+  }
+});
+
+test('a scope that an OOM kill ended fails the entry and is named with its cap', () => {
+  const f = fixture();
+  try {
+    readyHost(f, { scopeResult: 'oom-kill' });
+    const run = runEntry(f, pageLoad(f));
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /side-outside-round-\S+\.scope ended with result oom-kill under MemoryMax=16G/);
+  } finally {
+    cleanup(f);
+  }
+});
+
+test('SIGTERM to the entry reaches the trial side, and the entry exits with its status', async () => {
+  const f = fixture();
+  try {
+    readyHost(f, { trialSide: "trap 'exit 43' TERM\necho ready\nfor _ in {1..100}; do sleep 0.02; done" });
+    const child = spawn('bash', [ENTRY, ...pageLoad(f)], {
+      env: { HOME: f.home, PATH: `${f.stubs}:/usr/local/bin:/usr/bin:/bin`, SIDE_STUB_LOG: f.log },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    child.stdout.once('data', () => child.kill('SIGTERM'));
+    const status = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(status, 43);
   } finally {
     cleanup(f);
   }

@@ -32,8 +32,14 @@
 # IMPROVE_TRIAL_USE_LOCK reaches dev/improve/trial-side.sh unchanged, so the caller chooses whether the side holds the
 # host's bench lock. The side's record and raw output stay in its run directory, which this entry prints on stderr.
 #
+# After the input checks the side starts only with 25,000 MiB of MemAvailable. Then everything else, the build, the seed
+# copy, the driver and the browser included, runs in one systemd user scope with MemoryMax=16G and MemorySwapMax=0. The
+# trial server keeps its own scope, which trial.sh starts.
+#
 # Exit: the side's exit status, as dev/improve/trial-side.sh and scripts/release/trial.sh give it; 2 a refused input,
-# with nothing started; 1 a setup failure, such as a fetch or a build.
+# with nothing started; 10 a capacity skip below the memory floor, with nothing started; 3 a MemAvailable that cannot be
+# read, with nothing started; 1 a setup failure, such as a fetch or a build. A scope that an OOM kill ended is named with
+# its cap on stderr, and the entry then exits non-zero.
 set -uo pipefail
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,6 +48,71 @@ source "$SCRIPT_DIR/outside-round.sh" \
   || { printf 'side-outside-round.sh: cannot read %s\n' "$SCRIPT_DIR/outside-round.sh" >&2; exit 1; }
 source "$SCRIPT_DIR/side-binary.sh" \
   || { printf 'side-outside-round.sh: cannot read %s\n' "$SCRIPT_DIR/side-binary.sh" >&2; exit 1; }
+source "$SCRIPT_DIR/round-memory.sh" \
+  || { printf 'side-outside-round.sh: cannot read %s\n' "$SCRIPT_DIR/round-memory.sh" >&2; exit 1; }
+
+# The floor is the round launch's (remote-launch.sh): room for the round's 19G cap plus about 5 GB for the host's other
+# work. A side needs no more than a round does.
+readonly SIDE_MIN_AVAILABLE_MIB=25000
+# The cap is the trial server's own (trial.sh). Measured, one page-load side in one 16G scope held at most 1,449 MiB of
+# anonymous memory, the rest being file cache, and a cold build peaked at 3,488 MiB.
+readonly SIDE_MEMORY_MAX=16G
+
+# require_available_memory: exit 10 below the floor and 3 when MemAvailable cannot be read. This gate stays out of
+# side_capacity_gate, which also runs inside a round, where the round's own memory lowers the reading.
+require_available_memory() {
+  local meminfo available_mib
+  if ! meminfo=$(cat -- /proc/meminfo 2>/dev/null); then
+    printf '%s: preflight failed: cannot read /proc/meminfo for the capacity check; the side was not started\n' \
+      "${0##*/}" >&2
+    exit 3
+  fi
+  if [[ ! $'\n'$meminfo =~ $'\n'MemAvailable:\ +([0-9]+)\ kB ]]; then
+    printf '%s: preflight failed: cannot parse MemAvailable in /proc/meminfo; the side was not started\n' \
+      "${0##*/}" >&2
+    exit 3
+  fi
+  available_mib=$(( 10#${BASH_REMATCH[1]} / 1024 ))
+  if (( available_mib < SIDE_MIN_AVAILABLE_MIB )); then
+    printf 'capacity-skip: the improve host %s reports MemAvailable %s MiB, below the fixed floor of %s MiB; '\
+'the side was not started\n' "$HOSTNAME" "$available_mib" "$SIDE_MIN_AVAILABLE_MIB" >&2
+    exit 10
+  fi
+}
+
+# run_in_scope <origin> <tree commit> <run dir> <live kit dir> <seed home> <side command...>: the part of the entry
+# that runs inside the capped scope, in the environment that the outer part exported.
+run_in_scope() {
+  local origin=$1 tree_commit=$2 run_dir=$3 live_kit_dir=$4 seed_home=$5
+  shift 5
+  # The pinned checkout and the build of it, outside the bench lock. Nothing here is a direction's round clone.
+  outside_round_side_prepare "$origin" "$tree_commit"
+  [[ -x $side_build_dir/charliebot-server ]] \
+    || outside_round_fail "the build of $tree_commit holds no server binary: $side_build_dir/charliebot-server"
+  cd -- "$side_tree" || outside_round_fail "cannot enter the side's tree $side_tree"
+  # The server binary must be the pinned tree's, checked before trial-side.sh takes the lock.
+  side_binary_check "$tree_commit" "$side_build_dir/charliebot-server" || exit 2
+
+  printf '%s\n' "$tree_commit" >"$run_dir/tree-commit" \
+    || outside_round_fail "cannot record the tree commit in $run_dir"
+
+  # The command the trial runs: it records the tree commit in the side output, then runs the side's driver with the
+  # trial's environment (CHARLIEBOT_SERVE_URL, CHARLIEBOT_SERVE_AUTH_HEADER, IMPROVE_MOCK_HOME, IMPROVE_SIDE_OUTPUT).
+  local -a trial_command=(bash -c
+    'printf "%s\n" "$1" >"${IMPROVE_SIDE_OUTPUT:?}/tree-commit" || exit 1; shift; exec "$@"'
+    side-outside-round "$tree_commit" "$@")
+
+  printf '%s: side %s on tree %s; run directory %s\n' "${0##*/}" "$side" "$tree_commit" "$run_dir" >&2
+  exec bash "$live_kit_dir/dev/improve/trial-side.sh" --serve --seed-home "$seed_home" \
+    "$tree_commit" "$side_build_dir/charliebot-server" -- "${trial_command[@]}"
+}
+
+# The entry starts this form of itself in the scope: --in-scope <side name> <run_in_scope arguments...>.
+if [[ ${1-} == --in-scope ]]; then
+  side=$2
+  shift 2
+  run_in_scope "$@"
+fi
 
 side= tree_commit= seed_home= probe_answer= origin=
 label= view= sender= evidence_dir=
@@ -212,6 +283,8 @@ if [[ -n $probe_credential ]]; then
       "$CHARLIEBOT_HOME/credentials.yaml"
 fi
 
+require_available_memory
+
 # The output locations the side writes. They are made here, before the lock, so no side waits for the lock and then
 # fails on a missing directory. The TMPDIR is short, as the socket-path limit requires.
 mkdir -p -- "$run_dir" || outside_round_fail "cannot make the side's run directory $run_dir"
@@ -227,17 +300,6 @@ case $side in
     mkdir -p -- "$evidence_dir" || outside_round_fail "cannot make the evidence directory $evidence_dir"
     ;;
 esac
-
-# The pinned checkout and the build of it, outside the bench lock. Nothing here is a direction's round clone.
-outside_round_side_prepare "$origin" "$tree_commit"
-[[ -x $side_build_dir/charliebot-server ]] \
-  || outside_round_fail "the build of $tree_commit holds no server binary: $side_build_dir/charliebot-server"
-cd -- "$side_tree" || outside_round_fail "cannot enter the side's tree $side_tree"
-# The server binary must be the pinned tree's, checked before trial-side.sh takes the lock.
-side_binary_check "$tree_commit" "$side_build_dir/charliebot-server" || exit 2
-
-printf '%s\n' "$tree_commit" >"$run_dir/tree-commit" \
-  || outside_round_fail "cannot record the tree commit in $run_dir"
 
 case $side in
   screenshot)
@@ -255,11 +317,42 @@ case $side in
     ;;
 esac
 
-# The command the trial runs: it records the tree commit in the side output, then runs the side's driver with the
-# trial's environment (CHARLIEBOT_SERVE_URL, CHARLIEBOT_SERVE_AUTH_HEADER, IMPROVE_MOCK_HOME, IMPROVE_SIDE_OUTPUT).
-trial_command=(bash -c 'printf "%s\n" "$1" >"${IMPROVE_SIDE_OUTPUT:?}/tree-commit" || exit 1; shift; exec "$@"' \
-  side-outside-round "$tree_commit" "${side_command[@]}")
+# The scope runs as a child, not in place of this shell, so the entry can read the scope's result after it ends. A
+# signal to the entry goes on to the child, which systemd-run has replaced with the in-scope form and then with
+# trial-side.sh. The subshell restores SIGINT, which a background job would otherwise ignore.
+scope_unit="side-outside-round-$run_id.scope"
+stop_signal=
+scope_pid=
+forward_signal() {
+  stop_signal=$1
+  # A child that has already ended needs no signal.
+  [[ -z $scope_pid ]] || kill -s "$1" -- "$scope_pid" 2>/dev/null
+}
+trap 'forward_signal TERM' TERM
+trap 'forward_signal INT' INT
+trap 'forward_signal HUP' HUP
+(
+  trap - INT
+  exec systemd-run --user --scope --quiet --expand-environment=no --unit="$scope_unit" \
+    -p "MemoryMax=$SIDE_MEMORY_MAX" -p MemorySwapMax=0 -p OOMPolicy=stop -- \
+    bash "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" --in-scope "$side" \
+    "$origin" "$tree_commit" "$run_dir" "$live_kit_dir" "$seed_home" "${side_command[@]}"
+) <&0 &
+scope_pid=$!
+# A trapped signal ends a wait early, so the wait repeats until the child is gone. Bash keeps the status of an ended
+# child, so the last wait reads it.
+while kill -0 "$scope_pid" 2>/dev/null; do
+  wait "$scope_pid"
+done
+wait "$scope_pid"
+status=$?
 
-printf '%s: side %s on tree %s; run directory %s\n' "${0##*/}" "$side" "$tree_commit" "$run_dir" >&2
-exec bash "$live_kit_dir/dev/improve/trial-side.sh" --serve --seed-home "$seed_home" \
-  "$tree_commit" "$side_build_dir/charliebot-server" -- "${trial_command[@]}"
+# A stopped entry skips the read: its processes can still be ending, and the read would wait for them.
+if [[ -z $stop_signal && $(round_memory_scope_result "$scope_unit") == oom-kill ]]; then
+  printf '%s: the scope %s ended with result oom-kill under MemoryMax=%s; the side exited %s\n' \
+    "${0##*/}" "$scope_unit" "$SIDE_MEMORY_MAX" "$status" >&2
+  # The result is read, so the failed unit can go.
+  systemctl --user reset-failed "$scope_unit"
+  (( status != 0 )) || status=1
+fi
+exit "$status"

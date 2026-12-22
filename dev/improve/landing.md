@@ -74,7 +74,10 @@ A web page change takes its screenshots from serve trials of its before and afte
 the widths in `dev/window-sizes.json`, each under the input profile that `dev/improve/ux-input-profile.mjs` gives
 its width. The round's host runs no CharlieBot server: each serve trial runs its own, and the screenshot and merge
 checks contact none. Outside a round, `dev/improve/side-outside-round.sh` runs one side with the round's side
-environment; its header states the preflight it runs.
+environment; its header states the preflight it runs. Such a side starts only with 25,000 MiB of `MemAvailable`: below
+that floor it exits 10 with `capacity-skip` on stderr and starts nothing, a host-capacity skip, not a defect. It then
+runs its build, seed copy, driver and browser in one systemd user scope with `MemoryMax=16G` and no swap, and the trial
+server keeps its own scope.
 
 Each side is one serve trial through `$IMPROVE_KIT_DIR/dev/improve/trial-side.sh`, with arguments
 `--serve --seed-home "$IMPROVE_MOCK_HOME" <commit> <server binary> -- <driver command>`; the side runs the kit's

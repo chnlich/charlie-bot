@@ -76,6 +76,8 @@ perf side holds the bench lock through its measurements because it reports timin
 the round's scope owns the memory limit — the trial adds no separate scope. The mock-home check is a prerequisite for
 each side; if its server reads outside the shared mock home, stop the round without using that side's evidence.
 
+The parts of a measurement run one after the other: the builds, then the before side, then the after side.
+
 The before and after workload uses the same host, fixture, measurement order and load model. A result is reported
 only when both sides complete under comparable conditions.
 

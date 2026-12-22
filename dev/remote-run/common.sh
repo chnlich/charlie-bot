@@ -384,16 +384,17 @@ remote_run_rsync_capture() {
 }
 
 # The remote-exec.pl that runs the command is this checkout's copy, with its modules remote-exec.room.pl (make-room),
-# remote-exec.sweep.pl (sweep) and remote-exec.namespace.pl (PID namespace). Every run syncs the four to the remote base under names that carry one
-# content hash of the set, and the command runs that program. A run from another checkout writes its copy under its
-# own name. Concurrent runs therefore never swap each other's copy, and a branch's runner change takes effect for that
-# branch without a setup pass.
+# remote-exec.sweep.pl (sweep), remote-exec.namespace.pl (PID namespace) and remote-exec.limit.pl (memory limit). Every
+# run syncs the five to the remote base under names that carry one content hash of the set, and the command runs that
+# program. A run from another checkout writes its copy under its own name. Concurrent runs therefore never swap each
+# other's copy, and a branch's runner change takes effect for that branch without a setup pass.
 remote_run_refresh_remote_exec() {
   local status digest file
   digest=$(cat "$REMOTE_RUN_SCRIPT_DIR/remote-exec.pl" "$REMOTE_RUN_SCRIPT_DIR/remote-exec.room.pl" \
-    "$REMOTE_RUN_SCRIPT_DIR/remote-exec.sweep.pl" "$REMOTE_RUN_SCRIPT_DIR/remote-exec.namespace.pl" | sha256sum)
+    "$REMOTE_RUN_SCRIPT_DIR/remote-exec.sweep.pl" "$REMOTE_RUN_SCRIPT_DIR/remote-exec.namespace.pl" \
+    "$REMOTE_RUN_SCRIPT_DIR/remote-exec.limit.pl" | sha256sum)
   REMOTE_RUN_EXEC_NAME="remote-exec-${digest:0:16}.pl"
-  for file in remote-exec.pl remote-exec.room.pl remote-exec.sweep.pl remote-exec.namespace.pl; do
+  for file in remote-exec.pl remote-exec.room.pl remote-exec.sweep.pl remote-exec.namespace.pl remote-exec.limit.pl; do
     if remote_run_rsync_capture --archive --checksum --rsh "$REMOTE_RUN_RSYNC_RSH" \
       "$REMOTE_RUN_SCRIPT_DIR/$file" \
       "$REMOTE_RUN_HOST:~/$REMOTE_RUN_REMOTE_BASE/remote-exec-${digest:0:16}${file#remote-exec}"; then

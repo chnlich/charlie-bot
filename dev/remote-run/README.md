@@ -168,6 +168,17 @@ steps and its sccache server included, also has `oom_score_adj` 500, so a host t
 the account's service manager (100). The runner's own process keeps its value and still stops the command and removes
 its temporary directory. A command whose value cannot be raised does not start.
 
+Each command run also has its own memory limit of 20 GiB, one constant in `remote-exec.limit.pl` that no setting
+changes. All processes that the runner starts for the command share it: the preparation steps, the command, its sccache
+server and everything they start, plus the tmpfs files they write, `TMPDIR` among them. Swap does not extend it. The
+runner's own process is outside it, and so is a process that the command or a test starts through the user service
+manager (`systemd-run`, a user unit). In the PID namespace of step 7, every process of the namespace is under the limit.
+When the kernel ends a process of the run because of the limit, it ends all of
+them, the runner removes `TMPDIR`, one stderr line says that the run reached its memory limit, and the run exits 137.
+The runner gets the limit from a transient scope of the account's user service manager, so a build host needs
+`systemd-run --user` with the memory controller delegated. A run whose limit cannot be set does not start, and the
+message names the failed step.
+
 Each build host keeps its own state: its synced trees, tree-owner records, cargo slots and toolchain. A host that has not
 been set up stops a run that selects it, so set up each listed host with `setup.sh` before it is first needed.
 
@@ -251,8 +262,8 @@ the same name), `make-room-locks/<own tree name>.lock` for the lock that seriali
 build slot locks, `slot-waits.log` for the slot wait record, `build-dirs.log` for the cleaning log (see "Cleaning"),
 `cargo/` and `rustup/` for the toolchain,
 `bin/` for uv and sccache, `node/` for Node, `python/` and `cache/` for the uv and sccache
-caches, and one `remote-exec-<hash>.pl` with its `.room.pl`, `.sweep.pl` and `.namespace.pl` modules for each set of runner
-programs a run has synced. A run executes the copy named for its own checkout's content hash.
+caches, and one `remote-exec-<hash>.pl` with its `.room.pl`, `.sweep.pl`, `.namespace.pl` and `.limit.pl` modules for
+each set of runner programs a run has synced. A run executes the copy named for its own checkout's content hash.
 
 Every path that takes both locks takes `tree-owners.lock` first and a tree's activity lock after it: the claim, the
 cleaning and the sweep. The claim takes the activity lock without waiting, so a claim on a tree that a command holds
@@ -365,6 +376,7 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    to the caller with no capability; when that fails too, the command runs unprotected and one line names the reason.
    The namespace hides every process outside the run from `/proc`, `ps` and `kill`, keeps the run's mounts private,
    and, like the scope, stops `sudo`.
+   The preparation steps and the command share the run's memory limit of 20 GiB.
    Inside the scope `sudo` stops working, and `kill -0` and reads of `/proc/<pid>/exe`, `cwd` and `environ`
    fail for processes outside it; processes the command starts are unaffected.
 8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's

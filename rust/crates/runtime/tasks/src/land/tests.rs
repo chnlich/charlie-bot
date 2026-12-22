@@ -718,8 +718,13 @@ const STATUS_JOBS: [&str; 1] = ["screenshots-status"];
 /// aggregate by `job_rerun`.
 const DEPENDENCY_JOBS: [&str; 3] = ["rust-integration-shard", "node-integration-selected", "node-integration-support"];
 
-/// The required list is the job list of the pull_request workflows, except the status and dependency jobs: a job added
-/// to one of them is required, and a required check no pull_request workflow runs is refused.
+/// The jobs of pull_request workflows that neither gate reads: `contract-check` holds `improve/*` pull request bodies
+/// to their `## Evidence` section, and `key-file-growth` also runs in dev/check-pre-land.sh before the landing writes.
+const NON_GATED_JOBS: [&str; 2] = ["contract-check", "key-file-growth"];
+
+/// The required list is the job list of the pull_request workflows, except the status, dependency and non-gated jobs: a
+/// job added to one of them fails this test until it is listed or named above, and a required check no pull_request
+/// workflow runs is refused.
 #[test]
 fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows");
@@ -734,15 +739,23 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
     .into_iter()
     .filter(|workflow| workflow.events.iter().any(|event| event == "pull_request"))
     .flat_map(|workflow| workflow.jobs)
-    .filter(|job| !STATUS_JOBS.contains(&job.as_str()) && !DEPENDENCY_JOBS.contains(&job.as_str()))
+    .filter(|job| {
+      let job = job.as_str();
+      !STATUS_JOBS.contains(&job) && !DEPENDENCY_JOBS.contains(&job) && !NON_GATED_JOBS.contains(&job)
+    })
     .collect();
   jobs.sort();
-  let mut required =
-    parse_all_checks(include_str!("../../../../../../dev/required-checks.txt")).expect("the required list parses");
+  let list = include_str!("../../../../../../dev/required-checks.txt");
+  let mut required = parse_all_checks(list).expect("the required list parses");
   required.sort();
   assert_eq!(required, jobs);
-  assert_eq!(required.len(), 8);
-  // A squash merge reaches main with no pull_request run, so each required check also runs on a push to main.
+  assert_eq!(required.len(), 6);
+  let pre_merge = parse_pre_merge_checks(list).expect("the required list parses");
+  assert_eq!(pre_merge.len(), 4);
+  let release_only: Vec<&String> = required.iter().filter(|name| !pre_merge.contains(name)).collect();
+  assert_eq!(release_only, ["node-integration", "rust-integration"]);
+  // A squash merge reaches main with no pull_request run, so each required check also runs on a push to main. The
+  // landing waits for the pre-merge checks on the head, so those run on pull_request too.
   let all = workflow_jobs(&workflows).expect("the workflows parse");
   let events_of = |name: &str| -> Vec<&str> {
     all
@@ -753,7 +766,11 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   };
   for name in &required {
     let events = events_of(name);
-    assert!(events.contains(&"push") && events.contains(&"pull_request"), "{name} runs on {events:?}");
+    assert!(events.contains(&"push"), "{name} runs on {events:?}");
+  }
+  for name in &pre_merge {
+    let events = events_of(name);
+    assert!(events.contains(&"pull_request"), "{name} runs on {events:?}");
   }
   for name in STATUS_JOBS {
     let events = events_of(name);
@@ -809,8 +826,8 @@ fn the_gate_reads_the_needs_of_the_required_aggregates() {
     workflows.push((format!(".github/workflows/{}", path.file_name().unwrap().to_string_lossy()), content));
   }
   let jobs = workflow_jobs(&workflows).expect("the workflows parse");
-  let required = parse_pre_merge_checks(include_str!("../../../../../../dev/required-checks.txt"))
-    .expect("the required list parses");
+  let required =
+    parse_all_checks(include_str!("../../../../../../dev/required-checks.txt")).expect("the required list parses");
   let expectation = Expectation::of(&required, &jobs).expect("the required checks run on landing events");
   for (check, dep) in [
     ("rust-integration", "rust-integration-shard"),

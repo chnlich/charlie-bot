@@ -21,6 +21,7 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
 use charliebot_core::instance_zone;
+use charliebot_core::log_dir::server_log_stamp;
 use charliebot_core::logline;
 use charliebot_core::logline::Row;
 use charliebot_core::run_kind::RunKind;
@@ -494,7 +495,7 @@ fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
   for entry in entries {
     let path = entry?.path();
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
-    if !name.starts_with("server_") || !name.ends_with(".log") {
+    if server_log_stamp(name).is_none() {
       continue;
     }
     files.push(path);

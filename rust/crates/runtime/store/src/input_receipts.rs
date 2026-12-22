@@ -16,7 +16,7 @@ use crate::event_text::event_str;
 
 /// The JSON key of a user message's receipt: the log index of the `input_delivered` row that a turn received the
 /// message at. Only a message that a turn has received carries it.
-pub(crate) const RECEIVED_INDEX: &str = "received_index";
+pub const RECEIVED_INDEX: &str = "received_index";
 
 /// The frame type that sends a committed message again, as the projection reads it.
 const MESSAGE_UPDATE: &str = "message_update";

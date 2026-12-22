@@ -19,7 +19,9 @@ use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_session_api::TranscriptEntry;
 use charliebot_session_api::api::HAS_MORE_FIELD;
 use charliebot_store::layout;
-use charliebot_store::metadata::{MetadataReadError, read_metadata_value};
+use charliebot_store::metadata::{
+  MetadataReadError, OBSERVATION_FORCE_PUSH_START_SHA, read_metadata_value,
+};
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
   NATIVE_SESSION_ID_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF,
@@ -286,7 +288,7 @@ fn patched_run_metadata(metadata: &Value, open_ts: u64) -> Value {
       NATIVE_SESSION_ID_FIELD,
       "work_commits",
       "review_start_sha",
-      "force_push_start_sha",
+      OBSERVATION_FORCE_PUSH_START_SHA,
     ] {
       value[key] = Value::Null;
     }

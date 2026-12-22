@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use charliebot_core::event_types;
+use charliebot_store::RECEIVED_INDEX;
 
 /// The largest page the events route serves (`session-api` detail.rs
 /// `EVENTS_PAGE_MAX_LIMIT`), which the page's seek clamp matches. Each seek
@@ -21,7 +22,7 @@ pub(crate) const SEEK_PAGE_MAX: usize = 16_384;
 /// presence (`summonPlatformOf` checks `Object.hasOwn(block, 'nudge_of')` and nothing else of a block). Tool
 /// payloads, thinking and long bodies cannot change either answer, so `content` keeps its head only.
 const MESSAGE_FIELDS: &[&str] =
-  &["role", event_types::EVENT_INDEX, "received_index", "platform", "refused_send"];
+  &["role", event_types::EVENT_INDEX, RECEIVED_INDEX, "platform", "refused_send"];
 const PLATFORM_FIELDS: &[&str] = &["slack", "discord", "feishu"];
 /// `content` is cut here: the row tests read its first few dozen bytes (the error and legacy-line prefixes), and
 /// 512 leaves every prefix test whole while keeping assistant bodies out of the record.

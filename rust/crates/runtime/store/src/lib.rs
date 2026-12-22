@@ -144,6 +144,7 @@ pub use events::{
 };
 pub use held_run_lists::RunListHold;
 pub use hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
+pub use input_receipts::RECEIVED_INDEX;
 pub use listing::{ArchivedPage, MetadataListing, RawMetadata, SharedSubtreeRoots};
 pub use message_utils::{
   MessageProvenance, SESSION_NOT_FOUND_DETAIL, build_scheduled_trigger_event,

@@ -76,7 +76,7 @@ use charliebot_session_api::Handles;
 use charliebot_store::listener_files;
 
 use crate::listener::arrival;
-use crate::listener::operator_dm;
+use crate::listener::operator_dm::{self, ReplyStart, StartedDm};
 use crate::listener::reply;
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::session_place::listens_to_place;
@@ -100,6 +100,7 @@ pub use turn_end::clear_turn_acks;
 mod thread_reply;
 pub(crate) use thread_reply::{check_reply_to_thread, recorded_findings_for, target_key};
 mod delivery;
+use delivery::Outgoing;
 pub use delivery::post_with_retry;
 #[cfg(feature = "test-support")]
 pub(crate) use delivery::{clear_keyed_post_retry_delays, install_keyed_post_retry_delays};
@@ -562,7 +563,7 @@ async fn send_reply(
   run_started_at: Option<&str>,
   pictures: &[PathBuf],
   agent_session: Option<&str>,
-  started: &mut Option<operator_dm::StartedDm>,
+  started: &mut Option<StartedDm>,
 ) -> Result<Value, ThreadReplyError> {
   let features = &handles.features;
   let findings = features.unglossed_findings(&[text]).map_err(ThreadReplyError::failure)?;
@@ -597,7 +598,7 @@ async fn send_reply(
   if opens_dm {
     file_links::assert_operator_dm_links(text, &scan_context)?;
     early_picture_ids = Some(pictures::upload(adapter, pictures).await?);
-    let start = operator_dm::ReplyStart {
+    let start = ReplyStart {
       session_id,
       text,
       first_body: &bodies[0],
@@ -663,7 +664,7 @@ async fn send_reply(
     Some(ids) => ids,
     None => pictures::upload(adapter, pictures).await?,
   };
-  let outgoing = delivery::Outgoing {
+  let outgoing = Outgoing {
     address: &address,
     session_id,
     bodies: &bodies,

@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use charliebot_session_api::Handles;
 use serde_json::Value;
 
-use super::pictures;
+use super::pictures::{self, Refused};
 use crate::listener::operator_dm::StartedDm;
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
@@ -83,7 +83,7 @@ async fn withdraw_deleted(
   handles: &Arc<Handles>,
   session_id: &str,
   started: &mut Option<StartedDm>,
-  refused: pictures::Refused,
+  refused: Refused,
 ) -> ThreadReplyError {
   if refused.first_deleted
     && let Some(dm) = started

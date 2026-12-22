@@ -58,8 +58,11 @@ test('the live socket sends binary messages, and the page reads them: the connec
 test('silent model audio plays nothing and does not hold a quiet connection open', async () => {
   const h = build();
   await started(h);
-  for (let t = 0; t < 9000; t += CHUNK_MS) {
+  // Silent model audio keeps arriving through the whole quiet window and past it, a chunk a second: it plays
+  // nothing and never counts as activity that holds the connection open.
+  for (let t = 0; t < 10000; t += 1000) {
     h.sockets[0].emit({event_type: 'output.audio.append', data: SILENT_CHUNK});
+    h.clock.t += 1000 - CHUNK_MS;
     await hear(h, QUIET_CHUNK);
   }
   assert.equal(h.playback.plays, 0, 'silence plays nothing');
@@ -978,8 +981,12 @@ const LOUD_CHUNK = new Float32Array(CHUNK_SAMPLES).fill(0.5);
 const QUIET_CHUNK = new Float32Array(CHUNK_SAMPLES);
 
 // Quiet microphone audio for `ms` milliseconds: the page's clock runs, and each connection it opens is answered.
-async function quietFor(h, ms) {
-  for (let t = 0; t < ms; t += CHUNK_MS) await hear(h, QUIET_CHUNK);
+// The page's timers read the clock, so a `step` above the chunk length covers the same time with fewer chunks.
+async function quietFor(h, ms, step = CHUNK_MS) {
+  for (let t = 0; t < ms; t += step) {
+    h.clock.t += step - CHUNK_MS;
+    await hear(h, QUIET_CHUNK);
+  }
 }
 
 // Speech that cuts a reply off leaves it unread, and it is read again once, from its beginning, after the exchange.
@@ -1013,11 +1020,11 @@ test('a reply cut off a second time stays unread, and the page reads on to the n
     {event_index: 6, role: 'web_reply', content: 'First.', timestamp: stamp(20)},
     {event_index: 8, role: 'web_reply', content: 'Second.', timestamp: stamp(30)},
   ]);
-  await quietFor(h, 1000);
+  await quietFor(h, 1000, 500);
   for (let cut = 0; cut < 2; cut++) {
     h.sockets.at(-1).emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
     await hear(h, LOUD_CHUNK);
-    await quietFor(h, 3000);
+    await quietFor(h, 3000, 500);
   }
   const texts = h.server.liveCreated.map((body) => body.text);
   assert.equal(texts.filter((text) => text === 'Speed check: First.').length, 2, 'read twice, then left');
@@ -1030,17 +1037,17 @@ test('a reply left unread does not stop the session\'s later replies from being 
   const h = build();
   await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
   h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.', timestamp: stamp(20)}]);
-  await quietFor(h, 1000);
+  await quietFor(h, 1000, 500);
   for (let cut = 0; cut < 2; cut++) {
     h.sockets.at(-1).emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
     await hear(h, LOUD_CHUNK);
-    await quietFor(h, 3000);
+    await quietFor(h, 3000, 500);
   }
   h.server.events.set('speed', [
     {event_index: 6, role: 'web_reply', content: 'First.', timestamp: stamp(20)},
     {event_index: 8, role: 'web_reply', content: 'Later.', timestamp: stamp(40)},
   ]);
-  await quietFor(h, 2000);
+  await quietFor(h, 2000, 500);
   const texts = h.server.liveCreated.map((body) => body.text);
   assert.ok(texts.includes('Speed check: Later.'), 'the later reply of the session is read');
   assert.deepEqual(h.server.reads, [], 'the session stays unread while its first reply is left');

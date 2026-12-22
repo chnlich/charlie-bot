@@ -1152,3 +1152,56 @@ test('any other close keeps the connection-dropped notice', async () => {
   await settle();
   assert.ok(h.ui.notice.includes(noticeText(h, 'connectionDropped')), 'the page says the connection dropped');
 });
+
+// The sounds and the notices that `act` adds.
+async function heardAfter(h, act) {
+  const cues = h.cues.length;
+  const notices = h.ui.notices.length;
+  act();
+  await settle();
+  return {cues: h.cues.slice(cues), notices: h.ui.notices.slice(notices)};
+}
+
+test('a yes with nothing waiting sounds the notice and says it sent nothing, whole or in several deltas', async () => {
+  for (const pieces of [['对。'], ['ye', 's', '.']]) {
+    const h = build();
+    await started(h);
+    const heard = await heardAfter(h, () => utterance(h.sockets[0], pieces));
+    assert.deepEqual(heard, {cues: ['notice'], notices: [noticeText(h, 'yesSentNothing')]}, JSON.stringify(pieces));
+    assert.equal(h.server.chatCalls.length, 0);
+  }
+});
+
+test('a yes after a refused message says it sent nothing; the refusal keeps its own sound and notice', async () => {
+  const h = build();
+  await started(h);
+  const refusal = await heardAfter(h, () => proposal(h.sockets[0], 'Take off now.'));
+  assert.deepEqual(refusal, {cues: ['notice'], notices: [noticeText(h, 'refused')]});
+  const heard = await heardAfter(h, () => utterance(h.sockets[0], '对'));
+  assert.deepEqual(heard, {cues: ['notice'], notices: [noticeText(h, 'yesSentNothing')]});
+});
+
+test('a yes begun before the message appeared says it is still waiting, and the next yes sends it', async () => {
+  for (const pieces of [['yes'], ['y', 'es']]) {
+    const h = build();
+    await started(h);
+    speaking(h.sockets[0], pieces, 'u1');
+    proposal(h.sockets[0], 'Move it to another machine.');
+    const early = await heardAfter(h, () => ended(h.sockets[0], 'u1'));
+    assert.deepEqual(early, {cues: ['notice'], notices: [noticeText(h, 'yesStillWaiting')]});
+    assert.equal(h.server.chatCalls.length, 0);
+    assert.equal(h.controller.state().proposal.text, 'Move it to another machine.');
+    const sent = await heardAfter(h, () => utterance(h.sockets[0], '对', 'u2'));
+    assert.deepEqual(sent, {cues: ['accepted'], notices: [noticeText(h, 'accepted')]});
+    assert.equal(h.server.chatCalls.length, 1);
+  }
+});
+
+test('words that only contain a yes word give no notice', async () => {
+  const h = build();
+  await started(h);
+  for (const [i, said] of ['yes but not now', '对不起', '不对'].entries()) {
+    const heard = await heardAfter(h, () => utterance(h.sockets[0], said, `u${i}`));
+    assert.deepEqual(heard, {cues: [], notices: []}, said);
+  }
+});

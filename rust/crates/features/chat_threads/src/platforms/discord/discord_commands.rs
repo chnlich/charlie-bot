@@ -21,10 +21,12 @@ use serde_json::{Value, json};
 
 use crate::platforms::discord::config::DiscordConfig;
 use crate::platforms::discord::discord_client::{
-  DiscordAPIError, Message, message_content_intent_enabled, missing_permissions, parse_message_link,
+  DiscordAPIError, Message, discord_failure, message_content_intent_enabled, missing_permissions,
+  parse_message_link,
 };
 use crate::platforms::discord::discord_listener::{Bot, DISCORD, DiscordThreadAdapter};
 use crate::platforms::discord::metadata::DiscordOrigin;
+use crate::platforms::discord::operator_dm;
 
 /// The readback's `message` view of one thread message: ids, the author's name and configured person,
 /// the text, the attachment URLs, and the unread and summon flags.
@@ -50,15 +52,6 @@ fn message_view(
 /// The HTTP status a failed Discord call carries, or None when the call failed for another reason.
 fn api_status(error: &anyhow::Error) -> Option<u16> {
   error.downcast_ref::<DiscordAPIError>().map(|api| api.status)
-}
-
-/// The refusal a failed Discord call maps to: 502 with the API error's text, or the unhandled failure (500) for any
-/// other error.
-fn discord_failure(error: anyhow::Error) -> ThreadReplyError {
-  match error.downcast::<DiscordAPIError>() {
-    Ok(api) => ThreadReplyError::refused(StatusCode::BAD_GATEWAY, api.to_string()),
-    Err(other) => ThreadReplyError::failure(other),
-  }
 }
 
 impl Bot {
@@ -95,9 +88,13 @@ impl Bot {
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
     let adapter = Arc::new(DiscordThreadAdapter::new(self.clone()));
-    let client = adapter.client().await.map_err(ThreadReplyError::failure)?;
-    let thread_messages = client.all_messages(&origin.thread_id).await.map_err(discord_failure)?;
-    let starter = adapter.starter_message(&origin).await.map_err(discord_failure)?;
+    let thread_messages = adapter.listing(&session.origin).await.map_err(discord_failure)?;
+    // A DM chain's listing already starts at its root.
+    let starter = if operator_dm::is_dm(&session.origin) {
+      None
+    } else {
+      adapter.starter_message(&origin).await.map_err(discord_failure)?
+    };
     // One read feeds both the window and the unread flags. A message that lands after this fetch is simply not in the
     // readback, never an id the window pick misses.
     let judged: Vec<ThreadMessage> = thread_messages.iter().map(thread_message).collect();
@@ -161,12 +158,10 @@ impl Bot {
     })?;
     let session =
       thread_entry::thread_read_session(&DISCORD, &self.handles.features, session_id).await?;
-    let origin: DiscordOrigin =
-      serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
-    let client = self.client().map_err(ThreadReplyError::failure)?;
-    let thread_messages = client.all_messages(&origin.thread_id).await.map_err(discord_failure)?;
+    let adapter = DiscordThreadAdapter::new(self.clone());
+    let thread_messages = adapter.listing(&session.origin).await.map_err(discord_failure)?;
     let before_key = IdOrdering::Snowflake.key(before);
     let older: Vec<&Message> = thread_messages
       .iter()

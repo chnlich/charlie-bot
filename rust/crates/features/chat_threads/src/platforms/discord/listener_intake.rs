@@ -14,6 +14,7 @@ use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::clock;
 use crate::listener::mention;
+use crate::listener::operator_dm as dm_flow;
 use crate::listener::place::split_key;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
@@ -25,6 +26,7 @@ use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Value, json};
 
 use crate::platforms::discord::discord_client::{DiscordClient, Message, User, is_thread_kind};
+use crate::platforms::discord::operator_dm::{self, REPLIES_TO};
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 use crate::platforms::discord::thread_contract::DISCORD;
 
@@ -40,7 +42,7 @@ pub fn thread_message(message: &Message) -> ThreadMessage {
     user: Some(message.author.id.clone()),
     text: message.content.clone().unwrap_or_default(),
     created_at: Some(message.timestamp.clone()),
-    metadata: None,
+    metadata: operator_dm::reply_target_of(message).map(|target| json!({REPLIES_TO: target})),
     bot_id: (message.author.bot || message.webhook_id.is_some()).then(|| message.author.id.clone()),
   }
 }
@@ -90,7 +92,7 @@ fn gateway_message(value: &Value) -> anyhow::Result<ThreadMessage> {
     serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
   let mut thread = thread_message(&message);
   if let Some(nonce) = value.get("nonce").and_then(Value::as_str) {
-    thread.metadata = Some(json!({"nonce": nonce}));
+    thread.metadata.get_or_insert_with(|| json!({}))["nonce"] = json!(nonce);
   }
   Ok(thread)
 }
@@ -131,6 +133,42 @@ pub async fn accept_gateway_message(
   };
   mention::take_mention(adapter, handles, &target, &origin, &thread).await?;
   Ok(Some(target.session_id))
+}
+
+/// Takes one of the operator's messages in the operator DM: it lands in the session whose place its chain is,
+/// reopening an archived one, and otherwise gets the shared no-receiver answer. None when the message is from another
+/// direct-message channel; else the session that took it.
+pub(crate) async fn accept_dm(
+  adapter: &Arc<dyn ThreadAdapter>,
+  handles: &Arc<Handles>,
+  client: &DiscordClient,
+  value: &Value,
+) -> anyhow::Result<Option<Option<String>>> {
+  let field = |name: &str| {
+    value
+      .get(name)
+      .and_then(Value::as_str)
+      .with_context(|| format!("the gateway message has no {name}"))
+  };
+  let channel = field(CHANNEL_ID)?;
+  if !adapter.is_operator_dm(&operator_dm::origin(channel, field("id")?)).await? {
+    return Ok(None);
+  }
+  let message: Message =
+    serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
+  let thread = gateway_message(value)?;
+  let features = &handles.features;
+  let root = operator_dm::root_of(client, features, channel, &message)
+    .await
+    .context("resolve the place of a Discord direct message")?;
+  let origin = operator_dm::origin(channel, &root);
+  let Some(target) = arrival::resolve(features, &DISCORD, &origin)? else {
+    return Ok(Some(dm_flow::answer_unreceived(adapter, handles, &origin, &thread).await?));
+  };
+  if dm_flow::takes_reopen(adapter, features, &target, &origin, &thread).await? {
+    return Ok(Some(dm_flow::land_reopened(adapter, handles, &target, &origin, &thread).await?));
+  }
+  Ok(Some(backfill::accept_arrival(adapter, handles, &origin, &thread).await?))
 }
 
 /// Log the refusal of a gateway message that is not a new message, at the listened place its channel names: the

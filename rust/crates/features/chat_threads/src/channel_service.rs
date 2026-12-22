@@ -135,7 +135,8 @@ pub fn reply_response(result: Result<Value, ThreadReplyError>) -> Response {
 }
 
 /// The answer of a channel's reply route: reads and validates the body as [`ReplyBody`], resolves the caller's
-/// reply context under `verb`, calls `post` with `(session_id, text, request_id, run_started_at)`, and answers through
+/// reply context under `verb`, calls `post` with `(session_id, text, thread, request_id, run_started_at,
+/// agent_session)` (the last is the calling agent's own session, None for another caller), and answers through
 /// [`reply_response`]. The Discord and Feishu reply routes share this request flow and answer shape, so the handler
 /// body lives here.
 pub async fn post_reply_response<F, Fut>(
@@ -145,7 +146,7 @@ pub async fn post_reply_response<F, Fut>(
   post: F,
 ) -> Response
 where
-  F: FnOnce(String, String, Option<String>, Option<String>, Option<String>) -> Fut,
+  F: FnOnce(String, String, Option<String>, Option<String>, Option<String>, Option<String>) -> Fut,
   Fut: Future<Output = Result<Value, ThreadReplyError>>,
 {
   let (parts, stream) = request.into_parts();
@@ -166,7 +167,8 @@ where
       Ok(context) => context,
       Err(response) => return response,
     };
-  reply_response(post(session_id, text, thread, request_id, run_started_at).await)
+  let agent_session = identity.claims().map(|claims| claims.session_id.clone());
+  reply_response(post(session_id, text, thread, request_id, run_started_at, agent_session).await)
 }
 
 /// The check route's request model: the request carries no fields.

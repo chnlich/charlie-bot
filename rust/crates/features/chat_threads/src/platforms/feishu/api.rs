@@ -90,7 +90,7 @@ async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response 
     &features,
     request,
     "feishu reply",
-    move |session_id, text, thread, request_id, run_started_at| async move {
+    move |session_id, text, thread, request_id, run_started_at, _agent_session| async move {
       bot
         .post_reply_with_caller_context(
           &session_id,

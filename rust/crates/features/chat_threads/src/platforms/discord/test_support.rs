@@ -100,6 +100,8 @@ pub async fn serve(responder: impl Fn(&Recorded) -> Reply + Send + Sync + 'stati
 pub const ALLOWED_USER: &str = "700000000000000001";
 pub const ALLOWED_PERSON: &str = "tester";
 pub const OTHER_USER: &str = "700000000000000002";
+/// The DM channel the fake opens with any user.
+pub const OPERATOR_DM_CHANNEL: &str = "900000000000000060";
 pub const TEST_TOKEN: &str = "test-bot-token";
 const FIXTURE_BACKEND: &str = "fixture";
 
@@ -197,7 +199,7 @@ impl FakeDiscord {
         {
           return Reply::json(200, existing.clone());
         }
-        let message = json!({
+        let mut message = json!({
           "id": format!("900000000000000{:03}", self.posts.len() + 100),
           "channel_id": channel,
           "content": content,
@@ -208,6 +210,14 @@ impl FakeDiscord {
           },
           "timestamp": "2099-01-01T00:00:00Z",
         });
+        // A direct message carries the type and reference a chain is read by.
+        if *channel == OPERATOR_DM_CHANNEL {
+          let reference = body.get("message_reference");
+          message["type"] = json!(if reference.is_some() { 19 } else { 0 });
+          if let Some(reference) = reference {
+            message["message_reference"] = json!({"message_id": reference["message_id"]});
+          }
+        }
         self.posts.push((channel.to_string(), content.clone()));
         self.channels.entry(channel.to_string()).or_default().push(message.clone());
         if let Some(nonce) = body.get("nonce").and_then(Value::as_str) {
@@ -232,6 +242,9 @@ impl FakeDiscord {
         "PUT" | "DELETE",
         ["", "api", "v10", "channels", _, "messages", _, "reactions", _, "@me"],
       ) => Reply::empty(204),
+      ("POST", ["", "api", "v10", "users", "@me", "channels"]) => {
+        Reply::json(200, json!({"id": OPERATOR_DM_CHANNEL, "type": 1}))
+      }
       _ => Reply::json(404, json!({"code": 0, "message": "404: Not Found"})),
     }
   }

@@ -15,6 +15,8 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::thread_base::ThreadReplyError;
+
 /// The pinned major version of Discord's REST API every path hits.
 pub const BASE_URL: &str = "https://discord.com/api/v10";
 
@@ -163,6 +165,22 @@ pub struct Message {
   /// The thread started from this message, when one was (`thread`). Its id is the message's id.
   #[serde(default)]
   pub thread: Option<StartedThread>,
+  /// The message this one points at. It names a reply's target when `kind` is a reply.
+  #[serde(default)]
+  pub message_reference: Option<MessageReference>,
+}
+
+/// The pointer of one message at another.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MessageReference {
+  #[serde(default)]
+  pub message_id: Option<String>,
+}
+
+/// A direct-message channel.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DmChannel {
+  pub id: String,
 }
 
 /// The thread a message started, as the message object names it: its id and its newest message's id.
@@ -399,6 +417,38 @@ impl DiscordClient {
     Ok(serde_json::from_value(answer)?)
   }
 
+  /// POST /users/@me/channels: the direct-message channel with `recipient_id`. Discord answers the existing one when it
+  /// is already open.
+  pub async fn create_dm(&self, recipient_id: &str) -> anyhow::Result<DmChannel> {
+    let body = json!({"recipient_id": recipient_id});
+    let answer = self.request_body(Method::POST, "/users/@me/channels", Some(body), &[]).await?;
+    Ok(serde_json::from_value(answer)?)
+  }
+
+  /// A keyed direct message that notifies `operator` and nobody else, sent as a reply to `reply_to` when given. A
+  /// deleted target turns it into a plain message.
+  pub async fn create_direct_message(
+    &self,
+    channel_id: &str,
+    content: &str,
+    post_key: &str,
+    reply_to: Option<&str>,
+    operator: &str,
+  ) -> anyhow::Result<Value> {
+    let mut body = json!({
+      "content": content,
+      "allowed_mentions": {"users": [operator], "replied_user": true},
+      "nonce": nonce_of(post_key),
+      "enforce_nonce": true,
+    });
+    if let Some(reply_to) = reply_to {
+      body["message_reference"] = json!({"message_id": reply_to, "fail_if_not_exists": false});
+    }
+    self
+      .request_body(Method::POST, &format!("/channels/{channel_id}/messages"), Some(body), &[])
+      .await
+  }
+
   /// POST /channels/{channel_id}/messages: a text-only message with a stable post key for Discord's nonce
   /// deduplication. `allowed_mentions` is always `{"parse": []}`, so a reply pings nobody. Returns the created
   /// message object.
@@ -513,6 +563,15 @@ pub fn nonce_of(post_key: &str) -> String {
 /// Whether a channel type is a thread: announcement, public or private.
 pub fn is_thread_kind(kind: i64) -> bool {
   matches!(kind, 10..=12)
+}
+
+/// The refusal a failed Discord call maps to: 502 with the API error's text, or the unhandled failure (500) for any
+/// other error.
+pub(crate) fn discord_failure(error: anyhow::Error) -> ThreadReplyError {
+  match error.downcast::<DiscordAPIError>() {
+    Ok(api) => ThreadReplyError::refused(StatusCode::BAD_GATEWAY, api.to_string()),
+    Err(other) => ThreadReplyError::failure(other),
+  }
 }
 
 /// Whether a failed call answered 404, so the object it names does not exist.

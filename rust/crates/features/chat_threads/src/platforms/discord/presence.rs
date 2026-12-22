@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use crate::platforms::discord::discord_client::{
   ADMINISTRATOR, Channel, DiscordAPIError, DiscordClient, GuildDetail, GuildMember, Overwrite, Role,
 };
+use crate::platforms::discord::operator_dm::DM_GUILD;
 
 /// The permission bit that lets a member see a channel.
 const VIEW_CHANNEL: u64 = 1 << 10;
@@ -26,6 +27,10 @@ pub(crate) async fn operator_present(
   parent_channel_id: &str,
   operators: &BTreeMap<String, String>,
 ) -> Result<bool> {
+  // A DM is present only as the operator's own DM (`is_operator_dm`), never through a guild's members.
+  if guild_id == DM_GUILD {
+    return Ok(false);
+  }
   let guild = client.get_guild(guild_id).await?;
   let roles = client.get_guild_roles(guild_id).await?;
   let channel = client.get_channel(parent_channel_id).await?;

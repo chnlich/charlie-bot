@@ -12,6 +12,7 @@ use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
 use crate::driver::ChannelDriver;
+use crate::listener::place::split_key;
 use crate::listener::session_place::{listens_to_place, whole_channel_id};
 use crate::platforms::discord::api_base::api_base_of;
 use crate::platforms::discord::config::{DiscordConfig, NAME};
@@ -21,6 +22,7 @@ use crate::platforms::discord::discord_listener::{
 use crate::platforms::discord::listener_intake;
 use crate::platforms::discord::listener_platform;
 use crate::platforms::discord::metadata::discord_origin;
+use crate::platforms::discord::operator_dm::DM_GUILD;
 use crate::platforms::discord::thread_contract::{
   DISCORD, channel_contract_part, operator_mention, thread_contract_part,
 };
@@ -98,6 +100,10 @@ impl ChannelDriver for DiscordDriver {
 
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
     listener_platform::is_operator(features, sender)
+  }
+
+  fn operator_dm_key(key: &str) -> bool {
+    split_key(key, 3).is_some_and(|parts| parts[0] == DM_GUILD)
   }
 }
 

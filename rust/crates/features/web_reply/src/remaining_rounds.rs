@@ -15,6 +15,7 @@
 
 use axum::http::StatusCode;
 use charliebot_agents::cli_host::CliHost;
+use charliebot_core::config::CallClass;
 use charliebot_core::event_types::WEB_STATUS;
 use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_store::metadata::UtcDateTime;
@@ -114,11 +115,19 @@ pub(crate) fn read_answer(
 /// not read.
 pub(crate) fn read_remaining_probe(
   host: &CliHost,
+  call_class: CallClass,
   prompt: &str,
   system_prompt: &str,
 ) -> anyhow::Result<LightProbe> {
   read_answer(|budget| {
-    block_on(run_probe_within_limit(host, prompt, system_prompt, budget, REMAINING_PROBE_TIMEOUT))
+    block_on(run_probe_within_limit(
+      host,
+      call_class,
+      prompt,
+      system_prompt,
+      budget,
+      REMAINING_PROBE_TIMEOUT,
+    ))
   })
 }
 

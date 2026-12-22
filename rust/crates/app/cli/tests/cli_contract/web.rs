@@ -312,3 +312,64 @@ fn test_session_scoped_file_commands_refuse_outside_files_and_missing_session_di
   assert!(missing_result.stdout.is_empty(), "{}", missing_result.stdout);
   assert!(stub.routes().is_empty(), "a refused input reached the server: {:?}", stub.routes());
 }
+
+/// The status checks run on `backends.calls.probe`, and a web reply and a page run on `backends.calls.cold_read`: each
+/// command calls the model of its class. The stub CLI records the model and fails, which ends each command there.
+#[test]
+#[ignore = "integration"]
+fn test_each_one_shot_check_runs_on_the_model_of_its_call_class() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"unread": [], "now_round": {"held_reads": 0, "replay": null}}}),
+    json!({"status": 200, "body": {"web_status": {"now": "Old step"}, "descendants": [], "children": [], "derived_waiting": []}}),
+    json!({"status": 200, "body": {"unread": [], "remaining": ["Milestone"], "turn_text": ""}}),
+    json!({"status": 200, "body": {"web_status": {"waiting": []}, "descendants": [], "children": [], "derived_waiting": []}}),
+    json!({"status": 200, "body": {"unread": true, "unread_matched_sources": [], "code_findings": [], "round": 1, "turn_text": ""}}),
+  ]);
+  sandbox.configure(
+    stub.port,
+    concat!(
+      "backends:\n  calls:\n    probe: status-option\n    cold_read: text-option\n  options:\n",
+      "    - {id: status-option, label: S, type: cc-claude, model: status-model}\n",
+      "    - {id: text-option, label: T, type: cc-claude, model: text-model}\n",
+    ),
+  );
+  let log = sandbox.root().join("models.log");
+  sandbox.write_executable(
+    "bin/claude",
+    &format!(
+      "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' \"$*\" >> '{}'\nexit 1\n",
+      log.display()
+    ),
+  );
+  let now = write_session_file(&sandbox, "now.json", r#"{"now": "New step"}"#);
+  let remaining = write_session_file(&sandbox, "remaining.json", r#"{"remaining": ["Milestone"]}"#);
+  let reply = write_session_file(&sandbox, "reply.md", "Deploy plan A.");
+  let template = std::fs::read_to_string(format!("{CHECKOUT}/prompts/sitrep_template.html"))
+    .expect("the sitrep template");
+  sandbox.write("home/page.html", &template);
+  let page = sandbox.home().join("page.html");
+  let path = |file: &PathBuf| file.to_str().expect("a UTF-8 path").to_string();
+
+  let commands = [
+    ("status-model", vec!["web", "status", "set", "--session", "abc", "--file"], path(&now)),
+    ("status-model", vec!["web", "status", "set", "--session", "abc", "--file"], path(&remaining)),
+    ("text-model", vec!["web", "reply", "--session", "abc", "--file"], path(&reply)),
+    (
+      "text-model",
+      vec!["artifact", "check", "--genre", "sitrep", "--trigger", "where are we?"],
+      path(&page),
+    ),
+  ];
+  for (model, mut args, file) in commands {
+    let _ = std::fs::remove_file(&log);
+    args.push(&file);
+    let finished = run(&mut web(&sandbox, &args));
+    let calls = std::fs::read_to_string(&log)
+      .unwrap_or_else(|_| panic!("{args:?} called no model: {}", finished.stderr));
+    assert!(
+      calls.lines().all(|call| call.contains(&format!("--model {model} "))),
+      "{args:?}: {calls}"
+    );
+  }
+}

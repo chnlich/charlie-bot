@@ -445,10 +445,10 @@ timezone: UTC
     - {{id: probe-model, label: Probe, type: {TOOL_LESS_TYPE}, model: scripted}}
   pools:
     - {{id: thread, label: Thread, rule: rotate, members: [writer-model]}}
-    - {{id: probe, label: Probe, rule: rotate, members: [probe-model]}}
+    - {{id: cold_read, label: Cold read, rule: rotate, members: [probe-model]}}
   calls:
     thread: thread
-    probe: probe
+    cold_read: cold_read
 "#
   )
 }

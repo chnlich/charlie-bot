@@ -43,15 +43,19 @@ pub struct LightProbe {
   pub answer: Option<String>,
 }
 
-/// `run_probe`: sends `prompt` to each member of the `backends.calls.probe` target in turn, each attempt bounded by
-/// `PROBE_TIMEOUT`. A backend that fails is recorded and the next member tried; a quota failure cools that member. Fails
-/// when the key is unset.
+/// `run_probe`: sends `prompt` to each member of the `backends.calls` target of `call_class` in turn, each attempt
+/// bounded by `PROBE_TIMEOUT`. A backend that fails is recorded and the next member tried; a quota failure cools that
+/// member. Fails when the key is unset.
+///
+/// `backends.calls.probe` serves the checks of the Now line and the Remaining list. `backends.calls.cold_read` serves
+/// every other one-shot check.
 pub async fn run_probe(
   host: &CliHost,
+  call_class: CallClass,
   prompt: &str,
   system_prompt: &str,
 ) -> anyhow::Result<LightProbe> {
-  probe_members(host, CallClass::Probe, prompt, system_prompt, None, PROBE_TIMEOUT).await
+  probe_members(host, call_class, prompt, system_prompt, None, PROBE_TIMEOUT).await
 }
 
 /// `run_probe` inside a cold read's budget: each attempt is bounded by `PROBE_TIMEOUT` and by the time left in
@@ -59,27 +63,17 @@ pub async fn run_probe(
 /// each failed attempt.
 pub async fn run_probe_within(
   host: &CliHost,
+  call_class: CallClass,
   prompt: &str,
   system_prompt: &str,
   budget: &ReadBudget,
 ) -> anyhow::Result<LightProbe> {
-  run_probe_within_class(host, CallClass::Probe, prompt, system_prompt, budget, PROBE_TIMEOUT).await
+  probe_members(host, call_class, prompt, system_prompt, Some(budget), PROBE_TIMEOUT).await
 }
 
 /// `run_probe_within` with each attempt bounded by `attempt_limit` instead of `PROBE_TIMEOUT`. An attempt is still
 /// bounded by the time left in `budget`, so a later member gets what the earlier attempts left.
 pub async fn run_probe_within_limit(
-  host: &CliHost,
-  prompt: &str,
-  system_prompt: &str,
-  budget: &ReadBudget,
-  attempt_limit: Duration,
-) -> anyhow::Result<LightProbe> {
-  run_probe_within_class(host, CallClass::Probe, prompt, system_prompt, budget, attempt_limit).await
-}
-
-/// One probe through `call_class`, bounded by the read's remaining budget and `attempt_limit`.
-async fn run_probe_within_class(
   host: &CliHost,
   call_class: CallClass,
   prompt: &str,
@@ -249,16 +243,7 @@ pub fn read_probe<T>(
   parse: impl Fn(&str) -> anyhow::Result<T>,
 ) -> anyhow::Result<LightProbe> {
   read_until_answer(
-    |budget| {
-      block_on(run_probe_within_class(
-        host,
-        call_class,
-        prompt,
-        system_prompt,
-        budget,
-        PROBE_TIMEOUT,
-      ))
-    },
+    |budget| block_on(run_probe_within(host, call_class, prompt, system_prompt, budget)),
     parse,
   )
 }

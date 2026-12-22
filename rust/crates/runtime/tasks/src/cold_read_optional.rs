@@ -6,6 +6,7 @@
 //! refuses the item through the `RefuseOnFindings` rule of the `ask_optional` row in `cold_read`.
 
 use charliebot_agents::cli_host::CliHost;
+use charliebot_core::config::CallClass;
 use charliebot_core::text_repr;
 use serde_json::{Map, Value};
 
@@ -38,7 +39,8 @@ pub async fn probe(
   let (system_prompt, questions) = cold_read::row(ASK_OPTIONAL)
     .expect("the ask-optional row is registered")
     .prompt_pair(&host.repo_root)?;
-  cold_read::run_probe_within(host, &probe_input(item, &questions), &system_prompt, budget).await
+  let prompt = probe_input(item, &questions);
+  cold_read::run_probe_within(host, CallClass::ColdRead, &prompt, &system_prompt, budget).await
 }
 
 /// The verbatim phrases that a probe answer quotes, in order. A reading whose verdict is none quotes none, whatever

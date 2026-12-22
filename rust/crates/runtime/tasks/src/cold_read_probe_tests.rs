@@ -1,6 +1,7 @@
 //! The light-backend probe's tests: the attempts it records and the member it sets aside, and a cold read whose models
 //! never answer, which ends at the read's total limit.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +33,8 @@ struct FailingBackend {
   answer: Option<String>,
   /// Whether the one-shot never answers: it waits out its timeout and then fails.
   hang: bool,
+  /// Whether the backend has no one-shot of its own, so the check runs it as an agent process that answers.
+  agent_run: bool,
 }
 
 impl AgentBackend for FailingBackend {
@@ -44,7 +47,9 @@ impl AgentBackend for FailingBackend {
   }
 
   fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
-    panic!("a failing one-shot never builds a command")
+    assert!(self.agent_run, "a failing one-shot never builds a command");
+    let script = r#"printf '{"type":"result","result":"agent answer"}\n'"#;
+    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()])
   }
 
   fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
@@ -70,6 +75,9 @@ impl AgentBackend for FailingBackend {
     _system: &'a str,
     timeout: Option<Duration>,
   ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
+    if self.agent_run {
+      return None;
+    }
     if self.hang {
       return Some(Box::pin(async move {
         tokio::time::sleep(timeout.expect("a probe attempt has a timeout")).await;
@@ -123,7 +131,12 @@ impl BackendFactory for FailingFactory {
       "discussion-rate-limit" => Some("rate limit".to_string()),
       _ => None,
     };
-    Ok(Box::new(FailingBackend { message, answer, hang: option.id.starts_with("hang") }))
+    Ok(Box::new(FailingBackend {
+      message,
+      answer,
+      hang: option.id.starts_with("hang"),
+      agent_run: false,
+    }))
   }
 }
 
@@ -161,7 +174,45 @@ fn register_failing(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     factory: Arc::new(FailingFactory),
     lifecycle: None,
     translate_fallback: false,
+  })?;
+  registry.backend_type(BackendTypeRegistration {
+    type_name: NO_ONE_SHOT_TYPE,
+    traits: BackendTraits {
+      resume: ResumeStyle::NativeId,
+      restart_reattach: false,
+      preassigned_session_id: false,
+      family_prefix: None,
+      manual_compact: false,
+      compact_hint: None,
+      resume_reloads_instructions: true,
+      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+    },
+    option_model: |_| Ok(()),
+    factory: Arc::new(NoOneShotFactory),
+    lifecycle: None,
+    translate_fallback: false,
   })
+}
+
+/// The backend type that has no one-shot of its own.
+const NO_ONE_SHOT_TYPE: &str = "no-one-shot-probe";
+
+struct NoOneShotFactory;
+
+impl BackendFactory for NoOneShotFactory {
+  fn build(
+    &self,
+    _option: Option<&BackendOption>,
+    _cfg: &CharlieBotConfig,
+    _launch: LaunchArgs,
+  ) -> anyhow::Result<Box<dyn AgentBackend>> {
+    Ok(Box::new(FailingBackend {
+      message: String::new(),
+      answer: None,
+      hang: false,
+      agent_run: true,
+    }))
+  }
 }
 
 /// The backend type whose one-shot answers with the review run's model-access refusal.
@@ -286,7 +337,7 @@ async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
     startup_stop: charliebot_services::StartupStop::default(),
   };
 
-  let probe = run_probe(&host, "prompt", "system").await.unwrap();
+  let probe = run_probe(&host, CallClass::Probe, "prompt", "system").await.unwrap();
 
   assert_eq!(
     probe.attempts,
@@ -332,7 +383,7 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
     startup_stop: charliebot_services::StartupStop::default(),
   };
 
-  let probe = run_probe(&host, "prompt", "system").await.unwrap();
+  let probe = run_probe(&host, CallClass::Probe, "prompt", "system").await.unwrap();
 
   assert_eq!(
     probe.attempts.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
@@ -354,7 +405,7 @@ async fn standalone_quota_answer_cools_the_member_and_uses_the_next_one() {
   let (_home, host) = probe_host(["quota-answer", "healthy-answer"]);
   let started = UtcDateTime::now();
 
-  let probe = run_probe(&host, "prompt", "system").await.unwrap();
+  let probe = run_probe(&host, CallClass::Probe, "prompt", "system").await.unwrap();
 
   assert_eq!(probe.attempts.len(), 1);
   assert_eq!(probe.attempts[0].0, "quota-answer");
@@ -374,6 +425,36 @@ async fn standalone_quota_answer_cools_the_member_and_uses_the_next_one() {
   );
 }
 
+/// A `cold_read` pool that holds a member without a one-shot of its own answers from that member, which records no
+/// failure.
+#[tokio::test]
+async fn a_member_without_a_one_shot_answers_and_records_no_failure() {
+  let (home, mut host) = probe_host(["no-one-shot", "unused"]);
+  host.cfg.backends.options[0].backend_type = NO_ONE_SHOT_TYPE.to_string();
+  // An agent process starts only when `gh` on its PATH is the agent wrapper.
+  let gh = home.path().join("gh");
+  std::fs::write(&gh, "#!/bin/sh\n").unwrap();
+  std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+  host.base_env.values = Env::from([
+    ("PATH".to_string(), format!("{}:/bin:/usr/bin", home.path().display())),
+    (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), gh.display().to_string()),
+  ]);
+
+  let probe = run_probe(&host, CallClass::ColdRead, "prompt", "system").await.unwrap();
+
+  assert_eq!(probe.backend_id.as_deref(), Some("no-one-shot"), "{:?}", probe.attempts);
+  assert_eq!(probe.answer.as_deref(), Some("agent answer"));
+  assert!(probe.attempts.is_empty(), "{:?}", probe.attempts);
+  assert!(
+    host
+      .pool
+      .selector(&host.cfg)
+      .cooling_until("no-one-shot", &SelectionContext::new(UtcDateTime::now()))
+      .unwrap()
+      .is_none()
+  );
+}
+
 #[tokio::test]
 async fn quota_discussion_in_a_normal_answer_does_not_cool_its_member() {
   let answers = [
@@ -385,7 +466,7 @@ async fn quota_discussion_in_a_normal_answer_does_not_cool_its_member() {
 
   for (id, answer) in answers {
     let (_home, host) = probe_host([id, "unused"]);
-    let probe = run_probe(&host, "prompt", "system").await.unwrap();
+    let probe = run_probe(&host, CallClass::Probe, "prompt", "system").await.unwrap();
 
     assert_eq!(probe.backend_id.as_deref(), Some(id));
     assert_eq!(probe.answer.as_deref(), Some(answer));
@@ -431,7 +512,7 @@ async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
   let budget = ReadBudget::new(Duration::from_millis(200));
   let started = tokio::time::Instant::now();
 
-  let error = run_probe_within(&host, "prompt", "system", &budget)
+  let error = run_probe_within(&host, CallClass::Probe, "prompt", "system", &budget)
     .await
     .err()
     .expect("the probe ends at the limit");
@@ -454,10 +535,17 @@ async fn a_remaining_attempt_runs_to_its_limit_and_the_next_member_gets_the_rest
   let budget = ReadBudget::new(COLD_READ_TOTAL_TIMEOUT);
   let started = tokio::time::Instant::now();
 
-  let error = run_probe_within_limit(&host, "prompt", "system", &budget, REMAINING_PROBE_TIMEOUT)
-    .await
-    .err()
-    .expect("both members hang past the total limit");
+  let error = run_probe_within_limit(
+    &host,
+    CallClass::Probe,
+    "prompt",
+    "system",
+    &budget,
+    REMAINING_PROBE_TIMEOUT,
+  )
+  .await
+  .err()
+  .expect("both members hang past the total limit");
 
   let message = format!("{error:#}");
   assert!(error.is::<ReadBudgetSpent>(), "{message}");
@@ -485,10 +573,17 @@ async fn a_remaining_attempt_gets_only_the_time_left_in_the_total() {
   let budget = ReadBudget::new(Duration::from_secs(100));
   let started = tokio::time::Instant::now();
 
-  let error = run_probe_within_limit(&host, "prompt", "system", &budget, REMAINING_PROBE_TIMEOUT)
-    .await
-    .err()
-    .expect("the first member spends the total");
+  let error = run_probe_within_limit(
+    &host,
+    CallClass::Probe,
+    "prompt",
+    "system",
+    &budget,
+    REMAINING_PROBE_TIMEOUT,
+  )
+  .await
+  .err()
+  .expect("the first member spends the total");
 
   let message = format!("{error:#}");
   assert!(error.is::<ReadBudgetSpent>(), "{message}");
@@ -508,7 +603,7 @@ async fn a_cold_read_attempt_still_runs_to_its_60_second_limit() {
   let budget = ReadBudget::new(COLD_READ_TOTAL_TIMEOUT);
   let started = tokio::time::Instant::now();
 
-  let probe = run_probe_within(&host, "prompt", "system", &budget).await.unwrap();
+  let probe = run_probe_within(&host, CallClass::Probe, "prompt", "system", &budget).await.unwrap();
 
   assert_eq!(probe.attempts.len(), 2, "both members were tried");
   assert!(probe.answer.is_none());

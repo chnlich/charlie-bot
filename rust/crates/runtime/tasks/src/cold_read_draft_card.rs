@@ -98,7 +98,7 @@ fn read_draft(lazy_host: &LazyHost, body: &str) -> Result<DraftReading, CliExit>
   let probe_prompt = text_probe_prompt(host, body, &questions).map_err(anyhow_exit)?;
   let probe = read_probe(
     host,
-    CallClass::Probe,
+    CallClass::ColdRead,
     &probe_prompt,
     &system_prompt,
     cold_read_draft::draft_findings,

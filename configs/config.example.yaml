@@ -139,8 +139,12 @@ backends:
   #   improve      the improve loop's runs; left out: the starting session's backend [session]
   #   verify       verify tasks, which check a finished result; left out: the worker's own backend [session]
   #   review       the reviewer that follows a successful work run; left out: the worker's own backend [session]
-  #   cold_read    cold-read tasks, a fresh reader's pass over a page; left out: the worker's own backend [session]
-  #   probe        the one-shot probe of the artifact check and web-reply commands; left out: the command fails
+  #   cold_read    cold-read tasks, a fresh reader's pass over a page, and the one-shot checks of a web reply, a draft
+  #                card, a Waiting on you item, a page, a chat-thread reply, a task's completion conditions and a Slack
+  #                auto-reply; left out: the tasks run on the worker's own backend [session] and the checks fail
+  #   probe        the one-shot checks of the Now line and the Remaining list, the server switch's check sessions and the
+  #                improve launcher's serve trial; left out: each of them fails
+  #                A one-shot check names no `session`.
   #   autoname     a session's title and group; left out: sessions keep their default names
   #   triage       failure triage's judgement of each failure signature; left out: the triage scan will not start
   #   thread       a chat thread's backend when the router does not route it; left out: the new_session target

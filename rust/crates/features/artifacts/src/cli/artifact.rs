@@ -18,7 +18,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::artifact_genre::Genre;
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::{CallClass, CharlieBotConfig};
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::{event_types, paths, text_repr, timefmt};
 use charliebot_store::layout;
@@ -494,7 +494,13 @@ fn run_probe(
   let prompt = cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, trigger)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let probe = runtime
-    .block_on(cold_read::run_probe_within(host, &prompt, &system_prompt, budget))
+    .block_on(cold_read::run_probe_within(
+      host,
+      CallClass::ColdRead,
+      &prompt,
+      &system_prompt,
+      budget,
+    ))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   Ok(ProbeResult {
     attempts: probe.attempts,

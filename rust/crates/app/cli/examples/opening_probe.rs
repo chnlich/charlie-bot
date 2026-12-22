@@ -41,8 +41,10 @@ use std::time::Instant;
 
 use charliebot_agents::cli_host::CliHost;
 use charliebot_core::config::CallClass;
+use charliebot_store::metadata::TaskType;
+use charliebot_tasks::cold_read::{self, ReplyTurn, VisibleText};
 use charliebot_tasks::{
-  cold_read, cold_read_answer, cold_read_boundaries, cold_read_coined, cold_read_opening,
+  cold_read_answer, cold_read_boundaries, cold_read_coined, cold_read_opening,
   cold_read_opening_terms, cold_read_probe, cold_read_segment, cold_read_shorthand,
   reader_vocabulary,
 };
@@ -168,7 +170,7 @@ fn code(page: &str, session_dir: &str) -> anyhow::Result<()> {
   let page_text = std::fs::read_to_string(page)?;
   let file_name = Path::new(page).file_name().and_then(|name| name.to_str()).unwrap_or_default();
   let opening = cold_read_opening::page_opening(&page_text, file_name)?;
-  let cold_read::VisibleText { text: visible, code_spans } = cold_read::visible_page(opening)?;
+  let VisibleText { text: visible, code_spans } = cold_read::visible_page(opening)?;
   let vocabulary = reader_vocabulary::load(
     &host.repo_root,
     host.cfg.ui.user_name.as_deref(),
@@ -294,7 +296,7 @@ fn reply(
   )?;
   let rule = cold_read_shorthand::text_rule(&host, &text)?;
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
-  let turn = cold_read::ReplyTurn {
+  let turn = ReplyTurn {
     turn_text: &turn_text,
     recent_replies: &[],
     current_now: None,
@@ -458,7 +460,7 @@ fn spec(spec_file: &str) -> anyhow::Result<()> {
   let task_spec = std::fs::read_to_string(spec_file)?;
   let section = charliebot_cli::commands::delegate_test_conditions::check_section(
     &task_spec,
-    charliebot_store::metadata::TaskType::ScriptRun,
+    TaskType::ScriptRun,
     Some(host.repo_root.path()),
     &host.cfg.charliebot_home,
   );

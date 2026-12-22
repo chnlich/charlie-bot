@@ -38,10 +38,18 @@ impl Fixture {
     self.root.path().join("home")
   }
 
+  // restic writes a lock as `<id>-tmp-*` and renames it to its 64-hex ID; a killed run strands the
+  // temporary name, which `restic unlock` ignores, so the listing holds only finished locks.
   fn locks(&self) -> Vec<PathBuf> {
     fs::read_dir(Path::new(&self.settings.repository).join("locks"))
       .unwrap()
       .map(|entry| entry.unwrap().path())
+      .filter(|path| {
+        path
+          .file_name()
+          .and_then(|name| name.to_str())
+          .is_some_and(|name| name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+      })
       .collect()
   }
 

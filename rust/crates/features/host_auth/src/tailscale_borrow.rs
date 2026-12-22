@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use charliebot_core::{paths, ssh};
+use charliebot_core::ssh;
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
@@ -66,14 +66,14 @@ impl Borrow {
 
   /// `check_argv`: `ssh -O check` on the control socket of `alias`. It asks the master and opens no connection.
   fn check_argv(&self, alias: &str) -> Vec<String> {
-    let control = self.control_path();
+    let control = ssh::control_path_option(&self.control_dir);
     [self.program.as_str(), "-o", &control, "-O", "check", alias].map(str::to_string).to_vec()
   }
 
   /// `reuse_argv`: the probe over the open master. `ControlMaster` is off and `ProxyCommand` is `false`, so a master that
   /// closes between the check and the probe makes the probe fail instead of opening a connection (R1h).
   fn reuse_argv(&self, alias: &str) -> Vec<String> {
-    let control = self.control_path();
+    let control = ssh::control_path_option(&self.control_dir);
     let words = [
       self.program.as_str(),
       "-T",
@@ -90,10 +90,6 @@ impl Borrow {
       "true",
     ];
     words.map(str::to_string).to_vec()
-  }
-
-  fn control_path(&self) -> String {
-    format!("ControlPath={}/%C", paths::display(&self.control_dir))
   }
 }
 

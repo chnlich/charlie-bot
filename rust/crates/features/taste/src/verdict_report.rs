@@ -2,16 +2,15 @@
 //! `RESULT:` trailer. Each verdict line has four `|`-separated fields: the verdict word, the claim (which starts with
 //! the item's fork tag), the anchor (its category and matching `T<id>`s), and the evidence (prose). The parser splits a
 //! line at its first three pipes only, so any later `|` stays inside the evidence. Only the anchor carries a category,
-//! so prose in the evidence never changes it. Leading prose before the first verdict line is a preamble and is ignored
-//! when it has no `|`. A verdict word that carries a label before it is read without the label (`verdict_line`). When
-//! exactly one verdict line has no verdict word, the trailer's mismatch count decides it: equal to the other lines'
-//! mismatches means confirmed, one more means mismatch, and any other count is a fault. Every other non-verdict line is
-//! a fault: a line with a `|` that is not a verdict, even before the first verdict line, and a prose line after the
-//! first verdict line and before the trailer. The trailer is the report's last `RESULT:` line; prose after it is a
-//! trailing note and is ignored, but a verdict line after it is a fault. The parser checks that the trailer's counts
-//! agree with the verdict lines, and that no taste finding hides under a clean trailer. `faults` lists every fault a
-//! report holds, each with the rule it breaks; `parse` refuses the report with its first fault, and the gate refuses the
-//! page it judges.
+//! so prose in the evidence never changes it. Before the trailer, a line that is not a verdict line is prose and is
+//! ignored wherever it stands, unless it is a broken verdict line: one that holds a `|` and an item tag or at least
+//! three `|`. A verdict word that carries a label before it is read without the label (`verdict_line`). When exactly
+//! one verdict line has no verdict word, the trailer's mismatch count decides it: equal to the other lines'
+//! mismatches means confirmed, one more means mismatch, and any other count is a fault. The trailer is the report's
+//! last `RESULT:` line; prose after it is a trailing note and is ignored, but a verdict line after it is a fault. The
+//! parser checks that the trailer's counts agree with the verdict lines, and that no taste finding hides under a clean
+//! trailer. `faults` lists every fault a report holds, each with the rule it breaks; `parse` refuses the report with
+//! its first fault, and the gate refuses the page it judges.
 
 use std::sync::LazyLock;
 
@@ -30,7 +29,7 @@ const UNCOVERED: &str = "uncovered";
 /// The rules a report breaks. Each states the whole form that a report must take, so a fault names the rule it breaks.
 const RULE_TRAILER: &str = "the report holds a `RESULT:` trailer line after its verdict lines.";
 const RULE_TRAILER_LAST: &str = "no verdict line follows the `RESULT:` trailer.";
-const RULE_NON_VERDICT: &str = "before the trailer, each line is a verdict line, or preamble prose with no `|` that comes before the first verdict line.";
+const RULE_NON_VERDICT: &str = "before the trailer, each line is a verdict line or prose; a line that holds a `|` and an item tag or at least three `|` is a broken verdict line.";
 const RULE_VERDICT_LINES: &str =
   "the report holds one verdict line for each checked open decision and each settled line.";
 const RULE_MISSING_WORD: &str = "each verdict line starts with its verdict word. One line may omit it only when the trailer's counts settle it: \
@@ -186,13 +185,12 @@ fn check(text: &str) -> Checked {
   for line in &lines[..body_end] {
     match verdict_line::shape_of(line) {
       Some(shape) => shapes.push((*line, shape)),
-      // Before the first verdict line, a line without `|` is preamble prose. Any other non-verdict line is a cut or
-      // corrupt verdict block, so it is a fault.
-      None if shapes.is_empty() && !line.contains('|') => {}
-      None => faults.push(Fault::new(
-        format!("a non-verdict line appears before the RESULT: trailer: {line}"),
+      // Any other line before the trailer is prose and is ignored, unless it is a broken verdict line.
+      None if broken_verdict_line(line) => faults.push(Fault::new(
+        format!("a broken verdict line appears before the RESULT: trailer: {line}"),
         RULE_NON_VERDICT,
       )),
+      None => {}
     }
   }
   if shapes.is_empty() {
@@ -308,6 +306,12 @@ fn find_trailer(lines: &[&str]) -> Option<(usize, Counts)> {
 /// trailing note.
 fn verdict_after<'a>(lines: &[&'a str], at: usize) -> Option<&'a str> {
   lines[at + 1..].iter().copied().find(|line| verdict_line::shape_of(line).is_some())
+}
+
+/// Whether a line that `verdict_line::shape_of` does not read as a verdict line is a broken verdict line rather than
+/// prose: it holds a `|` and an item tag, or at least three `|`.
+fn broken_verdict_line(line: &str) -> bool {
+  line.contains('|') && (!fork_tag::tags_in(line).is_empty() || line.matches('|').count() >= 3)
 }
 
 /// The rule a verdict line breaks when its verdict is not in the allowed row for its item's kind and category.
@@ -624,34 +628,67 @@ mod tests {
   }
 
   #[test]
-  fn a_piped_non_verdict_line_before_the_first_verdict_is_refused() {
-    let misspelled =
-      format!("confirm | [F1] title | uncovered none | rationale\n{CONFIRMED}\nRESULT: clean");
-    assert!(
-      parse(&misspelled)
-        .unwrap_err()
-        .contains("non-verdict line appears before the RESULT: trailer")
+  fn a_tagged_sentence_without_a_pipe_before_each_verdict_is_ignored() {
+    let second = "confirmed | [F2] Which label? | uncovered; none | no row matches";
+    let report = format!(
+      "[F1] is an open decision.\n{CONFIRMED}\n\
+       [F2] is another open decision.\n{second}\nRESULT: clean"
     );
-    let header = format!("| verdict | claim | anchor | evidence |\n{CONFIRMED}\nRESULT: clean");
-    assert!(
-      parse(&header).unwrap_err().contains("non-verdict line appears before the RESULT: trailer")
-    );
+
+    let lines = parse(&report).expect("tagged prose before each verdict line is ignored");
+    assert_eq!(lines.len(), 2);
   }
 
   #[test]
-  fn prose_between_verdict_lines_is_refused() {
+  fn a_sentence_quoting_one_pipe_is_ignored() {
+    let report = format!("The fields are separated by `|`.\n{CONFIRMED}\nRESULT: clean");
+
+    assert_eq!(parse(&report).expect("a quoted pipe is prose").len(), 1);
+  }
+
+  /// A line that is not a verdict line but holds a `|` and an item tag, or at least three `|`, is a broken verdict
+  /// line. It is refused before the first verdict line and between verdict lines.
+  #[test]
+  fn a_broken_verdict_line_is_refused_before_and_between_verdict_lines() {
+    let broken = [
+      "confirm | [F1] title | uncovered none | rationale",
+      "| verdict | claim | anchor | evidence |",
+      "`confirmed | [F1] Which store? | uncovered; none | no precedent`",
+      "fork [F1] | remains open",
+    ];
+    for line in broken {
+      let before = format!("{line}\n{CONFIRMED}\nRESULT: clean");
+      assert!(
+        parse(&before)
+          .unwrap_err()
+          .contains("broken verdict line appears before the RESULT: trailer"),
+        "{line}"
+      );
+      let between = format!("{CONFIRMED}\n{line}\n{CONFIRMED}\nRESULT: clean");
+      assert!(
+        parse(&between)
+          .unwrap_err()
+          .contains("broken verdict line appears before the RESULT: trailer"),
+        "{line}"
+      );
+    }
+  }
+
+  #[test]
+  fn prose_between_verdict_lines_is_ignored() {
     let report = format!("{CONFIRMED}\nSummary of the check.\n{CONFIRMED}\nRESULT: clean");
-    assert!(
-      parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer")
-    );
+    let lines = parse(&report).expect("prose between verdict lines is ignored");
+    assert_eq!(lines.len(), 2);
+
+    let piped = format!("{CONFIRMED}\na | b | c\n{CONFIRMED}\nRESULT: clean");
+    assert_eq!(parse(&piped).expect("two pipes without a tag are prose").len(), 2);
   }
 
   #[test]
-  fn prose_between_the_last_verdict_and_the_trailer_is_refused() {
+  fn prose_between_the_last_verdict_and_the_trailer_is_ignored() {
     let report = format!("{CONFIRMED}\nSummary of the check.\nRESULT: clean");
-    assert!(
-      parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer")
-    );
+
+    assert_eq!(parse(&report).expect("the note before the trailer is ignored").len(), 1);
   }
 
   /// A report shaped like a live 26-fork report: a summary line that names `[F1]`..`[F26]` and has no pipe, a blank

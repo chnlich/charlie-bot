@@ -197,7 +197,10 @@ mod tests {
     let CheckResult::Block(reason) = answer(&unreadable, 0) else {
       panic!("a first line with a misspelled verdict word is handed back");
     };
-    assert!(reason.contains("a non-verdict line appears before the RESULT: trailer"), "{reason}");
+    assert!(
+      reason.contains("a broken verdict line appears before the RESULT: trailer"),
+      "{reason}"
+    );
     assert!(matches!(answer(&unreadable, 1), CheckResult::Fail(_)));
   }
 

@@ -155,7 +155,13 @@ impl StreamingManager {
       state.channels.entry(channel.to_string()).or_default().subscribers.insert(id, sender);
       id
     };
-    Subscription { channel: channel.to_string(), id, receiver, manager: Arc::downgrade(&self.inner), active: true }
+    Subscription {
+      channel: channel.to_string(),
+      id,
+      receiver,
+      manager: Arc::downgrade(&self.inner),
+      active: true,
+    }
   }
 
   /// Remove one subscription and discard its channel's pending preview when no subscribers remain.
@@ -216,8 +222,8 @@ impl StreamingManager {
 
     let serialized = serializer(&frame)?;
     // A commit hides the page's preview whether it arrives as its own message or inside a stream frame.
-    let hides_preview =
-      carries_commit || event_type.is_some_and(|event_type| PREVIEW_HIDING_TYPES.contains(&event_type));
+    let hides_preview = carries_commit
+      || event_type.is_some_and(|event_type| PREVIEW_HIDING_TYPES.contains(&event_type));
     let mut state = self.inner.state.lock().expect("streaming state mutex is not poisoned");
     let Some(channel_state) = state.channels.get_mut(channel) else { return Ok(()) };
     // The pending appends were broadcast before this frame, so they reach the page first.
@@ -425,7 +431,8 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
   };
   if passes_payload {
     let mut payload = event.clone();
-    let object = payload.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
+    let object =
+      payload.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
     object.entry(event_types::EVENT_INDEX).or_insert_with(|| json!(index));
     frames.push(payload);
   }
@@ -529,7 +536,8 @@ fn merge_stream_frames(mut previous: Value, next: Value) -> Value {
   let Some(previous_object) = previous.as_object_mut() else { return next };
   for (key, value) in next_object {
     let text_key = matches!(key.as_str(), APPEND | THINKING_APPEND);
-    let merged = match (text_key, previous_object.get(key).and_then(Value::as_str), value.as_str()) {
+    let merged = match (text_key, previous_object.get(key).and_then(Value::as_str), value.as_str())
+    {
       (true, Some(have), Some(more)) => Some(format!("{have}{more}")),
       _ => None,
     };
@@ -540,7 +548,9 @@ fn merge_stream_frames(mut previous: Value, next: Value) -> Value {
 
 async fn close_socket(requests: &UnboundedSender<CloseRequest>) -> Result<(), String> {
   let (reply, outcome) = oneshot::channel();
-  requests.send(reply).map_err(|_| "the socket ended before the shutdown reached it".to_string())?;
+  requests
+    .send(reply)
+    .map_err(|_| "the socket ended before the shutdown reached it".to_string())?;
   outcome.await.map_err(|_| "the socket ended before it replied".to_string())?
 }
 
@@ -632,13 +642,22 @@ mod tests {
     let manager = StreamingManager::new();
     let mut subscription = manager.subscribe("session:synthetic");
     manager
-      .broadcast("session:synthetic", json!({"type": "stream", "append": "a", "length": 1, "event_index": 1}))
+      .broadcast(
+        "session:synthetic",
+        json!({"type": "stream", "append": "a", "length": 1, "event_index": 1}),
+      )
       .await
       .unwrap();
     tokio::task::yield_now().await;
-    assert_eq!(subscription.recv().await.unwrap(), r#"{"type":"stream","append":"a","length":1,"event_index":1}"#);
+    assert_eq!(
+      subscription.recv().await.unwrap(),
+      r#"{"type":"stream","append":"a","length":1,"event_index":1}"#
+    );
     manager
-      .broadcast("session:synthetic", json!({"type": "stream", "append": "b", "length": 2, "event_index": 2}))
+      .broadcast(
+        "session:synthetic",
+        json!({"type": "stream", "append": "b", "length": 2, "event_index": 2}),
+      )
       .await
       .unwrap();
     manager
@@ -671,10 +690,14 @@ mod tests {
     let serialize_calls = Arc::new(AtomicUsize::new(0));
     let call_count = Arc::clone(&serialize_calls);
     manager
-      .broadcast_with_serializer("session:synthetic", json!({"type": "error", "message": "failed"}), |frame| {
-        call_count.fetch_add(1, Ordering::SeqCst);
-        serialize_frame(frame)
-      })
+      .broadcast_with_serializer(
+        "session:synthetic",
+        json!({"type": "error", "message": "failed"}),
+        |frame| {
+          call_count.fetch_add(1, Ordering::SeqCst);
+          serialize_frame(frame)
+        },
+      )
       .await
       .unwrap();
     let first_frame = first.recv().await.unwrap();
@@ -692,8 +715,11 @@ mod tests {
     let manager = StreamingManager::new();
     let mut failing = manager.register_socket();
     let mut closing = manager.register_socket();
-    let answer_failing = async { failing.recv_close_request().await.unwrap().send(Err("broken pipe".into())).unwrap() };
-    let answer_closing = async { closing.recv_close_request().await.unwrap().send(Ok(())).unwrap() };
+    let answer_failing = async {
+      failing.recv_close_request().await.unwrap().send(Err("broken pipe".into())).unwrap()
+    };
+    let answer_closing =
+      async { closing.recv_close_request().await.unwrap().send(Ok(())).unwrap() };
     tokio::time::timeout(Duration::from_secs(1), async {
       tokio::join!(manager.close_all(), answer_failing, answer_closing)
     })
@@ -713,7 +739,9 @@ mod tests {
       let asked = async { closing.recv_close_request().await.unwrap().send(Ok(())).unwrap() };
       let shutdown = tokio::time::timeout(Duration::from_secs(1), manager.close_all());
       let (shutdown, ()) = tokio::join!(shutdown, async {
-        tokio::time::timeout(Duration::from_millis(500), asked).await.expect("the close reaches the second socket")
+        tokio::time::timeout(Duration::from_millis(500), asked)
+          .await
+          .expect("the close reaches the second socket")
       });
       assert!(shutdown.is_err(), "the silent socket keeps the shutdown waiting until its bound");
     }
@@ -796,7 +824,10 @@ mod tests {
   #[test]
   fn result_keeps_only_its_index() {
     let event = json!({"type": "result", "result": "", "usage": {"input_tokens": 1}, "id": "x", "event_index": 4});
-    assert_eq!(socket_frames(&event, 4, Vec::new()).unwrap(), vec![json!({"type": "result", "event_index": 4})]);
+    assert_eq!(
+      socket_frames(&event, 4, Vec::new()).unwrap(),
+      vec![json!({"type": "result", "event_index": 4})]
+    );
   }
 
   #[test]
@@ -832,8 +863,12 @@ mod tests {
         "role": "user", "content": "hi", "uploaded_files": uploaded, "input_mode": mode, "event_index": 3,
       }})
     };
-    let frames =
-      socket_frames(&event, 3, vec![echo(json!([]), Value::Null), echo(json!(["a.png"]), json!("voice"))]).unwrap();
+    let frames = socket_frames(
+      &event,
+      3,
+      vec![echo(json!([]), Value::Null), echo(json!(["a.png"]), json!("voice"))],
+    )
+    .unwrap();
     assert_eq!(
       frames,
       vec![
@@ -878,15 +913,27 @@ mod tests {
     tokio::task::yield_now().await;
     assert_eq!(subscription.recv().await.unwrap(), r#"{"type":"stream","append":"a"}"#);
     manager
-      .broadcast("session:synthetic", json!({"type": "stream", "append": "b", "commit": {"id": "c1"}}))
+      .broadcast(
+        "session:synthetic",
+        json!({"type": "stream", "append": "b", "commit": {"id": "c1"}}),
+      )
       .await
       .unwrap();
     manager
-      .broadcast("session:synthetic", json!({"type": "stream", "append": "c", "commit": {"id": "c2"}}))
+      .broadcast(
+        "session:synthetic",
+        json!({"type": "stream", "append": "c", "commit": {"id": "c2"}}),
+      )
       .await
       .unwrap();
-    assert_eq!(subscription.recv().await.unwrap(), r#"{"type":"stream","append":"b","commit":{"id":"c1"}}"#);
-    assert_eq!(subscription.recv().await.unwrap(), r#"{"type":"stream","append":"c","commit":{"id":"c2"}}"#);
+    assert_eq!(
+      subscription.recv().await.unwrap(),
+      r#"{"type":"stream","append":"b","commit":{"id":"c1"}}"#
+    );
+    assert_eq!(
+      subscription.recv().await.unwrap(),
+      r#"{"type":"stream","append":"c","commit":{"id":"c2"}}"#
+    );
     manager.broadcast("session:synthetic", json!({"type": "stream", "append": "d"})).await.unwrap();
     tokio::task::yield_now().await;
     assert_eq!(subscription.recv().await.unwrap(), r#"{"type":"stream","append":"d"}"#);

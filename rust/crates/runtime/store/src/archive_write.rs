@@ -71,7 +71,11 @@ mod tests {
     let control = home.path().join("umask-control");
     std::fs::File::create(&control).unwrap();
     let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o777;
-    assert_eq!(mode(&archive), mode(&control), "the archive takes the mode a create gives under the umask");
+    assert_eq!(
+      mode(&archive),
+      mode(&control),
+      "the archive takes the mode a create gives under the umask"
+    );
 
     std::fs::write(
       &live,
@@ -84,7 +88,11 @@ mod tests {
     let again = store.archive_events_before(session_id, cutoff).await.unwrap().unwrap();
 
     assert_eq!(again, archive);
-    assert_ne!(std::fs::metadata(&archive).unwrap().ino(), first_inode, "the recycle writes the archive by rename");
+    assert_ne!(
+      std::fs::metadata(&archive).unwrap().ino(),
+      first_inode,
+      "the recycle writes the archive by rename"
+    );
     assert_eq!(archived_ids(&archive), vec!["first", "second"]);
   }
 }

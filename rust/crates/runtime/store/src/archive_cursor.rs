@@ -18,8 +18,9 @@ impl ArchiveCursor {
     match (before, before_id) {
       (None, None) => Ok(None),
       (Some(before), Some(before_id)) => {
-        let updated_at = UtcDateTime::parse(before)
-          .map_err(|error| StoreError::invalid(format!("before is not a valid ISO timestamp: {error}")))?;
+        let updated_at = UtcDateTime::parse(before).map_err(|error| {
+          StoreError::invalid(format!("before is not a valid ISO timestamp: {error}"))
+        })?;
         if !has_timezone(before) {
           return Err(StoreError::invalid("before must be a timezone-aware ISO timestamp"));
         }

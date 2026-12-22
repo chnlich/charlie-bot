@@ -18,9 +18,15 @@ use crate::{Store, StoreError, StoreResult};
 
 impl Store {
   /// Append one event, injecting its id and an ISO 8601 timestamp when absent.
-  pub async fn append_chat_event(&self, session_id: &str, mut event: Value) -> StoreResult<ChatEvent> {
+  pub async fn append_chat_event(
+    &self,
+    session_id: &str,
+    mut event: Value,
+  ) -> StoreResult<ChatEvent> {
     Ok(
-      self.append_chat_event_checked(session_id, &mut event, |_| Ok(true))?.expect("an unguarded append always writes"),
+      self
+        .append_chat_event_checked(session_id, &mut event, |_| Ok(true))?
+        .expect("an unguarded append always writes"),
     )
   }
 
@@ -62,7 +68,8 @@ impl Store {
     event: &mut Value,
     admit: impl FnOnce(&Self) -> StoreResult<bool>,
   ) -> StoreResult<Option<ChatEvent>> {
-    let object = event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
+    let object =
+      event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
     if !object.contains_key("id") {
       object.insert("id".to_string(), Value::String(Uuid::new_v4().to_string()));
     }
@@ -92,7 +99,8 @@ impl Store {
       cached.next_event_index += 1;
       Arc::make_mut(&mut cached.events).push(Arc::new(compact.clone()));
       Arc::make_mut(&mut cached.indices).push(index);
-      lock(&self.run_facts_memo, "run facts memo mutex").refresh_events(&cached.identity, Arc::clone(&cached.events));
+      lock(&self.run_facts_memo, "run facts memo mutex")
+        .refresh_events(&cached.identity, Arc::clone(&cached.events));
       cached_events = Some(cached.events.len());
       // The returned event carries the stamp the announce paths read; only the cached copy stays unstamped.
       let mut stamped = compact.clone();
@@ -111,7 +119,8 @@ impl Store {
         Some((_, stamp)) => offset + self.count_chat_event_lines(&path, stamp)?,
         None => offset,
       };
-      compact.insert(charliebot_core::event_types::EVENT_INDEX, Value::from(total.saturating_sub(1)));
+      compact
+        .insert(charliebot_core::event_types::EVENT_INDEX, Value::from(total.saturating_sub(1)));
     }
     drop(cache);
     let kind = compact.get("type").and_then(CompactValue::as_str);
@@ -154,7 +163,11 @@ impl Store {
     }
     let separator = u64::from(!ends_with_newline(path, before.size)?);
     index.record_append(before.size + separator);
-    lock(&self.event_read_caches, "event read cache mutex").count.record_settled(path.to_path_buf(), after, index);
+    lock(&self.event_read_caches, "event read cache mutex").count.record_settled(
+      path.to_path_buf(),
+      after,
+      index,
+    );
     Ok(())
   }
 }

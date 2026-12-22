@@ -20,8 +20,13 @@ use crate::non_finite_constants::non_finite_constant;
 use crate::v1_session_conversion::V1_SESSION_CONVERSION_GUIDANCE;
 use crate::{StoreError, StoreResult};
 
-const MODEL_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ": ", indent: Some(2) };
+const MODEL_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ",",
+  key_separator: ": ",
+  indent: Some(2),
+};
 
 /// The session-listing field holding the cron expression of the task bound to the session. The cron row fields compute
 /// it per listing; the metadata file does not store it.
@@ -338,7 +343,8 @@ impl<'de> Deserialize<'de> for RoundRating {
     D: Deserializer<'de>,
   {
     let value = String::deserialize(deserializer)?;
-    Self::from_wire(&value).ok_or_else(|| serde::de::Error::unknown_variant(&value, &[THUMBS_UP, THUMBS_DOWN]))
+    Self::from_wire(&value)
+      .ok_or_else(|| serde::de::Error::unknown_variant(&value, &[THUMBS_UP, THUMBS_DOWN]))
   }
 }
 
@@ -471,7 +477,8 @@ impl<'de> Deserialize<'de> for TaskSpec {
       return Err(serde::de::Error::custom("a cold-read task requires cold_read"));
     }
     if fields.task_type != Some(TaskType::ColdRead) && fields.cold_read.is_some() {
-      let task_type = fields.task_type.map_or_else(|| "None".to_string(), |value| format!("{value:?}"));
+      let task_type =
+        fields.task_type.map_or_else(|| "None".to_string(), |value| format!("{value:?}"));
       return Err(serde::de::Error::custom(format!("a {task_type} task rejects cold_read")));
     }
     Ok(Self {
@@ -496,7 +503,9 @@ pub const REQUESTER_WORDS_HEADING: &str = "Requester Words";
 /// Words".
 pub fn requester_words_heading_line(task_spec: &str) -> Option<usize> {
   task_spec.lines().position(|line| {
-    line.strip_prefix("## ").is_some_and(|name| name.trim_end_matches([' ', '\t']) == REQUESTER_WORDS_HEADING)
+    line
+      .strip_prefix("## ")
+      .is_some_and(|name| name.trim_end_matches([' ', '\t']) == REQUESTER_WORDS_HEADING)
   })
 }
 
@@ -981,12 +990,15 @@ pub fn read_metadata(path: &Path, log_event: &str) -> anyhow::Result<Option<Valu
       return Ok(None);
     }
   };
-  let text = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", path.display()))?;
+  let text =
+    String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", path.display()))?;
   match serde_json::from_str::<Value>(&text) {
     Ok(Value::Null) => Ok(None),
     Ok(value) => Ok(Some(value)),
     Err(error) => match non_finite_constant(&text) {
-      Some(constant) => Err(anyhow::anyhow!("{}: JSON value {constant} is not representable", path.display())),
+      Some(constant) => {
+        Err(anyhow::anyhow!("{}: JSON value {constant} is not representable", path.display()))
+      }
       None => {
         tracing::debug!(path = %path.display(), error = %error, "{log_event}");
         Ok(None)
@@ -1009,7 +1021,8 @@ fn finish_metadata(
   let mut placed_slots = HashSet::new();
   for (name, value) in fields {
     output.insert(name.to_string(), value);
-    let slots_after_name = slots.iter().enumerate().filter(|(_, slot)| slot.on == on && slot.after == Some(name));
+    let slots_after_name =
+      slots.iter().enumerate().filter(|(_, slot)| slot.on == on && slot.after == Some(name));
     for (index, slot) in slots_after_name {
       place_slot(&mut output, extras, slot);
       placed_slots.insert(index);
@@ -1022,8 +1035,11 @@ fn finish_metadata(
       placed_slots.insert(index);
     }
   }
-  let owned: HashSet<&str> =
-    slots.iter().filter(|slot| slot.on == on).flat_map(|slot| slot.fields.iter().map(|field| field.name)).collect();
+  let owned: HashSet<&str> = slots
+    .iter()
+    .filter(|slot| slot.on == on)
+    .flat_map(|slot| slot.fields.iter().map(|field| field.name))
+    .collect();
   for (name, value) in extras {
     if !owned.contains(name.as_str()) {
       output.insert(name.clone(), value.clone());
@@ -1034,7 +1050,10 @@ fn finish_metadata(
 
 fn place_slot(output: &mut Map<String, Value>, extras: &Map<String, Value>, slot: &MetadataSlot) {
   for field in &slot.fields {
-    output.insert(field.name.to_string(), extras.get(field.name).cloned().unwrap_or_else(|| field.default.clone()));
+    output.insert(
+      field.name.to_string(),
+      extras.get(field.name).cloned().unwrap_or_else(|| field.default.clone()),
+    );
   }
 }
 
@@ -1069,7 +1088,10 @@ mod tests {
 
     assert_eq!(
       ratings.0,
-      vec![("round-a".to_string(), RoundRating::ThumbsDown), ("round-b".to_string(), RoundRating::ThumbsUp),]
+      vec![
+        ("round-a".to_string(), RoundRating::ThumbsDown),
+        ("round-b".to_string(), RoundRating::ThumbsUp),
+      ]
     );
   }
 
@@ -1088,7 +1110,8 @@ mod tests {
     let mut session = SessionMetadata::new("synthetic-id", "session", TaskProfile::Manager);
     session.set_extra("probe_note", json!("hello"));
     session.set_extra("left_by_deleted_package", json!({"nested": [1, 2]}));
-    let value: Value = serde_json::from_str(&session.to_json_string(&sample_slots(), true)).unwrap();
+    let value: Value =
+      serde_json::from_str(&session.to_json_string(&sample_slots(), true)).unwrap();
     let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
     let group = keys.iter().position(|key| *key == "group").unwrap();
     assert_eq!(&keys[group + 1..group + 3], &["probe_note", "probe_count"]);
@@ -1101,7 +1124,8 @@ mod tests {
     let session = SessionMetadata::new("synthetic-id", "session", TaskProfile::Manager);
     let session_keys: Value = serde_json::from_str(&session.to_json_string(&[], false)).unwrap();
     let thread: ThreadMetadata =
-      serde_json::from_str(r#"{"session_id":"synthetic-session","description":"synthetic"}"#).unwrap();
+      serde_json::from_str(r#"{"session_id":"synthetic-session","description":"synthetic"}"#)
+        .unwrap();
     let thread_keys = serde_json::to_value(&thread).unwrap();
     let sorted_keys = |value: &Value| -> Vec<String> {
       let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
@@ -1122,7 +1146,8 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(charliebot_core::metadata_slot::METADATA_FILE_NAME);
     std::fs::write(&path, r#"{"name":"Synthetic","profile":"manager"}"#).unwrap();
-    let metadata = SessionMetadata::from_json(&std::fs::read_to_string(path).unwrap(), None).unwrap();
+    let metadata =
+      SessionMetadata::from_json(&std::fs::read_to_string(path).unwrap(), None).unwrap();
     let slots = vec![MetadataSlot {
       owner: "synthetic",
       on: MetadataFile::Session,
@@ -1190,7 +1215,8 @@ mod tests {
       "slack_fixture_ts",
       "slack_origin",
     ];
-    let actual_fields: std::collections::BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    let actual_fields: std::collections::BTreeSet<&str> =
+      object.keys().map(String::as_str).collect();
     let expected_fields: std::collections::BTreeSet<&str> = expected_fields.into_iter().collect();
     assert_eq!(actual_fields, expected_fields);
 
@@ -1252,7 +1278,10 @@ mod tests {
   fn aware_datetimes_render_with_six_digits_and_utc_suffix() {
     let value = UtcDateTime::parse("2026-01-01T00:00:00.123400+00:00").unwrap();
     assert_eq!(value.to_string(), "2026-01-01T00:00:00.123400Z");
-    assert_eq!(UtcDateTime::parse("2026-01-01T00:00:00").unwrap().to_string(), "2026-01-01T00:00:00Z");
+    assert_eq!(
+      UtcDateTime::parse("2026-01-01T00:00:00").unwrap().to_string(),
+      "2026-01-01T00:00:00Z"
+    );
   }
 
   #[test]
@@ -1341,7 +1370,8 @@ mod tests {
     let cold_read = spec.cold_read.as_ref().unwrap();
     assert_eq!(cold_read.page_path, "p");
 
-    let event_ref: EventRef = serde_json::from_str(r#"{"session_id":"s","event_id":"e","future_field":3}"#).unwrap();
+    let event_ref: EventRef =
+      serde_json::from_str(r#"{"session_id":"s","event_id":"e","future_field":3}"#).unwrap();
     assert_eq!(event_ref.event_id.as_deref(), Some("e"));
 
     // The known fields round-trip through a write and a second read; the unknown fields are not written back.
@@ -1363,8 +1393,12 @@ mod tests {
       trigger: "where are we?".to_string(),
     };
     let value = serde_json::to_value(&spec).expect("a cold-read spec serializes");
-    let mut keys: Vec<&str> =
-      value.as_object().expect("a cold-read spec is an object").keys().map(String::as_str).collect();
+    let mut keys: Vec<&str> = value
+      .as_object()
+      .expect("a cold-read spec is an object")
+      .keys()
+      .map(String::as_str)
+      .collect();
     keys.sort_unstable();
     let mut owned = [COLD_READ_PAGE_PATH_FIELD, COLD_READ_GENRE_FIELD, COLD_READ_TRIGGER_FIELD];
     owned.sort_unstable();
@@ -1376,8 +1410,9 @@ mod tests {
     let error = SessionMetadata::from_json(r#"{"id":"legacy","name":"legacy"}"#, None).unwrap_err();
     let message = error.to_string();
     assert!(
-      message
-        .ends_with(&format!("session metadata requires a schema_version 2 profile; {V1_SESSION_CONVERSION_GUIDANCE}")),
+      message.ends_with(&format!(
+        "session metadata requires a schema_version 2 profile; {V1_SESSION_CONVERSION_GUIDANCE}"
+      )),
       "{message}"
     );
     assert!(message.contains("the conversion script was deleted"), "{message}");
@@ -1452,7 +1487,10 @@ mod tests {
   #[test]
   fn read_metadata_answers_none_for_every_none_and_fails_a_nan_document() {
     let (_dir, path) = metadata_with(br#"{"profile": "manager"}"#);
-    assert_eq!(super::read_metadata(&path, "probe_read_failed").unwrap().unwrap()["profile"], "manager");
+    assert_eq!(
+      super::read_metadata(&path, "probe_read_failed").unwrap().unwrap()["profile"],
+      "manager"
+    );
 
     for text in [b"".as_slice(), b"null".as_slice(), b"{not json".as_slice()] {
       let (_dir, path) = metadata_with(text);
@@ -1464,6 +1502,9 @@ mod tests {
 
     let (_dir, path) = metadata_with(b"NaN");
     let error = super::read_metadata(&path, "probe_read_failed").unwrap_err();
-    assert_eq!(error.to_string(), format!("{}: JSON value NaN is not representable", path.display()));
+    assert_eq!(
+      error.to_string(),
+      format!("{}: JSON value NaN is not representable", path.display())
+    );
   }
 }

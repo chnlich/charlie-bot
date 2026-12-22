@@ -4,7 +4,8 @@ use super::*;
 use crate::hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
 use crate::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use crate::store::test_support::{
-  assistant_event, assistant_text_event, make_test_store, make_test_store_with_runtime, open_test_store,
+  assistant_event, assistant_text_event, make_test_store, make_test_store_with_runtime,
+  open_test_store,
 };
 use crate::streaming::Subscription;
 
@@ -23,9 +24,17 @@ async fn aggregator_seed_history_load_runs_on_the_blocking_pool() {
   store.prime_aggregator("synthetic").await.unwrap();
   let read_thread = thread_rx.recv().unwrap();
   assert_ne!(read_thread, runtime_thread);
-  assert_eq!(store.history_work().file_reads, reads + 1, "aggregator seeding reads the live history once");
+  assert_eq!(
+    store.history_work().file_reads,
+    reads + 1,
+    "aggregator seeding reads the live history once"
+  );
   store.prime_aggregator("synthetic").await.unwrap();
-  assert_eq!(store.history_work().file_reads, reads + 1, "a cached aggregator does not read history again");
+  assert_eq!(
+    store.history_work().file_reads,
+    reads + 1,
+    "a cached aggregator does not read history again"
+  );
 }
 
 /// A held prime builds no aggregator and reads no history, so its announce skips the session. A task that the held
@@ -43,19 +52,37 @@ async fn a_held_prime_builds_no_aggregator_and_a_spawned_task_is_not_held() {
   let spawn_store = Arc::clone(&store);
   crate::hold_aggregator_builds(async {
     let epoch = store.prime_aggregator("held").await.unwrap();
-    let event = store.append_chat_event("held", json!({"type": "task_input_acknowledged", "input_ids": []})).await;
+    let event = store
+      .append_chat_event("held", json!({"type": "task_input_acknowledged", "input_ids": []}))
+      .await;
     store.announce_appended_event("held", &event.unwrap(), epoch).await.unwrap();
-    tokio::spawn(async move { spawn_store.prime_aggregator("spawned").await.unwrap() }).await.unwrap();
+    tokio::spawn(async move { spawn_store.prime_aggregator("spawned").await.unwrap() })
+      .await
+      .unwrap();
   })
   .await;
 
-  assert!(!store.session_events.aggregators.lock().unwrap().contains_key("held"), "the held prime built none");
-  assert!(store.session_events.aggregators.lock().unwrap().contains_key("spawned"), "the spawned task is not held");
-  assert_eq!(store.history_work().file_reads, reads + 1, "only the spawned task's prime read its log");
+  assert!(
+    !store.session_events.aggregators.lock().unwrap().contains_key("held"),
+    "the held prime built none"
+  );
+  assert!(
+    store.session_events.aggregators.lock().unwrap().contains_key("spawned"),
+    "the spawned task is not held"
+  );
+  assert_eq!(
+    store.history_work().file_reads,
+    reads + 1,
+    "only the spawned task's prime read its log"
+  );
   let frame = tokio::time::timeout(std::time::Duration::from_millis(1), subscription.recv()).await;
   assert!(frame.is_err(), "the announce skips a session without an aggregator");
   store.prime_aggregator("held").await.unwrap();
-  assert_eq!(store.history_work().file_reads, reads + 2, "the first prime after the hold reads the log");
+  assert_eq!(
+    store.history_work().file_reads,
+    reads + 2,
+    "the first prime after the hold reads the log"
+  );
   let seeded = store.cached_chat_events("held").unwrap();
   assert_eq!(seeded.len(), 2, "the aggregator seed holds the held append");
 }
@@ -64,12 +91,22 @@ async fn a_held_prime_builds_no_aggregator_and_a_spawned_task_is_not_held() {
 struct RendererHook(Vec<&'static str>);
 
 impl RuntimeEventHooks for RendererHook {
-  fn copy_on_fork(&self, _parent_dir: &std::path::Path, _child_dir: &std::path::Path) -> StoreResult<()> {
+  fn copy_on_fork(
+    &self,
+    _parent_dir: &std::path::Path,
+    _child_dir: &std::path::Path,
+  ) -> StoreResult<()> {
     Ok(())
   }
 
   fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
-    Ok(self.0.iter().map(|name| (name.to_string(), Arc::new(|_: &Value| Ok(None)) as Arc<dyn EventRenderer>)).collect())
+    Ok(
+      self
+        .0
+        .iter()
+        .map(|name| (name.to_string(), Arc::new(|_: &Value| Ok(None)) as Arc<dyn EventRenderer>))
+        .collect(),
+    )
   }
 
   fn mark_sidebar_dirty(&self, session_id: &str) {
@@ -84,7 +121,9 @@ impl RuntimeEventHooks for RendererHook {
 /// Drain every frame already queued on a subscription. A frame is queued before its send returns.
 async fn drain_frames(subscription: &mut Subscription) -> Vec<Value> {
   let mut frames = Vec::new();
-  while let Ok(Some(frame)) = tokio::time::timeout(std::time::Duration::from_millis(1), subscription.recv()).await {
+  while let Ok(Some(frame)) =
+    tokio::time::timeout(std::time::Duration::from_millis(1), subscription.recv()).await
+  {
     frames.push(serde_json::from_str(&frame).unwrap());
   }
   frames
@@ -121,13 +160,18 @@ async fn seed_session(store: &Store) {
 struct FeatureEventHook;
 
 impl RuntimeEventHooks for FeatureEventHook {
-  fn copy_on_fork(&self, _parent_dir: &std::path::Path, _child_dir: &std::path::Path) -> StoreResult<()> {
+  fn copy_on_fork(
+    &self,
+    _parent_dir: &std::path::Path,
+    _child_dir: &std::path::Path,
+  ) -> StoreResult<()> {
     Ok(())
   }
 
   fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn crate::hooks::EventRenderer>)>> {
-    let renderer: Arc<dyn crate::hooks::EventRenderer> =
-      Arc::new(|event: &Value| Ok(Some(json!({"role": "feature", "content": event["content"].clone()}))));
+    let renderer: Arc<dyn crate::hooks::EventRenderer> = Arc::new(|event: &Value| {
+      Ok(Some(json!({"role": "feature", "content": event["content"].clone()})))
+    });
     Ok(vec![("feature_event".to_string(), renderer)])
   }
 
@@ -270,8 +314,9 @@ async fn mark_read_without_a_position_keeps_the_stored_one() {
 #[test]
 fn construction_supplies_feature_renderers_to_message_helpers() {
   let (_home, store) = make_test_store_with_runtime(Arc::new(FeatureEventHook));
-  let messages =
-    store.events_to_messages(&[json!({"type": "feature_event", "content": "feature text"}).into()]).unwrap();
+  let messages = store
+    .events_to_messages(&[json!({"type": "feature_event", "content": "feature text"}).into()])
+    .unwrap();
   assert_eq!(
     messages,
     vec![json!({
@@ -322,7 +367,9 @@ async fn an_old_announce_is_skipped_after_the_aggregator_epoch_changes() {
     .unwrap();
   store.drop_session_runtime_state("synthetic");
   store.announce_appended_event("synthetic", &event, epoch).await.unwrap();
-  assert!(tokio::time::timeout(std::time::Duration::from_millis(1), subscription.recv()).await.is_err());
+  assert!(
+    tokio::time::timeout(std::time::Duration::from_millis(1), subscription.recv()).await.is_err()
+  );
 }
 
 #[tokio::test]
@@ -330,7 +377,9 @@ async fn compaction_inputs_persist_the_synthesized_event_shapes() {
   let (_home, store) = make_test_store();
   store.prime_aggregator("synthetic").await.unwrap();
   let mut subscription = store.subscribe(&streaming::session_channel("synthetic"));
-  assert!(store.handle_compaction_event("synthetic", &json!({"type": "user"})).await.unwrap().is_none());
+  assert!(
+    store.handle_compaction_event("synthetic", &json!({"type": "user"})).await.unwrap().is_none()
+  );
 
   let boundary = store
     .handle_compaction_event(
@@ -350,7 +399,10 @@ async fn compaction_inputs_persist_the_synthesized_event_shapes() {
   assert_eq!(raw["type"], "context_compacted");
 
   let failed = store
-    .handle_compaction_event("synthetic", &json!({"type": "system", "subtype": "status", "compact_result": "failed"}))
+    .handle_compaction_event(
+      "synthetic",
+      &json!({"type": "system", "subtype": "status", "compact_result": "failed"}),
+    )
     .await
     .unwrap()
     .unwrap();
@@ -365,13 +417,22 @@ async fn compaction_inputs_persist_the_synthesized_event_shapes() {
 async fn first_paint_surfaces_are_disjoint() {
   let (_home, store) = make_test_store();
   write_test_session(&store, "synthetic");
-  store.persist_and_broadcast("synthetic", json!({"type": "user", "content": "q1", "timestamp": "t1"})).await.unwrap();
-  store.persist_and_broadcast("synthetic", assistant_event("reply1", "a1")).await.unwrap();
   store
-    .persist_and_broadcast("synthetic", json!({"type": "master_done", "thinking_seconds": 1, "timestamp": "t2"}))
+    .persist_and_broadcast("synthetic", json!({"type": "user", "content": "q1", "timestamp": "t1"}))
     .await
     .unwrap();
-  store.persist_and_broadcast("synthetic", json!({"type": "user", "content": "q2", "timestamp": "t3"})).await.unwrap();
+  store.persist_and_broadcast("synthetic", assistant_event("reply1", "a1")).await.unwrap();
+  store
+    .persist_and_broadcast(
+      "synthetic",
+      json!({"type": "master_done", "thinking_seconds": 1, "timestamp": "t2"}),
+    )
+    .await
+    .unwrap();
+  store
+    .persist_and_broadcast("synthetic", json!({"type": "user", "content": "q2", "timestamp": "t3"}))
+    .await
+    .unwrap();
   store.persist_and_broadcast("synthetic", assistant_event("IN PROGRESS", "a2")).await.unwrap();
 
   let projection = store.get_message_projection("synthetic").unwrap().unwrap();
@@ -390,11 +451,17 @@ async fn an_archived_session_has_no_message_projection() {
   let (_home, store) = make_test_store();
   write_test_session(&store, "synthetic");
   store
-    .append_chat_event("synthetic", json!({"type": "user", "content": "old", "timestamp": "2020-01-01T00:00:00Z"}))
+    .append_chat_event(
+      "synthetic",
+      json!({"type": "user", "content": "old", "timestamp": "2020-01-01T00:00:00Z"}),
+    )
     .await
     .unwrap();
   store
-    .append_chat_event("synthetic", json!({"type": "user", "content": "new", "timestamp": "2030-01-01T00:00:00Z"}))
+    .append_chat_event(
+      "synthetic",
+      json!({"type": "user", "content": "new", "timestamp": "2030-01-01T00:00:00Z"}),
+    )
     .await
     .unwrap();
   assert!(store.get_message_projection("synthetic").unwrap().is_some());
@@ -409,7 +476,10 @@ async fn persist_user_event_broadcasts_message_delta_only() {
   write_test_session(&store, "synthetic");
   store.prime_aggregator("synthetic").await.unwrap();
   let mut subscription = store.subscribe(&streaming::session_channel("synthetic"));
-  store.persist_and_broadcast("synthetic", json!({"type": "user", "content": "hi", "timestamp": "ts"})).await.unwrap();
+  store
+    .persist_and_broadcast("synthetic", json!({"type": "user", "content": "hi", "timestamp": "ts"}))
+    .await
+    .unwrap();
   let frames = drain_frames(&mut subscription).await;
   assert_eq!(frames.len(), 1);
   assert_eq!(frames[0]["type"], "message");
@@ -447,12 +517,18 @@ async fn lazy_init_aggregator_after_restart_does_not_replay_history() {
   // Root-session creation writes this fact before the three chat events in
   // the recorded fixture, so the new user event has global index 4.
   store.append_chat_event("synthetic", json!({"type": "task_created"})).await.unwrap();
-  store.persist_and_broadcast("synthetic", json!({"type": "user", "content": "hi", "timestamp": "t1"})).await.unwrap();
+  store
+    .persist_and_broadcast("synthetic", json!({"type": "user", "content": "hi", "timestamp": "t1"}))
+    .await
+    .unwrap();
   let mut answer = assistant_text_event("ok");
   answer["timestamp"] = json!("t2");
   store.persist_and_broadcast("synthetic", answer).await.unwrap();
   store
-    .persist_and_broadcast("synthetic", json!({"type": "master_done", "thinking_seconds": 1, "timestamp": "t3"}))
+    .persist_and_broadcast(
+      "synthetic",
+      json!({"type": "master_done", "thinking_seconds": 1, "timestamp": "t3"}),
+    )
     .await
     .unwrap();
 
@@ -461,7 +537,10 @@ async fn lazy_init_aggregator_after_restart_does_not_replay_history() {
   restarted.prime_aggregator("synthetic").await.unwrap();
   let mut subscription = restarted.subscribe(&streaming::session_channel("synthetic"));
   restarted
-    .persist_and_broadcast("synthetic", json!({"type": "user", "content": "next", "timestamp": "t4"}))
+    .persist_and_broadcast(
+      "synthetic",
+      json!({"type": "user", "content": "next", "timestamp": "t4"}),
+    )
     .await
     .unwrap();
   let frames = drain_frames(&mut subscription).await;
@@ -511,10 +590,21 @@ async fn persist_on_idle_sessions_builds_no_aggregator_or_event_cache() {
 
   let counts = store.holder_counts();
   assert_eq!(counts.aggregators_entries, 0, "an append on an idle session builds no aggregator");
-  assert_eq!(counts.events_cache_sessions, 0, "an append on an idle session does not populate the parsed event cache");
-  assert_eq!(store.history_work().file_reads, reads, "an append on an idle session loads no parsed live history");
+  assert_eq!(
+    counts.events_cache_sessions, 0,
+    "an append on an idle session does not populate the parsed event cache"
+  );
+  assert_eq!(
+    store.history_work().file_reads,
+    reads,
+    "an append on an idle session loads no parsed live history"
+  );
   for session_id in &sessions {
-    assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 2, "the audit event is in the log");
+    assert_eq!(
+      store.get_chat_event_count_sync(session_id).unwrap(),
+      2,
+      "the audit event is in the log"
+    );
   }
 }
 
@@ -540,8 +630,10 @@ async fn concurrent_first_persists_catch_up_once() {
   let (_home, store) = make_test_store();
   seed_session(&store).await;
 
-  let (first, second) =
-    tokio::join!(store.get_or_init_aggregator("synthetic"), store.get_or_init_aggregator("synthetic"));
+  let (first, second) = tokio::join!(
+    store.get_or_init_aggregator("synthetic"),
+    store.get_or_init_aggregator("synthetic")
+  );
   let (first, second) = (first.unwrap(), second.unwrap());
   assert!(Arc::ptr_eq(&first, &second));
   assert_eq!(first.lock().await.pending_draft_message().unwrap()["content"], "seed answer");
@@ -603,16 +695,20 @@ async fn status_failed_emits_context_compact_failed() {
   ];
   for (input, expected_error) in rows {
     let event = store.handle_compaction_event("synthetic", &input).await.unwrap().unwrap();
-    assert_eq!(strip_stamps(event), json!({"type": "context_compact_failed", "error": expected_error}));
+    assert_eq!(
+      strip_stamps(event),
+      json!({"type": "context_compact_failed", "error": expected_error})
+    );
   }
 }
 
 #[test]
 fn an_event_type_rendered_twice_fails_store_construction() {
   let home = tempfile::tempdir().unwrap();
-  let error = open_test_store(home.path(), Arc::new(RendererHook(vec!["first_event", "first_event"])))
-    .err()
-    .expect("two renderers for one event type must fail");
+  let error =
+    open_test_store(home.path(), Arc::new(RendererHook(vec!["first_event", "first_event"])))
+      .err()
+      .expect("two renderers for one event type must fail");
   assert!(error.to_string().contains("first_event"));
 }
 

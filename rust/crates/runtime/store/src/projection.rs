@@ -49,7 +49,12 @@ impl MessageProjection {
   ) -> StoreResult<Self> {
     let mut projection = Self {
       offset: event_index_offset,
-      aggregator: MessageAggregator::with_renderers(event_index_offset, false, event_renderers, backends),
+      aggregator: MessageAggregator::with_renderers(
+        event_index_offset,
+        false,
+        event_renderers,
+        backends,
+      ),
       committed_final: Vec::new(),
       separators_final: Vec::new(),
       region_events: Vec::new(),
@@ -65,7 +70,11 @@ impl MessageProjection {
   }
 
   /// Return a copy advanced by newly appended events, with `indices` naming their absolute global indices.
-  pub fn advanced(&self, events: &[SharedChatEvent], indices: Option<&[usize]>) -> StoreResult<Self> {
+  pub fn advanced(
+    &self,
+    events: &[SharedChatEvent],
+    indices: Option<&[usize]>,
+  ) -> StoreResult<Self> {
     let mut copied = Self {
       offset: self.offset,
       aggregator: self.aggregator.clone_state(),
@@ -107,14 +116,22 @@ impl MessageProjection {
   pub fn tail(&self, limit: usize) -> (Vec<Value>, usize, bool) {
     let total = self.committed.len();
     let start = self.snap_to_turn_start(total.saturating_sub(limit));
-    (self.committed[start..].iter().map(|message| message.as_ref().clone()).collect(), start, start > 0)
+    (
+      self.committed[start..].iter().map(|message| message.as_ref().clone()).collect(),
+      start,
+      start > 0,
+    )
   }
 
   /// Return the turn-aligned page before the message ordinal.
   pub fn slice_before(&self, before: usize, limit: usize) -> (Vec<Value>, usize, bool) {
     let before = before.min(self.committed.len());
     let start = self.snap_to_turn_start(before.saturating_sub(limit));
-    (self.committed[start..before].iter().map(|message| message.as_ref().clone()).collect(), start, start > 0)
+    (
+      self.committed[start..before].iter().map(|message| message.as_ref().clone()).collect(),
+      start,
+      start > 0,
+    )
   }
 
   fn ingest(&mut self, events: &[SharedChatEvent], indices: Option<&[usize]>) -> StoreResult<()> {
@@ -125,13 +142,16 @@ impl MessageProjection {
       Some(indices) => *indices.get(position).expect("the index slice runs parallel to the events"),
       None => fed_base + position,
     }));
-    let closed = message_events::stable_closed_prefix_len(self.region_events.iter().map(|event| event.as_ref()));
+    let closed = message_events::stable_closed_prefix_len(
+      self.region_events.iter().map(|event| event.as_ref()),
+    );
     if closed > 0 {
       let prefix = self.region_events[..closed].to_vec();
       let prefix_indices = self.region_indices[..closed].to_vec();
       self.region_events.drain(..closed);
       self.region_indices.drain(..closed);
-      let (messages, separators, updates) = fold_messages(&mut self.aggregator, &prefix, &prefix_indices, self.offset)?;
+      let (messages, separators, updates) =
+        fold_messages(&mut self.aggregator, &prefix, &prefix_indices, self.offset)?;
       let committed_len = self.committed_final.len();
       self.separators_final.extend(separators.into_iter().map(|pos| committed_len + pos));
       self.committed_final.extend(messages.into_iter().map(Arc::new));
@@ -145,7 +165,9 @@ impl MessageProjection {
     self.committed.extend(region_messages.into_iter().map(Arc::new));
     apply_updates(&mut self.committed, region_updates)?;
     self.separator_ordinals = self.separators_final.clone();
-    self.separator_ordinals.extend(region_separators.into_iter().map(|pos| self.committed_final.len() + pos));
+    self
+      .separator_ordinals
+      .extend(region_separators.into_iter().map(|pos| self.committed_final.len() + pos));
     self.pending_draft = view_aggregator.pending_draft_message();
     self.history.clone_from(&self.committed);
     if let Some(draft) = &self.pending_draft {
@@ -167,7 +189,8 @@ pub fn events_to_messages<T: AsRef<ChatEvent>>(
   event_renderers: HashMap<String, Arc<dyn EventRenderer>>,
   backends: BackendsConfig,
 ) -> StoreResult<Vec<Value>> {
-  let mut aggregator = MessageAggregator::with_renderers(event_index_offset, false, event_renderers, backends);
+  let mut aggregator =
+    MessageAggregator::with_renderers(event_index_offset, false, event_renderers, backends);
   let refs = events.iter().map(|event| event.as_ref()).collect::<Vec<&ChatEvent>>();
   let indexed = message_events::stable_history_projection(&refs)?;
   let mut deltas = aggregator.feed_indexed(&indexed)?;
@@ -182,7 +205,8 @@ pub fn events_to_view<T: AsRef<ChatEvent>>(
   event_renderers: HashMap<String, Arc<dyn EventRenderer>>,
   backends: BackendsConfig,
 ) -> StoreResult<(Vec<Value>, Option<Value>)> {
-  let mut aggregator = MessageAggregator::with_renderers(event_index_offset, false, event_renderers, backends);
+  let mut aggregator =
+    MessageAggregator::with_renderers(event_index_offset, false, event_renderers, backends);
   let refs = events.iter().map(|event| event.as_ref()).collect::<Vec<&ChatEvent>>();
   let indexed = message_events::stable_history_projection(&refs)?;
   let messages = messages_of(aggregator.feed_indexed(&indexed)?)?;
@@ -199,10 +223,11 @@ pub(crate) fn messages_of(deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
       Some("message") => messages.push(delta["message"].clone()),
       Some("message_update") => {
         let update = delta["message"].clone();
-        let position = messages
-          .iter()
-          .rposition(|message| message.get("id") == update.get("id"))
-          .ok_or_else(|| StoreError::new("message_update names no committed message"))?;
+        let position =
+          messages
+            .iter()
+            .rposition(|message| message.get("id") == update.get("id"))
+            .ok_or_else(|| StoreError::new("message_update names no committed message"))?;
         messages[position] = update;
       }
       Some(MESSAGE_MOVE) => {
@@ -215,7 +240,11 @@ pub(crate) fn messages_of(deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
       }
       Some(STREAM_FRAME) => {}
       None => {}
-      Some(other) => return Err(StoreError::new(format!("frame type `{other}` is not one the aggregator emits"))),
+      Some(other) => {
+        return Err(StoreError::new(format!(
+          "frame type `{other}` is not one the aggregator emits"
+        )));
+      }
     }
   }
   Ok(messages)
@@ -253,25 +282,35 @@ fn fold_messages(
   for delta in aggregator.feed_indexed(&indexed)? {
     match delta.get("type").and_then(Value::as_str) {
       Some("message") => {
-        let message =
-          delta.get("message").ok_or_else(|| StoreError::new("message delta is missing its message"))?.clone();
+        let message = delta
+          .get("message")
+          .ok_or_else(|| StoreError::new("message delta is missing its message"))?
+          .clone();
         if message.get("role").and_then(Value::as_str) == Some(SEPARATOR_ROLE) {
           separators.push(messages.len());
         }
         messages.push(message);
       }
       Some("message_update") => {
-        let update = delta.get("message").ok_or_else(|| StoreError::new("message_update is missing its message"))?;
+        let update = delta
+          .get("message")
+          .ok_or_else(|| StoreError::new("message_update is missing its message"))?;
         updates.push(update.clone());
       }
       // A page load defers each arrival that no turn receives to the end of its interval, so its fold has no move to
       // make. A move frame here means that the fold's events and its deferral disagree.
       Some(MESSAGE_MOVE) => {
-        return Err(StoreError::new("a page load's fold sends no message_move: its undelivered arrivals are deferred"));
+        return Err(StoreError::new(
+          "a page load's fold sends no message_move: its undelivered arrivals are deferred",
+        ));
       }
       Some(STREAM_FRAME) => {}
       None => {}
-      Some(other) => return Err(StoreError::new(format!("frame type `{other}` is not one the aggregator emits"))),
+      Some(other) => {
+        return Err(StoreError::new(format!(
+          "frame type `{other}` is not one the aggregator emits"
+        )));
+      }
     }
   }
   Ok((messages, separators, updates))
@@ -295,20 +334,31 @@ mod tests {
   fn projection_builds_read_the_cached_events_in_place() {
     let events = shared_events(&many_messages_events(30));
     let before = object_copy_count();
-    let projection = MessageProjection::new(&events[..20], None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    let projection =
+      MessageProjection::new(&events[..20], None, 0, HashMap::new(), BackendsConfig::default())
+        .unwrap();
     let advanced = projection.advanced(&events[20..], None).unwrap();
-    assert_eq!(object_copy_count() - before, 0, "a build and an advance copy no event into an owned Value");
+    assert_eq!(
+      object_copy_count() - before,
+      0,
+      "a build and an advance copy no event into an owned Value"
+    );
     assert_eq!(advanced.event_count(), 30);
 
     let before = object_copy_count();
     let _ = events[0].to_value();
-    assert_eq!(object_copy_count() - before, 1, "an owned event copy is counted, so the zero above is measured");
+    assert_eq!(
+      object_copy_count() - before,
+      1,
+      "an owned event copy is counted, so the zero above is measured"
+    );
   }
 
   #[test]
   fn projection_views_share_the_committed_message_allocations() {
     let events = shared_events(&turned_messages_events(&[1, 1]));
-    let projection = MessageProjection::new(&events, None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    let projection =
+      MessageProjection::new(&events, None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
 
     assert!(!projection.committed_final.is_empty());
     assert!(
@@ -336,11 +386,18 @@ mod tests {
       json!({"id": "u2", "type": "user", "content": "next"}),
       json!({"id": "a2", "type": "assistant", "message": {"content": [{"type": "text", "text": "draft"}]}}),
     ];
-    let projection =
-      MessageProjection::new(&shared_events(&events), None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    let projection = MessageProjection::new(
+      &shared_events(&events),
+      None,
+      0,
+      HashMap::new(),
+      BackendsConfig::default(),
+    )
+    .unwrap();
     assert_eq!(
       projection.history().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),
-      events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default()).unwrap()
+      events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default())
+        .unwrap()
     );
     let (tail, _, _) = projection.tail(40);
     assert!(!tail.iter().any(|message| message["content"] == "draft"));
@@ -381,7 +438,8 @@ mod tests {
       for step in 0..length - 1 {
         events.push(assistant_event(&format!("a{turn}-{step}"), &format!("a{turn}-{step}")));
       }
-      events.push(json!({"id": format!("done{turn}"), "type": "master_done", "thinking_seconds": 1}));
+      events
+        .push(json!({"id": format!("done{turn}"), "type": "master_done", "thinking_seconds": 1}));
     }
     events
   }
@@ -395,11 +453,18 @@ mod tests {
       ("empty", Vec::new()),
     ];
     for (name, events) in fixtures {
-      let projection =
-        MessageProjection::new(&shared_events(&events), None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+      let projection = MessageProjection::new(
+        &shared_events(&events),
+        None,
+        0,
+        HashMap::new(),
+        BackendsConfig::default(),
+      )
+      .unwrap();
       assert_eq!(
         projection.history().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),
-        events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default()).unwrap(),
+        events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default())
+          .unwrap(),
         "projection history differs from events_to_messages for {name}"
       );
     }
@@ -416,7 +481,8 @@ mod tests {
     )
     .unwrap();
     let committed = projection.committed();
-    let full_ids: Vec<&str> = committed.iter().map(|message| message["id"].as_str().unwrap()).collect();
+    let full_ids: Vec<&str> =
+      committed.iter().map(|message| message["id"].as_str().unwrap()).collect();
     assert_eq!(committed.len(), 192);
 
     for limit in [1, 7, 40, 100] {
@@ -424,14 +490,18 @@ mod tests {
       let mut before = committed.len();
       while before > 0 {
         let (page, next, more) = projection.slice_before(before, limit);
-        assert!(next == 0 || committed[next - 1]["role"] == "separator", "page start must be a turn start");
+        assert!(
+          next == 0 || committed[next - 1]["role"] == "separator",
+          "page start must be a turn start"
+        );
         assert!(
           page.len() >= limit || next == 0,
           "page must hold at least `limit` messages unless history is exhausted"
         );
         assert!(next < before, "next_before must be strictly < before for a non-empty page");
         assert_eq!(more, next > 0);
-        collected_ids.extend(page.iter().map(|message| message["id"].as_str().unwrap().to_string()));
+        collected_ids
+          .extend(page.iter().map(|message| message["id"].as_str().unwrap().to_string()));
         before = next;
       }
       assert_eq!(collected_ids.len(), full_ids.len(), "limit {limit} collected a different count");
@@ -440,7 +510,10 @@ mod tests {
       sorted_collected.dedup();
       assert_eq!(sorted_collected.len(), collected_ids.len(), "limit {limit} repeated an id");
       for id in &full_ids {
-        assert!(collected_ids.iter().any(|collected| collected == id), "limit {limit} dropped {id}");
+        assert!(
+          collected_ids.iter().any(|collected| collected == id),
+          "limit {limit} dropped {id}"
+        );
       }
     }
   }
@@ -452,8 +525,14 @@ mod tests {
       events.push(json!({"id": format!("u{turn}"), "type": "user", "content": "q"}));
       events.push(json!({"id": format!("d{turn}"), "type": "master_done"}));
     }
-    let projection =
-      MessageProjection::new(&shared_events(&events), None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    let projection = MessageProjection::new(
+      &shared_events(&events),
+      None,
+      0,
+      HashMap::new(),
+      BackendsConfig::default(),
+    )
+    .unwrap();
     let mut before = projection.committed().len();
     let mut ids = Vec::new();
     while before > 0 {
@@ -475,7 +554,9 @@ mod tests {
       json!({"id": "answer", "type": "assistant", "message": {"content": [{"type": "text", "text": "answer"}]}}),
       json!({"id": "done", "type": "master_done"}),
     ];
-    let messages = events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    let messages =
+      events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default())
+        .unwrap();
     assert_eq!(
       messages.iter().map(|message| message["id"].as_str().unwrap()).collect::<Vec<_>>(),
       vec!["answer", "done", "queued"]
@@ -484,7 +565,8 @@ mod tests {
 
   #[test]
   fn incremental_projection_matches_the_reference_for_each_append() {
-    let mut projection = MessageProjection::new(&[], None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    let mut projection =
+      MessageProjection::new(&[], None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
     let mut events = Vec::new();
     for event in [
       json!({"id": "before", "type": "user", "content": "before"}),
@@ -497,12 +579,17 @@ mod tests {
       projection = projection.advanced(&shared_events(std::slice::from_ref(&event)), None).unwrap();
       events.push(event);
       let (committed, pending) =
-        events_to_view(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default()).unwrap();
-      assert_eq!(projection.committed().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(), committed);
+        events_to_view(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default())
+          .unwrap();
+      assert_eq!(
+        projection.committed().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),
+        committed
+      );
       assert_eq!(projection.pending_draft(), pending.as_ref());
       assert_eq!(
         projection.history().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),
-        events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default()).unwrap()
+        events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default())
+          .unwrap()
       );
     }
   }
@@ -510,14 +597,22 @@ mod tests {
   #[test]
   fn the_append_path_places_received_messages_as_a_page_load_does() {
     for events in [later_turn_events(), three_received_events()] {
-      let mut projection = MessageProjection::new(&[], None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+      let mut projection =
+        MessageProjection::new(&[], None, 0, HashMap::new(), BackendsConfig::default()).unwrap();
       let mut appended = Vec::new();
       for event in events {
-        projection = projection.advanced(&shared_events(std::slice::from_ref(&event)), None).unwrap();
+        projection =
+          projection.advanced(&shared_events(std::slice::from_ref(&event)), None).unwrap();
         appended.push(event);
         assert_eq!(
           projection.history().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),
-          events_to_messages(&compact_events(&appended), 0, HashMap::new(), BackendsConfig::default()).unwrap(),
+          events_to_messages(
+            &compact_events(&appended),
+            0,
+            HashMap::new(),
+            BackendsConfig::default()
+          )
+          .unwrap(),
           "the append path differs from a page load after {} events",
           appended.len()
         );

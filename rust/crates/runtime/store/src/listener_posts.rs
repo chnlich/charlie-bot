@@ -32,7 +32,13 @@ fn posted_path(home: &Path, platform: &str, key: &str) -> StoreResult<PathBuf> {
 }
 
 /// Record that `session_id` posted the message or nonce `key` on `platform`, replacing any earlier record of that key.
-pub fn record_post(home: &Path, platform: &str, key: &str, session_id: &str, _guard: &ControlGuard) -> StoreResult<()> {
+pub fn record_post(
+  home: &Path,
+  platform: &str,
+  key: &str,
+  session_id: &str,
+  _guard: &ControlGuard,
+) -> StoreResult<()> {
   let path = posted_path(home, platform, key)?;
   fs::create_dir_all(path.parent().expect("a post record has a posted directory"))?;
   let text = serde_json::to_string(&PostRecord { session_id: session_id.to_string() })?;
@@ -45,8 +51,9 @@ pub fn posted_by(home: &Path, platform: &str, key: &str) -> StoreResult<Option<S
   let path = posted_path(home, platform, key)?;
   match fs::read_to_string(&path) {
     Ok(text) => {
-      let record: PostRecord = serde_json::from_str(&text)
-        .map_err(|error| StoreError::new(format!("post record {} does not parse: {error}", path.display())))?;
+      let record: PostRecord = serde_json::from_str(&text).map_err(|error| {
+        StoreError::new(format!("post record {} does not parse: {error}", path.display()))
+      })?;
       Ok(Some(record.session_id))
     }
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -64,7 +71,10 @@ mod tests {
     let lock = crate::control::ControlLock::new(uuid::Uuid::nil());
     let guard = lock.lock().await;
     record_post(home.path(), "discord", "900000000000000100", "s-poster", &guard).expect("records");
-    assert_eq!(posted_by(home.path(), "discord", "900000000000000100").unwrap().as_deref(), Some("s-poster"));
+    assert_eq!(
+      posted_by(home.path(), "discord", "900000000000000100").unwrap().as_deref(),
+      Some("s-poster")
+    );
     assert_eq!(posted_by(home.path(), "discord", "900000000000000101").unwrap(), None);
   }
 

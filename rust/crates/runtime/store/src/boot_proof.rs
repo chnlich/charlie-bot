@@ -65,7 +65,12 @@ impl SkipProofSource {
     let Some(log) = file_stat(&crate::layout::chat_events_path(session_dir))? else {
       return Ok(None);
     };
-    Ok(Some(Self { log_size: log.0, log_mtime_ns: log.1, meta_size: meta.0, meta_mtime_ns: meta.1 }))
+    Ok(Some(Self {
+      log_size: log.0,
+      log_mtime_ns: log.1,
+      meta_size: meta.0,
+      meta_mtime_ns: meta.1,
+    }))
   }
 
   /// Whether the log was modified at or after `threshold_ns`, the boot marker's time less the coarse-clock slack.
@@ -158,7 +163,11 @@ impl BootProof {
   /// The newest run's backend for a node whose files still carry the identities its row was written with, or `None`
   /// when no row serves this node. The outer `Some` carries the possibly absent backend.
   pub fn served(&self, session_id: &str, source: &SkipProofSource) -> Option<Option<String>> {
-    self.skips.get(session_id).filter(|row| row.source == *source).map(|row| row.newest_backend.clone())
+    self
+      .skips
+      .get(session_id)
+      .filter(|row| row.source == *source)
+      .map(|row| row.newest_backend.clone())
   }
 
   /// The lifecycle rows the file holds, one per node its last pass served or walked.
@@ -169,7 +178,11 @@ impl BootProof {
   /// Write the proof a pass left: one skip row per skipped node, then one lifecycle row per node whose verdict the pass
   /// carries. The file is startup-only, so the write takes no sync. A write failure leaves the previous proof in place,
   /// whose rows the next boot validates by identity anyway.
-  pub fn write(home: &Path, skips: &[SkipProofRow], lifecycle: &[LifecycleProofRow]) -> io::Result<()> {
+  pub fn write(
+    home: &Path,
+    skips: &[SkipProofRow],
+    lifecycle: &[LifecycleProofRow],
+  ) -> io::Result<()> {
     let fields = skips
       .iter()
       .map(|row| {
@@ -182,7 +195,11 @@ impl BootProof {
           row.newest_backend.clone().unwrap_or_default(),
         ]
       })
-      .chain(lifecycle.iter().map(|row| vec![row.session_id.clone(), row.fingerprint.clone(), row.state.clone()]))
+      .chain(
+        lifecycle
+          .iter()
+          .map(|row| vec![row.session_id.clone(), row.fingerprint.clone(), row.state.clone()]),
+      )
       .collect::<Vec<_>>();
     startup_rows::write(&boot_skip_proof_path(home), SKIP_PROOF_VERSION, &fields)
   }
@@ -271,8 +288,12 @@ mod tests {
   #[test]
   fn a_written_proof_serves_only_the_rows_whose_identities_still_hold() {
     let home = tempfile::tempdir().expect("temporary directory exists");
-    BootProof::write(home.path(), &[row("open-none", None), row("open-backend", Some("claude:main"))], &[])
-      .expect("the proof writes");
+    BootProof::write(
+      home.path(),
+      &[row("open-none", None), row("open-backend", Some("claude:main"))],
+      &[],
+    )
+    .expect("the proof writes");
     let proof = BootProof::read(home.path());
     let source = row("open-none", None).source;
     assert_eq!(proof.served("open-none", &source), Some(None));
@@ -280,33 +301,59 @@ mod tests {
     assert_eq!(proof.served("absent", &source), None, "a node with no row runs its own check");
 
     let changed = SkipProofSource { log_size: 13, ..source };
-    assert_eq!(proof.served("open-none", &changed), None, "a changed log runs the node's own check");
+    assert_eq!(
+      proof.served("open-none", &changed),
+      None,
+      "a changed log runs the node's own check"
+    );
     let changed = SkipProofSource { meta_mtime_ns: 79, ..source };
-    assert_eq!(proof.served("open-none", &changed), None, "a changed metadata file runs the node's own check");
+    assert_eq!(
+      proof.served("open-none", &changed),
+      None,
+      "a changed metadata file runs the node's own check"
+    );
   }
 
   #[test]
   fn a_missing_torn_or_foreign_proof_serves_no_node() {
     let home = tempfile::tempdir().expect("temporary directory exists");
     let source = row("open-none", None).source;
-    assert_eq!(BootProof::read(home.path()).served("open-none", &source), None, "an absent proof serves nothing");
+    assert_eq!(
+      BootProof::read(home.path()).served("open-none", &source),
+      None,
+      "an absent proof serves nothing"
+    );
 
     let path = boot_skip_proof_path(home.path());
-    std::fs::create_dir_all(path.parent().expect("the proof path has a parent")).expect("the state directory exists");
-    std::fs::write(&path, format!("{{\"version\": {SKIP_PROOF_VERSION}}}\nopen-none\t12\t34\t56\n"))
-      .expect("the torn proof writes");
-    assert_eq!(BootProof::read(home.path()).served("open-none", &source), None, "a torn row serves nothing");
+    std::fs::create_dir_all(path.parent().expect("the proof path has a parent"))
+      .expect("the state directory exists");
+    std::fs::write(
+      &path,
+      format!("{{\"version\": {SKIP_PROOF_VERSION}}}\nopen-none\t12\t34\t56\n"),
+    )
+    .expect("the torn proof writes");
+    assert_eq!(
+      BootProof::read(home.path()).served("open-none", &source),
+      None,
+      "a torn row serves nothing"
+    );
 
-    let foreign = format!("{{\"version\": {}}}\nopen-none\t12\t34\t56\t78\t\n", SKIP_PROOF_VERSION + 1);
+    let foreign =
+      format!("{{\"version\": {}}}\nopen-none\t12\t34\t56\t78\t\n", SKIP_PROOF_VERSION + 1);
     std::fs::write(&path, foreign).expect("the foreign proof writes");
-    assert_eq!(BootProof::read(home.path()).served("open-none", &source), None, "a foreign version serves nothing");
+    assert_eq!(
+      BootProof::read(home.path()).served("open-none", &source),
+      None,
+      "a foreign version serves nothing"
+    );
   }
 
   #[test]
   fn skip_and_lifecycle_rows_round_trip_under_one_header() {
     let home = tempfile::tempdir().expect("temporary directory exists");
     let rows = [lifecycle("node-a", "open"), lifecycle("node-b", "completed")];
-    BootProof::write(home.path(), &[row("skipped", Some("claude:main"))], &rows).expect("the proof writes");
+    BootProof::write(home.path(), &[row("skipped", Some("claude:main"))], &rows)
+      .expect("the proof writes");
 
     let proof = BootProof::read(home.path());
     let source = row("skipped", None).source;
@@ -318,14 +365,19 @@ mod tests {
   fn a_row_of_no_known_shape_is_dropped_and_the_others_still_serve() {
     let home = tempfile::tempdir().expect("temporary directory exists");
     let path = boot_skip_proof_path(home.path());
-    std::fs::create_dir_all(path.parent().expect("the proof path has a parent")).expect("the state directory exists");
-    let text =
-      format!("{{\"version\": {SKIP_PROOF_VERSION}}}\nfour\tfields\tare\tnot\ta\tshape\tnor\tthis\nnode-a\tfp\topen\n");
+    std::fs::create_dir_all(path.parent().expect("the proof path has a parent"))
+      .expect("the state directory exists");
+    let text = format!(
+      "{{\"version\": {SKIP_PROOF_VERSION}}}\nfour\tfields\tare\tnot\ta\tshape\tnor\tthis\nnode-a\tfp\topen\n"
+    );
     std::fs::write(&path, text).expect("the proof writes");
 
     let proof = BootProof::read(home.path());
-    let kept =
-      LifecycleProofRow { session_id: "node-a".to_string(), fingerprint: "fp".to_string(), state: "open".to_string() };
+    let kept = LifecycleProofRow {
+      session_id: "node-a".to_string(),
+      fingerprint: "fp".to_string(),
+      state: "open".to_string(),
+    };
     assert_eq!(proof.lifecycle_rows(), [kept].as_slice());
   }
 }

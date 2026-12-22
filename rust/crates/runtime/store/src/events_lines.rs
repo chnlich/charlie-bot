@@ -13,8 +13,8 @@ use std::sync::Arc;
 use memchr::memchr_iter;
 
 use crate::event_state::{
-  LINE_INDEX_STRIDE, LIVE_RANGE_WALK_BYTE_BUDGET, LineIndex, LiveRangeMemo, ParsedLiveLine, SharedLiveLines,
-  TAIL_WINDOW_SIZE, TailLineWalk,
+  LINE_INDEX_STRIDE, LIVE_RANGE_WALK_BYTE_BUDGET, LineIndex, LiveRangeMemo, ParsedLiveLine,
+  SharedLiveLines, TAIL_WINDOW_SIZE, TailLineWalk,
 };
 use crate::event_types::ChatEvent;
 use crate::lock::lock;
@@ -28,7 +28,11 @@ impl Store {
   /// falls back to a 32 MiB bound. Lines split on `\n` only, the same split every other live-line
   /// reader uses, so a line's index is its place in the file whatever window read it. A read failure
   /// logs and answers an empty page.
-  pub(crate) fn live_range_lines(&self, session_id: &str, rel_start: usize) -> StoreResult<(SharedLiveLines, usize)> {
+  pub(crate) fn live_range_lines(
+    &self,
+    session_id: &str,
+    rel_start: usize,
+  ) -> StoreResult<(SharedLiveLines, usize)> {
     let path = self.chat_events_path(session_id);
     let (metadata, stamp) = match stamped_file_signature(&path) {
       Ok(Some(stat)) => stat,
@@ -141,7 +145,11 @@ impl Store {
             first_line_index: rel_start,
             covered_byte_start: walk.byte_start,
           };
-          lock(&self.event_read_caches, "event read cache mutex").store_live_range(path, stamp.observed_ns, entry);
+          lock(&self.event_read_caches, "event read cache mutex").store_live_range(
+            path,
+            stamp.observed_ns,
+            entry,
+          );
           return Ok((lines, rel_start));
         }
       }
@@ -149,7 +157,9 @@ impl Store {
 
     let bytes = match fs::read(&path) {
       Ok(bytes) => bytes,
-      Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Arc::new(Vec::new()), rel_start)),
+      Err(error) if error.kind() == ErrorKind::NotFound => {
+        return Ok((Arc::new(Vec::new()), rel_start));
+      }
       Err(error) => {
         tracing::debug!(path = %path.display(), error = %error, "live_range_read_failed");
         return Ok((Arc::new(Vec::new()), rel_start));
@@ -173,7 +183,11 @@ impl Store {
       first_line_index: 0,
       covered_byte_start: 0,
     };
-    lock(&self.event_read_caches, "event read cache mutex").store_live_range(path, stamp.observed_ns, entry);
+    lock(&self.event_read_caches, "event read cache mutex").store_live_range(
+      path,
+      stamp.observed_ns,
+      entry,
+    );
     Ok((lines, 0))
   }
 
@@ -206,14 +220,17 @@ impl Store {
       Err(error) => return Err(crate::path_error(&path, error)),
     };
     let mut reader = BufReader::new(file);
-    reader.seek(SeekFrom::Start(checkpoint_byte)).map_err(|error| crate::path_error(&path, error))?;
+    reader
+      .seek(SeekFrom::Start(checkpoint_byte))
+      .map_err(|error| crate::path_error(&path, error))?;
     let mut lines = Vec::with_capacity(end.saturating_sub(first_line).min(1024));
     let mut line = Vec::new();
     let mut bytes_read = 0;
     let mut line_index = checkpoint_line;
     while line_index < end {
       line.clear();
-      let read = BufRead::read_until(&mut reader, b'\n', &mut line).map_err(|error| crate::path_error(&path, error))?;
+      let read = BufRead::read_until(&mut reader, b'\n', &mut line)
+        .map_err(|error| crate::path_error(&path, error))?;
       if read == 0 {
         break;
       }
@@ -293,7 +310,10 @@ impl Store {
     }
     #[cfg(not(test))]
     let _ = bytes_read;
-    Ok(Some((lines.into_iter().map(|line| ndjson::parse_line_compact(&line).map(Arc::new)).collect(), bytes_read)))
+    Ok(Some((
+      lines.into_iter().map(|line| ndjson::parse_line_compact(&line).map(Arc::new)).collect(),
+      bytes_read,
+    )))
   }
 
   /// Return the total event-index extent: the archive offset plus the live log's physical line count.
@@ -313,7 +333,11 @@ impl Store {
   }
 
   /// Count physical lines through the 64-entry `(mtime_ns, size)` count memo.
-  pub(crate) fn count_chat_event_lines(&self, path: &Path, stamp: StampedSignature) -> StoreResult<usize> {
+  pub(crate) fn count_chat_event_lines(
+    &self,
+    path: &Path,
+    stamp: StampedSignature,
+  ) -> StoreResult<usize> {
     Ok(self.line_index(path, stamp)?.count)
   }
 
@@ -326,8 +350,9 @@ impl Store {
   /// records where every [`LINE_INDEX_STRIDE`]-th line starts. So a page far inside the log seeks there instead of
   /// reading the head.
   fn line_index(&self, path: &Path, stamp: StampedSignature) -> StoreResult<LineIndex> {
-    if let Some(index) =
-      lock(&self.event_read_caches, "event read cache mutex").count.fresh(&path.to_path_buf(), stamp.signature)
+    if let Some(index) = lock(&self.event_read_caches, "event read cache mutex")
+      .count
+      .fresh(&path.to_path_buf(), stamp.signature)
     {
       return Ok(index);
     }
@@ -438,9 +463,10 @@ fn count_newlines_in_range(file: &File, start: u64, end: u64) -> std::io::Result
   let mut position = start;
   let mut scan = NewlineScan { count: 0, bytes: 0, checkpoints: Vec::new() };
   while position < end {
-    let want =
-      usize::try_from((end - position).min(u64::try_from(COUNT_CHUNK_BYTES).expect("a chunk length fits u64")))
-        .expect("a chunk length fits usize");
+    let want = usize::try_from(
+      (end - position).min(u64::try_from(COUNT_CHUNK_BYTES).expect("a chunk length fits u64")),
+    )
+    .expect("a chunk length fits usize");
     let read = file.read_at(&mut chunk[..want], position)?;
     if read == 0 {
       break;
@@ -468,16 +494,19 @@ fn count_lines_in_one_read(file: &File, len: u64, path: &Path) -> StoreResult<(L
   let mut checkpoints = vec![(0, 0)];
   while u64::try_from(bytes_read).expect("a read length fits u64") < len {
     let remaining = len - u64::try_from(bytes_read).expect("a read length fits u64");
-    let want = usize::try_from(remaining.min(COUNT_CHUNK_BYTES as u64)).expect("a chunk length fits usize");
+    let want =
+      usize::try_from(remaining.min(COUNT_CHUNK_BYTES as u64)).expect("a chunk length fits usize");
     let offset = u64::try_from(bytes_read).expect("a read length fits u64");
-    let read = file.read_at(&mut chunk[..want], offset).map_err(|error| crate::path_error(path, error))?;
+    let read =
+      file.read_at(&mut chunk[..want], offset).map_err(|error| crate::path_error(path, error))?;
     if read == 0 {
       break;
     }
     let bytes = &chunk[..read];
     for newline in memchr_iter(b'\n', bytes) {
       if total.is_multiple_of(LINE_INDEX_STRIDE) {
-        checkpoints.push((total + 1, offset + u64::try_from(newline).expect("an offset fits u64") + 1));
+        checkpoints
+          .push((total + 1, offset + u64::try_from(newline).expect("an offset fits u64") + 1));
       }
       total += 1;
     }
@@ -519,7 +548,9 @@ fn read_ndjson_tail_physical_lines(
     return Ok(None);
   }
   let mut file = File::open(path).map_err(|error| crate::path_error(path, error))?;
-  file.seek(SeekFrom::Start(file_size - TAIL_WINDOW_SIZE as u64)).map_err(|error| crate::path_error(path, error))?;
+  file
+    .seek(SeekFrom::Start(file_size - TAIL_WINDOW_SIZE as u64))
+    .map_err(|error| crate::path_error(path, error))?;
   let mut window = Vec::with_capacity(TAIL_WINDOW_SIZE);
   file.read_to_end(&mut window).map_err(|error| crate::path_error(path, error))?;
   let mut lines: Vec<&[u8]> = window.split(|byte| *byte == b'\n').skip(1).collect();
@@ -538,7 +569,10 @@ fn read_ndjson_tail_physical_lines(
 /// Kept for the tail-reader tests: the page's tail read now goes through the physical-line window and the
 /// line index's checkpoint instead.
 #[cfg(test)]
-pub(crate) fn read_ndjson_tail_lines(path: &Path, take: usize) -> StoreResult<(Vec<Vec<u8>>, usize)> {
+pub(crate) fn read_ndjson_tail_lines(
+  path: &Path,
+  take: usize,
+) -> StoreResult<(Vec<Vec<u8>>, usize)> {
   read_ndjson_tail_lines_from_step(path, take, TAIL_WINDOW_SIZE)
 }
 
@@ -560,7 +594,8 @@ pub(crate) fn read_ndjson_tail_lines_from_step(
   loop {
     let lines = nonblank_window_lines(&window, start > 0);
     if lines.len() >= take || start == 0 {
-      let selected = lines[lines.len().saturating_sub(take)..].iter().map(|line| line.to_vec()).collect();
+      let selected =
+        lines[lines.len().saturating_sub(take)..].iter().map(|line| line.to_vec()).collect();
       return Ok((selected, window.len()));
     }
     let len = step.min(start);
@@ -618,9 +653,18 @@ fn parse_text_lines(path: &Path, lines: Vec<Vec<u8>>) -> StoreResult<Vec<ParsedL
     .collect()
 }
 
-fn walk_tail_line_texts(path: &Path, size: usize, count: usize) -> StoreResult<Option<TailLineWalk>> {
+fn walk_tail_line_texts(
+  path: &Path,
+  size: usize,
+  count: usize,
+) -> StoreResult<Option<TailLineWalk>> {
   if count == 0 {
-    return Ok(Some(TailLineWalk { lines: Vec::new(), byte_start: size, ends_on_boundary: true, bytes_read: 0 }));
+    return Ok(Some(TailLineWalk {
+      lines: Vec::new(),
+      byte_start: size,
+      ends_on_boundary: true,
+      bytes_read: 0,
+    }));
   }
   let mut file = match File::open(path) {
     Ok(file) => file,
@@ -635,7 +679,8 @@ fn walk_tail_line_texts(path: &Path, size: usize, count: usize) -> StoreResult<O
   let mut pos = size;
   let (spans, ends_on_boundary) = loop {
     if bound >= count + 2 || pos == 0 {
-      let bytes = parts.iter().rev().flat_map(|part: &Vec<u8>| part.iter().copied()).collect::<Vec<_>>();
+      let bytes =
+        parts.iter().rev().flat_map(|part: &Vec<u8>| part.iter().copied()).collect::<Vec<_>>();
       let (spans, ends_on_boundary) = raw_line_spans(&bytes);
       let complete = spans.len().saturating_sub(usize::from(pos > 0));
       if complete >= count {
@@ -662,7 +707,8 @@ fn walk_tail_line_texts(path: &Path, size: usize, count: usize) -> StoreResult<O
     return Ok(None);
   }
   let first = spans.len() - count;
-  let selected = spans[first..].iter().map(|(start, end)| bytes[*start..*end].to_vec()).collect::<Vec<_>>();
+  let selected =
+    spans[first..].iter().map(|(start, end)| bytes[*start..*end].to_vec()).collect::<Vec<_>>();
   let byte_start = pos + spans[first].0;
   Ok(Some(TailLineWalk { lines: selected, byte_start, ends_on_boundary, bytes_read: accumulated }))
 }

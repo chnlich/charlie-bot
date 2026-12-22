@@ -10,7 +10,10 @@ use crate::{Store, StoreError, StoreResult};
 
 impl Store {
   /// The direct children and open descendants, in the task index's order, using exact sealed status facts.
-  pub fn status_subtree(&self, session_id: &str) -> StoreResult<(Vec<String>, Vec<SessionMetadata>)> {
+  pub fn status_subtree(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<(Vec<String>, Vec<SessionMetadata>)> {
     let (rows, _) = self.load_session_metas_snapshot_versioned(None)?;
     let metas: HashMap<String, Arc<SessionMetadata>> =
       rows.iter().map(|meta| (meta.id.clone(), Arc::clone(meta))).collect();
@@ -22,8 +25,9 @@ impl Store {
       children.entry(meta.task_parent_id.clone()).or_default().push(id.clone());
     }
     for child_ids in children.values_mut() {
-      child_ids
-        .sort_by(|left, right| metas[left].created_at.cmp(&metas[right].created_at).then_with(|| left.cmp(right)));
+      child_ids.sort_by(|left, right| {
+        metas[left].created_at.cmp(&metas[right].created_at).then_with(|| left.cmp(right))
+      });
     }
     let index = TreeIndex {
       metas,

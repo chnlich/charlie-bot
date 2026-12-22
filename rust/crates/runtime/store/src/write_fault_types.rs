@@ -29,10 +29,13 @@ pub(crate) enum Write<'a> {
 impl Target {
   fn matches(&self, write: &Write<'_>) -> bool {
     match (self, write) {
-      (Target::ChatAppend { event_type, session_ids }, Write::ChatAppend { session_id, event_type: written }) => {
-        *written == Some(event_type.as_str()) && session_ids.iter().any(|id| id == *session_id)
+      (
+        Target::ChatAppend { event_type, session_ids },
+        Write::ChatAppend { session_id, event_type: written },
+      ) => *written == Some(event_type.as_str()) && session_ids.iter().any(|id| id == *session_id),
+      (Target::RunRecord { only_finished }, Write::RunRecord { finished }) => {
+        *finished || !*only_finished
       }
-      (Target::RunRecord { only_finished }, Write::RunRecord { finished }) => *finished || !*only_finished,
       _ => false,
     }
   }
@@ -91,7 +94,10 @@ impl WriteFault {
   /// One entry per write this fault matched so far, in write order.
   pub fn hits(&self) -> Vec<Hit> {
     let faults = lock(&self.faults.faults, "write fault list");
-    let fault = faults.iter().find(|fault| fault.id == self.id).expect("a fault is listed until its guard drops");
+    let fault = faults
+      .iter()
+      .find(|fault| fault.id == self.id)
+      .expect("a fault is listed until its guard drops");
     fault.hits.clone()
   }
 }

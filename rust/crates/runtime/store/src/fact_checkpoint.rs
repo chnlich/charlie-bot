@@ -47,8 +47,13 @@ pub(crate) const WINDOW_BYTES: usize = 4096;
 /// One event-id table entry: a little-endian `u64` id hash and a `u32` offset of the event's line in the index section.
 pub(crate) const TABLE_ENTRY_BYTES: usize = 12;
 /// The checkpoint's JSON style: one object per line, no spaces between members.
-const CHECKPOINT_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ":", indent: None };
+const CHECKPOINT_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ",",
+  key_separator: ":",
+  indent: None,
+};
 
 /// One archive file the checkpoint's facts folded, identified by the values a rename or append changes.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,7 +170,13 @@ impl FactCheckpoint {
       decode,
     });
     facts.events_by_id = EventIdIndex::from_prefix(Arc::clone(&prefix));
-    Some(ParsedCheckpoint { checkpoint, facts: NodeFacts { task: Ok(facts) }, runs, prompt_changes, prefix })
+    Some(ParsedCheckpoint {
+      checkpoint,
+      facts: NodeFacts { task: Ok(facts) },
+      runs,
+      prompt_changes,
+      prefix,
+    })
   }
 }
 
@@ -207,7 +218,16 @@ impl CheckpointFile {
   /// The checkpoint over `fold`. A fold whose task facts failed has none to store, so its error is returned and the
   /// caller reports it.
   pub(crate) fn new(fold: CheckpointFold<'_>) -> StoreResult<Self> {
-    let CheckpointFold { archived, covered, archive_marks, file, facts, runs, prompt_changes, kept } = fold;
+    let CheckpointFold {
+      archived,
+      covered,
+      archive_marks,
+      file,
+      facts,
+      runs,
+      prompt_changes,
+      kept,
+    } = fold;
     let task = facts.task()?;
     let (lines, table) = encode_index(kept);
     Ok(Self {
@@ -280,7 +300,8 @@ fn encode_index(kept: &[&SharedChatEvent]) -> (String, Vec<(u64, u32)>) {
   let mut table: Vec<(u64, u32)> = Vec::new();
   let mut ids: HashSet<String> = HashSet::new();
   for event in kept {
-    let offset = u32::try_from(lines.len()).expect("one session's index section fits in four gigabytes");
+    let offset =
+      u32::try_from(lines.len()).expect("one session's index section fits in four gigabytes");
     if let Some(id) = event.get("id").and_then(CompactValue::as_str)
       && ids.insert(id.to_string())
     {
@@ -368,13 +389,22 @@ fn encode_stand_in(event: &SharedChatEvent, line: &mut String) -> bool {
 }
 
 /// The checkpoint's facts line: the folded task and run facts and the newest prompt fact of each scope.
-pub(crate) fn facts_to_value(facts: &TaskFacts, runs: &RunFacts, prompt_changes: &LivePromptChanges) -> String {
+pub(crate) fn facts_to_value(
+  facts: &TaskFacts,
+  runs: &RunFacts,
+  prompt_changes: &LivePromptChanges,
+) -> String {
   let mut object = Map::new();
   object.insert("facts".to_string(), task_facts_value(facts));
   object.insert("runs".to_string(), run_facts_value(runs));
-  object
-    .insert("prompt_subtree".to_string(), prompt_changes.subtree.as_ref().map_or(Value::Null, checkpoint_event_value));
-  object.insert("prompt_node".to_string(), prompt_changes.node.as_ref().map_or(Value::Null, checkpoint_event_value));
+  object.insert(
+    "prompt_subtree".to_string(),
+    prompt_changes.subtree.as_ref().map_or(Value::Null, checkpoint_event_value),
+  );
+  object.insert(
+    "prompt_node".to_string(),
+    prompt_changes.node.as_ref().map_or(Value::Null, checkpoint_event_value),
+  );
   text_repr::json_dumps(&Value::Object(object), &CHECKPOINT_JSON)
 }
 
@@ -397,8 +427,11 @@ fn task_facts_value(facts: &TaskFacts) -> Value {
     values.sort();
     Value::Array(values.into_iter().map(|value| Value::String(value.clone())).collect())
   };
-  let mut delivered_reports: Vec<Vec<String>> =
-    facts.delivered_reports.iter().map(|(child, event)| vec![child.clone(), event.clone()]).collect();
+  let mut delivered_reports: Vec<Vec<String>> = facts
+    .delivered_reports
+    .iter()
+    .map(|(child, event)| vec![child.clone(), event.clone()])
+    .collect();
   delivered_reports.sort();
   let clicked = clicked_value(&facts.clicked);
   json!({
@@ -439,7 +472,9 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
   let first_close_by_request = field("first_close_by_request")?
     .as_object()?
     .iter()
-    .map(|(request_id, event)| event.as_object().map(|_| (request_id.clone(), Arc::new(ChatEvent::from_value(event)))))
+    .map(|(request_id, event)| {
+      event.as_object().map(|_| (request_id.clone(), Arc::new(ChatEvent::from_value(event))))
+    })
     .collect::<Option<HashMap<_, _>>>()?;
   let delivered_reports = field("delivered_reports")?
     .as_array()?
@@ -456,7 +491,9 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
   let facts = TaskFacts {
     task_state: field(TASK_STATE)?.as_str()?.to_string(),
     run_outcomes,
-    run_outcome_string_none_ids: strings_of(field("run_outcome_string_none_ids")?)?.into_iter().collect(),
+    run_outcome_string_none_ids: strings_of(field("run_outcome_string_none_ids")?)?
+      .into_iter()
+      .collect(),
     run_finish_positions,
     confirmed_input_ids: strings_of(field("confirmed_input_ids")?)?.into_iter().collect(),
     input_candidates: events_from_value(field("input_candidates")?)?,
@@ -490,7 +527,11 @@ fn events_value(events: &[SharedChatEvent]) -> Value {
 }
 
 fn events_from_value(value: &Value) -> Option<Vec<SharedChatEvent>> {
-  value.as_array()?.iter().map(|item| item.as_object().map(|_| Arc::new(ChatEvent::from_value(item)))).collect()
+  value
+    .as_array()?
+    .iter()
+    .map(|item| item.as_object().map(|_| Arc::new(ChatEvent::from_value(item))))
+    .collect()
 }
 
 fn event_from_value(value: &Value) -> Option<Option<SharedChatEvent>> {
@@ -512,14 +553,19 @@ fn strings_of(value: &Value) -> Option<Vec<String>> {
 fn run_facts_value(facts: &RunFacts) -> Value {
   let mut outcomes = Map::new();
   for (run_id, outcome) in &facts.outcomes {
-    outcomes.insert(run_id.clone(), outcome.as_ref().map_or(Value::Null, |outcome| Value::String(outcome.clone())));
+    outcomes.insert(
+      run_id.clone(),
+      outcome.as_ref().map_or(Value::Null, |outcome| Value::String(outcome.clone())),
+    );
   }
   let mut stop_requests = Map::new();
   for (run_id, request_ids) in &facts.stop_requests {
     let mut ids: Vec<Option<String>> = request_ids.iter().cloned().collect();
     ids.sort();
-    stop_requests
-      .insert(run_id.clone(), Value::Array(ids.into_iter().map(|id| id.map_or(Value::Null, Value::String)).collect()));
+    stop_requests.insert(
+      run_id.clone(),
+      Value::Array(ids.into_iter().map(|id| id.map_or(Value::Null, Value::String)).collect()),
+    );
   }
   json!({"outcomes": outcomes, "stop_requests": stop_requests})
 }

@@ -35,9 +35,14 @@ impl Store {
       events_cache_sessions,
       events_cache_events,
       metadata_cache_entries: lock(&self.metadata_cache, "metadata cache mutex").len(),
-      task_state_tail_cache_entries: lock(&self.task_state_tail_cache, "task state tail cache mutex").len(),
+      task_state_tail_cache_entries: lock(
+        &self.task_state_tail_cache,
+        "task state tail cache mutex",
+      )
+      .len(),
       activity_cache_entries: lock(&self.activity_cache, "activity cache mutex").len(),
-      run_facts_by_session_entries: lock(&self.run_facts_by_session, "run facts by session mutex").len(),
+      run_facts_by_session_entries: lock(&self.run_facts_by_session, "run facts by session mutex")
+        .len(),
       aggregators_entries: lock(&self.session_events.aggregators, "aggregator map mutex").len(),
       node_facts_cache_entries: lock(&self.node_facts_cache, "node facts cache mutex").len(),
     }

@@ -23,7 +23,8 @@ fn write_log(store: &Store, session_id: &str, events: impl IntoIterator<Item = V
 }
 
 fn append_log(store: &Store, session_id: &str, events: impl IntoIterator<Item = Value>) {
-  let mut file = std::fs::OpenOptions::new().append(true).open(store.chat_events_path(session_id)).unwrap();
+  let mut file =
+    std::fs::OpenOptions::new().append(true).open(store.chat_events_path(session_id)).unwrap();
   for event in events {
     writeln!(file, "{event}").unwrap();
   }
@@ -112,7 +113,11 @@ fn a_reader_of_a_grown_log_scans_its_own_history_after_the_running_scan() {
   let (leader, reader) = std::thread::scope(|scope| {
     let leader = scope.spawn(|| store.scan_live_facts("synthetic"));
     started_rx.recv().unwrap();
-    append_log(&store, "synthetic", [json!({"id": "ask-late", "type": "user", "content": "appended"})]);
+    append_log(
+      &store,
+      "synthetic",
+      [json!({"id": "ask-late", "type": "user", "content": "appended"})],
+    );
     let reader = scope.spawn(|| store.scan_live_facts("synthetic"));
     while store.scan_flights.readers_found_flight.load(Ordering::Acquire) == 0 {
       std::thread::yield_now();
@@ -121,7 +126,11 @@ fn a_reader_of_a_grown_log_scans_its_own_history_after_the_running_scan() {
     (leader.join().unwrap(), reader.join().unwrap())
   });
 
-  assert_eq!(store.scan_flights.leaders.load(Ordering::Acquire), 2, "the grown log is scanned on its own");
+  assert_eq!(
+    store.scan_flights.leaders.load(Ordering::Acquire),
+    2,
+    "the grown log is scanned on its own"
+  );
   let leader = leader.unwrap().expect("the leader's log is present");
   let reader = reader.unwrap().expect("the reader's log is present");
   let grown = std::fs::metadata(store.chat_events_path("synthetic")).unwrap().len();
@@ -153,7 +162,9 @@ fn the_parallel_walk_of_distinct_logs_answers_what_serial_scans_answer() {
   .expect("a walk without a stop request maps every session");
   let serial: Vec<String> = sessions
     .iter()
-    .map(|session| answer(&serial_store.scan_live_facts(session).unwrap().expect("the log is present")))
+    .map(|session| {
+      answer(&serial_store.scan_live_facts(session).unwrap().expect("the log is present"))
+    })
     .collect();
 
   assert_eq!(walk, serial);

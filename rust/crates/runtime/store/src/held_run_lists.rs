@@ -67,7 +67,12 @@ impl HeldRunLists {
   }
 
   /// Keep `records` as the session's listing while a hold covers it, when `still_current` holds under the lock.
-  pub(crate) fn keep_if(&self, session_id: &str, records: &Arc<Vec<RunRecord>>, still_current: impl FnOnce() -> bool) {
+  pub(crate) fn keep_if(
+    &self,
+    session_id: &str,
+    records: &Arc<Vec<RunRecord>>,
+    still_current: impl FnOnce() -> bool,
+  ) {
     let mut held = self.lock();
     if held.covers(session_id) && still_current() {
       held.sessions.entry(session_id.to_string()).or_default().list = Some(Arc::clone(records));
@@ -124,7 +129,10 @@ mod tests {
     let _hold = lists.hold_session("synthetic");
     let records = Arc::new(Vec::new());
     lists.keep_if("synthetic", &records, || false);
-    assert!(lists.list("synthetic").is_none(), "a listing read before a write is not kept after it");
+    assert!(
+      lists.list("synthetic").is_none(),
+      "a listing read before a write is not kept after it"
+    );
     lists.keep_if("synthetic", &records, || true);
     assert!(lists.list("synthetic").is_some());
     lists.write("synthetic", || {});

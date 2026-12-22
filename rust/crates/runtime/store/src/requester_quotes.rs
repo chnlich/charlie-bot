@@ -48,7 +48,9 @@ impl RequesterKind {
     match self {
       Self::User => event_types::is_real_user_message(event),
       Self::Agent => event.get("type").and_then(Value::as_str) == Some(event_types::AGENT_MESSAGE),
-      Self::Scheduled => event.get("type").and_then(Value::as_str) == Some(event_types::SCHEDULED_TRIGGER),
+      Self::Scheduled => {
+        event.get("type").and_then(Value::as_str) == Some(event_types::SCHEDULED_TRIGGER)
+      }
       Self::Thread => event_types::is_platform_summon(event),
     }
   }
@@ -78,9 +80,9 @@ pub fn session_chat_events(home: &Path, session_id: &str) -> anyhow::Result<Opti
       .map_err(|error| anyhow!("reading {}: {error}", path.display()))?;
     for line in lines {
       let line = line.map_err(|error| anyhow!("{error}"))?;
-      let event = line
-        .decode()
-        .map_err(|error| anyhow!("{}: line {}: not a JSON event: {error}", path.display(), line.number))?;
+      let event = line.decode().map_err(|error| {
+        anyhow!("{}: line {}: not a JSON event: {error}", path.display(), line.number)
+      })?;
       if !event.is_object() {
         return Err(anyhow!("{}: line {}: not a JSON object", path.display(), line.number));
       }
@@ -131,7 +133,9 @@ mod tests {
 
   #[test]
   fn a_kind_name_parses_to_its_kind_and_back() {
-    for kind in [RequesterKind::User, RequesterKind::Agent, RequesterKind::Scheduled, RequesterKind::Thread] {
+    for kind in
+      [RequesterKind::User, RequesterKind::Agent, RequesterKind::Scheduled, RequesterKind::Thread]
+    {
       assert_eq!(RequesterKind::parse(kind.name()), Some(kind));
     }
     assert_eq!(RequesterKind::parse("assistant"), None);

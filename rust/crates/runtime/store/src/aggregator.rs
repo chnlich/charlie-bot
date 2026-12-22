@@ -14,8 +14,8 @@ use crate::input_receipts::{self, HeldInputs};
 use crate::listener_render::render_listener;
 use crate::message_events::{self, Feed};
 use crate::metadata::{
-  BASE_BRANCH_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF,
-  PARENT_SESSION_ID, REPO_PATH_FIELD, TASK_STATE,
+  BASE_BRANCH_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF,
+  OBSERVATION_RESULT_REF, PARENT_SESSION_ID, REPO_PATH_FIELD, TASK_STATE,
 };
 use crate::run_display_state::RunDisplayState;
 use crate::streaming::{APPEND, LENGTH, THINKING_APPEND, THINKING_LENGTH};
@@ -29,7 +29,10 @@ mod deferred;
 
 /// The absolute event index an event carries in its `event_index` field, when a store read stamped one.
 fn stamped_event_index<E: EventFields>(event: &E) -> Option<usize> {
-  event.field(event_types::EVENT_INDEX).and_then(EventFields::as_u64_field).map(|index| index as usize)
+  event
+    .field(event_types::EVENT_INDEX)
+    .and_then(EventFields::as_u64_field)
+    .map(|index| index as usize)
 }
 
 // The kind of a handler result row, derived from the stored event at each read. The web draws the
@@ -73,7 +76,11 @@ pub struct MessageAggregator {
 
 impl MessageAggregator {
   /// Build an aggregator with a global index offset, a stream-delta policy and the configured backends.
-  pub fn new(event_index_offset: usize, emit_stream_deltas: bool, backends: BackendsConfig) -> Self {
+  pub fn new(
+    event_index_offset: usize,
+    emit_stream_deltas: bool,
+    backends: BackendsConfig,
+  ) -> Self {
     Self::with_renderers(event_index_offset, emit_stream_deltas, HashMap::new(), backends)
   }
 
@@ -115,7 +122,11 @@ impl MessageAggregator {
 
   /// Process one persisted event within the replay pass `unnamed`, which counts the stored names that the pass meets.
   /// An event stamped with `event_index` feeds at that absolute index; an unstamped one takes the fed position.
-  pub fn feed_in_pass<E: EventFields>(&mut self, event: &E, unnamed: &mut UnnamedPass) -> StoreResult<Vec<Value>> {
+  pub fn feed_in_pass<E: EventFields>(
+    &mut self,
+    event: &E,
+    unnamed: &mut UnnamedPass,
+  ) -> StoreResult<Vec<Value>> {
     let index = stamped_event_index(event).unwrap_or(self.event_index_offset + self.processed);
     self.processed += 1;
     self.feed_at(event, index, unnamed)
@@ -123,7 +134,10 @@ impl MessageAggregator {
 
   /// Process borrowed events whose source indexes are already known. An event stamped with `event_index` feeds at
   /// that absolute index; the tuple's index, offset by `event_index_offset`, numbers an unstamped one.
-  pub fn feed_indexed<E: EventFields>(&mut self, events: &[(usize, &E, Feed)]) -> StoreResult<Vec<Value>> {
+  pub fn feed_indexed<E: EventFields>(
+    &mut self,
+    events: &[(usize, &E, Feed)],
+  ) -> StoreResult<Vec<Value>> {
     let mut unnamed = UnnamedPass::new("MessageAggregator::feed_indexed");
     let mut deltas = Vec::new();
     for &(index, event, feed) in events {
@@ -143,7 +157,11 @@ impl MessageAggregator {
   /// Process an event at the absolute event index the store stamped on it, which is its position in the session's event
   /// log. The fed-event counter skips events that are appended without being fed, such as control facts. So a frame
   /// that used it could carry an index below the event's place in the log.
-  pub fn feed_at_absolute<E: EventFields>(&mut self, event: &E, index: usize) -> StoreResult<Vec<Value>> {
+  pub fn feed_at_absolute<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+  ) -> StoreResult<Vec<Value>> {
     self.processed += 1;
     self.feed_at(event, index, &mut UnnamedPass::new("MessageAggregator::feed_at_absolute"))
   }
@@ -181,7 +199,10 @@ impl MessageAggregator {
 
   /// Return a copy of the current draft, or no value when the draft is empty.
   pub fn pending_draft_message(&self) -> Option<Value> {
-    if self.assistant_buf.is_empty() && self.tool_rows.is_draft_empty() && self.thinking_buf.is_empty() {
+    if self.assistant_buf.is_empty()
+      && self.tool_rows.is_draft_empty()
+      && self.thinking_buf.is_empty()
+    {
       return None;
     }
     let mut message = json!({
@@ -216,7 +237,12 @@ impl MessageAggregator {
     self.omit_streamed_content = omit;
   }
 
-  fn feed_at<E: EventFields>(&mut self, event: &E, index: usize, unnamed: &mut UnnamedPass) -> StoreResult<Vec<Value>> {
+  fn feed_at<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+    unnamed: &mut UnnamedPass,
+  ) -> StoreResult<Vec<Value>> {
     self.current_index = index;
     if !event.is_object() {
       return Err(StoreError::new("chat event must be a JSON object"));
@@ -241,7 +267,12 @@ impl MessageAggregator {
     }
   }
 
-  fn feed_user<E: EventFields>(&mut self, event: &E, index: usize, event_id: &str) -> StoreResult<Vec<Value>> {
+  fn feed_user<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+    event_id: &str,
+  ) -> StoreResult<Vec<Value>> {
     if let Some(parent) = parent_tool_use_id(event)? {
       return self.feed_subagent_user(event, parent);
     }
@@ -249,7 +280,8 @@ impl MessageAggregator {
       let content = event.field("message").and_then(|message| message.field("content"));
       let mut deltas = Vec::new();
       for block in message_blocks(content, "user message content", false)? {
-        if block.field("type").and_then(EventFields::as_str_field) != Some(event_types::TOOL_RESULT) {
+        if block.field("type").and_then(EventFields::as_str_field) != Some(event_types::TOOL_RESULT)
+        {
           continue;
         }
         let tool_use_id = block.field(event_types::TOOL_USE_ID).and_then(EventFields::as_str_field);
@@ -272,7 +304,12 @@ impl MessageAggregator {
     Ok(deltas)
   }
 
-  fn feed_assistant<E: EventFields>(&mut self, event: &E, index: usize, event_id: &str) -> StoreResult<Vec<Value>> {
+  fn feed_assistant<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+    event_id: &str,
+  ) -> StoreResult<Vec<Value>> {
     if let Some(parent) = parent_tool_use_id(event)? {
       return self.feed_subagent_assistant(event, parent);
     }
@@ -342,14 +379,22 @@ impl MessageAggregator {
       self.last_assistant_timestamp = event.field("timestamp").map(EventFields::to_owned_value);
     }
     self.assistant_buf.push_str(&text);
-    if !self.assistant_buf.is_empty() || !self.tool_rows.is_draft_empty() || !self.thinking_buf.is_empty() {
+    if !self.assistant_buf.is_empty()
+      || !self.tool_rows.is_draft_empty()
+      || !self.thinking_buf.is_empty()
+    {
       self.last_event_id = Some(event_id.to_string());
     }
     deltas.extend(self.stream_delta());
     Ok(deltas)
   }
 
-  fn feed_tool_use<E: EventFields>(&mut self, event: &E, index: usize, event_id: &str) -> StoreResult<Vec<Value>> {
+  fn feed_tool_use<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+    event_id: &str,
+  ) -> StoreResult<Vec<Value>> {
     self.tool_rows.push(ToolRow::new(
       event.field(event_types::TOOL_USE_ID).and_then(EventFields::as_str_field).map(str::to_string),
       event.field("name").map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
@@ -363,12 +408,17 @@ impl MessageAggregator {
     Ok(self.stream_delta())
   }
 
-  fn feed_tool_result<E: EventFields>(&mut self, event: &E, index: usize) -> StoreResult<Vec<Value>> {
+  fn feed_tool_result<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+  ) -> StoreResult<Vec<Value>> {
     let tool_use_id = event.field(event_types::TOOL_USE_ID).and_then(EventFields::as_str_field);
     if !self.result_has_target(tool_use_id) {
       return Ok(Vec::new());
     }
-    let output = event.field("content").map(EventFields::to_owned_value).unwrap_or_else(|| json!(""));
+    let output =
+      event.field("content").map(EventFields::to_owned_value).unwrap_or_else(|| json!(""));
     let is_error = event.field(event_types::IS_ERROR).is_some_and(is_truthy);
     let mut deltas = self.attach_result(tool_use_id, output, is_error);
     self.last_event_index = index;
@@ -376,14 +426,23 @@ impl MessageAggregator {
     Ok(deltas)
   }
 
-  fn feed_thinking<E: EventFields>(&mut self, event: &E, index: usize, event_id: &str) -> StoreResult<Vec<Value>> {
+  fn feed_thinking<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+    event_id: &str,
+  ) -> StoreResult<Vec<Value>> {
     self.last_event_index = index;
-    let content = event.field("content").map(EventFields::to_owned_value).unwrap_or_else(|| json!(""));
+    let content =
+      event.field("content").map(EventFields::to_owned_value).unwrap_or_else(|| json!(""));
     self.thinking_buf.push_str(&event_str(&content));
     if self.last_assistant_timestamp.is_none() {
       self.last_assistant_timestamp = event.field("timestamp").map(EventFields::to_owned_value);
     }
-    if !self.assistant_buf.is_empty() || !self.tool_rows.is_draft_empty() || !self.thinking_buf.is_empty() {
+    if !self.assistant_buf.is_empty()
+      || !self.tool_rows.is_draft_empty()
+      || !self.thinking_buf.is_empty()
+    {
       self.last_event_id = Some(event_id.to_string());
     }
     Ok(self.stream_delta())
@@ -402,8 +461,10 @@ impl MessageAggregator {
     if event_type == ChatEventType::System {
       return self.feed_system(event, index, event_id, unnamed);
     }
-    let renderer =
-      event.field("type").and_then(EventFields::as_str_field).and_then(|name| self.event_renderers.get(name).cloned());
+    let renderer = event
+      .field("type")
+      .and_then(EventFields::as_str_field)
+      .and_then(|name| self.event_renderers.get(name).cloned());
     if !event_type.is_builtin() && renderer.is_none() {
       if let ChatEventType::Unnamed(name) = &event_type {
         unnamed.note("event type", name, record_id(event));
@@ -411,7 +472,10 @@ impl MessageAggregator {
       return Ok(Vec::new());
     }
     // A run that ends leaves no subagent running: its cards show stopped, committed drafts included.
-    let ends_run = matches!(event_type, ChatEventType::MasterDone | ChatEventType::RunEnd | ChatEventType::RunError);
+    let ends_run = matches!(
+      event_type,
+      ChatEventType::MasterDone | ChatEventType::RunEnd | ChatEventType::RunError
+    );
     if ends_run {
       self.end_turn_holds(event);
     }
@@ -446,9 +510,9 @@ impl MessageAggregator {
   ) -> StoreResult<Vec<Value>> {
     let subtype = SystemSubtype::of(event.field("subtype").and_then(EventFields::as_str_field));
     match subtype {
-      SystemSubtype::TaskStarted | SystemSubtype::TaskProgress | SystemSubtype::TaskNotification => {
-        self.feed_subagent_event(event, subtype)
-      }
+      SystemSubtype::TaskStarted
+      | SystemSubtype::TaskProgress
+      | SystemSubtype::TaskNotification => self.feed_subagent_event(event, subtype),
       SystemSubtype::CommandProgress => {
         let mut message = render_command_progress(event);
         let mut deltas = self.flush_to_message_delta();
@@ -529,11 +593,17 @@ impl MessageAggregator {
   /// when that row has a subagent. Otherwise the newest plain row of the open draft takes it, as results have always
   /// attached.
   fn result_has_target(&self, tool_use_id: Option<&str>) -> bool {
-    tool_use_id.is_some_and(|id| self.tool_rows.holds_subagent(id)) || self.tool_rows.has_plain_row()
+    tool_use_id.is_some_and(|id| self.tool_rows.holds_subagent(id))
+      || self.tool_rows.has_plain_row()
   }
 
   /// Attach a result that `result_has_target` accepted. Returns the update frames of a committed draft it changed.
-  fn attach_result(&mut self, tool_use_id: Option<&str>, output: Value, is_error: bool) -> Vec<Value> {
+  fn attach_result(
+    &mut self,
+    tool_use_id: Option<&str>,
+    output: Value,
+    is_error: bool,
+  ) -> Vec<Value> {
     match tool_use_id {
       Some(id) if self.tool_rows.holds_subagent(id) => {
         self.tool_rows.update_row(id, |row| row.attach_output(output, is_error))
@@ -547,11 +617,17 @@ impl MessageAggregator {
 
   /// A subagent's own assistant event. Its tool calls become rows under the subagent. Its text and thinking stay
   /// out of the draft, which belongs to the turn.
-  fn feed_subagent_assistant<E: EventFields>(&mut self, event: &E, parent: &str) -> StoreResult<Vec<Value>> {
+  fn feed_subagent_assistant<E: EventFields>(
+    &mut self,
+    event: &E,
+    parent: &str,
+  ) -> StoreResult<Vec<Value>> {
     let content = event.field("message").and_then(|message| message.field("content"));
     let rows: Vec<ToolRow> = message_blocks(content, "assistant message content", true)?
       .into_iter()
-      .filter(|block| block.field("type").and_then(EventFields::as_str_field) == Some(event_types::TOOL_USE))
+      .filter(|block| {
+        block.field("type").and_then(EventFields::as_str_field) == Some(event_types::TOOL_USE)
+      })
       .map(tool_call_row)
       .collect();
     let mut deltas = self.tool_rows.update_subagent(parent, |subagent| subagent.add_tools(rows));
@@ -561,7 +637,11 @@ impl MessageAggregator {
 
   /// A subagent's own user event. It carries the subagent's prompt, when `task_started` gave none, and the
   /// results of the subagent's tools, which attach to their rows by id.
-  fn feed_subagent_user<E: EventFields>(&mut self, event: &E, parent: &str) -> StoreResult<Vec<Value>> {
+  fn feed_subagent_user<E: EventFields>(
+    &mut self,
+    event: &E,
+    parent: &str,
+  ) -> StoreResult<Vec<Value>> {
     let content = event.field("message").and_then(|message| message.field("content"));
     let blocks = message_blocks(content, "user message content", false)?;
     let prompt = match content.and_then(EventFields::as_str_field) {
@@ -583,7 +663,8 @@ impl MessageAggregator {
       let tool_use_id = required_str(block, event_types::TOOL_USE_ID)?;
       let output = extract_tool_result_text(block)?;
       let is_error = block.field(event_types::IS_ERROR).is_some_and(is_truthy);
-      deltas.extend(self.tool_rows.update_row(tool_use_id, |row| row.attach_output(output, is_error)));
+      deltas
+        .extend(self.tool_rows.update_row(tool_use_id, |row| row.attach_output(output, is_error)));
     }
     deltas.extend(self.stream_delta());
     Ok(deltas)
@@ -591,7 +672,11 @@ impl MessageAggregator {
 
   /// A `task_started`, `task_progress` or `task_notification`: the row that the subagent hangs under takes the
   /// subagent's fields. The event names that row by its tool_use id.
-  fn feed_subagent_event<E: EventFields>(&mut self, event: &E, subtype: SystemSubtype) -> StoreResult<Vec<Value>> {
+  fn feed_subagent_event<E: EventFields>(
+    &mut self,
+    event: &E,
+    subtype: SystemSubtype,
+  ) -> StoreResult<Vec<Value>> {
     let tool_use_id = required_str(event, event_types::TOOL_USE_ID)?;
     let usage = subagent_usage(event);
     let mut deltas = match subtype {
@@ -599,11 +684,15 @@ impl MessageAggregator {
         let kind = string_default(event, "subagent_type", "");
         let description = string_default(event, "description", "");
         let prompt = string_default(event, "prompt", "");
-        self.tool_rows.update_subagent(tool_use_id, |subagent| subagent.start(&kind, &description, &prompt))
+        self
+          .tool_rows
+          .update_subagent(tool_use_id, |subagent| subagent.start(&kind, &description, &prompt))
       }
       SystemSubtype::TaskProgress => {
         let description = event.field("description").and_then(EventFields::as_str_field);
-        self.tool_rows.update_subagent(tool_use_id, |subagent| subagent.progress(description, usage))
+        self
+          .tool_rows
+          .update_subagent(tool_use_id, |subagent| subagent.progress(description, usage))
       }
       SystemSubtype::TaskNotification => {
         let status = SubagentStatus::from_notification(&string_default(event, "status", ""))?;
@@ -649,7 +738,10 @@ impl MessageAggregator {
     if !self.emit_stream_deltas {
       return Vec::new();
     }
-    if self.assistant_buf.is_empty() && self.tool_rows.is_draft_empty() && self.thinking_buf.is_empty() {
+    if self.assistant_buf.is_empty()
+      && self.tool_rows.is_draft_empty()
+      && self.thinking_buf.is_empty()
+    {
       self.reset_stream_positions();
       return Vec::new();
     }
@@ -668,7 +760,8 @@ impl MessageAggregator {
     if append.is_empty() && thinking_append.is_empty() && tools_from.is_none() {
       return Vec::new();
     }
-    let mut frame = json!({"type": event_types::STREAM_FRAME, (event_types::EVENT_INDEX): self.current_index});
+    let mut frame =
+      json!({"type": event_types::STREAM_FRAME, (event_types::EVENT_INDEX): self.current_index});
     if !append.is_empty() {
       self.streamed_text_bytes = self.assistant_buf.len();
       self.streamed_text_utf16 += append.encode_utf16().count();
@@ -701,7 +794,9 @@ impl MessageAggregator {
 /// never streamed start the suffix at 0. A draft whose rows equal the streamed ones changed none. Rows only ever
 /// grow or change in place between commits, so a suffix that would shrink has no case.
 fn first_changed_row(streamed: Option<&Value>, current: Option<&Value>) -> Option<usize> {
-  let Some(current_rows) = current.and_then(Value::as_array) else { return streamed.is_some().then_some(0) };
+  let Some(current_rows) = current.and_then(Value::as_array) else {
+    return streamed.is_some().then_some(0);
+  };
   let Some(streamed_rows) = streamed.and_then(Value::as_array) else { return Some(0) };
   let shared = streamed_rows.len().min(current_rows.len());
   match (0..shared).find(|&index| streamed_rows[index] != current_rows[index]) {
@@ -724,17 +819,29 @@ fn tool_call_row<E: EventFields>(block: &E) -> ToolRow {
 fn parent_tool_use_id<E: EventFields>(event: &E) -> StoreResult<Option<&str>> {
   match event.field(event_types::PARENT_TOOL_USE_ID).filter(|value| is_truthy(*value)) {
     None => Ok(None),
-    Some(value) => value.as_str_field().map(Some).ok_or_else(|| StoreError::new("parent_tool_use_id must be a string")),
+    Some(value) => value
+      .as_str_field()
+      .map(Some)
+      .ok_or_else(|| StoreError::new("parent_tool_use_id must be a string")),
   }
 }
 
 fn required_str<'a, E: EventFields>(event: &'a E, key: &str) -> StoreResult<&'a str> {
-  event.field(key).and_then(EventFields::as_str_field).ok_or_else(|| StoreError::new(format!("{key} must be a string")))
+  event
+    .field(key)
+    .and_then(EventFields::as_str_field)
+    .ok_or_else(|| StoreError::new(format!("{key} must be a string")))
 }
 
 fn subagent_usage<E: EventFields>(event: &E) -> Usage {
-  let count = |key: &str| event.field("usage").and_then(|usage| usage.field(key)).and_then(EventFields::as_u64_field);
-  Usage { tool_uses: count("tool_uses"), duration_ms: count("duration_ms"), total_tokens: count("total_tokens") }
+  let count = |key: &str| {
+    event.field("usage").and_then(|usage| usage.field(key)).and_then(EventFields::as_u64_field)
+  };
+  Usage {
+    tool_uses: count("tool_uses"),
+    duration_ms: count("duration_ms"),
+    total_tokens: count("total_tokens"),
+  }
 }
 
 /// The system line that a command-progress record shows.
@@ -795,7 +902,9 @@ fn render_builtin<E: EventFields>(
       message
     }
     ChatEventType::HandlerResult => {
-      let kind = if event.field("status").and_then(EventFields::as_str_field) == Some(event_types::HANDLER_STATUS_OK) {
+      let kind = if event.field("status").and_then(EventFields::as_str_field)
+        == Some(event_types::HANDLER_STATUS_OK)
+      {
         HANDLER_OK_KIND
       } else {
         HANDLER_ERROR_KIND
@@ -808,9 +917,13 @@ fn render_builtin<E: EventFields>(
     }
     ChatEventType::ContextCompacted => render_context_compacted(event)?,
     ChatEventType::ContextCompactFailed => {
-      let trigger = event.field("trigger").filter(|value| is_truthy(*value)).and_then(EventFields::as_str_field);
+      let trigger = event
+        .field("trigger")
+        .filter(|value| is_truthy(*value))
+        .and_then(EventFields::as_str_field);
       let note = model_note(event);
-      let mut head = trigger.map_or_else(|| "Compaction".to_string(), |trigger| format!("Compaction ({trigger})"));
+      let mut head = trigger
+        .map_or_else(|| "Compaction".to_string(), |trigger| format!("Compaction ({trigger})"));
       if !note.is_empty() {
         head.push(' ');
         head.push_str(&note);
@@ -823,7 +936,9 @@ fn render_builtin<E: EventFields>(
     ChatEventType::ResumeContextDropped => {
       let reason = event.field("reason").and_then(EventFields::as_str_field);
       let head = match reason {
-        Some(event_types::RESUME_REASON_ANCHOR_MISSING) => "Context not resumed: no previous session anchor was found",
+        Some(event_types::RESUME_REASON_ANCHOR_MISSING) => {
+          "Context not resumed: no previous session anchor was found"
+        }
         Some(event_types::RESUME_REASON_PROMPT_SNAPSHOT_MISSING) => {
           "Context not resumed: the previous run's prompt snapshot is missing; this run starts from the chat"
         }
@@ -876,14 +991,21 @@ fn render_builtin<E: EventFields>(
         Some(pool) => {
           let from_label = backends.session_model_label(&from_backend, "", LabelStyle::Full);
           let to_label = backends.session_model_label(pool, &to_backend, LabelStyle::Full);
-          (label_with_id(&from_label, &from_backend), label_with_id(&to_label, &to_backend), from_label)
+          (
+            label_with_id(&from_label, &from_backend),
+            label_with_id(&to_label, &to_backend),
+            from_label,
+          )
         }
         None => (from_backend.to_string(), to_backend.to_string(), from_backend.to_string()),
       };
-      let recovers_at = event.field(event_types::QUOTA_FAILOVER_RECOVERS_AT).filter(|value| is_truthy(*value));
-      let recovery =
-        recovers_at.map_or_else(String::new, |value| format!("; {from_label} recovers at {}", event_str(value)));
-      let reason = event.field(event_types::QUOTA_FAILOVER_REASON).and_then(EventFields::as_str_field);
+      let recovers_at =
+        event.field(event_types::QUOTA_FAILOVER_RECOVERS_AT).filter(|value| is_truthy(*value));
+      let recovery = recovers_at.map_or_else(String::new, |value| {
+        format!("; {from_label} recovers at {}", event_str(value))
+      });
+      let reason =
+        event.field(event_types::QUOTA_FAILOVER_REASON).and_then(EventFields::as_str_field);
       let head = match reason {
         Some(event_types::QUOTA_REASON_NEAR_EXHAUSTION) => {
           format!("Near quota exhaustion on {from_shown}: switched to {to_shown}")
@@ -914,7 +1036,9 @@ fn render_builtin<E: EventFields>(
     }
     ChatEventType::BackendOverlayInactive | ChatEventType::BackendOverlayUndeclared => {
       let backend = string_default(event, "backend", "");
-      if event.field("reason").and_then(EventFields::as_str_field) == Some(event_types::OVERLAY_REASON_UNREADABLE) {
+      if event.field("reason").and_then(EventFields::as_str_field)
+        == Some(event_types::OVERLAY_REASON_UNREADABLE)
+      {
         json!({
           "role": "system",
           "content": format!(
@@ -931,9 +1055,13 @@ fn render_builtin<E: EventFields>(
       }
     }
     ChatEventType::ModelFallbackNotice => {
-      let configured =
-        event.field(event_types::CONFIGURED_MODEL).filter(|value| is_truthy(*value)).map(event_str).unwrap_or_default();
-      let served = join_strings(event.field(event_types::SERVED_MODELS), event_types::SERVED_MODELS)?;
+      let configured = event
+        .field(event_types::CONFIGURED_MODEL)
+        .filter(|value| is_truthy(*value))
+        .map(event_str)
+        .unwrap_or_default();
+      let served =
+        join_strings(event.field(event_types::SERVED_MODELS), event_types::SERVED_MODELS)?;
       let reason = event
         .field(event_types::FALLBACK_NOTICE_REASON)
         .and_then(EventFields::as_str_field)
@@ -943,7 +1071,9 @@ fn render_builtin<E: EventFields>(
       let content = if subagent {
         format!("A subagent was answered by {served} instead of {configured}. Reason: {reason}.")
       } else {
-        format!("Answered by {served} instead of {configured} until this turn ends. Reason: {reason}.")
+        format!(
+          "Answered by {served} instead of {configured} until this turn ends. Reason: {reason}."
+        )
       };
       json!({"role": event_types::MODEL_FALLBACK_NOTICE, "content": content})
     }
@@ -997,13 +1127,17 @@ fn render_builtin<E: EventFields>(
       })
     }
     ChatEventType::TaskClosed => {
-      let outcome = event.field("outcome").map(EventFields::to_owned_value).unwrap_or_else(|| json!("completed"));
+      let outcome = event
+        .field("outcome")
+        .map(EventFields::to_owned_value)
+        .unwrap_or_else(|| json!("completed"));
       let summary = event
         .field("summary")
         .filter(|value| is_truthy(*value))
         .map(EventFields::to_owned_value)
         .unwrap_or_else(|| json!(""));
-      let content = format!("Task {}: {}", event_str(&outcome), event_str(&summary)).trim_end().to_string();
+      let content =
+        format!("Task {}: {}", event_str(&outcome), event_str(&summary)).trim_end().to_string();
       json!({"role": "system", "content": content})
     }
     ChatEventType::TaskReopened => {
@@ -1096,12 +1230,17 @@ fn render_builtin<E: EventFields>(
 }
 
 fn render_context_compacted<E: EventFields>(event: &E) -> StoreResult<Value> {
-  let trigger = event.field("trigger").map(EventFields::to_owned_value).unwrap_or_else(|| json!("auto"));
+  let trigger =
+    event.field("trigger").map(EventFields::to_owned_value).unwrap_or_else(|| json!("auto"));
   let note = model_note(event);
   let mut qualifiers = Vec::new();
   if is_truthy(&trigger) {
-    qualifiers
-      .push(trigger.as_str().ok_or_else(|| StoreError::new("compaction trigger must be a string"))?.to_string());
+    qualifiers.push(
+      trigger
+        .as_str()
+        .ok_or_else(|| StoreError::new("compaction trigger must be a string"))?
+        .to_string(),
+    );
   }
   if !note.is_empty() {
     qualifiers.push(note);
@@ -1120,7 +1259,11 @@ fn render_context_compacted<E: EventFields>(event: &E) -> StoreResult<Value> {
   };
   if let Some(pre_tokens) = pre_tokens.filter(|value| is_truthy(*value)) {
     if let Some(post_tokens) = post_tokens.filter(|value| is_truthy(*value)) {
-      content.push_str(&format!(" — {} → {} tokens", format_k_tokens(pre_tokens)?, format_k_tokens(post_tokens)?,));
+      content.push_str(&format!(
+        " — {} → {} tokens",
+        format_k_tokens(pre_tokens)?,
+        format_k_tokens(post_tokens)?,
+      ));
     } else {
       content.push_str(&format!(" — was {} tokens", format_k_tokens(pre_tokens)?));
     }
@@ -1129,15 +1272,22 @@ fn render_context_compacted<E: EventFields>(event: &E) -> StoreResult<Value> {
 }
 
 fn render_run_header<E: EventFields>(event: &E) -> StoreResult<Value> {
-  let kind = event.field("kind").filter(|value| is_truthy(*value)).map(event_str).unwrap_or_else(|| "run".to_string());
+  let kind = event
+    .field("kind")
+    .filter(|value| is_truthy(*value))
+    .map(event_str)
+    .unwrap_or_else(|| "run".to_string());
   let backend = event
     .field(event_types::BACKEND_LABEL)
     .filter(|value| is_truthy(*value))
     .or_else(|| event.field("backend").filter(|value| is_truthy(*value)))
     .map(event_str)
     .unwrap_or_default();
-  let state = event.field("state").filter(|value| is_truthy(*value)).map(event_str).unwrap_or_default();
-  let state_word = if state == RunDisplayState::Withheld.as_str() && event.field("withheld").is_some_and(is_truthy) {
+  let state =
+    event.field("state").filter(|value| is_truthy(*value)).map(event_str).unwrap_or_default();
+  let state_word = if state == RunDisplayState::Withheld.as_str()
+    && event.field("withheld").is_some_and(is_truthy)
+  {
     format!("withheld · {}", event_str(event.field("withheld").expect("checked field")))
   } else if is_truthy(required_field(event, event_types::LAUNCH_FAILED)?) {
     "launch failed".to_string()
@@ -1153,8 +1303,13 @@ fn render_run_header<E: EventFields>(event: &E) -> StoreResult<Value> {
   }
   let tool_calls = event.field("tool_calls").filter(|value| !value.is_null());
   if let Some(tool_calls) = tool_calls {
-    let count = event_int(tool_calls).ok_or_else(|| StoreError::new("run header tool_calls must be an integer"))?;
-    parts.push(if count == "1" { "1 tool call".to_string() } else { format!("{count} tool calls") });
+    let count = event_int(tool_calls)
+      .ok_or_else(|| StoreError::new("run header tool_calls must be an integer"))?;
+    parts.push(if count == "1" {
+      "1 tool call".to_string()
+    } else {
+      format!("{count} tool calls")
+    });
   }
   Ok(json!({
     "role": "system",
@@ -1214,7 +1369,9 @@ fn extract_tool_result_text<E: EventFields>(block: &E) -> StoreResult<Value> {
     for part in parts {
       if part.field("type").and_then(EventFields::as_str_field) == Some("text") {
         let value = match part.field("text") {
-          Some(value) => value.as_str_field().ok_or_else(|| StoreError::new("tool-result text must be a string"))?,
+          Some(value) => value
+            .as_str_field()
+            .ok_or_else(|| StoreError::new("tool-result text must be a string"))?,
           None => "",
         };
         text.push(value.to_string());
@@ -1234,9 +1391,9 @@ fn extract_message_field<E: EventFields>(blocks: &[&E], field: &str) -> StoreRes
   for block in blocks {
     if block.field("type").and_then(EventFields::as_str_field) == Some(field) {
       let value = match block.field(field) {
-        Some(value) => {
-          value.as_str_field().ok_or_else(|| StoreError::new(format!("message {field} block must contain a string")))?
-        }
+        Some(value) => value
+          .as_str_field()
+          .ok_or_else(|| StoreError::new(format!("message {field} block must contain a string")))?,
         None => "",
       };
       text.push_str(value);
@@ -1253,7 +1410,9 @@ pub fn run_tool_call_count<E: EventFields>(events: &[&E]) -> usize {
     .map(|event| match ChatEventType::of(event.field("type").and_then(EventFields::as_str_field)) {
       ChatEventType::Assistant => run_assistant_tool_uses(*event)
         .iter()
-        .filter(|block| block.field("name").and_then(EventFields::as_str_field) != Some("ExitPlanMode"))
+        .filter(|block| {
+          block.field("name").and_then(EventFields::as_str_field) != Some("ExitPlanMode")
+        })
         .count(),
       ChatEventType::ToolUse => 1,
       ChatEventType::Unnamed(name) => {
@@ -1369,7 +1528,9 @@ pub fn run_last_tool<E: EventFields>(events: &[&E]) -> Option<Value> {
       ChatEventType::Assistant => run_assistant_tool_uses(*event)
         .into_iter()
         .rev()
-        .find(|block| block.field("name").and_then(EventFields::as_str_field) != Some("ExitPlanMode"))
+        .find(|block| {
+          block.field("name").and_then(EventFields::as_str_field) != Some("ExitPlanMode")
+        })
         .map(|block| {
           json!({
             "name": block.field("name").and_then(EventFields::as_str_field).unwrap_or(""),
@@ -1500,8 +1661,10 @@ pub fn run_last_assistant_text<E: EventFields>(events: &[&E]) -> StoreResult<Opt
     if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::ASSISTANT) {
       continue;
     }
-    let Some(blocks) =
-      event.field("message").and_then(|message| message.field("content")).and_then(EventFields::array_items)
+    let Some(blocks) = event
+      .field("message")
+      .and_then(|message| message.field("content"))
+      .and_then(EventFields::array_items)
     else {
       continue;
     };
@@ -1524,8 +1687,11 @@ pub fn run_last_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>
   for event in newest_first {
     match ChatEventType::of(event.field("type").and_then(EventFields::as_str_field)) {
       ChatEventType::Result => {
-        if let Some(text) =
-          event.field("result").and_then(EventFields::as_str_field).map(str::trim).filter(|text| !text.is_empty())
+        if let Some(text) = event
+          .field("result")
+          .and_then(EventFields::as_str_field)
+          .map(str::trim)
+          .filter(|text| !text.is_empty())
         {
           return Ok(Some(json!({
             "text": text,
@@ -1648,8 +1814,11 @@ pub fn run_cause<E: EventFields>(events: &[&E]) -> Option<(String, String, usize
       if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::ERROR) {
         continue;
       }
-      if let Some(text) =
-        event.field(key).and_then(EventFields::as_str_field).map(str::trim).filter(|text| !text.is_empty())
+      if let Some(text) = event
+        .field(key)
+        .and_then(EventFields::as_str_field)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
       {
         let first_line = text.split('\n').next().unwrap_or_default().to_string();
         let timestamp = event
@@ -1671,7 +1840,9 @@ fn run_assistant_tool_uses<E: EventFields>(event: &E) -> Vec<&E> {
     .and_then(EventFields::array_items)
     .into_iter()
     .flatten()
-    .filter(|block| block.field("type").and_then(EventFields::as_str_field) == Some(event_types::TOOL_USE))
+    .filter(|block| {
+      block.field("type").and_then(EventFields::as_str_field) == Some(event_types::TOOL_USE)
+    })
     .collect()
 }
 
@@ -1681,10 +1852,12 @@ fn add_message_metadata<E: EventFields>(
   index: usize,
   event_id: &str,
 ) -> StoreResult<()> {
-  let message = message.as_object_mut().ok_or_else(|| StoreError::new("event renderer must return a JSON object"))?;
-  message
-    .entry("timestamp".to_string())
-    .or_insert_with(|| event.field("timestamp").map(EventFields::to_owned_value).unwrap_or(Value::Null));
+  let message = message
+    .as_object_mut()
+    .ok_or_else(|| StoreError::new("event renderer must return a JSON object"))?;
+  message.entry("timestamp".to_string()).or_insert_with(|| {
+    event.field("timestamp").map(EventFields::to_owned_value).unwrap_or(Value::Null)
+  });
   message.insert(event_types::EVENT_INDEX.to_string(), json!(index));
   message.insert("id".to_string(), json!(event_id));
   Ok(())
@@ -1693,7 +1866,9 @@ fn add_message_metadata<E: EventFields>(
 fn format_k_tokens<E: EventFields>(value: &E) -> StoreResult<String> {
   let count = match value.as_bool_field() {
     Some(flag) => f64::from(flag),
-    None => value.as_f64_field().ok_or_else(|| StoreError::new("compaction token count must be numeric"))?,
+    None => value
+      .as_f64_field()
+      .ok_or_else(|| StoreError::new("compaction token count must be numeric"))?,
   };
   if count < 100_000.0 {
     Ok(format!("{:.1}k", count / 1000.0))
@@ -1703,12 +1878,16 @@ fn format_k_tokens<E: EventFields>(value: &E) -> StoreResult<String> {
 }
 
 fn model_note<E: EventFields>(event: &E) -> String {
-  let Some(model) = event.field("model").and_then(EventFields::as_str_field).filter(|model| !model.is_empty()) else {
+  let Some(model) =
+    event.field("model").and_then(EventFields::as_str_field).filter(|model| !model.is_empty())
+  else {
     return String::new();
   };
   let family = model_id::family(Some(model));
   let mut chars = family.chars();
-  let family = chars.next().map_or_else(String::new, |first| first.to_uppercase().collect::<String>() + chars.as_str());
+  let family = chars
+    .next()
+    .map_or_else(String::new, |first| first.to_uppercase().collect::<String>() + chars.as_str());
   format!("by {family}")
 }
 
@@ -1725,9 +1904,14 @@ fn preferred_value<E: EventFields>(event: &E, primary: &str, fallback: &str) -> 
 /// lists it, so a member the pool no longer lists shows none. A delegation without a pool shows its backend as it is.
 fn delegated_member<E: EventFields>(backends: &BackendsConfig, event: &E) -> Value {
   let member = preferred_value(event, "backend", "resolved_backend");
-  let pool = event.field(event_types::POOL).filter(|value| is_truthy(*value)).and_then(EventFields::as_str_field);
+  let pool = event
+    .field(event_types::POOL)
+    .filter(|value| is_truthy(*value))
+    .and_then(EventFields::as_str_field);
   match (pool, member.as_str()) {
-    (Some(pool), Some(member)) => backends.display_pool_member(pool, member).map_or(Value::Null, |shown| json!(shown)),
+    (Some(pool), Some(member)) => {
+      backends.display_pool_member(pool, member).map_or(Value::Null, |shown| json!(shown))
+    }
     _ => member,
   }
 }
@@ -1758,7 +1942,10 @@ fn join_strings<E: EventFields>(value: Option<&E>, field: &str) -> StoreResult<S
     let mut parts = Vec::with_capacity(items.len());
     for item in items {
       parts.push(
-        item.as_str_field().ok_or_else(|| StoreError::new(format!("{field} entries must be strings")))?.to_string(),
+        item
+          .as_str_field()
+          .ok_or_else(|| StoreError::new(format!("{field} entries must be strings")))?
+          .to_string(),
       );
     }
     return Ok(parts.join(", "));

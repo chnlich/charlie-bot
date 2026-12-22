@@ -31,8 +31,8 @@ use crate::hooks::{EventRenderer, RuntimeEventHooks};
 use crate::layout;
 use crate::lock::lock;
 use crate::metadata::{
-  HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata, SessionStatus,
-  THREAD_DECLARED_FIELDS, UtcDateTime,
+  HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata,
+  SessionStatus, THREAD_DECLARED_FIELDS, UtcDateTime,
 };
 use crate::projection::MessageProjection;
 use crate::run_facts::RunFactsMemo;
@@ -42,8 +42,8 @@ use crate::streaming::StreamingManager;
 #[cfg(test)]
 use crate::task_tree_state::IdentityHook;
 use crate::task_tree_state::{
-  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTaskStateTail, CachedTreePage,
-  SealedPromptChanges, TreeIndexSlot,
+  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTaskStateTail,
+  CachedTreePage, SealedPromptChanges, TreeIndexSlot,
 };
 use crate::tree_index_flight_state::TreeIndexFlight;
 use crate::tree_index_patch_state::incremental_tree_index_on;
@@ -57,7 +57,11 @@ pub(crate) const METADATA_CACHE_TTL: Duration = Duration::from_secs(30);
 /// Backend lifecycle owner for the account label held by a session.
 pub trait AccountLabelKeeper: Send + Sync {
   /// Record a label on the metadata fields this lifecycle owns.
-  fn record_account_label(&self, meta: &mut SessionMetadata, label: Option<&str>) -> StoreResult<bool>;
+  fn record_account_label(
+    &self,
+    meta: &mut SessionMetadata,
+    label: Option<&str>,
+  ) -> StoreResult<bool>;
   /// Read the label back from its owning fields.
   fn account_label(&self, meta: &SessionMetadata) -> Option<String>;
 }
@@ -101,10 +105,15 @@ pub trait SequenceListingFields: Send + Sync {
     self.listing_fields(&ids, now)
   }
   /// Return sequence subtree roots over a metadata snapshot, borrowing the memoized rows.
-  fn sequence_subtree_roots(&self, metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>>;
+  fn sequence_subtree_roots(
+    &self,
+    metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>>;
   /// Return view subtree roots over a metadata snapshot, borrowing the memoized rows.
-  fn view_subtree_roots(&self, metas: &[Arc<SessionMetadata>])
-  -> StoreResult<HashMap<String, HashMap<String, String>>>;
+  fn view_subtree_roots(
+    &self,
+    metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, HashMap<String, String>>>;
 }
 
 /// The sequence binding archive callback for one task-tree node.
@@ -116,7 +125,11 @@ pub trait SequenceArchiveHook: Send + Sync {
 /// Rebind sequence-owned state when an elone replaces a node.
 pub trait SequenceBindingMover: Send + Sync {
   /// Move bindings from `source_session_id` to `new_session_id`.
-  fn move_bindings<'a>(&'a self, source_session_id: &'a str, new_session_id: &'a str) -> StoreHookFuture<'a, bool>;
+  fn move_bindings<'a>(
+    &'a self,
+    source_session_id: &'a str,
+    new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool>;
 }
 
 /// A future returned by a store hook.
@@ -272,7 +285,11 @@ pub(crate) struct ProjectionCache {
 
 impl Default for ProjectionCache {
   fn default() -> Self {
-    Self { values: LruCache::new(NonZeroUsize::new(PROJECTION_LRU_LIMIT).expect("the memo limit is nonzero")) }
+    Self {
+      values: LruCache::new(
+        NonZeroUsize::new(PROJECTION_LRU_LIMIT).expect("the memo limit is nonzero"),
+      ),
+    }
   }
 }
 
@@ -305,7 +322,11 @@ pub(crate) struct ThinkingState {
 
 impl Store {
   /// Open a busy interval, keeping the earlier start when the session is already busy.
-  pub fn mark_busy(&self, session_id: &str, since: UtcDateTime) -> StoreResult<(UtcDateTime, bool)> {
+  pub fn mark_busy(
+    &self,
+    session_id: &str,
+    since: UtcDateTime,
+  ) -> StoreResult<(UtcDateTime, bool)> {
     Ok(self.mark_busy_inner(session_id, since))
   }
 
@@ -327,8 +348,13 @@ impl Store {
 
   /// Clear a busy interval when one is present.
   pub fn clear_busy(&self, session_id: &str) {
-    let removed =
-      self.thinking_state.maps.lock().expect("thinking state mutex is not poisoned").busy_since.remove(session_id);
+    let removed = self
+      .thinking_state
+      .maps
+      .lock()
+      .expect("thinking state mutex is not poisoned")
+      .busy_since
+      .remove(session_id);
     if removed.is_some() {
       self.runtime_hooks.mark_sidebar_dirty(session_id);
     }
@@ -336,7 +362,14 @@ impl Store {
 
   /// Return the current busy interval start.
   pub fn busy_since(&self, session_id: &str) -> Option<UtcDateTime> {
-    self.thinking_state.maps.lock().expect("thinking state mutex is not poisoned").busy_since.get(session_id).copied()
+    self
+      .thinking_state
+      .maps
+      .lock()
+      .expect("thinking state mutex is not poisoned")
+      .busy_since
+      .get(session_id)
+      .copied()
   }
 
   /// Open the busy interval owned by one worker run.
@@ -388,7 +421,14 @@ impl Store {
 
   /// Return the newest worker run backend known for display.
   pub fn run_backend(&self, session_id: &str) -> Option<String> {
-    self.thinking_state.maps.lock().expect("thinking state mutex is not poisoned").run_backends.get(session_id).cloned()
+    self
+      .thinking_state
+      .maps
+      .lock()
+      .expect("thinking state mutex is not poisoned")
+      .run_backends
+      .get(session_id)
+      .cloned()
   }
 }
 
@@ -508,27 +548,39 @@ pub struct Store {
 
 impl Store {
   /// Build a store after package registration has supplied slots and every required hook.
-  pub fn new(cfg: CharlieBotConfig, slots: Vec<MetadataSlot>, hooks: StoreHooks) -> StoreResult<Self> {
-    let account_labels =
-      hooks.account_labels.ok_or_else(|| StoreError::new("store requires an account label keeper"))?;
-    let anchor_reconciler =
-      hooks.anchor_reconciler.ok_or_else(|| StoreError::new("store requires an anchor field reconciler"))?;
-    let sequence_listing =
-      hooks.sequence_listing.ok_or_else(|| StoreError::new("store requires sequence listing fields"))?;
-    let runtime_hooks = hooks.runtime_events.ok_or_else(|| StoreError::new("store requires runtime event hooks"))?;
+  pub fn new(
+    cfg: CharlieBotConfig,
+    slots: Vec<MetadataSlot>,
+    hooks: StoreHooks,
+  ) -> StoreResult<Self> {
+    let account_labels = hooks
+      .account_labels
+      .ok_or_else(|| StoreError::new("store requires an account label keeper"))?;
+    let anchor_reconciler = hooks
+      .anchor_reconciler
+      .ok_or_else(|| StoreError::new("store requires an anchor field reconciler"))?;
+    let sequence_listing = hooks
+      .sequence_listing
+      .ok_or_else(|| StoreError::new("store requires sequence listing fields"))?;
+    let runtime_hooks =
+      hooks.runtime_events.ok_or_else(|| StoreError::new("store requires runtime event hooks"))?;
     let mut event_renderers = HashMap::new();
     for (event_type, renderer) in runtime_hooks.event_renderers()? {
       if ChatEventType::of(Some(event_type.as_str())).is_builtin() {
-        return Err(StoreError::new(format!("event type {event_type:?} already has a built-in renderer")));
+        return Err(StoreError::new(format!(
+          "event type {event_type:?} already has a built-in renderer"
+        )));
       }
       if event_renderers.insert(event_type.clone(), renderer).is_some() {
         return Err(StoreError::new(format!("event type {event_type:?} already has a renderer")));
       }
     }
-    let sequence_archive =
-      hooks.sequence_archive.ok_or_else(|| StoreError::new("store requires sequence archive hooks"))?;
-    let sequence_binding_mover =
-      hooks.sequence_binding_mover.ok_or_else(|| StoreError::new("store requires sequence binding mover"))?;
+    let sequence_archive = hooks
+      .sequence_archive
+      .ok_or_else(|| StoreError::new("store requires sequence archive hooks"))?;
+    let sequence_binding_mover = hooks
+      .sequence_binding_mover
+      .ok_or_else(|| StoreError::new("store requires sequence binding mover"))?;
     validate_slots(&slots)?;
     let new_session_backend = cfg.backends.new_session_backend();
     let store_id = Uuid::new_v4();
@@ -655,10 +707,15 @@ impl Store {
   }
 
   /// The session's cache entry. Every access goes through here, so each one counts as a use for the bound's LRU order.
-  pub(crate) fn events_cache_entry(&self, session_id: &str) -> Arc<StdMutex<Option<CachedChatEvents>>> {
+  pub(crate) fn events_cache_entry(
+    &self,
+    session_id: &str,
+  ) -> Arc<StdMutex<Option<CachedChatEvents>>> {
     let entry = {
       let mut cache = self.events_cache.lock().expect("event cache mutex is not poisoned");
-      Arc::clone(cache.entry(session_id.to_string()).or_insert_with(|| Arc::new(StdMutex::new(None))))
+      Arc::clone(
+        cache.entry(session_id.to_string()).or_insert_with(|| Arc::new(StdMutex::new(None))),
+      )
     };
     lock(&self.event_cache_ledger, "event cache ledger mutex").touch(session_id);
     entry
@@ -690,7 +747,12 @@ impl Store {
     let meta = Arc::new(meta);
     cache.insert(
       session_id.to_string(),
-      CachedMetadata { value: Arc::clone(&meta), at: Instant::now(), signature, identity: Arc::new(()) },
+      CachedMetadata {
+        value: Arc::clone(&meta),
+        at: Instant::now(),
+        signature,
+        identity: Arc::new(()),
+      },
     );
     Ok(Some(meta.as_ref().clone()))
   }
@@ -706,7 +768,10 @@ impl Store {
   /// instead of deep-cloning it. The status poll reads every painted row on each rebuild, and cloning a session's
   /// metadata map per row was a fifth of that route's CPU. The metadata behind the pointer never moves. A cache entry
   /// is replaced with a new allocation, never written in place. So an `Arc` a caller holds keeps the content it read.
-  pub fn get_session_cached_or_read_sync(&self, session_id: &str) -> StoreResult<Option<Arc<SessionMetadata>>> {
+  pub fn get_session_cached_or_read_sync(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<Option<Arc<SessionMetadata>>> {
     if let Some(meta) = self.fresh_cached_meta(session_id)? {
       return Ok(Some(meta));
     }
@@ -721,7 +786,12 @@ impl Store {
     let meta = Arc::new(meta);
     cache.insert(
       session_id.to_string(),
-      CachedMetadata { value: Arc::clone(&meta), at: Instant::now(), signature, identity: Arc::new(()) },
+      CachedMetadata {
+        value: Arc::clone(&meta),
+        at: Instant::now(),
+        signature,
+        identity: Arc::new(()),
+      },
     );
     Ok(Some(meta))
   }
@@ -763,7 +833,10 @@ impl Store {
     lock.lock_owned().await
   }
 
-  pub(crate) fn fresh_cached_meta(&self, session_id: &str) -> StoreResult<Option<Arc<SessionMetadata>>> {
+  pub(crate) fn fresh_cached_meta(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<Option<Arc<SessionMetadata>>> {
     let (identity, signature) = {
       let cache = self.metadata_cache.lock().expect("metadata cache mutex is not poisoned");
       let Some(entry) = cache.get(session_id) else { return Ok(None) };
@@ -775,7 +848,8 @@ impl Store {
     let path = self.metadata_path(session_id);
     #[cfg(test)]
     {
-      let hook = self.metadata_stat_hook.lock().expect("metadata stat hook mutex is not poisoned").clone();
+      let hook =
+        self.metadata_stat_hook.lock().expect("metadata stat hook mutex is not poisoned").clone();
       if let Some(hook) = hook {
         hook(&path);
       }
@@ -799,7 +873,11 @@ impl Store {
 
   pub(crate) fn fresh_cached_metas(&self) -> StoreResult<HashMap<String, Arc<SessionMetadata>>> {
     let mut never_stop = || false;
-    Ok(self.fresh_cached_metas_until(&mut never_stop)?.expect("the no-stop metadata freshness check completes"))
+    Ok(
+      self
+        .fresh_cached_metas_until(&mut never_stop)?
+        .expect("the no-stop metadata freshness check completes"),
+    )
   }
 
   pub(crate) fn fresh_cached_metas_until(
@@ -809,8 +887,13 @@ impl Store {
     if should_stop() {
       return Ok(None);
     }
-    let ids: Vec<String> =
-      self.metadata_cache.lock().expect("metadata cache mutex is not poisoned").keys().cloned().collect();
+    let ids: Vec<String> = self
+      .metadata_cache
+      .lock()
+      .expect("metadata cache mutex is not poisoned")
+      .keys()
+      .cloned()
+      .collect();
     let mut fresh = HashMap::new();
     for id in ids {
       if should_stop() {
@@ -868,7 +951,11 @@ impl Store {
     self.read_metadata_fresh(session_id)
   }
 
-  pub(crate) fn save_metadata_locked(&self, meta: &mut SessionMetadata, anchor_write: bool) -> StoreResult<()> {
+  pub(crate) fn save_metadata_locked(
+    &self,
+    meta: &mut SessionMetadata,
+    anchor_write: bool,
+  ) -> StoreResult<()> {
     if !anchor_write && let Some(disk) = self.read_metadata_fresh(&meta.id)? {
       self.anchor_reconciler.reconcile(&disk, meta)?;
     }
@@ -876,14 +963,15 @@ impl Store {
     let parent = path.parent().expect("metadata file path has a parent");
     fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
     let serialized = meta.to_json_string(&self.slots, true);
-    fsutil::atomic_write_text(&path, &serialized).map_err(|error| crate::path_error(&path, error))?;
-    let parsed = Arc::new(SessionMetadata::from_json(&serialized, Some(&path.display().to_string()))?);
+    fsutil::atomic_write_text(&path, &serialized)
+      .map_err(|error| crate::path_error(&path, error))?;
+    let parsed =
+      Arc::new(SessionMetadata::from_json(&serialized, Some(&path.display().to_string()))?);
     let signature = stat_signature(&path);
-    self
-      .metadata_cache
-      .lock()
-      .expect("metadata cache mutex is not poisoned")
-      .insert(meta.id.clone(), CachedMetadata { value: parsed, at: Instant::now(), signature, identity: Arc::new(()) });
+    self.metadata_cache.lock().expect("metadata cache mutex is not poisoned").insert(
+      meta.id.clone(),
+      CachedMetadata { value: parsed, at: Instant::now(), signature, identity: Arc::new(()) },
+    );
     crate::sidebar_state::mark_sidebar_dirty(&meta.id);
     self.listings_revision.fetch_add(1, Ordering::AcqRel);
     Ok(())
@@ -896,7 +984,9 @@ impl Store {
     cc_session_id: &str,
     native_backend: Option<&str>,
   ) -> StoreResult<Option<String>> {
-    self.persist_cc_session_id_at(session_id, cc_session_id, native_backend, UtcDateTime::now()).await
+    self
+      .persist_cc_session_id_at(session_id, cc_session_id, native_backend, UtcDateTime::now())
+      .await
   }
 
   /// Persist the native session id with an explicit clock value for deterministic replay.
@@ -923,7 +1013,11 @@ impl Store {
   }
 
   /// Persist the backend that produced the native conversation.
-  pub async fn persist_native_backend(&self, session_id: &str, native_backend: &str) -> StoreResult<Option<String>> {
+  pub async fn persist_native_backend(
+    &self,
+    session_id: &str,
+    native_backend: &str,
+  ) -> StoreResult<Option<String>> {
     let saved = self
       .mutate_fresh(session_id, true, false, |meta| {
         if meta.native_backend.as_deref() == Some(native_backend) {
@@ -968,15 +1062,25 @@ impl Store {
   }
 
   /// Persist an account label through its registered lifecycle and read it back.
-  pub async fn persist_account_label(&self, session_id: &str, label: &str) -> StoreResult<Option<String>> {
+  pub async fn persist_account_label(
+    &self,
+    session_id: &str,
+    label: &str,
+  ) -> StoreResult<Option<String>> {
     let saved = self
-      .mutate_fresh(session_id, true, false, |meta| self.account_labels.record_account_label(meta, Some(label)))
+      .mutate_fresh(session_id, true, false, |meta| {
+        self.account_labels.record_account_label(meta, Some(label))
+      })
       .await?;
     Ok(saved.and_then(|meta| self.account_labels.account_label(&meta)))
   }
 
   /// Update `updated_at` without saving a cached metadata object.
-  pub async fn update_thinking_state(&self, session_id: &str, updated_at: UtcDateTime) -> StoreResult<()> {
+  pub async fn update_thinking_state(
+    &self,
+    session_id: &str,
+    updated_at: UtcDateTime,
+  ) -> StoreResult<()> {
     self
       .mutate_fresh(session_id, false, true, |meta| {
         meta.updated_at = updated_at;
@@ -1048,11 +1152,13 @@ impl Store {
         if slot_value.is_null() {
           *slot_value = Value::Object(Map::new());
         }
-        let entries =
-          slot_value.as_object_mut().ok_or_else(|| StoreError::new(format!("{field:?} is not an object")))?;
+        let entries = slot_value
+          .as_object_mut()
+          .ok_or_else(|| StoreError::new(format!("{field:?} is not an object")))?;
         let entry = entries.entry(key).or_insert_with(|| Value::Object(Map::new()));
-        let entry =
-          entry.as_object_mut().ok_or_else(|| StoreError::new(format!("{field:?} entry is not an object")))?;
+        let entry = entry
+          .as_object_mut()
+          .ok_or_else(|| StoreError::new(format!("{field:?} entry is not an object")))?;
         entry.extend(values);
         Ok(true)
       })
@@ -1093,7 +1199,11 @@ impl Store {
   }
 
   /// Rename a session and update its activity timestamp.
-  pub async fn rename_session(&self, session_id: &str, name: &str) -> StoreResult<Option<SessionMetadata>> {
+  pub async fn rename_session(
+    &self,
+    session_id: &str,
+    name: &str,
+  ) -> StoreResult<Option<SessionMetadata>> {
     self.rename_session_at(session_id, name, UtcDateTime::now()).await
   }
 
@@ -1117,7 +1227,11 @@ impl Store {
   }
 
   /// Assign the session to a group and update its activity timestamp.
-  pub async fn set_group(&self, session_id: &str, group: Option<&str>) -> StoreResult<Option<SessionMetadata>> {
+  pub async fn set_group(
+    &self,
+    session_id: &str,
+    group: Option<&str>,
+  ) -> StoreResult<Option<SessionMetadata>> {
     let meta = self.set_group_at(session_id, group, UtcDateTime::now()).await?;
     if meta.is_some() {
       tracing::info!(session_id, group = ?group, "session_group_set");
@@ -1214,7 +1328,12 @@ impl Store {
   }
 
   /// Rename one group with an explicit activity timestamp for deterministic replay.
-  pub async fn rename_group_at(&self, old_name: &str, new_name: &str, updated_at: UtcDateTime) -> StoreResult<usize> {
+  pub async fn rename_group_at(
+    &self,
+    old_name: &str,
+    new_name: &str,
+    updated_at: UtcDateTime,
+  ) -> StoreResult<usize> {
     self.rewrite_group(old_name, Some(new_name), Some(updated_at)).await
   }
 
@@ -1285,7 +1404,9 @@ impl Store {
       charliebot_core::cgroup::end_session_browsers(&sweep_base, &sweep_session, &sweep_home)
     })
     .await
-    .map_err(|error| StoreError::new(format!("ending the browsers of session {session_id} failed: {error}")))?;
+    .map_err(|error| {
+      StoreError::new(format!("ending the browsers of session {session_id} failed: {error}"))
+    })?;
     charliebot_core::cgroup::cleanup_session_cgroup(&base_dir, session_id);
     self.drop_session_runtime_state(session_id);
     self.invalidate_metadata_cache_entry(session_id);
@@ -1296,7 +1417,11 @@ impl Store {
   }
 
   /// Switch the session's selected backend and update its activity timestamp.
-  pub async fn switch_backend(&self, session_id: &str, backend: &str) -> StoreResult<Option<SessionMetadata>> {
+  pub async fn switch_backend(
+    &self,
+    session_id: &str,
+    backend: &str,
+  ) -> StoreResult<Option<SessionMetadata>> {
     self.switch_backend_at(session_id, backend, UtcDateTime::now()).await
   }
 
@@ -1381,7 +1506,9 @@ impl Store {
     let Some(meta) = meta else { return Ok(None) };
     let mut fields = Map::new();
     fields.insert(HAS_UNREAD.to_string(), Value::Bool(true));
-    self.broadcast_sidebar(session_id, charliebot_core::event_types::UNREAD_CHANGED, fields).await?;
+    self
+      .broadcast_sidebar(session_id, charliebot_core::event_types::UNREAD_CHANGED, fields)
+      .await?;
     Ok(Some(meta))
   }
 
@@ -1423,7 +1550,10 @@ impl Store {
 
 fn stat_signature(path: &Path) -> Option<(i64, i64)> {
   let metadata = fs::metadata(path).ok()?;
-  Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64, metadata.size() as i64))
+  Some((
+    timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64,
+    metadata.size() as i64,
+  ))
 }
 
 fn validate_slots(slots: &[MetadataSlot]) -> StoreResult<()> {
@@ -1431,7 +1561,10 @@ fn validate_slots(slots: &[MetadataSlot]) -> StoreResult<()> {
   let mut names = Vec::new();
   for slot in slots {
     if owners.contains(&(slot.owner, slot.on)) {
-      return Err(StoreError::new(format!("metadata owner {:?} is already registered for {:?}", slot.owner, slot.on)));
+      return Err(StoreError::new(format!(
+        "metadata owner {:?} is already registered for {:?}",
+        slot.owner, slot.on
+      )));
     }
     owners.push((slot.owner, slot.on));
     let declared: &[&str] = match slot.on {
@@ -1441,11 +1574,17 @@ fn validate_slots(slots: &[MetadataSlot]) -> StoreResult<()> {
     if let Some(after) = slot.after
       && !declared.contains(&after)
     {
-      return Err(StoreError::new(format!("{after:?} is not a declared {:?} metadata field", slot.on)));
+      return Err(StoreError::new(format!(
+        "{after:?} is not a declared {:?} metadata field",
+        slot.on
+      )));
     }
     for field in &slot.fields {
       if declared.contains(&field.name) || names.contains(&(slot.on, field.name)) {
-        return Err(StoreError::new(format!("metadata slot field {:?} collides with another field", field.name)));
+        return Err(StoreError::new(format!(
+          "metadata slot field {:?} collides with another field",
+          field.name
+        )));
       }
       names.push((slot.on, field.name));
     }

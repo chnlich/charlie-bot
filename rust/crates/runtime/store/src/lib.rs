@@ -139,28 +139,34 @@ pub use chat_event_type::{UnnamedPass, is_untyped_session_marker};
 pub use compact::CompactValue;
 pub use control::ControlGuard;
 pub use error::{StoreError, StoreResult, path_error};
-pub use events::{ChatEvent, ChatEventHistory, ChatEventsDelta, SharedChatEvent, SharedChatEventRange};
+pub use events::{
+  ChatEvent, ChatEventHistory, ChatEventsDelta, SharedChatEvent, SharedChatEventRange,
+};
 pub use held_run_lists::RunListHold;
 pub use hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
 pub use listing::{ArchivedPage, MetadataListing, RawMetadata, SharedSubtreeRoots};
-pub use message_utils::{MessageProvenance, SESSION_NOT_FOUND_DETAIL, build_scheduled_trigger_event};
+pub use message_utils::{
+  MessageProvenance, SESSION_NOT_FOUND_DETAIL, build_scheduled_trigger_event,
+};
 pub use ndjson::encode_line;
 pub use projection::MessageProjection;
 pub use run_records::{
-  RetryRunFields, RunBlocker, RunDisplayState, RunFacts, RunKind, RunOrder, RunOutcome, RunOutcomeKind, RunPage,
-  RunRecord, SequenceRef, StopRequest, StopResult,
+  RetryRunFields, RunBlocker, RunDisplayState, RunFacts, RunKind, RunOrder, RunOutcome,
+  RunOutcomeKind, RunPage, RunRecord, SequenceRef, StopRequest, StopResult,
 };
 pub use scanned_facts::ScannedLiveFacts;
 pub use store::{
-  AccountLabelKeeper, AnchorFieldReconciler, HistoryWork, SequenceArchiveHook, SequenceBindingMover,
-  SequenceListingFields, Store, StoreHookFuture, StoreHooks,
+  AccountLabelKeeper, AnchorFieldReconciler, HistoryWork, SequenceArchiveHook,
+  SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks,
 };
-pub use streaming::{SIDEBAR_CHANNEL, STREAM_COALESCE_INTERVAL, StreamingManager, Subscription, session_channel};
+pub use streaming::{
+  SIDEBAR_CHANNEL, STREAM_COALESCE_INTERVAL, StreamingManager, Subscription, session_channel,
+};
 pub use task_reparent::{AGENT_REPARENT_SCOPE_REFUSAL, CALLER_SESSION_ID_FIELD};
 pub use task_tree::{
   AGENT_CREATE_SCOPE_REFUSAL, CreateTask, NodeFacts, PatchTask, PromptScope, StructuralBlockers,
-  TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller, TaskFacts, TaskState, TaskTreeActivity, TaskTreePage, TaskTreeRow,
-  TaskTreeSnapshot, task_spec_hash,
+  TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller, TaskFacts, TaskState, TaskTreeActivity,
+  TaskTreePage, TaskTreeRow, TaskTreeSnapshot, task_spec_hash,
 };
 pub use tree_index_hold::hold_tree_index_age;
 pub use waiting_clicks::ClickRecord;

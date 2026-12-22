@@ -11,7 +11,8 @@ use serde_json::Value;
 use crate::run_records::RunRecord;
 use crate::{Store, StoreError, StoreResult};
 
-pub const RUN_IDENTITY_NOT_LAUNCHED_DETAIL: &str = "run token references a run that has not launched";
+pub const RUN_IDENTITY_NOT_LAUNCHED_DETAIL: &str =
+  "run token references a run that has not launched";
 
 /// The identity fields read from a run record.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -41,15 +42,24 @@ pub fn read_run_identity_sync(path: &Path) -> StoreResult<Option<RunIdentity>> {
   if !path.is_file() {
     return Ok(None);
   }
-  let record: Value = crate::metadata::read_metadata_value(path).map_err(|error| run_metadata_error(path, error))?;
+  let record: Value =
+    crate::metadata::read_metadata_value(path).map_err(|error| run_metadata_error(path, error))?;
   let id = record.get("id").and_then(Value::as_str).ok_or_else(|| {
-    StoreError::new(format!("run metadata unreadable at {}: run id must be a string", path.display()))
+    StoreError::new(format!(
+      "run metadata unreadable at {}: run id must be a string",
+      path.display()
+    ))
   })?;
   let pid = match record.get("pid") {
     None | Some(Value::Null) => None,
-    Some(value) => Some(value.as_u64().and_then(|pid| u32::try_from(pid).ok()).ok_or_else(|| {
-      StoreError::new(format!("run metadata unreadable at {}: pid must be an unsigned 32-bit integer", path.display()))
-    })?),
+    Some(value) => {
+      Some(value.as_u64().and_then(|pid| u32::try_from(pid).ok()).ok_or_else(|| {
+        StoreError::new(format!(
+          "run metadata unreadable at {}: pid must be an unsigned 32-bit integer",
+          path.display()
+        ))
+      })?)
+    }
   };
   let pid_start = match record.get(PID_START_FIELD) {
     None | Some(Value::Null) => None,
@@ -57,7 +67,10 @@ pub fn read_run_identity_sync(path: &Path) -> StoreResult<Option<RunIdentity>> {
       value
         .as_str()
         .ok_or_else(|| {
-          StoreError::new(format!("run metadata unreadable at {}: pid_start must be a string", path.display()))
+          StoreError::new(format!(
+            "run metadata unreadable at {}: pid_start must be a string",
+            path.display()
+          ))
         })?
         .to_string(),
     ),
@@ -67,7 +80,11 @@ pub fn read_run_identity_sync(path: &Path) -> StoreResult<Option<RunIdentity>> {
 
 impl Store {
   /// The reason a run token fails the caller identity check.
-  pub fn run_identity_refusal(&self, session_id: &str, run_id: &str) -> StoreResult<Option<&'static str>> {
+  pub fn run_identity_refusal(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> StoreResult<Option<&'static str>> {
     let run = self.read_run_sync(session_id, run_id)?;
     let Some(run) = run.as_ref() else {
       return Ok(Some(RUN_IDENTITY_UNKNOWN_DETAIL));
@@ -131,8 +148,14 @@ mod tests {
   #[test]
   fn identity_refusal_requires_an_unfinished_run_with_a_pinned_pair() {
     assert_eq!(run_identity_refusal(None, &[]), Some(RUN_IDENTITY_UNKNOWN_DETAIL));
-    assert_eq!(run_identity_refusal(Some(&run(None, None)), &[]), Some(RUN_IDENTITY_NOT_LAUNCHED_DETAIL));
-    assert_eq!(run_identity_refusal(Some(&run(Some(42), None)), &[]), Some(RUN_IDENTITY_NOT_LAUNCHED_DETAIL));
+    assert_eq!(
+      run_identity_refusal(Some(&run(None, None)), &[]),
+      Some(RUN_IDENTITY_NOT_LAUNCHED_DETAIL)
+    );
+    assert_eq!(
+      run_identity_refusal(Some(&run(Some(42), None)), &[]),
+      Some(RUN_IDENTITY_NOT_LAUNCHED_DETAIL)
+    );
     assert_eq!(run_identity_refusal(Some(&run(Some(42), Some("100"))), &[]), None);
     assert_eq!(
       run_identity_refusal(

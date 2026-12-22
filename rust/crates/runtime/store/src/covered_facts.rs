@@ -45,9 +45,18 @@ impl Store {
       return Ok(Some(start));
     }
     // The log has no checkpoint that ends inside the caller's list: the scan could not write one, or the log moved.
-    let Some(archive) = self.load_archive_range_until(session_id, 0, archived, should_stop)? else { return Ok(None) };
+    let Some(archive) = self.load_archive_range_until(session_id, 0, archived, should_stop)? else {
+      return Ok(None);
+    };
     let mut start = CoveredFacts::default();
-    let folded = fold_node_facts_from(session_id, &mut start.facts, &archive, 0, should_stop, Some(&mut start.runs))?;
+    let folded = fold_node_facts_from(
+      session_id,
+      &mut start.facts,
+      &archive,
+      0,
+      should_stop,
+      Some(&mut start.runs),
+    )?;
     Ok(folded.then_some(start))
   }
 
@@ -62,7 +71,9 @@ impl Store {
     let covered = parsed.checkpoint.covered;
     let log = read_log(&self.chat_events_path(session_id))?;
     let marks = self.archive_marks(session_id)?;
-    if covered > live_events || !parsed.checkpoint.covers(log.as_deref().unwrap_or(&[]), archived, &marks) {
+    if covered > live_events
+      || !parsed.checkpoint.covers(log.as_deref().unwrap_or(&[]), archived, &marks)
+    {
       return Ok(None);
     }
     #[cfg_attr(not(test), expect(unused_mut))]

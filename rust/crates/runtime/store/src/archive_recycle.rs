@@ -67,7 +67,11 @@ impl Store {
   /// The recycle holds the session's event lock, its metadata lock and its event cache lock from the raw read of the
   /// live log through the `archive_offset` update. An append, an event-index stamp and a status read therefore see the
   /// log and `archive_offset` together, either before the recycle or after it.
-  pub async fn archive_events_before(&self, session_id: &str, cutoff: UtcDateTime) -> StoreResult<Option<PathBuf>> {
+  pub async fn archive_events_before(
+    &self,
+    session_id: &str,
+    cutoff: UtcDateTime,
+  ) -> StoreResult<Option<PathBuf>> {
     // Lock order: the event lock, the metadata lock, then the event cache lock. Only sync code takes the cache lock, so
     // no await runs while it is held.
     let _event_guard = self.event_lock(session_id).await;
@@ -89,8 +93,12 @@ impl Store {
     let previous_identity = FileIdentity::read(&live_path)?;
     let previous_archived = self.read_archive_offset(session_id)?;
     let previous_history = LiveHistory::under_cache_lock(cache, previous_identity);
-    let previous_live_events =
-      self.status_fact_coverage(session_id, &previous_history, previous_identity, previous_archived);
+    let previous_live_events = self.status_fact_coverage(
+      session_id,
+      &previous_history,
+      previous_identity,
+      previous_archived,
+    );
     let raw = match fs::read(&live_path) {
       Ok(raw) => raw,
       Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -99,7 +107,11 @@ impl Store {
     #[cfg(test)]
     pause_recycle(RecycleStep::AfterRawRead);
     let text = std::str::from_utf8(&raw).map_err(|error| {
-      StoreError::new(format!("{}: invalid UTF-8 at byte {}", live_path.display(), error.valid_up_to()))
+      StoreError::new(format!(
+        "{}: invalid UTF-8 at byte {}",
+        live_path.display(),
+        error.valid_up_to()
+      ))
     })?;
     // `\n`-only lines, the same split every event reader counts: a lone `\r` stays inside its line. A `\r` right before
     // the `\n` is the terminator, which the rewrite drops as the base's universal-newline rewrite did. Blank lines are
@@ -108,7 +120,8 @@ impl Store {
     let mut archived_raw = Vec::new();
     let mut kept_raw = Vec::new();
     let mut split_reached = false;
-    let numbered_lines = text.split_terminator('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).enumerate();
+    let numbered_lines =
+      text.split_terminator('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).enumerate();
     for (index, line) in numbered_lines {
       if split_reached {
         kept_raw.push(line);
@@ -130,7 +143,8 @@ impl Store {
     }
     let date = cutoff.into_inner().date();
     let (iso_year, iso_week, _) = date.to_iso_week_date();
-    let archive_dir = live_path.parent().expect("event log path has a parent").join(layout::ARCHIVES_DIR_NAME);
+    let archive_dir =
+      live_path.parent().expect("event log path has a parent").join(layout::ARCHIVES_DIR_NAME);
     fs::create_dir_all(&archive_dir).map_err(|error| path_error(&archive_dir, error))?;
     let archive_path = archive_dir.join(format!("chat_events.{iso_year}-W{iso_week:02}.jsonl"));
     archive_write::append_archive_lines(&archive_path, &archived_raw)?;
@@ -139,7 +153,8 @@ impl Store {
       replacement.push_str(line);
       replacement.push('\n');
     }
-    let rewritten = fsutil::atomic_write_text(&live_path, &replacement).map_err(|error| path_error(&live_path, error));
+    let rewritten = fsutil::atomic_write_text(&live_path, &replacement)
+      .map_err(|error| path_error(&live_path, error));
     // The count moves after every attempt: a rewrite whose later step fails can still have replaced the log.
     self.note_history_change();
     rewritten?;
@@ -149,10 +164,11 @@ impl Store {
     #[cfg(test)]
     pause_recycle(RecycleStep::AfterLiveRewrite);
     let archived_count = archived_raw.len();
-    let offset_updated = self.mutate_fresh_locked(session_id, false, true, |meta: &mut SessionMetadata| {
-      meta.archive_offset += archived_count as i64;
-      Ok(true)
-    });
+    let offset_updated =
+      self.mutate_fresh_locked(session_id, false, true, |meta: &mut SessionMetadata| {
+        meta.archive_offset += archived_count as i64;
+        Ok(true)
+      });
     // The count moves after the offset update too, as the cache clear used to announce. A memo stamped between the
     // rewrite and this update read the new log with the old offset, so it must not survive the recycle.
     self.note_history_change();
@@ -174,13 +190,21 @@ impl Store {
 /// Whether a non-blank line before the split point is an event older than `cutoff`. A line that is not JSON, or
 /// whose `timestamp` is missing, falsy or unparsable, is not archived and starts the kept part. A JSON value that
 /// is not an object, or a truthy `timestamp` that is not a string, fails the archive.
-fn archives_line(line: &str, cutoff: UtcDateTime, live_path: &Path, line_number: usize) -> StoreResult<bool> {
+fn archives_line(
+  line: &str,
+  cutoff: UtcDateTime,
+  live_path: &Path,
+  line_number: usize,
+) -> StoreResult<bool> {
   let Ok(event) = decode_line(str_methods::strip(line).as_bytes()) else {
     tracing::debug!(path = %live_path.display(), line = line_number, "chat_event_archive_parse_skip");
     return Ok(false);
   };
   let Value::Object(event) = event else {
-    return Err(StoreError::new(format!("{}:{line_number}: chat event is not a JSON object", live_path.display())));
+    return Err(StoreError::new(format!(
+      "{}:{line_number}: chat event is not a JSON object",
+      live_path.display()
+    )));
   };
   let timestamp = match event.get("timestamp") {
     Some(timestamp) if text_repr::is_truthy(timestamp) => timestamp,
@@ -272,7 +296,10 @@ mod tests {
     racer.join().unwrap();
     clear_recycle_pause();
     assert!(archive.is_some(), "the recycle archives the two old events");
-    assert_eq!(ids(&store.load_all_facts(session_id).unwrap()), ["old-created", "old-closed", "kept", "raced"]);
+    assert_eq!(
+      ids(&store.load_all_facts(session_id).unwrap()),
+      ["old-created", "old-closed", "kept", "raced"]
+    );
   }
 
   /// A status read that runs between a recycle's live-log rewrite and its `archive_offset` update answers the history

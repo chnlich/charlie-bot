@@ -41,14 +41,22 @@ fn incremental_tail_enabled() -> bool {
 impl Store {
   /// The task state of the history at `identity`, for a read that missed the cache. The verdict replaces the cached
   /// entry, with the archive digest it was read under.
-  pub(crate) fn task_state_on_miss(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<TaskState> {
+  pub(crate) fn task_state_on_miss(
+    &self,
+    session_id: &str,
+    identity: Option<FileIdentity>,
+  ) -> StoreResult<TaskState> {
     if !incremental_tail_enabled() {
       let state = self.lifecycle_state_for_boot(session_id, identity)?;
       self.cache_task_state_tail(session_id, identity, None, &state);
       return Ok(state);
     }
-    let prior =
-      self.task_state_tail_cache.lock().expect("task-state tail cache mutex is not poisoned").get(session_id).cloned();
+    let prior = self
+      .task_state_tail_cache
+      .lock()
+      .expect("task-state tail cache mutex is not poisoned")
+      .get(session_id)
+      .cloned();
     // The digest is read before the scan or the walk. A rotation that lands during either leaves the cache with the
     // older digest, so the next miss walks the history again.
     let archive_digest = self.archive_digest(session_id)?;
@@ -75,13 +83,17 @@ impl Store {
     archive_digest: &str,
   ) -> StoreResult<Option<TaskState>> {
     let (Some(now), Some(then)) = (identity, prior.identity) else { return Ok(None) };
-    if now.inode != then.inode || now.size <= then.size || prior.archive_digest.as_deref() != Some(archive_digest) {
+    if now.inode != then.inode
+      || now.size <= then.size
+      || prior.archive_digest.as_deref() != Some(archive_digest)
+    {
       return Ok(None);
     }
     if !ends_with_newline(&self.chat_events_path(session_id), then.size)? {
       return Ok(None);
     }
-    let (appended, _examined) = self.lifecycle_state_appended(session_id, &(then.size..now.size))?;
+    let (appended, _examined) =
+      self.lifecycle_state_appended(session_id, &(then.size..now.size))?;
     Ok(Some(appended.unwrap_or_else(|| prior.state.clone())))
   }
 
@@ -93,11 +105,10 @@ impl Store {
     archive_digest: Option<String>,
     state: &TaskState,
   ) {
-    self
-      .task_state_tail_cache
-      .lock()
-      .expect("task-state tail cache mutex is not poisoned")
-      .insert(session_id.to_string(), CachedTaskStateTail { identity, archive_digest, state: state.clone() });
+    self.task_state_tail_cache.lock().expect("task-state tail cache mutex is not poisoned").insert(
+      session_id.to_string(),
+      CachedTaskStateTail { identity, archive_digest, state: state.clone() },
+    );
   }
 }
 
@@ -196,7 +207,11 @@ mod tests {
     store.clear_chat_events_cache(&id);
     assert_eq!(store.task_state(&id).unwrap(), "completed");
     assert_eq!(store.task_state_fast(&id).unwrap(), "completed");
-    assert_eq!(make_store(home.path()).task_state_fast(&id).unwrap(), "completed", "a fresh boot reads the same state");
+    assert_eq!(
+      make_store(home.path()).task_state_fast(&id).unwrap(),
+      "completed",
+      "a fresh boot reads the same state"
+    );
   }
 
   #[tokio::test]
@@ -239,7 +254,8 @@ mod tests {
     let store = make_store(home.path());
     let id = primed_node(&store, "tail-truncate").await;
     let path = store.chat_events_path(&id);
-    fs::write(&path, "{\"id\":\"close-a\",\"type\":\"task_closed\",\"outcome\":\"completed\"}\n").unwrap();
+    fs::write(&path, "{\"id\":\"close-a\",\"type\":\"task_closed\",\"outcome\":\"completed\"}\n")
+      .unwrap();
     store.clear_chat_events_cache(&id);
     assert_eq!(store.task_state_fast(&id).unwrap(), "completed");
     let reads = store.task_state_tail_read_count();
@@ -281,7 +297,11 @@ mod tests {
     let store = make_store(home.path());
     let id = primed_node(&store, "tail-boundary").await;
     let path = store.chat_events_path(&id);
-    fs::write(&path, "{\"id\":\"user-a\",\"type\":\"user\"}\n{\"id\":\"close-a\",\"type\":\"task_closed\"").unwrap();
+    fs::write(
+      &path,
+      "{\"id\":\"user-a\",\"type\":\"user\"}\n{\"id\":\"close-a\",\"type\":\"task_closed\"",
+    )
+    .unwrap();
     store.clear_chat_events_cache(&id);
     assert_eq!(store.task_state_fast(&id).unwrap(), "open");
     let reads = store.task_state_tail_read_count();
@@ -302,7 +322,9 @@ mod tests {
     let store = make_store(home.path());
     let node = create_node(&store, "tail-rotate", None, TaskProfile::Manager).await;
     let id = node.id.clone();
-    let mut raw = String::from("{\"id\":\"old-a\",\"type\":\"user\",\"timestamp\":\"2025-02-01T00:00:00+00:00\"}\n");
+    let mut raw = String::from(
+      "{\"id\":\"old-a\",\"type\":\"user\",\"timestamp\":\"2025-02-01T00:00:00+00:00\"}\n",
+    );
     for index in 0..3 {
       raw.push_str(&format!(
         "{{\"id\":\"new-{index}\",\"type\":\"user\",\"timestamp\":\"2025-02-05T00:00:0{index}+00:00\"}}\n"
@@ -314,15 +336,27 @@ mod tests {
     let digest_before = store.archive_digest(&id).unwrap();
     let reads = store.task_state_tail_read_count();
 
-    store.archive_events_before(&id, UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap()).await.unwrap().unwrap();
-    assert_ne!(store.archive_digest(&id).unwrap(), digest_before, "the rotation changes the archive set");
+    store
+      .archive_events_before(&id, UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap())
+      .await
+      .unwrap()
+      .unwrap();
+    assert_ne!(
+      store.archive_digest(&id).unwrap(),
+      digest_before,
+      "the rotation changes the archive set"
+    );
     append(&store, &id, json!({"type": "task_closed", "outcome": "completed"})).await;
     assert_eq!(store.task_state_fast(&id).unwrap(), "completed");
     assert_eq!(store.task_state_tail_read_count(), reads + 1, "the rotation walks in full");
 
     append(&store, &id, json!({"type": "user"})).await;
     assert_eq!(store.task_state_fast(&id).unwrap(), "completed");
-    assert_eq!(store.task_state_tail_read_count(), reads + 1, "the fallback caches the new archive digest");
+    assert_eq!(
+      store.task_state_tail_read_count(),
+      reads + 1,
+      "the fallback caches the new archive digest"
+    );
   }
 
   /// The full fold and the fast read give one verdict after each lifecycle transition the status path reads.
@@ -378,7 +412,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
     let root = create_node(&store, "tail-status-root", None, TaskProfile::Manager).await;
-    let child = create_node(&store, "tail-status-child", Some(&root.id), TaskProfile::Manager).await;
+    let child =
+      create_node(&store, "tail-status-child", Some(&root.id), TaskProfile::Manager).await;
     append(&store, &child.id, json!({"type": "user", "content": "old"})).await;
     let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     store.archive_events_before(&child.id, far_future).await.unwrap().unwrap();
@@ -386,16 +421,30 @@ mod tests {
     drop(store);
 
     let store = make_store(home.path());
-    let scanned = store.scan_live_facts(&child.id).unwrap().expect("recovery scans the archived task");
-    assert!(store.seal_scanned_facts(&child.id, &scanned).unwrap(), "recovery seals the exact task facts");
+    let scanned =
+      store.scan_live_facts(&child.id).unwrap().expect("recovery scans the archived task");
+    assert!(
+      store.seal_scanned_facts(&child.id, &scanned).unwrap(),
+      "recovery seals the exact task facts"
+    );
     store.load_chat_events_shared_sync(&child.id).unwrap();
     let parses = store.event_read_caches.lock().unwrap().archive_file_reads;
     let walked = store.history_fact_walk_archive_count();
     let open = store.open_descendants(&root.id).unwrap();
-    assert_eq!(open.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), vec![child.id.as_str()]);
-    assert_eq!(store.event_read_caches.lock().unwrap().archive_file_reads, parses, "no archive is parsed");
+    assert_eq!(
+      open.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(),
+      vec![child.id.as_str()]
+    );
+    assert_eq!(
+      store.event_read_caches.lock().unwrap().archive_file_reads,
+      parses,
+      "no archive is parsed"
+    );
     assert_eq!(store.history_fact_walk_archive_count(), walked, "no archive is opened by a walk");
-    assert_eq!(store.task_state_for_tree_index(&child.id).unwrap(), store.task_state(&child.id).unwrap());
+    assert_eq!(
+      store.task_state_for_tree_index(&child.id).unwrap(),
+      store.task_state(&child.id).unwrap()
+    );
   }
 
   #[test]

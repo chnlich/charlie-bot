@@ -15,12 +15,19 @@ impl Store {
   /// that appends it, so the run's later events lie after it. A turn end is stamped before that lock and can land after
   /// the run's input, so it never stops the walk. A run without a start time, and a run without an earlier finish,
   /// walks the whole history.
-  pub fn run_turn_facts_sync(&self, session_id: &str, run_id: &str, types: &[&str]) -> StoreResult<Vec<ChatEvent>> {
+  pub fn run_turn_facts_sync(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    types: &[&str],
+  ) -> StoreResult<Vec<ChatEvent>> {
     let run = self.read_run_sync(session_id, run_id)?;
     let started = run.and_then(|run| run.claimed_at.or(run.started_at));
     let before_the_run = |event: &ChatEvent| {
-      let written =
-        event.get("timestamp").and_then(CompactValue::as_str).and_then(|text| UtcDateTime::parse(text).ok());
+      let written = event
+        .get("timestamp")
+        .and_then(CompactValue::as_str)
+        .and_then(|text| UtcDateTime::parse(text).ok());
       started.zip(written).is_some_and(|(started, written)| written < started)
     };
     let visited = [types, &[RUN_FINISHED]].concat();
@@ -30,7 +37,8 @@ impl Store {
         let is_finish = event.get("type").and_then(CompactValue::as_str) == Some(RUN_FINISHED);
         return (is_finish && before_the_run(&event)).then_some(());
       }
-      if event.get("type").and_then(CompactValue::as_str).is_some_and(|name| types.contains(&name)) {
+      if event.get("type").and_then(CompactValue::as_str).is_some_and(|name| types.contains(&name))
+      {
         facts.push(event);
       }
       None
@@ -55,18 +63,29 @@ mod tests {
     let store = make_store(home.path());
     let id = create_node(&store, "turn-facts", None, TaskProfile::Manager).await.id;
     let append = async |event: Value| store.append_chat_event(&id, event).await.unwrap();
-    let (archived, earlier, during) = ("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", "2026-12-03T00:01:00Z");
-    append(json!({"id": "old", "type": "master_done", "run_id": "run-old", "timestamp": archived})).await;
+    let (archived, earlier, during) =
+      ("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", "2026-12-03T00:01:00Z");
+    append(json!({"id": "old", "type": "master_done", "run_id": "run-old", "timestamp": archived}))
+      .await;
     let cutoff = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
-    store.archive_events_before(&id, cutoff).await.unwrap().expect("the history moves to an archive");
+    store
+      .archive_events_before(&id, cutoff)
+      .await
+      .unwrap()
+      .expect("the history moves to an archive");
     append(json!({"id": "earlier", "type": "run_finished", "run_id": "run-earlier", "timestamp": earlier})).await;
-    let run: RunRecord = serde_json::from_value(json!({"id": "run-now", "session_id": id, "kind": "manager_turn",
+    let run: RunRecord =
+      serde_json::from_value(json!({"id": "run-now", "session_id": id, "kind": "manager_turn",
       "started_at": "2026-12-03T00:00:00Z"}))
-    .unwrap();
+      .unwrap();
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &id, run, None).await.unwrap();
-    append(json!({"id": "given", "type": "input_delivered", "run_id": "run-now", "timestamp": during})).await;
-    append(json!({"id": "done", "type": "master_done", "run_id": "run-now", "timestamp": during})).await;
+    append(
+      json!({"id": "given", "type": "input_delivered", "run_id": "run-now", "timestamp": during}),
+    )
+    .await;
+    append(json!({"id": "done", "type": "master_done", "run_id": "run-now", "timestamp": during}))
+      .await;
 
     let opened = store.history_fact_walk_archive_count();
     let facts = |types: &[&str]| {
@@ -87,9 +106,10 @@ mod tests {
     let store = make_store(home.path());
     let id = create_node(&store, "turn-facts-late", None, TaskProfile::Manager).await.id;
     let append = async |event: Value| store.append_chat_event(&id, event).await.unwrap();
-    let run: RunRecord = serde_json::from_value(json!({"id": "run-now", "session_id": id, "kind": "manager_turn",
+    let run: RunRecord =
+      serde_json::from_value(json!({"id": "run-now", "session_id": id, "kind": "manager_turn",
       "started_at": "2026-12-03T00:00:00Z"}))
-    .unwrap();
+      .unwrap();
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &id, run, None).await.unwrap();
     append(json!({"id": "given", "type": "input_delivered", "run_id": "run-now",

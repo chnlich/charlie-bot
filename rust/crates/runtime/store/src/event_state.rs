@@ -57,7 +57,9 @@ impl LineIndex {
   pub(crate) fn record_append(&mut self, byte: u64) {
     let line = self.count;
     let last_checkpoint_line = self.checkpoints.last().map_or(0, |(checkpoint, _)| *checkpoint);
-    if line.is_multiple_of(LINE_INDEX_STRIDE) || line.saturating_sub(last_checkpoint_line) >= LINE_INDEX_STRIDE {
+    if line.is_multiple_of(LINE_INDEX_STRIDE)
+      || line.saturating_sub(last_checkpoint_line) >= LINE_INDEX_STRIDE
+    {
       self.checkpoints.push((line, byte));
     }
     self.count += 1;
@@ -119,7 +121,12 @@ pub(crate) struct EventReadCaches {
 impl EventReadCaches {
   /// Store a live-range entry under the signature it covers, unless that signature is unsettled at `observed_ns`, the
   /// clock reading taken before the stat that produced it.
-  pub(crate) fn store_live_range(&mut self, path: PathBuf, observed_ns: i128, entry: LiveRangeMemo) {
+  pub(crate) fn store_live_range(
+    &mut self,
+    path: PathBuf,
+    observed_ns: i128,
+    entry: LiveRangeMemo,
+  ) {
     let signature = FileSignature { mtime_ns: entry.mtime_ns, size: entry.size };
     if signature.is_settled(observed_ns) {
       self.live_ranges.store(path, entry);

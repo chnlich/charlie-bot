@@ -16,7 +16,11 @@ use crate::message_events;
 
 impl MessageAggregator {
   /// Hold a deferred row at its arrival, with no frame: the page shows it where it is emitted.
-  pub(super) fn hold_deferred_user<E: EventFields>(&mut self, event: &E, index: usize) -> StoreResult<Vec<Value>> {
+  pub(super) fn hold_deferred_user<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+  ) -> StoreResult<Vec<Value>> {
     self.processed += 1;
     let event_id = message_events::event_id_of(event, index);
     let message = message_events::user_message(event, index, &event_id)?;
@@ -26,7 +30,11 @@ impl MessageAggregator {
 
   /// Emit a deferred row where the page shows it. It is not held again: the hold at its arrival is the one a later
   /// turn's delivery row receives.
-  pub(super) fn emit_deferred_user<E: EventFields>(&mut self, event: &E, index: usize) -> StoreResult<Vec<Value>> {
+  pub(super) fn emit_deferred_user<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+  ) -> StoreResult<Vec<Value>> {
     let mut deltas = self.flush_to_message_delta();
     let event_id = message_events::event_id_of(event, index);
     let message = message_events::user_message(event, index, &event_id)?;
@@ -36,7 +44,11 @@ impl MessageAggregator {
 
   /// A delivery row ends the open draft, so the steps before the row and after it are different messages. The held
   /// message that the row receives goes out again with its receipt.
-  pub(super) fn feed_input_delivered<E: EventFields>(&mut self, event: &E, index: usize) -> Vec<Value> {
+  pub(super) fn feed_input_delivered<E: EventFields>(
+    &mut self,
+    event: &E,
+    index: usize,
+  ) -> Vec<Value> {
     let mut deltas = self.flush_to_message_delta();
     self.open_turn.record_delivery(event);
     deltas.extend(input_receipts::receipt_frames(&mut self.held_inputs, event, index));

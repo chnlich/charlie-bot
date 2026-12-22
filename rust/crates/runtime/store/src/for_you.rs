@@ -4,8 +4,8 @@
 //! the bootstrap carries, so a row shows on first paint and on a live update by one definition.
 
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, EVENT_INDEX, MODEL_FALLBACK_NOTICE, NUDGE_OF, RUN_END, SEPARATOR_ROLE, THREAD_PLATFORM_KEYS,
-  THREAD_REPLY_ROLE, USER, WEB_REPLY, WEB_REPLY_NOTICE,
+  AGENT_MESSAGE, EVENT_INDEX, MODEL_FALLBACK_NOTICE, NUDGE_OF, RUN_END, SEPARATOR_ROLE,
+  THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY, WEB_REPLY_NOTICE,
 };
 use serde_json::{Value, json};
 
@@ -19,8 +19,15 @@ pub const REPLY_ROLES: [&str; 3] = [USER, WEB_REPLY, WEB_REPLY_NOTICE];
 pub const DRAFT_ROLE: &str = "draft";
 /// The roles the page's For-you layer shows: the reply layer, the thread replies, the draft card, the
 /// listener events and the model fallback notice.
-pub const FOR_YOU_ROLES: [&str; 7] =
-  [USER, WEB_REPLY, WEB_REPLY_NOTICE, THREAD_REPLY_ROLE, DRAFT_ROLE, LISTENER_ROLE, MODEL_FALLBACK_NOTICE];
+pub const FOR_YOU_ROLES: [&str; 7] = [
+  USER,
+  WEB_REPLY,
+  WEB_REPLY_NOTICE,
+  THREAD_REPLY_ROLE,
+  DRAFT_ROLE,
+  LISTENER_ROLE,
+  MODEL_FALLBACK_NOTICE,
+];
 /// The role of a system line: an error row, or a legacy thread reply line.
 pub const SYSTEM_ROLE: &str = "system";
 /// The text an error row starts with. The aggregator's ASSISTANT_ERROR, ERROR and RUN_ERROR arms write it.
@@ -72,7 +79,9 @@ pub fn is_legacy_thread_reply(message: &Value) -> bool {
 
 /// Whether a message is a thread row: a thread reply, a legacy thread reply, or a platform summon.
 pub fn is_thread_row(message: &Value) -> bool {
-  message["role"].as_str() == Some(THREAD_REPLY_ROLE) || is_legacy_thread_reply(message) || is_summon_row(message)
+  message["role"].as_str() == Some(THREAD_REPLY_ROLE)
+    || is_legacy_thread_reply(message)
+    || is_summon_row(message)
 }
 
 /// Whether a message is a For-you row: a reply-layer row, a thread row, an error row or a model fallback notice.
@@ -156,7 +165,8 @@ impl Store {
         .min(end);
       let start = end - lines;
       let (events, _) = self.load_chat_events_range_indexed(session_id, start, end)?;
-      let progress = events.iter().filter(|event| run_logs::is_thinking_tokens_event(*event)).count();
+      let progress =
+        events.iter().filter(|event| run_logs::is_thinking_tokens_event(*event)).count();
       rendered += lines - progress;
       read += lines;
       let newest_messages = self.events_to_messages_at(&events, start)?.into_iter().rev();
@@ -245,7 +255,8 @@ mod tests {
     assert!(is_summon_row(&summon));
     assert!(is_for_you_row(&summon));
 
-    let nudge = json!({"role": AGENT_MESSAGE, "content": "hi", "slack": {"thread_ts": "1", "nudge_of": "2"}});
+    let nudge =
+      json!({"role": AGENT_MESSAGE, "content": "hi", "slack": {"thread_ts": "1", "nudge_of": "2"}});
     assert!(!is_summon_row(&nudge));
     assert!(!is_for_you_row(&nudge));
 
@@ -280,20 +291,27 @@ mod tests {
   struct ThreadRenderHook;
 
   impl RuntimeEventHooks for ThreadRenderHook {
-    fn copy_on_fork(&self, _parent_dir: &std::path::Path, _child_dir: &std::path::Path) -> StoreResult<()> {
+    fn copy_on_fork(
+      &self,
+      _parent_dir: &std::path::Path,
+      _child_dir: &std::path::Path,
+    ) -> StoreResult<()> {
       Ok(())
     }
 
     fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
       let thread_reply: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
-        Ok(Some(json!({"role": THREAD_REPLY_ROLE, "platform": "slack", "content": event["content"].clone()})))
+        Ok(Some(
+          json!({"role": THREAD_REPLY_ROLE, "platform": "slack", "content": event["content"].clone()}),
+        ))
       });
       let legacy_reply: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
         let text = event["content"].as_str().unwrap_or("");
         Ok(Some(json!({"role": SYSTEM_ROLE, "content": format!("Posted to Discord: {text}")})))
       });
-      let web_reply: Arc<dyn EventRenderer> =
-        Arc::new(|event: &Value| Ok(Some(json!({"role": WEB_REPLY, "content": event["content"].clone()}))));
+      let web_reply: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
+        Ok(Some(json!({"role": WEB_REPLY, "content": event["content"].clone()})))
+      });
       Ok(vec![
         ("test_thread_reply".to_string(), thread_reply),
         ("test_legacy_discord_reply".to_string(), legacy_reply),
@@ -394,12 +412,14 @@ mod tests {
   fn the_newest_replies_reach_the_older_rows_behind_a_progress_flood() {
     let (_home, store) = make_test_store_with_runtime(Arc::new(ThreadRenderHook));
     write_manager_session(&store, "progress-flood");
-    let mut lines: Vec<Value> = (0..12).map(|turn| json!({"type": USER, "content": format!("reply {turn}")})).collect();
+    let mut lines: Vec<Value> =
+      (0..12).map(|turn| json!({"type": USER, "content": format!("reply {turn}")})).collect();
     lines.extend((0..5_000).map(progress_line));
     write_live_lines(&store, "progress-flood", &lines);
 
     let rows = store.for_you_rows_before("progress-flood", lines.len()).unwrap();
-    let contents: Vec<String> = rows.iter().map(|row| row["content"].as_str().unwrap().to_string()).collect();
+    let contents: Vec<String> =
+      rows.iter().map(|row| row["content"].as_str().unwrap().to_string()).collect();
     assert_eq!(contents, (2..12).map(|turn| format!("reply {turn}")).collect::<Vec<_>>());
   }
 

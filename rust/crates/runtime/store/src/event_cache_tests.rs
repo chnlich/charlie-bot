@@ -12,8 +12,9 @@ use crate::store::test_support::make_test_store;
 fn write_live_log(store: &Store, session_id: &str, count: usize) {
   let path = store.chat_events_path(session_id);
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  let body: String =
-    (0..count).map(|index| format!("{{\"id\":\"{session_id}-{index}\",\"text\":{index}}}\n")).collect();
+  let body: String = (0..count)
+    .map(|index| format!("{{\"id\":\"{session_id}-{index}\",\"text\":{index}}}\n"))
+    .collect();
   std::fs::write(&path, body).unwrap();
 }
 
@@ -35,7 +36,11 @@ fn the_least_recently_used_session_is_evicted_first_and_reloads_to_its_log() {
   }
   let a_cached = store.load_chat_events_sync("bound-a").unwrap();
   store.load_chat_events_sync("bound-b").unwrap();
-  assert_eq!(store.load_chat_events_sync("bound-a").unwrap(), a_cached, "a hit returns the cached events");
+  assert_eq!(
+    store.load_chat_events_sync("bound-a").unwrap(),
+    a_cached,
+    "a hit returns the cached events"
+  );
   store.load_chat_events_sync("bound-c").unwrap();
   assert!(!is_cached(&store, "bound-b"), "b, the least recently used, is evicted past the bound");
   assert!(is_cached(&store, "bound-a"), "a was used after b, so it stays");
@@ -43,13 +48,28 @@ fn the_least_recently_used_session_is_evicted_first_and_reloads_to_its_log() {
 
   let b_reloaded = store.load_chat_events_sync("bound-b").unwrap();
   assert_eq!(b_reloaded.len(), 3);
-  assert_eq!(b_reloaded[2]["id"].as_str(), Some("bound-b-2"), "the reload reads the whole log from disk");
-  assert!(!is_cached(&store, "bound-a"), "reloading b evicts a, the least recently used of the rest");
+  assert_eq!(
+    b_reloaded[2]["id"].as_str(),
+    Some("bound-b-2"),
+    "the reload reads the whole log from disk"
+  );
+  assert!(
+    !is_cached(&store, "bound-a"),
+    "reloading b evicts a, the least recently used of the rest"
+  );
   assert!(is_cached(&store, "bound-c"));
-  assert_eq!(store.load_chat_events_sync("bound-a").unwrap(), a_cached, "a reload equals the cache hit it replaces");
+  assert_eq!(
+    store.load_chat_events_sync("bound-a").unwrap(),
+    a_cached,
+    "a reload equals the cache hit it replaces"
+  );
   assert!(!is_cached(&store, "bound-c"));
   assert_eq!(store.events_cache_totals(), (2, 6));
-  assert_eq!(store.event_cache_ledger.lock().unwrap().events(), 6, "the ledger counts the cached events");
+  assert_eq!(
+    store.event_cache_ledger.lock().unwrap().events(),
+    6,
+    "the ledger counts the cached events"
+  );
 }
 
 #[test]
@@ -79,7 +99,10 @@ fn the_session_being_loaded_stays_cached_even_when_it_alone_exceeds_the_bound() 
   set_event_cache_bound(&store, 2);
   write_live_log(&store, "large", 5);
   assert_eq!(store.load_chat_events_sync("large").unwrap().len(), 5);
-  assert!(is_cached(&store, "large"), "nothing else is left to evict, and the read's session is kept");
+  assert!(
+    is_cached(&store, "large"),
+    "nothing else is left to evict, and the read's session is kept"
+  );
 }
 
 #[tokio::test]
@@ -93,7 +116,10 @@ async fn an_append_and_an_async_fill_both_count_toward_the_bound() {
   assert_eq!(store.event_cache_ledger.lock().unwrap().events(), 5, "the async fill is recorded");
 
   store.append_chat_event("app-a", json!({"type": "user", "content": "appended"})).await.unwrap();
-  assert!(!is_cached(&store, "app-b"), "the append takes the total past the bound, so b, the other session, goes");
+  assert!(
+    !is_cached(&store, "app-b"),
+    "the append takes the total past the bound, so b, the other session, goes"
+  );
   assert_eq!(store.load_chat_events_sync("app-a").unwrap().len(), 4);
   assert_eq!(store.events_cache_totals(), (1, 4));
 }
@@ -119,5 +145,9 @@ fn eviction_frees_the_parsed_list_the_run_facts_memo_retained() {
 
   store.evict_recovery_history("freed");
   assert!(parsed.upgrade().is_none(), "eviction releases the cache's and the memo's references");
-  assert_eq!(store.load_chat_events_sync("freed").unwrap().len(), 3, "the next read reloads the log");
+  assert_eq!(
+    store.load_chat_events_sync("freed").unwrap().len(),
+    3,
+    "the next read reloads the log"
+  );
 }

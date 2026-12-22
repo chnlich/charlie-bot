@@ -16,7 +16,8 @@ fn archive_reads(store: &Store) -> usize {
 
 async fn register(store: &Store, session_id: &str, run_id: &str) {
   let run: RunRecord =
-    serde_json::from_value(json!({"id": run_id, "session_id": session_id, "kind": "manager_turn"})).unwrap();
+    serde_json::from_value(json!({"id": run_id, "session_id": session_id, "kind": "manager_turn"}))
+      .unwrap();
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, session_id, run, None).await.unwrap();
 }
@@ -39,7 +40,11 @@ async fn reopened_with_archive(home: &std::path::Path) -> (Store, String) {
   register(&store, &id, "archived-run").await;
   finish(&store, &id, "archived-run", &["archived-ask"]).await;
   let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
-  store.archive_events_before(&id, far_future).await.unwrap().expect("the history moves to an archive");
+  store
+    .archive_events_before(&id, far_future)
+    .await
+    .unwrap()
+    .expect("the history moves to an archive");
   append(json!({"id": "live-ask", "type": "user", "content": "second"})).await;
   register(&store, &id, "live-run").await;
   drop(store);
@@ -78,7 +83,10 @@ async fn an_id_presence_check_parses_no_archive() {
   assert!(!store.contains_event_id_sync(&id, "absent").unwrap());
   assert_eq!(archive_reads(&store), parsed, "no archive is parsed");
   let history = store.load_all_facts_shared_sync(&id).unwrap();
-  assert!(history.iter().any(|event| event["id"].as_str() == Some("archived-ask")), "the full history holds it too");
+  assert!(
+    history.iter().any(|event| event["id"].as_str() == Some("archived-ask")),
+    "the full history holds it too"
+  );
 }
 
 /// The fold that starts from the checkpoint gives the facts of a fold over every event, and the id lookup returns each
@@ -87,10 +95,15 @@ async fn an_id_presence_check_parses_no_archive() {
 async fn a_fold_from_the_checkpoint_equals_the_full_fold() {
   let home = tempfile::tempdir().unwrap();
   let (store, id) = reopened_with_archive(home.path()).await;
-  store.append_chat_event(&id, json!({"id": "tail", "type": "user", "content": "third"})).await.unwrap();
+  store
+    .append_chat_event(&id, json!({"id": "tail", "type": "user", "content": "third"}))
+    .await
+    .unwrap();
   let history = store.load_all_facts_shared_sync(&id).unwrap();
   let (mut full, mut full_runs) = (NodeFacts::default(), RunFacts::default());
-  assert!(fold_node_facts_from(&id, &mut full, &history, 0, &mut || false, Some(&mut full_runs)).unwrap());
+  assert!(
+    fold_node_facts_from(&id, &mut full, &history, 0, &mut || false, Some(&mut full_runs)).unwrap()
+  );
   let full = full.task().unwrap();
   let facts = store.node_facts(&id).unwrap();
   let task = facts.task().unwrap();
@@ -106,7 +119,10 @@ async fn a_fold_from_the_checkpoint_equals_the_full_fold() {
   assert_eq!(store.stored_event_sync(&id, "absent").unwrap(), None);
 
   let naming = task.events_by_id.events_naming("archived-run");
-  let mut holders = task.events_by_id.values().filter(|event| event.to_value().to_string().contains("archived-run"));
+  let mut holders = task
+    .events_by_id
+    .values()
+    .filter(|event| event.to_value().to_string().contains("archived-run"));
   assert!(holders.all(|event| naming.contains(event)), "{naming:?}");
   assert!(naming.len() < history.len(), "a line without the text is not parsed");
 }

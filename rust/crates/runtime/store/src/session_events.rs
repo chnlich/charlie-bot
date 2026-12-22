@@ -22,7 +22,11 @@ const AGGREGATOR_INIT_SLICE_EVENTS: usize = 256;
 impl Store {
   /// Append an event. A session with an open aggregator folds the event and broadcasts it; a session without one
   /// takes the append alone, as [`Store::announce_appended_event`] skips it, and builds no aggregator.
-  pub async fn persist_and_broadcast(&self, session_id: &str, event: Value) -> StoreResult<ChatEvent> {
+  pub async fn persist_and_broadcast(
+    &self,
+    session_id: &str,
+    event: Value,
+  ) -> StoreResult<ChatEvent> {
     let _event_guard = self.event_lock(session_id).await;
     // A build inserts its aggregator under this same event lock, after it feeds the events appended since its
     // snapshot. So no build can insert between this check and the append.
@@ -54,10 +58,16 @@ impl Store {
   }
 
   /// Announce an event that was appended before this call.
-  pub async fn announce_appended_event(&self, session_id: &str, event: &ChatEvent, epoch: u64) -> StoreResult<()> {
+  pub async fn announce_appended_event(
+    &self,
+    session_id: &str,
+    event: &ChatEvent,
+    epoch: u64,
+  ) -> StoreResult<()> {
     let _event_guard = self.event_lock(session_id).await;
     let aggregator = {
-      let aggregators = self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned");
+      let aggregators =
+        self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned");
       aggregators.get(session_id).cloned()
     };
     let Some(aggregator) = aggregator else {
@@ -136,7 +146,11 @@ impl Store {
   /// after it, never both. The catch-up replay carries an event that comes before the subscription, and the
   /// subscription itself carries one that comes after. `persist_and_broadcast` holds the same lock across its append
   /// and its broadcast, so a reader that runs under the lock cannot see an event twice.
-  pub async fn subscribe_session_before_load<T, F, Fut>(&self, session_id: &str, load: F) -> (Subscription, T)
+  pub async fn subscribe_session_before_load<T, F, Fut>(
+    &self,
+    session_id: &str,
+    load: F,
+  ) -> (Subscription, T)
   where
     F: FnOnce() -> Fut,
     Fut: Future<Output = T>,
@@ -148,7 +162,11 @@ impl Store {
   }
 
   /// Build a message aggregator with the event renderers registered for this store.
-  pub fn new_message_aggregator(&self, event_index_offset: usize, emit_stream_deltas: bool) -> MessageAggregator {
+  pub fn new_message_aggregator(
+    &self,
+    event_index_offset: usize,
+    emit_stream_deltas: bool,
+  ) -> MessageAggregator {
     MessageAggregator::with_renderers(
       event_index_offset,
       emit_stream_deltas,
@@ -158,13 +176,17 @@ impl Store {
   }
 
   /// Return the memoized message projection for an unarchived session.
-  pub fn get_message_projection(&self, session_id: &str) -> StoreResult<Option<Arc<MessageProjection>>> {
+  pub fn get_message_projection(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<Option<Arc<MessageProjection>>> {
     let archive_offset = self.read_archive_offset(session_id)?;
     if archive_offset != 0 {
       return Ok(None);
     }
     let (live, indices) = self.load_chat_events_shared_indexed_sync(session_id)?;
-    let mut cache = self.session_events.projections.lock().expect("projection cache mutex is not poisoned");
+    let mut cache =
+      self.session_events.projections.lock().expect("projection cache mutex is not poisoned");
     if let Some(cached) = cache.get(session_id)
       && cached.event_count() == live.len()
     {
@@ -192,27 +214,54 @@ impl Store {
   /// Drop the cached events, live aggregator, projection, and feature-owned runtime state.
   pub fn drop_session_runtime_state(&self, session_id: &str) {
     self.clear_chat_events_cache(session_id);
-    self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned").remove(session_id);
+    self
+      .session_events
+      .aggregators
+      .lock()
+      .expect("aggregator map mutex is not poisoned")
+      .remove(session_id);
     lock(&self.session_events.build_fed_events, "build fed events mutex").remove(session_id);
-    self.session_events.init_locks.lock().expect("aggregator lock map mutex is not poisoned").remove(session_id);
-    self.session_events.event_locks.lock().expect("event lock map mutex is not poisoned").remove(session_id);
-    let mut epochs = self.session_events.epochs.lock().expect("aggregator epoch mutex is not poisoned");
+    self
+      .session_events
+      .init_locks
+      .lock()
+      .expect("aggregator lock map mutex is not poisoned")
+      .remove(session_id);
+    self
+      .session_events
+      .event_locks
+      .lock()
+      .expect("event lock map mutex is not poisoned")
+      .remove(session_id);
+    let mut epochs =
+      self.session_events.epochs.lock().expect("aggregator epoch mutex is not poisoned");
     let epoch = epochs.entry(session_id.to_string()).or_default();
     *epoch += 1;
     drop(epochs);
-    self.session_events.projections.lock().expect("projection cache mutex is not poisoned").remove(session_id);
+    self
+      .session_events
+      .projections
+      .lock()
+      .expect("projection cache mutex is not poisoned")
+      .remove(session_id);
     self.runtime_hooks.drop_session_runtime_state(session_id);
   }
 
   /// Persist synthesized compaction events for compact-boundary and compact-failure input events.
-  pub async fn handle_compaction_event(&self, session_id: &str, event: &Value) -> StoreResult<Option<ChatEvent>> {
+  pub async fn handle_compaction_event(
+    &self,
+    session_id: &str,
+    event: &Value,
+  ) -> StoreResult<Option<ChatEvent>> {
     if event.get("type").and_then(Value::as_str) != Some("system") {
       return Ok(None);
     }
     let subtype = event.get("subtype").and_then(Value::as_str);
     if subtype == Some(event_types::COMPACT_BOUNDARY) {
       let metadata = event.get(event_types::COMPACT_METADATA).cloned().unwrap_or_else(|| json!({}));
-      let metadata = metadata.as_object().ok_or_else(|| StoreError::new("compact_metadata must be an object"))?;
+      let metadata = metadata
+        .as_object()
+        .ok_or_else(|| StoreError::new("compact_metadata must be an object"))?;
       let trigger = metadata.get("trigger").cloned().unwrap_or_else(|| json!("unknown"));
       tracing::info!(
         session_id,
@@ -230,11 +279,16 @@ impl Store {
         .await
         .map(Some);
     }
-    if subtype == Some("status") && event.get(event_types::COMPACT_RESULT).and_then(Value::as_str) == Some("failed") {
+    if subtype == Some("status")
+      && event.get(event_types::COMPACT_RESULT).and_then(Value::as_str) == Some("failed")
+    {
       let error = event.get(event_types::COMPACT_ERROR).cloned().unwrap_or(Value::Null);
       tracing::info!(session_id, error = ?error, "{}", event_types::CC_CONTEXT_COMPACT_FAILED_EVENT);
       return self
-        .persist_and_broadcast(session_id, json!({"type": event_types::CONTEXT_COMPACT_FAILED, "error": error}))
+        .persist_and_broadcast(
+          session_id,
+          json!({"type": event_types::CONTEXT_COMPACT_FAILED, "error": error}),
+        )
         .await
         .map(Some);
     }
@@ -247,10 +301,10 @@ impl Store {
     event: &ChatEvent,
     aggregator: &Arc<Mutex<MessageAggregator>>,
   ) -> StoreResult<()> {
-    let index = event
-      .get(event_types::EVENT_INDEX)
-      .and_then(|value| value.as_u64())
-      .ok_or_else(|| StoreError::new("feed_and_broadcast needs an event stamped with event_index"))?;
+    let index =
+      event.get(event_types::EVENT_INDEX).and_then(|value| value.as_u64()).ok_or_else(|| {
+        StoreError::new("feed_and_broadcast needs an event stamped with event_index")
+      })?;
     let deltas = aggregator.lock().await.feed_at_absolute(event, index as usize)?;
     self.broadcast_deltas(session_id, &event.to_value(), index as usize, deltas).await
   }
@@ -272,10 +326,19 @@ impl Store {
 
   /// The session's live aggregator, if one has been built and not dropped.
   pub(crate) fn live_aggregator(&self, session_id: &str) -> Option<Arc<Mutex<MessageAggregator>>> {
-    self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned").get(session_id).cloned()
+    self
+      .session_events
+      .aggregators
+      .lock()
+      .expect("aggregator map mutex is not poisoned")
+      .get(session_id)
+      .cloned()
   }
 
-  async fn get_or_init_aggregator(&self, session_id: &str) -> StoreResult<Arc<Mutex<MessageAggregator>>> {
+  async fn get_or_init_aggregator(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<Arc<Mutex<MessageAggregator>>> {
     if let Some(aggregator) = self.live_aggregator(session_id) {
       return Ok(aggregator);
     }
@@ -283,8 +346,13 @@ impl Store {
       let epoch = self.epoch(session_id);
       let lock = async_lock_for(&self.session_events.init_locks, session_id);
       let _init_guard = lock.lock().await;
-      if let Some(aggregator) =
-        self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned").get(session_id).cloned()
+      if let Some(aggregator) = self
+        .session_events
+        .aggregators
+        .lock()
+        .expect("aggregator map mutex is not poisoned")
+        .get(session_id)
+        .cloned()
       {
         return Ok(aggregator);
       }
@@ -302,7 +370,8 @@ impl Store {
           // Cached events carry no stamp; the parallel index vec names each event's absolute index, which the
           // feed reads back out of the value form.
           let mut value = event.to_value();
-          let index = *indices.get(start + local).expect("the index vec runs parallel to the events");
+          let index =
+            *indices.get(start + local).expect("the index vec runs parallel to the events");
           if let Some(object) = value.as_object_mut() {
             object.insert(event_types::EVENT_INDEX.to_string(), Value::from(index));
           }
@@ -331,7 +400,11 @@ impl Store {
     }
   }
 
-  pub(crate) fn stamp_event_index(&self, session_id: &str, event: &mut ChatEvent) -> StoreResult<()> {
+  pub(crate) fn stamp_event_index(
+    &self,
+    session_id: &str,
+    event: &mut ChatEvent,
+  ) -> StoreResult<()> {
     if !event.is_object() {
       return Err(StoreError::new("chat event must be a JSON object"));
     }
@@ -341,13 +414,21 @@ impl Store {
       return Ok(());
     }
     let count = self.get_chat_event_count_sync(session_id)?;
-    let index = count.checked_sub(1).ok_or_else(|| StoreError::new("cannot index an empty chat event log"))?;
+    let index = count
+      .checked_sub(1)
+      .ok_or_else(|| StoreError::new("cannot index an empty chat event log"))?;
     event.insert(event_types::EVENT_INDEX, json!(index));
     Ok(())
   }
 
   pub(crate) fn epoch(&self, session_id: &str) -> u64 {
-    *self.session_events.epochs.lock().expect("aggregator epoch mutex is not poisoned").get(session_id).unwrap_or(&0)
+    *self
+      .session_events
+      .epochs
+      .lock()
+      .expect("aggregator epoch mutex is not poisoned")
+      .get(session_id)
+      .unwrap_or(&0)
   }
 
   /// The session's event lock. Each append-and-broadcast, subscription and recycle holds it, so they run in order.
@@ -360,7 +441,11 @@ impl Store {
   /// notified only when the unread flag flips. `seen_seq` is the event index of the newest chat event the page had
   /// rendered at the read; the stored position only moves forward, so a lower report keeps it. A report that changes
   /// neither the flag nor the position writes nothing.
-  pub async fn mark_read_seen(&self, session_id: &str, seen_seq: Option<u64>) -> StoreResult<Option<SessionMetadata>> {
+  pub async fn mark_read_seen(
+    &self,
+    session_id: &str,
+    seen_seq: Option<u64>,
+  ) -> StoreResult<Option<SessionMetadata>> {
     let (meta, cleared_unread) = {
       let _guard = self.lock_for(session_id).await;
       let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
@@ -387,13 +472,18 @@ impl Store {
     if cleared_unread {
       let mut fields = Map::new();
       fields.insert(HAS_UNREAD.to_string(), Value::Bool(false));
-      self.broadcast_sidebar(session_id, charliebot_core::event_types::UNREAD_CHANGED, fields).await?;
+      self
+        .broadcast_sidebar(session_id, charliebot_core::event_types::UNREAD_CHANGED, fields)
+        .await?;
     }
     Ok(Some(meta))
   }
 }
 
-fn async_lock_for(locks: &StdMutex<HashMap<String, Arc<Mutex<()>>>>, session_id: &str) -> Arc<Mutex<()>> {
+fn async_lock_for(
+  locks: &StdMutex<HashMap<String, Arc<Mutex<()>>>>,
+  session_id: &str,
+) -> Arc<Mutex<()>> {
   Arc::clone(
     locks
       .lock()

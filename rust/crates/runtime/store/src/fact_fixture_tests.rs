@@ -20,18 +20,25 @@ pub(crate) fn sorted_strings(values: &std::collections::HashSet<String>) -> Vec<
 /// The task facts as one comparable value. Objects compare by their members, so the collections' iteration order
 /// does not matter.
 pub(crate) fn task_value(task: &crate::task_tree_state::TaskFacts) -> serde_json::Value {
-  let events: Vec<serde_json::Value> = task.events_by_id.values().map(|event| event.to_value()).collect();
-  let input_candidates: Vec<serde_json::Value> = task.input_candidates.iter().map(|event| event.to_value()).collect();
-  let close_events: Vec<serde_json::Value> = task.close_events.iter().map(|event| event.to_value()).collect();
-  let close_requests: Vec<serde_json::Value> = task.close_requests.iter().map(|event| event.to_value()).collect();
+  let events: Vec<serde_json::Value> =
+    task.events_by_id.values().map(|event| event.to_value()).collect();
+  let input_candidates: Vec<serde_json::Value> =
+    task.input_candidates.iter().map(|event| event.to_value()).collect();
+  let close_events: Vec<serde_json::Value> =
+    task.close_events.iter().map(|event| event.to_value()).collect();
+  let close_requests: Vec<serde_json::Value> =
+    task.close_requests.iter().map(|event| event.to_value()).collect();
   let first_close: Vec<serde_json::Value> = {
     let mut pairs: Vec<(&String, serde_json::Value)> =
       task.first_close_by_request.iter().map(|(id, event)| (id, event.to_value())).collect();
     pairs.sort_by(|left, right| left.0.cmp(right.0));
     pairs.into_iter().map(|(id, event)| json!([id, event])).collect()
   };
-  let mut delivered: Vec<Vec<String>> =
-    task.delivered_reports.iter().map(|(child, event)| vec![child.clone(), event.clone()]).collect();
+  let mut delivered: Vec<Vec<String>> = task
+    .delivered_reports
+    .iter()
+    .map(|(child, event)| vec![child.clone(), event.clone()])
+    .collect();
   delivered.sort();
   json!({
     "task_state": task.task_state,
@@ -91,7 +98,10 @@ pub(crate) fn event_lines(events: impl IntoIterator<Item = serde_json::Value>) -
   lines
 }
 
-pub(crate) fn write_events(store: &Store, events: impl IntoIterator<Item = serde_json::Value>) -> u64 {
+pub(crate) fn write_events(
+  store: &Store,
+  events: impl IntoIterator<Item = serde_json::Value>,
+) -> u64 {
   let path = store.chat_events_path("synthetic");
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   std::fs::write(&path, event_lines(events)).unwrap();

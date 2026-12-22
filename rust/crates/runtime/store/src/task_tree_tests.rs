@@ -1,6 +1,7 @@
 /// Fold `events`, which start at absolute history position `offset`, into `facts` holding the history before them.
 fn fold_task_facts(events: &[Value]) -> StoreResult<TaskFacts> {
-  let events = events.iter().map(|event| Arc::new(ChatEvent::from_value(event))).collect::<Vec<_>>();
+  let events =
+    events.iter().map(|event| Arc::new(ChatEvent::from_value(event))).collect::<Vec<_>>();
   let mut facts = TaskFacts::default();
   let mut never_stop = || false;
   assert!(fold_task_facts_from("synthetic", &mut facts, &events, 0, &mut never_stop, None)?);
@@ -21,8 +22,8 @@ use crate::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
 use crate::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use crate::store::test_support::TestStoreBuilder;
 use crate::store::{
-  AccountLabelKeeper, AnchorFieldReconciler, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields,
-  StoreHookFuture, StoreHooks,
+  AccountLabelKeeper, AnchorFieldReconciler, SequenceArchiveHook, SequenceBindingMover,
+  SequenceListingFields, StoreHookFuture, StoreHooks,
 };
 use crate::streaming::{SIDEBAR_CHANNEL, Subscription};
 use crate::tree_index_renew::TREE_INDEX_SWEEP_SLICES;
@@ -31,7 +32,8 @@ use crate::tree_index_renew::TREE_INDEX_SWEEP_SLICES;
 /// whitespace or the line's end.
 #[test]
 fn markdown_heading_lines_match_the_pattern() {
-  for line in ["# Title", "## Sub", "###### six", "#", "  ## indented", "   # three", "\t# tabbed"] {
+  for line in ["# Title", "## Sub", "###### six", "#", "  ## indented", "   # three", "\t# tabbed"]
+  {
     assert!(is_markdown_heading(line), "{line:?} is a heading");
   }
   for line in ["####### seven", "    # four spaces", "#no space", "  #x", "plain content", ""] {
@@ -42,7 +44,11 @@ fn markdown_heading_lines_match_the_pattern() {
 struct TestAccountLabels;
 
 impl AccountLabelKeeper for TestAccountLabels {
-  fn record_account_label(&self, meta: &mut SessionMetadata, label: Option<&str>) -> StoreResult<bool> {
+  fn record_account_label(
+    &self,
+    meta: &mut SessionMetadata,
+    label: Option<&str>,
+  ) -> StoreResult<bool> {
     let value = label.map_or(Value::Null, |value| Value::String(value.to_string()));
     if meta.extra("account_label") == Some(&value) {
       return Ok(false);
@@ -73,11 +79,18 @@ impl SequenceListingFields for TestSequenceListing {
     false
   }
 
-  fn listing_fields(&self, _ids: &[String], _now: UtcDateTime) -> StoreResult<HashMap<String, Map<String, Value>>> {
+  fn listing_fields(
+    &self,
+    _ids: &[String],
+    _now: UtcDateTime,
+  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
     Ok(HashMap::new())
   }
 
-  fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+  fn sequence_subtree_roots(
+    &self,
+    _metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>> {
     Ok(HashMap::new())
   }
 
@@ -221,7 +234,8 @@ async fn create_replay_and_slot_updates_preserve_the_original_node() {
   let guard = store.control_lock().await;
   let mut update = Map::new();
   update.insert("slack_fixture_ts".to_string(), json!("after"));
-  let updated = store.update_task_slot_fields_locked(&guard, &child.id, "slack", update).await.unwrap();
+  let updated =
+    store.update_task_slot_fields_locked(&guard, &child.id, "slack", update).await.unwrap();
   assert_eq!(updated.extra("slack_fixture_ts"), Some(&json!("after")));
   assert_eq!(updated.backend, "synthetic");
   assert_eq!(updated.task_parent_id.as_deref(), Some(root.id.as_str()));
@@ -234,7 +248,10 @@ async fn record_native_anchor_reset_clears_only_the_held_conversation() {
   let node = create_node(&store, "native-anchor", None, TaskProfile::Manager).await;
   store.persist_cc_session_id(&node.id, "previous-conversation", None).await.unwrap();
 
-  store.record_native_anchor_with_reset(&node.id, "prompt-hash", "synthetic", Some("model-a"), true).await.unwrap();
+  store
+    .record_native_anchor_with_reset(&node.id, "prompt-hash", "synthetic", Some("model-a"), true)
+    .await
+    .unwrap();
 
   let updated = store.read_metadata_fresh(&node.id).unwrap().unwrap();
   assert_eq!(updated.native_prompt_hash.as_deref(), Some("prompt-hash"));
@@ -268,9 +285,13 @@ async fn gate_requires_an_open_manager_chain() {
     store.append_control_fact(&guard, &root.id, event).await.unwrap();
     drop(guard);
     let error = store.check_task_authorization(&grandchild.id).unwrap_err();
-    assert_eq!(error.to_string(), format!("Delegation blocked: ancestor task {} is {state}; open it first", root.id));
+    assert_eq!(
+      error.to_string(),
+      format!("Delegation blocked: ancestor task {} is {state}; open it first", root.id)
+    );
     let guard = store.control_lock().await;
-    let reopen = control_events::build_control_event("task_reopened", ACTOR_SYSTEM, &root.id, None, None, []);
+    let reopen =
+      control_events::build_control_event("task_reopened", ACTOR_SYSTEM, &root.id, None, None, []);
     store.append_control_fact(&guard, &root.id, reopen).await.unwrap();
   }
 
@@ -293,7 +314,8 @@ async fn gate_allows_manager_chain_without_user_message_and_across_clone_markers
     append(&store, session_id, json!({"type": "agent_message", "content": "take off"})).await;
     append(&store, session_id, json!({"type": "scheduled_trigger", "content": "take off"})).await;
     append(&store, session_id, json!({"type": "child_report", "content": "take off"})).await;
-    append(&store, session_id, user_event(json!([{"type": "tool_result", "content": "take off"}]))).await;
+    append(&store, session_id, user_event(json!([{"type": "tool_result", "content": "take off"}])))
+      .await;
   }
   assert!(store.check_task_authorization(&grandchild.id).is_ok());
 
@@ -319,8 +341,10 @@ async fn agent_create_allows_worker_without_user_message_and_blocks_closed_chain
     group: None,
     session_id: None,
   };
-  let child =
-    store.create_task(manager_request, TaskCaller::Agent { session_id: root.id.clone() }, Map::new()).await.unwrap();
+  let child = store
+    .create_task(manager_request, TaskCaller::Agent { session_id: root.id.clone() }, Map::new())
+    .await
+    .unwrap();
 
   let worker_request = CreateTask {
     request_id: "agent-worker-child".to_string(),
@@ -334,7 +358,11 @@ async fn agent_create_allows_worker_without_user_message_and_blocks_closed_chain
   };
   assert!(
     store
-      .create_task(worker_request.clone(), TaskCaller::Agent { session_id: root.id.clone() }, Map::new())
+      .create_task(
+        worker_request.clone(),
+        TaskCaller::Agent { session_id: root.id.clone() },
+        Map::new()
+      )
       .await
       .is_ok()
   );
@@ -369,7 +397,10 @@ async fn agent_create_allows_worker_without_user_message_and_blocks_closed_chain
     .await
     .unwrap_err();
   assert_eq!(blocked.status_code(), Some(403));
-  assert_eq!(blocked.to_string(), format!("Delegation blocked: ancestor task {} is completed; open it first", root.id));
+  assert_eq!(
+    blocked.to_string(),
+    format!("Delegation blocked: ancestor task {} is completed; open it first", root.id)
+  );
 
   let verify_request = CreateTask {
     task: Some(TaskSpec {
@@ -391,8 +422,10 @@ async fn agent_create_allows_worker_without_user_message_and_blocks_closed_chain
     group: None,
     session_id: None,
   };
-  let verify_blocked =
-    store.create_task(verify_request, TaskCaller::Agent { session_id: child.id }, Map::new()).await.unwrap_err();
+  let verify_blocked = store
+    .create_task(verify_request, TaskCaller::Agent { session_id: child.id }, Map::new())
+    .await
+    .unwrap_err();
   assert_eq!(verify_blocked.status_code(), Some(403));
 }
 
@@ -452,7 +485,10 @@ async fn task_index_archive_activity_and_successor_reads_follow_durable_state() 
     &leaf.id,
     None,
     None,
-    [("request_id".to_string(), json!("cancel-queued")), ("run_id".to_string(), json!("queued-run"))],
+    [
+      ("request_id".to_string(), json!("cancel-queued")),
+      ("run_id".to_string(), json!("queued-run")),
+    ],
   );
   store.append_control_fact(&guard, &leaf.id, stopped).await.unwrap();
   let close = control_events::build_control_event(
@@ -480,8 +516,10 @@ async fn task_index_archive_activity_and_successor_reads_follow_durable_state() 
     .map(|meta| meta.id.clone())
     .collect();
   assert!(!active.contains(&leaf.id));
-  let archived_listing = store.list_sessions(Some(SessionStatus::Archived), None, None).unwrap().rows;
-  let mut archived_listing_ids: Vec<&str> = archived_listing.iter().map(|meta| meta.id.as_str()).collect();
+  let archived_listing =
+    store.list_sessions(Some(SessionStatus::Archived), None, None).unwrap().rows;
+  let mut archived_listing_ids: Vec<&str> =
+    archived_listing.iter().map(|meta| meta.id.as_str()).collect();
   archived_listing_ids.sort();
   let mut expected_listing_ids = vec![root.id.as_str(), child.id.as_str(), leaf.id.as_str()];
   expected_listing_ids.sort();
@@ -491,7 +529,8 @@ async fn task_index_archive_activity_and_successor_reads_follow_durable_state() 
     "a derived-archived row is labelled archived in an archived listing"
   );
   let archived_page = store.list_archived_page(None, 10, None).unwrap();
-  let archived_page_ids: Vec<String> = archived_page.sessions.into_iter().map(|meta| meta.id).collect();
+  let archived_page_ids: Vec<String> =
+    archived_page.sessions.into_iter().map(|meta| meta.id).collect();
   assert!(archived_page_ids.contains(&root.id));
   assert!(archived_page_ids.contains(&child.id));
   assert!(archived_page_ids.contains(&leaf.id));
@@ -510,9 +549,15 @@ async fn task_index_archive_activity_and_successor_reads_follow_durable_state() 
   drop(guard);
   store.invalidate_tree_index();
   let chain = store.resolve_successor_chain(&root.id).unwrap();
-  assert_eq!(chain.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), [root.id.as_str(), successor.id.as_str()]);
   assert_eq!(
-    store.deliver_to_successor(&root.id, json!({"type": "agent_message", "content": "forwarded"})).await.unwrap(),
+    chain.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(),
+    [root.id.as_str(), successor.id.as_str()]
+  );
+  assert_eq!(
+    store
+      .deliver_to_successor(&root.id, json!({"type": "agent_message", "content": "forwarded"}))
+      .await
+      .unwrap(),
     Some(successor.id.clone())
   );
   let event = store.load_chat_events_sync(&successor.id).unwrap().pop().unwrap();
@@ -564,7 +609,10 @@ async fn a_stale_tree_index_serves_its_snapshot_while_a_background_renewal_merge
   fs::write(&path, serde_json::to_string(&meta).unwrap()).unwrap();
   store.expire_tree_index_for_test();
   let stale = store.tree_index().unwrap();
-  assert!(Arc::ptr_eq(&first, &stale), "a read past the TTL serves the snapshot instead of walking the home");
+  assert!(
+    Arc::ptr_eq(&first, &stale),
+    "a read past the TTL serves the snapshot instead of walking the home"
+  );
 
   let mut refreshed = Arc::clone(&first);
   for _ in 0..200 {
@@ -574,9 +622,15 @@ async fn a_stale_tree_index_serves_its_snapshot_while_a_background_renewal_merge
     }
     std::thread::sleep(Duration::from_millis(10));
   }
-  assert!(!Arc::ptr_eq(&refreshed, &first), "the background renewal merges the edit into the next index");
+  assert!(
+    !Arc::ptr_eq(&refreshed, &first),
+    "the background renewal merges the edit into the next index"
+  );
   assert_eq!(store.task_tree_index_build_count(), 1, "the edited metadata merges without a build");
-  assert_eq!(refreshed.metas[&root.id].name, "renamed by another process", "the merged session carries the edit");
+  assert_eq!(
+    refreshed.metas[&root.id].name, "renamed by another process",
+    "the merged session carries the edit"
+  );
 }
 
 #[tokio::test]
@@ -592,7 +646,10 @@ async fn a_stale_tree_index_whose_inputs_hold_keeps_its_build() {
   store.enable_tree_index_background_refresh();
   store.expire_tree_index_for_test();
   let stale = store.tree_index().unwrap();
-  assert!(Arc::ptr_eq(&first, &stale), "a read past the TTL serves the snapshot instead of walking the home");
+  assert!(
+    Arc::ptr_eq(&first, &stale),
+    "a read past the TTL serves the snapshot instead of walking the home"
+  );
 
   // The home holds every input the build read, so the refresh renews the index's age and walks nothing.
   for _ in 0..200 {
@@ -602,7 +659,10 @@ async fn a_stale_tree_index_whose_inputs_hold_keeps_its_build() {
     std::thread::sleep(Duration::from_millis(1));
   }
   assert!(!store.tree_index_flight.in_flight(), "the refresh ends");
-  assert!(Arc::ptr_eq(&store.tree_index().unwrap(), &first), "the index that no input moved stays the index");
+  assert!(
+    Arc::ptr_eq(&store.tree_index().unwrap(), &first),
+    "the index that no input moved stays the index"
+  );
   assert_eq!(store.task_tree_index_build_count(), 1, "no walk runs over a home nothing moved in");
 }
 
@@ -648,7 +708,11 @@ async fn a_sweep_compares_every_session_within_its_slice_count() {
     index.metas[&last].name, "renamed by another process",
     "a sweep of TREE_INDEX_SWEEP_SLICES renewals reaches the edited session"
   );
-  assert_eq!(store.task_tree_index_build_count(), 1, "the moved input merges into the index without a build");
+  assert_eq!(
+    store.task_tree_index_build_count(),
+    1,
+    "the moved input merges into the index without a build"
+  );
 }
 
 #[tokio::test]
@@ -667,11 +731,18 @@ async fn a_stale_tree_index_whose_live_history_grew_merges_the_append() {
   // Another process appended to the live log: the history identity the build read has moved, so the renewal marks the
   // session for the next read to merge.
   let mut log = fs::OpenOptions::new().append(true).open(store.chat_events_path(&root.id)).unwrap();
-  log.write_all(b"{\"id\":\"external-append\",\"type\":\"user\",\"content\":\"outside the server\"}\n").unwrap();
+  log
+    .write_all(
+      b"{\"id\":\"external-append\",\"type\":\"user\",\"content\":\"outside the server\"}\n",
+    )
+    .unwrap();
   drop(log);
   store.expire_tree_index_for_test();
   let stale = store.tree_index().unwrap();
-  assert!(Arc::ptr_eq(&first, &stale), "a read past the TTL serves the snapshot instead of walking the home");
+  assert!(
+    Arc::ptr_eq(&first, &stale),
+    "a read past the TTL serves the snapshot instead of walking the home"
+  );
 
   let mut refreshed = Arc::clone(&first);
   for _ in 0..200 {
@@ -681,8 +752,15 @@ async fn a_stale_tree_index_whose_live_history_grew_merges_the_append() {
     }
     std::thread::sleep(Duration::from_millis(10));
   }
-  assert!(!Arc::ptr_eq(&refreshed, &first), "the background renewal merges the append into the next index");
-  assert_eq!(store.task_tree_index_build_count(), 1, "the moved history identity merges without a build");
+  assert!(
+    !Arc::ptr_eq(&refreshed, &first),
+    "the background renewal merges the append into the next index"
+  );
+  assert_eq!(
+    store.task_tree_index_build_count(),
+    1,
+    "the moved history identity merges without a build"
+  );
   let sessions_dir = fs::File::open(store.config().sessions_dir()).unwrap();
   let input = read_tree_input(&sessions_dir, &root.id, &mut Vec::with_capacity(96)).unwrap();
   assert_eq!(refreshed.inputs, [input], "the merged history identity matches the append");
@@ -705,7 +783,10 @@ async fn a_session_added_behind_the_build_merges_into_the_stale_index() {
   store.enable_tree_index_background_refresh();
   store.expire_tree_index_for_test();
   let stale = store.tree_index().unwrap();
-  assert!(Arc::ptr_eq(&first, &stale), "a read past the TTL serves the snapshot instead of walking the home");
+  assert!(
+    Arc::ptr_eq(&first, &stale),
+    "a read past the TTL serves the snapshot instead of walking the home"
+  );
 
   let mut refreshed = Arc::clone(&first);
   for _ in 0..200 {
@@ -716,8 +797,15 @@ async fn a_session_added_behind_the_build_merges_into_the_stale_index() {
     std::thread::sleep(Duration::from_millis(10));
   }
   assert!(!Arc::ptr_eq(&refreshed, &first), "the new session directory merges into the next index");
-  assert_eq!(store.task_tree_index_build_count(), builds, "the new session directory merges without a build");
-  assert!(refreshed.metas.contains_key(&added.id), "the rebuilt index holds the session the build never saw");
+  assert_eq!(
+    store.task_tree_index_build_count(),
+    builds,
+    "the new session directory merges without a build"
+  );
+  assert!(
+    refreshed.metas.contains_key(&added.id),
+    "the rebuilt index holds the session the build never saw"
+  );
 }
 
 #[tokio::test]
@@ -737,7 +825,10 @@ async fn a_session_removed_behind_the_build_merges_out_of_the_stale_index() {
   store.enable_tree_index_background_refresh();
   store.expire_tree_index_for_test();
   let stale = store.tree_index().unwrap();
-  assert!(Arc::ptr_eq(&first, &stale), "a read past the TTL serves the snapshot instead of walking the home");
+  assert!(
+    Arc::ptr_eq(&first, &stale),
+    "a read past the TTL serves the snapshot instead of walking the home"
+  );
 
   let mut refreshed = Arc::clone(&first);
   for _ in 0..200 {
@@ -747,9 +838,19 @@ async fn a_session_removed_behind_the_build_merges_out_of_the_stale_index() {
     }
     std::thread::sleep(Duration::from_millis(10));
   }
-  assert!(!Arc::ptr_eq(&refreshed, &first), "the departed session directory merges out of the next index");
-  assert_eq!(store.task_tree_index_build_count(), builds, "the departed session directory merges without a build");
-  assert!(!refreshed.metas.contains_key(&child.id), "the rebuilt index drops the session the build still listed");
+  assert!(
+    !Arc::ptr_eq(&refreshed, &first),
+    "the departed session directory merges out of the next index"
+  );
+  assert_eq!(
+    store.task_tree_index_build_count(),
+    builds,
+    "the departed session directory merges without a build"
+  );
+  assert!(
+    !refreshed.metas.contains_key(&child.id),
+    "the rebuilt index drops the session the build still listed"
+  );
 }
 
 #[tokio::test]
@@ -772,16 +873,26 @@ async fn a_renewal_that_holds_records_the_directory_identity_it_proved() {
   let moved = FileIdentity::read(&sessions_dir).unwrap();
 
   store.expire_tree_index_for_test();
-  assert!(Arc::ptr_eq(&store.tree_index().unwrap(), &first), "a read past the TTL serves the snapshot");
+  assert!(
+    Arc::ptr_eq(&store.tree_index().unwrap(), &first),
+    "a read past the TTL serves the snapshot"
+  );
   for _ in 0..200 {
     if !store.tree_index_flight.in_flight() {
       break;
     }
     std::thread::sleep(Duration::from_millis(1));
   }
-  assert_eq!(store.task_tree_index_build_count(), builds, "a held input set renews without a rebuild");
+  assert_eq!(
+    store.task_tree_index_build_count(),
+    builds,
+    "a held input set renews without a rebuild"
+  );
   let recorded = store.task_tree_index.lock().unwrap().cached.as_ref().unwrap().sessions_dir;
-  assert_eq!(recorded, moved, "the renewal records the identity it proved, so the next refresh skips the name walk");
+  assert_eq!(
+    recorded, moved,
+    "the renewal records the identity it proved, so the next refresh skips the name walk"
+  );
 }
 
 #[tokio::test]
@@ -807,9 +918,17 @@ async fn tree_index_build_stops_between_nodes_without_publishing_a_partial_index
 
   assert!(stopped.is_none(), "a stopped index build returns no partial descendant list");
   assert_eq!(checks, 10, "the metadata index checks the stop between node reads");
-  assert_eq!(store.task_tree_index_build_count(), builds_before, "a stopped build is not published");
+  assert_eq!(
+    store.task_tree_index_build_count(),
+    builds_before,
+    "a stopped build is not published"
+  );
   assert_eq!(store.descendant_ids(&root.id).unwrap(), [child.id, leaf.id]);
-  assert_eq!(store.task_tree_index_build_count(), builds_before + 1, "the retry publishes one complete index");
+  assert_eq!(
+    store.task_tree_index_build_count(),
+    builds_before + 1,
+    "the retry publishes one complete index"
+  );
 }
 
 #[tokio::test]
@@ -867,7 +986,11 @@ async fn prompt_facts_are_idempotent_and_elone_rebind_copies_cron_fields() {
   source_slots.insert("task_schedule_slots".to_string(), slots.clone());
   let source = {
     let guard = store.control_lock().await;
-    store.update_slot_fields_locked(&guard, &source.id, "cron", source_slots).await.unwrap().unwrap()
+    store
+      .update_slot_fields_locked(&guard, &source.id, "cron", source_slots)
+      .await
+      .unwrap()
+      .unwrap()
   };
   let guard = store.control_lock().await;
   assert!(store.rebind_elone_bindings_locked(&guard, &source.id, &new.id).await.unwrap());
@@ -956,7 +1079,8 @@ async fn patch_task_refuses_structural_changes_under_guards_and_writes_nothing()
     node_prompt: None,
     approver: None,
   };
-  let error = store.patch_task(&root.id, demotion, TaskCaller::Operator, &guards).await.unwrap_err();
+  let error =
+    store.patch_task(&root.id, demotion, TaskCaller::Operator, &guards).await.unwrap_err();
   let blocker = "demotion to worker requires a task with no child tasks".to_string();
   assert_eq!(error.status_code(), Some(409));
   assert_eq!(error.blockers(), Some(std::slice::from_ref(&blocker)));
@@ -971,7 +1095,8 @@ async fn patch_task_refuses_structural_changes_under_guards_and_writes_nothing()
     node_prompt: None,
     approver: None,
   };
-  let error = store.patch_task(&worker.id, reparent, TaskCaller::Operator, &guards).await.unwrap_err();
+  let error =
+    store.patch_task(&worker.id, reparent, TaskCaller::Operator, &guards).await.unwrap_err();
   let mut expected = vec![pending.clone(), format!("{}: {pending}", worker.id)];
   expected.sort();
   assert_eq!(error.blockers(), Some(expected.as_slice()));
@@ -1083,7 +1208,10 @@ async fn delete_permanently_refuses_every_saved_task_reference_and_evidence() {
 
   let with_run = create_node(&store, "delete-with-run", None, TaskProfile::Manager).await;
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, &with_run.id, queued_run(&with_run.id, "delete-run"), None).await.unwrap();
+  store
+    .register_run_locked(&guard, &with_run.id, queued_run(&with_run.id, "delete-run"), None)
+    .await
+    .unwrap();
   drop(guard);
   let error = store.delete_permanently(&with_run.id, TaskCaller::Operator).await.unwrap_err();
   assert_eq!(error.to_string(), "has run record(s): delete-run");
@@ -1102,7 +1230,8 @@ async fn delete_permanently_refuses_every_saved_task_reference_and_evidence() {
 
   let target = create_node(&store, "delete-reference-target", None, TaskProfile::Manager).await;
   let reference = create_node(&store, "delete-reference-source", None, TaskProfile::Manager).await;
-  let reference_kinds = ["parent_session_id", "successor_session_id", "origin_ref", "created_by_event"];
+  let reference_kinds =
+    ["parent_session_id", "successor_session_id", "origin_ref", "created_by_event"];
   for reference_kind in reference_kinds {
     let _guard = store.lock_for(&reference.id).await;
     let mut meta = store.read_metadata_fresh(&reference.id).unwrap().unwrap();
@@ -1114,11 +1243,16 @@ async fn delete_permanently_refuses_every_saved_task_reference_and_evidence() {
       "parent_session_id" => meta.parent_session_id = Some(target.id.clone()),
       "successor_session_id" => meta.successor_session_id = Some(target.id.clone()),
       "origin_ref" => {
-        meta.origin_ref = Some(EventRef { session_id: target.id.clone(), event_id: Some("origin-event".to_string()) });
+        meta.origin_ref = Some(EventRef {
+          session_id: target.id.clone(),
+          event_id: Some("origin-event".to_string()),
+        });
       }
       "created_by_event" => {
-        meta.created_by_event =
-          Some(EventRef { session_id: target.id.clone(), event_id: Some("created-event".to_string()) });
+        meta.created_by_event = Some(EventRef {
+          session_id: target.id.clone(),
+          event_id: Some("created-event".to_string()),
+        });
       }
       _ => unreachable!(),
     }
@@ -1126,7 +1260,10 @@ async fn delete_permanently_refuses_every_saved_task_reference_and_evidence() {
     drop(_guard);
 
     let error = store.delete_permanently(&target.id, TaskCaller::Operator).await.unwrap_err();
-    assert_eq!(error.to_string(), format!("referenced by task {} ({reference_kind})", reference.id));
+    assert_eq!(
+      error.to_string(),
+      format!("referenced by task {} ({reference_kind})", reference.id)
+    );
   }
 
   let report_target = create_node(&store, "delete-report-target", None, TaskProfile::Manager).await;
@@ -1153,7 +1290,10 @@ async fn delete_permanently_is_operator_only_reports_missing_tasks_and_removes_a
   let other_a = create_node(&store, "delete-other-a", None, TaskProfile::Manager).await;
   let other_b = create_node(&store, "delete-other-b", None, TaskProfile::Manager).await;
 
-  let error = store.delete_permanently(&root.id, TaskCaller::Agent { session_id: root.id.clone() }).await.unwrap_err();
+  let error = store
+    .delete_permanently(&root.id, TaskCaller::Agent { session_id: root.id.clone() })
+    .await
+    .unwrap_err();
   assert_eq!(error.to_string(), "permanent delete requires operator credentials");
   assert_eq!(error.status_code(), Some(403));
   let error = store.delete_permanently("missing-task", TaskCaller::Operator).await.unwrap_err();
@@ -1166,7 +1306,11 @@ async fn delete_permanently_is_operator_only_reports_missing_tasks_and_removes_a
   let before = store.history_work();
   assert!(store.delete_permanently(&root.id, TaskCaller::Operator).await.unwrap());
   let after = store.history_work();
-  assert_eq!(after.full_folds - before.full_folds, 3, "each node history is folded once for deletion checks");
+  assert_eq!(
+    after.full_folds - before.full_folds,
+    3,
+    "each node history is folded once for deletion checks"
+  );
   assert!(!store.session_dir(&root.id).exists());
   assert!(store.read_metadata_fresh(&root.id).unwrap().is_none());
 }
@@ -1191,7 +1335,10 @@ async fn agent_create_refusals_are_forbidden_with_text() {
     session_id: None,
   };
   let error = store.create_task(foreign, caller.clone(), Map::new()).await.unwrap_err();
-  assert_eq!(error.to_string(), "an agent may only create a task directly under its own open manager task");
+  assert_eq!(
+    error.to_string(),
+    "an agent may only create a task directly under its own open manager task"
+  );
   assert_eq!(error.status_code(), Some(403));
 
   // A worker created under a closed manager is refused with 403 before the conflict check runs.
@@ -1217,7 +1364,10 @@ async fn agent_create_refusals_are_forbidden_with_text() {
     session_id: None,
   };
   let error = store.create_task(gated, caller, Map::new()).await.unwrap_err();
-  assert_eq!(error.to_string(), format!("Delegation blocked: task {} is completed; open it first", root.id));
+  assert_eq!(
+    error.to_string(),
+    format!("Delegation blocked: task {} is completed; open it first", root.id)
+  );
   assert_eq!(error.status_code(), Some(403));
 }
 
@@ -1319,10 +1469,13 @@ async fn invalid_create_requests_are_400_with_text() {
   assert_eq!(error.status_code(), Some(400));
 
   // A worker's task text is its Goal source, so a create or a patch that leaves it empty is refused.
-  for (index, task) in
-    [None, Some(TaskSpec::default()), Some(TaskSpec { goal: "  ".to_string(), ..TaskSpec::default() })]
-      .into_iter()
-      .enumerate()
+  for (index, task) in [
+    None,
+    Some(TaskSpec::default()),
+    Some(TaskSpec { goal: "  ".to_string(), ..TaskSpec::default() }),
+  ]
+  .into_iter()
+  .enumerate()
   {
     let empty_worker = CreateTask {
       request_id: format!("empty-worker-{index}"),
@@ -1347,7 +1500,10 @@ async fn invalid_create_requests_are_400_with_text() {
     node_prompt: None,
     approver: None,
   };
-  let error = store.patch_task(&worker.id, cleared, TaskCaller::Operator, &StubGuards::default()).await.unwrap_err();
+  let error = store
+    .patch_task(&worker.id, cleared, TaskCaller::Operator, &StubGuards::default())
+    .await
+    .unwrap_err();
   assert_eq!(error.to_string(), "a worker task requires non-empty task text");
   assert_eq!(error.status_code(), Some(400));
 }
@@ -1379,14 +1535,20 @@ async fn control_facts_and_task_creation_notify_the_sidebar_by_session() {
   let root = create_node(&store, "root", None, TaskProfile::Manager).await;
   let child = create_node(&store, "child", Some(&root.id), TaskProfile::Worker).await;
   for node in [&root.id, &child.id] {
-    assert_eq!(next_sidebar_frame(&mut sidebar).await, json!({"type": "task_tree_changed", "session_id": node}));
+    assert_eq!(
+      next_sidebar_frame(&mut sidebar).await,
+      json!({"type": "task_tree_changed", "session_id": node})
+    );
   }
 
   archive_node(&store, &root.id).await;
   archive_node(&store, &child.id).await;
 
   for node in [&root.id, &child.id] {
-    assert_eq!(next_sidebar_frame(&mut sidebar).await, json!({"type": "task_tree_changed", "session_id": node}));
+    assert_eq!(
+      next_sidebar_frame(&mut sidebar).await,
+      json!({"type": "task_tree_changed", "session_id": node})
+    );
   }
 }
 
@@ -1451,8 +1613,20 @@ fn subtree_walk_keeps_more_than_a_thousand_archived_descendants() {
       true,
     );
   }
-  add_tree_node(&mut index, "open-a".to_string(), Some("root".to_string()), SessionStatus::Active, false);
-  add_tree_node(&mut index, "open-b".to_string(), Some("root".to_string()), SessionStatus::Active, false);
+  add_tree_node(
+    &mut index,
+    "open-a".to_string(),
+    Some("root".to_string()),
+    SessionStatus::Active,
+    false,
+  );
+  add_tree_node(
+    &mut index,
+    "open-b".to_string(),
+    Some("root".to_string()),
+    SessionStatus::Active,
+    false,
+  );
   let walked = descendant_ids(&store, &index, "root");
   assert!(walked.as_ref().is_ok_and(|ids| ids.len() == 1003), "{walked:?}");
 }
@@ -1465,7 +1639,13 @@ fn subtree_walk_refuses_more_than_a_thousand_non_archived_descendants() {
   let mut index = empty_tree_index();
   add_tree_node(&mut index, "root".to_string(), None, SessionStatus::Active, false);
   for sequence in 0..1001 {
-    add_tree_node(&mut index, format!("open-{sequence:04}"), Some("root".to_string()), SessionStatus::Active, false);
+    add_tree_node(
+      &mut index,
+      format!("open-{sequence:04}"),
+      Some("root".to_string()),
+      SessionStatus::Active,
+      false,
+    );
   }
   let refusal = descendant_ids(&store, &index, "root").err();
   assert!(
@@ -1482,7 +1662,13 @@ async fn subtree_cap_does_not_count_a_node_only_the_derived_archive_marks() {
   let store = make_store(home.path());
   let mut index = empty_tree_index();
   add_tree_node(&mut index, "root".to_string(), None, SessionStatus::Active, false);
-  add_tree_node(&mut index, "closed".to_string(), Some("root".to_string()), SessionStatus::Active, true);
+  add_tree_node(
+    &mut index,
+    "closed".to_string(),
+    Some("root".to_string()),
+    SessionStatus::Active,
+    true,
+  );
   for sequence in 0..1001 {
     add_tree_node(
       &mut index,
@@ -1528,7 +1714,10 @@ fn fact_fold_tracks_boundaries_closes_reports_and_run_positions() {
   assert_eq!(facts.run_finish_positions["run-a"], 7);
   assert_eq!(facts.close_events.len(), 1);
   assert_eq!(facts.close_requests.len(), 1);
-  assert_eq!(facts.delivered_reports, HashSet::from([("child-a".to_string(), "event-a".to_string())]));
+  assert_eq!(
+    facts.delivered_reports,
+    HashSet::from([("child-a".to_string(), "event-a".to_string())])
+  );
   assert_eq!(facts.covered, events.len());
 }
 
@@ -1549,7 +1738,9 @@ fn fact_fold_keeps_only_the_newest_64_status_click_references_for_this_session()
   lines.push(
     "72. ▸ Waiting on you · session synthetic · item invalid · since 2026-11-06T16:50:57Z\n   ↳ Done".to_string(),
   );
-  let facts = fold_task_facts(&[json!({"id": "clicks", "type": "user", "content": lines.join("\n")})]).unwrap();
+  let facts =
+    fold_task_facts(&[json!({"id": "clicks", "type": "user", "content": lines.join("\n")})])
+      .unwrap();
 
   assert_eq!(facts.clicked.len(), 64);
   assert_eq!(facts.clicked.first().map(|click| click.item_id.clone()), Some(format!("{:016x}", 6)));
@@ -1618,7 +1809,10 @@ fn a_clone_start_clears_status_click_references() {
   ])
   .unwrap();
 
-  assert_eq!(facts.clicked.iter().map(|click| click.item_id.as_str()).collect::<Vec<_>>(), ["ffffffffffffffff"]);
+  assert_eq!(
+    facts.clicked.iter().map(|click| click.item_id.as_str()).collect::<Vec<_>>(),
+    ["ffffffffffffffff"]
+  );
 }
 
 #[test]
@@ -1666,7 +1860,11 @@ async fn run_record_recovery_walk_checks_each_entry_before_reading_it() {
 
   assert!(records.is_none(), "a stopped run-directory walk returns no partial record list");
   assert_eq!(checks, 3, "the recovery checks before each run directory entry");
-  assert_eq!(store.run_record_read_count() - reads_before, 2, "the third record is not read after stop");
+  assert_eq!(
+    store.run_record_read_count() - reads_before,
+    2,
+    "the third record is not read after stop"
+  );
 }
 
 #[test]
@@ -1678,9 +1876,23 @@ fn task_fact_event_index_keeps_unique_order_without_copying_id_keys() {
   ])
   .unwrap();
 
-  assert_eq!(facts.events_by_id.len(), 2, "the ordered references include each unique event id once");
-  assert_eq!(facts.events_by_id.by_hash.len(), 2, "the index keeps one fixed-width hash key per unique id");
-  assert!(facts.events_by_id.by_hash.keys().all(|key| std::mem::size_of_val(key) == std::mem::size_of::<u64>()));
+  assert_eq!(
+    facts.events_by_id.len(),
+    2,
+    "the ordered references include each unique event id once"
+  );
+  assert_eq!(
+    facts.events_by_id.by_hash.len(),
+    2,
+    "the index keeps one fixed-width hash key per unique id"
+  );
+  assert!(
+    facts
+      .events_by_id
+      .by_hash
+      .keys()
+      .all(|key| std::mem::size_of_val(key) == std::mem::size_of::<u64>())
+  );
   for (id, event) in facts.events_by_id.iter() {
     assert_eq!(event["id"].as_str().unwrap(), id);
     assert!(Arc::ptr_eq(event, facts.events_by_id.get(id).unwrap()));
@@ -1709,7 +1921,11 @@ fn task_fact_event_index_checks_hash_collisions_by_event_id() {
 #[test]
 fn node_state_view_retains_one_shared_node_facts_owner() {
   let facts = Arc::new(NodeFacts::default());
-  let state = NodeState { facts: Arc::clone(&facts), runs: Arc::new(RunFacts::default()), malformed_task_events: None };
+  let state = NodeState {
+    facts: Arc::clone(&facts),
+    runs: Arc::new(RunFacts::default()),
+    malformed_task_events: None,
+  };
 
   assert!(Arc::ptr_eq(&facts, &state.facts));
   assert_eq!(Arc::strong_count(&facts), 2, "the view adds one Arc owner and no RunFacts copy");
@@ -1732,8 +1948,10 @@ fn withheld_reason_scans_events_in_order_without_retaining_run_entries() {
 
 #[test]
 fn imported_pending_inputs_require_stable_input_ids() {
-  let error =
-    fold_task_facts(&[json!({"id": "bad-import", "type": "task_imported", "pending_inputs": [{}]})]).unwrap_err();
+  let error = fold_task_facts(&[
+    json!({"id": "bad-import", "type": "task_imported", "pending_inputs": [{}]}),
+  ])
+  .unwrap_err();
   assert!(error.to_string().contains("without a stable input_id"));
 }
 
@@ -1752,7 +1970,11 @@ async fn node_facts_cold_reads_load_no_history_and_match_the_full_fold() {
   let reads = store.history_work().file_reads;
   let folded = store.node_facts(&node.id).unwrap();
   let folded = folded.task().unwrap();
-  assert_eq!(store.history_work().file_reads, reads, "the cold read scans the log and loads none of it");
+  assert_eq!(
+    store.history_work().file_reads,
+    reads,
+    "the cold read scans the log and loads none of it"
+  );
   let full = store.facts_of(&node.id).unwrap();
   assert_eq!(folded.task_state, full.task_state);
   assert_eq!(folded.covered, full.covered);
@@ -1829,7 +2051,11 @@ async fn request_stop_folds_once_and_extends_the_run_facts_suffix() {
   let run = queued_run(&node.id, "queued-stop");
   let run_dir = store.run_dir(&node.id, &run.id);
   fs::create_dir_all(&run_dir).unwrap();
-  fs::write(run_dir.join(crate::run_records::RUN_METADATA_NAME), serde_json::to_string(&run).unwrap()).unwrap();
+  fs::write(
+    run_dir.join(crate::run_records::RUN_METADATA_NAME),
+    serde_json::to_string(&run).unwrap(),
+  )
+  .unwrap();
   for index in 0..20 {
     append(&store, &node.id, json!({"type": "ordinary_event", "index": index})).await;
   }
@@ -1845,7 +2071,11 @@ async fn request_stop_folds_once_and_extends_the_run_facts_suffix() {
   store.request_stop(&node.id, &run.id, "stop-once").await.unwrap();
   let extended = store.history_work();
   assert_eq!(extended.full_folds, folded.full_folds);
-  assert_eq!(extended.folded_events - folded.folded_events, 1, "the existing stop fact is only the appended suffix");
+  assert_eq!(
+    extended.folded_events - folded.folded_events,
+    1,
+    "the existing stop fact is only the appended suffix"
+  );
 }
 
 #[test]
@@ -1858,8 +2088,16 @@ fn node_facts_memo_keeps_more_than_sixty_four_sessions() {
     let events_path = store.chat_events_path(session_id);
     fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
     fs::create_dir_all(events_path.parent().unwrap()).unwrap();
-    fs::write(&metadata_path, format!(r#"{{"id":"{session_id}","name":"{session_id}","profile":"manager"}}"#)).unwrap();
-    fs::write(&events_path, format!("{{\"id\": \"{session_id}-event\", \"type\": \"task_created\"}}\n")).unwrap();
+    fs::write(
+      &metadata_path,
+      format!(r#"{{"id":"{session_id}","name":"{session_id}","profile":"manager"}}"#),
+    )
+    .unwrap();
+    fs::write(
+      &events_path,
+      format!("{{\"id\": \"{session_id}-event\", \"type\": \"task_created\"}}\n"),
+    )
+    .unwrap();
   }
 
   for session_id in &ids {
@@ -1885,7 +2123,11 @@ async fn task_state_tail_reads_reuse_file_identity_and_move_after_append() {
   assert_eq!(store.task_state_fast(&node.id).unwrap(), "completed");
   let reads_after_close = store.task_state_tail_read_count();
   assert_eq!(reads_after_close - reads_before, 1);
-  assert_eq!(store.history_work().full_folds, folds_before, "a tail lifecycle fact does not load the full history");
+  assert_eq!(
+    store.history_work().full_folds,
+    folds_before,
+    "a tail lifecycle fact does not load the full history"
+  );
   assert_eq!(store.task_state_fast(&node.id).unwrap(), "completed");
   assert_eq!(store.task_state_tail_read_count(), reads_after_close);
 
@@ -1908,8 +2150,16 @@ async fn task_state_for_tree_index_reuses_the_sealed_recovery_fold() {
 
   assert_eq!(store.task_state_for_tree_index(&node.id).unwrap(), "completed");
 
-  assert_eq!(store.task_state_tail_read_count(), tails_before, "a sealed recovery fold avoids a tail-file read");
-  assert_eq!(store.history_work().file_reads, files_before, "the sealed state avoids loading the chat history");
+  assert_eq!(
+    store.task_state_tail_read_count(),
+    tails_before,
+    "a sealed recovery fold avoids a tail-file read"
+  );
+  assert_eq!(
+    store.history_work().file_reads,
+    files_before,
+    "the sealed state avoids loading the chat history"
+  );
 }
 
 #[tokio::test]
@@ -1917,7 +2167,8 @@ async fn task_state_tail_reads_the_deep_fact_without_caching_history() {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());
   let node = create_node(&store, "deep-close", None, TaskProfile::Manager).await;
-  let mut raw = String::from("{\"id\":\"close-a\",\"type\":\"task_closed\",\"outcome\":\"completed\"}\n");
+  let mut raw =
+    String::from("{\"id\":\"close-a\",\"type\":\"task_closed\",\"outcome\":\"completed\"}\n");
   for index in 0..1001 {
     raw.push_str(&format!("{{\"id\":\"message-{index}\",\"type\":\"user\"}}\n"));
   }
@@ -1925,7 +2176,10 @@ async fn task_state_tail_reads_the_deep_fact_without_caching_history() {
   store.clear_chat_events_cache(&node.id);
 
   assert_eq!(store.task_state_fast(&node.id).unwrap(), "completed");
-  assert!(store.cached_chat_events(&node.id).is_none(), "the tail read leaves the history out of the events cache");
+  assert!(
+    store.cached_chat_events(&node.id).is_none(),
+    "the tail read leaves the history out of the events cache"
+  );
   assert_eq!(store.task_state(&node.id).unwrap(), "completed", "the full fold agrees");
 }
 
@@ -1944,16 +2198,27 @@ async fn task_state_tail_reads_an_archived_fact_without_caching_history() {
     ));
   }
   fs::write(store.chat_events_path(&node.id), raw).unwrap();
-  store.archive_events_before(&node.id, UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap()).await.unwrap().unwrap();
-  let mut live = fs::OpenOptions::new().append(true).open(store.chat_events_path(&node.id)).unwrap();
+  store
+    .archive_events_before(&node.id, UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap())
+    .await
+    .unwrap()
+    .unwrap();
+  let mut live =
+    fs::OpenOptions::new().append(true).open(store.chat_events_path(&node.id)).unwrap();
   for index in 0..3 {
-    std::io::Write::write_all(&mut live, format!("{{\"id\":\"filler-{index}\",\"type\":\"user\"}}\n").as_bytes())
-      .unwrap();
+    std::io::Write::write_all(
+      &mut live,
+      format!("{{\"id\":\"filler-{index}\",\"type\":\"user\"}}\n").as_bytes(),
+    )
+    .unwrap();
   }
   store.clear_chat_events_cache(&node.id);
 
   assert_eq!(store.task_state_fast(&node.id).unwrap(), "completed");
-  assert!(store.cached_chat_events(&node.id).is_none(), "the archive walk leaves the history out of the events cache");
+  assert!(
+    store.cached_chat_events(&node.id).is_none(),
+    "the archive walk leaves the history out of the events cache"
+  );
   assert_eq!(store.task_state(&node.id).unwrap(), "completed", "the full fold agrees");
 }
 
@@ -1969,14 +2234,20 @@ async fn queued_run_with_a_stop_request_is_idle_and_caches_no_history() {
   let store = make_store(home.path());
   let worker = queued_worker(&store).await;
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-stop"), None).await.unwrap();
+  store
+    .register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-stop"), None)
+    .await
+    .unwrap();
   drop(guard);
   assert_eq!(store.task_tree_activity(&worker.id).unwrap().work_state, "waiting");
 
   store.request_stop(&worker.id, "r-stop", "stop-1").await.unwrap();
   store.clear_chat_events_cache(&worker.id);
   assert_eq!(store.task_tree_activity(&worker.id).unwrap().work_state, "idle");
-  assert!(store.cached_chat_events(&worker.id).is_none(), "the stop verdict leaves the history uncached");
+  assert!(
+    store.cached_chat_events(&worker.id).is_none(),
+    "the stop verdict leaves the history uncached"
+  );
 }
 
 #[tokio::test]
@@ -1985,7 +2256,10 @@ async fn launched_run_with_a_live_pid_and_no_terminal_fact_is_running_and_caches
   let store = make_store(home.path());
   let worker = queued_worker(&store).await;
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-live"), None).await.unwrap();
+  store
+    .register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-live"), None)
+    .await
+    .unwrap();
   drop(guard);
   let pid = std::process::id();
   let pid_start = charliebot_core::proc_identity::read_pid_stat(pid).unwrap().pid_start;
@@ -1994,7 +2268,10 @@ async fn launched_run_with_a_live_pid_and_no_terminal_fact_is_running_and_caches
 
   let activity = store.task_tree_activity(&worker.id).unwrap();
   assert_eq!((activity.has_running_tasks, activity.work_state.as_str()), (true, "running"));
-  assert!(store.cached_chat_events(&worker.id).is_none(), "the liveness verdict leaves the history uncached");
+  assert!(
+    store.cached_chat_events(&worker.id).is_none(),
+    "the liveness verdict leaves the history uncached"
+  );
 }
 
 #[tokio::test]
@@ -2003,7 +2280,10 @@ async fn detail_of_a_running_worker_carries_the_same_live_fields_as_the_status_a
   let store = make_store(home.path());
   let worker = queued_worker(&store).await;
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-live"), None).await.unwrap();
+  store
+    .register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-live"), None)
+    .await
+    .unwrap();
   drop(guard);
   let pid = std::process::id();
   let pid_start = charliebot_core::proc_identity::read_pid_stat(pid).unwrap().pid_start;
@@ -2015,7 +2295,11 @@ async fn detail_of_a_running_worker_carries_the_same_live_fields_as_the_status_a
   let activity = store.task_tree_activity(&worker.id).unwrap();
   let busy_since = store.busy_since(&worker.id).expect("the launched run opened a busy interval");
   assert!(activity.has_running_tasks);
-  assert_eq!(detail["has_running_tasks"], json!(activity.has_running_tasks), "the detail's flag is the activity's");
+  assert_eq!(
+    detail["has_running_tasks"],
+    json!(activity.has_running_tasks),
+    "the detail's flag is the activity's"
+  );
   assert_eq!(detail["work_state"], json!(activity.work_state));
   assert_eq!(
     detail["thinking_since"],
@@ -2030,14 +2314,24 @@ async fn run_with_ended_at_is_settled_without_reading_its_history() {
   let store = make_store(home.path());
   let worker = queued_worker(&store).await;
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-done"), None).await.unwrap();
-  store.record_finish_locked(&guard, &worker.id, "r-done", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  store
+    .register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-done"), None)
+    .await
+    .unwrap();
+  store
+    .record_finish_locked(&guard, &worker.id, "r-done", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
   drop(guard);
   store.clear_chat_events_cache(&worker.id);
 
   let reads_before = store.history_work().file_reads;
   assert_eq!(store.task_tree_activity(&worker.id).unwrap().work_state, "idle");
-  assert_eq!(store.history_work().file_reads, reads_before, "a run whose record has ended_at reads no history");
+  assert_eq!(
+    store.history_work().file_reads,
+    reads_before,
+    "a run whose record has ended_at reads no history"
+  );
   assert!(store.cached_chat_events(&worker.id).is_none());
 }
 
@@ -2050,13 +2344,18 @@ async fn tree_rows_computed_across_an_append(stage: IdentityStage) {
   let mid = create_node(&store, "tree-mid", Some(&root.id), TaskProfile::Manager).await;
   let worker = create_node(&store, "tree-worker", Some(&mid.id), TaskProfile::Worker).await;
   let guard = store.control_lock().await;
-  store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-queued"), None).await.unwrap();
+  store
+    .register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-queued"), None)
+    .await
+    .unwrap();
   drop(guard);
   for session_id in [&root.id, &mid.id, &worker.id] {
     store.clear_chat_events_cache(session_id);
   }
-  let before =
-    store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap().rows;
+  let before = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap()
+    .rows;
   assert_eq!(before[0].open_descendant_count, 1);
   // An announced history change makes the read below validate the stored page instead of answering it outright.
   store.clear_chat_events_cache(&root.id);
@@ -2066,13 +2365,14 @@ async fn tree_rows_computed_across_an_append(stage: IdentityStage) {
   let resume_rx = Mutex::new(resume_rx);
   let worker_id = worker.id.clone();
   let paused = std::sync::atomic::AtomicBool::new(false);
-  *store.identity_hook.lock().unwrap() = Some(Arc::new(move |session_id: &str, seen: IdentityStage| {
-    if session_id != worker_id || seen != stage || paused.swap(true, Ordering::SeqCst) {
-      return;
-    }
-    paused_tx.send(()).unwrap();
-    let _ = resume_rx.lock().unwrap().recv_timeout(Duration::from_secs(1));
-  }));
+  *store.identity_hook.lock().unwrap() =
+    Some(Arc::new(move |session_id: &str, seen: IdentityStage| {
+      if session_id != worker_id || seen != stage || paused.swap(true, Ordering::SeqCst) {
+        return;
+      }
+      paused_tx.send(()).unwrap();
+      let _ = resume_rx.lock().unwrap().recv_timeout(Duration::from_secs(1));
+    }));
 
   let reader = Arc::clone(&store);
   let root_id = root.id.clone();
@@ -2081,14 +2381,19 @@ async fn tree_rows_computed_across_an_append(stage: IdentityStage) {
     Ok(reader.task_tree_page(&snapshot, Some(&root_id), true, None, 100)?.rows)
   });
   let paused_seen =
-    tokio::task::spawn_blocking(move || paused_rx.recv_timeout(Duration::from_secs(1)).is_ok()).await.unwrap();
+    tokio::task::spawn_blocking(move || paused_rx.recv_timeout(Duration::from_secs(1)).is_ok())
+      .await
+      .unwrap();
   assert!(paused_seen, "the row computation reads the worker's history identity");
   append(&store, &worker.id, json!({"type": "task_closed", "outcome": "completed"})).await;
   resume_tx.send(()).unwrap();
   let during = rows.await.unwrap().unwrap();
   *store.identity_hook.lock().unwrap() = None;
 
-  let after = store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap().rows;
+  let after = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap()
+    .rows;
   assert_eq!(after[0].open_descendant_count, 0);
   let expected = if stage == IdentityStage::AfterStat { &before } else { &after };
   assert_eq!(&during, expected);
@@ -2144,7 +2449,11 @@ async fn tree_row_computations_share_one_computation_at_a_time() {
     computation.await.unwrap().unwrap();
   }
   *store.tree_rows_hook.lock().unwrap() = None;
-  assert_eq!(peak.load(Ordering::SeqCst), 1, "concurrent tree requests share one computation at a time");
+  assert_eq!(
+    peak.load(Ordering::SeqCst),
+    1,
+    "concurrent tree requests share one computation at a time"
+  );
 }
 
 #[tokio::test]
@@ -2154,9 +2463,13 @@ async fn a_repeat_tree_page_serves_the_stored_rows_until_an_input_moves() {
   let root = create_node(&store, "memo-root", None, TaskProfile::Manager).await;
   let child = create_node(&store, "memo-child", Some(&root.id), TaskProfile::Manager).await;
 
-  let first = store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
+  let first = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
   let calls = store.task_tree_activity_call_count();
-  let second = store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
+  let second = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
   assert_eq!(second.rows, first.rows);
   assert_eq!(
     store.task_tree_activity_call_count(),
@@ -2165,15 +2478,24 @@ async fn a_repeat_tree_page_serves_the_stored_rows_until_an_input_moves() {
   );
 
   append(&store, &child.id, json!({"type": "task_closed", "outcome": "completed"})).await;
-  let after_append =
-    store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
-  assert_eq!(after_append.rows[0].task_state, "completed", "a changed history identity recomputes the page");
+  let after_append = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
+  assert_eq!(
+    after_append.rows[0].task_state, "completed",
+    "a changed history identity recomputes the page"
+  );
 
   // A rebuild can carry the same revision while a metadata-derived field moved, so the build bounds the memo.
   store.invalidate_tree_index();
   let calls = store.task_tree_activity_call_count();
-  store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
-  assert!(store.task_tree_activity_call_count() > calls, "a new index build computes the page again");
+  store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
+  assert!(
+    store.task_tree_activity_call_count() > calls,
+    "a new index build computes the page again"
+  );
 }
 
 /// A repeat page answers from the memo alone until the store writes or removes a history. The page a validation keeps
@@ -2185,7 +2507,9 @@ async fn a_repeat_tree_page_reads_no_history_identity_until_the_store_writes_a_h
   let root = create_node(&store, "quiet-root", None, TaskProfile::Manager).await;
   let child = create_node(&store, "quiet-child", Some(&root.id), TaskProfile::Manager).await;
 
-  let first = store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
+  let first = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
   let identity_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
   let counter = Arc::clone(&identity_reads);
   *store.identity_hook.lock().unwrap() = Some(Arc::new(move |_: &str, stage: IdentityStage| {
@@ -2194,17 +2518,30 @@ async fn a_repeat_tree_page_reads_no_history_identity_until_the_store_writes_a_h
     }
   }));
 
-  let quiet = store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
+  let quiet = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
   assert_eq!(quiet.rows, first.rows);
-  assert_eq!(identity_reads.load(Ordering::SeqCst), 0, "a page no history write names answers without a stat");
+  assert_eq!(
+    identity_reads.load(Ordering::SeqCst),
+    0,
+    "a page no history write names answers without a stat"
+  );
 
   append(&store, &child.id, json!({"type": "user", "content": "hello"})).await;
-  let validated = store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
-  assert!(identity_reads.load(Ordering::SeqCst) > 0, "a history write makes the page read the identities again");
+  let validated = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
+  assert!(
+    identity_reads.load(Ordering::SeqCst) > 0,
+    "a history write makes the page read the identities again"
+  );
   assert_eq!(validated.rows, first.rows);
 
   let reads_after_validation = identity_reads.load(Ordering::SeqCst);
-  let settled = store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
+  let settled = store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
   assert_eq!(settled.rows, first.rows);
   assert_eq!(
     identity_reads.load(Ordering::SeqCst),
@@ -2213,7 +2550,9 @@ async fn a_repeat_tree_page_reads_no_history_identity_until_the_store_writes_a_h
   );
 
   store.delete_session_permanently(&child.id).await.unwrap();
-  store.task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100).unwrap();
+  store
+    .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
+    .unwrap();
   assert!(
     identity_reads.load(Ordering::SeqCst) > reads_after_validation,
     "a session delete makes the page read the identities again"
@@ -2234,10 +2573,12 @@ async fn a_page_whose_activity_read_proc_is_not_served_from_the_memo() {
   let pid_start = charliebot_core::proc_identity::read_pid_stat(pid).unwrap().pid_start;
   store.record_launch(&node.id, "live", pid, &pid_start).await.unwrap();
 
-  let first = store.task_tree_page(&store.task_tree_snapshot().unwrap(), None, true, None, 100).unwrap();
+  let first =
+    store.task_tree_page(&store.task_tree_snapshot().unwrap(), None, true, None, 100).unwrap();
   assert_eq!(first.rows[0].work_state, "running");
   let calls = store.task_tree_activity_call_count();
-  let second = store.task_tree_page(&store.task_tree_snapshot().unwrap(), None, true, None, 100).unwrap();
+  let second =
+    store.task_tree_page(&store.task_tree_snapshot().unwrap(), None, true, None, 100).unwrap();
   assert_eq!(second.rows, first.rows);
   assert!(
     store.task_tree_activity_call_count() > calls,
@@ -2252,17 +2593,25 @@ async fn run_facts_agree_with_a_cold_refold_across_a_recycle() {
   let worker = queued_worker(&store).await;
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r1"), None).await.unwrap();
-  store.record_finish_locked(&guard, &worker.id, "r1", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  store
+    .record_finish_locked(&guard, &worker.id, "r1", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
   drop(guard);
   assert_eq!(store.task_tree_activity(&worker.id).unwrap().work_state, "idle");
 
-  let archive = store.archive_events_before(&worker.id, UtcDateTime::parse("2999-01-01T00:00:00Z").unwrap()).await;
+  let archive = store
+    .archive_events_before(&worker.id, UtcDateTime::parse("2999-01-01T00:00:00Z").unwrap())
+    .await;
   assert!(archive.unwrap().is_some(), "the recycle archives the finished run's facts");
   assert_eq!(store.task_tree_activity(&worker.id).unwrap().work_state, "idle");
 
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r2"), None).await.unwrap();
-  store.record_finish_locked(&guard, &worker.id, "r2", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+  store
+    .record_finish_locked(&guard, &worker.id, "r2", RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
   drop(guard);
   let warm = store.run_facts(&worker.id).unwrap();
   store.clear_chat_events_cache(&worker.id);
@@ -2310,7 +2659,10 @@ async fn activity_of_a_node_with_fifty_runs_reads_its_history_once() {
     2,
     "one derivation walks the node's history per fact kind, not once per run"
   );
-  assert_eq!(activity, TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() });
+  assert_eq!(
+    activity,
+    TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() }
+  );
   assert!(store.cached_chat_events(&node.id).is_none(), "the derivation loads no cached history");
 
   // The memoized verdict: its key check is the one read, and it walks nothing.
@@ -2320,7 +2672,12 @@ async fn activity_of_a_node_with_fifty_runs_reads_its_history_once() {
 
   // A new fact moves the key: the queued runs stop, and the node is idle.
   for index in 40..50 {
-    append(&store, &node.id, json!({"type": "run_stop_requested", "run_id": format!("run-{index:02}")})).await;
+    append(
+      &store,
+      &node.id,
+      json!({"type": "run_stop_requested", "run_id": format!("run-{index:02}")}),
+    )
+    .await;
   }
   let walks_before = store.history_fact_walk_count();
   assert_eq!(store.task_tree_activity(&node.id).unwrap().work_state, "idle");
@@ -2330,8 +2687,9 @@ async fn activity_of_a_node_with_fifty_runs_reads_its_history_once() {
 #[test]
 fn each_unnamed_record_counts_once_in_the_task_fold_pass() {
   use charliebot_core::test_support::LogCapture;
-  let records: Vec<Value> =
-    (0..1000).map(|index| json!({"type": "a_writer_added_later", "id": format!("r{index}")})).collect();
+  let records: Vec<Value> = (0..1000)
+    .map(|index| json!({"type": "a_writer_added_later", "id": format!("r{index}")}))
+    .collect();
   let log = LogCapture::default();
   let _capture = log.install();
   fold_task_facts(&records).unwrap();
@@ -2409,7 +2767,11 @@ async fn a_session_detail_reuses_the_tree_indexs_lifecycle_tail_read() {
   let reads = history_reads(&store);
   let detail = store.session_detail(&node.id).unwrap();
   assert_eq!(detail["task_state"], "completed");
-  assert_eq!(store.task_state_tail_read_count(), tails, "the detail reuses the index build's tail read");
+  assert_eq!(
+    store.task_state_tail_read_count(),
+    tails,
+    "the detail reuses the index build's tail read"
+  );
   assert_eq!(history_reads(&store), reads, "the detail loads no history");
 }
 
@@ -2424,7 +2786,8 @@ async fn a_boot_pass_eviction_keeps_the_node_state_for_the_first_sidebar_read() 
     let record = serde_json::to_string(&queued_run(&node.id, run_id)).unwrap();
     fs::write(run_dir.join(crate::run_records::RUN_METADATA_NAME), record).unwrap();
   }
-  append(&store, &node.id, json!({"type": "run_finished", "run_id": "done", "outcome": "success"})).await;
+  append(&store, &node.id, json!({"type": "run_finished", "run_id": "done", "outcome": "success"}))
+    .await;
   // The boot pass reads the node's facts, then drops its events.
   store.node_facts(&node.id).unwrap();
   store.evict_recovery_history(&node.id);
@@ -2433,14 +2796,22 @@ async fn a_boot_pass_eviction_keeps_the_node_state_for_the_first_sidebar_read() 
   let waiting = TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() };
   assert_eq!(store.task_tree_activity(&node.id).unwrap(), waiting);
   assert_eq!(store.task_state(&node.id).unwrap(), "open");
-  assert_eq!(store.history_work().file_reads, reads, "the sealed state answers without parsing the log");
+  assert_eq!(
+    store.history_work().file_reads,
+    reads,
+    "the sealed state answers without parsing the log"
+  );
 
   // An append to the cold log moves the file's identity, so the next derivation walks the log again.
   for run_id in ["queued-a", "queued-b"] {
     append(&store, &node.id, json!({"type": "run_stop_requested", "run_id": run_id})).await;
   }
   assert_eq!(store.task_tree_activity(&node.id).unwrap().work_state, "idle");
-  assert_eq!(store.history_work().file_reads, reads, "the derivation walks the log and loads no cached history");
+  assert_eq!(
+    store.history_work().file_reads,
+    reads,
+    "the derivation walks the log and loads no cached history"
+  );
 
   // A fold that misses the last append is not sealed: the read after the eviction scans the log, and loads none of
   // its history.
@@ -2458,12 +2829,20 @@ async fn a_runless_node_is_idle_without_a_history_read() {
   let store = make_store(home.path());
   let node = create_node(&store, "runless", None, TaskProfile::Manager).await;
   // `activity_of` answers a runless node before its task fold, so a fold error does not reach the verdict.
-  append(&store, &node.id, json!({"id": "import", "type": "task_imported", "pending_inputs": "malformed"})).await;
+  append(
+    &store,
+    &node.id,
+    json!({"id": "import", "type": "task_imported", "pending_inputs": "malformed"}),
+  )
+  .await;
   store.evict_recovery_history(&node.id);
 
   let before = history_reads(&store);
   let activity = store.task_tree_activity(&node.id).unwrap();
-  assert_eq!(activity, TaskTreeActivity { has_running_tasks: false, work_state: "idle".to_string() });
+  assert_eq!(
+    activity,
+    TaskTreeActivity { has_running_tasks: false, work_state: "idle".to_string() }
+  );
   assert_eq!(store.task_tree_activity(&node.id).unwrap(), activity);
   assert_eq!(history_reads(&store), before);
 }
@@ -2483,11 +2862,18 @@ async fn an_activity_verdict_that_read_proc_is_not_memoized() {
 
   let running = TaskTreeActivity { has_running_tasks: true, work_state: "running".to_string() };
   assert_eq!(store.task_tree_activity(&node.id).unwrap(), running);
-  assert!(!store.activity_cache.lock().unwrap().contains_key(&node.id), "a /proc verdict is not stored");
+  assert!(
+    !store.activity_cache.lock().unwrap().contains_key(&node.id),
+    "a /proc verdict is not stored"
+  );
 
-  append(&store, &node.id, json!({"type": "run_finished", "run_id": "live", "outcome": "success"})).await;
+  append(&store, &node.id, json!({"type": "run_finished", "run_id": "live", "outcome": "success"}))
+    .await;
   assert_eq!(store.task_tree_activity(&node.id).unwrap().work_state, "idle");
-  assert!(store.activity_cache.lock().unwrap().contains_key(&node.id), "a fact-only verdict is stored");
+  assert!(
+    store.activity_cache.lock().unwrap().contains_key(&node.id),
+    "a fact-only verdict is stored"
+  );
 }
 
 #[tokio::test]
@@ -2498,7 +2884,8 @@ async fn the_task_state_memo_answers_the_full_fold() {
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &node.id, queued_run(&node.id, "queued"), None).await.unwrap();
   drop(guard);
-  let created_id = store.load_chat_events_sync(&node.id).unwrap()[0]["id"].as_str().unwrap().to_string();
+  let created_id =
+    store.load_chat_events_sync(&node.id).unwrap()[0]["id"].as_str().unwrap().to_string();
   let steps = [
     (json!({"id": "close-1", "type": "task_closed", "outcome": "cancelled"}), "cancelled"),
     (json!({"id": "reopen-1", "type": "task_reopened"}), "open"),
@@ -2513,14 +2900,20 @@ async fn the_task_state_memo_answers_the_full_fold() {
     assert_eq!(store.facts_of(&node.id).unwrap().task_state, expected);
   }
 
-  let import = json!({"id": "import", "type": "task_imported", "pending_inputs": [{"input_id": ""}]});
+  let import =
+    json!({"id": "import", "type": "task_imported", "pending_inputs": [{"input_id": ""}]});
   append(&store, &node.id, import).await;
   let fold_error = store.facts_of(&node.id).unwrap_err().to_string();
   assert_eq!(store.task_state(&node.id).unwrap_err().to_string(), fold_error);
   // The activity reads only the lifecycle and Run facts, so the rejected fact does not reach it.
   assert_eq!(store.task_tree_activity(&node.id).unwrap().work_state, "waiting");
   // The Run facts still fold past the rejected fact.
-  append(&store, &node.id, json!({"type": "run_finished", "run_id": "queued", "outcome": "failed"})).await;
+  append(
+    &store,
+    &node.id,
+    json!({"type": "run_finished", "run_id": "queued", "outcome": "failed"}),
+  )
+  .await;
   assert_eq!(store.run_display_state(&node.id, "queued").unwrap(), RunDisplayState::Failed);
 }
 
@@ -2544,8 +2937,10 @@ async fn task_facts_share_cached_event_payloads_until_cache_invalidation() {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());
   let node = create_node(&store, "shared-task-events", None, TaskProfile::Manager).await;
-  let event =
-    store.append_chat_event(&node.id, json!({"type": "user", "content": "synthetic shared payload"})).await.unwrap();
+  let event = store
+    .append_chat_event(&node.id, json!({"type": "user", "content": "synthetic shared payload"}))
+    .await
+    .unwrap();
   let id = event.get("id").unwrap().as_str().unwrap();
 
   let before = store.history_work();
@@ -2555,11 +2950,18 @@ async fn task_facts_share_cached_event_payloads_until_cache_invalidation() {
     LiveHistory::Cached { identity, .. } => identity,
     LiveHistory::Cold(_) => panic!("the task event list remains cached"),
   };
-  let cached = history.iter().find(|candidate| candidate.get("id").and_then(CompactValue::as_str) == Some(id)).unwrap();
+  let cached = history
+    .iter()
+    .find(|candidate| candidate.get("id").and_then(CompactValue::as_str) == Some(id))
+    .unwrap();
   let fact = facts.task().unwrap().events_by_id.get(id).unwrap();
   assert!(Arc::ptr_eq(cached, fact), "task facts point at the one cached parsed payload");
   assert!(Arc::ptr_eq(cached, &facts.task().unwrap().input_candidates[0]));
-  assert_eq!(Arc::strong_count(cached), 3, "the history, ordered id map, and candidate list share one payload");
+  assert_eq!(
+    Arc::strong_count(cached),
+    3,
+    "the history, ordered id map, and candidate list share one payload"
+  );
   assert_eq!(store.history_work().owned_event_clones, before.owned_event_clones);
   assert_eq!(
     store.run_facts_memo.lock().unwrap().get(&identity).unwrap().events.len(),
@@ -2567,7 +2969,10 @@ async fn task_facts_share_cached_event_payloads_until_cache_invalidation() {
     "the run-facts memo retains the list whose identity it keys"
   );
 
-  store.append_chat_event(&node.id, json!({"type": "agent_message", "content": "append"})).await.unwrap();
+  store
+    .append_chat_event(&node.id, json!({"type": "agent_message", "content": "append"}))
+    .await
+    .unwrap();
   let appended = store.load_chat_events_shared_sync(&node.id).unwrap();
   let appended_identity = match store.live_history(&node.id).unwrap() {
     LiveHistory::Cached { identity, .. } => identity,
@@ -2579,8 +2984,10 @@ async fn task_facts_share_cached_event_payloads_until_cache_invalidation() {
     appended.len(),
     "append refreshes the retained list without adding a memo entry"
   );
-  let still_cached =
-    appended.iter().find(|candidate| candidate.get("id").and_then(CompactValue::as_str) == Some(id)).unwrap();
+  let still_cached = appended
+    .iter()
+    .find(|candidate| candidate.get("id").and_then(CompactValue::as_str) == Some(id))
+    .unwrap();
   assert!(Arc::ptr_eq(cached, still_cached), "an append shares every existing parsed payload");
 
   store.clear_chat_events_cache(&node.id);
@@ -2589,14 +2996,26 @@ async fn task_facts_share_cached_event_payloads_until_cache_invalidation() {
     LiveHistory::Cached { identity, .. } => identity,
     LiveHistory::Cold(_) => panic!("the reloaded event list remains cached"),
   };
-  assert!(!Arc::ptr_eq(&identity, &replacement_identity), "clear and reload replaces the Python list identity");
-  let replaced =
-    reloaded.iter().find(|candidate| candidate.get("id").and_then(CompactValue::as_str) == Some(id)).unwrap();
-  assert!(!Arc::ptr_eq(cached, replaced), "cache invalidation reparses the event and replaces its identity");
+  assert!(
+    !Arc::ptr_eq(&identity, &replacement_identity),
+    "clear and reload replaces the Python list identity"
+  );
+  let replaced = reloaded
+    .iter()
+    .find(|candidate| candidate.get("id").and_then(CompactValue::as_str) == Some(id))
+    .unwrap();
+  assert!(
+    !Arc::ptr_eq(cached, replaced),
+    "cache invalidation reparses the event and replaces its identity"
+  );
   let refreshed_facts = store.node_facts(&node.id).unwrap();
   assert!(Arc::ptr_eq(replaced, refreshed_facts.task().unwrap().events_by_id.get(id).unwrap()));
   let memo = store.run_facts_memo.lock().unwrap();
-  assert_eq!(memo.len(), 2, "replacement creates a miss while the bounded memo retains the prior list");
+  assert_eq!(
+    memo.len(),
+    2,
+    "replacement creates a miss while the bounded memo retains the prior list"
+  );
   assert!(memo.get(&identity).is_some(), "the old list remains strongly retained until eviction");
   assert!(memo.get(&replacement_identity).is_some(), "the replacement list gets its own entry");
 }
@@ -2641,7 +3060,10 @@ fn node_fact_fold_checks_stop_at_each_256_event_boundary() {
 #[test]
 fn node_fact_fold_visits_each_event_once_for_task_and_run_facts() {
   let events = [
-    Arc::new(json!({"id": "finish-a", "type": "run_finished", "run_id": "run-a", "outcome": "success"}).into()),
+    Arc::new(
+      json!({"id": "finish-a", "type": "run_finished", "run_id": "run-a", "outcome": "success"})
+        .into(),
+    ),
     Arc::new(json!({"id": "stop-b", "type": "run_stop_requested", "run_id": "run-b"}).into()),
     Arc::new(json!({"id": "user-c", "type": "user", "content": "synthetic"}).into()),
   ];
@@ -2662,9 +3084,20 @@ fn node_fact_fold_visits_each_event_once_for_task_and_run_facts() {
   .unwrap();
 
   assert!(completed);
-  assert_eq!(runs.observed_events, events.len(), "Run facts observe one event visit per history entry");
-  assert_eq!(facts.task().unwrap().covered, events.len(), "task facts cover the same events in that pass");
-  assert_eq!(stop_checks, 3, "one block needs an initial, block-boundary, and completion stop check");
+  assert_eq!(
+    runs.observed_events,
+    events.len(),
+    "Run facts observe one event visit per history entry"
+  );
+  assert_eq!(
+    facts.task().unwrap().covered,
+    events.len(),
+    "task facts cover the same events in that pass"
+  );
+  assert_eq!(
+    stop_checks, 3,
+    "one block needs an initial, block-boundary, and completion stop check"
+  );
 }
 
 /// A stop that lands during a cold read returns no facts and publishes no parsed history. The cold scan checks the
@@ -2675,7 +3108,8 @@ async fn node_facts_cold_read_honors_a_stop_and_publishes_no_prefix() {
   let store = make_store(home.path());
   let node = create_node(&store, "stop-cold-event-read", None, TaskProfile::Manager).await;
   for index in 0..5 {
-    append(&store, &node.id, json!({"type": "user", "content": format!("synthetic-{index}")})).await;
+    append(&store, &node.id, json!({"type": "user", "content": format!("synthetic-{index}")}))
+      .await;
   }
   let expected_events = store.load_chat_events_shared_sync(&node.id).unwrap().len();
   store.clear_chat_events_cache(&node.id);
@@ -2690,7 +3124,10 @@ async fn node_facts_cold_read_honors_a_stop_and_publishes_no_prefix() {
 
   assert!(facts.is_none(), "the stopped recovery returns no partial node facts");
   assert_eq!(checks, 2, "the stop is checked before the cold scan starts and is honored there");
-  assert!(store.cached_chat_events(&node.id).is_none(), "a cancelled read does not publish its parsed prefix");
+  assert!(
+    store.cached_chat_events(&node.id).is_none(),
+    "a cancelled read does not publish its parsed prefix"
+  );
   assert_eq!(store.node_facts(&node.id).unwrap().task().unwrap().covered, expected_events);
   assert_eq!(store.load_chat_events_shared_sync(&node.id).unwrap().len(), expected_events);
 }
@@ -2716,7 +3153,10 @@ fn task_spec_hash_matches_canonical_text() {
       r#""base_branch":"main","task_type":"implement","keep_worktree":true,"cold_read":null}"#
     )
   );
-  assert_eq!(task_spec_hash(&implement).unwrap(), "e7fbf6373f6bd68ec36edba7afc6737364e61cea3e41a40e14d2c8aa8d745891");
+  assert_eq!(
+    task_spec_hash(&implement).unwrap(),
+    "e7fbf6373f6bd68ec36edba7afc6737364e61cea3e41a40e14d2c8aa8d745891"
+  );
 
   let verify = TaskSpec {
     goal: "check".to_string(),
@@ -2736,7 +3176,10 @@ fn task_spec_hash_matches_canonical_text() {
       r#""task_type":"verify","keep_worktree":false,"cold_read":null}"#
     )
   );
-  assert_eq!(task_spec_hash(&verify).unwrap(), "c82e3d1be5c5baed6963893dae49d1ab7dec73a8863b95bb343f679f135ac8e6");
+  assert_eq!(
+    task_spec_hash(&verify).unwrap(),
+    "c82e3d1be5c5baed6963893dae49d1ab7dec73a8863b95bb343f679f135ac8e6"
+  );
 
   // A record written while the retired keys existed still reads, and the read drops them: the next save omits them.
   let written_with_retired_keys = concat!(
@@ -2791,7 +3234,8 @@ fn admits_input_rejects_every_stand_in_of_a_sealed_session() {
     log.push(b'\n');
   }
   std::fs::write(&path, log).unwrap();
-  let scanned = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+  let scanned =
+    store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
   assert!(store.seal_scanned_facts("synthetic", &scanned).unwrap());
 
   let facts = store.node_facts("synthetic").unwrap();
@@ -2805,19 +3249,27 @@ fn admits_input_rejects_every_stand_in_of_a_sealed_session() {
 }
 
 #[tokio::test]
-async fn patch_task_system_caller_moves_an_idle_node_under_the_same_guards_and_records_the_system_actor() {
+async fn patch_task_system_caller_moves_an_idle_node_under_the_same_guards_and_records_the_system_actor()
+ {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());
   let target = create_node(&store, "system-target", None, TaskProfile::Manager).await;
   let moved = create_node(&store, "system-moved", None, TaskProfile::Manager).await;
-  let busy = StubGuards { pending: HashMap::from([(moved.id.clone(), vec!["a pending input".to_string()])]) };
-  let reparent = PatchTask { task_parent_id: Some(Some(target.id.clone())), ..PatchTask::default() };
+  let busy = StubGuards {
+    pending: HashMap::from([(moved.id.clone(), vec!["a pending input".to_string()])]),
+  };
+  let reparent =
+    PatchTask { task_parent_id: Some(Some(target.id.clone())), ..PatchTask::default() };
 
-  let error = store.patch_task(&moved.id, reparent.clone(), TaskCaller::System, &busy).await.unwrap_err();
+  let error =
+    store.patch_task(&moved.id, reparent.clone(), TaskCaller::System, &busy).await.unwrap_err();
   assert_eq!(error.status_code(), Some(409));
   assert_eq!(store.get_session(&moved.id).await.unwrap().unwrap().task_parent_id, None);
 
-  let patched = store.patch_task(&moved.id, reparent, TaskCaller::System, &StubGuards::default()).await.unwrap();
+  let patched = store
+    .patch_task(&moved.id, reparent, TaskCaller::System, &StubGuards::default())
+    .await
+    .unwrap();
   assert_eq!(patched.task_parent_id.as_deref(), Some(target.id.as_str()));
   let fact = store
     .load_chat_events_sync(&moved.id)

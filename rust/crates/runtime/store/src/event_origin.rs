@@ -14,7 +14,10 @@ use crate::run_records::{RunRecord, run_not_found_in_task_text};
 use crate::{CompactValue, Store, StoreError, StoreResult};
 
 /// The writer of each of `events`, in order, where `events` is the log of `session_id` or a suffix of it.
-pub(crate) fn writers<'a, E: Borrow<ChatEvent>>(session_id: &'a str, events: &'a [E]) -> StoreResult<Vec<&'a str>> {
+pub(crate) fn writers<'a, E: Borrow<ChatEvent>>(
+  session_id: &'a str,
+  events: &'a [E],
+) -> StoreResult<Vec<&'a str>> {
   let mut writer = session_id;
   let mut writers = Vec::with_capacity(events.len());
   for event in events.iter().rev() {
@@ -125,7 +128,8 @@ mod tests {
     let first = create_node(&store, "first", None, TaskProfile::Manager).await;
     finish_turn(&store, &first.id, "first-run").await;
     write_run(&store, &first.id, "work-run", "work");
-    let work_end = json!({"type": RUN_FINISHED, "run_id": "work-run", "input_event_ids": ["work-event-input"]});
+    let work_end =
+      json!({"type": RUN_FINISHED, "run_id": "work-run", "input_event_ids": ["work-event-input"]});
     store.append_chat_event(&first.id, work_end).await.unwrap();
 
     let second = store.fork_session(&first.id, None, None).await.unwrap();

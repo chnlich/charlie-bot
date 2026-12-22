@@ -40,7 +40,8 @@ impl ControlLock {
   #[track_caller]
   pub(crate) fn lock(&self) -> impl Future<Output = ControlGuard> + Send + use<> {
     let caller = Location::caller();
-    let (store_id, mutex, holder) = (self.store_id, Arc::clone(&self.mutex), Arc::clone(&self.holder));
+    let (store_id, mutex, holder) =
+      (self.store_id, Arc::clone(&self.mutex), Arc::clone(&self.holder));
     async move {
       let guard = mutex.lock_owned().await;
       *lock(&holder, "control holder mutex") = Some(caller);
@@ -50,11 +51,16 @@ impl ControlLock {
 
   /// The source position that holds the lock now, as `<file>:<line>`.
   pub(crate) fn holder(&self) -> Option<String> {
-    lock(&self.holder, "control holder mutex").map(|caller| format!("{}:{}", caller.file(), caller.line()))
+    lock(&self.holder, "control holder mutex")
+      .map(|caller| format!("{}:{}", caller.file(), caller.line()))
   }
 
   pub(crate) fn validate(&self, guard: &ControlGuard) -> Result<(), String> {
-    if guard.store_id == self.store_id { Ok(()) } else { Err("control guard belongs to another store".to_string()) }
+    if guard.store_id == self.store_id {
+      Ok(())
+    } else {
+      Err("control guard belongs to another store".to_string())
+    }
   }
 }
 

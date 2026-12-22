@@ -95,7 +95,8 @@ impl RunLog {
     if !self.is_compressed() {
       return Ok(Some(Box::new(BufReader::new(file))));
     }
-    let decoder = Decoder::new(BufReader::new(file)).map_err(|error| with_path(error, &self.stored))?;
+    let decoder =
+      Decoder::new(BufReader::new(file)).map_err(|error| with_path(error, &self.stored))?;
     Ok(Some(Box::new(decoder)))
   }
 }
@@ -176,7 +177,9 @@ impl RunLog {
       Some(mut reader) => {
         reader.read_to_string(&mut text)?;
       }
-      None => return Err(io::Error::new(io::ErrorKind::NotFound, self.plain.display().to_string())),
+      None => {
+        return Err(io::Error::new(io::ErrorKind::NotFound, self.plain.display().to_string()));
+      }
     }
     Ok(text)
   }
@@ -200,7 +203,8 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let plain = dir.path().join(RUN_EVENTS_NAME);
     fs::write(&plain, b"{\"a\": 1}\n").unwrap();
-    let log = resolve(&dir.path().join(RunLogKind::Events.file_name())).expect("the plain log resolves");
+    let log =
+      resolve(&dir.path().join(RunLogKind::Events.file_name())).expect("the plain log resolves");
     assert_eq!(log.stored_path(), plain);
     assert!(!log.is_compressed());
     assert_eq!(log.read_to_string().unwrap(), "{\"a\": 1}\n");
@@ -211,7 +215,8 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let content = b"{\"a\": 1}\n{\"b\": 2}\n".repeat(100);
     let plain = compressed_log(dir.path(), RAW_LOG_NAME, &content);
-    let log = resolve(&dir.path().join(RunLogKind::Raw.file_name())).expect("the compressed log resolves");
+    let log =
+      resolve(&dir.path().join(RunLogKind::Raw.file_name())).expect("the compressed log resolves");
     assert_eq!(log.stored_path(), compressed_path(&plain));
     assert!(log.is_compressed());
     assert_eq!(log.read_to_string().unwrap().as_bytes(), content);
@@ -242,26 +247,37 @@ mod tests {
   fn rotated_names_resolve_like_the_raw_name() {
     let dir = tempfile::tempdir().unwrap();
     compressed_log(dir.path(), &RunLogKind::RawRotated(3).file_name(), b"rotated");
-    let log = resolve(&dir.path().join(RunLogKind::RawRotated(3).file_name())).expect("the rotated log resolves");
+    let log = resolve(&dir.path().join(RunLogKind::RawRotated(3).file_name()))
+      .expect("the rotated log resolves");
     assert_eq!(log.read_to_string().unwrap(), "rotated");
   }
 
   #[test]
   fn run_log_names_cover_the_plain_and_compressed_forms_only() {
-    for name in ["agent.raw.ndjson", "agent.raw.ndjson.zst", "agent.raw.ndjson.1", "agent.raw.ndjson.12.zst"] {
+    for name in
+      ["agent.raw.ndjson", "agent.raw.ndjson.zst", "agent.raw.ndjson.1", "agent.raw.ndjson.12.zst"]
+    {
       assert!(is_run_log_name(name), "{name} is a run log");
     }
     for name in ["events.jsonl", "events.jsonl.zst"] {
       assert!(is_run_log_name(name), "{name} is a run log");
     }
-    for name in ["agent.raw.cursor", "agent.stderr.log", "agent.raw.ndjson.x", "events.jsonl.bak", "metadata.json"] {
+    for name in [
+      "agent.raw.cursor",
+      "agent.stderr.log",
+      "agent.raw.ndjson.x",
+      "events.jsonl.bak",
+      "metadata.json",
+    ] {
       assert!(!is_run_log_name(name), "{name} is not a run log");
     }
   }
 
   #[test]
   fn recognizes_only_system_thinking_token_events() {
-    assert!(is_thinking_tokens_event(&serde_json::json!({"type": "system", "subtype": "thinking_tokens"})));
+    assert!(is_thinking_tokens_event(
+      &serde_json::json!({"type": "system", "subtype": "thinking_tokens"})
+    ));
     for event in [
       serde_json::json!({"type": "assistant", "subtype": "thinking_tokens"}),
       serde_json::json!({"type": "system", "subtype": "other"}),

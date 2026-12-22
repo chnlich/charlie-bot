@@ -41,7 +41,9 @@ impl RunFactsMemo {
   }
 
   pub(crate) fn insert(&mut self, entry: CachedRunFacts) {
-    if let Some(existing) = self.entries.iter_mut().find(|existing| Arc::ptr_eq(&existing.identity, &entry.identity)) {
+    if let Some(existing) =
+      self.entries.iter_mut().find(|existing| Arc::ptr_eq(&existing.identity, &entry.identity))
+    {
       *existing = entry;
       return;
     }
@@ -52,7 +54,9 @@ impl RunFactsMemo {
   }
 
   pub(crate) fn refresh_events(&mut self, identity: &Arc<()>, events: Arc<Vec<SharedChatEvent>>) {
-    if let Some(entry) = self.entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.identity, identity)) {
+    if let Some(entry) =
+      self.entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.identity, identity))
+    {
       entry.events = events;
     }
   }
@@ -60,7 +64,9 @@ impl RunFactsMemo {
   /// Drop the event list that the entry keyed by `identity` retains, after the parsed-log cache evicts that list. The
   /// entry's facts stay, so a read that finds the entry answers as it did before the eviction.
   pub(crate) fn release_events(&mut self, identity: &Arc<()>) {
-    if let Some(entry) = self.entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.identity, identity)) {
+    if let Some(entry) =
+      self.entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.identity, identity))
+    {
       entry.events = Arc::new(Vec::new());
     }
   }

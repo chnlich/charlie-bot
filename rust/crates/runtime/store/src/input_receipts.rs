@@ -7,7 +7,9 @@
 
 use std::collections::HashSet;
 
-use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, INPUT_EVENT_IDS, RUN_ID, is_truthy};
+use charliebot_core::event_types::{
+  EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, INPUT_EVENT_IDS, RUN_ID, is_truthy,
+};
 use serde_json::{Value, json};
 
 use crate::event_text::event_str;
@@ -68,7 +70,11 @@ pub(crate) fn hold_user_message<E: EventFields>(held: &mut HeldInputs, event: &E
 /// The frames a delivery row produces: the held message it receives, sent again with its receipt. The row matches a
 /// held message by its input id and its run id, as `reply_order::delivery_time` does, so a row without a run id names
 /// no receipt, and neither does a row of a run that already ended. A row that names no held message produces no frame.
-pub(crate) fn receipt_frames<E: EventFields>(held: &mut HeldInputs, event: &E, index: usize) -> Vec<Value> {
+pub(crate) fn receipt_frames<E: EventFields>(
+  held: &mut HeldInputs,
+  event: &E,
+  index: usize,
+) -> Vec<Value> {
   let input_id = event.field(INPUT_EVENT_ID).and_then(EventFields::as_str_field);
   let run_id = event.field(RUN_ID).and_then(EventFields::as_str_field);
   let (Some(input_id), Some(run_id)) = (input_id, run_id) else {
@@ -93,9 +99,15 @@ pub(crate) fn delivered_input_ids<'a, E: EventFields + 'a>(
 ) -> HashSet<String> {
   events
     .into_iter()
-    .filter(|event| event.field("type").and_then(EventFields::as_str_field) == Some(INPUT_DELIVERED))
-    .filter(|event| run_id.is_some() && event.field(RUN_ID).and_then(EventFields::as_str_field) == run_id)
-    .filter_map(|event| event.field(INPUT_EVENT_ID).and_then(EventFields::as_str_field).map(str::to_string))
+    .filter(|event| {
+      event.field("type").and_then(EventFields::as_str_field) == Some(INPUT_DELIVERED)
+    })
+    .filter(|event| {
+      run_id.is_some() && event.field(RUN_ID).and_then(EventFields::as_str_field) == run_id
+    })
+    .filter_map(|event| {
+      event.field(INPUT_EVENT_ID).and_then(EventFields::as_str_field).map(str::to_string)
+    })
     .collect()
 }
 
@@ -226,7 +238,8 @@ pub(crate) mod tests {
   }
 
   fn page_load(events: &[Value]) -> Vec<Value> {
-    events_to_messages(&compact_events(events), 0, HashMap::new(), BackendsConfig::default()).unwrap()
+    events_to_messages(&compact_events(events), 0, HashMap::new(), BackendsConfig::default())
+      .unwrap()
   }
 
   fn position_of(messages: &[Value], id: &str) -> usize {
@@ -235,8 +248,13 @@ pub(crate) mod tests {
 
   /// The frames of the live feed for the events, in the order the append path broadcasts them.
   fn live_frames(events: &[Value]) -> Vec<Value> {
-    let mut aggregator = MessageAggregator::with_renderers(0, false, HashMap::new(), BackendsConfig::default());
-    events.iter().enumerate().flat_map(|(index, event)| aggregator.feed_at_absolute(event, index).unwrap()).collect()
+    let mut aggregator =
+      MessageAggregator::with_renderers(0, false, HashMap::new(), BackendsConfig::default());
+    events
+      .iter()
+      .enumerate()
+      .flat_map(|(index, event)| aggregator.feed_at_absolute(event, index).unwrap())
+      .collect()
   }
 
   /// The messages of the live feed: each frame applied in the order the append path broadcasts it.
@@ -295,7 +313,9 @@ pub(crate) mod tests {
   #[test]
   fn the_live_feed_and_a_page_load_give_the_same_messages() {
     let events = turn_events();
-    let loaded = events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    let loaded =
+      events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default())
+        .unwrap();
     assert_eq!(loaded, live_messages(&events));
   }
 
@@ -312,7 +332,8 @@ pub(crate) mod tests {
   }
 
   #[test]
-  fn three_messages_received_in_one_turn_are_placed_in_receipt_order_and_the_fourth_is_not_received() {
+  fn three_messages_received_in_one_turn_are_placed_in_receipt_order_and_the_fourth_is_not_received()
+   {
     let events = three_received_events();
     for messages in [live_messages(&events), page_load(&events)] {
       assert_eq!(message(&messages, "u1")[RECEIVED_INDEX], 7);
@@ -408,7 +429,8 @@ pub(crate) mod tests {
 
   #[test]
   fn a_turn_without_a_delivery_row_has_no_receipt() {
-    let events: Vec<Value> = turn_events().into_iter().filter(|event| event["type"] != "input_delivered").collect();
+    let events: Vec<Value> =
+      turn_events().into_iter().filter(|event| event["type"] != "input_delivered").collect();
     let messages = live_messages(&events);
     assert!(messages.iter().all(|message| message.get(RECEIVED_INDEX).is_none()));
   }
@@ -418,8 +440,11 @@ pub(crate) mod tests {
     let mut events = vec![json!({"type": "session_attached", "session_id": "s-1"})];
     events.extend(turn_events());
     let refs: Vec<&Value> = events.iter().collect();
-    let order: Vec<usize> =
-      crate::message_events::stable_history_projection(&refs).unwrap().into_iter().map(|(index, _, _)| index).collect();
+    let order: Vec<usize> = crate::message_events::stable_history_projection(&refs)
+      .unwrap()
+      .into_iter()
+      .map(|(index, _, _)| index)
+      .collect();
     let position = |source: usize| order.iter().position(|index| *index == source).unwrap();
     let separator = position(12);
     assert!(position(4) < separator, "the received input keeps its arrival place inside the turn");
@@ -435,7 +460,11 @@ pub(crate) mod tests {
   }
 
   fn for_you_ids(messages: &[Value]) -> Vec<Value> {
-    messages.iter().filter(|message| is_for_you_row(message)).map(|message| message["id"].clone()).collect()
+    messages
+      .iter()
+      .filter(|message| is_for_you_row(message))
+      .map(|message| message["id"].clone())
+      .collect()
   }
 
   /// The user rows and the separator, in order: the rows whose placement this change decides.
@@ -520,7 +549,10 @@ pub(crate) mod tests {
 
   #[test]
   fn an_undelivered_message_stays_at_its_arrival_while_its_turn_still_runs() {
-    let events = vec![json!({"type": "session_attached", "session_id": "s-1"}), user("u1", "arrived during the turn")];
+    let events = vec![
+      json!({"type": "session_attached", "session_id": "s-1"}),
+      user("u1", "arrived during the turn"),
+    ];
     let messages = same_on_both_paths(&events);
     assert_eq!(messages.len(), 1);
     assert!(moved_ids(&events).is_empty());
@@ -546,7 +578,10 @@ pub(crate) mod tests {
       })),
       vec!["first", ""]
     );
-    assert!(master_done_input_event_ids(&json!({"input_event_ids": [], "input_event_id": "legacy"})).is_empty());
+    assert!(
+      master_done_input_event_ids(&json!({"input_event_ids": [], "input_event_id": "legacy"}))
+        .is_empty()
+    );
     assert_eq!(master_done_input_event_ids(&json!({"input_event_id": "legacy"})), vec!["legacy"]);
     assert!(master_done_input_event_ids(&json!({"input_event_id": ""})).is_empty());
   }

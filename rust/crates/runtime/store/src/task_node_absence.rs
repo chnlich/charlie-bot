@@ -43,7 +43,9 @@ const SCAN_CHUNK_BYTES: usize = 64;
 
 /// The error a task read returns for a session whose history holds no creation or import boundary.
 pub fn not_a_task_tree_node(session_id: &str) -> StoreError {
-  StoreError::invalid(format!("task {session_id} has no creation or import boundary; it is not a task-tree node"))
+  StoreError::invalid(format!(
+    "task {session_id} has no creation or import boundary; it is not a task-tree node"
+  ))
 }
 
 impl Store {
@@ -261,12 +263,20 @@ mod tests {
       let mut boundary = vec![b'\n'; pad];
       boundary.extend_from_slice(b"{\"id\": \"e1\", \"type\": \"prompt_changed\"}\n");
       fs::write(&path, &boundary).unwrap();
-      assert!(file_holds_task_event(&path).unwrap(), "a task event on the line after {pad} empty ones is a boundary");
+      assert!(
+        file_holds_task_event(&path).unwrap(),
+        "a task event on the line after {pad} empty ones is a boundary"
+      );
 
       let mut ordinary = vec![b'\n'; pad];
-      ordinary.extend_from_slice(b"{\"id\": \"e1\", \"type\": \"user\", \"content\": \"prompt_changed\"}\n");
+      ordinary.extend_from_slice(
+        b"{\"id\": \"e1\", \"type\": \"user\", \"content\": \"prompt_changed\"}\n",
+      );
       fs::write(&path, &ordinary).unwrap();
-      assert!(!file_holds_task_event(&path).unwrap(), "an ordinary event after {pad} empty ones holds none");
+      assert!(
+        !file_holds_task_event(&path).unwrap(),
+        "an ordinary event after {pad} empty ones holds none"
+      );
     }
   }
 
@@ -279,7 +289,10 @@ mod tests {
     boundary.resize(boundary.len() + 3 * SCAN_CHUNK_BYTES, b'x');
     boundary.extend_from_slice(b"\", \"type\": \"task_closed\"}\n");
     fs::write(&path, &boundary).unwrap();
-    assert!(file_holds_task_event(&path).unwrap(), "a type value past the first piece of a long line is read");
+    assert!(
+      file_holds_task_event(&path).unwrap(),
+      "a type value past the first piece of a long line is read"
+    );
 
     let mut ordinary = b"{\"id\": \"e1\", \"content\": \"".to_vec();
     ordinary.resize(ordinary.len() + 3 * SCAN_CHUNK_BYTES, b'x');
@@ -292,8 +305,11 @@ mod tests {
   fn an_imported_chat_log_holds_no_task_node() {
     let home = tempfile::tempdir().unwrap();
     let store = crate::task_tree::tests::make_store(home.path());
-    let meta =
-      write_imported_chat(&store, "imported-chat", "{\"id\": \"e1\", \"type\": \"user\", \"content\": \"hello\"}\n");
+    let meta = write_imported_chat(
+      &store,
+      "imported-chat",
+      "{\"id\": \"e1\", \"type\": \"user\", \"content\": \"hello\"}\n",
+    );
     assert!(store.has_no_task_node(&meta).unwrap());
   }
 
@@ -313,11 +329,18 @@ mod tests {
   fn a_boundary_event_in_an_archive_keeps_the_node() {
     let home = tempfile::tempdir().unwrap();
     let store = crate::task_tree::tests::make_store(home.path());
-    let meta =
-      write_imported_chat(&store, "archived-task", "{\"id\": \"e2\", \"type\": \"user\", \"content\": \"hi\"}\n");
+    let meta = write_imported_chat(
+      &store,
+      "archived-task",
+      "{\"id\": \"e2\", \"type\": \"user\", \"content\": \"hi\"}\n",
+    );
     let archives = layout::archives_dir(&store.session_dir(&meta.id));
     fs::create_dir_all(&archives).unwrap();
-    fs::write(archives.join("chat_events.1.jsonl"), "{\"id\": \"e1\", \"type\": \"task_closed\"}\n").unwrap();
+    fs::write(
+      archives.join("chat_events.1.jsonl"),
+      "{\"id\": \"e1\", \"type\": \"task_closed\"}\n",
+    )
+    .unwrap();
     assert!(!store.has_no_task_node(&meta).unwrap());
   }
 
@@ -325,7 +348,11 @@ mod tests {
   fn a_run_directory_keeps_the_node() {
     let home = tempfile::tempdir().unwrap();
     let store = crate::task_tree::tests::make_store(home.path());
-    let meta = write_imported_chat(&store, "with-runs", "{\"id\": \"e1\", \"type\": \"user\", \"content\": \"hi\"}\n");
+    let meta = write_imported_chat(
+      &store,
+      "with-runs",
+      "{\"id\": \"e1\", \"type\": \"user\", \"content\": \"hi\"}\n",
+    );
     fs::create_dir_all(store.run_dir(&meta.id, "run-1")).unwrap();
     assert!(!store.has_no_task_node(&meta).unwrap());
   }
@@ -334,8 +361,11 @@ mod tests {
   fn a_prompt_reference_on_the_metadata_keeps_the_node() {
     let home = tempfile::tempdir().unwrap();
     let store = crate::task_tree::tests::make_store(home.path());
-    let mut meta =
-      write_imported_chat(&store, "prompted", "{\"id\": \"e1\", \"type\": \"user\", \"content\": \"hi\"}\n");
+    let mut meta = write_imported_chat(
+      &store,
+      "prompted",
+      "{\"id\": \"e1\", \"type\": \"user\", \"content\": \"hi\"}\n",
+    );
     meta.node_prompt_ref = Some("prompt-body-1".to_string());
     assert!(!store.has_no_task_node(&meta).unwrap());
   }

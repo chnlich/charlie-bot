@@ -26,7 +26,10 @@ pub(crate) struct FileSignature {
 
 impl FileSignature {
   pub(crate) fn from_metadata(metadata: &Metadata) -> Self {
-    Self { mtime_ns: timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), size: metadata.size() }
+    Self {
+      mtime_ns: timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()),
+      size: metadata.size(),
+    }
   }
 
   /// Whether a memo may keep this signature, given `observed_ns`, the clock reading taken before the stat that
@@ -45,7 +48,8 @@ pub(crate) fn clock_ns() -> i128 {
       return pinned;
     }
   }
-  let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).expect("the wall clock is after the epoch");
+  let since_epoch =
+    SystemTime::now().duration_since(UNIX_EPOCH).expect("the wall clock is after the epoch");
   timefmt::file_time_ns(since_epoch.as_secs() as i64, i64::from(since_epoch.subsec_nanos()))
 }
 
@@ -92,9 +96,14 @@ pub(crate) struct StampedSignature {
 }
 
 /// [`file_signature`] with the clock read before the stat, so the reading is never later than the stat it bounds.
-pub(crate) fn stamped_file_signature(path: &Path) -> StoreResult<Option<(Metadata, StampedSignature)>> {
+pub(crate) fn stamped_file_signature(
+  path: &Path,
+) -> StoreResult<Option<(Metadata, StampedSignature)>> {
   let observed_ns = clock_ns();
-  Ok(file_signature(path)?.map(|(metadata, signature)| (metadata, StampedSignature { signature, observed_ns })))
+  Ok(
+    file_signature(path)?
+      .map(|(metadata, signature)| (metadata, StampedSignature { signature, observed_ns })),
+  )
 }
 
 /// The stamped signature of `path`, with the clock read before the stat, for a caller that keeps its own error

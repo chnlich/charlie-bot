@@ -92,10 +92,14 @@ impl PrefixIndex {
   /// The line a table entry at `entry` points at.
   fn line_at(&self, entry: usize) -> &[u8] {
     let at = self.table_start + entry * ENTRY_BYTES;
-    let offset =
-      u32::from_le_bytes(self.bytes[at + 8..at + 12].try_into().expect("a table entry holds four offset bytes"));
+    let offset = u32::from_le_bytes(
+      self.bytes[at + 8..at + 12].try_into().expect("a table entry holds four offset bytes"),
+    );
     let start = self.lines_start + offset as usize;
-    let end = self.bytes[start..].iter().position(|byte| *byte == b'\n').map_or(self.lines_end, |at| start + at);
+    let end = self.bytes[start..]
+      .iter()
+      .position(|byte| *byte == b'\n')
+      .map_or(self.lines_end, |at| start + at);
     &self.bytes[start..end]
   }
 
@@ -105,7 +109,9 @@ impl PrefixIndex {
       return None;
     }
     let offset = self.table_start + at * ENTRY_BYTES;
-    let hash = u64::from_le_bytes(self.bytes[offset..offset + 8].try_into().expect("a table entry holds a hash"));
+    let hash = u64::from_le_bytes(
+      self.bytes[offset..offset + 8].try_into().expect("a table entry holds a hash"),
+    );
     Some((hash, at))
   }
 
@@ -131,8 +137,11 @@ impl PrefixIndex {
   pub(crate) fn table_entries(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
     (0..self.events).map(move |entry| {
       let at = self.table_start + entry * ENTRY_BYTES;
-      let hash = u64::from_le_bytes(self.bytes[at..at + 8].try_into().expect("a table entry holds a hash"));
-      let offset = u32::from_le_bytes(self.bytes[at + 8..at + 12].try_into().expect("a table entry holds an offset"));
+      let hash =
+        u64::from_le_bytes(self.bytes[at..at + 8].try_into().expect("a table entry holds a hash"));
+      let offset = u32::from_le_bytes(
+        self.bytes[at + 8..at + 12].try_into().expect("a table entry holds an offset"),
+      );
       (hash, offset)
     })
   }
@@ -184,7 +193,9 @@ impl PrefixIndex {
   /// The byte offset of one table entry's line in the checkpoint's ordered lines.
   fn line_offset(&self, entry: usize) -> usize {
     let at = self.table_start + entry * ENTRY_BYTES;
-    u32::from_le_bytes(self.bytes[at + 8..at + 12].try_into().expect("a table entry holds four offset bytes")) as usize
+    u32::from_le_bytes(
+      self.bytes[at + 8..at + 12].try_into().expect("a table entry holds four offset bytes"),
+    ) as usize
   }
 }
 
@@ -202,7 +213,12 @@ impl EventIdIndex {
 
   /// The index a checkpoint's covered events make, unparsed until a reference-based read asks for them.
   pub(crate) fn from_prefix(index: Arc<PrefixIndex>) -> Self {
-    Self { by_hash: HashMap::new(), ordered: Vec::new(), prefix: Some(index), materialized: OnceLock::new() }
+    Self {
+      by_hash: HashMap::new(),
+      ordered: Vec::new(),
+      prefix: Some(index),
+      materialized: OnceLock::new(),
+    }
   }
 
   pub fn get(&self, id: &str) -> Option<&SharedChatEvent> {
@@ -213,7 +229,9 @@ impl EventIdIndex {
   pub fn events_in_history_order(&self, ids: &HashSet<String>) -> Vec<SharedChatEvent> {
     let mut found = Vec::with_capacity(ids.len());
     for id in ids {
-      if let Some((offset, event)) = self.prefix.as_ref().and_then(|prefix| prefix.find_with_offset(id)) {
+      if let Some((offset, event)) =
+        self.prefix.as_ref().and_then(|prefix| prefix.find_with_offset(id))
+      {
         found.push((0usize, offset, event));
       } else if let Some((offset, event)) = self.tail_event(id) {
         found.push((1usize, offset, Arc::clone(event)));
@@ -223,14 +241,19 @@ impl EventIdIndex {
     found.into_iter().map(|(_, _, event)| event).collect()
   }
 
-  pub(crate) fn get_hashed(&self, id: &str, hash_id: impl FnOnce(&str) -> u64) -> Option<&SharedChatEvent> {
+  pub(crate) fn get_hashed(
+    &self,
+    id: &str,
+    hash_id: impl FnOnce(&str) -> u64,
+  ) -> Option<&SharedChatEvent> {
     if let Some(bucket) = self.by_hash.get(&hash_id(id)) {
       let first = &self.ordered[bucket.first];
       if event_id(first) == id {
         return Some(first);
       }
       if let Some(collisions) = bucket.collisions.as_ref()
-        && let Some(found) = collisions.iter().map(|index| &self.ordered[*index]).find(|event| event_id(event) == id)
+        && let Some(found) =
+          collisions.iter().map(|index| &self.ordered[*index]).find(|event| event_id(event) == id)
       {
         return Some(found);
       }
@@ -241,7 +264,8 @@ impl EventIdIndex {
   /// The selected event in the appended in-memory suffix, with its position in that suffix.
   fn tail_event(&self, id: &str) -> Option<(usize, &SharedChatEvent)> {
     let bucket = self.by_hash.get(&event_id_hash(id))?;
-    let matches = std::iter::once(bucket.first).chain(bucket.collisions.as_deref().unwrap_or_default().iter().copied());
+    let matches = std::iter::once(bucket.first)
+      .chain(bucket.collisions.as_deref().unwrap_or_default().iter().copied());
     matches.map(|offset| (offset, &self.ordered[offset])).find(|(_, event)| event_id(event) == id)
   }
 
@@ -263,9 +287,12 @@ impl EventIdIndex {
   /// The indexed events that can hold the string `text`, in history order: every event with it, and possibly others.
   /// A checkpoint's prefix parses only the lines that contain it. A text that JSON would write escaped takes every event.
   pub(crate) fn events_naming(&self, text: &str) -> Vec<SharedChatEvent> {
-    let written_raw = text.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\' | b'/'));
+    let written_raw =
+      text.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\' | b'/'));
     match self.prefix.as_ref().filter(|_| written_raw && !text.is_empty()) {
-      Some(prefix) => prefix.events_containing(text).into_iter().chain(self.ordered.iter().cloned()).collect(),
+      Some(prefix) => {
+        prefix.events_containing(text).into_iter().chain(self.ordered.iter().cloned()).collect()
+      }
       None => self.values().cloned().collect(),
     }
   }
@@ -290,7 +317,11 @@ impl EventIdIndex {
     self.insert_hashed(event, event_id_hash)
   }
 
-  pub(crate) fn insert_hashed(&mut self, event: SharedChatEvent, hash_id: impl FnOnce(&str) -> u64) -> bool {
+  pub(crate) fn insert_hashed(
+    &mut self,
+    event: SharedChatEvent,
+    hash_id: impl FnOnce(&str) -> u64,
+  ) -> bool {
     let id = event_id(&event);
     // The checkpoint's covered events came first, so an id they hold is a repeat.
     if let Some(prefix) = self.prefix.as_ref()
@@ -331,7 +362,10 @@ struct IndexSeed;
 
 impl IndexSeed {
   fn parse(prefix: &PrefixIndex) -> Vec<SharedChatEvent> {
-    let lines = crate::ndjson::split_lines_of(&prefix.bytes[prefix.lines_start..prefix.lines_end], &prefix.decode);
+    let lines = crate::ndjson::split_lines_of(
+      &prefix.bytes[prefix.lines_start..prefix.lines_end],
+      &prefix.decode,
+    );
     let mut seen = HashSet::with_capacity(lines.len());
     let mut events = Vec::with_capacity(prefix.events);
     for event in lines {
@@ -353,7 +387,10 @@ impl Index<&str> for EventIdIndex {
 }
 
 fn event_id(event: &ChatEvent) -> &str {
-  event.get("id").and_then(CompactValue::as_str).expect("event id index only stores events with string ids")
+  event
+    .get("id")
+    .and_then(CompactValue::as_str)
+    .expect("event id index only stores events with string ids")
 }
 
 /// A stable 64-bit FNV-1a hash of an event id.
@@ -522,7 +559,10 @@ pub(crate) struct TreeIndexInput {
 pub(crate) const TASK_ANCESTOR_HOP_LIMIT: usize = 1000;
 
 /// The metadata of one indexed node. A node the index lacks answers its 404.
-pub(crate) fn index_meta<'a>(index: &'a TreeIndex, session_id: &str) -> StoreResult<&'a SessionMetadata> {
+pub(crate) fn index_meta<'a>(
+  index: &'a TreeIndex,
+  session_id: &str,
+) -> StoreResult<&'a SessionMetadata> {
   index
     .metas
     .get(session_id)
@@ -556,13 +596,18 @@ pub(crate) fn revision_of(lines: &HashMap<String, String>) -> String {
 pub(crate) fn ancestor_ids(index: &TreeIndex, session_id: &str) -> StoreResult<Vec<String>> {
   let mut chain = Vec::new();
   let mut seen = HashSet::from([session_id.to_string()]);
-  let mut current =
-    index.metas.get(session_id).ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+  let mut current = index
+    .metas
+    .get(session_id)
+    .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
   while let Some(parent_id) = current.task_parent_id.as_deref() {
     if !seen.insert(parent_id.to_string()) {
       return Err(StoreError::conflict(vec![format!("task relation cycle through {parent_id}")]));
     }
-    current = index.metas.get(parent_id).ok_or_else(|| StoreError::not_found(format!("task {parent_id} not found")))?;
+    current = index
+      .metas
+      .get(parent_id)
+      .ok_or_else(|| StoreError::not_found(format!("task {parent_id} not found")))?;
     chain.push(parent_id.to_string());
     if chain.len() > TASK_ANCESTOR_HOP_LIMIT {
       return Err(StoreError::conflict(vec![format!(
@@ -574,13 +619,24 @@ pub(crate) fn ancestor_ids(index: &TreeIndex, session_id: &str) -> StoreResult<V
 }
 
 /// Whether the task sits strictly below the caller's task: the agent subtree test that reparent and archive share.
-pub(crate) fn task_below_caller(index: &TreeIndex, caller_task: &str, session_id: &str) -> StoreResult<bool> {
+pub(crate) fn task_below_caller(
+  index: &TreeIndex,
+  caller_task: &str,
+  session_id: &str,
+) -> StoreResult<bool> {
   Ok(ancestor_ids(index, session_id)?.iter().any(|id| id == caller_task))
 }
 
 /// Whether the node is the caller's task or sits below it: the subtree test that reparent scope and cron binding share.
-pub(crate) fn within_caller_subtree(index: &TreeIndex, caller_task: &str, session_id: &str) -> StoreResult<bool> {
-  Ok(session_id == caller_task || ancestor_ids(index, session_id)?.iter().any(|id| id == caller_task))
+pub(crate) fn within_caller_subtree(
+  index: &TreeIndex,
+  caller_task: &str,
+  session_id: &str,
+) -> StoreResult<bool> {
+  Ok(
+    session_id == caller_task
+      || ancestor_ids(index, session_id)?.iter().any(|id| id == caller_task),
+  )
 }
 
 /// The index cache's mutex payload: the published snapshot and the sessions whose cached entries are stale.

@@ -40,13 +40,20 @@ pub(crate) fn render_listener<E: EventFields>(event: &E, departure: bool) -> Sto
       )
     }
     event_types::LISTENER_MOVED_AWAY => {
-      format!("Listener moved to {}: {label}; {count} waiting message(s) moved with it", other_name.unwrap_or_default())
+      format!(
+        "Listener moved to {}: {label}; {count} waiting message(s) moved with it",
+        other_name.unwrap_or_default()
+      )
     }
-    event_types::LISTENER_REMOVED => format!("Listener removed from {label}; {count} waiting message(s) withdrawn"),
+    event_types::LISTENER_REMOVED => {
+      format!("Listener removed from {label}; {count} waiting message(s) withdrawn")
+    }
     event_types::LISTENER_SWITCHED => {
       format!("Session switched away from {label}; {count} waiting message(s) withdrawn")
     }
-    other => return Err(StoreError::new(format!("a listener event names no kind it knows: {other:?}"))),
+    other => {
+      return Err(StoreError::new(format!("a listener event names no kind it knows: {other:?}")));
+    }
   };
   Ok(json!({
     "role": LISTENER_ROLE,

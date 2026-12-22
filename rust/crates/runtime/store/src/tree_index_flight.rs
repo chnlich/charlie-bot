@@ -34,7 +34,10 @@ impl Store {
   /// A fresh snapshot serves at once. A stale one serves while a background refresh rebuilds it. A snapshot kept by a
   /// generation bump serves patched with the marks while the background build runs. With no snapshot, a miss is
   /// built by one leader, and every other miss waits for it and then reads the cache again.
-  pub(crate) fn tree_index_until(&self, should_stop: &mut impl FnMut() -> bool) -> StoreResult<Option<Arc<TreeIndex>>> {
+  pub(crate) fn tree_index_until(
+    &self,
+    should_stop: &mut impl FnMut() -> bool,
+  ) -> StoreResult<Option<Arc<TreeIndex>>> {
     loop {
       if should_stop() {
         return Ok(None);
@@ -49,7 +52,9 @@ impl Store {
       }
       let (stale, retained) = {
         let slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-        if slot.has_pending_marks() && slot.cached.as_ref().is_some_and(|cached| cached.generation == generation) {
+        if slot.has_pending_marks()
+          && slot.cached.as_ref().is_some_and(|cached| cached.generation == generation)
+        {
           continue;
         }
         match slot.cached.as_ref() {
@@ -164,7 +169,11 @@ impl Store {
     let index = Arc::new(built.index);
     self.task_tree_index_builds.fetch_add(1, Ordering::Relaxed);
     let mut slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-    let current = slot.cached.as_ref().filter(|cached| cached.generation == generation).map(|cached| &cached.index);
+    let current = slot
+      .cached
+      .as_ref()
+      .filter(|cached| cached.generation == generation)
+      .map(|cached| &cached.index);
     let unchanged = match (expected.as_ref(), current) {
       (None, None) => true,
       (Some(expected), Some(current)) => Arc::ptr_eq(expected, current),
@@ -281,11 +290,16 @@ mod tests {
 
   /// Hold the next leader's build open. The first leader run then calls `first` after release; later runs succeed.
   fn hold_leader(store: &Store, first: impl FnOnce() -> StoreResult<()> + Send + 'static) -> Hold {
-    let hold = Hold { reached: Arc::new(AtomicBool::new(false)), released: Arc::new(AtomicBool::new(false)) };
+    let hold = Hold {
+      reached: Arc::new(AtomicBool::new(false)),
+      released: Arc::new(AtomicBool::new(false)),
+    };
     let (reached, released) = (Arc::clone(&hold.reached), Arc::clone(&hold.released));
     let first = Mutex::new(Some(first));
     store.tree_index_flight.set_leader_hook(move || {
-      let Some(first) = first.lock().expect("hook mutex is not poisoned").take() else { return Ok(()) };
+      let Some(first) = first.lock().expect("hook mutex is not poisoned").take() else {
+        return Ok(());
+      };
       reached.store(true, Ordering::Release);
       wait_until("the test to release the leader", || released.load(Ordering::Acquire));
       first()
@@ -296,7 +310,10 @@ mod tests {
   /// Hold the leader's walk open: the walk reports `reached`, then waits until the test sets `released`. A rebuild's
   /// timer runs across the walk hook, so a caller that waits while the walk is held is counted in its line.
   fn hold_walk(store: &Store) -> Hold {
-    let hold = Hold { reached: Arc::new(AtomicBool::new(false)), released: Arc::new(AtomicBool::new(false)) };
+    let hold = Hold {
+      reached: Arc::new(AtomicBool::new(false)),
+      released: Arc::new(AtomicBool::new(false)),
+    };
     let (reached, released) = (Arc::clone(&hold.reached), Arc::clone(&hold.released));
     store.tree_index_flight.set_walk_hook(move || {
       reached.store(true, Ordering::Release);
@@ -306,7 +323,9 @@ mod tests {
     hold
   }
 
-  fn spawn_snapshot(store: &Arc<Store>) -> JoinHandle<StoreResult<crate::task_tree::TaskTreeSnapshot>> {
+  fn spawn_snapshot(
+    store: &Arc<Store>,
+  ) -> JoinHandle<StoreResult<crate::task_tree::TaskTreeSnapshot>> {
     let store = Arc::clone(store);
     std::thread::spawn(move || store.task_tree_snapshot())
   }
@@ -326,16 +345,26 @@ mod tests {
     let waiters: Vec<_> = (0..3).map(|_| spawn_snapshot(&store)).collect();
     wait_until("the foreground misses to wait", || store.tree_index_flight.waiters() == 3);
 
-    assert!(store.refresh_tree_index_in_background(), "a refresh during the build reports it in flight");
+    assert!(
+      store.refresh_tree_index_in_background(),
+      "a refresh during the build reports it in flight"
+    );
     assert!(store.tree_index_flight.in_flight(), "the refresh leaves the leader's build alone");
     hold.released.store(true, Ordering::Release);
 
     let snapshot = join_within(leader).unwrap().unwrap();
     for waiter in waiters {
       let waited = join_within(waiter).unwrap().unwrap();
-      assert!(Arc::ptr_eq(&snapshot.index, &waited.index), "every foreground caller receives the built snapshot");
+      assert!(
+        Arc::ptr_eq(&snapshot.index, &waited.index),
+        "every foreground caller receives the built snapshot"
+      );
     }
-    assert_eq!(store.task_tree_index_build_count(), builds_before + 1, "exactly one walk ran for the cold build");
+    assert_eq!(
+      store.task_tree_index_build_count(),
+      builds_before + 1,
+      "exactly one walk ran for the cold build"
+    );
     assert!(!store.tree_index_flight.in_flight());
   }
 
@@ -389,11 +418,17 @@ mod tests {
     assert!(join_within(waiter).unwrap().unwrap().is_none(), "a stopped waiter returns no index");
     assert!(requested.elapsed() < Duration::from_secs(1), "the stopped waiter returns promptly");
     assert!(store.tree_index_flight.in_flight(), "the leader keeps its build");
-    assert!(store.task_tree_index.lock().unwrap().cached.is_none(), "the leader has not published yet");
+    assert!(
+      store.task_tree_index.lock().unwrap().cached.is_none(),
+      "the leader has not published yet"
+    );
 
     hold.released.store(true, Ordering::Release);
     assert!(join_within(leader).unwrap().is_ok(), "the leader finishes its build");
-    assert!(store.task_tree_index.lock().unwrap().cached.is_some(), "the leader populates the cache");
+    assert!(
+      store.task_tree_index.lock().unwrap().cached.is_some(),
+      "the leader populates the cache"
+    );
     assert_eq!(store.task_tree_index_build_count(), 1);
   }
 
@@ -412,7 +447,10 @@ mod tests {
     wait_until("the waiter to wait", || store.tree_index_flight.waiters() == 1);
 
     hold.released.store(true, Ordering::Release);
-    assert!(join_within(leader).unwrap().is_err(), "the leader reports its failure to its own caller");
+    assert!(
+      join_within(leader).unwrap().is_err(),
+      "the leader reports its failure to its own caller"
+    );
     assert!(join_within(waiter).unwrap().is_ok(), "the waiter builds after the failed leader");
     assert_eq!(store.task_tree_index_build_count(), builds_before + 1);
     assert!(!store.tree_index_flight.in_flight());
@@ -446,7 +484,9 @@ mod tests {
     create_node(&store, "flight-switch", None, TaskProfile::Manager).await;
     store.invalidate_tree_index();
     let enabled = switch_on(std::env::var_os(USE_TREE_INDEX_SINGLE_FLIGHT).as_deref());
-    store.tree_index_flight.set_leader_hook(|| Err(StoreError::new("the enabled flight reaches its leader hook")));
+    store
+      .tree_index_flight
+      .set_leader_hook(|| Err(StoreError::new("the enabled flight reaches its leader hook")));
 
     let snapshot = store.task_tree_snapshot();
     if enabled {
@@ -486,7 +526,11 @@ mod tests {
   async fn read_within(store: &Arc<Store>) -> Arc<TreeIndex> {
     let reader = Arc::clone(store);
     let read = tokio::task::spawn_blocking(move || reader.tree_index());
-    tokio::time::timeout(Duration::from_secs(2), read).await.expect("the read returns within 2 s").unwrap().unwrap()
+    tokio::time::timeout(Duration::from_secs(2), read)
+      .await
+      .expect("the read returns within 2 s")
+      .unwrap()
+      .unwrap()
   }
 
   #[tokio::test]
@@ -499,13 +543,20 @@ mod tests {
     let first = store.tree_index().unwrap();
     let builds_before = store.task_tree_index_build_count();
     let added = create_node(&store, "retained-added", None, TaskProfile::Manager).await;
-    assert!(store.task_tree_index.lock().unwrap().dirty_tree_sessions.contains(&added.id), "the new session is marked");
+    assert!(
+      store.task_tree_index.lock().unwrap().dirty_tree_sessions.contains(&added.id),
+      "the new session is marked"
+    );
     store.invalidate_tree_index();
     let (walks, released) = hold_walks_counted(&store);
     let both = HashSet::from([root.id.clone(), added.id.clone()]);
 
     let during = read_within(&store).await;
-    assert_eq!(listed_ids(&during), both, "the miss serves the previous snapshot with the new session");
+    assert_eq!(
+      listed_ids(&during),
+      both,
+      "the miss serves the previous snapshot with the new session"
+    );
     wait_until("the background build to start", || walks.load(Ordering::Acquire) == 1);
     let second = read_within(&store).await;
     assert_eq!(listed_ids(&second), both);
@@ -572,13 +623,20 @@ mod tests {
     wait_until("the failed build to clear the flight", || {
       attempts.load(Ordering::Acquire) == 1 && !store.tree_index_flight.in_flight()
     });
-    let kept = store.task_tree_index.lock().unwrap().cached.as_ref().map(|cached| cached.generation);
+    let kept =
+      store.task_tree_index.lock().unwrap().cached.as_ref().map(|cached| cached.generation);
     assert_eq!(kept, Some(built_at), "the previous snapshot stays in service");
 
     let retry = read_within(&store).await;
     assert_eq!(listed_ids(&retry), both);
     wait_until("the next miss's build to publish", || {
-      store.task_tree_index.lock().unwrap().cached.as_ref().is_some_and(|cached| cached.generation == generation)
+      store
+        .task_tree_index
+        .lock()
+        .unwrap()
+        .cached
+        .as_ref()
+        .is_some_and(|cached| cached.generation == generation)
     });
     assert_eq!(attempts.load(Ordering::Acquire), 2, "the next miss starts a new build");
   }

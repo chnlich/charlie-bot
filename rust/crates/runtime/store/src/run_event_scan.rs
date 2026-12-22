@@ -59,9 +59,16 @@ pub struct EventScanStats {
 impl<'k> NewestFirstEvents<'k> {
   /// Read or map `path` for a walk of the events `keep_types` names. A missing log has no events.
   pub fn open(path: &Path, keep_types: &'k [&'k str]) -> anyhow::Result<Self> {
-    let map = run_logs::read_bytes(path).with_context(|| format!("opening event log {}", path.display()))?;
+    let map = run_logs::read_bytes(path)
+      .with_context(|| format!("opening event log {}", path.display()))?;
     let end = map.as_ref().map_or(0, |map| map.len());
-    Ok(Self { map, end, keep_types, pending: Vec::new().into_iter(), stats: EventScanStats::default() })
+    Ok(Self {
+      map,
+      end,
+      keep_types,
+      pending: Vec::new().into_iter(),
+      stats: EventScanStats::default(),
+    })
   }
 
   /// The byte range of the next non-empty line, newest first. Blank segments are skipped without a visit.
@@ -148,9 +155,15 @@ mod tests {
     let path = directory.path().join("events.jsonl");
     let mut raw = String::from("{\"type\":\"result\",\"result\":\"done\"}\n");
     for index in 0..256 {
-      raw.push_str(&format!("{{\"type\":\"user\",\"id\":\"tool-{index}\",\"blob\":\"{}\"}}\n", "x".repeat(1024)));
+      raw.push_str(&format!(
+        "{{\"type\":\"user\",\"id\":\"tool-{index}\",\"blob\":\"{}\"}}\n",
+        "x".repeat(1024)
+      ));
     }
-    assert!(type_line_proves_rejection(br#"{"type":"user","id":"tool"}"#, &["result", "assistant"]));
+    assert!(type_line_proves_rejection(
+      br#"{"type":"user","id":"tool"}"#,
+      &["result", "assistant"]
+    ));
     fs::write(&path, raw).unwrap();
 
     let (summary, stats) = visit_events_from_end(&path, &["result", "assistant"], |event| {
@@ -168,7 +181,10 @@ mod tests {
     let path = directory.path().join("events.jsonl");
     let mut raw = String::new();
     for index in 0..200 {
-      raw.push_str(&format!("{{\"type\":\"user\",\"id\":\"tool-{index}\",\"blob\":\"{}\"}}\n", "x".repeat(1024)));
+      raw.push_str(&format!(
+        "{{\"type\":\"user\",\"id\":\"tool-{index}\",\"blob\":\"{}\"}}\n",
+        "x".repeat(1024)
+      ));
     }
     raw.push_str("{\"type\":\"result\",\"result\":\"done\"}\n");
     fs::write(&path, &raw).unwrap();

@@ -84,5 +84,6 @@ fn is_superseded(entry: &str) -> bool {
     None => entry,
   };
   owner == layout::LEGACY_FACT_CHECKPOINT_FILE_NAME
-    || layout::fact_checkpoint_version_of(owner).is_some_and(|version| version < layout::FACT_CHECKPOINT_VERSION)
+    || layout::fact_checkpoint_version_of(owner)
+      .is_some_and(|version| version < layout::FACT_CHECKPOINT_VERSION)
 }

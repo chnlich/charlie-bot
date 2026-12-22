@@ -6,8 +6,11 @@ use crate::store::test_support::TestStoreBuilder;
 #[test]
 fn construction_fails_when_required_hooks_are_missing() {
   let home = tempfile::tempdir().unwrap();
-  let cfg =
-    charliebot_core::config::load_config(home.path(), &charliebot_core::config::ConfigSchema::default()).unwrap();
+  let cfg = charliebot_core::config::load_config(
+    home.path(),
+    &charliebot_core::config::ConfigSchema::default(),
+  )
+  .unwrap();
   let error = Store::new(cfg, Vec::new(), StoreHooks::default()).err().unwrap();
   assert!(error.to_string().contains("account label keeper"));
 }
@@ -25,7 +28,11 @@ async fn slot_fields_at_writes_fields_and_timestamp_together_and_keeps_a_concurr
     ],
   }];
   let store = TestStoreBuilder::new(home.path()).slots(slots.clone()).build().unwrap();
-  let meta = SessionMetadata::new("synthetic-thread", "Synthetic thread", crate::metadata::TaskProfile::Manager);
+  let meta = SessionMetadata::new(
+    "synthetic-thread",
+    "Synthetic thread",
+    crate::metadata::TaskProfile::Manager,
+  );
   let path = store.metadata_path(&meta.id);
   fs::create_dir_all(path.parent().unwrap()).unwrap();
   fs::write(&path, meta.to_json_string(&slots, true)).unwrap();
@@ -57,7 +64,8 @@ async fn slot_fields_at_writes_fields_and_timestamp_together_and_keeps_a_concurr
 async fn expired_cache_entries_revalidate_the_disk_signature() {
   let home = tempfile::tempdir().unwrap();
   let store = TestStoreBuilder::new(home.path()).build().unwrap();
-  let mut meta = SessionMetadata::new("synthetic-id", "seed", crate::metadata::TaskProfile::Manager);
+  let mut meta =
+    SessionMetadata::new("synthetic-id", "seed", crate::metadata::TaskProfile::Manager);
   let path = store.metadata_path(&meta.id);
   fs::create_dir_all(path.parent().unwrap()).unwrap();
   fs::write(&path, meta.to_json_string(&[], true)).unwrap();
@@ -155,7 +163,10 @@ fn stalled_metadata_stat_does_not_block_other_sessions_and_keeps_a_concurrent_wr
   reader_b.join().unwrap();
 
   let updated_at = UtcDateTime::parse("2026-01-06T00:00:00Z").unwrap();
-  let updated = runtime.block_on(store.rename_session_at("synthetic-a", "Updated A", updated_at)).unwrap().unwrap();
+  let updated = runtime
+    .block_on(store.rename_session_at("synthetic-a", "Updated A", updated_at))
+    .unwrap()
+    .unwrap();
   release_stat.wait();
   let raced = reader_a.join().unwrap().unwrap().unwrap();
   assert_eq!(raced.name, updated.name);

@@ -12,12 +12,12 @@
   .when { font-variant-numeric:tabular-nums; font-weight:600 }
   .when .stamp { display:block; white-space:nowrap }
   .when .session { display:flex; align-items:baseline; gap:6px; min-width:0; margin-top:4px; font-weight:400 }
-  /* In the table layout the title line stops 530 px short of the viewport width. Its nowrap width would otherwise set
+  /* In the table layout the title line stops 635 px short of the viewport width. Its nowrap width would otherwise set
      the RECORDED column's minimum width and push the PLAYBACK column past the viewport. The other three columns need
-     441 px at their minimum, the RECORDED cell has 28 px of padding and the page 48 px of side padding. The rule starts
+     546 px at their minimum, the RECORDED cell has 28 px of padding and the page 48 px of side padding. The rule starts
      at 1151 px, where the table layout starts: the stacked layout below shows each title across the whole row. */
   @media (min-width:1151px) {
-    .when .session { max-width:calc(100vw - 530px) }
+    .when .session { max-width:calc(100vw - 635px) }
   }
   .when .session a { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
     color:var(--acc); text-decoration:none }
@@ -36,7 +36,9 @@
   .run .startup { display:block; margin-top:3px }
   .run .device { display:block; margin-top:3px }
   .playback { display:flex; align-items:center; gap:6px; white-space:nowrap }
-  .playback audio { width:175px; flex:none }
+  /* Chrome's native player drops the total time and shrinks the seek bar to a dot at 175 px once a run has loaded.
+     280 px shows both times and a seek bar. */
+  .playback audio { width:280px; flex:none }
   .playback .duration { font-variant-numeric:tabular-nums }
   .playback + .levels { display:block; margin-top:3px }
   audio { width:180px; height:32px; vertical-align:middle }
@@ -49,6 +51,7 @@
   @media (max-width:1150px) {
     table.data, table.data tbody, table.data tr, table.data td { display:block; width:100% }
     thead { display:none }
+    .playback audio { flex:0 1 auto; min-width:0 }
     table.data td { border-bottom:1px solid var(--bd) }
     table.data td::before { content:attr(data-l); display:block; min-width:118px; color:var(--mut);
       font-size:11.5px; text-transform:uppercase; letter-spacing:.4px; margin-bottom:2px }

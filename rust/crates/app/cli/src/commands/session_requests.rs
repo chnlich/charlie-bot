@@ -4,6 +4,7 @@
 
 use charliebot_core::event_types::{NO_WAKE, REQUEST_ID};
 use charliebot_store::metadata::{BACKEND_FIELD, TASK_PARENT_ID_FIELD};
+use charliebot_tasks::routes::SESSION_MESSAGE_TARGET_SESSION_ID_FIELD;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use serde_json::Value;
@@ -90,7 +91,7 @@ pub struct SendRequest<'a> {
 impl Serialize for SendRequest<'_> {
   fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
     let mut map = serializer.serialize_map(None)?;
-    map.serialize_entry("target_session_id", self.target_session_id)?;
+    map.serialize_entry(SESSION_MESSAGE_TARGET_SESSION_ID_FIELD, self.target_session_id)?;
     map.serialize_entry("content", self.content)?;
     if self.no_wake {
       map.serialize_entry(NO_WAKE, &true)?;

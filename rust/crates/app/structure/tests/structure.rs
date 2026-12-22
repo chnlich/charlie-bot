@@ -974,6 +974,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_tasks::session_turn::RECEIVED_AT_FIELD`, the key of a turn input's receipt time.",
   },
   OwnerRow {
+    name: "target_session_id",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::routes::SESSION_MESSAGE_TARGET_SESSION_ID_FIELD`, the key that names the receiver in \
+           a session-message request.",
+  },
+  OwnerRow {
     name: "launch_prompt.md",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME`.",

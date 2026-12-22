@@ -33,8 +33,9 @@ pub fn display_dir(relative: &str) -> String {
 /// `CLAUDE_CONFIG_DIR` names a path in place of, and an excluded name wherever a profile backup meets one.
 pub const CLAUDE_CONFIG_DIR_NAME: &str = ".claude";
 
-/// The file in a Claude login directory that holds the login's `claudeAiOauth` tokens.
-pub const CLAUDE_CREDENTIALS_FILE_NAME: &str = ".credentials.json";
+/// The file in a Claude login directory that holds the login's `claudeAiOauth` tokens. The profile home's own secrets
+/// file is `config::CREDENTIALS_FILENAME`.
+pub const CREDENTIALS_FILE: &str = ".credentials.json";
 
 /// The file that holds a skill's header and body, one per skill directory under a `skills` directory: the repository's,
 /// the profile home's and the synced global skills'. The skill catalog and the compaction hook read it by this name.

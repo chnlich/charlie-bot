@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
-use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CLAUDE_CREDENTIALS_FILE_NAME};
+use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CREDENTIALS_FILE};
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -57,7 +57,7 @@ pub(crate) fn real_credential_tokens() -> Result<Vec<(&'static str, String)>> {
   }
   let mut tokens = Vec::new();
   for dir in dirs {
-    let path = dir.join(CLAUDE_CREDENTIALS_FILE_NAME);
+    let path = dir.join(CREDENTIALS_FILE);
     if !path.exists() {
       continue;
     }

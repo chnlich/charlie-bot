@@ -1179,7 +1179,7 @@ const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: ".credentials.json",
     owner: "infra/core",
-    hint: "Use `charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME`.",
+    hint: "Use `charliebot_core::home::CREDENTIALS_FILE`.",
   },
   OwnerRow {
     name: "credentials.yaml",

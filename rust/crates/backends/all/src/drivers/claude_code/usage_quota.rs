@@ -7,7 +7,6 @@
 //! Each emitted copy of its entry is annotated at emit time with the live fields and the expired windows; the stored
 //! reading is never written.
 
-use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -45,7 +44,7 @@ use tokio::sync::Notify;
 pub use super::claude_accounts::QuotaState;
 use super::claude_accounts::{self, ClaudeAccountState};
 use super::claude_pool;
-use super::login_dirs::ClaudeHost;
+use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use super::token_renewal::{CliRenewal, Renewal};
 use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::usage_outage::UsageOutage;
@@ -167,7 +166,7 @@ impl QuotaAccounts {
         Some(existing) => Arc::new(PanelAccount(existing.0.relabeled(&label))),
         None => Arc::new(PanelAccount(ClaudeQuotaAccount::new(
           &label,
-          dir.join(CLAUDE_CREDENTIALS_FILE_NAME),
+          dir.join(CREDENTIALS_FILE),
           Arc::clone(&self.state),
           Arc::clone(&ledger),
           Arc::clone(&self.http),

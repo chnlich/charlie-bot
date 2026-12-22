@@ -61,7 +61,7 @@ impl Fixture {
     let root = TempDir::new().unwrap();
     let login = root.path().join("ext-test");
     fs::create_dir(&login).unwrap();
-    let credentials = login.join(CLAUDE_CREDENTIALS_FILE_NAME);
+    let credentials = login.join(CREDENTIALS_FILE);
     fs::write(&credentials, credentials_json("tok-old", "ref-old", expires_ms(now, expires_in)))
       .unwrap();
 
@@ -113,7 +113,7 @@ impl Fixture {
     let free = self.login.parent().unwrap().join("ext-free");
     fs::create_dir(&free).unwrap();
     fs::write(
-      free.join(CLAUDE_CREDENTIALS_FILE_NAME),
+      free.join(CREDENTIALS_FILE),
       credentials_json("tok-free", "ref-free", expires_ms(now, expires_in)),
     )
     .unwrap();

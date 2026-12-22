@@ -445,7 +445,6 @@ fn warm_under_line(
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
   use serde_json::json;
 
   use super::*;
@@ -457,7 +456,7 @@ mod tests {
     let a = root.path().join("a");
     std::fs::create_dir_all(&a).unwrap();
     std::fs::write(
-      a.join(CLAUDE_CREDENTIALS_FILE_NAME),
+      a.join(crate::drivers::claude_code::login_dirs::CREDENTIALS_FILE),
       r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
     )
     .unwrap();
@@ -488,7 +487,7 @@ mod tests {
       let a = root.path().join("a");
       std::fs::create_dir_all(&a).unwrap();
       std::fs::write(
-        a.join(CLAUDE_CREDENTIALS_FILE_NAME),
+        a.join(crate::drivers::claude_code::login_dirs::CREDENTIALS_FILE),
         r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
       )
       .unwrap();
@@ -513,7 +512,7 @@ mod tests {
     let a = root.path().join("a");
     std::fs::create_dir_all(&a).unwrap();
     std::fs::write(
-      a.join(CLAUDE_CREDENTIALS_FILE_NAME),
+      a.join(crate::drivers::claude_code::login_dirs::CREDENTIALS_FILE),
       r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
     )
     .unwrap();

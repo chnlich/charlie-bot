@@ -15,7 +15,6 @@ mod live_round_tests {
   include!("live_round_tests.rs");
 }
 
-use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -134,7 +133,7 @@ fn refuse_auth(fixture: &PoolFixture, label: &str, now: UtcDateTime) {
 fn account_credentials(path: &Path) {
   fs::create_dir_all(path).unwrap();
   fs::write(
-    path.join(CLAUDE_CREDENTIALS_FILE_NAME),
+    path.join(login_dirs::CREDENTIALS_FILE),
     r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
   )
   .unwrap();
@@ -375,7 +374,7 @@ fn keyed_task_context(cfg: Arc<CharlieBotConfig>) -> LaunchContext {
 fn token_credentials(path: &Path, expires_at_ms: i64) {
   fs::create_dir_all(path).unwrap();
   fs::write(
-    path.join(CLAUDE_CREDENTIALS_FILE_NAME),
+    path.join(login_dirs::CREDENTIALS_FILE),
     json!({"claudeAiOauth": {"accessToken": "synthetic", "expiresAt": expires_at_ms}}).to_string(),
   )
   .unwrap();
@@ -524,7 +523,7 @@ fn long_lived_credentials(path: &Path) {
   fs::create_dir_all(path).unwrap();
   let expires_at_ms = (UtcDateTime::now().into_inner().unix_timestamp() + 86_400) * 1000;
   fs::write(
-    path.join(CLAUDE_CREDENTIALS_FILE_NAME),
+    path.join(login_dirs::CREDENTIALS_FILE),
     json!({"claudeAiOauth": {"accessToken": "synthetic", "expiresAt": expires_at_ms}}).to_string(),
   )
   .unwrap();

@@ -15,7 +15,6 @@
 #[allow(dead_code)]
 mod process_guard;
 
-use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -42,6 +41,7 @@ use charliebot_backends::drivers::claude_code::claude_accounts::{self, ClaudeAcc
 use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use charliebot_backends::drivers::claude_code::claude_metadata;
 use charliebot_backends::drivers::claude_code::claude_pool;
+use charliebot_backends::drivers::claude_code::login_dirs;
 use charliebot_backends::drivers::codex;
 use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
@@ -414,7 +414,7 @@ impl Root {
 fn plant_credentials(config_dir: &Path) -> anyhow::Result<()> {
   fs::create_dir_all(config_dir)?;
   let credentials = json!({"claudeAiOauth": {"accessToken": "token", "refreshToken": "r"}});
-  fs::write(config_dir.join(CLAUDE_CREDENTIALS_FILE_NAME), credentials.to_string())?;
+  fs::write(config_dir.join(login_dirs::CREDENTIALS_FILE), credentials.to_string())?;
   Ok(())
 }
 

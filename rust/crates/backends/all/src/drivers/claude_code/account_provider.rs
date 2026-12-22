@@ -219,7 +219,6 @@ impl AccountProvider for ClaudeAccounts {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
   use std::path::Path;
 
   use charliebot_agents::slot_scoring::Tier;
@@ -493,7 +492,7 @@ accounts:
     for directory in [&main, &ext] {
       std::fs::create_dir_all(directory).unwrap();
       std::fs::write(
-        directory.join(CLAUDE_CREDENTIALS_FILE_NAME),
+        directory.join(login_dirs::CREDENTIALS_FILE),
         r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
       )
       .unwrap();

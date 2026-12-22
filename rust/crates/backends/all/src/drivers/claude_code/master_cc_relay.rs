@@ -487,13 +487,13 @@ pub type ClaudeAccountStateRef = Arc<ClaudeAccountState>;
 mod tests {
 
   use charliebot_agents::quota_ledger::CooldownReason;
-  use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
   use charliebot_services::account_usage::ALL_MODELS;
   use charliebot_services::backend::{ContextStateFn, EmitFn, RecordAccountFn, RunningTurnsFn};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::RunKind;
   use serde_json::json;
 
+  use crate::drivers::claude_code::login_dirs;
   use crate::drivers::claude_code::test_support::PoolFixture;
 
   use super::*;
@@ -554,7 +554,7 @@ mod tests {
   fn account_credentials(path: &Path) {
     std::fs::create_dir_all(path).unwrap();
     std::fs::write(
-      path.join(CLAUDE_CREDENTIALS_FILE_NAME),
+      path.join(login_dirs::CREDENTIALS_FILE),
       r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
     )
     .unwrap();

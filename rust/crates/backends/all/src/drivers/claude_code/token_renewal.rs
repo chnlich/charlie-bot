@@ -17,7 +17,6 @@
 //! new access token and revokes the former one, so a login whose token a live keyed round holds is
 //! left alone until that round ends.
 
-use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -38,7 +37,7 @@ use time::OffsetDateTime;
 use super::claude_accounts::{self, LESS_THAN_ROUND_MINIMUM, token_expiry};
 use super::cli_lock::{CliLock, Take};
 use super::cli_reason;
-use super::login_dirs;
+use super::login_dirs::{self, CREDENTIALS_FILE};
 use super::time_stamps::to_utc_datetime;
 
 /// The program that renews a login: the `claude` on the server's PATH, the binary the login's sessions run.
@@ -286,8 +285,7 @@ pub fn renew_short_logins(
     }
     let account = claude_accounts::account_by_label(cfg, Some(short.label.as_str()))?
       .with_context(|| format!("login {:?} is not in accounts.claude", short.label))?;
-    let outcome =
-      renewal.renew(&Path::new(&account.config_dir).join(CLAUDE_CREDENTIALS_FILE_NAME), now);
+    let outcome = renewal.renew(&Path::new(&account.config_dir).join(CREDENTIALS_FILE), now);
     match &outcome {
       Renewal::Renewed(_) => {
         tracing::info!(target: AGENTS_LOG_TARGET, account = %short.label, "claude_login_renewed")

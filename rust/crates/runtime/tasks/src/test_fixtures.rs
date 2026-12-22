@@ -1,10 +1,10 @@
 //! Fixtures for the manager turn and idle compaction tests: a cc-claude session in a real store.
 
-use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::gh_wrapper::stub_environment;
+use charliebot_backends::drivers::claude_code::login_dirs;
 use charliebot_services::test_home::{self, features_at};
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
@@ -216,7 +216,7 @@ pub async fn append_reading_and_request(
 pub fn write_login(config_dir: &Path) {
   std::fs::create_dir_all(config_dir).unwrap();
   std::fs::write(
-    config_dir.join(CLAUDE_CREDENTIALS_FILE_NAME),
+    config_dir.join(login_dirs::CREDENTIALS_FILE),
     r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
   )
   .unwrap();

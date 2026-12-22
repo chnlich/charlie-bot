@@ -9,13 +9,13 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CLAUDE_CREDENTIALS_FILE_NAME};
+use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CREDENTIALS_FILE};
 use serde_json::json;
 
 /// The credential's path under the home root: the login directory's credentials file, which the panel reads in the
 /// login directory it resolves.
 pub(crate) fn credential_path() -> String {
-  format!("{CLAUDE_CONFIG_DIR_NAME}/{CLAUDE_CREDENTIALS_FILE_NAME}")
+  format!("{CLAUDE_CONFIG_DIR_NAME}/{CREDENTIALS_FILE}")
 }
 
 /// The credential's bytes: one `claudeAiOauth` object with synthetic tokens and an expiry in milliseconds.

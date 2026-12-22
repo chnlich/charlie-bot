@@ -14,13 +14,13 @@ use charliebot_services::backend::MemberFailure;
 use charliebot_store::metadata::UtcDateTime;
 use regex::{Captures, Regex};
 use time::format_description::well_known::{Rfc2822, Rfc3339};
-use time::{Date, Month, OffsetDateTime, Time};
+use time::{Date, Month, OffsetDateTime, Time, UtcOffset};
 
 use crate::temporary_unavailable::is_temporary_unavailable_error;
 
-/// The `(at Mon DD HH:MM UTC)` clock a Devin reset states after its duration.
+/// The `(at [Mon DD] HH:MM UTC)` clock a Devin reset states after its duration.
 static ABSOLUTE_RESET_RE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(?i)^\s*\(at\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2})\s+UTC\)")
+  Regex::new(r"(?i)^\s*\(at\s+(?:([A-Za-z]{3})\s+(\d{1,2})\s+)?(\d{2}):(\d{2})\s+UTC\)")
     .expect("the absolute reset pattern is valid")
 });
 
@@ -184,7 +184,7 @@ pub fn resets_at(text: &str, now: UtcDateTime) -> Option<UtcDateTime> {
 
 /// The reset `text` states, measured from `now`, or `None` when it states none. Four spellings count, in this order:
 /// a `Retry-After` header's seconds; a `Retry-After` header's HTTP-date (RFC 2822) or ISO-8601 timestamp (RFC 3339)
-/// after `now`; a `Resets in` / `reset in` duration, with an optional `(at Mon DD HH:MM UTC)` clock that names the
+/// after `now`; a `Resets in` / `reset in` duration, with an optional `(at [Mon DD] HH:MM UTC)` clock that names the
 /// instant the wait ends.
 pub fn stated_reset(text: &str, now: OffsetDateTime) -> Option<StatedReset> {
   if let Some(reset) = retry_after_reset(text, now) {
@@ -244,23 +244,29 @@ fn retry_after_timestamp(value: &str) -> Option<OffsetDateTime> {
   OffsetDateTime::parse(token, &Rfc3339).ok()
 }
 
-/// The instant a `(at Mon DD HH:MM UTC)` clock names, in the year nearest to the wait's end. `None` when the clock is
-/// not a valid date.
+/// The instant a `(at [Mon DD] HH:MM UTC)` clock names. A dated clock takes the year nearest to the wait's end. A clock
+/// with no date is its next occurrence: today, or tomorrow once its minute has passed. `None` when the clock is not a
+/// valid time.
 fn absolute_reset(
   captures: &Captures<'_>,
   now: OffsetDateTime,
   after: Duration,
 ) -> Option<OffsetDateTime> {
-  let month = month(captures.get(1)?.as_str())?;
-  let day = captures.get(2)?.as_str().parse::<u8>().ok()?;
   let hour = captures.get(3)?.as_str().parse::<u8>().ok()?;
   let minute = captures.get(4)?.as_str().parse::<u8>().ok()?;
+  let time = Time::from_hms(hour, minute, 0).ok()?;
+  let Some(name) = captures.get(1) else {
+    let today = now.to_offset(UtcOffset::UTC).date().with_time(time).assume_utc();
+    let minute_passed = today + time::Duration::MINUTE <= now;
+    return if minute_passed { today.checked_add(time::Duration::DAY) } else { Some(today) };
+  };
+  let month = month(name.as_str())?;
+  let day = captures.get(2)?.as_str().parse::<u8>().ok()?;
   let expected = now.checked_add(time::Duration::try_from(after).ok()?)?;
   [now.year() - 1, now.year(), now.year() + 1]
     .into_iter()
     .filter_map(|year| {
       let date = Date::from_calendar_date(year, month, day).ok()?;
-      let time = Time::from_hms(hour, minute, 0).ok()?;
       Some(date.with_time(time).assume_utc())
     })
     .min_by_key(|candidate| (candidate.unix_timestamp() - expected.unix_timestamp()).abs())
@@ -581,11 +587,16 @@ mod tests {
 
   #[test]
   fn devin_reset_spellings_read_through_the_shared_parser() {
-    let seconds =
-      stated_reset("Your limit will reset in 22 seconds (at 01:19 UTC).", now().into_inner())
-        .unwrap();
-    assert_eq!(seconds.after, Duration::from_secs(22));
-    assert_eq!(seconds.resets_at, UtcDateTime::parse("2026-01-01T00:00:22Z").unwrap().into_inner());
+    // A clock with no date is its next occurrence, and the duration stays the wait.
+    let text = "Your limit will reset in 9 hours 31 minutes (at 15:01 UTC).";
+    for (now, reset) in [
+      ("2026-01-01T05:29:53Z", "2026-01-01T15:01:00Z"),
+      ("2026-01-01T15:02:00Z", "2026-01-02T15:01:00Z"),
+    ] {
+      let stated = stated_reset(text, UtcDateTime::parse(now).unwrap().into_inner()).unwrap();
+      assert_eq!(stated.after, Duration::from_secs(9 * 3_600 + 31 * 60));
+      assert_eq!(stated.resets_at, UtcDateTime::parse(reset).unwrap().into_inner(), "{now}");
+    }
 
     // The clock names the instant the wait ends, in the year nearest to that end.
     let daily_now = UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap().into_inner();

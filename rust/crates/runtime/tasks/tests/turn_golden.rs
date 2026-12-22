@@ -71,7 +71,7 @@ const GOLDEN_FIXTURE: &str = include_str!("fixtures/turn_golden.json");
 const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
 /// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset, as the ACP
 /// session/prompt error object carries it.
-const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
+const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds.","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
 
 /// The JSON-RPC error object of a devin turn that hit a temporary gateway outage, as the incident's session recorded it.
 const DEVIN_TEMPORARY: &str = r#"{"code":-32000,"message":"API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - UNAVAILABLE - The service is currently unavailable."}"#;

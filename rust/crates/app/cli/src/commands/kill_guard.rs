@@ -21,9 +21,15 @@
 //!
 //! A `kill` that sends no signal — `kill -0`, `kill -l`, or a signal of `0` or `EXIT` — is left alone by these
 //! rules. The guard reads the Bash command text, so a kill inside a script file or another language's runtime
-//! is not seen. A command that names `ps`, `pkill`, `pgrep` or `killall` and that the reader cannot read is
-//! refused, so a parse failure never lets such a command through. A command that names only `kill` is judged by
-//! the calls the reader can read, so a kill of a recorded pid passes beside a `case` or a `"$python" x.py`.
+//! is not seen.
+//!
+//! The remote command of an `ssh` call is judged by the same rules, as a command of its own. A literal pid there names
+//! a process of the remote host, so it is not looked up in `/proc`.
+//!
+//! A command that the reader cannot read is refused only when its text also holds a word that can end processes:
+//! `pkill`, `killall`, or `kill` beside `ps` or `pgrep`. A command without such a word is judged by the calls the
+//! reader can read, so a process listing passes, and so does a kill of a recorded pid beside a `case` or a
+//! `"$python" x.py`.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -34,6 +40,8 @@ use charliebot_core::proc_identity::{process_dir, read_cmdline};
 use super::hook_io::run_bash_guard;
 use super::shell_commands::{Invocation, Killer, invocations, killer_named};
 use super::shell_lexer::{Bodies, base_name, commands};
+
+mod remote;
 
 /// The command names whose presence sends a command to the reader. A command with none of them passes unread.
 /// `ps` is matched as a whole word by `names_ps`, because a substring match would send every `https` to the reader.
@@ -89,8 +97,8 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
 }
 
 /// Whether a Bash command ends processes by name or pattern without a scope that limits them to the caller's
-/// processes, or kills a pid that can reach the user's service manager. A command that the reader cannot read
-/// is refused when it names `ps` or one of `KILL_NAMES`.
+/// processes, or kills a pid that can reach the user's service manager, here or in the remote command of an `ssh`
+/// call.
 fn refuses(command: &str) -> bool {
   refuses_with_proc(command, proc_cmdline)
 }
@@ -98,23 +106,30 @@ fn refuses(command: &str) -> bool {
 /// `refuses` with the `/proc/<pid>/cmdline` reader passed in, so the service-manager check is tested without a
 /// live process table.
 fn refuses_with_proc(command: &str, cmdline: impl Fn(u32) -> Option<String>) -> bool {
-  let names_scan = names_ps(command) || KILL_NAMES.iter().any(|name| command.contains(name));
+  let names_scan = holds_scan(command);
   if !names_scan && !names_kill(command) {
     return false;
   }
+  // Whether the command is refused when the reader cannot read all of it.
+  let unreadable_refused =
+    command.contains("pkill") || command.contains("killall") || (names_scan && names_kill(command));
   let Ok(found) = invocations(command, Bodies::Data, &["ps"]) else {
-    return names_scan;
+    return unreadable_refused;
   };
   let mut scan_unscoped = false;
   let mut kill_seen = false;
   let mut kill_armed = false;
   let mut ps_ppid = false;
+  let mut ssh_argument = false;
   for invocation in &found {
-    let Invocation::Call { words, .. } = invocation else {
-      if names_scan {
-        return true;
+    let words = match invocation {
+      Invocation::Call { words, .. } => words,
+      Invocation::Dynamic if unreadable_refused => return true,
+      Invocation::Dynamic => continue,
+      Invocation::SshArgument => {
+        ssh_argument = true;
+        continue;
       }
-      continue;
     };
     let args = &words[1..];
     if base_name(&words[0]) == "ps" {
@@ -141,10 +156,41 @@ fn refuses_with_proc(command: &str, cmdline: impl Fn(u32) -> Option<String>) -> 
       }
     }
   }
-  if scan_unscoped && kill_seen {
+  // A local `kill` can take its pids from the output of an `ssh` call whose scan the local calls do not show.
+  if (scan_unscoped && kill_seen) || (ssh_argument && kill_armed && names_scan) {
     return true;
   }
-  kill_armed && (ps_ppid || reads_parent_pid_text(command))
+  if kill_armed && (ps_ppid || reads_parent_pid_text(command)) {
+    return true;
+  }
+  // Behind a wrapper, a remote command whose own command name is unknown, such as `"$SCRIPT"`, is unreadable, and the
+  // words of the whole text judge it.
+  remote::remote_commands(command).iter().any(|remote| {
+    // Behind a wrapper, a scan outside the remote command can give a remote `kill` its pids.
+    refuses_with_proc(&remote.text, no_process)
+      || (ssh_argument && unreadable_refused && remote::names_unknown_command(&remote.text))
+      || (ssh_argument && names_scan && sends_kill(&remote.text) && (remote.expanded || !holds_scan(&remote.text)))
+  })
+}
+
+/// Whether a text names a command that reads the process table.
+fn holds_scan(text: &str) -> bool {
+  names_ps(text) || KILL_NAMES.iter().any(|name| text.contains(name))
+}
+
+/// Whether a text holds a `kill` call that can send a signal.
+fn sends_kill(text: &str) -> bool {
+  invocations(text, Bodies::Data, &["ps"]).is_ok_and(|found| {
+    found.iter().any(|invocation| {
+      matches!(invocation, Invocation::Call { words, .. }
+        if killer_named(&words[0]) == Some(Killer::Kill) && kill_args(&words[1..]).armed)
+    })
+  })
+}
+
+/// The `/proc` reader for a remote command, whose pids name no local process.
+fn no_process(_pid: u32) -> Option<String> {
+  None
 }
 
 /// The argument bytes of a process as text, `None` when the pid is gone or its cmdline cannot be read.
@@ -832,6 +878,15 @@ mod tests {
     {
       assert!(!refuses_with_proc(command, reader), "{command}");
     }
+  }
+
+  #[test]
+  fn an_unreadable_command_is_refused_only_with_a_word_that_ends_processes() {
+    assert!(!refuses("pgrep -x y; echo )"));
+    assert!(!refuses("ps -e; timeout 5 \"$BIN\" x"));
+    assert!(refuses("pgrep -x y | xargs kill; echo )"));
+    assert!(refuses("timeout 5 \"$BIN\" x; ps -e | awk 1 | xargs kill"));
+    assert!(refuses("echo ); killall node"));
   }
 
   #[test]

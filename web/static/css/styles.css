@@ -512,11 +512,11 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 .session-row > button { order: 3; }
 /* The date, the model label and the listener note share the row's second line (renderSessionTimeLine and
    renderSessionScheduleLine). The line never wraps, so every row stays 44 px. The note cuts first. A pool label is the
-   pool name, the arrow and the member. When the line is short the pool name and the arrow yield, the name with its own
-   ellipsis. The member keeps its width, so it is cut only when it alone is wider than the line. The arrow's spaces are
+   pool name, the arrow and the member. When the line is short the pool name yields first, with its own
+   ellipsis, and the arrow only after it. The member keeps its width, so it is cut only when it alone is wider than the line. The arrow's spaces are
    inside its box, not margins, so they yield with it. Each full text is the title attribute. */
 .session-row .session-backend-label { display: flex; min-width: 0; overflow: hidden; }
-.session-row .session-backend-pool { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-row .session-backend-pool { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .session-row .session-backend-pool,
 .session-row .session-backend-arrow { white-space: pre; }
 .session-row .session-backend-arrow { flex: 0 1 auto; min-width: 0; overflow: hidden; }

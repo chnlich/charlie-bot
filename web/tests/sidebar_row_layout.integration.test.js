@@ -644,6 +644,7 @@ const MEASURE_POOL_PARTS = `(() => {
   };
   return {
     pool: widths('pool'),
+    arrow: widths('arrow'),
     member: widths('member'),
     height: document.querySelector('.session-row').getBoundingClientRect().height,
   };
@@ -664,6 +665,7 @@ test('a 320 px pool row cuts the pool name and keeps the model name whole', {tim
     MEASURE_POOL_PARTS);
   assert.ok(m.pool.full > m.pool.shown, `the pool name is whole: ${JSON.stringify(m.pool)}`);
   assert.ok(m.member.full <= m.member.shown, `the model name is cut: ${JSON.stringify(m.member)}`);
+  assert.ok(m.arrow.full <= m.arrow.shown, `the arrow is cut before the pool name is gone: ${JSON.stringify(m.arrow)}`);
   assert.equal(m.height, ROW_HEIGHT_PX);
 });
 

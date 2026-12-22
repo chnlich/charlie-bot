@@ -1,7 +1,7 @@
 //! The taste-match dispatch: starts a read-only `verify` child that judges a page's open decisions and settled lines
 //! against the taste table and the earlier answers. The child lists only the items that need a new verdict, and a running
-//! check of this session that already lists all of them is reused instead. The child's task is the shared spec template
-//! with the page, its items and the earlier answers filled in.
+//! check of this session that already lists all of them is reused instead. The child's task names the served path of
+//! the check's rule file, which the check reads, and carries the page, its items and the earlier answers.
 
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use anyhow::{Context, anyhow};
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
-use charliebot_core::{event_types, paths, text_repr, timefmt};
+use charliebot_core::{RepoRoot, event_types, paths, text_repr, timefmt};
 use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_tasks::routes as task_routes;
@@ -23,21 +23,15 @@ use crate::fork_tag::{self, Kind};
 use crate::item_verdicts;
 use crate::line_answers::{self, EarlierAnswer};
 
-/// The spec template, read from the repository.
+/// The check's rule file in the repository, which the composed task names by its served path.
 const SPEC_PATH: &str = "skills/file-server/taste_check_spec.md";
-
-/// The template's placeholders: the page's canonical path, the bulleted items (open decisions, then settled lines), and
-/// the bulleted earlier answers.
-const PAGE_PLACEHOLDER: &str = "{page}";
-const ITEMS_PLACEHOLDER: &str = "{items_list}";
-const EARLIER_ANSWERS_PLACEHOLDER: &str = "{earlier_answers}";
 
 /// Starts the taste-match check of `page` for the manager session `session_id`, listing the open decisions and settled
 /// lines that need a new verdict (see `listed_items`). Reuses a running check of this session that lists all of them.
 /// Returns the line that says which.
 pub fn spawn(
   source: &dyn PageForksSource,
-  repo_root: &Path,
+  repo_root: &RepoRoot,
   home: &Path,
   session_id: &str,
   page: &Path,
@@ -58,7 +52,10 @@ pub fn spawn(
     return Ok(format!("taste check reused: session {}\n", check.child));
   }
   let earlier = line_answers::earlier_answers(source, home, session_id)?;
-  let description = render_spec(repo_root, page, &open, &settled, &earlier)?;
+  let spec_path = repo_root.served_path(SPEC_PATH);
+  std::fs::metadata(&spec_path)
+    .with_context(|| format!("could not read {}", spec_path.display()))?;
+  let description = compose_spec(&spec_path, page, &open, &settled, &earlier);
   let bytes = std::fs::read(page).with_context(|| format!("could not read {}", page.display()))?;
   let digest = text_repr::sha256_bytes_hex(&bytes);
   let timestamp = format!("{}Z", timefmt::compact_utc(OffsetDateTime::now_utc()));
@@ -154,19 +151,17 @@ fn edited_after(page: &Path, stamp: Option<&str>) -> anyhow::Result<bool> {
   Ok(OffsetDateTime::from(modified) > recorded)
 }
 
-/// The spec of the page's taste-match check: the template with the page's path, its items and the earlier answers
-/// filled in. Each open decision is listed under its fork tag `[F1]` for the first, then each settled line under `[S1]`,
-/// in the order the page lists them. Each earlier answer is listed as `A1`, `A2`, and so on, with the page it was given on.
-fn render_spec(
-  repo_root: &Path,
+/// The spec of the page's taste-match check: it names the served path of the check's rule file, which the check's
+/// worker reads, and carries the page's path, its listed items and the earlier answers. Each open decision is listed
+/// under its fork tag `[F1]` for the first, then each settled line under `[S1]`, in the order the page lists them.
+/// Each earlier answer is listed as `A1`, `A2`, and so on, with the page it was given on.
+fn compose_spec(
+  spec_path: &Path,
   page: &Path,
   open: &[String],
   settled: &[String],
   earlier: &[EarlierAnswer],
-) -> anyhow::Result<String> {
-  let path = repo_root.join(SPEC_PATH);
-  let template =
-    std::fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
+) -> String {
   let open_items = open.iter().enumerate().map(|(index, question)| (Kind::Open, index, question));
   let settled_items = settled.iter().enumerate().map(|(index, line)| (Kind::Settled, index, line));
   let items = open_items
@@ -192,11 +187,33 @@ fn render_spec(
       .collect::<Vec<_>>()
       .join("\n")
   };
-  Ok(
-    template
-      .replace(PAGE_PLACEHOLDER, &paths::display(page))
-      .replace(ITEMS_PLACEHOLDER, &items)
-      .replace(EARLIER_ANSWERS_PLACEHOLDER, &answers),
+  format!(
+    "## Goal\n\
+     Judge each open decision and settled line that Items Checked lists on the page under Source Files against the \
+     active choice precedents and the earlier answers, under the rules of the check's spec file.\n\
+     Scope: taste-match.\n\
+     ## Source Files\n\
+     - {}\n\
+     ## Required Behavior\n\
+     The check's rules are the file `{}`; read it first and follow it. Its `{{page}}` is the page under this task's \
+     Source Files, its `{{items_list}}` the lines under this task's Items Checked, and its `{{earlier_answers}}` the \
+     lines under this task's Earlier Answers.\n\
+     ### Items Checked\n\
+     {}\n\
+     ### Earlier Answers\n\
+     {}\n\
+     ## Acceptance Tests\n\
+     - The spec file's Acceptance Tests hold this check's report contract.\n\
+     ## Expected Outputs\n\
+     - (none)\n\
+     ## Reviewer Checklist\n\
+     - The verdict report is this task's final output.\n\
+     ## Out of Scope\n\
+     - Modifications to any file.\n",
+    paths::display(page),
+    paths::display(spec_path),
+    items,
+    answers
   )
 }
 
@@ -211,17 +228,9 @@ mod tests {
   use super::*;
 
   #[test]
-  fn the_spec_takes_the_canonical_page_its_items_and_the_earlier_answers() {
-    let repo = tempfile::tempdir().unwrap();
-    let spec_dir = repo.path().join("skills/file-server");
-    std::fs::create_dir_all(&spec_dir).unwrap();
-    std::fs::write(
-      spec_dir.join("taste_check_spec.md"),
-      "## Source Files\n- {page}\n### Items Checked\n{items_list}\n### Earlier Answers\n{earlier_answers}\n## Expected \
-       Outputs\n- (none)\n",
-    )
-    .unwrap();
+  fn the_spec_names_the_rule_file_and_carries_the_page_items_and_answers() {
     let page = Path::new("/synthetic/home/sessions/s1/plan_export_v1.html");
+    let spec_path = Path::new("/synthetic/repo/skills/file-server/taste_check_spec.md");
     let open = vec!["Which store?".to_owned(), "Which label?".to_owned()];
     let settled = vec!["Which cache? yes".to_owned()];
     let earlier = vec![EarlierAnswer {
@@ -229,19 +238,30 @@ mod tests {
       answer: "stdout".to_owned(),
       page: PathBuf::from("/synthetic/home/sessions/s0/plan_export_v0.html"),
     }];
-    let spec = render_spec(repo.path(), page, &open, &settled, &earlier).unwrap();
-    assert!(spec.contains("- /synthetic/home/sessions/s1/plan_export_v1.html"));
+    let spec = compose_spec(spec_path, page, &open, &settled, &earlier);
+    assert!(spec.contains("Scope: taste-match."));
+    assert!(spec.contains(&format!("## Source Files\n- {}\n", paths::display(page))));
+    assert!(spec.contains(&paths::display(spec_path)));
+    for placeholder in ["{page}", "{items_list}", "{earlier_answers}"] {
+      assert!(spec.contains(placeholder), "the spec does not name {placeholder}");
+    }
     assert!(spec.contains(
       "### Items Checked\n- [F1] Which store?\n- [F2] Which label?\n- [S1] Which cache? yes\n### Earlier Answers\n- A1 \
-       Where do logs go? -> stdout (/synthetic/home/sessions/s0/plan_export_v0.html)\n## Expected"
+       Where do logs go? -> stdout (/synthetic/home/sessions/s0/plan_export_v0.html)"
     ));
-    assert!(
-      !spec.contains("{page}")
-        && !spec.contains("{items_list}")
-        && !spec.contains("{earlier_answers}")
-    );
-    let none = render_spec(repo.path(), page, &open, &settled, &[]).unwrap();
-    assert!(none.contains("### Earlier Answers\nnone\n## Expected"));
+    for body in [
+      "stays-with-user",
+      "settled-by-taste",
+      "omitted-taste",
+      "uncovered",
+      "Allowed Verdicts",
+      "unverifiable",
+      "mismatch-approval",
+    ] {
+      assert!(!spec.contains(body), "the rule file's body leaked into the spec: {body}");
+    }
+    let none = compose_spec(spec_path, page, &open, &settled, &[]);
+    assert!(none.contains("### Earlier Answers\nnone\n## Acceptance"));
   }
 }
 
@@ -249,7 +269,8 @@ mod tests {
 mod listing_tests {
   use super::*;
   use crate::check_history::session_events;
-  use crate::test_support::{Home, SESSION, active_row, delegation, report, report_at};
+  use crate::test_support::{Home, SESSION, active_row, delegation, registry, report, report_at};
+  use serde_json::json;
 
   const BOTH: [&str; 2] = ["Which store?", "Which label?"];
   const UNCOVERED: &str = "uncovered; none | no active precedent matches";
@@ -317,6 +338,52 @@ mod listing_tests {
       &BOTH,
     );
     assert_eq!(listed(&home, &v3, &BOTH, &[]), (vec![], vec![]));
+  }
+
+  /// A `task_delegated` event whose description is the spec `compose_spec` writes, as the dispatch posts it.
+  fn composed_delegation(child: &str, description: &str) -> Value {
+    json!({
+      "type": event_types::TASK_DELEGATED,
+      "description": description,
+      "child_session_id": child,
+      "thread_id": format!("run-{child}"),
+      "delegate_invocation": { "task_type": "verify" },
+    })
+  }
+
+  #[test]
+  fn the_gate_accepts_the_verdicts_of_a_check_in_the_new_form_and_still_reads_the_old() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let clean =
+      "confirmed | [F1] Which store? | uncovered; none | no precedent matches\nRESULT: clean";
+
+    home.events(
+      SESSION,
+      &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", clean)],
+    );
+    assert_eq!(
+      delivery_gate::check_page(&registry(), None, home.path(), SESSION, &page).unwrap(),
+      None,
+      "the old form's verdicts pass the gate"
+    );
+
+    let description = compose_spec(
+      Path::new("/synthetic/repo/skills/file-server/taste_check_spec.md"),
+      &page,
+      &["Which store?".to_owned()],
+      &[],
+      &[],
+    );
+    home.events(
+      SESSION,
+      &[composed_delegation("c2", &description), report("c2", "completed", clean)],
+    );
+    assert_eq!(
+      delivery_gate::check_page(&registry(), None, home.path(), SESSION, &page).unwrap(),
+      None,
+      "the new form's verdicts pass the gate"
+    );
   }
 
   #[test]

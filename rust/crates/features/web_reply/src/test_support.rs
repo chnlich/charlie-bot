@@ -11,6 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_compat::file_urls;
+use charliebot_core::RepoRoot;
 use charliebot_core::config::{
   BackendOption, CREDENTIALS_FILENAME, CharlieBotConfig, PoolConfig, PoolMember, PoolRule,
 };
@@ -69,7 +70,7 @@ impl TasteHooks for StubTasteHooks {
   fn spawn_taste_check(
     &self,
     _source: &dyn PageForksSource,
-    _repo_root: &Path,
+    _repo_root: &RepoRoot,
     _home: &Path,
     _session_id: &str,
     _page: &Path,

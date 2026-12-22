@@ -46,13 +46,15 @@ pub async fn takes(
 }
 
 /// Land one message into its target when the listener takes it, and the session takes inbound (an archived session takes
-/// nothing). Returns the appended event, or None when nothing was stored.
+/// nothing). `mention_id` names the message the reopen's mention request carries, which lands as a mention; every other
+/// message lands as a plain arrival. Returns the appended event, or None when nothing was stored.
 pub async fn land_taken(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
   target: &Target,
   origin: &Value,
   message: &ThreadMessage,
+  mention_id: Option<&str>,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   if !takes(adapter.as_ref(), &target.session_id, message).await? {
     return Ok(None);
@@ -67,25 +69,28 @@ pub async fn land_taken(
     );
     return Ok(None);
   }
-  arrival::land(adapter, features, target, origin, message, false).await
+  arrival::land(adapter, features, target, origin, message, mention_id == Some(message.id.as_str()))
+    .await
 }
 
 /// Land one chat message that reached a listened place: the listener `resolve` finds for `origin` (the thread's, else
-/// the channel's) takes it, and the session's wake is armed once it is stored. Returns the session that took it, or None
-/// when no listened place names it or the listener takes nothing. The platform's own event shape is read by its intake;
-/// the decision and the store are the same on every platform.
+/// the channel's) takes it, and the session's wake is armed once it is stored. `mention_id` is the id of the message a
+/// reopen's mention request names, which lands as a mention. Returns the session that took it, or None when no listened
+/// place names it or the listener takes nothing. The platform's own event shape is read by its intake; the decision and
+/// the store are the same on every platform.
 pub async fn accept_arrival(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   origin: &Value,
   message: &ThreadMessage,
+  mention_id: Option<&str>,
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
   let platform = adapter.platform();
   let Some(target) = arrival::resolve(features, platform, origin)? else {
     return Ok(None);
   };
-  if land_taken(adapter, features, &target, origin, message).await?.is_none() {
+  if land_taken(adapter, features, &target, origin, message, mention_id).await?.is_none() {
     return Ok(None);
   }
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
@@ -94,29 +99,33 @@ pub async fn accept_arrival(
 }
 
 /// Catch the thread `origin` names up into `session_id` through the session's own thread listener file. A session that
-/// no longer listens to that thread lands nothing (`catch_up_target`).
+/// no longer listens to that thread lands nothing (`catch_up_target`). `mention_id` is the id of the message a reopen's
+/// mention request names.
 pub async fn catch_up_thread(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   session_id: &str,
   origin: &Value,
+  mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
   let Some(target) = arrival::thread_target(features, adapter.platform(), origin, session_id)?
   else {
     return Ok(0);
   };
-  catch_up_target(adapter, handles, &target, origin).await
+  catch_up_target(adapter, handles, &target, origin, mention_id).await
 }
 
 /// Catch the thread `origin` names up into the listener `target` names: read the thread, land the messages above its
 /// read point that the listener takes, and arm the session's wake at the batch they form. Returns the count of messages
-/// landed. An archived session and a thread outside the window land nothing.
+/// landed. An archived session and a thread outside the window land nothing. `mention_id` is the id of the message a
+/// reopen's mention request names: the read stores it as a mention, and every other message as a plain arrival.
 pub async fn catch_up_target(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   target: &Target,
   origin: &Value,
+  mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
   let platform = adapter.platform();
@@ -167,24 +176,27 @@ pub async fn catch_up_target(
     tracing::info!(%event, session = session_id, thread = %log_fields);
     return Ok(0);
   }
-  let landed = land_all(adapter, features, target, origin, &unread).await?;
+  let landed = land_all(adapter, features, target, origin, &unread, mention_id).await?;
   if landed > 0 {
     arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
   }
   Ok(landed)
 }
 
-/// Land each message into the target, in order, and count the ones stored.
+/// Land each message into the target, in order, and count the ones stored. `mention_id` names the one message the
+/// reopen's mention request carries, which lands as a mention; every other lands as a plain arrival.
 pub async fn land_all(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
   target: &Target,
   origin: &Value,
   messages: &[ThreadMessage],
+  mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
   let mut landed = 0;
   for message in messages {
-    if arrival::land(adapter, features, target, origin, message, false).await?.is_some() {
+    let mention = mention_id == Some(message.id.as_str());
+    if arrival::land(adapter, features, target, origin, message, mention).await?.is_some() {
       landed += 1;
     }
   }
@@ -207,7 +219,7 @@ pub async fn catch_up_listened_threads(
     let Some(origin) = (platform.listener.origin_of_key)(&key) else {
       continue;
     };
-    match catch_up_thread(adapter, handles, &file.session_id, &origin).await {
+    match catch_up_thread(adapter, handles, &file.session_id, &origin, None).await {
       Ok(0) => {}
       Ok(_) => landed_threads += 1,
       Err(error) => {
@@ -220,11 +232,13 @@ pub async fn catch_up_listened_threads(
 }
 
 /// Catch the reopened session's listened thread up, when it listens to one thread of the platform. Its origin comes
-/// from its listener file. Returns the count of messages landed.
+/// from its listener file. `mention_id` is the id of the message the reopen's mention request names. Returns the count
+/// of messages landed.
 pub async fn catch_up_reopened_thread(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   session_id: &str,
+  mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
   let platform = adapter.platform();
@@ -232,5 +246,5 @@ pub async fn catch_up_reopened_thread(
   let Some(origin) = arrival::listened_origin(platform, &home, session_id)? else {
     return Ok(0);
   };
-  catch_up_thread(adapter, handles, session_id, &origin).await
+  catch_up_thread(adapter, handles, session_id, &origin, mention_id).await
 }

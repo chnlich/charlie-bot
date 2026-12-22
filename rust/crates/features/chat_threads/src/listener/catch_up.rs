@@ -66,17 +66,19 @@ pub async fn takes_catch_up(
 /// The catch-up of the threads a channel's window covers. `threads` holds the thread ids the window found, and the
 /// listener file's taken replies add theirs. Each thread catches up from its own read point, but only when its own
 /// listener is this channel's: a thread with a listener of its own is that listener's to catch up. `origin_of` builds
-/// the thread's origin in the platform's stored shape. Returns the count of messages landed.
+/// the thread's origin in the platform's stored shape. `mention_id` is the id of the message a reopen's mention request
+/// names. Returns the count of messages landed.
 pub async fn catch_up_threads(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  platform: &ThreadPlatform,
   key: &str,
   file: &ListenerFile,
   mut threads: BTreeSet<String>,
   origin_of: impl Fn(&str) -> Value,
+  mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
+  let platform = adapter.platform();
   threads.extend(arrival::threads_with_taken_replies(file));
   let mut landed = 0;
   for thread in threads {
@@ -87,7 +89,7 @@ pub async fn catch_up_threads(
     if target.key != key {
       continue;
     }
-    landed += backfill::catch_up_target(adapter, handles, &target, &origin).await?;
+    landed += backfill::catch_up_target(adapter, handles, &target, &origin, mention_id).await?;
   }
   Ok(landed)
 }

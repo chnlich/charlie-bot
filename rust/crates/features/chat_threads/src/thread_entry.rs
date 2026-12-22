@@ -77,6 +77,7 @@ use charliebot_store::listener_files;
 
 use crate::listener::arrival;
 use crate::listener::operator_dm::{self, ReplyStart, StartedDm};
+use crate::listener::reopen;
 use crate::listener::reply;
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::session_place::listens_to_place;
@@ -1391,7 +1392,7 @@ pub async fn accept_summon(
     summon.block.get(platform.mention_key).and_then(Value::as_str).ok_or_else(|| {
       ThreadReplyError::failure(format!("the summon block carries no {}", platform.mention_key))
     })?;
-  let request_id = format!("{}-mention:{mention_id}", platform.name);
+  let request_id = reopen::mention_request_id(platform.name, mention_id);
   let _session_guard = session_lock_for(session_id).lock_owned().await;
   let existing_session = features.store.get_session(session_id).await?;
   if existing_session.is_some() {

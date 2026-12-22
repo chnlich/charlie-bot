@@ -52,9 +52,11 @@ pub trait ChannelDriver: Send + Sync + 'static {
   ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>>;
 
   /// Catches the session's listened places of this platform up after the session was reopened from archive.
+  /// `request_id` is the request the reopen ran under.
   fn session_reopened<'a>(
     handles: Arc<Handles>,
     session_id: &'a str,
+    request_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>>;
 
   /// Whether `sender`, a platform user id, is the operator's account on this platform.

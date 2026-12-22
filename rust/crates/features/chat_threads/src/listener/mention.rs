@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target};
 use crate::listener::own_thread;
-use crate::listener::reopen::reopen_if_archived;
+use crate::listener::reopen::{mention_request_id, reopen_if_archived};
 use crate::thread_base::{
   ThreadAdapter, ThreadReplyError, arm_follow_trigger, cancel_armed_follow_triggers,
 };
@@ -41,12 +41,13 @@ pub async fn take_mention(
   }) {
     return Ok(None);
   }
-  let request_id = format!("{}-mention:{}", platform.name, mention.id);
+  let request_id = mention_request_id(platform.name, &mention.id);
   let stored = if reopen_if_archived(handles, session_id, &request_id, true).await? {
     // The reopened session takes the unread messages above its read points first. The mention moves a read point, so a
-    // message left below it would never be read. The catch-up lands the mention too when the place holds it, so the
-    // mention is then read from the log, whichever of the two stored it.
-    own_thread::catch_up_reopened(adapter, handles, target, origin).await?;
+    // message left below it would never be read. The catch-up lands the mention too when the place holds it — as the
+    // mention it is, since the reopen's request id names it — so the mention is then read from the log, whichever of the
+    // two stored it.
+    own_thread::catch_up_reopened(adapter, handles, target, origin, &request_id).await?;
     match arrival::stored_arrival(features, platform, session_id, &mention.id)? {
       stored @ Some(_) => stored,
       None => arrival::land(adapter, features, target, origin, mention, true).await?,

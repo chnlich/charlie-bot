@@ -19,7 +19,7 @@ use charliebot_compat::ws_client;
 use charliebot_core::event_types;
 use charliebot_services::turn::TurnContribution;
 use charliebot_services::turn::{CheckResult, TurnInput};
-use charliebot_store::metadata::SessionStatus;
+use charliebot_store::metadata::{SessionStatus, UtcDateTime};
 use charliebot_store::trigger_files::TriggerStatus;
 use futures_util::SinkExt;
 use serde_json::{Value, json};
@@ -1064,6 +1064,132 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
     .map(|event| event.to_value().to_string())
     .collect();
   assert!(stored.contains("the follow-up"), "{stored}");
+
+  // The reopening `@` is stored once, as a mention; the follow-up it overtook landed first as a plain arrival.
+  let events = home.events(&sid);
+  let at = |id: &str| {
+    events
+      .iter()
+      .position(|event| event[DISCORD.name]["message_id"].as_str() == Some(id))
+      .unwrap_or_else(|| panic!("{id} is stored: {events:?}"))
+  };
+  let (follow_at, mention_at) = (at(&follow_id), at(&mention_id));
+  assert!(follow_at < mention_at, "the follow-up lands before the @: {events:?}");
+  let follow = &events[follow_at];
+  assert_eq!(follow[DISCORD.name]["listener_arrival"].as_str(), Some("thread"), "{follow}");
+  assert!(follow[DISCORD.name].get("mention_id").is_none(), "{follow}");
+  let mentions: Vec<&Value> = events
+    .iter()
+    .filter(|event| event[DISCORD.name]["message_id"].as_str() == Some(mention_id.as_str()))
+    .collect();
+  assert_eq!(mentions.len(), 1, "the @ is stored once: {events:?}");
+  assert_eq!(
+    mentions[0][DISCORD.name]["listener_arrival"].as_str(),
+    Some("mention"),
+    "{mentions:?}"
+  );
+  assert_eq!(
+    mentions[0][DISCORD.name]["mention_id"].as_str(),
+    Some(mention_id.as_str()),
+    "{mentions:?}"
+  );
+  assert_eq!(mentions[0][DISCORD.name]["sender_role"].as_str(), Some("operator"), "{mentions:?}");
+}
+
+#[tokio::test]
+async fn test_the_reopening_mention_counts_for_the_reply_check_and_its_ack_clears_after_the_reply()
+{
+  // Recent ids: the backfill window reads a thread by its newest message, and a reopen catches up only inside it.
+  let follow_id = recent_snowflake(35);
+  let mention_id = recent_snowflake(40);
+  let home = Home::new(true).await;
+  home.fake().channel_objects.insert(
+    THREAD.to_string(),
+    json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}),
+  );
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  let sid = summon_session_id(GUILD, THREAD);
+  home.thread_session(&sid, origin(THREAD), Some("999")).await;
+  session_archive::write_fields(&home.features.store, &sid, "ttl", Some(long_ago())).await.unwrap();
+  assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 1);
+
+  let mut follow = message(&follow_id, THREAD);
+  follow["author"]["id"] = json!(OTHER_USER);
+  follow["mentions"] = json!([]);
+  follow["content"] = json!("the follow-up");
+  assert_eq!(
+    handle_message_create(&follow, &home.handles, discord_client(&home), BOT_USER).await.unwrap(),
+    None
+  );
+  home.fake().channels.insert(
+    THREAD.to_string(),
+    vec![
+      thread_message(&follow_id, OTHER_USER, false, "the follow-up"),
+      thread_message(&mention_id, ALLOWED_USER, false, "plan the release"),
+    ],
+  );
+  let accepted = handle_message_create(
+    &message(&mention_id, THREAD),
+    &home.handles,
+    discord_client(&home),
+    BOT_USER,
+  )
+  .await
+  .unwrap();
+  assert_eq!(accepted, Some(sid.clone()));
+
+  // The round claims the catch-up's arrivals, the `@` among them.
+  let events = home.events(&sid);
+  let event_id = |id: &str| {
+    events
+      .iter()
+      .find(|event| event[DISCORD.name]["message_id"].as_str() == Some(id))
+      .and_then(|event| event["id"].as_str())
+      .expect("the message is stored")
+      .to_string()
+  };
+  let (follow_event, mention_event) = (event_id(&follow_id), event_id(&mention_id));
+  home.launch_run(
+    &sid,
+    "run-reopen",
+    &[&follow_event, &mention_event],
+    &UtcDateTime::now().to_str(),
+  );
+  let check = |home: &Home| {
+    let turn = charliebot_tasks::session_turn::current_turn(&home.features, &sid).unwrap();
+    let input = TurnInput {
+      session_id: sid.clone(),
+      run_id: "run-reopen".to_string(),
+      colleague_read_only: false,
+      parent_approved: false,
+      exit_code: 0,
+      continuation_failed: false,
+      status: Value::Null,
+      status_checked_at: None,
+      status_checks: true,
+      last_input_provenance: None,
+      turn,
+    };
+    check_thread_reply(&DISCORD, &input).unwrap()
+  };
+  assert!(
+    matches!(check(&home), CheckResult::Block(_)),
+    "the reopening @ is the turn's summon the reply check counts"
+  );
+
+  let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
+  let posted = bot.post_reply(&sid, "the answer").await.unwrap();
+  assert_eq!(posted["posted"], json!(true));
+  wait_for(|| {
+    home.fake().calls.iter().any(|call| {
+      call.starts_with("DELETE") && call.contains("reactions") && call.contains(&mention_id)
+    })
+  })
+  .await;
+  assert!(matches!(check(&home), CheckResult::Pass), "the reply answers the @");
 }
 
 #[tokio::test]
@@ -1290,6 +1416,7 @@ async fn a_reopened_session_with_no_discord_place_reads_no_credential() {
   <crate::platforms::discord::driver::DiscordDriver as crate::driver::ChannelDriver>::session_reopened(
     Arc::clone(&home.handles),
     &plain,
+    "unarchive",
   )
   .await
   .expect("a session with no Discord place does not need the bot token");
@@ -1304,6 +1431,7 @@ async fn a_reopened_session_with_a_discord_place_fails_loudly_without_a_token() 
   let error = <crate::platforms::discord::driver::DiscordDriver as crate::driver::ChannelDriver>::session_reopened(
     Arc::clone(&home.handles),
     &sid,
+    "unarchive",
   )
   .await
   .expect_err("a session that listens to a Discord place cannot catch up without the bot token");

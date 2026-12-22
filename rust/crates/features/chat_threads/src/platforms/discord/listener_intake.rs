@@ -19,6 +19,7 @@ use crate::listener::operator_dm as dm_flow;
 use crate::listener::operator_dm_unreceived::answer_unreceived;
 use crate::listener::own_thread;
 use crate::listener::place::split_key;
+use crate::listener::reopen;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::{IdOrdering, ThreadMessage};
@@ -171,7 +172,7 @@ pub(crate) async fn accept_dm(
   if dm_flow::takes_reopen(adapter, features, &target, &origin, &thread).await? {
     return Ok(Some(dm_flow::land_reopened(adapter, handles, &target, &origin, &thread).await?));
   }
-  Ok(Some(backfill::accept_arrival(adapter, handles, &origin, &thread).await?))
+  Ok(Some(backfill::accept_arrival(adapter, handles, &origin, &thread, None).await?))
 }
 
 /// Log the refusal of a gateway message that is not a new message, at the listened place its channel names: the
@@ -198,7 +199,7 @@ pub async fn backfill_on_connect(
   let features = &handles.features;
   let mut places = backfill::catch_up_listened_threads(adapter, handles).await?;
   for (key, file) in catch_up::channel_listeners(features, &DISCORD)? {
-    if catch_up_channel(client, adapter, handles, &key, &file).await? > 0 {
+    if catch_up_channel(client, adapter, handles, &key, &file, None).await? > 0 {
       places += 1;
     }
   }
@@ -216,30 +217,35 @@ pub fn session_place(
 }
 
 /// The catch-up of one reopened session's listened Discord place, thread or channel, as `session_place` found it.
-/// `adapter` reads through `client`.
+/// `adapter` reads through `client`. `request_id` is the request the reopen ran under: a mention's names the message
+/// that mentioned the bot, which the catch-up then stores as the mention it is.
 pub async fn catch_up_session(
   adapter: &Arc<dyn ThreadAdapter>,
   client: &DiscordClient,
   handles: &Arc<Handles>,
   session_id: &str,
+  request_id: &str,
   (key, file): (String, ListenerFile),
 ) -> anyhow::Result<()> {
+  let mention_id = reopen::mention_request_message(DISCORD.name, request_id);
   if (DISCORD.listener.origin_of_key)(&key).is_some() {
-    backfill::catch_up_reopened_thread(adapter, handles, session_id).await?;
+    backfill::catch_up_reopened_thread(adapter, handles, session_id, mention_id).await?;
     return Ok(());
   }
-  catch_up_channel(client, adapter, handles, &key, &file).await?;
+  catch_up_channel(client, adapter, handles, &key, &file, mention_id).await?;
   Ok(())
 }
 
 /// The catch-up of one channel listener. The channel's top-level posts after its read point land, and every thread the
-/// window covers catches up from its own read point (`catch_up::catch_up_threads`). Returns the count of messages landed.
+/// window covers catches up from its own read point (`catch_up::catch_up_threads`). `mention_id` is the id of the
+/// message a reopen's mention request names. Returns the count of messages landed.
 async fn catch_up_channel(
   client: &DiscordClient,
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   key: &str,
   file: &ListenerFile,
+  mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
   if !catch_up::takes_catch_up(features, &DISCORD, key, file).await? {
@@ -268,7 +274,9 @@ async fn catch_up_channel(
         (THREAD_ID): post.id,
         (CHANNEL_ID): channel_id,
       });
-      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)).await?.is_some()
+      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post), mention_id)
+        .await?
+        .is_some()
       {
         landed += 1;
       }
@@ -281,16 +289,23 @@ async fn catch_up_channel(
       }
     }
   }
-  let threads_landed =
-    catch_up::catch_up_threads(adapter, handles, &DISCORD, key, file, threads, |thread| {
+  let threads_landed = catch_up::catch_up_threads(
+    adapter,
+    handles,
+    key,
+    file,
+    threads,
+    |thread| {
       json!({
         (GUILD_ID): guild_id,
         (PARENT_CHANNEL_ID): channel_id,
         (THREAD_ID): thread,
         (CHANNEL_ID): thread,
       })
-    })
-    .await?;
+    },
+    mention_id,
+  )
+  .await?;
   Ok(landed + threads_landed)
 }
 

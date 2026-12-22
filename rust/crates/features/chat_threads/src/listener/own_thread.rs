@@ -77,16 +77,20 @@ pub(crate) async fn resolve_mention(
 
 /// The reopened session's catch-up before a message moves a read point: its listened places
 /// (`reopen::catch_up_reopened`), then the message's thread. A channel's catch-up reads only the threads its history
-/// window shows, so it can pass over an older thread of the session.
+/// window shows, so it can pass over an older thread of the session. `request_id` is the request the reopen ran under:
+/// a mention's names the message that mentioned the bot, which the catch-up then stores as the mention it is.
 pub(crate) async fn catch_up_reopened(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   target: &Target,
   origin: &Value,
+  request_id: &str,
 ) -> Result<(), ThreadReplyError> {
-  reopen::catch_up_reopened(handles, adapter.platform(), &target.session_id).await?;
+  let platform = adapter.platform();
+  reopen::catch_up_reopened(handles, platform, &target.session_id, request_id).await?;
   if !target.thread {
-    backfill::catch_up_target(adapter, handles, target, origin).await?;
+    let mention_id = reopen::mention_request_message(platform.name, request_id);
+    backfill::catch_up_target(adapter, handles, target, origin, mention_id).await?;
   }
   Ok(())
 }

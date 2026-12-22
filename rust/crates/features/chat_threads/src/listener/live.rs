@@ -25,5 +25,5 @@ pub(crate) async fn accept_live(
   if operator_dm::takes_reopen(adapter, features, &target, origin, message).await? {
     return operator_dm::land_reopened(adapter, handles, &target, origin, message).await;
   }
-  backfill::accept_arrival(adapter, handles, origin, message).await
+  backfill::accept_arrival(adapter, handles, origin, message, None).await
 }

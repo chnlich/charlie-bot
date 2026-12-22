@@ -1,7 +1,7 @@
 //! The verdict of a commit's red runs: which of their failures count against the commit.
 //!
-//! A failure is keyed by the test that failed, or by the failed step of a job that names no test. A failure of the
-//! head counts only when the reds it is judged against did not have it under the same key (`classify`): the head gate
+//! A red job's failures are the tests its reports name, keyed by test, and its failed steps, keyed by step. A failure of
+//! the head counts only when the reds it is judged against did not have it under the same key (`classify`): the head gate
 //! compares the head with the newest concluded main commit, then with the head's base commit, and a failure either
 //! holds is inherited rather than new. Each inherited failure names its reason, so the landing can log it
 //! (`log_ignored`).
@@ -20,7 +20,7 @@ use super::shared::{LandRemote, TaskLanding};
 use super::watch_clock::{self, Noted, WatchClock};
 use crate::land_queue::Cadence;
 
-/// One failure of a red run: the test that failed, or the failed step of a job that names no test.
+/// One failure of a red run: a test that failed, or a step of its job that failed.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Failed {
   Test(TestId),
@@ -51,8 +51,8 @@ impl Reds {
 }
 
 /// A failure of the head's red runs: the check, the failure (`None` when the check names none), the job's url, and
-/// `cut_off`, the note of the time limit that cut the job's report off; such a finding is keyed by the step that the
-/// limit stopped.
+/// `cut_off`, the note of the time limit that cut the job's report off; such a job names no test, so its findings are
+/// keyed by the steps that failed.
 pub(crate) struct Finding {
   pub(super) check: String,
   pub(super) failed: Option<Failed>,
@@ -128,7 +128,7 @@ fn test_name(failed: Option<&Failed>) -> Option<String> {
   }
 }
 
-/// The failed job step when the run names no failing test.
+/// The failed job step; `None` for a failed test, or for a failure that is unknown.
 fn step_name(failed: Option<&Failed>) -> Option<String> {
   match failed {
     Some(Failed::Step(step)) => Some(step.clone()),
@@ -195,8 +195,8 @@ pub(crate) async fn reds<R: LandRemote>(
   Ok(reds)
 }
 
-/// The failures of one red run: its failing tests, or else the failed steps of its job, so a job that names no test is
-/// compared by job and step. `cut_off` is the note of the time limit that cut its report off.
+/// The failures of one red run: its failing tests first, then the failed steps of its job, so a report of the failures
+/// names a test before the step it explains. `cut_off` is the note of the time limit that cut its report off.
 struct RunFailures {
   failed: Vec<Failed>,
   cut_off: Option<String>,
@@ -206,11 +206,9 @@ async fn run_failures<R: LandRemote>(remote: &R, ctx: &TaskLanding, run: &Observ
   let failures = remote.failing_tests(ctx, run).await?;
   let cut_off = failures.as_ref().and_then(JobFailures::cut_off).map(str::to_string);
   let tests = failures.and_then(JobFailures::named_tests).unwrap_or_default();
-  if !tests.is_empty() {
-    return Ok(RunFailures { failed: tests.into_iter().map(Failed::Test).collect(), cut_off: None });
-  }
   let steps = remote.failed_steps(ctx, run).await?;
-  Ok(RunFailures { failed: steps.into_iter().map(Failed::Step).collect(), cut_off })
+  let failed = tests.into_iter().map(Failed::Test).chain(steps.into_iter().map(Failed::Step)).collect();
+  Ok(RunFailures { failed, cut_off })
 }
 
 /// How many first-parent commits of main, from its tip back, the gate reads for the newest commit whose runs concluded.

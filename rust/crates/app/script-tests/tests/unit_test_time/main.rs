@@ -560,3 +560,98 @@ fn a_test_the_change_leaves_alone_at_0_12_s_is_listed_and_the_gate_passes_on_bot
     );
   }
 }
+
+/// The file the gate writes beside the parallel report, which CI uploads for the landing gate. The
+/// gate's parser tests read the same two fixtures (`land/main_verdict_tests.rs`).
+const FAILURES_FILE: &str = "unit-test-time.xml";
+
+fn failures_fixture(name: &str) -> String {
+  let path = harness::repo_root().join("rust/crates/runtime/tasks/tests/fixtures").join(name);
+  fs::read_to_string(path).expect("read the fixture")
+}
+
+/// A parallel report and a rerun of `slow_case`, slow alone, and `broken <&> case`, which fails
+/// alone. Returns the run and the file the gate wrote.
+fn run_two_failures(runner: &str) -> (Run, String) {
+  let binary = binary_of(runner);
+  let testcase = |name: &str, time: &str, body: &str| {
+    format!(
+      "<testcase name=\"{name}\" classname=\"{binary}\" file=\"{binary}\" time=\"{time}\">{body}</testcase>"
+    )
+  };
+  let report = |slow: &str, broken: &str| {
+    format!("<testsuites><testsuite name=\"{binary}\">{slow}{broken}</testsuite></testsuites>")
+  };
+  let broken_name = "broken &lt;&amp;&gt; case";
+  let parallel_xml = report(&testcase(TEST_NAME, "0.135", ""), &testcase(broken_name, "0.120", ""));
+  let alone_xml = report(
+    &testcase(TEST_NAME, "0.160", ""),
+    &testcase(broken_name, "0.050", "<failure message=\"boom\"/>"),
+  );
+  let stub = match runner {
+    "rust" => format!(
+      "mkdir -p target/nextest/check\ncat > target/nextest/check/junit.xml <<'XML'\n{alone_xml}\nXML\n"
+    ),
+    "node" => format!(
+      "for arg in \"$@\"; do\n  case \"$arg\" in\n    --test-reporter-destination=*) dest=\"${{arg#*=}}\" ;;\n  \
+       esac\ndone\ncat > \"$dest\" <<'XML'\n{alone_xml}\nXML\n"
+    ),
+    other => panic!("the gate has no runner {other}"),
+  };
+  let sandbox = Sandbox::new();
+  let parallel = write_parallel(&sandbox, &parallel_xml);
+  let run = run_gate_on(&sandbox, runner, &stub, &parallel, None, None);
+  let written = fs::read_to_string(sandbox.root().join(FAILURES_FILE)).expect("the failures file");
+  (run, written)
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_gate_writes_each_slow_and_each_failed_test_on_both_runners() {
+  for runner in ["rust", "node"] {
+    let (run, written) = run_two_failures(runner);
+    assert_eq!(run.code, 1, "{runner}: {}", run.describe());
+    let expected = failures_fixture("unit-test-time.xml").replace(RUST_BINARY, binary_of(runner));
+    assert_eq!(written, expected, "{runner}");
+  }
+}
+
+/// A run without a failure writes a file that names none, and a run that cannot measure writes no
+/// file.
+#[test]
+#[ignore = "integration"]
+fn the_gate_writes_an_empty_file_when_no_test_fails_and_none_when_it_cannot_measure() {
+  let sandbox = Sandbox::new();
+  let parallel = write_parallel(&sandbox, &parallel_report("rust"));
+  let written = sandbox.root().join(FAILURES_FILE);
+  let run = run_gate_on(&sandbox, "rust", &rerun_stub("rust", "0.120"), &parallel, None, None);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(
+    fs::read_to_string(&written).expect("the failures file"),
+    failures_fixture("unit-test-time-none.xml")
+  );
+  let run = run_gate_on(&sandbox, "rust", "exit 0\n", &parallel, None, None);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(!written.exists(), "a run that cannot measure left the file: {}", run.describe());
+}
+
+/// A test the change touches is judged at 0.1 s and an untouched test at 0.15 s. The file is the
+/// same for both, so a test that main holds over the limit stays inherited when a change edits it.
+#[test]
+#[ignore = "integration"]
+fn the_file_of_a_slow_test_is_the_same_whether_the_change_touches_it() {
+  let written: Vec<String> = [true, false]
+    .into_iter()
+    .map(|edit_test| {
+      let sandbox = Sandbox::new();
+      let workspace = sandbox.dir("workspace");
+      let base = touched_repo(&workspace, "rust", edit_test);
+      let parallel = write_parallel(&sandbox, &parallel_report("rust"));
+      let run =
+        run_gate_on(&sandbox, "rust", &rerun_stub("rust", "0.160"), &parallel, None, Some(&base));
+      assert_eq!(run.code, 1, "{}", run.describe());
+      fs::read_to_string(sandbox.root().join(FAILURES_FILE)).expect("the failures file")
+    })
+    .collect();
+  assert_eq!(written[0], written[1]);
+}

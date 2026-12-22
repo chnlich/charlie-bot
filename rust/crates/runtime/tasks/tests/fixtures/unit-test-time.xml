@@ -1,0 +1,10 @@
+<testsuites>
+  <testsuite name="unit-test-time">
+    <testcase name="slow_case" classname="charliebot-example::unit">
+      <failure message="unit test over its time limit alone"/>
+    </testcase>
+    <testcase name="broken &#60;&#38;&#62; case" classname="charliebot-example::unit">
+      <failure message="unit test failed alone"/>
+    </testcase>
+  </testsuite>
+</testsuites>

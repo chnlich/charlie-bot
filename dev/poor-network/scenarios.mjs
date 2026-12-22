@@ -17,6 +17,7 @@ import { LINK, OTHER_VIEWS, TASK_TREE_LOAD } from './profile.mjs';
 import { percentile } from './report.mjs';
 import { PAGE_REPORT_BINDING, Tabs, pollFor, sleep, waitFor } from './tabs.mjs';
 import { displayedNoticeBytes } from './turn-end-notice.mjs';
+import { withoutServerManager } from './view-home.mjs';
 import { workerRecordFields, workerWarmInit } from './worker-records.mjs';
 
 // Bytes per millisecond of the link: 12.5 KB/s.
@@ -594,7 +595,8 @@ async function populateView(ctx, filter) {
   if (filter === 'starred') {
     const benchIds = new Set(Object.values(sessions).flat().map((session) => session.id));
     const workspace = await api.json('GET', '/api/sessions/');
-    const others = workspace.map((row) => row.id).filter((id) => !benchIds.has(id)).slice(0, rows - 2);
+    const mockRows = withoutServerManager(workspace, ctx.mockHome).filter((row) => !benchIds.has(row.id));
+    const others = mockRows.map((row) => row.id).slice(0, rows - 2);
     for (const id of [sessions.background.id, sessions.churn.id, ...others]) {
       await api.json('POST', `/api/sessions/${id}/star`);
     }

@@ -8,9 +8,14 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { BENCH_SESSIONS } from './profile.mjs';
-import { checkViewRows, declaredViewRows } from './view-home.mjs';
+import { checkViewRows, declaredViewRows, DEFAULT_MANAGER_ID } from './view-home.mjs';
 
-// A seed home holding only the manifest the view reads: its declared session count.
+// The listed rows of a view: `count` sessions, then the named ones.
+function listed(count, ...ids) {
+  return [...Array.from({ length: count }, (_, index) => ({ id: `s${index}` })), ...ids.map((id) => ({ id }))];
+}
+
+// A seed home holding only the manifest the view reads: its declared session count and its session list.
 function seedHome(manifest) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-view-home-'));
   fs.writeFileSync(path.join(home, 'manifest.json'), `${JSON.stringify(manifest)}\n`);
@@ -21,17 +26,24 @@ test('a home of data version 18 declares its sessions plus the bench sessions, w
   // The mock home 18 of 274 sessions: its view lists 288 rows with the bench's own sessions.
   const home = seedHome({ data_version: '18', seed: 1, session_count: 274, event_log_bytes: 0, sessions: [] });
   assert.equal(declaredViewRows(home), 274 + BENCH_SESSIONS);
-  assert.equal(checkViewRows(274 + BENCH_SESSIONS, home), 274 + BENCH_SESSIONS);
+  assert.equal(checkViewRows(listed(274 + BENCH_SESSIONS), home), 274 + BENCH_SESSIONS);
   fs.rmSync(home, { recursive: true });
 });
 
-test('a view that lists other than the declared rows is refused, and the message names both counts', () => {
+test('the server\'s manager session is no seed row, and a missing or unknown session is refused with both counts', () => {
   const home = seedHome({ data_version: '18', seed: 1, session_count: 274, event_log_bytes: 0, sessions: [] });
   const declared = 274 + BENCH_SESSIONS;
-  assert.throws(() => checkViewRows(declared - 1, home), (error) => {
-    assert.match(error.message, new RegExp(`${declared - 1} rows, not the ${declared}`));
-    return true;
-  });
+  assert.equal(checkViewRows(listed(declared, DEFAULT_MANAGER_ID), home), declared);
+  const refused = (held) => new RegExp(`${held} rows, not the ${declared}`);
+  assert.throws(() => checkViewRows(listed(declared - 1, DEFAULT_MANAGER_ID), home), refused(declared - 1));
+  assert.throws(() => checkViewRows(listed(declared, 'unknown', DEFAULT_MANAGER_ID), home), refused(declared + 1));
+  fs.rmSync(home, { recursive: true });
+});
+
+test('a manager session that the manifest lists counts as a seed session', () => {
+  const sessions = [{ id: DEFAULT_MANAGER_ID }];
+  const home = seedHome({ data_version: '18', seed: 1, session_count: 1, event_log_bytes: 0, sessions });
+  assert.equal(checkViewRows(listed(BENCH_SESSIONS, DEFAULT_MANAGER_ID), home), 1 + BENCH_SESSIONS);
   fs.rmSync(home, { recursive: true });
 });
 

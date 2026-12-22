@@ -287,7 +287,7 @@ async function measureView(api, mockHome) {
   if (!Array.isArray(rows)) {
     throw new Error('GET /api/sessions/ did not answer a list of rows');
   }
-  const declaredRows = checkViewRows(rows.length, mockHome);
+  const declaredRows = checkViewRows(rows, mockHome);
   const sizes = rows.map((row) => Buffer.byteLength(JSON.stringify(row)));
   return { rows: rows.length, declaredRows, rawRowMedianBytes: percentile(sizes, 0.5) };
 }
@@ -407,7 +407,8 @@ async function prepareSessions(ctx, args) {
 // the bench's own sessions only), the TLS front, the CDN stand-in, and the open scenario's warm builds, which the CPU
 // probes need. Runs as one step, which is not retried, since a retry would leave the first attempt's servers running.
 async function prepareMeasure(ctx, args, openResult) {
-  ctx.view = await measureView(ctx.api, args.mockHome);
+  ctx.mockHome = args.mockHome;
+  ctx.view = await measureView(ctx.api, ctx.mockHome);
   if (args.scenarios.includes(FOR_YOU_SCENARIO)) {
     ctx.sessions.foryou.sparse = await seedSparseTarget(ctx.api, STUB_BACKEND_ID);
   }

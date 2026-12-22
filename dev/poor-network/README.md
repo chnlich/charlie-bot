@@ -398,7 +398,9 @@ acceptance criteria and context references, sized so the rows' median matches th
 no task spec. The
 mock's sessions carry no task boundary, so the server refuses a message to them. The bench therefore creates its
 sessions through `POST /api/sessions/`, on the trial's backend option. Those sessions are rows of the default view too,
-so the view holds the declared count plus `BENCH_SESSIONS` rows. The trial resolves its
+so the view holds the declared count plus `BENCH_SESSIONS` rows. A server that creates the default CharlieBot Manager
+session at its start lists that row too; the check leaves it out unless the home's manifest lists it, and the recorded
+view rows include it. The trial resolves its
 probe endpoint from a stand-in answer file that `run.sh` names in `CHARLIEBOT_TRIAL_PROBE_ANSWER`, because the bench host
 runs no server to answer `backends.calls.probe`.
 

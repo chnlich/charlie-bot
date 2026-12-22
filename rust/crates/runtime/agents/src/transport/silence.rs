@@ -31,6 +31,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::identity::ProcessIdentity;
+use super::kill::GroupOwner;
 
 /// The silence that ends a turn: sixty minutes without progress.
 pub const TURN_SILENCE_LIMIT: Duration = Duration::from_secs(60 * 60);
@@ -422,7 +423,7 @@ pub fn raw_log_watch(raw_log: &Path, started_at: SystemTime) -> Arc<SilenceWatch
 /// before SIGTERM wins the race and is left alone.
 pub async fn terminate_silent_turn(
   identity: &ProcessIdentity,
-  owner: super::kill::GroupOwner<'_>,
+  owner: GroupOwner<'_>,
   mut is_alive: impl FnMut() -> bool,
   serve: Option<&dyn ServeTransport>,
 ) -> Result<bool> {
@@ -465,7 +466,7 @@ pub async fn terminate_silent_turn(
 pub async fn terminate_confirmed_silent_turn(
   message: &str,
   identity: &ProcessIdentity,
-  owner: super::kill::GroupOwner<'_>,
+  owner: GroupOwner<'_>,
   is_alive: impl FnMut() -> bool,
   serve: Option<&dyn ServeTransport>,
 ) -> Result<bool> {
@@ -479,7 +480,7 @@ pub async fn supervise_serve_turn<F, T>(
   future: F,
   watch: Arc<SilenceWatch>,
   identity: ProcessIdentity,
-  owner: super::kill::GroupOwner<'_>,
+  owner: GroupOwner<'_>,
   serve: Arc<dyn ServeTransport>,
   is_alive: impl Fn() -> bool,
   cancelled: impl Fn() -> bool,

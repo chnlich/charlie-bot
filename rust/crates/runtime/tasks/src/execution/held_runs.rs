@@ -11,12 +11,14 @@
 //! the reason it never started.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 
 use super::disk::{DiskShortfall, disk_headroom_shortfall, is_repo_less_script_run};
 use super::held_reason::{blocking_count, blocks, held_reason_text};
 use super::launch_types::LaunchSettlement;
 use super::model::{LaunchKey, LaunchState, TaskExecutionAdapter};
 use crate::prompts;
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_store::run_records::RunRecord;
@@ -184,7 +186,7 @@ impl TaskExecutionAdapter {
   /// `None` when it may start.
   async fn visit_held_runs(
     &self,
-    cfg: &charliebot_core::config::CharlieBotConfig,
+    cfg: &CharlieBotConfig,
     now: UtcDateTime,
     joining: bool,
   ) -> StoreResult<Option<String>> {
@@ -424,7 +426,7 @@ impl TaskExecutionAdapter {
     let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
     match std::fs::read_to_string(&path) {
       Ok(text) => Ok(Some(text)),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
       Err(error) => Err(charliebot_store::path_error(&path, error)),
     }
   }

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
+use std::slice::Iter;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use lru::LruCache;
@@ -24,12 +25,12 @@ use charliebot_compat::{extract, responses};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_services::FeatureContext;
 use charliebot_services::task_errors::task_http_error;
-use charliebot_store::ArchiveCursor;
 use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT,
   RUN_BACKEND, SessionMetadata, THINKING_SINCE, UtcDateTime, WORK_STATE,
 };
-use charliebot_store::sidebar_state;
+use charliebot_store::sidebar_state::{self, DerivedSidebarMap};
+use charliebot_store::{ArchiveCursor, Store, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
 
 use crate::api;
@@ -100,7 +101,7 @@ enum StatusAnswer {
 /// The listing's derived overlay as a key part. It compares and hashes by address, and it holds the overlay so the
 /// address stays this overlay's alone while the entry lives.
 #[derive(Clone, Debug)]
-struct ListingOverlay(Arc<sidebar_state::DerivedSidebarMap>);
+struct ListingOverlay(Arc<DerivedSidebarMap>);
 
 impl PartialEq for ListingOverlay {
   fn eq(&self, other: &Self) -> bool {
@@ -213,7 +214,7 @@ impl IdSet {
     self.0.as_ref().clone()
   }
 
-  fn iter(&self) -> std::slice::Iter<'_, String> {
+  fn iter(&self) -> Iter<'_, String> {
     self.0.iter()
   }
 }
@@ -448,7 +449,7 @@ async fn archived_page(
   group: Option<String>,
   limit: usize,
   cursor: Option<ArchiveCursor>,
-) -> Result<Response, charliebot_store::StoreError> {
+) -> Result<Response, StoreError> {
   let store = Arc::clone(&features.store);
   let page =
     blocking_store(move || store.list_archived_page(group.as_deref(), limit, cursor.as_ref()))
@@ -477,8 +478,8 @@ fn archived_page_body(
   mut rows: Vec<SessionMetadata>,
   context: Vec<SessionMetadata>,
   tail: ArchivedPageTail,
-) -> Result<Response, charliebot_store::StoreError> {
-  let page_ids: std::collections::HashSet<String> = rows.iter().map(|row| row.id.clone()).collect();
+) -> Result<Response, StoreError> {
+  let page_ids: HashSet<String> = rows.iter().map(|row| row.id.clone()).collect();
   let mut merged: Vec<(bool, SessionMetadata)> = rows
     .drain(..)
     .map(|row| (false, row))
@@ -657,7 +658,7 @@ static GROUP_NAMES: Mutex<Option<GroupNames>> = Mutex::new(None);
 ///
 /// The walk reads the metadata of every session of the home, and the home keeps each session's metadata in its own
 /// allocation. A repeat call therefore costs a pass over the whole home to answer the same names.
-fn list_group_names(features: &FeatureContext) -> charliebot_store::StoreResult<Arc<Vec<String>>> {
+fn list_group_names(features: &FeatureContext) -> StoreResult<Arc<Vec<String>>> {
   let (rows, _) = features.store.load_session_metas_snapshot_versioned(None)?;
   if let Some(cached) = GROUP_NAMES.lock().expect("group names mutex is not poisoned").as_ref()
     && Arc::ptr_eq(&cached.rows, &rows)
@@ -1090,7 +1091,7 @@ fn apply_derived_fields(
   value: &mut Value,
   meta: &SessionMetadata,
   derived: Option<&Map<String, Value>>,
-  store: &charliebot_store::Store,
+  store: &Store,
   fields: SidebarFields,
 ) {
   let SidebarFields {
@@ -1155,7 +1156,7 @@ fn apply_derived_fields(
 fn fresh_sessions(
   features: &FeatureContext,
   ids: &[String],
-) -> Result<Vec<Arc<SessionMetadata>>, charliebot_store::StoreError> {
+) -> Result<Vec<Arc<SessionMetadata>>, StoreError> {
   let mut rows = Vec::new();
   for id in ids {
     if let Some(meta) = features.store.get_session_cached_or_read_sync(id)? {

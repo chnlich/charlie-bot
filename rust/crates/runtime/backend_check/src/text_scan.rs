@@ -235,9 +235,12 @@ fn scan_line(vocab: &Vocabulary, line: &str, number: usize, mode: Mode, found: &
   let indexed_words = words.iter().enumerate();
   for (index, word) in indexed_words {
     // A shell default glues its operator's dash to the value, as `:-openai/glm` in `${MODEL:-openai/glm}`: the word
-    // carries the dash, the value it names does not. A flag keeps its dashes for the positions below.
+    // carries the dash, the value it names does not. A `--` word is a flag name and names no value; a value passed to
+    // it is a word of its own.
     let value = word.text.trim_start_matches('-');
-    if let Some(class) = rules::value_class(vocab, value) {
+    if !word.text.starts_with("--")
+      && let Some(class) = rules::value_class(vocab, value)
+    {
       found.push(site(number, class, value));
     }
     if mode == Mode::Code
@@ -415,7 +418,7 @@ mod tests {
       pools: set(&["cheap"]),
       models: set(&[]),
       hosts: set(&["aigw.example.team"]),
-      id_prefixes: set(&["claude-"]),
+      id_prefixes: set(&["claude-", "gemini-"]),
       exempt_home_files: set(&[]),
     }
   }
@@ -592,6 +595,21 @@ mod tests {
     assert!(found.iter().all(|(_, _, value)| !value.starts_with('-')), "{found:?}");
     let flags = classes("charlie --backend cheap\n", "run.sh");
     assert_eq!(flags, vec![(1, Class::PoolId, "cheap".to_string())]);
+  }
+
+  /// A long flag whose name starts like a model id names no model. A value passed to a flag or a shell default does.
+  #[test]
+  fn a_long_flag_name_is_no_site_and_its_value_is() {
+    let flag = classes("charliebot usage scan --days 7 --gemini-daily-alert-usd 250\n", "run.md");
+    assert!(flag.is_empty(), "{flag:?}");
+    for line in ["${MODEL:-gemini-4-neon}\n", "--model gemini-4-neon\n", "--model=gemini-4-neon\n"]
+    {
+      let found = classes(line, "run.sh");
+      assert!(
+        found.contains(&(1, Class::ModelId, "gemini-4-neon".to_string())),
+        "{line}: {found:?}"
+      );
+    }
   }
 
   /// A code line that reads `config.yaml` and names `backends` reads the configuration itself. A line that writes a

@@ -18,6 +18,7 @@ mod listener_intake;
 mod listener_platform;
 pub mod metadata;
 pub(crate) mod pictures;
+mod post_mention;
 mod slack_client;
 pub mod slack_listener;
 mod thread_adapter;

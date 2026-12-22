@@ -107,6 +107,16 @@ impl Request {
     Request { method, url: url.into(), headers: Vec::new(), body: None }
   }
 
+  /// The absolute URL.
+  pub fn url(&self) -> &str {
+    &self.url
+  }
+
+  /// The headers, in send order.
+  pub fn headers(&self) -> &[(String, String)] {
+    &self.headers
+  }
+
   /// The request with one more header.
   pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Request {
     self.headers.push((name.into(), value.into()));

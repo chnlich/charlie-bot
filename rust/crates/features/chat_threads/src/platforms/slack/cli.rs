@@ -42,6 +42,7 @@ use crate::platforms::slack::dm_post_guard;
 use crate::platforms::slack::download;
 use crate::platforms::slack::draft_answers::answers_of;
 use crate::platforms::slack::draft_target;
+use crate::platforms::slack::post_mention;
 use crate::platforms::slack::slack_client::USER;
 use crate::platforms::slack::token::{self, TokenKind};
 use crate::thread_entry::MESSAGE_IDS;
@@ -63,6 +64,8 @@ enum SlackCommand {
   /// Attach this session to a Slack channel or thread link; `--move` takes it from the session that holds it
   Listen(ListenArgs),
   /// Send one authenticated Slack Web API request
+  ///
+  /// With `--token bot`, a `chat.postMessage` that starts a conversation other people read must mention the operator.
   Request(RequestCommand),
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
   Download(DownloadCommand),
@@ -214,7 +217,7 @@ pub(super) fn run_request_at(
   if token.trim().is_empty() {
     return Err(unavailable("slack", kind.key(), Some(&path)));
   }
-  let body = execute_request(&args.request, kind, &token, from_session.then_some(home_dir))?;
+  let body = execute_request(home_dir, &args.request, kind, &token, from_session)?;
   request::write_stdout(&label_thread_replies(home_dir, &args.request.url, body)?)
 }
 
@@ -245,19 +248,21 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
   serde_json::to_vec(&payload).map_err(|error| CliExit::error(error.to_string()))
 }
 
-/// `session_home` is the profile home when a session is the caller.
+/// `from_session` says that a CharlieBot session is the caller.
 fn execute_request(
+  home_dir: &Path,
   args: &RequestArgs,
   kind: TokenKind,
   token: &str,
-  session_home: Option<&Path>,
+  from_session: bool,
 ) -> Result<Vec<u8>, CliExit> {
   let request = args.prepare()?;
   token::admit(kind, &args.url)?;
-  if kind == TokenKind::Bot
-    && let Some(home) = session_home
-  {
-    dm_post_guard::admit(home, &args.url, &request, token)?;
+  if kind == TokenKind::Bot {
+    post_mention::check(home_dir, &request)?;
+    if from_session {
+      dm_post_guard::admit(home_dir, &args.url, &request, token)?;
+    }
   }
   let response = request::send(&request.bearer(token), &[token])?;
   if !(200..300).contains(&response.status) || slack_error(&response.body) {
@@ -499,10 +504,11 @@ mod tests {
 
     let token = token::token(home.path(), token_kind("user")).unwrap();
     let body = execute_request(
+      home.path(),
       &arguments(&format!("{url}/auth.test"), "user").request,
       TokenKind::User,
       &token,
-      None,
+      false,
     )
     .unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
@@ -607,7 +613,8 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true}"#);
 
     let token = token::token(home.path(), token_kind("bot")).unwrap();
-    execute_request(&arguments(&url, "bot").request, TokenKind::Bot, &token, None).unwrap();
+    execute_request(home.path(), &arguments(&url, "bot").request, TokenKind::Bot, &token, false)
+      .unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
 
     assert_eq!(token, BOT_TOKEN);
@@ -616,14 +623,16 @@ mod tests {
 
   #[test]
   fn an_ok_false_body_exits_one_and_redacts_the_token() {
+    let home = credentials_home(TABLE);
     let (url, receiver) =
       stub(200, format!(r#"{{"ok":false,"error":"invalid_auth {USER_TOKEN}"}}"#).as_bytes());
 
     let error = execute_request(
+      home.path(),
       &arguments(&format!("{url}/search.messages"), "user").request,
       TokenKind::User,
       USER_TOKEN,
-      None,
+      false,
     )
     .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
@@ -637,13 +646,15 @@ mod tests {
 
   #[test]
   fn a_non_2xx_status_exits_one() {
+    let home = credentials_home(TABLE);
     let (url, receiver) = stub(429, br#"{"error":"rate_limited"}"#);
 
     let error = execute_request(
+      home.path(),
       &arguments(&format!("{url}/conversations.history"), "user").request,
       TokenKind::User,
       USER_TOKEN,
-      None,
+      false,
     )
     .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
@@ -667,13 +678,15 @@ mod tests {
 
   #[test]
   fn a_success_body_redacts_the_token() {
+    let home = credentials_home(TABLE);
     let (url, receiver) = stub(200, format!(r#"{{"ok":true,"echo":"{USER_TOKEN}"}}"#).as_bytes());
 
     let body = execute_request(
+      home.path(),
       &arguments(&format!("{url}/users.list"), "user").request,
       TokenKind::User,
       USER_TOKEN,
-      None,
+      false,
     )
     .unwrap();
     let _ = receiver.recv_timeout(TIMEOUT);
@@ -684,11 +697,13 @@ mod tests {
 
   #[test]
   fn usage_errors_exit_two_without_a_token() {
+    let home = credentials_home(TABLE);
     let error = execute_request(
+      home.path(),
       &arguments("relative/path", "user").request,
       TokenKind::User,
       USER_TOKEN,
-      None,
+      false,
     )
     .unwrap_err();
     assert_eq!(error.code, 2);

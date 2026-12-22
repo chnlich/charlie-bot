@@ -55,10 +55,11 @@ fn default_auto_send_places() -> Vec<Place> {
   vec![Place::PublicChannel]
 }
 
-/// The profile's `slack:` section read from `<home>`, for a CLI process that loads no server config.
+/// The profile's `slack:` section read from `<home>`, for a CLI process that loads no server config. An absent or
+/// empty section is the default.
 pub(crate) fn read_section(home: &Path) -> anyhow::Result<SlackConfig> {
   let raw = config::read_yaml_document(&home.join(config::CONFIG_FILENAME))?;
-  Ok(match raw.get(NAME) {
+  Ok(match raw.get(NAME).filter(|section| !section.is_null()) {
     Some(section) => serde_json::from_value(serde_json::to_value(section)?)?,
     None => SlackConfig::default(),
   })

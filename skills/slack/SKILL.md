@@ -53,5 +53,8 @@ Read messages, search conversations, and look up users in the configured Slack w
 - Resolve a private channel by its ID, because channel listings can omit it while its history stays readable.
 - The bot-token listing shows which private channels allow posting; a channel member runs `/invite @<bot>` to let the
   bot post in one. Public channels accept posts without bot membership.
+- A bot post that starts a conversation other people read mentions the operator: `charliebot slack request` refuses
+  such a `chat.postMessage` without the mention. A later progress post in the bot's own announcement thread carries the
+  mention too.
 - A mention notifies only the conversation's members: when a post asks a colleague to act, mention them as `<@USERID>`
   so Slack notifies them. Correct a sent post in place with `chat.update`.

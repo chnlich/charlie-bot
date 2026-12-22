@@ -277,16 +277,20 @@ function registerOfflineShellListingUrl(listingUrlOf) {
 
 // Server-rendered data did not pass through the worker's fetch handler, so seed the same URLs from the page that
 // painted them. The shell's first-screen payload and initial sidebar rows are the offline copies for its next open.
+// The warm can run after the page switched sessions, so both URLs name the session of the embedded first screen, not
+// SESSION_ID: a copy stored under another session's URL paints the wrong messages when that session opens.
 function offlineShellSeedCopies() {
   const copies = [];
-  if (SESSION_ID && SESSION_BOOTSTRAP) {
+  if (SESSION_BOOTSTRAP) {
     copies.push({
-      url: new URL('/api/sessions/' + SESSION_ID + '/bootstrap', location.href).href,
+      url: new URL('/api/sessions/' + SESSION_BOOTSTRAP.session.id + '/bootstrap', location.href).href,
       body: SESSION_BOOTSTRAP,
     });
   }
   if (INITIAL_SESSIONS !== null && INITIAL_LOAD_ERRORS.length === 0) {
-    const activeSessionId = SESSION_ID || new URL(location.href).searchParams.get('session');
+    const activeSessionId = SESSION_BOOTSTRAP
+      ? SESSION_BOOTSTRAP.session.id
+      : SESSION_ID || new URL(location.href).searchParams.get('session');
     copies.push({
       url: new URL(offlineShellListingUrl(activeSessionId), location.href).href,
       body: INITIAL_SESSIONS,

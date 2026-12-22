@@ -87,6 +87,12 @@
 # template; the seed stays unchanged (trial-synthetic-rewrap.sh). Without it the copy keeps the seed's pages.
 # --in-caller-scope keeps the server in the caller's cgroup, which must already cap memory, and skips the scope probe
 # and the scope start and stop.
+# ENABLE_TRIAL_TALK=1 (with --seed-home) appends a synthetic voice.talk block to the trial's config.yaml — a
+# synthetic-live model and synthetic-speech speech model, an https endpoint under the reserved .invalid domain,
+# use_relay as the live default has it, a trial_talk.api_key credential whose synthetic value the trial's own
+# credentials.yaml holds, and the seed's first cron-bound session — so the Talk entries show and the Talk page opens
+# with no reach to an outside service. Any other value, and 1 without --seed-home, refuses the run. Unset or 0 leaves
+# config.yaml and credentials.yaml byte-identical.
 # Split rule: --helper-cli (default: the charliebot beside <server binary>) runs each kit-role verb, whose input is the
 # host, the live profile home or plain text: xattr, endpoint-option, session-weights, credential-key, free-port,
 # redact-stdin, and `config get`. The charliebot beside <server binary> runs the server and each verb that reads or
@@ -120,6 +126,7 @@ source "$SCRIPT_DIR/trial-serve-memory.sh"
 source "$SCRIPT_DIR/trial-oomd.sh"
 source "$SCRIPT_DIR/trial-command-path.sh"
 source "$SCRIPT_DIR/trial-signal.sh"
+source "$SCRIPT_DIR/trial-talk.sh"
 source "$SCRIPT_DIR/free-floor.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
@@ -165,6 +172,8 @@ IN_CALLER_SCOPE=0
 TREE_ROOT=
 SEED_HOME=
 ENABLE_REWRAP_SYNTHETIC=0
+ENABLE_TRIAL_TALK=${ENABLE_TRIAL_TALK:-0}
+TALK_SESSION=
 FREE_FLOOR_MIB=0
 BINARY=
 HELPER_CLI=
@@ -234,6 +243,7 @@ readonly IN_CALLER_SCOPE
 readonly TREE_ROOT
 readonly SEED_HOME
 readonly ENABLE_REWRAP_SYNTHETIC
+readonly ENABLE_TRIAL_TALK
 readonly COMMIT
 readonly BINARY
 readonly COMMAND
@@ -268,6 +278,7 @@ fi
 if (( ENABLE_REWRAP_SYNTHETIC == 1 )) && [[ -z $SEED_HOME ]]; then
   preflight_fail '--rewrap-synthetic re-wraps the pages of --seed-home, so it takes --seed-home <dir>'
 fi
+trial_talk_check
 
 # The serve server runs beside the live server, and this host gives an unprivileged process no read-only view of
 # /sys/fs/cgroup (an unprivileged user may not create the mount namespace a read-only bind needs). The guard is
@@ -314,6 +325,8 @@ fi
 if ! command -v jq >/dev/null 2>&1; then
   preflight_fail 'jq resolves on PATH for the probe answer'
 fi
+
+trial_talk_session
 
 if ! CLC_PATH=$(command -v charlie-code 2>/dev/null) || [[ -z $CLC_PATH ]]; then
   preflight_fail 'charlie-code resolves on PATH'
@@ -498,6 +511,7 @@ if [[ -n $TRIAL_CREDENTIAL ]]; then
 else
   printf 'charliebot:\n  access_key: %s\n' "$ACCESS_KEY" >"$CREDENTIALS"
 fi
+trial_talk_credentials "$CREDENTIALS"
 chmod 600 "$CREDENTIALS"
 printf 'header = "Authorization: Bearer %s"\n' "$ACCESS_KEY" >"$AUTH_CONFIG"
 chmod 600 "$AUTH_CONFIG"
@@ -595,6 +609,7 @@ $STAND_IN_OPTION_LINES
       api_base: http://127.0.0.1:9/v1
 EOF
 chmod 600 "$TRIAL_CB_HOME/config.yaml"
+trial_talk_config "$TRIAL_CB_HOME/config.yaml"
 
 export HOME="$TRIAL_HOME"
 export TMPDIR="$TMP_ROOT"

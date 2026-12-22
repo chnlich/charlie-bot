@@ -99,6 +99,10 @@ binary was built from another commit when the diff touches the set, and a binary
 driver, and every request and process read goes through that trial's server. `trial-side.sh` exits 2 on a serve call
 that leaves `--seed-home` out while `IMPROVE_MOCK_HOME` is set.
 
+A side whose pages must show the Talk entries sets `ENABLE_TRIAL_TALK=1` in its environment; the trial's config then
+holds a synthetic `voice.talk` block whose `.invalid` endpoint reaches no outside service. Both sides of a
+before/after pair set the same value, so the pages the pair compares differ only in the change under test.
+
 A serve-trial side whose driver is `dev/improve/page-load/perf-side.sh` — whether a round runs it or
 `dev/improve/side-outside-round.sh --side page-load` does — reads the host's five-minute load average, the second
 field of `/proc/loadavg`, before it takes the bench lock, writes its side record or starts any trial, server or

@@ -3978,7 +3978,9 @@ fn a_mock_home_generation_failure_names_the_cause_and_stops_the_round() {
 #[ignore = "integration"]
 fn the_forwarded_variables_reach_the_round_and_the_run_token_and_this_hosts_config_dir_do_not() {
   let world = World::new();
-  let run = world.run(&world.env());
+  let mut env = world.env();
+  env.insert("ENABLE_TRIAL_TALK".to_string(), "1".to_string());
+  let run = world.run(&env);
   assert_eq!(run.code, 0, "{}", run.describe());
 
   let text =
@@ -3994,6 +3996,7 @@ fn the_forwarded_variables_reach_the_round_and_the_run_token_and_this_hosts_conf
   assert_eq!(value("BASH_DEFAULT_TIMEOUT_MS"), Some("900000"));
   assert_eq!(value("BASH_MAX_TIMEOUT_MS"), Some("900000"));
   assert_eq!(value("CHARLIEBOT_SESSION_ID"), Some(world::SESSION_ID));
+  assert_eq!(value("ENABLE_TRIAL_TALK"), Some("1"));
   let round_home = format!("{remote_home}/improve/home");
   assert_eq!(value("CHARLIEBOT_HOME"), Some(round_home.as_str()));
   let config_dir = format!("{remote_home}/.claude-improve");

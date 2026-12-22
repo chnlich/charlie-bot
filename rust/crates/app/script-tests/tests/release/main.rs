@@ -1944,6 +1944,7 @@ fn copy_trial_scripts(repo: &Path) {
     "trial-oomd.sh",
     "trial-command-path.sh",
     "trial-signal.sh",
+    "trial-talk.sh",
     "free-floor.sh",
   ] {
     harness::copy_file(
@@ -2168,11 +2169,26 @@ impl ServeWorld {
   /// One serve trial: the tree root and `seed` as --tree-root and --seed-home, then `command` once the server
   /// answers. The command reads the seed path from MOCK_HOME_SEED.
   fn serve(&self, tree_root: &Path, seed: &Path, command: &[&str]) -> Run {
+    self.serve_env(tree_root, seed, command, &[])
+  }
+
+  /// One serve trial with `extra` set in the trial's environment beside the world's variables.
+  fn serve_env(
+    &self,
+    tree_root: &Path,
+    seed: &Path,
+    command: &[&str],
+    extra: &[(&str, &str)],
+  ) -> Run {
     let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let arguments =
       self.serve_arguments(tree_root, seed, &self.release.join("charliebot-server"), command);
     let mut trial = harness::command("bash", &self.env);
-    trial.env("MOCK_HOME_SEED", seed).env("MOCK_HOME_TOOL", mock_home()).args(arguments);
+    trial.env("MOCK_HOME_SEED", seed).env("MOCK_HOME_TOOL", mock_home());
+    for (name, value) in extra {
+      trial.env(name, value);
+    }
+    trial.args(arguments);
     harness::run(&mut trial)
   }
 
@@ -2927,6 +2943,66 @@ fn test_trial_helper_cli_without_xattr_refuses_by_name() {
   );
 }
 
+/// ENABLE_TRIAL_TALK takes 0 or 1 only: any other value refuses the run in its preflight with exit 2, naming the
+/// switch, before anything starts. Each refusal writes nothing under the TMPDIR.
+#[test]
+#[ignore = "integration"]
+fn test_trial_talk_switch_refuses_a_value_other_than_0_or_1() {
+  let world = PreflightWorld::new();
+  let scope = RoundScope::new("ux");
+
+  for value in ["2", "yes"] {
+    let run =
+      world.trial_with(scope.path(), &["--in-caller-scope"], &[("ENABLE_TRIAL_TALK", value)]);
+
+    assert_eq!(run.code, 2, "{value}: {}", run.describe());
+    assert!(
+      run.stderr.contains(&format!("ENABLE_TRIAL_TALK is 0 or 1, not {value}")),
+      "{value}: {}",
+      run.describe()
+    );
+    assert!(
+      !run.stdout.contains("FAIL serve Startup"),
+      "{value}: the trial reached its server start: {}",
+      run.describe()
+    );
+    assert_eq!(
+      fs::read_dir(scope.path()).expect("the TMPDIR").count(),
+      0,
+      "{value}: the refused run wrote into its TMPDIR"
+    );
+  }
+}
+
+/// ENABLE_TRIAL_TALK=1 writes the trial config a voice.talk block for --seed-home, so a serve trial without one
+/// refuses in its preflight with exit 2, naming the switch, before anything starts.
+#[test]
+#[ignore = "integration"]
+fn test_trial_talk_switch_refuses_1_without_a_seed_home() {
+  let world = PreflightWorld::new();
+  let scope = RoundScope::new("ux");
+
+  let run = world.trial_with(scope.path(), &["--in-caller-scope"], &[("ENABLE_TRIAL_TALK", "1")]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.contains("ENABLE_TRIAL_TALK=1"),
+    "the refusal names no switch: {}",
+    run.describe()
+  );
+  assert!(run.stderr.contains("--seed-home"), "the refusal names no seed home: {}", run.describe());
+  assert!(
+    !run.stdout.contains("FAIL serve Startup"),
+    "the trial reached its server start: {}",
+    run.describe()
+  );
+  assert_eq!(
+    fs::read_dir(scope.path()).expect("the TMPDIR").count(),
+    0,
+    "the refused run wrote into its TMPDIR"
+  );
+}
+
 /// A serve trial on a seed with no cron fixture (the bench's view shape) binds each seeded default to the seed's first
 /// session, so the trial starts and the scheduler has no session to create. Without the fallback it fails at CronBound,
 /// since the seed manifest lists no fixture task to bind.
@@ -3636,6 +3712,153 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
   assert!(listed, "the chat page lists mock-backend as a pool under the label: {pools}");
   assert_eq!(page_value(&html, "BACKEND_LABELS")["mock-backend"][""][0], MOCK_BACKEND_LABEL);
   assert_eq!(page_value(&html, "ACTIVE_SESSION_BACKEND"), "mock-backend");
+}
+
+/// The synthetic voice.talk block that ENABLE_TRIAL_TALK=1 appends to the trial's config.yaml: every value is a
+/// stand-in, the endpoint sits under the reserved .invalid domain, and the session is the seed manifest's first.
+fn expected_talk_block(session: &str) -> String {
+  format!(
+    concat!(
+      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://trial-talk.invalid/v1beta\n",
+      "    credential: trial_talk.api_key\n    use_relay: true\n    session: {session}\n",
+      "    speech_model: synthetic-speech\n"
+    ),
+    session = session
+  )
+}
+
+/// ENABLE_TRIAL_TALK=1 writes the trial's config a complete synthetic voice.talk block and its credentials a
+/// trial_talk section, so the served pages show the Talk entries and open the Talk page. The start page carries a
+/// Talk entry, the talk page answers 200 with the configured session, and one POST /api/voice/talk fails inside the
+/// server at the .invalid endpoint with the key scrubbed from the answer.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_talk_switch_writes_a_synthetic_voice_talk_block() {
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "2");
+  let manifest: serde_json::Value =
+    serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
+      .expect("the manifest JSON");
+  // The session the script's voice.talk.session resolves: the seed's first cron-bound session, else its first.
+  let session = manifest["cron_tasks"]
+    .get(0)
+    .and_then(|task| task["session_id"].as_str())
+    .or_else(|| manifest["sessions"][0]["id"].as_str())
+    .expect("the seed's talk session");
+  let tree_root = world.tree_root();
+  let copied = world.sandbox.root().join("trial-config.yaml");
+  let credentials = world.sandbox.root().join("trial-credentials.yaml");
+  let start_page = world.sandbox.root().join("start-page.html");
+  let talk_page = world.sandbox.root().join("talk-page.html");
+  let talk_answer = world.sandbox.root().join("talk-answer.json");
+  let talk_status = world.sandbox.root().join("talk-status.txt");
+  let fetch = format!(
+    concat!(
+      "cp \"$CHARLIEBOT_HOME/config.yaml\" \"$1\" && cp \"$CHARLIEBOT_HOME/credentials.yaml\" \"$2\" && ",
+      "curl -sf -H \"$CHARLIEBOT_SERVE_AUTH_HEADER\" \"$CHARLIEBOT_SERVE_URL/?session=\" -o \"$3\" && ",
+      "curl -sf -H \"$CHARLIEBOT_SERVE_AUTH_HEADER\" \"$CHARLIEBOT_SERVE_URL/?session={session}&talk=1\" -o \"$4\" && ",
+      "curl -s --max-time 90 -o \"$6\" -w '%{{http_code}}' -X POST -H \"$CHARLIEBOT_SERVE_AUTH_HEADER\" ",
+      "-H 'content-type: application/json' -d '{{}}' \"$CHARLIEBOT_SERVE_URL/api/voice/talk\" >\"$5\""
+    ),
+    session = session
+  );
+
+  let run = world.serve_env(
+    tree_root,
+    &seed,
+    &[
+      "sh",
+      "-c",
+      &fetch,
+      "sh",
+      &copied.display().to_string(),
+      &credentials.display().to_string(),
+      &start_page.display().to_string(),
+      &talk_page.display().to_string(),
+      &talk_status.display().to_string(),
+      &talk_answer.display().to_string(),
+    ],
+    &[("ENABLE_TRIAL_TALK", "1")],
+  );
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let config = fs::read_to_string(&copied).expect("the trial config");
+  assert!(config.contains(&expected_talk_block(session)), "{config}");
+  let credentials_text = fs::read_to_string(&credentials).expect("the trial credentials");
+  assert!(
+    credentials_text.contains("trial_talk:\n  api_key: synthetic-trial-talk-key\n"),
+    "{credentials_text}"
+  );
+  let start = fs::read_to_string(&start_page).expect("the start page");
+  assert!(start.contains("talk=1"), "the start page shows no Talk entry: {start}");
+  let talk = fs::read_to_string(&talk_page).expect("the talk page");
+  assert!(talk.contains("btn-talk"), "the talk page shows no Talk tab: {talk}");
+  assert!(
+    talk.contains(&format!("TALK_SESSION = \"{session}\"")),
+    "the talk page names no configured session: {talk}"
+  );
+  assert_eq!(
+    fs::read_to_string(&talk_status).expect("the talk answer status").trim(),
+    "502",
+    "the talk create did not fail at the .invalid endpoint"
+  );
+  let answer = fs::read_to_string(&talk_answer).expect("the talk answer");
+  assert!(!answer.contains("synthetic-trial-talk-key"), "the answer holds the key: {answer}");
+}
+
+/// ENABLE_TRIAL_TALK=0 and an unset switch leave the trial's config.yaml and credentials.yaml byte-identical: two
+/// serve trials, one with the switch unset and one at 0, write the same files once the per-run port and access key
+/// are masked.
+#[test]
+#[ignore = "integration"]
+fn test_trial_talk_switch_at_0_leaves_the_trial_files_unchanged() {
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "2");
+  let tree_root = world.tree_root();
+
+  // One serve trial that copies the trial's config.yaml and credentials.yaml out, `extra` set in its environment.
+  let copy = |tag: &str, extra: &[(&str, &str)]| {
+    let config = world.sandbox.root().join(format!("config-{tag}.yaml"));
+    let credentials = world.sandbox.root().join(format!("credentials-{tag}.yaml"));
+    let fetch = "cp \"$CHARLIEBOT_HOME/config.yaml\" \"$1\" && cp \"$CHARLIEBOT_HOME/credentials.yaml\" \"$2\"";
+    let run = world.serve_env(
+      tree_root,
+      &seed,
+      &["sh", "-c", fetch, "sh", &config.display().to_string(), &credentials.display().to_string()],
+      extra,
+    );
+    assert_eq!(run.code, 0, "{tag}: {}", run.describe());
+    (config, credentials)
+  };
+  let (config_unset, credentials_unset) = copy("unset", &[]);
+  let (config_zero, credentials_zero) = copy("0", &[("ENABLE_TRIAL_TALK", "0")]);
+
+  // The port pick and the access key differ per run; every other byte must match.
+  let mask = |text: &str| {
+    text
+      .lines()
+      .map(|line| {
+        if line.starts_with("  port: ") {
+          "  port: PORT".to_string()
+        } else if line.contains("access_key: ") {
+          line.split("access_key: ").next().unwrap_or("").to_string() + "access_key: KEY"
+        } else {
+          line.to_string()
+        }
+      })
+      .collect::<Vec<_>>()
+      .join("\n")
+  };
+  for (name, unset, zero) in [
+    ("config.yaml", config_unset, config_zero),
+    ("credentials.yaml", credentials_unset, credentials_zero),
+  ] {
+    let unset_text = fs::read_to_string(&unset).expect(name);
+    let zero_text = fs::read_to_string(&zero).expect(name);
+    assert_eq!(mask(&unset_text), mask(&zero_text), "{name} differs at 0");
+    assert!(!zero_text.contains("voice:"), "{name} holds a voice section at 0");
+    assert!(!zero_text.contains("trial_talk"), "{name} holds the talk credential at 0");
+  }
 }
 
 /// A serve trial fires no scheduled task: every cron task of its home reads `enabled: false` while the server serves,

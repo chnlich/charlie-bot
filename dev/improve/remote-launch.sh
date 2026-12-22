@@ -806,16 +806,17 @@ launch_stamp_end "$payload/launch-steps.log" agent-prepare "$prepare_started"
 env_started=$(launch_stamp_start)
 
 # The forwarded variables: the gateway and model settings of this backend, which start with
-# ANTHROPIC_ or CLAUDE_, and the two Bash timeouts the round needs. CLAUDE_CONFIG_DIR is the
-# worker's own config directory here, CLAUDE_CODE_OAUTH_TOKEN is the member's login, which section 1b
-# reads, and CHARLIEBOT_RUN_TOKEN authenticates to a server that the remote host does not have. The
+# ANTHROPIC_ or CLAUDE_, the two Bash timeouts the round needs, CHARLIEBOT_SESSION_ID, and the serve
+# trial's Talk switch, ENABLE_TRIAL_TALK. CLAUDE_CONFIG_DIR is the worker's own config directory
+# here, CLAUDE_CODE_OAUTH_TOKEN is the member's login, which section 1b reads, and
+# CHARLIEBOT_RUN_TOKEN authenticates to a server that the remote host does not have. The
 # tar payload holds no token: the member's login travels on the later `--prepare` channel and is stored
 # in the host's per-launch member-credential file. Values go into a file, never a command line.
 forwarded_name() {
   case $1 in
     ANTHROPIC_AUTH_TOKEN | ANTHROPIC_API_KEY) return 1 ;;
     CLAUDE_CONFIG_DIR | CLAUDE_CODE_OAUTH_TOKEN | CHARLIEBOT_RUN_TOKEN) return 1 ;;
-    ANTHROPIC_* | CLAUDE_* | BASH_DEFAULT_TIMEOUT_MS | BASH_MAX_TIMEOUT_MS | CHARLIEBOT_SESSION_ID) return 0 ;;
+    ANTHROPIC_* | CLAUDE_* | BASH_DEFAULT_TIMEOUT_MS | BASH_MAX_TIMEOUT_MS | CHARLIEBOT_SESSION_ID | ENABLE_TRIAL_TALK) return 0 ;;
     *) return 1 ;;
   esac
 }

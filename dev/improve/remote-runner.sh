@@ -271,7 +271,7 @@ read_launch_env() {
     name=${record%%=*}
     value=${record#*=}
     case $name in
-      ANTHROPIC_* | CLAUDE_* | BASH_DEFAULT_TIMEOUT_MS | BASH_MAX_TIMEOUT_MS | CHARLIEBOT_SESSION_ID)
+      ANTHROPIC_* | CLAUDE_* | BASH_DEFAULT_TIMEOUT_MS | BASH_MAX_TIMEOUT_MS | CHARLIEBOT_SESSION_ID | ENABLE_TRIAL_TALK)
         export "$name=$value"
         ;;
       *) fail 1 "the launch sent an unexpected variable name: $name" ;;

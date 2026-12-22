@@ -40,6 +40,7 @@ pub const REQUEST_EVENT_CORE_FIELDS: &[&str] = &[
   event_types::FROM_SESSION_NAME,
   event_types::INPUT_MODE,
   event_types::EVENT_INDEX,
+  event_types::ANSWERED_ITEMS,
 ];
 
 fn task_id_namespace() -> Uuid {

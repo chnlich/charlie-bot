@@ -35,6 +35,7 @@ mod archived_relay;
 mod closed_ancestor;
 pub mod deferred_delivery;
 mod input_body;
+mod page_answer;
 
 pub(crate) use admission::Admission;
 pub use archived_relay::check_session_reopen;
@@ -177,6 +178,8 @@ impl Dispatcher {
       fields.uploaded_files.as_deref(),
     )?;
 
+    let closed_items = page_answer::check(&self.features, session_id, event_type, content).await;
+
     // The event cache loads before the lock. Under the lock, a cold cache sends the node-state read to the checkpoint.
     self.store.prime_event_cache(session_id).await?;
     let live_epoch = self.store.live_aggregator_epoch(session_id);
@@ -253,6 +256,7 @@ impl Dispatcher {
         payload.push((event_types::INPUT_MODE.to_string(), Value::String(input_mode.to_string())));
       }
       payload.extend(fields.extra_fields.clone());
+      closed_items.stamp(&mut payload);
       let mut event = charliebot_store::control_events::build_control_event(
         event_type,
         actor,
@@ -289,6 +293,7 @@ impl Dispatcher {
     };
     lap("append");
     on_admitted();
+    closed_items.notify(&self.features, session_id).await;
     for (node_id, reopened, reopen_epoch) in restore_announcements {
       self.store.announce_appended_event(&node_id, &reopened, reopen_epoch).await?;
     }

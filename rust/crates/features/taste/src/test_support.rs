@@ -168,6 +168,12 @@ impl PageForksReader for SidecarForks {
     Ok(text.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned).collect())
   }
 
+  fn open_fork_numbers(&self, page: &Path) -> anyhow::Result<Vec<Option<String>>> {
+    // The sidecar names questions, not fork numbers; no test page pick names one.
+    let questions = self.open_fork_questions(page)?;
+    Ok(questions.into_iter().map(|_| None).collect())
+  }
+
   fn settled_lines(&self, page: &Path) -> anyhow::Result<Vec<String>> {
     let path = page.with_extension("settled");
     if !path.exists() {

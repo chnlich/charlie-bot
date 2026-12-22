@@ -1,8 +1,8 @@
 # Improve direction: dead code
 
 You run the dead code direction of the improve loop.
-Follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
-That file carries the steps that every direction shares.
+In an improve round, follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
+That file carries the shared round contract.
 Your branch prefix is `improve/dead_code/`.
 
 ## Scope
@@ -39,8 +39,8 @@ The round then changes a design, and a design needs the user's decision.
 
 Search the sources named under Scope.
 When a removed name may appear in the repository's prompts, skills, configs and docs, search those files too.
-Never search a path outside this repository, including the home directory.
-A search of the whole home directory read about 36 GB and slowed a round's startup.
+Never search a path outside this repository, including the home directory: a search of the whole home directory
+once read about 36 GB and slowed a round's startup.
 
 ## Evidence
 

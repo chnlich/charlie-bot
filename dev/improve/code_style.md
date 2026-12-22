@@ -1,8 +1,8 @@
 # Improve direction: code style
 
 You run the code style direction of the improve loop.
-Follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
-That file carries the steps that every direction shares.
+In an improve round, follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the round protocol.
+That file carries the shared round contract.
 Your branch prefix is `improve/code_style/`.
 
 ## Scope

@@ -464,17 +464,6 @@ const LAST_RUN_STATUS = {
   DELIVERED: 'delivered',
 };
 
-// The backend label a bound node's schedule line names: a pool-bound task shows the pool label with the member and
-// model its session's records carry ("Cheap → Codex GPT Luna · gpt-6-luna"), and a plain-bound task shows the recorded
-// model alone. A session whose records name neither has no label, so the row keeps only its schedule text, which is
-// the true state of a task that has not run on a plain backend. Returns null for that case.
-function scheduledBackendLabel(s) {
-  const pool = typeof BACKEND_POOLS !== 'undefined' && BACKEND_POOLS.find((candidate) => candidate.id === s.backend);
-  if (pool) return Sidebar.sessionBackendLabel(s);
-  if (!s.native_model) return null;
-  return {full: s.native_model, display: s.native_model, pool: false};
-}
-
 // The schedule slot of the task a row is bound to: the session's `task_schedule_slots` entry under that task's
 // name. Each task bound to a session keeps its own entry; a row with no entry yet shows no Last line.
 function boundTaskSlot(s) {
@@ -492,7 +481,7 @@ function renderScheduledFailedBadge(s) {
 }
 
 // A bound node's schedule line, on the one date line every sidebar row has (renderSessionTimeLine in groups-render.js):
-// the next run, or Disabled, then the backend label the records hold, then the row's notes, which cut at their end
+// the next run, or Disabled, then the bound session's backend label, then the row's notes, which cut at their end
 // first. The cron · timezone text and the Last line (the firing bookkeeping) are not on the row; the line's title
 // attribute carries both, so a scheduled row is as tall as every other row. The line sits on the sidebar's slate-850
 // (#172033). Its Next text keeps the blue of a scheduled row, and the backend label takes slate-400, which draws 6.34:1.
@@ -504,7 +493,7 @@ function renderSessionScheduleLine(s, notes = '') {
   if (slot.last_run_status) {
     details.push(`Last: ${slot.last_run_status}${slot.last_scheduled_run ? ', ' + formatBubbleTime(slot.last_scheduled_run) : ''}${slot.last_run_status === LAST_RUN_STATUS.FAILED && s.schedule_allow_failure ? ' (review needed)' : ''}`);
   }
-  const backend = scheduledBackendLabel(s);
+  const backend = Sidebar.sessionBackendLabel(s);
   const model = backend ? Sidebar.renderBackendLabel(backend, 'text-slate-400') : '';
   return `<span class="flex items-center gap-1.5 text-xs ${disabled ? 'text-slate-400' : 'text-blue-300'}"`
     + ` title="${escapeHtmlAttr(details.join('\n'))}">`

@@ -32,22 +32,16 @@ test('long labels keep the truncate class so the 320px sidebar clips them', () =
   assert.match(model[1], /\btruncate\b/);
 });
 
-test('a backend id retired from config renders the raw id', () => {
-  const model = modelSpan(row({backend: 'claude-fable-sub'}));
-  assert.equal(model[3], 'claude-fable-sub');
-  assert.equal(model[2], 'claude-fable-sub');
-});
-
 test('an Auto session row shows the Auto label and its current member', () => {
   const model = modelSpan(row({backend: 'auto', pool_member: 'claude-opus-5'}));
   assert.equal(model[2], 'Auto → CC · Opus 5');
-  assert.equal(model[3], 'Auto → CC · Opus 5');
+  assert.equal(model[3], 'Auto → Opus 5');
 });
 
 test('an Auto session row names the recorded model after the member', () => {
   const model = modelSpan(row({backend: 'auto', pool_member: 'claude-opus-5', native_model: 'claude-opus-5-5'}));
   assert.equal(model[2], 'Auto → CC · Opus 5 · claude-opus-5-5');
-  assert.equal(model[3], 'Auto → CC · Opus 5 · claude-opus-5-5');
+  assert.equal(model[3], 'Auto → Opus 5');
 });
 
 test('an Auto row with no recorded member shows the Auto label alone', () => {
@@ -76,8 +70,8 @@ test('a bound node row shows its cron lines in place of the time line, in every 
   );
   assert.ok(html.includes('session-backend'), 'an unbound row should show the model');
   assert.ok(bound.includes('0 9 * * *'));
-  // The records hold no model for a plain backend that has not run, so the row keeps only its schedule lines.
-  assert.equal(modelSpan(bound), null);
+  // The schedule line names the bound session's backend, whether or not the task has run.
+  assert.equal(modelSpan(bound)[3], 'Opus 5');
   // The same bound row form rides the Later and Archive views.
   assert.equal(modelSpan(loadGroupsWithCron().Sidebar.renderSessionItem(
     {id: 's1', name: 'demo', updated_at: '2026-07-29T17:12:00Z',
@@ -105,8 +99,8 @@ test('a bound row whose last scheduled run failed shows the failed icon on its t
   assert.equal(bound({last_run_status: 'success'}).includes('Last scheduled run failed'), false);
 });
 
-// The scheduled-task view: the bound node's schedule lines name the member and
-// model the session's records carry — `backend_from_pool: false` gates nothing.
+// The scheduled-task view: the bound node's schedule lines name the member
+// the session's records carry — `backend_from_pool: false` gates nothing.
 // The fixture mirrors the speedup-h2-wake records: backend cheap, pool_member and
 // native_backend codex-gpt-luna, native_model gpt-6-luna, backend_from_pool false.
 function boundPoolRow(extra) {
@@ -122,11 +116,11 @@ function boundPoolRow(extra) {
   );
 }
 
-test('a pool-bound task row shows the pool, its recorded member and its model', () => {
+test('a pool-bound task row shows the pool and its recorded member', () => {
   const html = boundPoolRow({});
   const model = modelSpan(html);
   assert.ok(model, 'bound row is missing its backend line');
-  assert.equal(model[3], 'Cheap → Codex GPT Luna · gpt-6-luna');
+  assert.equal(model[3], 'Cheap → Codex GPT Luna');
   assert.equal(model[2], 'Cheap → Codex GPT Luna · gpt-6-luna');
   assert.ok(html.includes('17 */4 * * *'), 'the cron text stays in the row title');
   assert.ok(html.includes('Last: success'), 'the Last status stays in the row title');
@@ -136,9 +130,9 @@ test('a scheduled row puts its Next run and its backend label on one flex line',
   const html = boundPoolRow({});
   assert.match(html, /<span class="flex items-center gap-1\.5 text-xs text-blue-300"/);
   assert.match(html, /<span class="flex-shrink-0">Next: /);
-  // The pool's stub, the arrow and the member text are their own spans; the member cuts at its end.
-  assert.match(html, /<span class="session-backend-pool">Cheap<\/span><span class="session-backend-tail">/);
-  assert.match(html, /<span class="session-backend-member truncate">Codex GPT Luna · gpt-6-luna<\/span>/);
+  // The pool name, the arrow and the member are their own spans, so the line can cut one and keep another.
+  assert.match(html, /<span class="session-backend-pool">Cheap<\/span><span class="session-backend-arrow">/);
+  assert.match(html, /<span class="session-backend-member truncate">Codex GPT Luna<\/span>/);
   assert.doesNotMatch(html, /class="block /);
 });
 
@@ -149,7 +143,7 @@ test('a pool-bound task that has not run shows the pool label alone', () => {
   assert.equal(model[3], 'Cheap');
 });
 
-test('a plain-bound task row shows the recorded model alone', () => {
+test('a plain-bound task row shows its backend option label, not the recorded model id', () => {
   const html = loadGroupsWithCron().Sidebar.renderSessionItem(
     {id: 's1', name: 'demo', updated_at: '2026-07-29T17:12:00Z', backend: 'claude-opus-5',
      native_model: 'claude-opus-5-5',
@@ -158,16 +152,17 @@ test('a plain-bound task row shows the recorded model alone', () => {
     'all'
   );
   const model = modelSpan(html);
-  assert.ok(model, 'a run plain-bound row names its model');
-  assert.equal(model[3], 'claude-opus-5-5');
+  assert.ok(model, 'a plain-bound row names its backend');
+  assert.equal(model[3], 'Opus 5');
 });
 
-test('a pool worker row shows its pool, its member and the model its records carry', () => {
+test('a pool worker row shows its pool and member, with the recorded model in its title', () => {
   // The worker's backend is the member its run uses; `pool` names the pool that row belongs to.
   const html = row({backend: 'claude-opus-5', pool: 'auto', pool_member: 'claude-opus-5', native_model: 'claude-opus-5-5'});
   const model = modelSpan(html);
   assert.ok(model, 'row is missing a .session-backend span');
-  assert.equal(model[3], 'Auto → CC · Opus 5 · claude-opus-5-5');
+  assert.equal(model[3], 'Auto → Opus 5');
+  assert.equal(model[2], 'Auto → CC · Opus 5 · claude-opus-5-5');
 });
 
 test('a worker switched from a pool to one option shows that option alone, whatever member it still records', () => {
@@ -176,4 +171,18 @@ test('a worker switched from a pool to one option shows that option alone, whate
   assert.ok(model, 'row is missing a .session-backend span');
   assert.equal(model[3], 'Opus 5');
   assert.equal(model[2], 'CC · Opus 5');
+});
+
+test('a backend id the label table no longer holds shows a readable name, with the id in its title', () => {
+  for (const [id, name] of [
+    ['codex-gpt-5.6-sol', 'GPT 5.6 Sol'],
+    ['claude-opus-4.8', 'Opus 4.8'],
+    ['oc-kimi-k3', 'Kimi K3'],
+    ['claude-aigw-deepseek-flash', 'DeepSeek Flash'],
+  ]) {
+    const model = modelSpan(row({backend: id}));
+    assert.ok(model, `${id}: row is missing a .session-backend span`);
+    assert.equal(model[3], name);
+    assert.equal(model[2], id);
+  }
 });

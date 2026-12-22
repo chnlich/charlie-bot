@@ -48,16 +48,18 @@ round_memory_record() {
 }
 
 # round_memory_scope_result <unit>: print the unit's systemd result: oom-kill when an OOM kill stopped the scope,
-# success or another result otherwise. systemd answers `show` with its default Result, success, for a unit that holds no
-# end result, so the state is read before the result. `unloaded` is printed when systemd no longer loads the unit, as it
-# does for a scope whose form dies of SIGKILL. `unfinished` is printed when the unit is still active after the settle
-# wait, as it is while a child of the form outlives the form. A unit that systemd cannot answer for prints
-# `unreadable`; the message of systemctl stays on stderr.
+# success or another result otherwise. A result other than success is final, since systemd keeps a scope's first failure,
+# so it is printed also while the unit is still stopping. systemd answers `show` with its default Result, success, for a
+# unit that holds no end result, so with that answer the state decides. `unloaded` is printed when systemd no longer
+# loads the unit, as it does for a scope whose form dies of SIGKILL. `unfinished` is printed when the unit is still
+# active after the settle wait, as it is while a child of the form outlives the form. A unit that systemd cannot answer
+# for prints `unreadable`; the message of systemctl stays on stderr.
 #
-# The wrapper reads the unit right after its form exits. On systemd 255, a scope whose form was SIGKILLed was still
-# active at that read and was unloaded within 0.1 s, so the read polls every 0.1 s for up to 2 s.
+# The wrapper reads the unit right after its form exits, so the read polls every 0.1 s until the unit ends. The settle
+# wait is ROUND_MEMORY_SETTLE_SECONDS, 100 s by default: a stop lasts while a process of the scope outlives its SIGTERM,
+# and systemd sends SIGKILL after the scope's stop timeout, 90 s by default (DefaultTimeoutStopSec).
 round_memory_scope_result() {
-  local polls=0 max_polls=20 state load active
+  local deadline=$(( SECONDS + ${ROUND_MEMORY_SETTLE_SECONDS:-100} )) state load active result
   while :; do
     if ! state=$(systemctl --user show -p LoadState -p ActiveState -p Result -- "$1"); then
       printf 'unreadable\n'
@@ -65,13 +67,14 @@ round_memory_scope_result() {
     fi
     load=$(sed -n 's/^LoadState=//p' <<<"$state")
     active=$(sed -n 's/^ActiveState=//p' <<<"$state")
+    result=$(sed -n 's/^Result=//p' <<<"$state")
+    [[ $result == success ]] || break
     case $active in
       active | activating | deactivating | reloading)
-        if (( polls == max_polls )); then
+        if (( SECONDS >= deadline )); then
           printf 'unfinished\n'
           return 0
         fi
-        polls=$((polls + 1))
         sleep 0.1
         ;;
       *) break ;;
@@ -80,7 +83,7 @@ round_memory_scope_result() {
   if [[ $load == not-found ]]; then
     printf 'unloaded\n'
   else
-    sed -n 's/^Result=//p' <<<"$state"
+    printf '%s\n' "$result"
   fi
 }
 

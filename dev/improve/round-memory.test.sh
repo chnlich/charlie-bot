@@ -53,7 +53,9 @@ result_line() {
 # The in-scope stand-in: the traps of the round's in-scope form around one Bash call of an agent, then the hold that
 # the agent spends on the result while the scope is stopped. Its arguments are the launch directory, the command and
 # the hold in seconds. It logs the call before it runs, as the agent does, and the result when the call returns. The
-# scope's stop can end it first, so the call may be left without a result.
+# scope's stop can end it first, so the call may be left without a result. The hold's sleep ignores SIGTERM, so it
+# outlives the stop of an OOM-killed scope, which then stays stopping: a child that is forked during the stop can miss
+# the SIGTERM the same way. The sleep starts before the command, so the stop cannot come before it.
 cat >"$TMP/in-scope.sh" <<'EOF'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -62,6 +64,8 @@ STDERR_PREFIX='improve memory test:'
 source "$MODULE"
 trap 'round_memory_record case "$launch_dir/scope-memory" "$launch_dir/memory-peaks.tsv"' EXIT
 trap 'exit 143' TERM
+(trap '' TERM; exec sleep "$hold") &
+hold_pid=$!
 jq -cn --arg c "$command" \
   '{type: "assistant", message: {content: [{type: "tool_use", id: "toolu_1", name: "Bash", input: {command: $c}}]}}' \
   >>"$launch_dir/round-events.ndjson"
@@ -70,7 +74,7 @@ bash -c "$command" || status=$?
 jq -cn --argjson s "$status" '
   {type: "user", message: {content: [{type: "tool_result", tool_use_id: "toolu_1", is_error: ($s != 0),
     content: ("Exit code " + ($s | tostring) + "\n")}]}}' >>"$launch_dir/round-events.ndjson"
-sleep "$hold" & wait "$!"
+wait "$hold_pid"
 EOF
 
 # run_scope <unit> <cap> <launch dir> <command> <hold seconds>: the in-scope stand-in in a transient scope with that
@@ -95,6 +99,9 @@ result=$(round_memory_scope_result "$unit.scope")
 [[ $result == oom-kill ]] || die "systemd's result for the scope is $result, not oom-kill"
 round_memory_report "$launch/scope-memory" "$launch/round-events.ndjson" "$unit.scope" 64M "$status" "$result" \
   2>"$TMP/oom.err"
+# End the hold's sleep, so the unit reaches its end state before the reset.
+systemctl --user kill --signal=KILL "$unit.scope"
+systemctl --user stop "$unit.scope"
 systemctl --user reset-failed "$unit.scope"
 record=$(<"$TMP/oom.err")
 stop_line="the round's scope $unit.scope ended with result oom-kill under MemoryMax=64M;"
@@ -143,7 +150,8 @@ status=0
 systemd-run --user --scope --quiet --unit="$unit" -p MemoryMax=64M -p MemorySwapMax=0 -- \
   bash -c 'sleep 30 >/dev/null 2>&1 & kill -9 $$' || status=$?
 [[ $status == 137 ]] || die "a form killed by SIGKILL exited $status, not 137"
-result=$(round_memory_scope_result "$unit.scope")
+# The live child outlasts any settle wait, so a short one reads the same state as the default.
+result=$(ROUND_MEMORY_SETTLE_SECONDS=3 round_memory_scope_result "$unit.scope")
 systemctl --user stop "$unit.scope"
 [[ $result == unfinished ]] || die "systemd's end state for the scope with a live child is $result, not unfinished"
 

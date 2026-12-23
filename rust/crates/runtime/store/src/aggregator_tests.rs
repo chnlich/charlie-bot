@@ -916,7 +916,7 @@ fn a_pooled_quota_failover_names_the_pool_members_and_keeps_each_raw_id() {
   );
 }
 
-/// A pool switch between two options of different models commits as the fallback notice: the band names each
+/// A pool switch between two options of different models commits as the fallback notice: it names each
 /// option's label, and `content` keeps the sentence the system line shows.
 #[test]
 fn a_pool_switch_between_models_commits_the_fallback_notice() {

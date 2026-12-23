@@ -603,7 +603,7 @@ function applyTurnOutline(root) {
 function renderMessagesIntoContainer(container, messages, sessionId) {
   const streamEl = document.getElementById('streaming-msg');
   const streamHtml = streamEl ? streamEl.outerHTML : '';
-  const list = messages || [];
+  const list = (messages || []).filter(msg => !Chat.isModelSwitchNotice(msg));
   const parts = list.map(msg => globalThis.renderMessage(msg, sessionId));
   container.innerHTML = parts.join('') + streamHtml;
   globalThis.postProcessRenderedMessages(container);

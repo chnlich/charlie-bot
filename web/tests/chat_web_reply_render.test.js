@@ -134,73 +134,13 @@ test('a system pill wraps its text, so a long quota failover notice stays whole'
   }
 });
 
-test('a model fallback notice renders as the amber band for each notice shape', () => {
+test('a waiting notice renders as a grey system pill that keeps its text whole', () => {
   const context = loadChatRendering();
-  const render = (fields) => context.renderMessage(
-      {role: 'model_fallback_notice', id: 'm1', content: 'stored line', timestamp: null, ...fields}, 'sess-1');
-  const names = {configured_model: 'old-model', served_models: ['new-model', 'other-model']};
-  const switched = (lead) => new RegExp(lead + ' switched: <b[^>]*>old-model</b> → <b[^>]*>new-model, other-model</b>');
-  const isBand = (html) => {
-    assert.ok(html.includes('data-message-role="model_fallback_notice"'));
-    assert.ok(html.includes('max-w-[90%] w-full') && html.includes('border-amber-500'), 'the notice is the amber band');
-    assert.ok(html.includes(context.cbIcon('warning', 20, 'flex-shrink-0 text-amber-400')));
-    assert.ok(!html.includes('justify-center') && !html.includes('truncate'));
-  };
-
-  const refusal = render({...names, subagent: false, reason: 'safeguard refusal (cyber)'});
-  isBand(refusal);
-  assert.match(refusal, switched('Model'));
-  assert.ok(refusal.includes('Until this turn ends. The safety check refused the request: safeguard refusal (cyber).'));
-
-  const reasonless = render({...names, subagent: false});
-  isBand(reasonless);
-  assert.ok(reasonless.includes('Until this turn ends. Reason: not reported.'));
-
-  const subagent = render({...names, subagent: true});
-  isBand(subagent);
-  assert.match(subagent, switched('Subagent model'));
-  assert.ok(subagent.includes('<div>Reason: not reported.</div>'));
-
-  const quota = render({configured_model: 'A · low', served_models: ['B · main']});
-  isBand(quota);
-  assert.ok(quota.includes('>A · low</b> → '));
-  assert.ok(quota.includes('<div>stored line</div>'), 'a quota notice keeps its stored text');
-
-  // A notice stored before the model fields, and a waiting line, carry only their text.
-  const textOnly = render({});
-  isBand(textOnly);
-  assert.ok(textOnly.includes('<div>stored line</div>'));
-  assert.ok(!textOnly.includes('switched'));
-
-  const hostile = render({configured_model: '<img>', served_models: ['<b>x'], subagent: false, reason: '<script>'});
-  assert.ok(!hostile.includes('<img>') && !hostile.includes('<b>x') && !hostile.includes('<script>'));
-  assert.ok(hostile.includes('&lt;img&gt;'));
-  assert.ok(!render({content: '<img>'}).includes('<img>'));
-
-  const system = context.renderMessage({role: 'system', id: 's1', content: 'line', timestamp: null}, 'sess-1');
-  assert.ok(system.includes('justify-center') && system.includes('bg-slate-700/50'), 'a system line stays a grey pill');
-  assert.ok(!system.includes('amber'));
-});
-
-// A pool switch between two models commits as a model_fallback_notice whose labels are the options' labels and whose
-// content is the quota sentence; the band names the labels and keeps the sentence as its detail.
-test('a pool switch notice bands the option labels over the quota sentence', () => {
-  const context = loadChatRendering();
-  const sentence = 'Quota exhausted on CC · Opus · product (opus): switched to Mixed → Devin · SWE-2.1 (xhigh) (swe); '
-      + 'CC · Opus · product recovers at 2030-01-02T03:04+00:00';
-  const html = context.renderMessage({
-    role: 'model_fallback_notice',
-    id: 'p1',
-    configured_model: 'CC · Opus · product',
-    served_models: ['Devin · SWE-2.1 (xhigh)'],
-    content: sentence,
-    timestamp: null,
-  }, 'sess-1');
+  const html = context.renderMessage(
+      {role: 'model_fallback_notice', id: 'm1', content: '<img> waits', timestamp: null}, 'sess-1');
   assert.ok(html.includes('data-message-role="model_fallback_notice"'));
-  assert.ok(html.includes('border-amber-500'), 'the pool switch draws the amber band');
-  assert.ok(html.includes('Model switched: <b class="font-bold text-white">CC · Opus · product</b> → '
-      + '<b class="font-bold text-white">Devin · SWE-2.1 (xhigh)</b>'), 'the band names both option labels');
-  assert.ok(html.includes('<div>' + context.escapeHtml(sentence) + '</div>'), 'the sentence stays as the detail');
+  assert.ok(html.includes('justify-center') && html.includes('bg-slate-700/50') && !html.includes('amber'));
+  assert.ok(html.includes('&lt;img&gt; waits') && !html.includes('<img>'));
 });
 
 test('a handler_ok row draws the check ahead of its task and message', () => {

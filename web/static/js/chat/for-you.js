@@ -106,7 +106,7 @@ let emptyRowLine = null;
 let emptyRowNamesComposer = null;
 
 // The store's entries that For you shows, in order. A worker session shows the user's messages, its refused
-// sends' rows and its model fallback notices.
+// sends' rows and its model fallback notices that name no models.
 function items(entries) {
   lastEntryCount = entries.length;
   if (emptyRow && emptyRowNamesComposer !== (lastEntryCount === 0)) renderEmptyRow();

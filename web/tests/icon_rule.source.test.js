@@ -41,6 +41,13 @@ function byFile(file, rows) {
 // Each exception excuses one line: the file, the exact text the line contains, and the reason. A finding is excused
 // only when its file and its line both match an entry, so a new icon-like line in a listed file still fails.
 const EXCEPTIONS = [
+  ...byFile('web/templates/index.html', [
+    ['id="model-switch-arrow">→</span>', PROSE_REASON],
+    ['<div><b id="model-switch-panel-old"></b> → <b id="model-switch-', PROSE_REASON],
+  ]),
+  ...byFile('web/static/js/chat/model-switch.js', [
+    ["'Model switched: ' + from + ' → ' + to", PROSE_REASON],
+  ]),
   ...byFile('prompts/debug_template.html', [
     ['<svg viewBox="0 0 930 110" xmlns="http://www.w3.org/2000/svg" role', DIAGRAM_REASON],
     ['refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#5b677', DIAGRAM_REASON],

@@ -258,40 +258,46 @@ test('For you shows only the user, web reply, notice and error rows, in order', 
   assert.deepEqual(rowsOf(rig.root), FIXTURE_ROWS);
 });
 
-// The For-you layer keeps a model fallback notice, for a manager and a worker, in For you and in Everything.
-const FALLBACK_NOTICE = 'Answered by claude-opus-4-8 instead of claude-opus-5-6 until this turn ends. '
-  + 'Reason: safeguard refusal (cyber).';
+// The page draws no model switch row: the view row's line names the last switch. A notice without the model names says
+// that a message waits, so it stays a row, in For you and in Everything.
+const WAITING_NOTICE = 'Auto is out of quota. This message waits and runs at 2030-01-01 00:00 UTC.';
+const SWITCH = {configured_model: 'old-model', served_models: ['new-model']};
+const WORKER = {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY};
+const PAGES = [{}, {view: 'everything'}, WORKER, {...WORKER, view: 'everything'}];
 
-function fallbackMessages() {
-  return [
+function noticeRows(root) {
+  return root.querySelectorAll('[data-message-role="model_fallback_notice"]');
+}
+
+test('a switch is no row on load or live, and a waiting notice is a grey row', () => {
+  const messages = [
     eMsg('user', 'fu', 'question'),
-    eMsg('model_fallback_notice', 'fm', FALLBACK_NOTICE),
+    eMsg('model_fallback_notice', 'fm', 'switched', SWITCH),
+    eMsg('model_fallback_notice', 'fsub', 'subagent switched', {...SWITCH, subagent: true}),
+    eMsg('model_fallback_notice', 'fw', WAITING_NOTICE),
     eMsg('assistant', 'fa', 'working'),
     eMsg('separator', 'fs', '', {event_index: 801}),
   ];
-}
-
-test('For you shows the model fallback notice for a manager and a worker', () => {
-  const manager = forYouRig(fallbackMessages());
-  assert.ok(rowsOf(manager.root).includes('model_fallback_notice'), 'the manager For you keeps the notice');
-  const notice = manager.root.querySelector('[data-message-role="model_fallback_notice"]');
-  assert.ok(notice.textContent.includes(FALLBACK_NOTICE), 'the notice text shows');
-
-  const worker = forYouRig(fallbackMessages(), {
-    profile: 'worker',
-    workerSummary: OPEN_WORKER_SUMMARY,
-  });
-  assert.ok(rowsOf(worker.root).includes('model_fallback_notice'), 'the worker For you keeps the notice');
+  for (const options of PAGES) {
+    for (const loaded of [messages.length, 1]) {
+      const rig = forYouRig(messages.slice(0, loaded), options);
+      messages.slice(loaded).forEach((msg) => rig.engine.appendMessage(msg));
+      settle(rig.timers);
+      const notices = noticeRows(rig.root);
+      assert.equal(notices.length, 1, `${JSON.stringify(options)} with ${loaded} loaded`);
+      assert.ok(notices[0].textContent.includes(WAITING_NOTICE));
+    }
+  }
 });
 
-test('Everything shows the model fallback notice for a manager and a worker', () => {
-  for (const options of [{}, {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY}]) {
-    const rig = forYouRig(fallbackMessages(), {...options, view: 'everything'});
-    settle(rig.timers);
-    const notice = rig.root.querySelector('[data-message-role="model_fallback_notice"]');
-    assert.ok(notice, `the notice row shows in Everything (${JSON.stringify(options)})`);
-    assert.ok(notice.textContent.includes(FALLBACK_NOTICE), 'the notice text shows');
-  }
+test('an older page and the bootstrap\'s older For-you rows bring no switch row', () => {
+  const rig = forYouRig([eMsg('user', 'late', 'later')], {
+    hasMore: true,
+    forYouHead: [eMsg('model_fallback_notice', 'head-switch', 'switched', SWITCH)],
+  });
+  rig.engine.prependMessages([eMsg('model_fallback_notice', 'old-switch', 'switched', SWITCH)]);
+  settle(rig.timers);
+  assert.equal(noticeRows(rig.root).length, 0);
 });
 
 // One worker Run's block: its header, one reply and the separator that ends it.
@@ -303,22 +309,18 @@ function workerRunMessages(n) {
   ];
 }
 
-test('Everything keeps a worker model switch outside the folded Run blocks, at page load and on live append', () => {
+test('Everything keeps a waiting notice outside the folded turns', () => {
   const messages = [
     ...workerRunMessages(1),
-    eMsg('model_fallback_notice', 'switch', FALLBACK_NOTICE),
-    ...workerRunMessages(2),
-    ...workerRunMessages(3),
+    eMsg('user', 'wu', 'question'),
+    eMsg('assistant', 'wa1', 'working'),
+    eMsg('model_fallback_notice', 'wait', WAITING_NOTICE),
+    eMsg('assistant', 'wa2', 'done'),
+    eMsg('separator', 'ws', '', {event_index: 950}),
   ];
-  const options = {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY, view: 'everything'};
-  for (const loaded of [messages.length, 3]) {
-    const rig = forYouRig(messages.slice(0, loaded), options);
-    messages.slice(loaded).forEach((msg) => rig.engine.appendMessage(msg));
-    settle(rig.timers);
-    const notices = rig.root.querySelectorAll('[data-message-role="model_fallback_notice"]');
-    assert.equal(notices.length, 1, `one band with ${loaded} messages loaded`);
-    assert.deepEqual([...rig.engine.segments].map((seg) => seg.kind), ['turn', 'flat', 'turn', 'turn']);
-  }
+  const rig = forYouRig(messages, {view: 'everything'});
+  settle(rig.timers);
+  assert.equal(noticeRows(rig.root).length, 1);
 });
 
 function replyRound() {

@@ -3,8 +3,7 @@
   const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
   const {
     VIEW_EVERYTHING, VIEW_FOR_YOU, registered, setChildren, isStable, separatorPanels, activeEngines,
-    supportsTurnEngine, TurnEngine, MAX_WINDOW_TURNS,
-    takeSwitchLead
+    supportsTurnEngine, TurnEngine, MAX_WINDOW_TURNS
   } = Chat.turnEngineParts;
   // Re-orders a pending tail's entries in place, where its received inputs' receipts put them.
   function placeTailInPlace(entries) {
@@ -595,6 +594,7 @@
     // turn wrappers are not re-derived, and the return value is the pixel
     // shift the existing content moved down by.
     prependMessages(messages) {
+      messages = messages.filter((msg) => !Chat.isModelSwitchNotice(msg));
       const pageRecords = new Set();
       const headByKey = new Map();
       for (const entry of this.forYouHead) {
@@ -681,6 +681,7 @@
     },
     // ---- ingest: live stream --------------------------------------------------
     appendMessage(msg, forceScroll) {
+      if (Chat.isModelSwitchNotice(msg)) return;
       // A replayed frame of a message the engine already holds (the copy's first screen, then the socket's catch-up)
       // is dropped, so the message renders once.
       if (msg.id != null && msg.id !== '' && this.entries.some((entry) => entry.msg.id === msg.id)) return;
@@ -702,12 +703,6 @@
       pending.entries.push(entry);
       if (receivedIndexOf(msg) !== null) placeTailInPlace(pending.entries);
       pending.cachedSig = null;
-      const lead = takeSwitchLead(pending.entries);
-      if (lead.length) {
-        this.segments.splice(this.segments.length - 1, 0, {kind: 'flat', entries: lead, pending: false});
-        this.domBySeg.get(pending)?.remove();
-        this.domBySeg.delete(pending);
-      }
 
       let closed = null;
       if (isStable(msg) && msg.role === SEPARATOR_ROLE) {

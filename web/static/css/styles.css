@@ -198,7 +198,39 @@
    390 px and 1440 px the two touch with no gap, and the switcher reads as drawn over the text. A bottom padding
    of the same 12 px the row already holds above the labels keeps the clipped line clear of them.
    No row, strip or control is added. The labels keep their place. */
-#chat-view-toggle { padding-bottom: 0.75rem; }
+#chat-view-toggle { padding-bottom: 0.75rem; position: relative; }
+/* The view tabs and the row's marks keep their size. The model switch line (chat/model-switch.js) takes what is left
+   and gives way to them, so the row keeps one height at every width. */
+#chat-view-toggle [data-chat-view-option],
+#freshness-mark,
+#catch-up-line { flex-shrink: 0; white-space: nowrap; }
+#model-switch { display: flex; flex: 1 1 0; min-width: 0; margin-left: 0.75rem; align-self: center; }
+#model-switch.hidden { display: none; }
+#model-switch-line {
+  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 24px; padding: 0 10px;
+  overflow: hidden; white-space: nowrap; font-size: 12px; line-height: 16px;
+  color: #fde68a; background: rgba(245, 158, 11, 0.2); border: 1px solid #f59e0b; border-radius: 6px;
+}
+#model-switch-icon { display: flex; flex: none; color: #fbbf24; }
+#model-switch-lead, #model-switch-arrow, #model-switch-time { flex: none; }
+#model-switch-old, #model-switch-new {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #fff; font-weight: 700;
+}
+/* The old name takes only what the new one leaves, so the new name is cut only when the old one is gone. */
+#model-switch-old { flex: 1 1 0; max-width: max-content; }
+#model-switch-new { flex: 0 1 auto; }
+#model-switch-line.no-time #model-switch-time,
+#model-switch-line.no-lead #model-switch-lead,
+#model-switch-line.no-old #model-switch-old { display: none; }
+#model-switch-line.no-old { padding: 0 7px; gap: 4px; }
+#model-switch-panel {
+  position: absolute; z-index: 30; top: calc(100% - 0.5rem); left: 1rem; right: 1rem; max-width: 37rem;
+  padding: 10px 14px; font-size: 13px; line-height: 19px; overflow-wrap: anywhere;
+  color: #fde68a; background: #1e293b; border: 1px solid #f59e0b; border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+#model-switch-panel.hidden { display: none; }
+#model-switch-panel b { color: #fff; }
 /* The For you empty row's one action: the Everything switch, drawn as a filled control in the active-tab blue. It keeps
    the button's own 36 px box (py-2 around a 20 px line), so the row's height does not change. */
 .for-you-empty-action {

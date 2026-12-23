@@ -47,6 +47,9 @@ pub struct TaskFacts {
   pub delivered_reports: HashSet<(String, String)>,
   /// The click record of each Waiting on you item the user clicked and that is still on the list: one per item.
   pub clicked: Vec<ClickRecord>,
+  /// The events that may record a model switch of the main conversation, oldest first: the newest one per pair of
+  /// models or backends ([`crate::model_switch_events`]).
+  pub model_switches: Vec<SharedChatEvent>,
   pub events_by_id: EventIdIndex,
   pub covered: usize,
 }

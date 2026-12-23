@@ -23,6 +23,7 @@ use charliebot_store::{
 use serde_json::{Map, Value};
 
 use super::live_state::LiveState;
+use crate::model_switch::{MODEL_SWITCH_FIELD, model_switch_in_force};
 use crate::{api, listener_overlay, listing, worker_transcript};
 
 pub(super) const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
@@ -672,6 +673,7 @@ pub(super) fn active_backend_payload(
     "switchable_backends".to_string(),
     Value::Array(switchable.into_iter().map(Value::String).collect()),
   );
+  payload.insert(MODEL_SWITCH_FIELD.to_string(), model_switch_in_force(store, meta, cfg)?);
   Ok(payload)
 }
 

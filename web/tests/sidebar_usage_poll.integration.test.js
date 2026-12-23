@@ -1104,6 +1104,7 @@ test('createSession switches open chat through SPA state without full reload', a
     active_backend: 'codex-o3',
     active_backend_type: 'codex',
     switchable_backends: [],
+    model_switch: null,
     has_more: false,
     older_for_you: [],
   });
@@ -1430,4 +1431,33 @@ test('a refused star write restores the row star and shows the refusal in the pa
   assert.deepEqual(toasts.map((toast) => ({
     message: toast.message, isError: toast.isError, aboveComposer: toast.options.aboveComposer,
   })), [{message: 'The store refused the star', isError: true, aboveComposer: true}]);
+});
+
+test('the poll hands model_switch to the line, a turn\'s end reads once more, and a session change clears it', async () => {
+  const {context, fetchCalls} = buildContext();
+  const shown = [];
+  context.Chat.setModelSwitch = (msg) => shown.push(msg);
+  context.ensureActiveSessionViewPolling = () => {};
+  context.renderUsageFromData = () => {};
+  const notice = {role: 'model_fallback_notice', id: 'switch'};
+  const answers = [undefined, notice];
+  const fetchUsage = context.fetch;
+  context.fetch = async (url, opts) => {
+    const response = await fetchUsage(url, opts);
+    const data = await response.json();
+    const modelSwitch = answers.shift() || null;
+    return {...response, json: async () => ({...data, model_switch: modelSwitch})};
+  };
+
+  context.masterThinking = true;
+  const inflight = context.pollActiveSessionView();
+  // The turn ends while the poll is in flight: its answer may predate the end.
+  context.pollAfterTurn();
+  await inflight;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fetchCalls.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(shown)), [null, notice]);
+
+  context.Sidebar.sessionViewParts.teardownActiveSessionView();
+  assert.equal(shown.at(-1), null);
 });

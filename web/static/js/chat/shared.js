@@ -13,6 +13,13 @@ const SEPARATOR_ROLE = 'separator';
 const PAGE_REQUEST_RETRY_BASE_MS = 1000;
 const PAGE_REQUEST_RETRY_MAX_MS = 30000;
 
+// A model fallback notice that names both models records a switch (or a subagent's). The list draws none: the view
+// row's line names the last switch (model-switch.js). A notice without the names says that a message waits.
+function isModelSwitchNotice(msg) {
+  return msg.role === 'model_fallback_notice' && Boolean(msg.configured_model)
+    && Array.isArray(msg.served_models) && msg.served_models.length > 0;
+}
+
 // The pending-trigger bell's body, read from the icon table (icons.js): the sidebar row's bell
 // (sidebar/status.js) still wraps this body in its own svg element. The tray draws the bell through
 // cbIcon directly.
@@ -44,7 +51,7 @@ function disclosureIcon(open, size, cls = '') {
 // caller moves them ahead of the next span in arrival order. There they become
 // that span's own inputs, at its front before its first assistant. A received
 // input is never carried: it stays in its round, and the steps split at it.
-// They split at a model fallback notice too, so a model switch never folds away.
+// They split at a waiting notice (a model fallback notice) too, so it never folds away.
 // A round that records receipts takes its inputs by receipt, so an input that
 // arrived before its first assistant message and has no receipt is carried too,
 // except the span's first input, which opened the round. A span with no
@@ -90,7 +97,7 @@ function splitTurnSpan(items, roleOf, isReceived) {
   if (!head && ownInputs.length) head = ownInputs[ownInputs.length - 1];
   if (!head) head = items[0] || null;
   if (!head) return {ownInputs, carried, head: null, conclusion: null, fold: [], folds: []};
-  // The folds are the steps between head and conclusion, cut at each received input and model fallback notice: the
+  // The folds are the steps between head and conclusion, cut at each received input and waiting notice: the
   // steps before one and the steps after it are two folds with that message between them.
   const folds = [];
   if (conclusion) {
@@ -494,6 +501,7 @@ const CHAT_ONLY = {
   messageIdentityAttrs,
   toolInputSummary,
   isErrorRow,
+  isModelSwitchNotice,
   turnEngines,
   activeTurnEngineFor,
 };

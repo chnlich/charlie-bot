@@ -27,7 +27,7 @@ pub fn is_model_switch(backends: &BackendsConfig, from: &str, to: &str) -> bool 
 }
 
 /// A switch between two configured options whose models differ is a model change, so it renders as the fallback
-/// notice the page bands, with `content` keeping the sentence the system line shows. Every other switch stays the
+/// notice that names both models, with `content` keeping the sentence the system line shows. Every other switch stays the
 /// system line.
 pub(super) fn quota_failover_message(
   backends: &BackendsConfig,

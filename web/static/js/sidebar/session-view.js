@@ -22,6 +22,7 @@
     // Active session view poll
     // ---------------------------------------------------------------------------
     activeSessionViewPollInflight: false,
+    pollAgain: false,
     // The first For-you row a switch paints. The engine reports it once per mounted view through renderSessionView; the
     // switch that mounted the view is the one that timed it. A page load has no switch and reports nothing.
     switchTiming: null,
@@ -191,6 +192,8 @@ function teardownActiveSessionView() {
   resetLazySessionData();
   dropCatchUp();
   disposeActiveTurnEngine();
+  // The line of the session this leaves goes with its list.
+  Chat.setModelSwitch(null);
   // The view this leaves stands its pagination down, and its pending requests abort here.
   Sidebar.sessionViewParts.standDownOlderPages();
   abortViewRequests();
@@ -361,6 +364,7 @@ function applyTranscriptUpdate(data) {
     } else if (!since && THINKING_SINCE) {
       THINKING_SINCE = null;
       stopThinking({preserveSessionIndicator: true});
+      pollAfterTurn();
     } else if (since) {
       THINKING_SINCE = since;
     }
@@ -427,6 +431,7 @@ async function pollActiveSessionView(opts) {
     globalThis.ACTIVE_NATIVE_MODEL = data.session.native_model || null;
     setSwitchableBackends(data.switchable_backends);
     updateActiveBackendBadges();
+    Chat.setModelSwitch(data.model_switch);
     globalThis.renderUsageFromData(data.usage);
     // The session record holds the round ratings the server has now. A stored first screen can show older ones; each
     // poll of the open session replaces them and repaints the round buttons already drawn.
@@ -442,7 +447,21 @@ async function pollActiveSessionView(opts) {
   } finally {
     viewState.activeSessionViewPollInflight = false;
     globalThis.ensureActiveSessionViewPolling();
+    if (viewState.pollAgain) {
+      viewState.pollAgain = false;
+      pollActiveSessionView({force: true});
+    }
   }
+}
+
+// The poll runs only during a turn, so what changes near a turn's end (a model switch, or the return from one) is read
+// once more after it. A poll in flight may have left before the end, so the read follows it.
+function pollAfterTurn() {
+  if (viewState.activeSessionViewPollInflight) {
+    viewState.pollAgain = true;
+    return;
+  }
+  pollActiveSessionView({force: true});
 }
 
 // ---------------------------------------------------------------------------
@@ -545,6 +564,7 @@ function buildEmptySessionBootstrap(session) {
     active_backend: backend,
     active_backend_type: BACKEND_TYPES ? (BACKEND_TYPES[backend] || '') : '',
     switchable_backends: [],
+    model_switch: null,
     has_more: false,
     older_for_you: [],
   };
@@ -555,7 +575,8 @@ function buildEmptySessionBootstrap(session) {
     ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, setActiveBackendId, setSwitchableBackends,
     updateActiveBackendBadges, setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput,
     buildEmptySessionBootstrap,
-    pollActiveSessionView, getDefaultBackendId, getActiveBackendId, transcriptTarget, cancelTranscriptTarget,
+    pollActiveSessionView, pollAfterTurn, getDefaultBackendId, getActiveBackendId, transcriptTarget,
+    cancelTranscriptTarget,
     stopActiveSessionViewPolling, startThinking, updateThinkingTime, cancelMaster, switchBackend
   };
 })();

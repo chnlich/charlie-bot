@@ -711,6 +711,15 @@ test('a reloaded two-row answer stays whole outside the fold', () => {
   assert.deepEqual([...split.fold], []);
 });
 
+test('a model switch notice stays outside the folded steps', () => {
+  const {context} = loadChatContext({getElementById: () => null});
+  const split = context.splitTurnSpan(
+      ['user', 'assistant', 'tool', 'model_fallback_notice', 'tool', 'assistant'].map((role, id) => ({role, id})),
+      (message) => message.role,
+      () => false);
+  assert.deepEqual([...split.folds].map((group) => [...group].map((message) => message.id)), [[1, 2], [4]]);
+});
+
 // --- (k) a received input is drawn at its receipt point ------------------------
 // The log of one turn: u1, u2 and u3 are received during it, u4 is not yet. A
 // received input's received_index is the log index of its delivery row; it is

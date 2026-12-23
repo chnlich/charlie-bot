@@ -226,7 +226,10 @@
       "type": "message",
       "message": {
         "role": "model_fallback_notice",
+        "configured_model": "synthetic-model",
+        "served_models": "abc",
         "content": "Answered by a, b, c instead of synthetic-model until this turn ends. Reason: not reported.",
+        "subagent": false,
         "timestamp": null,
         "event_index": 6,
         "id": "legacy:6"

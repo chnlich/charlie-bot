@@ -44,6 +44,7 @@ function disclosureIcon(open, size, cls = '') {
 // caller moves them ahead of the next span in arrival order. There they become
 // that span's own inputs, at its front before its first assistant. A received
 // input is never carried: it stays in its round, and the steps split at it.
+// They split at a model fallback notice too, so a model switch never folds away.
 // A round that records receipts takes its inputs by receipt, so an input that
 // arrived before its first assistant message and has no receipt is carried too,
 // except the span's first input, which opened the round. A span with no
@@ -89,15 +90,15 @@ function splitTurnSpan(items, roleOf, isReceived) {
   if (!head && ownInputs.length) head = ownInputs[ownInputs.length - 1];
   if (!head) head = items[0] || null;
   if (!head) return {ownInputs, carried, head: null, conclusion: null, fold: [], folds: []};
-  // The folds are the steps between head and conclusion, cut at each received input: the steps before a
-  // receipt and the steps after it are two folds with the input between them.
+  // The folds are the steps between head and conclusion, cut at each received input and model fallback notice: the
+  // steps before one and the steps after it are two folds with that message between them.
   const folds = [];
   if (conclusion) {
     const queued = new Set(carried);
     const foldStart = ownInputs.length ? firstAssistantIdx : 1;
     let group = [];
     for (let i = foldStart; i < conclusionIdx; i++) {
-      if (isReceived(items[i])) {
+      if (isReceived(items[i]) || roleOf(items[i]) === 'model_fallback_notice') {
         if (group.length) folds.push(group);
         group = [];
       } else if (!queued.has(items[i])) {

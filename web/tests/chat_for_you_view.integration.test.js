@@ -258,8 +258,7 @@ test('For you shows only the user, web reply, notice and error rows, in order', 
   assert.deepEqual(rowsOf(rig.root), FIXTURE_ROWS);
 });
 
-// A model fallback notice is a system pill the For-you layer keeps, for a manager and a worker, in For you and in
-// Everything. The stored message carries only its role and text.
+// The For-you layer keeps a model fallback notice, for a manager and a worker, in For you and in Everything.
 const FALLBACK_NOTICE = 'Answered by claude-opus-4-8 instead of claude-opus-5-6 until this turn ends. '
   + 'Reason: safeguard refusal (cyber).';
 

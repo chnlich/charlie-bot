@@ -197,6 +197,11 @@ async fn a_model_out_of_quota_answers_each_input_on_the_default_pool_and_returns
   let said = lines(&stack, &session.id)?;
   assert_eq!(said.len(), 1, "one line per change of the answering backend: {said:?}");
   assert!(said[0].starts_with(&format!("{OWN} is out of quota until 2999-01-02")), "{said:?}");
+  let notice = events_of(&stack, &session.id, event_types::MODEL_FALLBACK_NOTICE)?.remove(0);
+  let own = notice[event_types::CONFIGURED_MODEL].as_str().expect("the notice names the model");
+  let answering = notice[event_types::SERVED_MODELS][0].as_str().expect("and the one answering");
+  assert!(said[0].starts_with(&format!("{own} is ")), "{said:?}");
+  assert!(said[0].contains(&format!(". {answering} answers ")), "{said:?}");
   assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
   let prompt = std::fs::read_to_string(
     stack.store().run_dir(&session.id, &runs[0].id).join(LAUNCH_TEXT_FILENAME),

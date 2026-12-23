@@ -351,16 +351,23 @@ mod tests {
   use std::path::Path;
   use std::sync::Arc;
 
-  use charliebot_core::config::{CREDENTIALS_FILENAME, CharlieBotConfig};
+  use axum::body::Body;
+  use axum::extract::State;
+  use axum::http::{Method, Request, StatusCode};
+  use charliebot_core::config::{BackendOption, CREDENTIALS_FILENAME, CharlieBotConfig};
+  use charliebot_core::run_token::RunTokenClaims;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::{
-    BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+    ReviewImageReads,
   };
+  use charliebot_store::metadata::TaskProfile;
+  use tempfile::TempDir;
 
   use super::*;
 
   /// A feature context over a temporary home whose credentials carry an access key, for a caller that must verify.
-  fn caller_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  fn caller_context() -> (TempDir, Arc<TaskRuntime>) {
     let home = tempfile::tempdir().expect("temporary home");
     std::fs::write(
       home.path().join(CREDENTIALS_FILENAME),
@@ -375,24 +382,24 @@ mod tests {
   #[tokio::test]
   async fn improve_start_refuses_a_run_token_whose_run_is_unknown_with_401() {
     let (_home, tasks) = caller_context();
-    let claims = charliebot_core::run_token::RunTokenClaims {
+    let claims = RunTokenClaims {
       session_id: "synthetic-caller".to_string(),
       run_id: "no-such-run".to_string(),
       agent: "synthetic".to_string(),
     };
     let token = charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key")
       .expect("run token");
-    let request = axum::http::Request::builder()
-      .method(axum::http::Method::POST)
+    let request = Request::builder()
+      .method(Method::POST)
       .uri(wire::START_PATH)
       .header(axum::http::header::CONTENT_TYPE, "application/json")
       .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
-      .body(axum::body::Body::from("{}"))
+      .body(Body::from("{}"))
       .expect("request builds");
 
-    let response = start_improve_loop(axum::extract::State(Arc::clone(&tasks)), request).await;
+    let response = start_improve_loop(State(Arc::clone(&tasks)), request).await;
 
-    assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
   }
 
   /// The factory the test registry never calls: the loop start only reads the config.
@@ -401,10 +408,10 @@ mod tests {
   impl BackendFactory for NeverLaunched {
     fn build(
       &self,
-      _option: Option<&charliebot_core::config::BackendOption>,
+      _option: Option<&BackendOption>,
       _cfg: &CharlieBotConfig,
       _launch: LaunchArgs,
-    ) -> anyhow::Result<Box<dyn charliebot_services::backend::AgentBackend>> {
+    ) -> anyhow::Result<Box<dyn AgentBackend>> {
       anyhow::bail!("the improve-loop test launches no backend")
     }
   }
@@ -436,7 +443,7 @@ mod tests {
             manual_compact: false,
             compact_hint: None,
             resume_reloads_instructions: true,
-            review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+            review_image_reads: ReviewImageReads::None,
           },
           option_model: |_| Ok(()),
           factory: Arc::new(NeverLaunched),
@@ -453,11 +460,7 @@ mod tests {
   #[test]
   fn a_pool_session_starts_the_loop_on_its_pool_id_when_calls_improve_is_unset_or_session() {
     let home = tempfile::tempdir().expect("temporary home");
-    let mut meta = SessionMetadata::new(
-      "pool-session",
-      "Pool session",
-      charliebot_store::metadata::TaskProfile::Manager,
-    );
+    let mut meta = SessionMetadata::new("pool-session", "Pool session", TaskProfile::Manager);
     meta.backend = "auto".to_string();
 
     for improve_call in ["", "session"] {

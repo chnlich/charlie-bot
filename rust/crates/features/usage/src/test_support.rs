@@ -8,7 +8,7 @@ use std::sync::Arc;
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_services::backend::Env;
 use charliebot_services::test_home::features_at;
-use charliebot_services::usage::{NativeCacheRead, UsageSource};
+use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 
 /// The usage sources in the order the server registers them: Claude Code, Codex, opencode, Antigravity, CLC and
@@ -19,8 +19,8 @@ pub fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["claude-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -30,8 +30,8 @@ pub fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["codex-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -41,8 +41,8 @@ pub fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["opencode-", "oc-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -52,8 +52,8 @@ pub fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["antigravity-", "agy-"],
     ids_by_config: false,
     run_logs_only: true,
-    native_input: charliebot_services::usage::NativeInput::Exclusive,
-    native_scope: charliebot_services::usage::NativeScope::Conversation,
+    native_input: NativeInput::Exclusive,
+    native_scope: NativeScope::Conversation,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
     implementation: None,
   })?;
@@ -63,8 +63,8 @@ pub fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["charlie-code-", "clc-"],
     ids_by_config: false,
     run_logs_only: true,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -74,8 +74,8 @@ pub fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["devin-"],
     ids_by_config: true,
     run_logs_only: true,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
     implementation: None,
   })?;

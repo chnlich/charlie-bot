@@ -1,6 +1,7 @@
 //! The usage page's tests: the rows, tiles and stamps of a seeded ledger, and of
 //! synthetic rows with no ledger behind them. The page never captures, so no test reads a real home or log.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -8,8 +9,11 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use charliebot_core::list_price::{self, TokenCounts};
-use charliebot_services::usage::{NativeCacheRead, RecordKind, UsageRecord, UsageSource};
+use charliebot_services::usage::{
+  NativeCacheRead, NativeInput, NativeScope, RecordKind, UsageRecord, UsageSource,
+};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
+use http::request::Parts;
 use http::{Method, Request, StatusCode};
 use jiff::Timestamp;
 use rusqlite::params;
@@ -51,7 +55,7 @@ fn page_features(home: &Path, mut registry: RuntimeHooks) -> Arc<FeatureContext>
   feature_context_at(home, repo_root(), registry)
 }
 
-fn parts(path: &str) -> http::request::Parts {
+fn parts(path: &str) -> Parts {
   Request::builder()
     .method(Method::GET)
     .uri(path)
@@ -338,8 +342,8 @@ fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["charlie-code-", "clc-"],
     ids_by_config: false,
     run_logs_only: true,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -349,8 +353,8 @@ fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["opencode-", "oc-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -360,8 +364,8 @@ fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["claude-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -371,8 +375,8 @@ fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["codex-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -653,7 +657,7 @@ fn every_tile_total_sums_to_the_page_total() {
   let per_src = &context["ctx"]["per_src"];
   let tiles: f64 =
     [CC, CODEX, OC, AGY, CLC].iter().map(|source| per_src[source]["total"].as_f64().unwrap()).sum();
-  assert_eq!(Count::Real(tiles).compare(page_total), std::cmp::Ordering::Equal);
+  assert_eq!(Count::Real(tiles).compare(page_total), Ordering::Equal);
   assert_eq!(per_src[AGY]["total"], json!(0));
 }
 

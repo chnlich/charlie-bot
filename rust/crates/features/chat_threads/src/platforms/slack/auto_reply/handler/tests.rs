@@ -2,7 +2,7 @@
 //! answers the pipeline's reads from the shared test double and accepts the operator's posts; an injection lands between
 //! the decision and the send, so each race of the send check is run for real.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,7 +29,9 @@ use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio::sync::{Notify, OnceCell};
+use uuid::Uuid;
 
 use super::super::burst_read;
 use super::super::fixed_text::{self, Language};
@@ -41,6 +43,7 @@ use super::super::tests::{
 };
 use super::super::ts::SlackTs;
 use super::context::Run;
+use super::log::{Key, Log, Outcome, Record};
 use charliebot_services::AutoReplyStatus;
 
 use super::{HANDLER, Status, gate, guard, log, run_at};
@@ -289,7 +292,7 @@ fn is_material_query(text: &str) -> bool {
 }
 
 async fn serve(slack: &Arc<Slack>) -> String {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback port");
+  let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback port");
   let address = listener.local_addr().expect("the listener has an address");
   let router = Router::new().fallback(handle).with_state(Arc::clone(slack));
   tokio::spawn(async move {
@@ -396,7 +399,7 @@ impl Harness {
     self.events().iter().filter(|event| event["type"] == kind).count()
   }
 
-  fn log(&self) -> log::Log {
+  fn log(&self) -> Log {
     log::read(&self.features, &self.slack.session).expect("the handler log reads")
   }
 
@@ -430,10 +433,10 @@ impl Harness {
 
   /// The record the run wrote for the burst whose last message is `ts` in `channel`.
   fn record_sent(&self, channel: &str, ts: &str) -> bool {
-    let key: log::Key = (channel.to_string(), ts.parse().expect("the ts parses"));
+    let key: Key = (channel.to_string(), ts.parse().expect("the ts parses"));
     let log = self.log();
     match record_of(&log, &key).map(|record| &record.outcome) {
-      Some(log::Outcome::Draft { draft_id, .. }) => log.is_sent(draft_id),
+      Some(Outcome::Draft { draft_id, .. }) => log.is_sent(draft_id),
       _ => false,
     }
   }
@@ -715,10 +718,10 @@ async fn a_burst_that_cannot_be_read_for_an_hour_gets_one_undecided_row_and_no_r
   harness.run().await;
   assert!(harness.posted().is_empty(), "a burst that was never read is not answered");
   assert_eq!(harness.count(DRAFT_REGISTERED), 0);
-  let key: log::Key = (PUBLIC_CHANNEL.to_string(), ts_ago(3700).parse().expect("the ts parses"));
+  let key: Key = (PUBLIC_CHANNEL.to_string(), ts_ago(3700).parse().expect("the ts parses"));
   let row = harness.log();
   let record = record_of(&row, &key).expect("the operator gets a row for the burst");
-  assert!(matches!(&record.outcome, log::Outcome::Skipped { reason } if reason == "undecided"));
+  assert!(matches!(&record.outcome, Outcome::Skipped { reason } if reason == "undecided"));
   let before = harness.events();
   harness.run().await;
   assert_eq!(harness.events(), before, "the row is written once");
@@ -1000,7 +1003,7 @@ fn one_burst_holds_one_claim_at_a_time() {
 
 /// The conversation reads the harness has seen so far: every history, replies and channel read.
 /// The last record of `key` in the log.
-fn record_of<'a>(log: &'a log::Log, key: &log::Key) -> Option<&'a log::Record> {
+fn record_of<'a>(log: &'a Log, key: &Key) -> Option<&'a Record> {
   log.records().filter(|record| record.channel == key.0 && record.ts == key.1).last()
 }
 
@@ -1141,10 +1144,10 @@ async fn a_top_level_post_of_the_operator_answers_a_dm_thread_burst() {
   assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 1, "the burst gets one row");
   assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the row is marked seen");
   assert!(harness.posted().is_empty(), "the operator answered, so nothing is posted");
-  let key: log::Key = (DM_CHANNEL.to_string(), root.parse().expect("the ts parses"));
+  let key: Key = (DM_CHANNEL.to_string(), root.parse().expect("the ts parses"));
   let log = harness.log();
   let record = record_of(&log, &key).expect("the row is written");
-  assert!(matches!(&record.outcome, log::Outcome::Skipped { reason } if reason == "no_reply"));
+  assert!(matches!(&record.outcome, Outcome::Skipped { reason } if reason == "no_reply"));
 }
 
 #[tokio::test]
@@ -1171,10 +1174,10 @@ async fn a_top_level_post_of_the_operator_answers_a_group_dm_thread_burst() {
   assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 1, "the burst gets one row");
   assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the row is marked seen");
   assert!(harness.posted().is_empty(), "the operator answered, so nothing is posted");
-  let key: log::Key = (group.to_string(), root.parse().expect("the ts parses"));
+  let key: Key = (group.to_string(), root.parse().expect("the ts parses"));
   let log = harness.log();
   let record = record_of(&log, &key).expect("the row is written");
-  assert!(matches!(&record.outcome, log::Outcome::Skipped { reason } if reason == "no_reply"));
+  assert!(matches!(&record.outcome, Outcome::Skipped { reason } if reason == "no_reply"));
 }
 
 #[tokio::test]
@@ -2039,7 +2042,7 @@ async fn a_mark_an_earlier_build_wrote_under_the_thread_parent_is_still_read() {
         &harness.slack.session,
         json!({
           "type": kind,
-          "id": uuid::Uuid::new_v4().to_string(),
+          "id": Uuid::new_v4().to_string(),
           ACTOR_FIELD: ACTOR_SYSTEM,
           "channel": PUBLIC_CHANNEL,
           "ts": root,
@@ -2080,10 +2083,10 @@ async fn an_unreadable_thread_follow_up_gets_one_undecided_row_and_keeps_the_ear
   ));
   harness.slack.fail_conversation_reads.store(true, Ordering::SeqCst);
   harness.run().await;
-  let key: log::Key = (PUBLIC_CHANNEL.to_string(), root.parse().expect("the ts parses"));
+  let key: Key = (PUBLIC_CHANNEL.to_string(), root.parse().expect("the ts parses"));
   let row = harness.log();
   let record = record_of(&row, &key).expect("the second question gets a row");
-  assert!(matches!(&record.outcome, log::Outcome::Skipped { reason } if reason == "undecided"));
+  assert!(matches!(&record.outcome, Outcome::Skipped { reason } if reason == "undecided"));
   let first_ts = ts_ago(4500).parse().expect("the ts parses");
   assert!(
     row.covering(PUBLIC_CHANNEL, first_ts).is_some(),
@@ -2162,7 +2165,7 @@ async fn only_the_messages_with_replies_have_their_threads_read() {
   let mut expected: Vec<String> = (0..23).map(|n| format!("question {n}")).collect();
   expected.extend(["reply 0".to_string(), "reply 1".to_string()]);
   assert_eq!(text, json!(expected.join("\n")));
-  let read: std::collections::BTreeSet<String> =
+  let read: BTreeSet<String> =
     harness.slack.threads_read.lock().expect("the list is not poisoned").iter().cloned().collect();
   assert_eq!(read, roots.into_iter().collect());
 }

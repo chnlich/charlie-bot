@@ -17,13 +17,18 @@ use axum::serve::ListenerExt;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::ws_client;
 use charliebot_core::event_types;
+use charliebot_services::Late;
 use charliebot_services::turn::TurnContribution;
 use charliebot_services::turn::{CheckResult, TurnInput};
+use charliebot_store::ChatEvent;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionStatus, UtcDateTime};
 use charliebot_store::trigger_files::TriggerStatus;
 use futures_util::SinkExt;
+use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 use super::{
   Bot, ConnectionExit, DISCORD, DM_NOTICE, DiscordThreadAdapter, FOLLOW_TRIGGER_PREFIX,
@@ -31,13 +36,16 @@ use super::{
   reconnect_backoff_after_drop, run_connection, run_listener_loop,
   run_listener_loop_with_initial_backoff, stop_reason, summon_session_id, thread_name,
 };
+use crate::driver::ChannelDriver;
 use crate::listener_connection::{Backoff, socket_options};
 use crate::platforms::discord::discord_client::{DiscordClient, message_content_intent_enabled};
+use crate::platforms::discord::driver::DiscordDriver;
 use crate::platforms::discord::test_support::{
   ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN, recent_snowflake,
 };
+use crate::turn_contribution::ChannelTurn;
 use charliebot_tasks::archive_scanner;
-use charliebot_tasks::session_archive;
+use charliebot_tasks::session_archive::{self, ArchiveMode};
 
 const GUILD: &str = "900000000000000010";
 const PARENT: &str = "900000000000000020";
@@ -69,7 +77,7 @@ struct GatewayState {
 struct Gateway {
   url: String,
   state: Arc<GatewayState>,
-  task: tokio::task::JoinHandle<()>,
+  task: JoinHandle<()>,
 }
 
 impl Gateway {
@@ -208,7 +216,7 @@ fn settings() -> Settings {
   Settings { https_proxy: None, no_proxy: Some("127.0.0.1,localhost".to_string()), cert_file: None }
 }
 
-fn http_client() -> reqwest::Client {
+fn http_client() -> Client {
   http_client::client(&settings()).unwrap()
 }
 
@@ -685,7 +693,7 @@ async fn test_text_channel_summon_starts_thread_and_session() {
     .load_chat_events_sync(&sid)
     .unwrap()
     .iter()
-    .map(charliebot_store::ChatEvent::to_value)
+    .map(ChatEvent::to_value)
     .collect::<Vec<_>>();
   let summon = events.iter().find(|event| event["type"] == event_types::AGENT_MESSAGE).unwrap();
   assert_eq!(summon["content"], format!("<@{BOT_USER}> plan the release"));
@@ -764,7 +772,7 @@ async fn test_thread_summon_binds_the_thread_and_labels_from_the_parent() {
     .load_chat_events_sync(&sid)
     .unwrap()
     .iter()
-    .map(charliebot_store::ChatEvent::to_value)
+    .map(ChatEvent::to_value)
     .find(|event| event["type"] == event_types::AGENT_MESSAGE)
     .unwrap();
   assert_eq!(summon["discord"]["channel_id"], THREAD);
@@ -998,9 +1006,8 @@ async fn test_archived_session_skips_an_unmentioned_message() {
 }
 
 /// A fixed timestamp far enough back that a `ttl` session with it as its only activity is due at once.
-fn long_ago() -> charliebot_store::metadata::UtcDateTime {
-  charliebot_store::metadata::UtcDateTime::parse("2020-01-01T00:00:00Z")
-    .expect("the fixed timestamp parses")
+fn long_ago() -> UtcDateTime {
+  UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
 }
 
 #[tokio::test]
@@ -1054,7 +1061,7 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
   assert_eq!(accepted, Some(sid.clone()));
   assert_eq!(home.features.store.task_state(&sid).unwrap(), "open");
   let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
-  assert_eq!(session_archive::mode_of(&meta).unwrap(), session_archive::ArchiveMode::Ttl);
+  assert_eq!(session_archive::mode_of(&meta).unwrap(), ArchiveMode::Ttl);
   let stored: String = home
     .features
     .store
@@ -1342,7 +1349,7 @@ async fn test_post_reply_refuses_422_and_posts_nothing_on_a_file_server_link() {
       .load_chat_events_sync(&sid)
       .unwrap()
       .iter()
-      .all(|event| event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+      .all(|event| event.get("type").and_then(CompactValue::as_str)
         != Some(crate::platforms::discord::event_types::DISCORD_REPLY))
   );
 }
@@ -1380,22 +1387,20 @@ fn test_thread_check_blocks_a_summon_round_without_a_reply_then_notices_the_seco
 #[tokio::test]
 async fn test_applies_to_turn_claims_only_a_discord_thread_session() {
   let home = Home::new(true).await;
-  let handles = charliebot_services::Late::default();
+  let handles = Late::default();
   handles.set(Arc::clone(&home.handles));
   let sid = discord_session(&home).await;
   let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
   assert!(
-    crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::new(
-      handles.clone()
-    )
-    .applies_to_turn(&home.features, &meta)
-    .unwrap()
+    ChannelTurn::<DiscordDriver>::new(handles.clone())
+      .applies_to_turn(&home.features, &meta)
+      .unwrap()
   );
 
   let plain = home.plain_session("plain-session").await.id;
   let plain_meta = home.features.store.get_session(&plain).await.unwrap().unwrap();
   assert!(
-    !crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::new(handles.clone())
+    !ChannelTurn::<DiscordDriver>::new(handles.clone())
       .applies_to_turn(&home.features, &plain_meta)
       .unwrap()
   );
@@ -1413,7 +1418,7 @@ async fn a_reopened_session_with_no_discord_place_reads_no_credential() {
   let home = Home::new(false).await;
   let plain = home.plain_session("plain-reopened").await.id;
 
-  <crate::platforms::discord::driver::DiscordDriver as crate::driver::ChannelDriver>::session_reopened(
+  <DiscordDriver as ChannelDriver>::session_reopened(
     Arc::clone(&home.handles),
     &plain,
     "unarchive",
@@ -1428,7 +1433,7 @@ async fn a_reopened_session_with_a_discord_place_fails_loudly_without_a_token() 
   let home = Home::new(false).await;
   let sid = discord_session(&home).await;
 
-  let error = <crate::platforms::discord::driver::DiscordDriver as crate::driver::ChannelDriver>::session_reopened(
+  let error = <DiscordDriver as ChannelDriver>::session_reopened(
     Arc::clone(&home.handles),
     &sid,
     "unarchive",

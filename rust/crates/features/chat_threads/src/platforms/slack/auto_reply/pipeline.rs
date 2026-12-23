@@ -354,7 +354,7 @@ impl<'a> Pipeline<'a> {
     };
     let answered = Decision {
       kind: Kind::Answer,
-      reply: Some(self.marked(&reply, language)),
+      reply: Some(self.marked(&reply)),
       sources,
       skip_reason: None,
       job_info_missing: false,
@@ -368,7 +368,7 @@ impl<'a> Pipeline<'a> {
     let rest = fixed_text::rest_over(language, &self.operator_name);
     Ok(Decision {
       kind: Kind::NeedsOperator,
-      reply: Some(self.marked(&format!("{reply}\n{rest}"), language)),
+      reply: Some(self.marked(&format!("{reply}\n{rest}"))),
       skip_reason: Some(SkipReason::NeedsOperator),
       ..answered
     })
@@ -645,7 +645,7 @@ impl<'a> Pipeline<'a> {
   ) -> Decision {
     Decision {
       kind: Kind::NeedsOperator,
-      reply: Some(self.marked(&fixed_text::hand_over(language, &self.operator_name), language)),
+      reply: Some(self.marked(&fixed_text::hand_over(language, &self.operator_name))),
       sources: Vec::new(),
       skip_reason: Some(reason),
       job_info_missing: false,
@@ -659,8 +659,8 @@ impl<'a> Pipeline<'a> {
     &self.operator_name
   }
 
-  fn marked(&self, text: &str, language: Language) -> String {
-    fixed_text::marked(text, language, &self.operator_name)
+  fn marked(&self, text: &str) -> String {
+    fixed_text::marked(text, &self.operator_name)
   }
 
   fn operator_name(&self) -> OperatorName<'_> {

@@ -1,9 +1,12 @@
 //! The fixed sentences a reply can carry without a model's words, each in the language of the message it answers, and
-//! the one place that marks a reply as an AI reply.
+//! the one place that marks a reply as an AI reply and recognises the mark.
 
 use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
 
 use super::burst::WAIT_SECS;
+
+/// The opening of the line [`marked`] writes and [`is_ai_reply`] recognises: the bracketed line starts with it.
+const MARK: &str = "[AI auto reply:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -47,22 +50,17 @@ pub fn checking(language: Language) -> &'static str {
   }
 }
 
-/// A reply as it is posted: an opening line that starts with the AI mark and says why the reply was sent, an empty line,
-/// then the text. `language` is that of the message the reply answers.
-pub fn marked(text: &str, language: Language, operator: &str) -> String {
+/// A reply as it is posted: an opening line in English, wholly inside square brackets, that says the operator has not
+/// responded for the wait; an empty line; then the text, in the language of the message it answers.
+pub fn marked(text: &str, operator: &str) -> String {
   let minutes = WAIT_SECS / 60;
-  let why = match language {
-    Language::Chinese => format!("这是AI自动回复，因为 {operator} 超过{minutes}分钟没有回应。"),
-    Language::English => format!(
-      "This is an automatic AI reply, because {operator} has not responded for over {minutes} minutes."
-    ),
-  };
-  format!("{AI_AUTO_REPLY_PREFIX} {why}\n\n{text}")
+  format!("{MARK} {operator} has not responded for over {minutes} minutes]\n\n{text}")
 }
 
-/// Whether a post is an AI reply, by its opening mark.
+/// Whether a post is an AI reply, by its opening mark: the line [`marked`] writes, or the `[AI auto reply]` prefix
+/// that an agent session's own reply and the posts of earlier builds carry.
 pub fn is_ai_reply(text: &str) -> bool {
-  text.starts_with(AI_AUTO_REPLY_PREFIX)
+  text.starts_with(AI_AUTO_REPLY_PREFIX) || text.starts_with(MARK)
 }
 
 fn is_han(c: char) -> bool {
@@ -95,8 +93,15 @@ mod tests {
     assert_eq!(hand_over(Language::English, "Op Test"), "This needs Op Test. I have passed it on.");
     assert_eq!(checking(Language::Chinese), "我在查，查到了会在这里回复。");
     assert_eq!(checking(Language::English), "I am looking into it and will post the answer here.");
-    assert!(is_ai_reply(&marked("hi", Language::English, "Op Test")));
-    assert!(is_ai_reply(&marked("hi", Language::Chinese, "Op Test")));
+  }
+
+  #[test]
+  fn is_ai_reply_recognises_the_marked_line_and_the_agent_prefix() {
+    assert!(is_ai_reply(&marked("hi", "Op Test")));
+    assert!(is_ai_reply("[AI auto reply: Op Test has not responded for over 30 minutes]\n\nhi"));
+    assert!(is_ai_reply("[AI auto reply] text"));
     assert!(!is_ai_reply("hi [AI auto reply]"));
+    assert!(!is_ai_reply("[AI auto replying]"));
+    assert!(!is_ai_reply("a normal message"));
   }
 }

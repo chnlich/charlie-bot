@@ -39,7 +39,7 @@ use super::super::message::MessageRef;
 use super::super::pipeline::Pipeline;
 use super::super::tests::{
   COLLEAGUE, OPERATOR, OPERATOR_NAME, PUBLIC_MARK, Place, Script, SlackWorld, base_world,
-  english_marked, json_block, message, place, responder, search_match, search_reply, thread_reply,
+  json_block, marked, message, place, responder, search_match, search_reply, thread_reply,
 };
 use super::super::ts::SlackTs;
 use super::context::Run;
@@ -655,19 +655,19 @@ async fn assert_every_post_opens_with(question: &str, language: Language, openin
   assert_eq!(texts, [json!(interim), json!(format!("{opening}\n\n{answer}"))]);
 }
 
-#[tokio::test]
-async fn every_post_to_a_chinese_message_opens_with_the_chinese_line() {
-  let opening =
-    format!("[AI auto reply] 这是AI自动回复，因为 {OPERATOR_NAME} 超过30分钟没有回应。");
-  assert_every_post_opens_with("发布说明在哪里？", Language::Chinese, &opening).await;
+/// The opening line of every post: English, inside square brackets, the same whatever language the message has.
+fn opening() -> String {
+  format!("[AI auto reply: {OPERATOR_NAME} has not responded for over 30 minutes]")
 }
 
 #[tokio::test]
-async fn every_post_to_an_english_message_opens_with_the_english_line() {
-  let opening = format!(
-    "[AI auto reply] This is an automatic AI reply, because {OPERATOR_NAME} has not responded for over 30 minutes."
-  );
-  assert_every_post_opens_with("where are the release notes?", Language::English, &opening).await;
+async fn every_post_to_a_chinese_message_opens_with_the_same_line() {
+  assert_every_post_opens_with("发布说明在哪里？", Language::Chinese, &opening()).await;
+}
+
+#[tokio::test]
+async fn every_post_to_an_english_message_opens_with_the_same_line() {
+  assert_every_post_opens_with("where are the release notes?", Language::English, &opening()).await;
 }
 
 #[tokio::test]
@@ -823,7 +823,7 @@ async fn a_fourth_automatic_reply_in_one_conversation_on_one_day_stays_a_draft()
   {
     let mut world = harness.slack.world.lock().expect("the world is not poisoned");
     for ago in [2100, 2000, 1900] {
-      let text = english_marked(&format!("earlier reply {ago}"));
+      let text = marked(&format!("earlier reply {ago}"));
       world.messages.push(operator_post(PUBLIC_CHANNEL, ago, &text));
     }
   }
@@ -846,7 +846,7 @@ async fn automatic_replies_in_a_thread_begun_on_an_earlier_day_count_toward_the_
     let mut world = harness.slack.world.lock().expect("the world is not poisoned");
     world.messages.push(message(PUBLIC_CHANNEL, &root, COLLEAGUE, "a thread begun earlier"));
     for ago in [2100, 2000, 1900] {
-      let reply = english_marked(&format!("earlier thread reply {ago}"));
+      let reply = marked(&format!("earlier thread reply {ago}"));
       world.messages.push(thread_reply(PUBLIC_CHANNEL, &ts_ago(ago), &root, OPERATOR, &reply));
     }
   }
@@ -862,13 +862,30 @@ async fn an_interim_sentence_waits_for_room_under_the_daily_cap() {
   {
     let mut world = harness.slack.world.lock().expect("the world is not poisoned");
     for ago in [300, 250, 200] {
-      let text = english_marked(&format!("earlier reply {ago}"));
+      let text = marked(&format!("earlier reply {ago}"));
       world.messages.push(operator_post(PUBLIC_CHANNEL, ago, &text));
     }
   }
   harness.run().await;
   assert!(harness.posted().is_empty(), "the cap holds the interim sentence as well as the answer");
   assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the answer stays a draft");
+}
+
+#[tokio::test]
+async fn an_interim_sentence_does_not_count_toward_the_daily_cap() {
+  let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(1860)])).await;
+  {
+    let mut world = harness.slack.world.lock().expect("the world is not poisoned");
+    for ago in [2100, 2000] {
+      let text = marked(&format!("earlier reply {ago}"));
+      world.messages.push(operator_post(PUBLIC_CHANNEL, ago, &text));
+    }
+    let interim = fixed_text::marked(fixed_text::checking(Language::English), OPERATOR_NAME);
+    world.messages.push(operator_post(PUBLIC_CHANNEL, 1900, &interim));
+  }
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the decision reached the send check");
+  assert_eq!(harness.posted().len(), 1, "two replies and an interim leave room under the cap");
 }
 
 #[tokio::test]
@@ -941,7 +958,7 @@ async fn the_operators_own_answer_writes_one_seen_mark_and_an_automatic_reply_wr
   assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the question has an open row");
   assert_eq!(harness.count(AUTO_REPLY_SEEN), 0);
 
-  let automatic = english_marked("a reply by the program");
+  let automatic = marked("a reply by the program");
   harness.slack.world.lock().expect("the world is not poisoned").messages.push(message(
     DM_CHANNEL,
     &ts_ago(100),
@@ -1320,7 +1337,7 @@ async fn an_ai_reply_of_the_operator_at_the_top_level_is_no_answer_to_a_dm_threa
     "the quarterly numbers",
   ));
   slack.add_ask(thread_ask(DM_CHANNEL, &conversation, 1860, &root, question));
-  let automatic = english_marked("I will take this one.");
+  let automatic = marked("I will take this one.");
   slack.world.get_mut().expect("the world is not poisoned").messages.push(message(
     DM_CHANNEL,
     &ts_ago(1839),
@@ -1644,11 +1661,11 @@ async fn a_reply_in_a_thread_begun_yesterday_counts_toward_the_daily_cap_with_re
   {
     let mut world = harness.slack.world.lock().expect("the world is not poisoned");
     for ago in [2100, 2000] {
-      let text = english_marked(&format!("earlier reply {ago}"));
+      let text = marked(&format!("earlier reply {ago}"));
       world.messages.push(operator_post(PUBLIC_CHANNEL, ago, &text));
     }
     world.messages.push(message(PUBLIC_CHANNEL, &root, COLLEAGUE, "a thread begun yesterday"));
-    let reply = english_marked("earlier thread reply");
+    let reply = marked("earlier thread reply");
     world.messages.push(thread_reply(PUBLIC_CHANNEL, &ts_ago(1900), &root, OPERATOR, &reply));
   }
   harness.run().await;
@@ -1675,7 +1692,7 @@ async fn an_automatic_reply_sent_earlier_in_a_run_counts_toward_the_daily_cap() 
     let mut world = harness.slack.world.lock().expect("the world is not poisoned");
     world.messages.push(message(PUBLIC_CHANNEL, &root, COLLEAGUE, "a thread begun earlier"));
     for ago in [2700, 2600] {
-      let reply = english_marked(&format!("earlier reply {ago}"));
+      let reply = marked(&format!("earlier reply {ago}"));
       world.messages.push(operator_post(PUBLIC_CHANNEL, ago, &reply));
     }
   }
@@ -1762,7 +1779,7 @@ async fn a_held_automatic_draft_over_the_daily_cap_costs_no_read_on_later_runs()
   {
     let mut world = harness.slack.world.lock().expect("the world is not poisoned");
     for ago in [2100, 2000, 1900] {
-      let text = english_marked(&format!("earlier reply {ago}"));
+      let text = marked(&format!("earlier reply {ago}"));
       world.messages.push(operator_post(PUBLIC_CHANNEL, ago, &text));
     }
   }

@@ -105,7 +105,7 @@ pub(super) fn automatic_allowed(run: &Run<'_>, place: Place) -> Result<bool> {
 pub fn is_interim(text: &str, operator: &str) -> bool {
   [Language::English, Language::Chinese]
     .into_iter()
-    .any(|language| text == fixed_text::marked(fixed_text::checking(language), language, operator))
+    .any(|language| text == fixed_text::marked(fixed_text::checking(language), operator))
 }
 
 /// The verdict on a draft that the send path would send now. A draft that Slack already holds is recorded as sent
@@ -164,11 +164,8 @@ pub async fn post_interim(
   place: Place,
   language: Language,
 ) -> Result<()> {
-  let sentence = fixed_text::marked(
-    fixed_text::checking(language),
-    language,
-    run.pipeline.operator_display_name(),
-  );
+  let sentence =
+    fixed_text::marked(fixed_text::checking(language), run.pipeline.operator_display_name());
   if !interim_may_post(run, burst, place).await? {
     return Ok(());
   }

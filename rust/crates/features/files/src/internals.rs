@@ -14,6 +14,7 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
 use axum::response::Response;
+use charliebot_compat::file_urls::FILE_SERVER_ROOT_URL;
 use charliebot_compat::mimetypes::{self, MimeTypes};
 use charliebot_compat::mimetypes_table::TEXT_PLAIN;
 use charliebot_compat::responses;
@@ -35,12 +36,11 @@ use crate::mount::MOUNT;
 /// The `mimetypes` table of this process, read once at first use.
 static MIME_TYPES: LazyLock<MimeTypes> = LazyLock::new(MimeTypes::load);
 
-/// The file server's routes, with the feature context as their state. The route paths repeat `MOUNT` as literals,
-/// because `Router::route` takes its path as written.
+/// The file server's routes, with the feature context as their state.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new()
-    .route("/absolute_filepath/", get_and_head(serve_root))
-    .route("/absolute_filepath/{*path}", get_and_head(serve))
+    .route(FILE_SERVER_ROOT_URL, get_and_head(serve_root))
+    .route(&format!("{FILE_SERVER_ROOT_URL}{{*path}}"), get_and_head(serve))
     .with_state(Arc::clone(features))
 }
 

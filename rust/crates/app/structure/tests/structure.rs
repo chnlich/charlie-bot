@@ -866,6 +866,11 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "absolute_filepath",
+    owner: "infra/compat",
+    hint: "Use `charliebot_compat::file_urls::FILE_SERVER_MOUNT` or `FILE_SERVER_ROOT_URL`.",
+  },
+  OwnerRow {
     name: "last_seen_seq",
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::LAST_SEEN_SEQ`.",

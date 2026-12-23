@@ -20,6 +20,10 @@ use crate::urlquote::quote_set;
 /// The first file-server mount, without its trailing slash.
 pub const FILE_SERVER_MOUNT: &str = "/absolute_filepath";
 
+/// The first file-server mount with its trailing slash: the route of the root listing, and the text a reply's file link
+/// holds before the file's path.
+pub const FILE_SERVER_ROOT_URL: &str = "/absolute_filepath/";
+
 /// The diff viewer's page route.
 pub const DIFF_PAGE_PATH: &str = "/diff";
 

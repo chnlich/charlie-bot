@@ -1,13 +1,15 @@
 //! Which reply text hands the user a page or document: a file-server link, a Feishu or Lark document, or a Google Docs
 //! document. The task fold records it, and the CLI's lost-response readback reads it with the same rule.
 
+use charliebot_compat::file_urls::FILE_SERVER_ROOT_URL;
+
 const FEISHU_DOMAINS: [&str; 3] = ["feishu.cn", "larksuite.com", "larkoffice.com"];
 const FEISHU_DOCUMENT_KINDS: [&str; 9] =
   ["docx", "docs", "doc", "wiki", "sheets", "base", "slides", "mindnotes", "file"];
 
 /// Whether `text` links a page or document.
 pub fn links_page(text: &str) -> bool {
-  text.contains("/absolute_filepath/")
+  text.contains(FILE_SERVER_ROOT_URL)
     || text.contains("docs.google.com/document/")
     || text.split("://").skip(1).any(is_feishu_document)
 }

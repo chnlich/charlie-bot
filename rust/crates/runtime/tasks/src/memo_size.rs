@@ -1,5 +1,5 @@
 //! The turn-end check that tells a manager session its memo is over the size bound. The server never edits the memo: the
-//! check blocks the turn with the size, the bound and the action, and the session rewrites its memo itself.
+//! check blocks the turn with the size, the bound and the action, and the session edits its memo itself.
 //!
 //! The reason reaches the session as a block, so it is a continuation prompt. A block is recorded in the turn's
 //! `turn_hooks` record, and that record is the one the 4-hour rule reads: no stored field keeps the time of a message.
@@ -128,11 +128,11 @@ fn is_memo_block_record(record: &Value) -> bool {
 /// The reason that blocks the turn: the memo's size, the bound, and the action.
 fn handback_reason(bytes: u64) -> String {
   format!(
-    "Your session memo {memo} is {bytes} bytes, over the bound of {MEMO_BOUND_BYTES} bytes. Copy it to an archive file \
-     beside {memo} in your session directory, then rewrite {memo} to what is in force: every agreement the user set, open \
-     work with its next step, and the facts later work needs, with finished work leaving only its result. Then compare \
-     {memo} with the archive copy: every agreement the user set and every open item is still in {memo} with its source, or \
-     a later entry replaced it.",
+    "Your session memo {memo} is {bytes} bytes, over the bound of {MEMO_BOUND_BYTES} bytes. \
+     Move finished work and replaced entries to an archive file beside {memo}, leaving only the \
+     result that later work uses. Each agreement the user set that is still in force, each open \
+     item with its next step, and their sources stay in {memo} as written, also when they sit \
+     inside a section that moves.",
     memo = layout::MEMO_FILE_NAME,
   )
 }

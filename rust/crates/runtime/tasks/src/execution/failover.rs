@@ -147,27 +147,6 @@ impl TaskExecutionAdapter {
     self.report_failure_to_parent_with_decider(session_id, run, outcome, summary, None).await
   }
 
-  /// Reports `run`'s failure to its parent with `result_refs` as the report's refs. The refs name the run first.
-  pub(crate) async fn report_failure_to_parent_with_refs(
-    &self,
-    session_id: &str,
-    run: &RunRecord,
-    outcome: &str,
-    summary: &str,
-    result_refs: &[String],
-  ) -> anyhow::Result<()> {
-    self
-      .report_failure_to_parent_with_refs_and_decider(
-        session_id,
-        run,
-        outcome,
-        Some(summary),
-        None,
-        result_refs,
-      )
-      .await
-  }
-
   /// Report the blocker a worker run declared, and return true when the blocker owns the run's end. A recovered end
   /// keeps the blocker unsent while a later run of its task claims the task's next report
   /// (`later_run_claims_report_in_store`): that run's own end reports.
@@ -226,7 +205,9 @@ impl TaskExecutionAdapter {
       .await
   }
 
-  async fn report_failure_to_parent_with_refs_and_decider(
+  /// Reports `run`'s failure to its parent with `result_refs` as the report's refs, which name `run` first. Then the
+  /// worker is archived if `deciding_run` (`run` when `None`) is its last ended run and no work remains.
+  pub(super) async fn report_failure_to_parent_with_refs_and_decider(
     &self,
     session_id: &str,
     run: &RunRecord,

@@ -4532,22 +4532,85 @@ async fn wait_for_conditions_check(
 #[ignore = "integration"]
 async fn a_listed_condition_that_mismatches_blocks_the_script_run_with_the_check_ref()
 -> anyhow::Result<()> {
-  let (reports, check_id, _stack) = script_run_checked_against(
+  let (reports, check_id, stack) = script_run_checked_against(
     LISTED_SPEC,
     "CONDITIONS: mismatch\n| timeout | own | page timeout is 60 seconds (page_load.py:12) | no |",
   )
   .await?;
+  let worker_id = reports[0]["child_session_id"].as_str().context("the report names its child")?;
+  wait_for_task_state(&stack, worker_id, "archived").await?;
+  let closes = stack
+    .run_events(worker_id)?
+    .into_iter()
+    .filter(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
+    .count();
+  assert_eq!(closes, 1);
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "blocked");
   let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: mismatch"), "{summary}");
   assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
-  assert!(
-    reports[0]["result_refs"]
-      .as_array()
-      .context("refs")?
-      .contains(&json!(format!("review:{check_id}")))
-  );
+  assert_eq!(reports[0]["result_refs"], json!(["run:run-work", format!("review:{check_id}")]));
+  Ok(())
+}
+
+/// A task that a server left open after its mismatch report closes at the next start, and the parent hears nothing new.
+#[tokio::test]
+#[ignore = "integration"]
+async fn startup_recovery_closes_a_reported_mismatch_without_a_second_report() -> anyhow::Result<()>
+{
+  let (stack, manager, worker) =
+    listed_script_run(&result_script("unused"), &result_script("unused")).await?;
+  let record = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    ..synthetic_run(&worker, "run-work", RunKind::Work)
+  };
+  stack.register_with_task_spec(record, LISTED_SPEC).await?;
+  let check = RunRecord {
+    backend: Some("fake2".to_string()),
+    review_of_run_id: Some("run-work".to_string()),
+    ..synthetic_run(&worker, "run-check", RunKind::ConditionsCheck)
+  };
+  stack.register(check).await?;
+  let path = events_file(&stack, &worker, "run-check");
+  fs::create_dir_all(path.parent().context("run directory exists")?)?;
+  write_events(&path, &[json!({"type":"result","result":"CONDITIONS: mismatch"})])?;
+  for run_id in ["run-work", "run-check"] {
+    let guard = stack.store().control_lock().await;
+    let outcome = run_records::RunOutcome::new(RunOutcomeKind::Success);
+    stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
+  }
+  let work_end = stack
+    .run_events(&worker)?
+    .into_iter()
+    .find(|event| {
+      event["type"].as_str() == Some(event_types::RUN_FINISHED)
+        && event["run_id"].as_str() == Some("run-work")
+    })
+    .context("the work run's end is recorded")?;
+  {
+    let guard = stack.store().control_lock().await;
+    let refs = ["run:run-work".to_string(), "review:run-check".to_string()];
+    stack
+      .dispatch
+      .deliver_child_report_locked(
+        &guard,
+        &worker,
+        work_end,
+        "blocked",
+        "CONDITIONS: mismatch",
+        Some(&refs),
+        Some(&manager),
+      )
+      .await?;
+  }
+  assert_eq!(stack.store().task_state(&worker)?, "open");
+
+  stack.node_pass(&worker).await?;
+  assert_eq!(stack.store().task_state(&worker)?, "archived");
+  assert_eq!(child_reports(&stack, &manager)?.len(), 1);
+  assert!(stack.run_records(&manager)?.is_empty(), "the parent is not woken");
   Ok(())
 }
 
@@ -4771,6 +4834,7 @@ async fn a_trigger_that_is_pending_when_the_check_ends_keeps_the_script_run_open
   let reports = wait_for_child_reports(&stack, &manager, 1).await?;
   assert_eq!(reports[0]["outcome"], "blocked");
   assert_eq!(check_runs(&stack, &worker)?.len(), 2);
+  wait_for_task_state(&stack, &worker, "archived").await?;
   Ok(())
 }
 

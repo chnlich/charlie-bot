@@ -138,17 +138,18 @@ impl TaskExecutionAdapter {
     let judgment =
       judgment.as_ref().map(|(verdict, text)| (*verdict, text.as_str())).map_err(String::clone);
     let delivery = conditions_check::delivery(judgment, fallback.as_deref());
-    self.complete_work(meta, &work_run, Some(&check_run.id), delivery).await
+    self.complete_work(meta, &work_run, Some(check_run), delivery).await
   }
 
   /// Delivers the work run's result: a complete run finishes its task, and a blocked one reports its summary to the
   /// parent. A trigger or an input that is pending by now pauses either delivery. Both deliveries name the work run and,
-  /// when a check ran, the check run among their result refs.
+  /// when a check ran, the check run among their result refs. The check run decides a blocked delivery's close: it is
+  /// the task's last ended run.
   async fn complete_work(
     &self,
     meta: &SessionMetadata,
     work_run: &RunRecord,
-    check_run_id: Option<&str>,
+    check_run: Option<&RunRecord>,
     delivery: Delivery,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
@@ -156,7 +157,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     let mut refs = vec![format!("run:{}", work_run.id)];
-    refs.extend(check_run_id.map(|id| format!("review:{id}")));
+    refs.extend(check_run.map(|run| format!("review:{}", run.id)));
     match delivery {
       Delivery::Complete(summary) => {
         match self
@@ -186,7 +187,14 @@ impl TaskExecutionAdapter {
           crate::expected_outputs::assess_delivery(&self.features.store, meta, work_run).await;
         let summary = format!("{summary}\n\n{}", report.summary);
         self
-          .report_failure_to_parent_with_refs(session_id, work_run, "blocked", &summary, &refs)
+          .report_failure_to_parent_with_refs_and_decider(
+            session_id,
+            work_run,
+            "blocked",
+            Some(&summary),
+            check_run,
+            &refs,
+          )
           .await
       }
     }

@@ -4,18 +4,20 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use charliebot_compat::http_client::Settings;
 use serde_json::{Value, json};
 
 use crate::channel_harness::ChannelHome;
 use crate::listener::operator_dm_scenarios::{DmFixture, Posted, Sender, operator_dm_scenarios};
 use crate::listener::operator_dm_unreceived::UNANSWERING;
+use crate::platforms::discord::discord_client::DiscordClient;
 use crate::platforms::discord::discord_listener::{Bot, handle_message_create, listener_adapter};
 use crate::platforms::discord::test_support::{
   ALLOWED_USER, Home, OPERATOR_DM_CHANNEL, OTHER_USER, TEST_TOKEN, recent_snowflake,
 };
 use crate::platforms::discord::thread_contract::DISCORD;
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
-use crate::thread_entry;
+use crate::thread_entry::{self, ThreadReplyError};
 
 const BOT_USER: &str = "600000000000000001";
 
@@ -24,18 +26,14 @@ struct DiscordDm {
 }
 
 impl DiscordDm {
-  fn client(&self) -> Arc<crate::platforms::discord::discord_client::DiscordClient> {
-    let settings = charliebot_compat::http_client::Settings {
+  fn client(&self) -> Arc<DiscordClient> {
+    let settings = Settings {
       https_proxy: None,
       no_proxy: Some("127.0.0.1,localhost".to_string()),
       cert_file: None,
     };
     let http = charliebot_compat::http_client::client(&settings).expect("the HTTP client builds");
-    Arc::new(crate::platforms::discord::discord_client::DiscordClient::new(
-      http,
-      self.home.api.clone(),
-      TEST_TOKEN.to_string(),
-    ))
+    Arc::new(DiscordClient::new(http, self.home.api.clone(), TEST_TOKEN.to_string()))
   }
 
   /// Adds `message` to the fake's history of `channel` unless it holds its id.
@@ -172,7 +170,7 @@ async fn send(
   session_id: &str,
   text: &str,
   request_id: &str,
-) -> Result<Value, thread_entry::ThreadReplyError> {
+) -> Result<Value, ThreadReplyError> {
   let request_id = format!("{session_id}-{request_id}");
   thread_entry::post_reply_to_thread(
     &fixture.adapter(),

@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use charliebot_session_api::Handles;
+#[cfg(test)]
+use serde_json::Value;
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::{CredentialValue, Credentials};
@@ -12,6 +14,8 @@ use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
 use crate::driver::ChannelDriver;
+#[cfg(test)]
+use crate::driver::OriginFixture;
 use crate::listener::place::split_key;
 use crate::listener::session_place::{listens_to_place, whole_channel_id};
 use crate::platforms::discord::api_base::api_base_of;
@@ -115,12 +119,12 @@ fn configured_settings(config: &DiscordConfig, credentials: &Credentials) -> boo
 }
 
 #[cfg(test)]
-impl crate::driver::OriginFixture for DiscordDriver {
-  fn complete_origin() -> serde_json::Value {
+impl OriginFixture for DiscordDriver {
+  fn complete_origin() -> Value {
     serde_json::json!({"guild_id": "G1", "parent_channel_id": "C1", "thread_id": "1234567890"})
   }
 
-  fn origin_missing_a_field() -> serde_json::Value {
+  fn origin_missing_a_field() -> Value {
     serde_json::json!({"guild_id": "G1", "parent_channel_id": "C1"})
   }
 }
@@ -130,10 +134,11 @@ mod gate_tests {
   use indexmap::IndexMap;
 
   use charliebot_core::credentials::load_credentials;
+  use tempfile::TempDir;
 
   use super::*;
 
-  fn credentials(text: &str) -> (tempfile::TempDir, Credentials) {
+  fn credentials(text: &str) -> (TempDir, Credentials) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
     let credentials = load_credentials(dir.path()).unwrap();

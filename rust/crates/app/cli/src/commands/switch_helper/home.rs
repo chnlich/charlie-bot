@@ -1,4 +1,4 @@
-//! `home-helper`: the profile-home reads of the switch — the port, the access key's file, one run's process liveness,
+//! `home-helper`: the profile-home reads of the switch and of `scripts/auto-return.sh` — the port, the Slack operator, the access key's file, one run's process liveness,
 //! the outcome a run recorded, the quota end that accounts for a run which failed over, the cancel that closed a
 //! run before the old server stopped, and the interruption after that stop whose session a later run carried on.
 //! The live-run scan lives in `scan.rs`. The reads share the same session layout.
@@ -41,6 +41,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   };
   match mode.to_str() {
     Some("config") => config(rest),
+    Some("operator") => operator(rest),
     Some("access-key") => access_key::main(rest),
     Some("switches") => switches(rest),
     Some("scan") => scan::scan(rest),
@@ -64,6 +65,19 @@ fn config(args: &[OsString]) -> Result<(), CliExit> {
   };
   println!("{port}");
   Ok(())
+}
+
+/// `operator`: the first id of `slack.allowed_user_ids`, on one line, which `scripts/auto-return.sh` messages. The line
+/// is empty when the config names no operator.
+fn operator(args: &[OsString]) -> Result<(), CliExit> {
+  let [home] = exact::<1>(args)?;
+  let document = read_config(Path::new(&home)).map_err(failed)?;
+  println!("{}", first_operator(&document));
+  Ok(())
+}
+
+fn first_operator(document: &Value) -> &str {
+  document.pointer("/slack/allowed_user_ids/0").and_then(Value::as_str).unwrap_or_default()
 }
 
 /// The port `ServerConfig` takes when `config.yaml` sets none: its serde default, which is the owner `default_port`.

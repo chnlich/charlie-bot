@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # CharlieBot server launcher — writes server logs under the profile home (logs/server), through scripts/log-writer.sh,
 # so they persist on disk.
-# Start/stop stays manual: runs in the foreground, Ctrl-C to stop. When the boot unit
-# (scripts/systemd/charliebot-boot.service) is enabled, it types this launcher into a tmux pane at boot.
+# Runs in the foreground, Ctrl-C to stop. When the boot unit (scripts/systemd/charliebot-boot.service) is enabled, it
+# types this launcher into a tmux pane at boot. Where a crontab runs scripts/auto-return.sh, an unexpected stop is undone;
+# a stop that ends in the exit line "server exited rc=0" is deliberate and stays. Ctrl-C leaves that line at any moment:
+# before the server runs, and also when the server ends on the signal with another status.
 # The current link in the release root selects the Rust release; without it the launcher refuses to start.
 #
 # Each server start has a timestamp-and-PID scope so earlier runs can keep their processes.
@@ -186,6 +188,25 @@ preflight_slices() {
   return "$rc"
 }
 
+# Appends one exit line to the server log and the console.
+write_exit_line() {
+  local line
+  line="$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: server exited rc=$1"
+  echo "$line" >> "$LOG"
+  echo "$line"
+}
+
+# A Ctrl-C before the server runs ends the launch here, with the exit line of a deliberate stop. The log gets its launch
+# line first when the signal came before it: the switch's check refuses a server log without one.
+on_interrupt() {
+  INTERRUPTED=1
+  [ "$SERVER_STARTED" = 0 ] || return 0
+  mkdir -p "$LOG_DIR"
+  [ -s "$LOG" ] || echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: implementation=rust release=${RELEASE_SHA:-}" >> "$LOG"
+  write_exit_line 0
+  exit 130
+}
+
 main() {
   TS="$(date +%Y%m%d_%H%M%S)"
 
@@ -208,6 +229,10 @@ main() {
   LOG_DIR="${CHARLIEBOT_LOG_DIR:-$CHARLIEBOT_SERVER_LOG_HOME}"
   RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
   CURRENT="$RELEASES_DIR/current"
+  LOG="$LOG_DIR/server_${TS}.log"
+  INTERRUPTED=0
+  SERVER_STARTED=0
+  trap on_interrupt INT
 
   # -e or -L: a dangling current still counts as a release, so a broken release fails at --check-config.
   if [ ! -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
@@ -216,7 +241,6 @@ main() {
   fi
   "$SCRIPT_DIR/server-log-retention.sh" "$LOG_DIR" || exit 1
   mkdir -p "$LOG_DIR"
-  LOG="$LOG_DIR/server_${TS}.log"
   if [ "$RELEASES_DIR" -ef "$CHARLIEBOT_RELEASES_HOME" ]; then
     SERVER_NAME=charliebot-prod
   else
@@ -250,11 +274,14 @@ main() {
     echo "launcher: --check-config failed (rc=${CHECK_RC}); roll back with: scripts/switch-server.sh rust <previous-sha>"
     exit "$CHECK_RC"
   fi
+  SERVER_STARTED=1
   run_in_scope "$SERVER_SCOPE_NAME" "$SERVER" 2>&1 | "$SCRIPT_DIR/log-writer.sh" "$LOG"
   SERVER_RC="${PIPESTATUS[0]}"
-  EXIT_LINE="$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: server exited rc=${SERVER_RC}"
-  echo "$EXIT_LINE" >> "$LOG"
-  echo "$EXIT_LINE"
+  write_exit_line "$SERVER_RC"
+  # A server that a Ctrl-C reaches before its signal handler is in place ends on the signal.
+  if [ "$INTERRUPTED" = 1 ] && [ "$SERVER_RC" -ne 0 ]; then
+    write_exit_line 0
+  fi
   exit "$SERVER_RC"
 }
 

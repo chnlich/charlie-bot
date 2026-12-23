@@ -95,6 +95,7 @@ async function createTaskNode(taskParentId, group) {
     hideStreaming();
 
     const bootstrap = buildEmptySessionBootstrap(data);
+    resetStreamDraft();
     SESSION_ID = data.id;
     document.dispatchEvent(new CustomEvent('charliebot:active-session-changed'));
     THINKING_SINCE = data.thinking_since || null;

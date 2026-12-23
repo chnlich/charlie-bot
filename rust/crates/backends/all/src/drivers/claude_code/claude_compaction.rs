@@ -680,7 +680,7 @@ mod tests {
       command[disallowed_index + 1],
       concat!(
         "Monitor,ScheduleWakeup,CronCreate,CronDelete,CronList,Workflow,SendMessage,ListAgents,",
-        "ShareOnboardingGuide,RemoteTrigger,Bash,Read,Write,Edit,NotebookEdit,Glob,Grep,WebSearch,WebFetch,",
+        "ShareOnboardingGuide,RemoteTrigger,PublishPlugin,SavePlugin,PushNotification,Bash,Read,Write,Edit,NotebookEdit,Glob,Grep,WebSearch,WebFetch,",
         "Skill,ToolSearch,KillShell,Agent"
       )
     );

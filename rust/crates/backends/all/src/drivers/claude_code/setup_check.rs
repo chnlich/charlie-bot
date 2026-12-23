@@ -3,9 +3,10 @@
 
 use std::collections::BTreeSet;
 
-/// The tools the check requires in the command's `--disallowed-tools` value: the wake-up tools plus the three
-/// entry points that start work outside CharlieBot (Workflow, SendMessage and RemoteTrigger).
-const REQUIRED: [&str; 8] = [
+/// The tools the check requires in the command's `--disallowed-tools` value: the wake-up tools, the three
+/// entry points that start work outside CharlieBot (Workflow, SendMessage and RemoteTrigger), and the three that
+/// publish or notify outside CharlieBot's own commands (PublishPlugin, SavePlugin and PushNotification).
+const REQUIRED: [&str; 11] = [
   "Monitor",
   "ScheduleWakeup",
   "CronCreate",
@@ -14,6 +15,9 @@ const REQUIRED: [&str; 8] = [
   "Workflow",
   "SendMessage",
   "RemoteTrigger",
+  "PublishPlugin",
+  "SavePlugin",
+  "PushNotification",
 ];
 
 /// Smoke-check the Claude Code backend command for headless-unsafe tools. Prints the banner and the

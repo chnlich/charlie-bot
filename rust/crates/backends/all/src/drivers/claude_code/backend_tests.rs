@@ -634,7 +634,7 @@ fn claude_code_commands_carry_the_headless_and_one_shot_tool_lists() {
       "--dangerously-skip-permissions",
       "--disallowed-tools",
       "Monitor,ScheduleWakeup,CronCreate,CronDelete,CronList,Workflow,SendMessage,ListAgents,\
-       ShareOnboardingGuide,RemoteTrigger,ReportFindings,Agent",
+       ShareOnboardingGuide,RemoteTrigger,PublishPlugin,SavePlugin,PushNotification,ReportFindings,Agent",
       "--settings",
       worker_settings.as_str(),
     ]
@@ -664,29 +664,32 @@ fn claude_code_commands_carry_the_headless_and_one_shot_tool_lists() {
 #[test]
 fn only_the_manager_work_and_iteration_lists_lose_agent_with_the_switch_on() {
   let one_shot = one_shot_argv(&[], "/synthetic/system.txt");
-  assert_eq!(disallowed_tools_value(&one_shot), "*", "the one-shot list");
+  let names_upload_and_notice_tools = |tools: &str| {
+    ["PublishPlugin", "SavePlugin", "PushNotification"]
+      .iter()
+      .all(|name| tools.split(',').any(|tool| tool == *name))
+  };
+  let one_shot_tools = disallowed_tools_value(&one_shot);
+  assert!(one_shot_tools.split(',').any(|tool| tool == "*"), "the one-shot list: {one_shot_tools}");
+  assert!(names_upload_and_notice_tools(&one_shot_tools), "the one-shot list: {one_shot_tools}");
   let compaction = crate::drivers::claude_code::claude_compaction::compaction_command(
     "cc-session",
     "charlie-session",
     "claude-sonnet-5",
   );
+  let compaction_tools = disallowed_tools_value(&compaction);
+  assert!(compaction_tools.split(',').any(|tool| tool == AGENT_TOOL), "the compaction list");
   assert!(
-    disallowed_tools_value(&compaction).split(',').any(|tool| tool == AGENT_TOOL),
-    "the compaction list"
+    names_upload_and_notice_tools(&compaction_tools),
+    "the compaction list: {compaction_tools}"
   );
 
-  let run_kinds = [
-    RunKind::ManagerTurn,
-    RunKind::Work,
-    RunKind::Review,
-    RunKind::Iteration,
-    RunKind::ScheduledStep,
-  ];
   for enable_subagents in [false, true] {
-    for run_kind in run_kinds {
+    for run_kind in RunKind::ALL {
       let command = headless_command(run_kind, enable_subagents, true);
       let tools = disallowed_tools_value(&command);
       assert!(tools.split(',').any(|tool| tool == "RemoteTrigger"), "{run_kind:?}: {tools}");
+      assert!(names_upload_and_notice_tools(&tools), "{run_kind:?}: {tools}");
       let switch_opens = enable_subagents
         && matches!(run_kind, RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration);
       assert_eq!(

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 
 use charliebot_core::git::GIT_PROGRAM;
-use charliebot_core::git::PRE_PUSH_HOOK;
+use charliebot_core::git::{PRE_PUSH_HOOK, common_dir_args};
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, MEMORY_DIR_NAME, explicit_charliebot_home};
 use charliebot_core::paths;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
@@ -209,25 +209,21 @@ fn repo_top_level() -> anyhow::Result<PathBuf> {
   git_common_dir()
 }
 
-/// The repository's common Git directory, resolved against the hook's directory when Git prints it relative.
+/// The repository's common Git directory.
 fn git_common_dir() -> anyhow::Result<PathBuf> {
+  let args = common_dir_args();
+  let command = args.join(" ");
   let output = Command::new(GIT_PROGRAM)
-    .args(["rev-parse", "--git-common-dir"])
+    .args(args)
     .output()
-    .map_err(|error| anyhow::anyhow!("running git rev-parse --git-common-dir: {error}"))?;
+    .map_err(|error| anyhow::anyhow!("running git {command}: {error}"))?;
   if !output.status.success() {
     return Err(anyhow::anyhow!(
-      "git rev-parse --git-common-dir failed: {}",
+      "git {command} failed: {}",
       String::from_utf8_lossy(&output.stderr).trim()
     ));
   }
-  let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end());
-  if path.is_absolute() {
-    return Ok(path);
-  }
-  let directory = std::env::current_dir()
-    .map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
-  Ok(directory.join(path))
+  Ok(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end()))
 }
 
 /// Remove the wrapper's own `GIT_CONFIG_*` entry from the hook's environment, keeping every other entry. The original

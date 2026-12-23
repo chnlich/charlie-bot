@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use charliebot_core::git::{GIT_DIR_NAME, remote_url_key};
+use charliebot_core::git::{GIT_DIR_NAME, common_dir_args, remote_url_key};
 use charliebot_core::paths;
 use charliebot_core::ssh::SSH_SCHEME;
 use url::Url;
@@ -65,7 +65,7 @@ fn repository(dir: &Path) -> Result<Option<Repository>, SourceCheckError> {
   let root = PathBuf::from(output_text(&root.stdout)?).canonicalize().map_err(|error| {
     SourceCheckError::Failed(format!("resolve git worktree for {}: {error}", dir.display()))
   })?;
-  let common = git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+  let common = git(&root, &common_dir_args())?;
   if !common.status.success() {
     return Err(SourceCheckError::Failed(format!(
       "find git common directory: {}",

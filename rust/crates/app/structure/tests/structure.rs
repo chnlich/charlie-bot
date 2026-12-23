@@ -2012,6 +2012,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "/api/sessions/",
+    owner: "runtime/session-api",
+    hint: "Use `charliebot_session_api::api::SESSIONS_PATH`, the prefix of the session routes.",
+  },
+  OwnerRow {
     name: "user_action",
     owner: "infra/core",
     hint: "Use `charliebot_core::waiting_kind::USER_ACTION`, a user-only kind of a Waiting on you item.",

@@ -93,19 +93,8 @@
     ]).then(() => landTalkTab(source)).catch((error) => console.error(error));
   };
 
-  // The sidebar's Talk link keeps a middle-clickable href to the same entry. A plain click on a session page opens the
-  // tab here instead of navigating. Modified clicks, middle clicks and the welcome view, which has no tab panel to open
-  // in place, fall through to the href, which boots the shell with talk=1.
-  document.addEventListener('click', (event) => {
-    const link = event.target.closest('#sidebar-talk');
-    if (!link || !document.getElementById('tab-talk')) return;
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    openTalkTab('sidebar');
-  });
-
   // `talk=1` in the address is the talk mode: the tab opens once the page's own boot has run, and the `from`
-  // parameter marks a tap entry, which the adapter reads for its automatic start.
+  // parameter carries the entry's source, which the adapter reads for its automatic start.
   document.addEventListener('DOMContentLoaded', () => {
     const params = new URLSearchParams(location.search);
     if (params.get('talk') === '1') openTalkTab(params.get('from'));

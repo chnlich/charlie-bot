@@ -1,6 +1,5 @@
 // The trial talk's screen, in the #talk-trial part of the Talk tab. It takes the tab over while the shown session is
-// the trial session (window.TALK_TRIAL_SESSION), except for the entries that keep today's talk. talk-page.js calls
-// `window.talkTrial` for that.
+// the trial session (window.TALK_TRIAL_SESSION). talk-page.js calls `window.talkTrial` for that.
 
 (function talkTrialPage() {
   const section = document.getElementById('talk-trial');
@@ -21,13 +20,11 @@
   let sentinel = null;
   // Set while the talk was stopped because the page was hidden, so it starts again when the page shows.
   let resume = false;
-  // Entries that keep today's talk; while one of them holds the tab the trial stays off it.
-  let declined = false;
 
   const report = (error) => console.error(error);
 
   function show() {
-    const wanted = !declined && SESSION_ID === SESSION;
+    const wanted = SESSION_ID === SESSION;
     section.hidden = !wanted;
     stage.hidden = wanted;
     if (!wanted && client) end();
@@ -150,11 +147,10 @@
   loadPageStyles('talk-trial', ['/static/features/talk/talk-trial.css']).catch(report);
 
   window.talkTrial = {
-    // Takes the entry when the shown session is the trial session and the entry is not one that keeps today's talk.
-    enter(source) {
-      declined = source === 'sidebar' || source === 'home';
+    // Takes the entry when the shown session is the trial session.
+    enter() {
       show();
-      return !declined && SESSION_ID === SESSION;
+      return SESSION_ID === SESSION;
     },
     show,
     // The tab was left: the microphone does not run while the Talk surface is invisible.

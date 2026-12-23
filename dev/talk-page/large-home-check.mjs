@@ -143,13 +143,11 @@ try {
   check('the talk tab shows no console error on load', talk.errors.length === 0, talk.errors.join(' | '));
   await talk.page.send('Page.navigate', {url: 'about:blank'});
 
-  // The home page: it must show the talk card, since the synthetic config has the voice.talk block.
+  // The home page.
   const home = await openPage(chrome, 'the home page', '/home', PHONE);
-  const talkCards = await home.page.evaluate(`document.querySelectorAll('a[href*="talk=1"]').length`);
   await screenshot(home.page, 'large-home');
-  pages.push({page: 'home', viewport: PHONE, timing: home.timing, talkCards, consoleErrors: home.errors});
+  pages.push({page: 'home', viewport: PHONE, timing: home.timing, consoleErrors: home.errors});
   check('the home page loads on the large home', home.timing.loadMs > 0, JSON.stringify(home.timing));
-  check('the home page shows the talk card', talkCards >= 1, `${talkCards} card links`);
   check('the home page shows no console error', home.errors.length === 0, home.errors.join(' | '));
   await home.page.send('Page.navigate', {url: 'about:blank'});
 

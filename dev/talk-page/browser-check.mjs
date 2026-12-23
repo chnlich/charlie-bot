@@ -121,9 +121,8 @@ async function openSessionId() {
   return row.id;
 }
 
-// The session page with the talk tab open on its start screen: `?talk=1` without a `from` is an entry that never
-// auto-starts, so every run presses the toggle itself.
-async function openTalk(chrome, tokenFails) {
+// A new page on the server with the login and the fakes in place.
+async function newPage(chrome, tokenFails) {
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
   const page = new Page(chrome.cdp, sessionId, targetId);
@@ -143,6 +142,13 @@ async function openTalk(chrome, tokenFails) {
     window.__fake.pageSession = ${JSON.stringify(CONFIGURED_SESSION)};
   }`;
   await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE + seed});
+  return page;
+}
+
+// The session page with the talk tab open on its start screen: `?talk=1` without a `from` is an entry that never
+// auto-starts, so the run presses the toggle itself.
+async function openTalk(chrome, tokenFails) {
+  const page = await newPage(chrome, tokenFails);
   await page.send('Page.navigate',
     {url: `${base}/?session=${encodeURIComponent(OPEN_SESSION)}&talk=1`});
   await waitFor(page, `document.getElementById('tab-talk')
@@ -152,27 +158,23 @@ async function openTalk(chrome, tokenFails) {
   return page;
 }
 
-// The home page at this size: the talk card is there, and its href is the session page's talk entry.
-async function runHome(chrome) {
-  const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
-  const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
-  const page = new Page(chrome.cdp, sessionId, targetId);
-  await page.send('Page.enable');
-  await page.send('Runtime.enable');
-  await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
-  await page.send('Emulation.setDeviceMetricsOverride', {...VIEW, deviceScaleFactor: 1, mobile: TOUCH});
-  await page.send('Emulation.setTouchEmulationEnabled', {enabled: TOUCH});
-  // The home page's own auth overlay reads the same stored key; without it the card shot would show the lock screen.
-  await page.send('Page.addScriptToEvaluateOnNewDocument', {source:
-    `if (location.href.startsWith('http')) localStorage.setItem('charliebot_access_key', ${JSON.stringify(ACCESS_KEY)});`});
-  await page.send('Page.navigate', {url: `${base}/home`});
-  await waitFor(page, `document.readyState === 'complete' && document.querySelectorAll('a[href*="talk=1"]').length >= 1`,
-    'the home page with its talk card');
-  check('the home page shows the talk card, which opens the session page in talk mode', await page.evaluate(
-    `document.querySelector('a[href*="talk=1"]').getAttribute('href').includes('talk=1')`));
-  await page.evaluate(`document.querySelector('a[href*="talk=1"]').scrollIntoView({block: 'center'}); true`);
-  await sleep(200);
-  await shot(page, 'home');
+// One tap on the header tab from another session: the tab opens in place, and with the microphone allowed the talk
+// listens with no further tap.
+async function runHeaderTab(chrome) {
+  const page = await newPage(chrome, 0);
+  await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(OPEN_SESSION)}`});
+  await waitFor(page, `document.readyState === 'complete' && typeof openTalkTab === 'function'
+    && document.getElementById('btn-talk').getClientRects().length > 0`, 'the session page with its Talk tab');
+  await click(page, '#btn-talk');
+  await waitFor(page, `window.__fake.socket !== null
+    && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`, 'the tap to open the live socket', 60000);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  await waitFor(page, `${stateKey} === 'listening'`, 'the listening state after the tap', 30000);
+  check('one tap on the header tab from another session reaches listening on the configured session',
+    await page.evaluate(`window.__fake.tokens === 1
+      && new URLSearchParams(location.search).get('session') === ${JSON.stringify(CONFIGURED_SESSION)}
+      && new URLSearchParams(location.search).get('talk') === '1'`));
+  await shot(page, 'header-tab');
   await page.send('Page.navigate', {url: 'about:blank'});
 }
 
@@ -533,7 +535,7 @@ try {
     }
   };
   chrome.cdp.onMessage(errorListener);
-  await runHome(chrome);
+  await runHeaderTab(chrome);
   await runPageA(chrome);
   await runPageB(chrome);
   await runPageC(chrome);

@@ -73,7 +73,6 @@ impl RuntimeHooks {
       diff_roots: HookTable::new("diff root"),
       template_globals: HookTable::new("template global"),
       home_cards: Vec::new(),
-      gated_home_cards: Vec::new(),
       scheduled_handlers: HookTable::new("scheduled handler"),
       must_scheduled_handlers: HookTable::new("must-be-scheduled handler"),
       metadata_slots: Vec::new(),

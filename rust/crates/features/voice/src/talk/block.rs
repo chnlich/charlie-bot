@@ -22,10 +22,10 @@ pub(crate) struct TalkSettings {
   /// Off, the page connects to the live service with a token the server minted.
   pub(crate) use_relay: bool,
   /// The default main session the talk page opens and sends to: the `voice.talk.session` key. Unset, the talk
-  /// entries and tab stay hidden.
+  /// Talk tab stays hidden.
   pub(crate) session: Option<String>,
   /// The model that speaks a waiting message back at `endpoint`: the `voice.talk.speech_model` key. Unset, the talk
-  /// entries and tab stay hidden.
+  /// Talk tab stays hidden.
   pub(crate) speech_model: Option<String>,
   /// The trial of the free-chat talk, or `None`: the `voice.talk.trial` key. Without it nothing of the trial exists.
   pub(crate) trial: Option<TrialSettings>,
@@ -100,11 +100,11 @@ pub(crate) struct RawTalkSettings {
   /// The `voice.talk.use_relay` key. Absent, the page connects with a token.
   #[serde(default)]
   use_relay: bool,
-  /// The `voice.talk.session` key. Absent, the block has no default session and the talk entries stay hidden;
+  /// The `voice.talk.session` key. Absent, the block has no default session and the Talk tab stays hidden;
   /// present, it must be a non-empty session id.
   #[serde(default, deserialize_with = "session_id")]
   session: Option<String>,
-  /// The `voice.talk.speech_model` key. Absent, the talk entries stay hidden; present, it must be a non-empty model
+  /// The `voice.talk.speech_model` key. Absent, the Talk tab stays hidden; present, it must be a non-empty model
   /// name.
   #[serde(default, deserialize_with = "speech_model")]
   speech_model: Option<String>,
@@ -162,7 +162,7 @@ where
   optional_name(deserializer, "speech_model", "a model name")
 }
 
-/// An optional name of the block as the file writes it: absent is `None`, which leaves the talk entries hidden; a
+/// An optional name of the block as the file writes it: absent is `None`, which leaves the Talk tab hidden; a
 /// present value must be a non-empty string, so an empty one fails the parse with the field named.
 fn optional_name<'de, D>(
   deserializer: D,

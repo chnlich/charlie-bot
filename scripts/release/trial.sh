@@ -91,8 +91,8 @@
 # synthetic-live model and synthetic-speech speech model, an https endpoint under the reserved .invalid domain,
 # use_relay as the live default has it, a trial_talk.api_key credential whose synthetic value the trial's own
 # credentials.yaml holds, the seed's first cron-bound session, else its first, and a complete trial key naming the
-# seed manifest's first session other than voice.talk.session whose directory the seed holds — so the Talk entries
-# show, the Talk page opens and that session's free-chat Talk page opens with no reach to an outside service. A seed
+# seed manifest's first session other than voice.talk.session whose directory the seed holds — so the Talk tab
+# shows, the Talk page opens and that session's free-chat Talk page opens with no reach to an outside service. A seed
 # with no second session refuses the run. Any other value, and 1 without --seed-home, refuses the run. Unset or 0
 # leaves config.yaml and credentials.yaml byte-identical.
 # Split rule: --helper-cli (default: the charliebot beside <server binary>) runs each kit-role verb, whose input is the

@@ -146,10 +146,8 @@
       </div>
 
       <!-- Sidebar view pills (Workspace / Threads / Later / Archive): one segmented control under the search field,
-           led by the sidebar_tabs page parts (the Talk link, when the voice feature offers it). filters.js paints the
-           pills into #sidebar-filter-pills. -->
+           filters.js paints the pills into #sidebar-filter-pills. -->
       <div id="sidebar-tab-row" class="sidebar-tab-row">
-        {% for part in page_parts('sidebar_tabs') %}{% include part %}{% endfor %}
         <div id="sidebar-filter-pills" class="flex gap-1 items-center"></div>
       </div>
 

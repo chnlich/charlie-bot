@@ -921,6 +921,7 @@ fn charliebot_whitespace(character: char) -> bool {
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::net::TcpListener;
   use std::os::unix::process::CommandExt;
   use std::thread::JoinHandle;
 
@@ -931,6 +932,7 @@ mod tests {
   use tungstenite::accept;
 
   use super::*;
+  use crate::renderer_owner::RendererOwner;
   use crate::test_support::chrome_program;
 
   /// A fake Chrome that records each launch in `launches_path`, writes the DevTools port into the profile it is given,
@@ -968,7 +970,7 @@ mod tests {
     program
   }
 
-  fn cdp_server(listener: std::net::TcpListener, count: usize, height: &str) -> JoinHandle<()> {
+  fn cdp_server(listener: TcpListener, count: usize, height: &str) -> JoinHandle<()> {
     let height = height.to_owned();
     thread::spawn(move || {
       for _ in 0..count {
@@ -1015,7 +1017,7 @@ mod tests {
   #[ignore = "integration"]
   fn test_render_marker_launches_once_and_serves_warm() {
     let directory = tempfile::tempdir().expect("a temporary directory exists");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
     let port = listener.local_addr().expect("the DevTools address is available").port();
     let launches = directory.path().join("launches.txt");
     let chrome = chrome_stub(directory.path(), port, &launches);
@@ -1032,7 +1034,7 @@ mod tests {
   #[ignore = "integration"]
   fn crashed_renderer_relaunches_the_chrome_stub() {
     let directory = tempfile::tempdir().expect("a temporary directory exists");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
     let port = listener.local_addr().expect("the DevTools address is available").port();
     let launches = directory.path().join("launches.txt");
     let chrome = chrome_stub(directory.path(), port, &launches);
@@ -1085,10 +1087,10 @@ mod tests {
   }
 
   /// The owner that names a process by its pid and start tick, read while the process runs.
-  fn owner_of(pid: u32) -> renderer_owner::RendererOwner {
+  fn owner_of(pid: u32) -> RendererOwner {
     let fields = parse_stat_fields(&read_stat_text(pid).expect("the owner has a stat"))
       .expect("the owner stat parses");
-    renderer_owner::RendererOwner { pid, pid_start: fields.start_tick.to_string() }
+    RendererOwner { pid, pid_start: fields.start_tick.to_string() }
   }
 
   /// Whether `/proc/<pid>/exe` refuses this reader, as it does for a non-dumpable process.
@@ -1392,7 +1394,7 @@ mod tests {
       StartupOutcome::Stopped(_) => panic!("the test lifecycle stopped during startup"),
     };
     let directory = tempfile::tempdir().expect("the test directory exists");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
     let port = listener.local_addr().expect("the DevTools address is available").port();
     let chrome = chrome_stub(directory.path(), port, &directory.path().join("launches.txt"));
     let server = cdp_server(listener, 1, "800");
@@ -1458,7 +1460,7 @@ mod tests {
   #[ignore = "integration"]
   fn renderer_close_drops_the_child_and_profile() {
     let directory = tempfile::tempdir().expect("a temporary directory exists");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
     let port = listener.local_addr().expect("the DevTools address is available").port();
     let chrome = chrome_stub(directory.path(), port, &directory.path().join("launches.txt"));
     let server = cdp_server(listener, 1, "800");

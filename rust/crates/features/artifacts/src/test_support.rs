@@ -12,12 +12,14 @@ use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::paths::PROBE_FILE_NAME;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::child_env::Env;
-use charliebot_services::taste_hooks::PageForksSource;
-use charliebot_services::{FeatureContext, RuntimeHooks, test_home};
+use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
+use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_PATH;
+use regex::Regex;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use crate::headless_render;
 use crate::plans::PLANS_FILE;
@@ -108,7 +110,7 @@ pub(crate) fn write_plan_artifact(
 
 /// A feature context over a new temporary home, with the artifacts package registered. The home lives as long as the
 /// returned directory.
-pub(crate) fn features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+pub(crate) fn features() -> (TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("a temporary home is available");
   let features = features_in(home.path());
   (home, features)
@@ -123,14 +125,10 @@ pub(crate) struct StubTasteHooks;
 /// package's citation scan is the production rule; the artifacts tests reach it only through the registry, so they use
 /// this plain scan.
 pub(crate) fn precedent_ids(text: &str) -> BTreeSet<String> {
-  regex::Regex::new(r"\bT(\d+)")
-    .unwrap()
-    .captures_iter(text)
-    .map(|found| found[1].to_owned())
-    .collect()
+  Regex::new(r"\bT(\d+)").unwrap().captures_iter(text).map(|found| found[1].to_owned()).collect()
 }
 
-impl charliebot_services::taste_hooks::TasteHooks for StubTasteHooks {
+impl TasteHooks for StubTasteHooks {
   fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
     Ok((true, "no citations".to_owned()))
   }
@@ -187,9 +185,7 @@ impl charliebot_services::taste_hooks::TasteHooks for StubTasteHooks {
 }
 
 /// Registers the stub taste hooks, which the artifact assertions and the manager's checks read through the registry.
-pub(crate) fn register_taste_stub(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+pub(crate) fn register_taste_stub(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.register_taste_hooks(Arc::new(StubTasteHooks))
 }
 
@@ -241,7 +237,7 @@ pub(crate) const APPROVED_REGISTRY: &str = r#"{"plans": [{"id": 1, "title": "P1"
 pub(crate) fn session_with_registry(
   session_id: &str,
   registry: &str,
-) -> (tempfile::TempDir, Arc<FeatureContext>) {
+) -> (TempDir, Arc<FeatureContext>) {
   let (home, features) = features();
   write_session(&features, session_id);
   fs::write(features.store.session_dir(session_id).join(PLANS_FILE), registry)
@@ -255,7 +251,7 @@ pub(crate) fn session_with_registry(
 pub(crate) fn plan_session(
   session_id: &str,
   registry: Option<&str>,
-) -> (tempfile::TempDir, Arc<FeatureContext>) {
+) -> (TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("a temporary home is available");
   let chrome = chrome_program(home.path(), json!([{"exit": 0}]));
   headless_render::set_test_height(&chrome, "800");

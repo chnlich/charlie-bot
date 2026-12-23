@@ -62,28 +62,22 @@ mod tests {
 
   #[test]
   fn an_elapsed_time_under_the_idle_delay_arms_the_remaining_delay() {
+    assert_eq!(classify(Duration::ZERO), StartupIdle::ArmRemaining(Duration::minutes(54)));
     assert_eq!(
-      classify(time::Duration::ZERO),
-      StartupIdle::ArmRemaining(time::Duration::minutes(54))
-    );
-    assert_eq!(
-      classify(time::Duration::minutes(53) + time::Duration::seconds(59)),
-      StartupIdle::ArmRemaining(time::Duration::seconds(1))
+      classify(Duration::minutes(53) + Duration::seconds(59)),
+      StartupIdle::ArmRemaining(Duration::seconds(1))
     );
   }
 
   #[test]
   fn an_elapsed_time_from_the_idle_delay_to_the_cache_window_compacts_now() {
-    assert_eq!(classify(time::Duration::minutes(54)), StartupIdle::CompactNow);
-    assert_eq!(
-      classify(time::Duration::minutes(59) + time::Duration::seconds(59)),
-      StartupIdle::CompactNow
-    );
+    assert_eq!(classify(Duration::minutes(54)), StartupIdle::CompactNow);
+    assert_eq!(classify(Duration::minutes(59) + Duration::seconds(59)), StartupIdle::CompactNow);
   }
 
   #[test]
   fn an_elapsed_time_from_the_cache_window_on_is_expired() {
-    assert_eq!(classify(time::Duration::minutes(60)), StartupIdle::Expired);
-    assert_eq!(classify(time::Duration::hours(2)), StartupIdle::Expired);
+    assert_eq!(classify(Duration::minutes(60)), StartupIdle::Expired);
+    assert_eq!(classify(Duration::hours(2)), StartupIdle::Expired);
   }
 }

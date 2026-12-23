@@ -290,8 +290,14 @@ pub fn insert_launch_kwargs(
 #[cfg(test)]
 mod tests {
   use crate::drivers::claude_code::test_support::default_backend;
+  use charliebot_agents::runner::RunOutcome;
+  use charliebot_core::config::BackendsConfig;
+  use charliebot_store::ChatEvent;
+  use serde_json::Map;
+  use std::path::{Path, PathBuf};
   use std::sync::{Arc, Mutex};
   use std::time::Duration;
+  use std::time::Instant;
 
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::{AgentBackend, Env, LaunchArgs};
@@ -309,7 +315,7 @@ mod tests {
   use charliebot_store::run_records::RunKind;
 
   /// The PATH of a run whose `claude` is the stub at `stub`: the stub's directory, then the system directories.
-  fn stub_path(stub: &std::path::Path) -> String {
+  fn stub_path(stub: &Path) -> String {
     format!("{}:/usr/bin:/bin", stub.parent().expect("a stub sits in a directory").display())
   }
 
@@ -323,7 +329,7 @@ mod tests {
       log_dir: None,
       cgroup_session_id: Some("midturn-session".to_string()),
       remote_launch: None,
-      backend_kwargs: serde_json::Map::from_iter([
+      backend_kwargs: Map::from_iter([
         ("midturn_delivery".to_string(), Value::Bool(true)),
         ("midturn_run_id".to_string(), Value::String(run_id.to_string())),
         ("run_id".to_string(), Value::String(run_id.to_string())),
@@ -357,13 +363,13 @@ mod tests {
     assert_eq!(delivered[0]["type"], "input_delivered");
     assert_eq!(delivered[0]["input_event_id"], message_id);
     assert_eq!(delivered[0]["run_id"], run_id);
-    let compact = delivered.iter().map(charliebot_store::ChatEvent::from_value).collect::<Vec<_>>();
+    let compact = delivered.iter().map(ChatEvent::from_value).collect::<Vec<_>>();
     assert_eq!(
       charliebot_store::projection::events_to_messages(
         &compact,
         0,
         Default::default(),
-        charliebot_core::config::BackendsConfig::default()
+        BackendsConfig::default()
       )
       .unwrap(),
       Vec::<Value>::new()
@@ -443,12 +449,9 @@ mod tests {
       let runner = Arc::clone(&runner);
       async move { runner.run(request).await }
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(5);
     while !marker.exists() {
-      assert!(
-        std::time::Instant::now() < deadline,
-        "the fake CLI did not read the initial JSON user message"
-      );
+      assert!(Instant::now() < deadline, "the fake CLI did not read the initial JSON user message");
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
     offer(run_id, vec![(message_id.to_string(), "Continue the answer.".to_string())])
@@ -495,16 +498,16 @@ mod tests {
   );
 
   async fn run_one_leg(
-    root: &std::path::Path,
-    stub: &std::path::Path,
+    root: &Path,
+    stub: &Path,
     run_id: &str,
     prompt: &str,
     overlay: Env,
-  ) -> charliebot_agents::runner::RunOutcome {
+  ) -> RunOutcome {
     let backend = default_backend(LaunchArgs {
       log_dir: Some(root.join("run")),
       cgroup_session_id: Some("midturn-session".to_string()),
-      backend_kwargs: serde_json::Map::from_iter([
+      backend_kwargs: Map::from_iter([
         ("midturn_delivery".to_string(), Value::Bool(true)),
         ("midturn_run_id".to_string(), Value::String(run_id.to_string())),
         ("run_id".to_string(), Value::String(run_id.to_string())),
@@ -542,7 +545,7 @@ mod tests {
 
   /// Stages the dedupe CLI as `claude` under `root`. Returns its path and the environment of each leg, which points
   /// the stub at the transcript and at the markers that record each leg.
-  fn stage_dedupe_cli(root: &std::path::Path) -> (std::path::PathBuf, Env) {
+  fn stage_dedupe_cli(root: &Path) -> (PathBuf, Env) {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let stub = bin.join("claude");
@@ -556,7 +559,7 @@ mod tests {
   }
 
   /// The stream-json line the stub's last accepted leg received, so each leg is checked on its uuid and its prompt.
-  fn received_line(root: &std::path::Path) -> Value {
+  fn received_line(root: &Path) -> Value {
     serde_json::from_str::<Value>(std::fs::read_to_string(root.join("ran")).unwrap().trim())
       .expect("the CLI received one stream-json line")
   }

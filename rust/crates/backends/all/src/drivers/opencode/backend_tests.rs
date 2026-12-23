@@ -1,23 +1,39 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::relay::{ServerRecord, TurnRecord};
+use super::server::TurnEvent;
 use anyhow::Context;
+use charliebot_agents::transport::follow::FollowSummary;
+use charliebot_compat::http_client::Settings;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::paths;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
+use charliebot_services::backend::{ContextLimits, ResumeStyle};
 use charliebot_services::usage::SNAPSHOT_READING_KIND;
+use charliebot_store::run_records::{RunKind, RunRecord};
 use futures_util::future::BoxFuture;
 use nix::sys::signal::Signal;
+use reqwest::Method;
 use serde_json::{Map, Value, json};
+use serde_yaml::Mapping;
+use tempfile::TempDir;
+use tokio::io::BufReader;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use uuid::Uuid;
 
 use super::backend::{
   OpenCodeFactory, collect_one_shot, extract_model_limit, image_file_attachments,
@@ -113,7 +129,7 @@ async fn restart_owner_subprocess_entry() {
 }
 
 struct RestartProcessGuard {
-  owner: std::process::Child,
+  owner: Child,
   processes: Vec<ProcessIdentity>,
 }
 
@@ -160,9 +176,8 @@ async fn killed_server_process_leaves_relay_and_serve_for_adoption() {
   let profile = directory.ancestors().nth(5).unwrap().to_path_buf();
   let turn = super::relay::read_turn_record(&directory).unwrap().unwrap();
   let record_path = profile.join("opencode/servers").join(&turn.server_record);
-  let record: super::relay::ServerRecord =
-    serde_json::from_slice(&fs::read(record_path).unwrap()).unwrap();
-  let run: charliebot_store::run_records::RunRecord = serde_json::from_slice(
+  let record: ServerRecord = serde_json::from_slice(&fs::read(record_path).unwrap()).unwrap();
+  let run: RunRecord = serde_json::from_slice(
     &fs::read(directory.join(charliebot_store::run_records::RUN_METADATA_NAME)).unwrap(),
   )
   .unwrap();
@@ -196,9 +211,8 @@ async fn killed_server_process_leaves_relay_and_serve_for_adoption() {
     )
     .await
   });
-  let client =
-    charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings::default())
-      .expect("the default client builds");
+  let client = charliebot_compat::http_client::client(&Settings::default())
+    .expect("the default client builds");
   for mut event in [
     text_event("answer after restart"),
     usage_event(3, 1),
@@ -233,12 +247,12 @@ async fn killed_server_process_leaves_relay_and_serve_for_adoption() {
 }
 
 struct TestNotifyGuard {
-  notify: Arc<tokio::sync::Notify>,
+  notify: Arc<Notify>,
   released: bool,
 }
 
 impl TestNotifyGuard {
-  fn new(notify: Arc<tokio::sync::Notify>) -> Self {
+  fn new(notify: Arc<Notify>) -> Self {
     Self { notify, released: false }
   }
 
@@ -257,7 +271,7 @@ impl Drop for TestNotifyGuard {
 }
 
 struct Harness {
-  root: tempfile::TempDir,
+  root: TempDir,
   host: OpenCodeHost,
   pool: Arc<OpenCodeServerPool>,
   adopted_pools: Mutex<Vec<Arc<OpenCodeServerPool>>>,
@@ -345,7 +359,7 @@ impl Harness {
           .host
           .profile_home
           .join("sessions/synthetic-session/data/runs")
-          .join(uuid::Uuid::new_v4().to_string()),
+          .join(Uuid::new_v4().to_string()),
       );
     }
     fs::create_dir_all(launch.log_dir.as_ref().unwrap()).unwrap();
@@ -541,7 +555,7 @@ impl Harness {
   async fn control(&self, body: Value) -> anyhow::Result<()> {
     self
       .server
-      .client_request(reqwest::Method::POST, "/__control")?
+      .client_request(Method::POST, "/__control")?
       .json(&body)
       .send()
       .await?
@@ -620,7 +634,7 @@ async fn follow_from_cursor(
   mut translator: OpenCodeTranslator,
   is_alive: impl Fn() -> bool,
   delivered: Arc<Mutex<Vec<Value>>>,
-) -> anyhow::Result<follow::FollowSummary> {
+) -> anyhow::Result<FollowSummary> {
   let raw_path = run_directory.join(charliebot_store::run_records::RAW_LOG_NAME);
   let cursor_path = run_directory.join(charliebot_store::run_records::CURSOR_NAME);
   follow::tail_follow_events(
@@ -701,7 +715,7 @@ fn session_id_for_prompt(logs: &[Value], prompt: &str) -> String {
 async fn loaded_directories(harness: &Harness) -> Vec<String> {
   harness
     .server
-    .client_request(reqwest::Method::GET, "/api/debug/location")
+    .client_request(Method::GET, "/api/debug/location")
     .unwrap()
     .send()
     .await
@@ -734,7 +748,7 @@ fn held_script(prompts: &[&str]) -> Value {
   let prompts = prompts
     .iter()
     .map(|prompt| ((*prompt).to_string(), json!({"events": [], "hold": true})))
-    .collect::<serde_json::Map<String, Value>>();
+    .collect::<Map<String, Value>>();
   json!({"prompts": prompts})
 }
 
@@ -808,7 +822,7 @@ fn process_rss_reads_the_process_own_resident_memory() {
   // something to read.
   let heap = vec![1_u8; 16 * 1024 * 1024];
   std::hint::black_box(&heap);
-  assert!(server::OpenCodeServer::process_rss_mb_test(std::process::id()).unwrap() > 10.0);
+  assert!(OpenCodeServer::process_rss_mb_test(std::process::id()).unwrap() > 10.0);
 }
 
 #[ignore = "integration"]
@@ -938,7 +952,7 @@ async fn a_turn_claimed_during_heavy_shutdown_starts_after_the_old_server_stops(
   assert_eq!(first_outcome.exit_code, Some(0));
 
   tokio::time::timeout(Duration::from_secs(5), async {
-    while !entered.load(std::sync::atomic::Ordering::Acquire) {
+    while !entered.load(Ordering::Acquire) {
       tokio::time::sleep(Duration::from_millis(1)).await;
     }
   })
@@ -1102,11 +1116,8 @@ fn image_attachments_become_data_urls_and_other_files_are_skipped() {
 #[test]
 fn snapshot_reading_limits_keep_the_opencode_reserve() {
   assert_eq!(
-    opencode_limits::snapshot_reading_limits(charliebot_store::run_records::RunKind::Work),
-    charliebot_services::backend::ContextLimits {
-      declared_window: None,
-      compact_reserve: Some(20_000)
-    }
+    opencode_limits::snapshot_reading_limits(RunKind::Work),
+    ContextLimits { declared_window: None, compact_reserve: Some(20_000) }
   );
 }
 
@@ -1660,10 +1671,7 @@ async fn adopted_serve_stops_when_relay_exits_without_a_terminal_event() {
   let pool = harness.adopt_pool();
   let adopted = pool.adopted_servers_test();
   assert_eq!(adopted.len(), 1);
-  charliebot_agents::transport::kill::kill_process_group(
-    identity.pid,
-    nix::sys::signal::Signal::SIGKILL,
-  );
+  charliebot_agents::transport::kill::kill_process_group(identity.pid, Signal::SIGKILL);
   tokio::time::timeout(Duration::from_secs(5), async {
     while adopted[0].process_alive() {
       tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1759,7 +1767,7 @@ async fn terminate_releases_only_unclaimed_directories_once_before_returning() {
     .await;
   harness
     .server
-    .client_request(reqwest::Method::GET, "/api/model")
+    .client_request(Method::GET, "/api/model")
     .unwrap()
     .query(&[("location[directory]", harness.root.path().join("unused").display().to_string())])
     .send()
@@ -1841,11 +1849,8 @@ async fn concurrent_turns_share_one_server_process() {
   assert_eq!(second_outcome.exit_code, Some(0));
   assert_eq!(collected_events(&first_events).last().unwrap()["type"], event_types::RESULT);
   assert_eq!(collected_events(&second_events).last().unwrap()["type"], event_types::RESULT);
-  let pids = harness
-    .logs()
-    .iter()
-    .filter_map(|entry| entry["pid"].as_u64())
-    .collect::<std::collections::HashSet<_>>();
+  let pids =
+    harness.logs().iter().filter_map(|entry| entry["pid"].as_u64()).collect::<HashSet<_>>();
   assert_eq!(pids.len(), 1);
   harness.finish().await;
 }
@@ -2105,7 +2110,7 @@ async fn missing_resume_session_fails_the_turn_naming_the_id() {
   let directory = harness.root.path().join("work").display().to_string();
   harness
     .server
-    .client_request(reqwest::Method::GET, "/api/model")
+    .client_request(Method::GET, "/api/model")
     .unwrap()
     .query(&[("location[directory]", directory.clone())])
     .send()
@@ -2181,7 +2186,7 @@ async fn prompt_waits_for_an_earlier_interrupt_to_settle() {
     .await
     .unwrap();
   harness.wait_for_path_suffix("/interrupt").await;
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
   let (_, output, task) = harness.start_run(
     "next",
     launch_with_instructions(None, None, Some(&session_id)),
@@ -2190,7 +2195,7 @@ async fn prompt_waits_for_an_earlier_interrupt_to_settle() {
     Env::new(),
   );
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
-  assert!(tokio::time::Instant::now().duration_since(started) >= Duration::from_millis(100));
+  assert!(Instant::now().duration_since(started) >= Duration::from_millis(100));
   assert_eq!(collected_events(&output).last().unwrap()["type"], event_types::RESULT);
   harness.finish().await;
 }
@@ -2332,7 +2337,7 @@ fn opencode_option(id: &str, model: &str, type_fields: &str) -> BackendOption {
 }
 
 /// The synthetic config of `root` with `options` as its `backends.options`.
-fn config_with(root: &std::path::Path, options: Vec<BackendOption>) -> CharlieBotConfig {
+fn config_with(root: &Path, options: Vec<BackendOption>) -> CharlieBotConfig {
   let mut cfg = RuntimeHooks::new().load_config(root).unwrap();
   cfg.backends.options = options;
   cfg
@@ -2354,7 +2359,7 @@ fn last_one_shot_config(harness: &Harness) -> Value {
 async fn recovered_translator_keeps_the_original_model_after_settings_change() {
   let harness = Harness::new(json!({}));
   let directory = harness.root.path().join("old-run");
-  let turn = super::relay::TurnRecord {
+  let turn = TurnRecord {
     server_record: "server.json".to_string(),
     session_id: "old-session".to_string(),
     prompt_request: json!({"text": "old prompt"}),
@@ -2521,7 +2526,7 @@ async fn unclaimed_execution_is_interrupted() {
   harness.server.ensure_running().await.unwrap();
   let response = harness
     .server
-    .client_request(reqwest::Method::POST, "/api/session")
+    .client_request(Method::POST, "/api/session")
     .unwrap()
     .json(
       &json!({"location": {"directory": harness.root.path()}, "model": {"id": "fake-model", "providerID": "fakeprov"}}),
@@ -2571,11 +2576,9 @@ async fn dispatch_routes_to_the_claimed_turn_and_settles_pending_interrupts() {
   assert!(harness.server.wait_interrupts_settled("ses_1").await.is_ok());
   let first = tokio::time::timeout(Duration::from_millis(100), turn.next_event()).await.unwrap();
   let second = tokio::time::timeout(Duration::from_millis(100), turn.next_event()).await.unwrap();
+  assert!(matches!(first, TurnEvent::Event(event) if event["type"] == "session.text.delta"));
   assert!(
-    matches!(first, super::server::TurnEvent::Event(event) if event["type"] == "session.text.delta")
-  );
-  assert!(
-    matches!(second, super::server::TurnEvent::Event(event) if event["type"] == "session.execution.interrupted")
+    matches!(second, TurnEvent::Event(event) if event["type"] == "session.execution.interrupted")
   );
   harness.server.dispatch_test_event(
     json!({"type": "session.text.delta", "data": {"sessionID": "ses_other", "delta": "y"}}),
@@ -2586,7 +2589,7 @@ async fn dispatch_routes_to_the_claimed_turn_and_settles_pending_interrupts() {
 
 #[test]
 fn option_model_accepts_proxy_url_and_rejects_other_fields() {
-  let mut fields = serde_yaml::Mapping::new();
+  let mut fields = Mapping::new();
   fields.insert(
     serde_yaml::Value::String("proxy_url".to_string()),
     serde_yaml::Value::String("http://proxy.test:8080".to_string()),
@@ -2608,7 +2611,7 @@ fn registration_keeps_traits_attribution_and_snapshot_limits() {
   registry.install_package("backends.opencode", super::tests::register_synthetic).unwrap();
   let backend_type = registry.backend_type_of("opencode").unwrap();
   assert!(registry.backend_type_has_tool_less_one_shot("opencode"));
-  assert_eq!(backend_type.traits.resume, charliebot_services::backend::ResumeStyle::NativeId);
+  assert_eq!(backend_type.traits.resume, ResumeStyle::NativeId);
   assert!(backend_type.traits.restart_reattach);
   assert!(!backend_type.traits.preassigned_session_id);
   assert!(!backend_type.traits.manual_compact);
@@ -2617,7 +2620,7 @@ fn registration_keeps_traits_attribution_and_snapshot_limits() {
   assert_eq!(source.id_prefixes, &["opencode-", "oc-"]);
   assert_eq!(
     registry
-      .reading_limits_for(SNAPSHOT_READING_KIND, charliebot_store::run_records::RunKind::Work, None)
+      .reading_limits_for(SNAPSHOT_READING_KIND, RunKind::Work, None)
       .unwrap()
       .compact_reserve,
     Some(20_000)
@@ -2627,7 +2630,7 @@ fn registration_keeps_traits_attribution_and_snapshot_limits() {
 #[tokio::test]
 async fn iter_ndjson_events_parses_and_skips() {
   let input = b"\nnot json\n{\"type\":\"text\",\"part\":{\"text\":\"answer\"}}\n";
-  let mut reader = tokio::io::BufReader::new(&input[..]);
+  let mut reader = BufReader::new(&input[..]);
   let events = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&events);
   charliebot_agents::transport::spawn::iter_ndjson_events(&mut reader, move |event| {
@@ -2654,7 +2657,7 @@ fn opencode_join_script_moves_the_shell_and_sets_its_oom_priority() {
   let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
     .join("../../../../web/backends/opencode/cgroup_join.sh");
   // bash skips BASH_ENV when the environment says sshd started it (SSH_CLIENT), so the shell starts clean.
-  let output = std::process::Command::new("bash")
+  let output = Command::new("bash")
     .args(["-c", "echo $$; cat /proc/$$/oom_score_adj"])
     .env_clear()
     .env("PATH", "/usr/bin:/bin")

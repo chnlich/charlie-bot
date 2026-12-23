@@ -15,15 +15,24 @@ mod live_round_tests {
   include!("live_round_tests.rs");
 }
 
+use charliebot_core::accounts::ClaudeAccount;
+use charliebot_core::slot::QuotaBucketKey;
+use charliebot_services::backend::Env;
+use futures_util::future::BoxFuture;
 use std::fs;
+use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use time::OffsetDateTime;
+use tokio::sync::Notify;
 
 use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::backend::{
   ContextStateFn, EmitFn, LaunchArgs, RecordAccountFn, RunningTurnsFn,
 };
+use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::RunKind;
 use serde_json::json;
@@ -31,7 +40,8 @@ use serde_json::json;
 use super::*;
 use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::claude_idle_compaction;
-use crate::drivers::claude_code::claude_idle_run;
+use crate::drivers::claude_code::claude_idle_compaction::IdleCompaction;
+use crate::drivers::claude_code::claude_idle_run::RunFn;
 use crate::drivers::claude_code::claude_pool::{self, Placement};
 use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{PoolFixture, pool_fixture};
@@ -50,11 +60,7 @@ fn bound(fixture: &PoolFixture) -> ClaudeCodeLifecycle {
 }
 
 /// The placement of `account` for `ctx`: the login with the reservation a placement takes on it.
-fn placed(
-  fixture: &PoolFixture,
-  ctx: &LaunchContext,
-  account: charliebot_core::accounts::ClaudeAccount,
-) -> Placement {
+fn placed(fixture: &PoolFixture, ctx: &LaunchContext, account: ClaudeAccount) -> Placement {
   let slot = claude_pool::login_slot(&ctx.option, &account.label);
   let handle = claude_pool::reserve(
     &fixture.pool,
@@ -163,7 +169,7 @@ fn context(
       LaunchKind::Task => RunKind::Work,
     },
     cwd: PathBuf::from("/synthetic/cwd"),
-    base_env: Arc::new(charliebot_services::backend::Env::new()),
+    base_env: Arc::new(Env::new()),
     held_native_id: held_native_id.map(str::to_string),
     preassigned_native_id: Some("task-session".to_string()),
     emit,
@@ -188,11 +194,11 @@ async fn a_turn_runs_on_its_option_login_and_moves_the_newest_transcript_there()
   let cfg = Arc::clone(&fixture.cfg);
   let transcript_a = account_a.join("projects/cwd/session-id.jsonl");
   let transcript_b = account_b.join("projects/cwd/session-id.jsonl");
-  let older = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
-  let newer = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+  let older = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let newer = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   write_copy(&transcript_a, "old lineage row\n", older);
   write_copy(&transcript_b, "new fork row\n", newer);
-  let last_request = charliebot_store::metadata::UtcDateTime::now();
+  let last_request = UtcDateTime::now();
   let running_turns: RunningTurnsFn = Arc::new(Vec::new);
   let mut ctx = context(cfg, LaunchKind::Turn, None, Some("session-id"), Some(running_turns));
   ctx.context_state = Arc::new(move || Box::pin(async move { Ok((None, Some(last_request))) }));
@@ -203,10 +209,10 @@ async fn a_turn_runs_on_its_option_login_and_moves_the_newest_transcript_there()
   assert_eq!(fs::read_to_string(&transcript_a).unwrap(), "new fork row\n");
 }
 
-fn write_copy(path: &Path, text: &str, modified: std::time::SystemTime) {
+fn write_copy(path: &Path, text: &str, modified: SystemTime) {
   fs::create_dir_all(path.parent().unwrap()).unwrap();
   fs::write(path, text).unwrap();
-  fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+  File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
 }
 
 /// Pool order names login "a" first, and its copy is the older one. Login "b" holds the newer copy.
@@ -216,8 +222,8 @@ fn split_copies(root: &Path) -> (PoolFixture, PathBuf, PathBuf) {
   account_credentials(&account_a);
   account_credentials(&account_b);
   let fixture = owners(&root.join("home"), &[("a", &account_a), ("b", &account_b)]);
-  let older = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
-  let newer = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+  let older = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let newer = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   write_copy(&account_a.join("projects/cwd/session-id.jsonl"), "old lineage row\n", older);
   write_copy(&account_b.join("projects/cwd/session-id.jsonl"), "new fork row\n", newer);
   (fixture, account_a, account_b)
@@ -264,10 +270,10 @@ async fn a_relayed_copy_that_the_destination_appends_to_is_the_one_resumed() {
   account_credentials(&account_b);
   let fixture = owners(&root.path().join("home"), &[("a", &account_a), ("b", &account_b)]);
   let cfg = Arc::clone(&fixture.cfg);
-  let older = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+  let older = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   write_copy(&account_a.join("projects/cwd/session-id.jsonl"), "first row\n", older);
   claude_accounts::move_transcript("session-id", &account_a, &account_b).unwrap();
-  fs::OpenOptions::new()
+  OpenOptions::new()
     .append(true)
     .open(account_b.join("projects/cwd/session-id.jsonl"))
     .unwrap()
@@ -391,7 +397,7 @@ fn rejection(resets_at: i64) -> Value {
 
 /// The `HH:MM` UTC clock of a unix time, as a refusal states a time.
 fn clock_of(unix_seconds: i64) -> String {
-  let at = time::OffsetDateTime::from_unix_timestamp(unix_seconds).unwrap();
+  let at = OffsetDateTime::from_unix_timestamp(unix_seconds).unwrap();
   format!("{:02}:{:02}", at.hour(), at.minute())
 }
 
@@ -425,10 +431,7 @@ async fn a_keyed_task_with_only_short_logins_is_refused_as_token_short() {
     fixture
       .pool
       .ledger()
-      .active(
-        &charliebot_core::slot::QuotaBucketKey::Option { option_id: option_of(&fixture).id },
-        UtcDateTime::now()
-      )
+      .active(&QuotaBucketKey::Option { option_id: option_of(&fixture).id }, UtcDateTime::now())
       .unwrap()
       .is_none(),
     "short token life leaves the option out of the ledger"
@@ -622,10 +625,8 @@ fn current_launch(
   if keyed {
     ctx.session_meta.lock().unwrap().task = Some(keyed_task());
   }
-  let account = charliebot_core::accounts::ClaudeAccount {
-    label: "current".to_string(),
-    config_dir: current.display().to_string(),
-  };
+  let account =
+    ClaudeAccount { label: "current".to_string(), config_dir: current.display().to_string() };
   let launch = lifecycle
     .pooled_launch(&ctx, placed(fixture, &ctx, account), None, None, 0, HashSet::new())
     .unwrap();
@@ -809,7 +810,7 @@ async fn a_turn_start_cancels_the_pending_idle_timer() {
   let ctx = context(cfg, LaunchKind::Turn, None, None, Some(Arc::new(Vec::new)));
   let session_id = "idle-turn-start";
   ctx.session_meta.lock().unwrap().id = session_id.to_string();
-  let idle = claude_idle_compaction::IdleCompaction::shared();
+  let idle = IdleCompaction::shared();
   idle.arm(claude_idle_compaction::test_support::timer_input(
     session_id,
     UtcDateTime::now(),
@@ -834,10 +835,10 @@ async fn place_waits_for_a_running_idle_compaction_before_it_starts_the_turn() {
   let ctx = context(cfg, LaunchKind::Turn, None, None, Some(Arc::new(Vec::new)));
   let session_id = "idle-turn-wait";
   ctx.session_meta.lock().unwrap().id = session_id.to_string();
-  let idle = claude_idle_compaction::IdleCompaction::shared();
-  let started = Arc::new(tokio::sync::Notify::new());
-  let release = Arc::new(tokio::sync::Notify::new());
-  let run: claude_idle_run::RunFn = {
+  let idle = IdleCompaction::shared();
+  let started = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let run: RunFn = {
     let started = Arc::clone(&started);
     let release = Arc::clone(&release);
     Arc::new(move || {
@@ -847,7 +848,7 @@ async fn place_waits_for_a_running_idle_compaction_before_it_starts_the_turn() {
         started.notify_one();
         release.notified().await;
         Ok(())
-      }) as futures_util::future::BoxFuture<'static, anyhow::Result<()>>
+      }) as BoxFuture<'static, anyhow::Result<()>>
     })
   };
   let request = UtcDateTime::now();
@@ -881,10 +882,8 @@ fn pooled_relay_turn_uses_the_same_midturn_launch_arguments() {
   let fixture = owners(&root.path().join("home"), &[("a", &account_dir)]);
   let cfg = Arc::clone(&fixture.cfg);
   let ctx = context(cfg.clone(), LaunchKind::Turn, None, None, Some(Arc::new(Vec::new)));
-  let account = charliebot_core::accounts::ClaudeAccount {
-    label: "a".to_string(),
-    config_dir: account_dir.display().to_string(),
-  };
+  let account =
+    ClaudeAccount { label: "a".to_string(), config_dir: account_dir.display().to_string() };
   let lifecycle = bound(&fixture);
 
   let first = lifecycle
@@ -944,8 +943,7 @@ async fn thread_turn_takes_the_stream_json_input_path_like_a_web_turn() {
     let fixture = owners(&root.path().join("home"), &[]);
     let cfg = Arc::clone(&fixture.cfg);
     let ctx = context(cfg.clone(), LaunchKind::Turn, None, None, Some(Arc::new(Vec::new)));
-    let mut meta =
-      charliebot_store::metadata::SessionMetadata::new("s1", "thread", TaskProfile::Manager);
+    let mut meta = SessionMetadata::new("s1", "thread", TaskProfile::Manager);
     meta.extra.insert(field.to_string(), origin);
     *ctx.session_meta.lock().expect("launch metadata mutex is not poisoned") = meta.clone();
     let lifecycle = bound(&fixture);

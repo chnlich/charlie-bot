@@ -1051,13 +1051,17 @@ fn snapshot_source_refs(snapshot: &Value) -> Vec<String> {
 /// A script-run work launch and a verify launch ride the same assembler with their own contracts. The work launch
 /// carries the worker contract, the goal and the input in its launch text, and a repository sandbox; the verify launch
 /// carries the verify contract only.
+///
+/// A verify report with no `RESULT:` line puts its backend out for the default cooldown, and a manager input that finds
+/// its only backend out stays pending until the recovery. The verify script ends on that line, and the manager's turn
+/// on the first report settles before the verify run starts, so the verify run is the one that takes that script.
 #[tokio::test]
 #[ignore = "integration"]
 async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::Result<()> {
   let scripts = Scripts::new(vec![
     result_script("worker done"),
     result_script("report noted"),
-    result_script("verified"),
+    result_script("verified\nRESULT: clean"),
     result_script("report noted"),
   ]);
   let stack = scripted_stack(&scripts).await?;
@@ -1119,6 +1123,9 @@ async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::R
   // A repository script-run task gets its sandbox worktree, recorded on the Run.
   assert!(record.worktree_path.is_some(), "the repository sandbox is recorded");
   assert!(record.branch_name.is_some(), "the sandbox branch is recorded");
+
+  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
+  settle_node(&stack, &manager.id).await?;
 
   // The verify contract: the verify task's managed block, and no worker contract.
   let verify_task = TaskSpec {

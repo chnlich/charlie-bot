@@ -59,6 +59,7 @@
   <script>{% include 'js/chat/pending-send.js' %}</script>
   <script>{% include 'js/chat/input.js' %}</script>
   <script>{% include 'js/websocket-handlers.js' %}</script>
+  <script>{% include 'js/side-pane-open.js' %}</script>
   {#- The page parts' scripts load before app.js starts the first render: a round group that render builds carries
       the buttons the features registered in their parts, so a feature's registration must run first. #}
   {% for part in page_parts('scripts') %}{% include part %}{% endfor %}

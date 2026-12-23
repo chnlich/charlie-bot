@@ -357,7 +357,7 @@ function lookupPlanVersionState(snapshot, planId, v) {
   });
 }
 
-var ARTIFACT_EXPAND_CONTROL = '<button type="button" onclick="toggleHtmlArtifactEmbed(this)">Expand</button>';
+var ARTIFACT_EXPAND_CONTROL = '<button type="button" data-artifact-expand onclick="toggleHtmlArtifactEmbed(this)">Expand</button>';
 
 function buildCompactToolbarHtml(title, absPath, controls) {
   var openInTabUrl = stampViewingSessionFragment(FILE_SERVER_PREFIX + absPath);

@@ -1126,3 +1126,39 @@ fn the_last_text_of_a_run_joins_a_continued_row() {
   assert_eq!(run_last_assistant_text(&refs).unwrap(), Some(expected.clone()));
   assert_eq!(run_last_text(&refs).unwrap(), Some(expected));
 }
+
+#[test]
+fn a_model_fallback_message_passes_on_the_stored_fields_of_each_shape() {
+  let events = vec![
+    json!({"type": "model_fallback_notice", "id": "refusal", "configured_model": "old", "served_models": ["new"],
+      "reason": "safeguard refusal (cyber)"}),
+    json!({"type": "model_fallback_notice", "id": "subagent", "configured_model": "old", "served_models": ["new"],
+      "subagent": true}),
+    json!({"type": "model_fallback_notice", "id": "quota", "content": "A is out. B answers.",
+      "configured_model": "A", "served_models": ["B"]}),
+    json!({"type": "model_fallback_notice", "id": "text-only", "content": "Both are out."}),
+  ];
+  let messages: Vec<Value> = frames_of(&events)
+    .into_iter()
+    .map(|frame| {
+      let mut message = frame["message"].clone();
+      for key in ["id", "timestamp", "event_index"] {
+        message.as_object_mut().expect("a message is an object").remove(key);
+      }
+      message
+    })
+    .collect();
+  let role = event_types::MODEL_FALLBACK_NOTICE;
+  assert_eq!(
+    messages,
+    [
+      json!({"role": role, "configured_model": "old", "served_models": ["new"],
+        "reason": "safeguard refusal (cyber)", "subagent": false, "content":
+        "Answered by new instead of old until this turn ends. Reason: safeguard refusal (cyber)."}),
+      json!({"role": role, "configured_model": "old", "served_models": ["new"], "subagent": true,
+        "content": "A subagent was answered by new instead of old. Reason: not reported."}),
+      json!({"role": role, "configured_model": "A", "served_models": ["B"], "content": "A is out. B answers."}),
+      json!({"role": role, "content": "Both are out."}),
+    ]
+  );
+}

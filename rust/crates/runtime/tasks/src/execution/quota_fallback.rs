@@ -373,7 +373,7 @@ impl TaskExecutionAdapter {
     Ok(answered)
   }
 
-  /// Write the grey line for a turn that starts on the default pool, once per change of the answering backend.
+  /// Write the fallback notice for a turn that starts on the default pool, once per change of the answering backend.
   pub(super) async fn announce_fallback(
     &self,
     meta: &SessionMetadata,
@@ -404,7 +404,12 @@ impl TaskExecutionAdapter {
       .store
       .persist_and_broadcast(
         &meta.id,
-        json!({"type": event_types::MODEL_FALLBACK_NOTICE, "content": content}),
+        json!({
+          "type": event_types::MODEL_FALLBACK_NOTICE,
+          "content": content,
+          event_types::CONFIGURED_MODEL: fallback.own,
+          event_types::SERVED_MODELS: [&fallback.answering],
+        }),
       )
       .await?;
     Ok(())

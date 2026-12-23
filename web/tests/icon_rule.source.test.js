@@ -402,6 +402,7 @@ const EXCEPTIONS = [
   ...byFile('web/static/js/chat/rendering-messages.js', [
     ['+ \'<span id="\' + id + \'-short"> &hellip; <button type="button"\'', PROSE_REASON],
     ['msg.delivery_status = \'Sending…\';', PROSE_REASON],
+    ['+ bold(msg.configured_model) + \' → \' + bold(served) + \'</div>\';', PROSE_REASON],
   ]),
   ...byFile('web/static/js/chat/shared.js', [
     [' `<span id="${id}-short">… <button onclick="document.getElementByI', PROSE_REASON],

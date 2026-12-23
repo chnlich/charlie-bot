@@ -353,6 +353,33 @@ const BUBBLE_TIME_CLASS = 'text-slate-300';
 const SYSTEM_PILL_CLASS = 'bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-2xl max-w-[85%] '
   + 'whitespace-normal break-words text-center';
 
+// Another model answers: an amber band that stands out from the system pills and the cards. Both models name the
+// switch in the first line. A notice that carries `subagent` comes from the backend's detector, and its second line is
+// built from `reason`; any other notice (a quota change, a wait) shows its stored text.
+function modelFallbackBandHtml(msg) {
+  const served = Array.isArray(msg.served_models) ? msg.served_models.join(', ') : '';
+  const switched = Boolean(msg.configured_model && served);
+  let headHtml = '';
+  let detail = msg.content;
+  if (switched) {
+    const bold = (name) => '<b class="font-bold text-white">' + escapeHtml(String(name)) + '</b>';
+    headHtml = '<div class="mb-0.5 text-amber-100">' + (msg.subagent ? 'Subagent model' : 'Model') + ' switched: '
+      + bold(msg.configured_model) + ' → ' + bold(served) + '</div>';
+    if (msg.subagent === true) {
+      detail = 'Reason: ' + (msg.reason || 'not reported') + '.';
+    } else if (msg.subagent === false) {
+      detail = 'Until this turn ends. ' + (msg.reason
+        ? 'The safety check refused the request: ' + msg.reason + '.'
+        : 'Reason: not reported.');
+    }
+  }
+  const titleAttr = msg.timestamp ? ' title="' + formatBubbleTime(msg.timestamp) + '"' : '';
+  return openMessageWrapper('flex justify-start', msg)
+    + '<div class="max-w-[90%] w-full flex gap-3 bg-amber-500/20 border border-l-4 border-amber-500 rounded-lg px-4 py-2.5 text-sm text-amber-200 break-words"'
+    + titleAttr + '>' + cbIcon('warning', 20, 'flex-shrink-0 text-amber-400')
+    + '<div class="min-w-0">' + headHtml + '<div>' + escapeHtml(detail) + '</div></div></div></div>';
+}
+
 // Message roles a package renders. A registered role takes the whole message and returns its HTML. The core roles
 // below keep their own branches. A package registers its renderer when its script loads.
 const messageRoleRenderers = new Map();
@@ -455,9 +482,7 @@ function renderMessage(msg, sessionId) {
       + '<div class="whitespace-pre-wrap break-words">' + escapeHtml(msg.content) + '</div>' + timeDiv() + '</div></div>';
   }
   // A web_status change and a cold read of a waiting item read as a system line. The For you view folds both instead.
-  // A model fallback notice reads as the same pill, and For you keeps it.
-  if (msg.role === 'system' || msg.role === 'web_status' || msg.role === 'web_ask_check' || msg.role === 'cold_read_check'
-      || msg.role === 'model_fallback_notice') {
+  if (msg.role === 'system' || msg.role === 'web_status' || msg.role === 'web_ask_check' || msg.role === 'cold_read_check') {
     const titleAttr = msg.timestamp ? ' title="' + formatBubbleTime(msg.timestamp) + '"' : '';
     const handlerMark = Object.hasOwn(HANDLER_MARK_ICONS, msg.kind) ? cbIcon(HANDLER_MARK_ICONS[msg.kind], 12) + ' ' : '';
     const pillClass = msg.role === 'cold_read_check'
@@ -466,6 +491,7 @@ function renderMessage(msg, sessionId) {
     return openMessageWrapper('flex justify-center', msg) + '<div class="' + pillClass + '"' + titleAttr + '>'
       + handlerMark + escapeHtml(msg.content) + '</div></div>';
   }
+  if (msg.role === 'model_fallback_notice') return modelFallbackBandHtml(msg);
   if (msg.role === 'task_delegated') {
     return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-amber-900/30 border border-amber-700/30 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-300">'
       + '<div class="flex items-center gap-2 text-amber-400 text-xs font-semibold mb-2">'

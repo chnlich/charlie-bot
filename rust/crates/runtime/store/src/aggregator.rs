@@ -1066,35 +1066,7 @@ fn render_builtin<E: EventFields>(
         })
       }
     }
-    ChatEventType::ModelFallbackNotice => {
-      // A notice that states its own line (a manager's quota fallback) renders it as it is.
-      if let Some(content) = event.field("content").filter(|value| is_truthy(*value)) {
-        return Ok(Some(json!({
-          "role": event_types::MODEL_FALLBACK_NOTICE, "content": content.to_owned_value()
-        })));
-      }
-      let configured = event
-        .field(event_types::CONFIGURED_MODEL)
-        .filter(|value| is_truthy(*value))
-        .map(event_str)
-        .unwrap_or_default();
-      let served =
-        join_strings(event.field(event_types::SERVED_MODELS), event_types::SERVED_MODELS)?;
-      let reason = event
-        .field(event_types::FALLBACK_NOTICE_REASON)
-        .and_then(EventFields::as_str_field)
-        .filter(|reason| !reason.is_empty())
-        .unwrap_or("not reported");
-      let subagent = event.field(event_types::FALLBACK_NOTICE_SUBAGENT).is_some_and(is_truthy);
-      let content = if subagent {
-        format!("A subagent was answered by {served} instead of {configured}. Reason: {reason}.")
-      } else {
-        format!(
-          "Answered by {served} instead of {configured} until this turn ends. Reason: {reason}."
-        )
-      };
-      json!({"role": event_types::MODEL_FALLBACK_NOTICE, "content": content})
-    }
+    ChatEventType::ModelFallbackNotice => render_model_fallback_notice(event)?,
     ChatEventType::ChildReport => json!({
       "role": event_types::CHILD_REPORT,
       "content": event.field("summary").map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
@@ -1287,6 +1259,45 @@ fn render_context_compacted<E: EventFields>(event: &E) -> StoreResult<Value> {
     }
   }
   Ok(json!({"role": "system", "content": content, "kind": event_types::CONTEXT_COMPACTED}))
+}
+
+/// The message of a `model_fallback_notice`. It keeps the stored model fields for the page, which builds its band from
+/// them, and a `content` line for the readers that print plain text.
+///
+/// A notice that stores its own line (a manager's quota fallback) keeps that line. The line of a detector's notice is
+/// composed here, and its message always carries `subagent`, which is how the page tells the two apart.
+fn render_model_fallback_notice<E: EventFields>(event: &E) -> StoreResult<Value> {
+  let mut message = json!({"role": event_types::MODEL_FALLBACK_NOTICE});
+  for key in
+    [event_types::CONFIGURED_MODEL, event_types::SERVED_MODELS, event_types::FALLBACK_NOTICE_REASON]
+  {
+    if let Some(value) = event.field(key) {
+      message[key] = value.to_owned_value();
+    }
+  }
+  if let Some(content) = event.field("content").filter(|value| is_truthy(*value)) {
+    message["content"] = content.to_owned_value();
+    return Ok(message);
+  }
+  let configured = event
+    .field(event_types::CONFIGURED_MODEL)
+    .filter(|value| is_truthy(*value))
+    .map(event_str)
+    .unwrap_or_default();
+  let served = join_strings(event.field(event_types::SERVED_MODELS), event_types::SERVED_MODELS)?;
+  let reason = event
+    .field(event_types::FALLBACK_NOTICE_REASON)
+    .and_then(EventFields::as_str_field)
+    .filter(|reason| !reason.is_empty())
+    .unwrap_or("not reported");
+  let subagent = event.field(event_types::FALLBACK_NOTICE_SUBAGENT).is_some_and(is_truthy);
+  message["content"] = json!(if subagent {
+    format!("A subagent was answered by {served} instead of {configured}. Reason: {reason}.")
+  } else {
+    format!("Answered by {served} instead of {configured} until this turn ends. Reason: {reason}.")
+  });
+  message[event_types::FALLBACK_NOTICE_SUBAGENT] = json!(subagent);
+  Ok(message)
 }
 
 fn render_run_header<E: EventFields>(event: &E) -> StoreResult<Value> {

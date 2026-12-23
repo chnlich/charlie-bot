@@ -134,18 +134,52 @@ test('a system pill wraps its text, so a long quota failover notice stays whole'
   }
 });
 
-test('a model fallback notice renders as the centered system pill with its stored text', () => {
+test('a model fallback notice renders as the amber band for each notice shape', () => {
   const context = loadChatRendering();
-  // A notice stored before the reason and subagent fields existed carries only its role and text, and still renders.
-  const html = context.renderMessage(
-      {role: 'model_fallback_notice', id: 'm1',
-        content: 'Answered by claude-opus-4-8 instead of claude-opus-5-6 until this turn ends. '
-          + 'Reason: safeguard refusal (cyber).',
-        timestamp: null}, 'sess-1');
-  assert.ok(html.includes('data-message-role="model_fallback_notice"'));
-  assert.ok(html.includes('justify-center'), 'the notice sits in the centered pill');
-  assert.ok(html.includes('whitespace-normal break-words'), 'the pill wraps its text');
-  assert.ok(!html.includes('truncate'), 'nothing cuts the notice text to one line');
+  const render = (fields) => context.renderMessage(
+      {role: 'model_fallback_notice', id: 'm1', content: 'stored line', timestamp: null, ...fields}, 'sess-1');
+  const names = {configured_model: 'old-model', served_models: ['new-model', 'other-model']};
+  const switched = (lead) => new RegExp(lead + ' switched: <b[^>]*>old-model</b> → <b[^>]*>new-model, other-model</b>');
+  const isBand = (html) => {
+    assert.ok(html.includes('data-message-role="model_fallback_notice"'));
+    assert.ok(html.includes('max-w-[90%] w-full') && html.includes('border-amber-500'), 'the notice is the amber band');
+    assert.ok(html.includes(context.cbIcon('warning', 20, 'flex-shrink-0 text-amber-400')));
+    assert.ok(!html.includes('justify-center') && !html.includes('truncate'));
+  };
+
+  const refusal = render({...names, subagent: false, reason: 'safeguard refusal (cyber)'});
+  isBand(refusal);
+  assert.match(refusal, switched('Model'));
+  assert.ok(refusal.includes('Until this turn ends. The safety check refused the request: safeguard refusal (cyber).'));
+
+  const reasonless = render({...names, subagent: false});
+  isBand(reasonless);
+  assert.ok(reasonless.includes('Until this turn ends. Reason: not reported.'));
+
+  const subagent = render({...names, subagent: true});
+  isBand(subagent);
+  assert.match(subagent, switched('Subagent model'));
+  assert.ok(subagent.includes('<div>Reason: not reported.</div>'));
+
+  const quota = render({configured_model: 'A · low', served_models: ['B · main']});
+  isBand(quota);
+  assert.ok(quota.includes('>A · low</b> → '));
+  assert.ok(quota.includes('<div>stored line</div>'), 'a quota notice keeps its stored text');
+
+  // A notice stored before the model fields, and a waiting line, carry only their text.
+  const textOnly = render({});
+  isBand(textOnly);
+  assert.ok(textOnly.includes('<div>stored line</div>'));
+  assert.ok(!textOnly.includes('switched'));
+
+  const hostile = render({configured_model: '<img>', served_models: ['<b>x'], subagent: false, reason: '<script>'});
+  assert.ok(!hostile.includes('<img>') && !hostile.includes('<b>x') && !hostile.includes('<script>'));
+  assert.ok(hostile.includes('&lt;img&gt;'));
+  assert.ok(!render({content: '<img>'}).includes('<img>'));
+
+  const system = context.renderMessage({role: 'system', id: 's1', content: 'line', timestamp: null}, 'sess-1');
+  assert.ok(system.includes('justify-center') && system.includes('bg-slate-700/50'), 'a system line stays a grey pill');
+  assert.ok(!system.includes('amber'));
 });
 
 test('a handler_ok row draws the check ahead of its task and message', () => {

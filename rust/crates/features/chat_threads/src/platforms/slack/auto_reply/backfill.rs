@@ -177,7 +177,7 @@ async fn decide_trigger(
   }
   let burst = &decided.burst;
   let answer =
-    operator_answer::first_answer(pipeline.slack(), pipeline.operator_id(), burst).await?;
+    operator_answer::first_answer(pipeline.slack(), pipeline.operator_id(), burst, burst).await?;
   let link = pipeline.slack().permalink(&channel, last.ts).await?;
   Ok(Outcome::Written(Box::new(Record {
     place: Place {

@@ -30,6 +30,12 @@ pub fn reply_root(message: &Value) -> Result<Option<SlackTs>> {
   Ok(root.filter(|root| *root != own))
 }
 
+/// Whether a message of `conversations.history` has a thread to read: Slack sets `reply_count` on a message with
+/// replies and leaves it out of one without.
+pub fn has_replies(message: &Value) -> bool {
+  message.get("reply_count").and_then(Value::as_u64).is_some_and(|count| count > 0)
+}
+
 /// The reference to a search match in `channel`. A search match carries no `thread_ts`, so the match needs its permalink:
 /// a thread reply's permalink names its thread in a `thread_ts` query value. A match with no permalink is an error.
 pub fn search_reference(channel: &str, hit: &Value) -> Result<MessageRef> {

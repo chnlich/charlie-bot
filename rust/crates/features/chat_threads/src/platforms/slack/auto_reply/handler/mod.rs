@@ -12,11 +12,14 @@ mod log;
 mod place;
 mod policy;
 mod posts;
+mod row;
 mod seen;
 mod sessions;
 #[cfg(test)]
 mod tests;
+mod unread;
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -79,11 +82,13 @@ pub(crate) async fn run_at(
     pipeline: &pipeline,
     searched: OnceCell::new(),
     posted: Mutex::new(Vec::new()),
+    triggers: &triggers,
+    handled: Mutex::new(HashSet::new()),
   };
   let known = log::read(features, &session)?;
   let mut news = Vec::new();
-  for trigger in triggers {
-    match intake::decide_trigger(&run, &known, &trigger).await {
+  for trigger in &triggers {
+    match intake::decide_trigger(&run, &known, trigger).await {
       Ok(line) => news.extend(line),
       Err(error) => {
         let text = format!("{error:#}");

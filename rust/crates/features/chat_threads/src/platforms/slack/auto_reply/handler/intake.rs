@@ -1,6 +1,6 @@
 //! One trigger's burst: whether it is due, its decision, and what the run writes for it. A decided burst's draft goes out
 //! by itself up to an hour after the burst's last message, when the checks hold; a record is never decided twice, and a
-//! trigger that a record covers is not read.
+//! trigger that a record covers is not read. A run reads each burst once.
 
 use anyhow::{Context, Result, anyhow, bail};
 use charliebot_core::auto_reply_row::RowReason;
@@ -21,15 +21,18 @@ use super::super::ts::SlackTs;
 use super::context::Run;
 use super::gate::{self, AutoSend};
 use super::guard;
-use super::log::{self, Key, Log, Outcome, Record, SkippedRow};
+use super::log::{self, Key, Log, Outcome, Record};
 use super::place;
 use super::policy::{
   IGNORE_AFTER_SECS, INTERIM_AFTER_SECS, NO_REPLY_ROW_AFTER_SECS, SEND_WITHIN_SECS,
 };
 use super::posts;
+use super::row::{RowOf, asker_name, write_row};
+use super::unread;
 
 /// The news a trigger's burst adds to the run, or None when the run leaves the burst alone. `known` is the session log as
-/// the run began; a record it holds is never lost, so a skip made on it is safe.
+/// the run began; a record it holds is never lost, so a skip made on it is safe. What the run itself reads or writes is
+/// in `Run::handled`.
 pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Result<Option<String>> {
   let trigger_ts = message::ts(trigger)?;
   if run.now.secs_since(trigger_ts) < WAIT_SECS || run.age_now(trigger_ts)? > IGNORE_AFTER_SECS {
@@ -43,15 +46,20 @@ pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Resu
     .pointer("/channel/id")
     .and_then(Value::as_str)
     .context("Slack message names no channel id")?;
+  if run.is_handled(channel, trigger_ts) {
+    return Ok(None);
+  }
   if let Some(record) = known.covering(channel, trigger_ts) {
+    run.mark_handled(channel, record.covered.iter().copied());
     return covered_retry(run, known, record).await;
   }
   let reference = message::search_reference(channel, trigger)?;
   let burst = match burst_read::read_settled(run.pipeline.slack(), &reference, run.now).await {
     Ok(Some(burst)) => burst,
     Ok(None) => return Ok(None),
-    Err(error) => return unread_row(run, trigger, channel, trigger_ts, error).await,
+    Err(error) => return unread::row(run, trigger, channel, trigger_ts, error).await,
   };
+  run.mark_handled(&burst.channel, covered_times(&burst));
   let age = run.now.secs_since(burst.last.ts);
   if !(WAIT_SECS..=IGNORE_AFTER_SECS).contains(&age) {
     return Ok(None);
@@ -64,7 +72,7 @@ pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Resu
   if let Some(record) = log.covering(&burst.channel, burst.last.ts) {
     return retry_unsent(run, &log, record, burst.last.ts).await;
   }
-  match decide_and_write(run, &burst).await {
+  match decide_and_write(run, &log, &burst).await {
     Ok(line) => Ok(line),
     Err(error) => {
       if run.age_now(burst.last.ts)? >= NO_REPLY_ROW_AFTER_SECS {
@@ -74,6 +82,9 @@ pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Resu
           error = %format!("{error:#}"),
           "no decision in an hour; the operator gets a row"
         );
+        if covered_since(run, &log, &burst)? {
+          return Ok(None);
+        }
         return no_reply_row(run, &burst).await.map(Some);
       }
       Err(error)
@@ -135,10 +146,21 @@ async fn retry_unsent(
   })
 }
 
-async fn decide_and_write(run: &Run<'_>, burst: &Burst) -> Result<Option<String>> {
+/// Whether another run has written a record for a message of `burst` since this run read `before`.
+fn covered_since(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<bool> {
+  let now = log::read(run.features, run.session)?;
+  Ok(covered_times(burst).into_iter().any(|ts| {
+    now.covering(&burst.channel, ts).is_some() && before.covering(&burst.channel, ts).is_none()
+  }))
+}
+
+async fn decide_and_write(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<Option<String>> {
   let slack = run.pipeline.slack();
   let place = place::of(&slack.channel(&burst.channel).await?)?;
   if answered(run, burst, burst).await? {
+    if covered_since(run, before, burst)? {
+      return Ok(None);
+    }
     return answered_row(run, burst, place).await.map(Some);
   }
   let language = fixed_text::language_of(&burst.text()?);
@@ -158,7 +180,7 @@ async fn decide_and_write(run: &Run<'_>, burst: &Burst) -> Result<Option<String>
   let Some(fresh) = fresh else {
     return Ok(None);
   };
-  if answered(run, burst, &fresh).await? {
+  if answered(run, burst, &fresh).await? || covered_since(run, before, burst)? {
     return Ok(None);
   }
   match decision.reply.clone() {
@@ -173,7 +195,9 @@ async fn answered(run: &Run<'_>, burst: &Burst, read: &Burst) -> Result<bool> {
   let operator = run.pipeline.operator_id();
   Ok(
     operator_answer::reacted(operator, read)?
-      || operator_answer::first_answer(run.pipeline.slack(), operator, burst).await?.is_some(),
+      || operator_answer::first_answer(run.pipeline.slack(), operator, burst, read)
+        .await?
+        .is_some(),
   )
 }
 
@@ -334,66 +358,6 @@ async fn answered_row(run: &Run<'_>, burst: &Burst, place: Place) -> Result<Stri
   Ok(format!("{} {}: answered by the operator", burst.channel, record_ts(burst)))
 }
 
-/// The row of a burst that Slack would not let the run read for an hour. The burst is unknown, so the row takes the
-/// trigger message's channel, record time, asker and text. A read error within the hour, or for a trigger outside the
-/// window, ends the burst for this run, and the next run tries it again.
-async fn unread_row(
-  run: &Run<'_>,
-  trigger: &Value,
-  channel: &str,
-  trigger_ts: SlackTs,
-  error: anyhow::Error,
-) -> Result<Option<String>> {
-  let age = run.age_now(trigger_ts)?;
-  if !(NO_REPLY_ROW_AFTER_SECS..=IGNORE_AFTER_SECS).contains(&age) {
-    return Err(error);
-  }
-  let Some(_claim) = guard::claim(run.session, channel, trigger_ts) else {
-    return Ok(None);
-  };
-  let ts = message::search_reference(channel, trigger)?.thread_ts.unwrap_or(trigger_ts);
-  tracing::warn!(
-    event = "slack_auto_reply_no_reply_row",
-    channel = %channel,
-    error = %format!("{error:#}"),
-    "the burst could not be read for an hour; the operator gets a row"
-  );
-  let user = message::user(trigger).context("Slack message names no user")?;
-  let place = place::of(&run.pipeline.slack().channel(channel).await?)?;
-  let row =
-    RowOf { channel, ts, user, text: message::text(trigger)?, place, covered: &[trigger_ts] };
-  write_row(run, row, RowReason::Undecided).await?;
-  Ok(Some(format!("{channel} {ts}: no reply could be written")))
-}
-
-/// The fields of a row that the run writes for a burst or a trigger. `user` is the asker's Slack id.
-struct RowOf<'a> {
-  channel: &'a str,
-  ts: SlackTs,
-  user: &'a str,
-  text: &'a str,
-  place: Place,
-  covered: &'a [SlackTs],
-}
-
-async fn write_row(run: &Run<'_>, row: RowOf<'_>, reason: RowReason) -> Result<()> {
-  let asker = asker_name(run, row.user).await?;
-  log::write_skipped(
-    run.features,
-    run.session,
-    SkippedRow {
-      channel: row.channel,
-      ts: row.ts,
-      asker: &asker,
-      text: row.text,
-      place: row.place,
-      reason,
-      covered: row.covered,
-    },
-  )
-  .await
-}
-
 /// The Slack times of the messages a burst covers: the asker's messages in it, in time order.
 fn covered_times(burst: &Burst) -> Vec<SlackTs> {
   burst.messages.iter().map(|(ts, _)| *ts).collect()
@@ -402,19 +366,6 @@ fn covered_times(burst: &Burst) -> Vec<SlackTs> {
 /// The same times as the record's `covered` field holds them.
 fn covered_strings(burst: &Burst) -> Vec<String> {
   covered_times(burst).iter().map(ToString::to_string).collect()
-}
-
-/// The display name of a Slack user, which the rows and the drafts show.
-async fn asker_name(run: &Run<'_>, user: &str) -> Result<String> {
-  let profile = run.pipeline.slack().user(user).await?;
-  for field in ["/profile/display_name", "/profile/real_name", "/real_name"] {
-    if let Some(name) =
-      profile.pointer(field).and_then(Value::as_str).filter(|name| !name.is_empty())
-    {
-      return Ok(name.to_string());
-    }
-  }
-  bail!("Slack user {user} has no display name")
 }
 
 fn reply_kind(kind: Kind) -> Result<ReplyKind> {

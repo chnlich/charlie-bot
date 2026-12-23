@@ -258,6 +258,23 @@ impl SlackWorld {
     self.queries.lock().expect("the query log is not poisoned").clone()
   }
 
+  /// A top-level message as `conversations.history` returns it: a message with replies names its thread and their count.
+  fn as_history_read(&self, message: &Value) -> Value {
+    let mut read = as_read(message);
+    let replies = self
+      .messages
+      .iter()
+      .filter(|m| {
+        m["channel"] == message["channel"] && is_thread_reply(m) && m["thread_ts"] == message["ts"]
+      })
+      .count();
+    if replies > 0 {
+      read["thread_ts"] = message["ts"].clone();
+      read["reply_count"] = json!(replies);
+    }
+    read
+  }
+
   pub(super) fn answer(&self, method: &str, query: &HashMap<String, String>) -> Value {
     let arg = |name: &str| query.get(name).map(String::as_str).unwrap_or_default();
     match method {
@@ -297,7 +314,7 @@ impl SlackWorld {
           })
           .collect();
         found.sort_by_key(|m| std::cmp::Reverse(ts_of(m)));
-        let messages: Vec<Value> = found.into_iter().map(as_read).collect();
+        let messages: Vec<Value> = found.into_iter().map(|m| self.as_history_read(m)).collect();
         json!({"ok": true, "messages": messages, "response_metadata": {"next_cursor": ""}})
       }
       "chat.getPermalink" => {
@@ -608,7 +625,8 @@ fn reference_ts() -> SlackTs {
   REFERENCE_TS.parse().expect("the reference ts is Slack's")
 }
 
-/// An as-of time ten minutes after the reference message. The fixtures' newer sources are later than it.
+/// An as-of time 600 seconds after the reference message, not the 30-minute wait: a decision test sets its own as-of
+/// time. The fixtures' newer sources are later than it.
 fn reference_as_of() -> SlackTs {
   reference_ts().plus_secs(600)
 }

@@ -227,3 +227,13 @@ test('an anchor near the viewport bottom flips the menu above the anchor', () =>
   assert.equal(menu.style.top, '416px', '530 + 4 + 80 would pass 560; 500 - 80 - 4 does not');
   assert.equal(menu.style.left, '90px');
 });
+
+test('a menu that fits neither below nor above the anchor stays inside the viewport', () => {
+  const {context, body} = buildContext({innerWidth: 640, innerHeight: 120});
+
+  context.openRowMenu(makeAnchor({top: 60, bottom: 90, left: 10, right: 210}), [
+    {label: 'Rename', onSelect: () => {}},
+  ]);
+
+  assert.equal(body.children[0].style.top, '32px', 'bottom-aligned: 120 - 80 - 8');
+});

@@ -34,13 +34,15 @@
 
   // Fixed position under the anchor's right edge, flipped above the anchor
   // when the open-below placement would pass the viewport bottom, clamped
-  // inside the viewport horizontally.
+  // inside the viewport horizontally. When neither side of the anchor holds
+  // the menu, it sits against the viewport bottom and covers the anchor.
   function placeMenu(menu, anchor) {
     const anchorRect = anchor.getBoundingClientRect();
     const menuRect = menu.getBoundingClientRect();
     let top = anchorRect.bottom + ANCHOR_GAP;
     if (top + menuRect.height > window.innerHeight) {
       top = anchorRect.top - menuRect.height - ANCHOR_GAP;
+      if (top < EDGE_MARGIN) top = window.innerHeight - menuRect.height - EDGE_MARGIN;
     }
     let left = anchorRect.right - menuRect.width;
     if (left < EDGE_MARGIN) left = EDGE_MARGIN;

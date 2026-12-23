@@ -308,7 +308,7 @@ start_server() {
   START_ERROR=""
   if [ "$(manager_state)" != active ]; then
     say "the user manager is not active; enabling lingering"
-    unlocked loginctl enable-linger || {
+    unlocked loginctl enable-linger "$(id -un)" || {
       START_ERROR="loginctl enable-linger failed"
       return 1
     }
@@ -320,10 +320,12 @@ start_server() {
       }
       sleep 0.2
     done
-    # The manager's own start runs the enabled boot unit.
+    # The manager's own start runs the enabled boot unit, which returns once it has typed the launcher into a pane, so
+    # an active unit is a start under way although no launcher may run yet.
     end=$((SECONDS + MANAGER_WAIT_S))
     while manager_starting && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done
-    if launcher_running || server_alive || listening; then
+    if [ "$(user_systemctl show "$BOOT_UNIT" -p ActiveState --value 2> /dev/null)" = active ] \
+      || launcher_running || server_alive || listening; then
       wait_ready && return 0
       START_ERROR="$(last_error)"
       return 1

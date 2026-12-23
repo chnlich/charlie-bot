@@ -52,7 +52,7 @@ const SYSTEMCTL: &str = r#"w='@W@'
 case "$*" in
   "show user@"*) cat "$w/manager" 2> /dev/null || echo active ;;
   *is-system-running*) echo running ;;
-  *"show charliebot-boot.service"*) echo inactive ;;
+  *"show charliebot-boot.service"*) cat "$w/boot-state" 2> /dev/null || echo inactive ;;
   *"restart charliebot-boot.service"*)
     echo restart >> "$w/restarts"
     bash "$w/boot-start.sh" >> "$w/unit.log" 2>&1
@@ -61,6 +61,18 @@ case "$*" in
     printf '%s\n' ActiveState=active MemoryMax=1073741824 MemorySwapMax=0 CPUWeight=100 IOWeight=100
     ;;
 esac
+"#;
+
+/// Lingering as cron can ask for it: a crontab process is in no login session, so the call names its user. With the
+/// `enabled` flag the returning manager runs the boot unit, as an installed unit does.
+const LOGINCTL: &str = r#"w='@W@'
+[ "$*" = "enable-linger $(id -un)" ] || exit 1
+echo "$*" >> "$w/linger"
+[ ! -e "$w/no-manager" ] || exit 0
+rm -f "$w/manager"
+if [ -e "$w/enabled" ]; then
+  bash "$w/boot-start.sh" >> "$w/unit.log" 2>&1 && echo active > "$w/boot-state"
+fi
 "#;
 
 /// The stand-in `charliebot`: a `slack` call is recorded in place of a post; every other call is the real code.
@@ -164,10 +176,7 @@ impl World {
     sandbox.stub("systemctl", &filled(SYSTEMCTL));
     sandbox.stub("systemd-run", "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n");
     sandbox.stub("journalctl", &filled("tail -n 3 '@W@/unit.log' 2> /dev/null\n"));
-    sandbox.stub(
-      "loginctl",
-      &filled("echo \"$*\" >> '@W@/linger'\n[ -e '@W@/no-manager' ] || rm -f '@W@/manager'\n"),
-    );
+    sandbox.stub("loginctl", &filled(LOGINCTL));
     sandbox.stub(
       "ss",
       &filled("[ ! -e '@W@/listening' ] || echo 'LISTEN 0 1 *:1 *:* users:((\"s\",pid=1,fd=3))'\n"),
@@ -507,4 +516,20 @@ fn an_inactive_user_manager_is_started_by_lingering() {
   let posts = world.text("posts");
   assert!(posts.contains("login session"), "{posts}");
   assert_eq!(posts.lines().count(), 1);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_returning_manager_that_runs_the_boot_unit_gets_no_second_launcher() {
+  let world = World::new();
+  world.stopped_with(143);
+  // A login shell takes a while to read the launcher that the unit typed into its pane.
+  let conf = world.sandbox.root().join("user-home/.tmux.conf");
+  fs::write(conf, "set -g default-command 'sleep 2; exec bash --noprofile --norc'\n")
+    .expect("a slow shell");
+  world.set("manager", "inactive\n");
+  world.set("enabled", "");
+  assert_eq!(world.run_and_count_starts(), 1, "{}", world.actions());
+  let windows = world.tmux(&["list-windows", "-t", "=charliebot"]).lines().count();
+  assert_eq!((world.lines("restarts"), windows), (0, 1), "{}", world.actions());
 }

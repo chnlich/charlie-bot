@@ -1,12 +1,13 @@
 //! A scan's window places each failed run by the run's `ended_at`, not by the time its record file was written.
 
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use charliebot_failure_triage::{CollectedSignature, ScanOptions, collect};
 use jiff::Timestamp;
+use tempfile::TempDir;
 
 /// A synthetic failed run: its record's end, the time its record file was last written, and its error text.
 struct SyntheticRun {
@@ -49,7 +50,7 @@ fn scan(home: &Path, log_dir: &Path, since: &str, until: &str) -> Vec<CollectedS
   collect(&options).unwrap()
 }
 
-fn store_root() -> (tempfile::TempDir, PathBuf, PathBuf) {
+fn store_root() -> (TempDir, PathBuf, PathBuf) {
   let root = tempfile::tempdir().unwrap();
   let home = root.path().join("home");
   let log_dir = root.path().join("logs");
@@ -447,7 +448,7 @@ fn a_named_event_log_that_cannot_be_read_is_an_error() {
   );
   let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-a");
   let events = run_dir.join("events.jsonl");
-  fs::set_permissions(&events, fs::Permissions::from_mode(0o000)).unwrap();
+  fs::set_permissions(&events, Permissions::from_mode(0o000)).unwrap();
   let options =
     ScanOptions::new(home, log_dir, Some("2026-12-20T00:00:00Z"), Some("2026-12-21T00:00:00Z"))
       .unwrap();
@@ -478,12 +479,12 @@ fn a_named_event_log_whose_stat_fails_is_an_error_not_a_missing_log() {
   fs::write(&record_file, record.to_string()).unwrap();
   let modified: SystemTime = "2026-12-20T17:56:14Z".parse::<Timestamp>().unwrap().into();
   File::options().write(true).open(&record_file).unwrap().set_modified(modified).unwrap();
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+  fs::set_permissions(&locked, Permissions::from_mode(0o000)).unwrap();
   let options =
     ScanOptions::new(home, log_dir, Some("2026-12-20T00:00:00Z"), Some("2026-12-21T00:00:00Z"))
       .unwrap();
   let result = collect(&options);
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+  fs::set_permissions(&locked, Permissions::from_mode(0o755)).unwrap();
   let error = result.unwrap_err();
   assert!(format!("{error:#}").contains("stating"), "{error:#}");
   assert!(format!("{error:#}").contains(&unstattable.display().to_string()), "{error:#}");

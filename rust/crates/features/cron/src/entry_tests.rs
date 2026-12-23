@@ -3,10 +3,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use charliebot_services::HookError;
 use charliebot_services::Late;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::hooks::FeatureContext;
 use futures_util::future::BoxFuture;
+use serde_json::{Map, Value};
 
 use crate::register;
 
@@ -14,7 +16,7 @@ static HANDLER_POLLS: AtomicUsize = AtomicUsize::new(0);
 
 fn handler(
   _features: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
     HANDLER_POLLS.fetch_add(1, Ordering::SeqCst);
@@ -22,13 +24,11 @@ fn handler(
   })
 }
 
-fn register_handler(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("synthetic", handler)
 }
 
-fn register_duplicate_handler(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_duplicate_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("synthetic", handler)
 }
 

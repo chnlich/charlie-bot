@@ -6,8 +6,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME};
 use charliebot_improve::api;
-use charliebot_improve::command::{self, Reservation};
-use charliebot_services::backend::{BackendTraits, ResumeStyle};
+use charliebot_improve::command::{self, LoopStatus, Reservation};
+use charliebot_services::backend::{BackendTraits, ResumeStyle, ReviewImageReads};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
@@ -15,6 +15,7 @@ use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::recovery_support;
 use charliebot_tasks::test_support::task_runtime_over;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tower::ServiceExt;
 
 const SESSION: &str = "synthetic-improve-route-session";
@@ -32,17 +33,17 @@ fn register_route_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> 
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     None,
   ))
 }
 
-fn feature_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+fn feature_context() -> (TempDir, Arc<TaskRuntime>) {
   feature_context_with_config(None)
 }
 
-fn feature_context_with_config(config_yaml: Option<&str>) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+fn feature_context_with_config(config_yaml: Option<&str>) -> (TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary home");
   std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n")
     .expect("credentials file");
@@ -235,5 +236,5 @@ async fn stop_marks_the_running_loop_stopped() {
   assert_eq!(body, json!({"status": "stopped", "session_id": SESSION}));
   let stored =
     command::require_loop_state(&cfg, SESSION, state.loop_id).expect("the loop state reads");
-  assert_eq!(stored.status, command::LoopStatus::Stopped);
+  assert_eq!(stored.status, LoopStatus::Stopped);
 }

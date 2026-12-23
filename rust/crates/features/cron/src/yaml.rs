@@ -536,7 +536,7 @@ fn current_column(output: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-  use serde_json::json;
+  use serde_json::{Number, Value, json};
 
   use super::{dump, write_float};
 
@@ -552,20 +552,18 @@ mod tests {
 
   #[test]
   fn malformed_yaml_remains_an_error() {
-    assert!(serde_yaml::from_str::<serde_json::Value>("a: [1, 2\nb: {c").is_err());
+    assert!(serde_yaml::from_str::<Value>("a: [1, 2\nb: {c").is_err());
   }
 
   #[test]
   fn dump_formats_json_floats_and_non_finite_float_values_like_pyyaml() {
-    let finite = serde_json::Value::Number(
-      serde_json::Number::from_f64(0.5).expect("0.5 is a finite JSON number"),
-    );
+    let finite = Value::Number(Number::from_f64(0.5).expect("0.5 is a finite JSON number"));
     assert_eq!(dump(&finite).unwrap(), "0.5\n");
 
     for (value, expected) in
       [(f64::INFINITY, ".inf"), (f64::NEG_INFINITY, "-.inf"), (f64::NAN, ".nan")]
     {
-      assert!(serde_json::Number::from_f64(value).is_none());
+      assert!(Number::from_f64(value).is_none());
       let mut output = String::new();
       write_float(&mut output, value);
       assert_eq!(output, expected);

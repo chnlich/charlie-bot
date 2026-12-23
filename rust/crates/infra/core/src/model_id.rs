@@ -2,9 +2,12 @@
 //!
 //! The usage panel scopes its windows by family, compaction matches a model by family, and the store's compaction
 //! note names the family. This module is the one reader of that rule, and of the `claude-` prefix that marks a Claude
-//! model id. It also names [`SYNTHETIC_MODEL`].
+//! model id. It also names [`CLAUDE_FAMILIES`] and [`SYNTHETIC_MODEL`].
 
 const CLAUDE_PREFIX: &str = "claude-";
+
+/// The Claude family names: `claude-` followed by one of them is a model id.
+pub const CLAUDE_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// The model that Claude Code writes on an assistant message it composes itself, such as an API error notice. No model
 /// answered such a message.

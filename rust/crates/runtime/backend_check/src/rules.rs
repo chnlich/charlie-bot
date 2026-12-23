@@ -60,16 +60,14 @@ pub const FIXED_COMMANDS: [&str; 6] =
 /// The words that make a backend CLI run a model call: a print or prompt flag, or a subcommand that runs one.
 pub const CALL_MARKERS: [&str; 6] = ["-p", "--print", "exec", "run", "--model", "--json"];
 
-/// The Claude family names: `claude-` followed by one of them is a model id.
-const CLAUDE_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
-
 /// The model family prefixes: a word that starts with one and then has a name is a model id.
 const MODEL_FAMILY_PREFIXES: [&str; 7] =
   ["gemini-", "gpt-", "kimi-", "deepseek-", "glm-", "muse-", "jev-"];
 
-/// The family names that mark a segment of an option id made from a registered prefix: the prefix, then a family name.
-const FAMILY_SEGMENTS: [&str; 11] =
-  ["opus", "sonnet", "haiku", "fable", "gemini", "gpt", "kimi", "deepseek", "glm", "muse", "jev"];
+/// The family names beside [`model_id::CLAUDE_FAMILIES`] that mark a segment of an option id made from a registered
+/// prefix: the prefix, then a family name.
+const OTHER_FAMILY_SEGMENTS: [&str; 7] =
+  ["gemini", "gpt", "kimi", "deepseek", "glm", "muse", "jev"];
 
 /// The class of a word that names a backend by value, or `None`. A model id is checked before an option id made from a
 /// prefix, so a word that a model family names is a model id.
@@ -101,7 +99,7 @@ pub fn fixed_command(word: &str) -> Option<&'static str> {
 pub fn is_model_family(word: &str) -> bool {
   let name = word.rsplit_once('/').map_or(word, |(_, name)| name);
   if let Some(rest) = model_id::after_claude_prefix(name) {
-    return CLAUDE_FAMILIES.iter().any(|family| {
+    return model_id::CLAUDE_FAMILIES.iter().any(|family| {
       rest.strip_prefix(family).is_some_and(|tail| tail.is_empty() || tail.starts_with(['-', '.']))
     });
   }
@@ -116,9 +114,11 @@ pub fn is_model_family(word: &str) -> bool {
 /// after that segment.
 pub fn has_option_family(prefixes: &BTreeSet<String>, word: &str) -> bool {
   prefixes.iter().any(|prefix| {
-    word
-      .strip_prefix(prefix.as_str())
-      .is_some_and(|rest| rest.split('-').any(|segment| FAMILY_SEGMENTS.contains(&segment)))
+    word.strip_prefix(prefix.as_str()).is_some_and(|rest| {
+      rest.split('-').any(|segment| {
+        model_id::CLAUDE_FAMILIES.contains(&segment) || OTHER_FAMILY_SEGMENTS.contains(&segment)
+      })
+    })
   })
 }
 

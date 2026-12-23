@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::chat_events::{append_event, event_timestamp};
+use crate::chat_events::append_event;
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
 use crate::history_change::HistoryChangeCheck;
@@ -76,7 +76,8 @@ impl Store {
         object.insert("id".to_string(), Value::String(Uuid::new_v4().to_string()));
       }
       if !object.contains_key("timestamp") {
-        object.insert("timestamp".to_string(), Value::String(event_timestamp(UtcDateTime::now())));
+        object
+          .insert("timestamp".to_string(), Value::String(UtcDateTime::now().to_isoformat_text()));
       }
       let cache_entry = self.events_cache_entry(session_id);
       let mut cache = lock(&cache_entry, "session event cache mutex");

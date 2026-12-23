@@ -1,7 +1,10 @@
 use std::time::Instant;
 
 use crate::thread_entry::{ThreadAdapter, ThreadDetail};
+use charliebot_store::ChatEvent;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::SessionStatus;
+use charliebot_store::write_faults::Hit;
 use http::StatusCode;
 use serde_json::json;
 
@@ -82,7 +85,7 @@ async fn allowed_user_creates_session_and_persists_agent_message() {
     .load_chat_events_sync(&expected_id)
     .unwrap()
     .iter()
-    .map(charliebot_store::ChatEvent::to_value)
+    .map(ChatEvent::to_value)
     .collect::<Vec<_>>();
   let summon = events
     .iter()
@@ -145,8 +148,7 @@ async fn duplicate_mention_reuses_one_summon_and_ack() {
       .load_chat_events_sync(&first)
       .unwrap()
       .iter()
-      .filter(|event| event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some("agent_message"))
+      .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some("agent_message"))
       .count(),
     1,
   );
@@ -212,7 +214,7 @@ async fn retry_after_reply_event_write_failure_finds_the_accepted_post() {
   )
   .await;
   assert!(first.is_err());
-  assert_eq!(fault.hits(), [charliebot_store::write_faults::Hit::Failed]);
+  assert_eq!(fault.hits(), [Hit::Failed]);
   drop(fault);
 
   let second = crate::thread_entry::post_reply_with_request_id(
@@ -298,7 +300,7 @@ async fn other_mention_in_a_thread_with_the_operator_starts_a_summon_that_record
     .load_chat_events_sync(&expected_id)
     .unwrap()
     .iter()
-    .map(charliebot_store::ChatEvent::to_value)
+    .map(ChatEvent::to_value)
     .collect::<Vec<_>>();
   let summon = events
     .iter()
@@ -633,7 +635,7 @@ async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
     .load_chat_events_sync(&session_id)
     .unwrap()
     .iter()
-    .map(charliebot_store::ChatEvent::to_value)
+    .map(ChatEvent::to_value)
     .collect::<Vec<_>>();
   let summon_event =
     events.iter().find(|event| event.get("slack").is_some()).expect("the mention is persisted");
@@ -674,7 +676,7 @@ async fn envelope_team_id_admits_a_mention_whose_inner_event_has_no_team() {
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
     Arc::clone(&home.handles),
     Arc::clone(&api.client),
-    ws_client::Settings::default(),
+    Settings::default(),
     Duration::ZERO,
   ));
   let expected_id = summon_session_id("T_TEST", "C_TEST", TS);
@@ -745,7 +747,7 @@ async fn listener_cancel_skips_the_close_wait() {
   let task = tokio::spawn(run_listener_loop(
     Arc::clone(&home.handles),
     Arc::clone(&api.client),
-    ws_client::Settings::default(),
+    Settings::default(),
   ));
   api.wait_for_sockets(1).await;
 
@@ -762,7 +764,7 @@ async fn listener_reconnects_within_three_seconds_after_disconnect() {
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
     Arc::clone(&home.handles),
     Arc::clone(&api.client),
-    ws_client::Settings::default(),
+    Settings::default(),
     Duration::ZERO,
   ));
   api.wait_for_sockets(2).await;
@@ -781,7 +783,7 @@ async fn listener_reconnects_after_a_dropped_connection() {
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
     Arc::clone(&home.handles),
     Arc::clone(&api.client),
-    ws_client::Settings::default(),
+    Settings::default(),
     Duration::ZERO,
   ));
   api.wait_for_sockets(2).await;
@@ -799,7 +801,7 @@ async fn listener_retries_a_failed_apps_connections_open() {
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
     Arc::clone(&home.handles),
     Arc::clone(&api.client),
-    ws_client::Settings::default(),
+    Settings::default(),
     Duration::ZERO,
   ));
   api.wait_for_sockets(1).await;

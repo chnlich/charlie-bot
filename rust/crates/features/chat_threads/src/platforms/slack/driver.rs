@@ -10,8 +10,12 @@ use charliebot_services::listener::ResolvedPlace;
 use charliebot_services::{FeatureContext, service_names};
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
+#[cfg(test)]
+use serde_json::Value;
 
 use crate::driver::ChannelDriver;
+#[cfg(test)]
+use crate::driver::OriginFixture;
 use crate::listener::arrival::listened_origin;
 use crate::listener::session_place::whole_channel_id;
 use crate::platforms::slack::config::{NAME, SlackConfig};
@@ -124,30 +128,29 @@ fn configured_settings(config: &SlackConfig, credentials: &Credentials) -> bool 
 }
 
 #[cfg(test)]
-impl crate::driver::OriginFixture for SlackDriver {
-  fn complete_origin() -> serde_json::Value {
+impl OriginFixture for SlackDriver {
+  fn complete_origin() -> Value {
     serde_json::json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"})
   }
 
-  fn origin_missing_a_field() -> serde_json::Value {
+  fn origin_missing_a_field() -> Value {
     serde_json::json!({"team_id": "T1", "channel_id": "C1"})
   }
 }
 
 #[cfg(test)]
 mod tests {
+  use charliebot_services::Late;
+  use charliebot_services::hooks::{Phase, Service};
+
   use super::*;
+  use crate::channel_service::ChannelService;
 
   #[test]
   fn the_service_takes_its_name_from_the_driver_and_starts_ready() {
-    let service = crate::channel_service::ChannelService::<SlackDriver>::new(
-      charliebot_services::Late::default(),
-    );
-    assert_eq!(charliebot_services::hooks::Service::name(&service), service_names::SLACK);
-    assert_eq!(
-      charliebot_services::hooks::Service::phase(&service),
-      charliebot_services::hooks::Phase::Ready
-    );
+    let service = ChannelService::<SlackDriver>::new(Late::default());
+    assert_eq!(Service::name(&service), service_names::SLACK);
+    assert_eq!(Service::phase(&service), Phase::Ready);
   }
 
   #[test]
@@ -175,10 +178,11 @@ mod tests {
 #[cfg(test)]
 mod gate_tests {
   use charliebot_core::credentials::load_credentials;
+  use tempfile::TempDir;
 
   use super::*;
 
-  fn credentials(text: &str) -> (tempfile::TempDir, Credentials) {
+  fn credentials(text: &str) -> (TempDir, Credentials) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
     let credentials = load_credentials(dir.path()).unwrap();

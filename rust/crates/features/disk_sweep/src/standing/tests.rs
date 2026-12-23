@@ -1,5 +1,5 @@
 use std::ffi::CString;
-use std::fs::{self, Permissions};
+use std::fs::{self, File, Permissions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::io::AsRawFd;
@@ -9,12 +9,15 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use charliebot_services::session_path_removal::SessionPathRemoval;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
+use super::apply::Removal;
 use super::deadline::{Deadline, StepClock};
+use super::guard_records::GuardRecords;
 use super::records::{PathOutcome, PathResult};
+use super::transcripts::Judge;
 use super::{
   AgeLine, ApplyContext, Candidate, ClassSelection, Guard, HostServices, Inputs, apply,
   current_uid, select as select_with_deadline,
@@ -930,7 +933,7 @@ fn release_retention_removes_expired_logs_past_the_real_process_table() {
   let fixture = release_retention_fixture();
   // This process holds one expired log open, so the real process table names it as in use.
   let held_log = fixture.logs.join("expired-1");
-  let _open = fs::File::open(held_log.join("inner").join("file")).unwrap();
+  let _open = File::open(held_log.join("inner").join("file")).unwrap();
   let request = RetentionRequest {
     proc_root: Path::new("/proc"),
     ..fixture.request(fixture.logs.clone(), Vec::new())
@@ -2076,7 +2079,7 @@ fn a_tree_that_loses_an_entry_during_the_removal_walk_is_gone_not_failed() {
 
   let removal = super::apply::delete(&tree, &metadata).expect("a vanished entry is not a failure");
 
-  assert_eq!(removal, super::apply::Removal::Gone);
+  assert_eq!(removal, Removal::Gone);
   assert!(!vanishing.exists(), "the armed entry vanished during the walk");
   assert!(!tree.exists(), "the rest of the tree is removed");
 }
@@ -2091,14 +2094,9 @@ fn test_a_transcript_unit_whose_member_vanishes_after_listing_is_kept_whole() {
   // old enough to select, so the unit must stay whole.
   fs::remove_file(&transcript).unwrap();
   let inputs = inputs_at(&base.path().join("home"));
-  let records = super::guard_records::GuardRecords::load(&inputs).unwrap();
+  let records = GuardRecords::load(&inputs).unwrap();
   let mut kept = Vec::new();
-  let judge = super::transcripts::Judge {
-    now: inputs.now,
-    hours: 168,
-    class: ClassName::Transcripts,
-    resume: true,
-  };
+  let judge = Judge { now: inputs.now, hours: 168, class: ClassName::Transcripts, resume: true };
   let unit = super::transcripts::admit(
     &charliebot_core::paths::realpath(&projects),
     &[transcript, sidecar],
@@ -2379,7 +2377,7 @@ fn inputs_with_session_remove(home: &Path) -> Inputs {
 
 /// The RFC 3339 instant `seconds` before the fixed clock.
 fn closed_at(seconds: i64) -> String {
-  (fixed_now() - chrono::TimeDelta::seconds(seconds)).to_rfc3339()
+  (fixed_now() - TimeDelta::seconds(seconds)).to_rfc3339()
 }
 
 /// A session directory under `home` with its metadata and, when `closed` is set, one `task_closed` event at that time.
@@ -2830,7 +2828,7 @@ fn uv_lock_file(caches: &Path) -> PathBuf {
 }
 
 /// Takes the flock `kind` (`LOCK_SH` or `LOCK_EX`) on `file` without waiting, and asserts that it is granted.
-fn flock_or_panic(file: &fs::File, kind: libc::c_int) {
+fn flock_or_panic(file: &File, kind: libc::c_int) {
   // SAFETY: flock reads only the descriptor, which `file` keeps open for the call.
   let status = unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) };
   assert_eq!(status, 0, "flock {kind} on {file:?}");
@@ -2840,7 +2838,7 @@ fn flock_or_panic(file: &fs::File, kind: libc::c_int) {
 /// until the child execs, so the release after a drop is not always at once. Gives up after ten seconds.
 fn wait_until_unlocked(lock: &Path) {
   for _ in 0..1000 {
-    let file = fs::File::open(lock).unwrap();
+    let file = File::open(lock).unwrap();
     // SAFETY: flock reads only the descriptor, which `file` keeps open for the call.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
       return;
@@ -2856,7 +2854,7 @@ fn test_a_uv_cache_whose_lock_a_process_holds_is_skipped_and_the_holder_is_named
   let caches = base.path().join("caches");
   let unlinked = unlinked_uv_file(&caches);
   // A running `uv` holds its cache's lock shared for as long as it runs; this test process stands for it.
-  let running_uv = fs::File::open(uv_lock_file(&caches)).unwrap();
+  let running_uv = File::open(uv_lock_file(&caches)).unwrap();
   flock_or_panic(&running_uv, libc::LOCK_SH);
 
   let config = rebuildable_config(&root, &caches);
@@ -2882,7 +2880,7 @@ fn test_an_unlinked_uv_file_is_kept_while_the_cache_lock_is_held_at_delete() {
   fs::create_dir_all(&proc_root).unwrap();
   let deadline = never_expires();
   // A `uv cache prune` takes the lock exclusively after the scan and before the delete stage reaches the file.
-  let prune = fs::File::open(&lock).unwrap();
+  let prune = File::open(&lock).unwrap();
   flock_or_panic(&prune, libc::LOCK_EX);
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
   let results = outcome_results(&outcome.outcomes);

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use charliebot_core::event_types;
 use serde_json::{Value, json};
 
@@ -129,6 +131,14 @@ impl Store {
     self
       .get_session(session_id)
       .await?
+      .ok_or_else(|| StoreError::not_found(SESSION_NOT_FOUND_DETAIL))
+  }
+
+  /// [`Store::require_session`] for a caller on a blocking thread.
+  pub fn require_session_sync(&self, session_id: &str) -> StoreResult<SessionMetadata> {
+    self
+      .get_session_cached_or_read_sync(session_id)?
+      .map(Arc::unwrap_or_clone)
       .ok_or_else(|| StoreError::not_found(SESSION_NOT_FOUND_DETAIL))
   }
 }

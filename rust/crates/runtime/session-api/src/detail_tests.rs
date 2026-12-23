@@ -2854,3 +2854,33 @@ async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_
   let full_bytes = axum::body::to_bytes(full_resp.into_body(), usize::MAX).await.unwrap();
   assert_eq!(zstd::decode_all(&full_bytes[..]).unwrap(), raw.as_bytes());
 }
+
+// The test occupies the only blocking thread, so a usage read sent to the pool waits while this thread goes on.
+#[test]
+fn a_held_usage_read_leaves_the_async_thread_free() {
+  let runtime = tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .max_blocking_threads(1)
+    .build()
+    .expect("the runtime builds");
+  runtime.block_on(async {
+    let (_home, handles) = feature_context();
+    let meta = create_node(&handles.features.store, "held-usage", None, TaskProfile::Manager).await;
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let holder = tokio::task::spawn_blocking(move || held.recv());
+    let mut read = std::pin::pin!(session_usage(
+      State(Arc::clone(&handles.features)),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(meta.id.clone()),
+    ));
+    tokio::select! {
+      biased;
+      _ = &mut read => panic!("the usage answer was read on the async thread"),
+      () = tokio::task::yield_now() => {}
+    }
+    release.send(()).expect("the holder waits");
+    let (status, body) = answer(read.await).await;
+    assert!(status.is_success(), "{body}");
+    holder.await.expect("the holder ends").expect("the holder was released");
+  });
+}

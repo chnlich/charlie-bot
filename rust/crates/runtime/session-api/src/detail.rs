@@ -13,6 +13,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use charliebot_agents::pool_display::session_detail_shown;
+use charliebot_agents::usage::SessionUsage;
 use charliebot_cli_common::fields::LIMIT;
 #[cfg(test)]
 use charliebot_compat::compression::gzip_level_one;
@@ -184,48 +185,41 @@ async fn session_bootstrap(
   }
 }
 
+/// `GET /api/sessions/{session_id}/usage`.
 async fn session_usage(
   State(features): State<Arc<FeatureContext>>,
   State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
 ) -> Response {
-  let meta = match features.store.require_session(&session_id).await {
-    Ok(meta) => meta,
-    Err(error) => return store_error(error),
-  };
+  let usage_owner = Arc::clone(&handles.0.usage);
+  // Every read is synchronous, and the first one after a release can scan a session's whole history.
+  let result =
+    blocking_store(move || session_usage_response(&features, &usage_owner, &session_id)).await;
+  result.unwrap_or_else(store_error)
+}
+
+fn session_usage_response(
+  features: &FeatureContext,
+  usage_owner: &SessionUsage,
+  session_id: &str,
+) -> StoreResult<Response> {
+  let meta = features.store.require_session_sync(session_id)?;
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
+    Err(error) => return Ok(responses::internal_error("RuntimeError", error.to_string())),
   };
-  let usage_owner = Arc::clone(&handles.0.usage);
-  let (usage, active_run_id) = match live_state::session_usage(&usage_owner, &features.store, &meta)
-  {
-    Ok(pair) => pair,
-    Err(error) => return store_error(error),
-  };
+  let (usage, active_run_id) = live_state::session_usage(usage_owner, &features.store, &meta)?;
   let mut payload = Map::new();
-  payload.insert(
-    "session".to_string(),
-    match listed_session_metadata(&features.store, &meta) {
-      Ok(value) => value,
-      Err(error) => return store_error(error),
-    },
-  );
+  payload.insert("session".to_string(), listed_session_metadata(&features.store, &meta)?);
   payload.insert("usage".to_string(), usage);
   if meta.profile == TaskProfile::Worker {
     payload.insert("active_run_id".to_string(), active_run_id.map_or(Value::Null, Value::String));
   }
   let mut response_meta = meta;
-  response_meta.run_backend = match listing::run_backend(&features.store, &response_meta) {
-    Ok(backend) => backend,
-    Err(error) => return store_error(error),
-  };
-  response_meta.thinking_since = features.store.busy_since(&session_id);
-  match active_backend_payload(&features.store, &response_meta, &cfg) {
-    Ok(fields) => payload.extend(fields),
-    Err(error) => return store_error(error),
-  }
-  responses::fast_json(StatusCode::OK, &Value::Object(payload))
+  response_meta.run_backend = listing::run_backend(&features.store, &response_meta)?;
+  response_meta.thinking_since = features.store.busy_since(session_id);
+  payload.extend(active_backend_payload(&features.store, &response_meta, &cfg)?);
+  Ok(responses::fast_json(StatusCode::OK, &Value::Object(payload)))
 }
 
 /// The events pages this route keeps, each the body it built while its inputs still held their value.

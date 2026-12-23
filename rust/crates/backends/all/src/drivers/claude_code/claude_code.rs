@@ -50,7 +50,7 @@ use charliebot_services::midturn_delivery::{BACKEND_KWARG, DeliveryState, RUN_ID
 
 pub const HEADLESS_DISALLOWED_TOOLS: &str = concat!(
   "Monitor,ScheduleWakeup,CronCreate,CronDelete,CronList,Workflow,SendMessage,ListAgents,",
-  "ShareOnboardingGuide,RemoteTrigger"
+  "ShareOnboardingGuide,RemoteTrigger,PublishPlugin,SavePlugin,PushNotification"
 );
 pub const DISALLOWED_TOOLS_FLAG: &str = "--disallowed-tools";
 pub const MCP_CONFIG_FLAG: &str = "--mcp-config";
@@ -533,9 +533,9 @@ async fn run_one_shot_process(
   Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
-/// The `--disallowed-tools` value of a text one-shot: every built-in tool.
+/// The `--disallowed-tools` value of a text one-shot: every built-in tool, and the headless list by name.
 fn one_shot_disallowed_tools() -> String {
-  "*".to_string()
+  format!("*,{HEADLESS_DISALLOWED_TOOLS}")
 }
 
 /// The argv of a `claude -p` text one-shot: no session persistence, no built-in or inherited MCP tools, the caller's

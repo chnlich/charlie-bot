@@ -1,7 +1,7 @@
 //! Percent quoting as a safe set over the `percent-encoding` crate. Each caller names its safe bytes. The crate
 //! does the byte loop and writes uppercase `%XX`. [`quote_plus`] and [`encode_pairs`] are the one form/query encoder
-//! the CLI's calls and the server's routes share. [`query_value`] reads one key's last value from a query string,
-//! for the voice and artifact views.
+//! the CLI's calls and the server's routes share. [`query_pairs`] is the matching decoder of a query string, and
+//! [`query_value`] reads one key's last value through it.
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -39,19 +39,20 @@ pub fn encode_pairs(params: &[(String, String)]) -> String {
     .join("&")
 }
 
-/// The last value of one query key, decoded, or `None` when the query has no such key. A pair without `=` has an
-/// empty value.
-pub fn query_value(query: &str, key: &str) -> Option<String> {
-  query
-    .split('&')
-    .filter_map(|pair| {
-      let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-      (decode_component(name) == key).then(|| decode_component(value))
-    })
-    .next_back()
+/// The decoded `(name, value)` pairs of a query string, in order. `+` reads as a space, then the `%XX` escapes
+/// decode, and invalid UTF-8 is replaced. A pair without `=` has an empty value, and an empty pair is skipped.
+pub fn query_pairs(query: &str) -> impl DoubleEndedIterator<Item = (String, String)> {
+  query.split('&').filter(|pair| !pair.is_empty()).map(|pair| {
+    let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+    (decode_component(name), decode_component(value))
+  })
 }
 
-/// One query component decoded: `+` reads as a space, then the `%XX` escapes decode, and invalid UTF-8 is replaced.
+/// The last value of one query key, decoded, or `None` when the query has no such key.
+pub fn query_value(query: &str, key: &str) -> Option<String> {
+  query_pairs(query).filter(|(name, _)| name == key).map(|(_, value)| value).next_back()
+}
+
 fn decode_component(text: &str) -> String {
   percent_decode_str(&text.replace('+', " ")).decode_utf8_lossy().into_owned()
 }

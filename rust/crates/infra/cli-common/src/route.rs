@@ -2,27 +2,15 @@
 //! session route pattern and the session query of a page URL live here, so the CLI, the session API, the page server
 //! and the tasks crate's screenshot check spell and read them once.
 
-use percent_encoding::percent_decode_str;
+use charliebot_compat::urlquote::query_pairs;
 
 /// The session route `GET /api/sessions/{session_id}`, registered by the session API.
 pub const SESSION_PATH: &str = "/api/sessions/{session_id}";
 
-/// The value of each `session` parameter in a page's query, in the order the query names them. A name or value is
-/// percent-decoded with `+` read as a space. The page server opens the last value, and a test in `routes::pages` pins
-/// its reader to this one. The screenshot check refuses a View line that names more than one.
+/// The value of each `session` parameter in a page's query, decoded, in the order the query names them. The page server
+/// opens the last value. The screenshot check refuses a View line that names more than one.
 pub fn session_params(query: &str) -> Vec<String> {
-  query
-    .split('&')
-    .filter(|part| !part.is_empty())
-    .filter_map(|part| {
-      let (name, value) = part.split_once('=').unwrap_or((part, ""));
-      (decode_query_component(name) == "session").then(|| decode_query_component(value))
-    })
-    .collect()
-}
-
-fn decode_query_component(value: &str) -> String {
-  percent_decode_str(&value.replace('+', " ")).decode_utf8_lossy().into_owned()
+  query_pairs(query).filter(|(name, _)| name == "session").map(|(_, value)| value).collect()
 }
 
 /// The listener route `PUT`/`DELETE /api/sessions/{session_id}/listener`, registered by the chat-threads listener API.

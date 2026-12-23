@@ -31,7 +31,6 @@ use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_MODEL, RUN_BACKEND, SessionMetadata, THINKING_SINCE};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use futures_util::future::join_all;
-use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value, json};
 
 use super::asset_version::stamp_asset_version;
@@ -230,7 +229,7 @@ async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
     Err(error) => return responses::internal_error("ValueError", error.to_string()),
   };
   let auth_enabled = credentials.access_key().is_some();
-  let session = session_query(&request);
+  let session = request.uri.query().and_then(|query| route::session_params(query).pop());
   // The page reads the session row, its bootstrap, the sidebar rows and the rendered body, and a repeat request
   // re-checks the memo of each. One blocking task runs every check and the render, so the request pays one
   // blocking-pool round trip instead of one per piece.
@@ -978,23 +977,6 @@ fn probe_home_service(url: &str) -> bool {
     .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok())
 }
 
-fn session_query(request: &Parts) -> Option<String> {
-  let mut session = None;
-  let non_empty_query_parts =
-    request.uri.query().unwrap_or_default().split('&').filter(|part| !part.is_empty());
-  for part in non_empty_query_parts {
-    let (name, value) = part.split_once('=').unwrap_or((part, ""));
-    if decode_query_component(name) == "session" {
-      session = Some(decode_query_component(value));
-    }
-  }
-  session
-}
-
-fn decode_query_component(value: &str) -> String {
-  percent_decode_str(&value.replace('+', " ")).decode_utf8_lossy().into_owned()
-}
-
 fn hostname() -> Result<String, Failure> {
   nix::unistd::gethostname().map_err(|error| failure("OSError", error))?.into_string().map_err(
     |name| {
@@ -1137,20 +1119,6 @@ mod tests {
       linear: Default::default(),
       accounts: charliebot_core::accounts::AccountsConfig::default(),
       sections: Sections::default(),
-    }
-  }
-
-  /// The View check reads a page's session with `route::session_params`, which the page server's `session_query` must
-  /// keep answering the same way: the last `session` value, decoded.
-  #[test]
-  fn the_page_opens_the_session_that_the_view_check_reads() {
-    for query in
-      ["session=a&session=b", "%73ession=a+b&tab=1", "tab=1&session=a", "session=", "tab=1"]
-    {
-      let request =
-        Request::builder().uri(format!("/?{query}")).body(()).expect("the test request builds");
-      let (parts, ()) = request.into_parts();
-      assert_eq!(session_query(&parts), route::session_params(query).pop(), "{query}");
     }
   }
 

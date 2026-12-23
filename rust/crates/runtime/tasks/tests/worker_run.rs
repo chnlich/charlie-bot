@@ -6982,55 +6982,51 @@ fn devin_call_count(fake_bin: &Path) -> anyhow::Result<String> {
   Ok(std::fs::read_to_string(fake_bin.join("call-count"))?.trim().to_string())
 }
 
-/// A worker whose devin run hits the stated rate limit waits it out on devin, pinned or pool-chosen alike, and the
-/// retry's success opens the review; nothing cools and nothing fails over.
+/// A worker whose devin run hits the stated rate limit with no other pool member waits it out on devin, and the retry's success
+/// opens the review; nothing cools and nothing fails over.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
 async fn a_devin_worker_retries_in_place_and_reaches_review() -> anyhow::Result<()> {
-  for pool_chosen in [false, true] {
-    // The review and the manager turn take the two scripts; the third staged call only covers a devin review pick.
-    let scripts = vec![result_script("settled"), result_script("manager noted")];
-    let run = launch_devin_error_worker(
-      pool_chosen,
-      scripts,
-      &[DEVIN_RATE_LIMIT, DEVIN_SUCCESS, DEVIN_SUCCESS],
-    )
-    .await?;
-
-    assert_eq!(run.outcome, RunOutcomeKind::Success, "pool_chosen: {pool_chosen}");
-    assert_eq!(run.first.backend.as_deref(), Some("devin"));
-    assert!(run.fake_bin.join("call-2-argv.txt").is_file(), "devin took a second call");
-    let pool = Arc::clone(&run.stack.pool);
-    assert!(cooled_until(&pool, "devin")?.is_none(), "a retried reset does not cool the member");
-    assert!(
-      quota_failover_events(&run.stack, &run.worker_id)?.is_empty(),
-      "no failover event is written"
-    );
-    assert_eq!(
-      run.stack.run_ids_of_kind(&run.worker_id, RunKind::Work)?.len(),
-      1,
-      "no retry run starts"
-    );
-    settle_until(|| Ok(!run.stack.run_ids_of_kind(&run.worker_id, RunKind::Review)?.is_empty()))
+  // The review and the manager turn take the two scripts; the third staged call only covers a devin review pick.
+  let scripts = vec![result_script("settled"), result_script("manager noted")];
+  let run =
+    launch_devin_error_worker(false, scripts, &[DEVIN_RATE_LIMIT, DEVIN_SUCCESS, DEVIN_SUCCESS])
       .await?;
-    settle_node(&run.stack, &run.worker_id).await?;
-  }
+
+  assert_eq!(run.outcome, RunOutcomeKind::Success);
+  assert_eq!(run.first.backend.as_deref(), Some("devin"));
+  assert!(run.fake_bin.join("call-2-argv.txt").is_file(), "devin took a second call");
+  let pool = Arc::clone(&run.stack.pool);
+  assert!(cooled_until(&pool, "devin")?.is_none(), "a retried reset does not cool the member");
+  assert!(
+    quota_failover_events(&run.stack, &run.worker_id)?.is_empty(),
+    "no failover event is written"
+  );
+  assert_eq!(
+    run.stack.run_ids_of_kind(&run.worker_id, RunKind::Work)?.len(),
+    1,
+    "no retry run starts"
+  );
+  settle_until(|| Ok(!run.stack.run_ids_of_kind(&run.worker_id, RunKind::Review)?.is_empty()))
+    .await?;
+  settle_node(&run.stack, &run.worker_id).await?;
   Ok(())
 }
 
-/// A pool-chosen worker that exhausts its three retries cools devin at the reset the error stated, then fails the
-/// run over to the pool's next member.
+/// A pool-chosen worker does not wait out devin's stated reset: it cools devin at that reset after one call and fails
+/// the run over to the pool's next member.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fails_over()
+async fn a_pool_chosen_devin_worker_cools_at_the_reset_and_fails_over_at_the_first_refusal()
 -> anyhow::Result<()> {
   let retry_events = [
     json!({"type": event_types::ASSISTANT, "message": {"content": [{"type": "text", "text": "retry stopped"}]}}),
   ];
   let scripts = vec![events_script(&retry_events, 1), result_script("manager noted")];
-  let run = launch_devin_error_worker(true, scripts, &[DEVIN_RATE_LIMIT; 4]).await?;
+  let run = launch_devin_error_worker(true, scripts, &[DEVIN_RATE_LIMIT]).await?;
 
   assert_eq!(run.outcome, RunOutcomeKind::Failed);
+  assert_eq!(devin_call_count(&run.fake_bin)?, "1");
   let pool = Arc::clone(&run.stack.pool);
   let remaining = cooled_until(&pool, "devin")?.expect("devin cools at the reset its error stated")
     - OffsetDateTime::now_utc();
@@ -7041,7 +7037,7 @@ async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fail
   assert!(cooled_until(&pool, "fake2")?.is_none(), "the next member stays selectable");
 
   let retry = wait_for_retry(&run.stack, &run.worker_id, &run.first.id).await?;
-  let retry = retry.expect("the exhausted run fails over to the next member");
+  let retry = retry.expect("the refused run fails over to the next member");
   assert_eq!(retry.backend.as_deref(), Some("fake2"));
   assert_eq!(run.stack.wait_terminal(&run.worker_id, &retry.id).await?, RunOutcomeKind::Failed);
   settle_until(|| Ok(run.stack.child_reports(&run.manager_id)?.len() == 1)).await?;

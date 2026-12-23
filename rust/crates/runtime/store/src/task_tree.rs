@@ -2698,12 +2698,14 @@ pub(crate) fn build_tree_index_until(
   // The directory's identity is read before its names. A session that appears or leaves between the two moves the
   // identity past the one recorded here. So the next refresh walks the names instead of trusting this build's list.
   let sessions_dir_identity = FileIdentity::read(&sessions_dir)?;
+  // A home has no sessions directory until its first session is created, so a missing one holds no session.
   let entries = match fs::read_dir(&sessions_dir) {
-    Ok(entries) => entries,
+    Ok(entries) => Some(entries),
+    Err(error) if error.kind() == ErrorKind::NotFound => None,
     Err(error) => return Err(path_error(&sessions_dir, error)),
   };
   let mut names = Vec::new();
-  for entry in entries {
+  for entry in entries.into_iter().flatten() {
     if should_stop() {
       return Ok(None);
     }
@@ -2718,19 +2720,21 @@ pub(crate) fn build_tree_index_until(
     names.push(name);
   }
   names.sort();
-  let dir = match File::open(&sessions_dir) {
-    Ok(dir) => dir,
-    Err(error) => return Err(path_error(&sessions_dir, error)),
-  };
   // The inputs are read before any session's content, never after it. A write that lands between the two moves an input
   // past the value recorded here. So the next refresh rebuilds instead of renewing an index of older content.
   let mut relative = Vec::with_capacity(96);
   let mut inputs = Vec::with_capacity(names.len());
-  for name in &names {
-    if should_stop() {
-      return Ok(None);
+  if !names.is_empty() {
+    let dir = match File::open(&sessions_dir) {
+      Ok(dir) => dir,
+      Err(error) => return Err(path_error(&sessions_dir, error)),
+    };
+    for name in &names {
+      if should_stop() {
+        return Ok(None);
+      }
+      inputs.push(read_tree_input(&dir, name, &mut relative)?);
     }
-    inputs.push(read_tree_input(&dir, name, &mut relative)?);
   }
   // `fresh_cached_metas` uses the same per-entry stat check the listing build uses and returns shared metadata. The
   // index owns Arcs, so cached metadata incurs no deep clone while building or serving the index.

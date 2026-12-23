@@ -173,19 +173,24 @@ impl SequenceListingFields for RuntimeHooks {
     &self,
     metas: &[Arc<SessionMetadata>],
   ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-    let mut view_roots: HashMap<&'static str, HashSet<String>> = HashMap::new();
-    for meta in metas {
-      for contribution in self.sidebar_contributions() {
-        if let Some(view) = contribution.view_member(meta) {
-          view_roots.entry(view).or_default().insert(meta.id.clone());
-        }
-      }
+    let mut view_roots: HashMap<&'static str, HashSet<&str>> = HashMap::new();
+    for contribution in self.sidebar_contributions() {
+      let Some(view) = contribution.view() else { continue };
+      let roots = view_roots.entry(view).or_default();
+      roots.extend(
+        metas.iter().filter(|meta| contribution.roots_view(meta)).map(|meta| meta.id.as_str()),
+      );
     }
     Ok(
       view_roots
         .into_iter()
         .map(|(view, roots)| {
-          let members = subtree_roots(metas, |meta| roots.contains(&meta.id), true);
+          // With no root there is no member, so the walk up every row's parent chain is skipped.
+          let members = if roots.is_empty() {
+            HashMap::new()
+          } else {
+            subtree_roots(metas, |meta| roots.contains(meta.id.as_str()), true)
+          };
           (view.to_string(), members)
         })
         .collect(),

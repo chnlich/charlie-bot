@@ -12,7 +12,11 @@ pub const THREADS_VIEW: &str = "threads";
 pub struct ChatThreadsSidebar;
 
 impl SidebarContribution for ChatThreadsSidebar {
-  fn view_member(&self, meta: &SessionMetadata) -> Option<&'static str> {
-    (is_thread_session(meta) && meta.task_parent_id.is_none()).then_some(THREADS_VIEW)
+  fn view(&self) -> Option<&'static str> {
+    Some(THREADS_VIEW)
+  }
+
+  fn roots_view(&self, meta: &SessionMetadata) -> bool {
+    is_thread_session(meta) && meta.task_parent_id.is_none()
   }
 }

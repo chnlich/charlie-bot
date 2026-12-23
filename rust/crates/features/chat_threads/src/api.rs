@@ -172,9 +172,12 @@ mod tests {
   use axum::body::to_bytes;
   use charliebot_core::config::CREDENTIALS_FILENAME;
 
+  use charliebot_agents::backend_pool::build_pool;
   use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
   use charliebot_services::RuntimeHooks;
   use charliebot_services::{Late, test_home};
+  use charliebot_session_api::build_handles;
+  use tower::ServiceExt;
 
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use serde_json::Value;
@@ -256,5 +259,25 @@ mod tests {
     assert!(blocking_chat_threads_enabled_from_value(Ok("1".to_string())));
     assert!(!blocking_chat_threads_enabled_from_value(Ok("0".to_string())));
     assert!(!blocking_chat_threads_enabled_from_value(Ok(" FALSE ".to_string())));
+  }
+
+  /// A view with no member is still a view: the status poll answers it, and refuses only a name no feature declares.
+  #[tokio::test]
+  async fn the_status_filter_answers_a_view_without_a_session() {
+    let (home, features) = test_features();
+    let pool = build_pool(home.path(), Arc::clone(&features.hooks), false);
+    let router = charliebot_session_api::routes(&build_handles(features, pool));
+    let get = |uri: &str| {
+      let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
+      router.clone().oneshot(request)
+    };
+
+    let answer = response_json(
+      get("/api/sessions/status?filter=threads").await.expect("the router is infallible"),
+    )
+    .await;
+    assert_eq!(answer["rows"], json!({}));
+    let unknown = get("/api/sessions/status?filter=nope").await.expect("the router is infallible");
+    assert_eq!(unknown.status(), StatusCode::UNPROCESSABLE_ENTITY);
   }
 }

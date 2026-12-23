@@ -1,7 +1,7 @@
 //! Sidebar contributions: what a feature adds to sidebar rows and to session housekeeping. The session store names
 //! no feature; it asks the registered contributions at three moments.
 //! The sidebar probe reads `row_flags` and watches `watched_files`, a fork or an elone calls `copy_on_fork`, and the
-//! sidebar listings call `view_member`.
+//! sidebar listings call `view` and `roots_view`.
 
 use std::path::Path;
 
@@ -27,8 +27,13 @@ pub trait SidebarContribution: Send + Sync {
     Ok(())
   }
 
-  /// The key of the sidebar view whose root `meta` is, or `None`. A view lists its roots and every row below them.
-  fn view_member(&self, _meta: &SessionMetadata) -> Option<&'static str> {
+  /// The key of the sidebar view this feature adds, or `None`. The view exists whether or not a session roots it.
+  fn view(&self) -> Option<&'static str> {
     None
+  }
+
+  /// Whether `meta` is a root of this feature's view. A view lists its roots and every row below them.
+  fn roots_view(&self, _meta: &SessionMetadata) -> bool {
+    false
   }
 }

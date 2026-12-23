@@ -268,7 +268,9 @@ async function openSession(sessionId, fromSessionId, userStarted) {
     return;  // newer switch owns the flag
   }
 
-  // Update globals
+  // Update globals. The running draft belongs to the session the page leaves here. It clears before the render
+  // seeds the target's, and a switch that failed above keeps it for the session it stays on.
+  resetStreamDraft();
   SESSION_ID = sessionId;
   document.dispatchEvent(new CustomEvent('charliebot:active-session-changed'));
   THINKING_SINCE = screen.data.session.thinking_since || null;

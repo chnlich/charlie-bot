@@ -122,6 +122,8 @@ function baseSessionContext(overrides = {}) {
     renderFileChips: () => {},
     hideStreaming: () => {},
     showStreaming: () => {},
+    // stream-draft.js's reset at a session change; a harness that loads that file replaces this.
+    resetStreamDraft: () => {},
     updateSidebarHighlight: () => {},
     pollSessionStatus: () => Promise.resolve(false),
     autoResize: () => {},

@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::env;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,6 +25,7 @@ use charliebot_backends::drivers::claude_code::usage_quota::{
 };
 use charliebot_backends::shared::quota::PanelAccount;
 use charliebot_compat::http_client::{self, Settings};
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;
@@ -33,6 +34,7 @@ use charliebot_services::usage::{QuotaAccount, UsageSourceImpl};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use tokio::runtime::Builder;
 
 const FRESH: &str = r#"{"claudeAiOauth":{"accessToken":"tok-fresh","refreshToken":"ref-fresh","expiresAt":4102444800000}}"#;
 const STALE: &str = r#"{"claudeAiOauth":{"accessToken":"tok-stored","refreshToken":"ref-stored","expiresAt":1000,"scopes":["user:inference"]}}"#;
@@ -122,7 +124,7 @@ impl Fixture {
     };
     fs::write(&stub, format!("#!/bin/sh\necho run >> '{}'\n{answer}", stub_runs.display()))
       .unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&stub, Permissions::from_mode(0o755)).unwrap();
 
     let ledger = Arc::new(QuotaLedger::open(&root.path().join("home")));
     Self {
@@ -207,7 +209,7 @@ impl Fixture {
   }
 
   /// A config with one pool login whose directory is this fixture's login directory.
-  fn config_with_pool_dir(&self, config_dir: &str) -> charliebot_core::config::CharlieBotConfig {
+  fn config_with_pool_dir(&self, config_dir: &str) -> CharlieBotConfig {
     let home = self.root.path().join("home");
     fs::create_dir_all(&home).unwrap();
     fs::write(
@@ -227,7 +229,7 @@ impl Fixture {
     registry.load_config(&home).unwrap()
   }
 
-  fn pool_config(&self) -> charliebot_core::config::CharlieBotConfig {
+  fn pool_config(&self) -> CharlieBotConfig {
     self.config_with_pool_dir(&self.login_dir.display().to_string())
   }
 
@@ -288,7 +290,7 @@ fn serve(mut stream: TcpStream, routes: &Mutex<Routes>, recorded: &Mutex<Vec<(St
 }
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
-  tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
+  Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
 }
 
 fn now_ms() -> i64 {

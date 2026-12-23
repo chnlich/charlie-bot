@@ -8,7 +8,6 @@
 
 use charliebot_core::text_repr::sha256_bytes_hex;
 use minijinja::{Error, ErrorKind};
-use std::env::VarError;
 
 /// The environment variable that turns the minified form on or off.
 pub const USE_MINIFIED_INLINE_JS: &str = "USE_MINIFIED_INLINE_JS";
@@ -23,21 +22,6 @@ pub struct InlineJsRow {
 
 /// The table lookup: the row of a loader-served name, or `None` when the table holds no row for it.
 pub type InlineJsLookup = fn(&str) -> Option<&'static InlineJsRow>;
-
-/// Whether the switch leaves the minified form on: unset means on, and `0` or `false` (any case) means off.
-pub fn enabled_from_env() -> bool {
-  enabled_from_value(std::env::var(USE_MINIFIED_INLINE_JS))
-}
-
-fn enabled_from_value(value: Result<String, VarError>) -> bool {
-  match value {
-    Ok(value) => {
-      let value = value.trim();
-      value != "0" && !value.eq_ignore_ascii_case("false")
-    }
-    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
-  }
-}
 
 /// The text the loader serves for the `.js` template `name` when the form is on, given its source `source`.
 pub fn served(lookup: InlineJsLookup, name: &str, source: &str) -> Result<String, Error> {
@@ -64,9 +48,7 @@ pub fn served(lookup: InlineJsLookup, name: &str, source: &str) -> Result<String
 
 #[cfg(test)]
 mod tests {
-  use std::env::VarError;
-
-  use super::{InlineJsRow, enabled_from_value, served};
+  use super::{InlineJsRow, served};
 
   /// The source `let x = 1;` and its sha256, and its minified text.
   static COMPRESSED: InlineJsRow = InlineJsRow {
@@ -87,14 +69,6 @@ mod tests {
       "js/pass.js" => Some(&PASS_THROUGH),
       _ => None,
     }
-  }
-
-  #[test]
-  fn the_switch_is_on_unless_it_reads_zero_or_false() {
-    assert!(enabled_from_value(Err(VarError::NotPresent)));
-    assert!(enabled_from_value(Ok("1".to_string())));
-    assert!(!enabled_from_value(Ok("0".to_string())));
-    assert!(!enabled_from_value(Ok(" FALSE ".to_string())));
   }
 
   #[test]

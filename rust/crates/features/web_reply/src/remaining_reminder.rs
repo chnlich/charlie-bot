@@ -3,9 +3,8 @@
 //! list was stored after that read, or the stored list is the list the read judged. It reads the cold-read record and
 //! the stored history, never a tool's output, and it neither blocks a turn nor refuses a set.
 
-use std::env::VarError;
-
 use anyhow::anyhow;
+use charliebot_core::env_switch;
 use charliebot_core::event_types::{COLD_READ_CHECK, MASTER_DONE, WEB_STATUS};
 use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_services::FeatureContext;
@@ -41,7 +40,7 @@ pub async fn reminder(
   session_id: &str,
   stored: &[String],
 ) -> anyhow::Result<Option<String>> {
-  if !enabled_from_env() {
+  if !env_switch::on_unless_off(ENABLE_REMAINING_REMINDER) {
     return Ok(None);
   }
   let loaded = reply_history::facts_of_types(
@@ -124,21 +123,6 @@ fn answer_says_no(answer: &str) -> bool {
   opens_with_no || ["否", "不是", "不完整"].iter().any(|word| head.starts_with(word))
 }
 
-/// Whether the switch leaves the reminder on: unset means on, and `0` or `false` (any case) off.
-fn enabled_from_env() -> bool {
-  enabled_from_value(std::env::var(ENABLE_REMAINING_REMINDER))
-}
-
-fn enabled_from_value(value: Result<String, VarError>) -> bool {
-  match value {
-    Ok(value) => {
-      let value = value.trim();
-      value != "0" && !value.eq_ignore_ascii_case("false")
-    }
-    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use charliebot_core::event_types::TASK_CLOSED;
@@ -159,14 +143,6 @@ mod tests {
     assert!(!answer_says_no("Nothing changed"), "no must be a whole word");
     assert!(!answer_says_no("note: no change"), "no must open the answer");
     assert!(!answer_says_no(""));
-  }
-
-  #[test]
-  fn the_switch_is_on_unless_0_or_false_turns_it_off() {
-    assert!(enabled_from_value(Err(std::env::VarError::NotPresent)));
-    assert!(enabled_from_value(Ok("1".to_string())));
-    assert!(!enabled_from_value(Ok("0".to_string())));
-    assert!(!enabled_from_value(Ok(" FALSE ".to_string())));
   }
 
   #[test]

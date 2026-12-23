@@ -10,8 +10,9 @@
 //! The switch `USE_RUNTIME_INCREMENTAL_TAIL` turns the scan off. Each miss then takes the boot lifecycle path with no
 //! archive digest read, as it did before the scan.
 
-use std::ffi::OsStr;
 use std::sync::OnceLock;
+
+use charliebot_core::env_switch;
 
 use crate::event_types::FileIdentity;
 use crate::read_memos::ends_with_newline;
@@ -21,21 +22,10 @@ use crate::{Store, StoreResult};
 /// The environment switch for the runtime tail scan.
 pub(crate) const USE_RUNTIME_INCREMENTAL_TAIL: &str = "USE_RUNTIME_INCREMENTAL_TAIL";
 
-/// Whether the switch leaves the scan on: unset or invalid UTF-8 means on, and `0` or `false` (any case) means off.
-fn switch_on(value: Option<&OsStr>) -> bool {
-  match value.and_then(OsStr::to_str) {
-    Some(value) => {
-      let value = value.trim();
-      value != "0" && !value.eq_ignore_ascii_case("false")
-    }
-    None => true,
-  }
-}
-
 /// The switch, read once per process.
 fn incremental_tail_enabled() -> bool {
   static ENABLED: OnceLock<bool> = OnceLock::new();
-  *ENABLED.get_or_init(|| switch_on(std::env::var_os(USE_RUNTIME_INCREMENTAL_TAIL).as_deref()))
+  *ENABLED.get_or_init(|| env_switch::on_unless_off(USE_RUNTIME_INCREMENTAL_TAIL))
 }
 
 impl Store {
@@ -114,13 +104,11 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-  use std::ffi::OsStr;
   use std::fs;
-  use std::os::unix::ffi::OsStrExt;
 
   use serde_json::json;
 
-  use super::{incremental_tail_enabled, switch_on};
+  use super::incremental_tail_enabled;
   use crate::Store;
   use crate::metadata::{TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{append, create_node, make_store};
@@ -445,16 +433,5 @@ mod tests {
       store.task_state_for_tree_index(&child.id).unwrap(),
       store.task_state(&child.id).unwrap()
     );
-  }
-
-  #[test]
-  fn the_tail_switch_is_on_unless_it_reads_zero_or_false() {
-    assert!(switch_on(None));
-    assert!(switch_on(Some(OsStr::new("1"))));
-    assert!(switch_on(Some(OsStr::from_bytes(&[0xff]))), "invalid UTF-8 leaves the switch on");
-    assert!(!switch_on(Some(OsStr::new("0"))));
-    assert!(!switch_on(Some(OsStr::new("false"))));
-    assert!(!switch_on(Some(OsStr::new("FALSE"))));
-    assert!(!switch_on(Some(OsStr::new(" False "))));
   }
 }

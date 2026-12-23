@@ -20,10 +20,9 @@
 //! [`ReservationTable::reserved_headroom`] and [`ReservationTable::reserved_count`] read `0`, so the selection reads the
 //! same structure either way.
 
-use std::env::VarError;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use anyhow::anyhow;
+use charliebot_core::env_switch;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
 use time::Duration;
@@ -55,21 +54,7 @@ pub fn relay_hold_key(run_key: &str) -> String {
 /// Read the herd reservation switch from the environment. A value that is not one of the four spellings is an error,
 /// so a typo does not leave the switch at its default.
 pub fn herd_reservation_enabled() -> anyhow::Result<bool> {
-  match std::env::var(ENABLE_HERD_RESERVATION) {
-    Ok(value) => parse_herd_reservation(Some(&value)),
-    Err(VarError::NotPresent) => Ok(true),
-    Err(error) => Err(anyhow!("{ENABLE_HERD_RESERVATION} is not valid text: {error}")),
-  }
-}
-
-/// The switch's value for a raw setting, `None` when the variable is unset.
-pub fn parse_herd_reservation(value: Option<&str>) -> anyhow::Result<bool> {
-  let Some(value) = value else { return Ok(true) };
-  match value.trim().to_ascii_lowercase().as_str() {
-    "1" | "true" => Ok(true),
-    "0" | "false" => Ok(false),
-    other => Err(anyhow!("{ENABLE_HERD_RESERVATION} must be 0, false, 1 or true, got {other:?}")),
-  }
+  env_switch::enabled_from_env(ENABLE_HERD_RESERVATION).map_err(anyhow::Error::msg)
 }
 
 /// One run's hold on one bucket. Dropping the handle releases the hold. `keyed` marks a run that is
@@ -297,36 +282,12 @@ mod tests {
   }
 
   #[test]
-  fn the_switch_off_reads_zero_headroom_for_each_spelling() {
+  fn the_switch_off_reads_zero_headroom() {
     let now = at("2026-12-04T10:00:00Z");
-    for spelling in ["0", "false"] {
-      let enabled = parse_herd_reservation(Some(spelling)).unwrap();
-      assert!(!enabled, "{spelling} turns the switch off");
-      let table = ReservationTable::new(enabled);
-      let _handle = table.reserve_promoting(&bucket("ext-1"), "run-a", false, None, now);
-      assert_eq!(
-        table.reserved_headroom(&bucket("ext-1"), now),
-        0.0,
-        "{spelling} reads zero reserved headroom"
-      );
-      assert_eq!(
-        table.reserved_count(&bucket("ext-1"), now),
-        0,
-        "{spelling} reads zero reserved count"
-      );
-    }
-  }
-
-  #[test]
-  fn the_switch_defaults_on_and_refuses_a_value_it_does_not_name() {
-    assert!(parse_herd_reservation(None).unwrap());
-    assert!(parse_herd_reservation(Some("1")).unwrap());
-    assert!(parse_herd_reservation(Some(" TRUE ")).unwrap());
-    assert!(!parse_herd_reservation(Some("False")).unwrap());
-    assert!(
-      parse_herd_reservation(Some("no")).is_err(),
-      "an unnamed value is refused, not defaulted"
-    );
+    let table = ReservationTable::new(false);
+    let _handle = table.reserve_promoting(&bucket("ext-1"), "run-a", false, None, now);
+    assert_eq!(table.reserved_headroom(&bucket("ext-1"), now), 0.0);
+    assert_eq!(table.reserved_count(&bucket("ext-1"), now), 0);
   }
 
   #[test]

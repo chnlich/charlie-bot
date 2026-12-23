@@ -15,7 +15,6 @@
 
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use std::collections::{BTreeMap, BTreeSet};
-use std::env::VarError;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
@@ -103,21 +102,6 @@ pub const PRODUCTION_TIMING: HeldTiming = HeldTiming {
   silence: Duration::from_secs(SILENCE_SECONDS),
   reconnect_pause: Duration::from_secs(RECONNECT_PAUSE_SECONDS),
 };
-
-/// Whether the switch leaves held sessions on: unset means on, and `0` or `false` (any case) means off.
-pub fn enabled_from_env() -> bool {
-  enabled_from_value(std::env::var(USE_REMOTE_HELD_SESSION))
-}
-
-fn enabled_from_value(value: Result<String, VarError>) -> bool {
-  match value {
-    Ok(value) => {
-      let value = value.trim();
-      value != "0" && !value.eq_ignore_ascii_case("false")
-    }
-    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
-  }
-}
 
 /// One remote target a wait watches.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -576,14 +560,6 @@ mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
 
   use super::*;
-
-  #[test]
-  fn switch_is_on_unless_it_reads_zero_or_false() {
-    assert!(enabled_from_value(Err(std::env::VarError::NotPresent)));
-    assert!(enabled_from_value(Ok("1".to_string())));
-    assert!(!enabled_from_value(Ok("0".to_string())));
-    assert!(!enabled_from_value(Ok(" False ".to_string())));
-  }
 
   const TERMINAL: &[&str] = &["COMPLETED"];
 

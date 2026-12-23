@@ -7,10 +7,11 @@
 //! Lock order: the flight's mutex is held only for the in-flight flag and the condition variable's wait. It is never held
 //! across disk IO, and never nested with the index cache's mutex in either order.
 
-use std::ffi::OsStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+use charliebot_core::env_switch;
 
 #[cfg(test)]
 use crate::error::StoreResult;
@@ -20,18 +21,6 @@ pub(crate) const USE_TREE_INDEX_SINGLE_FLIGHT: &str = "USE_TREE_INDEX_SINGLE_FLI
 
 /// How long a waiter sleeps before it checks its stop request again.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
-
-/// Whether the switch leaves the shared foreground build on: unset or invalid UTF-8 means on, and `0` or `false` (any
-/// case) means off.
-pub(crate) fn switch_on(value: Option<&OsStr>) -> bool {
-  match value.and_then(OsStr::to_str) {
-    Some(value) => {
-      let value = value.trim();
-      value != "0" && !value.eq_ignore_ascii_case("false")
-    }
-    None => true,
-  }
-}
 
 /// The flight's shared state: whether a build is in flight. Its mutex guards this flag alone.
 #[derive(Default)]
@@ -91,9 +80,7 @@ impl LeaderGuard {
 
 impl TreeIndexFlight {
   pub(crate) fn new() -> Self {
-    Self::with_shared_foreground(switch_on(
-      std::env::var_os(USE_TREE_INDEX_SINGLE_FLIGHT).as_deref(),
-    ))
+    Self::with_shared_foreground(env_switch::on_unless_off(USE_TREE_INDEX_SINGLE_FLIGHT))
   }
 
   #[cfg(test)]

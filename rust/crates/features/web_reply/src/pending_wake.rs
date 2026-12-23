@@ -8,11 +8,11 @@
 //! turn passes with a notice. The check reads only the turn's own events, so it keeps no state.
 
 use std::collections::HashSet;
-use std::env::VarError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use charliebot_core::env_switch;
 use charliebot_core::event_types::{self, TURN_HOOKS, WEB_STATUS};
 use charliebot_services::FeatureContext;
 use charliebot_services::held_run_hooks::HeldRunReason;
@@ -90,8 +90,13 @@ pub async fn check_pending_wake(
   features: &Arc<FeatureContext>,
   input: &TurnInput,
 ) -> anyhow::Result<CheckResult> {
-  check_pending_wake_slow_after(features, input, direct_pending_wake_enabled_from_env(), SLOW_CHECK)
-    .await
+  check_pending_wake_slow_after(
+    features,
+    input,
+    env_switch::on_unless_off(USE_DIRECT_PENDING_WAKE),
+    SLOW_CHECK,
+  )
+  .await
 }
 
 /// Answers the check on the direct path when `direct` is set and on the legacy path otherwise. The check logs its step
@@ -121,21 +126,6 @@ async fn check_pending_wake_slow_after(
     return Ok(CheckResult::Notice(NOTICE.to_string()));
   }
   Ok(CheckResult::Block(block_reason()))
-}
-
-/// Whether the switch leaves the direct snapshot traversal on: unset means on, and `0` or `false` (any case) off.
-fn direct_pending_wake_enabled_from_env() -> bool {
-  direct_pending_wake_enabled_from_value(std::env::var(USE_DIRECT_PENDING_WAKE))
-}
-
-fn direct_pending_wake_enabled_from_value(value: Result<String, VarError>) -> bool {
-  match value {
-    Ok(value) => {
-      let value = value.trim();
-      value != "0" && !value.eq_ignore_ascii_case("false")
-    }
-    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
-  }
 }
 
 /// Whether the turn already blocked on this check: one of its `turn_hooks` records holds the block.
@@ -442,7 +432,6 @@ async fn subtree_page(
 #[cfg(test)]
 mod tests {
   use std::collections::BTreeMap;
-  use std::env::VarError;
   use std::fs;
 
   use charliebot_core::event_types::TASK_CLOSE_REQUESTED;
@@ -1017,14 +1006,6 @@ mod tests {
     );
 
     assert!(logged_steps(&recorded.events()).is_empty());
-  }
-
-  #[test]
-  fn the_direct_switch_is_on_unless_it_reads_zero_or_false() {
-    assert!(direct_pending_wake_enabled_from_value(Err(VarError::NotPresent)));
-    assert!(direct_pending_wake_enabled_from_value(Ok("1".to_string())));
-    assert!(!direct_pending_wake_enabled_from_value(Ok("0".to_string())));
-    assert!(!direct_pending_wake_enabled_from_value(Ok(" FALSE ".to_string())));
   }
 }
 

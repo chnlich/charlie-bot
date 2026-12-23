@@ -34,6 +34,7 @@ use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::{jinja, responses};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
+use charliebot_core::env_switch;
 use charliebot_core::{git, text_repr, timefmt};
 use ignore::WalkBuilder;
 use minijinja::{Environment, Error, ErrorKind, Value};
@@ -223,7 +224,8 @@ impl Templating {
       packages: packages.to_vec(),
       directories,
       loader,
-      minify_inline_js: inline_js.filter(|_| minified_inline_script::enabled_from_env()),
+      minify_inline_js: inline_js
+        .filter(|_| env_switch::on_unless_off(minified_inline_script::USE_MINIFIED_INLINE_JS)),
       names_checked: AtomicBool::new(false),
       git_version: OnceLock::new(),
       asset_digest: Mutex::new(AssetDigestState::default()),

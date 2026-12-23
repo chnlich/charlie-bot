@@ -1,7 +1,7 @@
 //! The CharlieBot server's foundation: profile home, configuration, credentials, the OAuth token vocabulary,
 //! run tokens, backend type names, run kinds, structured logging, the session memo sentence,
-//! the process's TLS crypto provider, the text renderings the wire formats need, and the int reading their configs,
-//! flags and headers parse.
+//! the process's TLS crypto provider, the text renderings the wire formats need, the int reading their configs,
+//! flags and headers parse, and the on/off environment switches.
 
 pub mod accounts;
 pub mod agent_kill;
@@ -14,6 +14,7 @@ pub mod config_section;
 pub mod continued_text;
 pub mod credentials;
 pub mod cron_handler;
+pub mod env_switch;
 pub mod event_types;
 pub mod fsutil;
 pub mod gemini_implicit_cache;

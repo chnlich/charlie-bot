@@ -30,7 +30,6 @@ mod composition;
 mod connection;
 mod cookies;
 mod driver_handover;
-mod env_switch;
 mod etag;
 mod gzip;
 mod home_fence;

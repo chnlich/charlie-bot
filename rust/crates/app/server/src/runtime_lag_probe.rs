@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 
-use crate::env_switch;
+use charliebot_core::env_switch;
 
 /// The switch. Unset, `1` and `true` leave the probe on; `0` and `false` (any case) turn it off.
 pub const ENABLE_RUNTIME_LAG_PROBE: &str = "ENABLE_RUNTIME_LAG_PROBE";

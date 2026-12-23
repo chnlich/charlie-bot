@@ -407,6 +407,15 @@ const HEADER_PICKER_WINDOWS = [
 const HEADER_PICKER_LABEL = 'Human communication → CC · Opus · claude-opus-5-5';
 const HEADER_TITLE = '1652: CharlieBot Session Manager Role';
 
+// A wrapped header's controls line carries a bottom margin, so the controls' bottom edge stays clear of the
+// header's bottom border. The clearance runs to the header's inner bottom edge: its border-box bottom less the
+// bottom border's width.
+function assertControlsClearance(m) {
+  const clearance = m.header.bottom - m.headerBorderBottom - m.controls.bottom;
+  assert.ok(clearance >= 3,
+    'the controls end ' + clearance + ' px above the header\'s inner bottom edge');
+}
+
 async function measureHeaderPicker({width, height, mainWidth, title}) {
   return withSessionPage({width, height, usage: {providers: {}}, bound: false, mainWidth}, (page) => {
     const script = '(() => {'
@@ -432,7 +441,8 @@ async function measureHeaderPicker({width, height, mainWidth, title}) {
       + 'const canvas = document.createElement("canvas").getContext("2d");'
       + 'canvas.font = style.font;'
       + 'return {title:name.textContent,titleOverflow:name.scrollWidth > name.clientWidth,header:rect(header),'
-      + 'headerPaddingRight:parseFloat(getComputedStyle(header).paddingRight),name:rect(name),badge:rect(badge),'
+      + 'headerPaddingRight:parseFloat(getComputedStyle(header).paddingRight),'
+      + 'headerBorderBottom:parseFloat(getComputedStyle(header).borderBottomWidth),name:rect(name),badge:rect(badge),'
       + 'controls:rect(controls),select:selectRect,labelWidth:canvas.measureText(label).width,'
       + 'textRoom:selectRect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)'
       + ' - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth) - 18};'
@@ -456,7 +466,8 @@ for (const viewport of HEADER_PICKER_WINDOWS) {
       assert.ok(m.labelWidth <= m.textRoom,
         'the ' + m.labelWidth + ' px label needs more than the picker\'s ' + m.textRoom + ' px text room');
       assert.ok(m.controls.top > m.badge.top, 'the other controls stay on their second line');
-      assert.ok(Math.abs(m.header.height - 83) <= 1, 'the header is ' + m.header.height + ' px tall');
+      assertControlsClearance(m);
+      assert.ok(Math.abs(m.header.height - 87) <= 1, 'the header is ' + m.header.height + ' px tall');
     });
 }
 
@@ -471,7 +482,8 @@ test('a long header title keeps the picker at the controls line with its current
     'the picker ends at ' + m.badge.right + ' px and the controls line starts at ' + m.controls.left + ' px');
   assert.ok(Math.abs(m.badge.width - 178.3) <= 1,
     'the picker is ' + m.badge.width + ' px wide, outside its current 178.3 px width');
-  assert.ok(Math.abs(m.header.height - 83) <= 1, 'the header is ' + m.header.height + ' px tall');
+  assertControlsClearance(m);
+  assert.ok(Math.abs(m.header.height - 87) <= 1, 'the header is ' + m.header.height + ' px tall');
 });
 
 const SCROLL_BUTTON_WINDOWS = [

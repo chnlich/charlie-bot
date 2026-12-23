@@ -326,7 +326,6 @@ impl MessageAggregator {
     if let Some(frames) = self.join_committed_text(event)? {
       return Ok(frames);
     }
-    self.last_event_index = index;
     if self.assistant_buf.is_empty() {
       self.last_assistant_timestamp = event.field("timestamp").map(EventFields::to_owned_value);
     }
@@ -396,6 +395,9 @@ impl MessageAggregator {
       || !self.tool_rows.is_draft_empty()
       || !self.thinking_buf.is_empty()
     {
+      // Set the index and id after the flushes above: a commit this event triggers takes both from the
+      // draft it closes, not from this event.
+      self.last_event_index = index;
       self.last_event_id = Some(event_id.to_string());
     }
     deltas.extend(self.stream_delta());

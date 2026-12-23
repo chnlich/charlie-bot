@@ -368,7 +368,7 @@
       "message": {
         "role": "assistant",
         "content": "Checking.",
-        "event_index": 7,
+        "event_index": 6,
         "id": "tu4",
         "timestamp": "2026-11-03T01:00:01Z",
         "tools": [

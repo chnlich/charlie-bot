@@ -203,7 +203,7 @@
       "message": {
         "role": "assistant",
         "content": "draft",
-        "event_index": 5,
+        "event_index": 4,
         "id": "legacy:4",
         "timestamp": null
       }

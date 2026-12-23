@@ -415,9 +415,7 @@
           "type": "model_fallback_notice",
           "backend": "claude-sonnet",
           "configured_model": "claude-sonnet-5",
-          "served_models": [
-            "claude-haiku-5"
-          ],
+          "served_models": ["claude-haiku-5"],
           "id": "b073d620-673f-4fd9-b99b-ceddee310fbd",
           "timestamp": "2026-01-05T09:03:02+00:00"
         },
@@ -877,7 +875,7 @@
           "message": {
             "role": "assistant",
             "content": "I will check the station list.",
-            "event_index": 8,
+            "event_index": 6,
             "id": "2ba69b61-2fb9-475d-9286-90dd651ddde1",
             "timestamp": "2026-01-05T09:01:10+00:00",
             "tools": [
@@ -2954,9 +2952,7 @@
           "type": "model_fallback_notice",
           "backend": "claude-sonnet",
           "configured_model": "claude-sonnet-5",
-          "served_models": [
-            "claude-haiku-5"
-          ],
+          "served_models": ["claude-haiku-5"],
           "id": "b073d620-673f-4fd9-b99b-ceddee310fbd",
           "timestamp": "2026-01-05T09:03:02+00:00"
         },
@@ -3400,7 +3396,7 @@
           "message": {
             "role": "assistant",
             "content": "I will check the station list.",
-            "event_index": 8,
+            "event_index": 6,
             "id": "2ba69b61-2fb9-475d-9286-90dd651ddde1",
             "timestamp": "2026-01-05T09:01:10+00:00",
             "tools": [
@@ -4171,7 +4167,7 @@
           "message": {
             "role": "assistant",
             "content": "Reading ",
-            "event_index": 19,
+            "event_index": 17,
             "id": "synthetic-assistant-1",
             "timestamp": "2026-01-01T00:00:00Z",
             "tools": [
@@ -4770,7 +4766,7 @@
           "message": {
             "role": "assistant",
             "content": "Checking ",
-            "event_index": 9,
+            "event_index": 7,
             "id": "syn-tool-3",
             "timestamp": "2026-01-02T00:00:00Z",
             "tools": [
@@ -4933,7 +4929,7 @@
           "message": {
             "role": "assistant",
             "content": "Done ",
-            "event_index": 17,
+            "event_index": 16,
             "id": "syn-text-3",
             "timestamp": "2026-01-02T00:01:02Z"
           }
@@ -5141,7 +5137,7 @@
           "message": {
             "role": "assistant",
             "content": "Answer ",
-            "event_index": 43,
+            "event_index": 42,
             "id": "syn-asst-1",
             "timestamp": "2026-01-03T00:00:01Z",
             "thinking": "Snapshot wins"
@@ -6275,7 +6271,10 @@
           "message": {
             "role": "model_fallback_notice",
             "configured_model": "claude-opus-5",
-            "served_models": ["claude-sonnet-5", "claude-haiku-5"],
+            "served_models": [
+              "claude-sonnet-5",
+              "claude-haiku-5"
+            ],
             "content": "Answered by claude-sonnet-5, claude-haiku-5 instead of claude-opus-5 until this turn ends. Reason: not reported.",
             "subagent": false,
             "timestamp": null,

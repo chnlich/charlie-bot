@@ -200,6 +200,27 @@ mod tests {
     }
   }
 
+  /// Two assistant texts in a row: the second commits the first. A page that ends between them folds
+  /// the first as its tail, so the commit must carry the first text's own index for every page size
+  /// to number it the same as the live feed.
+  #[test]
+  fn consecutive_assistant_texts_number_the_same_at_every_page_size() {
+    let values = vec![
+      user("u-1", "first"),
+      assistant_event("part one", "a-1"),
+      assistant_event("part two", "a-2"),
+      json!({"type": "master_done", "run_id": "run-1"}),
+      user("u-2", "second"),
+      assistant_event("reply", "a-3"),
+      json!({"type": "master_done", "run_id": "run-2"}),
+    ];
+    let events = stamped(compact_events(&values));
+    let live = events_to_messages(&events, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    for limit in 1..=values.len() {
+      assert_eq!(walk_pages(&events, limit), live, "page size {limit}");
+    }
+  }
+
   /// The user row sits at index 0 and its delivery row at `start`. The scan reads `CUT_SCAN_LIMIT` events above the
   /// start, so a user row at that distance moves the start to 0, and one further up leaves the start where it is.
   #[test]

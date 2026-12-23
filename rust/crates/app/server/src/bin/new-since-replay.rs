@@ -54,7 +54,7 @@ use charliebot_session_api::detail::{
 use charliebot_session_api::{TranscriptEntry, load_worker_transcript};
 use charliebot_store::Store;
 use charliebot_store::layout;
-use charliebot_store::metadata::{ARCHIVE_OFFSET, LAST_SEEN_SEQ, read_metadata_value};
+use charliebot_store::metadata::{ARCHIVE_OFFSET, LAST_SEEN_SEQ, TaskProfile, read_metadata_value};
 use charliebot_store::projection::EVENT_COUNT_FIELD;
 
 #[path = "new-since-replay/shared.rs"]
@@ -180,7 +180,7 @@ impl Replay<'_> {
     let session_dir = sessions_dir_in(self.home).join(sid);
     let metadata_value = read_metadata_value(&layout::metadata_path(&session_dir))
       .map_err(|error| format!("metadata.json: {error}"))?;
-    let worker = metadata_value["profile"].as_str() == Some("worker");
+    let worker = metadata_value["profile"].as_str() == Some(TaskProfile::Worker.as_str());
     let live_path = layout::chat_events_path(&session_dir);
     let live_bytes = fs::metadata(&live_path).map(|meta| meta.len()).unwrap_or(0);
     if live_bytes > max_open_mb * 1024 * 1024 {
@@ -360,7 +360,7 @@ impl Replay<'_> {
         "sid": sid,
         "open": open_string,
         "first": open_index == 0,
-        "profile": metadata_value["profile"].as_str().unwrap_or("manager"),
+        "profile": metadata_value["profile"].as_str().unwrap_or(TaskProfile::Manager.as_str()),
         "history_lines": history_lines,
         HAS_MORE_FIELD: has_more,
         "max_event_index": max_event_index,

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use anyhow::Context;
 use charliebot_core::list_price::TokenCounts;
 use charliebot_core::run_kind::RunKind;
+use charliebot_store::metadata::{TaskProfile, TaskType};
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
@@ -352,7 +353,7 @@ pub(crate) fn analyze(
     .filter(|run| {
       run.kind == RunKind::Work
         && data.sessions.get(&run.session_id).and_then(|session| session.task_type.as_deref())
-          == Some("implement")
+          == Some(TaskType::Implement.as_str())
     })
     .count();
   let review_runs =
@@ -456,7 +457,8 @@ fn observed_calls(
         usd: parts.total(),
         prompt_tokens: counts.input + counts.cache_read + counts.cache_write,
         native_key: native_key.clone(),
-        subagent: logged.subagent || session.is_some_and(|item| item.profile == "worker"),
+        subagent: logged.subagent
+          || session.is_some_and(|item| item.profile == TaskProfile::Worker.as_str()),
         tools: logged.tools.clone(),
         launch_prompt_chars: log.launch_prompt_chars,
         prompt_snapshot_chars: log.prompt_snapshot_chars,

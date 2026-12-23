@@ -71,14 +71,17 @@ pub enum Finding {
   /// A link probe that found no approval link before its timeout, or whose login could not run. A row takes this
   /// finding only while its check says a login is needed.
   LinkNotFound,
-  /// The check answered with nothing to record: a Start ended it, a login on a Tailscale check-mode host runs no check
-  /// that opens a connection, or a check borrows the master of such a host that has none open. The check records
-  /// nothing, and the row keeps its cached state.
+  /// A Start attempt ended the check, or is live, so the check records nothing and the row keeps its cached state.
   Superseded,
+  /// A check with nothing to read: the row's host is a Tailscale check-mode host, which a row check does not contact,
+  /// or its readback borrows the ssh master of such a host while none is open. The check records nothing, and the row
+  /// keeps its cached state.
+  NothingRead,
 }
 
-/// A row's state. `Unchecked` is a row that no check has answered yet; the only finding that leaves a row so is
-/// [`Finding::Superseded`].
+/// A row's state. `Unchecked` is a row with no current answer: no check has answered it yet, or it is bound to a
+/// Tailscale check-mode host whose stored `ok` is older than the probe interval and could not be renewed. The findings
+/// that leave a check's answer so are [`Finding::Superseded`] and [`Finding::NothingRead`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowState {
   NeedsUser,

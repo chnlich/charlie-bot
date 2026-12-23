@@ -2,9 +2,10 @@
 //!
 //! A `login:<name>` watch target names one `host_auth.browser_logins` row. Its wait leg reads the cached row catalog
 //! every [`LOGIN_WATCH_POLL`] — the same read `/host-auth` makes, which probes no host — and finishes each row that
-//! reads `ok`. A row that leaves `browser_logins` fails the wait, because it can never recover; `broken`,
-//! `unreachable` and `unchecked` rows keep it waiting until the deadline, as an unreachable host does. Registration
-//! runs each named row's live readback and refuses a row that does not need the user, an unknown name, and a row this
+//! reads `ok`, or reads `unchecked` with an approval later than
+//! the trigger's registration. A row that leaves `browser_logins` fails the wait, because it can never recover; `broken`,
+//! `unreachable` and other `unchecked` rows keep it waiting until the deadline, as an unreachable host does. Registration
+//! runs each named row's registration check (`HostRowReaders::watch_check`) and refuses a row that does not need the user, an unknown name, and a row this
 //! session already waits on.
 //!
 //! The derived reader gives one Waiting on you item per `needs_user` row that an open session's pending `login` watch
@@ -61,7 +62,8 @@ fn watches_login(trigger: &PendingTrigger, name: &str) -> bool {
 
 impl TriggerManager {
   /// One login wait group. Every [`LOGIN_WATCH_POLL`] the cached row catalog is read: a row that left
-  /// `browser_logins` fails the wait, and the wait completes once every row reads `ok` in the same poll. A row that
+  /// `browser_logins` fails the wait, and the wait completes once every row is finished in the same poll: it reads `ok`,
+  /// or it reads `unchecked` and was approved after the trigger was created (its `ok` aged out). A row that
   /// reads `ok` and then needs the user again keeps the wait going, so every row stays watched until the leg's
   /// deadline. The catalog read probes no host, so a read error is logged and the poll continues.
   pub(super) async fn wait_with_login(
@@ -89,7 +91,7 @@ impl TriggerManager {
           for name in &names {
             match rows.iter().find(|row| row.name == *name) {
               None => removed.push(name.clone()),
-              Some(row) if row.state == RowState::Ok => {
+              Some(row) if login_finished(row, trigger.created_at)? => {
                 let label = format!("login:{name}");
                 if !finished.contains(&label) {
                   finished.push(label);
@@ -147,7 +149,7 @@ impl TriggerManager {
   }
 
   /// The registration check of `login` watch targets: every name must be a configured `host_auth.browser_logins`
-  /// row whose live readback still needs the user. The readbacks run concurrently, each bounded by the readback
+  /// row whose registration check still needs the user. The readbacks run concurrently, each bounded by the readback
   /// timeout; any other answer refuses the registration.
   pub(super) async fn verify_login_watches(
     &self,
@@ -168,7 +170,7 @@ impl TriggerManager {
     }
     let checks = names.iter().map(|name| {
       let id = format!("login:{name}");
-      let check = readers.check;
+      let check = readers.watch_check;
       let features = Arc::clone(&self.features);
       async move {
         match tokio::time::timeout(Duration::from_secs(READBACK_TIMEOUT_SEC), check(&features, &id)).await {
@@ -193,6 +195,15 @@ impl TriggerManager {
     }
     Ok(())
   }
+}
+
+/// Whether the wait is over for this row.
+fn login_finished(row: &HostLoginRow, watched_since: UtcDateTime) -> anyhow::Result<bool> {
+  Ok(match (row.state, row.approved_at.as_deref()) {
+    (RowState::Ok, _) => true,
+    (RowState::Unchecked, Some(approved)) => UtcDateTime::parse(approved)? > watched_since,
+    _ => false,
+  })
 }
 
 /// The registration rule for one readback answer: the row must read `needs_user` with a finished check or a
@@ -222,6 +233,10 @@ fn judge_login_check(
     }
     (RowState::Unchecked, Finding::Superseded) => Err(TriggerCreateError::Verify(format!(
       "login {name:?} has an attempt in progress, so its check left no result"
+    ))),
+    (RowState::Unchecked, Finding::NothingRead) => Err(TriggerCreateError::Verify(format!(
+      "login {name:?} has nothing to read: its check reads over an ssh connection to a Tailscale check-mode host, \
+       and none is open"
     ))),
     (state, finding) => Err(TriggerCreateError::Failure(anyhow::anyhow!(
       "login {name:?}: the check {finding:?} leaves its row {}, which the login watch has no rule for",

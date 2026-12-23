@@ -1,6 +1,6 @@
 //! The host readers that other features reach through the registry. The cron gate and the Waiting on you read consume
 //! the login records, and the gate runs the probe before a fire. The row readers serve the login catalog and the one
-//! row check that `/host-auth` and the write-time login gate both run.
+//! row check that `/host-auth` and the write-time login gate both run, and the check of a `login` watch registration.
 
 use std::future::Future;
 use std::io;
@@ -15,7 +15,10 @@ use futures_util::future::BoxFuture;
 use crate::config::{self, BrowserLoginConfig};
 use crate::host_auth;
 use crate::probe::probe_host_fresh;
+use crate::registration;
 use crate::rows;
+use crate::tailscale_borrow::Borrow;
+use crate::timestamps;
 
 /// The state file of the profile that `features` serves.
 fn state_path(features: &FeatureContext) -> anyhow::Result<PathBuf> {
@@ -37,14 +40,21 @@ pub fn probe_alias_now<'a>(
     let state_path = state_path(features)?;
     let cfg = features.config.get()?;
     let logins = config::browser_logins(&cfg);
-    let answer = host_auth::probe_alias_with(
-      &state_path,
-      &host_auth::ssh_config_path(),
-      alias,
-      &logins,
-      probe_host_fresh,
-    )
-    .await?;
+    let config_path = host_auth::ssh_config_path();
+    if config::tailscale_check_hosts(&cfg).iter().any(|host| host == alias) {
+      return registration::fresh_probe(
+        &state_path,
+        &config_path,
+        alias,
+        &logins,
+        probe_host_fresh,
+        false,
+      )
+      .await;
+    }
+    let answer =
+      host_auth::probe_alias_with(&state_path, &config_path, alias, &logins, probe_host_fresh)
+        .await?;
     Ok(answer.login)
   })
 }
@@ -53,7 +63,7 @@ pub fn probe_alias_now<'a>(
 pub fn host_login_rows(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>> {
   let state = host_auth::read_state(&state_path(features)?)?;
   let cfg = features.config.get()?;
-  rows::catalog(&state, &config::browser_logins(&cfg))
+  rows::catalog(&state, &config::browser_logins(&cfg), timestamps::utc_now())
 }
 
 /// The row check that the registry serves: `check_with` on this profile's state and the live single-host probe.
@@ -94,9 +104,30 @@ where
   rows::check_row(state_path, config_path, logins, tailscale_hosts, id, false, probe).await
 }
 
+/// The check that a `login` watch registration runs: [`registration::watch_check`] on this profile.
+pub fn host_watch_check<'a>(
+  features: &'a FeatureContext,
+  id: &'a str,
+) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>> {
+  Box::pin(async move {
+    let cfg = features.config.get()?;
+    let tailscale = config::tailscale_check_hosts(&cfg);
+    registration::watch_check(
+      &state_path(features)?,
+      &host_auth::ssh_config_path(),
+      &config::browser_logins(&cfg),
+      &tailscale,
+      &Borrow::new(&tailscale),
+      id,
+      probe_host_fresh,
+    )
+    .await
+  })
+}
+
 /// The row readers that `register` hands to the registry.
 pub fn host_row_readers() -> HostRowReaders {
-  HostRowReaders { rows: host_login_rows, check: host_row_check }
+  HostRowReaders { rows: host_login_rows, check: host_row_check, watch_check: host_watch_check }
 }
 
 #[cfg(test)]

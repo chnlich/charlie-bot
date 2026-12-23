@@ -10,8 +10,8 @@ use crate::probe::ProbeStatus;
 
 /// The state a finding leaves its row in. A probe that answers `needs-okta`, `needs-interactive-auth` or
 /// `router-rejected` needs the user. A check that cannot run, a start or a link probe that gives no link, and a check
-/// that fails after its login approved are broken. The login entry itself does not work. A check that a Start ended
-/// leaves the row unchecked.
+/// that fails after its login approved are broken. The login entry itself does not work. A check that a Start ended,
+/// or one with nothing to read, answers unchecked.
 pub fn classify_row_attention(finding: Finding) -> RowState {
   match finding {
     Finding::Probe(status) => match status {
@@ -29,7 +29,7 @@ pub fn classify_row_attention(finding: Finding) -> RowState {
     | Finding::CannotRun
     | Finding::StartFailed
     | Finding::LinkNotFound => RowState::Broken,
-    Finding::Superseded => RowState::Unchecked,
+    Finding::Superseded | Finding::NothingRead => RowState::Unchecked,
   }
 }
 

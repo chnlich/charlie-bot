@@ -263,7 +263,11 @@ pub fn set_login_rows(home: &Path, rows: Vec<HostLoginRow>) {
 }
 
 fn register_host_rows(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.host_rows(HostRowReaders { rows: read_login_rows, check: check_login_stub })?;
+  registry.host_rows(HostRowReaders {
+    rows: read_login_rows,
+    check: check_login_stub,
+    watch_check: check_login_stub,
+  })?;
   registry.sudo_requests(SudoRequestReaders {
     is_pending: no_sudo_request_waits,
     home_pending_count: no_home_count,

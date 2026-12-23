@@ -490,11 +490,15 @@ pub type HostRowCheckFn = for<'a> fn(
   &'a str,
 ) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>>;
 
-/// The readers that `features/host_auth` registers as one set: the login catalog and the row check.
+/// The readers that `features/host_auth` registers as one set: the login catalog, the row check, and the check that a
+/// `login` watch registration runs.
 #[derive(Clone, Copy)]
 pub struct HostRowReaders {
   pub rows: HostLoginRowsFn,
   pub check: HostRowCheckFn,
+  /// As `check`, except that a registration may open one connection to a Tailscale check-mode host
+  /// (`host_auth.host_watch_check`).
+  pub watch_check: HostRowCheckFn,
 }
 
 /// The count on the `/home` host-auth card: the cached rows that need the user and the open sudo requests.

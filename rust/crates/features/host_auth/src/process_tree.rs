@@ -164,26 +164,24 @@ pub(crate) fn is_running(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::process::Stdio;
   use std::time::Duration;
 
   use tempfile::TempDir;
+  use tokio::time::Instant;
 
   use super::*;
 
   /// The pid a script wrote to `path`, once it has written it.
-  async fn pid_in(path: &std::path::Path) -> u32 {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  async fn pid_in(path: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
       if let Ok(text) = fs::read_to_string(path)
         && let Ok(pid) = text.trim().parse()
       {
         return pid;
       }
-      assert!(
-        tokio::time::Instant::now() < deadline,
-        "the script did not write {}",
-        path.display()
-      );
+      assert!(Instant::now() < deadline, "the script did not write {}", path.display());
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
   }
@@ -202,9 +200,9 @@ mod tests {
     let mut root = tokio::process::Command::new("/bin/sh")
       .arg(&script)
       .process_group(0)
-      .stdin(std::process::Stdio::null())
-      .stdout(std::process::Stdio::null())
-      .stderr(std::process::Stdio::null())
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
       .spawn()
       .expect("the shell starts");
     let root_pid = root.id().expect("a child not yet waited for has a pid");
@@ -215,9 +213,9 @@ mod tests {
     kill_tree(root_pid).expect("the tree is killed");
     root.wait().await.expect("the shell is reaped");
     for pid in [group_pid, session_pid] {
-      let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+      let deadline = Instant::now() + Duration::from_secs(5);
       while is_running(pid) {
-        assert!(tokio::time::Instant::now() < deadline, "process {pid} survived the kill");
+        assert!(Instant::now() < deadline, "process {pid} survived the kill");
         tokio::time::sleep(Duration::from_millis(10)).await;
       }
     }

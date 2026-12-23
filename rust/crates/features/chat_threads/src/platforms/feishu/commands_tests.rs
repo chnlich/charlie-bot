@@ -1,8 +1,10 @@
 use super::*;
 use crate::platforms::feishu::adapter::composite_id;
-use crate::platforms::feishu::test_support::{Answer, Home, Recorded, serve};
+use crate::platforms::feishu::test_support::{Answer, Home, Recorded, Stub, serve};
+use crate::thread_entry::ThreadDetail;
 use serde_json::json;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const CHAT_ID: &str = "oc_group";
 const OTHER_CHAT_ID: &str = "oc_other_group";
@@ -529,7 +531,7 @@ async fn a_refused_reply_is_released_by_the_read_and_the_resend_posts() {
   })
   .await;
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
-  let posted = |stub: &crate::platforms::feishu::test_support::Stub| {
+  let posted = |stub: &Stub| {
     stub
       .requests
       .lock()
@@ -563,16 +565,16 @@ async fn a_top_level_summons_first_reply_passes_the_gate() {
   let top_level = json!({"tenant_key": "tenant", "chat_id": CHAT_ID, "root_id": "om_summon"});
   let session_id = home.thread_session(SESSION_ID, top_level, None).await;
   home.store_summon(&session_id, CHAT_ID, "om_summon", "1699999998000-om_summon").await;
-  let posted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let posted = Arc::new(AtomicBool::new(false));
   let posted_in_stub = Arc::clone(&posted);
   let stub = serve(move |request: &Recorded| {
     if request.method == "POST" && request.target.ends_with("/reply") {
-      posted_in_stub.store(true, std::sync::atomic::Ordering::SeqCst);
+      posted_in_stub.store(true, Ordering::SeqCst);
       Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
     } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
       // The root names its thread once the first reply has created it.
       let mut root = message("om_summon", "1699999998000", CHAT_ID, None, None, "summon");
-      if posted_in_stub.load(std::sync::atomic::Ordering::SeqCst) {
+      if posted_in_stub.load(Ordering::SeqCst) {
         root["thread_id"] = json!("omt_summon");
       }
       response_items(vec![root])
@@ -592,7 +594,7 @@ async fn a_top_level_summons_first_reply_passes_the_gate() {
     .await
     .expect("the first reply to a top-level summon passes the gate");
 
-  assert!(posted.load(std::sync::atomic::Ordering::SeqCst), "the reply posts");
+  assert!(posted.load(Ordering::SeqCst), "the reply posts");
 }
 
 /// A summon the topic's read does not hold is refused by name (409), and nothing is posted.
@@ -630,7 +632,7 @@ async fn an_answered_summon_missing_from_the_topic_read_is_refused_by_name() {
     .unwrap_err();
 
   assert_eq!(refused.status, StatusCode::CONFLICT);
-  let thread_entry::ThreadDetail::Structured(detail) = &refused.detail else {
+  let ThreadDetail::Structured(detail) = &refused.detail else {
     panic!("the refusal names its code: {refused}")
   };
   assert_eq!(detail["error"], "answered_message_missing");
@@ -660,7 +662,7 @@ async fn the_bot_check_reports_the_app_name() {
 
 fn error_text(error: &ThreadReplyError) -> &str {
   match &error.detail {
-    thread_entry::ThreadDetail::Text(text) => text,
-    thread_entry::ThreadDetail::Structured(_) => panic!("expected a text error"),
+    ThreadDetail::Text(text) => text,
+    ThreadDetail::Structured(_) => panic!("expected a text error"),
   }
 }

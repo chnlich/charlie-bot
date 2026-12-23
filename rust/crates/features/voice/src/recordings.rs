@@ -642,9 +642,10 @@ fn text_lossy(text: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use charliebot_services::RuntimeHooks;
 
   fn synthetic_config(home: &Path) -> CharlieBotConfig {
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.voice", crate::register)
       .expect("register the voice config section");
@@ -690,7 +691,7 @@ mod tests {
     let config = synthetic_config(home.path());
     let error = with_run_stem(&config, "synthetic-session", "../escape", |_stem| Ok(()))
       .expect_err("refused");
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
     assert!(!home.path().join("sessions").exists(), "no path was built from the invalid id");
   }
 
@@ -1059,7 +1060,7 @@ mod tests {
     let error =
       list_recordings(&config, DEFAULT_LIST_LIMIT).expect_err("a voice file is a read failure");
 
-    assert_eq!(error.kind(), io::ErrorKind::NotADirectory, "{error}");
+    assert_eq!(error.kind(), ErrorKind::NotADirectory, "{error}");
   }
 
   #[test]

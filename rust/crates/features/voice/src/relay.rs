@@ -616,6 +616,8 @@ fn log_socket_lost(session_id: &str, backend_id: &str, reason: &str) {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::net::SocketAddr;
+  use std::path::Path;
   use std::time::Duration;
 
   use axum::Router;
@@ -623,16 +625,20 @@ mod tests {
   use axum::extract::ws::WebSocketUpgrade;
   use axum::routing::get;
   use axum::serve::ListenerExt;
+  use charliebot_core::accounts::AccountsConfig;
   use charliebot_core::config::{
-    BackendsConfig, GithubConfig, PathsConfig, RemoteRunConfig, Sections, ServerConfig,
-    TelegramConfig, UiConfig,
+    BackendsConfig, CallsConfig, GithubConfig, PathsConfig, RemoteRunConfig, Sections,
+    ServerConfig, TelegramConfig, UiConfig,
   };
+  use charliebot_services::RuntimeHooks;
   use futures_util::{SinkExt, StreamExt};
-  use tokio::net::TcpListener;
+  use tempfile::TempDir;
+  use tokio::io::{AsyncRead, AsyncWrite};
+  use tokio::net::{TcpListener, TcpStream};
   use tokio::sync::{oneshot, watch};
   use tokio_tungstenite::tungstenite::Message as ClientMessage;
   use tokio_tungstenite::tungstenite::Message as ServerMessage;
-  use tokio_tungstenite::{WebSocketStream, accept_async, connect_async};
+  use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_async};
 
   use crate::audio::MAX_RECORDING_SAMPLES;
 
@@ -641,13 +647,13 @@ mod tests {
     endpoint_url: String,
     max_recording_samples: usize,
     max_preview_queue_bytes: usize,
-    relay_finished: watch::Sender<bool>,
+    relay_finished: Sender<bool>,
   }
 
   struct RelayTestServer {
-    address: std::net::SocketAddr,
+    address: SocketAddr,
     config: Arc<CharlieBotConfig>,
-    _home: tempfile::TempDir,
+    _home: TempDir,
     server: JoinHandle<()>,
     fake_backend: JoinHandle<()>,
     provider_connected: oneshot::Receiver<()>,
@@ -661,7 +667,7 @@ mod tests {
     NeverFinal,
   }
 
-  fn relay_test_config(home: &std::path::Path) -> Arc<CharlieBotConfig> {
+  fn relay_test_config(home: &Path) -> Arc<CharlieBotConfig> {
     Arc::new(CharlieBotConfig {
       charliebot_home: home.to_path_buf(),
       headless_chrome_bin: "synthetic-chrome".to_string(),
@@ -691,14 +697,14 @@ mod tests {
         routing: None,
         options: Vec::new(),
         pools: Vec::new(),
-        calls: charliebot_core::config::CallsConfig::default(),
+        calls: CallsConfig::default(),
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
       telegram: TelegramConfig { chat_id: None },
       remote_run: RemoteRunConfig::default(),
       github: GithubConfig::default(),
       linear: Default::default(),
-      accounts: charliebot_core::accounts::AccountsConfig::default(),
+      accounts: AccountsConfig::default(),
       sections: Sections::default(),
     })
   }
@@ -841,7 +847,7 @@ mod tests {
 
   async fn receive_json_frame<S>(socket: &mut WebSocketStream<S>) -> Value
   where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin,
   {
     match tokio::time::timeout(Duration::from_secs(3), socket.next())
       .await
@@ -854,12 +860,10 @@ mod tests {
     }
   }
 
-  async fn browser_socket(
-    address: std::net::SocketAddr,
-  ) -> WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+  async fn browser_socket(address: SocketAddr) -> WebSocketStream<MaybeTlsStream<TcpStream>> {
     let (mut socket, _) =
       connect_async(format!("ws://{address}/ws")).await.expect("connect browser to loopback relay");
-    let tokio_tungstenite::MaybeTlsStream::Plain(stream) = socket.get_mut() else {
+    let MaybeTlsStream::Plain(stream) = socket.get_mut() else {
       panic!("the loopback browser socket uses plain TCP");
     };
     stream.set_nodelay(true).expect("disable Nagle on the browser socket");
@@ -883,7 +887,7 @@ mod tests {
     let _ = server.fake_backend.await;
   }
 
-  fn voice_dir(config: &CharlieBotConfig) -> std::path::PathBuf {
+  fn voice_dir(config: &CharlieBotConfig) -> PathBuf {
     config.sessions_dir().join("synthetic-session").join("voice")
   }
 
@@ -922,7 +926,7 @@ mod tests {
   #[tokio::test]
   async fn archive_final_writes_audio_and_transcript_before_delivery() {
     let home = tempfile::tempdir().expect("make an isolated relay home");
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.voice", crate::register)
       .expect("register the voice config section");
@@ -1085,7 +1089,7 @@ mod tests {
       .expect("relay completes after the browser ends its upload")
       .expect("relay completion signal remains available");
     assert!(*server.relay_finished.borrow(), "the relay finishes after the early final");
-    let files: Vec<std::path::PathBuf> = std::fs::read_dir(voice_dir(&server.config))
+    let files: Vec<PathBuf> = std::fs::read_dir(voice_dir(&server.config))
       .expect("read the failed run's voice directory")
       .map(|entry| entry.expect("read archive entry").path())
       .collect();
@@ -1119,7 +1123,7 @@ mod tests {
       .expect("relay observes the browser disconnect")
       .expect("relay completion signal remains available");
     assert!(*server.relay_finished.borrow(), "the relay completes after disconnect");
-    let files: Vec<std::path::PathBuf> = std::fs::read_dir(voice_dir(&server.config))
+    let files: Vec<PathBuf> = std::fs::read_dir(voice_dir(&server.config))
       .expect("read the failed run's voice directory")
       .map(|entry| entry.expect("read archive entry").path())
       .collect();

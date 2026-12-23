@@ -390,6 +390,9 @@ Step 5:
 It needs no `node_modules`: the tests start the round's browser, and the write boundary allows the run. Run the files
 that fail again on `origin/main`. A failure that the topic causes is settled in the same topic, by a fix or by a test
 update that the evidence names; a failure that `origin/main` has too is reported and does not hold the round.
+The rule holds for each head that the round is about to merge: when a commit after the last run of the command changes
+such a file, or the round adopts a pull request that changes one, or a Step 8 repair changes one, run the command on the
+new head before the merge.
 
 ## Step 5: write the evidence and open the pull request
 
@@ -495,12 +498,12 @@ Merge only when the merge head carries a clean verdict and the pull request is r
 pull request inside the round unless its direction's setting turns round merges off — `ENABLE_ROUND_MERGE`, which
 `round-merge-off.txt` sets per direction; when off, the round merges its pull request by no other call: `pr-merge`
 refuses the merge inside the round and the round ends with its pull request open, and a merge outside a round lands
-it through `dev/improve/merge-outside-round-fresh.sh`. Every merge head has passed the freshness step and its
-review. When the newest verdict comment has no `Round start:` line, or that directory is missing, or the body names
-a screenshot file and the record is missing, the merge needs a new review: the round reviews the head again before
-the merge. A merge outside a round needs the same new review when that directory lacks one of the four facts — the
-entry point names the missing file and sends nothing — and leaves the pull request open for the next round's
-adoption. When the
+it through `dev/improve/merge-outside-round-fresh.sh`. Every merge head has passed the freshness step, its
+review and the browser tests that Step 4 requires. When the newest verdict comment has no `Round start:` line, or that
+directory is missing, or the body names a screenshot file and the record is missing, the merge needs a new review: the
+round reviews the head again before the merge. A merge outside a round needs the same new review when that directory
+lacks one of the four facts — the entry point names the missing file and sends nothing — and leaves the pull request
+open for the next round's adoption. When the
 pull request is a draft, leave it open for its runner and end the round after its verdict.
 
 Before the merge, the pull request's title and body describe its final commits; when the branch gained commits after

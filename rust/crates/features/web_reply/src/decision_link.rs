@@ -1,14 +1,14 @@
 //! The link of each Waiting on you item. A status set stores an item only when its link is a decision page: a waiting,
 //! plan, understanding, debug or sitrep artifact page. The genre of a page comes from its file name, read through the
-//! registry from `features/artifacts`. Three links are the action itself and stay as they are: a login row and a sudo
-//! request on the `/host-auth` page, and a draft card on a session page, where the click sends the draft.
+//! registry from `features/artifacts`. Two links are the action itself and stay as they are: a login row and a sudo
+//! request on the `/host-auth` page. A draft card link is refused: the item links a page that holds the full message,
+//! a copy button and a link to the draft card.
 
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
 use charliebot_core::artifact_genre::Genre;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageGenreFn;
-use url::Url;
 
 use crate::login_wait;
 use crate::metadata::WaitingItem;
@@ -23,8 +23,7 @@ const DRAFT_FRAGMENT_PREFIX: &str = "draft-";
 const PAGE_TO_ADD: &str = "Link each item to its own decision page: a waiting page \
   (`artifacts/waiting_<slug>.html`, written with `charliebot artifact wrap --genre waiting`), or the plan, understanding, \
   debug or sitrep page that holds the decision. A review item links its delivery sitrep page, which links the diff or \
-  PR. The host login row `/host-auth#login:<name>`, the sudo request `/host-auth#sudo:<id>` and the draft card \
-  `/?session=<id>#draft-<id>` stay as they are.";
+  PR. The host login row `/host-auth#login:<name>` and the sudo request `/host-auth#sudo:<id>` stay as they are.";
 
 /// Refuse a Waiting on you list that holds an item whose link is neither a decision page nor an action link. The
 /// refusal names each refused item with its reason and the page to add; the caller stores nothing.
@@ -65,16 +64,22 @@ fn judge_link(link: Option<&str>, page_genre: PageGenreFn) -> Result<(), String>
   };
   if login_wait::login_target_name(Some(link)).is_some()
     || login_wait::sudo_target_id(Some(link)).is_some()
-    || is_draft_card(link)
   {
     return Ok(());
+  }
+  if is_draft_card(link) {
+    return Err(format!(
+      "links the draft card {link:?}; a draft card needs a page that holds the full message, a copy button and a \
+       link to the draft card"
+    ));
   }
   decision_page_reason(link, page_genre)
 }
 
-/// `Ok` when the link names a decision page: its file name's genre, read through `page_genre`, is a decision genre. The
-/// action links fail this test, so a login row, a sudo request and a draft card are not decision pages. `Err` carries the
-/// reason the link is refused, which finishes the sentence `... <reason>`.
+/// `Ok` when the link names a decision page: its file name's genre, read through `page_genre`, is a decision genre. A
+/// login row, a sudo request and a draft card are not decision pages: `judge_link` accepts the first two and refuses
+/// the third with its own reason. `Err` carries the reason the link is refused, which finishes the sentence
+/// `... <reason>`.
 pub(crate) fn decision_page_reason(link: &str, page_genre: PageGenreFn) -> Result<(), String> {
   if login_wait::resolve_link(link).is_some_and(|url| url.path() == file_urls::DIFF_PAGE_PATH) {
     return Err(format!(
@@ -95,11 +100,9 @@ pub(crate) fn decision_page_reason(link: &str, page_genre: PageGenreFn) -> Resul
   }
 }
 
-/// Whether the link is a relative draft card: a session page's `draft-<id>` fragment, with a session in its query.
+/// Whether the link is a draft card, relative or absolute: a session page's `draft-<id>` fragment, with a session in
+/// its query.
 fn is_draft_card(link: &str) -> bool {
-  if Url::parse(link).is_ok() {
-    return false;
-  }
   let Some(url) = login_wait::resolve_link(link) else {
     return false;
   };
@@ -161,23 +164,35 @@ mod tests {
   }
 
   #[test]
-  fn the_action_links_stay_as_they_are() {
-    for link in
-      ["/host-auth#login:rancher", "/host-auth#sudo:sr_a1b2c3d4e5f6", "/?session=abc#draft-d1"]
-    {
+  fn the_host_auth_links_stay_as_they_are() {
+    for link in ["/host-auth#login:rancher", "/host-auth#sudo:sr_a1b2c3d4e5f6"] {
       assert_eq!(judge_link(Some(link), genre_of), Ok(()), "{link}");
     }
   }
 
   #[test]
+  fn a_draft_card_link_is_refused_and_names_the_page_it_needs() {
+    for link in ["/?session=abc#draft-d1", "https://host.invalid/?session=abc#draft-d1"] {
+      let reason = refusal(link);
+      assert!(reason.contains("draft card"), "{link}: {reason}");
+      assert!(reason.contains("full message"), "{link}: {reason}");
+      assert!(reason.contains("copy button"), "{link}: {reason}");
+      assert!(reason.contains("link to the draft card"), "{link}: {reason}");
+    }
+  }
+
+  #[test]
   fn a_session_route_without_a_complete_draft_card_is_refused() {
-    for link in
-      ["/?session=abc", "/?session=abc#notes", "/?session=abc#draft-", "/?session=#draft-d1"]
-    {
+    for link in [
+      "/?session=abc",
+      "/?session=abc#notes",
+      "/?session=abc#draft-",
+      "/?session=#draft-d1",
+      "https://host.invalid/?session=abc",
+      "https://host.invalid/?session=abc#draft-",
+    ] {
       assert!(refusal(link).contains("is not a decision page"), "{link}");
     }
-    let absolute = refusal("https://host.invalid/?session=abc#draft-d1");
-    assert!(absolute.contains("is not a decision page"), "the card is relative: {absolute}");
   }
 
   #[test]

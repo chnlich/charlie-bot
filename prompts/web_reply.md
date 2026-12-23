@@ -52,8 +52,10 @@ nothing, so act on its findings and submit again.
   for a reply; a question that the user has answered stays answered.
 - Each item links the page where the user decides: an existing one, the delivery sitrep for a review, or a waiting page built
   with `charliebot artifact wrap --genre waiting`, its options in one open `div.fork`. The page passes the `file-server` skill's
-  checks first. `/host-auth#sudo:<id>` and `/?session=<id>#draft-<id>` link directly; a browser login waits through its login
-  watch (Browser Login Watch).
+  checks first. For every draft card, Slack or GitHub, the item links a waiting page that holds the full message in one
+  `blockquote` marked `data-nolabel` (the label check exempts one content block, so the message's line breaks stay inside
+  it), a copy button and a link to the draft card. `/host-auth#sudo:<id>` links directly; a browser login waits through its
+  login watch (Browser Login Watch).
 
 ## The user's clicks
 

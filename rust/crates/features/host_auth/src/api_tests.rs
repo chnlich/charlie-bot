@@ -4,22 +4,25 @@ use std::path::Path;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_compat::host_auth_page::login_row_link;
 use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CharlieBotConfig};
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+  ReviewImageReads,
 };
 use charliebot_services::child_env::Env;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_services::{Late, test_home};
 use charliebot_session_api::build_handles;
 use tempfile::TempDir;
+use tokio::time::Instant;
 use tower::ServiceExt;
 
 use super::*;
 use crate::browser_login::Phase;
+use crate::host_auth::AliasNotInConfig;
 use crate::login_state::{self, LinkMatch, LoginStatus};
 use crate::process_tree::is_running;
 
@@ -306,7 +309,7 @@ fn register_page_backend_type(hooks: &mut RuntimeHooks) -> Result<(), HookError>
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(PageBackendFactory),
@@ -360,13 +363,13 @@ async fn get_json(router: Router, path: &str) -> (StatusCode, Value) {
 
 /// The row of `id`, polled until its login is no longer in progress.
 async fn settle(router: &Router, id: &str) -> Value {
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  let deadline = Instant::now() + Duration::from_secs(5);
   loop {
     let (_, row) = get_json(router.clone(), &format!("/api/host-auth/rows/{id}")).await;
     if row["busy"] == json!("") {
       return row;
     }
-    assert!(tokio::time::Instant::now() < deadline, "the row {id} stayed busy");
+    assert!(Instant::now() < deadline, "the row {id} stayed busy");
     tokio::time::sleep(Duration::from_millis(5)).await;
   }
 }
@@ -383,7 +386,7 @@ async fn the_start_route_redirects_to_the_approval_link() {
   assert_eq!(status, StatusCode::SEE_OTHER);
   assert_eq!(
     headers.get(header::LOCATION),
-    Some(&header::HeaderValue::from_str(LINK).expect("the link is header-safe"))
+    Some(&HeaderValue::from_str(LINK).expect("the link is header-safe"))
   );
   assert_eq!(body, "", "the redirect carries an empty body");
 }
@@ -908,7 +911,7 @@ async fn a_login_on_a_tailscale_host_whose_alias_left_the_ssh_config_fails_by_na
     format!("{error:#}"),
     "browser login \"router-tail\": host alias \"tail-host\" is not in the ssh config"
   );
-  assert!(error.downcast_ref::<host_auth::AliasNotInConfig>().is_some(), "{error:#}");
+  assert!(error.downcast_ref::<AliasNotInConfig>().is_some(), "{error:#}");
   let state = crate::state_file::read_state(&state_path).expect("the state reads");
   let aliases: Vec<&str> = host_auth::host_entries(&state)
     .expect("the hosts read")
@@ -924,7 +927,7 @@ async fn a_check_past_its_timeout_leaves_no_process_of_its_tree_and_answers_with
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let home = home("tree");
   let _home_env = use_home(&home);
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
   let (status, _, body) = call(
     home.router.clone(),
     Method::POST,
@@ -948,12 +951,9 @@ async fn a_check_past_its_timeout_leaves_no_process_of_its_tree_and_answers_with
       .trim()
       .parse()
       .expect("the pid parses");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(2);
     while is_running(pid) {
-      assert!(
-        tokio::time::Instant::now() < deadline,
-        "process {pid} of the timed-out tree survived"
-      );
+      assert!(Instant::now() < deadline, "process {pid} of the timed-out tree survived");
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
   }
@@ -988,9 +988,9 @@ async fn the_input_route_answers_its_status_codes_and_gives_the_value_once() {
   )
   .await;
   assert_eq!(status, StatusCode::SEE_OTHER);
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  let deadline = Instant::now() + Duration::from_secs(5);
   while !live_input_open(&home.input_name) {
-    assert!(tokio::time::Instant::now() < deadline, "the attempt waits for its value");
+    assert!(Instant::now() < deadline, "the attempt waits for its value");
     tokio::time::sleep(Duration::from_millis(10)).await;
   }
   for body in
@@ -1095,7 +1095,7 @@ async fn the_page_renders_from_the_persisted_state_and_runs_no_check() {
     ),
   )
   .expect("the fixture writes");
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
   let (status, _, body) = call(home.router.clone(), Method::GET, "/host-auth", "").await;
   assert_eq!(status, StatusCode::OK);
   assert!(started.elapsed() < Duration::from_secs(1), "the page answers at once");

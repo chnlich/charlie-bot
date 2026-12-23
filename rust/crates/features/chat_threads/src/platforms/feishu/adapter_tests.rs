@@ -1,10 +1,14 @@
 use super::*;
 use crate::platforms::feishu::event::Inbound;
 use crate::platforms::feishu::listener_intake::route_inbound;
+use crate::platforms::feishu::members::LabelContext;
 use crate::platforms::feishu::test_support::{Answer, Home, Stub, serve};
+use crate::thread_entry::IdOrdering;
 use charliebot_compat::http_client;
+use charliebot_compat::http_client::Settings;
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::session_archive;
+use charliebot_tasks::session_archive::ArchiveMode;
 use indexmap::IndexMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -20,12 +24,12 @@ fn a_composite_id_splits_into_its_message_id() {
 #[test]
 fn composite_ids_order_by_milliseconds_then_message_id() {
   assert!(
-    thread_entry::IdOrdering::TimeThenId.key("1700000000000-om_b")
-      < thread_entry::IdOrdering::TimeThenId.key("1700000000001-om_a")
+    IdOrdering::TimeThenId.key("1700000000000-om_b")
+      < IdOrdering::TimeThenId.key("1700000000001-om_a")
   );
   assert!(
-    thread_entry::IdOrdering::TimeThenId.key("1700000000000-om_a")
-      < thread_entry::IdOrdering::TimeThenId.key("1700000000000-om_b")
+    IdOrdering::TimeThenId.key("1700000000000-om_a")
+      < IdOrdering::TimeThenId.key("1700000000000-om_b")
   );
 }
 
@@ -59,8 +63,7 @@ async fn a_reply_into_a_chat_with_no_listed_person_is_refused_before_the_post() 
   });
   let stub = serve(move |_| Answer::json(members.clone())).await;
   let home = Home::new();
-  let http =
-    http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+  let http = http_client::client(&Settings::from_env()).expect("the HTTP client builds");
   let client =
     FeishuClient::new(http, stub.base_url.clone(), "cli_adapter_post", "synthetic-secret");
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
@@ -141,8 +144,7 @@ async fn a_summon_backlog_labels_senders_by_their_group_names() {
 
 /// The adapter of the app `app_id`, whose Open API is `stub`.
 fn name_adapter(home: &Home, stub: &Stub, app_id: &str) -> FeishuThreadAdapter {
-  let http =
-    http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+  let http = http_client::client(&Settings::from_env()).expect("the HTTP client builds");
   let client = FeishuClient::new(http, stub.base_url.clone(), app_id, "synthetic-secret");
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
   FeishuThreadAdapter::with_client(bot, client)
@@ -208,13 +210,12 @@ async fn label_context_fetch_resolves_a_member_added_since_the_previous_call() {
     }
   })
   .await;
-  let http =
-    http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+  let http = http_client::client(&Settings::from_env()).expect("the HTTP client builds");
   let client =
     FeishuClient::new(http, stub.base_url.clone(), "cli_label_refresh", "synthetic-secret");
   let message = person_message("ou_synthetic_bob");
 
-  let first = members::LabelContext::fetch(
+  let first = LabelContext::fetch(
     &client,
     std::slice::from_ref(&message),
     IndexMap::new(),
@@ -223,7 +224,7 @@ async fn label_context_fetch_resolves_a_member_added_since_the_previous_call() {
   .await;
   assert_eq!(first.label(&message).as_deref(), Some("ou_synthetic_bob"));
 
-  let second = members::LabelContext::fetch(
+  let second = LabelContext::fetch(
     &client,
     std::slice::from_ref(&message),
     IndexMap::new(),
@@ -373,8 +374,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
     .unwrap();
   assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 1);
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
-  let http =
-    http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+  let http = http_client::client(&Settings::from_env()).expect("the HTTP client builds");
   let client = FeishuClient::new(http, stub.base_url.clone(), "cli_thread", "synthetic-secret");
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
     Bot::new(Arc::clone(&home.handles), stub.base_url.clone()),
@@ -395,7 +395,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
 
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "open");
   let meta = home.features.store.get_session(&session_id).await.unwrap().unwrap();
-  assert_eq!(session_archive::mode_of(&meta).unwrap(), session_archive::ArchiveMode::Ttl);
+  assert_eq!(session_archive::mode_of(&meta).unwrap(), ArchiveMode::Ttl);
   let stored: String = home
     .features
     .store

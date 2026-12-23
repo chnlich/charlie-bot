@@ -8,7 +8,7 @@
 use std::ffi::{CStr, CString};
 use std::fmt::{self, Display, Formatter};
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -251,7 +251,7 @@ fn finish_idle(unit: &str, call_dir: &Path) -> io::Result<()> {
   stop_guard(unit)?;
   match fs::remove_dir(call_dir) {
     Ok(()) => Ok(()),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
     Err(error) => Err(error),
   }
 }

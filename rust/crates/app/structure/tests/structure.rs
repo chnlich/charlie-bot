@@ -3609,6 +3609,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "Patterns that parse the Chinese plan pages a model writes, and the Chinese numerals in them.",
   },
   UiTextExemption {
+    file: "rust/crates/features/artifacts/src/chart_words.rs",
+    reason: "The words of a chart figure in a report page, Chinese when the report's author writes Chinese.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/artifacts/src/claim_labels.rs",
     reason: "The Chinese label forms and basis markers that a Chinese page writes, which the check reads.",
   },

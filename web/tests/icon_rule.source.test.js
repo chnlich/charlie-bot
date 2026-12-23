@@ -22,6 +22,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const MODULE_REASON = 'the icon module: the code that draws its icons, and its tests';
 const DIAGRAM_REASON = 'a data diagram in a prompt template: a chart of frames, not an icon';
 const CHART_REASON = 'the concurrency chart\'s SVG: a data chart, not an icon';
+const FIGURE_REASON = 'the artifact chart figure\'s SVG: a data chart, not an icon';
 const FIXTURE_REASON = 'an artifact check fixture: the SVG or flow text the check reads';
 const COLD_READ_FIXTURE_REASON = 'cold-read sanitizer test data: markup the sanitizer reads, not an icon';
 const PROVIDER_WARNING_REASON = 'a provider\'s quota warning sign the cold-read probe matches: text the probe reads, not an icon';
@@ -131,6 +132,11 @@ const EXCEPTIONS = [
     ['<li>Which? → 「keep」. T843.', FIXTURE_REASON],
     ['<li>Which? → 「keep」.</li></ul></details>"#', FIXTURE_REASON],
     ['<li>Which store? → 「A」. T843 settles it.', FIXTURE_REASON],
+  ]),
+  ...byFile('rust/crates/features/artifacts/src/chart_html.rs', [
+    ['format!("<path d=\\"{d}\\" fill=', FIGURE_REASON],
+    ['"<rect x=\\"{:.2}\\" y=\\"0\\"', FIGURE_REASON],
+    ['<svg viewBox=\\"0 0 100 100\\" preserveAspectRatio=', FIGURE_REASON],
   ]),
   ...byFile('rust/crates/features/artifacts/src/claim_labels_tests.rs', [
     ['<figure><svg><text>a</text></svg>', FIXTURE_REASON],

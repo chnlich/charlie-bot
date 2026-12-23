@@ -1,12 +1,15 @@
 //! `web/features/artifacts` holds the `publish:` config section and the artifact file view. It holds the session
 //! plan registry with its routes and its four verbs `present`, `amend`, `approve` and `close`, and its sidebar
-//! contribution. It holds the `plan` and `artifact check` subcommands.
+//! contribution. It holds the `plan`, `artifact check` and `artifact chart` subcommands.
 
 mod api;
 pub mod artifact_check;
 mod artifact_view;
 mod assertion_outcome;
 mod assertion_run;
+mod chart_html;
+mod chart_stats;
+mod chart_words;
 mod claim_labels;
 pub mod cli;
 mod entry;

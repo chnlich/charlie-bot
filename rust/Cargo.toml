@@ -79,6 +79,7 @@ mimalloc = "0.1"
 # container either way.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 lru = "0.19"
+csv = "1"
 html-escape = "0.3"
 fancy-regex = "0.16"
 form_urlencoded = "1"

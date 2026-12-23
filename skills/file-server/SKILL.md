@@ -72,6 +72,9 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
   meta chips are titles. A table takes one shared source label under it, or one label at the end of each row; a figure's
   label sits in its caption. A block that states no claim, such as the requester's restatement or a planned step, carries
   `data-nolabel`. `charliebot artifact check` enforces the labels.
+- A figure of a distribution, or of one value compared between groups, comes from `charliebot artifact chart` on the
+  rows that the page counts. Each split that the rows carry and the reader can ask for is a `--by`. `--population`
+  states which data is counted and what it leaves out. Data taken under different conditions goes in separate figures.
 - Sandboxing: chat embeds render sandboxed through srcdoc; the plan panel viewer runs same-origin for its in-frame
   comment tray, on trusted master-authored content.
 - Visually polished, and denser than markdown. Several artifacts per response are supported.

@@ -3,6 +3,13 @@
 /* A chat bubble shrinks to its content, and an iframe brings no width of its own, so a short message would squeeze an
    expanded card. The bubble takes its whole cap (its max-width) while it holds one. */
 #messages .max-w-\[90\%\]:has(.html-artifact[data-artifact-expanded="1"]) { width: 100%; }
+/* On a phone the bubble keeps the scroll-to-bottom button's 3.25rem strip clear (styles.css); the expanded card's
+   bubble takes the row's whole share of what remains instead of the 90% text share. */
+@media (max-width: 768px) {
+  #messages .max-w-\[90\%\]:has(.html-artifact[data-artifact-expanded="1"]) {
+    max-width: min(calc(100% - 3.25rem), 37rem);
+  }
+}
 /* One toolbar shape for the inline card and the fullscreen modal. */
 .html-artifact-toolbar,
 .html-artifact-modal-toolbar {

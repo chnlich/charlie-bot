@@ -24,6 +24,7 @@ use regex::Regex;
 use serde_json::Value;
 use zstd::stream::read::Decoder;
 
+use super::shell_code::executed_code;
 use super::types::{CostParts, RunMeta, price_parts};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -438,29 +439,77 @@ fn classify_tool(name: &str, input: &str) -> Vec<ToolClass> {
 }
 
 fn is_outward_action(name: &str, input: &str, classes: &[ToolClass]) -> bool {
+  if name == SHELL_TOOL {
+    return shell_outward_action(input, classes);
+  }
   if name == READ_TOOL || classes.iter().any(|class| matches!(class, ToolClass::MemoRead)) {
     return false;
-  }
-  if name == SHELL_TOOL {
-    if classes.iter().any(|class| matches!(class, ToolClass::ReplySet)) {
-      return true;
-    }
-    if read_only_command_regex().is_match(input) || read_command_regex().is_match(input) {
-      return false;
-    }
-    if classes.iter().any(|class| {
-      matches!(
-        class,
-        ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling | ToolClass::StatusSet
-      )
-    }) {
-      return false;
-    }
   }
   if [EDIT_TOOL, WRITE_TOOL, NOTEBOOK_EDIT_TOOL].contains(&name) {
     return !input.contains("/tmp/") && !input.contains("/sessions/") && !input.contains("memo");
   }
   true
+}
+
+/// A shell line is an outward action when any of its segments acts: an acting command counts
+/// whatever read commands surround it. A line made only of help invocations did nothing.
+fn shell_outward_action(input: &str, classes: &[ToolClass]) -> bool {
+  let code = executed_code(input);
+  if shell_only_help(&code) {
+    return false;
+  }
+  if shell_command_acts(&code) {
+    return true;
+  }
+  if classes.iter().any(|class| matches!(class, ToolClass::MemoRead)) {
+    return false;
+  }
+  if read_only_command_regex().is_match(input) || read_command_regex().is_match(input) {
+    return false;
+  }
+  if classes.iter().any(|class| {
+    matches!(
+      class,
+      ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling | ToolClass::StatusSet
+    )
+  }) {
+    return false;
+  }
+  true
+}
+
+/// The segments of a shell line: what stands between `|`, `&`, `;` and newlines.
+fn shell_segments(input: &str) -> impl Iterator<Item = &str> {
+  input.split(['|', '&', ';', '\n'])
+}
+
+/// Whether every command segment of the line is a help invocation.
+fn shell_only_help(input: &str) -> bool {
+  let mut saw_segment = false;
+  for segment in shell_segments(input) {
+    if segment.trim().is_empty() {
+      continue;
+    }
+    saw_segment = true;
+    if !help_regex().is_match(segment) {
+      return false;
+    }
+  }
+  saw_segment
+}
+
+/// Whether any segment of the line runs a command that acts outside the session.
+fn shell_command_acts(input: &str) -> bool {
+  shell_segments(input).any(|segment| {
+    let segment = segment.trim();
+    !segment.is_empty() && !help_regex().is_match(segment) && segment_acts(segment)
+  })
+}
+
+fn segment_acts(segment: &str) -> bool {
+  acting_command_regex().is_match(segment)
+    || reply_regex().is_match(segment)
+    || (session_trigger_regex().is_match(segment) && trigger_write_regex().is_match(segment))
 }
 
 fn selected_input(value: &Value) -> String {
@@ -535,6 +584,56 @@ fn reply_regex() -> &'static Regex {
   static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX
     .get_or_init(|| Regex::new(r"charliebot web reply\b").expect("the reply expression is valid"))
+}
+
+fn help_regex() -> &'static Regex {
+  static REGEX: OnceLock<Regex> = OnceLock::new();
+  REGEX
+    .get_or_init(|| Regex::new(r"(?:^|\s)(?:--help|-h)\b").expect("the help expression is valid"))
+}
+
+/// The commands whose run acts outside the session: charliebot writes, `git push`, `gh` and
+/// `kubectl` writes, and job submission or cancellation. Reads of the same tools stay out.
+fn acting_command_regex() -> &'static Regex {
+  static REGEX: OnceLock<Regex> = OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(concat!(
+      r"\bcharliebot\s+delegate\b",
+      r"|\bcharliebot\s+session\s+(?:send|create|cancel|archive|set-approver|retry|reparent|acknowledge|conclusion-backfill)\b",
+      r"|\bcharliebot\s+slack\s+(?:reply|auto-?reply|ack|listen|request|draft)\b",
+      r"|\bcharliebot\s+github\s+draft\b",
+      r"|\bcharliebot\s+discord\s+(?:reply|listen)\b",
+      r"|\bcharliebot\s+feishu\s+(?:reply|listen|request|exchange-code)\b",
+      r"|\bcharliebot\s+plan\s+(?:present|amend|approve|close)\b",
+      r"|\bcharliebot\s+memory\s+(?:add|proposal\s+(?:commit|land))\b",
+      r"|\bcharliebot\s+(?:publish|land)\b",
+      r"|\bgit\s+(?:-{1,2}[\w-]+(?:=\S+|\s+\S+)?\s+)*push\b",
+      r"|\bgh\s+pr\s+(?:create|merge|comment|close|edit|review|ready|lock|reopen)\b",
+      r"|\bgh\s+issue\s+(?:create|edit|close|comment|delete|lock|pin|transfer|reopen|develop)\b",
+      r"|(?:^|[\s(`{])(?:sbatch|scancel|srun|salloc)(?:$|[\s)<>])",
+      r"|\bscontrol\s+(?:update|create|delete|requeue|suspend|resume|reboot)\b",
+      r"|\bkubectl\s+(?:-{1,2}[\w-]+(?:=\S+|\s+[^-\s]\S*)?\s+)*(?:apply|create|delete|edit|patch|replace|scale|label|annotate|drain|cordon|uncordon|exec|cp|run|expose|set|taint|autoscale|attach|port-forward|proxy|rollout\s+(?:restart|pause|resume|undo))\b",
+    ))
+    .expect("the acting command expression is valid")
+  })
+}
+
+fn session_trigger_regex() -> &'static Regex {
+  static REGEX: OnceLock<Regex> = OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(r"\bcharliebot\s+session\s+trigger\b")
+      .expect("the session trigger expression is valid")
+  })
+}
+
+/// The `session trigger` flags and subcommand that register or cancel a trigger; a bare
+/// `session trigger` only prints its usage.
+fn trigger_write_regex() -> &'static Regex {
+  static REGEX: OnceLock<Regex> = OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(r"\bcancel\b|--max-wait\b|--message\b|--watch\b|--cmd\b")
+      .expect("the trigger write expression is valid")
+  })
 }
 
 fn read_only_command_regex() -> &'static Regex {
@@ -650,6 +749,60 @@ mod tests {
     for input in polls {
       assert!(!classify_tool(SHELL_TOOL, input).is_empty(), "{input}");
     }
+  }
+
+  #[test]
+  fn an_acting_command_counts_despite_the_reads_around_it() {
+    let outward = |input: &str| tool_use(SHELL_TOOL, input, None).outward_action;
+    for input in [
+      "charliebot delegate --task-spec-file x.md 2>&1 | tail -c 300",
+      "git push origin b && git log -1",
+      "git push origin HEAD\nmake test",
+      "sbatch job.sh && squeue --me",
+      "charliebot session send target --file msg.txt | tail -5",
+      "charliebot session trigger --max-wait 60 --message wake | tail -5",
+      "charliebot session trigger cancel trig-1",
+      "charliebot web reply --file reply.md 2>&1 | tail -5",
+      "gh pr create --title x --body-file b.md | tail -5",
+      "kubectl apply -f deploy.yaml | tail -20",
+      "kubectl -n ns delete pod p | tail -5",
+      "kubectl --context=c -n ns rollout restart deploy/d && kubectl get pods | grep d",
+      "charliebot plan present --file plan.md | tail -5",
+      "charliebot memory add --file capture.md | tail -5",
+      "charliebot slack reply --text hi | tail -3",
+      "ssh host 'cd run && sbatch job.sh' | tail -3",
+      "bash <<'EOF'\ngit push origin b | tail -1\nEOF",
+      "out=\"$(charliebot session create --name x)\"; echo \"$out\" | head",
+    ] {
+      assert!(outward(input), "{input}");
+    }
+    for input in [
+      "grep -rn pattern src/ | head -20",
+      "cat memo.md && sed -n '1,40p' memo.md",
+      "printf '%s\\n' note >> memo.md",
+      "git status && git diff | head",
+      "squeue --me",
+      "kubectl -n ns get pods | grep run",
+      "charliebot web status set --text waiting && git status",
+      "charliebot delegate --help",
+      "charliebot delegate --help | tail -5",
+      "charliebot session trigger",
+      "charliebot session pending-triggers | jq .",
+      "charliebot plan list | grep plan",
+      "charliebot delegate --help 2>&1",
+      "cat >> memo.md <<'EOF'\n- then `charliebot delegate` and git push\nEOF",
+      "python3 - <<'E'\nopen('memo.md','a').write('charliebot session send')\nE",
+      "grep -E 'charliebot land|git push' notes.txt",
+      "cat train.sbatch  # git push later",
+    ] {
+      assert!(!outward(input), "{input}");
+    }
+  }
+
+  #[test]
+  fn a_memo_edit_is_not_an_outward_action() {
+    assert!(!tool_use(EDIT_TOOL, "/sessions/s/memo.md", None).outward_action);
+    assert!(tool_use(EDIT_TOOL, "/repo/src/main.rs", None).outward_action);
   }
 
   #[test]

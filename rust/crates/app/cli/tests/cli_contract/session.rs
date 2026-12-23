@@ -1,6 +1,8 @@
 //! The `charliebot session` verbs: a readback after a lost response, a refusal's exit code, a pid that did not exit,
 //! and the paged dialog read.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use super::real_server;
@@ -320,7 +322,44 @@ fn test_dialog_joins_pages_ascending() {
   let events: Vec<&str> = headers.iter().map(|header| header.rsplit(' ').next().unwrap()).collect();
   assert_eq!(events, ["0", "1", "2", "3"], "{}", finished.stdout);
   assert_eq!(stub.routes(), ["GET /api/sessions/abc/bootstrap", "GET /api/sessions/abc/events"]);
-  assert_eq!(stub.sent()[1].query, "before=2&limit=200");
+  assert_eq!(stub.sent()[1].query, "before=2&limit=4000");
+}
+
+/// `--turns` keeps the bounded read's page: its walk stops once the fetched pages hold the turn count's
+/// separators, so each request stays small.
+#[test]
+#[ignore = "integration"]
+fn test_dialog_turns_pages_at_the_bounded_limit() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {
+      "session": {"id": "abc", "name": "abc", "archive_offset": 0},
+      "messages": [
+        {"role": "user", "content": "second ask", "timestamp": "2026-07-10T08:00:04Z", "event_index": 4, "id": "legacy:4"},
+        {"role": "assistant", "content": "second answer", "timestamp": "2026-07-10T08:00:05Z", "event_index": 5, "id": "legacy:5"}
+      ],
+      "pending_draft": null, "event_count": 6, "oldest_message_ordinal": 4, "has_more": true
+    }}),
+    json!({"status": 200, "body": {
+      "messages": [
+        {"role": "separator", "timestamp": "2026-07-10T08:00:00Z", "event_index": 0, "id": "legacy:0"},
+        {"role": "user", "content": "first ask", "timestamp": "2026-07-10T08:00:01Z", "event_index": 1, "id": "legacy:1"},
+        {"role": "assistant", "content": "first answer", "timestamp": "2026-07-10T08:00:02Z", "event_index": 2, "id": "legacy:2"},
+        {"role": "separator", "timestamp": "2026-07-10T08:00:03Z", "event_index": 3, "id": "legacy:3"}
+      ],
+      "has_more": false, "next_before": 0
+    }}),
+  ]);
+  sandbox.configure(stub.port, "");
+  let session_dir = sandbox.directory("home/sessions/abc");
+
+  let finished =
+    run(sandbox.charliebot(&["session", "dialog", "--turns", "1"]).current_dir(&session_dir));
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert!(finished.stdout.contains("last 1 turns"), "{}", finished.stdout);
+  assert_eq!(stub.routes(), ["GET /api/sessions/abc/bootstrap", "GET /api/sessions/abc/events"]);
+  assert_eq!(stub.sent()[1].query, "before=4&limit=200");
 }
 
 /// The newest page the bootstrap holds, starting at ordinal 1005: an assistant reply the dialog skips, a platform
@@ -570,6 +609,241 @@ fn test_dialog_archived_session_starts_from_bootstrap_cursor() {
     ]
   );
   let sent = stub.sent();
-  assert_eq!(sent[1].query, "before=1005&limit=200");
-  assert_eq!(sent[2].query, "before=805&limit=200");
+  assert_eq!(sent[1].query, "before=1005&limit=4000");
+  assert_eq!(sent[2].query, "before=805&limit=4000");
+}
+
+/// The log of the page-size comparison. The bootstrap holds the last 40 lines, so the 200-event pages cut at lines
+/// 800, 600, 400, 200 and 199 (the receipt at 201 moves its page's start back to the user row at 199), and each cut
+/// falls in one shape below. Every other line folds to no message.
+fn dialog_history() -> Vec<Value> {
+  let text = |text: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+  let init = json!({"type": "system", "subtype": "init"});
+  let done = |run: &str| json!({"type": "master_done", "run_id": run});
+  let mut log = vec![json!({"type": "assistant", "message": {"content": []}}); 1000];
+  // A user message and its delivery receipt.
+  log[199] = json!({"type": "user", "content": "received ask"});
+  log[200] = text("step before the receipt");
+  log[201] = json!({"type": "input_delivered", "input_event_id": "e-199", "run_id": "run-receipt"});
+  log[202] = text("step after the receipt");
+  log[203] = done("run-receipt");
+  // A plan-mode exit that takes its plan from the text buffered before it.
+  log[197] = text("drafted plan body");
+  log[198] = json!({"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "id": "tu-plan-buffered", "name": "ExitPlanMode", "input": {}}]}});
+  // One text stored as two rows. The newline keeps each half a body line of its own however the rows fold.
+  log[399] = text("first half\n");
+  log[400] = text("second half");
+  log[400]["continues_text"] = json!(true);
+  log[401] = done("run-text");
+  // A plan-mode exit that carries its plan.
+  log[403] = json!({"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "id": "tu-plan", "name": "ExitPlanMode", "input": {"plan": "ship the dialog page"}}]}});
+  // A subagent whose call, start and own rows sit before the cut at 600 and whose notification and report sit after.
+  log[595] = json!({"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "id": "tu-agent", "name": "Agent", "input": {
+      "description": "Explore the repo", "prompt": "survey the code", "subagent_type": "general-purpose"}}]}});
+  log[596] = json!({"type": "system", "subtype": "task_started", "tool_use_id": "tu-agent",
+    "subagent_type": "general-purpose", "description": "Explore the repo", "prompt": "survey the code"});
+  log[597] = json!({"type": "assistant", "parent_tool_use_id": "tu-agent", "message": {"content": [
+    {"type": "tool_use", "id": "tu-inner", "name": "Bash", "input": {"command": "ls rust"}}]}});
+  log[598] = json!({"type": "user", "parent_tool_use_id": "tu-agent", "message": {"content": [
+    {"type": "tool_result", "tool_use_id": "tu-inner", "content": "inner-ok"}]}});
+  // A tool call and its result.
+  log[599] = json!({"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}});
+  log[600] = json!({"type": "user", "message": {"role": "user", "content": [
+    {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}});
+  log[601] = text("text after the tool");
+  log[602] = done("run-tool");
+  log[603] = json!({"type": "system", "subtype": "task_notification", "tool_use_id": "tu-agent",
+    "status": "completed", "usage": {"tool_uses": 1, "duration_ms": 5, "total_tokens": 10}});
+  log[604] = json!({"type": "user", "message": {"content": [
+    {"type": "tool_result", "tool_use_id": "tu-agent", "content": "agent report text"}]}});
+  // A user message that no turn receives, the cut between it and its turn's start.
+  log[799] = init.clone();
+  log[800] = json!({"type": "user", "content": "queued mid-turn"});
+  log[801] = text("answer of the queued turn");
+  log[802] = done("run-queued");
+  log.extend((0..40).map(|n| json!({"type": "user", "content": format!("tail ask {n}")})));
+  for (index, event) in log.iter_mut().enumerate() {
+    event["id"] = json!(format!("e-{index}"));
+    event["timestamp"] = json!("2026-07-10T08:00:00Z");
+  }
+  log
+}
+
+/// The body and tool lines of a dialog print as a multiset: each block's `## ` header names its role, and every
+/// other non-blank line is a body line or a `$ ` tool line. Order is not kept, so a page boundary that reorders
+/// or splits a message cannot fail the comparison.
+fn dialog_tokens(out: &str) -> BTreeMap<(String, char, String), usize> {
+  let mut tokens = BTreeMap::new();
+  let mut role = String::new();
+  for line in out.lines() {
+    if let Some(header) = line.strip_prefix("## ") {
+      role = header.split(" · ").next().unwrap_or_default().to_string();
+    } else if !line.trim().is_empty() {
+      let kind = if line.starts_with("$ ") { '$' } else { 'T' };
+      *tokens.entry((role.clone(), kind, line.to_string())).or_default() += 1;
+    }
+  }
+  tokens
+}
+
+/// The tokens of `a` whose count differs from `b`'s, and of `b` whose count differs from `a`'s, for the assert
+/// message of a multiset mismatch.
+fn token_diffs(
+  a: &BTreeMap<(String, char, String), usize>,
+  b: &BTreeMap<(String, char, String), usize>,
+) -> (Vec<String>, Vec<String>) {
+  let diff = |x: &BTreeMap<(String, char, String), usize>,
+              y: &BTreeMap<(String, char, String), usize>| {
+    x.iter()
+      .filter(|(token, count)| y.get(*token).copied().unwrap_or(0) != **count)
+      .map(|((role, kind, text), count)| format!("{role} {kind} {text:?} x{count}"))
+      .collect()
+  };
+  (diff(a, b), diff(b, a))
+}
+
+/// The (role, event index) of each printed block, in print order: the header's own fields.
+fn dialog_headers(out: &str) -> Vec<(String, i64)> {
+  out
+    .lines()
+    .filter(|line| line.starts_with("## "))
+    .filter_map(|header| {
+      let mut parts = header[3..].split(" · ");
+      let role = parts.next()?.to_string();
+      let event = parts.nth(1)?.strip_prefix("event ")?.parse().ok()?;
+      Some((role, event))
+    })
+    .collect()
+}
+
+/// Whether the dialog prints a folded message: it has a body or at least one tool call.
+fn dialog_prints(message: &Value) -> bool {
+  let body = match message.get("content") {
+    Some(Value::String(text)) => !text.is_empty(),
+    Some(Value::Null) | None => false,
+    Some(_) => true,
+  };
+  body || message.get("tools").and_then(Value::as_array).is_some_and(|tools| !tools.is_empty())
+}
+
+/// `session dialog` without `--turns` against the routes of a real server, once with the page size the read
+/// sends and once with every `limit` capped at the old page size. The two walks print the same body and tool
+/// lines, and the one-page read's order is the order of one whole fold of the log.
+#[ignore = "integration"]
+#[tokio::test]
+async fn test_dialog_whole_history_prints_the_same_text_at_either_page_size() {
+  use std::sync::Arc;
+  use std::sync::atomic::Ordering;
+
+  use charliebot_agents::backend_pool::build_pool;
+  use charliebot_services::{RuntimeHooks, test_home};
+  use charliebot_session_api::build_handles;
+  use charliebot_store::metadata::TaskProfile;
+  use charliebot_store::{CreateTask, TaskCaller};
+
+  let sandbox = Sandbox::new();
+  sandbox.configure(0, "");
+  let mut registry = RuntimeHooks::new();
+  registry
+    .plan_answer(charliebot_services::hooks::PlanAnswer {
+      read: charliebot_artifacts::plans::read_plan_answer,
+      files: &[charliebot_artifacts::plans::PLANS_FILE],
+    })
+    .expect("the plan answer registers");
+  let hooks = Arc::new(registry);
+  let features = test_home::features_over(&sandbox.home(), Arc::clone(&hooks));
+  let handles = build_handles(Arc::clone(&features), build_pool(&sandbox.home(), hooks, false));
+  let session = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "dialog-whole-history".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("dialog-whole-history".to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      serde_json::Map::new(),
+    )
+    .await
+    .expect("the session is created");
+  let log = features.store.chat_events_path(&session.id);
+  let history = dialog_history();
+  let lines: String = history.iter().map(|event| format!("{event}\n")).collect();
+  std::fs::write(&log, lines).expect("the dialog log is written");
+
+  let uncapped = real_server::start(&handles, false);
+  let capped = real_server::start_with_limit_cap(&handles, 200);
+  let args = ["session", "dialog", "--session", session.id.as_str()];
+
+  sandbox.configure(uncapped.port, "");
+  let large = run(&mut sandbox.charliebot(&args));
+  let large_events = uncapped.counts.events.load(Ordering::Relaxed);
+
+  sandbox.configure(capped.port, "");
+  let small = run(&mut sandbox.charliebot(&args));
+  let small_events = capped.counts.events.load(Ordering::Relaxed);
+
+  assert_eq!(large.code, 0, "{}", large.stderr);
+  assert_eq!(small.code, 0, "{}", small.stderr);
+  assert_eq!(large_events, 1, "the 4000-page read takes one events request, got {large_events}");
+  assert!(small_events > 1, "the capped read pages, got {small_events} events requests");
+
+  // Body and tool lines, with multiplicity, are the same at either page size.
+  let large_tokens: BTreeMap<(String, char, String), usize> = dialog_tokens(&large.stdout);
+  let small_tokens: BTreeMap<(String, char, String), usize> = dialog_tokens(&small.stdout);
+  let (only_large, only_small) = token_diffs(&large_tokens, &small_tokens);
+  assert!(
+    only_large.is_empty() && only_small.is_empty(),
+    "body/tool lines differ between page sizes\nonly at 4000: {only_large:?}\nonly at 200: {only_small:?}\n--- 4000 ---\n{}\n--- 200 ---\n{}",
+    large.stdout,
+    small.stdout
+  );
+
+  // The subagent and plan-mode rows printed once each in both walks.
+  let agent_lines = |tokens: &BTreeMap<(String, char, String), usize>| {
+    tokens
+      .iter()
+      .filter(|((role, kind, text), _)| {
+        role == "assistant" && *kind == '$' && text.starts_with("$ Agent ")
+      })
+      .count()
+  };
+  assert_eq!(agent_lines(&large_tokens), 1, "one Agent tool line at 4000");
+  assert_eq!(agent_lines(&small_tokens), 1, "one Agent tool line at 200");
+  for plan in ["drafted plan body", "ship the dialog page"] {
+    let token = ("plan".to_string(), 'T', plan.to_string());
+    assert_eq!(large_tokens.get(&token), Some(&1), "{plan} prints once at 4000");
+    assert_eq!(small_tokens.get(&token), Some(&1), "{plan} prints once at 200");
+  }
+
+  // The one-page read's output has the order of one whole fold of the log.
+  let (events, _) = features
+    .store
+    .load_chat_events_range_indexed(session.id.as_str(), 0, history.len())
+    .expect("the whole log reads back");
+  let folded = features.store.events_to_messages_at(&events, 0).expect("the whole log folds");
+  let expected: Vec<(String, i64)> = folded
+    .iter()
+    .filter(|message| dialog_prints(message))
+    .map(|message| {
+      (
+        message["role"].as_str().unwrap_or_default().to_string(),
+        message["event_index"].as_i64().unwrap_or(-1),
+      )
+    })
+    .collect();
+  assert_eq!(
+    dialog_headers(&large.stdout),
+    expected,
+    "the 4000 output is not the whole fold's order"
+  );
 }

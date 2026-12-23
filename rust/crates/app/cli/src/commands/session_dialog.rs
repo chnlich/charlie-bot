@@ -15,8 +15,12 @@ use charliebot_session_api::api as session_routes;
 use charliebot_store::metadata::ARCHIVE_OFFSET;
 use serde_json::Value;
 
-/// The events endpoint's clamp; the fewest requests a full dialog history admits.
+/// The page size of the bounded reads (`--turns`, `--from user`).
 const DIALOG_PAGE_LIMIT: i64 = 200;
+
+/// The page size of the whole-history read, which has no early stop. The events endpoint clamps a page at 16384
+/// lines (`EVENTS_PAGE_MAX_LIMIT` in session-api's detail.rs); 4000 stays well under it.
+const DIALOG_HISTORY_PAGE_LIMIT: i64 = 4000;
 
 /// The body style of a message's content: raw UTF-8, `, ` between items, `: ` after keys, no indent.
 const JSON_ENSURE_ASCII_FALSE: JsonStyle = JsonStyle {
@@ -90,6 +94,8 @@ fn print_pages(
   turns: Option<i64>,
   from_user: bool,
 ) -> Result<(), CliExit> {
+  // Only the whole-history read (`turns` unset) takes the larger page; `--turns` keeps the bounded read's page.
+  let page_limit = if turns.is_none() { DIALOG_HISTORY_PAGE_LIMIT } else { DIALOG_PAGE_LIMIT };
   let mut page_starts = vec![cursor_field(boot, session_routes::OLDEST_MESSAGE_ORDINAL_FIELD)?];
   let mut pages: Vec<Vec<Value>> = vec![messages_of(field(boot, "messages")?)];
   let mut cursor = page_starts[0];
@@ -104,7 +110,7 @@ fn print_pages(
       &route::fill(session_routes::SESSION_EVENTS_PATH, &[session_id]),
       Some(vec![
         ("before".to_string(), cursor.to_string()),
-        (LIMIT.to_string(), DIALOG_PAGE_LIMIT.to_string()),
+        (LIMIT.to_string(), page_limit.to_string()),
       ]),
     )?;
     let messages = messages_of(field(&page, "messages")?);

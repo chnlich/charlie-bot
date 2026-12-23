@@ -14,9 +14,14 @@
 #
 # A run sends the message when all of this holds, on two looks GAP_S seconds apart:
 # - No process holds the home's writer lock on either look, so a short restart sends nothing and a launcher
-#   that hangs without a server is still reported. The port and the config are not read.
-# - The newest server log does not end its launch with the launcher's rc=0 exit line (a Ctrl-C stop), and
-#   does not carry this script's mark for the stop. With no server log at all a run sends nothing.
+#   that hangs without a server is still reported. While a process holds it a run reads no log content,
+#   since it runs each minute beside a serving server whose log can be large. The port and the config
+#   are not read.
+# - The newest server log whose launch the home's writer fence did not refuse does not end its launch
+#   with the launcher's rc=0 exit line (a Ctrl-C stop), and does not carry this script's mark for the
+#   stop. A refused launch leaves a log of its own, known by the server's own refusal line and not by
+#   rc=3 alone; the checks, the mark and the stop time all name the judged log. With no server log at
+#   all a run sends nothing.
 # - No live process other than release.sh holds the host release lock: a switch holds it while it stops
 #   the old server, so a stop in a switch sends nothing, while release.sh holds it while the old server
 #   serves, so a stop under it is still reported.
@@ -26,14 +31,15 @@
 #
 # The message is one English direct message with the user's mention: that the server stopped
 # unexpectedly and is not running, the time of the stop in the host's zone (the exit line's time, else
-# the log's last write), that it does not start by itself, and a paste-safe command that starts it. The
-# command creates the charliebot tmux session or a window in it and types the launcher into the pane it
+# the log's last write), and a paste-safe command that starts it, offered for the case the server is
+# still down — after a dead user manager the next login starts it through the boot unit. The command
+# creates the charliebot tmux session or a window in it and types the launcher into the pane it
 # made only, so it never types into a pane that already exists, and the pane's shell outlives the server
 # as scripts/switch-server.sh needs. It is no boot-unit start, which does nothing while the tmux session
 # exists. The post goes through `charliebot slack request --token bot` of the current release and also
 # goes out when config.yaml does not parse, since the post needs no config read.
 #
-# After a post that succeeds the script appends its mark line to the newest server log, so one stop gets
+# After a post that succeeds the script appends its mark line to the judged log, so one stop gets
 # one message; the next start writes a new log. A failed post writes no mark, so the next minute tries
 # again; the failure goes to stderr and to server-down-alert.log beside the server logs only when its
 # reason changes or for the first failure of a stop. No state file, no config key, no option beyond the
@@ -70,13 +76,21 @@ now() { date '+%Y-%m-%d %H:%M:%S.%3N'; }
 
 clock() { date -d "@$1" '+%Y-%m-%d %H:%M:%S %Z'; }
 
-# The newest server log, by the launch second in its name; empty when there is none.
-newest_log() {
-  local log newest=""
+# judged_log: the newest server log whose launch the home's writer fence did not refuse, by the
+# launch second in its name; empty when there is none or when every log is a refused launch's. A
+# refused launch's log carries the server's own refusal line; the launcher's rc=3 exit alone marks
+# nothing, since a startup failure that is no refusal ends rc=3 too.
+judged_log() {
+  local logs=() log i
   for log in "$LOG_DIR"/server_[0-9]*.log; do
-    [ -e "$log" ] && newest="$log"
+    [ -e "$log" ] && logs+=("$log")
   done
-  printf '%s' "$newest"
+  for ((i = ${#logs[@]} - 1; i >= 0; i--)); do
+    if ! grep -aq 'server_startup_refused_home_writer_fence' "${logs[$i]}"; then
+      printf '%s' "${logs[$i]}"
+      return 0
+    fi
+  done
 }
 
 # lock_held FILE: a process holds an flock on FILE. /proc/locks names the holder's device and inode, so this
@@ -121,14 +135,16 @@ stopped_on_purpose() {
 # marked LOG: the log carries this script's mark for a stop it already reported.
 marked() { grep -aq 'server-down-alert: sent' "$1"; }
 
-# down: every reason to send holds. The newest log must exist and pass the stop checks; the writer lock,
-# the release lock and the uptime are read again on the second look through this same call. DOWN_LOG holds
-# the log the checks judged, so the mark and the stop time name that launch even if a newer log appears.
+# down: every reason to send holds. The writer lock is read before any log content: while a process
+# holds it a run reads no log, since it runs each minute beside a serving server whose log can be
+# large. The judged log must exist and pass the stop checks; the release lock and the uptime are read
+# again on the second look through this same call. DOWN_LOG holds the log the checks judged, so the
+# mark and the stop time name that launch even if a newer refused log appears.
 DOWN_LOG=""
 down() {
-  DOWN_LOG="$(newest_log)"
-  [ -n "$DOWN_LOG" ] || return 1
   writer_lock_free || return 1
+  DOWN_LOG="$(judged_log)"
+  [ -n "$DOWN_LOG" ] || return 1
   stopped_on_purpose "$DOWN_LOG" && return 1
   marked "$DOWN_LOG" && return 1
   release_lock_free || return 1
@@ -189,7 +205,7 @@ tmux send-keys -t \"\$p\" C-u %s Enter" "$(sq "$REPO_ROOT")" "$(sq "$REPO_ROOT")
 
 # alert_text STOPPED_EPOCH: the message body, before the mention and the Slack escaping.
 alert_text() {
-  printf 'CharlieBot server stopped unexpectedly at %s and is not running. It does not start by itself.\n\nTo start it, paste this into a shell:\n\n```\n%s\n```' "$(clock "$1")" "$(start_command)"
+  printf 'CharlieBot server stopped unexpectedly at %s and is not running.\n\nIf it is still down, paste this into a shell:\n\n```\n%s\n```' "$(clock "$1")" "$(start_command)"
 }
 
 # post TEXT: one direct message from the bot to the operator, with a mention. POST_ERROR and POST_RC hold the

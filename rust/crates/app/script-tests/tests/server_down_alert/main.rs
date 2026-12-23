@@ -119,6 +119,15 @@ impl World {
     );
   }
 
+  /// A second launch's log that the home writer fence refused: the server's refusal line as
+  /// `server_startup_refused_home_writer_fence` writes it, then the launcher's rc=3 exit line.
+  fn refused_log(&self, name: &str) {
+    self.server_log(
+      name,
+      "2026-01-02 00:00:01.123Z [error    ] server/main.rs:317             server_startup_refused_home_writer_fence home=/home/u/.charliebot error=\"server startup refused for home /home/u/.charliebot: home writer fence held by pid 99 (started 2026-01-01T00:00:00Z, purpose 'server startup', argv: /srv/charliebot-prod)\"\n2026-01-02 00:00:02.000 launcher: server exited rc=3\n",
+    );
+  }
+
   fn run(&self) -> Run {
     let mut command = harness::command("bash", &self.env);
     command.arg(self.clone.join("scripts/server-down-alert.sh")).arg(OPERATOR);
@@ -209,7 +218,7 @@ fn assert_one_message(world: &World, stop_time: &str) {
     format!("<@{OPERATOR}>"),
     "stopped unexpectedly".to_string(),
     "is not running".to_string(),
-    "does not start by itself".to_string(),
+    "still down".to_string(),
     stop_time.to_string(),
     "tmux new-session".to_string(),
     "send-keys".to_string(),
@@ -217,6 +226,7 @@ fn assert_one_message(world: &World, stop_time: &str) {
   ] {
     assert!(posts.contains(&part), "{part}: {posts}");
   }
+  assert!(!posts.contains("does not start by itself"), "{posts}");
   let log =
     fs::read_to_string(world.logs.join("server_20260101_000000.log")).expect("the server log");
   assert!(log.contains("server-down-alert: sent"), "{log}");
@@ -363,6 +373,47 @@ fn a_new_log_and_a_second_stop_send_a_second_message() {
   );
   world.run_ok();
   assert_eq!(world.posts().lines().count(), 2, "{}", world.posts());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_refused_launch_log_is_not_the_judged_log() {
+  // A serving launch's rc=0 exit (a deliberate stop), then a refused launch's newer log: no message.
+  let world = World::new();
+  world.stopped_log(0);
+  world.refused_log("server_20260102_000000.log");
+  world.run_ok();
+  assert_eq!(world.posts(), "");
+
+  // A serving launch's rc=143 exit, then a refused launch's newer log: one message with the serving
+  // launch's stop time; the next run sends nothing.
+  let world = World::new();
+  world.stopped_log(143);
+  world.refused_log("server_20260102_000000.log");
+  world.run_ok();
+  assert_one_message(&world, "2026-01-01 00:00:05");
+  assert!(!world.posts().contains("2026-01-02"), "{}", world.posts());
+
+  // A newest log that ends rc=3 without the refusal line is no refused launch: one message.
+  let world = World::new();
+  world.server_log(
+    "server_20260101_000000.log",
+    "2026-01-01 00:00:05.000 launcher: server exited rc=3\n",
+  );
+  world.run_ok();
+  assert_one_message(&world, "2026-01-01 00:00:05");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_held_writer_lock_reads_no_log() {
+  let world = World::new();
+  // A log whose read never ends: a run beside a serving server must not open it.
+  std::os::unix::fs::symlink("/dev/zero", world.logs.join("server_20260101_000000.log"))
+    .expect("the endless log");
+  let _holder = world.hold_writer_lock();
+  world.run_ok();
+  assert_eq!(world.posts(), "");
 }
 
 #[test]

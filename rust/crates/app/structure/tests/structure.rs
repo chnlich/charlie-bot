@@ -2012,6 +2012,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "landed:",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::completion::LANDING_REF_PREFIX`, the prefix of a landing entry in `result_refs`.",
+  },
+  OwnerRow {
+    name: "run:{}",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::completion::RUN_REF_PREFIX`, the prefix of a run entry in `result_refs`.",
+  },
+  OwnerRow {
     name: "ended_at",
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_records::ENDED_AT_FIELD`, a field of a run record.",

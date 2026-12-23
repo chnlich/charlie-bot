@@ -13,6 +13,7 @@ use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunOutcomeKind, Ru
 
 use super::model::*;
 use super::support::*;
+use crate::completion_evidence::{REVIEW_REF_PREFIX, RUN_REF_PREFIX};
 use crate::conditions_check::{self, Delivery};
 use crate::later_run::later_run_follows_in_store;
 use crate::prompts;
@@ -156,8 +157,8 @@ impl TaskExecutionAdapter {
     if self.completion.pause_delivery(session_id, &work_run.id)?.is_some() {
       return Ok(());
     }
-    let mut refs = vec![format!("run:{}", work_run.id)];
-    refs.extend(check_run.map(|run| format!("review:{}", run.id)));
+    let mut refs = vec![format!("{RUN_REF_PREFIX}{}", work_run.id)];
+    refs.extend(check_run.map(|run| format!("{REVIEW_REF_PREFIX}{}", run.id)));
     match delivery {
       Delivery::Complete(summary) => {
         match self

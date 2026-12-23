@@ -2,8 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 
+// The prefixes of the entries in `result_refs`. Every writer and reader of an entry uses these consts.
+
 /// Prefix for a run reference in a child report's result_refs.
 pub const RUN_REF_PREFIX: &str = "run:";
+/// Prefix for the task spec's hash.
+pub const SPEC_REF_PREFIX: &str = "spec:";
+/// Prefix for a review run reference.
+pub const REVIEW_REF_PREFIX: &str = "review:";
+/// Prefix for landing evidence, `<branch>@<commit>`.
+pub const LANDING_REF_PREFIX: &str = "landed:";
 
 /// The target branch and commit offered as landing evidence.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

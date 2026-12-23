@@ -17,6 +17,7 @@ use super::disk::{DiskShortfall, disk_headroom_shortfall, is_repo_less_script_ru
 use super::held_reason::{blocking_count, blocks, held_reason_text};
 use super::launch_types::LaunchSettlement;
 use super::model::{LaunchKey, LaunchState, TaskExecutionAdapter};
+use crate::completion_evidence::RUN_REF_PREFIX;
 use crate::prompts;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
@@ -613,7 +614,7 @@ impl TaskExecutionAdapter {
           source,
           "waiting",
           &summary,
-          Some(&[format!("run:{}", run.id)]),
+          Some(&[format!("{RUN_REF_PREFIX}{}", run.id)]),
           Some(parent),
         )
         .await?

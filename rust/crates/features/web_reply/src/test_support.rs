@@ -1,9 +1,9 @@
 //! Fixtures for the web reply tests: store-backed feature contexts over temporary homes with registrations for each
 //! route the tests exercise.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -13,12 +13,14 @@ use charliebot_agents::backend_pool::build_pool;
 use charliebot_compat::file_urls;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
-  BackendOption, CREDENTIALS_FILENAME, CharlieBotConfig, PoolConfig, PoolMember, PoolRule,
+  BackendOption, CREDENTIALS_FILENAME, CallClass, CallTarget, CharlieBotConfig, PoolConfig,
+  PoolMember, PoolRule,
 };
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::held_run_hooks::{HeldRunReason, HeldRunsReader};
 use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::hooks::OpenWaitingRow;
+use charliebot_services::hooks::PlanAnswer;
 use charliebot_services::hooks::{HostRowReaders, SudoRequestReaders};
 use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
@@ -26,12 +28,12 @@ use charliebot_services::memory_hooks::{MemoryEntriesReader, MemoryEntryView};
 use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use charliebot_session_api::{Handles, build_handles};
-use charliebot_store::ChatEvent;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, UtcDateTime};
+use charliebot_store::{ChatEvent, Store};
 use charliebot_store::{CreateTask, Subscription, TaskCaller, session_channel};
 use charliebot_tasks::reader_vocabulary;
 use futures_util::future::BoxFuture;
-use http::{Method, Request};
+use http::{Method, Request, StatusCode};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -48,7 +50,7 @@ impl TasteHooks for StubTasteHooks {
     Ok((true, "no citations".to_owned()))
   }
 
-  fn precedent_ids_in(&self, _text: &str) -> std::collections::BTreeSet<String> {
+  fn precedent_ids_in(&self, _text: &str) -> BTreeSet<String> {
     unreachable!("the web reply test stub judges no artifact page's precedent ids")
   }
 
@@ -60,12 +62,8 @@ impl TasteHooks for StubTasteHooks {
     Ok(None)
   }
 
-  fn library_ids_in(
-    &self,
-    _texts: &[&str],
-    _home: &Path,
-  ) -> anyhow::Result<std::collections::BTreeSet<String>> {
-    Ok(std::collections::BTreeSet::new())
+  fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<BTreeSet<String>> {
+    Ok(BTreeSet::new())
   }
 
   fn spawn_taste_check(
@@ -82,7 +80,7 @@ impl TasteHooks for StubTasteHooks {
   fn check_delivery_page(
     &self,
     _source: &dyn PageForksSource,
-    _store: Option<&charliebot_store::Store>,
+    _store: Option<&Store>,
     _home: &Path,
     _session_id: &str,
     _page: &Path,
@@ -93,7 +91,7 @@ impl TasteHooks for StubTasteHooks {
   fn check_delivery_text(
     &self,
     _source: &dyn PageForksSource,
-    _store: Option<&charliebot_store::Store>,
+    _store: Option<&Store>,
     _home: &Path,
     _session_id: &str,
     text: &str,
@@ -161,7 +159,7 @@ pub fn read_plans_fixture(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
   let path = session_dir.join("plans.json");
   let text = match fs::read_to_string(&path) {
     Ok(text) => text,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(anyhow::anyhow!("{} is unreadable: {error}", path.display())),
   };
   let data: Value = serde_json::from_str(&text).map_err(|error| {
@@ -178,21 +176,15 @@ pub fn read_plans_fixture(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
 
 fn register_plans(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.plan_registry(read_plans_fixture)?;
-  registry.plan_answer(charliebot_services::hooks::PlanAnswer {
-    read: read_plan_answer_fixture,
-    files: &["plans.json"],
-  })
+  registry.plan_answer(PlanAnswer { read: read_plan_answer_fixture, files: &["plans.json"] })
 }
 
 /// The `/plans` answer the bootstrap carries, read as the fixture's plan file holds it: the empty
 /// answer without one.
-fn read_plan_answer_fixture(
-  session_dir: &Path,
-  _session_id: &str,
-) -> anyhow::Result<serde_json::Value> {
+fn read_plan_answer_fixture(session_dir: &Path, _session_id: &str) -> anyhow::Result<Value> {
   match fs::read_to_string(session_dir.join("plans.json")) {
     Ok(text) => Ok(serde_json::from_str(&text)?),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       Ok(serde_json::json!({"plans": [], "errors": []}))
     }
     Err(error) => Err(error.into()),
@@ -584,12 +576,10 @@ impl Home {
         visible: true,
       });
     }
-    loaded.backends.calls = [(
-      charliebot_core::config::CallClass::NewSession,
-      charliebot_core::config::CallTarget::Backend("synthetic-web".to_string()),
-    )]
-    .into_iter()
-    .collect();
+    loaded.backends.calls =
+      [(CallClass::NewSession, CallTarget::Backend("synthetic-web".to_string()))]
+        .into_iter()
+        .collect();
     let reload_config = loaded.clone();
     let features = test_home::features_with_reload(
       dir.path(),
@@ -771,12 +761,7 @@ impl Home {
   }
 
   /// The routes answering one request, as the server mounts them.
-  pub async fn send(
-    &self,
-    method: Method,
-    uri: &str,
-    body: Option<Value>,
-  ) -> (http::StatusCode, Value) {
+  pub async fn send(&self, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     let router: Router = crate::entry::routes(&self.features);
     let request = Request::builder()
       .method(method)

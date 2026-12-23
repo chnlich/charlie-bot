@@ -1,22 +1,27 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::fmt::Debug;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::ws::WebSocketUpgrade;
+use axum::http::Uri;
+use axum::response::Response;
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use charliebot_core::event_types::REQUEST_EXCEPTION_EVENT;
 use charliebot_core::home;
 use charliebot_core::test_support::{EventSink, install_events};
+use charliebot_services::RuntimeHooks;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
@@ -24,6 +29,7 @@ use tokio_tungstenite::tungstenite::{Error, Message};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level};
 
+use crate::pty::{Grid, TermEnv};
 use crate::{pty, register, terminal};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -67,13 +73,13 @@ impl Drop for ScopedEnv {
 }
 
 struct TmuxCleanup {
-  binary: std::path::PathBuf,
-  socket_dir: std::path::PathBuf,
+  binary: PathBuf,
+  socket_dir: PathBuf,
   armed: bool,
 }
 
 impl TmuxCleanup {
-  fn new(binary: std::path::PathBuf, socket_dir: std::path::PathBuf) -> TmuxCleanup {
+  fn new(binary: PathBuf, socket_dir: PathBuf) -> TmuxCleanup {
     TmuxCleanup { binary, socket_dir, armed: true }
   }
 
@@ -108,7 +114,7 @@ impl Drop for TmuxCleanup {
 
 #[test]
 fn register_adds_the_terminal_websocket_route() {
-  let mut registry = charliebot_services::RuntimeHooks::new();
+  let mut registry = RuntimeHooks::new();
   registry.install_package("features.terminal", register).unwrap();
   assert!(registry.websocket_match("/ws/terminal").is_some());
   assert!(registry.websocket_match("/ws/terminal/extra").is_none());
@@ -174,11 +180,11 @@ fn tmux_environment_filters_session_identity_and_tmux_client_state() {
     (OsString::from("CHARLIEBOT_SESSION_ID"), OsString::from("stale-session")),
     (OsString::from("TERM"), OsString::from("screen-256color")),
   ];
-  let command_env = pty::filtered_env(source.clone(), pty::TermEnv::Inherit);
+  let command_env = pty::filtered_env(source.clone(), TermEnv::Inherit);
   assert!(command_env.iter().all(|(key, _)| key != OsStr::new("TMUX")));
   assert!(command_env.iter().all(|(key, _)| key != OsStr::new("CHARLIEBOT_SESSION_ID")));
 
-  let attach_env = pty::filtered_env(source, pty::TermEnv::Replace);
+  let attach_env = pty::filtered_env(source, TermEnv::Replace);
   assert!(attach_env.iter().all(|(key, _)| key != OsStr::new("CHARLIEBOT_SESSION_ID")));
   assert!(attach_env.iter().all(|(key, _)| key != OsStr::new("TMUX")));
   assert!(
@@ -201,9 +207,9 @@ fn the_terminal_shell_environment_resolves_the_operators_gh() {
     (OsString::from("GH_TOKEN"), OsString::from("operator-token")),
   ];
 
-  let shell_env = pty::filtered_env(source, pty::TermEnv::Inherit);
+  let shell_env = pty::filtered_env(source, TermEnv::Inherit);
 
-  let vars: std::collections::HashMap<&OsStr, &OsStr> =
+  let vars: HashMap<&OsStr, &OsStr> =
     shell_env.iter().map(|(key, value)| (key.as_os_str(), value.as_os_str())).collect();
   assert_eq!(vars[OsStr::new("PATH")], OsStr::new(&path));
   assert_eq!(vars[OsStr::new("GH_TOKEN")], OsStr::new("operator-token"));
@@ -232,15 +238,10 @@ exit 1
 
   let _env = ScopedEnv::new(&["PATH"]);
   _env.set("PATH", Some(fake_bin.as_os_str()));
-  let error = pty::start_tmux_session(
-    "synthetic-session",
-    root.path(),
-    &[],
-    &["/bin/true"],
-    pty::Grid::default(),
-  )
-  .await
-  .unwrap_err();
+  let error =
+    pty::start_tmux_session("synthetic-session", root.path(), &[], &["/bin/true"], Grid::default())
+      .await
+      .unwrap_err();
 
   assert_eq!(error, "tmux new-session failed for synthetic-session: synthetic tmux stderr line");
 }
@@ -264,8 +265,8 @@ async fn tmux_session_and_pty_attachment_match_terminal_behavior() {
   let mut cleanup = TmuxCleanup::new(binary, socket_dir.clone());
   let session_id = terminal::terminal_session_id().unwrap();
   let session_name = terminal::terminal_tmux_name(&session_id);
-  terminal::ensure_terminal_session(pty::Grid::default()).await.unwrap();
-  terminal::ensure_terminal_session(pty::Grid::default()).await.unwrap();
+  terminal::ensure_terminal_session(Grid::default()).await.unwrap();
+  terminal::ensure_terminal_session(Grid::default()).await.unwrap();
 
   let (code, sessions) =
     pty::run_tmux(&["list-sessions".into(), "-F".into(), "#{session_name}".into()]).await.unwrap();
@@ -364,7 +365,7 @@ async fn tmux_session_and_pty_attachment_match_terminal_behavior() {
   cleanup.disarm();
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+struct AbortOnDrop(JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
   fn drop(&mut self) {
@@ -372,9 +373,9 @@ impl Drop for AbortOnDrop {
   }
 }
 
-async fn test_socket(upgrade: WebSocketUpgrade, uri: axum::http::Uri) -> axum::response::Response {
-  let grid = pty::Grid::from_query(uri.query().unwrap_or_default())
-    .expect("the test query names a valid grid");
+async fn test_socket(upgrade: WebSocketUpgrade, uri: Uri) -> Response {
+  let grid =
+    Grid::from_query(uri.query().unwrap_or_default()).expect("the test query names a valid grid");
   upgrade.on_upgrade(move |socket| terminal::serve_attachment(socket, grid))
 }
 
@@ -454,7 +455,7 @@ impl EventSink for LevelledEvents {
 struct FieldText<'a>(&'a mut EventFields);
 
 impl Visit for FieldText<'_> {
-  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+  fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
     self.0.insert(field.name().to_string(), format!("{value:?}"));
   }
 }

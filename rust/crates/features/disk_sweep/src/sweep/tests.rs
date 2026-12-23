@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File, FileTimes, Permissions};
+use std::fs::{self, File, FileTimes, Metadata, Permissions};
+use std::io::Read;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,10 +10,11 @@ use charliebot_services::worktree_removal::WorktreeRemoval;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::json;
-use tempfile::tempdir;
+use tar::{Archive, EntryType};
+use tempfile::{TempDir, tempdir};
 use walkdir::WalkDir;
 
-use super::{SweepAction, SweepMode, SweepRoots, run_sweep};
+use super::{SweepAction, SweepMode, SweepReport, SweepRoots, SweepRow, run_sweep};
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use crate::standing::HostServices;
 use crate::standing::deadline::{Deadline, StepClock};
@@ -172,7 +174,7 @@ fn remove_worktree(request: WorktreeRemoval<'_>) -> BoxFuture<'_, Option<String>
   })
 }
 
-async fn run(roots: &SweepRoots, mode: SweepMode, now: DateTime<Utc>) -> super::SweepReport {
+async fn run(roots: &SweepRoots, mode: SweepMode, now: DateTime<Utc>) -> SweepReport {
   run_sweep(roots.clone(), mode, now, never_expires(), remove_worktree, None).await.unwrap()
 }
 
@@ -180,7 +182,7 @@ fn utc(value: &str) -> DateTime<Utc> {
   DateTime::parse_from_rfc3339(value).unwrap().to_utc()
 }
 
-fn row_by_path<'a>(report: &'a super::SweepReport, path: &Path) -> &'a super::SweepRow {
+fn row_by_path<'a>(report: &'a SweepReport, path: &Path) -> &'a SweepRow {
   let row = report.rows.iter().find(|row| row.path == path);
   if row.is_none() {
     // A missing row for a worktree means the sweep found it younger than its wait and skipped it without
@@ -216,7 +218,7 @@ fn set_tree_mtime(path: &Path, timestamp: SystemTime) {
 
 /// The newest entry in one fixture tree, with the path that carries it.
 fn newest_entry(path: &Path) -> (f64, PathBuf) {
-  fn seconds(metadata: &fs::Metadata) -> f64 {
+  fn seconds(metadata: &Metadata) -> f64 {
     metadata.mtime() as f64 + metadata.mtime_nsec() as f64 / 1_000_000_000.0
   }
   let mut newest = (seconds(&fs::symlink_metadata(path).unwrap()), path.to_path_buf());
@@ -296,14 +298,14 @@ impl Drop for RestorePermissions {
 
 fn tar_files(path: &Path) -> BTreeMap<String, Vec<u8>> {
   let file = File::open(path).unwrap();
-  tar::Archive::new(file)
+  Archive::new(file)
     .entries()
     .unwrap()
     .map(|entry| {
       let mut entry = entry.unwrap();
       let name = entry.path().unwrap().to_string_lossy().into_owned();
       let mut bytes = Vec::new();
-      std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+      Read::read_to_end(&mut entry, &mut bytes).unwrap();
       (name, bytes)
     })
     .collect()
@@ -779,7 +781,7 @@ fn test_bare_chat_events_archive_name_does_not_change_close_time() {
 }
 
 /// The live log of a session holding `contents`, in a fresh sessions root.
-fn session_with_chat_events(contents: &str) -> (tempfile::TempDir, PathBuf) {
+fn session_with_chat_events(contents: &str) -> (TempDir, PathBuf) {
   let root = tempdir().unwrap();
   let session = root.path().join("sessions").join("sess");
   let data = session.join("data");
@@ -841,7 +843,7 @@ fn closed_worktree(roots: &SweepRoots, repo: &Path, name: &str) -> PathBuf {
   worktree
 }
 
-fn row_reason(report: &super::SweepReport, path: &Path) -> (SweepAction, String) {
+fn row_reason(report: &SweepReport, path: &Path) -> (SweepAction, String) {
   let row = row_by_path(report, path);
   (row.action, row.reason.clone())
 }
@@ -1092,19 +1094,19 @@ async fn test_the_archive_holds_a_valid_links_target_and_a_dangling_link_as_a_li
   assert!(!worktree.exists());
   let mut entries = BTreeMap::new();
   for entry in
-    tar::Archive::new(File::open(run_dir.join("worktree-changes.tar")).unwrap()).entries().unwrap()
+    Archive::new(File::open(run_dir.join("worktree-changes.tar")).unwrap()).entries().unwrap()
   {
     let mut entry = entry.unwrap();
     let name = entry.path().unwrap().to_string_lossy().into_owned();
     let link = entry.link_name().unwrap().map(|target| target.to_string_lossy().into_owned());
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+    Read::read_to_end(&mut entry, &mut bytes).unwrap();
     entries.insert(name, (entry.header().entry_type(), link, bytes));
   }
   assert_eq!(entries["untracked/target.txt"].2, b"link target\n");
-  assert_eq!(entries["untracked/valid-link"].0, tar::EntryType::Regular);
+  assert_eq!(entries["untracked/valid-link"].0, EntryType::Regular);
   assert_eq!(entries["untracked/valid-link"].2, b"link target\n");
-  assert_eq!(entries["untracked/dangling-link"].0, tar::EntryType::Symlink);
+  assert_eq!(entries["untracked/dangling-link"].0, EntryType::Symlink);
   assert_eq!(entries["untracked/dangling-link"].1.as_deref(), Some(missing.to_str().unwrap()));
 }
 

@@ -1423,6 +1423,29 @@ fn test_a_release_installs_the_commits_slice_units_before_it_installs_the_releas
 
 // ---- the prune: the newest installs and the live version stay, every other version goes -----------------------
 
+#[test]
+#[ignore = "integration"]
+fn test_the_installed_boot_unit_names_charliebot_repo_root_or_the_scripts_checkout() {
+  for runtime_clone in [false, true] {
+    let mut world = World::new();
+    let mut named = world.repo.clone();
+    if runtime_clone {
+      named = world.sandbox.root().join("runtime-clone");
+      let source = world.repo.display().to_string();
+      let target = named.display().to_string();
+      shared_world::git(&world.env, &world.repo, &["clone", "-q", &source, &target]);
+      world.env.insert("CHARLIEBOT_REPO_ROOT".to_string(), target);
+    }
+
+    let run = world.release(&world.on_main);
+
+    assert_eq!(run.code, 0, "{}", run.describe());
+    let unit = fs::read_to_string(world.sandbox.root().join("user-units/charliebot-boot.service"))
+      .expect("the installed boot unit");
+    assert!(unit.contains(&format!("clone={}; ", named.display())), "{unit}");
+  }
+}
+
 /// The install time of fixture version `index`, in Unix seconds. Index 1 is the newest install and index 10 the oldest,
 /// so name order runs against install order.
 fn installed_at(index: u64) -> u64 {

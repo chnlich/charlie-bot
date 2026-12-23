@@ -160,6 +160,7 @@ impl World {
 
     let mut env = sandbox.env();
     env.remove("CHARLIEBOT_RUN_TOKEN");
+    env.remove("CHARLIEBOT_REPO_ROOT");
     env.remove("GIT_CONFIG_COUNT");
     env.remove("GIT_CONFIG_KEY_0");
     env.remove("GIT_CONFIG_VALUE_0");

@@ -260,7 +260,9 @@ fn refusal(page: &Path, reason: &str) -> String {
 mod tests {
   use super::*;
   use serde_json::Value;
+  use time::OffsetDateTime;
 
+  use crate::store::Row;
   use crate::test_support::{
     Home, SESSION, active_row, delegation, delegation_listing, registry, report, report_at,
     running_release_started_now,
@@ -820,7 +822,7 @@ mod tests {
   #[test]
   fn an_inactive_or_unknown_precedent_in_the_anchor_never_holds_the_page_back() {
     let home = Home::new();
-    let superseded = crate::store::Row { supersedes: Some("T5".to_owned()), ..active_row("T6") };
+    let superseded = Row { supersedes: Some("T5".to_owned()), ..active_row("T6") };
     home.rows(&[active_row("T5"), superseded]);
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
     let confirmed = "confirmed | [F1] Which store? | stays-with-user; T5 (T6 considered), T999 | a boundary applies\n\
@@ -948,8 +950,8 @@ mod tests {
   }
 
   /// The taste row `id` decided 10-19 in UTC: the date the fixture pages' glosses carry.
-  fn decided_10_19(id: &str) -> crate::store::Row {
-    crate::store::Row { decided_at: "2026-10-19T22:43:38Z".to_owned(), ..active_row(id) }
+  fn decided_10_19(id: &str) -> Row {
+    Row { decided_at: "2026-10-19T22:43:38Z".to_owned(), ..active_row(id) }
   }
 
   /// Writes a fixture page as it is, with no open decision.
@@ -1056,7 +1058,7 @@ mod tests {
       "mismatch | [F1] Which store? | omitted-taste; T1 | a precedent applies\n\
        confirmed | [F2] Which label? | {UNCOVERED}\nRESULT: 1 mismatch (0 approval)"
     );
-    let epoch = time::OffsetDateTime::UNIX_EPOCH;
+    let epoch = OffsetDateTime::UNIX_EPOCH;
     home.events(
       SESSION,
       &[delegation("c1", &v1, &both), report_at("c1", "completed", &mismatch, epoch)],

@@ -264,6 +264,7 @@ mod tests {
   use std::fs::{self, OpenOptions};
   use std::io::Write;
 
+  use charliebot_store::metadata::UtcDateTime;
   use serde_json::json;
 
   use http::StatusCode;
@@ -367,7 +368,7 @@ mod tests {
     let store = &home.features.store;
     let version = store.chat_history_version_sync(&sid).unwrap();
     home.append(&sid, json!({"type": "user", "content": "wait"})).await;
-    let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    let cutoff = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     store
       .archive_events_before(&sid, cutoff)
       .await
@@ -528,7 +529,7 @@ mod tests {
     let store = &home.features.store;
     let snapshot = snapshot_at(store.chat_history_version_sync(&sid).unwrap());
     home.append(&sid, relevant_events()[0].clone()).await;
-    let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    let cutoff = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     store
       .archive_events_before(&sid, cutoff)
       .await
@@ -548,7 +549,7 @@ mod tests {
     // A relevant event lands after the reply was checked, and then the archive makes the history
     // unreadable.
     home.append(&sid, relevant_events()[0].clone()).await;
-    let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    let cutoff = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     store
       .archive_events_before(&sid, cutoff)
       .await
@@ -580,7 +581,7 @@ mod tests {
       charliebot_core::event_types::REQUEST_ID: "request-one",
     });
     home.append(&sid, reply).await;
-    let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    let cutoff = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     store.archive_events_before(&sid, cutoff).await.unwrap().expect("the stored reply is archived");
 
     assert!(matches!(

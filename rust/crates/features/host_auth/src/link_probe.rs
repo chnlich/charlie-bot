@@ -106,6 +106,7 @@ mod tests {
 
   use charliebot_core::config::BrowserLoginConfig;
   use tempfile::TempDir;
+  use tokio::time::Instant;
 
   use super::*;
   use crate::browser_login::probe_link;
@@ -141,9 +142,9 @@ mod tests {
     let root = format!("{}.root", login.login_command[0]);
     let probing = login.clone();
     let probe = tokio::spawn(async move { probe_link(&probing).await });
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !Path::new(&root).exists() {
-      assert!(tokio::time::Instant::now() < deadline, "the probe's login did not start");
+      assert!(Instant::now() < deadline, "the probe's login did not start");
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -167,7 +168,7 @@ mod tests {
   fn a_claimed_name_is_running_until_its_slot_drops() {
     let slot = claim("probe-slot-name").expect("the slot is free");
     assert!(is_running("probe-slot-name"));
-    assert!(claim("probe-slot-name").is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock));
+    assert!(claim("probe-slot-name").is_err_and(|error| error.kind() == ErrorKind::WouldBlock));
     drop(slot);
     assert!(!is_running("probe-slot-name"));
   }

@@ -256,8 +256,8 @@ mod tests {
   }
 
   /// A light probe that answered `answer`, or that no backend answered when `answer` is `None`.
-  fn probe(answer: Option<&str>) -> cold_read::LightProbe {
-    cold_read::LightProbe {
+  fn probe(answer: Option<&str>) -> LightProbe {
+    LightProbe {
       attempts: Vec::new(),
       backend_id: answer.map(|_| "probe-option".to_string()),
       answer: answer.map(str::to_string),
@@ -289,7 +289,7 @@ mod tests {
   #[test]
   fn a_read_with_no_answering_backend_is_unanswered_with_its_attempts() {
     let read = read_probe("prompt", "system", |_, _, _| {
-      Ok(cold_read::LightProbe {
+      Ok(LightProbe {
         attempts: vec![("probe-a".to_string(), "RuntimeError: boom".to_string())],
         backend_id: None,
         answer: None,

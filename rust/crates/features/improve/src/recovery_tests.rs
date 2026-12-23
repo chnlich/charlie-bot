@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use charliebot_core::config::CREDENTIALS_FILENAME;
+use charliebot_core::config::{BackendOption, CREDENTIALS_FILENAME, CharlieBotConfig};
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+  ReviewImageReads,
 };
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{TaskProfile, TaskSpec};
@@ -20,8 +21,8 @@ struct NeverLaunched;
 impl BackendFactory for NeverLaunched {
   fn build(
     &self,
-    _option: Option<&charliebot_core::config::BackendOption>,
-    _cfg: &charliebot_core::config::CharlieBotConfig,
+    _option: Option<&BackendOption>,
+    _cfg: &CharlieBotConfig,
     _launch: LaunchArgs,
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     anyhow::bail!("the copied-loop test launches no backend")
@@ -54,7 +55,7 @@ async fn copied_iteration_keeps_its_loop_state_and_report_untouched_at_boot() {
           manual_compact: false,
           compact_hint: None,
           resume_reloads_instructions: true,
-          review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+          review_image_reads: ReviewImageReads::None,
         },
         option_model: |_| Ok(()),
         factory: Arc::new(NeverLaunched),

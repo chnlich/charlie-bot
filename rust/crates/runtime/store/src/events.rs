@@ -24,6 +24,7 @@ use crate::lock::lock;
 use crate::metadata::{SessionMetadata, UtcDateTime};
 use crate::ndjson;
 use crate::read_memos::{stamped_file_signature, stamped_signature_of};
+use crate::request_probe;
 use crate::run_logs;
 use crate::store::{CachedChatEvents, HistoryWork};
 use crate::{ControlGuard, Store, StoreResult};
@@ -200,6 +201,7 @@ impl Store {
     live_end: u64,
     mut visit: impl FnMut(ChatEvent) -> Option<T>,
   ) -> StoreResult<(Option<T>, u64)> {
+    request_probe::note(|probe| probe.history_reads += 1);
     off_worker(|| -> StoreResult<(Option<T>, u64)> {
       self.history_fact_walks.fetch_add(1, Ordering::Relaxed);
       let live_path = self.chat_events_path(session_id);
@@ -538,6 +540,7 @@ impl Store {
     {
       lock(&self.event_read_caches, "event read cache mutex").archive_file_reads += 1;
     }
+    request_probe::note(|probe| probe.history_reads += 1);
     match ndjson::read_file_compact(path) {
       Ok(events) => {
         let events = Arc::new(events.into_iter().map(Arc::new).collect());
@@ -582,6 +585,7 @@ impl Store {
     {
       lock(&self.event_read_caches, "event read cache mutex").archive_file_reads += 1;
     }
+    request_probe::note(|probe| probe.history_reads += 1);
     match ndjson::read_file_compact_until(path, should_stop) {
       Ok(Some(events)) => {
         let events = Arc::new(events.into_iter().map(Arc::new).collect());

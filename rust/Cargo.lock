@@ -1240,6 +1240,7 @@ dependencies = [
  "libc",
  "lru",
  "memchr",
+ "nix",
  "serde",
  "serde_json",
  "tempfile",

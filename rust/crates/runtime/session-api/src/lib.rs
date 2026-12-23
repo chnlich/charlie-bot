@@ -22,6 +22,7 @@ mod route_support;
 mod routes;
 mod search;
 mod sidebar;
+mod slow_request;
 mod status_delta;
 #[cfg(test)]
 mod test_support;

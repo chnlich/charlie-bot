@@ -20,6 +20,7 @@ use std::sync::atomic::Ordering;
 use crate::event_types::FileIdentity;
 use crate::metadata::{SessionMetadata, SessionStatus};
 use crate::path_error;
+use crate::request_probe::Lap;
 use crate::task_tree::{PatchTask, read_tree_input};
 use crate::task_tree_state::{
   TASK_ANCESTOR_HOP_LIMIT, TreeIndex, TreeIndexInput, revision_of, structural_line,
@@ -235,6 +236,7 @@ impl Store {
   /// A mark moves from `dirty` to `merging` when the merge takes it, and leaves `merging` in the lock that applies it.
   /// A reader that finds a mark in either set waits for the flight, so it never serves the snapshot without the session.
   fn merge_dirty_tree_sessions(&self, generation: u64) -> StoreResult<()> {
+    let _lap = Lap::start(|probe| &mut probe.tree_patch_merge);
     loop {
       let dirty = {
         let mut guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
@@ -287,6 +289,7 @@ impl Store {
     base: &TreeIndex,
     sessions: &HashSet<String>,
   ) -> StoreResult<Option<TreeIndex>> {
+    let _lap = Lap::start(|probe| &mut probe.tree_patch_merge);
     let refreshes = self.read_session_refreshes(sessions)?;
     let mut index = base.clone();
     let build_id = self.next_tree_index_build_id.fetch_add(1, Ordering::Relaxed);

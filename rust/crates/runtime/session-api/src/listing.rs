@@ -24,6 +24,7 @@ use charliebot_store::metadata::{
   TASK_PARENT_ID_FIELD, TASK_SCHEDULE_SLOTS, TASK_STATE, THINKING_SINCE, UPDATED_AT_FIELD,
   WORK_STATE,
 };
+use charliebot_store::request_probe;
 use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use page_rows::{
@@ -382,6 +383,7 @@ fn page_corpus(
       })
       .map(|entry| (Arc::clone(&entry.rows), Arc::clone(&entry.index), Arc::clone(&entry.derived)))
   };
+  request_probe::note(|probe| probe.corpus_memo_hit = Some(cached.is_some()));
   if let Some((rows, index, derived)) = cached {
     PagePhases::note(phases.as_deref_mut(), |p| p.corpus_memo_hit = Some(true));
     if register {
@@ -561,7 +563,9 @@ pub fn sessions_list_response(
     .whole_body
     .as_mut()
     .is_some_and(|whole| whole.source.holds(rows, shared, derived, sequence_fields));
-  if !source_holds {
+  if source_holds {
+    request_probe::note(|probe| probe.listing_body_memo_hit = Some(true));
+  } else {
     let inputs = match row_inputs(store, rows, derived, sequence_fields, projection) {
       Ok(inputs) => inputs,
       Err(error) => {
@@ -571,6 +575,7 @@ pub fn sessions_list_response(
     // As `_sessions_list_response`: an unchanged corpus with unchanged overlays serves the rendered body again and
     // renders no row.
     let unchanged = state.whole_body.as_ref().is_some_and(|whole| whole.inputs == inputs);
+    request_probe::note(|probe| probe.listing_body_memo_hit = Some(unchanged));
     if unchanged {
       let whole =
         state.whole_body.as_mut().expect("the body is rendered when the inputs are unchanged");

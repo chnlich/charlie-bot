@@ -15,6 +15,7 @@ use charliebot_core::event_types;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::midturn_delivery::MidturnCodec;
+use charliebot_store::metadata::UtcDateTime;
 use serde_json::json;
 
 use super::*;
@@ -91,7 +92,7 @@ fn recorded_call_argv(root: &Path, call: usize) -> Vec<String> {
 
 /// The fake-program helper that cargo builds beside this test binary. The final-stdout supervisor is a separate
 /// process, and `CARGO_BIN_EXE_*` names only this package's binaries.
-fn fake_program_bin() -> std::path::PathBuf {
+fn fake_program_bin() -> PathBuf {
   let exe = std::env::current_exe().expect("the test binary path");
   exe
     .ancestors()
@@ -328,8 +329,8 @@ fn the_daily_reset_keeps_its_absolute_time_separate_from_the_wait_duration() {
 
   assert_eq!(retry.after, Duration::from_secs(15 * 60 * 60 + 42 * 60));
   assert_eq!(
-    charliebot_store::metadata::UtcDateTime::from(retry.resets_at),
-    charliebot_store::metadata::UtcDateTime::parse("2026-11-08T00:01:00Z").unwrap()
+    UtcDateTime::from(retry.resets_at),
+    UtcDateTime::parse("2026-11-08T00:01:00Z").unwrap()
   );
 }
 

@@ -64,6 +64,7 @@ mod tests {
   use charliebot_core::config::BackendOption;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::Env;
+  use serde_json::Value;
 
   use super::*;
   use crate::drivers::claude_code::{GATEWAY_CUSTOM_HEADERS_ENV, GATEWAY_EXTRA_BODY_ENV};
@@ -89,10 +90,7 @@ mod tests {
   }
 
   /// [`build`] with the launch's backend kwargs as given, so a review run names its run kind there.
-  fn build_with_kwargs(
-    type_fields: &str,
-    kwargs: serde_json::Value,
-  ) -> Result<Box<dyn AgentBackend>, String> {
+  fn build_with_kwargs(type_fields: &str, kwargs: Value) -> Result<Box<dyn AgentBackend>, String> {
     let home = tempfile::tempdir().unwrap();
     let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
     let launch = LaunchArgs {
@@ -190,7 +188,7 @@ mod tests {
         .unwrap();
     let env = backend.prepare_env(Env::new()).unwrap();
     assert_eq!(
-      serde_json::from_str::<serde_json::Value>(&env[GATEWAY_EXTRA_BODY_ENV]).unwrap(),
+      serde_json::from_str::<Value>(&env[GATEWAY_EXTRA_BODY_ENV]).unwrap(),
       serde_json::json!({"cache": {"no-store": true, "no-cache": true}})
     );
   }

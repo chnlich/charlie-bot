@@ -28,9 +28,11 @@ use charliebot_core::config::{
 };
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+  ReviewImageReads,
 };
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use futures_util::stream;
+use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -63,7 +65,7 @@ fn register_other_type(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(OtherType),
@@ -147,14 +149,14 @@ fn write_home(home: &Path, options: &str, credentials: &str) {
 }
 
 /// A client that reaches the loopback servers directly, whatever proxy the environment names.
-fn no_proxy_client() -> reqwest::Client {
+fn no_proxy_client() -> Client {
   http_client::client(&Settings::default()).unwrap()
 }
 
 /// The answer to `body` posted at a case's route, read until it ends or breaks. It carries the status, the bytes
 /// received, and the transport failure that cut the body short, if any.
 async fn post_case(
-  client: &reqwest::Client,
+  client: &Client,
   proxy: SocketAddr,
   index: usize,
   body: &[u8],

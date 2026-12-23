@@ -221,16 +221,19 @@
       <div class="val">{{ ctx.week.usd }}</div>
       {% if ctx.week.models %}
       <p class="foot">Not cash spend: each token at its model&rsquo;s API list price, subscription use included.</p>
+      {# A week that left nothing out states no zero counts. #}
+      {% if ctx.week.usd_left_out != "0" %}
       <p class="foot">{{ ctx.week.usd_left_out }} tokens
         have no published model price or include a ledger category its published
         rates cannot price, so they are left out.</p>
-      {{ unlisted_line(ctx.week.usd_unlisted, "unlisted", "last week") }}
+      {% endif %}
+      {% if ctx.week.usd_unlisted.rows != "0" %}{{ unlisted_line(ctx.week.usd_unlisted, "unlisted", "last week") }}{% endif %}
       <p class="foot">Week before {{ ctx.week.usd_previous }}; change
         {% if ctx.week.usd_change is none %}N/A, the week before has no priced total
         {% else %}{{ ctx.week.usd_change }}
           ({{ "+" if ctx.week.usd_change_pct >= 0 }}{{ "%.1f"|format(ctx.week.usd_change_pct) }}%)
         {% endif %}</p>
-      {{ unlisted_line(ctx.week.usd_previous_unlisted, "unlisted_previous", "week before") }}
+      {% if ctx.week.usd_previous_unlisted.rows != "0" %}{{ unlisted_line(ctx.week.usd_previous_unlisted, "unlisted_previous", "week before") }}{% endif %}
       {% else %}
       <p class="foot">No records last week</p>
       {% endif %}

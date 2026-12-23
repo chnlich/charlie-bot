@@ -2027,6 +2027,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_compat::host_auth_page::login_row_id` or `LOGIN_ROW_PREFIX`.",
   },
   OwnerRow {
+    name: "--check-config",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::server_flags::CHECK_CONFIG_FLAG`.",
+  },
+  OwnerRow {
     name: "/api/sessions/",
     owner: "runtime/session-api",
     hint: "Use `charliebot_session_api::api::SESSIONS_PATH`, the prefix of the session routes.",

@@ -15,6 +15,7 @@ use charliebot_core::fsutil;
 use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
+use charliebot_core::server_flags::CHECK_CONFIG_FLAG;
 use tempfile::Builder;
 
 use super::common::{exact, failed};
@@ -66,7 +67,7 @@ fn export_commit(repo: &str, commit: &str, tree: &Path) -> Result<()> {
 /// text a caller prints.
 fn run_check_config(binary: &str, home: &Path, tree: &Path) -> Result<(), String> {
   let output = Command::new(binary)
-    .arg("--check-config")
+    .arg(CHECK_CONFIG_FLAG)
     .env(CHARLIEBOT_HOME_ENV, home)
     .env(REPO_ROOT_ENV, tree)
     .output()

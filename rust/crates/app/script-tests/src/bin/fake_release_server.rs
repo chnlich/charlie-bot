@@ -34,6 +34,7 @@ use charliebot_core::logline;
 use charliebot_core::paging;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_core::run_token::RUN_IDENTITY_UNKNOWN_DETAIL;
+use charliebot_core::server_flags::CHECK_CONFIG_FLAG;
 use charliebot_core::timefmt;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::layout;
@@ -205,7 +206,7 @@ fn serve() -> io::Result<()> {
     program.parent().ok_or_else(|| io::Error::other("the program has no directory"))?.to_path_buf();
   let behavior: Behavior = serde_json::from_str(&fs::read_to_string(dir.join("behavior.json"))?)
     .map_err(io::Error::other)?;
-  if env::args().any(|arg| arg == "--check-config") {
+  if env::args().any(|arg| arg == CHECK_CONFIG_FLAG) {
     if behavior.check_config == "fail" {
       eprintln!("config error: unknown key server.bogus");
       process::exit(1);

@@ -65,6 +65,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
+use charliebot_core::server_flags::CHECK_CONFIG_FLAG;
 use charliebot_core::timefmt::duration_millis;
 use charliebot_core::{config, event_types, home, logging, paths};
 use charliebot_services::child_env::AgentBaseEnvironment;
@@ -164,9 +165,9 @@ fn main() -> ExitCode {
   let mut arguments = std::env::args_os().skip(1);
   match (arguments.next(), arguments.next()) {
     (None, None) => run_server(),
-    (Some(argument), None) if argument == OsStr::new("--check-config") => check_config(),
+    (Some(argument), None) if argument == OsStr::new(CHECK_CONFIG_FLAG) => check_config(),
     _ => {
-      eprintln!("Usage: charliebot-server [--check-config]");
+      eprintln!("Usage: charliebot-server [{CHECK_CONFIG_FLAG}]");
       ExitCode::from(EXIT_USAGE)
     }
   }

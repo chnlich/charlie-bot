@@ -9,6 +9,7 @@
 //! The pass is idempotent — a cleared Goal is no longer stored, so a second start finds nothing to clear — adds no
 //! persisted marker, runs as a background service that returns at spawn, wakes no session and marks none unread.
 
+use charliebot_core::off_worker::off_worker;
 use std::sync::Mutex;
 
 use charliebot_core::event_types::{INPUT_EVENT_TYPES, WEB_STATUS, WEB_STATUS_CHANGED};
@@ -118,22 +119,24 @@ async fn seed_copied_goal(
   let mut seed_goal_writes = Vec::new();
   let mut goal_writes = Vec::new();
   let mut input_match = false;
-  for event in events.iter() {
-    let kind = event.get("type").and_then(CompactValue::as_str).unwrap_or_default();
-    if kind == WEB_STATUS && written_goal(event) == Some(goal) {
-      let timestamp = event.get("timestamp").and_then(CompactValue::as_str);
-      if changed_only_goal(event) {
-        seed_goal_writes.push(timestamp);
+  off_worker(|| {
+    for event in events.iter() {
+      let kind = event.get("type").and_then(CompactValue::as_str).unwrap_or_default();
+      if kind == WEB_STATUS && written_goal(event) == Some(goal) {
+        let timestamp = event.get("timestamp").and_then(CompactValue::as_str);
+        if changed_only_goal(event) {
+          seed_goal_writes.push(timestamp);
+        }
+        if changed_goal(event) {
+          goal_writes.push(timestamp);
+        }
+      } else if INPUT_EVENT_TYPES.contains(&kind)
+        && input_text(&event.to_value(), None).trim() == goal
+      {
+        input_match = true;
       }
-      if changed_goal(event) {
-        goal_writes.push(timestamp);
-      }
-    } else if INPUT_EVENT_TYPES.contains(&kind)
-      && input_text(&event.to_value(), None).trim() == goal
-    {
-      input_match = true;
     }
-  }
+  });
   if seed_goal_writes.is_empty() || !(input_match || malformed_task_goal.as_deref() == Some(goal)) {
     return Ok(false);
   }

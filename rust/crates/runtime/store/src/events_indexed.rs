@@ -6,6 +6,7 @@
 //! pair is read and written under the session's event-cache lock, so a reader never sees events from one snapshot
 //! with indices from another.
 
+use charliebot_core::off_worker::off_worker;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -183,12 +184,14 @@ impl Store {
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<IndexedChatEvents> {
     self.history_work.file_reads.fetch_add(1, Ordering::Relaxed);
-    #[cfg(test)]
-    if let Some(hook) = lock(&self.event_read_hook, "event read hook mutex").clone() {
-      hook();
-    }
     let started = Instant::now();
-    let read = ndjson::read_file_compact_sized_until_indexed(path, should_stop);
+    let read = off_worker(|| {
+      #[cfg(test)]
+      if let Some(hook) = lock(&self.event_read_hook, "event read hook mutex").clone() {
+        hook();
+      }
+      ndjson::read_file_compact_sized_until_indexed(path, should_stop)
+    });
     self.log_whole_log_load(path, started);
     let (events, bytes) = read?;
     self.history_work.file_read_bytes.fetch_add(bytes, Ordering::Relaxed);

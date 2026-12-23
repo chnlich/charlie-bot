@@ -1,5 +1,6 @@
 //! Durable task nodes, fact-derived tree state, and delegation authorization.
 
+use charliebot_core::off_worker::off_worker;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
@@ -624,7 +625,7 @@ impl Store {
       };
       (start.covered, start.runs)
     };
-    if !observe_run_facts(&mut facts, &live[covered..], should_stop)? {
+    if !off_worker(|| observe_run_facts(&mut facts, &live[covered..], should_stop))? {
       return Ok(None);
     }
     let facts = Arc::new(facts);
@@ -747,14 +748,16 @@ impl Store {
           .filter(|cached| cached.covered == entry.covered)
           .map(|cached| cached.facts.as_ref().clone())
       };
-      if !fold_node_facts_from(
-        session_id,
-        Arc::make_mut(&mut entry.facts),
-        suffix,
-        archived + entry.covered,
-        should_stop,
-        runs.as_mut(),
-      )? {
+      if !off_worker(|| {
+        fold_node_facts_from(
+          session_id,
+          Arc::make_mut(&mut entry.facts),
+          suffix,
+          archived + entry.covered,
+          should_stop,
+          runs.as_mut(),
+        )
+      })? {
         return Ok(None);
       }
       self.history_work.folded_events.fetch_add(suffix.len() as u64, Ordering::Relaxed);
@@ -773,7 +776,9 @@ impl Store {
     } else if !cached_runs.as_ref().is_some_and(|cached| cached.covered == live.len()) {
       let mut runs = cached_runs.map(|cached| (cached.covered, cached.facts.as_ref().clone()));
       if let Some((covered, facts)) = &mut runs {
-        if *covered < live.len() && !observe_run_facts(facts, &live[*covered..], should_stop)? {
+        if *covered < live.len()
+          && !off_worker(|| observe_run_facts(facts, &live[*covered..], should_stop))?
+        {
           return Ok(None);
         }
       } else {
@@ -781,7 +786,8 @@ impl Store {
         else {
           return Ok(None);
         };
-        if !observe_run_facts(&mut start.runs, &live[start.covered..], should_stop)? {
+        if !off_worker(|| observe_run_facts(&mut start.runs, &live[start.covered..], should_stop))?
+        {
           return Ok(None);
         }
         runs = Some((live.len(), start.runs));

@@ -287,6 +287,38 @@ async fn cold_read_of_one_session_does_not_block_another_sessions_append() {
   assert_eq!(appended["id"].as_str(), Some("event-b"));
 }
 
+/// A log read blocks in a file read for seconds on a loaded host. On the runtime's only worker it must not stop other
+/// tasks: the worker holds the timer and socket driver, so the whole server would stop answering.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_log_read_on_a_worker_leaves_the_runtime_running_other_tasks() {
+  let (_home, store) = make_test_store();
+  let store = Arc::new(store);
+  let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+  let entered_tx = Mutex::new(Some(entered_tx));
+  let (release_tx, release_rx) = mpsc::channel();
+  let release_rx = Mutex::new(release_rx);
+  let released = Arc::new(Mutex::new(None));
+  let seen = Arc::clone(&released);
+  *store.event_read_hook.lock().unwrap() = Some(Arc::new(move || {
+    entered_tx.lock().unwrap().take().unwrap().send(()).unwrap();
+    *seen.lock().unwrap() =
+      Some(release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5)).is_ok());
+  }));
+  let other = tokio::spawn(async move {
+    entered_rx.await.unwrap();
+    let _ = release_tx.send(());
+  });
+  let reader =
+    tokio::spawn(async move { store.load_chat_events_shared_sync("synthetic-a").map(|_| ()) });
+  reader.await.unwrap().unwrap();
+  other.await.unwrap();
+  assert_eq!(
+    *released.lock().unwrap(),
+    Some(true),
+    "a second task ran while the read held the only worker's task"
+  );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_events_fill_on_a_thread_keeps_an_append_exactly_once() {
   for append_first in [true, false] {

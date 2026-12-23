@@ -1,3 +1,4 @@
+use charliebot_core::off_worker::off_worker;
 use std::fs;
 use std::io::ErrorKind;
 use std::ops::Range;
@@ -199,29 +200,31 @@ impl Store {
     live_end: u64,
     mut visit: impl FnMut(ChatEvent) -> Option<T>,
   ) -> StoreResult<(Option<T>, u64)> {
-    self.history_fact_walks.fetch_add(1, Ordering::Relaxed);
-    let live_path = self.chat_events_path(session_id);
-    let (value, mut examined) =
-      visit_file_facts_between(&live_path, 0, live_end, types, &mut visit)?;
-    if value.is_some() {
-      return Ok((value, examined));
-    }
-    let archives = self.archive_paths(session_id)?;
-    let newest_first = archives.iter().rev();
-    for archive in newest_first {
-      let len = match fs::metadata(archive) {
-        Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == ErrorKind::NotFound => continue,
-        Err(error) => return Err(crate::path_error(archive, error)),
-      };
-      self.history_fact_walk_archives.fetch_add(1, Ordering::Relaxed);
-      let (value, bytes) = visit_file_facts_between(archive, 0, len, types, &mut visit)?;
-      examined += bytes;
+    off_worker(|| -> StoreResult<(Option<T>, u64)> {
+      self.history_fact_walks.fetch_add(1, Ordering::Relaxed);
+      let live_path = self.chat_events_path(session_id);
+      let (value, mut examined) =
+        visit_file_facts_between(&live_path, 0, live_end, types, &mut visit)?;
       if value.is_some() {
         return Ok((value, examined));
       }
-    }
-    Ok((None, examined))
+      let archives = self.archive_paths(session_id)?;
+      let newest_first = archives.iter().rev();
+      for archive in newest_first {
+        let len = match fs::metadata(archive) {
+          Ok(metadata) => metadata.len(),
+          Err(error) if error.kind() == ErrorKind::NotFound => continue,
+          Err(error) => return Err(crate::path_error(archive, error)),
+        };
+        self.history_fact_walk_archives.fetch_add(1, Ordering::Relaxed);
+        let (value, bytes) = visit_file_facts_between(archive, 0, len, types, &mut visit)?;
+        examined += bytes;
+        if value.is_some() {
+          return Ok((value, examined));
+        }
+      }
+      Ok((None, examined))
+    })
   }
 
   /// Work done on node histories since the store opened.
@@ -605,20 +608,22 @@ impl Store {
     start: usize,
     end: usize,
   ) -> StoreResult<Vec<SharedChatEvent>> {
-    let mut events = Vec::new();
-    let mut pos = 0usize;
-    for path in self.archive_paths(session_id)?.iter() {
-      let file_events = self.read_archive_file(path, session_id);
-      let file_end = pos + file_events.len();
-      if pos < end && file_end > start {
-        events.extend(file_events[start.max(pos) - pos..end.min(file_end) - pos].iter().cloned());
+    off_worker(|| -> StoreResult<Vec<SharedChatEvent>> {
+      let mut events = Vec::new();
+      let mut pos = 0usize;
+      for path in self.archive_paths(session_id)?.iter() {
+        let file_events = self.read_archive_file(path, session_id);
+        let file_end = pos + file_events.len();
+        if pos < end && file_end > start {
+          events.extend(file_events[start.max(pos) - pos..end.min(file_end) - pos].iter().cloned());
+        }
+        pos = file_end;
+        if pos >= end {
+          break;
+        }
       }
-      pos = file_end;
-      if pos >= end {
-        break;
-      }
-    }
-    Ok(events)
+      Ok(events)
+    })
   }
 
   /// Read an archive range for recovery, returning `None` when cancellation interrupts a cold file read.

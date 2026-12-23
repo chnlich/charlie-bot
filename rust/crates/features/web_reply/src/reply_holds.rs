@@ -4,6 +4,7 @@
 //! fails its delivery gate, is not a hold: it refuses at any count and records nothing.
 
 use axum::http::StatusCode;
+use charliebot_core::off_worker::off_worker;
 use charliebot_services::FeatureContext;
 use charliebot_tasks::cold_read_advice;
 use charliebot_user_text_checks::{
@@ -40,14 +41,16 @@ pub(crate) fn wording_of(
   features: &FeatureContext,
   text: &str,
 ) -> Result<Vec<String>, WebReplyError> {
-  let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
-  let checks = UserTextChecks::new(
-    config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
-    &config.charliebot_home,
-  )?;
-  let code = code_findings(&checks.check_reply(text)?);
-  let gloss = shorthand_gloss::reply_findings(features, text)?;
-  Ok(union(code, gloss))
+  off_worker(|| {
+    let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
+    let checks = UserTextChecks::new(
+      config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
+      &config.charliebot_home,
+    )?;
+    let code = code_findings(&checks.check_reply(text)?);
+    let gloss = shorthand_gloss::reply_findings(features, text)?;
+    Ok(union(code, gloss))
+  })
 }
 
 /// The code check's findings: one per violation, in the check's order. A bare commit hash and a listed agent-work term

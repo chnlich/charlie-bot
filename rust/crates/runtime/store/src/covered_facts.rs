@@ -11,6 +11,7 @@ use crate::run_facts::RunFacts;
 use crate::task_tree::fold_node_facts_from;
 use crate::task_tree_state::NodeFacts;
 use crate::{Store, StoreResult};
+use charliebot_core::off_worker::off_worker;
 
 /// The facts of the archived events and the first `covered` live events.
 #[derive(Default)]
@@ -33,31 +34,34 @@ impl Store {
     if archived == 0 {
       return Ok(Some(CoveredFacts::default()));
     }
-    if let Some(start) = self.checkpoint_start(session_id, archived, live_events)? {
-      return Ok(Some(start));
-    }
-    if should_stop() {
-      return Ok(None);
-    }
-    if self.scan_live_facts(session_id)?.is_some()
-      && let Some(start) = self.checkpoint_start(session_id, archived, live_events)?
-    {
-      return Ok(Some(start));
-    }
-    // The log has no checkpoint that ends inside the caller's list: the scan could not write one, or the log moved.
-    let Some(archive) = self.load_archive_range_until(session_id, 0, archived, should_stop)? else {
-      return Ok(None);
-    };
-    let mut start = CoveredFacts::default();
-    let folded = fold_node_facts_from(
-      session_id,
-      &mut start.facts,
-      &archive,
-      0,
-      should_stop,
-      Some(&mut start.runs),
-    )?;
-    Ok(folded.then_some(start))
+    off_worker(|| {
+      if let Some(start) = self.checkpoint_start(session_id, archived, live_events)? {
+        return Ok(Some(start));
+      }
+      if should_stop() {
+        return Ok(None);
+      }
+      if self.scan_live_facts(session_id)?.is_some()
+        && let Some(start) = self.checkpoint_start(session_id, archived, live_events)?
+      {
+        return Ok(Some(start));
+      }
+      // The log has no checkpoint that ends inside the caller's list: the scan could not write one, or the log moved.
+      let Some(archive) = self.load_archive_range_until(session_id, 0, archived, should_stop)?
+      else {
+        return Ok(None);
+      };
+      let mut start = CoveredFacts::default();
+      let folded = fold_node_facts_from(
+        session_id,
+        &mut start.facts,
+        &archive,
+        0,
+        should_stop,
+        Some(&mut start.runs),
+      )?;
+      Ok(folded.then_some(start))
+    })
   }
 
   /// The start that the session's checkpoint gives, when it covers the history and ends within the caller's list.

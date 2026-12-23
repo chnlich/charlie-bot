@@ -1,3 +1,4 @@
+use charliebot_core::off_worker::off_worker;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -366,17 +367,20 @@ impl Store {
       let mut start = 0;
       while start < events.len() {
         let end = (start + AGGREGATOR_INIT_SLICE_EVENTS).min(events.len());
-        for (local, event) in events[start..end].iter().enumerate() {
-          // Cached events carry no stamp; the parallel index vec names each event's absolute index, which the
-          // feed reads back out of the value form.
-          let mut value = event.to_value();
-          let index =
-            *indices.get(start + local).expect("the index vec runs parallel to the events");
-          if let Some(object) = value.as_object_mut() {
-            object.insert(event_types::EVENT_INDEX.to_string(), Value::from(index));
+        off_worker(|| -> StoreResult<()> {
+          for (local, event) in events[start..end].iter().enumerate() {
+            // Cached events carry no stamp; the parallel index vec names each event's absolute index, which the
+            // feed reads back out of the value form.
+            let mut value = event.to_value();
+            let index =
+              *indices.get(start + local).expect("the index vec runs parallel to the events");
+            if let Some(object) = value.as_object_mut() {
+              object.insert(event_types::EVENT_INDEX.to_string(), Value::from(index));
+            }
+            aggregator.feed_in_pass(&value, &mut unnamed)?;
           }
-          aggregator.feed_in_pass(&value, &mut unnamed)?;
-        }
+          Ok(())
+        })?;
         start = end;
         tokio::task::yield_now().await;
         if self.epoch(session_id) != epoch {

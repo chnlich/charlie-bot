@@ -1,5 +1,6 @@
 //! The live chat history's serialized append and its optional snapshot check.
 
+use charliebot_core::off_worker::off_worker;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -68,74 +69,76 @@ impl Store {
     event: &mut Value,
     admit: impl FnOnce(&Self) -> StoreResult<bool>,
   ) -> StoreResult<Option<ChatEvent>> {
-    let object =
-      event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
-    if !object.contains_key("id") {
-      object.insert("id".to_string(), Value::String(Uuid::new_v4().to_string()));
-    }
-    if !object.contains_key("timestamp") {
-      object.insert("timestamp".to_string(), Value::String(event_timestamp(UtcDateTime::now())));
-    }
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    if !admit(self)? {
-      return Ok(None);
-    }
-    let path = self.chat_events_path(session_id);
-    #[cfg(any(test, feature = "write-faults"))]
-    self.fail_chat_append(session_id, event, &path)?;
-    let before = file_signature(&path)?.map(|(_, signature)| signature);
-    let appended = append_event(&path, event);
-    // The count moves after every attempt: an append whose sync fails can still have written its line.
-    self.note_history_change();
-    let line_bytes = appended?;
-    self.record_appended_line_count(&path, before, line_bytes)?;
-    let mut compact = ChatEvent::from_value(event);
-    let mut cached_events = None;
-    if let Some(cached) = cache.as_mut() {
-      // The append just took the line `next_event_index` names. The cache's parallel index vec records it while
-      // the cached event itself stays in stored form, so fact folds keep sharing the one payload.
-      let index = cached.next_event_index;
-      cached.next_event_index += 1;
-      Arc::make_mut(&mut cached.events).push(Arc::new(compact.clone()));
-      Arc::make_mut(&mut cached.indices).push(index);
-      lock(&self.run_facts_memo, "run facts memo mutex")
-        .refresh_events(&cached.identity, Arc::clone(&cached.events));
-      cached_events = Some(cached.events.len());
-      // The returned event carries the stamp the announce paths read; only the cached copy stays unstamped.
-      let mut stamped = compact.clone();
-      stamped.insert(charliebot_core::event_types::EVENT_INDEX, Value::from(index));
-      compact = stamped;
-    }
-    if let Some(events) = cached_events {
-      self.cached_events_changed(session_id, events);
-    }
-    if cached_events.is_none() {
-      // No warm cache named the line's index. The count read runs under the cache lock that serializes this
-      // session's appends, so the total still names this append's line.
-      let offset = self.read_archive_offset(session_id)?;
+    off_worker(|| -> StoreResult<Option<ChatEvent>> {
+      let object =
+        event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
+      if !object.contains_key("id") {
+        object.insert("id".to_string(), Value::String(Uuid::new_v4().to_string()));
+      }
+      if !object.contains_key("timestamp") {
+        object.insert("timestamp".to_string(), Value::String(event_timestamp(UtcDateTime::now())));
+      }
+      let cache_entry = self.events_cache_entry(session_id);
+      let mut cache = lock(&cache_entry, "session event cache mutex");
+      if !admit(self)? {
+        return Ok(None);
+      }
       let path = self.chat_events_path(session_id);
-      let total = match stamped_file_signature(&path)? {
-        Some((_, stamp)) => offset + self.count_chat_event_lines(&path, stamp)?,
-        None => offset,
-      };
-      compact
-        .insert(charliebot_core::event_types::EVENT_INDEX, Value::from(total.saturating_sub(1)));
-    }
-    drop(cache);
-    let kind = compact.get("type").and_then(CompactValue::as_str);
-    if !self.note_tree_state_event(session_id, kind) {
-      self.refresh_tree_index_input(session_id)?;
-    }
-    // A click on a Waiting on you item, or a page answer that closes one, moves the row's waiting flag, which the
-    // next sidebar poll reads from a fresh probe. Every other append leaves the flag where it is.
-    if kind == Some(charliebot_core::event_types::USER)
-      && (!crate::waiting_clicks::status_waiting_clicks(&compact, session_id)?.is_empty()
-        || !crate::waiting_clicks::answered_item_clicks(&compact)?.is_empty())
-    {
-      crate::sidebar_state::mark_sidebar_dirty(session_id);
-    }
-    Ok(Some(compact))
+      #[cfg(any(test, feature = "write-faults"))]
+      self.fail_chat_append(session_id, event, &path)?;
+      let before = file_signature(&path)?.map(|(_, signature)| signature);
+      let appended = append_event(&path, event);
+      // The count moves after every attempt: an append whose sync fails can still have written its line.
+      self.note_history_change();
+      let line_bytes = appended?;
+      self.record_appended_line_count(&path, before, line_bytes)?;
+      let mut compact = ChatEvent::from_value(event);
+      let mut cached_events = None;
+      if let Some(cached) = cache.as_mut() {
+        // The append just took the line `next_event_index` names. The cache's parallel index vec records it while
+        // the cached event itself stays in stored form, so fact folds keep sharing the one payload.
+        let index = cached.next_event_index;
+        cached.next_event_index += 1;
+        Arc::make_mut(&mut cached.events).push(Arc::new(compact.clone()));
+        Arc::make_mut(&mut cached.indices).push(index);
+        lock(&self.run_facts_memo, "run facts memo mutex")
+          .refresh_events(&cached.identity, Arc::clone(&cached.events));
+        cached_events = Some(cached.events.len());
+        // The returned event carries the stamp the announce paths read; only the cached copy stays unstamped.
+        let mut stamped = compact.clone();
+        stamped.insert(charliebot_core::event_types::EVENT_INDEX, Value::from(index));
+        compact = stamped;
+      }
+      if let Some(events) = cached_events {
+        self.cached_events_changed(session_id, events);
+      }
+      if cached_events.is_none() {
+        // No warm cache named the line's index. The count read runs under the cache lock that serializes this
+        // session's appends, so the total still names this append's line.
+        let offset = self.read_archive_offset(session_id)?;
+        let path = self.chat_events_path(session_id);
+        let total = match stamped_file_signature(&path)? {
+          Some((_, stamp)) => offset + self.count_chat_event_lines(&path, stamp)?,
+          None => offset,
+        };
+        compact
+          .insert(charliebot_core::event_types::EVENT_INDEX, Value::from(total.saturating_sub(1)));
+      }
+      drop(cache);
+      let kind = compact.get("type").and_then(CompactValue::as_str);
+      if !self.note_tree_state_event(session_id, kind) {
+        self.refresh_tree_index_input(session_id)?;
+      }
+      // A click on a Waiting on you item, or a page answer that closes one, moves the row's waiting flag, which the
+      // next sidebar poll reads from a fresh probe. Every other append leaves the flag where it is.
+      if kind == Some(charliebot_core::event_types::USER)
+        && (!crate::waiting_clicks::status_waiting_clicks(&compact, session_id)?.is_empty()
+          || !crate::waiting_clicks::answered_item_clicks(&compact)?.is_empty())
+      {
+        crate::sidebar_state::mark_sidebar_dirty(session_id);
+      }
+      Ok(Some(compact))
+    })
   }
 
   /// Record the count this append makes while the memo still names the file version it grew. The record is kept only for

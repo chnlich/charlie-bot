@@ -17,6 +17,7 @@
 //! and modification time against the checkpoint. The seal then also keys on the session's `archive_offset`, the count
 //! of archived events it folded.
 
+use charliebot_core::off_worker::off_worker;
 use std::fmt::Formatter;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -357,39 +358,43 @@ impl Store {
     session_id: &str,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<NodeFacts>>> {
-    if should_stop() {
-      return Ok(None);
-    }
-    match self.scan_cold_snapshot(session_id)? {
-      ColdSnapshot::Scanned(scanned) => Ok(Some(scanned.facts())),
-      ColdSnapshot::Warm((generation, list_identity, live)) => {
-        self.node_facts_of(session_id, generation, list_identity, &live, should_stop)
+    off_worker(|| -> StoreResult<Option<Arc<NodeFacts>>> {
+      if should_stop() {
+        return Ok(None);
       }
-    }
+      match self.scan_cold_snapshot(session_id)? {
+        ColdSnapshot::Scanned(scanned) => Ok(Some(scanned.facts())),
+        ColdSnapshot::Warm((generation, list_identity, live)) => {
+          self.node_facts_of(session_id, generation, list_identity, &live, should_stop)
+        }
+      }
+    })
   }
 
   /// The cold node-state read of a session with a live log. A scanned snapshot books its fold. A full scan books one
   /// node-state fold, and a checkpoint's tail books a suffix extension. It seals its state under the snapshot's
   /// identity. The cache's events answer through the warm state path.
   pub(crate) fn cold_node_state(&self, session_id: &str) -> StoreResult<(u64, Arc<NodeState>)> {
-    match self.scan_cold_snapshot(session_id)? {
-      ColdSnapshot::Scanned(scanned) => {
-        scanned.booking.book(
-          &self.history_work.node_state_full_folds,
-          &self.history_work.node_state_folded_events,
-        );
-        let (sealed_identity, sealed_archived) = scanned.snapshot_key();
-        let version = match self.sealed_state_version(session_id, sealed_identity, sealed_archived)
-        {
-          Some(version) => version,
-          None => self.next_node_state_version.fetch_add(1, Ordering::Relaxed),
-        };
-        Ok((version, self.node_state_from(session_id, scanned.facts(), scanned.runs())?))
+    off_worker(|| -> StoreResult<(u64, Arc<NodeState>)> {
+      match self.scan_cold_snapshot(session_id)? {
+        ColdSnapshot::Scanned(scanned) => {
+          scanned.booking.book(
+            &self.history_work.node_state_full_folds,
+            &self.history_work.node_state_folded_events,
+          );
+          let (sealed_identity, sealed_archived) = scanned.snapshot_key();
+          let version =
+            match self.sealed_state_version(session_id, sealed_identity, sealed_archived) {
+              Some(version) => version,
+              None => self.next_node_state_version.fetch_add(1, Ordering::Relaxed),
+            };
+          Ok((version, self.node_state_from(session_id, scanned.facts(), scanned.runs())?))
+        }
+        ColdSnapshot::Warm((generation, list_identity, live)) => {
+          self.node_state_of(session_id, generation, list_identity, &live)
+        }
       }
-      ColdSnapshot::Warm((generation, list_identity, live)) => {
-        self.node_state_of(session_id, generation, list_identity, &live)
-      }
-    }
+    })
   }
 
   /// The identity of each archive file the session's history folds, in filename order.
@@ -507,41 +512,43 @@ impl Store {
     archived: usize,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<NodeFacts>>> {
-    let path = self.chat_events_path(session_id);
-    let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
-    let marks = self.archive_marks(session_id)?;
-    let mapped = read_log(&path)?;
-    let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
-      return Ok(None);
-    };
-    if !parsed.checkpoint.covers(file, archived, &marks) || should_stop() {
-      return Ok(None);
-    }
-    let offset = parsed.checkpoint.offset as usize;
-    let tail: Vec<SharedChatEvent> =
-      ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
-    if should_stop()
-      || !FileIdentity::keeps_prefix_of(FileIdentity::read(&path)?, Some(identity))
-      || self.archive_marks(session_id)? != marks
-    {
-      return Ok(None);
-    }
-    let covered = parsed.checkpoint.covered + tail.len();
-    let (facts, runs, prompt_changes) =
-      fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
-    let facts = Arc::new(facts);
-    let runs = Arc::new(runs);
-    self.insert_facts(FoldedNodeFacts {
-      session_id: session_id.to_string(),
-      identity,
-      archived,
-      covered,
-      booking: FoldBooking::Suffix { events: tail.len() as u64 },
-      facts: Arc::clone(&facts),
-      runs,
-      prompt_changes,
-    });
-    Ok(Some(facts))
+    off_worker(|| -> StoreResult<Option<Arc<NodeFacts>>> {
+      let path = self.chat_events_path(session_id);
+      let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
+      let marks = self.archive_marks(session_id)?;
+      let mapped = read_log(&path)?;
+      let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
+        return Ok(None);
+      };
+      if !parsed.checkpoint.covers(file, archived, &marks) || should_stop() {
+        return Ok(None);
+      }
+      let offset = parsed.checkpoint.offset as usize;
+      let tail: Vec<SharedChatEvent> =
+        ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
+      if should_stop()
+        || !FileIdentity::keeps_prefix_of(FileIdentity::read(&path)?, Some(identity))
+        || self.archive_marks(session_id)? != marks
+      {
+        return Ok(None);
+      }
+      let covered = parsed.checkpoint.covered + tail.len();
+      let (facts, runs, prompt_changes) =
+        fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
+      let facts = Arc::new(facts);
+      let runs = Arc::new(runs);
+      self.insert_facts(FoldedNodeFacts {
+        session_id: session_id.to_string(),
+        identity,
+        archived,
+        covered,
+        booking: FoldBooking::Suffix { events: tail.len() as u64 },
+        facts: Arc::clone(&facts),
+        runs,
+        prompt_changes,
+      });
+      Ok(Some(facts))
+    })
   }
 
   /// Memoize one node's folded facts, run facts and newest prompt facts under the log identity they cover.

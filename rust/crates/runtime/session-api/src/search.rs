@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, TryLockError};
 use std::thread::Builder;
 use std::time::{Duration, Instant};
 
@@ -538,7 +538,13 @@ fn repeat_answer_with_memos(
   }
   let needle = query.to_lowercase();
   let (cached, sweep_interval) = {
-    let mut guard = memos.lock().expect("session search memo mutex is not poisoned");
+    // A search holds this lock while it reads files. The caller is on a runtime worker, so a held lock sends the
+    // request down the blocking path instead.
+    let mut guard = match memos.try_lock() {
+      Ok(guard) => guard,
+      Err(TryLockError::WouldBlock) => return None,
+      Err(TryLockError::Poisoned(_)) => panic!("session search memo mutex is poisoned"),
+    };
     let sweep_interval = guard.sweep_interval;
     (guard.cached_match(&needle)?, sweep_interval)
   };

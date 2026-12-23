@@ -40,6 +40,7 @@ pub mod metadata_slot;
 pub mod model_id;
 pub mod ndjson;
 pub mod oauth;
+pub mod off_worker;
 pub mod os_error;
 pub mod paging;
 pub mod parallel_walk;

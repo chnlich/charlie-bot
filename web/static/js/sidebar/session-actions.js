@@ -222,10 +222,11 @@ async function showGroupSelector(sessionId, currentGroup) {
   let groups = [];
   try {
     const res = await fetch('/api/sessions/groups');
-    if (!res.ok) throw new Error(`Fetch groups failed: ${res.status}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     groups = await res.json();
   } catch (err) {
     console.error('Fetch groups failed:', err);
+    showToast(`Move to group failed: ${err.message}`, true, {aboveComposer: true});
     return;
   }
 

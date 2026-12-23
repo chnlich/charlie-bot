@@ -45,7 +45,7 @@ function loadFullListing(key) {
   const requestSeq = factSeqAtRequest();
   fetch('/api/sessions/?compact=1')
     .then(res => {
-      if (!res.ok) throw new Error(`Listing fetch failed: ${res.status}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     })
     .then(payload => {
@@ -58,6 +58,7 @@ function loadFullListing(key) {
     })
     .catch(err => {
       console.error('Listing fetch failed:', err);
+      showToast(`Show all failed: ${err.message}`, true, {aboveComposer: true});
       if (button && button.isConnected) {
         button.textContent = 'Show all';
         button.disabled = false;

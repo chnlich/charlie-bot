@@ -1,5 +1,8 @@
 /* HTML artifact iframe cards */
 .html-artifact { margin: 0.5rem 0; }
+/* A chat bubble shrinks to its content, and an iframe brings no width of its own, so a short message would squeeze an
+   expanded card. The bubble takes its whole cap (its max-width) while it holds one. */
+#messages .max-w-\[90\%\]:has(.html-artifact[data-artifact-expanded="1"]) { width: 100%; }
 /* One toolbar shape for the inline card and the fullscreen modal. */
 .html-artifact-toolbar,
 .html-artifact-modal-toolbar {

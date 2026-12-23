@@ -114,7 +114,8 @@ async fn gh_login_token() -> anyhow::Result<String> {
   token_from(&output.stdout, "gh auth token").context(lacks)
 }
 
-/// The host identity's token. `command` is a command line run without a shell, as the draft sender runs the same key.
+/// The host identity's token. `command` is the value of `github.user_token_command`, a command line run without a shell.
+/// This is the one runner of that key: the landing, the Slack auto-reply and the GitHub draft sender all call it.
 pub async fn host_token(command: &str) -> anyhow::Result<String> {
   let parts = shlex::split(command)
     .filter(|parts| !parts.is_empty())

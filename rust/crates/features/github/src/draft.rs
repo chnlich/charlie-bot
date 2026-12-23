@@ -13,11 +13,11 @@ use charliebot_core::github_rest;
 use charliebot_services::draft::{
   DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
 };
+use charliebot_tasks::land::write_credential::host_token;
 use futures_util::future::BoxFuture;
 use http::header;
 use reqwest::Client;
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::target::{self, Target};
 
@@ -103,25 +103,7 @@ impl GithubDraftPlatform {
         "github.user_token_command is not configured, so a GitHub draft cannot be sent from the operator's account",
       ));
     };
-    let Some(parts) = shlex::split(command).filter(|parts| !parts.is_empty()) else {
-      return Err(DraftSendFailure::rejected(
-        "github.user_token_command is not a valid command line",
-      ));
-    };
-    let output = Command::new(&parts[0]).args(&parts[1..]).output().await.map_err(|error| {
-      DraftSendFailure::rejected(format!("running github.user_token_command: {error}"))
-    })?;
-    if !output.status.success() {
-      return Err(DraftSendFailure::rejected(format!(
-        "github.user_token_command exited with {}",
-        output.status
-      )));
-    }
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if token.is_empty() {
-      return Err(DraftSendFailure::rejected("github.user_token_command printed no token"));
-    }
-    Ok(token)
+    host_token(command).await.map_err(|error| DraftSendFailure::rejected(format!("{error:#}")))
   }
 }
 
@@ -396,7 +378,7 @@ mod tests {
       .unwrap_err();
 
     assert_eq!(failure.outcome, DraftFailureOutcome::Rejected);
-    assert!(failure.detail.contains("exited with"), "{}", failure.detail);
+    assert!(failure.detail.contains("github.user_token_command exited"), "{}", failure.detail);
     assert!(stub.requests().is_empty());
     drop(dir);
   }

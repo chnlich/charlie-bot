@@ -949,7 +949,6 @@ dependencies = [
  "http 1.5.0",
  "reqwest 0.13.5",
  "serde_json",
- "shlex",
  "tempfile",
  "tokio",
 ]

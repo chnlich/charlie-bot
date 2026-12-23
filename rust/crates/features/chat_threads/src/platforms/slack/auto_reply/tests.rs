@@ -724,7 +724,7 @@ fn respond(script: &Script, call: &ScriptedCall) -> anyhow::Result<String> {
 }
 
 /// The JSON value of the block that a prompt labels `label`. The value is read to its end, so text after it is not read.
-fn json_block(prompt: &str, label: &str) -> Value {
+pub(super) fn json_block(prompt: &str, label: &str) -> Value {
   let head = format!("{label} (JSON data):\n");
   let start = prompt.find(&head).unwrap_or_else(|| panic!("the prompt has no {label} block"));
   serde_json::Deserializer::from_str(&prompt[start + head.len()..])
@@ -821,7 +821,7 @@ async fn decided(
   timing: Timing,
 ) -> Decision {
   pipeline
-    .decide(reference, as_of, timing)
+    .decide(reference, as_of, timing, false)
     .await
     .expect("the pipeline decides")
     .expect("the reference is a person's message")
@@ -1601,7 +1601,7 @@ async fn a_rate_limit_wait_past_the_bound_leaves_the_message_undecided() {
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
 
   let error = pipeline
-    .decide(&reference(), reference_as_of(), Timing::Live)
+    .decide(&reference(), reference_as_of(), Timing::Live, false)
     .await
     .err()
     .expect("a wait past the bound is no decision");

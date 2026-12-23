@@ -110,6 +110,13 @@ pub fn is_bot(message: &Value) -> bool {
     || message.get("subtype").and_then(Value::as_str) == Some("bot_message")
 }
 
+/// Whether a conversation object is a direct message or a group direct message. Slack's search matches carry the
+/// same kind flags as `conversations.info`; a missing flag reads as a channel.
+pub fn is_direct(object: &Value) -> bool {
+  object.get("is_im").and_then(Value::as_bool) == Some(true)
+    || object.get("is_mpim").and_then(Value::as_bool) == Some(true)
+}
+
 #[cfg(test)]
 mod tests {
   use serde_json::json;

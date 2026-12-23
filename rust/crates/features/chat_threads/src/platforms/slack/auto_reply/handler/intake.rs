@@ -54,11 +54,13 @@ pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Resu
     return covered_retry(run, known, record).await;
   }
   let reference = message::search_reference(channel, trigger)?;
-  let burst = match burst_read::read_settled(run.pipeline.slack(), &reference, run.now).await {
-    Ok(Some(burst)) => burst,
-    Ok(None) => return Ok(None),
-    Err(error) => return unread::row(run, trigger, channel, trigger_ts, error).await,
-  };
+  let direct = trigger.get("channel").is_some_and(message::is_direct);
+  let burst =
+    match burst_read::read_settled(run.pipeline.slack(), &reference, run.now, direct).await {
+      Ok(Some(burst)) => burst,
+      Ok(None) => return Ok(None),
+      Err(error) => return unread::row(run, trigger, channel, trigger_ts, error).await,
+    };
   run.mark_handled(&burst.channel, covered_times(&burst));
   let age = run.now.secs_since(burst.last.ts);
   if !(WAIT_SECS..=IGNORE_AFTER_SECS).contains(&age) {
@@ -157,7 +159,8 @@ fn covered_since(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<bool> {
 async fn decide_and_write(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<Option<String>> {
   let slack = run.pipeline.slack();
   let place = place::of(&slack.channel(&burst.channel).await?)?;
-  if answered(run, burst, burst).await? {
+  let direct = place::direct(place);
+  if answered(run, burst, burst, direct).await? {
     if covered_since(run, before, burst)? {
       return Ok(None);
     }
@@ -173,14 +176,14 @@ async fn decide_and_write(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<
   }
   // The operator may have answered while the decision ran; such a burst gets neither a draft nor a record. An emoji
   // shows only in a new read of the burst. A burst whose message is gone by now gets neither too.
-  let fresh = match burst_read::read(slack, &burst.last, run.now).await {
+  let fresh = match burst_read::read(slack, &burst.last, run.now, direct).await {
     Err(error) if error.is::<MessageGone>() => None,
     read => read?,
   };
   let Some(fresh) = fresh else {
     return Ok(None);
   };
-  if answered(run, burst, &fresh).await? || covered_since(run, before, burst)? {
+  if answered(run, burst, &fresh, direct).await? || covered_since(run, before, burst)? {
     return Ok(None);
   }
   match decision.reply.clone() {
@@ -190,12 +193,12 @@ async fn decide_and_write(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<
 }
 
 /// Whether the operator has answered `burst`, by a post after it or by an emoji on a message of `read`, the newest read
-/// of the burst.
-async fn answered(run: &Run<'_>, burst: &Burst, read: &Burst) -> Result<bool> {
+/// of the burst. `direct` says the burst's channel is a direct message or a group direct message.
+async fn answered(run: &Run<'_>, burst: &Burst, read: &Burst, direct: bool) -> Result<bool> {
   let operator = run.pipeline.operator_id();
   Ok(
     operator_answer::reacted(operator, read)?
-      || operator_answer::first_answer(run.pipeline.slack(), operator, burst, read)
+      || operator_answer::first_answer(run.pipeline.slack(), operator, burst, read, direct)
         .await?
         .is_some(),
   )
@@ -209,7 +212,7 @@ async fn decide_with_interim(
   place: Place,
   language: Language,
 ) -> Result<Option<Decided>> {
-  let pending = run.pipeline.decide(&burst.last, run.now, Timing::Live);
+  let pending = run.pipeline.decide(&burst.last, run.now, Timing::Live, place::direct(place));
   tokio::pin!(pending);
   let age = run.age_now(burst.last.ts)?;
   if age >= SEND_WITHIN_SECS {

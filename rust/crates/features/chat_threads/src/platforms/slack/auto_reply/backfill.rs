@@ -159,8 +159,10 @@ async fn decide_trigger(
 ) -> Result<Outcome> {
   let channel = channel_id(trigger)?;
   let reference = message::search_reference(&channel, trigger)?;
+  let direct = trigger.get("channel").is_some_and(message::is_direct);
   let trace_as_of = reference.ts.plus_secs(TRACE_WINDOW_SECS);
-  let Some(found) = burst_read::read_settled(pipeline.slack(), &reference, trace_as_of).await?
+  let Some(found) =
+    burst_read::read_settled(pipeline.slack(), &reference, trace_as_of, direct).await?
   else {
     return Ok(Outcome::BotPost);
   };
@@ -169,7 +171,7 @@ async fn decide_trigger(
     return Ok(Outcome::AlreadyDecided);
   }
   let as_of = last.ts.plus_secs(WAIT_SECS);
-  let Some(decided) = pipeline.decide(&last, as_of, Timing::Backfill).await? else {
+  let Some(decided) = pipeline.decide(&last, as_of, Timing::Backfill, direct).await? else {
     bail!("the burst's last message {} is a bot's post", last.ts);
   };
   if decided.burst.last.ts != last.ts {
@@ -177,7 +179,8 @@ async fn decide_trigger(
   }
   let burst = &decided.burst;
   let answer =
-    operator_answer::first_answer(pipeline.slack(), pipeline.operator_id(), burst, burst).await?;
+    operator_answer::first_answer(pipeline.slack(), pipeline.operator_id(), burst, burst, direct)
+      .await?;
   let link = pipeline.slack().permalink(&channel, last.ts).await?;
   Ok(Outcome::Written(Box::new(Record {
     place: Place {

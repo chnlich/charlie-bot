@@ -20,3 +20,9 @@ pub fn of(conversation: &Value) -> Result<Place> {
   }
   Ok(Place::PublicChannel)
 }
+
+/// Whether the place is a direct message or a group direct message, where a thread burst reads the top level into
+/// its context and a top-level post of the operator answers it.
+pub fn direct(place: Place) -> bool {
+  matches!(place, Place::Dm | Place::GroupDm)
+}

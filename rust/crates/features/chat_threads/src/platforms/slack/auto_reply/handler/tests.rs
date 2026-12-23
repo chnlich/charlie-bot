@@ -24,6 +24,7 @@ use charliebot_services::{FeatureContext, Late, RuntimeHooks};
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{ChatEvent, CreateTask, TaskCaller};
+use charliebot_tasks::prompts::SLACK_AUTO_REPLY_WRITE;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
 use serde_json::{Map, Value, json};
@@ -36,7 +37,7 @@ use super::super::message::MessageRef;
 use super::super::pipeline::Pipeline;
 use super::super::tests::{
   COLLEAGUE, OPERATOR, OPERATOR_NAME, PUBLIC_MARK, Place, Script, SlackWorld, base_world,
-  english_marked, message, place, responder, search_match, search_reply, thread_reply,
+  english_marked, json_block, message, place, responder, search_match, search_reply, thread_reply,
 };
 use super::super::ts::SlackTs;
 use super::context::Run;
@@ -313,6 +314,8 @@ struct Harness {
   slack: Arc<Slack>,
   features: Arc<FeatureContext>,
   tasks: Arc<TaskRuntime>,
+  /// Every model call the scripted backend answered, for tests that read what a prompt carried.
+  record: Arc<ScriptRecord>,
 }
 
 impl Harness {
@@ -340,7 +343,7 @@ impl Harness {
       .install_package("features.drafts", |hooks| charliebot_drafts::register(hooks, &drafts_tasks))
       .expect("the drafts package registers");
     let record = Arc::new(ScriptRecord::default());
-    register_scripted_types(&mut hooks, responder(script), record)
+    register_scripted_types(&mut hooks, responder(script), Arc::clone(&record))
       .expect("the scripted backend registers");
     hooks.config_section(config::section()).expect("the slack section registers");
     hooks
@@ -370,7 +373,7 @@ impl Harness {
     *slack.features.lock().expect("the slot is not poisoned") = Some(Arc::clone(&features));
     let tasks = task_runtime_over(Arc::clone(&features));
     drafts_tasks.set(Arc::clone(&tasks));
-    Harness { _dir: dir, slack, features, tasks }
+    Harness { _dir: dir, slack, features, tasks, record }
   }
 
   /// One run at the controlled clock.
@@ -591,7 +594,7 @@ async fn an_emoji_before_the_interim_point_stops_the_interim_sentence() {
     ts: ts_ago(2100).parse().expect("the ts parses"),
     thread_ts: None,
   };
-  let burst = burst_read::read(pipeline.slack(), &reference, run.now)
+  let burst = burst_read::read(pipeline.slack(), &reference, run.now, false)
     .await
     .expect("the burst reads")
     .expect("the message is a person's");
@@ -1010,6 +1013,21 @@ fn dm_text(ago: i64, text: &str) -> (Value, Value) {
   ask(&place(PLAIN_DM, DM_CHANNEL, None), DM_CHANNEL, ago, text)
 }
 
+/// A colleague's reply in the thread of `root` in `channel`, sent `ago` seconds before the run, with its search hit:
+/// the trigger of a thread burst.
+fn thread_ask(
+  channel: &str,
+  conversation: &Value,
+  ago: i64,
+  root: &str,
+  text: &str,
+) -> (Value, Value) {
+  (
+    thread_reply(channel, &ts_ago(ago), root, COLLEAGUE, text),
+    search_reply(conversation, &ts_ago(ago), root, COLLEAGUE, text),
+  )
+}
+
 #[tokio::test]
 async fn a_run_with_nothing_new_reads_no_conversation_for_decided_dm_messages() {
   let questions = vec![dm_text(1860, "first question"), dm_text(1840, "second question")];
@@ -1097,6 +1115,220 @@ async fn a_top_level_operator_post_is_no_answer_to_a_thread_row_and_costs_no_rea
     "a top-level post is no answer to a thread row, so the row's thread is not read"
   );
   assert_eq!(harness.count(AUTO_REPLY_SEEN), 0, "the thread row is not marked seen");
+}
+
+#[tokio::test]
+async fn a_top_level_post_of_the_operator_answers_a_dm_thread_burst() {
+  let conversation = place(PLAIN_DM, DM_CHANNEL, None);
+  let root = ts_ago(2100);
+  let question = "what does the chart show?";
+  let mut slack = Slack::with_asks(Vec::new());
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(operator_post(
+    DM_CHANNEL,
+    2100,
+    "the quarterly numbers",
+  ));
+  slack.add_ask(thread_ask(DM_CHANNEL, &conversation, 1860, &root, question));
+  // The operator answers at the top level of the direct message, 21 seconds after the thread message.
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(operator_post(
+    DM_CHANNEL,
+    1839,
+    "the revenue line is the one that matters",
+  ));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0, "no draft for an answered burst");
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 1, "the burst gets one row");
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the row is marked seen");
+  assert!(harness.posted().is_empty(), "the operator answered, so nothing is posted");
+  let key: log::Key = (DM_CHANNEL.to_string(), root.parse().expect("the ts parses"));
+  let log = harness.log();
+  let record = record_of(&log, &key).expect("the row is written");
+  assert!(matches!(&record.outcome, log::Outcome::Skipped { reason } if reason == "no_reply"));
+}
+
+#[tokio::test]
+async fn a_top_level_post_of_the_operator_answers_a_group_dm_thread_burst() {
+  let group = "G0TESTMPIM";
+  let conversation = place(Place::Mpim, group, None);
+  let root = ts_ago(2100);
+  let question = format!("<@{OPERATOR}> what does the chart show?");
+  let mut slack = Slack::with_asks(Vec::new());
+  {
+    let world = slack.world.get_mut().expect("the world is not poisoned");
+    world.channels.insert(group.to_string(), place(Place::Mpim, group, None));
+    world.messages.push(operator_post(group, 2100, "the quarterly numbers"));
+  }
+  slack.add_ask(thread_ask(group, &conversation, 1860, &root, &question));
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(operator_post(
+    group,
+    1839,
+    "the revenue line is the one that matters",
+  ));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0, "no draft for an answered burst");
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 1, "the burst gets one row");
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the row is marked seen");
+  assert!(harness.posted().is_empty(), "the operator answered, so nothing is posted");
+  let key: log::Key = (group.to_string(), root.parse().expect("the ts parses"));
+  let log = harness.log();
+  let record = record_of(&log, &key).expect("the row is written");
+  assert!(matches!(&record.outcome, log::Outcome::Skipped { reason } if reason == "no_reply"));
+}
+
+#[tokio::test]
+async fn a_top_level_post_is_no_answer_to_a_private_channel_thread_burst() {
+  let conversation = place(Place::Private, PRIVATE_CHANNEL, Some("test-private"));
+  let root = ts_ago(2100);
+  let question = format!("<@{OPERATOR}> what does the chart show?");
+  let mut slack = Slack::with_asks(Vec::new());
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(message(
+    PRIVATE_CHANNEL,
+    &root,
+    OTHER_PERSON,
+    "a thread about the chart",
+  ));
+  slack.add_ask(thread_ask(PRIVATE_CHANNEL, &conversation, 1860, &root, &question));
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(operator_post(
+    PRIVATE_CHANNEL,
+    1839,
+    "the revenue line is the one that matters",
+  ));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(
+    harness.count(DRAFT_REGISTERED),
+    1,
+    "a channel's thread burst is answered in its thread only, so the draft is written"
+  );
+  assert_eq!(harness.count(DRAFT_SENT), 0, "a private channel is not sent by itself by default");
+  assert_eq!(
+    harness.count(AUTO_REPLY_SEEN),
+    0,
+    "the top-level post is no answer to the thread row"
+  );
+  assert!(harness.posted().is_empty());
+}
+
+#[tokio::test]
+async fn a_dm_thread_burst_reads_the_top_level_into_the_conversation_it_is_judged_in() {
+  let conversation = place(PLAIN_DM, DM_CHANNEL, None);
+  let root = ts_ago(4000);
+  let question = "what does the red line show?";
+  let mut slack = Slack::with_asks(Vec::new());
+  {
+    let world = slack.world.get_mut().expect("the world is not poisoned");
+    world.messages.push(message(DM_CHANNEL, &ts_ago(5000), COLLEAGUE, "morning all"));
+    world.messages.push(operator_post(DM_CHANNEL, 4000, "here is the chart"));
+    world.messages.push(operator_post(DM_CHANNEL, 3000, "I will annotate it"));
+  }
+  slack.add_ask(thread_ask(DM_CHANNEL, &conversation, 1860, &root, question));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1, "no later post of the operator's: one draft");
+  let classify = harness
+    .record
+    .calls()
+    .into_iter()
+    .find(|call| call.prompt.contains("CONVERSATION (JSON data):"))
+    .expect("the classifier read the conversation");
+  let conversation = json_block(&classify.prompt, "CONVERSATION");
+  let texts: Vec<&str> = conversation
+    .as_array()
+    .expect("the conversation is a list")
+    .iter()
+    .map(|item| item["text"].as_str().expect("each item has text"))
+    .collect();
+  let expected = [
+    "U_TEST_COLLEAGUE: morning all",
+    "operator: here is the chart",
+    "operator: I will annotate it",
+    "U_TEST_COLLEAGUE: what does the red line show?",
+  ];
+  assert_eq!(
+    texts, expected,
+    "the thread and the top level of the same window, in time order, each once"
+  );
+  let write = harness
+    .record
+    .calls()
+    .into_iter()
+    .find(|call| call.system.starts_with(SLACK_AUTO_REPLY_WRITE))
+    .expect("the writer read the material");
+  let material = json_block(&write.prompt, "MATERIAL");
+  let material_texts: Vec<&str> = material
+    .as_array()
+    .expect("the material is a list")
+    .iter()
+    .map(|item| item["text"].as_str().expect("each item has text"))
+    .collect();
+  for text in expected {
+    assert_eq!(
+      material_texts.iter().filter(|held| **held == text).count(),
+      1,
+      "the writer's material holds {text} once"
+    );
+  }
+}
+
+#[tokio::test]
+async fn a_top_level_post_of_the_operator_holds_an_unsent_dm_thread_draft_for_good() {
+  let conversation = place(PLAIN_DM, DM_CHANNEL, None);
+  let root = ts_ago(2100);
+  let question = "what does the chart show?";
+  let mut slack = Slack::with_asks(Vec::new());
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(operator_post(
+    DM_CHANNEL,
+    2100,
+    "the quarterly numbers",
+  ));
+  slack.add_ask(thread_ask(DM_CHANNEL, &conversation, 1860, &root, question));
+  slack.fail_reads_after_register.store(true, Ordering::SeqCst);
+  let harness = Harness::start(Some(&["dm"]), true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the first run registers the draft");
+  assert_eq!(harness.count(DRAFT_SENT), 0, "the send check fails, so the draft stays unsent");
+  harness.slack.world.lock().expect("the world is not poisoned").messages.push(operator_post(
+    DM_CHANNEL,
+    100,
+    "I will take this one.",
+  ));
+  harness.slack.fail_conversation_reads.store(false, Ordering::SeqCst);
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_SENT), 0, "the operator's top-level post holds the draft");
+  assert_eq!(harness.count(AUTO_REPLY_HELD), 1, "the hold is final");
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the row is marked seen");
+  assert!(harness.posted().is_empty());
+  let before = conversation_reads(&harness);
+  harness.run().await;
+  assert_eq!(conversation_reads(&harness) - before, 0, "a held draft is not tried again");
+}
+
+#[tokio::test]
+async fn an_ai_reply_of_the_operator_at_the_top_level_is_no_answer_to_a_dm_thread_burst() {
+  let conversation = place(PLAIN_DM, DM_CHANNEL, None);
+  let root = ts_ago(2100);
+  let question = "what does the chart show?";
+  let mut slack = Slack::with_asks(Vec::new());
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(operator_post(
+    DM_CHANNEL,
+    2100,
+    "the quarterly numbers",
+  ));
+  slack.add_ask(thread_ask(DM_CHANNEL, &conversation, 1860, &root, question));
+  let automatic = english_marked("I will take this one.");
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(message(
+    DM_CHANNEL,
+    &ts_ago(1839),
+    OPERATOR,
+    &automatic,
+  ));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1, "an AI reply is no answer: the draft is written");
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 0, "the AI reply marks no row");
+  assert!(harness.posted().is_empty());
 }
 
 #[tokio::test]

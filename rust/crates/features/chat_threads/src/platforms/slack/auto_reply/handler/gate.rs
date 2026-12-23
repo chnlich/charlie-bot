@@ -20,6 +20,7 @@ use super::super::message::{self, MessageRef};
 use super::super::operator_answer;
 use super::super::ts::SlackTs;
 use super::context::Run;
+use super::place;
 use super::policy::AUTOMATIC_PER_DAY;
 use super::posts;
 use crate::platforms::slack::config;
@@ -120,9 +121,13 @@ async fn check_draft(
       "the message is gone or its text changed".to_string(),
     )));
   };
-  let posts =
-    operator_answer::operator_posts_after(run.pipeline.slack(), run.pipeline.operator_id(), &burst)
-      .await?;
+  let posts = operator_answer::operator_posts_after(
+    run.pipeline.slack(),
+    run.pipeline.operator_id(),
+    &burst,
+    place::direct(reply_to.place),
+  )
+  .await?;
   if let Some((ts, _)) = posts.iter().find(|(_, text)| *text == draft.body) {
     let url = run.pipeline.slack().permalink(&reply_to.channel, *ts).await?;
     let sent = DraftSent { sender: run.pipeline.operator_id().to_string(), url };
@@ -187,14 +192,17 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
     return Ok(false);
   }
   let slack = run.pipeline.slack();
-  let Some(fresh) = burst_read::read(slack, &burst.last, run.now).await? else {
+  let Some(fresh) = burst_read::read(slack, &burst.last, run.now, place::direct(place)).await?
+  else {
     return Ok(false);
   };
   if fresh.text()? != burst.text()? || operator_answer::reacted(run.pipeline.operator_id(), &fresh)?
   {
     return Ok(false);
   }
-  let answers = operator_answer::answers_after(slack, run.pipeline.operator_id(), &fresh).await?;
+  let answers =
+    operator_answer::answers_after(slack, run.pipeline.operator_id(), &fresh, place::direct(place))
+      .await?;
   if !answers.is_empty() {
     return Ok(false);
   }
@@ -212,7 +220,14 @@ async fn anchor_of(
 ) -> Result<Option<Burst>> {
   let last = last_covered(reply_to)?;
   let reference = MessageRef { channel: reply_to.channel.clone(), ts: last, thread_ts: thread };
-  let burst = match burst_read::read(run.pipeline.slack(), &reference, run.now).await {
+  let burst = match burst_read::read(
+    run.pipeline.slack(),
+    &reference,
+    run.now,
+    place::direct(reply_to.place),
+  )
+  .await
+  {
     Err(error) if error.is::<MessageGone>() => return Ok(None),
     read => read?,
   };

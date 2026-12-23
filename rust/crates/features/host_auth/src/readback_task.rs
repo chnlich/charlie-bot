@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
+use charliebot_compat::host_auth_page::login_row_id;
 use charliebot_core::config::BrowserLoginConfig;
 use tokio::sync::watch;
 use tokio::sync::watch::{Receiver, Sender};
@@ -50,7 +51,7 @@ pub fn spawn_row_check(
   rules: &RuleFacts,
 ) -> JoinHandle<anyhow::Result<Finding>> {
   let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-  let checking = CheckGuard::start(&format!("login:{}", login.name));
+  let checking = CheckGuard::start(&login_row_id(&login.name));
   let (done, _) = watch::channel(false);
   RUNNING
     .lock()

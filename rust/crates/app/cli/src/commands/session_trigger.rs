@@ -21,6 +21,7 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_cli_common::route;
+use charliebot_compat::host_auth_page::LOGIN_ROW_PREFIX;
 use charliebot_core::config;
 use charliebot_core::int_text;
 use charliebot_core::proc_identity::PID_START_FIELD;
@@ -623,6 +624,15 @@ fn parse_message(value: &str) -> Result<String, String> {
 /// `_parse_watch_target`: `PID`, `HOST:PID`, `slurm:JOB`, `HOST:slurm:JOB` or `login:NAME`. A host named `slurm` or
 /// `login` is not a target.
 fn parse_watch_target(raw: &str) -> Result<WatchSpec, String> {
+  if let Some(name) = raw.strip_prefix(LOGIN_ROW_PREFIX) {
+    if name.is_empty() {
+      return Err(format!(
+        "--watch login name must be non-empty (got {})",
+        text_repr::str_repr(raw)
+      ));
+    }
+    return Ok(WatchSpec::Login { name: name.to_string() });
+  }
   let Some((scheme, rest)) = raw.split_once(':') else {
     return Ok(WatchSpec::LocalPid { pid: positive_int(raw, raw, "pid")? });
   };
@@ -631,15 +641,6 @@ fn parse_watch_target(raw: &str) -> Result<WatchSpec, String> {
       host: None,
       job_id: positive_int(rest, raw, "slurm job id")?,
     });
-  }
-  if scheme == "login" {
-    if rest.is_empty() {
-      return Err(format!(
-        "--watch login name must be non-empty (got {})",
-        text_repr::str_repr(raw)
-      ));
-    }
-    return Ok(WatchSpec::Login { name: rest.to_string() });
   }
   if scheme.is_empty() {
     return Err(format!("--watch host must be non-empty (got {})", text_repr::str_repr(raw)));

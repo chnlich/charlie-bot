@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
+use charliebot_compat::host_auth_page::login_row_id;
 use charliebot_core::{ssh, text_repr};
 use charliebot_store::trigger_files::WatchTarget;
 use tokio::process::Command;
@@ -287,7 +288,7 @@ pub(super) fn target_label(target: &WatchTarget) -> String {
     WatchTarget::LocalPid { pid, .. } => pid.to_string(),
     WatchTarget::RemotePid { host, pid, .. } => format!("{host}:{pid}"),
     WatchTarget::SlurmJob { host, job_id } => slurm_label(host.as_deref(), *job_id),
-    WatchTarget::Login { name } => format!("login:{name}"),
+    WatchTarget::Login { name } => login_row_id(name),
   }
 }
 

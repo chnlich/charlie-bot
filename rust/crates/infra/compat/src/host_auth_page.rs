@@ -5,12 +5,18 @@
 /// The host-auth page's path. `GET` serves the page, and each link to the page names this path.
 pub const PAGE_PATH: &str = "/host-auth";
 
-/// The fragment prefix that names one login row of the page: `/host-auth#login:<name>` opens the row of login `<name>`.
-pub const LOGIN_FRAGMENT_PREFIX: &str = "login:";
+/// The prefix of one login's row id, `login:<name>`. The page's row fragment (`/host-auth#login:<name>`) and the
+/// session trigger's `--watch login:<name>` target are that id.
+pub const LOGIN_ROW_PREFIX: &str = "login:";
+
+/// The row id of the login named `name`.
+pub fn login_row_id(name: &str) -> String {
+  format!("{LOGIN_ROW_PREFIX}{name}")
+}
 
 /// The link to the row of the login named `name`.
 pub fn login_row_link(name: &str) -> String {
-  format!("{PAGE_PATH}#{LOGIN_FRAGMENT_PREFIX}{name}")
+  format!("{PAGE_PATH}#{}", login_row_id(name))
 }
 
 /// The fragment prefix that names one sudo request of the page: `/host-auth#sudo:<id>` opens the request `<id>`.

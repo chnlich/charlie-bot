@@ -97,7 +97,7 @@ impl Drop for ProcessGroupGuard {
         if !anchors.iter().any(process_is_current) {
           continue;
         }
-        members.extend(processes_in_group(*group));
+        members.extend(processes_in_group(*group).unwrap_or_default());
         if !anchors.iter().any(process_is_current) {
           continue;
         }
@@ -149,24 +149,31 @@ fn process_is_gone_or_zombie(process: &TrackedProcess) -> bool {
     .is_none_or(|stat| stat.pid_start != process.pid_start || stat.state == "Z")
 }
 
+/// Whether `group` still has a member that is not a zombie. A member that is dead and only waits for
+/// its parent's reap counts as gone: it runs nothing and leaves on the reap.
+pub fn group_has_live_process(group: i32) -> bool {
+  // A process root that cannot be listed cannot prove the group clear.
+  let Ok(members) = processes_in_group(group) else { return true };
+  members.iter().any(|member| proc_identity::is_same_process(member.pid, &member.pid_start))
+}
+
 /// Return each member's identity while its process group is still pinned by a tracked process.
-fn processes_in_group(group: i32) -> Vec<TrackedProcess> {
-  let Ok(process_dirs) = proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT))
-  else {
-    return Vec::new();
-  };
-  process_dirs
-    .flatten()
-    .filter_map(|(pid, process_dir)| {
-      let contents = std::fs::read_to_string(process_dir.join("stat")).ok()?;
-      let (_, rest) = contents.rsplit_once(')')?;
-      let fields = rest.split_whitespace().collect::<Vec<_>>();
-      if fields.len() < 20 || fields[2].parse::<i32>().ok()? != group {
-        return None;
-      }
-      Some(TrackedProcess { pid, pid_start: fields[19].to_string(), group })
-    })
-    .collect()
+fn processes_in_group(group: i32) -> std::io::Result<Vec<TrackedProcess>> {
+  let process_dirs = proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT))?;
+  Ok(
+    process_dirs
+      .flatten()
+      .filter_map(|(pid, process_dir)| {
+        let contents = std::fs::read_to_string(process_dir.join("stat")).ok()?;
+        let (_, rest) = contents.rsplit_once(')')?;
+        let fields = rest.split_whitespace().collect::<Vec<_>>();
+        if fields.len() < 20 || fields[2].parse::<i32>().ok()? != group {
+          return None;
+        }
+        Some(TrackedProcess { pid, pid_start: fields[19].to_string(), group })
+      })
+      .collect(),
+  )
 }
 
 /// Reap tracked zombies adopted by this test process; unrelated child processes are untouched.

@@ -319,6 +319,15 @@ mod tests {
   use serde_yaml::Value;
 
   use super::*;
+  use crate::test_support::StubTasteHooks;
+  use charliebot_agents::quota_ledger::QuotaLedger;
+  use charliebot_agents::slot_reservation::ReservationTable;
+  use charliebot_agents::slot_selector::RotationPositions;
+  use charliebot_services::{HookError, StartupStop};
+  use charliebot_store::Store;
+  use serde_yaml::Mapping;
+  use std::collections::BTreeSet;
+  use std::fmt::Debug;
 
   static UMASK_LOCK: Mutex<()> = Mutex::new(());
 
@@ -329,8 +338,8 @@ mod tests {
       Ok((true, "no citations".to_owned()))
     }
 
-    fn precedent_ids_in(&self, text: &str) -> std::collections::BTreeSet<String> {
-      crate::test_support::StubTasteHooks.precedent_ids_in(text)
+    fn precedent_ids_in(&self, text: &str) -> BTreeSet<String> {
+      StubTasteHooks.precedent_ids_in(text)
     }
 
     fn spawn_taste_check(
@@ -347,7 +356,7 @@ mod tests {
     fn check_delivery_page(
       &self,
       _source: &dyn PageForksSource,
-      _store: Option<&charliebot_store::Store>,
+      _store: Option<&Store>,
       _home: &Path,
       _session_id: &str,
       _page: &Path,
@@ -358,7 +367,7 @@ mod tests {
     fn check_delivery_text(
       &self,
       _source: &dyn PageForksSource,
-      _store: Option<&charliebot_store::Store>,
+      _store: Option<&Store>,
       _home: &Path,
       _session_id: &str,
       _text: &str,
@@ -375,18 +384,12 @@ mod tests {
       Ok(bare.then(|| "shorthand-glossed: T978 has no gloss".to_owned()))
     }
 
-    fn library_ids_in(
-      &self,
-      _texts: &[&str],
-      _home: &Path,
-    ) -> anyhow::Result<std::collections::BTreeSet<String>> {
-      Ok(std::collections::BTreeSet::new())
+    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<BTreeSet<String>> {
+      Ok(BTreeSet::new())
     }
   }
 
-  fn register_taste_hooks(
-    registry: &mut RuntimeHooks,
-  ) -> Result<(), charliebot_services::HookError> {
+  fn register_taste_hooks(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.register_taste_hooks(Arc::new(RefusingTasteHooks))
   }
 
@@ -436,11 +439,11 @@ mod tests {
       base_env: agent_base(home),
       pool: Arc::new(BackendPool::new(
         Arc::clone(&registry),
-        Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home)),
-        Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-        Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+        Arc::new(QuotaLedger::open(home)),
+        Arc::new(ReservationTable::new(true)),
+        Arc::new(RotationPositions::default()),
       )),
-      startup_stop: charliebot_services::StartupStop::default(),
+      startup_stop: StartupStop::default(),
     }
   }
 
@@ -485,7 +488,7 @@ mod tests {
     PublishConfig { command: Some(command), dir: None, public_base_url: None }
   }
 
-  fn publish_error_message<T: std::fmt::Debug>(result: Result<T, CliExit>) -> String {
+  fn publish_error_message<T: Debug>(result: Result<T, CliExit>) -> String {
     let error = result.unwrap_err();
     assert_eq!(error.code, 1);
     error
@@ -606,16 +609,13 @@ mod tests {
     let page = manager_page(home.path(), "manager-session");
     let marker = home.path().join("command-ran");
     let program = write_publish_program(home.path(), &format!("touch '{}'\n", marker.display()));
-    let mut publish = serde_yaml::Mapping::new();
-    let mut publish_config = serde_yaml::Mapping::new();
+    let mut publish = Mapping::new();
+    let mut publish_config = Mapping::new();
     publish_config.insert(
-      serde_yaml::Value::String("command".to_owned()),
-      serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(program.display().to_string())]),
+      Value::String("command".to_owned()),
+      Value::Sequence(vec![Value::String(program.display().to_string())]),
     );
-    publish.insert(
-      serde_yaml::Value::String("publish".to_owned()),
-      serde_yaml::Value::Mapping(publish_config),
-    );
+    publish.insert(Value::String("publish".to_owned()), Value::Mapping(publish_config));
     fs::write(home.path().join("config.yaml"), serde_yaml::to_string(&publish).unwrap()).unwrap();
     let host = test_host(home.path());
     let args = PublishArgs { artifact: page, lane_options: Vec::new() };
@@ -875,7 +875,7 @@ mod tests {
       ("dir", "/srv/charliebot_pub"),
       ("public_base_url", "https://pub.example.com/charliebot_pub"),
     ] {
-      let mut mapping = serde_yaml::Mapping::new();
+      let mut mapping = Mapping::new();
       mapping.insert(
         Value::String("command".to_string()),
         Value::Sequence(vec![Value::String("publish-program".to_string())]),
@@ -891,7 +891,7 @@ mod tests {
 
   #[test]
   fn test_empty_command_list_is_a_config_error() {
-    let mut mapping = serde_yaml::Mapping::new();
+    let mut mapping = Mapping::new();
     mapping.insert(Value::String("command".to_string()), Value::Sequence(Vec::new()));
 
     let message = publish_error_message(parse_config(&Value::Mapping(mapping)));

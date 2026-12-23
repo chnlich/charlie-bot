@@ -182,6 +182,27 @@ test('a model fallback notice renders as the amber band for each notice shape', 
   assert.ok(!system.includes('amber'));
 });
 
+// A pool switch between two models commits as a model_fallback_notice whose labels are the options' labels and whose
+// content is the quota sentence; the band names the labels and keeps the sentence as its detail.
+test('a pool switch notice bands the option labels over the quota sentence', () => {
+  const context = loadChatRendering();
+  const sentence = 'Quota exhausted on CC · Opus · product (opus): switched to Mixed → Devin · SWE-2.1 (xhigh) (swe); '
+      + 'CC · Opus · product recovers at 2030-01-02T03:04+00:00';
+  const html = context.renderMessage({
+    role: 'model_fallback_notice',
+    id: 'p1',
+    configured_model: 'CC · Opus · product',
+    served_models: ['Devin · SWE-2.1 (xhigh)'],
+    content: sentence,
+    timestamp: null,
+  }, 'sess-1');
+  assert.ok(html.includes('data-message-role="model_fallback_notice"'));
+  assert.ok(html.includes('border-amber-500'), 'the pool switch draws the amber band');
+  assert.ok(html.includes('Model switched: <b class="font-bold text-white">CC · Opus · product</b> → '
+      + '<b class="font-bold text-white">Devin · SWE-2.1 (xhigh)</b>'), 'the band names both option labels');
+  assert.ok(html.includes('<div>' + context.escapeHtml(sentence) + '</div>'), 'the sentence stays as the detail');
+});
+
 test('a handler_ok row draws the check ahead of its task and message', () => {
   const context = loadChatRendering();
   const html = context.renderMessage(

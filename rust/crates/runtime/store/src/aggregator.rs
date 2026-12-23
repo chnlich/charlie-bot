@@ -30,6 +30,7 @@ pub use crate::tool_rows::TOOL_PREVIEW_CHARS;
 
 mod continued;
 mod deferred;
+mod quota_failover;
 
 /// The absolute event index an event carries in its `event_index` field, when a store read stamped one.
 fn stamped_event_index<E: EventFields>(event: &E) -> Option<usize> {
@@ -1044,7 +1045,8 @@ fn render_builtin<E: EventFields>(
         .and_then(EventFields::as_str_field)
         .filter(|summary| !summary.is_empty() && *summary != event_types::QUOTA_SUMMARY_OK)
         .map_or_else(String::new, |summary| format!("; handoff summary {summary}"));
-      json!({"role": "system", "content": format!("{head}{recovery}{handoff}")})
+      let content = format!("{head}{recovery}{handoff}");
+      quota_failover::quota_failover_message(backends, &from_backend, &to_backend, content)
     }
     ChatEventType::BackendOverlayInactive | ChatEventType::BackendOverlayUndeclared => {
       let backend = string_default(event, "backend", "");

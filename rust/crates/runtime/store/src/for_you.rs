@@ -437,4 +437,57 @@ mod tests {
     let rows = store.for_you_rows_before("progress-bound", lines.len()).unwrap();
     assert!(rows.is_empty(), "the reply sits one line past the read bound");
   }
+
+  /// A pool switch between two options of different models renders the fallback notice, so it is a For-you row the
+  /// bootstrap carries — for a manager and a worker, and after a reload of the store.
+  #[tokio::test]
+  async fn a_pool_model_switch_is_a_for_you_row_for_a_manager_and_a_worker() {
+    let home = tempfile::tempdir().unwrap();
+    let store = crate::store::test_support::TestStoreBuilder::new(home.path())
+      .backends(crate::store::test_support::pool_failover_backends())
+      .runtime_events(Arc::new(EmptyRuntimeEventHooks))
+      .build()
+      .unwrap();
+    for (session_id, profile) in
+      [("manager-switch", TaskProfile::Manager), ("worker-switch", TaskProfile::Worker)]
+    {
+      let metadata = SessionMetadata::new(session_id, "synthetic", profile);
+      let path = store.metadata_path(session_id);
+      std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+      std::fs::write(path, metadata.to_json_string(&[], true)).unwrap();
+      store
+        .append_chat_event(session_id, json!({"type": USER, "content": "question"}))
+        .await
+        .unwrap();
+      store
+        .append_chat_event(
+          session_id,
+          json!({
+            "type": "quota_failover",
+            "set": "mixed",
+            "from": "opus",
+            "to": "swe",
+            "recovers_at": "2030-01-02T03:04+00:00",
+          }),
+        )
+        .await
+        .unwrap();
+      let count = store.get_chat_event_count_sync(session_id).unwrap();
+
+      // A store reopened over the same home reads the stored events as a restart does.
+      let reopened = crate::store::test_support::TestStoreBuilder::new(home.path())
+        .backends(crate::store::test_support::pool_failover_backends())
+        .runtime_events(Arc::new(EmptyRuntimeEventHooks))
+        .build()
+        .unwrap();
+      let rows = reopened.for_you_rows_before(session_id, count).unwrap();
+      let notice = rows
+        .iter()
+        .find(|row| row["role"].as_str() == Some(MODEL_FALLBACK_NOTICE))
+        .unwrap_or_else(|| panic!("{session_id}: the pool switch is a For-you row"));
+      assert_eq!(notice["configured_model"], "CC · Opus · product");
+      assert_eq!(notice["served_models"], json!(["Devin · SWE-2.1 (xhigh)"]));
+      assert!(notice["content"].as_str().unwrap().contains("switched to"));
+    }
+  }
 }

@@ -73,14 +73,17 @@ struct Slack {
   triggers: Mutex<Vec<Value>>,
   material: Vec<Value>,
   posted: Mutex<Vec<Value>>,
+  /// The parent's time of each thread that was read.
+  threads_read: Mutex<Vec<String>>,
   counter: AtomicU64,
   /// The next post is accepted by Slack but answered with an error: a stop between the post and the log write.
   fail_next_post_response: AtomicBool,
   /// The next conversation read is answered 429 with this many seconds of Retry-After.
   rate_limit_next_conversation_read: Mutex<Option<u64>>,
-  /// Every conversation history and replies read is answered with a server error while the flag is set.
+  /// Every conversation history and replies read is answered 429, with a wait too long for the run, while the flag is
+  /// set.
   fail_conversation_reads: AtomicBool,
-  /// The first conversation read after a draft is registered is answered with a server error: the send check fails
+  /// Sets `fail_conversation_reads` at the first conversation read after a draft is registered: the send check fails
   /// after the draft is written, so the draft stays unsent.
   fail_reads_after_register: AtomicBool,
   /// Holds the decision's first material search until the interim sentence is posted, so the decision is still
@@ -235,6 +238,10 @@ async fn handle(
     .expect("the log")
     .push(method.clone());
   slack.inject_once_registered();
+  if method == "conversations.replies" {
+    let root = query.get("ts").expect("a thread read names its parent").clone();
+    slack.threads_read.lock().expect("the list is not poisoned").push(root);
+  }
   let limit = if method.starts_with("conversations.") {
     slack.rate_limit_next_conversation_read.lock().expect("the slot is not poisoned").take()
   } else {
@@ -248,8 +255,9 @@ async fn handle(
   if (method == "conversations.history" || method == "conversations.replies")
     && slack.fail_conversation_reads.load(Ordering::SeqCst)
   {
-    let failed = json!({"ok": false, "error": "internal_error"});
-    return (StatusCode::INTERNAL_SERVER_ERROR, Json(failed)).into_response();
+    let headers = [(RETRY_AFTER, "600")];
+    let refused = json!({"ok": false, "error": "ratelimited"});
+    return (StatusCode::TOO_MANY_REQUESTS, headers, Json(refused)).into_response();
   }
   if method == "search.messages" {
     let text = query.get("query").map(String::as_str).unwrap_or_default();
@@ -575,6 +583,8 @@ async fn an_emoji_before_the_interim_point_stops_the_interim_sentence() {
     pipeline: &pipeline,
     searched: OnceCell::new(),
     posted: Mutex::new(Vec::new()),
+    triggers: &[],
+    handled: Mutex::default(),
   };
   let reference = MessageRef {
     channel: PUBLIC_CHANNEL.to_string(),
@@ -1855,4 +1865,94 @@ async fn an_unreadable_thread_follow_up_gets_one_undecided_row_and_keeps_the_ear
     "the row ends the reads of the second question"
   );
   assert_eq!(harness.count(DRAFT_REGISTERED), 1, "no second decision is written");
+}
+
+/// Twenty-three top-level DM questions of one person, two minutes apart, the last one `ago` seconds before the run.
+fn long_burst(ago: i64) -> Vec<(Value, Value)> {
+  (0..23).map(|n| dm_text(ago + (22 - n) * 120, &format!("question {n}"))).collect()
+}
+
+fn requests_of(harness: &Harness, method: &str) -> usize {
+  harness.requests().iter().filter(|request| *request == method).count()
+}
+
+#[tokio::test]
+async fn a_long_answered_burst_is_read_once_and_gets_one_row() {
+  let mut history_reads = Vec::new();
+  for asks in [long_burst(1860), long_burst(1860).split_off(22)] {
+    let slack = Slack::with_asks(asks);
+    slack
+      .world
+      .lock()
+      .expect("the world is not poisoned")
+      .messages
+      .push(operator_post(DM_CHANNEL, 1000, "done"));
+    let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+    harness.run().await;
+    assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 1);
+    assert_eq!(harness.count(AUTO_REPLY_SEEN), 1);
+    assert_eq!(requests_of(&harness, "conversations.replies"), 0);
+    history_reads.push(requests_of(&harness, "conversations.history"));
+  }
+  assert_eq!(history_reads[0], history_reads[1], "23 triggers read the history as often as one");
+}
+
+#[tokio::test]
+async fn a_long_unanswered_burst_gets_one_draft() {
+  let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(long_burst(1860))).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1);
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0);
+  assert_eq!(requests_of(&harness, "conversations.replies"), 0);
+}
+
+#[tokio::test]
+async fn only_the_messages_with_replies_have_their_threads_read() {
+  let asks = long_burst(1860);
+  let roots: Vec<String> = [3, 9]
+    .map(|n: usize| asks[n].0["ts"].as_str().expect("the question has a ts").to_string())
+    .to_vec();
+  let slack = Slack::with_asks(asks);
+  for (n, root) in roots.iter().enumerate() {
+    let reply =
+      thread_reply(DM_CHANNEL, &ts_ago(1850 - n as i64), root, COLLEAGUE, &format!("reply {n}"));
+    slack.world.lock().expect("the world is not poisoned").messages.push(reply);
+  }
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1);
+  let text = harness
+    .events()
+    .iter()
+    .find(|event| event["type"] == DRAFT_REGISTERED)
+    .map(|event| event["reply_to"]["text"].clone())
+    .expect("the draft names its burst");
+  let mut expected: Vec<String> = (0..23).map(|n| format!("question {n}")).collect();
+  expected.extend(["reply 0".to_string(), "reply 1".to_string()]);
+  assert_eq!(text, json!(expected.join("\n")));
+  let read: std::collections::BTreeSet<String> =
+    harness.slack.threads_read.lock().expect("the list is not poisoned").iter().cloned().collect();
+  assert_eq!(read, roots.into_iter().collect());
+}
+
+#[tokio::test]
+async fn a_trigger_that_the_runs_record_covers_gets_no_row_when_reads_are_refused_after_it() {
+  let asks = vec![dm_text(3720, "first question"), dm_text(3700, "second question")];
+  let slack = Slack::with_asks(asks);
+  slack.fail_reads_after_register.store(true, Ordering::SeqCst);
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1);
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0);
+}
+
+#[tokio::test]
+async fn a_long_burst_that_slack_refuses_for_over_an_hour_gets_one_undecided_row() {
+  let slack = Slack::with_asks(long_burst(3700));
+  slack.fail_conversation_reads.store(true, Ordering::SeqCst);
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  harness.run().await;
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 1);
+  assert_eq!(requests_of(&harness, "conversations.history"), 1);
 }

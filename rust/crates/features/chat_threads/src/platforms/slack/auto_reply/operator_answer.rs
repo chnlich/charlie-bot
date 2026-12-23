@@ -27,14 +27,16 @@ pub fn reacted(operator: &str, burst: &Burst) -> Result<bool> {
   Ok(false)
 }
 
-/// The operator's first answer to `burst`: its time and text. An automatic reply is not an answer.
+/// The operator's first answer to `burst`: its time and text. An automatic reply is not an answer. `read` is the newest
+/// read of the burst, `burst` itself when there is no newer one: it shows the threads that began since `burst` was read.
 pub async fn first_answer(
   slack: &SlackReader,
   operator: &str,
   burst: &Burst,
+  read: &Burst,
 ) -> Result<Option<(SlackTs, String)>> {
   let mut answers = Vec::new();
-  for (ts, text) in answers_after(slack, operator, burst).await? {
+  for (ts, text) in posts_after(slack, operator, burst, read, true).await? {
     if !fixed_text::is_ai_reply(&text) {
       answers.push((ts, text));
     }
@@ -49,7 +51,7 @@ pub async fn answers_after(
   operator: &str,
   burst: &Burst,
 ) -> Result<Vec<(SlackTs, String)>> {
-  posts_after(slack, operator, burst, true).await
+  posts_after(slack, operator, burst, burst, true).await
 }
 
 /// Every message of the operator in the place `burst` can hold an answer in, after its last message and within a week:
@@ -60,13 +62,14 @@ pub async fn operator_posts_after(
   operator: &str,
   burst: &Burst,
 ) -> Result<Vec<(SlackTs, String)>> {
-  posts_after(slack, operator, burst, false).await
+  posts_after(slack, operator, burst, burst, false).await
 }
 
 async fn posts_after(
   slack: &SlackReader,
   operator: &str,
   burst: &Burst,
+  read: &Burst,
   paired_only: bool,
 ) -> Result<Vec<(SlackTs, String)>> {
   let after = burst.last.ts;
@@ -81,7 +84,9 @@ async fn posts_after(
         }
       }
       for (root, message) in &burst.messages {
-        if message::reply_root(message)?.is_none() {
+        let threaded = message::has_replies(message)
+          || read.messages.iter().any(|(ts, newer)| ts == root && message::has_replies(newer));
+        if message::reply_root(message)?.is_none() && threaded {
           replies.extend(slack.thread(&burst.channel, *root).await?);
         }
       }

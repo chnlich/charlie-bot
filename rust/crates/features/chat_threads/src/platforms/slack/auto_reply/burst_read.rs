@@ -201,8 +201,13 @@ async fn top_level_burst(
     .map(|(ts, message)| (*ts, message.clone()))
     .collect();
   let mut threads: BTreeMap<SlackTs, Vec<(SlackTs, Value)>> = BTreeMap::new();
-  for root in posts.keys() {
-    threads.insert(*root, thread(slack, channel, *root, window).await?);
+  for (root, message) in &posts {
+    let replies = if message::has_replies(message) {
+      thread(slack, channel, *root, window).await?
+    } else {
+      Vec::new()
+    };
+    threads.insert(*root, replies);
   }
   let mut members: BTreeSet<SlackTs> = posts.keys().copied().collect();
   loop {

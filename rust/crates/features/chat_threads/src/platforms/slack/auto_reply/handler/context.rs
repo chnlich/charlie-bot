@@ -1,6 +1,7 @@
 //! One run's parts, shared by the handler's modules: the session it writes to, the clock, and the pipeline that reads
 //! Slack. The draft operations are reached through the registry, not carried here.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -23,9 +24,23 @@ pub(super) struct Run<'a> {
   pub(super) searched: OnceCell<Vec<Value>>,
   /// The channels of the automatic replies this run posted (`posts::note_posted`).
   pub(super) posted: Mutex<Vec<String>>,
+  /// The search's trigger messages.
+  pub(super) triggers: &'a [Value],
+  /// The messages, each by channel and time, that the run has dealt with: a later trigger among them is left alone.
+  pub(super) handled: Mutex<HashSet<(String, SlackTs)>>,
 }
 
 impl Run<'_> {
+  pub(super) fn is_handled(&self, channel: &str, ts: SlackTs) -> bool {
+    let handled = self.handled.lock().expect("the handled set is not poisoned");
+    handled.contains(&(channel.to_string(), ts))
+  }
+
+  pub(super) fn mark_handled(&self, channel: &str, times: impl IntoIterator<Item = SlackTs>) {
+    let mut handled = self.handled.lock().expect("the handled set is not poisoned");
+    handled.extend(times.into_iter().map(|ts| (channel.to_string(), ts)));
+  }
+
   /// A burst's age at the present, for a send's window: the run's clock plus the real time the run has taken since it
   /// took that clock. The clock alone would let a slow decision send after the window has closed.
   pub(super) fn age_now(&self, last: SlackTs) -> Result<i64> {

@@ -151,8 +151,8 @@ async fn check_draft(
 }
 
 /// Posts the interim sentence in the burst's place, when the place allows automatic sends, the burst still stands, the
-/// operator has neither posted after it nor put an emoji on it, and the day has room. The sentence is not logged: whether it was posted is
-/// read from Slack.
+/// operator has neither posted after it nor put an emoji on it, and the day has room. The sentence is not logged:
+/// whether it was posted is read from Slack.
 pub async fn post_interim(
   run: &Run<'_>,
   burst: &Burst,

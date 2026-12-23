@@ -6,6 +6,7 @@
 //! the store's fact fold. A worker's refusal notice is written to its run's log, which this module reads once and then
 //! only past the bytes it has read.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -19,10 +20,10 @@ use charliebot_core::model_id::model_key;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunRecord};
 use charliebot_store::{
-  ChatEvent, CompactValue, SharedChatEvent, Store, StoreResult, path_error, run_logs,
+  ChatEvent, CompactValue, SharedChatEvent, Store, StoreError, StoreResult, path_error, run_logs,
 };
 use lru::LruCache;
-use memchr::memmem;
+use memchr::memmem::Finder;
 use serde_json::Value;
 
 /// The answer payload's key.
@@ -79,9 +80,8 @@ fn switch_of(
     return Ok(None);
   }
   let Some(stamp) = event.get("timestamp").and_then(CompactValue::as_str) else { return Ok(None) };
-  let at = UtcDateTime::parse(stamp).map_err(|error| {
-    charliebot_store::StoreError::new(format!("notice timestamp {stamp}: {error}"))
-  })?;
+  let at = UtcDateTime::parse(stamp)
+    .map_err(|error| StoreError::new(format!("notice timestamp {stamp}: {error}")))?;
   Ok(Some(Switch { at, message, models, names }))
 }
 
@@ -116,7 +116,7 @@ pub(crate) fn model_switch_in_force(
   }
   let mut runs = store.list_run_records_sync(&meta.id)?;
   runs.retain(|run| run.started_at.is_some());
-  runs.sort_by_key(|run| std::cmp::Reverse(run.started_at));
+  runs.sort_by_key(|run| Reverse(run.started_at));
   if meta.profile == TaskProfile::Worker {
     last = newest_of_run_logs(store, cfg, &meta.id, &runs, last)?;
   }
@@ -199,7 +199,7 @@ fn last_notice_of_log(plain: &Path) -> StoreResult<Option<SharedChatEvent>> {
     Box::new(file)
   };
   let mut reader = BufReader::new(reader);
-  let needle = memmem::Finder::new(event_types::MODEL_FALLBACK_NOTICE);
+  let needle = Finder::new(event_types::MODEL_FALLBACK_NOTICE);
   let mut line = Vec::new();
   loop {
     line.clear();

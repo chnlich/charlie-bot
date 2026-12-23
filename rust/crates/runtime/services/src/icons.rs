@@ -292,7 +292,7 @@ mod tests {
       assert_eq!(document.root_element().tag_name().name(), "svg", "icon '{key}' has an SVG root");
       count += 1;
     }
-    assert_eq!(count, 53);
+    assert_eq!(count, 54);
   }
 
   #[test]

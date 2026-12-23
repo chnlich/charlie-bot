@@ -3594,9 +3594,14 @@ struct UiTextExemption {
 }
 
 /// The files whose Han, kana or Hangul letters are text that a model, a user or a segmenter reads, not product UI
-/// text. Each row names that reader. Product UI text never qualifies: a product string with such a letter is translated
-/// instead. A row whose file holds no such letter fails, so the table lists only live exemptions.
+/// text. Each row names that reader. Product UI text is translated instead; the one exception is a language's own name
+/// that marks content written in that language. A row whose file holds no such letter fails, so the table lists only
+/// live exemptions.
 const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
+  UiTextExemption {
+    file: "web/features/artifacts/templates/artifacts/page-picker.js",
+    reason: "The language name a user reads on the row of a page whose title is Chinese, beside EN on the others.",
+  },
   UiTextExemption {
     file: "rust/crates/features/voice/src/talk/trial.rs",
     reason: "The headings of the voice front's instruction, which the front model reads.",

@@ -7,6 +7,7 @@
   "disclosure": { "lucide": "chevron-right" },
   "disclosure-open": { "lucide": "chevron-down" },
   "add": { "lucide": "plus" },
+  "add-page": { "lucide": "file-plus" },
   "home": { "lucide": "house" },
   "diff": { "lucide": "arrow-down-up" },
   "star": { "lucide": "star" },

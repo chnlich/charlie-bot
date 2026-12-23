@@ -1,6 +1,6 @@
 //! The plan routes: `GET /api/sessions/{session_id}/plans`, the session's plan registry
 //! with derived states and read errors, and the internal `plan/present`, `plan/amend`, `plan/approve` and `plan/close`
-//! verbs that `charliebot plan` calls.
+//! verbs that `charliebot plan` calls. The package's router also mounts `page_search`'s route.
 
 use std::sync::Arc;
 
@@ -17,6 +17,7 @@ use charliebot_services::FeatureContext;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::page_search::{self, PAGE_SEARCH_PATH};
 use crate::plan_verbs::{self, Amendment, SessionLocks, VerbError};
 use crate::plans::{
   self, PLAN_AMEND_TRIGGER_DEFAULT, PLAN_AMEND_TRIGGERS, PLAN_CLOSE_MODES, PLANS_FILE,
@@ -37,9 +38,15 @@ pub(crate) const PLAN_AMEND_PATH: &str = "/api/internal/plan/amend";
 pub(crate) const PLAN_APPROVE_PATH: &str = "/api/internal/plan/approve";
 pub(crate) const PLAN_CLOSE_PATH: &str = "/api/internal/plan/close";
 
-/// The paths the plan router mounts. The registry answers the trailing-slash redirect's claim from them.
-pub(crate) const ROUTE_PATTERNS: &[&str] =
-  &[PLANS_PATH, PLAN_PRESENT_PATH, PLAN_AMEND_PATH, PLAN_APPROVE_PATH, PLAN_CLOSE_PATH];
+/// The paths the package's router mounts. The registry answers the trailing-slash redirect's claim from them.
+pub(crate) const ROUTE_PATTERNS: &[&str] = &[
+  PLANS_PATH,
+  PLAN_PRESENT_PATH,
+  PLAN_AMEND_PATH,
+  PLAN_APPROVE_PATH,
+  PLAN_CLOSE_PATH,
+  PAGE_SEARCH_PATH,
+];
 
 /// The route table, built with the shared feature context.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
@@ -51,6 +58,7 @@ pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
     .route(PLAN_APPROVE_PATH, post_only(plan_approve))
     .route(PLAN_CLOSE_PATH, post_only(plan_close))
     .with_state(state)
+    .merge(page_search::routes(features))
 }
 
 /// The plan registry of a session with derived states and read errors. A missing session answers 404. A corrupt

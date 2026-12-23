@@ -232,7 +232,7 @@ fn valid_bracketed_host(hostname: &str) -> bool {
 }
 
 /// The lossy decode of `%XX` bytes, which replaces invalid UTF-8.
-fn percent_decode_lossy(value: &str) -> String {
+pub fn percent_decode_lossy(value: &str) -> String {
   percent_decode_str(value).decode_utf8_lossy().into_owned()
 }
 

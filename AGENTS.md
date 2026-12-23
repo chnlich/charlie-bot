@@ -28,9 +28,10 @@ controls.
 A change to what a page shows or serves goes through `implement` and lands with `charliebot land` or
 `dev/improve/github-post.sh pr-merge`; `charliebot land --help` gives the evidence format and the exemptions. A
 quick-edit that would alter a page stops and reports that.
-- Before you commit, capture each changed state (open trays, menus and dialogs too) at every size in
-  `dev/window-sizes.json`, in the input mode the file gives that size (touch or desktop), filled with the longest real
-  content the page shows in use, the whole screen with every related change applied. Keep the files out of the commit.
+- Before the commit is handed over for review, capture each changed state (open trays, menus and dialogs too)
+  at every size in `dev/window-sizes.json`, in the input mode the file gives that size (touch or desktop),
+  filled with the longest real content the page shows in use, the whole screen with every related change
+  applied. A serve trial serves only a commit, so commit locally first. Keep the files out of the commit.
 - As reviewer, compare each screenshot with the approved demo (in an improve round, with the round's before screenshot).
   Refuse the landing on overlap, clipping, a missing control or a missing screenshot.
 

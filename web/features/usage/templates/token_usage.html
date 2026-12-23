@@ -1,11 +1,27 @@
 {% include 'partials/prologue.html' %}
+{# The itemized split of a window's not-counted rows: one clause per kind, in the order the methodology names them. #}
+{% macro unlisted_kinds(u) -%}
+Split unknown, transcript gone: {{ u.unknown_split.rows }} rows, {{ u.unknown_split.usd }};
+OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
+{% for m in u.no_price %}no list price, {{ m.model }}: {{ m.rows }} rows, no USD;
+{% endfor %}runs kept whole: {{ u.kept_whole.rows }} rows, {{ u.kept_whole.usd }}.
+{%- endmacro %}
+{# A window's not-counted rows as one sentence: the count and USD, then the split by kind. #}
 {% macro unlisted_line(u, id, window) -%}
 <p class="foot unlisted" id="{{ id }}">Not counted in the total, {{ window }}:
   {{ u.rows }} rows, {{ u.usd }}.
-  Split unknown, transcript gone: {{ u.unknown_split.rows }} rows, {{ u.unknown_split.usd }};
-  OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
-  {% for m in u.no_price %}no list price, {{ m.model }}: {{ m.rows }} rows, no USD;
-  {% endfor %}runs kept whole: {{ u.kept_whole.rows }} rows, {{ u.kept_whole.usd }}.</p>
+  {{ unlisted_kinds(u) }}</p>
+{%- endmacro %}
+{# The price card's not-counted note: the count and USD on one line, since a longer sentence wraps and stretches the
+   card row. It sits under its own week's figures — last week's above the "Week before" foot, the week before's
+   below it — so it names no window; the Details fold holds the full sentence and the split by kind. #}
+{% macro unlisted_summary(u, id) -%}
+<p class="foot unlisted" id="{{ id }}">{{ u.rows }} rows, {{ u.usd }} not counted</p>
+{%- endmacro %}
+{# A window's not-counted rows inside the Details fold, where the split has the page's width to wrap on. #}
+{% macro unlisted_detail(u, window) -%}
+<span class="detNote">Not counted in the total, {{ window }}: {{ u.rows }} rows, {{ u.usd }}.
+  {{ unlisted_kinds(u) }}</span>
 {%- endmacro %}
 <title>Token usage</title>
 <style>
@@ -60,6 +76,8 @@
   button.tg[aria-expanded="true"] .tg-closed { display:none }
   button.tg[aria-expanded="true"] .tg-open { display:inline-block }
   .detBody { display:inline-flex; flex-wrap:wrap; gap:8px; max-width:100% }
+  /* A not-counted note takes the fold's whole row under the chips, at the foot notes' size and tone. */
+  .detBody .detNote { flex-basis:100%; color:var(--mut); font-size:12px; line-height:1.5; max-width:82ch }
   p { margin:8px 0 }
   ul { margin:8px 0 0; padding-left:20px } li { margin:4px 0 }
   /* A code chip states one value, and a chip whose text wrapped at its spaces drew two closed boxes
@@ -168,6 +186,9 @@
     <span class="detBody" id="usage-details" hidden>
       <span class="mtag">sources &middot; {{ ctx.usage_sources|join(' / ') }} local logs</span>
       <span class="mtag">scope &middot; one model = one row (merged across sources and subscriptions)</span>
+      {# The price card's not-counted notes name only the count and USD; the split by kind lives here. #}
+      {% if ctx.week.usd_unlisted.rows != "0" %}{{ unlisted_detail(ctx.week.usd_unlisted, "last week") }}{% endif %}
+      {% if ctx.week.usd_previous_unlisted.rows != "0" %}{{ unlisted_detail(ctx.week.usd_previous_unlisted, "week before") }}{% endif %}
     </span>
   </div>
 
@@ -227,13 +248,13 @@
         have no published model price or include a ledger category its published
         rates cannot price, so they are left out.</p>
       {% endif %}
-      {% if ctx.week.usd_unlisted.rows != "0" %}{{ unlisted_line(ctx.week.usd_unlisted, "unlisted", "last week") }}{% endif %}
+      {% if ctx.week.usd_unlisted.rows != "0" %}{{ unlisted_summary(ctx.week.usd_unlisted, "unlisted") }}{% endif %}
       <p class="foot">Week before {{ ctx.week.usd_previous }}; change
         {% if ctx.week.usd_change is none %}N/A, the week before has no priced total
         {% else %}{{ ctx.week.usd_change }}
           ({{ "+" if ctx.week.usd_change_pct >= 0 }}{{ "%.1f"|format(ctx.week.usd_change_pct) }}%)
         {% endif %}</p>
-      {% if ctx.week.usd_previous_unlisted.rows != "0" %}{{ unlisted_line(ctx.week.usd_previous_unlisted, "unlisted_previous", "week before") }}{% endif %}
+      {% if ctx.week.usd_previous_unlisted.rows != "0" %}{{ unlisted_summary(ctx.week.usd_previous_unlisted, "unlisted_previous") }}{% endif %}
       {% else %}
       <p class="foot">No records last week</p>
       {% endif %}

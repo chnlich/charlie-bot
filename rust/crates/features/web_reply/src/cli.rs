@@ -220,6 +220,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
   let turn_text =
     unread_result.get("turn_text").and_then(Value::as_str).unwrap_or_default().to_string();
+  let goal = unread_result.get("goal").and_then(Value::as_str);
   let requested_now = requested_now(&text)?;
   let submitted_pages = waiting_page_links(&text)?;
   // One read serves the Now check and the taste gate; `null` when the set needs neither.
@@ -347,6 +348,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
           &remaining_read_waiting(&text, &session_id)?,
           &questions,
           &remaining_questions,
+          goal,
         )
       }
       None => cold_read::settle_probe_input(&Value::Array(settle.clone()), &turn_text, &questions),
@@ -408,6 +410,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       &remaining_read_waiting(&text, &session_id)?,
       &turn_text,
       &questions,
+      goal,
     );
     let probe =
       remaining_rounds::read_remaining_probe(host, CallClass::Probe, &probe_prompt, &system_prompt)
@@ -451,8 +454,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
 }
 
 /// Records the Remaining cold read through `/api/internal/web/cold-read-check`. The `text` it sends names the lists
-/// the probe read, so the stored record shows what the answer judged. Returns the refusal lines of the ownership
-/// findings that the read holds.
+/// the probe read, so the stored record shows what the answer judged. Returns the refusal lines of the findings that
+/// the read holds.
 fn post_remaining_check(
   session_id: &str,
   backend: &str,
@@ -471,9 +474,10 @@ fn post_remaining_check(
     answer: Some(answer),
   };
   client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-  Ok(remaining_rounds::hold_lines(
-    &remaining_rounds::ownership_findings(answer).map_err(anyhow_exit)?,
-  ))
+  let list: Vec<String> =
+    remaining.iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
+  let findings = remaining_rounds::findings(answer, &list, session_id).map_err(anyhow_exit)?;
+  Ok(remaining_rounds::hold_lines(&findings))
 }
 
 /// The taste gate of a status: the submitted `waiting` pages that `waiting_refusal` selects run the pre-delivery gate

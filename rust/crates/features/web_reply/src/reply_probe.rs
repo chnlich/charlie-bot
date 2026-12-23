@@ -75,12 +75,20 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
     .expect("the reply row is registered")
     .prompt_pair(&host.repo_root)?;
   // Question (11) is asked when the turn has a user message, or the session a Goal, to answer. Question (12) is asked on
-  // every reply.
+  // every reply, and question (13), the own-work question, when the session has a Goal.
   let asks_answer = turn.user_message.is_some() || turn.goal.is_some();
-  let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root)?;
-  let questions =
-    cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
-  let numbers = cold_read::reply_probe_numbers(asks_answer);
+  let has_goal = turn.goal.is_some();
+  let (answer_question, undo_question, ownwork_question) =
+    cold_read::load_reply_tail_questions(&host.repo_root)?;
+  let questions = cold_read::reply_probe_questions(
+    &questions,
+    &answer_question,
+    &undo_question,
+    &ownwork_question,
+    asks_answer,
+    has_goal,
+  );
+  let numbers = cold_read::reply_probe_numbers(asks_answer, has_goal);
   let vocabulary = reader_vocabulary::load(
     &host.repo_root,
     host.cfg.ui.user_name.as_deref(),
@@ -176,7 +184,7 @@ mod tests {
   use charliebot_tasks::on_demand_context::{UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX};
   use serde_json::json;
 
-  use super::unread_sources;
+  use super::{ProbeTurn, unread_sources};
   use crate::reply_decisions::DECISION_INDEX;
 
   #[test]
@@ -234,6 +242,33 @@ mod tests {
       cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions")
         .unwrap();
     assert!(!without.contains(cold_read::UNREAD_SOURCES_HEADER), "{without}");
+  }
+
+  /// A turn that a user message woke still carries the session's Goal into the probe input.
+  #[test]
+  fn a_turn_woken_by_a_user_message_still_carries_the_session_goal() {
+    let unread = json!({
+      "turn_text": "turn",
+      "user_message": "status?",
+      "goal": "Ship the release",
+      "unread_matched_sources": [],
+    });
+    let turn = ProbeTurn::of(&unread).unwrap();
+    let reply_turn = cold_read::ReplyTurn {
+      turn_text: &turn.turn_text,
+      recent_replies: &turn.recent_replies,
+      current_now: turn.current_now.as_deref(),
+      user_message: turn.user_message.as_deref(),
+      goal: turn.goal.as_deref(),
+      unread_sources: &turn.unread_sources,
+    };
+    let input =
+      cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", reply_turn, "questions")
+        .unwrap();
+    assert!(
+      input.contains("\n\nUSER MESSAGE\nstatus?\n\nSESSION GOAL\nShip the release\n\nquestions"),
+      "{input}"
+    );
   }
 
   #[test]

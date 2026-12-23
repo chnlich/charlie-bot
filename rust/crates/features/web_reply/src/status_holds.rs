@@ -47,12 +47,17 @@ mod tests {
   use crate::now_read::NowTest;
   use crate::remaining_rounds;
 
+  /// The Remaining hold lines of a read whose ownership answer is `answer` and whose split lines name nothing.
+  fn remaining_hold(answer: &str) -> Vec<String> {
+    remaining_rounds::hold_lines(&remaining_rounds::Findings {
+      ownership: remaining_rounds::ownership_findings(answer).expect("the answer reads"),
+      split: Vec::new(),
+    })
+  }
+
   #[test]
   fn a_remaining_read_that_passes_holds_nothing_and_stores() {
-    let remaining = remaining_rounds::hold_lines(
-      &remaining_rounds::ownership_findings("Remaining: yes.\nOWNERSHIP: none")
-        .expect("the answer reads"),
-    );
+    let remaining = remaining_hold("Remaining: yes.\nOWNERSHIP: none");
     let holds = hold_lines(&[], &[], &remaining);
 
     assert!(holds.is_empty(), "{holds:?}");
@@ -101,12 +106,8 @@ mod tests {
 
   #[test]
   fn a_remaining_finding_holds_with_a_line_that_names_its_check_and_item() {
-    let remaining = remaining_rounds::hold_lines(
-      &remaining_rounds::ownership_findings(
-        "No.\nOWNERSHIP: item 2: the next step belongs to the parent session.",
-      )
-      .expect("the answer reads"),
-    );
+    let remaining =
+      remaining_hold("No.\nOWNERSHIP: item 2: the next step belongs to the parent session.");
     let holds = hold_lines(&[], &[], &remaining);
 
     assert!(!stores(&holds, true));

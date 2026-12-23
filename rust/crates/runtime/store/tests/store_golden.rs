@@ -10,7 +10,7 @@ use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::proc_identity;
 use charliebot_core::run_token;
 use charliebot_services::RuntimeHooks;
-use charliebot_store::layout::is_fact_checkpoint_file_name;
+use charliebot_store::layout::{fact_checkpoint_path, is_fact_checkpoint_file_name};
 use charliebot_store::metadata::{
   SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
   read_metadata_object,
@@ -724,8 +724,8 @@ async fn run_operations_share_record_and_fact_bytes() {
     root.path(),
     &[],
     &[
-      "finish/shared-home/sessions/00000000-0000-4000-8000-000000000101/data/fact_checkpoint.v8.json",
-      "repeat_finish/shared-home/sessions/00000000-0000-4000-8000-000000000101/data/fact_checkpoint.v8.json",
+      "finish/shared-home/sessions/00000000-0000-4000-8000-000000000101",
+      "repeat_finish/shared-home/sessions/00000000-0000-4000-8000-000000000101",
     ],
   );
 }
@@ -784,9 +784,9 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
     root.path(),
     &[],
     &[
-      "python-task-home/sessions/synthetic-task-worker/data/fact_checkpoint.v8.json",
-      "rust-created-home/sessions/rust-created-root/data/fact_checkpoint.v8.json",
-      "rust-task-home/sessions/synthetic-task-worker/data/fact_checkpoint.v8.json",
+      "python-task-home/sessions/synthetic-task-worker",
+      "rust-created-home/sessions/rust-created-root",
+      "rust-task-home/sessions/synthetic-task-worker",
     ],
   );
 
@@ -856,20 +856,17 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
     "verify_tasks",
     root.path(),
     &["python-task-home"],
-    &["rust-task-home/sessions/synthetic-task-root/data/fact_checkpoint.v8.json"],
+    &["rust-task-home/sessions/synthetic-task-root"],
   );
   run_golden_helper_with_checkpoints(
     "verify_tasks",
     root.path(),
     &["rust-task-home"],
-    &["rust-task-home/sessions/synthetic-task-root/data/fact_checkpoint.v8.json"],
+    &["rust-task-home/sessions/synthetic-task-root"],
   );
   assert_eq!(
     normalized_files(&python_home),
-    normalized_files_with_expected_checkpoints(
-      &rust_home,
-      &["sessions/synthetic-task-root/data/fact_checkpoint.v8.json"],
-    )
+    normalized_files_with_expected_checkpoints(&rust_home, &["sessions/synthetic-task-root"],)
   );
   rust_seed.invalidate_cache("synthetic-task-worker");
   rust_seed.invalidate_tree_index();
@@ -916,10 +913,7 @@ async fn name_an_unnamed_node_from_a_corrupt_counter_the_same_way() {
   assert_eq!(node.name, "Session 2");
   assert_eq!(
     normalized_files(&python_home),
-    normalized_files_with_expected_checkpoints(
-      &rust_home,
-      &["sessions/synthetic-counter-root/data/fact_checkpoint.v8.json"],
-    )
+    normalized_files_with_expected_checkpoints(&rust_home, &["sessions/synthetic-counter-root"],)
   );
 }
 
@@ -958,10 +952,7 @@ async fn archive_a_subtree_into_the_same_fact_bytes() {
   assert!(leaf_facts.contains("\"archived_with\": \"synthetic-archive-root\""));
   assert_eq!(
     normalized_files(&python_home),
-    normalized_files_with_expected_checkpoints(
-      &rust_home,
-      &["sessions/synthetic-archive-root/data/fact_checkpoint.v8.json"],
-    )
+    normalized_files_with_expected_checkpoints(&rust_home, &["sessions/synthetic-archive-root"],)
   );
 }
 
@@ -1046,10 +1037,10 @@ fn normalized_home(home: &Path, base: &BTreeSet<String>) -> BTreeMap<PathBuf, Ve
 fn normalized_home_with_expected_checkpoints(
   home: &Path,
   base: &BTreeSet<String>,
-  expected_checkpoints: &[&str],
+  checkpoint_sessions: &[&str],
 ) -> BTreeMap<PathBuf, Vec<u8>> {
   let fresh = fresh_sessions(home, base);
-  normalized_files_with_expected_checkpoints(home, expected_checkpoints)
+  normalized_files_with_expected_checkpoints(home, checkpoint_sessions)
     .into_iter()
     .map(|(path, bytes)| {
       let mut path = path.to_string_lossy().into_owned();
@@ -1108,14 +1099,14 @@ async fn fork_and_elone_write_the_same_session_files_at_every_index() {
       created,
       "{name}: rust session dirs"
     );
-    let expected_checkpoints = if operation == "elone" && !rust_refused {
-      &["sessions/synthetic-fork-root/data/fact_checkpoint.v8.json"][..]
+    let checkpoint_sessions = if operation == "elone" && !rust_refused {
+      &["sessions/synthetic-fork-root"][..]
     } else {
       &[][..]
     };
     assert_eq!(
       normalized_home(&python_home, &base_sessions),
-      normalized_home_with_expected_checkpoints(&rust_home, &base_sessions, expected_checkpoints),
+      normalized_home_with_expected_checkpoints(&rust_home, &base_sessions, checkpoint_sessions),
       "{name}"
     );
   }
@@ -1248,7 +1239,7 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
   let rust_files = normalized_home_with_expected_checkpoints(
     &shared_home,
     &base_sessions,
-    &["sessions/synthetic-delegate-root/data/fact_checkpoint.v8.json"],
+    &["sessions/synthetic-delegate-root"],
   );
   if python_files != rust_files {
     for (path, python_bytes) in &python_files {
@@ -2304,11 +2295,11 @@ fn run_golden_helper_with_checkpoints(
   mode: &str,
   root: &Path,
   extra: &[&str],
-  expected_checkpoints: &[&str],
+  checkpoint_sessions: &[&str],
 ) {
   let mut args = vec![mode];
   args.extend_from_slice(extra);
-  let _ = run_golden_helper_args_with_checkpoints(root, &args, expected_checkpoints);
+  let _ = run_golden_helper_args_with_checkpoints(root, &args, checkpoint_sessions);
 }
 
 fn run_golden_message_aggregator(events: &Value) -> Value {
@@ -2325,7 +2316,7 @@ fn run_golden_helper_args(root: &Path, args: &[&str]) -> String {
 fn run_golden_helper_args_with_checkpoints(
   root: &Path,
   args: &[&str],
-  expected_checkpoints: &[&str],
+  checkpoint_sessions: &[&str],
 ) -> String {
   let fixture: Value = serde_json::from_str(GOLDEN_STORE_FIXTURE).unwrap();
   assert_eq!(fixture["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
@@ -2349,7 +2340,7 @@ fn run_golden_helper_args_with_checkpoints(
   let expected_files = call["files"].as_array().unwrap();
   let stdout = materialize_fixture_text(call["stdout"].as_str().unwrap(), root);
   if args[0].starts_with("verify") {
-    assert_recorded_tree(root, expected_files, expected_checkpoints);
+    assert_recorded_tree(root, expected_files, checkpoint_sessions);
   } else if args[0] != "read_runs" {
     fs::remove_dir_all(root).unwrap();
     fs::create_dir_all(root).unwrap();
@@ -2408,7 +2399,7 @@ fn decode_hex(value: &str) -> Vec<u8> {
     .collect()
 }
 
-fn assert_recorded_tree(root: &Path, expected_files: &[Value], expected_checkpoints: &[&str]) {
+fn assert_recorded_tree(root: &Path, expected_files: &[Value], checkpoint_sessions: &[&str]) {
   fn normalize_content(text: &str) -> Vec<u8> {
     let uuid = Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap();
     let timestamp =
@@ -2428,7 +2419,7 @@ fn assert_recorded_tree(root: &Path, expected_files: &[Value], expected_checkpoi
       .to_string()
   }
 
-  let actual_files = normalized_files_with_expected_checkpoints(root, expected_checkpoints);
+  let actual_files = normalized_files_with_expected_checkpoints(root, checkpoint_sessions);
   let mut actual = actual_files
     .into_iter()
     .map(|(path, content)| (normalize_path(path.to_str().unwrap()), content))
@@ -2589,15 +2580,19 @@ fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
   output
 }
 
-/// Compare every file except the checkpoint paths the test expects this Rust read to write and the
-/// run conclusions it keeps. The recorded Python reference predates conclusion.md, so the test
-/// checks each one by its run directory instead of against the recording.
+/// Compare every file except the fact checkpoint of each session directory in `checkpoint_sessions` and the
+/// run conclusions it keeps. `checkpoint_sessions` names the directories this Rust read is expected to write
+/// a checkpoint for. The recorded Python reference predates conclusion.md, so the test checks each one by its
+/// run directory instead of against the recording.
 fn normalized_files_with_expected_checkpoints(
   root: &Path,
-  expected_checkpoints: &[&str],
+  checkpoint_sessions: &[&str],
 ) -> BTreeMap<PathBuf, Vec<u8>> {
   let mut files = normalized_files(root);
-  let expected = expected_checkpoints.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
+  let expected = checkpoint_sessions
+    .iter()
+    .map(|&session| fact_checkpoint_path(Path::new(session)))
+    .collect::<BTreeSet<_>>();
   let actual = files
     .keys()
     .filter(|path| {

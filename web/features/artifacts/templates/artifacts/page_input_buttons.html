@@ -1,0 +1,13 @@
+              {#- The script moves the button into the ⋯ menu beside Attach files, and the panel above the message box. #}
+              <button type="button" id="page-picker-btn" onclick="pagePicker.toggle()" class="p-2.5 rounded-xl bg-slate-800 border border-slate-600 hover:border-slate-500 transition-colors" title="Add an earlier page" aria-label="Add an earlier page">
+                {{ icon('add-page', 20, 'block text-slate-400') }}
+              </button>
+              <div id="page-picker" role="dialog" aria-label="Add an earlier page" hidden>
+                <div class="page-picker-top">
+                  <input type="text" id="page-picker-query" autocomplete="off" placeholder="Search earlier pages by title or date" aria-label="Search earlier pages">
+                  <button type="button" id="page-picker-close" aria-label="Close">{{ icon('close', 18, 'block') }}</button>
+                </div>
+                <ul id="page-picker-list" role="listbox"></ul>
+              </div>
+              <style>{% include 'artifacts/page-picker.css' %}</style>
+              <script>{% include 'artifacts/page-picker.js' %}</script>

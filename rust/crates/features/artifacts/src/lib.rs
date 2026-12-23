@@ -1,6 +1,7 @@
 //! `web/features/artifacts` holds the `publish:` config section and the artifact file view. It holds the session
 //! plan registry with its routes and its four verbs `present`, `amend`, `approve` and `close`, and its sidebar
-//! contribution. It holds the `plan`, `artifact check` and `artifact chart` subcommands.
+//! contribution. It holds the search of delivered pages behind the composer's page picker, and the `plan`,
+//! `artifact check` and `artifact chart` subcommands.
 
 mod api;
 pub mod artifact_check;
@@ -21,6 +22,8 @@ mod fork_resolved_shape;
 mod headless_render;
 mod height_report;
 mod package;
+mod page_delivery;
+mod page_search;
 pub mod plan_diff;
 mod plan_paths;
 mod plan_verbs;

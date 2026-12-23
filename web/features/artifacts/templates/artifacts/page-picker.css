@@ -1,0 +1,45 @@
+/* The page picker: a panel above the composer's row, as wide as the composer and no wider than a readable row.
+   It queries its own width, so a narrow chat column beside another pane gets the narrow rows on a wide window. */
+/* The button's boundary takes the 3:1 floor its ⋯ menu neighbours keep; styles.css leaves a package's entry to it. */
+#input-area #page-picker-btn { border-color: #64748b; }
+#input-area #page-picker-btn:hover { border-color: #94a3b8; }
+#page-picker {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 60; max-width: 980px;
+  max-height: min(460px, 62vh); display: flex; flex-direction: column; overflow: hidden; container-type: inline-size;
+  background: #0f172a; border: 1px solid #475569; border-radius: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+}
+#page-picker[hidden] { display: none; }
+.page-picker-top { display: flex; gap: 8px; align-items: center; padding: 10px; border-bottom: 1px solid #334155; }
+#page-picker-query {
+  flex: 1; min-width: 0; background: #1e293b; border: 1px solid #475569; border-radius: 10px; color: #e2e8f0;
+  font-size: 16px; padding: 8px 12px; outline: none;
+}
+#page-picker-query:focus { border-color: #3b82f6; }
+#page-picker-close {
+  display: flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px;
+  border-radius: 10px; color: #cbd5e1;
+}
+#page-picker-close:hover { background: #1e293b; }
+#page-picker-list { overflow-y: auto; margin: 0; padding: 6px; list-style: none; }
+#page-picker-list li {
+  display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; column-gap: 8px; align-items: center;
+  min-height: 48px; padding: 8px 10px; border-radius: 10px; cursor: pointer;
+}
+#page-picker-list li[aria-selected="true"] { background: #1e3a5f; }
+#page-picker-list li.page-picker-note { display: block; cursor: default; color: #cbd5e1; font-size: 14px; }
+.page-picker-check { color: #4ade80; }
+.page-picker-title {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  overflow-wrap: anywhere; color: #f1f5f9; font-size: 14px; line-height: 1.35;
+}
+.page-picker-session {
+  display: block; margin-top: 2px; color: #94a3b8; font-size: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.page-picker-marks { display: flex; gap: 6px; align-items: center; color: #cbd5e1; font-size: 12px; white-space: nowrap; }
+.page-picker-mark { border: 1px solid #475569; border-radius: 6px; padding: 1px 6px; }
+.page-picker-older { border-color: #b45309; color: #fbbf24; }
+@container (max-width: 640px) {
+  #page-picker-list li { grid-template-columns: 20px minmax(0, 1fr); }
+  .page-picker-marks { grid-column: 2; margin-top: 4px; }
+}

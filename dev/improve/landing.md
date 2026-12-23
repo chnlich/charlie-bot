@@ -381,6 +381,16 @@ other owners' builds. A test that fails inside the write boundary because the bo
 as not run, with the refused path named; the pull request's CI result decides for that test, and the round reports it
 neither as passed nor as a round defect.
 
+When the topic changes a file that a page loads (a style sheet, script or template under `web/`), run every browser
+test, that is every `web/tests/` file that uses `lib/browser_driver`, from the clone's root on the round host before
+Step 5:
+
+    node --test --test-concurrency=4 $(grep -l lib/browser_driver web/tests/*.test.{js,mjs})
+
+It needs no `node_modules`: the tests start the round's browser, and the write boundary allows the run. Run the files
+that fail again on `origin/main`. A failure that the topic causes is settled in the same topic, by a fix or by a test
+update that the evidence names; a failure that `origin/main` has too is reported and does not hold the round.
+
 ## Step 5: write the evidence and open the pull request
 
 The pull request's evidence carries numbers, commands and conclusions. Keep every screenshot, measurement log and

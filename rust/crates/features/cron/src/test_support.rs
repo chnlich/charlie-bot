@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use axum::http::StatusCode;
 use charliebot_core::config::{
-  BackendOption, CONFIG_FILENAME, ConfigSection, HOST_AUTH_SECTION_KEY, HostAuthConfig,
-  PoolBilling, PoolConfig, PoolMember, PoolRule, SectionValue,
+  BackendOption, CONFIG_FILENAME, CharlieBotConfig, ConfigSection, HOST_AUTH_SECTION_KEY,
+  HostAuthConfig, PoolBilling, PoolConfig, PoolMember, PoolRule, SectionValue,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
@@ -13,7 +14,7 @@ use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::Late;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
-  ResumeStyle, Translate, TransportKind,
+  ResumeStyle, ReviewImageReads, Translate, TransportKind,
 };
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::HostLogin;
@@ -22,6 +23,7 @@ use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 use charliebot_services::test_home::{ConfigLoader, features_with_config_reload};
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
+use charliebot_store::run_records::RunRecord;
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::recovery_support::rotation_pools;
@@ -29,15 +31,19 @@ use charliebot_tasks::test_support::{served_checkout, task_runtime_over};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
+use tempfile::TempDir;
+use tokio::sync::Notify;
 
-static SLOW_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
-static SLOW_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+use crate::config::{ScheduledTaskConfig, TaskMode};
+
+static SLOW_HANDLER_STARTED: OnceLock<Notify> = OnceLock::new();
+static SLOW_HANDLER_RELEASE: OnceLock<Notify> = OnceLock::new();
 /// The release of `blocking_synthetic_handler`, which no other test waits on.
-static BLOCKING_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
-static HELD_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
-static HELD_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+static BLOCKING_HANDLER_RELEASE: OnceLock<Notify> = OnceLock::new();
+static HELD_HANDLER_STARTED: OnceLock<Notify> = OnceLock::new();
+static HELD_HANDLER_RELEASE: OnceLock<Notify> = OnceLock::new();
 static ABORTED_FIRST_CALLS: AtomicUsize = AtomicUsize::new(0);
-static ABORTED_FIRST_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
+static ABORTED_FIRST_STARTED: OnceLock<Notify> = OnceLock::new();
 /// The gates of `gated_synthetic_handler`, by the gate name a task passes in its `handler_args`.
 static HANDLER_GATES: Mutex<BTreeMap<String, Arc<HandlerGate>>> = Mutex::new(BTreeMap::new());
 
@@ -63,18 +69,18 @@ fn auto_pool(members: &[&str]) -> PoolConfig {
   }
 }
 
-pub fn feature_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+pub fn feature_context() -> (TempDir, Arc<TaskRuntime>) {
   feature_context_with_extra_backends(&[])
 }
 
 /// A feature context whose config holds no backend option: a host with no backend for a new session.
-pub fn feature_context_without_backends() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+pub fn feature_context_without_backends() -> (TempDir, Arc<TaskRuntime>) {
   feature_context_with_entries(&[], None, &[])
 }
 
 pub fn feature_context_with_extra_backends(
   extra_backend_ids: &[&str],
-) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+) -> (TempDir, Arc<TaskRuntime>) {
   let entries: Vec<(&str, &str, Mapping)> = std::iter::once("synthetic")
     .chain(extra_backend_ids.iter().copied())
     .map(|id| (id, "synthetic", Mapping::new()))
@@ -84,7 +90,7 @@ pub fn feature_context_with_extra_backends(
 
 /// A feature context whose `backends.pools` holds the priority pool `auto` over `members`, each a synthetic backend
 /// option in config order.
-pub fn feature_context_with_auto(members: &[&str]) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+pub fn feature_context_with_auto(members: &[&str]) -> (TempDir, Arc<TaskRuntime>) {
   feature_context_with_auto_login_hosts(members, &[])
 }
 
@@ -92,7 +98,7 @@ pub fn feature_context_with_auto(members: &[&str]) -> (tempfile::TempDir, Arc<Ta
 /// task's `improve_host` may name any of them.
 /// The second option is `claude`, a `cc-claude` type: the member kind that a keyed task's session holds (see
 /// [`keyed_manager`]). The third is `gemini`, a type no keyed round may run on. The fourth is [`PROXY_BACKEND_ID`].
-pub fn feature_context_with_login_hosts(hosts: &[&str]) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+pub fn feature_context_with_login_hosts(hosts: &[&str]) -> (TempDir, Arc<TaskRuntime>) {
   feature_context_with_entries(
     &[
       ("synthetic", "synthetic", Mapping::new()),
@@ -109,7 +115,7 @@ pub fn feature_context_with_login_hosts(hosts: &[&str]) -> (tempfile::TempDir, A
 pub fn feature_context_with_auto_login_hosts(
   members: &[&str],
   hosts: &[&str],
-) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+) -> (TempDir, Arc<TaskRuntime>) {
   let entries: Vec<(&str, &str, Mapping)> =
     members.iter().map(|id| (*id, "synthetic", Mapping::new())).collect();
   feature_context_with_entries(&entries, Some(auto_pool(members)), hosts)
@@ -168,14 +174,14 @@ fn feature_context_with_entries(
   entries: &[(&str, &str, Mapping)],
   auto: Option<PoolConfig>,
   login_hosts: &[&str],
-) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+) -> (TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary cron home");
   let checkout = served_repo_checkout(&home);
   feature_context_at(home, entries, auto, login_hosts, checkout, &DiskFloor::default())
 }
 
 /// A feature context whose repo root is `repo`, for a test that reads templates from a checkout of its own.
-pub fn feature_context_with_repo_root(repo: &Path) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+pub fn feature_context_with_repo_root(repo: &Path) -> (TempDir, Arc<TaskRuntime>) {
   // The test's own checkout reads an empty turn-end check list, as the served checkout of the real repo does.
   std::fs::create_dir_all(repo.join("hooks")).expect("hooks directory provisions");
   std::fs::write(repo.join("hooks/turn_end.json"), "[]").expect("empty check list writes");
@@ -220,10 +226,7 @@ pub const LOW_DISK_FLOOR_GIB: i64 = 1_000_000_000;
 
 /// The synthetic feature context over `home` serving the disk floor `floor`. A restart builds the next server's context
 /// this way, over the home of the earlier one.
-pub fn feature_context_on_home(
-  home: tempfile::TempDir,
-  floor: &DiskFloor,
-) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+pub fn feature_context_on_home(home: TempDir, floor: &DiskFloor) -> (TempDir, Arc<TaskRuntime>) {
   let checkout = served_repo_checkout(&home);
   feature_context_at(
     home,
@@ -238,7 +241,7 @@ pub fn feature_context_on_home(
 /// A synthetic feature context whose disk floor is `min_free_disk_gib`, with the handle that changes the floor.
 pub fn feature_context_with_disk_floor(
   min_free_disk_gib: i64,
-) -> (tempfile::TempDir, Arc<TaskRuntime>, DiskFloor) {
+) -> (TempDir, Arc<TaskRuntime>, DiskFloor) {
   let floor = DiskFloor::new(min_free_disk_gib);
   let (home, tasks) =
     feature_context_on_home(tempfile::tempdir().expect("temporary cron home"), &floor);
@@ -247,18 +250,18 @@ pub fn feature_context_with_disk_floor(
 
 /// The checkout of the real repo that the fixture's runs read, served from `home`: the repo's files, with an empty
 /// turn-end check list. The production checks are the server's contributions, which this fixture does not register.
-fn served_repo_checkout(home: &tempfile::TempDir) -> PathBuf {
+fn served_repo_checkout(home: &TempDir) -> PathBuf {
   served_checkout(&repo_root(), home.path()).expect("served checkout provisions")
 }
 
 fn feature_context_at(
-  home: tempfile::TempDir,
+  home: TempDir,
   entries: &[(&str, &str, Mapping)],
   auto: Option<PoolConfig>,
   login_hosts: &[&str],
   repo: PathBuf,
   floor: &DiskFloor,
-) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+) -> (TempDir, Arc<TaskRuntime>) {
   std::fs::create_dir_all(home.path().join("sessions")).expect("session directory provisions");
   std::fs::create_dir_all(home.path().join("config.d/cron.d")).expect("cron directory provisions");
   std::fs::create_dir_all(home.path().join("state")).expect("state directory provisions");
@@ -372,11 +375,11 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 /// Hangs on its first fire, so a stop aborts that fire, and returns on each later fire.
 fn aborted_first_synthetic_handler(
   _features: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
     if ABORTED_FIRST_CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
-      ABORTED_FIRST_STARTED.get_or_init(tokio::sync::Notify::new).notify_one();
+      ABORTED_FIRST_STARTED.get_or_init(Notify::new).notify_one();
       std::future::pending::<()>().await;
     }
     Ok("aborted-first synthetic result".to_string())
@@ -385,35 +388,35 @@ fn aborted_first_synthetic_handler(
 
 /// Waits until the first fire of `aborted_first_synthetic_handler` has started.
 pub(crate) async fn aborted_first_handler_started() {
-  ABORTED_FIRST_STARTED.get_or_init(tokio::sync::Notify::new).notified().await;
+  ABORTED_FIRST_STARTED.get_or_init(Notify::new).notified().await;
 }
 
 fn held_synthetic_handler(
   _features: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
-    HELD_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notify_one();
-    HELD_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notified().await;
+    HELD_HANDLER_STARTED.get_or_init(Notify::new).notify_one();
+    HELD_HANDLER_RELEASE.get_or_init(Notify::new).notified().await;
     Ok("held synthetic result".to_string())
   })
 }
 
 /// Waits until a fire of `held_synthetic_handler` has started.
 pub(crate) async fn held_handler_started() {
-  HELD_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notified().await;
+  HELD_HANDLER_STARTED.get_or_init(Notify::new).notified().await;
 }
 
 /// Releases the held `held_synthetic_handler` fire. A release sent before the fire waits keeps a permit.
 pub(crate) fn release_held_handler() {
-  HELD_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
+  HELD_HANDLER_RELEASE.get_or_init(Notify::new).notify_one();
 }
 
 /// The two signals of one gate: a fire marks `started` and then waits on `release`.
 #[derive(Default)]
 struct HandlerGate {
-  started: tokio::sync::Notify,
-  release: tokio::sync::Notify,
+  started: Notify,
+  release: Notify,
 }
 
 fn handler_gate(name: &str) -> Arc<HandlerGate> {
@@ -425,7 +428,7 @@ fn handler_gate(name: &str) -> Arc<HandlerGate> {
 /// own fire and no other test's fire.
 fn gated_synthetic_handler(
   _features: Arc<FeatureContext>,
-  args: serde_json::Map<String, serde_json::Value>,
+  args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   let gate_name = args
     .get("gate")
@@ -454,7 +457,7 @@ pub(crate) fn release_gated_handler(name: &str) {
 /// reads both the whole chain and its redaction.
 fn failing_chain_synthetic_handler(
   _features: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
     let cause = anyhow::anyhow!("the synthetic store refused the key synthetic-access-key");
@@ -465,7 +468,7 @@ fn failing_chain_synthetic_handler(
 /// Returns an empty summary when its task passes `silent` in `handler_args`, and fails when it passes none.
 fn silent_synthetic_handler(
   _features: Arc<FeatureContext>,
-  args: serde_json::Map<String, serde_json::Value>,
+  args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async move {
     if args.contains_key("silent") {
@@ -478,11 +481,11 @@ fn silent_synthetic_handler(
 
 fn slow_synthetic_handler(
   _features: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
-    SLOW_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notify_one();
-    SLOW_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notified().await;
+    SLOW_HANDLER_STARTED.get_or_init(Notify::new).notify_one();
+    SLOW_HANDLER_RELEASE.get_or_init(Notify::new).notified().await;
     Ok("slow synthetic result".to_string())
   })
 }
@@ -490,30 +493,30 @@ fn slow_synthetic_handler(
 /// Releases the held `slow_synthetic_handler` fire, whose result the test has already inspected. A fire released before
 /// it waits keeps a permit, so the call order between the test and the handler does not matter.
 pub(crate) fn release_slow_handler() {
-  SLOW_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
+  SLOW_HANDLER_RELEASE.get_or_init(Notify::new).notify_one();
 }
 
 fn blocking_synthetic_handler(
   _features: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
-    BLOCKING_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notified().await;
+    BLOCKING_HANDLER_RELEASE.get_or_init(Notify::new).notified().await;
     Ok("blocking synthetic result".to_string())
   })
 }
 
 /// Releases the held `blocking_synthetic_handler` fire. A release before the fire waits keeps a permit.
 pub(crate) fn release_blocking_handler() {
-  BLOCKING_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
+  BLOCKING_HANDLER_RELEASE.get_or_init(Notify::new).notify_one();
 }
 
 fn waiting_synthetic_handler(
   _features: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
-    SLOW_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notified().await;
+    SLOW_HANDLER_STARTED.get_or_init(Notify::new).notified().await;
     Ok("waiting synthetic result".to_string())
   })
 }
@@ -528,7 +531,7 @@ impl BackendFactory for TestBackendFactory {
   fn build(
     &self,
     _option: Option<&BackendOption>,
-    _cfg: &charliebot_core::config::CharlieBotConfig,
+    _cfg: &CharlieBotConfig,
     _launch: LaunchArgs,
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     Ok(Box::new(TestBackend))
@@ -593,7 +596,7 @@ fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(TestBackendFactory),
@@ -741,7 +744,7 @@ pub static GIT_PROGRAM_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_
 /// (none of them untracked) and removes the worktree. Every other call fails, so the test reports it. The core git module's `test-hooks` program override routes its git
 /// spawns through the script.
 pub struct FakeGit {
-  dir: tempfile::TempDir,
+  dir: TempDir,
 }
 
 impl FakeGit {
@@ -915,7 +918,7 @@ async fn task_manager(
 
 /// Write the cron.d host file of `task`, with its prompt in a prompt file that the file points to. The file holds the
 /// task's fields as the loader reads them back.
-pub fn write_task_file(home: &Path, task: &crate::config::ScheduledTaskConfig) -> PathBuf {
+pub fn write_task_file(home: &Path, task: &ScheduledTaskConfig) -> PathBuf {
   let mut body = Map::new();
   body.insert("cron".to_string(), Value::String(task.cron.clone()));
   body.insert("timezone".to_string(), Value::String(task.timezone.clone()));
@@ -931,8 +934,8 @@ pub fn write_task_file(home: &Path, task: &crate::config::ScheduledTaskConfig) -
   }
   if let Some(mode) = task.mode {
     let mode = match mode {
-      crate::config::TaskMode::Master => "master",
-      crate::config::TaskMode::Worker => "worker",
+      TaskMode::Master => "master",
+      TaskMode::Worker => "worker",
     };
     body.insert("mode".to_string(), Value::String(mode.to_string()));
   }
@@ -949,7 +952,7 @@ pub async fn bound_delegate(
   session_id: &str,
   task_name: &str,
   note: &str,
-) -> (axum::http::StatusCode, Value) {
+) -> (StatusCode, Value) {
   let body = json!({
     "session_id": session_id,
     "description": note,
@@ -959,10 +962,7 @@ pub async fn bound_delegate(
 }
 
 /// Post a bound delegation body to the tasks route, as `bound_delegate` does, for a test that adds fields to it.
-pub async fn post_bound_delegation(
-  tasks: &Arc<TaskRuntime>,
-  body: Value,
-) -> (axum::http::StatusCode, Value) {
+pub async fn post_bound_delegation(tasks: &Arc<TaskRuntime>, body: Value) -> (StatusCode, Value) {
   use axum::body::Body;
   use axum::http::{Method, Request, header};
   use tower::ServiceExt;
@@ -985,15 +985,15 @@ pub async fn post_bound_delegation(
 /// unless the delegation is accepted.
 pub async fn bound_round_leaf(
   tasks: &Arc<TaskRuntime>,
-  task: &crate::config::ScheduledTaskConfig,
+  task: &ScheduledTaskConfig,
   note: &str,
-) -> (SessionMetadata, charliebot_store::run_records::RunRecord) {
+) -> (SessionMetadata, RunRecord) {
   let features = &tasks.features;
   let home = features.config.get().unwrap().charliebot_home.clone();
   write_task_file(&home, task);
   let session_id = task.session_id.as_deref().expect("a bound task names its session");
   let (status, body) = bound_delegate(tasks, session_id, &task.name, note).await;
-  assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+  assert_eq!(status, StatusCode::OK, "{body}");
   let leaf_id = body["session_id"].as_str().expect("the response names the worker").to_string();
   let leaf = features.store.get_session(&leaf_id).await.unwrap().expect("the worker exists");
   let run = features

@@ -62,6 +62,22 @@ async fn compact_session_transcript(
   .await
 }
 
+/// Copies the transcript of `session_id` from one login to another on the blocking pool.
+async fn move_transcript_copy(
+  session_id: &str,
+  from: &ClaudeAccount,
+  to: &ClaudeAccount,
+) -> anyhow::Result<()> {
+  let session_id = session_id.to_string();
+  let from_dir = from.config_dir.clone();
+  let to_dir = to.config_dir.clone();
+  claude_accounts::on_blocking_pool(move || {
+    claude_accounts::move_transcript(&session_id, Path::new(&from_dir), Path::new(&to_dir))?;
+    Ok(())
+  })
+  .await
+}
+
 /// Moves a conversation's transcript from the login that holds it to the login a run is placed on, so the run resumes
 /// the conversation there. A placed login that already holds a newer copy refuses the move, and that copy is adopted.
 pub async fn move_transcript_to_login(
@@ -70,11 +86,7 @@ pub async fn move_transcript_to_login(
   previous: &ClaudeAccount,
   chosen: &ClaudeAccount,
 ) -> Result<(), LaunchRefused> {
-  match claude_accounts::move_transcript(
-    session_id,
-    Path::new(&previous.config_dir),
-    Path::new(&chosen.config_dir),
-  ) {
+  match move_transcript_copy(session_id, previous, chosen).await {
     Ok(_) => Ok(()),
     Err(error) if claude_accounts::is_newer_transcript_refusal(&error) => adopt_transcript_holder(
       ctx,
@@ -130,16 +142,26 @@ async fn probe_reconcile_label(
   let Some(label) = label else {
     return Ok(());
   };
-  let label_copy = claude_accounts::transcript_path(Path::new(&label.config_dir), session_id)?;
-  let newest = claude_accounts::newest_transcript_copy(&ctx.cfg, session_id)?;
-  let (Some(label_copy), Some((newest_account, newest_copy))) = (label_copy, newest) else {
+  let cfg = Arc::clone(&ctx.cfg);
+  let label_dir = label.config_dir.clone();
+  let searched_id = session_id.to_string();
+  let split_holder = claude_accounts::on_blocking_pool(move || {
+    let label_copy = claude_accounts::transcript_path(Path::new(&label_dir), &searched_id)?;
+    let newest = claude_accounts::newest_transcript_copy(&cfg, &searched_id)?;
+    let (Some(label_copy), Some((newest_account, newest_copy))) = (label_copy, newest) else {
+      return Ok(None);
+    };
+    if newest_copy == label_copy
+      || !claude_accounts::transcript_lineage_split(&label_copy, &newest_copy)?
+    {
+      return Ok(None);
+    }
+    Ok(Some(newest_account))
+  })
+  .await?;
+  let Some(newest_account) = split_holder else {
     return Ok(());
   };
-  if newest_copy == label_copy
-    || !claude_accounts::transcript_lineage_split(&label_copy, &newest_copy)?
-  {
-    return Ok(());
-  }
   adopt_transcript_holder(
     ctx,
     Some(session_id),
@@ -381,11 +403,7 @@ pub async fn prepare_relay(
       });
     }
   };
-  let moved = claude_accounts::move_transcript(
-    session_id,
-    Path::new(&current.config_dir),
-    Path::new(&next.account.config_dir),
-  );
+  let moved = move_transcript_copy(session_id, current, &next.account).await;
   match moved {
     Ok(_) => {}
     Err(error)

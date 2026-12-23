@@ -120,7 +120,15 @@ impl IdleCompaction {
     let task = tokio::spawn(async move {
       ready.await.expect("idle timer is released after its handle is stored");
       sleep(delay).await;
-      match manager.fire_at_inner(&task_session_id, UtcDateTime::now(), true) {
+      // The check reads the session's transcript and history, so it runs on the blocking pool.
+      let fire = {
+        let manager = manager.clone();
+        let session_id = task_session_id.clone();
+        claude_accounts::on_blocking_pool(move || {
+          manager.fire_at_inner(&session_id, UtcDateTime::now(), true)
+        })
+      };
+      match fire.await {
         Ok(Some(compaction)) => {
           if let Err(error) = compaction.await {
             tracing::error!(target: AGENTS_LOG_TARGET, session = %task_session_id, error = %error, "claude_idle_compaction_task_join_failed");
@@ -128,7 +136,7 @@ impl IdleCompaction {
         }
         Ok(None) => {}
         Err(error) => {
-          tracing::error!(target: AGENTS_LOG_TARGET, session = %task_session_id, error = %error, "claude_idle_compaction_trigger_failed");
+          tracing::error!(target: AGENTS_LOG_TARGET, session = %task_session_id, error = ?error, "claude_idle_compaction_trigger_failed");
         }
       }
     });
@@ -396,27 +404,19 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
         inspect_features.config.get().context("loading config.yaml for idle Claude compaction")?;
       let (context_tokens, last_request_at) = inspect_context_state(&metadata)?;
       let compacted_after_request = if let Some(last_request_at) = last_request_at {
-        // The scan of the cached history runs in `block_in_place`, so its blocking reads do not stall other tasks.
-        let store = Arc::clone(&inspect_features.store);
-        let session_id = inspect_session_id.clone();
-        tokio::task::block_in_place(move || {
-          let events = store.load_chat_events_shared_sync(&session_id)?;
-          let newest_compaction = events
-            .iter()
-            .rev()
-            .find(|event| {
-              event.get("type").and_then(CompactValue::as_str)
-                == Some(event_types::CONTEXT_COMPACTED)
-                && event.get("timestamp").and_then(CompactValue::as_str).is_some()
-            })
-            .and_then(|event| event.get("timestamp"))
-            .and_then(CompactValue::as_str)
-            .map(UtcDateTime::parse)
-            .transpose()?;
-          Ok::<_, anyhow::Error>(
-            newest_compaction.is_some_and(|timestamp| timestamp > last_request_at),
-          )
-        })?
+        let events = inspect_features.store.load_chat_events_shared_sync(&inspect_session_id)?;
+        let newest_compaction = events
+          .iter()
+          .rev()
+          .find(|event| {
+            event.get("type").and_then(CompactValue::as_str) == Some(event_types::CONTEXT_COMPACTED)
+              && event.get("timestamp").and_then(CompactValue::as_str).is_some()
+          })
+          .and_then(|event| event.get("timestamp"))
+          .and_then(CompactValue::as_str)
+          .map(UtcDateTime::parse)
+          .transpose()?;
+        newest_compaction.is_some_and(|timestamp| timestamp > last_request_at)
       } else {
         false
       };

@@ -47,13 +47,13 @@ const USAGE_COUNTERS: [&str; 4] =
   ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"];
 
 /// The quoted `COMPACT_BOUNDARY` word that selects a transcript line carrying a compaction boundary, so
-/// `read_transcript_rows` parses only those lines.
+/// `read_transcript_rows` parses only the selected lines.
 fn boundary_marker() -> String {
   format!("\"{COMPACT_BOUNDARY}\"")
 }
 
 /// The quoted `COST_STATE` word that selects a transcript line carrying a per-model cost state, so
-/// `read_transcript_rows` parses only those lines.
+/// `read_transcript_rows` parses only the selected lines.
 fn cost_state_marker() -> String {
   format!("\"{COST_STATE}\"")
 }
@@ -138,7 +138,8 @@ pub fn relay_compaction_wanted(
   }))
 }
 
-pub(crate) fn read_transcript_rows(path: &Path, marker: &str) -> anyhow::Result<Vec<Value>> {
+/// The object rows of the transcript's lines that contain any of `markers`.
+pub(crate) fn read_transcript_rows(path: &Path, markers: &[&str]) -> anyhow::Result<Vec<Value>> {
   let file = File::open(path).with_context(|| format!("opening transcript {}", path.display()))?;
   let mut file = BufReader::new(file);
   let mut rows = Vec::new();
@@ -149,7 +150,7 @@ pub(crate) fn read_transcript_rows(path: &Path, marker: &str) -> anyhow::Result<
       break;
     }
     let line = String::from_utf8_lossy(&bytes);
-    if !line.contains(marker) {
+    if !markers.iter().any(|marker| line.contains(marker)) {
       continue;
     }
     if let Ok(row) = serde_json::from_str::<Value>(&line)
@@ -161,23 +162,33 @@ pub(crate) fn read_transcript_rows(path: &Path, marker: &str) -> anyhow::Result<
   Ok(rows)
 }
 
-pub fn count_compact_boundaries(path: &Path) -> anyhow::Result<usize> {
-  Ok(
-    read_transcript_rows(path, &boundary_marker())?
-      .into_iter()
-      .filter(|row| row.get("subtype").and_then(Value::as_str) == Some(COMPACT_BOUNDARY))
-      .count(),
-  )
+/// What one pass over a transcript tells a compaction run.
+#[derive(Debug, PartialEq)]
+struct CompactionReading {
+  boundaries: usize,
+  /// `modelUsage` of the newest cost-state row.
+  model_usage: Map<String, Value>,
+  /// `compactMetadata` of the newest boundary row, with snake-case keys.
+  boundary_metadata: Option<Value>,
 }
 
-fn newest_cost_state_model_usage(path: &Path) -> anyhow::Result<Map<String, Value>> {
-  let mut newest = Map::new();
-  for row in read_transcript_rows(path, &cost_state_marker())? {
+fn read_compaction_state(path: &Path) -> anyhow::Result<CompactionReading> {
+  let mut reading =
+    CompactionReading { boundaries: 0, model_usage: Map::new(), boundary_metadata: None };
+  for row in read_transcript_rows(path, &[&boundary_marker(), &cost_state_marker()])? {
+    if row.get("subtype").and_then(Value::as_str) == Some(COMPACT_BOUNDARY) {
+      reading.boundaries += 1;
+      reading.boundary_metadata = row
+        .get("compactMetadata")
+        .and_then(Value::as_object)
+        .map(|meta| Value::Object(snake_case_keys(meta)));
+    }
     if row.get("type").and_then(Value::as_str) == Some(COST_STATE) {
-      newest = row.get(MODEL_USAGE).and_then(Value::as_object).cloned().unwrap_or_default();
+      reading.model_usage =
+        row.get(MODEL_USAGE).and_then(Value::as_object).cloned().unwrap_or_default();
     }
   }
-  Ok(newest)
+  Ok(reading)
 }
 
 fn snake_case_keys(meta: &Map<String, Value>) -> Map<String, Value> {
@@ -199,22 +210,6 @@ fn snake_case_keys(meta: &Map<String, Value>) -> Map<String, Value> {
       (converted, value.clone())
     })
     .collect()
-}
-
-fn newest_boundary_compact_metadata(path: &Path) -> anyhow::Result<Option<Value>> {
-  let rows = read_transcript_rows(path, &boundary_marker())?;
-  let Some(row) = rows
-    .into_iter()
-    .rfind(|row| row.get("subtype").and_then(Value::as_str) == Some(COMPACT_BOUNDARY))
-  else {
-    return Ok(None);
-  };
-  Ok(
-    row
-      .get("compactMetadata")
-      .and_then(Value::as_object)
-      .map(|meta| Value::Object(snake_case_keys(meta))),
-  )
 }
 
 pub fn compaction_command(
@@ -501,12 +496,20 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
     session_id
   };
   let program = argv.first().context("compaction argv is empty")?;
-  let Some(transcript) = claude_accounts::transcript_path(config_dir, session_id)? else {
+  let searched_dir = config_dir.to_path_buf();
+  let searched_id = session_id.to_string();
+  let found = claude_accounts::on_blocking_pool(move || {
+    let Some(transcript) = claude_accounts::transcript_path(&searched_dir, &searched_id)? else {
+      return Ok(None);
+    };
+    let reading = read_compaction_state(&transcript)?;
+    Ok(Some((transcript, reading)))
+  })
+  .await?;
+  let Some((transcript, before)) = found else {
     let error = format!("no transcript for {session_id} under {}", config_dir.display());
     return fail(emit, &error, log_session_id, account_label, model, failure_trigger).await;
   };
-  let before = count_compact_boundaries(&transcript)?;
-  let baseline = newest_cost_state_model_usage(&transcript)?;
   tracing::info!(target: AGENTS_LOG_TARGET, cc_session_id = session_id, pre_tokens, session = %log_session_id, account = account_label, trigger, "claude_compaction_starting");
   let spec = SpawnSpec::new(
     program,
@@ -572,12 +575,13 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
   };
   let stdout = stdout_reader.await.context("joining compaction stdout reader")??;
   let stderr = stderr_reader.await.context("joining compaction stderr reader")??;
-  let after = count_compact_boundaries(&transcript)?;
+  let after = claude_accounts::on_blocking_pool(move || read_compaction_state(&transcript)).await?;
   let exit_code = proc_status::code_of(status).expect("an exit status has a code or signal");
   if let Some(error) = unread {
     unread_prompt::judge(error, Some(exit_code))?;
   }
-  let mut outcome = judge(exit_code, &stdout, &baseline, before, after, family);
+  let mut outcome =
+    judge(exit_code, &stdout, &before.model_usage, before.boundaries, after.boundaries, family);
   if !outcome.ok {
     let stderr = String::from_utf8_lossy(&stderr);
     let stderr = stderr.trim();
@@ -603,7 +607,7 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
     .await?;
     return Ok(outcome);
   }
-  let mut metadata = newest_boundary_compact_metadata(&transcript)?;
+  let mut metadata = after.boundary_metadata;
   if let Some(pre_tokens) = pre_tokens {
     let object = metadata
       .get_or_insert_with(|| Value::Object(Map::new()))
@@ -659,6 +663,9 @@ async fn fail(
     cache_read_tokens: None,
   })
 }
+
+#[cfg(test)]
+mod transcript_read_tests;
 
 #[cfg(test)]
 mod tests {
@@ -734,7 +741,7 @@ mod tests {
   }
 
   /// A home whose compaction runs on the Sonnet option, for the families that Fable sessions name.
-  fn config(home: &Path) -> CharlieBotConfig {
+  pub(super) fn config(home: &Path) -> CharlieBotConfig {
     load(
       home,
       &format!(
@@ -809,7 +816,7 @@ mod tests {
     .unwrap();
   }
 
-  fn emit_sink() -> (EmitFn, Arc<Mutex<Vec<Value>>>) {
+  pub(super) fn emit_sink() -> (EmitFn, Arc<Mutex<Vec<Value>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
     (

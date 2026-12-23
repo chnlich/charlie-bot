@@ -44,7 +44,7 @@ fn is_sidechain(row: &Value) -> bool {
 fn transcript_state(path: &Path) -> anyhow::Result<TranscriptState> {
   let mut state =
     TranscriptState { context_tokens: None, last_request_at: None, compacted_after_request: false };
-  for row in claude_compaction::read_transcript_rows(path, "\"usage\"")? {
+  for row in claude_compaction::read_transcript_rows(path, &["\"usage\""])? {
     if row.get("type").and_then(Value::as_str) != Some("assistant") || is_sidechain(&row) {
       continue;
     }
@@ -66,7 +66,7 @@ fn transcript_state(path: &Path) -> anyhow::Result<TranscriptState> {
   }
   if let Some(request_at) = state.last_request_at {
     let marker = format!("\"{}\"", event_types::COMPACT_BOUNDARY);
-    for row in claude_compaction::read_transcript_rows(path, &marker)? {
+    for row in claude_compaction::read_transcript_rows(path, &[&marker])? {
       let is_boundary =
         row.get("subtype").and_then(Value::as_str) == Some(event_types::COMPACT_BOUNDARY);
       if is_boundary && row_timestamp(&row)? > request_at {
@@ -114,10 +114,18 @@ pub fn arm(ctx: WorkerIdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
     idle.disarm(session_id);
     let cfg = features.config.get().context("loading config.yaml for worker idle compaction")?;
     let default_dir = login_dirs::claude_config_dir()?;
-    let Some((_, transcript)) = locate(&cfg, option, resume_id, &default_dir)? else {
-      return Ok(());
-    };
-    let Some(armed_at) = transcript_state(&transcript)?.last_request_at else {
+    let read_cfg = Arc::clone(&cfg);
+    let read_option = option.clone();
+    let read_resume_id = resume_id.to_string();
+    let armed_at = claude_accounts::on_blocking_pool(move || {
+      let Some((_, transcript)) = locate(&read_cfg, &read_option, &read_resume_id, &default_dir)?
+      else {
+        return Ok(None);
+      };
+      Ok(transcript_state(&transcript)?.last_request_at)
+    })
+    .await?;
+    let Some(armed_at) = armed_at else {
       return Ok(());
     };
     if classify(UtcDateTime::now().into_inner() - armed_at.into_inner()) == StartupIdle::Expired {

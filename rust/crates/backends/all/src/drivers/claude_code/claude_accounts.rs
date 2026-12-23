@@ -752,6 +752,13 @@ pub fn move_transcript(
   Ok(dst)
 }
 
+/// Runs transcript file work on the blocking pool, so a large transcript does not hold an async worker thread.
+pub(super) async fn on_blocking_pool<T: Send + 'static>(
+  work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+  tokio::task::spawn_blocking(work).await.context("the Claude transcript task failed")?
+}
+
 pub fn newest_transcript_copy(
   cfg: &CharlieBotConfig,
   session_id: &str,

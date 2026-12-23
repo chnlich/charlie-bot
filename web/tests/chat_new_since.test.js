@@ -559,6 +559,10 @@ test('noteOpen feeds the mount, and the read reports the newest event index', ()
       'the read reports the newest event index the engine holds');
   assert.equal(context.Chat.NewSince.maxSeenSeq('sess-other'), null,
       'another session reports no position');
+  // A page load posts that read right after this mount. The next projection still draws against the recorded position.
+  engine.reproject('new-since');
+  settle(timers);
+  assert.equal(dividerLabel(root), '1 new since your last visit', 'the load keeps what was new at it');
 });
 
 // ---- worker sessions ---------------------------------------------------------

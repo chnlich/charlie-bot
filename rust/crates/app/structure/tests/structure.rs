@@ -1253,6 +1253,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::config::CONFIG_D_DIR_NAME`.",
   },
   OwnerRow {
+    name: "dev/cron",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::served_tree::DEV_CRON_DIR`.",
+  },
+  OwnerRow {
     name: "cron.d",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::CRON_D_DIR_NAME`.",

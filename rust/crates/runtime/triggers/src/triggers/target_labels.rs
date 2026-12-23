@@ -1,5 +1,6 @@
 //! The labels a wake gives its watch targets, and the note it carries for a probe error.
 
+use charliebot_compat::host_auth_page::login_row_id;
 use charliebot_store::trigger_files::WatchTarget;
 
 /// The log part of a target label, or nothing for a target without a log.
@@ -25,7 +26,7 @@ pub(super) fn alive_label(target: &WatchTarget) -> String {
       still_alive_label(&format!("{host}:{pid}"), log.as_deref())
     }
     WatchTarget::SlurmJob { host, job_id } => slurm_label(host.as_deref(), *job_id),
-    WatchTarget::Login { name } => format!("login:{name}"),
+    WatchTarget::Login { name } => login_row_id(name),
   }
 }
 

@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use charliebot_compat::host_auth_page::login_row_link;
+use charliebot_compat::host_auth_page::{login_row_id, login_row_link};
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::OpenWaitingRow;
@@ -92,7 +92,7 @@ impl TriggerManager {
             match rows.iter().find(|row| row.name == *name) {
               None => removed.push(name.clone()),
               Some(row) if login_finished(row, trigger.created_at)? => {
-                let label = format!("login:{name}");
+                let label = login_row_id(name);
                 if !finished.contains(&label) {
                   finished.push(label);
                 }
@@ -102,7 +102,7 @@ impl TriggerManager {
           }
           if !removed.is_empty() {
             for name in removed {
-              finished.push(format!("login:{name} (removed)"));
+              finished.push(format!("{} (removed)", login_row_id(&name)));
             }
             return Ok(WaitGroupOutcome {
               finished,
@@ -135,7 +135,7 @@ impl TriggerManager {
       }
       sleep(self.timing.login_poll.min(remaining_until(trigger.fire_at))).await;
     }
-    let still_alive = waiting.iter().map(|name| format!("login:{name}")).collect();
+    let still_alive = waiting.iter().map(|name| login_row_id(name)).collect();
     // Every row is renewed, ok ones included, so the next leg still watches a row that turned ok.
     let renewable = names.into_iter().map(|name| WatchTarget::Login { name }).collect();
     Ok(WaitGroupOutcome {
@@ -169,7 +169,7 @@ impl TriggerManager {
       }
     }
     let checks = names.iter().map(|name| {
-      let id = format!("login:{name}");
+      let id = login_row_id(name);
       let check = readers.watch_check;
       let features = Arc::clone(&self.features);
       async move {

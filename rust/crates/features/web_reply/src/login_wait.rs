@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use axum::http::StatusCode;
 use charliebot_compat::host_auth_page::{
-  LOGIN_FRAGMENT_PREFIX, PAGE_PATH, SUDO_FRAGMENT_PREFIX, login_row_link,
+  LOGIN_ROW_PREFIX, PAGE_PATH, SUDO_FRAGMENT_PREFIX, login_row_id, login_row_link,
 };
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::SudoIsPendingFn;
@@ -53,7 +53,7 @@ pub(crate) fn login_target_name(link: Option<&str>) -> Option<String> {
   if path != PAGE_PATH {
     return None;
   }
-  fragment?.strip_prefix(LOGIN_FRAGMENT_PREFIX).filter(|name| !name.is_empty()).map(str::to_string)
+  fragment?.strip_prefix(LOGIN_ROW_PREFIX).filter(|name| !name.is_empty()).map(str::to_string)
 }
 
 /// The refusal of a write that names a login link the catalog cannot take. Nothing is stored.
@@ -119,11 +119,12 @@ pub(crate) async fn gate_written_items(
       continue;
     };
     let link = item.link.as_deref().expect("a login target names its link");
+    let target = login_row_id(&name);
     return Err(refuse(
       StatusCode::BAD_REQUEST,
       format!(
         "waiting link {link:?} names login {name:?}: a browser login waits through its login watch, not a stored \
-         item; register `charliebot session trigger --watch login:{name} --max-wait {MAX_WATCH_WAIT_SECONDS} \
+         item; register `charliebot session trigger --watch {target} --max-wait {MAX_WATCH_WAIT_SECONDS} \
          --message \"<what the login unblocks>\"` instead"
       ),
     ));

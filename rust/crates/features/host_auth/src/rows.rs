@@ -11,6 +11,7 @@ use std::io;
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use charliebot_compat::host_auth_page::{LOGIN_ROW_PREFIX, login_row_id};
 use charliebot_services::host_row::HostLoginRow;
 use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
@@ -40,8 +41,10 @@ enum RowId<'a> {
 }
 
 fn parse_id(id: &str) -> Option<RowId<'_>> {
+  if let Some(name) = id.strip_prefix(LOGIN_ROW_PREFIX) {
+    return Some(RowId::Login(name));
+  }
   match id.split_once(':')? {
-    ("login", name) => Some(RowId::Login(name)),
     ("host", alias) => Some(RowId::Host(alias)),
     _ => None,
   }
@@ -90,7 +93,7 @@ fn login_row<'a>(
     None => None,
   };
   let mut row = Row {
-    id: format!("login:{}", login.name),
+    id: login_row_id(&login.name),
     name: login.name.clone(),
     alias: login.host.clone(),
     hostname: host

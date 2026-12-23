@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::Context;
+use charliebot_compat::host_auth_page::LOGIN_ROW_PREFIX;
 use charliebot_services::hooks::HostLogin;
 use charliebot_services::host_row::READBACK_TIMEOUT_SEC;
 
@@ -56,7 +57,7 @@ where
   F: Future<Output = io::Result<(i32, String)>> + Send,
 {
   let listed = id
-    .strip_prefix("login:")
+    .strip_prefix(LOGIN_ROW_PREFIX)
     .and_then(|name| logins.iter().find(|login| login.name == name))
     .and_then(|login| Some((login, login.host.as_ref()?)))
     .filter(|(_, alias)| tailscale_hosts.contains(alias));

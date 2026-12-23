@@ -17,6 +17,8 @@ use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
 use tokio::sync::watch;
 use tokio::sync::watch::{Receiver, Sender};
+#[cfg(test)]
+use tokio::task::AbortHandle;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
@@ -303,7 +305,7 @@ impl IdleCompaction {
 
   /// The abort handle of the session's pending timer, for a test that checks the timer was cancelled.
   #[cfg(test)]
-  pub(crate) fn timer_abort_handle(&self, session_id: &str) -> Option<tokio::task::AbortHandle> {
+  pub(crate) fn timer_abort_handle(&self, session_id: &str) -> Option<AbortHandle> {
     self
       .state
       .lock()
@@ -553,6 +555,7 @@ mod tests {
   use charliebot_store::metadata::UtcDateTime;
   use charliebot_store::run_records::RunKind;
   use serde_json::Value;
+  use tokio::sync::Notify;
 
   use super::super::claude_idle_run::{IdleProcessIdentity, build_idle_process, idle_run_options};
   use super::*;
@@ -584,8 +587,8 @@ mod tests {
     facts: IdleFacts,
     busy: bool,
     runs: Arc<AtomicUsize>,
-    started: Option<Arc<tokio::sync::Notify>>,
-    release: Option<Arc<tokio::sync::Notify>>,
+    started: Option<Arc<Notify>>,
+    release: Option<Arc<Notify>>,
   ) -> IdleTimerInput {
     let armed_at = facts.armed_at.expect("test facts have an armed request");
     IdleTimerInput {
@@ -619,7 +622,7 @@ mod tests {
     }
   }
 
-  fn config(root: &std::path::Path, with_login: bool) -> (Arc<RuntimeHooks>, CharlieBotConfig) {
+  fn config(root: &Path, with_login: bool) -> (Arc<RuntimeHooks>, CharlieBotConfig) {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let body = if with_login {
@@ -700,7 +703,7 @@ mod tests {
   }
 
   /// A run that starts, waits for `release`, and then returns `outcome`.
-  fn gated_run(release: Arc<tokio::sync::Notify>, outcome: fn() -> anyhow::Result<()>) -> RunFn {
+  fn gated_run(release: Arc<Notify>, outcome: fn() -> anyhow::Result<()>) -> RunFn {
     Arc::new(move || {
       let release = Arc::clone(&release);
       Box::pin(async move {
@@ -722,7 +725,7 @@ mod tests {
   #[tokio::test]
   async fn a_failed_compaction_fails_the_turn_that_waits_and_the_next_turn_starts() {
     let idle = IdleCompaction::new();
-    let release = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(Notify::new());
     let run = gated_run(Arc::clone(&release), fail_after_release);
     idle
       .arm_for_test(
@@ -757,7 +760,7 @@ mod tests {
   #[tokio::test]
   async fn a_panicking_compaction_fails_the_turn_that_waits_and_leaves_no_running_entry() {
     let idle = IdleCompaction::new();
-    let release = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(Notify::new());
     let run = gated_run(Arc::clone(&release), panic_after_release);
     idle
       .arm_for_test(
@@ -808,21 +811,19 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let (_registry, cfg) = config(root.path(), true);
     let option = cfg.backends.options[0].clone();
-    let account = charliebot_core::accounts::ClaudeAccount {
-      label: "acct-a".to_string(),
-      config_dir: "/synthetic/account-a".to_string(),
-    };
+    let account =
+      ClaudeAccount { label: "acct-a".to_string(), config_dir: "/synthetic/account-a".to_string() };
     let run = idle_run_options(
       &option,
       &account,
-      std::path::Path::new("/synthetic/session"),
+      Path::new("/synthetic/session"),
       Some(120_000),
       vec!["claude".to_string()],
       Env::new(),
     );
 
     assert_eq!(run.config_dir, "/synthetic/account-a");
-    assert_eq!(run.cwd, std::path::Path::new("/synthetic/session"));
+    assert_eq!(run.cwd, Path::new("/synthetic/session"));
     assert_eq!(run.pre_tokens, Some(120_000));
     assert_eq!((run.trigger.as_str(), run.failure_trigger.as_deref()), ("idle", Some("idle")));
     assert_eq!((run.model.as_str(), run.family.as_str()), ("claude-fable-5-1", "fable"));
@@ -862,10 +863,8 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let (registry, cfg) = config(root.path(), true);
     let option = cfg.backends.options[0].clone();
-    let account = charliebot_core::accounts::ClaudeAccount {
-      label: "acct-a".to_string(),
-      config_dir: "/synthetic/account-a".to_string(),
-    };
+    let account =
+      ClaudeAccount { label: "acct-a".to_string(), config_dir: "/synthetic/account-a".to_string() };
     let base_env = Env::from([
       ("HOME".to_string(), root.path().to_string_lossy().into_owned()),
       ("PATH".to_string(), "/synthetic/bin:/usr/bin:/bin".to_string()),

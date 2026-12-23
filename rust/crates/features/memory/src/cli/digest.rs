@@ -213,7 +213,10 @@ fn parse_timestamp(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::fs::OpenOptions;
   use std::path::PathBuf;
+  use std::time::Duration;
+  use tempfile::TempDir;
 
   /// The fixed "now" every test reads: 2026-10-28T12:00:00Z.
   fn now() -> f64 {
@@ -221,7 +224,7 @@ mod tests {
   }
 
   struct Fixture {
-    home: tempfile::TempDir,
+    home: TempDir,
   }
 
   impl Fixture {
@@ -340,8 +343,8 @@ mod tests {
     let stale =
       fixture.session("22222222-session-id", &[user_event("stale file", "2026-10-28T06:00:00Z")]);
     let stale_path = layout::chat_events_path(&stale);
-    let file = fs::OpenOptions::new().write(true).open(&stale_path).unwrap();
-    let old = UNIX_EPOCH + std::time::Duration::from_secs_f64(now() - 8.0 * 86400.0);
+    let file = OpenOptions::new().write(true).open(&stale_path).unwrap();
+    let old = UNIX_EPOCH + Duration::from_secs_f64(now() - 8.0 * 86400.0);
     file.set_modified(old).unwrap();
 
     assert_eq!(fixture.digest(), "\n");

@@ -339,6 +339,8 @@ pub(crate) fn mark_recheck(config: &CharlieBotConfig, payload: &mut Value, items
 #[cfg(test)]
 mod tests {
   use super::*;
+  use tempfile::TempDir;
+  use time::Duration;
 
   fn shown_refs(text: &str) -> Vec<String> {
     basis_refs(text)
@@ -347,7 +349,7 @@ mod tests {
       .collect()
   }
 
-  fn entries_with(file: &str, body: &str) -> (tempfile::TempDir, PathBuf) {
+  fn entries_with(file: &str, body: &str) -> (TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("a temp dir");
     let entries = temp.path().join("entries");
     fs::create_dir_all(entries.join("policy")).expect("a topic directory");
@@ -427,8 +429,8 @@ mod tests {
     let file = entries.join("policy").join("rules.md");
     let modified =
       OffsetDateTime::from(fs::metadata(&file).and_then(|meta| meta.modified()).expect("an mtime"));
-    let before = UtcDateTime::from(modified - time::Duration::hours(1));
-    let after = UtcDateTime::from(modified + time::Duration::hours(1));
+    let before = UtcDateTime::from(modified - Duration::hours(1));
+    let after = UtcDateTime::from(modified + Duration::hours(1));
     assert_eq!(
       stale_rule_files(&entries, context, before),
       vec!["memory/entries/policy/rules.md".to_string()]

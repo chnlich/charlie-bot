@@ -12,13 +12,14 @@
   tr:last-child td { border-bottom:0 }
   .when { font-variant-numeric:tabular-nums; font-weight:600 }
   .when .stamp { display:block; white-space:nowrap }
-  .when .session { display:flex; align-items:baseline; gap:6px; min-width:0; margin-top:4px; font-weight:400 }
+  .when .session { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 6px; min-width:0; margin-top:4px;
+    font-weight:400 }
   .when .session a { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
     color:var(--acc); text-decoration:none }
   .when .session a:hover { text-decoration:underline }
   .when .session .none { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-  .when .id { flex:0 1 auto; max-width:9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-    font-family:var(--mono); font-size:11px; color:var(--mut2) }
+  /* The session id shows whole: it wraps under the title when the two do not fit one line. */
+  .when .id { min-width:0; font-family:var(--mono); font-size:11px; color:var(--mut) }
   .levels { font-variant-numeric:tabular-nums; white-space:nowrap }
   .mono { font-family:var(--mono); font-size:11.5px }
   .fail { color:#c2342b; font-weight:600 }

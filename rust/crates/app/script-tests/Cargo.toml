@@ -43,6 +43,7 @@ path = "src/bin/port_holder.rs"
 [dependencies]
 charliebot-agents.workspace = true
 charliebot-backends.workspace = true
+charliebot-chat-threads.workspace = true
 charliebot-cli-common.workspace = true
 charliebot-core.workspace = true
 charliebot-session-api.workspace = true

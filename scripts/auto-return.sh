@@ -34,6 +34,10 @@
 # log shows it relaunched (worker_spawned) or moved to another account (worker_quota_failover), when it ended in
 # success, or when a successor run took over its quota end (`switch-helper home-helper own-failure`).
 #
+# A config.yaml that cannot be read names no port, and no start can succeed with it. A server that is down by the other
+# two checks is then reported once with the place of the fault, marked "gave up" and not started; the same reasons to
+# stay out hold.
+#
 # Lines of its actions go to auto-return.log in the server log directory. A run that finds nothing to do writes none.
 # Each CHARLIEBOT_AUTO_RETURN_*_S variable replaces one wait below; the tests shorten them.
 set -uo pipefail
@@ -122,7 +126,8 @@ launcher_running() {
   return 1
 }
 
-server_gone() { ! listening && ! server_alive; }
+# PORT is empty when the config cannot be read; the writer lock alone then tells whether a server lives.
+server_gone() { { [ -z "$PORT" ] || ! listening; } && ! server_alive; }
 
 down() { server_gone && ! launcher_running; }
 
@@ -379,16 +384,25 @@ last_error() {
 }
 
 main() {
-  local log failed=0 head hung=0 error
+  local log failed=0 head hung=0 error fault=""
 
   [ -x "$BIN" ] || {
     echo "auto-return: no charliebot at $BIN" >&2
     exit 1
   }
-  PORT="$(helper home-helper config "$HOME_DIR")" || exit 1
+  # The helper's own error can quote the config, so it is dropped.
+  if ! PORT="$(helper home-helper config "$HOME_DIR" 2> /dev/null)"; then
+    PORT=""
+    fault="$(helper home-helper config-error "$HOME_DIR")" || exit 1
+    [ -n "$fault" ] || {
+      echo "auto-return: cannot read the server port" >&2
+      exit 1
+    }
+  fi
   server_gone || return 0
   if launcher_running; then
-    launcher_hung || return 0
+    # A silent launcher is judged by the port, which an unreadable config does not name.
+    [ -z "$fault" ] && launcher_hung || return 0
     hung=1
   fi
   stay_out && return 0
@@ -414,6 +428,10 @@ main() {
     return 0
   fi
   say "the server is down since $(clock "$STOPPED")"
+  if [ -n "$fault" ]; then
+    give_up "$log" "Not started: $(slack_text "$fault")."
+    return 0
+  fi
 
   head="$(git -C "$REPO_ROOT" rev-parse HEAD)" || return 1
   if [ "$head" != "$SHA" ]; then

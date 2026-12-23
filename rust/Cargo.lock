@@ -1114,6 +1114,7 @@ dependencies = [
  "base64 0.22.1",
  "charliebot-agents",
  "charliebot-backends",
+ "charliebot-chat-threads",
  "charliebot-cli",
  "charliebot-cli-common",
  "charliebot-core",

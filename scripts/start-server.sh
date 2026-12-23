@@ -2,9 +2,9 @@
 # CharlieBot server launcher — writes server logs under the profile home (logs/server), through scripts/log-writer.sh,
 # so they persist on disk.
 # Runs in the foreground, Ctrl-C to stop. When the boot unit (scripts/systemd/charliebot-boot.service) is enabled, it
-# types this launcher into a tmux pane at boot. Where a crontab runs scripts/auto-return.sh, an unexpected stop is undone;
-# a stop that ends in the exit line "server exited rc=0" is deliberate and stays. Ctrl-C leaves that line at any moment:
-# before the server runs, and also when the server ends on the signal with another status.
+# types this launcher into a tmux pane at boot. Where a crontab runs scripts/auto-return.sh, an unexpected stop is
+# undone; a stop that ends in the exit line "server exited rc=0" is deliberate and stays. Ctrl-C leaves that line at any
+# moment: before the server runs, and also when the server ends on the signal with another status.
 # The current link in the release root selects the Rust release; without it the launcher refuses to start.
 #
 # Each server start has a timestamp-and-PID scope so earlier runs can keep their processes.
@@ -202,7 +202,8 @@ on_interrupt() {
   INTERRUPTED=1
   [ "$SERVER_STARTED" = 0 ] || return 0
   mkdir -p "$LOG_DIR"
-  [ -s "$LOG" ] || echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: implementation=rust release=${RELEASE_SHA:-}" >> "$LOG"
+  [ -s "$LOG" ] \
+    || echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: implementation=rust release=${RELEASE_SHA:-}" >> "$LOG"
   write_exit_line 0
   exit 130
 }

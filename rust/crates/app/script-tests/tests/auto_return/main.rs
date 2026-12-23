@@ -3,10 +3,12 @@
 //! pane and the launcher.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -81,8 +83,10 @@ const CHARLIEBOT: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >> '@W@/calls'
 if [ "$1" = slack ]; then
   printf '%s\n' "$*" >> '@W@/posts'
-  [ ! -e '@W@/slack-fails' ]
-  exit
+  if [ ! -e '@W@/slack-real' ]; then
+    [ ! -e '@W@/slack-fails' ]
+    exit
+  fi
 fi
 exec '@REAL@' "$@"
 "#;
@@ -678,4 +682,82 @@ fn a_launcher_that_outlives_its_server_is_reported_once_and_not_started() {
   assert_eq!((world.lines("restarts"), world.lines("posts")), (0, 1), "{}", world.actions());
   let text = fs::read_to_string(&log).expect("the launch's log");
   assert!(text.contains(" auto-return: gave up"), "{text}");
+}
+
+/// A config that does not parse, with text on the broken line that must reach no message or log.
+fn break_config(world: &World) {
+  let config = world.home.join("config.yaml");
+  let text = fs::read_to_string(&config).expect("the config");
+  fs::write(config, format!("{text}secret: [xoxb-SYNTHETIC-SECRET\n")).expect("a broken config");
+}
+
+/// A local proxy that records each request line and hangs up, so a real post ends here.
+fn proxy(world: &mut World) -> Arc<Mutex<Vec<String>>> {
+  let listener = TcpListener::bind("127.0.0.1:0").expect("a proxy port");
+  let url = format!("http://{}", listener.local_addr().expect("the proxy's address"));
+  for name in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"] {
+    world.env.remove(name);
+  }
+  for name in ["HTTPS_PROXY", "https_proxy"] {
+    world.env.insert(name.to_string(), url.clone());
+  }
+  let requests = Arc::new(Mutex::new(Vec::new()));
+  let seen = Arc::clone(&requests);
+  thread::spawn(move || {
+    for stream in listener.incoming() {
+      let mut line = String::new();
+      BufReader::new(stream.expect("a connection")).read_line(&mut line).expect("a request line");
+      seen.lock().expect("the request list").push(line.trim_end().to_string());
+    }
+  });
+  requests
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_down_server_with_an_unparseable_config_is_reported_once_and_not_started() {
+  let mut world = World::new();
+  let requests = proxy(&mut world);
+  world.stopped_with(143);
+  break_config(&world);
+  fs::write(world.home.join("credentials.yaml"), "slack:\n  bot_token: synthetic-bot\n")
+    .expect("the credentials");
+  world.set("slack-real", "");
+  let first = world.run();
+  let second = world.run();
+
+  // The real `slack request` passed every read of the home and reached the network, three times.
+  let requests = requests.lock().expect("the request list").clone();
+  assert_eq!(requests, vec!["CONNECT slack.com:443 HTTP/1.1"; 3], "{}", world.actions());
+  assert_eq!((world.lines("restarts"), world.lines("starts"), world.lines("posts")), (0, 0, 3));
+  let posts = world.text("posts");
+  assert!(posts.contains(&format!("<@{OPERATOR}> CharlieBot server stopped at ")), "{posts}");
+  assert!(posts.contains("config.yaml does not parse at line "), "{posts}");
+  let log =
+    fs::read_to_string(world.logs.join("server_20260101_000000.log")).expect("the server log");
+  assert!(log.contains(" auto-return: gave up"), "{log}");
+  for text in [posts, log, world.actions(), first.describe(), second.describe()] {
+    assert!(!text.contains("SYNTHETIC-SECRET") && !text.contains("synthetic-bot"), "{text}");
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unparseable_config_leaves_a_deliberate_stop_and_a_live_server_alone() {
+  let world = World::new();
+  break_config(&world);
+  world.stopped_with(0);
+  world.run();
+  assert_eq!((world.text("posts"), world.actions()), (String::new(), String::new()));
+
+  // A live server holds the writer lock; the port cannot be asked.
+  world.stopped_with(143);
+  fs::create_dir_all(world.home.join("state")).expect("the state directory");
+  let writer_lock = world.home.join("state/home_writer.lock");
+  let mut holder = harness::command("flock", &world.env);
+  holder.arg(&writer_lock).args(["sleep", "60"]);
+  let _holder = Group::start(holder);
+  wait_for(|| writer_lock.exists() && !world.lock_is_free(&writer_lock));
+  world.run();
+  assert_eq!((world.text("posts"), world.actions()), (String::new(), String::new()));
 }

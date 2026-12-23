@@ -1,6 +1,8 @@
-//! `home-helper`: the profile-home reads of the switch and of `scripts/auto-return.sh` — the port, the Slack operator, the access key's file, one run's process liveness,
-//! the outcome a run recorded, the quota end that accounts for a run which failed over, the cancel that closed a
-//! run before the old server stopped, and the interruption after that stop whose session a later run carried on.
+//! `home-helper`: the profile-home reads of the switch and of `scripts/auto-return.sh` — the port,
+//! the place of a config fault, the Slack operator, the access key's file, one run's process
+//! liveness, the outcome a run recorded, the quota end that accounts for a run which failed over, the
+//! cancel that closed a run before the old server stopped, and the interruption after that stop whose
+//! session a later run carried on.
 //! The live-run scan lives in `scan.rs`. The reads share the same session layout.
 
 use std::ffi::OsString;
@@ -41,6 +43,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   };
   match mode.to_str() {
     Some("config") => config(rest),
+    Some("config-error") => config_error(rest),
     Some("operator") => operator(rest),
     Some("access-key") => access_key::main(rest),
     Some("switches") => switches(rest),
@@ -67,13 +70,64 @@ fn config(args: &[OsString]) -> Result<(), CliExit> {
   Ok(())
 }
 
+/// `config-error`: when `config.yaml` cannot be read, one line that says so; else an empty line.
+fn config_error(args: &[OsString]) -> Result<(), CliExit> {
+  let [home] = exact::<1>(args)?;
+  let home = Path::new(&home);
+  let line = match read_config(home) {
+    Ok(_) => String::new(),
+    Err(_) => config_fault(&home.join(config::CONFIG_FILENAME)),
+  };
+  println!("{line}");
+  Ok(())
+}
+
+/// Names the place of the fault and nothing else: a parser's message can quote the config, which holds
+/// text that must reach no message or log.
+fn config_fault(path: &Path) -> String {
+  let text = match fs::read_to_string(path) {
+    Ok(text) => text,
+    Err(error) => return format!("config.yaml cannot be read ({})", error.kind()),
+  };
+  match serde_yaml::from_str::<serde_yaml::Value>(&text).err().and_then(|error| error.location()) {
+    Some(at) => format!("config.yaml does not parse at line {} column {}", at.line(), at.column()),
+    None => "config.yaml does not parse".to_string(),
+  }
+}
+
 /// `operator`: the first id of `slack.allowed_user_ids`, on one line, which `scripts/auto-return.sh` messages. The line
-/// is empty when the config names no operator.
+/// is empty when the config names no operator. A config that cannot be parsed is searched as text.
 fn operator(args: &[OsString]) -> Result<(), CliExit> {
   let [home] = exact::<1>(args)?;
-  let document = read_config(Path::new(&home)).map_err(failed)?;
-  println!("{}", first_operator(&document));
+  let home = Path::new(&home);
+  let id = match read_config(home) {
+    Ok(document) => first_operator(&document).to_string(),
+    Err(error) => {
+      let text =
+        fs::read_to_string(home.join(config::CONFIG_FILENAME)).map_err(|_| failed(error))?;
+      operator_in_text(&text).unwrap_or_default().to_string()
+    }
+  };
+  println!("{id}");
   Ok(())
+}
+
+/// The first Slack user id of `allowed_user_ids` under the top-level `slack:` key, in flow or block
+/// form. Only a word shaped like a user id is returned, so no other config text comes out.
+fn operator_in_text(text: &str) -> Option<&str> {
+  let mut lines = text.lines().map(|line| line.split('#').next().unwrap_or_default().trim_end());
+  lines.find(|line| *line == "slack:")?;
+  let mut section = lines.take_while(|line| line.is_empty() || line.starts_with(' '));
+  let value = section.find_map(|line| line.trim_start().strip_prefix("allowed_user_ids:"))?;
+  let is_id = |word: &&str| {
+    word.len() > 2
+      && word.starts_with(['U', 'W'])
+      && word.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+  };
+  std::iter::once(value)
+    .chain(section.take_while(|line| line.is_empty() || line.trim_start().starts_with('-')))
+    .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+    .find(is_id)
 }
 
 fn first_operator(document: &Value) -> &str {
@@ -531,5 +585,21 @@ mod tests {
     assert_eq!(line_number, 1);
     assert_eq!(outcome.text(), "success");
     assert_eq!(consumed, text.find('\n').expect("the first line ends") + 1);
+  }
+
+  #[test]
+  fn the_operator_is_read_from_the_slack_section_of_a_broken_config() {
+    let flow =
+      "discord:\n  allowed_user_ids: [U0OTHER]\nslack:\n  allowed_user_ids: ['U0A', U0B]\nbad: [\n";
+    assert_eq!(operator_in_text(flow), Some("U0A"));
+    let block = "slack:\n  # note\n  allowed_user_ids:\n  - \"W0A\"\n  other: x\n";
+    assert_eq!(operator_in_text(block), Some("W0A"));
+    for text in [
+      "slack:\n  allowed_user_ids: []\n  other: U0NOT\n",
+      "slack:\n  bot: x\ndiscord:\n  allowed_user_ids: [U0OTHER]\n",
+      "server: {}\n",
+    ] {
+      assert_eq!(operator_in_text(text), None, "{text}");
+    }
   }
 }

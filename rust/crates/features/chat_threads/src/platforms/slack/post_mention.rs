@@ -25,24 +25,25 @@ pub(crate) fn check(home: &Path, request: &Request) -> Result<(), CliExit> {
   if slack_api_method(request.url()).as_deref() != Some(CHAT_POST_MESSAGE) {
     return Ok(());
   }
-  let operators =
-    read_section(home).map_err(|error| CliExit::error(error.to_string()))?.allowed_user_ids;
+  let operators = match read_section(home) {
+    Ok(slack) => slack.allowed_user_ids,
+    // A post that needs no mention needs no config: `scripts/auto-return.sh` reports a config that
+    // does not parse through one.
+    Err(_) if parameters(request).is_ok_and(|parameters| !starts_shared(&parameters)) => {
+      return Ok(());
+    }
+    Err(error) => return Err(CliExit::error(error.to_string())),
+  };
   let Some(first) = operators.first() else {
     return Ok(());
   };
   let parameters = parameters(request)?;
-  let values = |name: &'static str| {
-    parameters.iter().filter(move |(key, _)| key == name).map(|(_, value)| value)
-  };
-  let in_thread =
-    values("thread_ts").any(|ts| ts.is_number() || ts.as_str().is_some_and(|ts| !ts.is_empty()));
-  let shared = values("channel").any(|channel| !channel.as_str().is_some_and(is_one_person));
-  if in_thread || !shared {
+  if !starts_shared(&parameters) {
     return Ok(());
   }
-  let mentioned = VISIBLE
-    .iter()
-    .any(|name| values(name).any(|value| operators.iter().any(|id| mentions(value, id))));
+  let mentioned = VISIBLE.iter().any(|name| {
+    values(&parameters, name).any(|value| operators.iter().any(|id| mentions(value, id)))
+  });
   if mentioned {
     return Ok(());
   }
@@ -51,6 +52,21 @@ pub(crate) fn check(home: &Path, request: &Request) -> Result<(), CliExit> {
      notifies the operator",
     slack_mention(first)
   )))
+}
+
+fn values<'a>(
+  parameters: &'a [(String, Value)],
+  name: &'static str,
+) -> impl Iterator<Item = &'a Value> {
+  parameters.iter().filter(move |(key, _)| key == name).map(|(_, value)| value)
+}
+
+/// Whether the post starts a conversation other people read.
+fn starts_shared(parameters: &[(String, Value)]) -> bool {
+  let in_thread = values(parameters, "thread_ts")
+    .any(|ts| ts.is_number() || ts.as_str().is_some_and(|ts| !ts.is_empty()));
+  !in_thread
+    && values(parameters, "channel").any(|channel| !channel.as_str().is_some_and(is_one_person))
 }
 
 /// The parameters of the URL query and of the body, under the body's content type. A body with no content type is a JSON

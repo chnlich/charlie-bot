@@ -259,6 +259,33 @@ fn test_probe_fails_and_stops_the_run_when_no_output_comes_within_the_wait() {
 
 #[test]
 #[ignore = "integration"]
+fn test_probe_fails_on_its_wait_when_the_run_listing_never_gets_an_answer() {
+  // A server gone after the message leaves every run listing unanswered, so no bootstrap read sets the message count.
+  // The probe still reports the wait's end and returns its failure, which the switch answers with a switch back.
+  let mut world = World::new();
+  world.expire_wait(PROBE_WAIT);
+  world.expire_wait(PROBE_CANCEL_WAIT);
+  let (run, _calls) = world.probe_turn(&[
+    ("unanswered_route", json!("runs")),
+    ("unanswered_count", json!(UNANSWERED_ALWAYS)),
+  ]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    stage_line(
+      &run,
+      &format!(
+        r"probe: run did not end success within {EXPIRING_WAIT_S}s, with 0 assistant message\(s\)"
+      )
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stdout.contains(&leftover_warning("archive", "probe-session")), "{}", run.describe());
+  assert_stage_lines(&run);
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_probe_fails_when_the_stop_does_not_settle_within_its_wait() {
   let mut world = World::new();
   world.expire_wait(PROBE_WAIT);

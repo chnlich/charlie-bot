@@ -135,17 +135,61 @@ impl SequenceBindingMover for BindingMover {
   }
 }
 
+/// The backends of the quota-failover render tests: a pool whose members run different models, a second login of one
+/// of them, and a member that names no model.
+pub(crate) fn pool_failover_backends() -> charliebot_core::config::BackendsConfig {
+  use charliebot_core::config::{BackendOption, CallsConfig, PoolConfig, PoolMember, PoolRule};
+  let option = |id: &str, label: &str, model: &str| BackendOption {
+    id: id.to_string(),
+    label: label.to_string(),
+    model: model.to_string(),
+    prompt_overlay: None,
+    billing: None,
+    backend_type: "synthetic".to_string(),
+    type_fields: Default::default(),
+    visible: true,
+  };
+  charliebot_core::config::BackendsConfig {
+    routing: None,
+    options: vec![
+      option("opus", "CC · Opus · product", "claude-opus-5-6"),
+      option("swe", "Devin · SWE-2.1 (xhigh)", "swe-pro"),
+      option("swe-high", "Devin · SWE-2.1 (high)", "swe-pro"),
+      option("nomodel", "No model", ""),
+    ],
+    pools: vec![PoolConfig {
+      id: "mixed".to_string(),
+      label: "Mixed".to_string(),
+      rule: PoolRule::Rotate,
+      members: vec![
+        PoolMember { backend: "opus".to_string() },
+        PoolMember { backend: "swe".to_string() },
+        PoolMember { backend: "swe-high".to_string() },
+        PoolMember { backend: "nomodel".to_string() },
+      ],
+      visible: true,
+    }],
+    calls: CallsConfig::default(),
+  }
+}
+
 /// Builds a store on a test home. `new` starts from the hook set every test store uses, and each setter replaces one
 /// part of it. A test that brings its own hook implementations passes the whole set to `hooks`.
 pub(crate) struct TestStoreBuilder<'a> {
   home: &'a std::path::Path,
   slots: Vec<MetadataSlot>,
   hooks: StoreHooks,
+  backends: Option<charliebot_core::config::BackendsConfig>,
 }
 
 impl<'a> TestStoreBuilder<'a> {
   pub(crate) fn new(home: &'a std::path::Path) -> Self {
-    Self { home, slots: Vec::new(), hooks: default_hooks(Arc::new(EmptyRuntimeEventHooks)) }
+    Self {
+      home,
+      slots: Vec::new(),
+      hooks: default_hooks(Arc::new(EmptyRuntimeEventHooks)),
+      backends: None,
+    }
   }
 
   pub(crate) fn slots(mut self, slots: Vec<MetadataSlot>) -> Self {
@@ -158,6 +202,13 @@ impl<'a> TestStoreBuilder<'a> {
     self
   }
 
+  /// The backends config the loaded config's `backends` block is replaced with, for tests that need configured
+  /// options and pools.
+  pub(crate) fn backends(mut self, backends: charliebot_core::config::BackendsConfig) -> Self {
+    self.backends = Some(backends);
+    self
+  }
+
   pub(crate) fn hooks(mut self, hooks: StoreHooks) -> Self {
     self.hooks = hooks;
     self
@@ -165,11 +216,14 @@ impl<'a> TestStoreBuilder<'a> {
 
   /// Load the home's config and open the store on it, the way a restarted process does.
   pub(crate) fn build(self) -> StoreResult<Store> {
-    let cfg = charliebot_core::config::load_config(
+    let mut cfg = charliebot_core::config::load_config(
       self.home,
       &charliebot_core::config::ConfigSchema::default(),
     )
     .unwrap();
+    if let Some(backends) = self.backends {
+      cfg.backends = backends;
+    }
     Store::new(cfg, self.slots, self.hooks)
   }
 }

@@ -4,8 +4,8 @@ use super::*;
 use crate::hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
 use crate::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use crate::store::test_support::{
-  assistant_event, assistant_text_event, make_test_store, make_test_store_with_runtime,
-  open_test_store,
+  TestStoreBuilder, assistant_event, assistant_text_event, make_test_store,
+  make_test_store_with_runtime, open_test_store, pool_failover_backends,
 };
 use crate::streaming::Subscription;
 
@@ -508,6 +508,40 @@ async fn persist_handler_result_broadcasts_message_delta_and_raw_event() {
   assert_eq!(frames[0]["message"]["role"], "system");
   assert_eq!(frames[0]["message"]["kind"], "handler_ok");
   assert_eq!(frames[0]["message"]["content"], "Lint: Done");
+}
+
+/// A pool switch between two options of different models broadcasts the fallback notice live: the `message` frame
+/// the page bands, with the option labels and the unchanged sentence.
+#[tokio::test]
+async fn a_pool_model_switch_broadcasts_the_fallback_notice() {
+  let home = tempfile::tempdir().unwrap();
+  let store =
+    TestStoreBuilder::new(home.path()).backends(pool_failover_backends()).build().unwrap();
+  write_test_session(&store, "synthetic");
+  store.prime_aggregator("synthetic").await.unwrap();
+  let mut subscription = store.subscribe(&streaming::session_channel("synthetic"));
+  store
+    .persist_and_broadcast(
+      "synthetic",
+      json!({
+        "type": "quota_failover",
+        "set": "mixed",
+        "from": "opus",
+        "to": "swe",
+        "recovers_at": "2030-01-02T03:04+00:00",
+      }),
+    )
+    .await
+    .unwrap();
+  let frames = drain_frames(&mut subscription).await;
+  let message = frames
+    .iter()
+    .find(|frame| frame["type"] == "message")
+    .expect("the switch broadcasts a message frame");
+  assert_eq!(message["message"]["role"], event_types::MODEL_FALLBACK_NOTICE);
+  assert_eq!(message["message"]["configured_model"], "CC · Opus · product");
+  assert_eq!(message["message"]["served_models"], json!(["Devin · SWE-2.1 (xhigh)"]));
+  assert!(message["message"]["content"].as_str().unwrap().contains("switched to"));
 }
 
 #[tokio::test]

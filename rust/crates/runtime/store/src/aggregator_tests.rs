@@ -894,6 +894,100 @@ fn a_pooled_quota_failover_names_the_pool_members_and_keeps_each_raw_id() {
   );
 }
 
+/// A pool switch between two options of different models commits as the fallback notice: the band names each
+/// option's label, and `content` keeps the sentence the system line shows.
+#[test]
+fn a_pool_switch_between_models_commits_the_fallback_notice() {
+  let mut aggregator =
+    MessageAggregator::new(0, true, crate::store::test_support::pool_failover_backends());
+  let deltas = aggregator
+    .feed(&json!({
+      "type": "quota_failover",
+      "set": "mixed",
+      "from": "opus",
+      "to": "swe",
+      "reason": event_types::QUOTA_REASON_QUOTA_ERROR,
+      "recovers_at": "2030-01-02T03:04+00:00",
+    }))
+    .unwrap();
+  let arrow = char::from_u32(0x2192).unwrap();
+  assert_eq!(
+    deltas[0]["message"],
+    json!({
+      "role": event_types::MODEL_FALLBACK_NOTICE,
+      "configured_model": "CC · Opus · product",
+      "served_models": ["Devin · SWE-2.1 (xhigh)"],
+      "content": format!(
+        "Quota exhausted on CC · Opus · product (opus): switched to Mixed {arrow} Devin · SWE-2.1 (xhigh) (swe); \
+         CC · Opus · product recovers at 2030-01-02T03:04+00:00"
+      ),
+      "event_index": 0,
+      "id": "legacy:0",
+      "timestamp": null,
+    })
+  );
+}
+
+/// The return to the first model is a model switch too, under any reason the event names.
+#[test]
+fn a_pool_switch_back_to_the_first_model_is_a_notice_under_each_reason() {
+  for reason in [
+    event_types::QUOTA_REASON_NEAR_EXHAUSTION,
+    event_types::QUOTA_REASON_SUBSCRIPTION_RESET,
+    event_types::QUOTA_REASON_ACCESS_REFUSED,
+    event_types::QUOTA_REASON_TIMEOUT,
+    event_types::QUOTA_REASON_ITERATION_FAILURE,
+    event_types::QUOTA_REASON_QUOTA_ERROR,
+  ] {
+    let mut aggregator =
+      MessageAggregator::new(0, true, crate::store::test_support::pool_failover_backends());
+    let deltas = aggregator
+      .feed(&json!({
+        "type": "quota_failover",
+        "set": "mixed",
+        "from": "swe",
+        "to": "opus",
+        "reason": reason,
+      }))
+      .unwrap();
+    let message = &deltas[0]["message"];
+    assert_eq!(message["role"], event_types::MODEL_FALLBACK_NOTICE, "{reason}");
+    assert_eq!(message["configured_model"], "Devin · SWE-2.1 (xhigh)", "{reason}");
+    assert_eq!(message["served_models"], json!(["CC · Opus · product"]), "{reason}");
+    assert!(
+      message["content"].as_str().unwrap().contains("switched"),
+      "{reason} keeps its sentence as the notice's content"
+    );
+  }
+}
+
+/// A switch between options of one model — another login — and a switch to or from a member no option holds, or one
+/// that names no model, stays the grey system line.
+#[test]
+fn a_pool_switch_that_is_not_a_model_change_stays_the_system_line() {
+  for (from, to) in [
+    ("swe", "swe-high"), // another login of the same model
+    ("opus", "ghost"),   // the target is no configured option
+    ("ghost", "opus"),   // the source is no configured option
+    ("opus", "nomodel"), // the target names no model
+    ("nomodel", "opus"), // the source names no model
+  ] {
+    let mut aggregator =
+      MessageAggregator::new(0, true, crate::store::test_support::pool_failover_backends());
+    let deltas = aggregator
+      .feed(&json!({
+        "type": "quota_failover",
+        "set": "mixed",
+        "from": from,
+        "to": to,
+        "recovers_at": "2030-01-02T03:04+00:00",
+      }))
+      .unwrap();
+    assert_eq!(deltas[0]["message"]["role"], "system", "{from} -> {to}");
+    assert!(deltas[0]["message"].get("configured_model").is_none(), "{from} -> {to}");
+  }
+}
+
 #[test]
 fn quota_failover_states_an_unavailable_handoff_summary() {
   let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());

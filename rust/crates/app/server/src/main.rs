@@ -29,6 +29,7 @@ mod buildinfo;
 mod composition;
 mod connection;
 mod cookies;
+mod driver_handover;
 mod env_switch;
 mod etag;
 mod gzip;
@@ -242,6 +243,7 @@ fn run_server() -> ExitCode {
   };
   logging::init();
   let runtime = Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
+  driver_handover::start(runtime.handle(), driver_handover::INTERVAL);
   runtime.block_on(run(
     repo_root,
     web_root,

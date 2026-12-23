@@ -49,6 +49,8 @@ mod pty;
 #[cfg(test)]
 mod raw_terminal_tests;
 #[cfg(test)]
+mod registration_tests;
+#[cfg(test)]
 mod signed_in_tests;
 mod without_link;
 

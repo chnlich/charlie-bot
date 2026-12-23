@@ -42,7 +42,7 @@ static RUNNING: LazyLock<Mutex<HashMap<u64, Running>>> =
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// `spawn_row_check`: start the readback check of `login` as a task. The row shows Checking until the task ends, and the
-/// task's result is the handle's: the finding the check recorded, or `Superseded` when a Start ended it. The row's
+/// task's result is the handle's: the finding the check recorded, `Superseded` when a Start ended it, or `NothingRead`. The row's
 /// state, its result and its log line are written by the task.
 pub fn spawn_row_check(
   state_path: &Path,
@@ -67,8 +67,8 @@ pub fn spawn_row_check(
 }
 
 /// The check's body: start the readback under the sandbox, wait for it, log what it owes a line, and record its result.
-/// A check that a Start ended before it started, or while it ran, records nothing and answers `Superseded`. So does a
-/// check that borrows the master of a Tailscale check-mode host while no master is open.
+/// A check that a Start ended before it started, or while it ran, records nothing and answers `Superseded`. A check that
+/// borrows the master of a Tailscale check-mode host while no master is open records nothing and answers `NothingRead`.
 async fn run_row_check(
   id: u64,
   state_path: &Path,
@@ -76,7 +76,7 @@ async fn run_row_check(
   rules: &RuleFacts,
 ) -> anyhow::Result<Finding> {
   if tailscale_borrow::master_closed(&login.readback_command, rules).await? {
-    return Ok(Finding::Superseded);
+    return Ok(Finding::NothingRead);
   }
   let started = Instant::now();
   let child = {
@@ -453,7 +453,7 @@ mod tests {
       .expect("the check task joins")
       .expect("the check answers");
 
-    assert!(matches!(finding, Finding::Superseded), "{finding:?}");
+    assert!(matches!(finding, Finding::NothingRead), "{finding:?}");
     assert!(!state_path.exists(), "a check with no open master keeps the row's last result");
     let calls = fs::read_to_string(dir.path().join("calls.log")).expect("the ssh stub ran");
     assert_eq!(calls.lines().count(), 1, "only the master probe ran: {calls}");

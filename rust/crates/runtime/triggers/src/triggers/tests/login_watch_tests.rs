@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use charliebot_services::hooks::HostRowReaders;
-use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
+use charliebot_services::host_row::{Finding, HostLoginRow, ProbeStatus, RowState};
 
 use super::{
   ACCESS_KEY, Arc, BoxFuture, CREDENTIALS_FILENAME, Duration, FeatureContext, MAX_PENDING_TRIGGERS,
@@ -89,7 +89,11 @@ fn login_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
   .expect("credentials file");
   let mut hooks = RuntimeHooks::new();
   hooks
-    .host_rows(HostRowReaders { rows: stub_login_rows, check: stub_login_check })
+    .host_rows(HostRowReaders {
+      rows: stub_login_rows,
+      check: stub_login_check,
+      watch_check: stub_login_check,
+    })
     .expect("register host rows");
   let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
   (home, features)
@@ -516,4 +520,96 @@ async fn the_derived_reader_skips_a_closed_session_and_a_row_that_is_not_needs_u
   let context = rancher.context.as_deref().unwrap();
   assert!(context.starts_with("Readback: Synthetic readback"), "{context}");
   assert!(!context.contains("Also waiting"), "{context}");
+}
+
+#[tokio::test]
+async fn each_login_watch_refusal_names_its_reason() {
+  let (home, features) = login_features();
+  add_session(&features, SESSION_ID);
+  set_login_rows(home.path(), vec![login_row("rancher", RowState::NeedsUser)]);
+  let manager = manager_over(&features);
+  let cases = [
+    (RowState::Unchecked, Finding::Superseded, "has an attempt in progress"),
+    (RowState::Unchecked, Finding::NothingRead, "has nothing to read"),
+    (RowState::Unreachable, Finding::Probe(ProbeStatus::Unreachable), "did not answer the probe"),
+    (RowState::Ok, Finding::Probe(ProbeStatus::Ok), "already valid"),
+  ];
+  for (state, finding, reason) in cases {
+    set_login_check(home.path(), "rancher", StubAnswer::Answer(Some((state, finding))));
+    let refused = manager
+      .create_trigger(
+        SESSION_ID,
+        3600,
+        "wake",
+        Some(vec![login_target("rancher")]),
+        None,
+        None,
+        true,
+      )
+      .await
+      .expect_err("the answer refuses");
+    assert!(refused.to_string().contains(reason), "{refused}");
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registered_watch_holds_one_waiting_item_while_expired_and_fires_on_a_fresh_ok() {
+  let (home, features) = login_features();
+  add_named_session(&features, SESSION_ID, "Session A");
+  set_login_rows(home.path(), vec![login_row("rancher", RowState::NeedsUser)]);
+  set_login_check(
+    home.path(),
+    "rancher",
+    StubAnswer::Answer(Some((
+      RowState::NeedsUser,
+      Finding::Probe(ProbeStatus::NeedsInteractiveAuth),
+    ))),
+  );
+  manager_over(&features)
+    .create_trigger(SESSION_ID, 3600, "wake", Some(vec![login_target("rancher")]), None, None, true)
+    .await
+    .expect("an expired login registers");
+  assert_eq!(derived_waiting_rows(&features).await.expect("the derived rows").len(), 1);
+
+  set_login_rows(home.path(), vec![login_row("rancher", RowState::Ok)]);
+  let mut manager = manager_value_over(&features);
+  manager.timing.login_poll = Duration::from_millis(50);
+  let trigger =
+    pending_trigger("tr-fresh", SESSION_ID, near_future(3600), vec![login_target("rancher")]);
+  let leg = timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
+    .await
+    .expect("the leg ends")
+    .expect("the leg");
+  assert_eq!(leg.outcome.reason, WaitReason::Completed);
+}
+
+/// A watch on two logins, where `first` is how the earlier approved one reads once the other is approved.
+async fn two_login_leg(first: HostLoginRow, fire_at: UtcDateTime) -> WaitReason {
+  let (home, features) = login_features();
+  set_login_rows(home.path(), vec![first, login_row("okta", RowState::Ok)]);
+  let mut manager = manager_value_over(&features);
+  manager.timing.login_poll = Duration::from_millis(10);
+  let mut trigger = pending_trigger(
+    "tr-aged",
+    SESSION_ID,
+    fire_at,
+    vec![login_target("rancher"), login_target("okta")],
+  );
+  trigger.created_at = UtcDateTime::parse("2026-12-04T09:00:00Z").expect("the time parses");
+  timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
+    .await
+    .expect("the leg ends")
+    .expect("the leg")
+    .outcome
+    .reason
+}
+
+#[tokio::test]
+async fn a_login_approved_during_the_watch_stays_finished_after_its_ok_ages_out() {
+  let approved = Some("2026-12-04T09:30:00+00:00".to_string());
+  let aged =
+    HostLoginRow { approved_at: approved.clone(), ..login_row("rancher", RowState::Unchecked) };
+  assert_eq!(two_login_leg(aged, near_future(3600)).await, WaitReason::Completed);
+  let expired = HostLoginRow { approved_at: approved, ..login_row("rancher", RowState::NeedsUser) };
+  assert_eq!(two_login_leg(expired, near_future_millis(40)).await, WaitReason::Timeout);
 }

@@ -24,6 +24,8 @@ pub(crate) struct Row<'a> {
   pub(crate) expires_at: Option<OffsetDateTime>,
   pub(crate) record: LoginState,
   pub(crate) live: Option<LiveAttempt>,
+  /// Whether the row is unchecked because its host's stored `ok` is too old to stand.
+  pub(crate) stale: bool,
 }
 
 /// The next step a row's state asks of the user. A host row has no login to start, so it names the terminal command.
@@ -48,6 +50,15 @@ pub(crate) fn next_step(row: &Row) -> String {
     }
     (RowState::Unreachable, _) => {
       "The host gave no usable answer. Check the network, then check this row.".to_string()
+    }
+    (RowState::Unchecked, Some(_)) if row.stale => {
+      "Start login to check it, or to renew it when it has expired.".to_string()
+    }
+    (RowState::Unchecked, None) if row.stale => {
+      format!(
+        "Run ssh {} true in a terminal to check it, or to renew it when it has expired.",
+        row.name
+      )
     }
     (RowState::Unchecked, _) => "Not checked yet.".to_string(),
   }

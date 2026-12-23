@@ -2,8 +2,9 @@
 //!
 //! A row is built from the state file, the config and the live attempts, by the one function the page, the status route
 //! and the row route share. A row's state is the classification of its latest check, from `attention`. A stored link
-//! failure makes a row broken only while that check says a login is needed. A check runs through [`check_row`], which
-//! persists its result before it answers.
+//! failure makes a row broken only while that check says a login is needed. `stale_ok` turns an `ok` that could
+//! not be renewed into an unchecked row. A check runs through [`check_row`], which persists its result
+//! before it answers.
 
 use std::future::Future;
 use std::io;
@@ -26,6 +27,7 @@ use crate::readback_rule;
 use crate::readback_task;
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
 use crate::row::{Row, next_step};
+use crate::stale_ok::mark_stale;
 use crate::timestamps::{self, LocalFormat, isoformat};
 
 /// The detail of a row whose link probe found no approval link.
@@ -80,6 +82,7 @@ fn login_row<'a>(
   hosts: &[&Map<String, Value>],
   login: &'a BrowserLoginConfig,
   live: Option<LiveAttempt>,
+  now: OffsetDateTime,
 ) -> anyhow::Result<Row<'a>> {
   let record = login_state::login_state(state, &login.name)?;
   let host = match &login.host {
@@ -102,6 +105,7 @@ fn login_row<'a>(
     expires_at: expiry_of(login.lifetime_sec, record.last_approved_at.as_deref())?,
     record: record.clone(),
     live,
+    stale: false,
   };
   match (&login.host, host) {
     (Some(_), host) => match (record.status, host) {
@@ -115,6 +119,7 @@ fn login_row<'a>(
           row.state = probe_row_state(status)?;
           row.detail = host_auth::opt_str(entry, "detail")?.unwrap_or("").to_string();
           row.checked_at = host_auth::opt_str(entry, "last_probe_at")?.map(str::to_string);
+          mark_stale(&mut row, entry, now)?;
         }
       }
       (_, None) => {}
@@ -146,11 +151,11 @@ fn probe_row_state(status: &str) -> anyhow::Result<RowState> {
 fn login_row_state(state_path: &Path, login: &BrowserLoginConfig) -> anyhow::Result<RowState> {
   let state = host_auth::read_state(state_path)?;
   let hosts = host_auth::host_entries(&state)?;
-  Ok(login_row(&state, &hosts, login, None)?.state)
+  Ok(login_row(&state, &hosts, login, None, timestamps::utc_now())?.state)
 }
 
 /// The row of an ssh host that no login renews. Its state is the host's probe.
-fn host_row(entry: &Map<String, Value>) -> anyhow::Result<Row<'static>> {
+fn host_row(entry: &Map<String, Value>, now: OffsetDateTime) -> anyhow::Result<Row<'static>> {
   let alias = host_auth::alias_of(entry)?.to_string();
   let mut row = Row {
     id: format!("host:{alias}"),
@@ -165,11 +170,13 @@ fn host_row(entry: &Map<String, Value>) -> anyhow::Result<Row<'static>> {
     expires_at: None,
     record: LoginState::default(),
     live: None,
+    stale: false,
   };
   if let Some(status) = host_auth::opt_str(entry, "status")? {
     row.state = probe_row_state(status)?;
     row.detail = host_auth::opt_str(entry, "detail")?.unwrap_or("").to_string();
     row.checked_at = host_auth::opt_str(entry, "last_probe_at")?.map(str::to_string);
+    mark_stale(&mut row, entry, now)?;
   }
   Ok(row)
 }
@@ -185,11 +192,11 @@ pub fn rows(
   let mut table: Vec<Row> = Vec::new();
   for login in logins {
     let live = browser_login::live_attempt(&login.name);
-    table.push(login_row(state, &hosts, login, live)?);
+    table.push(login_row(state, &hosts, login, live, now)?);
   }
   for entry in &hosts {
     if login_bound_to(logins, host_auth::alias_of(entry)?).is_none() {
-      table.push(host_row(entry)?);
+      table.push(host_row(entry, now)?);
     }
   }
   let mut table: Vec<(usize, Row)> = table.into_iter().enumerate().collect();
@@ -247,8 +254,9 @@ pub fn is_login_row(id: &str, logins: &[BrowserLoginConfig]) -> bool {
 /// recorded. With `link_probe`, a login row that shows as needing approval also records its link probe, and a login row
 /// in any other state skips the probe; a probe that a Start or another check of the row holds off is logged and skipped.
 /// A host row, which has no login, refuses the request. A host row or a login on a Tailscale check-mode host runs no
-/// check that opens a connection, and a host-less login with a live Start runs no readback. Each answers `Superseded`,
-/// which writes nothing, so the row keeps its last state. A check that answers `Superseded` runs no link probe.
+/// check that opens a connection and answers `NothingRead`. A host-less login with a live Start runs no readback and
+/// answers `Superseded`. Neither writes anything, so the row keeps its last state, and a check with either answer runs
+/// no link probe.
 pub async fn check_row<P, F>(
   state_path: &Path,
   config_path: &Path,
@@ -278,7 +286,7 @@ where
           .with_context(|| format!("browser login {name:?}"))?;
       }
       if login.host.as_ref().is_some_and(|host| tailscale_hosts.contains(host)) {
-        return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
+        return Ok(Some((classify_row_attention(Finding::NothingRead), Finding::NothingRead)));
       }
       // A host-less login's readback reads what its login writes, so a check during a live Start runs none.
       if login.host.is_none() && browser_login::live_attempt(name).is_some() {
@@ -306,10 +314,9 @@ where
             .context("the readback check task did not finish")??
         }
       };
-      // A check that answers `Superseded` ended before it read anything: a Start ended it, or a Tailscale check-mode
-      // host has no open master. Its login runs no link probe either, since that probe may open the connection the check
-      // refused.
-      if link_probe && !matches!(finding, Finding::Superseded) {
+      // A check that read nothing, because a Start ended it or a Tailscale check-mode host has no open master, runs no
+      // link probe either, since that probe may open the connection the check refused.
+      if link_probe && !matches!(finding, Finding::Superseded | Finding::NothingRead) {
         if browser_login::live_attempt(name).is_some() || checking::is_checking(id) {
           tracing::info!(login = name, "browser_login_link_probe_skipped");
         } else {
@@ -322,7 +329,7 @@ where
     RowId::Host(alias) => {
       host_auth::config_host_position(state_path, config_path, alias)?;
       if tailscale_hosts.iter().any(|host| host == alias) {
-        return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
+        return Ok(Some((classify_row_attention(Finding::NothingRead), Finding::NothingRead)));
       }
       let _checking = CheckGuard::start(id);
       probe_finding(
@@ -342,12 +349,16 @@ fn probe_finding(answer: &ProbeAnswer) -> anyhow::Result<Finding> {
 }
 
 /// The configured login rows as the cached state gives them, in config order, with no live probe.
-pub fn catalog(state: &State, logins: &[BrowserLoginConfig]) -> anyhow::Result<Vec<HostLoginRow>> {
+pub fn catalog(
+  state: &State,
+  logins: &[BrowserLoginConfig],
+  now: OffsetDateTime,
+) -> anyhow::Result<Vec<HostLoginRow>> {
   let hosts = host_auth::host_entries(state)?;
   logins
     .iter()
     .map(|login| {
-      let row = login_row(state, &hosts, login, None)?;
+      let row = login_row(state, &hosts, login, None, now)?;
       Ok(HostLoginRow {
         name: login.name.clone(),
         label: login.label.clone(),
@@ -377,7 +388,7 @@ async fn probe_waiting_login(
   };
   login_state::record_link_match_if(state_path, &login.name, matched, |state| {
     let hosts = host_auth::host_entries(state)?;
-    Ok(login_row(state, &hosts, login, None)?.state == RowState::NeedsUser)
+    Ok(login_row(state, &hosts, login, None, timestamps::utc_now())?.state == RowState::NeedsUser)
   })
   .await?;
   Ok(true)
@@ -458,7 +469,7 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
     "hostname": row.hostname,
     "label": login.map_or_else(|| row.name.clone(), |login| login.label.clone()),
     "state": row.state.id(),
-    "state_label": row.state.label(),
+    "state_label": if row.stale { "Unknown" } else { row.state.label() },
     "detail": row.detail,
     "checked_text": checked_text,
     "approved_text": approved,

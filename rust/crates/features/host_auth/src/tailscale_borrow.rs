@@ -4,7 +4,8 @@
 //! a master that is already open answers it. A check that finds no open master runs nothing and writes nothing, so the
 //! row keeps its last result. The poller's round does the same for a listed host: with no open master it keeps the
 //! host's last state and records `SKIP_REASON`. The readback's own rule (`R1h`) refuses any ssh call to the host that
-//! could open a connection of its own.
+//! could open a connection of its own. A `login` watch registration (`registration`) borrows the master the same way, and
+//! is the one that probes a listed host over a new connection when no master answers it.
 
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -46,6 +47,12 @@ impl Borrow {
       program: ssh::SSH_PROGRAM.to_string(),
       control_dir: ssh::control_dir(),
     }
+  }
+
+  /// The rule over a stand-in ssh program.
+  #[cfg(test)]
+  pub(crate) fn with_program(hosts: &[String], program: &str, control_dir: PathBuf) -> Self {
+    Borrow { hosts: hosts.to_vec(), program: program.to_string(), control_dir }
   }
 
   /// `answer`: the probe answer of `alias`. A listed host answers from its open master, and `None` when no master is open,

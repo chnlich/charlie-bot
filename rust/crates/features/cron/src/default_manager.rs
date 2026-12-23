@@ -13,6 +13,7 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::served_tree::DEV_CRON_DIR;
 use charliebot_services::FeatureContext;
 use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
@@ -264,9 +265,6 @@ fn is_builtin_task(features: &FeatureContext, task: &ScheduledTaskConfig) -> any
   }
   Ok(true)
 }
-
-/// The repository directory of the cron prompts that serve CharlieBot development.
-const DEV_CRON_DIR: &str = "dev/cron";
 
 /// The sessions bound by non-built-in tasks, which an upgrade adoption must leave where they are.
 fn sessions_bound_by_non_builtin_tasks(

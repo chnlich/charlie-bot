@@ -15,6 +15,7 @@ use charliebot_tasks::{cold_read, cold_read_advice, cold_read_answer, cold_read_
 
 use crate::cold_read_record;
 use crate::reply_decisions;
+use crate::reply_ownwork;
 use crate::reply_shared::{REPLY_SHA256, WebReplyError};
 
 /// The model read that a cold-read event records: its findings. A round count reads each record through this.
@@ -58,11 +59,17 @@ pub(crate) fn read_findings(
       .iter()
       .map(|code| cold_read_advice::finding_of(code))
       .collect();
-  // The decision question is judged by its links, so it is cleared here rather than read as a finding of its own.
+  // The decision question is judged by its links and the own-work question by its quoted sentence, so both are
+  // cleared here rather than read as findings of their own.
   let mut other_questions = readings.clone();
   other_questions[reply_decisions::DECISION_INDEX].clear();
   let undo_index =
     numbers.iter().position(|&number| number == cold_read::REPLY_UNDO_QUESTION_NUMBER);
+  let ownwork_index =
+    numbers.iter().position(|&number| number == cold_read::REPLY_OWNWORK_QUESTION_NUMBER);
+  if let Some(index) = ownwork_index {
+    other_questions[index].clear();
+  }
   for (index, question) in
     cold_read_answer::findings_of(&other_questions, answer)?.iter().enumerate().skip(1)
   {
@@ -74,6 +81,9 @@ pub(crate) fn read_findings(
   }
   findings
     .extend(reply_decisions::findings(&readings[reply_decisions::DECISION_INDEX], page_genre)?);
+  if let Some(index) = ownwork_index {
+    findings.extend(reply_ownwork::findings(&readings[index])?);
+  }
   Ok(findings)
 }
 
@@ -156,13 +166,23 @@ mod tests {
     CheckRecord { findings: findings.iter().map(|f| f.to_string()).collect() }
   }
 
-  /// The numbers of a reply probe that asks question (11), as a turn with a user message or a Goal does.
+  /// The numbers of a reply probe that asks question (11) for a session with no Goal, as a turn with a user message
+  /// does.
   fn all_numbers() -> Vec<usize> {
-    cold_read::reply_probe_numbers(true)
+    cold_read::reply_probe_numbers(true, false)
   }
 
   fn read(answer: &str) -> anyhow::Result<Vec<String>> {
     read_findings(answer, &all_numbers(), read_page_genre_fixture, &[])
+  }
+
+  /// The numbers of a reply probe for a session with a Goal: the own-work question (13) rides with them.
+  fn goal_numbers() -> Vec<usize> {
+    cold_read::reply_probe_numbers(true, true)
+  }
+
+  fn read_with_goal(answer: &str) -> anyhow::Result<Vec<String>> {
+    read_findings(answer, &goal_numbers(), read_page_genre_fixture, &[])
   }
 
   const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
@@ -231,6 +251,40 @@ mod tests {
 
     assert_eq!(read(answer).expect("the first read"), Vec::<String>::new());
     assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
+  }
+
+  /// A full answer to the reply prompt's questions for a session with a Goal, with question (13) answering
+  /// `ownwork`.
+  fn goal_answer(ownwork: &str) -> String {
+    format!(
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none\n(13) {ownwork}"
+    )
+  }
+
+  #[test]
+  fn a_quoted_own_work_sentence_is_a_finding_that_holds_the_reply() {
+    let answer = goal_answer("COORDINATES: yes\nOWNWORK: \"I will edit the host config myself\"");
+    let found = read_with_goal(&answer).expect("the answer reads");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("own-work sentence"), "{found:?}");
+    assert!(found[0].contains("manager child"), "{found:?}");
+    let found_refs: Vec<&str> = found.iter().map(String::as_str).collect();
+    assert_eq!(round_of(&[model(&found_refs)]), Round::Read { round: 2 });
+  }
+
+  #[test]
+  fn ownwork_none_or_coordinates_no_gives_no_finding() {
+    for ownwork in [
+      "COORDINATES: yes\nOWNWORK: none",
+      "COORDINATES: no\nOWNWORK: \"I will edit the host config myself\"",
+    ] {
+      let answer = goal_answer(ownwork);
+      assert_eq!(
+        read_with_goal(&answer).expect("the answer reads"),
+        Vec::<String>::new(),
+        "{ownwork}"
+      );
+    }
   }
 
   #[test]
@@ -701,7 +755,7 @@ mod tests {
   fn a_turn_with_no_message_or_goal_is_read_as_ten_questions_and_the_undo_question() {
     let ten = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(12) none";
 
-    let numbers = cold_read::reply_probe_numbers(false);
+    let numbers = cold_read::reply_probe_numbers(false, false);
     assert!(
       read_findings(ten, &numbers, read_page_genre_fixture, &[])
         .expect("the ten questions parse")

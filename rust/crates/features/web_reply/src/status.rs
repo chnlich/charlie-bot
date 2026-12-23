@@ -538,8 +538,9 @@ pub async fn record_item_check(
   Ok(json!({ITEM_SHA256: digest}))
 }
 
-/// Record one cold read of the Remaining list. The read's `text` names the lists the probe read, and its `OWNERSHIP:`
-/// findings are recorded with it. A blank answer records nothing; an answer with no `OWNERSHIP:` line is refused.
+/// Record one cold read of the Remaining list. The read's `text` names the lists the probe read, and its findings —
+/// the failing `OWNERSHIP:` items and the items its split lines name — are recorded with it. A blank answer records
+/// nothing; an answer with no `OWNERSHIP:` line is refused.
 pub async fn record_remaining_check(
   features: &FeatureContext,
   session_id: &str,
@@ -555,7 +556,9 @@ pub async fn record_remaining_check(
     ));
   }
   let digest = charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes());
-  let findings = remaining_rounds::ownership_findings(answer).map_err(WebReplyError::Failed)?;
+  let findings = remaining_rounds::findings(answer, &read_remaining_items(text), session_id)
+    .map_err(WebReplyError::Failed)?
+    .all();
   cold_read_record::record(
     features,
     session_id,
@@ -573,6 +576,13 @@ pub async fn record_remaining_check(
   )
   .await?;
   Ok(json!({REMAINING_SHA256: digest}))
+}
+
+/// The items of the Remaining list a read's `text` names, or an empty list when the text does not parse; the split
+/// findings then read as unreadable and give none.
+fn read_remaining_items(text: &str) -> Vec<String> {
+  let Ok(value) = serde_json::from_str::<Value>(text) else { return Vec::new() };
+  remaining_items(&value[REMAINING_FIELD], &mut Vec::new())
 }
 
 /// Return the waiting items in `text` whose current digest has no matching `ask` cold-read record, the kept items that
@@ -625,6 +635,15 @@ pub async fn unread_waiting(
       answer["previous_remaining"] = json!(previous);
     }
     answer["turn_text"] = json!(session_turn::turn_text(&turn));
+    // The Remaining read's split question reads the Goal: the submitted one, else the stored one.
+    let goal = patch
+      .goal
+      .as_ref()
+      .and_then(Option::as_ref)
+      .or_else(|| stored.as_ref().and_then(|status| status.goal.as_ref()));
+    if let Some(goal) = goal {
+      answer["goal"] = json!(goal);
+    }
   }
   if settle.is_empty() {
     return Ok(answer);

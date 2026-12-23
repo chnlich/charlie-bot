@@ -287,10 +287,18 @@ fn reply(
   let user_message = optional_file(message_file)?;
   let goal = optional_file(goal_file)?;
   let asks_answer = user_message.is_some() || goal.is_some();
-  let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root)?;
-  let questions =
-    cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
-  let numbers = cold_read::reply_probe_numbers(asks_answer);
+  let has_goal = goal.is_some();
+  let (answer_question, undo_question, ownwork_question) =
+    cold_read::load_reply_tail_questions(&host.repo_root)?;
+  let questions = cold_read::reply_probe_questions(
+    &questions,
+    &answer_question,
+    &undo_question,
+    &ownwork_question,
+    asks_answer,
+    has_goal,
+  );
+  let numbers = cold_read::reply_probe_numbers(asks_answer, has_goal);
   let vocabulary = reader_vocabulary::load(
     &host.repo_root,
     host.cfg.ui.user_name.as_deref(),
@@ -497,7 +505,7 @@ fn remaining(list_file: &str, waiting_file: &str, turn_file: &str) -> anyhow::Re
   let list = read_json(list_file)?;
   let waiting = read_json(waiting_file)?;
   let turn = std::fs::read_to_string(turn_file)?;
-  let prompt = cold_read::remaining_probe_input(&list, None, &waiting, &turn, &questions);
+  let prompt = cold_read::remaining_probe_input(&list, None, &waiting, &turn, &questions, None);
   row_probe(&host, CallClass::Probe, cold_read::REMAINING, &prompt, &system, |answer| {
     json!(
       answer

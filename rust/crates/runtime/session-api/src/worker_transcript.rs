@@ -26,6 +26,7 @@ use charliebot_store::run_records::{
   STARTED_AT_FIELD,
 };
 use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult, path_error};
+use charliebot_tasks::completion::LANDING_REF_PREFIX;
 use charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME;
 use lru::LruCache;
 use serde_json::{Value, json};
@@ -468,7 +469,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
         if let Some(refs) = event.get(event_types::RESULT_REFS).and_then(Value::as_array) {
           for reference in refs {
             let reference = text_repr::field_text(Some(reference));
-            if let Some(value) = reference.strip_prefix("landed:") {
+            if let Some(value) = reference.strip_prefix(LANDING_REF_PREFIX) {
               landed = value.to_string();
             }
           }

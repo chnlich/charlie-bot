@@ -39,7 +39,8 @@ use crate::{
 };
 
 pub use crate::completion_evidence::{
-  CompletionEvidence, LandingEvidence, RUN_REF_PREFIX, SequenceCloseOutcome,
+  CompletionEvidence, LANDING_REF_PREFIX, LandingEvidence, REVIEW_REF_PREFIX, RUN_REF_PREFIX,
+  SPEC_REF_PREFIX, SequenceCloseOutcome,
 };
 
 /// The task close answer's field names. The completion owner writes them, the routes re-emit them, and the CLI reads
@@ -51,9 +52,6 @@ pub const CANCELLED_TRIGGERS_FIELD: &str = "cancelled_triggers";
 /// What a cancel could not end or record, one line each. The close is durable before these steps run, so the answer
 /// reports each failure beside the close it made rather than as an error.
 pub const FAILURES_FIELD: &str = "failures";
-const SPEC_REF_PREFIX: &str = "spec:";
-const REVIEW_REF_PREFIX: &str = "review:";
-const LANDING_REF_PREFIX: &str = "landed:";
 /// The last line of a run-error notice whose run the server does not run again.
 pub const RUN_NOT_RERUN_CLOSING: &str =
   "The server did not run it again. Decide whether to run it again or to leave it.";

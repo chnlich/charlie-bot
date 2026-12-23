@@ -5,7 +5,10 @@ use super::outside_stop;
 use super::support::*;
 use crate::cold_read::{self, ColdReadOutcome};
 use crate::cold_read_reread::{self, Judgment};
-use crate::completion::{CompletionEvidence, LandingEvidence};
+use crate::completion::{
+  CompletionEvidence, LANDING_REF_PREFIX, LandingEvidence, REVIEW_REF_PREFIX, RUN_REF_PREFIX,
+  SPEC_REF_PREFIX,
+};
 use crate::conditions_check;
 use crate::delivery_mode::Delivery;
 use crate::handoff::HandoffSource;
@@ -777,11 +780,11 @@ impl TaskExecutionAdapter {
     if self.spawn_moved_head_review(session_id, &work_run, run, source).await? {
       return Ok(());
     }
-    let mut result_refs = vec![format!("run:{}", work_run.id)];
+    let mut result_refs = vec![format!("{RUN_REF_PREFIX}{}", work_run.id)];
     if let Some(spec_hash) = &work_run.task_spec_hash {
-      result_refs.push(format!("spec:{spec_hash}"));
+      result_refs.push(format!("{SPEC_REF_PREFIX}{spec_hash}"));
     }
-    result_refs.push(format!("review:{}", run.id));
+    result_refs.push(format!("{REVIEW_REF_PREFIX}{}", run.id));
     let evidence = if work_run.repo_path.as_deref().is_some_and(|repo_path| !repo_path.is_empty()) {
       let session_dir = self.features.store.session_dir(session_id);
       let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch;
@@ -833,7 +836,7 @@ impl TaskExecutionAdapter {
         return self.report_blocked_review(session_id, run, &work_run, &head, &verdict).await;
       };
       let ref_prefix =
-        if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { "landed:" };
+        if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { LANDING_REF_PREFIX };
       result_refs.push(format!("{ref_prefix}{branch}@{commit}"));
       // The delivery summary carries the landing record's evidence: the draft PR and the CI page
       // that gated the push, or the no-CI note of a landing the CI gate does not hold.

@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::UsageLedger;
 use crate::calendar::Week;
+use crate::record_id;
 
 use super::attribution::{Attributor, call_id_of};
 use super::types::{ExtractedData, RunMeta, SessionMeta, UsageCall, Window, price_parts};
@@ -205,7 +206,7 @@ fn read_usage(
           output,
         },
         in_unsplit,
-        record_id.starts_with("run:") || record_id.starts_with("thread:"),
+        record_id::is_whole(&record_id),
       )
       .with_context(|| format!("pricing usage record {record_id}"))?;
       let attribution = attributor.attribute(&record_id, &origin, timestamp);

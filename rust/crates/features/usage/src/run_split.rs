@@ -19,7 +19,8 @@ use serde_json::{Map, Value, json};
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp};
 use crate::ndjson;
-use crate::run_calls::{self, CALL_PREFIX, RunFacts, RunTotals};
+use crate::record_id::{CALL_PREFIX, RUN_PREFIX};
+use crate::run_calls::{self, RunFacts, RunTotals};
 use crate::run_fields::{
   backend_source, result_objects, run_id, run_markers, run_metadata, run_session_ids, sorted_ids,
   text_value, thread_row_model, usage_counts, usage_object,
@@ -242,7 +243,7 @@ pub(crate) fn retire_whole_run(
   run_id: &str,
   backed_up_at: &str,
 ) -> anyhow::Result<bool> {
-  let record_id = format!("run:{run_id}");
+  let record_id = format!("{RUN_PREFIX}{run_id}");
   let Some(usage) = usage_row_json(conn, &record_id)? else {
     return Ok(false);
   };
@@ -307,10 +308,10 @@ pub fn split_claude_runs(
   named: &[String],
 ) -> anyhow::Result<SplitReport> {
   let candidates = {
-    let mut statement = ledger.connection().prepare(
-      "SELECT record_id, origin, account FROM usage WHERE host = ?1 AND kind = 'fallback' AND record_id LIKE 'run:%' \
-       ORDER BY record_id",
-    )?;
+    let mut statement = ledger.connection().prepare(&format!(
+      "SELECT record_id, origin, account FROM usage WHERE host = ?1 AND kind = 'fallback' \
+       AND record_id LIKE '{RUN_PREFIX}%' ORDER BY record_id",
+    ))?;
     statement
       .query_map([host], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
@@ -323,7 +324,7 @@ pub fn split_claude_runs(
   let mut zero_calls = Vec::new();
   let mut errors = Vec::new();
   for (record_id, origin, account) in candidates {
-    let run = record_id.trim_start_matches("run:").to_string();
+    let run = record_id.trim_start_matches(RUN_PREFIX).to_string();
     let source = backend_source(&account, config, registry)?;
     if source.map(|source| source.name) != Some(CLAUDE_CODE_SOURCE) {
       continue;
@@ -403,7 +404,7 @@ pub fn restore_runs(ledger: &UsageLedger) -> anyhow::Result<usize> {
       insert_usage_row(conn, &usage)?;
       let sessions: Vec<String> = serde_json::from_str(fallback_json)
         .with_context(|| format!("backup of run {run} has no session list"))?;
-      let record_id = format!("run:{run}");
+      let record_id = format!("{RUN_PREFIX}{run}");
       for session in &sessions {
         conn.execute(
           "INSERT OR IGNORE INTO fallback_sessions (record_id, session) VALUES (?, ?)",

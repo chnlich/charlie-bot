@@ -24,6 +24,7 @@ mod page_snapshot_service;
 mod poller;
 mod quota_line;
 mod rebuild;
+mod record_id;
 mod run_calls;
 mod run_fields;
 pub mod run_files;

@@ -11,6 +11,7 @@ use jiff::Timestamp;
 use regex::Regex;
 
 use super::types::{RunMeta, SessionMeta};
+use crate::record_id::{CALL_PREFIX, RUN_PREFIX};
 
 const UUID: &str = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
@@ -105,8 +106,8 @@ pub(crate) fn call_id_of(record_id: &str) -> Option<String> {
 /// The run a `call:` or `run:` row names by its id, which is the part before the message id.
 fn record_run_id(record_id: &str) -> Option<&str> {
   record_id
-    .strip_prefix("call:")
-    .or_else(|| record_id.strip_prefix("run:"))
+    .strip_prefix(CALL_PREFIX)
+    .or_else(|| record_id.strip_prefix(RUN_PREFIX))
     .map(|rest| rest.split_once('/').map_or(rest, |(run, _)| run))
 }
 

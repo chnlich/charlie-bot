@@ -2017,6 +2017,21 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "thread:",
+    owner: "features/usage",
+    hint: "Use `THREAD_PREFIX` in `features/usage/src/record_id.rs`, a prefix of a usage ledger `record_id`.",
+  },
+  OwnerRow {
+    name: "master:",
+    owner: "features/usage",
+    hint: "Use `MASTER_PREFIX` in `features/usage/src/record_id.rs`, a prefix of a usage ledger `record_id`.",
+  },
+  OwnerRow {
+    name: "call:",
+    owner: "features/usage",
+    hint: "Use `CALL_PREFIX` in `features/usage/src/record_id.rs`, a prefix of a usage ledger `record_id`.",
+  },
+  OwnerRow {
     name: "login:",
     owner: "infra/compat",
     hint: "Use `charliebot_compat::host_auth_page::login_row_id` or `LOGIN_ROW_PREFIX`.",

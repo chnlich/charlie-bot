@@ -17,6 +17,7 @@ use crate::cache_write_1h_column;
 use crate::calendar::{self, Week};
 use crate::count::Count;
 use crate::list_usd::{self, WindowUsd};
+use crate::record_id::RUN_PREFIX;
 use crate::sql;
 
 const LOCK_WAIT_SECONDS: u64 = 30;
@@ -346,17 +347,19 @@ impl UsageLedger {
   }
 
   pub(crate) fn run_origins(&self, host: &str) -> anyhow::Result<HashSet<String>> {
-    let mut statement =
-      self.conn.prepare("SELECT origin FROM usage WHERE host = ? AND record_id LIKE 'run:%'")?;
+    let mut statement = self.conn.prepare(&format!(
+      "SELECT origin FROM usage WHERE host = ? AND record_id LIKE '{RUN_PREFIX}%'"
+    ))?;
     let rows = statement.query_map([host], |row| row.get(0))?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
   }
 
   /// The `(record_id, origin)` of every native run record the host's rows hold, in record order.
   pub fn native_run_origins(&self, host: &str) -> anyhow::Result<Vec<(String, String)>> {
-    let mut statement = self.conn.prepare(
-      "SELECT record_id, origin FROM usage WHERE host = ? AND kind = ? AND record_id LIKE 'run:%' ORDER BY record_id",
-    )?;
+    let mut statement = self.conn.prepare(&format!(
+      "SELECT record_id, origin FROM usage WHERE host = ? AND kind = ? AND record_id LIKE '{RUN_PREFIX}%' \
+       ORDER BY record_id",
+    ))?;
     let rows = statement.query_map(params![host, kind_value(RecordKind::Native)], |row| {
       Ok((row.get(0)?, row.get(1)?))
     })?;

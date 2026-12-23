@@ -5,6 +5,7 @@ use std::io;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use charliebot_store::run_logs::RunLogKind;
 use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, MIDTURN_INPUT_LOG_NAME};
 
 /// Removes `path` if present, propagating any non-NotFound I/O error.
@@ -31,12 +32,11 @@ pub fn rotate_stale_transport(
     remove_if_present(&fifo_path)?;
     return Ok(None);
   }
-  let raw_name = raw_path.file_name().expect("raw path has a filename").to_string_lossy();
   let mut suffix = 1u64;
-  while log_dir.join(format!("{raw_name}.{suffix}")).exists() {
+  while log_dir.join(RunLogKind::RawRotated(suffix).file_name()).exists() {
     suffix = suffix.checked_add(1).expect("transport rotation suffix overflow");
   }
-  fs::rename(raw_path, log_dir.join(format!("{raw_name}.{suffix}")))?;
+  fs::rename(raw_path, log_dir.join(RunLogKind::RawRotated(suffix).file_name()))?;
   if stderr_path.exists() {
     let stderr_name =
       stderr_path.file_name().expect("stderr path has a filename").to_string_lossy();

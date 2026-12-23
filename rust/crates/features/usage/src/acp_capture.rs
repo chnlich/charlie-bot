@@ -5,8 +5,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use charliebot_services::acp_usage::{Usage, response_id};
-use charliebot_store::run_logs as run_log_files;
-use charliebot_store::run_records::RAW_LOG_NAME;
+use charliebot_store::run_logs::{self as run_log_files, RunLogKind};
 use serde_json::Value;
 
 use crate::count::Count;
@@ -50,7 +49,7 @@ fn add_counts(left: Counts, right: Counts) -> anyhow::Result<Counts> {
 pub(crate) fn run_counts(path: &Path, objects: &[Value]) -> anyhow::Result<Option<Counts>> {
   let mut totals = counts(objects);
   for index in 1.. {
-    let rotated = path.with_file_name(format!("{RAW_LOG_NAME}.{index}"));
+    let rotated = path.with_file_name(RunLogKind::RawRotated(index).file_name());
     if run_log_files::stored_metadata(&rotated)
       .with_context(|| format!("statting {}", rotated.display()))?
       .is_none()

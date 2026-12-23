@@ -1,8 +1,9 @@
 //! The runtime-lag probe: one task that asks to wake every second and logs `runtime_lag` when a wake comes more than
 //! two seconds after its due time.
 //!
-//! A runtime whose workers are all blocked runs no timer, so a late wake is logged when the block ends, with how
-//! late it was. The switch `ENABLE_RUNTIME_LAG_PROBE` turns the probe off; it is on by default.
+//! A late wake means the runtime ran no timer for that long, for example because every worker was blocked; it is
+//! logged when the block ends, with how late it was. One blocked worker alone does not stop the timers
+//! (`driver_handover`). The switch `ENABLE_RUNTIME_LAG_PROBE` turns the probe off; it is on by default.
 
 use std::time::{Duration, Instant};
 

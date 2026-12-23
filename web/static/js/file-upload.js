@@ -112,6 +112,11 @@ function renderFileChipStatusLabel(file) {
 async function handleFiles(input) {
   const files = Array.from(input.files);
   input.value = ''; // Reset so the same file can be re-selected
+  uploadFiles(files);
+}
+
+// The loader (templates/js/file-upload.js) calls this with the files picked before this module landed.
+function uploadFiles(files) {
   for (const file of files) {
     uploadFile(file);
   }
@@ -283,10 +288,25 @@ function handlePaste(event) {
   }
   if (!imageBlobs.length) return;
   event.preventDefault();
+  uploadPastedImages(imageBlobs);
+}
+
+// The upload route overwrites a file of the same name, and several pastes can fall in one second, so the suffix
+// counts every image named under the current stamp.
+let lastScreenshotStamp = '';
+let screenshotsUnderStamp = 0;
+
+// Names and uploads pasted images. The loader calls this with the images pasted before this module landed.
+function uploadPastedImages(imageBlobs) {
   const stamp = screenshotTimestamp(new Date());
-  imageBlobs.forEach((blob, idx) => {
+  if (stamp !== lastScreenshotStamp) {
+    lastScreenshotStamp = stamp;
+    screenshotsUnderStamp = 0;
+  }
+  imageBlobs.forEach((blob) => {
     const ext = extensionForMime(blob.type);
-    const suffix = imageBlobs.length > 1 ? `-${idx + 1}` : '';
+    screenshotsUnderStamp += 1;
+    const suffix = imageBlobs.length > 1 || screenshotsUnderStamp > 1 ? `-${screenshotsUnderStamp}` : '';
     const name = `screenshot-${stamp}${suffix}.${ext}`;
     const renamed = new File([blob], name, {type: blob.type});
     uploadFile(renamed);

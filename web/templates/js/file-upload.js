@@ -41,6 +41,8 @@
         () => { ready = true; },
         (error) => {
           loading = null;
+          // The files held here are dropped, so the user hears that they must attach them again.
+          if (pendingFiles > 0) showToast('The attachment was not added. Please try again.', true);
           pendingFiles = 0;
           pendingWork.clear();
           globalThis.refreshSendLock();
@@ -105,14 +107,23 @@
     globalThis.refreshSendLock();
   };
 
-  globalThis.handleFiles = (input) => {
-    pendingFiles += input && input.files ? input.files.length : 0;
+  // Holds `count` files behind the send gate until the module lands, then runs `attach`. Holds attach in call order.
+  // `attach` must carry the files themselves: the browser empties a paste event's clipboard data when the dispatch
+  // ends, and a later pick replaces the input's files.
+  function holdFiles(count, attach) {
+    pendingFiles += count;
     globalThis.refreshSendLock();
     load().then(() => {
       pendingFiles = 0;
-      globalThis.handleFiles(input);
+      attach();
       globalThis.refreshSendLock();
     }, () => {});
+  }
+
+  globalThis.handleFiles = (input) => {
+    const files = Array.from(input.files);
+    input.value = ''; // Reset so the same file can be re-selected
+    holdFiles(files.length, () => globalThis.uploadFiles(files));
   };
 
   // A pasted image would be lost without this listener. The default action is
@@ -123,16 +134,12 @@
     if (ready) return;
     const data = event.clipboardData;
     const items = data && data.items ? Array.from(data.items) : [];
-    const images = items.filter((item) => item.kind === 'file' && item.type && item.type.startsWith('image/'));
+    const images = items.filter((item) => item.kind === 'file' && item.type && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
     if (!images.length) return;
     event.preventDefault();
-    pendingFiles += images.length;
-    globalThis.refreshSendLock();
-    load().then(() => {
-      pendingFiles = 0;
-      globalThis.handlePaste(event);
-      globalThis.refreshSendLock();
-    }, () => {});
+    holdFiles(images.length, () => globalThis.uploadPastedImages(images));
   }
   const input = document.getElementById('msg-input');
   if (input) input.addEventListener('paste', onPaste);

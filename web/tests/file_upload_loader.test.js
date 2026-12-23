@@ -20,6 +20,7 @@ function loadPage() {
   const calls = [];
   const toasts = [];
   const errors = [];
+  const uploads = [];
   let resolveLoad = null;
   let rejectLoad = null;
   const attributes = new Set();
@@ -52,8 +53,12 @@ function loadPage() {
     SESSION_ID: 'sess-1',
     SESSION_NAME: 'worker',
     PAGE_HOSTNAME: 'host',
-    FormData: class { append() {} },
-    fetch: () => new Promise(() => {}),
+    File,
+    FormData: class { append(name, file) { this.file = file; } },
+    fetch: (url, options) => {
+      uploads.push(options.body.file);
+      return new Promise(() => {});
+    },
     loadPageStyles(key, paths) {
       return Promise.resolve();
     },
@@ -75,10 +80,32 @@ function loadPage() {
     loadScripts(context, ['chat/displayed-session.js', 'file-upload.js']);
   };
   return {
-    context, calls, toasts, errors, input, attributes, classes, land,
+    context, calls, toasts, errors, uploads, input, attributes, classes, land,
     resolveLoad: () => resolveLoad(),
     rejectLoad: (error) => rejectLoad(error),
   };
+}
+
+// Dispatches an image paste as a browser does: the clipboard data is readable while the listener runs and empty after.
+function pasteImages(rig, files) {
+  let live = true;
+  const items = files.map((file) => ({kind: 'file', type: file.type, getAsFile: () => (live ? file : null)}));
+  const event = pasteEvent(items);
+  rig.input.listeners.get('paste')(event);
+  live = false;
+  items.length = 0;
+  return event;
+}
+
+const png = (content) => new File([content], 'image.png', {type: 'image/png'});
+const contents = (files) => Promise.all(files.map((file) => file.text()));
+
+// The download settles: the module is evaluated, then the loader's promise resolves.
+async function landModule(rig) {
+  await flush();
+  rig.land();
+  rig.resolveLoad();
+  await flush();
 }
 
 function pasteEvent(items) {
@@ -199,4 +226,58 @@ test('the module defines the same names when it lands', () => {
   assert.equal(rig.context.blockIfUploadsInFlight(), true, 'an input-work window now holds the send gate');
   rig.context.inputWorkSettled('busy');
   assert.equal(rig.context.blockIfUploadsInFlight(), false);
+});
+
+test('an image pasted before the module lands is uploaded', async () => {
+  const rig = loadPage();
+  pasteImages(rig, [png('first')]);
+  await landModule(rig);
+  assert.deepEqual(await contents(rig.uploads), ['first']);
+  assert.match(rig.uploads[0].name, /^screenshot-\d{8}-\d{6}\.png$/);
+});
+
+test('each pick made before the module lands is uploaded once', async () => {
+  const rig = loadPage();
+  const picker = {files: [new File(['a'], 'a.txt')], value: 'a.txt'};
+  rig.context.handleFiles(picker);
+  picker.files = [new File(['b'], 'b.txt')];
+  rig.context.handleFiles(picker);
+  await landModule(rig);
+  assert.deepEqual(await contents(rig.uploads), ['a', 'b']);
+  assert.equal(picker.value, '', 'the same file can be picked again');
+});
+
+test('pastes and picks made before the module lands attach in order under distinct names', async () => {
+  const rig = loadPage();
+  pasteImages(rig, [png('first')]);
+  rig.context.handleFiles({files: [new File(['picked'], 'a.txt')]});
+  pasteImages(rig, [png('second')]);
+  await landModule(rig);
+  assert.deepEqual(await contents(rig.uploads), ['first', 'picked', 'second']);
+  // The upload route overwrites a file of the same name.
+  assert.equal(new Set(rig.uploads.map((file) => file.name)).size, 3);
+});
+
+test('a failed download tells the user once about waiting files, and the next paste retries', async () => {
+  const rig = loadPage();
+  pasteImages(rig, [png('lost')]);
+  pasteImages(rig, [png('lost too')]);
+  await flush();
+  rig.rejectLoad(new Error('offline'));
+  await flush();
+  assert.equal(rig.toasts.length, 1);
+  assert.equal(rig.toasts[0].warning, true);
+  pasteImages(rig, [png('retried')]);
+  await landModule(rig);
+  assert.equal(rig.calls.length, 2);
+  assert.deepEqual(await contents(rig.uploads), ['retried']);
+});
+
+test('a failed download with no file waiting shows no toast', async () => {
+  const rig = loadPage();
+  rig.context.inputWorkStarted('Transcribing the recording');
+  await flush();
+  rig.rejectLoad(new Error('offline'));
+  await flush();
+  assert.deepEqual(Array.from(rig.toasts), []);
 });

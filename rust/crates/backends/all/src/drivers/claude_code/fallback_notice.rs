@@ -6,14 +6,10 @@ use std::collections::HashSet;
 
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
-use charliebot_core::model_id::SYNTHETIC_MODEL;
+use charliebot_core::model_id::{CLAUDE_FAMILIES, SYNTHETIC_MODEL};
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::backend::FallbackDetector;
 use serde_json::{Value, json};
-
-/// The families a subagent shares with the session's configured model. A subagent on another family is a deliberate
-/// choice and writes no notice.
-const SUBAGENT_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// The detector of one process's event stream. It announces each answering model once per process, for the main
 /// conversation and for subagents separately.
@@ -141,11 +137,11 @@ fn model_key(model: &str) -> Option<&str> {
   Some(strip_date_suffix(model))
 }
 
-/// The `claude-<family>-<version>` parts of a model id whose family a subagent shares with the session.
+/// The `claude-<family>-<version>` parts of a Claude model id of a known family.
 fn family_version(model: &str) -> Option<(&str, &str)> {
   let rest = model.strip_prefix("claude-")?;
   let (family, version) = rest.split_once('-')?;
-  SUBAGENT_FAMILIES.contains(&family).then_some((family, version))
+  CLAUDE_FAMILIES.contains(&family).then_some((family, version))
 }
 
 /// Whether `served` is the configured model's family at another version.

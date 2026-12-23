@@ -1,9 +1,12 @@
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use charliebot_compat::responses::Failure;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::event_types;
 use charliebot_core::run_token::{self, RunTokenClaims};
@@ -11,12 +14,13 @@ use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::route_claims::RouteClaims;
 use charliebot_store::metadata::{
-  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, TASK_SCHEDULE_SLOTS,
-  TaskProfile, TaskSpec,
+  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, SessionStatus,
+  TASK_SCHEDULE_SLOTS, TaskProfile, TaskSpec,
 };
 use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
 use chrono::{TimeZone, Utc};
 use serde_json::{Map, Value, json};
+use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::{ROUTE_PATTERNS, routes};
@@ -53,13 +57,13 @@ use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::dispatch::check_session_reopen;
 use charliebot_tasks::task_runtime::TaskRuntime;
 
-async fn send(router: &axum::Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+async fn send(router: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
   send_as(router, method, path, body, None).await
 }
 
 /// One request whose bearer token, when given, is the caller's credential.
 async fn send_as(
-  router: &axum::Router,
+  router: &Router,
   method: &str,
   path: &str,
   body: Value,
@@ -78,7 +82,7 @@ async fn send_as(
   let status = response.status();
   let failure = response
     .extensions()
-    .get::<charliebot_compat::responses::Failure>()
+    .get::<Failure>()
     .map(|failure| format!("{}: {}", failure.kind, failure.detail));
   let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
   let body = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -210,7 +214,7 @@ async fn delete_unlinks_the_yaml_and_keeps_the_bound_node_history() {
   assert_eq!(features.store.task_state(&node.id).unwrap(), "open");
   assert_eq!(
     features.store.get_session(&node.id).await.unwrap().unwrap().status,
-    charliebot_store::metadata::SessionStatus::Active
+    SessionStatus::Active
   );
   let events = features.store.load_chat_events_sync(&node.id).unwrap();
   assert!(events.iter().any(|event| event["type"].as_str() == Some("synthetic_history")));
@@ -244,7 +248,7 @@ async fn manual_handler_run_auto_binds_once_and_records_the_result() {
     serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let session_id = bound.get("session_id").and_then(serde_yaml::Value::as_str).unwrap();
   let meta = features.store.get_session(session_id).await.unwrap().unwrap();
-  assert_eq!(meta.profile, charliebot_store::metadata::TaskProfile::Manager);
+  assert_eq!(meta.profile, TaskProfile::Manager);
   assert_eq!(meta.extra.get(SCHEDULED_TASK), Some(&Value::Null));
   let entry = &meta.extra[TASK_SCHEDULE_SLOTS]["synthetic-handler"];
   assert!(entry[LAST_SCHEDULED_RUN].as_str().is_some());
@@ -455,10 +459,7 @@ async fn task_listing_keeps_the_binding_and_mode_fields_used_by_clients() {
 const ACCESS_KEY: &str = "synthetic-access-key";
 
 /// The task objects over a home whose credentials hold `ACCESS_KEY`, the key that signs the run tokens the tests send.
-fn keyed(
-  home: tempfile::TempDir,
-  tasks: Arc<TaskRuntime>,
-) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+fn keyed(home: TempDir, tasks: Arc<TaskRuntime>) -> (TempDir, Arc<TaskRuntime>) {
   std::fs::write(
     home.path().join(CREDENTIALS_FILENAME),
     format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
@@ -467,7 +468,7 @@ fn keyed(
   (home, tasks)
 }
 
-fn keyed_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+fn keyed_context() -> (TempDir, Arc<TaskRuntime>) {
   let (home, tasks) = feature_context();
   keyed(home, tasks)
 }
@@ -774,7 +775,7 @@ fn cron_file_names(home: &Path) -> Vec<String> {
     Ok(entries) => {
       entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect()
     }
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
     Err(error) => panic!("reading the cron directory failed: {error}"),
   };
   names.sort();

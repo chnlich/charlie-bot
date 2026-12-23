@@ -1095,7 +1095,9 @@ fn names_for_binding(tasks: &[ScheduledTaskConfig], session_id: &str) -> Vec<Str
 #[cfg(test)]
 mod tests {
   use std::collections::BTreeMap;
+  use std::path::Path;
   use std::sync::Arc;
+  use std::time::{Duration, Instant};
 
   use charliebot_agents::slot_selector::SelectionContext;
   use charliebot_core::config::{PoolConfig, PoolMember, PoolRule};
@@ -1109,6 +1111,7 @@ mod tests {
     SCHEDULE_TASK, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
   };
   use charliebot_store::{CreateTask, TaskCaller};
+  use chrono::DateTime;
   use serde_json::Map;
   use serde_json::{Value, json};
 
@@ -1121,6 +1124,7 @@ mod tests {
   };
   use crate::boundary::BoundaryState;
   use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
+  use crate::steps::StepMember;
   use crate::test_support::{
     AUTO_POOL_ID, auto_manager, feature_context, feature_context_with_auto, manager,
   };
@@ -1229,24 +1233,18 @@ mod tests {
   fn the_last_saturday_boundary_is_always_in_the_past() {
     charliebot_core::instance_zone::install("America/Los_Angeles");
     // Saturday 00:14 PT: this week's 01:00 boundary is still ahead, so the last one is a week back.
-    let before_one = chrono::DateTime::parse_from_rfc3339("2026-10-31T07:14:00Z")
-      .expect("the stamp parses")
-      .to_utc();
+    let before_one =
+      DateTime::parse_from_rfc3339("2026-10-31T07:14:00Z").expect("the stamp parses").to_utc();
     assert_eq!(
       last_saturday_1am_utc(before_one).expect("the boundary builds").into_inner().unix_timestamp(),
-      chrono::DateTime::parse_from_rfc3339("2026-10-24T08:00:00Z")
-        .expect("the stamp parses")
-        .timestamp()
+      DateTime::parse_from_rfc3339("2026-10-24T08:00:00Z").expect("the stamp parses").timestamp()
     );
     // Saturday 02:14 PT: this week's boundary has passed and is the last one.
-    let after_one = chrono::DateTime::parse_from_rfc3339("2026-10-31T09:14:00Z")
-      .expect("the stamp parses")
-      .to_utc();
+    let after_one =
+      DateTime::parse_from_rfc3339("2026-10-31T09:14:00Z").expect("the stamp parses").to_utc();
     assert_eq!(
       last_saturday_1am_utc(after_one).expect("the boundary builds").into_inner().unix_timestamp(),
-      chrono::DateTime::parse_from_rfc3339("2026-10-31T08:00:00Z")
-        .expect("the stamp parses")
-        .timestamp()
+      DateTime::parse_from_rfc3339("2026-10-31T08:00:00Z").expect("the stamp parses").timestamp()
     );
   }
 
@@ -1336,7 +1334,7 @@ mod tests {
       crate::loader::validate_body(
         name,
         json!({"cron": cron, "enabled": enabled, "timezone": "UTC", "handler": "synthetic_handler"}),
-        &crate::test_support::checkout_at(std::path::Path::new(".")),
+        &crate::test_support::checkout_at(Path::new(".")),
         &[],
       )
       .unwrap()
@@ -1360,7 +1358,7 @@ mod tests {
     );
   }
 
-  fn write_cron(home: &std::path::Path, name: &str, value: Value) {
+  fn write_cron(home: &Path, name: &str, value: Value) {
     let path = home.join("config.d/cron.d").join(format!("{name}.yaml"));
     std::fs::write(&path, crate::yaml::dump(&value).unwrap()).unwrap();
   }
@@ -1594,20 +1592,20 @@ mod tests {
     )
     .unwrap()
     {
-      crate::steps::StepMember::Selected(option) => option.id,
-      crate::steps::StepMember::Exhausted(message) => panic!("{message}"),
+      StepMember::Selected(option) => option.id,
+      StepMember::Exhausted(message) => panic!("{message}"),
     };
     assert_eq!(later_step, "member-b", "a later step's pool selects the member the switch left");
 
     // The retry launches in the background; wait for its terminal fact so the run does not outlive the test.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
       let facts = features.store.load_all_facts(&leaf.id).unwrap();
       if charliebot_store::run_records::terminal_outcome(&facts, &retry_id).unwrap().is_some() {
         break;
       }
-      assert!(std::time::Instant::now() < deadline, "the retry run settles");
-      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+      assert!(Instant::now() < deadline, "the retry run settles");
+      tokio::time::sleep(Duration::from_millis(10)).await;
     }
   }
 
@@ -1697,7 +1695,7 @@ mod tests {
       )
       .await
       .unwrap();
-      let task_spec_path = std::path::Path::new(run.task_spec_ref.as_deref().unwrap());
+      let task_spec_path = Path::new(run.task_spec_ref.as_deref().unwrap());
       assert_eq!(task_spec_path.file_name().and_then(|name| name.to_str()), Some("task_spec.md"));
       assert_eq!(std::fs::read_to_string(task_spec_path).unwrap(), prompt);
       let expected_hash = charliebot_core::text_repr::sha256_hex(&prompt);

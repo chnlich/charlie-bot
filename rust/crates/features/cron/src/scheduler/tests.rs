@@ -1,3 +1,4 @@
+use axum::http::StatusCode;
 use charliebot_core::agent_kill::AgentKillRule;
 use charliebot_core::event_types;
 use charliebot_core::test_support::LogCapture;
@@ -12,10 +13,15 @@ use charliebot_store::run_records::{
 };
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::git::git_worktree_dir_name;
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use chrono_tz::Tz;
+use nix::sys::signal::Signal;
+use nix::unistd::Pid;
 use serde_json::{Map, Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
+use tempfile::TempDir;
 
 use super::{CronScheduler, RunError};
 use crate::agent_kill_report;
@@ -238,9 +244,9 @@ async fn scheduler_tick_runs_handlers_and_updates_the_shared_session_views() {
 }
 
 /// 08:00:30 of a fixed date in the task's default timezone: the minute of a `0 8 * * *` task, once the task is due.
-fn due_clock() -> chrono::DateTime<Utc> {
-  let clock_timezone = charliebot_core::instance_zone::current().parse::<chrono_tz::Tz>().unwrap();
-  chrono::NaiveDate::from_ymd_opt(2026, 1, 5)
+fn due_clock() -> DateTime<Utc> {
+  let clock_timezone = charliebot_core::instance_zone::current().parse::<Tz>().unwrap();
+  NaiveDate::from_ymd_opt(2026, 1, 5)
     .unwrap()
     .and_hms_opt(8, 0, 30)
     .unwrap()
@@ -400,7 +406,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
     .unwrap();
   let (status, body) =
     crate::test_support::bound_delegate(&tasks, &node.id, "restart-worker-task", "").await;
-  assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+  assert_eq!(status, StatusCode::OK, "{body}");
 
   seed_task_slot(
     &features,
@@ -786,9 +792,9 @@ async fn tick_each_minute(
   scheduler: &CronScheduler,
   features: &FeatureContext,
   session_id: &str,
-  first: chrono::DateTime<Utc>,
+  first: DateTime<Utc>,
   ticks: i64,
-) -> Vec<(String, chrono::DateTime<Utc>)> {
+) -> Vec<(String, DateTime<Utc>)> {
   let mut fires = Vec::new();
   let mut seen = 0;
   for minute in 0..ticks {
@@ -1509,13 +1515,13 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
     "the child's switch leaves the bound session's member alone"
   );
 
-  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+  let deadline = Instant::now() + std::time::Duration::from_secs(15);
   loop {
     let facts = features.store.load_all_facts(&leaf.id).unwrap();
     if charliebot_store::run_records::terminal_outcome(&facts, &retry_id).unwrap().is_some() {
       break;
     }
-    assert!(std::time::Instant::now() < deadline, "the retry run settles");
+    assert!(Instant::now() < deadline, "the retry run settles");
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
   }
   let prompt = std::fs::read_to_string(
@@ -1654,10 +1660,7 @@ async fn a_repo_round_with_an_improve_host_prepares_no_worktree_and_names_none()
 }
 
 /// A handler task bound to a fresh manager node, its yaml rewritten with the binding.
-async fn bound_handler_task(
-  tasks: &Arc<TaskRuntime>,
-  name: &str,
-) -> (std::path::PathBuf, SessionMetadata) {
+async fn bound_handler_task(tasks: &Arc<TaskRuntime>, name: &str) -> (PathBuf, SessionMetadata) {
   let features = Arc::clone(&tasks.features);
   let node = manager(&features, &format!("{name}-node")).await.unwrap();
   let home = features.config.get().unwrap().charliebot_home.clone();
@@ -1669,7 +1672,7 @@ async fn bound_handler_task(
   (path, node)
 }
 
-fn utc_at(minute: u32, second: u32) -> chrono::DateTime<Utc> {
+fn utc_at(minute: u32, second: u32) -> DateTime<Utc> {
   Utc.with_ymd_and_hms(2026, 6, 1, 0, minute, second).unwrap()
 }
 
@@ -1759,8 +1762,7 @@ fn round_states(tasks: &Arc<TaskRuntime>, node_id: &str) -> String {
 async fn end_round(tasks: &Arc<TaskRuntime>, leaf_id: &str, run: &RunRecord) {
   let features = Arc::clone(&tasks.features);
   let pid = run.pid.expect("a running round has a process");
-  nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL)
-    .unwrap();
+  nix::sys::signal::kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
   tokio::time::timeout(std::time::Duration::from_secs(15), async {
     loop {
       let facts = features.store.load_all_facts(leaf_id).unwrap();
@@ -1921,7 +1923,7 @@ async fn a_steps_round_refuses_a_manual_fire_and_starts_no_run() {
     .await
     .unwrap();
 
-  let Err(super::RunError::RoundInFlight { task: task_name, round: refused }) =
+  let Err(RunError::RoundInFlight { task: task_name, round: refused }) =
     scheduler.run_now("code-health").await
   else {
     panic!("a manual fire with a steps round in flight is refused");
@@ -1942,7 +1944,7 @@ async fn a_manual_fire_queues_its_trigger_input_and_keeps_the_due_tick_from_star
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   match scheduler.run_now("code-health").await {
     Ok(_) => {}
-    Err(super::RunError::Failed(message)) => panic!("the manual fire failed: {message}"),
+    Err(RunError::Failed(message)) => panic!("the manual fire failed: {message}"),
     Err(_) => panic!("the manual fire was refused"),
   }
   let inputs = pending_inputs(&tasks, &node.id);
@@ -1956,7 +1958,7 @@ async fn a_manual_fire_queues_its_trigger_input_and_keeps_the_due_tick_from_star
   );
 
   // The next occurrence after the manual fire is due two minutes later; the queued input of the task holds it.
-  scheduler.tick_at(chrono::Utc::now() + chrono::Duration::minutes(2)).await.unwrap();
+  scheduler.tick_at(Utc::now() + chrono::Duration::minutes(2)).await.unwrap();
   let skips = skipped_events(&features, &node.id);
   assert_eq!(skips.len(), 1, "{skips:?}");
   let reason = skips[0].get("reason").and_then(CompactValue::as_str).unwrap();
@@ -2369,7 +2371,7 @@ async fn the_due_fire_ignores_stuck_disk_state_and_a_manual_run_starts_with_no_r
   // A manual run with no round in flight starts and records its handler result.
   match scheduler.run_now("code-health").await {
     Ok(_) => {}
-    Err(super::RunError::Failed(message)) => panic!("the manual run failed: {message}"),
+    Err(RunError::Failed(message)) => panic!("the manual run failed: {message}"),
     Err(_) => panic!("the manual run failed"),
   }
   assert_eq!(handler_results(&features, &node.id), 3);
@@ -2390,7 +2392,7 @@ fn gate_verdict(status: &str, since: &str) -> HostLogin {
 }
 
 /// A feature context whose config names `GATED_ALIAS` as a browser-login host.
-fn gated_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+fn gated_context() -> (TempDir, Arc<TaskRuntime>) {
   feature_context_with_login_hosts(&[GATED_ALIAS])
 }
 

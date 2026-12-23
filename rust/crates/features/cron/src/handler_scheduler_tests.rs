@@ -8,6 +8,7 @@ use charliebot_store::metadata::{
 };
 use chrono::{TimeZone, Utc};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::fire_runs::{FireRunKind, FireRuns};
 use crate::scheduler::{CronScheduler, RunError};
@@ -85,8 +86,8 @@ async fn a_slow_handler_does_not_hold_up_another_due_handler() {
 #[tokio::test]
 async fn stopping_waits_for_an_active_handler_that_finishes_within_the_grace() {
   let runs = FireRuns::default();
-  let started = Arc::new(tokio::sync::Notify::new());
-  let finish = Arc::new(tokio::sync::Notify::new());
+  let started = Arc::new(Notify::new());
+  let finish = Arc::new(Notify::new());
   let handler_started = Arc::clone(&started);
   let handler_finish = Arc::clone(&finish);
   assert!(
@@ -130,7 +131,7 @@ fn handler_result_count(features: &FeatureContext, session_id: &str) -> usize {
 /// A scheduled fire that the stop aborts leaves its slot due, so the next start runs the fire once.
 #[tokio::test]
 async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
-  let capture = charliebot_core::test_support::LogCapture::default();
+  let capture = LogCapture::default();
   let _guard = capture.install();
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
@@ -183,7 +184,7 @@ async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
 /// A credential value of the profile is replaced in both, and the cause sits under its context in each.
 #[tokio::test]
 async fn a_failed_handler_logs_and_posts_its_whole_chain() {
-  let capture = charliebot_core::test_support::LogCapture::default();
+  let capture = LogCapture::default();
   let _guard = capture.install();
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
@@ -330,7 +331,7 @@ async fn a_failed_remote_tree_sweep_fire_is_recorded_failed_with_the_runner_stat
 /// session. The handler receives the task's `handler_args`, or it fails.
 #[tokio::test]
 async fn an_empty_summary_fire_passes_its_args_and_posts_no_row() {
-  let log = charliebot_core::test_support::LogCapture::default();
+  let log = LogCapture::default();
   let _log_guard = log.install();
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);

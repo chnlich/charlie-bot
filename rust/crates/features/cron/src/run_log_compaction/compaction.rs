@@ -15,7 +15,7 @@ use anyhow::{Context, bail};
 use charliebot_store::layout;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RunLogKind};
-use charliebot_store::run_records::{RAW_LOG_NAME, RUN_METADATA_NAME, read_run_record_file};
+use charliebot_store::run_records::{RUN_METADATA_NAME, read_run_record_file};
 use time::{Duration, OffsetDateTime};
 use zstd::stream::read::Decoder;
 use zstd::stream::write::Encoder;
@@ -144,11 +144,7 @@ fn plain_log_files(run_dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     }
   }
   for (name, path) in directory_entries(run_dir)? {
-    let Some(index) = name.strip_prefix(RAW_LOG_NAME).and_then(|rest| rest.strip_prefix('.'))
-    else {
-      continue;
-    };
-    if !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()) && path.is_file() {
+    if run_logs::rotated_raw_index(&name).is_some() && path.is_file() {
       files.push(path);
     }
   }
@@ -306,7 +302,7 @@ fn directory_entries(path: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_store::run_records::RUN_EVENTS_NAME;
+  use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME};
   use serde_json::json;
 
   use super::*;

@@ -151,10 +151,17 @@ pub fn is_run_log_name(name: &str) -> bool {
   if plain == RAW_LOG_NAME || plain == RUN_EVENTS_NAME {
     return true;
   }
-  match plain.strip_prefix(RAW_LOG_NAME).and_then(|rest| rest.strip_prefix('.')) {
-    Some(index) => !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()),
-    None => false,
+  rotated_raw_index(plain).is_some()
+}
+
+/// The `N` of a plain rotated raw log name, `agent.raw.ndjson.N` as [`RunLogKind::RawRotated`] writes it. `None` for
+/// any other name, a compressed one included.
+pub fn rotated_raw_index(name: &str) -> Option<u64> {
+  let index = name.strip_prefix(RAW_LOG_NAME)?.strip_prefix('.')?;
+  if !index.bytes().all(|byte| byte.is_ascii_digit()) {
+    return None;
   }
+  index.parse().ok()
 }
 
 /// The whole decompressed content of a `.zst` run log.

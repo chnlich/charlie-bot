@@ -192,15 +192,13 @@ fn raw_parts(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let stored_name = entry.file_name();
     let Some(name) = stored_name.to_str() else { continue };
     let plain_name = name.strip_suffix(COMPRESSED_SUFFIX).unwrap_or(name);
-    let Some(suffix) = plain_name.strip_prefix(RAW_LOG_NAME) else { continue };
-    let sequence = if suffix.is_empty() {
+    if !plain_name.starts_with(RAW_LOG_NAME) {
+      continue;
+    }
+    let sequence = if plain_name == RAW_LOG_NAME {
       u64::MAX
     } else {
-      suffix
-        .strip_prefix('.')
-        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-        .map(str::parse::<u64>)
-        .transpose()?
+      run_logs::rotated_raw_index(plain_name)
         .ok_or_else(|| anyhow!("unexpected raw log file name {name:?}"))?
     };
     let plain_path = directory.join(plain_name);

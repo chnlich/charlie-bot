@@ -27,6 +27,7 @@ use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
 use charliebot_tasks::cold_read_probe::{block_on, read_probe, read_until_answer};
+use charliebot_tasks::session_turn::TURN_TEXT_FIELD;
 use charliebot_tasks::{
   cold_read, cold_read_advice, cold_read_boundaries, cold_read_optional, cold_read_shorthand,
   reader_vocabulary,
@@ -221,7 +222,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let previous_remaining =
     unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
   let turn_text =
-    unread_result.get("turn_text").and_then(Value::as_str).unwrap_or_default().to_string();
+    unread_result.get(TURN_TEXT_FIELD).and_then(Value::as_str).unwrap_or_default().to_string();
   let goal = unread_result.get("goal").and_then(Value::as_str);
   let requested_now = requested_now(&text)?;
   let submitted_pages = waiting_page_links(&text)?;

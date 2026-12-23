@@ -31,7 +31,7 @@ pub(crate) fn unread_answer(
     "unread": true,
     "code_findings": code_findings,
     "round": round,
-    "turn_text": session_turn::turn_text(&turn),
+    (session_turn::TURN_TEXT_FIELD): session_turn::turn_text(&turn),
   });
   if let Some(message) = session_turn::waking_user_message(&turn) {
     answer["user_message"] = json!(message);

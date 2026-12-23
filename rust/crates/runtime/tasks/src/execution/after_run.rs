@@ -873,6 +873,7 @@ impl TaskExecutionAdapter {
         run_ids: vec![work_run.id.clone()],
         review_run_ids: vec![run.id.clone()],
         landing: Some(LandingEvidence { branch, commit, repo_path: Some(repo_path) }),
+        user_finished: false,
       }
     } else {
       CompletionEvidence {
@@ -884,6 +885,7 @@ impl TaskExecutionAdapter {
         run_ids: vec![work_run.id.clone()],
         review_run_ids: vec![run.id.clone()],
         landing: None,
+        user_finished: false,
       }
     };
     // The close cites the review that landed the work: it is the newest successful run of the delivery, so its

@@ -52,6 +52,8 @@ pub(crate) fn task_value(task: &crate::task_tree_state::TaskFacts) -> serde_json
     "boundary_open": task.boundary_open,
     "close_events": close_events,
     "close_requests": close_requests,
+    "page_handed_over": task.page_handed_over,
+    "user_spoke_after_page": task.user_spoke_after_page,
     "close_request_ids": sorted_strings(&task.close_request_ids),
     "first_close_by_request": first_close,
     "delivered_reports": delivered,

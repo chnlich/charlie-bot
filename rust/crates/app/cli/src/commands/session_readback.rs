@@ -8,11 +8,13 @@ use std::path::Path;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::{config, event_types, text_repr};
 use charliebot_store::chat_events::{self, LineRule, LogLine, LogLines, LogReadError};
+use charliebot_store::handed_page::links_page;
 use charliebot_store::metadata::{
   TASK_PARENT_ID_FIELD, TASK_STATE, UtcDateTime, read_session_metadata,
 };
 use charliebot_store::{CALLER_SESSION_ID_FIELD, control_events, layout};
-use charliebot_tasks::completion::{CLOSED_EVENT_ID_FIELD, pending_archive_answer};
+use charliebot_tasks::completion::CLOSED_EVENT_ID_FIELD;
+use charliebot_tasks::reading_hold::{USER_FINISHED_FIELD, pending_archive_answer};
 use serde_json::{Map, Value, json};
 
 /// `find_local_task_close`: the close fact THIS request's own identity binds to — the event whose
@@ -29,7 +31,7 @@ pub(super) fn find_local_task_close(
   let session_dir = config::sessions_dir_in(home).join(task_id);
   match scan_task_close(&layout::chat_events_path(&session_dir), task_id, request_id)? {
     Some(LocalClose::Closed(closed)) => Ok(Some(closed)),
-    Some(LocalClose::Requested) => {
+    Some(LocalClose::Requested { user_finished }) => {
       let metadata_path = layout::metadata_path(&session_dir);
       let meta = read_session_metadata(&metadata_path).map_err(|error| {
         CliExit::error(format!(
@@ -37,7 +39,10 @@ pub(super) fn find_local_task_close(
           metadata_path.display()
         ))
       })?;
-      Ok(Some(pending_archive_answer(meta.as_ref(), task_id, request_id)))
+      let page_handed_over = scan_page_handed_over(&session_dir)?;
+      pending_archive_answer(meta.as_ref(), page_handed_over, user_finished, task_id, request_id)
+        .map(Some)
+        .map_err(|error| CliExit::error(error.to_string()))
     }
     None => Ok(None),
   }
@@ -46,7 +51,7 @@ pub(super) fn find_local_task_close(
 /// What a session's chat events record for one request: its closed fact, or only its deferral.
 enum LocalClose {
   Closed(Value),
-  Requested,
+  Requested { user_finished: bool },
 }
 
 /// Scan the events in file order. A closed fact returns at once, so it outranks a deferral written
@@ -57,7 +62,7 @@ fn scan_task_close(
   request_id: &str,
 ) -> Result<Option<LocalClose>, CliExit> {
   let closed_id = control_events::stable_close_event_id(task_id, request_id);
-  let mut requested = false;
+  let mut requested = None;
   let Some(lines) = open_live_log(events_path)? else { return Ok(None) };
   for line in lines {
     let object = log_object(events_path, line)?;
@@ -79,10 +84,32 @@ fn scan_task_close(
     if event_type == Some(event_types::TASK_CLOSE_REQUESTED)
       && object.get(event_types::REQUEST_ID).and_then(Value::as_str) == Some(request_id)
     {
-      requested = true;
+      requested = Some(object.get(USER_FINISHED_FIELD) == Some(&Value::Bool(true)));
     }
   }
-  Ok(requested.then_some(LocalClose::Requested))
+  Ok(requested.map(|user_finished| LocalClose::Requested { user_finished }))
+}
+
+/// Whether a web reply of the session handed over a page or document, as the server's task fold records it. It reads
+/// the archived logs too.
+fn scan_page_handed_over(session_dir: &Path) -> Result<bool, CliExit> {
+  let paths = chat_events::session_log_paths(session_dir)
+    .map_err(|error| CliExit::error(format!("list {}: {error}", session_dir.display())))?;
+  let mut handed_over = false;
+  for path in paths {
+    let Some(lines) = open_live_log(&path)? else { continue };
+    for line in lines {
+      let object = log_object(&path, line)?;
+      match object.get("type").and_then(Value::as_str) {
+        Some(event_types::CLONE_START) => handed_over = false,
+        Some(event_types::WEB_REPLY) => {
+          handed_over |= object.get("content").and_then(Value::as_str).is_some_and(links_page);
+        }
+        _ => {}
+      }
+    }
+  }
+  Ok(handed_over)
 }
 
 /// The `task_reparented` fact THIS request wrote: the same caller session (`None` for an operator

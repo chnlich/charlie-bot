@@ -3260,6 +3260,7 @@ fn completion_evidence() -> CompletionEvidence {
     run_ids: vec!["run-1".to_string()],
     review_run_ids: vec![],
     landing: None,
+    user_finished: false,
   }
 }
 

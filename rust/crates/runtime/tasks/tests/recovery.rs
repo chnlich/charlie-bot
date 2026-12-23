@@ -7189,7 +7189,7 @@ async fn boot_replay_does_not_repeat_a_close_voided_by_user_reopen() -> anyhow::
     "the unread session waits for its view"
   );
   stack.store().mark_read(&manager.id).await?;
-  stack.completion.recheck_after_user_view(&manager.id).await?;
+  stack.completion.recheck_newest_close_requests(&manager.id).await?;
   assert_eq!(stack.store().task_state(&manager.id)?, "archived");
   assert_eq!(closes_of(&stack, &manager.id)?, 1);
 
@@ -7237,7 +7237,7 @@ async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_close
   stack.store().mark_unread(&manager.id).await?;
   stack.completion.recheck_close_requests(&manager.id, "owner-run").await?;
   stack.store().mark_read(&manager.id).await?;
-  stack.completion.recheck_after_user_view(&manager.id).await?;
+  stack.completion.recheck_newest_close_requests(&manager.id).await?;
   assert_eq!(stack.store().task_state(&manager.id)?, "archived");
   let first_close = stack
     .run_event_values(&manager.id)?
@@ -7308,7 +7308,7 @@ async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_close
   boot.store().mark_unread(&manager.id).await?;
   boot.completion.recheck_close_requests(&manager.id, "after-run").await?;
   boot.store().mark_read(&manager.id).await?;
-  boot.completion.recheck_after_user_view(&manager.id).await?;
+  boot.completion.recheck_newest_close_requests(&manager.id).await?;
   assert_eq!(
     boot.store().task_state(&manager.id)?,
     "archived",
@@ -7447,7 +7447,7 @@ async fn user_view_and_run_end_keep_a_reopened_task_open() -> anyhow::Result<()>
   close_by_request_then_reopen(&stack, &manager.id).await?;
   let closes = closes_of(&stack, &manager.id)?;
 
-  stack.completion.recheck_after_user_view(&manager.id).await?;
+  stack.completion.recheck_newest_close_requests(&manager.id).await?;
   assert_eq!(stack.store().task_state(&manager.id)?, "open", "the user's view keeps the task open");
   stack.completion.recheck_close_requests(&manager.id, "owner-run").await?;
   assert_eq!(stack.store().task_state(&manager.id)?, "open", "a run's end keeps the task open");

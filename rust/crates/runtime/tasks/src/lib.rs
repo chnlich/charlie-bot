@@ -87,6 +87,7 @@ pub mod push_guard;
 pub mod push_guard_checked_out;
 pub mod push_guard_env;
 pub mod reader_vocabulary;
+pub mod reading_hold;
 pub mod recovery;
 mod recovery_refusal;
 mod refused_turn;

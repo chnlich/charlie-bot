@@ -37,6 +37,9 @@ pub struct CompletionEvidence {
   pub review_run_ids: Vec<String>,
   #[serde(default)]
   pub landing: Option<LandingEvidence>,
+  /// An own-task archive's statement that the user's message says they are done reading; it skips the reading hold.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub user_finished: bool,
 }
 
 /// The sequence outcome written onto its worker child's close fact and report.

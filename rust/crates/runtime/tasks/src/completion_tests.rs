@@ -476,6 +476,7 @@ fn self_archive_evidence(run_id: &str) -> super::CompletionEvidence {
     run_ids: vec![run_id.to_string()],
     review_run_ids: Vec::new(),
     landing: None,
+    user_finished: false,
   }
 }
 

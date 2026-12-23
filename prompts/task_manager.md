@@ -63,7 +63,11 @@ it. Shared host resources (the main branches, the cron configuration, the runtim
 - A review judges the delivered work; it does not implement it.
 
 <!-- section: archive_self -->
-archive your own task (archive mode `self`). With the user as approver and unread activity, the archive waits for the user to
-open the session. A later run of this session cancels a pending archive.
+archive your own task (archive mode `self`), also after you hand the user a page or document. With the user as approver, the
+server then keeps the session open until the user archives it, or has read it and 48 hours pass after the later of your run's
+end and the user's last opening. With nothing handed over, the archive waits for the user to open the session while activity
+is unread. Pass `--user-finished` only when the user's latest message says they finished reading or asks for the archive; a
+comment or a question on the page is not that. A later run of this session cancels a pending archive; request it again when
+the conditions still hold.
 <!-- section: archive_ttl -->
 leave archiving to the server (archive mode `ttl`).

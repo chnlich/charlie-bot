@@ -1397,6 +1397,8 @@ struct ArchiveTaskBody {
   run_ids: Option<Vec<String>>,
   #[serde(default, deserialize_with = "extract::non_null")]
   non_child: Option<bool>,
+  #[serde(default, deserialize_with = "extract::non_null")]
+  user_finished: Option<bool>,
 }
 
 /// The cancel route's body.
@@ -1456,6 +1458,7 @@ async fn archive_task(State(runtime): State<Arc<TaskRuntime>>, request: Request<
     run_ids: fields.run_ids.unwrap_or_default(),
     review_run_ids: Vec::new(),
     landing: None,
+    user_finished: fields.user_finished.unwrap_or(false),
   };
   let non_child = fields.non_child.unwrap_or(false);
   let task_id = meta.id.clone();

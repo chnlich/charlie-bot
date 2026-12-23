@@ -35,6 +35,10 @@ pub struct TaskFacts {
   pub boundary_open: bool,
   pub close_events: Vec<SharedChatEvent>,
   pub close_requests: Vec<SharedChatEvent>,
+  /// Whether a web reply of the session linked a page or document ([`crate::handed_page`]).
+  pub page_handed_over: bool,
+  /// Whether the user sent a message after the first such reply.
+  pub user_spoke_after_page: bool,
   /// The request id of every `task_close_requested` line. Unlike `close_requests`, it keeps a line whose id repeats and a
   /// line before a clone start, as a scan of the raw history does.
   pub close_request_ids: HashSet<String>,

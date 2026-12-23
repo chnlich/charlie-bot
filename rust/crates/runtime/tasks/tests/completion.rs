@@ -191,6 +191,7 @@ fn evidence(summary: &str, result_refs: &[&str], run_ids: &[&str]) -> Completion
     run_ids: run_ids.iter().map(|value| (*value).to_string()).collect(),
     review_run_ids: Vec::new(),
     landing: None,
+    user_finished: false,
   }
 }
 
@@ -3209,7 +3210,7 @@ async fn user_approved_archive_waits_for_the_view_and_closes_when_the_view_clear
   assert_eq!(child_report_count(&h, &parent.id), 0);
 
   h.base.store.mark_read(&manager.id).await.unwrap();
-  h.completion.recheck_after_user_view(&manager.id).await.unwrap();
+  h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
   assert_eq!(child_report_count(&h, &parent.id), 1);
 }
@@ -3226,7 +3227,7 @@ async fn a_user_reopen_voids_the_close_requests_saved_before_it() {
   assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "second-before-reopen").await.0, 202);
   h.finish(&manager.id, "owner-run", RunOutcomeKind::Success).await;
   h.base.store.mark_read(&manager.id).await.unwrap();
-  h.completion.recheck_after_user_view(&manager.id).await.unwrap();
+  h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
 
   h.completion
@@ -3243,7 +3244,7 @@ async fn a_user_reopen_voids_the_close_requests_saved_before_it() {
 
   h.base.store.mark_unread(&manager.id).await.unwrap();
   h.base.store.mark_read(&manager.id).await.unwrap();
-  h.completion.recheck_after_user_view(&manager.id).await.unwrap();
+  h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
   assert_eq!(
     task_closed_count(&h, &manager.id),
     closes_after_reopen,
@@ -3379,7 +3380,7 @@ async fn a_later_run_voids_a_pending_close_whatever_wakes_it() {
     h.finish(&manager.id, &newest.id, RunOutcomeKind::Success).await;
 
     h.base.store.mark_read(&manager.id).await.unwrap();
-    h.completion.recheck_after_user_view(&manager.id).await.unwrap();
+    h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
     assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open", "{label}");
   }
 }
@@ -3448,7 +3449,7 @@ async fn a_child_report_before_the_view_keeps_the_session_open() {
   h.finish(&manager.id, &wake.id, RunOutcomeKind::Success).await;
 
   h.base.store.mark_read(&manager.id).await.unwrap();
-  h.completion.recheck_after_user_view(&manager.id).await.unwrap();
+  h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
 }
 
@@ -3536,7 +3537,7 @@ async fn an_unread_thread_session_waits_for_the_user_view() {
   );
 
   h.base.store.mark_read(&thread).await.unwrap();
-  h.completion.recheck_after_user_view(&thread).await.unwrap();
+  h.completion.recheck_newest_close_requests(&thread).await.unwrap();
   assert_eq!(h.base.store.task_state(&thread).unwrap(), "archived");
 }
 
@@ -3562,7 +3563,7 @@ async fn a_read_after_an_operator_close_leaves_the_task_archived() {
     .unwrap();
 
   h.base.store.mark_read(&manager.id).await.unwrap();
-  h.completion.recheck_after_user_view(&manager.id).await.unwrap();
+  h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
 
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
 }

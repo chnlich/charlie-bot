@@ -17,7 +17,7 @@ use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{
   self, ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER, CloseFact,
 };
-use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskType};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskType};
 use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::session_fork::ReplacedSourceArchive;
 use charliebot_store::{
@@ -34,7 +34,7 @@ use crate::midturn_delivery;
 use crate::review_text;
 use crate::worker_processes;
 use crate::{
-  archive_gate,
+  archive_gate, reading_hold,
   session_archive::{self, ArchiveMode},
 };
 
@@ -591,6 +591,7 @@ impl TaskCompletion {
     if request_id.is_empty() {
       return Err(StoreError::invalid("request_id is required for archive"));
     }
+    reading_hold::require_own_task(session_id, evidence.user_finished, caller)?;
     match caller {
       CallerIdentity::Operator { .. } => {
         if let Some(replay) = self.replay_close_request(session_id, request_id)? {
@@ -650,6 +651,7 @@ impl TaskCompletion {
     if let Some(replay) = self.replay_close_request(session_id, request_id)? {
       return Ok(replay);
     }
+    reading_hold::require_user_message(self.store(), session_id, evidence.user_finished)?;
     let mut blockers = self.own_run_close_blockers(session_id, &run, evidence).await?;
     blockers.extend(CronBindings::read(&self.features)?.blockers(&[session_id.to_string()]));
     if !blockers.is_empty() {
@@ -977,7 +979,10 @@ impl TaskCompletion {
       return self.replay_close_request_scanned(session_id, request_id);
     };
     if task.close_request_ids.contains(request_id) {
-      return Ok(Some((202, self.pending_close_answer(session_id, request_id)?)));
+      return Ok(Some((
+        202,
+        reading_hold::pending_close_answer(self.store(), session_id, request_id)?,
+      )));
     }
     Ok(task.first_close_by_request.get(request_id).map(|event| {
       (200, json!({"session_id": session_id, CLOSED_EVENT_ID_FIELD: event.get("id").map(CompactValue::to_value)}))
@@ -996,7 +1001,10 @@ impl TaskCompletion {
       if event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSE_REQUESTED)
         && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
       {
-        return Ok(Some((202, self.pending_close_answer(session_id, request_id)?)));
+        return Ok(Some((
+          202,
+          reading_hold::pending_close_answer(self.store(), session_id, request_id)?,
+        )));
       }
     }
     for event in events.iter() {
@@ -1052,7 +1060,7 @@ impl TaskCompletion {
     if let Some(replay) = self.replay_close_request(session_id, request_id)? {
       return Ok(replay);
     }
-    let event = control_events::build_control_event(
+    let mut event = control_events::build_control_event(
       event_types::TASK_CLOSE_REQUESTED,
       ACTOR_SYSTEM,
       session_id,
@@ -1066,6 +1074,7 @@ impl TaskCompletion {
         (event_types::RUN_IDS.to_string(), json!(evidence.run_ids)),
       ],
     );
+    reading_hold::stamp(&mut event, evidence.user_finished);
     self.store().append_control_fact(&guard, session_id, event).await?;
     drop(guard);
     tracing::info!(
@@ -1076,13 +1085,7 @@ impl TaskCompletion {
       "{}",
       event_types::TASK_CLOSE_REQUESTED
     );
-    Ok((202, self.pending_close_answer(session_id, request_id)?))
-  }
-
-  /// The archive answer while a close request waits, read from the session's metadata as it is on disk now.
-  fn pending_close_answer(&self, session_id: &str, request_id: &str) -> StoreResult<Value> {
-    let meta = self.store().read_metadata_fresh(session_id)?;
-    Ok(pending_archive_answer(meta.as_ref(), session_id, request_id))
+    Ok((202, reading_hold::pending_close_answer(self.store(), session_id, request_id)?))
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -1193,7 +1196,14 @@ impl TaskCompletion {
       }
       if let Some(owner_run_id) = expected_close_request_owner_run_id {
         let facts = self.store().node_facts(session_id)?;
-        if !close_request_guard::is_pending(facts.task()?, request_id, owner_run_id) {
+        if !close_request_guard::is_pending(facts.task()?, request_id, owner_run_id)
+          || reading_hold::request_waits(
+            self.store(),
+            session_id,
+            owner_run_id,
+            evidence.user_finished,
+          )?
+        {
           return Ok(Some((200, json!({"session_id": session_id}))));
         }
       }
@@ -2012,8 +2022,9 @@ impl TaskCompletion {
     )
   }
 
-  /// The session's view cleared `has_unread`: complete the close that waited for it, when the newest run decided it.
-  pub async fn recheck_after_user_view(&self, session_id: &str) -> StoreResult<()> {
+  /// Complete a close that waited for the user, when the newest run decided it. The user's view and the archive
+  /// scanner call it.
+  pub async fn recheck_newest_close_requests(&self, session_id: &str) -> StoreResult<()> {
     let Some(newest) = self.store().newest_run_record_sync(session_id)? else {
       return Ok(());
     };
@@ -2069,11 +2080,6 @@ impl TaskCompletion {
     if session_archive::mode_of(&meta)? == ArchiveMode::Ttl {
       return Ok(Some(Vec::new()));
     }
-    // A user-approved session closes after the user opens it. The wait is silent: no blocked notice, which would
-    // start a run and void the request.
-    if waits_for_user_view(&meta) {
-      return Ok(Some(Vec::new()));
-    }
     let mut remaining = Vec::new();
     for request in close_requests {
       if stop.is_some_and(StartupStop::is_cancelled) {
@@ -2095,6 +2101,10 @@ impl TaskCompletion {
       }
       let request_value = request.to_value();
       let evidence = evidence_from_close_request(&request_value)?;
+      // The wait for the user is silent: no blocked notice, which would start a run and void the request.
+      if reading_hold::request_waits(self.store(), session_id, run_id, evidence.user_finished)? {
+        continue;
+      }
       let run = self.store().read_run_sync(session_id, run_id)?;
       let claimed = run.map(|run| run.input_event_ids.into_iter().collect()).unwrap_or_default();
       let exclude_run_ids = HashSet::from([run_id.to_string()]);
@@ -2507,31 +2517,9 @@ fn evidence_from_close_request(request: &Value) -> StoreResult<CompletionEvidenc
     summary: string_field("summary"),
     result_refs: strings_field(event_types::RESULT_REFS)?,
     run_ids: strings_field(event_types::RUN_IDS)?,
+    user_finished: reading_hold::saved_user_finished(request)?,
     ..CompletionEvidence::default()
   })
-}
-
-/// The archive answer's `pending` text for a session that waits for the user's view.
-pub const PENDING_UNTIL_USER_VIEW: &str = "closes when the user opens this session";
-
-/// Whether the session's close waits for the user's view now. Its approver is the user and it holds unread activity:
-/// a turn that left only external thread replies marks nothing unread, so its close does not wait.
-fn waits_for_user_view(meta: &SessionMetadata) -> bool {
-  let approver = meta.task.as_ref().map_or(TaskApprover::User, |task| task.approver);
-  approver == TaskApprover::User && meta.has_unread
-}
-
-/// The archive answer while a close request waits. `meta` is `None` when the session has no metadata file. The CLI's
-/// lost-response readback answers through this function too, so the user-view text and its condition have one owner.
-pub fn pending_archive_answer(
-  meta: Option<&SessionMetadata>,
-  session_id: &str,
-  request_id: &str,
-) -> Value {
-  if meta.is_some_and(waits_for_user_view) {
-    return json!({"archived": [], "pending": PENDING_UNTIL_USER_VIEW});
-  }
-  json!({"session_id": session_id, (event_types::REQUEST_ID): request_id, "status": "pending_run_finish"})
 }
 
 /// Whether a `task_closed` line already names `request_id`. The node's fold keeps the first such line of each request

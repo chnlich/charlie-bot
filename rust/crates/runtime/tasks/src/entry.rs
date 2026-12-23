@@ -1,5 +1,5 @@
 //! The tasks package's contributions: the task routes, the delegation and ssh GPU guard config, the recovery and
-//! let-go steps over the task objects, the worktree removal hook, the session archive metadata, the TTL scanner, the
+//! let-go steps over the task objects, the worktree removal hook, the session archive metadata, the archive scanner, the
 //! held-run reader and the worker's turn-end outputs check.
 
 use std::sync::Arc;
@@ -23,7 +23,7 @@ impl HeldRunsReader for HeldRuns {
 }
 
 /// Register the task routes, the config sections, the recovery and let-go steps, the worktree removal hook, the session
-/// archive metadata, the TTL scanner, the idle compaction startup arm and the held-run reader. Each contribution reads
+/// archive metadata, the archive scanner, the idle compaction startup arm and the held-run reader. Each contribution reads
 /// the task objects the server built.
 pub fn register(hooks: &mut RuntimeHooks, runtime: &Late<TaskRuntime>) -> Result<(), HookError> {
   let router_runtime = runtime.clone();

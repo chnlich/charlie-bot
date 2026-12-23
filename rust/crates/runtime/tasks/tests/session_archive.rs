@@ -8,13 +8,14 @@ use charliebot_core::run_token::RunTokenClaims;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::{BoundTask, FeatureContext};
 use charliebot_services::{Late, RuntimeHooks, thread_origin};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::{CreateTask, StoreError, TaskCaller};
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::completion::{CompletionEvidence, TaskCompletion};
 use charliebot_tasks::dispatch::Dispatcher;
+use charliebot_tasks::reading_hold::{self, PENDING_UNDER_READING_HOLD};
 use charliebot_tasks::session_archive::{self, ArchiveMode, interleave, point};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
@@ -221,6 +222,7 @@ fn evidence() -> CompletionEvidence {
     run_ids: vec!["run-1".to_string()],
     review_run_ids: vec![],
     landing: None,
+    user_finished: false,
   }
 }
 
@@ -770,4 +772,203 @@ async fn an_agent_cancel_of_a_bound_child_manager_is_refused_and_the_other_cance
     .await
     .expect("the user cancels a bound session");
   assert_ne!(h.state(&kept.id).await, "open");
+}
+
+// ---------------------------------------------------------------------------
+// The reading hold of a self-archive after a handed-over page
+// ---------------------------------------------------------------------------
+
+const PAGE_REPLY: &str = "[page](https://host.example/absolute_filepath/home/u/page.html)";
+
+/// One web reply as the server stores it: the event, then the unread flag.
+async fn web_reply(h: &Harness, session_id: &str, text: &str) {
+  let event = json!({"type": "web_reply", "content": text});
+  h.features.store.append_chat_event(session_id, event).await.expect("the reply appends");
+  h.features.store.mark_unread(session_id).await.expect("the session turns unread");
+}
+
+async fn user_message(h: &Harness, session_id: &str, id: &str) {
+  let message = json!({"id": id, "type": "user", "actor": "user", "content": "I have read it"});
+  h.features.store.append_chat_event(session_id, message).await.expect("the message appends");
+  // A turn handled it, so it is no pending input of the close.
+  let handled = json!({"type": "task_input_acknowledged", "input_ids": [id]});
+  h.features.store.append_chat_event(session_id, handled).await.expect("the input is handled");
+}
+
+async fn request_archive(
+  h: &Harness,
+  session_id: &str,
+  run_id: &str,
+  user_finished: bool,
+) -> Result<(usize, Value), StoreError> {
+  let evidence = CompletionEvidence {
+    summary: "page delivered".to_string(),
+    result_refs: vec![format!("run:{run_id}")],
+    run_ids: vec![run_id.to_string()],
+    user_finished,
+    ..CompletionEvidence::default()
+  };
+  let request_id = format!("archive-{run_id}-{user_finished}");
+  h.completion
+    .archive_task(session_id, &request_id, &evidence, &agent(session_id, run_id), false)
+    .await
+}
+
+/// The run's end at `ended_at`, with the recheck that the run end makes.
+async fn finish_and_recheck(h: &Harness, session_id: &str, run_id: &str, ended_at: UtcDateTime) {
+  finish_run_at_locked(h, session_id, run_id, ended_at).await;
+  h.completion.recheck_close_requests(session_id, run_id).await.expect("the run-end recheck");
+}
+
+/// A manager whose only run handed over a page, requested the archive and ended at `ended_at`.
+async fn delivered_page(h: &Harness, request_id: &str, ended_at: UtcDateTime) -> String {
+  let session = h.create_manager(request_id, None, Map::new()).await;
+  register_live(h, &session.id, "run-1").await;
+  web_reply(h, &session.id, PAGE_REPLY).await;
+  request_archive(h, &session.id, "run-1", false).await.expect("the request saves");
+  finish_and_recheck(h, &session.id, "run-1", ended_at).await;
+  session.id
+}
+
+/// The user opens the session, as the read route does.
+async fn open_session(h: &Harness, session_id: &str) {
+  reading_hold::record_opening(&h.features.store, session_id).await.expect("the opening stores");
+  h.features.store.mark_read(session_id).await.expect("the read clears the flag");
+  h.completion.recheck_newest_close_requests(session_id).await.expect("the view recheck");
+}
+
+/// Move the stored last opening into the past.
+async fn opened_at(h: &Harness, session_id: &str, at: UtcDateTime) {
+  session_archive::write_fields(&h.features.store, session_id, "self", Some(at)).await.unwrap();
+}
+
+async fn scan(h: &Harness) -> usize {
+  archive_scanner::scan_once(&h.tasks).await.expect("the scanner round completes")
+}
+
+#[tokio::test]
+async fn a_handed_over_page_stays_open_until_48_hours_after_the_last_opening() {
+  let h = Harness::new(60);
+  let id = delivered_page(&h, "hold-open", hours_ago(100)).await;
+  assert_eq!(h.state(&id).await, "open");
+
+  open_session(&h, &id).await;
+  assert_eq!(h.state(&id).await, "open", "opening the session is not finishing it");
+  let stored = h.features.store.read_metadata_fresh(&id).unwrap().unwrap();
+  assert!(session_archive::inbound_at_of(&stored).unwrap().is_some());
+
+  opened_at(&h, &id, minutes_ago(48 * 60 - 1)).await;
+  assert_eq!(scan(&h).await, 0, "just before the deadline");
+
+  // A second opening moves the deadline.
+  open_session(&h, &id).await;
+  assert_eq!(scan(&h).await, 0);
+
+  opened_at(&h, &id, minutes_ago(48 * 60 + 1)).await;
+  assert_eq!(scan(&h).await, 1);
+  assert_eq!(h.state(&id).await, "archived");
+}
+
+#[tokio::test]
+async fn a_never_opened_page_stays_open_and_unread() {
+  let h = Harness::new(60);
+  let id = delivered_page(&h, "hold-never-opened", hours_ago(100)).await;
+
+  assert_eq!(scan(&h).await, 0);
+  assert_eq!(h.state(&id).await, "open");
+  assert!(h.features.store.read_metadata_fresh(&id).unwrap().unwrap().has_unread);
+}
+
+#[tokio::test]
+async fn a_page_watched_live_waits_48_hours_from_the_run_end() {
+  let h = Harness::new(60);
+  for (name, ended_at, closes) in
+    [("live-fresh", hours_ago(47), false), ("live-old", hours_ago(49), true)]
+  {
+    let session = h.create_manager(name, None, Map::new()).await;
+    register_live(&h, &session.id, "run-1").await;
+    web_reply(&h, &session.id, PAGE_REPLY).await;
+    h.features.store.mark_read(&session.id).await.unwrap();
+    request_archive(&h, &session.id, "run-1", false).await.unwrap();
+    finish_and_recheck(&h, &session.id, "run-1", ended_at).await;
+    assert_eq!(h.state(&session.id).await == "archived", closes, "{name}");
+  }
+}
+
+#[tokio::test]
+async fn a_page_posted_after_the_request_or_in_an_earlier_run_holds_the_close() {
+  let h = Harness::new(60);
+  let late = h.create_manager("page-after-request", None, Map::new()).await;
+  register_live(&h, &late.id, "run-1").await;
+  let (status, _) = request_archive(&h, &late.id, "run-1", false).await.unwrap();
+  assert_eq!(status, 202);
+  web_reply(&h, &late.id, PAGE_REPLY).await;
+
+  let earlier = h.create_manager("page-earlier-run", None, Map::new()).await;
+  register_live(&h, &earlier.id, "run-0").await;
+  web_reply(&h, &earlier.id, PAGE_REPLY).await;
+  finish_run_at_locked(&h, &earlier.id, "run-0", hours_ago(100)).await;
+  register_live(&h, &earlier.id, "run-1").await;
+  web_reply(&h, &earlier.id, "no link here").await;
+  let (_, answer) = request_archive(&h, &earlier.id, "run-1", false).await.unwrap();
+  assert_eq!(answer["pending"], PENDING_UNDER_READING_HOLD);
+
+  for id in [&late.id, &earlier.id] {
+    h.features.store.mark_read(id).await.unwrap();
+    finish_and_recheck(&h, id, "run-1", UtcDateTime::now()).await;
+    assert_eq!(h.state(id).await, "open", "{id}");
+  }
+}
+
+#[tokio::test]
+async fn user_finished_closes_on_opening_only_after_a_user_message_about_the_page() {
+  let h = Harness::new(60);
+  let session = h.create_manager("user-finished", None, Map::new()).await;
+  register_live(&h, &session.id, "run-1").await;
+  user_message(&h, &session.id, "before-page").await;
+  web_reply(&h, &session.id, PAGE_REPLY).await;
+  let refused = request_archive(&h, &session.id, "run-1", true).await;
+  assert!(matches!(refused, Err(StoreError::Conflict(_))), "{refused:?}");
+
+  user_message(&h, &session.id, "after-page").await;
+  let (status, _) = request_archive(&h, &session.id, "run-1", true).await.unwrap();
+  assert_eq!(status, 202);
+  finish_and_recheck(&h, &session.id, "run-1", UtcDateTime::now()).await;
+  assert_eq!(h.state(&session.id).await, "open", "the reply is unread");
+
+  open_session(&h, &session.id).await;
+  assert_eq!(h.state(&session.id).await, "archived");
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_reading_wait() {
+  let h = Harness::new(60);
+  let id = delivered_page(&h, "hold-restart", hours_ago(100)).await;
+  open_session(&h, &id).await;
+  opened_at(&h, &id, hours_ago(47)).await;
+
+  let h = h.restart();
+  assert_eq!(scan(&h).await, 0);
+  assert_eq!(h.state(&id).await, "open");
+
+  opened_at(&h, &id, hours_ago(49)).await;
+  assert_eq!(scan(&h).await, 1);
+}
+
+#[tokio::test]
+async fn a_parent_approved_session_with_a_page_closes_at_the_run_end() {
+  let h = Harness::new(60);
+  let session = h.create_manager("parent-approved-page", None, Map::new()).await;
+  let mut meta = h.features.store.read_metadata_fresh(&session.id).unwrap().unwrap();
+  meta.task.get_or_insert_default().approver = TaskApprover::Parent;
+  let path = h.features.store.metadata_path(&session.id);
+  fs::write(path, meta.to_json_string(&h.features.hooks.metadata_slots(), true)).unwrap();
+  let h = h.restart();
+  register_live(&h, &session.id, "run-1").await;
+  web_reply(&h, &session.id, PAGE_REPLY).await;
+  request_archive(&h, &session.id, "run-1", false).await.unwrap();
+
+  finish_and_recheck(&h, &session.id, "run-1", UtcDateTime::now()).await;
+
+  assert_eq!(h.state(&session.id).await, "archived");
 }

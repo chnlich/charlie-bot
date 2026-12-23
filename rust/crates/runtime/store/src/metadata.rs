@@ -277,7 +277,8 @@ impl TaskType {
 }
 
 /// Who approves a task and takes over its delivery, persisted in `TaskSpec`. `User` holds a manager's self-archive
-/// until the user has opened the session. `Parent` closes it when its run ends.
+/// until the user has opened the session, and longer after a handed-over page (the tasks package's reading hold).
+/// `Parent` closes it when its run ends.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum TaskApprover {
   #[default]

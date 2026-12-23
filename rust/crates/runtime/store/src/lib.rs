@@ -48,6 +48,7 @@ mod fact_scan;
 mod first_finish;
 pub mod for_you;
 mod foreign_runs;
+pub mod handed_page;
 mod held_run_lists;
 mod history_change;
 pub mod history_lookup;

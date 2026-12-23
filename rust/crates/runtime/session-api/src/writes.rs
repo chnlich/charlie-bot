@@ -21,6 +21,7 @@ use charliebot_store::metadata::{
   HAS_UNREAD, RoundRating, SessionMetadata, THUMBS_DOWN, THUMBS_UP,
 };
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, Store};
+use charliebot_tasks::reading_hold;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -152,8 +153,12 @@ async fn mark_session_read(
     }
   }
   let completion = Arc::clone(&handles.0.tasks.completion);
+  // The opening is stored before the unread flag clears, so the scanner never sees a read session with an old opening.
+  if let Err(error) = reading_hold::record_opening(&features.store, &session_id).await {
+    return task_http_error(error);
+  }
   match features.store.mark_read_seen(&session_id, seen_seq).await {
-    Ok(Some(_)) => match completion.recheck_after_user_view(&session_id).await {
+    Ok(Some(_)) => match completion.recheck_newest_close_requests(&session_id).await {
       Ok(()) => responses::fast_json(
         StatusCode::OK,
         &json!({"session_id": session_id, (HAS_UNREAD): false}),
@@ -429,6 +434,30 @@ mod tests {
     let raw = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let value = if raw.is_empty() { Value::Null } else { serde_json::from_slice(&raw).unwrap() };
     (status, value)
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn a_read_stores_the_opening_of_a_session_that_handed_over_a_page() {
+    let _permit = crate::test_support::hold_sidebar_gate();
+    let home = tempfile::tempdir().unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("runtime.tasks", charliebot_tasks::session_archive::register).unwrap();
+    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(registry));
+    let handles = crate::test_support::handles_over(features);
+    let features = Arc::clone(&handles.features);
+    add_task(&features, SESSION_ID).await;
+    let reply = json!({"type": "web_reply", "content": "[page](/absolute_filepath/tmp/p.html)"});
+    features.store.append_chat_event(SESSION_ID, reply).await.unwrap();
+    features.store.mark_unread(SESSION_ID).await.unwrap();
+    let router = crate::routes::routes(&handles);
+
+    let (status, _) =
+      send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/read"), None, None).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let stored = features.store.read_metadata_fresh(SESSION_ID).unwrap().unwrap();
+    assert!(!stored.has_unread);
+    assert!(charliebot_tasks::session_archive::inbound_at_of(&stored).unwrap().is_some());
   }
 
   #[tokio::test(flavor = "current_thread")]

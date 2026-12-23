@@ -29,6 +29,7 @@ use crate::event_types::ChatEvent;
 use crate::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
+use crate::handed_page;
 use crate::layout;
 use crate::lifecycle_replay::{LIFECYCLE_STATE_TYPES, replays_lifecycle_fact};
 use crate::metadata::{
@@ -236,6 +237,8 @@ impl Default for TaskFacts {
       boundary_open: true,
       close_events: Vec::new(),
       close_requests: Vec::new(),
+      page_handed_over: false,
+      user_spoke_after_page: false,
       close_request_ids: HashSet::new(),
       first_close_by_request: HashMap::new(),
       delivered_reports: HashSet::new(),
@@ -3226,6 +3229,8 @@ fn fold_task_facts_from(
         facts.imported_pending_ids.clear();
         facts.close_events.clear();
         facts.close_requests.clear();
+        facts.page_handed_over = false;
+        facts.user_spoke_after_page = false;
         facts.delivered_reports.clear();
         facts.clicked.clear();
       }
@@ -3324,8 +3329,20 @@ fn fold_task_facts_from(
       ChatEventType::Thinking => {}
       ChatEventType::ToolResult => {}
       ChatEventType::ToolUse => {}
-      ChatEventType::User => fold_click_message(&mut facts.clicked, event, session_id)?,
-      ChatEventType::WebReply => {}
+      ChatEventType::User => {
+        fold_click_message(&mut facts.clicked, event, session_id)?;
+        if facts.page_handed_over
+          && event.get("actor").and_then(CompactValue::as_str) == Some(ACTOR_USER)
+        {
+          facts.user_spoke_after_page = true;
+        }
+      }
+      ChatEventType::WebReply => {
+        if event.get("content").and_then(CompactValue::as_str).is_some_and(handed_page::links_page)
+        {
+          facts.page_handed_over = true;
+        }
+      }
       ChatEventType::WebReplyNotice => {}
       ChatEventType::WebReplyCheck => {}
       ChatEventType::WebStatus => {

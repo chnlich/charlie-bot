@@ -11,17 +11,17 @@ fn at(text: &str) -> UtcDateTime {
 }
 
 #[test]
-fn the_bound_is_exceeded_only_above_sixty_thousand_bytes() {
+fn the_bound_is_exceeded_only_above_twenty_thousand_bytes() {
   assert!(!over_bound(MEMO_BOUND_BYTES));
   assert!(over_bound(MEMO_BOUND_BYTES + 1));
 }
 
 #[test]
-fn a_notice_is_due_when_none_was_sent_or_the_last_is_a_day_old() {
+fn a_notice_is_due_when_none_was_sent_or_the_last_is_4_hours_old() {
   let now = at("2026-12-15T12:00:00Z");
   assert!(notice_due(None, now));
-  assert!(!notice_due(Some(at("2026-12-14T12:00:01Z")), now));
-  assert!(notice_due(Some(at("2026-12-14T12:00:00Z")), now));
+  assert!(!notice_due(Some(at("2026-12-15T08:00:01Z")), now));
+  assert!(notice_due(Some(at("2026-12-15T08:00:00Z")), now));
   assert!(notice_due(Some(at("2026-12-13T00:00:00Z")), now));
 }
 
@@ -102,7 +102,7 @@ async fn only_a_manager_session_owes_the_memo_check() {
 }
 
 #[tokio::test]
-async fn a_memo_over_the_bound_gets_one_message_and_none_again_within_a_day() {
+async fn a_memo_over_the_bound_gets_one_message_and_none_again_within_4_hours() {
   let home = tempfile::tempdir().unwrap();
   let (tasks, meta) = memo_session(home.path(), "memo-size-once").await;
   write_memo(&tasks.features, &meta.id, MEMO_BOUND_BYTES + 1);
@@ -112,8 +112,8 @@ async fn a_memo_over_the_bound_gets_one_message_and_none_again_within_a_day() {
     panic!("a memo over the bound continues the turn: {first:?}")
   };
   assert!(prompt.starts_with("memo-size: "), "{prompt}");
-  assert!(prompt.contains("60001"), "the message gives the size: {prompt}");
-  assert!(prompt.contains("60000"), "the message gives the bound: {prompt}");
+  assert!(prompt.contains("20001"), "the message gives the size: {prompt}");
+  assert!(prompt.contains("20000"), "the message gives the bound: {prompt}");
   assert_eq!(memo_block_records(&tasks.features, &meta.id), 1);
 
   append(&tasks.features, &meta.id, json!({"type": "continuation_ran", "id": "c1"})).await;
@@ -134,24 +134,24 @@ async fn a_memo_at_the_bound_or_no_memo_gets_no_message() {
 }
 
 #[tokio::test]
-async fn a_memo_message_within_the_last_day_is_not_repeated() {
+async fn a_memo_message_within_the_last_4_hours_is_not_repeated() {
   let home = tempfile::tempdir().unwrap();
   let (tasks, meta) = memo_session(home.path(), "memo-size-recent").await;
   write_memo(&tasks.features, &meta.id, MEMO_BOUND_BYTES + 1);
-  seed_memo_message(&tasks.features, &meta.id, Duration::hours(23)).await;
+  seed_memo_message(&tasks.features, &meta.id, Duration::hours(3)).await;
 
   assert_eq!(turn_end(&tasks, &meta).await, Checkpoint::Finish);
   assert_eq!(memo_block_records(&tasks.features, &meta.id), 1);
 }
 
 #[tokio::test]
-async fn a_memo_message_a_day_old_is_sent_again_while_the_memo_stays_over_the_bound() {
+async fn a_memo_message_4_hours_old_is_sent_again_while_the_memo_stays_over_the_bound() {
   let home = tempfile::tempdir().unwrap();
   let (tasks, meta) = memo_session(home.path(), "memo-size-again").await;
   write_memo(&tasks.features, &meta.id, MEMO_BOUND_BYTES + 1);
-  seed_memo_message(&tasks.features, &meta.id, Duration::hours(25)).await;
+  seed_memo_message(&tasks.features, &meta.id, Duration::hours(4)).await;
 
   let next = turn_end(&tasks, &meta).await;
-  assert!(matches!(next, Checkpoint::Continue(_)), "a day-old message is due again: {next:?}");
+  assert!(matches!(next, Checkpoint::Continue(_)), "a 4-hour-old message is due again: {next:?}");
   assert_eq!(memo_block_records(&tasks.features, &meta.id), 2);
 }

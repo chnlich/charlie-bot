@@ -42,7 +42,7 @@ async fn a_status_set_refuses_a_pull_request_or_a_session_link_and_stores_nothin
 }
 
 #[tokio::test]
-async fn a_status_set_stores_items_that_link_a_decision_page_of_each_genre_and_the_draft_card() {
+async fn a_status_set_stores_items_that_link_a_decision_page_of_each_genre() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
   let mut items = Vec::new();
@@ -59,15 +59,41 @@ async fn a_status_set_stores_items_that_link_a_decision_page_of_each_genre_and_t
       .await;
     items.push(item);
   }
-  let card = linked_item("Send the drafted reply", &format!("/?session={sid}#draft-d1"));
-  record_ask(&home, &sid, &card, "The card sends the draft.\nKIND: takeoff\nCODES: none").await;
-  items.push(card);
 
   let response = set_status(&home.features, &sid, &json!({"waiting": items}).to_string())
     .await
-    .expect("the decision pages and the draft card store");
+    .expect("the decision pages store");
 
-  assert_eq!(response["waiting"].as_array().expect("the stored list").len(), 6);
+  assert_eq!(response["waiting"].as_array().expect("the stored list").len(), 5);
+}
+
+#[tokio::test]
+async fn a_status_set_and_the_unread_read_refuse_a_draft_card_link_and_store_nothing() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let text = json!({"waiting": [
+    linked_item("Send the drafted reply", &format!("/?session={sid}#draft-d1")),
+  ]})
+  .to_string();
+
+  let set = set_status(&home.features, &sid, &text).await.expect_err("the set is refused");
+  let unread = unread_waiting(&home.features, &sid, &text).await.expect_err("the read is refused");
+
+  for error in [&set, &unread] {
+    let WebReplyError::Refused { status, detail: refusal } = error else {
+      panic!("expected a refusal, got {error:?}");
+    };
+    assert_eq!(*status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+      refusal.contains("waiting.0") && refusal.contains("Send the drafted reply"),
+      "{refusal}"
+    );
+    assert!(refusal.contains("full message"), "{refusal}");
+    assert!(refusal.contains("copy button"), "{refusal}");
+    assert!(refusal.contains("link to the draft card"), "{refusal}");
+  }
+  assert_eq!(stored(&home, &sid).await, Value::Null);
+  assert!(status_events(&home, &sid).is_empty());
 }
 
 #[tokio::test]

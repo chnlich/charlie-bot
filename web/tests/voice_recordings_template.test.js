@@ -46,3 +46,16 @@ test('recent recordings keeps all values in four merged cells', () => {
   );
   assert.match(template, /colspan="4"/);
 });
+
+test('recorded stamp reads the shared time label and keeps the full stamp on hover', () => {
+  const row = template.match(/{% for row in recordings %}\s*<tr>([\s\S]*?)<\/tr>/)?.[1];
+  assert.ok(row, 'recording row template exists');
+  assert.match(
+    row,
+    /<span class="stamp" data-time="\{\{ row\.recorded_at \}\}" title="\{\{ row\.recorded_at \}\}">\{\{ row\.recorded_at \}\}<\/span>/,
+  );
+
+  assert.match(template, /\{% include 'js\/utils\.js' %\}/);
+  assert.match(template, /formatTimeLabel\(stamp\.dataset\.time\)/);
+  assert.match(template, /\.stamp\[data-time\]/);
+});

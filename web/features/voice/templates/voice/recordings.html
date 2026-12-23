@@ -84,7 +84,7 @@
       {% for row in recordings %}
       <tr>
         <td data-l="Recorded" class="when">
-          <span class="stamp">{{ row.recorded_at }}</span>
+          <span class="stamp" data-time="{{ row.recorded_at }}" title="{{ row.recorded_at }}">{{ row.recorded_at }}</span>
           <span class="session">{% if row.session_name %}<a href="/?session={{ row.session_id }}">{{ row.session_name }}</a>
           {% else %}<span class="none">unnamed</span>{% endif %}
           <span class="id">{{ row.session_id }}</span>
@@ -137,5 +137,12 @@
     and gain control — they are the levels the transcription backend heard, not the room's. Runs without audio
     have no player; a run whose samples are all zero shows as digital silence.</p>
 </div>
+<script>{% include 'js/utils.js' %}</script>
+<script>
+  document.querySelectorAll('.stamp[data-time]').forEach(function (stamp) {
+    var label = formatTimeLabel(stamp.dataset.time);
+    if (label) stamp.textContent = label;
+  });
+</script>
 </body>
 </html>

@@ -13,7 +13,6 @@ use memchr::memmem::Finder;
 use serde_json::Value;
 
 use crate::layout;
-use crate::metadata::UtcDateTime;
 use crate::ndjson;
 use crate::{StoreError, StoreResult};
 
@@ -62,25 +61,6 @@ impl LogLine {
 /// The one decoder for a chat event line: its JSON value, with the whitespace a line may carry around it.
 pub fn decode_line(line: &[u8]) -> Result<Value, serde_json::Error> {
   serde_json::from_slice(line)
-}
-
-/// The timestamp format the event append uses when a caller leaves it out.
-pub(crate) fn event_timestamp(value: UtcDateTime) -> String {
-  let datetime = value.into_inner();
-  let base = format!(
-    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-    datetime.year(),
-    u8::from(datetime.month()),
-    datetime.day(),
-    datetime.hour(),
-    datetime.minute(),
-    datetime.second(),
-  );
-  if datetime.microsecond() == 0 {
-    format!("{base}+00:00")
-  } else {
-    format!("{base}.{:06}+00:00", datetime.microsecond())
-  }
 }
 
 /// Why a chat event log could not be read as lines.
@@ -341,11 +321,9 @@ mod tests {
 
   use serde_json::Value;
 
-  use crate::metadata::UtcDateTime;
-
   use super::{
-    LineRule, LogLine, LogReadError, decode_line, event_timestamp, events_containing_text,
-    find_in_lines, is_chat_events_archive,
+    LineRule, LogLine, LogReadError, decode_line, events_containing_text, find_in_lines,
+    is_chat_events_archive,
   };
 
   /// A reader that counts the bytes it consumes, so the test can prove the walk stops at the matching line.
@@ -538,12 +516,6 @@ mod tests {
     let written = super::append_event(&path, &serde_json::json!({"a": 1})).unwrap();
     assert_eq!(written, "{\"a\": 1}\n".len());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\": 1}\n");
-  }
-
-  #[test]
-  fn event_timestamp_matches_isoformat_offset() {
-    let value = UtcDateTime::parse("2026-01-01T00:00:00.123400Z").unwrap();
-    assert_eq!(event_timestamp(value), "2026-01-01T00:00:00.123400+00:00");
   }
 
   #[test]

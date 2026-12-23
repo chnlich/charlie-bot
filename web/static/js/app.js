@@ -3,8 +3,8 @@
 // ---------------------------------------------------------------------------
 // Boot order: the session's messages paint before the sidebar rows. The embedded first screen paints at once. A boot
 // without one takes the open path (session-view.js openSession), which fetches the first screen before anything else
-// paints and connects the socket itself. A boot is no click: unread content waits for a user sign, and an already-read
-// session posts its read once the page is visible (owed-read.js), never here.
+// paints and connects the socket itself. A boot is no user open: its read waits for a user sign after the unread content
+// arrives (owed-read.js), never here.
 const SESSION_NOT_FOUND = document.body.dataset.sessionNotFound === 'true';
 
 // Sets the new-session picker to the backend that ACTIVE_BACKEND_ID names. The select takes a value only when it lists
@@ -72,7 +72,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const dotShown = ownUnread(SESSION_ID);
         // A boot is no user open: the displayed session's dot stays until a user sign reads it (owed-read.js).
         refreshSessionIndicator(SESSION_ID);
-        oweLoadOpening({data: SESSION_BOOTSTRAP, stored: false});
         beginCatchUp({
           sessionId: SESSION_ID,
           storedPosition: SESSION_BOOTSTRAP.event_count,

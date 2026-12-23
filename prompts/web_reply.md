@@ -50,7 +50,10 @@ nothing, so act on its findings and submit again.
   `text` opens with the problem or goal; `context` says what each answer changes, what the line does now, and why now. A
   reversible choice is yours: make it and name it in the reply. Before you store an item, check the user's earlier words as
   for a reply; a question that the user has answered stays answered.
-- Each item links the page where the user decides: an existing one, the delivery sitrep for a review, or a waiting page built
+- A `read` item is the exception: it names no decision. When the session hands the user a page or document to read — a
+  file-server page, a Feishu or Lark document, or a Google document — store one `read` item that links it, at most one per
+  session, which links the newest page.
+- Each decision item links the page where the user decides: an existing one, the delivery sitrep for a review, or a waiting page built
   with `charliebot artifact wrap --genre waiting`, its options in one open `div.fork`. The page passes the `file-server` skill's
   checks first. For every draft card, Slack or GitHub, the item links a waiting page that holds the full message in one
   `blockquote` marked `data-nolabel` (the label check exempts one content block, so the message's line breaks stay inside
@@ -65,5 +68,6 @@ nothing, so act on its findings and submit again.
   the page; the picked options are the decision, and the closing gives no approval. An item that still needs the user is
   stored again with the reason in its context, which reopens it.
 - In a `[Status · Waiting on you]` message, `▸` gives the item id that `charliebot web status show` lists. `↳ Reply` closes the
-  item: act on its text, and store the item again when it still needs the user. `↳ Done` settles an action, fact or review item
-  and gives no take off or approval. A second `↳` line gives the clicked button's request.
+  item: act on its text, and store the item again when it still needs the user. `↳ Done` settles an action, fact, review or
+  `read` item and gives no take off or approval; on a `read` item it is the user's word that the reading is finished. A
+  second `↳` line gives the clicked button's request.

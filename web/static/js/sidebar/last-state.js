@@ -28,8 +28,8 @@
 //   the open posts no read;
 // - userStarted: the open is a click the user made inside the loaded page, so its read posts as soon as the
 //   catch-up is current. Every other open (a page load, a welcome-page row click, an automatic reconnect, the
-//   successor of a removed session) leaves the read to owed-read.js: an unread session's read waits for a user sign,
-//   and a page load on an already-read session posts it once the page is visible.
+//   successor of a removed session) owes the read instead, and the owed-read gate posts it after a user sign
+//   (owed-read.js).
 
 const LIST_REFRESH_RETRY_BASE_MS = 1000;
 const LIST_REFRESH_RETRY_MAX_MS = 30000;
@@ -285,13 +285,10 @@ function finishCatchUp(open) {
   setNotCurrent(false);
   document.dispatchEvent(new CustomEvent('charliebot:page-current', {detail: {sessionId: open.sessionId}}));
   // The read reports the dot the row showed when the open landed, which the server checks against its own flag. A
-  // catch-up the user did not start leaves the read to owed-read.js.
+  // catch-up the user did not start owes the read to the sign gate instead of posting it.
   if (open.readDot !== null) {
     if (open.userStarted) markSessionRead(open.sessionId, open.readDot);
-    else {
-      postLoadOpening(open.sessionId, open.readDot);
-      oweDisplayedRead(open.sessionId, open.readDot);
-    }
+    else oweDisplayedRead(open.sessionId, open.readDot);
   }
 }
 

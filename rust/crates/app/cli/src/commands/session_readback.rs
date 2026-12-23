@@ -14,7 +14,7 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::{CALLER_SESSION_ID_FIELD, control_events, layout};
 use charliebot_tasks::completion::CLOSED_EVENT_ID_FIELD;
-use charliebot_tasks::reading_hold::{USER_FINISHED_FIELD, pending_archive_answer};
+use charliebot_tasks::user_finished::{USER_FINISHED_FIELD, pending_archive_answer};
 use serde_json::{Map, Value, json};
 
 /// `find_local_task_close`: the close fact THIS request's own identity binds to — the event whose

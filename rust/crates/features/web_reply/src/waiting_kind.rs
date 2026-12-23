@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use axum::http::StatusCode;
-use charliebot_core::waiting_kind::{REVIEW, TAKEOFF, USER_ACTION, USER_ONLY_KINDS};
+use charliebot_core::waiting_kind::{READ, REVIEW, TAKEOFF, USER_ACTION, USER_ONLY_KINDS};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_tasks::{cold_read, cold_read_answer};
@@ -48,8 +48,45 @@ pub(crate) fn refuse_non_user_only(items: &[WaitingItem]) -> Result<(), WebReply
       "Status set refused; nothing was stored:\n{}\nEach Waiting on you item must have one of these kinds: \
        {TAKEOFF} (the take off of a high-consequence step, or an explicit user approval that a rule requires), \
        {USER_ACTION} (an action or a fact only the user has), {REVIEW} (the review of a product that affects other \
-       people or cannot be undone). Decide \
+       people or cannot be undone), {READ} (a page or document the session handed the user to read). Decide \
        each other item by your Goal, or send it to your parent node with `charliebot session send`.",
+      refusals.join("\n")
+    ),
+  ))
+}
+
+/// Whether the item is the `read` kind: a page or document the session handed the user to read. It skips every
+/// decision judgement — the decision-page link rule, the kind cold read, the settle read and the optional-item
+/// probe — and keeps the checks every item passes.
+pub(crate) fn is_read(item: &WaitingItem) -> bool {
+  item.kind.as_deref() == Some(READ)
+}
+
+/// Refuse a `read` item whose link is missing or names nothing the hand-over rule recognizes as a page or document:
+/// a file-server page of any genre, a Feishu or Lark document, or a Google document.
+pub(crate) fn refuse_bad_read_links(items: &[WaitingItem]) -> Result<(), WebReplyError> {
+  let refusals: Vec<String> = items
+    .iter()
+    .enumerate()
+    .filter(|(_, item)| is_read(item))
+    .filter_map(|(index, item)| match item.link.as_deref() {
+      None => Some(format!("- waiting.{index} {:?} has kind {READ:?} but no link", item.text)),
+      Some(link) if !charliebot_store::handed_page::links_page(link) => Some(format!(
+        "- waiting.{index} {:?} has kind {READ:?} but its link {link:?} is not a page or document the hand-over \
+         rule recognizes",
+        item.text
+      )),
+      Some(_) => None,
+    })
+    .collect();
+  if refusals.is_empty() {
+    return Ok(());
+  }
+  Err(WebReplyError::refused(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    format!(
+      "Status set refused; nothing was stored:\n{}\nA `{READ}` item links the page or document the session handed \
+       the user: a file-server page, a Feishu or Lark document, or a Google document.",
       refusals.join("\n")
     ),
   ))

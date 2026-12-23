@@ -2,7 +2,8 @@
 //! plan, understanding, debug or sitrep artifact page. The genre of a page comes from its file name, read through the
 //! registry from `features/artifacts`. Two links are the action itself and stay as they are: a login row and a sudo
 //! request on the `/host-auth` page. A draft card link is refused: the item links a page that holds the full message,
-//! a copy button and a link to the draft card.
+//! a copy button and a link to the draft card. A `read` item is exempt: its link is the page or document the session
+//! handed the user, which `waiting_kind::refuse_bad_read_links` checks instead.
 
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
@@ -13,6 +14,7 @@ use charliebot_services::hooks::PageGenreFn;
 use crate::login_wait;
 use crate::metadata::WaitingItem;
 use crate::reply::WebReplyError;
+use crate::waiting_kind;
 
 /// The genres whose page decides a Waiting on you item, by file-name prefix. An `explain` page decides nothing.
 const DECISION_GENRES: [Genre; 5] =
@@ -38,6 +40,7 @@ pub(crate) fn refuse_non_decision_links(
   let refusals: Vec<String> = items
     .iter()
     .enumerate()
+    .filter(|(_, item)| !waiting_kind::is_read(item))
     .filter_map(|(index, item)| {
       judge_link(item.link.as_deref(), page_genre)
         .err()

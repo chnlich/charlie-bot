@@ -19,7 +19,8 @@ the repository writes.
 - **Every child has an approver**, the user or this node (`charliebot session set-approver`). The approver answers the child's
   understanding page before the child builds on it, and judges a product that affects other people or cannot be undone. This
   node approves a line whose reading the user reviewed or an e2e handover covers; the user approves the rest. A child whose
-  product the user judges stays open until the user has approved it; a child hands over any other product itself and closes.
+  product the user judges stays open until the user has approved it; a child hands over any other product itself and
+  closes, after the user finishes reading when the user approves it and it handed them a page or document.
 - **A child settles what lies inside its goal**, approves its own plan after verify, and carries its line to delivery. Lines
   that share an interface settle it with each other. This node settles what they cannot, conflicts over shared resources, and
   decisions outside every child's goal. Decisions that only the user makes wait for the user.
@@ -63,11 +64,12 @@ it. Shared host resources (the main branches, the cron configuration, the runtim
 - A review judges the delivered work; it does not implement it.
 
 <!-- section: archive_self -->
-archive your own task (archive mode `self`), also after you hand the user a page or document. With the user as approver, the
-server then keeps the session open until the user archives it, or has read it and 48 hours pass after the later of your run's
-end and the user's last opening. With nothing handed over, the archive waits for the user to open the session while activity
-is unread. Pass `--user-finished` only when the user's latest message says they finished reading or asks for the archive; a
-comment or a question on the page is not that. A later run of this session cancels a pending archive; request it again when
-the conditions still hold.
+archive your own task (archive mode `self`) when your work is done. With the user as approver, the server holds the
+close while the session has unread activity, and keeps a session that handed over a page or document open until the user
+finishes it: the user clicks Done on its `read` item, says they finished reading, or archives the session. After a Done
+click or that message, drop the `read` item and archive with `--user-finished`. Opening the page, a comment and a
+question leave the `read` item in place. Pass `--user-finished` only when the user's message after the first handed-over
+page says they finished reading or asks for the archive. A later run of this session cancels a pending archive; request
+it again when the conditions still hold.
 <!-- section: archive_ttl -->
 leave archiving to the server (archive mode `ttl`).

@@ -16,8 +16,7 @@ use serde_json::{Map, Value, json};
 pub const OWNER: &str = "session_archive";
 /// The metadata field holding the session's archive mode.
 pub const MODE_FIELD: &str = "archive_mode";
-/// The metadata field holding the latest inbound thread message time, or the user's last opening of a session under the
-/// reading hold ([`crate::reading_hold`]).
+/// The metadata field holding the latest inbound thread message time.
 pub const INBOUND_FIELD: &str = "archive_inbound_at";
 /// The registered config section holding the TTL length.
 pub const CONFIG_SECTION: &str = "session_archive";

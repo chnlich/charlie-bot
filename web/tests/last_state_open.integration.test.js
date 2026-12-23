@@ -36,8 +36,6 @@ function responseHeaders({stored}) {
   return {get: (name) => (stored && name === STORED_AT_HEADER ? STORED_AT : null)};
 }
 
-const LOAD_READ = '/api/sessions/session-b/read?page_dot=false';
-
 // The page the open runs in. Every GET parks until the test answers it, so the test owns the order in which the
 // first screen, the list refresh and the socket's catch-up land. The Starred view is the list the refresh reads: it
 // has no workspace badges to answer beside it.
@@ -86,9 +84,6 @@ function buildOpenHarness() {
         return true;
       };
       // A user sign the owed-read gate listens for (owed-read.js).
-      context.document.removeEventListener = (type, handler) => {
-        handlers.set(type, (handlers.get(type) || []).filter((added) => added !== handler));
-      };
       harness.fireSign = (type) => {
         (handlers.get(type) || []).forEach((handler) => handler({type}));
       };
@@ -442,7 +437,7 @@ test('a switch away from an open still catching up drops its line and its held f
   assert.deepEqual(h.context.frameHolds, ['begin', 'drop']);
 });
 
-test('a page load on an already-read session posts one read once it is current', async () => {
+test('a boot with nothing unread adds no sign listener and posts no read', async () => {
   const {h, page} = buildOpenHarness();
   const listenersBefore = h.listenerCount('pointermove');
 
@@ -458,46 +453,10 @@ test('a page load on an already-read session posts one read once it is current',
   assert.deepEqual(page.readPosts, [], 'no read before the catch-up');
 
   h.context.onSocketCatchupComplete(6);
-  assert.deepEqual(page.readPosts, [LOAD_READ]);
+  assert.deepEqual(page.readPosts, [], 'no read at catch-up: nothing is unread');
   assert.equal(h.listenerCount('pointermove'), listenersBefore, 'no sign listener is added');
-
-  // A dropped socket or a restarted server ends another replay on the same page.
-  h.context.onSocketCatchupComplete(6);
   h.fireSign('pointermove');
-  assert.deepEqual(page.readPosts, [LOAD_READ], 'a reconnect and a later sign post no other read');
-});
-
-test('a hidden page load posts its read only when the page turns visible', async () => {
-  const {h, page} = buildOpenHarness();
-  h.context.document.hidden = true;
-
-  const opened = h.context.openSession('session-b', null, false);
-  page.requests[0].respond(bootstrapPayload('session-b', 0, false));
-  await opened;
-  h.context.onSocketCatchupComplete(6);
-  h.fireSign('visibilitychange');
-  assert.deepEqual(page.readPosts, [], 'no read while nobody can see the page');
-
-  h.context.document.hidden = false;
-  h.fireSign('visibilitychange');
-  h.fireSign('visibilitychange');
-  assert.deepEqual(page.readPosts, [LOAD_READ]);
-});
-
-test('a load by the protocol recovery, or on a session its first screen names unread, posts no read', async () => {
-  for (const unread of [false, true]) {
-    const {h, page} = buildOpenHarness();
-    if (!unread) h.context.sessionStorage.setItem('charliebot-protocol-recovery', 'v1');
-    const body = bootstrapPayload('session-b', 0, false);
-    body.session.has_unread = unread;
-
-    const opened = h.context.openSession('session-b', null, false);
-    page.requests[0].respond(body);
-    await opened;
-    h.context.onSocketCatchupComplete(6);
-
-    assert.deepEqual(page.readPosts, [], unread ? 'unread waits for a sign' : 'the recovery reload records nothing');
-  }
+  assert.deepEqual(page.readPosts, [], 'a later sign reads nothing');
 });
 
 test('unread content that arrives during a boot catch-up reads once, at the first sign', async () => {
@@ -571,9 +530,9 @@ test('a shell list copy waits for the first screen before starting its refresh',
 
   assert.equal(currentEvents, 1);
   assert.deepEqual(markOf(h), {shown: false, state: null});
-  assert.deepEqual(page.readPosts, [LOAD_READ], 'the shell open is a page load on a read session');
+  assert.deepEqual(page.readPosts, [], 'nothing is unread: the shell open owes no read');
   h.fireSign('keydown');
-  assert.deepEqual(page.readPosts, [LOAD_READ], 'a sign after the shell open posts nothing more');
+  assert.deepEqual(page.readPosts, [], 'a sign after the shell open reads nothing');
 });
 
 test('a refused shell open still refreshes its stored list, whichever answers first', async () => {

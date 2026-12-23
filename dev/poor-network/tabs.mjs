@@ -634,11 +634,15 @@ export class Tab {
         // replace, stamped with the batch's own arrival, so the replay reads as it always did.
         if (message.params.response.opcode === 2) {
           let members;
-          try {
-            members = JSON.parse(zlib.gunzipSync(Buffer.from(payload, 'base64')).toString('utf8'));
-          } catch {
-            members = [];
+          for (const encoding of ['base64', 'latin1']) {
+            try {
+              members = JSON.parse(zlib.gunzipSync(Buffer.from(payload, encoding)).toString('utf8'));
+              break;
+            } catch {
+              members = null;
+            }
           }
+          members ??= [];
           for (const member of Array.isArray(members) ? members : []) {
             const text = JSON.stringify(member);
             this.frames.push({ at, bytes: Buffer.byteLength(text), type: member?.type ?? null, text, requestId: message.params.requestId });

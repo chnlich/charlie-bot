@@ -1,0 +1,99 @@
+// The trial talk's judge of who is speaking. The page marks the start and the end of the person's speech itself (the
+// service's own detection is off). While the front is silent the detector of talk-audio.js decides. While the front
+// speaks, only speech that lasts TALK_TRIAL_BARGE_MS and is clearly louder than the front's echo counts, so the front's
+// own voice in the microphone stops nothing. All thresholds stand here: change them after a trial on a real phone.
+
+// Speech ends after this much quiet. It is shorter than today's talk, since the answer starts only then.
+const TALK_TRIAL_END_MS = 400;
+// Speech over the front must last this long, unbroken, to stop it.
+const TALK_TRIAL_BARGE_MS = 400;
+// The echo is taken to reach the microphone at most this far below the front's own output level: 0.2 is -14 dB.
+// Speech over the front must be louder than that.
+const TALK_TRIAL_ECHO_GAIN = 0.2;
+// Speech over the front is at least this loud (samples in [-1, 1]), however quiet the front is.
+const TALK_TRIAL_MIN_RMS = 0.01;
+// The echo lasts this long after the front's audio: the speaker and microphone delay.
+const TALK_TRIAL_ECHO_TAIL_MS = 400;
+// The audio kept from before the speech was noticed, so the first sound is kept.
+const TALK_TRIAL_LEAD_MS = 300;
+
+function talkRms(samples) {
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  return Math.sqrt(sum / samples.length);
+}
+
+// `output(fromMs, toMs)` gives the loudest level of the front's audio that plays within that span, or null when
+// none does.
+function createTalkEars(output) {
+  const detector = talkSpeechDetector(TALK_TRIAL_END_MS);
+  // The newest chunks, oldest first: each {samples, ms, at}.
+  let recent = [];
+  let speaking = false;
+  // Over the front: when the unbroken loud run began, and when the speech was last loud.
+  let runStart = null;
+  let runLast = 0;
+  // Whether the current speech began over the front; then the echo gate also judges its end.
+  let overFront = false;
+
+  function keep(samples, ms, at) {
+    recent.push({samples, ms, at});
+    while (recent.length && at - recent[0].at > TALK_TRIAL_BARGE_MS + TALK_TRIAL_LEAD_MS + 200) recent.shift();
+  }
+
+  function since(atMs) {
+    return recent.filter((chunk) => chunk.at >= atMs).map((chunk) => chunk.samples);
+  }
+
+  return {
+    speaking: () => speaking,
+    // Takes one chunk of 16 kHz samples that arrived at `nowMs`. Returns {event, lead, rms}: `event` is 'start', 'end'
+    // or null; on 'start', `lead` holds the chunks to send first, this one included.
+    feed(samples, nowMs) {
+      const ms = samples.length / TALK_MIC_RATE * 1000;
+      const rms = talkRms(samples);
+      keep(samples, ms, nowMs);
+      const echo = output(nowMs - ms - TALK_TRIAL_ECHO_TAIL_MS, nowMs);
+      const threshold = echo === null ? null : Math.max(echo * TALK_TRIAL_ECHO_GAIN, TALK_TRIAL_MIN_RMS);
+      if (speaking && !overFront) {
+        const event = detector.feed(samples, nowMs) === 'end' ? 'end' : null;
+        if (event === 'end') speaking = false;
+        return {event, lead: []};
+      }
+      if (speaking && overFront) {
+        // The front has been told to stop; once its echo is gone the detector takes over at the usual level.
+        const loud = threshold === null ? rms >= TALK_TRIAL_MIN_RMS : rms >= threshold;
+        if (loud) runLast = nowMs;
+        if (nowMs - runLast > TALK_TRIAL_END_MS) {
+          speaking = false;
+          overFront = false;
+          runStart = null;
+          return {event: 'end', lead: []};
+        }
+        return {event: null, lead: []};
+      }
+      if (threshold === null) {
+        runStart = null;
+        if (detector.feed(samples, nowMs) !== 'start') return {event: null, lead: []};
+        speaking = true;
+        return {event: 'start', lead: since(nowMs - ms - TALK_TRIAL_LEAD_MS)};
+      }
+      if (rms >= threshold) {
+        if (runStart === null) runStart = nowMs - ms;
+        runLast = nowMs;
+      } else {
+        runStart = null;
+      }
+      if (runStart === null || nowMs - runStart < TALK_TRIAL_BARGE_MS) return {event: null, lead: []};
+      speaking = true;
+      overFront = true;
+      return {event: 'start', lead: since(runStart - TALK_TRIAL_LEAD_MS)};
+    },
+    reset() {
+      speaking = false;
+      overFront = false;
+      runStart = null;
+      recent = [];
+    },
+  };
+}

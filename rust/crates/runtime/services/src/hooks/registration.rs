@@ -684,12 +684,31 @@ impl RuntimeHooks {
     meta: &SessionMetadata,
   ) -> anyhow::Result<Vec<Arc<dyn TurnContribution>>> {
     let mut applying = Vec::new();
-    for contribution in self.turn_contributions.values() {
+    let cfg = features.config.get()?;
+    for contribution in self.serving_contributions(meta, &cfg) {
       if contribution.applies_to_turn(features, meta)? {
         applying.push(Arc::clone(contribution));
       }
     }
     Ok(applying)
+  }
+
+  /// The contributions that serve `meta`'s session, in registration order: all but those that another one `replaces`.
+  fn serving_contributions<'a>(
+    &'a self,
+    meta: &SessionMetadata,
+    cfg: &CharlieBotConfig,
+  ) -> impl Iterator<Item = &'a Arc<dyn TurnContribution>> {
+    let replaced: Vec<&'static str> = self
+      .turn_contributions
+      .values()
+      .flat_map(|contribution| contribution.replaces(cfg, meta).iter().copied())
+      .collect();
+    self
+      .turn_contributions
+      .pairs()
+      .filter(move |(name, _)| !replaced.contains(name))
+      .map(|(_, contribution)| contribution)
   }
 
   /// Whether some registered contribution answers the turn-end check `name`.
@@ -732,7 +751,7 @@ impl RuntimeHooks {
     repo: &RepoRoot,
   ) -> anyhow::Result<Vec<RuleSegment>> {
     let mut segments = Vec::new();
-    for contribution in self.turn_contributions.values() {
+    for contribution in self.serving_contributions(meta, cfg) {
       segments.extend(contribution.instruction_segments(meta, kind, cfg, repo)?);
     }
     Ok(segments)

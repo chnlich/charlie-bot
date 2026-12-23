@@ -1516,12 +1516,14 @@ dependencies = [
 name = "charliebot-voice"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "axum",
  "base64 0.22.1",
  "charliebot-compat",
  "charliebot-core",
  "charliebot-services",
  "charliebot-store",
+ "charliebot-tasks",
  "futures-util",
  "minijinja",
  "nix",

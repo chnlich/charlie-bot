@@ -1,0 +1,227 @@
+//! The server half of the trial talk (`voice.talk.trial`): a free-chat voice front with no tool, whose back is the
+//! trial session. `POST /api/voice/talk/trial` answers the relay's path and the setup frame the page sends first, which
+//! holds the front's instruction: the rules of `prompts/talk_front.md`, the open sessions with their status `now`, and
+//! the recent talk. `/ws/talk/trial` relays to the service's socket with the key in `x-goog-api-key`, in the same slot
+//! as today's relay. Without the block both answer 404.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use charliebot_compat::responses;
+use charliebot_core::event_types;
+use charliebot_core::logging::VOICE_LOG_TARGET;
+use charliebot_services::{FeatureContext, WebSocketRequest};
+use charliebot_store::CompactValue;
+use charliebot_store::metadata::{SessionStatus, TaskProfile};
+use charliebot_tasks::prompts::prompt_doc_path;
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+
+use super::block::TrialSettings;
+use super::live_relay::{LiveAuth, bridge, open_relay};
+use super::live_shared::TOKEN_LIFETIME;
+use super::settings::trial_of;
+
+/// The path the page opens the trial's relay at.
+pub(crate) const TRIAL_RELAY_PATH: &str = "/ws/talk/trial";
+/// The rules of the front, a prompt document of the checkout.
+const FRONT_RULES: &str = "talk_front.md";
+/// How much the front thinks before it answers. With none set, the service's model at times speaks its reasoning aloud
+/// and says more that nothing told it.
+const FRONT_THINKING_LEVEL: &str = "low";
+/// The most characters the open sessions take in the instruction.
+const SESSIONS_BUDGET: usize = 3000;
+/// The most characters the recent talk takes in the instruction.
+const TALK_BUDGET: usize = 1500;
+/// The log lines of the trial session that are read for the recent talk.
+const TALK_EVENTS: usize = 600;
+
+/// An open session as the instruction names it.
+struct OpenSession {
+  name: String,
+  now: Option<String>,
+}
+
+/// The front's instruction. `sessions` come newest activity first and `talk` oldest first; each part keeps within its
+/// budget, so the sessions drop from the oldest end and the talk from its start.
+fn instruction(rules: &str, sessions: &[OpenSession], talk: &[String]) -> String {
+  let mut status = String::new();
+  for session in sessions {
+    let line = match &session.now {
+      Some(now) => format!("- {}：{}\n", session.name, now),
+      None => format!("- {}\n", session.name),
+    };
+    if status.chars().count() + line.chars().count() > SESSIONS_BUDGET {
+      break;
+    }
+    status.push_str(&line);
+  }
+  let mut recent: Vec<&str> = Vec::new();
+  let mut used = 0;
+  for line in talk.iter().rev() {
+    used += line.chars().count() + 1;
+    if used > TALK_BUDGET {
+      break;
+    }
+    recent.push(line);
+  }
+  recent.reverse();
+  let mut text = format!("{}\n\n【状态】\n{status}", rules.trim_end());
+  if !recent.is_empty() {
+    text.push_str("\n【最近的对话】（User 是他说的，Voice 是你说的）\n");
+    text.push_str(&recent.join("\n"));
+  }
+  text
+}
+
+/// The first frame the page sends on the relay: the service's own speech detection is off, so the page marks the
+/// start and the end of the person's speech.
+fn setup_frame(model: &str, instruction: &str) -> Value {
+  let model =
+    if model.starts_with("models/") { model.to_string() } else { format!("models/{model}") };
+  json!({"setup": {
+    "model": model,
+    "generationConfig": {
+      "responseModalities": ["AUDIO"],
+      "thinkingConfig": {"thinkingLevel": FRONT_THINKING_LEVEL},
+    },
+    "systemInstruction": {"parts": [{"text": instruction}]},
+    "inputAudioTranscription": {},
+    "outputAudioTranscription": {},
+    "realtimeInputConfig": {"automaticActivityDetection": {"disabled": true}},
+  }})
+}
+
+/// The open sessions other than the trial session, newest activity first.
+fn open_sessions(
+  features: &FeatureContext,
+  trial: &TrialSettings,
+) -> anyhow::Result<Vec<OpenSession>> {
+  let mut metas = features.store.list_sessions_readonly(SessionStatus::Active)?;
+  metas.sort_by_key(|meta| std::cmp::Reverse(meta.updated_at.into_inner()));
+  let mut open = Vec::new();
+  for meta in metas {
+    if meta.profile != TaskProfile::Manager
+      || meta.id == trial.session
+      || features.store.task_state(&meta.id)? != "open"
+    {
+      continue;
+    }
+    let now = meta
+      .extra
+      .get(event_types::WEB_STATUS)
+      .and_then(|status| status["now"].as_str())
+      .map(|now| now.replace('\n', " "));
+    open.push(OpenSession { name: meta.name.clone(), now });
+  }
+  Ok(open)
+}
+
+/// The talk's lines, oldest first: the lines of the trial session's `input_mode: talk` messages.
+fn recent_talk(features: &FeatureContext, session: &str) -> anyhow::Result<Vec<String>> {
+  let (events, _, _) = features.store.load_chat_events_tail(session, TALK_EVENTS)?;
+  let mut lines = Vec::new();
+  for event in &events {
+    let field = |name: &str| event.get(name).and_then(CompactValue::as_str);
+    if field("type") != Some(event_types::USER) || field(event_types::INPUT_MODE) != Some("talk") {
+      continue;
+    }
+    lines.extend(field("content").unwrap_or_default().lines().map(str::to_string));
+  }
+  Ok(lines)
+}
+
+/// The `voice.talk.trial` block, or `None`.
+fn trial_settings(features: &FeatureContext) -> Result<Option<TrialSettings>, String> {
+  let cfg = features.config.get().map_err(|error| error.to_string())?;
+  Ok(trial_of(&cfg))
+}
+
+fn open(features: &FeatureContext, trial: &TrialSettings) -> anyhow::Result<Value> {
+  let path = features.services.repo_root.served_path(&prompt_doc_path(FRONT_RULES));
+  let rules = std::fs::read_to_string(&path)
+    .map_err(|error| anyhow::anyhow!("read {}: {error}", path.display()))?;
+  let text =
+    instruction(&rules, &open_sessions(features, trial)?, &recent_talk(features, &trial.session)?);
+  Ok(json!({"url": TRIAL_RELAY_PATH, "setup": setup_frame(&trial.model, &text)}))
+}
+
+pub(crate) async fn create_session(State(features): State<Arc<FeatureContext>>) -> Response {
+  let answer =
+    |status: StatusCode, message: String| responses::fast_json(status, &json!({"error": message}));
+  match trial_settings(&features) {
+    Ok(None) => StatusCode::NOT_FOUND.into_response(),
+    Ok(Some(trial)) => match open(&features, &trial) {
+      Ok(body) => responses::fast_json(StatusCode::OK, &body),
+      Err(error) => answer(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
+    },
+    Err(message) => answer(StatusCode::INTERNAL_SERVER_ERROR, message),
+  }
+}
+
+/// `GET /ws/talk/trial`: the page's socket to the trial's live service. The settings and the key are read as the page
+/// connects.
+pub(crate) fn relay_handler(
+  features: Arc<FeatureContext>,
+  request: WebSocketRequest,
+) -> BoxFuture<'static, Response> {
+  Box::pin(async move {
+    let target = relay_target(&features);
+    let (url, key) = match target {
+      Ok(Some(target)) => target,
+      Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+      Err(message) => {
+        tracing::error!(target: VOICE_LOG_TARGET, error = %message, "talk_trial_relay_refused");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+      }
+    };
+    request.upgrade.max_message_size(16 * 1024 * 1024).on_upgrade(move |socket| async move {
+      bridge(socket, &url, &LiveAuth::ApiKey(key), open_relay(), TOKEN_LIFETIME).await
+    })
+  })
+}
+
+/// The service's URL and the key, or `None` without the block.
+fn relay_target(features: &FeatureContext) -> Result<Option<(String, String)>, String> {
+  let Some(trial) = trial_settings(features)? else { return Ok(None) };
+  let credentials = features.credentials.get().map_err(|error| error.to_string())?;
+  let key = credentials
+    .require(&trial.credential.section, &trial.credential.field)
+    .map_err(|error| error.to_string())?;
+  Ok(Some((trial.endpoint, key)))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn session(name: &str, now: Option<&str>) -> OpenSession {
+    OpenSession { name: name.to_string(), now: now.map(str::to_string) }
+  }
+
+  #[test]
+  fn the_instruction_keeps_the_newest_sessions_and_talk_within_their_budgets() {
+    let many: Vec<OpenSession> =
+      (0..200).map(|i| session(&format!("s{i:03}"), Some(&"x".repeat(100)))).collect();
+    let talk: Vec<String> = (0..200).map(|i| format!("User: line{i:03}")).collect();
+    let text = instruction("rules", &many, &talk);
+    assert!(text.starts_with("rules\n\n【状态】\n- s000："), "{text}");
+    assert!(!text.contains("s199"));
+    assert!(text.contains("line199") && !text.contains("line000"));
+    assert!(text.chars().count() < SESSIONS_BUDGET + TALK_BUDGET + 100);
+  }
+
+  #[test]
+  fn the_setup_frame_turns_the_services_speech_detection_off_and_gives_no_tool() {
+    let frame = setup_frame("gemini-4-live", "be brief");
+    assert_eq!(frame["setup"]["model"], "models/gemini-4-live");
+    assert_eq!(
+      frame["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"],
+      true
+    );
+    assert!(frame["setup"].get("tools").is_none());
+    assert_eq!(frame["setup"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
+  }
+}

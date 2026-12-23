@@ -1,0 +1,248 @@
+// The trial talk's modules, driven with fakes: the echo gate, the line outbox, the reply reader and the controller's
+// socket. The voice service's behavior is measured against the real service, not here.
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const {readPackageStatic} = require('./lib/static_sources');
+
+const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
+  'talk-trial-replies.js', 'talk-trial-client.js'];
+
+function load() {
+  const context = vm.createContext({console, URLSearchParams, btoa, atob, TextDecoder});
+  for (const name of MODULES) vm.runInContext(readPackageStatic('features', 'talk', name), context, {filename: name});
+  return context;
+}
+
+const storage = () => {
+  const map = new Map();
+  return {map, getItem: (key) => (map.has(key) ? map.get(key) : null), setItem: (key, value) => map.set(key, value)};
+};
+const json = (body, status = 200) => ({ok: status < 400, status, json: async () => body});
+const settle = async () => {
+  for (let i = 0; i < 8; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+// 100 ms of a level, at 16 kHz.
+const chunk = (level) => new Float32Array(1600).map((_, i) => (i % 2 ? level : -level));
+
+function outboxHarness() {
+  const context = load();
+  const store = storage();
+  const h = {context, store, sent: [], clock: {t: 0}, fail: 0};
+  h.deps = {
+    storage: store,
+    fetchFn: async (path, init) => {
+      h.sent.push(JSON.parse(init.body));
+      if (h.fail-- > 0) throw new Error('lost');
+      return json({});
+    },
+    sleep: async () => {},
+    now: () => h.clock.t,
+    random: Math.random,
+    onRefused: (error) => { throw error; },
+  };
+  return h;
+}
+
+test('lines go 2 s after the last words, or when 20 s of talk have gathered', async () => {
+  const h = outboxHarness();
+  const outbox = h.context.createTalkOutbox(h.deps, 's');
+  outbox.add('User', 'one');
+  h.clock.t = 1999;
+  await outbox.tick(0);
+  assert.equal(h.sent.length, 0);
+  h.clock.t = 2000;
+  await outbox.tick(0);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].content, 'User: one');
+  assert.equal(h.sent[0].input_mode, 'talk');
+  outbox.add('Voice', 'two');
+  h.clock.t = 21999;
+  await outbox.tick(null);
+  assert.equal(h.sent.length, 1);
+  h.clock.t = 22000;
+  await outbox.tick(null);
+  assert.equal(h.sent[1].content, 'Voice: two');
+});
+
+test('a lost answer and a reload resend the same batch under the same id', async () => {
+  const h = outboxHarness();
+  h.fail = 1;
+  const outbox = h.context.createTalkOutbox({...h.deps, sleep: () => new Promise(() => {})}, 's');
+  outbox.add('User', 'one');
+  outbox.flush();
+  await settle();
+  const reloaded = h.context.createTalkOutbox(h.deps, 's');
+  await reloaded.flush();
+  assert.equal(h.sent.length, 2);
+  assert.deepEqual(h.sent[1], h.sent[0]);
+  await reloaded.flush();
+  assert.equal(h.sent.length, 2);
+});
+
+const separator = (index) => ({role: 'separator', event_index: index});
+const assistant = (content, index) => ({role: 'assistant', content, event_index: index});
+
+test('only a finished turn after the newest talk message is told, and `-` is not', async () => {
+  const context = load();
+  const talk = (index) => ({role: 'user', input_mode: 'talk', event_index: index});
+  let messages = [assistant('old', 1), separator(2)];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const first = context.createTalkReplies(deps, 's');
+  await first.poll();
+  assert.equal(first.next(), null, 'a session with no talk yet tells no old result');
+  messages = [...messages, talk(3), assistant('-', 4), separator(5), assistant('still running', 6)];
+  await first.poll();
+  assert.equal(first.next(), null);
+  messages = [...messages, separator(7)];
+  // The talk ends before it was told: the next start finds it again.
+  await first.poll();
+  assert.equal(first.next().text, 'still running');
+  const second = context.createTalkReplies(deps, 's');
+  await second.poll();
+  assert.equal(second.next().text, 'still running');
+  second.told();
+  assert.equal(second.next(), null);
+  messages = [...messages, talk(8)];
+  const third = context.createTalkReplies(deps, 's');
+  await third.poll();
+  assert.equal(third.next(), null);
+});
+
+test('over the front only loud speech of 0.4 s stops it, and its first sound is kept', () => {
+  const context = load();
+  let playing = null;
+  const ears = context.createTalkEars(() => playing);
+  let now = 0;
+  const feed = (level) => ears.feed(chunk(level), (now += 100));
+  for (let i = 0; i < 20; i++) feed(0.002);
+  playing = 0.15;
+  // The echo of the front at -20 dB, then a short burst: neither counts.
+  for (let i = 0; i < 20; i++) assert.equal(feed(0.015).event, null);
+  for (const level of [0.2, 0.2, 0.015, 0.015, 0.015]) assert.equal(feed(level).event, null);
+  const events = [0.2, 0.2, 0.2, 0.2].map(() => feed(0.2));
+  assert.equal(events.at(-1).event, 'start');
+  assert.ok(events.at(-1).lead.length >= 4, 'the audio from before the decision goes first');
+});
+
+test('a relay that a newer page took is not opened again', async () => {
+  const context = load();
+  const sockets = [];
+  const ended = [];
+  let slept = 0;
+  const client = context.createTalkTrialClient({
+    storage: storage(),
+    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+      : {messages: [], has_more: false}),
+    openSocket: () => {
+      const socket = {sent: [], send(frame) { this.sent.push(frame); }, close() {}};
+      sockets.push(socket);
+      return socket;
+    },
+    relayUrl: (path) => path,
+    mic: {start: async () => {}, stop: () => {}},
+    playback: {play: () => {}, stop: () => {}},
+    now: () => 0,
+    sleep: async () => { slept += 1; },
+    random: Math.random,
+    report: (error) => { throw error; },
+    ui: {showState: () => {}, line: () => {}, notice: () => {}},
+    ended: (reason) => ended.push(reason),
+  }, 's');
+  await client.start();
+  await settle();
+  sockets[0].onclose({reason: 'the relay time is up'});
+  await settle();
+  assert.equal(sockets.length, 2, 'a time limit opens the relay again');
+  sockets[1].onclose({reason: 'a newer talk relay replaced this one'});
+  await settle();
+  assert.equal(sockets.length, 2);
+  assert.equal(ended.length, 1);
+});
+
+test('the front\'s answer stays one line when the person\'s line ends while it still grows', async () => {
+  const context = load();
+  const clock = {t: 0};
+  const shown = new Map();
+  let socket = null;
+  let onChunk = null;
+  const client = context.createTalkTrialClient({
+    storage: storage(),
+    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+      : {messages: [], has_more: false}),
+    openSocket: () => (socket = {send() {}, close() {}}),
+    relayUrl: (path) => path,
+    mic: {start: async (take) => { onChunk = take; }, stop: () => {}},
+    playback: {play: () => {}, stop: () => {}},
+    now: () => clock.t,
+    sleep: async () => {},
+    random: Math.random,
+    report: (error) => { throw error; },
+    ui: {showState: () => {}, line: (speaker, text, id) => shown.set(id, `${speaker}: ${text}`), notice: () => {}},
+    ended: () => {},
+  }, 's');
+  await client.start();
+  await settle();
+  const serve = (frame) => socket.onmessage({data: JSON.stringify(frame)});
+  serve({setupComplete: {}});
+  const hear = (level, chunks) => {
+    for (let i = 0; i < chunks; i++) {
+      clock.t += 100;
+      onChunk(chunk(level), 16000);
+    }
+  };
+  hear(0.002, 10);
+  hear(0.2, 10);
+  hear(0.002, 10);
+  serve({serverContent: {inputTranscription: {text: 'question'}}});
+  serve({serverContent: {outputTranscription: {text: 'half '}}});
+  clock.t += 3000;
+  await client.tick();
+  serve({serverContent: {outputTranscription: {text: 'answer'}}});
+  assert.deepEqual([...shown.values()], ['You: question', 'Talk: half answer']);
+});
+
+test('a result cut off before half of it played is told once more', async () => {
+  const context = load();
+  let messages = [separator(1)];
+  const clock = {t: 0};
+  const results = [];
+  let socket = null;
+  const client = context.createTalkTrialClient({
+    storage: storage(),
+    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+      : {messages, has_more: false}),
+    openSocket: () => (socket = {send: (frame) => { if (frame.includes('answer')) results.push(frame); }, close() {}}),
+    relayUrl: (path) => path,
+    mic: {start: async () => {}, stop: () => {}},
+    playback: {play: () => {}, stop: () => {}},
+    now: () => clock.t,
+    sleep: async () => {},
+    random: Math.random,
+    report: (error) => { throw error; },
+    ui: {showState: () => {}, line: () => {}, notice: () => {}},
+    ended: () => {},
+  }, 's');
+  const tick = async () => {
+    clock.t += 1500;
+    await client.tick();
+    await settle();
+  };
+  await client.start();
+  await settle();
+  const serve = (frame) => socket.onmessage({data: JSON.stringify(frame)});
+  serve({setupComplete: {}});
+  await tick();
+  messages = [...messages, assistant('answer', 2), separator(3)];
+  await tick();
+  await tick();
+  assert.equal(results.length, 1);
+  serve({serverContent: {interrupted: true}});
+  await tick();
+  assert.equal(results.length, 2);
+  serve({serverContent: {turnComplete: true}});
+  await tick();
+  await tick();
+  assert.equal(results.length, 2);
+});

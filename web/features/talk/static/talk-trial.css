@@ -1,0 +1,158 @@
+/* The trial talk's part of the Talk tab: the state word and moving mark, the talk as a conversation with the newest
+   answer large, and the End talk button, following the approved demo. */
+
+#tab-talk #talk-trial {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  --pad: clamp(14px, 2.4vw, 80px);
+  background:
+    radial-gradient(circle at 74% 28%, rgba(37, 99, 235, 0.14), transparent 33%),
+    radial-gradient(circle at 22% 82%, rgba(96, 165, 250, 0.08), transparent 34%);
+}
+#tab-talk #talk-trial[hidden] { display: none; }
+#tab-talk .trial-live {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 2vh, 22px);
+  padding: clamp(10px, 2.2vh, 28px) var(--pad);
+}
+#tab-talk .trial-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+#tab-talk .trial-state {
+  margin: 0;
+  font-size: clamp(34px, 4vw, 88px);
+  font-weight: 780;
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+  color: #f8fafc;
+}
+#tab-talk .trial-orb {
+  --orb: clamp(40px, 11vh, 112px);
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--orb);
+  height: var(--orb);
+  border-radius: 50%;
+  border: 1px solid rgba(96, 165, 250, 0.34);
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.3) 0 18%, rgba(59, 130, 246, 0.1) 19% 42%, rgba(30, 41, 59, 0.4) 43% 100%);
+  box-shadow: 0 0 58px rgba(37, 99, 235, 0.2), inset 0 0 34px rgba(147, 197, 253, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4%;
+}
+#tab-talk .trial-orb i { width: 3.4%; height: 20%; border-radius: 99px; background: #bfdbfe; }
+#tab-talk .trial-orb i:nth-child(2) { height: 34%; }
+#tab-talk .trial-orb i:nth-child(3) { height: 48%; }
+#tab-talk .trial-orb i:nth-child(4) { height: 30%; }
+#tab-talk .trial-orb i:nth-child(5) { height: 18%; }
+#tab-talk #talk-trial[data-key="listening"] .trial-orb i { animation: trial-bar 1.1s ease-in-out infinite alternate; }
+#tab-talk .trial-orb i:nth-child(even) { animation-delay: -0.55s; }
+@keyframes trial-bar { from { transform: scaleY(0.55); } to { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { #tab-talk .trial-orb i { animation: none !important; } }
+
+#tab-talk .trial-hint { margin: 0; color: #94a3b8; font-size: clamp(17px, 2vw, 32px); }
+
+/* Before the first line the state, the mark and the hint sit centred and large. */
+#tab-talk #talk-trial:not(.has-lines) .trial-live { align-items: center; justify-content: center; text-align: center; }
+#tab-talk #talk-trial:not(.has-lines) .trial-head { flex-direction: column-reverse; }
+#tab-talk #talk-trial:not(.has-lines) .trial-orb { --orb: min(36vh, 58vw, 360px); }
+#tab-talk #talk-trial:not(.has-lines) .trial-state { font-size: clamp(46px, min(7vw, 13vh), 124px); }
+#tab-talk #talk-trial:not(.has-lines) .trial-log { display: none; }
+#tab-talk #talk-trial.has-lines .trial-hint { display: none; }
+
+#tab-talk .trial-log {
+  --said: 14px;
+  --new: 24px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: clamp(8px, 1.6vw, 48px);
+  border: 1px solid #334155;
+  border-radius: 20px;
+  background: rgba(30, 41, 59, 0.56);
+}
+#tab-talk .trial-log li { flex: 0 0 auto; display: flex; }
+#tab-talk .trial-log li:first-child { margin-top: auto; }
+#tab-talk .trial-log .by-you { justify-content: flex-end; }
+#tab-talk .trial-log .bubble {
+  max-width: min(92%, 45em);
+  min-width: 0;
+  font-size: var(--said);
+  line-height: 1.35;
+  padding: 0.35em 0.8em;
+  border-radius: 0.8em;
+  background: #25324a;
+  color: #e2e8f0;
+  overflow-wrap: anywhere;
+}
+#tab-talk .trial-log .bubble p { margin: 0; }
+#tab-talk .trial-log .by-you .bubble { background: #1d4a9e; color: #fff; }
+#tab-talk .trial-log .who {
+  display: block;
+  font-size: max(10px, 0.55em);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #93c5fd;
+}
+#tab-talk .trial-log .by-you .who { color: #bfdbfe; text-align: right; }
+#tab-talk .trial-log .newest .bubble {
+  max-width: 100%;
+  font-size: var(--new);
+  font-weight: 720;
+  line-height: 1.25;
+  color: #f8fafc;
+  background: linear-gradient(145deg, rgba(37, 99, 235, 0.26), rgba(30, 41, 59, 0.8));
+  border: 1px solid rgba(96, 165, 250, 0.5);
+}
+#tab-talk .trial-log .newest .who { font-size: max(11px, 0.36em); }
+
+#tab-talk .trial-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 24px;
+  margin: 0 var(--pad);
+  padding: 8px 0 12px;
+  border-top: 1px solid rgba(51, 65, 85, 0.68);
+}
+#tab-talk .trial-parked { margin: 0; color: #fbbf24; font-size: clamp(12px, 0.8vw, 20px); }
+#tab-talk .trial-notice {
+  width: 100%;
+  margin: 0;
+  text-align: center;
+  color: #e2e8f0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+#tab-talk .trial-actions button {
+  width: min(520px, 100%);
+  min-height: clamp(60px, 8.2vh, 82px);
+  border: 0;
+  border-radius: 20px;
+  background: #2563eb;
+  color: #fff;
+  font-size: clamp(23px, 1.8vw, 31px);
+  font-weight: 760;
+  cursor: pointer;
+  box-shadow: 0 14px 36px rgba(37, 99, 235, 0.25);
+}
+#tab-talk .trial-actions [hidden] { display: none; }
+
+@media (min-width: 1101px) { #tab-talk .trial-log { --said: clamp(15px, 1.12vw, 36px); --new: clamp(28px, 2.35vw, 76px); } }
+@media (min-width: 1800px) { #tab-talk .trial-log { --said: clamp(21px, 1.12vw, 36px); --new: clamp(44px, 2.3vw, 76px); } }
+@media (min-width: 3000px) {
+  #tab-talk .trial-log { --said: 34px; --new: 72px; }
+  #tab-talk .trial-actions button { width: 760px; }
+}

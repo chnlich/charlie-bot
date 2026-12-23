@@ -404,6 +404,7 @@ pub fn login_required_event(account: &ClaudeAccount, reason: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
   use std::sync::Arc;
 
   use charliebot_core::config::BackendOption;
@@ -416,7 +417,7 @@ mod tests {
   use super::*;
 
   /// The owners of a Claude home whose logins are `accounts`, over the `fable` option.
-  fn owners(home: &std::path::Path, accounts: &[(&str, &std::path::Path)]) -> PoolFixture {
+  fn owners(home: &Path, accounts: &[(&str, &Path)]) -> PoolFixture {
     crate::drivers::claude_code::test_support::pool_fixture(
       home,
       &crate::drivers::claude_code::test_support::claude_config(accounts),
@@ -532,7 +533,7 @@ mod tests {
     })
   }
 
-  fn watch_for(home: &std::path::Path, keyed: bool) -> (RelayWatch, Arc<Mutex<Option<String>>>) {
+  fn watch_for(home: &Path, keyed: bool) -> (RelayWatch, Arc<Mutex<Option<String>>>) {
     let fixture = owners(home, &[]);
     let decision = Arc::new(Mutex::new(None));
     (watch(&fixture, keyed, Arc::clone(&decision)), decision)

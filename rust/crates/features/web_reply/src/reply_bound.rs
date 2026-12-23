@@ -77,6 +77,8 @@ mod tests {
   use super::{UNREAD_LIMIT_REASON, bounded_within};
   use crate::reply_post::post_web_reply_with_identity;
   use crate::reply_shared::WebReplyError;
+  use std::sync::atomic::{AtomicBool, Ordering};
+
   use crate::test_support::Home;
 
   fn reply_count(home: &Home, session_id: &str) -> usize {
@@ -95,13 +97,13 @@ mod tests {
   #[tokio::test]
   async fn a_call_past_the_limit_answers_at_once_and_still_runs_to_its_end() {
     let (release, released) = oneshot::channel::<()>();
-    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&finished);
     let answer = bounded_within(
       Duration::from_millis(10),
       async move {
         released.await.expect("the test releases the call");
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        flag.store(true, Ordering::SeqCst);
         Ok(json!({"posted": true}))
       },
       || Err(WebReplyError::refused(StatusCode::GATEWAY_TIMEOUT, "over the limit")),
@@ -113,11 +115,11 @@ mod tests {
     };
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
     assert_eq!(detail, "over the limit");
-    assert!(!finished.load(std::sync::atomic::Ordering::SeqCst), "the call waits for its release");
+    assert!(!finished.load(Ordering::SeqCst), "the call waits for its release");
 
     release.send(()).expect("the call is still waiting");
     tokio::time::timeout(Duration::from_secs(5), async {
-      while !finished.load(std::sync::atomic::Ordering::SeqCst) {
+      while !finished.load(Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_millis(5)).await;
       }
     })
@@ -129,11 +131,11 @@ mod tests {
   #[tokio::test]
   async fn an_unread_check_past_the_limit_answers_no_verdict_and_still_runs_to_its_end() {
     let (release, released) = oneshot::channel::<()>();
-    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&finished);
     let check = async move {
       released.await.expect("the test releases the check");
-      flag.store(true, std::sync::atomic::Ordering::SeqCst);
+      flag.store(true, Ordering::SeqCst);
       Ok(json!({"unread": true, "code_findings": [], "round": 1}))
     };
     let answer = bounded_within(Duration::from_millis(10), check, || {
@@ -143,7 +145,7 @@ mod tests {
 
     let answer = answer.expect("an unread check past its limit answers");
     assert_eq!(answer["no_verdict"], json!(UNREAD_LIMIT_REASON));
-    assert!(!finished.load(std::sync::atomic::Ordering::SeqCst), "the check waits for its release");
+    assert!(!finished.load(Ordering::SeqCst), "the check waits for its release");
     release.send(()).expect("the check is still waiting");
   }
 

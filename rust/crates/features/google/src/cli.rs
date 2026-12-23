@@ -1161,25 +1161,27 @@ fn required_response_string(
 
 #[cfg(test)]
 mod tests {
+  use std::fs::Permissions;
   use std::net::TcpListener;
 
   use charliebot_cli_common::test_support::LoopbackServer;
+  use tempfile::TempDir;
 
   use super::*;
 
   const DEFAULT_TABLE: &str = "google:\n  client_id: default-client\n  client_secret: default-secret\n  refresh_token: default-refresh\n";
 
-  fn credentials_home(text: &str) -> tempfile::TempDir {
+  fn credentials_home(text: &str) -> TempDir {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(config::CREDENTIALS_FILENAME), text).unwrap();
     home
   }
 
-  fn table(home: &tempfile::TempDir) -> AccountTable {
+  fn table(home: &TempDir) -> AccountTable {
     load_table_at(&home.path().join(config::CREDENTIALS_FILENAME)).unwrap()
   }
 
-  fn table_error(home: &tempfile::TempDir) -> CliExit {
+  fn table_error(home: &TempDir) -> CliExit {
     load_table_at(&home.path().join(config::CREDENTIALS_FILENAME)).unwrap_err()
   }
 
@@ -1687,7 +1689,7 @@ mod tests {
   const LONG_DESCRIPTION: &str = "Shared family mailbox for travel bookings, school notices, receipts, \
 appointments and the tax paperwork of the household";
 
-  fn credentials_path(home: &tempfile::TempDir) -> PathBuf {
+  fn credentials_path(home: &TempDir) -> PathBuf {
     home.path().join(config::CREDENTIALS_FILENAME)
   }
 
@@ -1698,11 +1700,11 @@ appointments and the tax paperwork of the household";
 
   fn set_file_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
   }
 
   /// The `.credentials.yaml.*.tmp` files a failed or interrupted write would leave behind.
-  fn temporary_files(home: &tempfile::TempDir) -> Vec<String> {
+  fn temporary_files(home: &TempDir) -> Vec<String> {
     std::fs::read_dir(home.path())
       .unwrap()
       .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -1720,7 +1722,7 @@ appointments and the tax paperwork of the household";
   }
 
   fn add(
-    home: &tempfile::TempDir,
+    home: &TempDir,
     name: &str,
     email: &str,
     redirect_url: &str,

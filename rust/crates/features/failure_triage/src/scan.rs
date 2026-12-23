@@ -177,7 +177,7 @@ pub async fn scan(options: &ScanOptions, judge: &dyn JudgeRunner) -> Result<Vec<
 mod tests {
   use std::cell::{Cell, RefCell};
   use std::collections::HashMap;
-  use std::fs;
+  use std::fs::{self, File, OpenOptions};
   use std::future::Future;
   use std::io::Write;
   use std::path::PathBuf;
@@ -185,6 +185,7 @@ mod tests {
   use std::time::SystemTime;
 
   use jiff::Timestamp;
+  use tempfile::TempDir;
 
   use super::*;
   use crate::judge::Judgement;
@@ -219,7 +220,7 @@ mod tests {
   }
 
   struct Fixture {
-    root: tempfile::TempDir,
+    root: TempDir,
     home: PathBuf,
     log_dir: PathBuf,
   }
@@ -241,7 +242,7 @@ mod tests {
     }
 
     fn options(&self) -> ScanOptions {
-      crate::collect::ScanOptions::new(
+      ScanOptions::new(
         self.home.clone(),
         self.log_dir.clone(),
         Some("2026-10-18T00:00:00-07:00"),
@@ -279,11 +280,11 @@ mod tests {
       }
       let chat_path =
         self.home.join("sessions").join(session).join("data").join("chat_events.jsonl");
-      let mut chat = fs::OpenOptions::new().create(true).append(true).open(chat_path).unwrap();
+      let mut chat = OpenOptions::new().create(true).append(true).open(chat_path).unwrap();
       writeln!(chat, r#"{{"type":"run_finished","run_id":"{run_id}","outcome":"failed"}}"#)
         .unwrap();
       let modified: SystemTime = "2026-10-25T12:00:00Z".parse::<Timestamp>().unwrap().into();
-      fs::File::options()
+      File::options()
         .write(true)
         .open(run_dir.join("metadata.json"))
         .unwrap()
@@ -291,7 +292,7 @@ mod tests {
         .unwrap();
     }
 
-    fn root(&self) -> &std::path::Path {
+    fn root(&self) -> &Path {
       self.root.path()
     }
 
@@ -538,9 +539,10 @@ mod tests {
 
   /// A config whose `light` rotate pool holds `members` and whose `backends.calls.triage` names it.
   fn synthetic_config(members: Vec<String>) -> CharlieBotConfig {
+    use charliebot_core::accounts::AccountsConfig;
     use charliebot_core::config::{
-      BackendsConfig, CallTarget, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections,
-      ServerConfig, TelegramConfig, UiConfig,
+      BackendsConfig, CallTarget, PathsConfig, PoolConfig, PoolMember, PoolRule, RemoteRunConfig,
+      Sections, ServerConfig, TelegramConfig, UiConfig,
     };
     CharlieBotConfig {
       charliebot_home: PathBuf::from("/synthetic/home"),
@@ -583,10 +585,10 @@ mod tests {
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
       telegram: TelegramConfig { chat_id: None },
-      remote_run: charliebot_core::config::RemoteRunConfig::default(),
+      remote_run: RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),
-      accounts: charliebot_core::accounts::AccountsConfig::default(),
+      accounts: AccountsConfig::default(),
       sections: Sections::default(),
     }
   }

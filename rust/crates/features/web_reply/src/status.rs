@@ -170,6 +170,7 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   if let Some(items) = &patch.waiting {
     waiting_id::refuse_duplicate_items(items)?;
     waiting_kind::refuse_non_user_only(items)?;
+    waiting_kind::refuse_bad_read_links(items)?;
   }
   if let Some(items) = &patch.remaining {
     remaining_rounds::refuse_long_items(items)?;
@@ -384,11 +385,14 @@ fn kept_items(items: &[WaitingItem], stored: &[WaitingItem]) -> Vec<WaitingItem>
 }
 
 /// The kept items that still need a `settle` cold read: the incoming items the stored status keeps, whose digest has
-/// no `settle` record written after the turn's last input.
+/// no `settle` record written after the turn's last input. A `read` item is no decision, so it never needs the read.
 fn settle_items(items: &[WaitingItem], stored: &[WaitingItem], turn: &[Value]) -> Vec<WaitingItem> {
   let recorded = settle_digests(turn, session_turn::last_input_at(turn));
   let mut settle = Vec::new();
   for item in kept_items(items, stored) {
+    if waiting_kind::is_read(&item) {
+      continue;
+    }
     if let Ok(digest) = item_sha256(&item)
       && !recorded.contains(&digest)
     {
@@ -482,10 +486,12 @@ fn refusal_lines(refusals: &[String]) -> String {
   refusals.iter().map(|detail| format!("- {detail}")).collect::<Vec<_>>().join("\n")
 }
 
-/// The items that still need a cold read under the item rounds (`ask_rounds`).
+/// The items that still need a cold read under the item rounds (`ask_rounds`). A `read` item is no decision, so it
+/// needs none.
 fn unread_items(items: &[WaitingItem], log: &AskLog) -> Result<Vec<WaitingItem>, WebReplyError> {
   items
     .iter()
+    .filter(|item| !waiting_kind::is_read(item))
     .filter_map(|item| match item_sha256(item) {
       Ok(digest) if !ask_rounds::needs_read(log, &digest, item.link.as_deref()) => None,
       Ok(_) => Some(Ok(item.clone())),
@@ -893,6 +899,9 @@ pub async fn set_status(
     let ask_log = ask_rounds::log(features, session_id).await?;
     let numbered_items = items.iter().enumerate();
     for (index, item) in numbered_items {
+      if waiting_kind::is_read(item) {
+        continue;
+      }
       let digest = match item_sha256(item) {
         Ok(digest) => digest,
         Err(_) if page_refusals.iter().any(|(refused_index, _)| *refused_index == index) => {
@@ -914,6 +923,9 @@ pub async fn set_status(
     }
     let recorded = settle_digests(&turn, session_turn::last_input_at(&turn));
     for item in kept_items(items, &stored_waiting) {
+      if waiting_kind::is_read(&item) {
+        continue;
+      }
       let Ok(digest) = item_sha256(&item) else { continue };
       if !recorded.contains(&digest) {
         refusal_details.push(format!(

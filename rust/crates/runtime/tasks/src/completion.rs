@@ -34,8 +34,9 @@ use crate::midturn_delivery;
 use crate::review_text;
 use crate::worker_processes;
 use crate::{
-  archive_gate, reading_hold,
+  archive_gate,
   session_archive::{self, ArchiveMode},
+  user_finished,
 };
 
 pub use crate::completion_evidence::{
@@ -591,7 +592,7 @@ impl TaskCompletion {
     if request_id.is_empty() {
       return Err(StoreError::invalid("request_id is required for archive"));
     }
-    reading_hold::require_own_task(session_id, evidence.user_finished, caller)?;
+    user_finished::require_own_task(session_id, evidence.user_finished, caller)?;
     match caller {
       CallerIdentity::Operator { .. } => {
         if let Some(replay) = self.replay_close_request(session_id, request_id)? {
@@ -651,7 +652,7 @@ impl TaskCompletion {
     if let Some(replay) = self.replay_close_request(session_id, request_id)? {
       return Ok(replay);
     }
-    reading_hold::require_user_message(self.store(), session_id, evidence.user_finished)?;
+    user_finished::require_user_done(self.store(), session_id, &meta, evidence.user_finished)?;
     let mut blockers = self.own_run_close_blockers(session_id, &run, evidence).await?;
     blockers.extend(CronBindings::read(&self.features)?.blockers(&[session_id.to_string()]));
     if !blockers.is_empty() {
@@ -981,7 +982,7 @@ impl TaskCompletion {
     if task.close_request_ids.contains(request_id) {
       return Ok(Some((
         202,
-        reading_hold::pending_close_answer(self.store(), session_id, request_id)?,
+        user_finished::pending_close_answer(self.store(), session_id, request_id)?,
       )));
     }
     Ok(task.first_close_by_request.get(request_id).map(|event| {
@@ -1003,7 +1004,7 @@ impl TaskCompletion {
       {
         return Ok(Some((
           202,
-          reading_hold::pending_close_answer(self.store(), session_id, request_id)?,
+          user_finished::pending_close_answer(self.store(), session_id, request_id)?,
         )));
       }
     }
@@ -1074,7 +1075,7 @@ impl TaskCompletion {
         (event_types::RUN_IDS.to_string(), json!(evidence.run_ids)),
       ],
     );
-    reading_hold::stamp(&mut event, evidence.user_finished);
+    user_finished::stamp(&mut event, evidence.user_finished);
     self.store().append_control_fact(&guard, session_id, event).await?;
     drop(guard);
     tracing::info!(
@@ -1085,7 +1086,7 @@ impl TaskCompletion {
       "{}",
       event_types::TASK_CLOSE_REQUESTED
     );
-    Ok((202, reading_hold::pending_close_answer(self.store(), session_id, request_id)?))
+    Ok((202, user_finished::pending_close_answer(self.store(), session_id, request_id)?))
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -1197,12 +1198,7 @@ impl TaskCompletion {
       if let Some(owner_run_id) = expected_close_request_owner_run_id {
         let facts = self.store().node_facts(session_id)?;
         if !close_request_guard::is_pending(facts.task()?, request_id, owner_run_id)
-          || reading_hold::request_waits(
-            self.store(),
-            session_id,
-            owner_run_id,
-            evidence.user_finished,
-          )?
+          || user_finished::request_waits(self.store(), session_id, evidence.user_finished)?
         {
           return Ok(Some((200, json!({"session_id": session_id}))));
         }
@@ -2102,7 +2098,7 @@ impl TaskCompletion {
       let request_value = request.to_value();
       let evidence = evidence_from_close_request(&request_value)?;
       // The wait for the user is silent: no blocked notice, which would start a run and void the request.
-      if reading_hold::request_waits(self.store(), session_id, run_id, evidence.user_finished)? {
+      if user_finished::request_waits(self.store(), session_id, evidence.user_finished)? {
         continue;
       }
       let run = self.store().read_run_sync(session_id, run_id)?;
@@ -2517,7 +2513,7 @@ fn evidence_from_close_request(request: &Value) -> StoreResult<CompletionEvidenc
     summary: string_field("summary"),
     result_refs: strings_field(event_types::RESULT_REFS)?,
     run_ids: strings_field(event_types::RUN_IDS)?,
-    user_finished: reading_hold::saved_user_finished(request)?,
+    user_finished: user_finished::saved_user_finished(request)?,
     ..CompletionEvidence::default()
   })
 }

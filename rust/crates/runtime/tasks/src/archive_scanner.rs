@@ -1,5 +1,4 @@
-//! The archive scanner: the service that archives each due `ttl` session as the server, once its subtree is idle, and
-//! completes each self-archive whose reading hold has run out.
+//! The archive scanner: the service that archives each due `ttl` session as the server, once its subtree is idle.
 
 use std::sync::{Arc, Mutex};
 
@@ -7,13 +6,12 @@ use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;
-use charliebot_store::metadata::{SessionMetadata, SessionStatus};
+use charliebot_store::metadata::SessionStatus;
 use charliebot_store::{Store, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 use tokio::task::JoinHandle;
 
 use crate::completion::ArchiveAuthority;
-use crate::reading_hold;
 use crate::session_archive::{
   self, ArchiveMode, SCAN_INTERVAL, deadline_after, latest_activity, mode_of,
 };
@@ -25,25 +23,8 @@ fn subtree_of(store: &Store, session_id: &str) -> StoreResult<Vec<String>> {
   Ok(subtree)
 }
 
-/// Complete a `self` session's close that the reading hold kept and that may now be due. It reads the folded node
-/// facts, never the chat log, and the close takes the same path as a user's view.
-async fn close_held_request(runtime: &TaskRuntime, meta: &SessionMetadata) -> StoreResult<bool> {
-  if meta.has_unread || !reading_hold::user_approves(meta) {
-    return Ok(false);
-  }
-  let store = &runtime.features.store;
-  let facts = store.node_facts(&meta.id)?;
-  let task = facts.task()?;
-  if task.task_state != "open" || !task.page_handed_over || task.close_requests.is_empty() {
-    return Ok(false);
-  }
-  drop(facts);
-  runtime.completion.recheck_newest_close_requests(&meta.id).await?;
-  Ok(store.task_state(&meta.id)? != "open")
-}
-
-/// One scanner round: archive each due active `ttl` session whose subtree is idle and has no unfinished work, and each
-/// `self` session whose reading hold has run out.
+/// One scanner round: archive each due active `ttl` session whose subtree is idle and has no unfinished work. A `self`
+/// session never closes by elapsed time: its close waits for the user or for its own archive request.
 ///
 /// Deferred archives are expected and logged as `ttl_archive_deferred`; corrupt metadata and store failures stop the
 /// round so the service's log records them.
@@ -56,9 +37,6 @@ pub async fn scan_once(runtime: &TaskRuntime) -> StoreResult<usize> {
   let mut archived = 0;
   for meta in active {
     if mode_of(&meta)? != ArchiveMode::Ttl {
-      if close_held_request(runtime, &meta).await? {
-        archived += 1;
-      }
       continue;
     }
     let subtree = subtree_of(&features.store, &meta.id)?;

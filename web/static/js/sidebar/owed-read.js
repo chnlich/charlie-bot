@@ -19,16 +19,10 @@
 // unread fact clears or is forgotten, status.js calls dropOwedReadFor, and the
 // listeners leave with it rather than at the next sign.
 //
-// A page load also owes a read on an already-read session, with no sign to wait for: the server counts it as the user's
-// opening. oweLoadOpening records it as the first screen lands, and postLoadOpening posts it once the open is current
-// and the page is visible. A signed read of the same session in between is that opening, so it ends the debt.
-//
 // The unread facts and the read POST are status.js's, and status.js loads
 // after this file, so it hands them over at load through registerOwedReadDeps:
 // this file names no status.js function, and core's load-order rule holds.
 let owedRead = null;
-// The session of a page load whose opening is not posted yet.
-let loadOpeningOf = null;
 let signListenersArmed = false;
 let readDeps = null;
 
@@ -65,7 +59,6 @@ function fireOwedRead() {
   }
   if (switching) return;
   dropOwedRead();
-  if (loadOpeningOf === owed.sessionId) loadOpeningOf = null;
   readDeps.markRead(owed.sessionId, owed.pageDot);
 }
 
@@ -95,29 +88,4 @@ function disarmUserSigns() {
     document.removeEventListener(type, onUserSign, true);
   }
   document.removeEventListener('visibilitychange', onVisibilitySign);
-}
-
-// Takes a page load's first screen. The protocol recovery's reload records no opening. A network first screen that
-// carries the unread flag leaves the read to the sign gate; a copy's flag may be out of date, so for a copy the unread
-// fact alone decides, after the list refresh.
-function oweLoadOpening({data, stored}) {
-  if (isProtocolRecoveryLoad() || (!stored && data.session.has_unread)) return;
-  loadOpeningOf = data.session.id;
-}
-
-// A session that has turned unread is the sign gate's, and one the page has left is not shown to the user.
-function postLoadOpening(sessionId, pageDot) {
-  if (loadOpeningOf !== sessionId) return;
-  if (document.hidden) {
-    const onShown = () => {
-      if (document.hidden) return;
-      document.removeEventListener('visibilitychange', onShown);
-      postLoadOpening(sessionId, pageDot);
-    };
-    document.addEventListener('visibilitychange', onShown);
-    return;
-  }
-  loadOpeningOf = null;
-  if (sessionId !== SESSION_ID || switching || readDeps.hasUnread(sessionId)) return;
-  readDeps.markRead(sessionId, pageDot);
 }

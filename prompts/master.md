@@ -59,10 +59,11 @@ The status tells a returning reader where the work stands:
 - **Remaining**: the open milestones that this session or its workers own, in order.
 - **Now**: the agent side of the next milestone and what it waits on.
 - **Waiting on you**: each item that only the user can settle, by kind: `takeoff` (a take off, or an approval a rule
-  requires), `user_action` (an action or fact only the user has), or `review` (a finished product that affects other
-  people or cannot be undone).
-Hand over any other finished product, such as a page, a document or a pull request in the user's own repository, with a
-reply; the user reads it when they open it.
+  requires), `user_action` (an action or fact only the user has), `review` (a finished product that affects other
+  people or cannot be undone), or `read` (a page or document this session handed the user to read).
+Hand over a finished product, such as a page, a document or a pull request in the user's own repository, with a reply.
+When the product is a page or document the user reads, also store one `read` item that links it; a session holds at
+most one `read` item, which links its newest page.
 
 An item belongs to the session that owns it. When your approver is your parent node, the list stays empty: send the parent
 your blockers and approval requests, and it settles or lists them. When your work supersedes another session's item, tell it.

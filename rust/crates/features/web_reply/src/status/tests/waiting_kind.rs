@@ -24,7 +24,7 @@ async fn a_status_set_refuses_an_item_of_a_kind_that_is_not_user_only_and_names_
 
   assert!(refusal.contains("waiting.1") && refusal.contains("\"wording_choice\""), "{refusal}");
   assert!(!refusal.contains("waiting.0"), "{refusal}");
-  for kind in ["takeoff", "user_action", "review"] {
+  for kind in ["takeoff", "user_action", "review", "read"] {
     assert!(refusal.contains(kind), "{refusal}");
   }
   assert_eq!(stored(&home, &sid).await, Value::Null);
@@ -32,7 +32,7 @@ async fn a_status_set_refuses_an_item_of_a_kind_that_is_not_user_only_and_names_
 }
 
 #[tokio::test]
-async fn a_status_set_refuses_an_open_cause_item_and_names_the_three_user_only_kinds() {
+async fn a_status_set_refuses_an_open_cause_item_and_names_the_user_only_kinds() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
   let open_cause = json!({
@@ -47,7 +47,7 @@ async fn a_status_set_refuses_an_open_cause_item_and_names_the_three_user_only_k
     detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
 
   assert!(refusal.contains("waiting.0") && refusal.contains("\"open_cause\""), "{refusal}");
-  for kind in ["takeoff", "user_action", "review"] {
+  for kind in ["takeoff", "user_action", "review", "read"] {
     assert!(refusal.contains(kind), "{refusal}");
   }
   assert_eq!(stored(&home, &sid).await, Value::Null);
@@ -132,7 +132,7 @@ async fn a_takeoff_item_whose_cold_read_judges_a_reversible_wording_choice_is_re
       && refusal.contains("\"other\""),
     "{refusal}"
   );
-  for kind in ["takeoff", "user_action", "review"] {
+  for kind in ["takeoff", "user_action", "review", "read"] {
     assert!(refusal.contains(kind), "{refusal}");
   }
   assert_eq!(stored(&home, &sid).await, Value::Null);
@@ -278,6 +278,75 @@ async fn an_ask_read_without_a_kind_line_is_read_again_and_then_refused() {
     detail(set_status(&home.features, &sid, &text).await.expect_err("the second set is refused"));
   assert!(second.contains("waiting.0") && second.contains("named no kind"), "{second}");
   assert_eq!(stored(&home, &sid).await, Value::Null);
+  assert!(status_events(&home, &sid).is_empty());
+}
+
+/// A `read` item links the page or document the session handed the user: a file-server page of any genre, a Feishu or
+/// Lark document, or a Google document. It skips the decision judgements, so a set whose only new item is `read`
+/// stores it with no cold read.
+#[tokio::test]
+async fn a_status_set_stores_read_items_for_the_pages_the_session_handed_over() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  // An explain page: a file-server page of a genre the decision rule does not know.
+  let page = home.root().join("artifacts/explain_hand_over.html");
+  std::fs::create_dir_all(page.parent().expect("the page has a directory")).expect("the directory");
+  std::fs::write(&page, "<html></html>").expect("the page writes");
+  let file_link = format!(
+    "https://synthetic.invalid{}{}",
+    charliebot_compat::file_urls::FILE_SERVER_MOUNT,
+    page.display()
+  );
+  let read_item = |text: &str, link: &str| {
+    json!({"text": text, "context": "The page explains the change. Done settles the item.",
+      "link": link, "kind": "read"})
+  };
+  let items = [
+    read_item("Read the hand-over page", &file_link),
+    read_item("Read the Feishu doc", "https://team.feishu.cn/docx/AbC123"),
+    read_item("Read the Lark doc", "https://team.larksuite.com/wiki/AbC123"),
+    read_item("Read the Google doc", "https://docs.google.com/document/d/AbC123/edit"),
+  ];
+
+  set_status(&home.features, &sid, &json!({"waiting": items}).to_string())
+    .await
+    .expect("the read items store");
+
+  let kinds: Vec<Value> = stored(&home, &sid).await["waiting"]
+    .as_array()
+    .expect("a stored waiting list")
+    .iter()
+    .map(|item| item["kind"].clone())
+    .collect();
+  assert_eq!(kinds, [json!("read"), json!("read"), json!("read"), json!("read")]);
+}
+
+/// A `read` item with no link, or a link that names no page or document the hand-over rule recognizes, is refused.
+#[tokio::test]
+async fn a_status_set_refuses_a_read_item_with_no_link_or_no_page_link() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let read_item = |text: &str, link: Option<&str>| {
+    let mut item = json!({"text": text, "context": "The page explains the change. Done settles the item.",
+      "kind": "read"});
+    if let Some(link) = link {
+      item["link"] = json!(link);
+    }
+    item
+  };
+  for item in [
+    read_item("Read the page", None),
+    read_item("Read the pull request", Some("https://github.com/o/r/pull/1")),
+    read_item("Read the site", Some("https://example.com/page")),
+  ] {
+    let refusal = detail(
+      set_status(&home.features, &sid, &json!({"waiting": [item]}).to_string())
+        .await
+        .expect_err("the set is refused"),
+    );
+    assert!(refusal.contains("waiting.0"), "{refusal}");
+    assert_eq!(stored(&home, &sid).await, Value::Null);
+  }
   assert!(status_events(&home, &sid).is_empty());
 }
 

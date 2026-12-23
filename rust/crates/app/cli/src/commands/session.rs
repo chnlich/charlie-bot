@@ -43,8 +43,8 @@ use charliebot_session_api::api as session_routes;
 use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_store::{control_events, layout, run_records::RunRecord};
 use charliebot_tasks::completion::{FAILURES_FIELD, STOPPED_RUNS_FIELD};
-use charliebot_tasks::reading_hold::USER_FINISHED_FIELD;
 use charliebot_tasks::routes as task_routes;
+use charliebot_tasks::user_finished::USER_FINISHED_FIELD;
 use clap::builder::PossibleValuesParser;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Map, Value, json};
@@ -90,8 +90,8 @@ enum SessionCommand {
   /// session that a cron task binds may also move in. The move keeps each moved session's effective prompt word for word:
   /// a move that would add a subtree rule to it, or drop one it cannot carry, is refused.
   Reparent(ReparentArgs),
-  /// Set who approves a task: `user` holds its self-archive until the user opens the session, and after a handed-over page
-  /// or document until 48 hours pass after the last opening or the user archives it; `parent` closes it at run end
+  /// Set who approves a task: `user` holds its self-archive while its activity is unread, and keeps a session that
+  /// handed the user a page or document open until the user finishes it; `parent` closes it at run end
   SetApprover(SetApproverArgs),
   /// Relay a message to another session as an agent_message.
   ///
@@ -174,7 +174,7 @@ struct ArchiveArgs {
   #[arg(long)]
   archive_non_child: bool,
   /// The user's own message says they finished reading or asks for the archive; only when a session archives itself.
-  /// The archive then skips the 48-hour reading hold and closes once the reply is read
+  /// A session that handed the user a page or document needs it, and then closes once the reply is read
   #[arg(long)]
   user_finished: bool,
   /// Path to the archive request's JSON body (summary, result_refs, run_ids); required to archive the
@@ -690,7 +690,7 @@ mod tests {
   use std::fs;
   use std::path::Path;
 
-  use charliebot_tasks::reading_hold::PENDING_UNTIL_USER_VIEW;
+  use charliebot_tasks::user_finished::PENDING_UNTIL_USER_VIEW;
   use tempfile::TempDir;
 
   use super::*;

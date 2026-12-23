@@ -160,7 +160,7 @@ function showSwitchPlaceholder(sessionId) {
 }
 
 async function switchSession(sessionId) {
-  // Welcome screen — no SPA state to swap, fall back to full load. The loaded page posts its read as a page load.
+  // Welcome screen — no SPA state to swap, fall back to full load. The loaded page's read waits for a user sign.
   if (!SESSION_ID) { location.href = '/?session=' + sessionId; return; }
   // Already on this session
   if (sessionId === SESSION_ID) {
@@ -181,7 +181,8 @@ registerStatusPollHold(() => switching);
 // (app.js), so the first-screen request leaves at once and the page paints nothing before it. The open
 // paints the first screen, then catches up (last-state.js) and posts the session's read only once current.
 // userStarted marks an open the user asked for by a click inside the loaded page (an in-page switch). A welcome-page
-// row click is a page load. owed-read.js decides when an open that is no click posts its read.
+// row click is a page load, whose read waits for a user sign. Every other open owes its read to the user-sign gate
+// (owed-read.js).
 async function openSession(sessionId, fromSessionId, userStarted) {
   switching = true;
   const gen = ++viewState.switchGeneration;
@@ -308,8 +309,6 @@ function landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen, user
   const dotShown = ownUnread(sessionId);
   if (userStarted) recordUnreadFact(sessionId, false);
   refreshSessionIndicator(sessionId);
-  // A boot's open leaves no session, unlike a switch or the successor of a removed session.
-  if (!userStarted && fromSessionId === null) oweLoadOpening(screen);
   beginCatchUp({
     sessionId,
     storedPosition: screen.data.event_count,

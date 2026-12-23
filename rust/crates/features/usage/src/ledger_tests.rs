@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use charliebot_services::usage::{RecordKind, UsageRecord};
+use jiff::Timestamp;
+use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
-use time::OffsetDateTime;
+use time::{OffsetDateTime, UtcOffset};
 
 use super::{
   GroupKey, GroupRow, LedgerRow, UsageLedger, default_ledger_path, fold_rows, kind_value,
@@ -398,7 +400,7 @@ fn last_capture_time_is_host_scoped_and_default_path_is_under_home_usage() {
   assert!(ledger.last_capture_at(HOST).unwrap().is_none());
   ledger.mark_capture_finished(HOST).unwrap();
   let stamped = ledger.last_capture_at(HOST).unwrap().unwrap();
-  assert_eq!(stamped.offset(), time::UtcOffset::UTC);
+  assert_eq!(stamped.offset(), UtcOffset::UTC);
   assert!(ledger.last_capture_at("host-b").unwrap().is_none());
   assert_eq!(
     default_ledger_path(Path::new("/home/fixture")),
@@ -429,19 +431,17 @@ fn column_text(conn: &Connection, query: &str) -> Vec<String> {
   rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
 }
 
-fn sql_rows(conn: &Connection, query: &str) -> Vec<Vec<rusqlite::types::Value>> {
+fn sql_rows(conn: &Connection, query: &str) -> Vec<Vec<Value>> {
   let mut statement = conn.prepare(query).unwrap();
   let width = statement.column_count();
   let rows = statement.query_map([], |row| {
-    (0..width)
-      .map(|index| row.get::<_, rusqlite::types::Value>(index))
-      .collect::<rusqlite::Result<Vec<_>>>()
+    (0..width).map(|index| row.get::<_, Value>(index)).collect::<rusqlite::Result<Vec<_>>>()
   });
   rows.unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
 }
 
 /// Every usage, aggregate and meta row, in a stable order.
-fn snapshot(conn: &Connection) -> [Vec<Vec<rusqlite::types::Value>>; 3] {
+fn snapshot(conn: &Connection) -> [Vec<Vec<Value>>; 3] {
   [
     sql_rows(conn, "SELECT * FROM usage ORDER BY record_id"),
     sql_rows(conn, "SELECT * FROM usage_agg ORDER BY source, model, account, kind, day"),
@@ -1434,7 +1434,7 @@ fn a_read_beside_a_spilled_write_returns_the_last_commit() {
     .record_file(HOST, "/logs/a.jsonl", "sig-a", &[record("rec-1", RecordKind::Native, &[])])
     .unwrap();
   reader.connection().busy_timeout(Duration::from_millis(100)).unwrap();
-  let week = Week::containing(jiff::Timestamp::now()).unwrap();
+  let week = Week::containing(Timestamp::now()).unwrap();
 
   let writer = Connection::open(&path).unwrap();
   writer

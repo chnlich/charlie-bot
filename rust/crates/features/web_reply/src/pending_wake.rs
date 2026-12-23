@@ -450,6 +450,8 @@ mod tests {
   use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
   use charliebot_store::{PatchTask, StoreResult, StructuralBlockers, TaskCaller};
   use serde_json::json;
+  use time::OffsetDateTime;
+  use time::format_description::well_known::Rfc3339;
 
   use super::*;
   use crate::test_support::Home;
@@ -608,10 +610,8 @@ mod tests {
   async fn a_pending_trigger_due_at_the_seven_day_watch_limit_passes() {
     let home = Home::new();
     let root = home.manager("root", None).await;
-    let fire_at = time::OffsetDateTime::now_utc() + time::Duration::seconds(MAX_WATCH_WAIT_SECONDS);
-    let fire_at = fire_at
-      .format(&time::format_description::well_known::Rfc3339)
-      .expect("the fire time formats");
+    let fire_at = OffsetDateTime::now_utc() + time::Duration::seconds(MAX_WATCH_WAIT_SECONDS);
+    let fire_at = fire_at.format(&Rfc3339).expect("the fire time formats");
     add_pending_trigger_at(&home, &root, "t-watch", &fire_at);
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
   }
@@ -899,7 +899,7 @@ mod tests {
   async fn the_direct_check_returns_while_the_tree_rows_lock_is_held() {
     let home = Home::new();
     let root = home.manager("root", None).await;
-    let store = std::sync::Arc::clone(&home.features.store);
+    let store = Arc::clone(&home.features.store);
     let (acquired_send, acquired) = std::sync::mpsc::channel();
     let (release_send, release) = std::sync::mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
@@ -907,14 +907,11 @@ mod tests {
       acquired_send.send(()).expect("the acquisition is reported");
       let _ = release.recv();
     });
-    acquired
-      .recv_timeout(std::time::Duration::from_secs(1))
-      .expect("the holder takes the tree rows lock");
+    acquired.recv_timeout(Duration::from_secs(1)).expect("the holder takes the tree rows lock");
     let locks = home.features.store.tree_rows_lock_count();
-    let result =
-      tokio::time::timeout(std::time::Duration::from_secs(1), answer(&home, &web_turn(&root)))
-        .await
-        .expect("the check answers within one second");
+    let result = tokio::time::timeout(Duration::from_secs(1), answer(&home, &web_turn(&root)))
+      .await
+      .expect("the check answers within one second");
     assert_eq!(result, CheckResult::Block(block_reason()));
     assert_eq!(home.features.store.tree_rows_lock_count(), locks);
     drop(release_send);

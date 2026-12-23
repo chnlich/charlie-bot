@@ -1968,3 +1968,7 @@ mod tests {
 #[cfg(test)]
 #[path = "pages_sudo_badge_tests.rs"]
 mod sudo_badge_tests;
+
+#[cfg(test)]
+#[path = "pages_home_card_tests.rs"]
+mod home_card_tests;

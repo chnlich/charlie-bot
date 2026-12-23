@@ -39,6 +39,7 @@
   .card { display:flex; flex-direction:column; gap:5px; background:var(--panel); border:1px solid var(--card-bd);
     border-radius:12px; padding:14px 16px; color:var(--tx); text-decoration:none }
   .card:hover { border-color:var(--acc); text-decoration:none }
+  /* A card whose URL has a query string has no route line: the query is wiring, not a path to read. */
   .card .head { display:flex; align-items:center; justify-content:space-between; gap:8px }
   /* On a section-1 card the route is a suffix of the name, not a right-aligned neighbour. When the name and the
      route do not fit one line, the route wraps under the name, so the whole route reads. min-width:0 lets a route
@@ -77,7 +78,7 @@
   <div class="cards page-cards">
     {% for d in destinations %}
     <a class="card" href="{{ d.url }}">
-      <span class="head"><span class="nm">{{ d.name }}</span><span class="tgt">{{ d.url }}</span></span>
+      <span class="head"><span class="nm">{{ d.name }}</span>{% if "?" not in d.url %}<span class="tgt">{{ d.url }}</span>{% endif %}</span>
       <span class="desc">{{ d.description }}</span>
       {% if d.pending %}<span class="pending">{{ d.pending }} pending</span>{% endif %}
     </a>
@@ -94,7 +95,7 @@
         <span class="badge badge-{{ s.status }}">{{ icon('dot', 6) }}{{ s.status }}</span>
       </span>
       <span class="desc">{{ s.description }}</span>
-      <span class="tgt">{{ s.url }}</span>
+      {% if "?" not in s.url %}<span class="tgt">{{ s.url }}</span>{% endif %}
     </a>
     {% endfor %}
   </div>

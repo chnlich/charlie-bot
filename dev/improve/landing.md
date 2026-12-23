@@ -100,8 +100,11 @@ driver, and every request and process read goes through that trial's server. `tr
 that leaves `--seed-home` out while `IMPROVE_MOCK_HOME` is set.
 
 A side whose pages must show the Talk entries sets `ENABLE_TRIAL_TALK=1` in its environment; the trial's config then
-holds a synthetic `voice.talk` block whose `.invalid` endpoint reaches no outside service. Both sides of a
-before/after pair set the same value, so the pages the pair compares differ only in the change under test.
+holds a synthetic `voice.talk` block whose `.invalid` endpoints reach no outside service, and its `trial` key serves
+the free-chat Talk page on the seed manifest's first session that is not `voice.talk.session` and whose directory the
+seed holds — the round reads that id from `$IMPROVE_MOCK_HOME/manifest.json` and opens
+`/?session=<id>&talk=1`. A seed with no second session refuses the trial. Both sides of a before/after pair set the
+same value, so the pages the pair compares differ only in the change under test.
 
 A serve-trial side whose driver is `dev/improve/page-load/perf-side.sh` — whether a round runs it or
 `dev/improve/side-outside-round.sh --side page-load` does — reads the host's five-minute load average, the second

@@ -1998,6 +1998,11 @@ impl ServeWorld {
     copy.arg("-r").arg(source_repo.join("prompts/cron")).arg(repo.join("prompts"));
     let copied = harness::run(&mut copy);
     assert_eq!(copied.code, 0, "{}", copied.describe());
+    // POST /api/voice/talk/trial reads the front's rules from this prompt doc of the served checkout.
+    harness::copy_file(
+      &source_repo.join("prompts/talk_front.md"),
+      &repo.join("prompts/talk_front.md"),
+    );
     // The mock home's cron tasks name a prompt under dev/cron/.
     fs::create_dir_all(repo.join("dev")).expect("the dev directory");
     let mut copy = harness::command("cp", &env);
@@ -3003,6 +3008,51 @@ fn test_trial_talk_switch_refuses_1_without_a_seed_home() {
   );
 }
 
+/// ENABLE_TRIAL_TALK=1 also writes voice.talk.trial.session, the seed manifest's first session other than the talk
+/// session whose directory the seed holds. A seed whose manifest holds one session — here the cron-bound one the talk
+/// session resolves to — has no second session, so the run refuses in its preflight with exit 2, naming the manifest,
+/// before anything starts.
+#[test]
+#[ignore = "integration"]
+fn test_trial_talk_switch_refuses_a_seed_with_no_second_session() {
+  let world = PreflightWorld::new();
+  let scope = RoundScope::new("ux");
+  let seed = world.sandbox.dir("seed");
+  fs::create_dir_all(seed.join("sess-1")).expect("the session directory");
+  fs::write(
+    seed.join("manifest.json"),
+    concat!(
+      "{\"seed\":1,\"session_count\":1,\"event_log_bytes\":0,",
+      "\"sessions\":[{\"id\":\"sess-1\",\"event_log_bytes\":0,\"last_message\":null}],",
+      "\"cron_tasks\":[{\"name\":\"mock-task\",\"session_id\":\"sess-1\"}]}"
+    ),
+  )
+  .expect("the manifest");
+
+  let run = world.trial_with(
+    scope.path(),
+    &["--in-caller-scope", "--seed-home", seed.to_str().expect("the seed path is UTF-8")],
+    &[("ENABLE_TRIAL_TALK", "1")],
+  );
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.contains(&seed.join("manifest.json").display().to_string()),
+    "the refusal names no manifest: {}",
+    run.describe()
+  );
+  assert!(
+    !run.stdout.contains("FAIL serve Startup"),
+    "the trial reached its server start: {}",
+    run.describe()
+  );
+  assert_eq!(
+    fs::read_dir(scope.path()).expect("the TMPDIR").count(),
+    0,
+    "the refused run wrote into its TMPDIR"
+  );
+}
+
 /// A serve trial on a seed with no cron fixture (the bench's view shape) binds each seeded default to the seed's first
 /// session, so the trial starts and the scheduler has no session to create. Without the fallback it fails at CronBound,
 /// since the seed manifest lists no fixture task to bind.
@@ -3715,22 +3765,27 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
 }
 
 /// The synthetic voice.talk block that ENABLE_TRIAL_TALK=1 appends to the trial's config.yaml: every value is a
-/// stand-in, the endpoint sits under the reserved .invalid domain, and the session is the seed manifest's first.
-fn expected_talk_block(session: &str) -> String {
+/// stand-in, the endpoints sit under the reserved .invalid domain, and the sessions are the seed manifest's first
+/// cron-bound one and its first other session whose directory the seed holds.
+fn expected_talk_block(session: &str, trial_session: &str) -> String {
   format!(
     concat!(
       "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://trial-talk.invalid/v1beta\n",
       "    credential: trial_talk.api_key\n    use_relay: true\n    session: {session}\n",
-      "    speech_model: synthetic-speech\n"
+      "    speech_model: synthetic-speech\n    trial:\n      session: {trial_session}\n",
+      "      model: synthetic-trial-live\n      endpoint: wss://trial-talk.invalid/live\n",
+      "      credential: trial_talk.api_key\n"
     ),
-    session = session
+    session = session,
+    trial_session = trial_session
   )
 }
 
 /// ENABLE_TRIAL_TALK=1 writes the trial's config a complete synthetic voice.talk block and its credentials a
 /// trial_talk section, so the served pages show the Talk entries and open the Talk page. The start page carries a
 /// Talk entry, the talk page answers 200 with the configured session, and one POST /api/voice/talk fails inside the
-/// server at the .invalid endpoint with the key scrubbed from the answer.
+/// server at the .invalid endpoint with the key scrubbed from the answer. The trial session's talk page names it as
+/// the trial session, and one POST /api/voice/talk/trial answers the relay's path and setup frame with no key.
 #[test]
 #[ignore = "integration"]
 fn test_trial_serve_talk_switch_writes_a_synthetic_voice_talk_block() {
@@ -3745,6 +3800,15 @@ fn test_trial_serve_talk_switch_writes_a_synthetic_voice_talk_block() {
     .and_then(|task| task["session_id"].as_str())
     .or_else(|| manifest["sessions"][0]["id"].as_str())
     .expect("the seed's talk session");
+  // The session voice.talk.trial.session resolves: the manifest's first session that is not the talk session and
+  // whose directory the seed holds.
+  let trial_session = manifest["sessions"]
+    .as_array()
+    .expect("the manifest's sessions")
+    .iter()
+    .filter_map(|entry| entry["id"].as_str())
+    .find(|id| *id != session && seed.join(*id).is_dir())
+    .expect("the seed's trial session");
   let tree_root = world.tree_root();
   let copied = world.sandbox.root().join("trial-config.yaml");
   let credentials = world.sandbox.root().join("trial-credentials.yaml");
@@ -3752,15 +3816,22 @@ fn test_trial_serve_talk_switch_writes_a_synthetic_voice_talk_block() {
   let talk_page = world.sandbox.root().join("talk-page.html");
   let talk_answer = world.sandbox.root().join("talk-answer.json");
   let talk_status = world.sandbox.root().join("talk-status.txt");
+  let trial_page = world.sandbox.root().join("trial-talk-page.html");
+  let trial_answer = world.sandbox.root().join("trial-talk-answer.json");
+  let trial_status = world.sandbox.root().join("trial-talk-status.txt");
   let fetch = format!(
     concat!(
       "cp \"$CHARLIEBOT_HOME/config.yaml\" \"$1\" && cp \"$CHARLIEBOT_HOME/credentials.yaml\" \"$2\" && ",
       "curl -sf -H \"$CHARLIEBOT_SERVE_AUTH_HEADER\" \"$CHARLIEBOT_SERVE_URL/?session=\" -o \"$3\" && ",
       "curl -sf -H \"$CHARLIEBOT_SERVE_AUTH_HEADER\" \"$CHARLIEBOT_SERVE_URL/?session={session}&talk=1\" -o \"$4\" && ",
+      "curl -sf -H \"$CHARLIEBOT_SERVE_AUTH_HEADER\" \"$CHARLIEBOT_SERVE_URL/?session={trial_session}&talk=1\" -o \"$7\" && ",
       "curl -s --max-time 90 -o \"$6\" -w '%{{http_code}}' -X POST -H \"$CHARLIEBOT_SERVE_AUTH_HEADER\" ",
-      "-H 'content-type: application/json' -d '{{}}' \"$CHARLIEBOT_SERVE_URL/api/voice/talk\" >\"$5\""
+      "-H 'content-type: application/json' -d '{{}}' \"$CHARLIEBOT_SERVE_URL/api/voice/talk\" >\"$5\" && ",
+      "curl -s --max-time 90 -o \"$9\" -w '%{{http_code}}' -X POST -H \"$CHARLIEBOT_SERVE_AUTH_HEADER\" ",
+      "-H 'content-type: application/json' -d '{{}}' \"$CHARLIEBOT_SERVE_URL/api/voice/talk/trial\" >\"$8\""
     ),
-    session = session
+    session = session,
+    trial_session = trial_session
   );
 
   let run = world.serve_env(
@@ -3777,13 +3848,16 @@ fn test_trial_serve_talk_switch_writes_a_synthetic_voice_talk_block() {
       &talk_page.display().to_string(),
       &talk_status.display().to_string(),
       &talk_answer.display().to_string(),
+      &trial_page.display().to_string(),
+      &trial_status.display().to_string(),
+      &trial_answer.display().to_string(),
     ],
     &[("ENABLE_TRIAL_TALK", "1")],
   );
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let config = fs::read_to_string(&copied).expect("the trial config");
-  assert!(config.contains(&expected_talk_block(session)), "{config}");
+  assert!(config.contains(&expected_talk_block(session, trial_session)), "{config}");
   let credentials_text = fs::read_to_string(&credentials).expect("the trial credentials");
   assert!(
     credentials_text.contains("trial_talk:\n  api_key: synthetic-trial-talk-key\n"),
@@ -3804,6 +3878,21 @@ fn test_trial_serve_talk_switch_writes_a_synthetic_voice_talk_block() {
   );
   let answer = fs::read_to_string(&talk_answer).expect("the talk answer");
   assert!(!answer.contains("synthetic-trial-talk-key"), "the answer holds the key: {answer}");
+  let trial_talk = fs::read_to_string(&trial_page).expect("the trial talk page");
+  assert!(
+    trial_talk.contains(&format!("TALK_TRIAL_SESSION = \"{trial_session}\"")),
+    "the trial talk page names no trial session: {trial_talk}"
+  );
+  assert_eq!(
+    fs::read_to_string(&trial_status).expect("the trial talk answer status").trim(),
+    "200",
+    "the trial talk create did not answer"
+  );
+  let trial_answer_text = fs::read_to_string(&trial_answer).expect("the trial talk answer");
+  assert!(
+    !trial_answer_text.contains("synthetic-trial-talk-key"),
+    "the trial talk answer holds the key: {trial_answer_text}"
+  );
 }
 
 /// ENABLE_TRIAL_TALK=0 and an unset switch leave the trial's config.yaml and credentials.yaml byte-identical: two

@@ -925,7 +925,6 @@ dependencies = [
  "http 1.5.0",
  "nix",
  "percent-encoding",
- "serde_json",
  "tempfile",
  "time",
  "tokio",

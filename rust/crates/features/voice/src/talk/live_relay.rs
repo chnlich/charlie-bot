@@ -17,7 +17,7 @@ use charliebot_compat::ws_client::{
   self, CloseFrame as LiveClose, Message as LiveMessage, Options, Receiver, Sender,
   WEBSOCKETS_16_DEFAULTS,
 };
-use charliebot_core::headers::{AUTHORIZATION, bearer_value};
+use charliebot_core::headers::{AUTHORIZATION, X_GOOG_API_KEY, bearer_value};
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_services::{FeatureContext, WebSocketRequest};
 use futures_util::future::BoxFuture;
@@ -41,7 +41,7 @@ const CLOSE_INTERNAL: u16 = 1011;
 /// Codes a close frame cannot carry (RFC 6455, section 7.4.1). A close that has one of them sends no code.
 const RESERVED_CODES: [u16; 3] = [1005, 1006, 1015];
 const REFUSED_UNAVAILABLE: &str = "the talk relay is not available";
-const REPLACED: &str = "a newer talk relay replaced this one";
+pub(super) const REPLACED: &str = "a newer talk relay replaced this one";
 const LIVE_FAILED: &str = "the live service did not open";
 const LIVE_LOST: &str = "the live service failed";
 const TIME_UP: &str = "the relay time is up";
@@ -96,7 +96,36 @@ impl RelaySlot {
   }
 }
 
+/// The one relay slot of the server: today's relay and the trial's share it, so one relay is open at a time.
 static OPEN_RELAY: RelaySlot = RelaySlot::new();
+
+/// The one relay slot, which today's relay and the trial's share.
+pub(super) fn open_relay() -> &'static RelaySlot {
+  &OPEN_RELAY
+}
+
+/// How a relay proves itself to the live service: the key it holds, and the header that carries it.
+pub(crate) enum LiveAuth {
+  /// `Authorization: Bearer <key>`, the gateway's form.
+  Bearer(String),
+  /// `x-goog-api-key: <key>`, the live service's own form.
+  ApiKey(String),
+}
+
+impl LiveAuth {
+  fn key(&self) -> &str {
+    match self {
+      Self::Bearer(key) | Self::ApiKey(key) => key,
+    }
+  }
+
+  fn header(&self) -> (&'static str, String) {
+    match self {
+      Self::Bearer(key) => (AUTHORIZATION, bearer_value(key)),
+      Self::ApiKey(key) => (X_GOOG_API_KEY, key.clone()),
+    }
+  }
+}
 
 /// A close the relay passes on: its code, when the code can be sent, and its reason.
 #[derive(Debug, PartialEq, Eq)]
@@ -133,7 +162,9 @@ pub(crate) fn handler(
     request.upgrade.max_message_size(MAX_FRAME_BYTES).max_frame_size(MAX_FRAME_BYTES).on_upgrade(
       move |socket| async move {
         match target {
-          Ok((url, key)) => bridge(socket, &url, &key, &OPEN_RELAY, TOKEN_LIFETIME).await,
+          Ok((url, key)) => {
+            bridge(socket, &url, &LiveAuth::Bearer(key), &OPEN_RELAY, TOKEN_LIFETIME).await
+          }
           Err(reason) => refuse(socket, reason).await,
         }
       },
@@ -169,10 +200,11 @@ fn relay_target(features: &FeatureContext) -> Result<(String, String), &'static 
 pub(crate) async fn bridge(
   socket: WebSocket,
   url: &str,
-  key: &str,
+  auth: &LiveAuth,
   slot: &'static RelaySlot,
   lifetime: Duration,
 ) {
+  let key = auth.key();
   let mut replaced = slot.take_over();
   let (mut out, mut incoming) = socket.split();
   let turn = tokio::select! {
@@ -180,10 +212,10 @@ pub(crate) async fn bridge(
     _ = &mut replaced => return close_phone(&mut out, &Close::new(CLOSE_NORMAL, REPLACED)).await,
     turn = slot.turn.lock() => turn,
   };
-  let bearer = bearer_value(key);
+  let (header, value) = auth.header();
   let live = ws_client::connect_with_headers(
     url,
-    &[(AUTHORIZATION, bearer.as_str())],
+    &[(header, value.as_str())],
     &LIVE_OPTIONS,
     &Settings::from_env(),
   )
@@ -452,15 +484,26 @@ mod tests {
   /// Serves the relay at `/relay`: each page socket is bridged to `live`, with the key and the lifetime given. Returns the
   /// page's URL.
   async fn start_relay(live: String, slot: &'static RelaySlot, lifetime: Duration) -> String {
+    start_relay_with(live, slot, lifetime, LiveAuth::Bearer(KEY.to_string())).await
+  }
+
+  async fn start_relay_with(
+    live: String,
+    slot: &'static RelaySlot,
+    lifetime: Duration,
+    auth: LiveAuth,
+  ) -> String {
+    let auth = Arc::new(auth);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the relay server");
     let address = listener.local_addr().expect("the relay address");
     let app = Router::new().route(
       "/relay",
       get(move |upgrade: WebSocketUpgrade| {
         let live = live.clone();
+        let auth = auth.clone();
         async move {
           upgrade.on_upgrade(move |socket| async move {
-            bridge(socket, &live, KEY, slot, lifetime).await;
+            bridge(socket, &live, &auth, slot, lifetime).await;
           })
         }
       }),
@@ -562,6 +605,40 @@ mod tests {
       let shown = value.to_str().unwrap_or_default();
       assert!(!shown.contains(KEY), "the page's handshake holds the key in {name}");
     }
+  }
+
+  #[tokio::test]
+  // `accept_hdr_async` fixes its callback error to `ErrorResponse`, an HTTP response object.
+  #[allow(clippy::result_large_err)]
+  async fn an_api_key_relay_sends_the_key_in_its_own_header_only() {
+    let (listener, live) = live_server().await;
+    let auth = LiveAuth::ApiKey(KEY.to_string());
+    let page = start_relay_with(live, own_slot(), TOKEN_LIFETIME, auth).await;
+    let (_phone, _) = timeout(connect_async(page)).await.expect("the page connects");
+    let (stream, _) = timeout(listener.accept()).await.expect("the relay opens the live socket");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = {
+      let seen = seen.clone();
+      move |request: &Request,
+            response: HandshakeResponse|
+            -> Result<HandshakeResponse, ErrorResponse> {
+        for (name, value) in request.headers() {
+          let value = value.to_str().unwrap_or_default().to_string();
+          seen.lock().expect("the headers lock").push((name.as_str().to_string(), value));
+        }
+        assert!(!request.uri().to_string().contains(KEY), "the URL holds the key");
+        Ok(response)
+      }
+    };
+    let _socket = accept_hdr_async(stream, record).await.expect("accept the live connection");
+    let holding: Vec<String> = seen
+      .lock()
+      .expect("the headers lock")
+      .iter()
+      .filter(|(_, value)| value.contains(KEY))
+      .map(|(name, value)| format!("{name}: {value}"))
+      .collect();
+    assert_eq!(holding, [format!("x-goog-api-key: {KEY}")]);
   }
 
   #[tokio::test]

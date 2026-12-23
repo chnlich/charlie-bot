@@ -3503,6 +3503,14 @@ struct UiTextExemption {
 /// instead. A row whose file holds no such letter fails, so the table lists only live exemptions.
 const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
   UiTextExemption {
+    file: "rust/crates/features/voice/src/talk/trial.rs",
+    reason: "The headings of the voice front's instruction, which the front model reads.",
+  },
+  UiTextExemption {
+    file: "web/features/talk/static/talk-trial-frames.js",
+    reason: "The mark of a back result, which the front model reads beside its Chinese rules.",
+  },
+  UiTextExemption {
     file: "rust/crates/app/mock-home/src/text.rs",
     reason: "The demo home's sample conversation, which a user reads as chat content.",
   },

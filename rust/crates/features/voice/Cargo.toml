@@ -6,11 +6,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
 charliebot-services.workspace = true
+charliebot-tasks.workspace = true
 charliebot-store.workspace = true
 futures-util.workspace = true
 minijinja.workspace = true

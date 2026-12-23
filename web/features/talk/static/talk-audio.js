@@ -88,7 +88,8 @@ function talkResample(samples, fromRate, toRate) {
 // The speech detector. `feed` takes one chunk of microphone samples and the time it arrived, and answers 'start' when
 // speech begins, 'end' when it has been quiet for TALK_SPEECH_END_MS, and null otherwise. `silent` says whether the
 // last chunk can be taken for silence: the noise is known and nobody is speaking.
-function talkSpeechDetector() {
+// `endMs` is how long it must be quiet before speech ends; today's talk takes the default.
+function talkSpeechDetector(endMs = TALK_SPEECH_END_MS) {
   let speaking = false;
   let floor = Infinity;
   let noiseKnown = false;
@@ -129,7 +130,7 @@ function talkSpeechDetector() {
           floor += Math.max(TALK_FLOOR_WEIGHT, 1 / quietCount) * (rms - floor);
         }
         loudSince = null;
-        if (speaking && nowMs - lastLoud > TALK_SPEECH_END_MS) {
+        if (speaking && nowMs - lastLoud > endMs) {
           speaking = false;
           return 'end';
         }

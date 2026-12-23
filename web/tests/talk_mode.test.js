@@ -74,6 +74,8 @@ function pageScriptSource() {
   const html = readPackageStatic('features', 'talk', 'page_scripts.html');
   const body = html.match(/<script>([\s\S]*)<\/script>/)[1];
   return body
+      // Without a voice.talk.trial block the trial's lines are not served.
+      .replace(/\{%-?\s*if talk_trial\(\)\s*-?%\}[\s\S]*?\{%-?\s*endif\s*-?%\}/g, '')
       .replace(/\{%-?\s*if talk_enabled\(\)\s*-?%\}/, '')
       .replace(/\{%-?\s*endif\s*-?%\}/, '')
       .replace(/\{\{\s*talk_table\(\)\s*\|\s*tojson\s*\}\}/, JSON.stringify({code: 'en'}))
@@ -574,6 +576,28 @@ test('a session switch while another tab shows leaves the flag off', async () =>
   adapter.location.search = '?session=other';
   adapter.document._fire('charliebot:session-switched');
   assert.equal(searchParams(adapter).get('talk'), null);
+});
+
+test("the trial's screen ends today's talk that a session switch carried onto its session", async () => {
+  const adapter = loadAdapter();
+  const stage = {hidden: false};
+  for (const id of ['talk-trial', 'talk-trial-state', 'talk-trial-hint', 'talk-trial-log', 'talk-trial-notice',
+    'talk-trial-toggle', 'talk-trial-parked']) {
+    adapter.elements.set(id, adapter.document.createElement('div'));
+  }
+  adapter.elements.get('talk-trial').previousElementSibling = stage;
+  adapter.context.TALK_TRIAL_SESSION = 'session-trial';
+  adapter.context.loadPageStyles = async () => {};
+  vm.runInContext(readPackageStatic('features', 'talk', 'talk-trial-page.js'), adapter.context);
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  assert.equal(adapter.controllers[0].mode, 'listening');
+
+  adapter.context.SESSION_ID = 'session-trial';
+  adapter.document._fire('charliebot:session-switched');
+  assert.equal(stage.hidden, true);
+  assert.equal(adapter.controllers[0].mode, 'idle');
 });
 
 // ---------------------------------------------------------------------------

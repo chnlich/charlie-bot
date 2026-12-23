@@ -198,6 +198,7 @@ mod tests {
       use_relay: false,
       session: None,
       speech_model: None,
+      trial: None,
     }
   }
 

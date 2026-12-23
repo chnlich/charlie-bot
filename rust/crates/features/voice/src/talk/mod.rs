@@ -14,11 +14,13 @@ mod live_shared;
 mod route;
 mod settings;
 mod speak;
+pub(crate) mod trial;
 
 pub(crate) use live_relay::{RELAY_PATH, handler as relay_handler};
 pub(crate) use route::create_session;
 pub use settings::talk_configured;
 pub(crate) use settings::{
   check_talk_credential, talk_enabled_global, talk_session_global, talk_table_global,
+  talk_trial_global, trial_of,
 };
 pub(crate) use speak::speak;

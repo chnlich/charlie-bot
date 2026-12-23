@@ -32,6 +32,17 @@
     '/static/features/talk/talk-controller.js',
     '/static/features/talk/talk-page.js',
   ];
+  {%- if talk_trial() %}
+  window.TALK_TRIAL_SESSION = {{ talk_trial()|tojson }};
+  TALK_SCRIPTS.push(
+    '/static/features/talk/talk-trial-ears.js',
+    '/static/features/talk/talk-trial-frames.js',
+    '/static/features/talk/talk-trial-outbox.js',
+    '/static/features/talk/talk-trial-replies.js',
+    '/static/features/talk/talk-trial-client.js',
+    '/static/features/talk/talk-trial-page.js',
+  );
+  {%- endif %}
 
   // The welcome view carries no tab panels; an entry that lands before a session renders waits for the render that
   // carries #tab-talk.

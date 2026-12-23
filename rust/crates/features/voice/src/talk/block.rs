@@ -27,6 +27,64 @@ pub(crate) struct TalkSettings {
   /// The model that speaks a waiting message back at `endpoint`: the `voice.talk.speech_model` key. Unset, the talk
   /// entries and tab stay hidden.
   pub(crate) speech_model: Option<String>,
+  /// The trial of the free-chat talk, or `None`: the `voice.talk.trial` key. Without it nothing of the trial exists.
+  pub(crate) trial: Option<TrialSettings>,
+}
+
+/// The `voice.talk.trial` block once it is whole. Every field is required inside it.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct TrialSettings {
+  /// The session whose Talk tab runs the trial, and whose turns follow the trial's rules.
+  pub(crate) session: String,
+  /// The live voice model.
+  pub(crate) model: String,
+  /// The full `wss://` URL of the live service's socket.
+  pub(crate) endpoint: String,
+  /// The `section.field` credential that holds the service's key.
+  pub(crate) credential: CredentialRef,
+}
+
+/// The `voice.talk.trial` block as the file writes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTrialSettings {
+  #[serde(default)]
+  session: Option<Value>,
+  #[serde(default)]
+  model: Option<Value>,
+  #[serde(default)]
+  endpoint: Option<Value>,
+  #[serde(default)]
+  credential: Option<Value>,
+}
+
+impl TryFrom<RawTrialSettings> for TrialSettings {
+  type Error = String;
+
+  fn try_from(raw: RawTrialSettings) -> Result<Self, String> {
+    let field = |name: &str, value: Option<Value>| match value {
+      None => Err(format!("voice.talk.trial.{name} is not set in config.yaml")),
+      Some(Value::String(text)) if !text.trim().is_empty() => Ok(text.trim().to_string()),
+      Some(_) => Err(format!("voice.talk.trial.{name} must be a non-empty string")),
+    };
+    let session = field("session", raw.session)?;
+    let model = field("model", raw.model)?;
+    let endpoint = field("endpoint", raw.endpoint)?;
+    if !endpoint.starts_with("wss://") {
+      return Err(format!(
+        "voice.talk.trial.endpoint must be a wss:// URL, got {}",
+        text_repr::str_repr(&endpoint)
+      ));
+    }
+    let credential = field(CREDENTIAL_KEY, raw.credential)?;
+    let credential = CredentialRef::parse(&credential).ok_or_else(|| {
+      format!(
+        "voice.talk.trial.credential must be section.field, got {}",
+        text_repr::str_repr(&credential)
+      )
+    })?;
+    Ok(Self { session, model, endpoint, credential })
+  }
 }
 
 /// The block as the file writes it. [`TalkSettings::try_from`] checks it into [`TalkSettings`].
@@ -50,6 +108,9 @@ pub(crate) struct RawTalkSettings {
   /// name.
   #[serde(default, deserialize_with = "speech_model")]
   speech_model: Option<String>,
+  /// The `voice.talk.trial` key.
+  #[serde(default)]
+  trial: Option<RawTrialSettings>,
 }
 
 impl TryFrom<RawTalkSettings> for TalkSettings {
@@ -71,6 +132,10 @@ impl TryFrom<RawTalkSettings> for TalkSettings {
         text_repr::str_repr(&credential)
       )
     })?;
+    let trial = raw.trial.map(TrialSettings::try_from).transpose()?;
+    if trial.as_ref().is_some_and(|trial| Some(&trial.session) == raw.session.as_ref()) {
+      return Err("voice.talk.trial.session must differ from voice.talk.session".to_string());
+    }
     Ok(Self {
       model,
       endpoint,
@@ -78,6 +143,7 @@ impl TryFrom<RawTalkSettings> for TalkSettings {
       use_relay: raw.use_relay,
       session: raw.session,
       speech_model: raw.speech_model,
+      trial,
     })
   }
 }
@@ -137,5 +203,29 @@ mod tests {
     assert!(!settings.use_relay);
     let settings = TalkSettings::try_from(raw("use_relay: true\n")).expect("the block is whole");
     assert!(settings.use_relay);
+  }
+
+  const TRIAL: &str = "trial:\n  session: s-1\n  model: m\n  endpoint: wss://synthetic.invalid/live\n  credential: gemini.api_key\n";
+
+  #[test]
+  fn each_missing_trial_field_fails_the_parse_and_names_it() {
+    assert!(TalkSettings::try_from(raw("")).expect("whole").trial.is_none());
+    let whole = TalkSettings::try_from(raw(TRIAL)).expect("the trial parses");
+    assert_eq!(whole.trial.expect("trial").session, "s-1");
+    for field in ["session", "model", "endpoint", "credential"] {
+      let without: String = TRIAL
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(field))
+        .map(|line| format!("{line}\n"))
+        .collect();
+      let error = TalkSettings::try_from(raw(&without)).expect_err("a field is missing");
+      assert_eq!(error, format!("voice.talk.trial.{field} is not set in config.yaml"));
+    }
+    let error =
+      TalkSettings::try_from(raw(&format!("session: s-1\n{TRIAL}"))).expect_err("today's session");
+    assert_eq!(error, "voice.talk.trial.session must differ from voice.talk.session");
+    let https = TRIAL.replace("wss://", "https://");
+    let error = TalkSettings::try_from(raw(&https)).expect_err("https is not a socket URL");
+    assert!(error.starts_with("voice.talk.trial.endpoint must be a wss:// URL"), "{error}");
   }
 }

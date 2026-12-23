@@ -916,6 +916,12 @@ pub trait TurnContribution: Send + Sync {
     Box::pin(async { Ok(()) })
   }
 
+  /// The names of the contributions whose instruction segments and turn-end checks do not apply to `meta`'s session,
+  /// since this contribution serves that session in their place.
+  fn replaces(&self, _cfg: &CharlieBotConfig, _meta: &SessionMetadata) -> &'static [&'static str] {
+    &[]
+  }
+
   /// Whether this contribution's turn-end checks and failed-turn handling apply to a turn of `meta`'s session. Several
   /// contributions can apply to one session (a Manager bound to a thread gets the web checks and the thread's reply
   /// check); each check runs on the applicable contribution that names it. The answer reads the stored metadata and the

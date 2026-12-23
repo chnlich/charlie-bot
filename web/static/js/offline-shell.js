@@ -242,6 +242,13 @@ const ON_DEMAND_EXCLUDED = Object.freeze({
   '/static/features/talk/talk-controller.js': 'talk tab: the voice session and its microphone run on the server',
   '/static/features/talk/talk-page.js': 'talk tab: the voice session and its microphone run on the server',
   '/static/features/talk/talk.css': 'talk tab: the stylesheet of the voice panel',
+  '/static/features/talk/talk-trial.css': 'talk tab: the trial talk runs on the server and its live relay',
+  '/static/features/talk/talk-trial-ears.js': 'talk tab: the trial talk runs on the server and its live relay',
+  '/static/features/talk/talk-trial-frames.js': 'talk tab: the trial talk runs on the server and its live relay',
+  '/static/features/talk/talk-trial-outbox.js': 'talk tab: the trial talk runs on the server and its live relay',
+  '/static/features/talk/talk-trial-replies.js': 'talk tab: the trial talk runs on the server and its live relay',
+  '/static/features/talk/talk-trial-client.js': 'talk tab: the trial talk runs on the server and its live relay',
+  '/static/features/talk/talk-trial-page.js': 'talk tab: the trial talk runs on the server and its live relay',
 });
 
 // The versioned URLs the page requests for the kept files (utils.js pageAssetUrl), so the worker's stored keys are the

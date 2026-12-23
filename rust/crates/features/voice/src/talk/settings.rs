@@ -8,6 +8,7 @@ use charliebot_core::credentials::load_credentials;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use minijinja::Value;
 
+use super::block::TrialSettings;
 use super::languages;
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 
@@ -54,18 +55,36 @@ pub(crate) fn check_talk_credential(
     return Ok(());
   };
   let credentials = load_credentials(&cfg.charliebot_home).map_err(|error| error.to_string())?;
-  let set = credentials
-    .get(&talk.credential.section, &talk.credential.field)
-    .is_some_and(|value| value.is_truthy());
-  if set {
-    return Ok(());
+  let named = [
+    ("voice.talk.credential", Some(&talk.credential)),
+    ("voice.talk.trial.credential", talk.trial.as_ref().map(|trial| &trial.credential)),
+  ];
+  for (key, credential) in named {
+    let Some(credential) = credential else { continue };
+    let set = credentials
+      .get(&credential.section, &credential.field)
+      .is_some_and(|value| value.is_truthy());
+    if !set {
+      return Err(format!(
+        "{key} names {}.{}, which is not set in {}",
+        credential.section,
+        credential.field,
+        credentials.path.display()
+      ));
+    }
   }
-  Err(format!(
-    "voice.talk.credential names {}.{}, which is not set in {}",
-    talk.credential.section,
-    talk.credential.field,
-    credentials.path.display()
-  ))
+  Ok(())
+}
+
+/// The template global that carries the trial's session id to the page, or nothing without a `voice.talk.trial` block.
+pub(crate) fn talk_trial_global(features: &FeatureContext) -> Result<Value, String> {
+  let cfg = features.config.get().map_err(|error| error.to_string())?;
+  Ok(Value::from_serialize(trial_of(&cfg).map(|trial| trial.session.clone())))
+}
+
+/// The `voice.talk.trial` block, or `None`.
+pub(crate) fn trial_of(cfg: &CharlieBotConfig) -> Option<TrialSettings> {
+  cfg.section::<VoiceSettings>(VOICE_SECTION_KEY).talk.as_ref().and_then(|talk| talk.trial.clone())
 }
 
 #[cfg(test)]

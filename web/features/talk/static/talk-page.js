@@ -259,6 +259,7 @@ const TALK_CARD_COPY = {
     panel.classList.remove('hidden');
     writeTalkParam(true);
     refreshStartRows();
+    window.talkTrial?.show();
     // A talk paused for the hidden tab resumes here only while the browser page itself is visible; the browser's
     // own visibility rule is unchanged and keeps its say through the visibilitychange handler below.
     if (document.visibilityState === 'visible' && controller) controller.resume().catch(reportError);
@@ -268,6 +269,7 @@ const TALK_CARD_COPY = {
     talkVisible = false;
     panel.classList.add('hidden');
     writeTalkParam(false);
+    window.talkTrial?.hide();
     // The microphone must not run while the Talk surface is invisible; pause() is a no-op unless listening.
     if (controller) controller.pause();
   }
@@ -387,9 +389,16 @@ const TALK_CARD_COPY = {
   // repeated entry a no-op.
   globalThis.talkEnter = function (source) {
     if (controller) return;
+    // The trial takes the entry on its own session; every other entry runs today's talk.
+    if (window.talkTrial?.enter(source)) return;
     routeToChiefSession(source).then((routed) => {
       if (routed && TALK_ENTRY_SOURCES.includes(source)) maybeAutoStart().catch(reportError);
     }).catch(reportError);
+  };
+
+  // The trial's screen takes the tab from today's talk, which must not keep its microphone behind it.
+  globalThis.talkEndToday = function () {
+    if (controller) end();
   };
 
   screen.toggle.addEventListener('click', () => {

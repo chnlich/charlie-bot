@@ -228,10 +228,14 @@ fn number(text: &str, span: (usize, usize)) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+  use std::fs::File;
+  use std::path::PathBuf;
   use std::time::Duration;
 
+  use serde_json::Value;
+
   use super::*;
-  use crate::store::{Mark, Record, RowKind, Source, SourceRef};
+  use crate::store::{Mark, MarkStatus, Record, RowKind, Source, SourceRef};
 
   /// The decided instant of each id the tests cite: the real rows' dates.
   const DATES: [(&str, &str); 4] = [
@@ -267,7 +271,7 @@ mod tests {
       DATES.iter().map(|(id, at)| Record::Row(Box::new(row(id, at)))).collect();
     records.push(Record::Mark(Mark {
       row: "T636".to_owned(),
-      status: crate::store::MarkStatus::Covered("memory entry".to_owned()),
+      status: MarkStatus::Covered("memory entry".to_owned()),
     }));
     Store { records }
   }
@@ -417,10 +421,10 @@ mod tests {
   }
 
   /// Writes a page whose visible text holds `text`, last modified at `modified`.
-  fn write_page(dir: &Path, name: &str, text: &str, modified: SystemTime) -> std::path::PathBuf {
+  fn write_page(dir: &Path, name: &str, text: &str, modified: SystemTime) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, format!("<p>{text}</p>")).unwrap();
-    fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
     path
   }
 
@@ -470,7 +474,7 @@ mod tests {
 
   #[test]
   fn the_samples_refused_or_passed_as_the_fixture_states() {
-    let samples: serde_json::Value =
+    let samples: Value =
       serde_json::from_str(include_str!("../tests/fixtures/shorthand_gloss_samples.json")).unwrap();
     let rows = samples["rows"].as_object().unwrap();
     let records: Vec<Record> =

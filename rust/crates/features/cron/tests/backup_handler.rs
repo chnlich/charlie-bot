@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::config::CONFIG_FILENAME;
@@ -9,6 +10,8 @@ use charliebot_cron::backup::config::ResticSettings;
 use charliebot_services::test_home;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use futures_util::future::BoxFuture;
+use serde_json::Map;
+use tokio::runtime::Runtime;
 
 /// Every DM the synthetic owner sender carries, in order.
 static DMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -52,9 +55,9 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
   let features = features_over(&home);
   let handler =
     features.hooks.scheduled_handler_named("backup").expect("the backup handler registers");
-  let error = tokio::runtime::Runtime::new()
+  let error = Runtime::new()
     .unwrap()
-    .block_on(handler(Arc::clone(&features), serde_json::Map::new()))
+    .block_on(handler(Arc::clone(&features), Map::new()))
     .expect_err("the handler needs backup.repository");
   assert!(error.to_string().contains("backup.repository is not set"), "{error:#}");
   let dms = DMS.lock().expect("the synthetic DM record is never poisoned").clone();
@@ -69,7 +72,7 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
     repository: root.path().join("repo").display().to_string(),
     password_file: key,
   };
-  let mut init = std::process::Command::new(charliebot_cron::backup::restic_program().unwrap());
+  let mut init = Command::new(charliebot_cron::backup::restic_program().unwrap());
   init
     .arg("--repo")
     .arg(&settings.repository)
@@ -86,9 +89,7 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
     ),
   );
   let features = features_over(&home);
-  let result = tokio::runtime::Runtime::new()
-    .unwrap()
-    .block_on(handler(Arc::clone(&features), serde_json::Map::new()));
+  let result = Runtime::new().unwrap().block_on(handler(Arc::clone(&features), Map::new()));
   assert!(result.is_ok(), "{result:?}");
   assert!(
     DMS.lock().expect("the synthetic DM record is never poisoned").is_empty(),

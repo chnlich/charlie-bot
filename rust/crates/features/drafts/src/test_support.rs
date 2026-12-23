@@ -9,6 +9,7 @@ use charliebot_agents::backend_pool::build_pool;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+  ReviewImageReads,
 };
 use charliebot_services::draft::{
   AnswerVerdict, DraftContext, DraftFailureOutcome, DraftPlatform, DraftPlatformFactory,
@@ -16,12 +17,14 @@ use charliebot_services::draft::{
 };
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::build_handles;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::TaskProfile;
-use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_store::{ChatEvent, CreateTask, StoreResult, TaskCaller};
 use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use tempfile::TempDir;
 
 /// The access key the fixture's `credentials.yaml` holds.
 pub const ACCESS_KEY: &str = "synthetic-access-key";
@@ -210,7 +213,7 @@ fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(NeverBuilt),
@@ -220,9 +223,7 @@ fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 }
 
 /// A temporary home with the drafts package and the synthetic platform registered.
-pub fn home(
-  platform: Arc<SyntheticPlatform>,
-) -> (tempfile::TempDir, Arc<FeatureContext>, Arc<TaskRuntime>) {
+pub fn home(platform: Arc<SyntheticPlatform>) -> (TempDir, Arc<FeatureContext>, Arc<TaskRuntime>) {
   CURRENT_PLATFORM.with(|slot| *slot.borrow_mut() = Some(platform));
   let home = tempfile::tempdir().expect("a temporary home");
   std::fs::write(
@@ -305,18 +306,14 @@ impl DispatchExecutor for RecordingExecutor {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
-    pending_inputs: &'a [charliebot_store::ChatEvent],
+    pending_inputs: &'a [ChatEvent],
     _launch_run_id: Option<&'a str>,
-  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
       let input_types = pending_inputs
         .iter()
         .map(|event| {
-          event
-            .get("type")
-            .and_then(charliebot_store::compact::CompactValue::as_str)
-            .unwrap_or_default()
-            .to_string()
+          event.get("type").and_then(CompactValue::as_str).unwrap_or_default().to_string()
         })
         .collect();
       self

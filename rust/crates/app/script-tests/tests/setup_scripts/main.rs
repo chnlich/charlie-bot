@@ -4,6 +4,9 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, copy_file, write_executable};
 
@@ -184,6 +187,168 @@ fn the_boot_service_exec_start_command_parses_through_systemd() {
   command.args(["-n", "-c", script]);
   let run = harness::run(&mut command);
   assert_eq!(run.code, 0, "boot start command failed to parse: {}", run.describe());
+}
+
+// ---- the boot start: the launcher goes into a pane that the unit made ------------------------------------------------
+
+/// A home, a release and a runtime clone for the boot unit's command, on a private tmux server. The launcher stand-in
+/// records the pane it runs in and stays up; `ss` shows a listener while the `listening` file exists.
+struct BootWorld {
+  sandbox: Sandbox,
+  env: Env,
+  command: String,
+  _tmux_dir: tempfile::TempDir,
+}
+
+impl BootWorld {
+  fn new() -> Self {
+    let sandbox = Sandbox::new();
+    let root = sandbox.root().display().to_string();
+    let clone = sandbox.dir("clone");
+    fs::create_dir(clone.join("scripts")).expect("the clone's scripts");
+    let launcher = r#"#!/usr/bin/env bash
+[ "${1-}" != --preflight ] || exit 0
+echo "$TMUX_PANE" >> '@W@/launched'
+exec -a start-server.sh cat
+"#;
+    write_executable(&clone.join("scripts/start-server.sh"), launcher.replace("@W@", &root));
+    let releases = sandbox.dir("releases");
+    let release = releases.join("current");
+    fs::create_dir(&release).expect("the release directory");
+    write_executable(&release.join("charliebot"), "#!/usr/bin/env bash\necho 1\n");
+    write_executable(&release.join("charliebot-server"), "#!/usr/bin/env bash\n");
+    let listener = r#"[ ! -e '@W@/listening' ] || echo 'LISTEN 0 1 *:1 *:* users:(("s",pid=1,fd=3))'
+"#;
+    sandbox.stub("ss", &listener.replace("@W@", &root));
+    let user_home = sandbox.dir("user-home");
+    fs::write(user_home.join(".tmux.conf"), "set -g default-command 'bash --noprofile --norc'\n")
+      .expect("the tmux config");
+    // A unix socket path holds 108 bytes, which a sandbox under a long TMPDIR passes.
+    let tmux_dir =
+      tempfile::Builder::new().prefix("bs").tempdir_in("/tmp").expect("a tmux directory");
+    let mut env = sandbox.env();
+    for name in ["TMUX", "TMUX_PANE", "CHARLIEBOT_BOOT_LAUNCH_ARGS"] {
+      env.remove(name);
+    }
+    for (name, value) in [
+      ("HOME", user_home),
+      ("CHARLIEBOT_HOME", sandbox.dir("home")),
+      ("CHARLIEBOT_RELEASES_DIR", releases),
+      ("CHARLIEBOT_LOG_DIR", sandbox.dir("logs")),
+      ("TMUX_TMPDIR", tmux_dir.path().to_path_buf()),
+    ] {
+      env.insert(name.to_string(), value.display().to_string());
+    }
+    let unit_text =
+      fs::read_to_string(harness::repo_root().join("scripts/systemd/charliebot-boot.service"))
+        .expect("the boot unit");
+    let command = systemd_exec_start_args(&unit_text)
+      .remove(2)
+      .replace("@REPO_ROOT@", &clone.display().to_string());
+    Self { sandbox, env, command, _tmux_dir: tmux_dir }
+  }
+
+  fn tmux(&self, args: &[&str]) -> String {
+    let mut command = harness::command("tmux", &self.env);
+    command.args(args);
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, 0, "tmux {args:?}: {}", run.describe());
+    run.stdout.trim().to_string()
+  }
+
+  /// A new session "charliebot" whose one pane runs the shell, or `program`. Returns the pane's id.
+  fn user_session(&self, program: &[&str]) -> String {
+    let new = ["new-session", "-d", "-s", "charliebot", "-P", "-F", "#{pane_id}"];
+    self.tmux(&[&new[..], program].concat())
+  }
+
+  fn windows(&self) -> usize {
+    self.tmux(&["list-windows", "-t", "=charliebot"]).lines().count()
+  }
+
+  fn boot(&self) {
+    let mut command = harness::command("bash", &self.env);
+    command.args(["-c", &self.command]);
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, 0, "{}", run.describe());
+  }
+
+  /// The panes the launcher ran in.
+  fn launched(&self) -> Vec<String> {
+    recorded(&self.sandbox.root().join("launched"))
+  }
+
+  /// The panes the launcher ran in, once it has run.
+  fn wait_for_launch(&self) -> Vec<String> {
+    wait_for("the launcher", || !self.launched().is_empty());
+    self.launched()
+  }
+}
+
+impl Drop for BootWorld {
+  fn drop(&mut self) {
+    // The private server of TMUX_TMPDIR. A test that started none gets a failed kill, which leaves nothing behind.
+    let mut command = harness::command("tmux", &self.env);
+    command.arg("kill-server").stdout(Stdio::null()).stderr(Stdio::null());
+    if let Err(error) = command.status() {
+      eprintln!("cannot run tmux kill-server: {error}");
+    }
+  }
+}
+
+fn wait_for(what: &str, mut holds: impl FnMut() -> bool) {
+  let deadline = Instant::now() + Duration::from_secs(30);
+  while !holds() {
+    assert!(Instant::now() < deadline, "timed out waiting for {what}");
+    thread::sleep(Duration::from_millis(50));
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_boot_start_leaves_an_existing_pane_and_its_half_typed_line_alone() {
+  let world = BootWorld::new();
+  let user = world.user_session(&[]);
+  world.tmux(&["send-keys", "-t", &user, "-l", "echo half-typed"]);
+  let screen = || world.tmux(&["capture-pane", "-p", "-t", &user]);
+  wait_for("the typed line", || screen().ends_with("echo half-typed"));
+  let before = screen();
+
+  world.boot();
+
+  assert_ne!(world.wait_for_launch(), std::slice::from_ref(&user));
+  assert_eq!(screen(), before);
+  assert_eq!(world.windows(), 2);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_boot_start_launches_without_a_session_or_beside_a_busy_pane_and_not_over_a_server() {
+  // No session: the launcher runs in the new session's only pane. A second start finds it running.
+  let world = BootWorld::new();
+  world.boot();
+  let launched = world.wait_for_launch();
+  assert_eq!(
+    world.tmux(&["list-panes", "-s", "-t", "=charliebot", "-F", "#{pane_id}"]),
+    launched[0]
+  );
+  world.boot();
+  assert_eq!(world.windows(), 1);
+
+  // A busy pane: a new window.
+  let world = BootWorld::new();
+  let busy = world.user_session(&["cat"]);
+  world.boot();
+  assert_ne!(world.wait_for_launch(), [busy]);
+
+  // A listener: no tmux server is started.
+  let world = BootWorld::new();
+  fs::write(world.sandbox.root().join("listening"), "").expect("the listener");
+  world.boot();
+  let mut command = harness::command("tmux", &world.env);
+  command.args(["has-session", "-t", "=charliebot"]);
+  assert_ne!(harness::run(&mut command).code, 0);
+  assert_eq!(world.launched(), Vec::<String>::new());
 }
 
 #[test]

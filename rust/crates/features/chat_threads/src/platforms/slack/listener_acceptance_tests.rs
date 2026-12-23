@@ -3,7 +3,7 @@
 //! event shape Socket Mode delivers and the Web API answer the fake serves. Timestamps that the backfill window reads
 //! are the current time (`recent_ts`); the thread roots stay at a fixed 2023 time, which is older than the window.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use crate::driver::ChannelDriver;
 use crate::listener::arrival::{self, home_of};
 use crate::listener::attach;
 use crate::listener::reply;
+use crate::listener::reply_list;
 use crate::listener::turn::is_read_only;
 use crate::listener::{own_thread, reopen};
 use crate::platforms::slack::driver::SlackDriver;
@@ -1755,4 +1756,64 @@ async fn summons_once_in_order(message_first: bool) {
   assert_eq!(home.launches()[0].0, summon, "the summon's session runs the one round");
   assert_eq!(home.launches().len(), 1, "one round");
   assert_eq!(reactions(&api).len(), 1, "one reaction");
+}
+
+#[tokio::test]
+async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_every_later_one() {
+  // A Slack link names a channel id of letters and digits only.
+  const LINKED: &str = "C0LINKED";
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  home.plain_session("s-late").await;
+  let now = UtcDateTime::now().into_inner().unix_timestamp();
+  let at = |offset: i64| format!("{}.000100", now + offset);
+  let (root, early, late, top) = (at(-2 * 86400), at(-3600), at(60), at(120));
+  let root_post = json!({
+    "ts": root, "user": "U_ALLOWED", "text": "old root", "reply_count": 1, "latest_reply": early,
+  });
+  let early_reply =
+    json!({"ts": early, "user": "U_ALLOWED", "text": "early reply", "thread_ts": root});
+  api.set_channel_history(vec![root_post.clone()]);
+  api.set_thread_messages(vec![root_post.clone(), early_reply.clone()]);
+  let link = format!("https://ws.slack.com/archives/{LINKED}");
+  attach::attach(&home.handles, "s-late", &link, Some("slack"), false).await.unwrap();
+
+  // A thread place opened later, as a direct message on another platform records it, leaves the channel's start alone.
+  let dm_opened = json!({
+    "type": "system", "subtype": "listener", "kind": "attached", "scope": "thread",
+    "timestamp": "2099-01-01T00:00:00Z",
+  });
+  home.features.store.append_chat_event("s-late", dm_opened).await.unwrap();
+
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
+  home.features.store.archive_session("s-late").await.unwrap();
+  home.features.store.unarchive_session("s-late").await.unwrap();
+  catch_up_session(&home.handles, "s-late", "unarchive").await.unwrap();
+  let stored = home.stored("s-late");
+  assert!(!stored.contains("early reply") && !stored.contains("old root"), "{stored}");
+
+  let late_reply =
+    json!({"ts": late, "user": "U_ALLOWED", "text": "late reply", "thread_ts": root});
+  api.set_thread_messages(vec![root_post.clone(), early_reply, late_reply]);
+  // The reply judgment reads the same bound as the catch-up.
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  let origin = json!({"team_id": TEAM, "channel_id": LINKED, "thread_ts": root});
+  let config = home.features.config.get().unwrap();
+  let messages = adapter.read_thread(&origin, &config).await.unwrap();
+  let meta = home.meta("s-late").await;
+  let unread =
+    reply_list::read_unread_ids(&adapter, &home.handles, &meta, &origin, &messages).await.unwrap();
+  assert_eq!(unread, HashSet::from([late.clone()]));
+
+  // The newer top-level post lands first and moves the channel's read point past the reply.
+  api.set_channel_history(vec![
+    json!({"ts": top, "user": "U_ALLOWED", "text": "newer top post"}),
+    root_post,
+  ]);
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
+  let stored = home.stored("s-late");
+  assert_eq!(stored.matches("late reply").count(), 1, "{stored}");
+  assert!(stored.contains("newer top post") && !stored.contains("early reply"), "{stored}");
 }

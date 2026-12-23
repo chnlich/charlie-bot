@@ -22,16 +22,19 @@ use serde_json::{Value, json};
 use crate::platforms::discord::discord_client::{DiscordClient, nonce_of};
 use crate::platforms::discord::discord_listener::{handle_message_create, listener_adapter};
 use crate::platforms::discord::driver::DiscordDriver;
-use crate::platforms::discord::listener_intake::backfill_on_connect;
+use crate::platforms::discord::listener_intake::{
+  backfill_on_connect, catch_up_session, session_place,
+};
 use crate::platforms::discord::test_support::{
   ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN, recent_snowflake,
 };
 use crate::platforms::discord::thread_contract::DISCORD;
+use crate::thread_entry::IdOrdering;
 use crate::turn_contribution::ChannelTurn;
 use charliebot_core::RepoRoot;
 use charliebot_services::Late;
 use charliebot_services::turn::TurnContribution;
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 
 const GUILD: &str = "900000000000000010";
 /// The text channel a whole-channel listener holds.
@@ -530,4 +533,47 @@ async fn only_the_operators_message_in_its_own_thread_reopens_an_archived_channe
   assert_eq!(handle(&home, &operator).await.as_deref(), Some("s-channel"));
   assert_eq!(home.archived_with_parent("s-channel"), (false, false));
   assert!(home.stored("s-channel").contains("from the operator"));
+}
+
+#[tokio::test]
+async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_every_later_one() {
+  let home = Home::new(true).await;
+  describe_places(&home);
+  home.plain_session("s-late").await;
+  let now = i64::try_from(UtcDateTime::now().into_inner().unix_timestamp_nanos() / 1_000_000)
+    .expect("the time fits");
+  let at = |offset_secs: i64| IdOrdering::snowflake_at(now + offset_secs * 1000);
+  let (root, early, late, top) = (at(-2 * 86400), at(-3600), at(60), at(120));
+  home.fake().channel_objects.insert(
+    root.clone(),
+    json!({"id": root, "type": 11, "name": "old-thread", "parent_id": PARENT}),
+  );
+  let mut root_post = message(&root, PARENT, OTHER_USER, false, "old root");
+  root_post["thread"] = json!({"id": root, "last_message_id": early});
+  let early_reply = message(&early, &root, OTHER_USER, false, "early reply");
+  home.fake().channels.insert(PARENT.to_string(), vec![root_post]);
+  home.fake().channels.insert(root.clone(), vec![early_reply]);
+  let link = format!("https://discord.com/channels/{GUILD}/{PARENT}");
+  attach(&home.handles, "s-late", &link, Some("discord"), false).await.unwrap();
+
+  let client = discord_client(&home);
+  let adapter = listener_adapter(&home.handles, client.as_ref().clone());
+  backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
+  home.features.store.archive_session("s-late").await.unwrap();
+  home.features.store.unarchive_session("s-late").await.unwrap();
+  let place = session_place(&home.features, "s-late").unwrap().expect("the session listens");
+  catch_up_session(&adapter, &client, &home.handles, "s-late", "unarchive", place).await.unwrap();
+  let stored = home.stored("s-late");
+  assert!(!stored.contains("early reply") && !stored.contains("old root"), "{stored}");
+
+  // The newer top-level post lands first and moves the channel's read point past the reply.
+  let late_reply = message(&late, &root, OTHER_USER, false, "late reply");
+  home.fake().channels.get_mut(&root).unwrap().push(late_reply);
+  let top_post = message(&top, PARENT, OTHER_USER, false, "newer top post");
+  home.fake().channels.get_mut(PARENT).unwrap().push(top_post);
+  backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
+  backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
+  let stored = home.stored("s-late");
+  assert_eq!(stored.matches("late reply").count(), 1, "{stored}");
+  assert!(stored.contains("newer top post") && !stored.contains("early reply"), "{stored}");
 }

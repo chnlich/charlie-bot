@@ -5,7 +5,7 @@
 //! the current time (`recent_millis`); an old topic's composite is a fixed 2023 time, which the window does not reach.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::channel_harness::read_points;
 use crate::listener::arrival::home_of;
@@ -28,7 +28,9 @@ use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter, summon_session
 use crate::platforms::feishu::client::FeishuClient;
 use crate::platforms::feishu::driver::FeishuDriver;
 use crate::platforms::feishu::event::{self, RECEIVE_EVENT};
-use crate::platforms::feishu::listener_intake::{backfill_on_connect, route_inbound};
+use crate::platforms::feishu::listener_intake::{
+  backfill_on_connect, catch_up_session, route_inbound,
+};
 use crate::platforms::feishu::test_support::{Answer, Home, Stub, serve};
 use crate::platforms::feishu::thread_contract::FEISHU;
 use crate::turn_contribution::ChannelTurn;
@@ -928,4 +930,67 @@ async fn only_the_operators_message_in_its_own_topic_reopens_an_archived_group_l
   assert_eq!(route(&home, &stub, &operator).await.as_deref(), Some("s-group"));
   assert_eq!(home.archived_with_parent("s-group"), (false, false));
   assert!(home.stored("s-group").contains("from the operator"));
+}
+
+#[tokio::test]
+async fn a_group_catch_up_lands_no_topic_reply_from_before_the_attach_and_every_later_one() {
+  let at = |offset_secs: i64| {
+    let now = UtcDateTime::now().into_inner().unix_timestamp_nanos() / 1_000_000;
+    (i64::try_from(now).expect("the time fits") + offset_secs * 1000).to_string()
+  };
+  let (early, late, top) = (at(-3600), at(60), at(120));
+  let reply = |id: &str, time: &str, text: &str| {
+    let mut item = thread_item(id, time, TOPIC_THREAD, text);
+    item["root_id"] = json!(ROOT);
+    item
+  };
+  // The topic's root is from 2023, and the group's list holds only what the window reaches.
+  let root_post = thread_item(ROOT, "1700000000000", TOPIC_THREAD, "old root");
+  let early_reply = reply("om_synthetic_early", &early, "early reply");
+  // The topic's messages oldest first, and the group's messages newest first.
+  let lists =
+    Arc::new(Mutex::new((vec![root_post, early_reply.clone()], vec![early_reply.clone()])));
+  let served = Arc::clone(&lists);
+  let stub = serve(move |request| {
+    let (topic, group) = &*served.lock().unwrap();
+    let data = if request.target.contains("/chats/") {
+      json!({"tenant_key": TENANT, "name": "Release room"})
+    } else if request.target.contains(&format!("/messages/{ROOT}")) {
+      json!({"items": [{"message_id": ROOT, "thread_id": TOPIC_THREAD}]})
+    } else if request.target.contains("/messages/om_synthetic_top") {
+      json!({"items": [group[0]]})
+    } else if request.target.contains(TOPIC_THREAD) {
+      json!({"items": topic, "has_more": false})
+    } else {
+      json!({"items": group, "has_more": false})
+    };
+    Answer::json(json!({"code": 0, "data": data}))
+  })
+  .await;
+  let home = Home::with_api(&stub);
+  home.plain_session("s-late").await;
+  let link = format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}");
+  attach(&home.handles, "s-late", &link, Some("feishu"), false).await.unwrap();
+
+  backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
+  home.features.store.archive_session("s-late").await.unwrap();
+  home.features.store.unarchive_session("s-late").await.unwrap();
+  catch_up_session(&home.handles, "s-late", "unarchive").await.unwrap();
+  let stored = home.stored("s-late");
+  assert!(!stored.contains("early reply") && !stored.contains("old root"), "{stored}");
+
+  // The newer top-level post lands first and moves the group's read point past the reply.
+  {
+    let late_reply = reply("om_synthetic_late", &late, "late reply");
+    let mut top_post = thread_item("om_synthetic_top", &top, "", "newer top post");
+    top_post.as_object_mut().expect("an item is an object").remove("thread_id");
+    let mut lists = lists.lock().unwrap();
+    lists.0.push(late_reply.clone());
+    lists.1 = vec![top_post, late_reply, early_reply];
+  }
+  backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
+  backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
+  let stored = home.stored("s-late");
+  assert_eq!(stored.matches("late reply").count(), 1, "{stored}");
+  assert!(stored.contains("newer top post") && !stored.contains("early reply"), "{stored}");
 }

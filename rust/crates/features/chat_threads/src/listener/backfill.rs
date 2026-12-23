@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target, id_after};
 use crate::listener::clock;
+use crate::listener::listening_start;
 use crate::listener::operator_dm_place;
 use crate::listener::reopen;
 use crate::listener::skip_log::{self, Refusal};
@@ -117,9 +118,10 @@ pub async fn catch_up_thread(
 }
 
 /// Catch the thread `origin` names up into the listener `target` names: read the thread, land the messages above its
-/// read point that the listener takes, and arm the session's wake at the batch they form. Returns the count of messages
-/// landed. An archived session and a thread outside the window land nothing. `mention_id` is the id of the message a
-/// reopen's mention request names: the read stores it as a mention, and every other message as a plain arrival.
+/// read point that the listener takes, and arm the session's wake at the batch they form. A channel listener's thread
+/// with no read point is bounded by the listening start (`listening_start`). Returns the count of messages landed. An
+/// archived session and a thread outside the window land nothing. `mention_id` is the id of the message a reopen's
+/// mention request names: the read stores it as a mention, and every other message as a plain arrival.
 pub async fn catch_up_target(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -147,9 +149,18 @@ pub async fn catch_up_target(
   }
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
   let read_point = arrival::read_point_of(features, platform, target)?;
+  // A channel listener's thread with no read point counts only what was posted since the session began to listen.
+  let start = if target.thread || read_point.is_some() {
+    None
+  } else {
+    listening_start::listening_start_millis(features, session_id)?
+  };
   let mut unread = Vec::new();
   for message in messages {
-    let above = read_point.as_deref().is_none_or(|point| id_after(platform, &message.id, point));
+    let above = match read_point.as_deref() {
+      Some(point) => id_after(platform, &message.id, point),
+      None => !listening_start::posted_before(platform, &message.id, start),
+    };
     if !above {
       continue;
     }

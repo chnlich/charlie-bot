@@ -18,7 +18,9 @@ use std::time::Duration;
 use anyhow::anyhow;
 use charliebot_agents::model_pool;
 use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
-use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
+use charliebot_agents::slot_selector::{
+  REASON_CREDENTIALS_ABSENT, SelectionContext, format_minutes,
+};
 use charliebot_core::config::{CharlieBotConfig, LabelStyle};
 use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
@@ -193,7 +195,7 @@ impl TaskExecutionAdapter {
       selection.skipped.iter().min_by_key(|skip| (skip.recovers_at.is_none(), skip.recovers_at));
     let cause = match first.map(|skip| skip.code) {
       Some(event_types::QUOTA_REASON_QUOTA_ERROR) => Cause::Quota,
-      Some(event_types::QUOTA_REASON_ACCESS_REFUSED | "credentials_absent") => Cause::Access,
+      Some(event_types::QUOTA_REASON_ACCESS_REFUSED | REASON_CREDENTIALS_ABSENT) => Cause::Access,
       _ => Cause::Other,
     };
     Ok(Some(Outage { cause, until: first.and_then(|skip| skip.recovers_at) }))

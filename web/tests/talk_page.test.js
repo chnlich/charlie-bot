@@ -761,6 +761,16 @@ test('a failed live session shows a notice, and speech opens it again only after
   assert.equal(h.sockets.length, 1, 'the retry opens the session');
 });
 
+test('an end takes the retry promise off the screen', async () => {
+  const h = build();
+  h.server.voiceFailure = 502;
+  await h.controller.start(CHIEF);
+  await settle();
+  assert.ok(h.ui.notice.includes('Retrying.'));
+  h.controller.stop();
+  assert.equal(h.ui.notice, null);
+});
+
 test('a stored message the server has not taken is put to the person, and a yes sends it under its stored request id', async () => {
   const stored = JSON.stringify([{request_id: 'abcdef0123456789', content: `Move it to another machine.\n${TABLE.sentences.voice}`}]);
   const h = build({storeItems: {[`charliebot-pending-send-${CHIEF}`]: stored}});

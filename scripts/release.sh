@@ -71,6 +71,9 @@
 # Environment: CHARLIEBOT_HOME (default $HOME/.charliebot, used to read the server address for the caller gate);
 # CHARLIEBOT_RELEASES_DIR and CHARLIEBOT_RELEASE_LOG_DIR replace the release and log roots for one run. Their defaults
 # are $HOME/tools/charliebot-releases and $CHARLIEBOT_HOME/logs/release, as named by scripts/home-paths.sh.
+# CHARLIEBOT_REPO_ROOT names the runtime clone: the units stage reads the commit's units from it and writes its path into
+# the boot unit, so a reboot before the switch starts from that clone. Unset means the script's own checkout. The caller
+# fetches the commit in that clone first.
 set -uo pipefail
 umask 077
 
@@ -220,7 +223,7 @@ stage_download() {
 }
 
 stage_units() {
-  "$SLICE_INSTALL" "$REPO_ROOT" "$COMMIT"
+  "$SLICE_INSTALL" "${CHARLIEBOT_REPO_ROOT:-$REPO_ROOT}" "$COMMIT"
 }
 
 # stage_install: build the release directory under a temporary name, then rename it to the commit.

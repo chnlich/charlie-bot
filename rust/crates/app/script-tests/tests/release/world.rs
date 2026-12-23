@@ -160,6 +160,8 @@ impl World {
 
     let mut env = sandbox.env();
     env.remove("CHARLIEBOT_RUN_TOKEN");
+    // An agent session names its server's checkout; a test that needs a runtime clone sets its own.
+    env.remove("CHARLIEBOT_REPO_ROOT");
     env.remove("GIT_CONFIG_COUNT");
     env.remove("GIT_CONFIG_KEY_0");
     env.remove("GIT_CONFIG_VALUE_0");

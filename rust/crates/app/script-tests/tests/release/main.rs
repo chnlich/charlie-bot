@@ -1414,11 +1414,34 @@ fn test_a_release_installs_the_commits_slice_units_before_it_installs_the_releas
     "scripts/systemd/charliebot-agents.slice",
   );
   assert_eq!(installed, committed);
+  // With no runtime clone named, the boot unit names the script's own checkout.
+  assert_boot_unit_names(&world, &world.repo);
   let release_log =
     fs::read_to_string(world.releases.join(&world.on_main).join("release.log")).expect("the log");
   let units_at = release_log.find("stage=units verdict=pass").expect("the units stage");
   let install_at = release_log.find("stage=install verdict=pass").expect("the install stage");
   assert!(units_at < install_at, "the install ran before the units: {release_log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_release_writes_the_named_runtime_clone_into_the_boot_unit() {
+  let mut world = World::new();
+  let clone = world.sandbox.root().join("runtime-clone");
+  let repo = world.repo.display().to_string();
+  git(&world.env, &world.repo, &["clone", "-q", &repo, &clone.display().to_string()]);
+  world.env.insert("CHARLIEBOT_REPO_ROOT".to_string(), clone.display().to_string());
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_boot_unit_names(&world, &clone);
+}
+
+fn assert_boot_unit_names(world: &World, checkout: &Path) {
+  let unit = fs::read_to_string(world.sandbox.root().join("user-units/charliebot-boot.service"))
+    .expect("the installed boot unit");
+  assert!(unit.contains(&format!("clone={};", checkout.display())), "{unit}");
 }
 
 // ---- the prune: the newest installs and the live version stay, every other version goes -----------------------

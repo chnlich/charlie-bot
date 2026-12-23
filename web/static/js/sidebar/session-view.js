@@ -252,7 +252,8 @@ function workerAcceptsInput(summary) {
 
 function startTranscriptPolling() {
   if (!pageTimerRegistered('transcript-poll')) {
-    startPageTimer('transcript-poll', pollTranscript, TRANSCRIPT_POLL_MS);
+    startPageTimer('transcript-poll', () => deferDuringCatchup('transcript-poll', pollTranscript),
+        TRANSCRIPT_POLL_MS);
   }
 }
 
@@ -402,7 +403,8 @@ function ensureActiveSessionViewPolling() {
     return;
   }
   if (pageTimerRegistered('active-session-view')) return;
-  startPageTimer('active-session-view', pollActiveSessionView, ACTIVE_SESSION_VIEW_POLL_MS);
+  startPageTimer('active-session-view', () => deferDuringCatchup('active-session-view', pollActiveSessionView),
+      ACTIVE_SESSION_VIEW_POLL_MS);
 }
 
 async function pollActiveSessionView(opts) {

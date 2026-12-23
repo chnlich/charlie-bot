@@ -501,9 +501,11 @@ Conditions, each a fresh browser profile behind a fresh proxy, with the CDN file
 | `release-offline` | Case A only. A release lands; one unmeasured online open activates the release's worker and revalidates the stored shell (the open waits for that page's warm report); the measured open then navigates with the network off. The stored copy answers, so the row's verdict is the open's `reached` count: a release that emptied the stored copies shows no newest message offline. |
 | `replied-offline` | Case A only. The served version is settled into the warm profile (as `release-offline` does), so the stored shell matches the server even after an earlier release in the invocation. A page of that profile sends one message; the reply streams back over the socket, and the page's stored-copy refresh reports the copy it re-stored; the measured open then navigates with the network off. The reply is the session's newest message, so the row's verdict is the open's `reached` count: a refresh that did not store the reply shows no newest message offline. The stored-copy rows fail when their measured document moves bytes on the wire. |
 
-`A flaps` opens its page from the HTTP cache and reaches its newest message inside one up window. B's and C's documents
-must cross the link in full (about 7.3 s at 12.5 KB/s), longer than one up window, so no window completes the body and
-their opens are recorded at the cap. The offline cells fail at once and show no page: main without the offline shell
+`A flaps` opens its page from the HTTP cache and reaches its newest message inside one up window. B's document is
+answered by the offline shell's worker, which the chat page it opened before installed, and its socket catch-up
+crosses inside an up window, so B reaches its newest message as well. Only C's document must cross the link in full
+(about 7.3 s at 12.5 KB/s), longer than one up window, and its empty profile stores nothing to answer with, so its
+opens are recorded at the cap. The offline cells fail at once and show no page: main without the offline shell
 stores no page to show offline, so it has nothing to serve. With the shell, an opened session's stored copy answers the
 offline open. The shell is per release: a release's first online open stores its shell, and activation drops the shell
 of the release before it. The copies sit apart from the release, in a cache named for `COPY_FORMAT`

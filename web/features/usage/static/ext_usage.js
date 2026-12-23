@@ -840,7 +840,7 @@ function startExtUsage() {
   startPageTimer('ext-usage-reset-timers', _refreshResetTimers, 60000);
 
   // Re-fetch usage data every 10 minutes
-  startPageTimer('ext-usage-poll', _fetchExtUsage, 600000);
+  startPageTimer('ext-usage-poll', () => deferDuringCatchup('ext-usage-poll', _fetchExtUsage), 600000);
 }
 
 // The page fetches this module after the document, so the strip starts as soon as the module lands: at the document's

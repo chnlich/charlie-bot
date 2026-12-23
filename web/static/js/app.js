@@ -127,7 +127,7 @@ function initPage() {
 
   // Poll sidebar status to correct WS drift (adaptive: 3s when tasks running, 10s idle)
   function scheduleStatusPoll() {
-    startPageTimer('sidebar-status', () => {
+    const poll = () => {
       pollSessionStatus().then(anyRunning => {
         const desired = anyRunning ? 3000 : 10000;
         if (desired !== statusPollMs) {
@@ -135,7 +135,8 @@ function initPage() {
           scheduleStatusPoll();
         }
       });
-    }, statusPollMs);
+    };
+    startPageTimer('sidebar-status', () => deferDuringCatchup('sidebar-status', poll), statusPollMs);
   }
   scheduleStatusPoll();
   scheduleLazySessionDataLoad();

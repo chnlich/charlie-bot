@@ -380,7 +380,10 @@
   });
 
   function poll() {
-    if (document.visibilityState === 'visible') refresh();
+    if (document.visibilityState !== 'visible') return;
+    // The chat page's poll waits out a reconnect's catch-up (page-timers.js); a page without that module has none.
+    if (globalThis.deferDuringCatchup) globalThis.deferDuringCatchup('concurrency-badge', refresh);
+    else refresh();
   }
 
   globalThis.ConcurrencyBadge = {

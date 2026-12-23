@@ -52,3 +52,38 @@ test('back to the no-session URL renders the no-session view without a full relo
   assert.equal(reloads, 0);
   assert.equal(messages.scrollTop, 10);
 });
+
+// A page on an older web protocol reloads once (websocket.js); the next boot restores what was typed and not sent.
+test('boot restores the unsent draft a reload left in storage', () => {
+  const input = {value: ''};
+  const context = {
+    document: {
+      addEventListener: () => {},
+      getElementById: (id) => id === 'msg-input' ? input : null,
+      body: {dataset: {}},
+    },
+    location: {search: '?session=session-a'},
+    window: {addEventListener: () => {}},
+    URLSearchParams,
+    SESSION_ID: 'session-a',
+    SESSION_BOOTSTRAP: {},
+    DRAFT_KEY: 'draft-session-a',
+    localStorage: {getItem: (key) => key === 'draft-session-a' ? 'half typed' : null},
+    autoResize: () => {},
+    switching: false,
+    statusPollMs: 3000,
+    Chat: {activeTurnEngineFor: () => null},
+    postProcessRenderedMessages: () => {},
+    initScrollPagination: () => {},
+    startPageTimer: () => {},
+    scheduleLazySessionDataLoad: () => {},
+    onPageResume: () => {},
+    resumeThinkingIfMidThought: () => {},
+    ensureActiveSessionViewPolling: () => {},
+  };
+  vm.createContext(context);
+  vm.runInContext(SOURCE, context, {filename: 'app.js'});
+  context.initPage();
+
+  assert.equal(input.value, 'half typed');
+});

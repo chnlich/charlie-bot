@@ -8,6 +8,7 @@ mod gemini_daily;
 mod patterns;
 mod report;
 mod run_logs;
+mod shell_code;
 mod types;
 
 use std::path::Path;

@@ -538,7 +538,7 @@ fn scan_sequence(
         call.prompt_snapshot_chars,
         call.launch_prompt_chars,
       );
-      let prompt_usd = token_cost(&call.model, prompt_tokens, true);
+      let prompt_usd = start_prompt_usd(&call.model, prompt_tokens, call.counts);
       patterns.get_mut("C").expect("C pattern exists").push(
         &call.session_id,
         &call.run_id,
@@ -628,6 +628,19 @@ fn tool_carry(sequence: &[ObservedCall], index: usize, chars: usize) -> ToolCarr
     }
   }
   carry
+}
+
+/// The start prompt priced as the call paid it: the part its cache read served at the
+/// cache-read rate, the part it wrote at the cache-write rate, and the rest of its uncached input
+/// at the input rate (a provider that records no cache writes bills a new context there).
+fn start_prompt_usd(model: &str, prompt_tokens: f64, counts: TokenCounts) -> f64 {
+  let cached = prompt_tokens.min(counts.cache_read);
+  let written = (prompt_tokens - cached).min(counts.cache_write);
+  let uncached = (prompt_tokens - cached - written).min(counts.input);
+  let input = TokenCounts { input: uncached, ..Default::default() };
+  token_cost(model, cached, false)
+    + token_cost(model, written, true)
+    + price_parts(model, input, 0.0, false).map_or(0.0, |(parts, _)| parts.total())
 }
 
 fn token_cost(model: &str, tokens: f64, cache_write: bool) -> f64 {
@@ -809,6 +822,44 @@ mod tests {
       CONTINUING_PROMPT_TOKENS
     );
     assert_eq!(fixed_start_prompt_tokens(100_000.0, 0.0, None, None), CONTINUING_PROMPT_TOKENS);
+  }
+
+  #[test]
+  fn c_prices_the_start_prompt_by_what_the_call_paid() {
+    let model = "claude-sonnet-5-6";
+    // A continuing turn whose cache read covers the estimate pays the cache-read rate.
+    let continuing = TokenCounts {
+      input: 300.0,
+      cache_read: 180_000.0,
+      cache_write: 2_000.0,
+      cache_write_1h: 0.0,
+      output: 400.0,
+    };
+    let prompt_tokens = fixed_start_prompt_tokens(
+      continuing.input + continuing.cache_read + continuing.cache_write,
+      continuing.cache_read,
+      None,
+      None,
+    );
+    assert_eq!(prompt_tokens, CONTINUING_PROMPT_TOKENS);
+    assert_eq!(
+      start_prompt_usd(model, prompt_tokens, continuing),
+      token_cost(model, CONTINUING_PROMPT_TOKENS, false)
+    );
+    // A new context pays the cache-write rate.
+    let fresh = TokenCounts { cache_write: 70_000.0, ..Default::default() };
+    let prompt_tokens = fixed_start_prompt_tokens(
+      fresh.input + fresh.cache_read + fresh.cache_write,
+      fresh.cache_read,
+      None,
+      None,
+    );
+    assert_eq!(prompt_tokens, 70_000.0);
+    assert_eq!(start_prompt_usd(model, prompt_tokens, fresh), token_cost(model, 70_000.0, true));
+    // A provider that records no cache writes pays the input rate for a new context.
+    let uncached = TokenCounts { input: 70_000.0, ..Default::default() };
+    let usd = start_prompt_usd("gpt-6.2-sol", 70_000.0, uncached);
+    assert!((usd - 0.14).abs() < 1e-9, "{usd}");
   }
 
   #[test]

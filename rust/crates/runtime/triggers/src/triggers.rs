@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow};
+use charliebot_core::env_switch;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_core::{event_types, text_repr};
@@ -94,7 +95,7 @@ impl TriggerManager {
       tasks: StdMutex::new(HashMap::new()),
       create_locks: StdMutex::new(HashMap::new()),
       held: HeldSessions::new(
-        held_session::enabled_from_env(),
+        env_switch::on_unless_off(held_session::USE_REMOTE_HELD_SESSION),
         held_ssh_argv(probe_programs.ssh.clone()),
         PRODUCTION_TIMING,
         &SLURM_TERMINAL_STATES,

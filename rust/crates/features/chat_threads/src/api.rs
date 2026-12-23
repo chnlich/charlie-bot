@@ -1,7 +1,6 @@
 //! `GET /api/sessions/chat-threads`: the sidebar Threads view's list.
 
 use std::collections::HashMap;
-use std::env::VarError;
 use std::sync::{Arc, LazyLock};
 
 use axum::Router;
@@ -11,6 +10,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
+use charliebot_core::env_switch;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::listing::{self, ListingCorpus, SessionsListMemos};
 use charliebot_store::sidebar_state::DerivedSidebarMap;
@@ -55,7 +55,12 @@ async fn list_chat_threads(
   State(features): State<Arc<FeatureContext>>,
   request: Request<Body>,
 ) -> Response {
-  list_chat_threads_with_mode(features, request, blocking_chat_threads_enabled_from_env()).await
+  list_chat_threads_with_mode(
+    features,
+    request,
+    env_switch::on_unless_off(USE_BLOCKING_CHAT_THREADS),
+  )
+  .await
 }
 
 async fn list_chat_threads_with_mode(
@@ -69,21 +74,6 @@ async fn list_chat_threads_with_mode(
   tokio::task::spawn_blocking(move || list_chat_threads_sync(features, request))
     .await
     .expect("the chat-thread list task completes")
-}
-
-/// Whether the switch leaves the blocking-thread scan on: unset means on, and `0` or `false` (any case) off.
-fn blocking_chat_threads_enabled_from_env() -> bool {
-  blocking_chat_threads_enabled_from_value(std::env::var(USE_BLOCKING_CHAT_THREADS))
-}
-
-fn blocking_chat_threads_enabled_from_value(value: Result<String, VarError>) -> bool {
-  match value {
-    Ok(value) => {
-      let value = value.trim();
-      value != "0" && !value.eq_ignore_ascii_case("false")
-    }
-    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
-  }
 }
 
 fn list_chat_threads_sync(features: Arc<FeatureContext>, request: Request<Body>) -> Response {
@@ -166,7 +156,6 @@ fn list_chat_threads_sync(features: Arc<FeatureContext>, request: Request<Body>)
 
 #[cfg(test)]
 mod tests {
-  use std::env::VarError;
   use std::fs;
 
   use axum::body::to_bytes;
@@ -251,14 +240,6 @@ mod tests {
     assert_eq!(direct, blocking);
     assert_eq!(direct["sessions"]["name"], json!(["thread"]));
     assert_eq!(direct["gone"], json!([]));
-  }
-
-  #[test]
-  fn the_blocking_switch_is_on_unless_it_reads_zero_or_false() {
-    assert!(blocking_chat_threads_enabled_from_value(Err(VarError::NotPresent)));
-    assert!(blocking_chat_threads_enabled_from_value(Ok("1".to_string())));
-    assert!(!blocking_chat_threads_enabled_from_value(Ok("0".to_string())));
-    assert!(!blocking_chat_threads_enabled_from_value(Ok(" FALSE ".to_string())));
   }
 
   /// A view with no member is still a view: the status poll answers it, and refuses only a name no feature declares.

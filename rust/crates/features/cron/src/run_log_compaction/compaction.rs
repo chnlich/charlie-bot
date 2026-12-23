@@ -6,12 +6,12 @@
 //! is skipped and the other files are still compacted; the pass then fails and names each failed file with its cause. A
 //! run without a recorded end is left alone, and a second pass finds nothing to do.
 
-use std::env::VarError;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use charliebot_core::env_switch;
 use charliebot_store::layout;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RunLogKind};
@@ -36,24 +36,13 @@ const VERIFY_CHUNK_BYTES: usize = 64 * 1024;
 
 /// The handler's work: compact every finished run of every session under `sessions_dir`.
 pub async fn run(sessions_dir: PathBuf) -> anyhow::Result<String> {
-  if !enabled() {
+  if !env_switch::on_unless_off(ENABLE_RUN_LOG_COMPRESSION) {
     return Ok(format!("{ENABLE_RUN_LOG_COMPRESSION} is off; nothing was compacted"));
   }
   let now = OffsetDateTime::now_utc();
   tokio::task::spawn_blocking(move || compact_finished_runs(&sessions_dir, now))
     .await
     .context("joining the run-log compaction")?
-}
-
-/// Whether the switch leaves the compaction on: unset means on, and `0` or `false` (any case) means off.
-pub fn enabled() -> bool {
-  match std::env::var(ENABLE_RUN_LOG_COMPRESSION) {
-    Ok(value) => {
-      let value = value.trim();
-      value != "0" && !value.eq_ignore_ascii_case("false")
-    }
-    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
-  }
 }
 
 /// What one blocking pass compacted.

@@ -257,12 +257,13 @@ mod tests {
   use std::thread::JoinHandle;
   use std::time::{Duration, Instant};
 
+  use charliebot_core::env_switch;
   use charliebot_core::test_support::LogCapture;
 
   use crate::metadata::TaskProfile;
   use crate::task_tree::tests::{create_node, make_store};
   use crate::task_tree_state::TreeIndex;
-  use crate::tree_index_flight_state::{USE_TREE_INDEX_SINGLE_FLIGHT, switch_on};
+  use crate::tree_index_flight_state::USE_TREE_INDEX_SINGLE_FLIGHT;
   use crate::{Store, StoreError, StoreResult};
 
   /// The longest a test waits for another thread to reach a point.
@@ -483,7 +484,7 @@ mod tests {
     let store = make_store(home.path());
     create_node(&store, "flight-switch", None, TaskProfile::Manager).await;
     store.invalidate_tree_index();
-    let enabled = switch_on(std::env::var_os(USE_TREE_INDEX_SINGLE_FLIGHT).as_deref());
+    let enabled = env_switch::on_unless_off(USE_TREE_INDEX_SINGLE_FLIGHT);
     store
       .tree_index_flight
       .set_leader_hook(|| Err(StoreError::new("the enabled flight reaches its leader hook")));
@@ -684,17 +685,5 @@ mod tests {
     released.store(true, Ordering::Release);
     wait_until("the background build to finish", || !store.tree_index_flight.in_flight());
     ticker.abort();
-  }
-
-  #[test]
-  fn the_flight_switch_is_on_unless_it_reads_zero_or_false() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-    assert!(switch_on(None));
-    assert!(switch_on(Some(OsStr::new("1"))));
-    assert!(switch_on(Some(OsStr::from_bytes(&[0xff]))), "invalid UTF-8 leaves the switch on");
-    assert!(!switch_on(Some(OsStr::new("0"))));
-    assert!(!switch_on(Some(OsStr::new("false"))));
-    assert!(!switch_on(Some(OsStr::new("FALSE"))));
   }
 }

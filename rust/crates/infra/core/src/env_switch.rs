@@ -1,7 +1,22 @@
-//! The server's on/off environment switches. Unset, `1` and `true` turn a switch on, and `0` and `false` (any case)
-//! turn it off. Any other value is an error that stops the server at startup.
+//! The on/off environment switches. Unset, `1` and `true` turn a switch on, and `0` and `false` (any case) turn it off.
+//! The two readings differ on any other value: [`enabled_from_env`] returns an error, and [`on_unless_off`] leaves the
+//! switch on.
 
 use std::env::VarError;
+use std::ffi::OsStr;
+
+/// Reads the switch `name`, which stays on when unset, not UTF-8, or any text but `0` and `false` (any case).
+pub fn on_unless_off(name: &str) -> bool {
+  value_on_unless_off(std::env::var_os(name).as_deref())
+}
+
+fn value_on_unless_off(value: Option<&OsStr>) -> bool {
+  value.and_then(OsStr::to_str).is_none_or(|value| !spells_off(value.trim()))
+}
+
+fn spells_off(trimmed: &str) -> bool {
+  trimmed == "0" || trimmed.eq_ignore_ascii_case("false")
+}
 
 /// Reads the switch `name` from the environment.
 pub fn enabled_from_env(name: &str) -> Result<bool, String> {
@@ -16,7 +31,7 @@ pub fn enabled_from_value(name: &str, value: Result<String, VarError>) -> Result
     Err(VarError::NotUnicode(raw)) => return Err(format!("{name} is not UTF-8: {raw:?}")),
   };
   let trimmed = value.trim();
-  if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+  if spells_off(trimmed) {
     Ok(false)
   } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
     Ok(true)
@@ -28,8 +43,10 @@ pub fn enabled_from_value(name: &str, value: Result<String, VarError>) -> Result
 #[cfg(test)]
 mod tests {
   use std::env::VarError;
+  use std::ffi::OsStr;
+  use std::os::unix::ffi::OsStrExt;
 
-  use super::enabled_from_value;
+  use super::{enabled_from_value, value_on_unless_off};
 
   const SWITCH: &str = "ENABLE_SYNTHETIC_SWITCH";
 
@@ -40,6 +57,19 @@ mod tests {
     assert_eq!(enabled_from_value(SWITCH, Ok("0".to_string())), Ok(false));
     assert_eq!(enabled_from_value(SWITCH, Ok(" FALSE ".to_string())), Ok(false));
     assert!(enabled_from_value(SWITCH, Ok("no".to_string())).is_err());
+  }
+
+  #[test]
+  fn the_lenient_reading_turns_off_only_on_0_or_false() {
+    assert!(value_on_unless_off(None));
+    assert!(value_on_unless_off(Some(OsStr::new("1"))));
+    assert!(value_on_unless_off(Some(OsStr::new("no"))));
+    assert!(
+      value_on_unless_off(Some(OsStr::from_bytes(&[0xff]))),
+      "a value that is not UTF-8 leaves the switch on"
+    );
+    assert!(!value_on_unless_off(Some(OsStr::new("0"))));
+    assert!(!value_on_unless_off(Some(OsStr::new(" False "))));
   }
 
   #[test]

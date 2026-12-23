@@ -514,9 +514,6 @@ pub(crate) mod tests {
   use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
   use std::thread;
 
-  use std::ffi::OsStr;
-  use std::os::unix::ffi::OsStrExt;
-
   use serde_json::{Value, json};
 
   use super::*;
@@ -526,7 +523,7 @@ pub(crate) mod tests {
   use crate::metadata::{TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{append, create_node, make_store};
   use crate::task_tree::{PatchTask, StructuralBlockers, TaskCaller};
-  use crate::tree_index_flight_state::{TreeIndexFlight, switch_on};
+  use crate::tree_index_flight_state::TreeIndexFlight;
 
   /// Structural guards that never block: the reparent and archive checks have nothing pending to report.
   struct NoBlockers;
@@ -1081,14 +1078,5 @@ pub(crate) mod tests {
     let slot = store.task_tree_index.lock().unwrap();
     assert!(slot.cached.is_some(), "the switch on keeps the snapshot");
     assert!(slot.dirty_tree_sessions.contains(&a.id));
-  }
-
-  #[test]
-  fn the_incremental_switch_follows_the_repository_convention() {
-    assert!(switch_on(None), "unset is on");
-    assert!(switch_on(Some(OsStr::from_bytes(&[0xff]))), "invalid UTF-8 is on");
-    assert!(!switch_on(Some(OsStr::new("0"))));
-    assert!(!switch_on(Some(OsStr::new("false"))));
-    assert!(!switch_on(Some(OsStr::new("FALSE"))));
   }
 }

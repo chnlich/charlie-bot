@@ -4,10 +4,11 @@
 //! (`web/static/js/highlight-lazy.js`). The other form loads it in the page's head, before any
 //! script runs. `USE_LAZY_HIGHLIGHT` turns the lazy form on: unset, `1` and `true` serve it, and
 //! `0` and `false` (any case) serve the head form. The value is read by the shared switch parser
-//! in `env_switch`, so any other value is an error. `main` reads the switch once at startup, where
+//! in
+//! `charliebot_core::env_switch`, so any other value is an error. `main` reads the switch once at startup, where
 //! that error stops the server, and the app state carries the flag to the chat page template.
 
-use crate::env_switch;
+use charliebot_core::env_switch;
 
 /// The environment variable that chooses the form.
 pub const USE_LAZY_HIGHLIGHT: &str = "USE_LAZY_HIGHLIGHT";
@@ -23,7 +24,7 @@ mod tests {
   use std::ffi::OsString;
   use std::os::unix::ffi::OsStringExt;
 
-  use crate::env_switch::enabled_from_value;
+  use charliebot_core::env_switch::enabled_from_value;
 
   use super::USE_LAZY_HIGHLIGHT;
 

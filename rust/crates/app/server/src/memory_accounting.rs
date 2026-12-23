@@ -17,7 +17,7 @@ use charliebot_store::Store;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
-use crate::env_switch;
+use charliebot_core::env_switch;
 
 /// The switch. Unset, `1` and `true` leave the log on; `0` and `false` (any case) turn it off. Any other value stops the
 /// server at startup.

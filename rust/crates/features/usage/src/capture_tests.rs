@@ -19,10 +19,13 @@ use charliebot_services::log_vanished::LogVanished;
 use charliebot_services::usage::{
   NativeCacheRead, RecordKind, UsageOps, UsageRecord, UsageSource, UsageSourceImpl, file_signature,
 };
+use charliebot_services::usage::{NativeInput, NativeScope};
 use charliebot_services::{HookError, RuntimeHooks};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
+use std::fs::OpenOptions;
+use std::thread::LocalKey;
 
 const HOST: &str = "fixture-host";
 const NAME: &str = "claude-model";
@@ -232,8 +235,8 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["charlie-code-", "clc-"],
     ids_by_config: false,
     run_logs_only: true,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })?;
@@ -243,8 +246,8 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["devin-"],
     ids_by_config: false,
     run_logs_only: true,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
     implementation: None,
   })?;
@@ -255,8 +258,8 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     ids_by_config: false,
     run_logs_only: true,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
-    native_input: charliebot_services::usage::NativeInput::Exclusive,
-    native_scope: charliebot_services::usage::NativeScope::Conversation,
+    native_input: NativeInput::Exclusive,
+    native_scope: NativeScope::Conversation,
     implementation: None,
   })?;
   registry.attribute_backend_type("antigravity", "Antigravity")?;
@@ -265,8 +268,8 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["external-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(External)),
   })?;
@@ -275,8 +278,8 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["codex-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(CliStub {
       name: "Codex",
@@ -291,8 +294,8 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["claude-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(CliStub {
       name: "Claude Code",
@@ -307,8 +310,8 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     id_prefixes: &["opencode-", "oc-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(CliStub {
       name: "opencode",
@@ -327,8 +330,8 @@ fn register_claude_source(registry: &mut RuntimeHooks) -> Result<(), HookError> 
     id_prefixes: &["claude-"],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(CliStub {
       name: "Claude Code",
@@ -2018,7 +2021,7 @@ fn capture_runs_second_capture_skips_by_stat_and_recaptures_an_append() {
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 1);
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0); // the stat pair alone decides the skip
 
-  let mut appended = fs::OpenOptions::new().append(true).open(&log).unwrap();
+  let mut appended = OpenOptions::new().append(true).open(&log).unwrap();
   appended
     .write_all(
       b"{\"type\": \"result\", \"usage\": {\"input_tokens\": 200, \"cached_tokens\": 10, \"output_tokens\": 9}}\n",
@@ -2243,7 +2246,7 @@ fn a_capture_commits_once_and_a_failed_one_keeps_its_finished_files() {
 /// A capture of two Claude logs, `a` and `b`, where a sweep deletes `b` at the point `hook` names.
 /// The deleted log adds no rows, the other log's rows land, and the capture finishes with its
 /// stamp.
-fn capture_past_a_swept_log(hook: &'static std::thread::LocalKey<RefCell<Option<PathBuf>>>) {
+fn capture_past_a_swept_log(hook: &'static LocalKey<RefCell<Option<PathBuf>>>) {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = claude_fixture(&home);

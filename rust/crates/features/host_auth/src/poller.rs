@@ -282,10 +282,12 @@ mod tests {
   use crate::host_auth::{empty_state, host_entries, load_state, save_state};
   use crate::probe::ProbeStatus;
   use crate::timestamps::{self, isoformat};
+  use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+  use tempfile::TempDir;
+  use tokio::sync::Notify;
+  use tokio::time::Instant;
 
-  type TestStateMap = Mutex<
-    HashMap<PathBuf, (Arc<Mutex<Vec<(String, String)>>>, Arc<std::sync::atomic::AtomicBool>)>,
-  >;
+  type TestStateMap = Mutex<HashMap<PathBuf, (Arc<Mutex<Vec<(String, String)>>>, Arc<AtomicBool>)>>;
 
   fn test_states() -> &'static TestStateMap {
     static STATES: OnceLock<TestStateMap> = OnceLock::new();
@@ -309,7 +311,7 @@ mod tests {
         let map = test_states().lock().expect("test state lock");
         map.get(&home).cloned().expect("test state registered for home")
       };
-      if fail.load(std::sync::atomic::Ordering::SeqCst) {
+      if fail.load(Ordering::SeqCst) {
         anyhow::bail!("synthetic Slack API error: connect timed out");
       }
       sent.lock().expect("sent log").push((user, text));
@@ -318,12 +320,12 @@ mod tests {
   }
 
   struct TestEnv {
-    _dir: tempfile::TempDir,
+    _dir: TempDir,
     features: Arc<FeatureContext>,
     state_path: PathBuf,
     config_path: PathBuf,
     sent_dms: Arc<Mutex<Vec<(String, String)>>>,
-    dm_fail: Arc<std::sync::atomic::AtomicBool>,
+    dm_fail: Arc<AtomicBool>,
   }
 
   fn setup_test_env(enable_slack_dm: bool, slack_user: Option<&str>) -> TestEnv {
@@ -343,7 +345,7 @@ mod tests {
       .expect("credentials.yaml writes");
 
     let sent_dms = Arc::new(Mutex::new(Vec::new()));
-    let dm_fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dm_fail = Arc::new(AtomicBool::new(false));
 
     test_states()
       .lock()
@@ -366,9 +368,9 @@ mod tests {
   #[tokio::test(start_paused = true)]
   async fn the_first_round_waits_for_startup_readiness() {
     let stop = StartupStop::default();
-    let rounds = std::sync::atomic::AtomicUsize::new(0);
+    let rounds = AtomicUsize::new(0);
     let mut initial_round = Box::pin(first_round(&stop, || async {
-      rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      rounds.fetch_add(1, Ordering::Relaxed);
       Ok::<(), anyhow::Error>(())
     }));
 
@@ -378,29 +380,17 @@ mod tests {
     };
 
     assert_eq!(completed_before_ready, None, "the first round stays behind the startup gate");
-    assert_eq!(
-      rounds.load(std::sync::atomic::Ordering::Relaxed),
-      0,
-      "no state read starts before readiness"
-    );
+    assert_eq!(rounds.load(Ordering::Relaxed), 0, "no state read starts before readiness");
     stop.mark_ready();
     let completed_before_delay = tokio::select! {
       completed = &mut initial_round => Some(completed),
       _ = tokio::task::yield_now() => None,
     };
     assert_eq!(completed_before_delay, None, "the startup tail finishes before the state read");
-    assert_eq!(
-      rounds.load(std::sync::atomic::Ordering::Relaxed),
-      0,
-      "no state read starts during the delay"
-    );
+    assert_eq!(rounds.load(Ordering::Relaxed), 0, "no state read starts during the delay");
     tokio::time::advance(FIRST_ROUND_DELAY).await;
     assert!(initial_round.await, "the first round runs after the startup tail");
-    assert_eq!(
-      rounds.load(std::sync::atomic::Ordering::Relaxed),
-      1,
-      "one state read starts after readiness"
-    );
+    assert_eq!(rounds.load(Ordering::Relaxed), 1, "one state read starts after readiness");
   }
 
   #[tokio::test(start_paused = true)]
@@ -415,12 +405,12 @@ mod tests {
   async fn the_first_round_sleeps_for_one_interval_before_the_next_round() {
     let stop = StartupStop::default();
     stop.mark_ready();
-    let rounds = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let round_count = std::sync::Arc::clone(&rounds);
+    let rounds = Arc::new(AtomicUsize::new(0));
+    let round_count = Arc::clone(&rounds);
     let task = tokio::spawn(poll_loop_with(stop, move || {
-      let round_count = std::sync::Arc::clone(&round_count);
+      let round_count = Arc::clone(&round_count);
       async move {
-        round_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        round_count.fetch_add(1, Ordering::Relaxed);
         Ok::<(), anyhow::Error>(())
       }
     }));
@@ -428,23 +418,15 @@ mod tests {
     tokio::task::yield_now().await;
     tokio::time::advance(FIRST_ROUND_DELAY).await;
     tokio::task::yield_now().await;
-    assert_eq!(rounds.load(std::sync::atomic::Ordering::Relaxed), 1, "startup performs one round");
+    assert_eq!(rounds.load(Ordering::Relaxed), 1, "startup performs one round");
 
     let interval = Duration::from_secs(POLL_WAKE_INTERVAL_SEC);
     tokio::time::advance(interval - Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
-    assert_eq!(
-      rounds.load(std::sync::atomic::Ordering::Relaxed),
-      1,
-      "the next round waits for its interval"
-    );
+    assert_eq!(rounds.load(Ordering::Relaxed), 1, "the next round waits for its interval");
     tokio::time::advance(Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
-    assert_eq!(
-      rounds.load(std::sync::atomic::Ordering::Relaxed),
-      2,
-      "the next round starts at its interval"
-    );
+    assert_eq!(rounds.load(Ordering::Relaxed), 2, "the next round starts at its interval");
 
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -706,7 +688,7 @@ mod tests {
     save_state(&empty_state(), &env.state_path).unwrap();
 
     // Wake 1: Slack fails
-    env.dm_fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    env.dm_fail.store(true, Ordering::SeqCst);
     poller_round_with(&env.features, &env.state_path, &env.config_path, |_alias| async move {
       Ok((1, "requires an additional check".to_string()))
     })
@@ -720,7 +702,7 @@ mod tests {
     assert_eq!(hosts[0].get("dm_status"), None, "dm_status left unchanged after failure");
 
     // Wake 2: Slack succeeds
-    env.dm_fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    env.dm_fail.store(false, Ordering::SeqCst);
     poller_round_with(&env.features, &env.state_path, &env.config_path, |_alias| async move {
       Ok((1, "requires an additional check".to_string()))
     })
@@ -771,7 +753,7 @@ mod tests {
     save_state(&empty_state(), &env.state_path).unwrap();
 
     // The round's probe of login-a holds the round until the gate has answered for login-b.
-    let release = tokio::sync::Notify::new();
+    let release = Notify::new();
     let probe = |alias: String| {
       let release = &release;
       async move {
@@ -935,7 +917,7 @@ mod tests {
       Ok((1, "requires an additional check".to_string()))
     };
 
-    let wake_start = tokio::time::Instant::now();
+    let wake_start = Instant::now();
     poller_round_with_now(&env.features, &env.state_path, &env.config_path, t_1680, probe_fn)
       .await
       .unwrap();

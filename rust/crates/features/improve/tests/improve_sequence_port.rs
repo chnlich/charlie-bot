@@ -11,12 +11,18 @@ use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
+use charliebot_improve::command::{ImproveState, LoopStatus, Reservation};
+use charliebot_improve::sequence::LoopSpec;
 use charliebot_improve::{command, landing, register, sequence, user_stop};
+use charliebot_services::HookError;
+use charliebot_services::backend::ReviewImageReads;
 use charliebot_services::backend::{
   BackendLifecycle, BackendTraits, Launch, LaunchContext, LaunchRefused, MemberFailure, ResumeStyle,
 };
 use charliebot_services::sequence::SequenceTree;
 use charliebot_services::{Late, RuntimeHooks};
+use charliebot_store::ChatEvent;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
   SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
 };
@@ -24,10 +30,13 @@ use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKi
 use charliebot_store::write_faults;
 use charliebot_store::{CreateTask, RunRecord, StoreResult, TaskCaller};
 use charliebot_tasks::dispatch::DispatchExecutor;
+use charliebot_tasks::execution::RunEndPoint;
+use charliebot_tasks::git::GitWriteTimeoutOverride;
 use charliebot_tasks::spawner_backends::{self, SubagentRole};
-use charliebot_tasks::test_support::process_guard;
+use charliebot_tasks::test_support::process_guard::ProcessGroupGuard;
 use charliebot_tasks::test_support::recovery_support::{self, Scripts, Stack, SyntheticRepo};
 use futures_util::future::BoxFuture;
+use std::time::Instant;
 use tower::ServiceExt;
 
 /// A pool over the empty quota ledger of a fresh home. These sites never record.
@@ -85,7 +94,7 @@ impl DispatchExecutor for ParentWakes {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
-    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _pending_inputs: &'a [ChatEvent],
     _launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     let session_id = session_id.to_string();
@@ -141,9 +150,7 @@ impl BackendLifecycle for QuotaOnceLifecycle {
   }
 }
 
-fn register_improve_port(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_improve_port(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(recovery_support::scripted_type(
     TEST_BACKEND_TYPE,
     BackendTraits {
@@ -154,7 +161,7 @@ fn register_improve_port(
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     Some(Arc::new(QuotaOnceLifecycle)),
   ))?;
@@ -179,12 +186,12 @@ struct LoopHarness {
   _repo: SyntheticRepo,
   manager: SessionMetadata,
   child: SessionMetadata,
-  state: command::ImproveState,
+  state: ImproveState,
   scripts: Scripts,
   wakes: Arc<Mutex<Vec<String>>>,
-  process_guard: process_guard::ProcessGroupGuard,
+  process_guard: ProcessGroupGuard,
   _git_override_guard: AsyncMutexGuard<'static, ()>,
-  _write_timeout: charliebot_tasks::git::GitWriteTimeoutOverride,
+  _write_timeout: GitWriteTimeoutOverride,
 }
 
 impl LoopHarness {
@@ -296,7 +303,7 @@ impl LoopHarness {
     let state = command::reserve_loop_state(
       &stack.cfg,
       &manager.id,
-      &command::Reservation {
+      &Reservation {
         goal: "initial goal",
         work_branch: "improve/port-test",
         repo_path: repo.repo.to_str().expect("synthetic repo path is UTF-8"),
@@ -341,7 +348,7 @@ impl LoopHarness {
       state,
       scripts,
       wakes,
-      process_guard: process_guard::ProcessGroupGuard::new(),
+      process_guard: ProcessGroupGuard::new(),
       _git_override_guard: git_override_guard,
       _write_timeout: write_timeout,
     })
@@ -359,13 +366,8 @@ impl LoopHarness {
     let goal = self.state.goal.clone();
     let loop_id = self.state.loop_id;
     let handle = tokio::spawn(async move {
-      let spec = sequence::LoopSpec {
-        session_id: &session_id,
-        loop_id,
-        iterations,
-        child_id: &child_id,
-        goal: &goal,
-      };
+      let spec =
+        LoopSpec { session_id: &session_id, loop_id, iterations, child_id: &child_id, goal: &goal };
       sequence::run_improve_sequence(&spec, &cfg, &tree, &repo_root, &pool, &adapter).await;
     });
     ControllerTask { _abort_on_drop: AbortOnDrop(handle.abort_handle()), handle }
@@ -394,7 +396,7 @@ impl LoopHarness {
     }
   }
 
-  fn events(&self, session_id: &str) -> Vec<charliebot_store::ChatEvent> {
+  fn events(&self, session_id: &str) -> Vec<ChatEvent> {
     self.stack.run_events(session_id).expect("session facts read")
   }
 
@@ -492,7 +494,7 @@ fn event_script(event: &Value, exit_code: i32) -> String {
   format!("printf '%s\\n' '{}'; exit {exit_code}", event)
 }
 
-fn child_close_facts(events: &[charliebot_store::ChatEvent]) -> Vec<Value> {
+fn child_close_facts(events: &[ChatEvent]) -> Vec<Value> {
   events
     .iter()
     .filter(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
@@ -683,7 +685,7 @@ async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_messag
   assert!(harness.stack.run_records(&harness.child.id)?.is_empty());
   let state =
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
-  assert_eq!(state.status, command::LoopStatus::Failed);
+  assert_eq!(state.status, LoopStatus::Failed);
   assert!(
     state.blocked_reason.as_deref().is_some_and(|reason| reason.contains("- fake: quota_error")),
     "{state:?}"
@@ -707,7 +709,7 @@ async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_messag
     &pool_harness.manager.id,
     pool_harness.state.loop_id,
   )?;
-  assert_eq!(state.status, command::LoopStatus::Failed);
+  assert_eq!(state.status, LoopStatus::Failed);
   assert!(
     state.blocked_reason.as_deref().is_some_and(|reason| reason.contains("- fake: quota_error")),
     "{state:?}"
@@ -741,7 +743,7 @@ async fn a_launch_quota_failure_cools_the_only_member_with_its_reset() -> anyhow
   }));
   let state =
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
-  assert_eq!(state.status, command::LoopStatus::Failed);
+  assert_eq!(state.status, LoopStatus::Failed);
   assert_eq!(state.blocked_iteration, Some(1));
   assert!(
     state
@@ -796,7 +798,7 @@ async fn a_cooling_pool_member_is_followed_by_the_next_member() -> anyhow::Resul
   assert_eq!(
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?
       .status,
-    command::LoopStatus::Blocked
+    LoopStatus::Blocked
   );
   Ok(())
 }
@@ -814,7 +816,7 @@ async fn a_textual_quota_error_blocks_when_the_next_selection_finds_no_member() 
   assert_eq!(runs.len(), 1);
   let state =
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
-  assert_eq!(state.status, command::LoopStatus::Failed);
+  assert_eq!(state.status, LoopStatus::Failed);
   let final_report = harness.final_reports().remove(0);
   let summary = final_report["summary"].as_str().expect("final report summary is text");
   assert!(
@@ -1006,7 +1008,7 @@ async fn a_non_quota_failed_iteration_is_reported_and_the_loop_continues() -> an
   assert_eq!(
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?
       .status,
-    command::LoopStatus::Blocked
+    LoopStatus::Blocked
   );
   Ok(())
 }
@@ -1080,7 +1082,7 @@ async fn replaying_an_iteration_report_is_idempotent() -> anyhow::Result<()> {
     .await?;
 
   assert!(!created);
-  assert_eq!(replayed["id"], charliebot_store::compact::CompactValue::from(original["id"].clone()));
+  assert_eq!(replayed["id"], CompactValue::from(original["id"].clone()));
   assert_eq!(harness.events(&harness.manager.id).len(), event_count);
   assert_eq!(harness.wake_count(), wake_count);
   Ok(())
@@ -1218,7 +1220,7 @@ async fn recovery_loads_a_legacy_failed_state_without_end_error() -> anyhow::Res
   let harness = LoopHarness::new(&[], &[], Vec::new()).await?;
   let loop_id = harness.state.loop_id;
   let mut state = harness.state.clone();
-  state.status = command::LoopStatus::Failed;
+  state.status = LoopStatus::Failed;
   state.server_pid = Some(0);
   state.end_error = None;
   command::save_loop_state(&harness.stack.cfg, &harness.manager.id, &state)?;
@@ -1437,8 +1439,8 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
     "the child keeps the pool id the request named"
   );
 
-  let guard = process_guard::ProcessGroupGuard::new();
-  let deadline = std::time::Instant::now() + Duration::from_secs(30);
+  let guard = ProcessGroupGuard::new();
+  let deadline = Instant::now() + Duration::from_secs(30);
   let launched = loop {
     let runs = stack.run_records(&child_id)?;
     if let Some(run) = runs.first() {
@@ -1453,7 +1455,7 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
         break run.clone();
       }
     }
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the iteration run launches");
+    anyhow::ensure!(Instant::now() < deadline, "the iteration run launches");
     tokio::time::sleep(Duration::from_millis(10)).await;
   };
   assert_eq!(
@@ -1464,7 +1466,7 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
   assert_eq!(launched.model.as_deref(), Some("member-a-model"));
 
   while command::find_running_loop(&stack.cfg, &manager.id)?.is_some() {
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the loop settles within thirty seconds");
+    anyhow::ensure!(Instant::now() < deadline, "the loop settles within thirty seconds");
     tokio::time::sleep(Duration::from_millis(10)).await;
   }
   Ok(())
@@ -1505,7 +1507,7 @@ fn child_has_event(harness: &LoopHarness, event_type: &str) -> bool {
   harness.events(&harness.child.id).iter().any(|event| event["type"].as_str() == Some(event_type))
 }
 
-fn loop_status(harness: &LoopHarness) -> anyhow::Result<command::LoopStatus> {
+fn loop_status(harness: &LoopHarness) -> anyhow::Result<LoopStatus> {
   let state =
     command::load_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?
       .expect("the loop state is on disk");
@@ -1544,7 +1546,7 @@ async fn a_held_iteration_starts_once_when_space_returns_and_the_loop_continues(
   assert!(!child_has_event(&harness, event_types::RUN_LAUNCH_WITHHELD));
   assert_eq!(builds_of_run(&harness, &run_id), 0);
   assert!(harness.iteration_reports().is_empty());
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Running);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Running);
 
   harness.stack.set_min_free_disk_gib(0)?;
   harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
@@ -1590,7 +1592,7 @@ async fn a_user_stop_of_a_held_iteration_ends_the_loop_as_stopped() -> anyhow::R
     "the stopped iteration never reaches its backend"
   );
   assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
   assert_eq!(harness.final_reports().len(), 1);
   Ok(())
@@ -1682,7 +1684,7 @@ async fn an_iteration_an_outside_sigterm_ends_continues_once_and_the_loop_stays_
   let state =
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
   assert!(
-    matches!(state.status, command::LoopStatus::Blocked | command::LoopStatus::Completed),
+    matches!(state.status, LoopStatus::Blocked | LoopStatus::Completed),
     "{:?}",
     state.status
   );
@@ -1712,7 +1714,7 @@ async fn a_second_outside_sigterm_of_a_continued_iteration_closes_the_loop() -> 
   assert_eq!(harness.scripts.builds().len(), 2);
   let state =
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
-  assert_eq!(state.status, command::LoopStatus::Failed);
+  assert_eq!(state.status, LoopStatus::Failed);
   assert_eq!(state.blocked_iteration, Some(1));
   assert!(
     harness.iteration_reports().is_empty(),
@@ -1745,7 +1747,7 @@ async fn a_loop_stop_of_a_running_iteration_starts_no_continuation() -> anyhow::
   harness.finish_loop(task).await;
 
   assert_eq!(harness.scripts.builds().len(), 1, "the stopped loop starts no continuation build");
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   assert_eq!(harness.final_reports().len(), 1);
   Ok(())
 }
@@ -1764,10 +1766,7 @@ async fn a_loop_stop_after_an_iterations_finish_starts_no_continuation() -> anyh
   .await?;
   let task = harness.start_loop(1);
   let (run_id, pid) = first_iteration_with_pid(&harness).await?;
-  let gate = harness
-    .stack
-    .adapter
-    .hold_run_end_for_test(&run_id, charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = harness.stack.adapter.hold_run_end_for_test(&run_id, RunEndPoint::AfterFinish);
   sigterm_from_outside(pid);
   tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
   let stopped =
@@ -1785,7 +1784,7 @@ async fn a_loop_stop_after_an_iterations_finish_starts_no_continuation() -> anyh
     .count();
   assert_eq!(continuations, 0, "a stop after the finish creates no continuation record");
   assert_eq!(harness.scripts.builds().len(), 1, "the stopped loop starts no continuation build");
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   assert_eq!(harness.final_reports().len(), 1);
   Ok(())
 }
@@ -1818,7 +1817,7 @@ async fn an_iteration_held_between_the_stop_passes_ends_with_the_loop() -> anyho
     "the iteration held after the first pass never reaches its backend"
   );
   assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
   Ok(())
 }
@@ -1846,11 +1845,7 @@ async fn a_failed_stop_of_a_held_iteration_leaves_the_loop_running_and_its_retry
     user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id).await;
   drop(fault);
   assert!(stop.is_err(), "the held iteration's stop fails, and the user's stop reports it");
-  assert_eq!(
-    loop_status(&harness)?,
-    command::LoopStatus::Running,
-    "a failed stop leaves the loop running"
-  );
+  assert_eq!(loop_status(&harness)?, LoopStatus::Running, "a failed stop leaves the loop running");
   assert!(
     !child_has_event(&harness, event_types::RUN_STOP_REQUESTED),
     "the failed stop wrote no fact"
@@ -1861,7 +1856,7 @@ async fn a_failed_stop_of_a_held_iteration_leaves_the_loop_running_and_its_retry
       .await?,
     "the retried stop finds the still-running loop"
   );
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   harness.finish_loop(task).await;
 
@@ -1897,7 +1892,7 @@ async fn a_run_stop_of_a_held_iteration_blocks_the_loop_and_closes_its_child() -
 
   assert_eq!(builds_of_run(&harness, &run_id), 0);
   assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Blocked);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Blocked);
   assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
   assert_eq!(harness.final_reports().len(), 1);
   assert!(harness.wake_count() >= 1, "the parent hears of the blocked loop");
@@ -1927,7 +1922,7 @@ async fn a_restart_while_an_iteration_is_held_starts_it_once_when_space_returns(
     harness.stack.store().read_run_sync(&child, &run_id)?.expect("the held iteration is recorded");
   assert!(run.pid.is_none(), "still held after the restart while the disk is low");
   assert_eq!(builds_of_run(&harness, &run_id), 0);
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Interrupted);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Interrupted);
 
   harness.stack.set_min_free_disk_gib(0)?;
   harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
@@ -1987,7 +1982,7 @@ async fn an_iteration_registered_after_the_second_pass_of_a_stop_never_launches(
   assert_eq!(builds_of_run(&harness, &run_id), 0);
   assert!(child_has_event(&harness, event_types::RUN_LAUNCH_WITHHELD));
   assert!(child_has_event(&harness, event_types::RUN_STOP_REQUESTED));
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   Ok(())
 }
 
@@ -2016,7 +2011,7 @@ async fn a_failed_second_pass_leaves_an_unlaunched_iteration_that_never_builds()
     stop.is_err(),
     "the second pass's stop of the iteration fails, and the user's stop reports it"
   );
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   assert!(
     !child_has_event(&harness, event_types::RUN_STOP_REQUESTED),
     "the failed stop wrote no fact"
@@ -2054,7 +2049,7 @@ async fn a_held_iteration_of_a_stopped_loop_ends_without_a_build_when_space_retu
   );
   assert!(child_has_event(&harness, event_types::RUN_LAUNCH_WITHHELD));
   assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
-  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
   assert_eq!(harness.final_reports().len(), 1);
   Ok(())

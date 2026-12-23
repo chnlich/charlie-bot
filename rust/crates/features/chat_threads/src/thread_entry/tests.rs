@@ -39,9 +39,16 @@ use crate::listener::place::ListenerPlace;
 use crate::listener::sender_role::SenderRole;
 use crate::listener::{arrival, attach};
 use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
+use charliebot_core::config::{
+  CallClass, CallTarget, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
+};
 use charliebot_services::listener::{ListenerPlatform, ResolvedPlace};
+use charliebot_store::ChatEvent;
 use charliebot_store::listener_files::{self, ListenerFile};
+use charliebot_tasks::session_archive::ArchiveMode;
 use std::collections::BTreeMap;
+use std::time::SystemTime;
+use tempfile::NamedTempFile;
 
 const SCOPE: &str = "fakechat_reply_scope.md";
 
@@ -540,18 +547,16 @@ impl Home {
       label: "Synthetic fakechat".to_string(),
       model: "synthetic-model".to_string(),
       prompt_overlay: None,
-      billing: auto.then_some(charliebot_core::config::PoolBilling::Subscription),
+      billing: auto.then_some(PoolBilling::Subscription),
       backend_type: "synthetic".to_string(),
       type_fields: Default::default(),
       visible: true,
     });
-    loaded.backends.pools.push(charliebot_core::config::PoolConfig {
+    loaded.backends.pools.push(PoolConfig {
       id: "pool".to_string(),
       label: "Pool".to_string(),
-      rule: charliebot_core::config::PoolRule::Rotate,
-      members: vec![charliebot_core::config::PoolMember {
-        backend: "synthetic-fakechat".to_string(),
-      }],
+      rule: PoolRule::Rotate,
+      members: vec![PoolMember { backend: "synthetic-fakechat".to_string() }],
       visible: true,
     });
     loaded.backends.options.push(BackendOption {
@@ -559,41 +564,32 @@ impl Home {
       label: "Synthetic strong".to_string(),
       model: "synthetic-model".to_string(),
       prompt_overlay: None,
-      billing: auto.then_some(charliebot_core::config::PoolBilling::Payg),
+      billing: auto.then_some(PoolBilling::Payg),
       backend_type: "synthetic".to_string(),
       type_fields: Default::default(),
       visible: true,
     });
-    loaded.backends.routing =
-      command.map(|command| charliebot_core::config::RoutingConfig { command });
+    loaded.backends.routing = command.map(|command| RoutingConfig { command });
     if new_session {
-      loaded.backends.calls = [(
-        charliebot_core::config::CallClass::NewSession,
-        charliebot_core::config::CallTarget::Backend("synthetic-fakechat".to_string()),
-      )]
-      .into_iter()
-      .collect();
+      loaded.backends.calls =
+        [(CallClass::NewSession, CallTarget::Backend("synthetic-fakechat".to_string()))]
+          .into_iter()
+          .collect();
     }
     if auto {
-      loaded.backends.pools.push(charliebot_core::config::PoolConfig {
+      loaded.backends.pools.push(PoolConfig {
         id: "auto".to_string(),
         label: "Auto".to_string(),
-        rule: charliebot_core::config::PoolRule::Priority,
+        rule: PoolRule::Priority,
         members: vec![
-          charliebot_core::config::PoolMember { backend: "synthetic-fakechat".to_string() },
-          charliebot_core::config::PoolMember { backend: "synthetic-strong".to_string() },
+          PoolMember { backend: "synthetic-fakechat".to_string() },
+          PoolMember { backend: "synthetic-strong".to_string() },
         ],
         visible: true,
       });
       loaded.backends.calls = [
-        (
-          charliebot_core::config::CallClass::Thread,
-          charliebot_core::config::CallTarget::Backend("auto".to_string()),
-        ),
-        (
-          charliebot_core::config::CallClass::NewSession,
-          charliebot_core::config::CallTarget::Backend("synthetic-fakechat".to_string()),
-        ),
+        (CallClass::Thread, CallTarget::Backend("auto".to_string())),
+        (CallClass::NewSession, CallTarget::Backend("synthetic-fakechat".to_string())),
       ]
       .into_iter()
       .collect();
@@ -778,7 +774,7 @@ impl Home {
       .load_chat_events_sync(session_id)
       .expect("the chat log reads")
       .iter()
-      .map(charliebot_store::ChatEvent::to_value)
+      .map(ChatEvent::to_value)
       .collect()
   }
 
@@ -1144,7 +1140,7 @@ fn an_absent_host_scope_doc_falls_back_to_the_repo_scope_doc() {
   let (_dir, repo) = checkout(&all_docs("repo scope"));
   let plain_home = tempfile::tempdir().unwrap();
   let no_scope_doc = home(&[]);
-  let home_is_a_file = tempfile::NamedTempFile::new().unwrap();
+  let home_is_a_file = NamedTempFile::new().unwrap();
   for host in [plain_home.path(), no_scope_doc.path(), home_is_a_file.path()] {
     let contract = thread_reply_contract(&repo, host, &FAKECHAT, "platform part").unwrap();
     assert_eq!(contract.text, "platform part\n\nrepo scope\nred line\nreply format");
@@ -2772,9 +2768,7 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
     fs::write(home.path().join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.chat_threads", |hooks| {
-        crate::register(hooks, &charliebot_services::Late::default())
-      })
+      .install_package("features.chat_threads", |hooks| crate::register(hooks, &Late::default()))
       .unwrap();
     let config = registry.load_config(home.path()).unwrap();
     assert_eq!(crate::config::configured_mode(&config).as_str(), expected);
@@ -2785,9 +2779,7 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
     fs::write(home.path().join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.chat_threads", |hooks| {
-        crate::register(hooks, &charliebot_services::Late::default())
-      })
+      .install_package("features.chat_threads", |hooks| crate::register(hooks, &Late::default()))
       .unwrap();
     assert!(registry.load_config(home.path()).is_err(), "{body}");
   }
@@ -2991,7 +2983,7 @@ async fn reconcile_aligns_thread_sessions_and_leaves_web_sessions_unwritten() {
 }
 
 /// A session's metadata file as its bytes and modification time.
-fn metadata_file(home: &Home, session_id: &str) -> (Vec<u8>, std::time::SystemTime) {
+fn metadata_file(home: &Home, session_id: &str) -> (Vec<u8>, SystemTime) {
   let path = home.features.store.metadata_path(session_id);
   let mtime = fs::metadata(&path).unwrap().modified().unwrap();
   (fs::read(&path).unwrap(), mtime)
@@ -3340,10 +3332,7 @@ async fn a_thread_session_in_self_mode_archives_itself_when_its_completion_holds
     true,
   );
   home.thread_session("s1", origin()).await;
-  assert_eq!(
-    session_archive::mode_of(&home.meta("s1").await).unwrap(),
-    session_archive::ArchiveMode::SelfMode
-  );
+  assert_eq!(session_archive::mode_of(&home.meta("s1").await).unwrap(), ArchiveMode::SelfMode);
   register_live_run(&home, "s1", "run-1").await;
 
   let completion = home.handles.tasks.completion.clone();

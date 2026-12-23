@@ -25,6 +25,7 @@ use serde::Serialize;
 
 use crate::assertion_outcome::outcome;
 pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
+use crate::chart_html;
 use crate::claim_labels;
 use crate::fork_kind::{self, FORK_KIND};
 use crate::fork_question;
@@ -518,12 +519,15 @@ fn check_byte_integrity(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
 }
 
 fn check_style_verbatim(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
-  let page_styles = find(&context.nodes, 0, "style", &[]);
+  let page_styles = chart_html::other_styles(&context.nodes);
   if page_styles.len() != 1 {
     return Ok(vec![outcome(
       STYLE_VERBATIM,
       false,
-      format!("page carries {} <style> blocks, expected exactly one", page_styles.len()),
+      format!(
+        "page carries {} <style> blocks beyond its chart figures' unchanged styles, expected exactly one",
+        page_styles.len()
+      ),
     )]);
   }
   let template_rel = prompt_doc_path(genre_template(context.genre));
@@ -541,7 +545,7 @@ fn check_style_verbatim(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
       template_styles.len()
     );
   }
-  let page_text = str_methods::collapse_whitespace(&element_text(&context.nodes, page_styles[0]));
+  let page_text = str_methods::collapse_whitespace(&page_styles[0]);
   let template_text =
     str_methods::collapse_whitespace(&element_text(&template_nodes, template_styles[0]));
   if page_text == template_text {
@@ -3162,6 +3166,8 @@ mod tests {
     let end = template.find("</style>").expect("the style block closes") + "</style>".len();
     format!("<html><head>{}</head><body>{body}</body></html>", &template[start..end])
   }
+
+  mod chart_page_tests;
 
   /// A sitrep page that passes every sitrep assertion: four numbered sections, a body with a source link, and an
   /// inference item that names its deciding check.

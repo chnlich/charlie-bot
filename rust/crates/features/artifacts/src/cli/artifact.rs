@@ -7,7 +7,8 @@
 //! probe in the foreground, records the read in the page's session, and prints the report body; a record the server
 //! refuses for an ended run keeps the read for the rerun (`kept_read`). A `waiting` page has no cold read here:
 //! `web status set` runs it with the item, so `check` skips that step and prints a note. `wrap` assembles a genre page
-//! and can pre-render its math.
+//! and can pre-render its math. `chart` writes a switchable
+//! figure from a rows file.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::runtime::{Builder, Runtime};
 
+use super::chart::{self, ChartArgs};
 use super::kept_read::{self, ProbeResult};
 use super::wrap::WrapArgs;
 use crate::{artifact_check, taste_gate};
@@ -56,6 +58,8 @@ enum ArtifactCommand {
   Check(CheckArgs),
   /// Assemble a genre page from a content fragment
   Wrap(WrapArgs),
+  /// Write the HTML fragment of a switchable figure from a CSV file of rows
+  Chart(ChartArgs),
 }
 
 #[derive(Args)]
@@ -121,6 +125,10 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
       }
     },
     ArtifactCommand::Wrap(wrap_args) => run_wrap(&matches, &wrap_args, args),
+    ArtifactCommand::Chart(chart_args) => {
+      print!("{}", chart::run(&chart_args)?);
+      flush_stdout()
+    }
   }
 }
 

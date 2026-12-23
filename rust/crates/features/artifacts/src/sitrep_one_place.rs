@@ -1,7 +1,7 @@
 //! The sitrep page's one-place assertion: a run of text that two of its slots share states one fact in two places.
 //! The slots are the blocks that carry a status, a decision, a KPI, a table row or a chart track. A link's label and a
-//! reference marker are skipped, so a fact named once and linked from another slot passes. The check reads text only;
-//! ASCII words and Han characters contribute different weights to the shared-run limit.
+//! reference marker are skipped, so a fact named once and linked from another slot passes. The rows of an `artifact chart` figure are views of one
+//! data set that the reader switches between, so they are no slots. The check reads text only; ASCII words and Han characters contribute different weights to the shared-run limit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +9,7 @@ use charliebot_core::{str_methods, text_repr};
 use charliebot_html::dom::{Child, Element};
 
 use crate::assertion_outcome::{AssertionOutcome, outcome};
+use crate::chart_html;
 
 /// The assertion that no run of text shared by two slots of a sitrep page states one fact in both.
 pub(crate) const ONE_PLACE: &str = "sitrep-one-place";
@@ -68,7 +69,7 @@ fn slots(nodes: &[Element]) -> Vec<Slot> {
   (0..nodes.len())
     .filter_map(|index| {
       let selector = slot_selector(nodes, index)?;
-      if has_slot_ancestor(nodes, index) {
+      if has_slot_ancestor(nodes, index) || chart_html::in_figure(nodes, index) {
         return None;
       }
       let text = str_methods::collapse_whitespace(&slot_text(nodes, index));

@@ -147,6 +147,14 @@
     {% set defer_concurrency_badge_poll = true %}
     {% include 'partials/concurrency_badge.html' %}
   </header>
+  <script>
+    // Framed beside the chat (side-pane.js), the chat is already on screen, so the way back to it goes.
+    if (window.frameElement && window.frameElement.id === 'side-pane-frame') {
+      const back = document.querySelector('.back-link');
+      back.nextElementSibling.remove();
+      back.remove();
+    }
+  </script>
 
   <!-- Form bar -->
   <div class="border-b border-slate-200 px-4 py-3 bg-slate-50">

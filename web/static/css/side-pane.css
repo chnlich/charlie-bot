@@ -1,0 +1,10 @@
+/* The page framed beside the chat (side-pane.js). */
+#side-pane { display: flex; flex-direction: column; flex: none; min-width: 0; border-left: 1px solid #334155; }
+#side-pane-handle { touch-action: none; }
+.side-pane-bar { display: flex; align-items: center; gap: 0.5rem; height: 44px; flex: none; padding: 0 0.75rem;
+  border-bottom: 1px solid #334155; background: rgba(30, 41, 59, 0.5); }
+.side-pane-title { flex: 1 1 auto; min-width: 0; }
+#side-pane-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; }
+/* A drag keeps its moves while the pointer is over the framed page. */
+body.resizing #side-pane-frame { pointer-events: none; }
+body.side-pane-covers-sidebar #sidebar, body.side-pane-covers-sidebar #resize-handle { display: none; }

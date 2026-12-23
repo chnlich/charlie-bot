@@ -202,6 +202,8 @@ const ON_DEMAND_FILES = Object.freeze([
 
 // Excluded: each same-origin file the loaders name that the worker does not store, with the reason.
 const ON_DEMAND_EXCLUDED = Object.freeze({
+  '/static/js/side-pane.js': 'side pane: frames a page the server serves; the copy holds none',
+  '/static/css/side-pane.css': 'side pane: the stylesheet of the pane',
   '/static/features/terminal/terminal_b64.js': 'terminal: a shell session on the server, no stored content',
   '/static/features/terminal/terminal_clipboard.js': 'terminal: a shell session on the server, no stored content',
   '/static/features/terminal/terminal_mount.js': 'terminal: a shell session on the server, no stored content',

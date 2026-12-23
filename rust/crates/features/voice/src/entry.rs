@@ -32,7 +32,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     HomeCard {
       name: "Talk to the chief",
       url: TALK_HOME_CARD_URL,
-      description: "Speak to the chief session and hear every session's replies read aloud, on this phone.",
+      description: "Speak to the chief session and hear every session's replies read aloud.",
     },
     talk::talk_configured,
   )?;

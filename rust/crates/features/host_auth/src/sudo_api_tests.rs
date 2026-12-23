@@ -9,12 +9,14 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+  ReviewImageReads,
 };
 use charliebot_services::{HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::build_handles;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::{RunKind, RunRecord};
-use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_store::{ChatEvent, CreateTask, StoreResult, TaskCaller};
 use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::FutureExt;
@@ -59,7 +61,7 @@ fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(NeverBuilt),
@@ -258,18 +260,14 @@ impl DispatchExecutor for WakeRecorder {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
-    pending_inputs: &'a [charliebot_store::ChatEvent],
+    pending_inputs: &'a [ChatEvent],
     _launch_run_id: Option<&'a str>,
-  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
       let input_types = pending_inputs
         .iter()
         .map(|event| {
-          event
-            .get("type")
-            .and_then(charliebot_store::compact::CompactValue::as_str)
-            .unwrap_or_default()
-            .to_string()
+          event.get("type").and_then(CompactValue::as_str).unwrap_or_default().to_string()
         })
         .collect();
       self

@@ -128,20 +128,14 @@ pub(crate) async fn check_records(
 
 #[cfg(test)]
 mod tests {
-  use serde_json::json;
+  use serde_json::{Value, json};
 
   use super::*;
-  use crate::test_support::read_page_genre_fixture;
+  use crate::test_support::{Home, read_page_genre_fixture};
 
   /// Records the round of a submission that the unread answer held on its code findings: the verb records that round
   /// before it prints the findings.
-  async fn record_held_round(
-    home: &crate::test_support::Home,
-    sid: &str,
-    text: &str,
-    unread: &serde_json::Value,
-    run_id: &str,
-  ) {
+  async fn record_held_round(home: &Home, sid: &str, text: &str, unread: &Value, run_id: &str) {
     let findings: Vec<String> =
       serde_json::from_value(unread["code_findings"].clone()).expect("the held findings");
     assert!(!findings.is_empty(), "the submission holds on a code finding");
@@ -279,7 +273,6 @@ mod tests {
   #[tokio::test]
   async fn a_code_refusal_before_the_first_read_is_a_recorded_submission() {
     use crate::reply::unread_reply;
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -302,7 +295,6 @@ mod tests {
 
   #[test]
   fn code_refusal_keeps_known_terms_out_but_refuses_child_session_from_the_real_vocabulary() {
-    use crate::test_support::Home;
     use charliebot_tasks::reader_vocabulary;
     use charliebot_user_text_checks::{UserTextChecks, UserTextChecksConfig, VOCABULARY_RULE_TERM};
 
@@ -349,7 +341,6 @@ mod tests {
   async fn a_code_refusal_counts_and_the_third_submission_posts_with_its_findings() {
     use crate::reply::{record_reply_check, unread_reply};
     use crate::reply_post::post_web_reply_with_identity;
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -404,7 +395,6 @@ mod tests {
   async fn a_reader_that_never_answers_counts_each_submission_and_the_third_posts_once() {
     use crate::reply::{record_reply_check, unread_reply};
     use crate::reply_post::post_web_reply_with_identity;
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -450,7 +440,7 @@ mod tests {
         .await
         .expect("the third submission posts");
     assert_eq!(receipt["remaining_findings"], json!([finding]));
-    let posted: Vec<serde_json::Value> =
+    let posted: Vec<Value> =
       home.events(&sid).into_iter().filter(|event| event["type"] == "web_reply").collect();
     assert_eq!(posted.len(), 1);
     assert_eq!(posted[0]["web_reply"]["findings"], json!([finding]));
@@ -459,7 +449,6 @@ mod tests {
   #[tokio::test]
   async fn a_repeated_post_after_a_lost_response_stores_one_reply() {
     use crate::reply_post::post_web_reply_with_identity;
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -496,7 +485,6 @@ mod tests {
   {
     use crate::reply::unread_reply;
     use crate::reply_post::post_web_reply_with_identity;
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -541,7 +529,6 @@ mod tests {
   #[tokio::test]
   async fn an_unread_check_that_holds_on_a_code_finding_records_no_round() {
     use crate::reply::{reply_sha256, unread_reply};
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -567,7 +554,6 @@ mod tests {
     use crate::reply::unread_reply;
     use crate::reply_holds::BOUNDARY_REFUSAL;
     use crate::reply_post::post_web_reply_with_identity;
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -601,7 +587,6 @@ mod tests {
   async fn a_sentence_finding_is_read_again_and_the_third_submission_posts_with_it_recorded() {
     use crate::reply::{record_reply_check, unread_reply};
     use crate::reply_post::post_web_reply_with_identity;
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -660,7 +645,6 @@ mod tests {
   #[tokio::test]
   async fn a_decision_sentence_with_no_link_holds_the_reply_until_it_is_read_again() {
     use crate::reply::{record_reply_check, unread_reply};
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
@@ -697,7 +681,6 @@ mod tests {
   #[tokio::test]
   async fn a_decision_sentence_with_a_plan_page_link_is_not_held_for_its_link() {
     use crate::reply_post::post_web_reply_with_identity;
-    use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;

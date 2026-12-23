@@ -3,18 +3,19 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::bail;
 use charliebot_agents::backend_pool::{BackendPool, build_pool};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
-  ResumeStyle, Translate, TransportKind,
+  ResumeStyle, ReviewImageReads, Translate, TransportKind,
 };
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
@@ -38,8 +39,8 @@ pub enum Start {
 #[derive(Debug)]
 pub struct EmptyFailure;
 
-impl fmt::Display for EmptyFailure {
-  fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for EmptyFailure {
+  fn fmt(&self, _: &mut Formatter<'_>) -> fmt::Result {
     Ok(())
   }
 }
@@ -118,7 +119,7 @@ impl AgentBackend for ScriptedAgent {
     _base_env: &'a Env,
     _prompt: &'a str,
     _system: &'a str,
-    _timeout: Option<std::time::Duration>,
+    _timeout: Option<Duration>,
   ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
     Some(Box::pin(async { bail!("native one-shot is unused in this test") }))
   }
@@ -257,7 +258,7 @@ fn register_scripted(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     manual_compact: false,
     compact_hint: None,
     resume_reloads_instructions: true,
-    review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+    review_image_reads: ReviewImageReads::None,
   };
   registry.backend_type(BackendTypeRegistration {
     type_name: "scripted",

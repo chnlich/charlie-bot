@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 use charliebot_cron::backup::RETENTION_ARGS;
 use charliebot_cron::backup::config::ResticSettings;
 use charliebot_cron::backup::restic_program;
+use nix::sys::signal::{self, Signal};
+use nix::unistd::Pid;
+use serde_json::Value;
 use tempfile::TempDir;
 
 /// A local directory repository initialized with a synthetic password, beside the home a case backs up.
@@ -233,7 +236,7 @@ fn retention_keeps_the_last_three_days_and_one_snapshot_of_each_recent_week() {
 
   let output = restic_command(&fixture.settings).arg("snapshots").arg("--json").output().unwrap();
   assert!(output.status.success(), "the snapshot list reads");
-  let snapshots: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+  let snapshots: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
   let mut dates: Vec<String> =
     snapshots.iter().map(|snapshot| snapshot["time"].as_str().unwrap()[..10].to_string()).collect();
   dates.sort();
@@ -323,15 +326,15 @@ fn backup_waits_for_a_live_retention_run() {
   // A forget --prune stopped mid-run stays alive, so its exclusive lock counts as live.
   let mut forget = fixture.start_forget();
   wait_until(|| !fixture.locks().is_empty());
-  let pid = nix::unistd::Pid::from_raw(forget.id() as i32);
-  nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGSTOP).unwrap();
+  let pid = Pid::from_raw(forget.id() as i32);
+  signal::kill(pid, Signal::SIGSTOP).unwrap();
 
   let settings = fixture.settings.clone();
   let backup = thread::spawn(move || settings.backup(&home));
   thread::sleep(Duration::from_secs(2));
   let waited = !backup.is_finished();
 
-  nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGCONT).unwrap();
+  signal::kill(pid, Signal::SIGCONT).unwrap();
   assert!(forget.wait().unwrap().success());
   let result = backup.join().unwrap();
   assert!(waited, "the backup finished while a live exclusive lock was held");

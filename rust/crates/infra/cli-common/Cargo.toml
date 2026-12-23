@@ -14,7 +14,6 @@ test-support = []
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
 clap.workspace = true
-percent-encoding.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

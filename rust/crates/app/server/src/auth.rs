@@ -18,6 +18,7 @@ use charliebot_compat::headers::header_text;
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::{APPLICATION_JSON, TEXT_HTML};
 use charliebot_compat::responses;
+use charliebot_compat::urlquote::query_value;
 use charliebot_core::run_token;
 use charliebot_services::pages::STATIC_URL_PREFIX;
 use http::{HeaderMap, Method, StatusCode, header};
@@ -124,30 +125,8 @@ pub fn websocket_authorized(
     return Ok(true);
   };
   // A repeated query parameter's last value is the one read.
-  let token = query
-    .map(|query| {
-      url_pairs(query)
-        .into_iter()
-        .rev()
-        .find(|(name, _)| name == "token")
-        .map(|(_, value)| value)
-        .unwrap_or_default()
-    })
-    .unwrap_or_default();
+  let token = query.and_then(|query| query_value(query, "token")).unwrap_or_default();
   credential_matches(&token, key)
-}
-
-/// A query split on `&`, with `+` as space and percent escapes decoded.
-fn url_pairs(query: &str) -> Vec<(String, String)> {
-  query
-    .split('&')
-    .filter(|pair| !pair.is_empty())
-    .map(|pair| {
-      let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-      let decode = |text: &str| request_path::decode(&text.replace('+', " "));
-      (decode(name), decode(value))
-    })
-    .collect()
 }
 
 /// The gate as an axum layer. It sits inside the request log, so its refusals are logged.

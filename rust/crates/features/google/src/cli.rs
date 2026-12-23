@@ -14,6 +14,7 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::request::{self, HttpClient, Request, RequestArgs};
 use charliebot_cli_common::urlencode::urlencode;
+use charliebot_compat::urlquote::query_pairs;
 use charliebot_core::config;
 use charliebot_core::credentials::write_credentials;
 use charliebot_core::headers::{CONTENT_TYPE, FORM_URLENCODED};
@@ -23,7 +24,6 @@ use charliebot_core::oauth::{
   REDIRECT_URI_FIELD, REFRESH_TOKEN_FIELD, REFRESH_TOKEN_GRANT,
 };
 use charliebot_core::paths;
-use charliebot_core::str_methods;
 use charliebot_core::yaml_scalar::dump_scalar;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use reqwest::Method;
@@ -744,41 +744,7 @@ fn urlsplit_query(url: &str) -> Result<Vec<(String, String)>, ()> {
   }
   let without_fragment = url.split('#').next().expect("split always yields a first part");
   let Some((_, query)) = without_fragment.split_once('?') else { return Ok(Vec::new()) };
-  Ok(
-    query
-      .split('&')
-      .filter(|pair| !pair.is_empty())
-      .map(|pair| match pair.split_once('=') {
-        Some((key, value)) => (unquote_plus(key), unquote_plus(value)),
-        None => (unquote_plus(pair), String::new()),
-      })
-      .collect(),
-  )
-}
-
-/// `+` becomes a space, then `%XX` bytes decode as UTF-8 with undecodable bytes replaced.
-fn unquote_plus(text: &str) -> String {
-  let source = text.as_bytes();
-  let mut bytes = Vec::with_capacity(source.len());
-  let mut index = 0;
-  while index < source.len() {
-    match source[index] {
-      b'+' => bytes.push(b' '),
-      b'%' if index + 2 < source.len() => match (
-        str_methods::hex_value(char::from(source[index + 1])),
-        str_methods::hex_value(char::from(source[index + 2])),
-      ) {
-        (Some(high), Some(low)) => {
-          bytes.push(high * 16 + low);
-          index += 2;
-        }
-        _ => bytes.push(b'%'),
-      },
-      byte => bytes.push(byte),
-    }
-    index += 1;
-  }
-  String::from_utf8_lossy(&bytes).into_owned()
+  Ok(query_pairs(query).collect())
 }
 
 /// The bytes `exchange-code` writes for one account: the edited or appended section, plus the document the
@@ -1748,13 +1714,7 @@ appointments and the tax paperwork of the household";
 
   fn consent_query(url: &str) -> Vec<(String, String)> {
     let (_, query) = url.split_once('?').expect("the consent URL carries a query");
-    query
-      .split('&')
-      .map(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (unquote_plus(key), unquote_plus(value))
-      })
-      .collect()
+    query_pairs(query).collect()
   }
 
   fn parameter<'a>(query: &'a [(String, String)], name: &str) -> &'a str {

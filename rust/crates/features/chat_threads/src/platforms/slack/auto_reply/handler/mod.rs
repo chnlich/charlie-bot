@@ -4,6 +4,7 @@
 //! minutes after it, a decided burst goes out by itself where the config allows; up to 24 hours after it, the decision is
 //! a draft only; after that the burst is ignored.
 
+mod bot;
 mod context;
 mod gate;
 mod guard;
@@ -81,6 +82,7 @@ pub(crate) async fn run_at(
     started,
     pipeline: &pipeline,
     searched: OnceCell::new(),
+    bot_user: OnceCell::new(),
     posted: Mutex::new(Vec::new()),
     triggers: &triggers,
     handled: Mutex::new(HashSet::new()),

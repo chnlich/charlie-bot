@@ -18,6 +18,7 @@ use super::super::message;
 use super::super::operator_answer;
 use super::super::pipeline::{Decided, Timing};
 use super::super::ts::SlackTs;
+use super::bot;
 use super::context::Run;
 use super::gate::{self, AutoSend};
 use super::guard;
@@ -52,6 +53,10 @@ pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Resu
   if let Some(record) = known.covering(channel, trigger_ts) {
     run.mark_handled(channel, record.covered.iter().copied());
     return covered_retry(run, known, record).await;
+  }
+  // The bot's own posts reach the trigger search without bot fields: the hit's `user` is the bot's user id.
+  if message::user(trigger) == Some(bot::user_id(run).await?) {
+    return Ok(None);
   }
   let reference = message::search_reference(channel, trigger)?;
   let direct = trigger.get("channel").is_some_and(message::is_direct);

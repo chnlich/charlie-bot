@@ -21,13 +21,23 @@ pub(super) struct RowOf<'a> {
 
 pub(super) async fn write_row(run: &Run<'_>, row: RowOf<'_>, reason: RowReason) -> Result<()> {
   let asker = asker_name(run, row.user).await?;
+  write_row_as(run, row, reason, &asker).await
+}
+
+/// `write_row` with the asker's name already resolved: the caller read the user object for its own check.
+pub(super) async fn write_row_as(
+  run: &Run<'_>,
+  row: RowOf<'_>,
+  reason: RowReason,
+  asker: &str,
+) -> Result<()> {
   log::write_skipped(
     run.features,
     run.session,
     SkippedRow {
       channel: row.channel,
       ts: row.ts,
-      asker: &asker,
+      asker,
       text: row.text,
       place: row.place,
       reason,
@@ -39,7 +49,11 @@ pub(super) async fn write_row(run: &Run<'_>, row: RowOf<'_>, reason: RowReason) 
 
 /// The display name of a Slack user, which the rows and the drafts show.
 pub(super) async fn asker_name(run: &Run<'_>, user: &str) -> Result<String> {
-  let profile = run.pipeline.slack().user(user).await?;
+  display_name(user, &run.pipeline.slack().user(user).await?)
+}
+
+/// The display name a `users.info` user object gives `user`, for a caller that already read the object.
+pub(super) fn display_name(user: &str, profile: &Value) -> Result<String> {
   for field in ["/profile/display_name", "/profile/real_name", "/real_name"] {
     if let Some(name) =
       profile.pointer(field).and_then(Value::as_str).filter(|name| !name.is_empty())

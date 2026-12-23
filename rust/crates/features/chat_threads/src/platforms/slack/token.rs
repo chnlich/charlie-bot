@@ -4,9 +4,11 @@ use std::path::Path;
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::ConfigError;
-use charliebot_core::credentials;
+use charliebot_core::credentials::{self, Credentials};
+use charliebot_core::hot_reload::HotReload;
 use reqwest::Url;
 
+use crate::platforms::slack::auto_reply::reader::SlackReader;
 use crate::platforms::slack::config;
 use crate::platforms::slack::slack_client::{
   AUTH_TEST, CONVERSATIONS_HISTORY, CONVERSATIONS_LIST, CONVERSATIONS_REPLIES, SEARCH_MESSAGES,
@@ -36,6 +38,15 @@ impl TokenKind {
 pub fn token(home: &Path, kind: TokenKind) -> Result<String, ConfigError> {
   let credentials = credentials::load_credentials(home)?;
   config::require_credential(&credentials, kind.key())
+}
+
+/// The CharlieBot bot's user id: the identity `auth.test` reports for the configured bot token.
+pub(crate) async fn bot_user_id(
+  credentials: &HotReload<Credentials>,
+  api_base: String,
+) -> anyhow::Result<String> {
+  let token = config::require_credential(&*credentials.get()?, TokenKind::Bot.key())?;
+  Ok(SlackReader::new(api_base, token)?.operator().await?.user_id)
 }
 
 /// The Slack Web API methods the user token may call through the CLI: the six read methods agents

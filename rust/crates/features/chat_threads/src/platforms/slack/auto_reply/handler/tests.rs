@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
-use axum::http::header::RETRY_AFTER;
-use axum::http::{StatusCode, Uri};
+use axum::http::header::{AUTHORIZATION, RETRY_AFTER};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use charliebot_agents::test_scripted::{ScriptRecord, TOOL_LESS_TYPE, register_scripted_types};
 use charliebot_core::event_types::{
@@ -63,6 +63,13 @@ const DM_CHANNEL: &str = "D0TESTPLAIN";
 /// A person who posts in the workspace but asks no question: the author of a thread root that the asker replies to.
 const OTHER_PERSON: &str = "U0TESTOTHER";
 const TOKEN: &str = "xoxp-test-user-token";
+/// The bot token the run reads the bot's own user id with.
+const BOT_TOKEN: &str = "xoxb-test-bot-token";
+/// The bot's own user id, as `auth.test` reports it for the bot token.
+const BOT_USER: &str = "U0TESTBOT";
+const BOT_ID: &str = "B0TESTBOT";
+/// A user of another app: its posts reach the trigger search in the same live form, under its own user id.
+const OTHER_BOT: &str = "U0TESTOTHERBOT";
 /// The default setting of `slack.auto_send_places`: the field is left out of the config file.
 const DEFAULT_PLACES: Option<&[&str]> = None;
 
@@ -108,7 +115,7 @@ impl Slack {
     let mut world = base_world();
     world.users.insert(
       COLLEAGUE.to_string(),
-      json!({"team_id": "T_TEST_HOME", "is_restricted": false, "is_ultra_restricted": false, "profile": {"display_name": "Colleague Test"}}),
+      json!({"team_id": "T_TEST_HOME", "is_restricted": false, "is_ultra_restricted": false, "is_app_user": true, "profile": {"display_name": "Colleague Test"}}),
     );
     world
       .channels
@@ -227,6 +234,7 @@ async fn handle(
   State(slack): State<Arc<Slack>>,
   uri: Uri,
   Query(query): Query<HashMap<String, String>>,
+  headers: HeaderMap,
   body: String,
 ) -> Response {
   let method = uri.path().trim_start_matches("/api/").to_string();
@@ -282,8 +290,23 @@ async fn handle(
     }
     return Json(slack.search(&query)).into_response();
   }
+  // `auth.test` names the caller: the bot token is the bot, and every other token the shared double's operator.
+  if method == "auth.test" && bearer_is(&headers, BOT_TOKEN) {
+    return Json(
+      json!({"ok": true, "user_id": BOT_USER, "bot_id": BOT_ID, "team_id": "T_TEST_HOME"}),
+    )
+    .into_response();
+  }
   let world = slack.world.lock().expect("the world is not poisoned");
   Json(world.answer(&method, &query)).into_response()
+}
+
+/// Whether the request's bearer token is `token`.
+fn bearer_is(headers: &HeaderMap, token: &str) -> bool {
+  headers
+    .get(AUTHORIZATION)
+    .and_then(|value| value.to_str().ok())
+    .is_some_and(|value| value.strip_prefix("Bearer ") == Some(token))
 }
 
 /// Whether a search is the material search of a decision: neither a trigger search, nor the operator's own posts.
@@ -331,8 +354,11 @@ impl Harness {
     let session = slack.session.clone();
     let dir = tempfile::tempdir().expect("the test home exists");
     fs::write(dir.path().join("config.yaml"), config_yaml(places)).expect("the config writes");
-    fs::write(dir.path().join("credentials.yaml"), format!("slack:\n  user_token: {TOKEN}\n"))
-      .expect("the credentials write");
+    fs::write(
+      dir.path().join("credentials.yaml"),
+      format!("slack:\n  user_token: {TOKEN}\n  bot_token: {BOT_TOKEN}\n"),
+    )
+    .expect("the credentials write");
     fs::write(dir.path().join(BOUND_FILE), if bound { session.as_str() } else { "" })
       .expect("the binding writes");
     let slack = Arc::new(slack);
@@ -588,6 +614,7 @@ async fn an_emoji_before_the_interim_point_stops_the_interim_sentence() {
     started: Instant::now(),
     pipeline: &pipeline,
     searched: OnceCell::new(),
+    bot_user: OnceCell::new(),
     posted: Mutex::new(Vec::new()),
     triggers: &[],
     handled: Mutex::default(),
@@ -1033,6 +1060,24 @@ fn dm_text(ago: i64, text: &str) -> (Value, Value) {
   ask(&place(PLAIN_DM, DM_CHANNEL, None), DM_CHANNEL, ago, text)
 }
 
+/// `user`'s post `ago` seconds before the run in `channel`, as a conversation read returns a bot's post, with its
+/// search hit in the live form: the hit names `user` and carries no bot fields.
+fn bot_post(
+  user: &str,
+  bot_id: &str,
+  channel: &str,
+  conversation: &Value,
+  ago: i64,
+  text: &str,
+) -> (Value, Value) {
+  let ts = ts_ago(ago);
+  let mut post = message(channel, &ts, user, text);
+  post["bot_id"] = json!(bot_id);
+  post["app_id"] = json!("A0TESTAPP");
+  post["bot_profile"] = json!({"name": "test-bot"});
+  (post, search_match(conversation, &ts, user, text))
+}
+
 /// A colleague's reply in the thread of `root` in `channel`, sent `ago` seconds before the run, with its search hit:
 /// the trigger of a thread burst.
 fn thread_ask(
@@ -1409,6 +1454,74 @@ async fn a_bot_post_that_mentions_the_operator_is_never_read() {
   assert_eq!(conversation_reads(&harness), 0, "a bot's post is not a question, so no run reads it");
   assert_eq!(harness.count(DRAFT_REGISTERED), 0);
   assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0, "a bot's post gets no row");
+}
+
+#[tokio::test]
+async fn the_bots_own_post_in_the_live_search_form_is_never_read() {
+  let slack = Slack::with_asks(vec![bot_post(
+    BOT_USER,
+    BOT_ID,
+    DM_CHANNEL,
+    &place(PLAIN_DM, DM_CHANNEL, None),
+    3720,
+    "a notice from the bot",
+  )]);
+  // The bot's user object resolves a name, so a row attempt on the base commit writes one.
+  slack.world.lock().expect("the world is not poisoned").users.insert(
+    BOT_USER.to_string(),
+    json!({"team_id": "T_TEST_HOME", "is_bot": true, "profile": {"display_name": "CharlieBot"}}),
+  );
+  slack.fail_conversation_reads.store(true, Ordering::SeqCst);
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  harness.run().await;
+  assert_eq!(conversation_reads(&harness), 0, "the bot's own post costs no conversation read");
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0);
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0, "the bot's own post gets no row");
+}
+
+#[tokio::test]
+async fn another_apps_bot_post_with_an_unread_burst_gets_no_row() {
+  let slack = Slack::with_asks(vec![bot_post(
+    OTHER_BOT,
+    "B0OTHERBOT",
+    DM_CHANNEL,
+    &place(PLAIN_DM, DM_CHANNEL, None),
+    3720,
+    "a notice from another app",
+  )]);
+  // The other app's user object tells a bot user, and resolves a name for the row a base commit writes.
+  slack.world.lock().expect("the world is not poisoned").users.insert(
+    OTHER_BOT.to_string(),
+    json!({"team_id": "T_TEST_HOME", "is_restricted": false, "is_ultra_restricted": false, "is_bot": true, "profile": {"display_name": "Other App"}}),
+  );
+  slack.fail_conversation_reads.store(true, Ordering::SeqCst);
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert!(conversation_reads(&harness) > 0, "the burst is read before the row is refused");
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0);
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0, "a bot user's unread burst gets no row");
+}
+
+#[tokio::test]
+async fn a_persons_question_beside_the_bots_post_in_one_group_dm_still_gets_its_reply() {
+  const MPIM: &str = "G0TESTMPIM";
+  let conversation = place(Place::Mpim, MPIM, None);
+  let bot_ask = bot_post(BOT_USER, BOT_ID, MPIM, &conversation, 1950, "a notice from the bot");
+  let question = format!("<@{OPERATOR}> what are the release notes?");
+  let slack = Slack::with_asks(vec![bot_ask, ask(&conversation, MPIM, 1900, &question)]);
+  slack
+    .world
+    .lock()
+    .expect("the world is not poisoned")
+    .channels
+    .insert(MPIM.to_string(), conversation);
+  let harness = Harness::start(Some(&["group_dm"]), true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0, "the bot's post gets no row");
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the person's question is drafted");
+  assert_eq!(harness.posted().len(), 1, "the reply is sent: a group DM is an automatic place here");
+  assert_eq!(harness.posted()[0]["channel"], MPIM, "the reply goes to the group DM");
 }
 
 #[tokio::test]

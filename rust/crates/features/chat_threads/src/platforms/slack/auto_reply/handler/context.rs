@@ -22,6 +22,9 @@ pub(super) struct Run<'a> {
   pub(super) pipeline: &'a Pipeline<'a>,
   /// The operator's posts that the run searched, taken at its first need (`posts::operator_posts`).
   pub(super) searched: OnceCell<Vec<Value>>,
+  /// The bot's own user id, taken at the first trigger that can be its post; a failed read is kept, so a run asks
+  /// Slack at most once (`bot::user_id`).
+  pub(super) bot_user: OnceCell<Result<String, String>>,
   /// The channels of the automatic replies this run posted (`posts::note_posted`).
   pub(super) posted: Mutex<Vec<String>>,
   /// The search's trigger messages.

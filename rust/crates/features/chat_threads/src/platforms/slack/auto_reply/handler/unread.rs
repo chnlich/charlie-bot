@@ -13,7 +13,7 @@ use super::guard;
 use super::log;
 use super::place;
 use super::policy::{IGNORE_AFTER_SECS, NO_REPLY_ROW_AFTER_SECS};
-use super::row::{RowOf, write_row};
+use super::row::{RowOf, display_name, write_row_as};
 
 /// The row of a burst that Slack would not let the run read for an hour. The row takes the trigger message's channel,
 /// record time, asker and text, and covers the burst's triggers. A read error within the hour, or for a burst outside
@@ -40,12 +40,6 @@ pub(super) async fn row(
     return Ok(None);
   };
   let ts = message::search_reference(channel, trigger)?.thread_ts.unwrap_or(trigger_ts);
-  tracing::warn!(
-    event = "slack_auto_reply_no_reply_row",
-    channel = %channel,
-    error = %format!("{error:#}"),
-    "the burst could not be read for an hour; the operator gets a row"
-  );
   let user = message::user(trigger).context("Slack message names no user")?;
   let place = place::of(&run.pipeline.slack().channel(channel).await?)?;
   // Read after the last Slack call: another run may have written a record while this one waited.
@@ -56,7 +50,19 @@ pub(super) async fn row(
   let covered: Vec<SlackTs> =
     triggers.into_iter().filter(|ts| log.covering(channel, *ts).is_none()).collect();
   let row = RowOf { channel, ts, user, text: message::text(trigger)?, place, covered: &covered };
-  write_row(run, row, RowReason::Undecided).await?;
+  // The user object the row names its asker by tells a bot user: another app's bot post reaches the unread row the
+  // same way when its search hit carries no bot fields, and gets no row.
+  let profile = run.pipeline.slack().user(user).await?;
+  if profile.get("is_bot").and_then(Value::as_bool) == Some(true) {
+    return Ok(None);
+  }
+  tracing::warn!(
+    event = "slack_auto_reply_no_reply_row",
+    channel = %channel,
+    error = %format!("{error:#}"),
+    "the burst could not be read for an hour; the operator gets a row"
+  );
+  write_row_as(run, row, RowReason::Undecided, &display_name(user, &profile)?).await?;
   Ok(Some(format!("{channel} {ts}: no reply could be written")))
 }
 

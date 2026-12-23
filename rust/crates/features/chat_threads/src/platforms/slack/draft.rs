@@ -27,7 +27,7 @@ use crate::platforms::slack::draft_target;
 use crate::platforms::slack::slack_client::{
   API_BASE, AUTH_TEST, CHANNEL, CHAT_POST_MESSAGE, CONVERSATIONS_OPEN, TEXT, THREAD_TS, USERS,
 };
-use crate::platforms::slack::token::TokenKind;
+use crate::platforms::slack::token::{self, TokenKind};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -165,10 +165,7 @@ impl SlackDraftPlatform {
 
   /// The CharlieBot bot's user id: the identity its bot token authenticates as.
   async fn bot_user(&self) -> anyhow::Result<String> {
-    let credentials = self.credentials.get()?;
-    let token =
-      crate::platforms::slack::config::require_credential(&credentials, TokenKind::Bot.key())?;
-    Ok(SlackReader::new(self.api_base.clone(), token)?.operator().await?.user_id)
+    token::bot_user_id(&self.credentials, self.api_base.clone()).await
   }
 }
 

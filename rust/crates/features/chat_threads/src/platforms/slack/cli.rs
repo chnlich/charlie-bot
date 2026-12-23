@@ -354,8 +354,11 @@ fn ack(args: &AckArgs) -> Result<(), CliExit> {
 mod tests {
   use std::io::{Read, Write};
   use std::net::{SocketAddr, TcpListener, TcpStream};
-  use std::thread;
+  use std::sync::mpsc::{Receiver, TryRecvError};
+  use std::thread::{self, JoinHandle};
   use std::time::Duration;
+
+  use tempfile::TempDir;
 
   use super::*;
 
@@ -369,7 +372,7 @@ mod tests {
     "  bot_token: synthetic-bot-token\n",
   );
 
-  fn credentials_home(text: &str) -> tempfile::TempDir {
+  fn credentials_home(text: &str) -> TempDir {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(config::CREDENTIALS_FILENAME), text).unwrap();
     home
@@ -398,16 +401,12 @@ mod tests {
   }
 
   /// One accepted connection answering a scripted status and body.
-  fn stub(status: u16, body: &[u8]) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
+  fn stub(status: u16, body: &[u8]) -> (String, Receiver<Vec<u8>>) {
     stub_with_type(status, "application/json", body)
   }
 
   /// One accepted connection answering a scripted status, content type and body.
-  fn stub_with_type(
-    status: u16,
-    content_type: &str,
-    body: &[u8],
-  ) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
+  fn stub_with_type(status: u16, content_type: &str, body: &[u8]) -> (String, Receiver<Vec<u8>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}/api", listener.local_addr().unwrap());
     let body = body.to_vec();
@@ -427,8 +426,7 @@ mod tests {
   }
 
   /// A local endpoint that records an accidental request and can be woken without waiting when no request is made.
-  fn no_call_stub() -> (String, SocketAddr, std::sync::mpsc::Receiver<bool>, thread::JoinHandle<()>)
-  {
+  fn no_call_stub() -> (String, SocketAddr, Receiver<bool>, JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let url = format!("http://{address}/api");
@@ -451,12 +449,8 @@ mod tests {
     (url, address, receiver, server)
   }
 
-  fn assert_no_request(
-    address: SocketAddr,
-    receiver: std::sync::mpsc::Receiver<bool>,
-    server: thread::JoinHandle<()>,
-  ) {
-    let no_request = matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+  fn assert_no_request(address: SocketAddr, receiver: Receiver<bool>, server: JoinHandle<()>) {
+    let no_request = matches!(receiver.try_recv(), Err(TryRecvError::Empty));
     if no_request {
       drop(TcpStream::connect(address).expect("the local stub wakes for cleanup"));
     }
@@ -714,7 +708,7 @@ mod tests {
     DownloadCommand { url: url.to_string(), output: output.to_path_buf(), token: kind.to_string() }
   }
 
-  fn output_path() -> (tempfile::TempDir, PathBuf) {
+  fn output_path() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("file.png");
     (dir, path)
@@ -895,7 +889,7 @@ mod tests {
     }
   }
 
-  fn body_file(text: &str) -> tempfile::TempDir {
+  fn body_file(text: &str) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("body.txt"), text).unwrap();
     dir

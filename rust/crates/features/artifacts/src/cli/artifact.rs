@@ -516,6 +516,7 @@ mod artifact_check_tests;
 
 #[cfg(test)]
 mod tests {
+  use std::collections::BTreeSet;
   use std::fs;
   use std::os::unix::fs::PermissionsExt;
   use std::sync::{Arc, Mutex};
@@ -525,9 +526,12 @@ mod tests {
   use super::*;
   use crate::test_support::{StubTasteHooks, plan_page, repo_checkout, repo_root};
   use charliebot_agents::backend_pool::BackendPool;
-  use charliebot_services::RuntimeHooks;
+  use charliebot_agents::quota_ledger::QuotaLedger;
+  use charliebot_agents::slot_reservation::ReservationTable;
+  use charliebot_agents::slot_selector::RotationPositions;
   use charliebot_services::child_env::AgentBaseEnvironment;
   use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
+  use charliebot_services::{HookError, RuntimeHooks, StartupStop};
   use charliebot_store::Store;
 
   /// The agent base environment the CLI's composition root builds, so a spawn from this host resolves `gh` to the
@@ -560,7 +564,7 @@ mod tests {
       StubTasteHooks.check_citations(html, home)
     }
 
-    fn precedent_ids_in(&self, text: &str) -> std::collections::BTreeSet<String> {
+    fn precedent_ids_in(&self, text: &str) -> BTreeSet<String> {
       StubTasteHooks.precedent_ids_in(text)
     }
 
@@ -572,12 +576,8 @@ mod tests {
       Ok(None)
     }
 
-    fn library_ids_in(
-      &self,
-      _texts: &[&str],
-      _home: &Path,
-    ) -> anyhow::Result<std::collections::BTreeSet<String>> {
-      Ok(std::collections::BTreeSet::new())
+    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<BTreeSet<String>> {
+      Ok(BTreeSet::new())
     }
 
     fn spawn_taste_check(
@@ -615,9 +615,7 @@ mod tests {
     }
   }
 
-  fn register_recording_taste(
-    registry: &mut RuntimeHooks,
-  ) -> Result<(), charliebot_services::HookError> {
+  fn register_recording_taste(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.register_taste_hooks(Arc::new(RecordingTasteHooks))
   }
 
@@ -642,11 +640,11 @@ mod tests {
       base_env: agent_base(home, repo_root),
       pool: Arc::new(BackendPool::new(
         Arc::clone(&registry),
-        Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home)),
-        Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-        Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+        Arc::new(QuotaLedger::open(home)),
+        Arc::new(ReservationTable::new(true)),
+        Arc::new(RotationPositions::default()),
       )),
-      startup_stop: charliebot_services::StartupStop::default(),
+      startup_stop: StartupStop::default(),
     }
   }
 
@@ -699,8 +697,7 @@ mod tests {
     )
     .unwrap();
     let artifact = home.path().join("page.html");
-    let waiting_page =
-      std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/waiting_page.html");
+    let waiting_page = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/waiting_page.html");
     std::fs::copy(waiting_page, &artifact).unwrap();
     let args = CheckArgs {
       file: artifact.display().to_string(),

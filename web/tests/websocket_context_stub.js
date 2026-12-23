@@ -28,7 +28,7 @@ function loadWebsocketContext(extraContext) {
     // The page global index.html renders next to the ?v= script URLs; websocket.js
     // is compared with the catch-up's asset_version.
     STATIC_ASSET_VERSION: 'stub-asset-version',
-    WEB_PROTOCOL: 1,
+    WEB_PROTOCOL: 2,
     document: {
       getElementById: () => null,
       // websocket.js announces socket closes, opens, replays and page-load
@@ -102,6 +102,10 @@ function prepareWebsocketGlobals(context) {
   if (context.document && !context.document.dispatchEvent) context.document.dispatchEvent = () => true;
   if (!context.CustomEvent) context.CustomEvent = CustomEvent;
   if (!context.TextEncoder) context.TextEncoder = TextEncoder;
+  // The catch-up batch's gzip inflate reads the platform stream globals; the vm context gets Node's.
+  if (!context.Blob) context.Blob = Blob;
+  if (!context.Response) context.Response = Response;
+  if (!context.DecompressionStream) context.DecompressionStream = DecompressionStream;
 }
 
 // The page-timers registry websocket.js and the list refresh defer their hidden-tab work through. A context whose

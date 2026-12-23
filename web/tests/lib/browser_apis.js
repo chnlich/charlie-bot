@@ -40,6 +40,11 @@ function createFakeWebSocketClass() {
     emitMessage(data) {
       if (this.onmessage) this.onmessage({data: JSON.stringify(data)});
     }
+
+    // A binary frame's payload, as the page's `binaryType = 'arraybuffer'` delivers it.
+    emitBinary(buffer) {
+      if (this.onmessage) this.onmessage({data: buffer});
+    }
   }
 
   return FakeWebSocket;

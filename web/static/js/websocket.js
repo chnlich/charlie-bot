@@ -48,8 +48,8 @@ let quickRetriesLeft = RECONNECT_QUICK_RETRY_LIMIT;
 // A close with code 1000 is a server stop, and a release's restart is ready a few seconds later. A visible page then
 // retries at this fixed interval until a socket opens. The window bounds it: after this long without a connection the
 // page falls back to the quick retry and the backoff, so a stalled switch or a rollback does not hold every visible
-// tab at two attempts a second. The window's end is 0 when no 1000 close is waiting on a connection.
-const RECONNECT_RESTART_RETRY_MS = 500;
+// tab at four attempts a second. The window's end is 0 when no 1000 close is waiting on a connection.
+const RECONNECT_RESTART_RETRY_MS = 250;
 const RECONNECT_RESTART_WINDOW_MS = 60000;
 let restartWindowEnd = 0;
 // A visible page replaces a connect attempt that has not opened within this many milliseconds with a fresh one. The
@@ -236,6 +236,7 @@ function clearConnectDeadline() {
 function closeSessionSocket() {
   cancelReconnect();
   clearConnectDeadline();
+  releasePageFetches();
   wsGeneration++;
   const socket = ws;
   ws = null;
@@ -286,12 +287,35 @@ function scheduleQuickRetry() {
   }, RECONNECT_QUICK_RETRY_MS);
 }
 
+// The page's requests wait out a socket's catch-up window: a replay's bytes and the catch-up's own
+// handshake own the slow link's turns, and a poll that fires inside the window would share them.
+// An open socket holds from its `open` event — a `subscribed` frame keeps the hold, since the
+// replay batch follows it — and the first frame past it, the batch's arrival, or the socket's
+// close releases. A hold that outlives this bound lapses on the next request instead: a socket
+// that never completes must not freeze the page.
+const PAGE_FETCH_HOLD_LIMIT_MS = 30000;
+const heldPageFetches = [];
+let pageFetchesHeld = false;
+let pageFetchHoldSince = 0;
+
+function holdPageFetches() {
+  pageFetchesHeld = true;
+  pageFetchHoldSince = Date.now();
+}
+
+function releasePageFetches() {
+  if (!pageFetchesHeld) return;
+  pageFetchesHeld = false;
+  const held = heldPageFetches.splice(0);
+  held.forEach((run) => run());
+}
+
 // Every fetch the page makes reports its success here, whatever endpoint issued
 // it. The page always defines fetch; the capability check keeps the vm harness
 // contexts that run this file without one loadable.
 const pageFetch = globalThis.fetch;
 if (typeof pageFetch === 'function') {
-  globalThis.fetch = (...args) => pageFetch(...args).then((response) => {
+  const reportFetch = (promise) => promise.then((response) => {
     // The page's first answer after a socket closed is its return point when the page was hidden (client-events.js).
     if (response.ok) {
       document.dispatchEvent(new CustomEvent('charliebot:page-answer'));
@@ -299,6 +323,17 @@ if (typeof pageFetch === 'function') {
     }
     return response;
   });
+  globalThis.fetch = (...args) => {
+    const call = () => reportFetch(pageFetch(...args));
+    if (!pageFetchesHeld) return call();
+    if (Date.now() - pageFetchHoldSince >= PAGE_FETCH_HOLD_LIMIT_MS) {
+      releasePageFetches();
+      return call();
+    }
+    return new Promise((resolve, reject) => {
+      heldPageFetches.push(() => call().then(resolve, reject));
+    });
+  };
 }
 
 function connectWS() {
@@ -320,8 +355,29 @@ function connectWS() {
       `/ws/sessions/${SESSION_ID}?cursor=${encodeURIComponent(handshakeCursor)}` +
       `&protocol=${encodeURIComponent(WEB_PROTOCOL)}`);
   const socket = new WebSocket(wsUrl);
+  // A catch-up's replay crosses as one gzip binary batch; text stays the wire form of every other
+  // frame. A batch inflates asynchronously, so messages that arrive while one is pending queue
+  // here and deliver in wire order once it has.
+  socket.binaryType = 'arraybuffer';
   ws = socket;
   wsOpen = false;
+  const pendingDeliveries = [];
+  let deliveryInflight = false;
+  const drainDeliveries = async () => {
+    while (pendingDeliveries.length > 0) {
+      const raw = pendingDeliveries.shift();
+      if (isStaleSocket(socket, generation)) {
+        pendingDeliveries.length = 0;
+        return;
+      }
+      try {
+        await deliverSocketMessage(raw);
+      } catch (error) {
+        console.error('WS message dispatch failed:', error);
+      }
+    }
+    deliveryInflight = false;
+  };
   // The attempt this one replaces is cancelled with its deadline. A hidden page sets no deadline for this attempt.
   clearConnectDeadline();
   if (document.visibilityState !== 'hidden') {
@@ -332,7 +388,6 @@ function connectWS() {
       connectWS();
     }, CONNECT_DEADLINE_MS);
   }
-  const replayBytesEncoder = new TextEncoder();
   replayBytes = 0;
   replayDone = false;
   replaySubscription = 0;
@@ -346,6 +401,9 @@ function connectWS() {
     clearConnectDeadline();
     console.log('WS connected');
     wsOpen = true;
+    // The replay that follows owns the link until its bytes have crossed; the page's requests wait
+    // it out. The first post-`subscribed` frame releases them, as does the socket's close.
+    holdPageFetches();
     reconnectDelay = 1000;
     quickRetriesLeft = RECONNECT_QUICK_RETRY_LIMIT;
     restartWindowEnd = 0;
@@ -373,56 +431,27 @@ function connectWS() {
     }
   };
 
-  socket.onmessage = (e) => {
+  socket.onmessage = (event) => {
     if (isStaleSocket(socket, generation)) return;
-    let data;
-    try { data = JSON.parse(e.data); } catch { return; }
-    const type = data && data.type;
-    if (type === 'subscribed') {
-      handleSubscribed(data);
+    const raw = event.data;
+    // A text frame with nothing inflight dispatches synchronously, as it always has; only a frame
+    // behind a pending batch waits for the drain.
+    if (!deliveryInflight && typeof raw === 'string') {
+      deliverSocketMessage(raw)
+          .catch((error) => console.error('WS message dispatch failed:', error));
       return;
     }
-    if (type === 'error' && pendingSubscribe && data.subscription === pendingSubscribe.subscription) {
-      // The subscribe request failed: the server kept its previous subscription, and the view
-      // keeps dropping session frames until a retry or a reconnect binds one again.
-      const request = pendingSubscribe;
-      pendingSubscribe = null;
-      switchWaitSession = null;
-      subscribeRefusedHandler(request);
-      return;
+    pendingDeliveries.push(raw);
+    if (!deliveryInflight) {
+      deliveryInflight = true;
+      drainDeliveries();
     }
-    if (type === 'catchup_complete') {
-      handleCatchupComplete(data);
-      return;
-    }
-    // A replay's frames are counted into the subscription's byte total until its `catchup_complete`.
-    const frameBytes = replayBytesEncoder.encode(e.data).length;
-    if (!replayDone) {
-      replayBytes += frameBytes;
-    }
-    // The view accepts only frames of the subscription it took. A switch drops every frame of the
-    // session it left from its click until its `subscribed` frame binds the target. A socket whose
-    // binding session is not the displayed one has nothing this view reads. The sidebar's frames name
-    // their own session and keep flowing. The list they paint therefore stays live across the switch,
-    // the way it does across the socket a network close leaves behind.
-    const registered = wsMessageHandlers.get(type);
-    if ((viewSubscription === null || boundSession !== SESSION_ID) && !(registered && registered.sidebar)) return;
-    if (!replayDone) {
-      document.dispatchEvent(new CustomEvent('charliebot:client-socket-replay', {detail: {bytes: frameBytes}}));
-    }
-    if (heldFrames !== null && !(registered && registered.sidebar)) {
-      // The cursor moves as the frame queues, as it moves when the frame renders, so a reconnect during the hold
-      // replays only the frames the queue has not taken.
-      if (!(registered && !registered.advancesCursor)) _bumpEventCursor(data);
-      heldFrames.push(data);
-      return;
-    }
-    handleWSEvent(data);
   };
 
   socket.onclose = (event) => {
     if (isStaleSocket(socket, generation)) return;
     clearConnectDeadline();
+    releasePageFetches();
     if (wsOpen) {
       document.dispatchEvent(new CustomEvent('charliebot:client-socket-close', {
         detail: {code: event ? event.code : null},
@@ -451,9 +480,104 @@ function connectWS() {
   socket.onerror = () => { if (!isStaleSocket(socket, generation)) socket.close(); };
 }
 
-// The server bound the socket to the requested session: bind the view to it and open the replay
-// bucket the replay that follows fills. A `subscribed` frame for any other number belongs to a
-// superseded request, whose replay the view drops with the rest of its frames.
+// UTF-8 sizing for the replay byte counts, shared by every socket's deliveries. Built on first
+// frame: a vm context that loads this file without the platform global stays loadable.
+let socketFrameEncoder = null;
+
+// One socket message, delivered in wire order: a text frame dispatches its JSON at once, and a
+// binary frame is one catch-up's gzip batch, whose members dispatch as the frames they replace.
+async function deliverSocketMessage(raw) {
+  if (typeof raw === 'string') {
+    let data;
+    try { data = JSON.parse(raw); } catch { return; }
+    dispatchSocketFrame(data, raw);
+    return;
+  }
+  // A binary frame is a catch-up batch: its bytes have all crossed the link, so the page's
+  // requests may run even before the batch has finished inflating.
+  releasePageFetches();
+  const members = await inflateCatchupBatch(raw);
+  for (const frame of members) {
+    // One member's handler failure drops that member alone, as a bad text frame always did.
+    try {
+      dispatchSocketFrame(frame, JSON.stringify(frame));
+    } catch (error) {
+      console.error('WS catch-up member dispatch failed:', error);
+    }
+  }
+}
+
+// The JSON members of one catch-up batch: the gzip body's array of the replay's frames and its
+// closing `catchup_complete`. An empty list drops a batch that does not inflate or parse.
+async function inflateCatchupBatch(buffer) {
+  let text;
+  try {
+    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+    text = await new Response(stream).text();
+  } catch (error) {
+    console.error('WS catch-up batch failed to inflate:', error);
+    return [];
+  }
+  try {
+    const frames = JSON.parse(text);
+    return Array.isArray(frames) ? frames : [];
+  } catch {
+    return [];
+  }
+}
+
+// One decoded socket frame, `rawText` its JSON text as it crossed the wire (a batch member's own
+// serialization): the control frames route by type, and every other frame counts toward the open
+// replay's byte total until its `catchup_complete`.
+function dispatchSocketFrame(data, rawText) {
+  const type = data && data.type;
+  if (type === 'subscribed') {
+    handleSubscribed(data);
+    return;
+  }
+  // Any frame past `subscribed` means the catch-up's bytes have crossed; only `subscribed` itself
+  // leaves the hold on, since the replay batch follows it on the same socket.
+  releasePageFetches();
+  if (type === 'error' && pendingSubscribe && data.subscription === pendingSubscribe.subscription) {
+    // The subscribe request failed: the server kept its previous subscription, and the view
+    // keeps dropping session frames until a retry or a reconnect binds one again.
+    const request = pendingSubscribe;
+    pendingSubscribe = null;
+    switchWaitSession = null;
+    subscribeRefusedHandler(request);
+    return;
+  }
+  if (type === 'catchup_complete') {
+    handleCatchupComplete(data);
+    return;
+  }
+  // A replay's frames are counted into the subscription's byte total until its `catchup_complete`.
+  const frameBytes = (socketFrameEncoder ??= new TextEncoder()).encode(rawText).length;
+  if (!replayDone) {
+    replayBytes += frameBytes;
+  }
+  // The view accepts only frames of the subscription it took. A switch drops every frame of the
+  // session it left from its click until its `subscribed` frame binds the target. A socket whose
+  // binding session is not the displayed one has nothing this view reads. The sidebar's frames name
+  // their own session and keep flowing. The list they paint therefore stays live across the switch,
+  // the way it does across the socket a network close leaves behind.
+  const registered = wsMessageHandlers.get(type);
+  if ((viewSubscription === null || boundSession !== SESSION_ID) && !(registered && registered.sidebar)) return;
+  if (!replayDone) {
+    document.dispatchEvent(new CustomEvent('charliebot:client-socket-replay', {detail: {bytes: frameBytes}}));
+  }
+  if (heldFrames !== null && !(registered && registered.sidebar)) {
+    // The cursor moves as the frame queues, as it moves when the frame renders, so a reconnect during the hold
+    // replays only the frames the queue has not taken.
+    if (!(registered && !registered.advancesCursor)) _bumpEventCursor(data);
+    heldFrames.push(data);
+    return;
+  }
+  handleWSEvent(data);
+}
+
+// The server bound the socket to the requested session: bind the view to it and hold the page's
+// requests for the replay that follows, whose bytes own the link until its `catchup_complete`.
 function handleSubscribed(data) {
   if (!pendingSubscribe || data.subscription !== pendingSubscribe.subscription ||
       data.session_id !== pendingSubscribe.session_id) {
@@ -462,6 +586,7 @@ function handleSubscribed(data) {
   pendingSubscribe = null;
   switchWaitSession = null;
   bindSubscription(data.session_id, data.subscription);
+  holdPageFetches();
 }
 
 // A replay's completion carries the session, the subscription number and the session's event

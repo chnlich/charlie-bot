@@ -134,7 +134,7 @@ test('registered connect handlers run after opening without sending a cursor fra
 
   context.connectWS();
   const socket = FakeWebSocket.instances.at(-1);
-  assert.equal(socket.url, '/ws/sessions/session-a?cursor=12&protocol=1');
+  assert.equal(socket.url, '/ws/sessions/session-a?cursor=12&protocol=2');
   socket.emitOpen();
 
   assert.deepEqual(sentBeforeHandler, [0]);

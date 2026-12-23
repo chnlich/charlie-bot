@@ -89,6 +89,8 @@ function createTalkController(deps) {
   let failureLine = null;
   // The notice the page shows now, whatever raised it.
   let shownNotice = null;
+  // What that notice still says once the talk has ended: null when it only promises what the running talk does.
+  let noticeAfterEnd = null;
   // Sessions whose spoken reply was not marked read: the next poll marks them again.
   const markPending = new Set();
 
@@ -96,15 +98,31 @@ function createTalkController(deps) {
     deps.ui.showState(talkFormat(text.state[key], args || {}), key);
   }
 
-  function showLine(line) {
+  function showLine(line, afterEnd = line) {
     deps.ui.showNotice(line);
     shownNotice = line;
+    noticeAfterEnd = afterEnd;
     return line;
   }
 
   function notify(key, args, sound) {
     if (sound) deps.cue(sound);
-    return showLine(talkFormat(text.notice[key], args || {}));
+    const line = talkFormat(text.notice[key], args || {});
+    if (key === 'tokenFailed' || key === 'listFailed') return showLine(line, null);
+    // A dropped connection promises to reconnect; a message it took with it stays unsent.
+    if (key === 'connectionDropped') return showLine(line, args.unsent ? text.notice.notSent : null);
+    return showLine(line);
+  }
+
+  // The ended talk retries and listens no more, so the notice on the screen stops saying that it does.
+  function settleNotice() {
+    if (shownNotice === null || shownNotice === noticeAfterEnd) return;
+    if (noticeAfterEnd !== null) {
+      showLine(noticeAfterEnd);
+      return;
+    }
+    deps.ui.hideNotice();
+    shownNotice = null;
   }
 
   // Clears the waiting proposal, if one waits, and reports whether one did. A caller that raises its own notice for the
@@ -235,7 +253,7 @@ function createTalkController(deps) {
 
   function showFailures() {
     if (failed.size) {
-      failureLine = showLine([...failed.values()].join(' '));
+      failureLine = showLine([...failed.values()].join(' '), null);
       return;
     }
     if (failureLine !== null && shownNotice === failureLine) {
@@ -819,6 +837,8 @@ function createTalkController(deps) {
     start: startListening,
 
     stop() {
+      // A start the microphone refused is already idle, and its notice names the fix.
+      if (mode !== 'idle') settleNotice();
       mode = 'idle';
       if (conn) closeConnection(conn);
       // Words that wait between two attempts have no connection whose close would report them.

@@ -1,11 +1,11 @@
 //! Slack test fixtures backed by the store, and a local Slack Web API and Socket Mode fake.
 
 use std::collections::BTreeMap;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -16,6 +16,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, serve};
+use charliebot_compat::http_client::Settings;
 use charliebot_core::event_types;
 use charliebot_services::{HookError, Late, RuntimeHooks};
 use charliebot_session_api::Handles;
@@ -24,6 +25,7 @@ use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use crate::channel_harness::{ChannelHome, HomeSpec, record_owner_dm};
 use crate::platforms::slack::slack_client::SlackClient;
@@ -32,7 +34,7 @@ use crate::platforms::slack::thread_contract::SLACK;
 /// A Slack ts at the current time plus `offset` in its six fraction digits. The backfill window reads a thread's newest
 /// message as its time, so a backfill test whose thread must be taken names its replies with this.
 pub(crate) fn recent_ts(offset: u32) -> String {
-  let secs = std::time::SystemTime::now()
+  let secs = SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
     .expect("the clock is after 1970")
     .as_secs();
@@ -193,7 +195,7 @@ pub(crate) struct FakeApi {
   pub state: Arc<FakeState>,
   /// The fake's Web API base URL, which a test home built `with_api` calls in place of Slack's.
   pub endpoint: String,
-  task: tokio::task::JoinHandle<()>,
+  task: JoinHandle<()>,
 }
 
 impl FakeApi {
@@ -232,7 +234,7 @@ impl FakeApi {
     let task = tokio::spawn(async move {
       serve(listener, app).await.expect("the local Slack fake serves");
     });
-    let http = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings {
+    let http = charliebot_compat::http_client::client(&Settings {
       https_proxy: None,
       no_proxy: Some("127.0.0.1,localhost".to_string()),
       cert_file: None,
@@ -588,7 +590,7 @@ async fn reaction(State(state): State<Arc<FakeState>>, request: Request<Body>) -
 /// The channel's history at or after `oldest`, as the Web API answers it: one page, no cursor.
 async fn channel_history(
   State(state): State<Arc<FakeState>>,
-  Query(query): Query<std::collections::HashMap<String, String>>,
+  Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
   state.record("GET", "/api/conversations.history", json!(query));
   let oldest: f64 = query.get("oldest").and_then(|oldest| oldest.parse().ok()).unwrap_or(0.0);
@@ -613,7 +615,7 @@ async fn channel_history(
 
 async fn thread_replies(
   State(state): State<Arc<FakeState>>,
-  Query(query): Query<std::collections::HashMap<String, String>>,
+  Query(query): Query<HashMap<String, String>>,
 ) -> Response {
   state.record("GET", "/api/conversations.replies", json!(query));
   let call = state.replies_calls.fetch_add(1, Ordering::SeqCst) + 1;
@@ -636,7 +638,7 @@ async fn thread_replies(
 
 async fn channel_members(
   State(state): State<Arc<FakeState>>,
-  Query(query): Query<std::collections::HashMap<String, String>>,
+  Query(query): Query<HashMap<String, String>>,
 ) -> Response {
   state.record("GET", "/api/conversations.members", json!(query));
   // A bot token without `im:read` cannot list a direct message's members.
@@ -672,7 +674,7 @@ async fn conversations_open(
 
 async fn channel_info(
   State(state): State<Arc<FakeState>>,
-  Query(query): Query<std::collections::HashMap<String, String>>,
+  Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
   state.record("GET", "/api/conversations.info", json!(query));
   Json(json!({"ok": true, "channel": {"id": query.get("channel"), "name": "synthetic-room"}}))
@@ -683,7 +685,7 @@ async fn channel_info(
 async fn user_info(
   State(state): State<Arc<FakeState>>,
   headers: HeaderMap,
-  Query(query): Query<std::collections::HashMap<String, String>>,
+  Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
   state.record("GET", "/api/users.info", json!(query));
   let bearer = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok());

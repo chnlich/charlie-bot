@@ -3,17 +3,19 @@
 
 use std::sync::{Arc, Mutex};
 
-use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::{Json, Router};
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::{CharlieBotConfig, ConfigSchema, load_config};
 use charliebot_core::credentials::{Credentials, load_credentials};
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::web_search::MCP_PATH;
+use reqwest::Client;
+use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -64,9 +66,9 @@ async fn start_fake_google() -> FakeGoogle {
 async fn generate(
   State(fake): State<FakeGoogle>,
   method: Method,
-  uri: axum::http::Uri,
+  uri: Uri,
   headers: HeaderMap,
-  body: axum::body::Bytes,
+  body: Bytes,
 ) -> Response {
   if method != Method::POST || uri.path() != generate_path() {
     return (StatusCode::NOT_FOUND, "the fake Google endpoint has no such route").into_response();
@@ -81,13 +83,10 @@ async fn generate(
   });
   let query = body.pointer("/contents/0/parts/0/text").and_then(Value::as_str).unwrap_or("");
   if query.contains("no-candidate") {
-    return (StatusCode::OK, axum::Json(json!({"candidates": []}))).into_response();
+    return (StatusCode::OK, Json(json!({"candidates": []}))).into_response();
   }
   if query.contains("refused") {
-    return (
-      StatusCode::BAD_REQUEST,
-      axum::Json(json!({"error": {"message": "synthetic refusal"}})),
-    )
+    return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "synthetic refusal"}})))
       .into_response();
   }
   let answer = json!({"candidates": [{
@@ -100,7 +99,7 @@ async fn generate(
       ],
     },
   }]});
-  (StatusCode::OK, axum::Json(answer)).into_response()
+  (StatusCode::OK, Json(answer)).into_response()
 }
 
 async fn resolved_redirect() -> Response {
@@ -143,11 +142,8 @@ fn router(
   // reqwest is built with `rustls-no-provider`, and the production client supplies its provider through
   // `charliebot_compat::http_client`. This bare client installs the process provider instead.
   let _ = rustls::crypto::ring::default_provider().install_default();
-  let client = reqwest::Client::builder()
-    .no_proxy()
-    .redirect(reqwest::redirect::Policy::none())
-    .build()
-    .expect("build the test client");
+  let client =
+    Client::builder().no_proxy().redirect(Policy::none()).build().expect("build the test client");
   Router::new()
     .route(MCP_PATH, post_only(mcp::post))
     .with_state(WebSearch::new(config, credentials).with_client(client))

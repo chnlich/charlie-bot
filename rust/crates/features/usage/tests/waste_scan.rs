@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use charliebot_core::config::sessions_dir_in;
-use charliebot_core::list_price;
+use charliebot_core::list_price::{self, TokenCounts};
 use charliebot_core::run_kind::RunKind;
 use charliebot_services::usage::{RecordKind, UsageRecord};
 use charliebot_store::run_records::RUN_METADATA_NAME;
@@ -251,7 +251,7 @@ fn age_metadata(home: &Path) -> Result<()> {
       files.push(run?.path().join(RUN_METADATA_NAME));
     }
     for file in files {
-      fs::File::options().write(true).open(&file)?.set_modified(old)?;
+      File::options().write(true).open(&file)?.set_modified(old)?;
     }
   }
   Ok(())
@@ -455,7 +455,7 @@ fn fixture() -> Result<Fixture> {
 
   let expected_total = list_price::usd_of(
     &model,
-    charliebot_core::list_price::TokenCounts {
+    TokenCounts {
       input: 2_000.0,
       cache_write: 110_000.0,
       cache_read: 100_000.0,
@@ -465,11 +465,11 @@ fn fixture() -> Result<Fixture> {
   )?;
   let small_call_usd = list_price::usd_of(
     &model,
-    list_price::TokenCounts { input: 1_000.0, output: 100.0, ..Default::default() },
+    TokenCounts { input: 1_000.0, output: 100.0, ..Default::default() },
   )?;
   let root_usd = list_price::usd_of(
     &model,
-    list_price::TokenCounts {
+    TokenCounts {
       input: 1_000.0,
       cache_write: 110_000.0,
       cache_read: 100_000.0,
@@ -478,8 +478,8 @@ fn fixture() -> Result<Fixture> {
     },
   )?;
   // E charges the second root call for rewriting the 51,000-token prompt the first call cached.
-  let rewritten = list_price::TokenCounts { cache_write: 51_000.0, ..Default::default() };
-  let reread = list_price::TokenCounts { cache_read: 51_000.0, ..Default::default() };
+  let rewritten = TokenCounts { cache_write: 51_000.0, ..Default::default() };
+  let reread = TokenCounts { cache_read: 51_000.0, ..Default::default() };
   let rewrite_usd = list_price::usd_of(&model, rewritten)? - list_price::usd_of(&model, reread)?;
   let no_action_usd = root_usd - rewrite_usd;
   Ok(Fixture {
@@ -607,7 +607,7 @@ fn write_log(path: &Path, events: &[Value], compressed: bool) -> Result<()> {
     let compressed = zstd::stream::encode_all(bytes.as_slice(), 0)?;
     fs::write(path.with_extension("ndjson.zst"), compressed)?;
   } else {
-    let mut file = fs::File::create(path)?;
+    let mut file = File::create(path)?;
     file.write_all(&bytes)?;
   }
   Ok(())

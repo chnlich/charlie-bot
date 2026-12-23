@@ -869,6 +869,7 @@ probe_turn() {
   CHECK_SESSION=""
   CHECK_RUN=""
   CHECK_STATE=""
+  CHECK_OUTPUTS=0 # assistant messages at the last answered bootstrap read; a wait can end before any read
   require_probe_backend || return 1
   # The probe session turns its status checks off: the switch archives it after its one reply. The server's web
   # follow-ups stand down for it on that setting and the message's request id (probe_run_stages).
@@ -1131,6 +1132,7 @@ delegation_check() {
   CHECK_SESSION=""
   CHECK_RUN=""
   CHECK_STATE=""
+  CHECK_OUTPUTS=0 # assistant messages at the last answered bootstrap read; a wait can end before any read
   DELEG_PARENT=""
   DELEG_CHILD=""
   DELEG_RUN=""

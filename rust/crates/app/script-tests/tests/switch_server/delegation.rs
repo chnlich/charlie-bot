@@ -1337,22 +1337,25 @@ fn test_switch_completes_with_no_leftover_when_an_archive_is_retried_once() {
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_switches_back_when_the_probe_session_is_never_created() {
-  // The probe's create gets no answer for the whole probe wait, so the probe fails before any run. That is a real
-  // failure, and the switch switches back.
-  let mut world = World::new();
-  world.expire_wait(PROBE_WAIT);
-  let run = switch_to_new_release(
-    &mut world,
-    &[("unanswered_route", json!("create")), ("unanswered_count", json!(UNANSWERED_ALWAYS))],
-  );
-  assert_eq!(run.code, 2, "{}", world.report(&run));
-  assert!(
-    world.report(&run).contains("switch back: the probe turn failed"),
-    "{}",
-    world.report(&run)
-  );
-  world.assert_untouched();
+fn test_switch_switches_back_when_a_probe_request_never_gets_an_answer() {
+  // The probe's create, or each run listing after its message, gets no answer for the whole probe wait. Both are real
+  // failures, and the switch switches back.
+  for route in ["create", "runs"] {
+    let mut world = World::new();
+    world.expire_wait(PROBE_WAIT);
+    world.expire_wait(PROBE_CANCEL_WAIT);
+    let run = switch_to_new_release(
+      &mut world,
+      &[("unanswered_route", json!(route)), ("unanswered_count", json!(UNANSWERED_ALWAYS))],
+    );
+    assert_eq!(run.code, 2, "{route}: {}", world.report(&run));
+    assert!(
+      world.report(&run).contains("switch back: the probe turn failed"),
+      "{route}: {}",
+      world.report(&run)
+    );
+    world.assert_untouched();
+  }
 }
 
 #[test]

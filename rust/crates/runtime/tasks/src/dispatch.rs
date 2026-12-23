@@ -995,7 +995,7 @@ impl Dispatcher {
         &source_event_id,
         &recipient,
       );
-      if self.store.stored_event_sync(&recipient, &report_id)?.is_none() {
+      if !self.store.stored_event_present_sync(&recipient, &report_id)? {
         undelivered.push((close, recipient));
       }
     }

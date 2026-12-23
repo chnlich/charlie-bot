@@ -580,6 +580,198 @@ async fn pending_report_recovery_uses_the_recipient_id_index() {
   );
 }
 
+/// A close report already stored with its recipient is not redelivered, and the stored check parses
+/// no stored event. The report's id sits on a chat-content event, the shape the id index keeps as id
+/// and type: `stored_event_sync` answers it by scanning the archives and the live log for the
+/// content, which the presence check does not need.
+#[tokio::test]
+async fn an_archived_stored_report_is_not_redelivered_or_scanned() {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let parent = test_fixtures::manager_session(
+    features,
+    "archived-report-parent",
+    "fable",
+    None,
+    "claude-archived-report-parent",
+  )
+  .await;
+  let child = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "archived-report-child".to_string(),
+        task_parent_id: Some(parent.id.clone()),
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic report child".to_string()),
+        backend: Some("fable".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  features
+    .store
+    .append_chat_event(
+      &child.id,
+      json!({
+        "id":"archived-close",
+        "type":"task_closed",
+        "outcome":"completed",
+        "report_to":parent.id,
+        "summary":"synthetic completed work",
+      }),
+    )
+    .await
+    .unwrap();
+  let report_id = charliebot_store::control_events::stable_child_report_id(
+    &child.id,
+    "archived-close",
+    &parent.id,
+  );
+  features
+    .store
+    .append_chat_event(
+      &parent.id,
+      json!({"id": report_id, "type": "assistant", "content": "the stored report's id"}),
+    )
+    .await
+    .unwrap();
+  let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+  features
+    .store
+    .archive_events_before(&parent.id, far_future)
+    .await
+    .unwrap()
+    .expect("the parent history moves to an archive");
+  for session_id in [&parent.id, &child.id] {
+    seal_and_evict(features, session_id);
+  }
+  let before = features.store.history_work();
+
+  let delivered =
+    charliebot_store::hold_aggregator_builds(tasks.dispatch.recover_pending_reports(&child.id))
+      .await
+      .unwrap();
+
+  let after = features.store.history_work();
+  assert!(delivered.is_empty(), "the stored report is not redelivered");
+  assert_eq!(
+    after.stored_events_parsed - before.stored_events_parsed,
+    0,
+    "the stored check parses no stored event"
+  );
+  assert_eq!(after.file_reads - before.file_reads, 0, "report recovery loads no whole chat log");
+  assert_eq!(
+    after.event_history_views - before.event_history_views,
+    0,
+    "report recovery creates no history view"
+  );
+}
+
+/// A recipient whose task facts do not fold still answers the stored-report check the way
+/// `stored_event_sync` does: it warns, scans the files, and recovery delivers nothing for a report
+/// that is stored.
+#[tokio::test]
+async fn an_unfoldable_recipient_still_answers_the_stored_report_check() {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let parent = test_fixtures::manager_session(
+    features,
+    "unfoldable-report-parent",
+    "fable",
+    None,
+    "claude-unfoldable-report-parent",
+  )
+  .await;
+  let child = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "unfoldable-report-child".to_string(),
+        task_parent_id: Some(parent.id.clone()),
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic report child".to_string()),
+        backend: Some("fable".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  features
+    .store
+    .append_chat_event(
+      &child.id,
+      json!({
+        "id":"unfoldable-close",
+        "type":"task_closed",
+        "outcome":"completed",
+        "report_to":parent.id,
+        "summary":"synthetic completed work",
+      }),
+    )
+    .await
+    .unwrap();
+  let report_id = charliebot_store::control_events::stable_child_report_id(
+    &child.id,
+    "unfoldable-close",
+    &parent.id,
+  );
+  features
+    .store
+    .append_chat_event(
+      &parent.id,
+      json!({
+        "id": report_id,
+        "type": "child_report",
+        "actor": "system",
+        "source_session_id": child.id,
+        "child_session_id": child.id,
+        "child_event_id": "unfoldable-close",
+        "outcome": "completed",
+        "summary": "done",
+        "result_refs": [],
+      }),
+    )
+    .await
+    .unwrap();
+  // A malformed task_imported fact keeps the parent's task facts from folding.
+  features
+    .store
+    .append_chat_event(
+      &parent.id,
+      json!({"id": "bad-import", "type": "task_imported", "pending_inputs": "nope"}),
+    )
+    .await
+    .unwrap();
+  let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+  features
+    .store
+    .archive_events_before(&parent.id, far_future)
+    .await
+    .unwrap()
+    .expect("the parent history moves to an archive");
+  for session_id in [&parent.id, &child.id] {
+    seal_and_evict(features, session_id);
+  }
+  assert!(features.store.node_facts(&parent.id).unwrap().task().is_err());
+
+  let delivered =
+    charliebot_store::hold_aggregator_builds(tasks.dispatch.recover_pending_reports(&child.id))
+      .await
+      .unwrap();
+
+  assert!(delivered.is_empty(), "the stored report is not redelivered");
+}
+
 #[tokio::test]
 async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_parent_history() {
   let (_home, tasks) = startup_features().await;

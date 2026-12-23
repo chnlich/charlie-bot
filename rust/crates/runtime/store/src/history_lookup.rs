@@ -100,6 +100,19 @@ impl Store {
     Ok(facts.task()?.events_by_id.contains_key(event_id))
   }
 
+  /// Whether the session's archived and live history holds an event with `event_id`, asked for presence alone. The
+  /// index answers without reading the files, also for an event it keeps as id and type: `stored_event_sync` scans the
+  /// archives and the live log for that event's content, which a presence check does not need. A history whose task
+  /// facts do not fold gives `stored_event_sync`'s answer: it warns and scans the files, where `contains_event_id_sync`
+  /// would fail.
+  pub fn stored_event_present_sync(&self, session_id: &str, event_id: &str) -> StoreResult<bool> {
+    let facts = self.node_facts(session_id)?;
+    match facts.task() {
+      Ok(task) => Ok(task.events_by_id.contains_key(event_id)),
+      Err(_) => Ok(self.stored_event_sync(session_id, event_id)?.is_some()),
+    }
+  }
+
   /// Visit the session's events of the given types, newest first, and return the first value that `visit` returns. The
   /// walk reads back from the end of the live log, so a recent fact costs only the bytes after it.
   pub fn newest_chat_fact_sync<T>(

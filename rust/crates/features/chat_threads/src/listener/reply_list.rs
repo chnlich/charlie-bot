@@ -2,8 +2,10 @@
 //! holds a message the session takes and has not read. This module decides those messages, and which of them an ack
 //! has released, so the 412 list, the ack's accepted ids and a read's unread flags all follow one rule.
 //!
-//! The rule has three parts: the intake judgment (`takes`) picks the messages; the read bound drops those at or below the session's read point; the acked ids drop the messages an ack
-//! has released. A stored input that no round has claimed waits in the list until an ack names its id.
+//! The rule has three parts: the intake judgment (`takes`) picks the messages; the read bound drops those at or below
+//! the session's read point, and a channel listener's thread with no read point also drops those posted before the
+//! session began to listen (`listening_start`); the acked ids drop the messages an ack has released. A stored input
+//! that no round has claimed waits in the list until an ack names its id.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::listener::arrival::{self, SENDER_USER_ID, Target, id_after};
 use crate::listener::backfill::takes;
+use crate::listener::listening_start;
 use crate::thread_base::{
   MESSAGE_IDS, ThreadAdapter, ThreadPlatform, ThreadReplyError, load_chat_events,
 };
@@ -75,6 +78,13 @@ pub async fn judge(
     }
     None => (None, None),
   };
+  let channel_listener = listener.is_some_and(|listener| !listener.thread);
+  // The catch-up's rule for a channel listener's thread with no recorded read point.
+  let start = if channel_listener && recorded.is_none() {
+    listening_start::listening_start_millis(features, session_id)?
+  } else {
+    None
+  };
   // A thread with no recorded read point reads through the newest message the session stored from it, or the point an
   // ack set for a thread the session holds no listener of, whichever is newer.
   let bound = match recorded {
@@ -83,7 +93,6 @@ pub async fn judge(
       later(platform, newest_stored_in_thread(features, platform, meta, &thread_id)?, acked_point)
     }
   };
-  let channel_listener = listener.is_some_and(|listener| !listener.thread);
   let mut known = HashSet::new();
   let mut listed: Vec<(String, Value)> = Vec::new();
   for message in messages {
@@ -105,7 +114,7 @@ pub async fn judge(
     if bound.as_deref().is_some_and(|point| !id_after(platform, &message.id, point)) {
       continue;
     }
-    if acked.contains(&message.id) {
+    if acked.contains(&message.id) || listening_start::posted_before(platform, &message.id, start) {
       continue;
     }
     listed.push((
@@ -166,7 +175,6 @@ pub async fn read_unread_ids(
   )
 }
 
-/// The origin a session stored at its creation, when it holds one.
 /// The 412 entry of one message: its id under the platform's id label, its author and a preview of its text.
 fn message_view(platform: &ThreadPlatform, id: &str, user: Option<&str>, text: &str) -> Value {
   json!({

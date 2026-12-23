@@ -1468,6 +1468,7 @@ dependencies = [
  "anyhow",
  "axum",
  "caseless",
+ "charliebot-agents",
  "charliebot-backends",
  "charliebot-compat",
  "charliebot-core",

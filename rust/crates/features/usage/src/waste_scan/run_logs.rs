@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, anyhow};
+use charliebot_agents::foreground::{call_line_hex, decode_hex};
 use charliebot_core::event_types::{
   EDIT_TOOL, IS_ERROR, NOTEBOOK_EDIT_TOOL, PARENT_TOOL_USE_ID, READ_TOOL, SHELL_TOOL,
   TOOL_INPUT_FILE_PATH, TOOL_USE_ID, USAGE_CACHE_CREATION, USAGE_CACHE_CREATION_INPUT_TOKENS,
@@ -15,6 +16,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::list_price::TokenCounts;
 use charliebot_core::model_id::SYNTHETIC_MODEL;
+use charliebot_core::web_search;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RAW_LOG_NAME};
 use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use jiff::Timestamp;
@@ -149,6 +151,7 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
         Some("result") => {
           result_error |= event.get(IS_ERROR).and_then(Value::as_bool).unwrap_or(false)
         }
+        Some("item.completed") => codex_item_event(&event, &run.id, &mut calls),
         _ => {}
       }
     }
@@ -224,6 +227,7 @@ fn is_relevant_event(line: &[u8]) -> bool {
     b"{\"type\":\"user\"".as_slice(),
     b"{\"type\":\"system\"".as_slice(),
     b"{\"type\":\"result\"".as_slice(),
+    b"{\"type\":\"item.completed\"".as_slice(),
   ]
   .iter()
   .any(|prefix| line.starts_with(prefix))
@@ -286,10 +290,8 @@ fn assistant_event(
       }
       let name = block.get("name").and_then(Value::as_str).unwrap_or("");
       let raw_input = selected_input(block.get("input").unwrap_or(&Value::Null));
-      let classes = classify_tool(name, &raw_input);
-      let outward_action = is_outward_action(name, &raw_input, &classes);
       let tool_index = calls[call_index].tools.len();
-      calls[call_index].tools.push(ToolUse { classes, outward_action, result: None });
+      calls[call_index].tools.push(tool_use(name, &raw_input, None));
       tool_indices.insert(tool_id.to_string(), (call_index, tool_index));
     }
   }
@@ -319,6 +321,58 @@ fn user_event(
     calls[call_index].tools[tool_index].result = Some(result);
   }
   Ok(())
+}
+
+/// Records each tool item of a `codex exec --json` log as one call. The log carries no model-call boundary, message
+/// id, timestamp or per-call usage, so the call has zero tokens and takes its run's start time.
+fn codex_item_event(event: &Value, run_id: &str, calls: &mut Vec<LoggedCall>) {
+  let Some(item) = event.get("item") else { return };
+  let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("");
+  let tools = match text("type") {
+    "command_execution" => {
+      let failed = item.get("exit_code").and_then(Value::as_i64).is_some_and(|code| code != 0);
+      let output = item.get("aggregated_output").unwrap_or(&Value::Null);
+      let result = result_summary(output, failed || text("status") == "failed");
+      vec![tool_use(SHELL_TOOL, &codex_command(text("command")), Some(result))]
+    }
+    "file_change" => item
+      .get("changes")
+      .and_then(Value::as_array)
+      .into_iter()
+      .flatten()
+      .filter_map(|change| change.get("path").and_then(Value::as_str))
+      .map(|path| tool_use(EDIT_TOOL, path, None))
+      .collect(),
+    "web_search" => vec![tool_use(web_search::TOOL_NAME, text("query"), None)],
+    "mcp_tool_call" => vec![tool_use("mcp", "", None)],
+    _ => return,
+  };
+  calls.push(LoggedCall {
+    id: format!("codex:{run_id}:{:06}", calls.len()),
+    model: String::new(),
+    timestamp: None,
+    counts: TokenCounts::default(),
+    parts: CostParts::default(),
+    subagent: false,
+    tools,
+  });
+}
+
+/// The command the model wrote. Codex logs the shell line that ran, which the foreground hook had rewritten to a
+/// hex-encoded call line.
+fn codex_command(logged: &str) -> String {
+  logged
+    .strip_prefix("/bin/bash -lc '")
+    .and_then(|rest| rest.strip_suffix('\''))
+    .and_then(call_line_hex)
+    .and_then(|hex| decode_hex(hex).ok())
+    .unwrap_or_else(|| logged.to_string())
+}
+
+fn tool_use(name: &str, input: &str, result: Option<ToolResult>) -> ToolUse {
+  let classes = classify_tool(name, input);
+  let outward_action = is_outward_action(name, input, &classes);
+  ToolUse { classes, outward_action, result }
 }
 
 fn result_summary(content: &Value, is_error: bool) -> ToolResult {
@@ -458,7 +512,7 @@ fn sleep_regex() -> &'static Regex {
 fn ci_regex() -> &'static Regex {
   static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
-    Regex::new(r"gh (?:pr checks|run (?:watch|view|list)|pr view)|gh api [^|]*(?:runs|check)")
+    Regex::new(r"gh (?:pr checks|run (?:watch|view|list))|gh api [^|]*(?:runs|check)")
       .expect("the CI polling expression is valid")
   })
 }
@@ -466,8 +520,7 @@ fn ci_regex() -> &'static Regex {
 fn queue_regex() -> &'static Regex {
   static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
-    Regex::new(r"\b(?:squeue|sacct|sbatch|scontrol|scancel)\b")
-      .expect("the queue polling expression is valid")
+    Regex::new(r"\b(?:squeue|sacct)\b").expect("the queue polling expression is valid")
   })
 }
 
@@ -498,7 +551,7 @@ fn read_command_regex() -> &'static Regex {
   static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(
-      r"\b(?:cat|sed -n|head|tail|grep|rg|ls|jq|find|awk|wc|git status|git diff|git log)\b",
+      r"\b(?:cat|sed -n|head|tail|grep|rg|ls|jq|find|awk|wc|git status|git diff|git log|gh pr view|scontrol show)\b",
     )
     .expect("the read command expression is valid")
   })
@@ -522,7 +575,24 @@ fn done_regex() -> &'static Regex {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_agents::foreground::call_command;
+
   use super::*;
+
+  fn run_in(directory: &Path) -> RunMeta {
+    RunMeta {
+      id: "run".to_string(),
+      session_id: "session".to_string(),
+      kind: Default::default(),
+      started_at: None,
+      ended_at: None,
+      exit_code: None,
+      retry_of: None,
+      review_of: None,
+      native_session_id: None,
+      directory: directory.to_path_buf(),
+    }
+  }
 
   #[test]
   fn raw_logs_are_sorted_oldest_to_newest_with_compressed_parts() {
@@ -546,19 +616,7 @@ mod tests {
       "\n",
     );
     fs::write(dir.path().join(RAW_LOG_NAME), log).expect("log written");
-    let run = RunMeta {
-      id: "run".to_string(),
-      session_id: "session".to_string(),
-      kind: Default::default(),
-      started_at: None,
-      ended_at: None,
-      exit_code: None,
-      retry_of: None,
-      review_of: None,
-      native_session_id: None,
-      directory: dir.path().to_path_buf(),
-    };
-    let summary = scan_run(&run).expect("the run is scanned");
+    let summary = scan_run(&run_in(dir.path())).expect("the run is scanned");
     let ids = summary.calls.iter().map(|call| call.id.as_str()).collect::<Vec<_>>();
     assert_eq!(ids, ["before", "after"]);
     assert!(summary.result_error);
@@ -577,6 +635,43 @@ mod tests {
     for (name, input, expected) in cases {
       assert!(classify_tool(name, input).contains(&expected), "{input}");
     }
+  }
+
+  #[test]
+  fn single_operational_commands_are_not_polling() {
+    for input in ["sbatch job.sh", "scancel 42", "scontrol show job 42", "gh pr view 42"] {
+      assert!(classify_tool(SHELL_TOOL, input).is_empty(), "{input}");
+    }
+    let polls = [
+      "while squeue -j 42 | grep -q R; do sleep 60; done",
+      "gh run watch 7",
+      "gh pr checks 42 --watch",
+    ];
+    for input in polls {
+      assert!(!classify_tool(SHELL_TOOL, input).is_empty(), "{input}");
+    }
+  }
+
+  #[test]
+  fn codex_items_record_tools_actions_and_output_sizes() {
+    let command = |line: &str| {
+      let logged = format!("/bin/bash -lc '{}'", call_command(line));
+      serde_json::json!({"type": "item.completed", "item": {
+        "type": "command_execution", "command": logged, "aggregated_output": "abcd", "exit_code": 1}})
+    };
+    let dir = tempfile::tempdir().expect("temporary directory created");
+    // The literal line keeps `type` first, as codex writes it; the line filter reads that prefix.
+    let log = format!(
+      "{{\"type\":\"item.completed\",\"item\":{}}}\n{{\"type\":\"item.completed\",\"item\":{}}}\n",
+      command("git push origin HEAD")["item"],
+      command("sleep 60")["item"]
+    );
+    fs::write(dir.path().join(RAW_LOG_NAME), log).expect("log written");
+    let calls = scan_run(&run_in(dir.path())).expect("the run is scanned").calls;
+    assert!(calls[0].tools[0].outward_action);
+    assert_eq!(calls[1].tools[0].classes, [ToolClass::Sleep]);
+    let result = calls[0].tools[0].result.as_ref().expect("the command has a result");
+    assert_eq!((result.chars, result.is_error), (4, true));
   }
 
   #[test]

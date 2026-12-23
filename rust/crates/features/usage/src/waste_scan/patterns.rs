@@ -530,7 +530,8 @@ fn scan_sequence(
       rates.get_mut("E").expect("E rate exists").add_ratio(&call.day, extra_usd, 1.0);
     }
     let first_run_call = index == 0 || sequence[index - 1].run_id != call.run_id;
-    if call.kind == RunKind::ManagerTurn && first_run_call {
+    // A call without recorded usage (a Codex run-log item) has no start prompt to measure.
+    if call.kind == RunKind::ManagerTurn && first_run_call && call.prompt_tokens > 0.0 {
       let prompt_tokens = fixed_start_prompt_tokens(
         call.prompt_tokens,
         call.counts.cache_read,

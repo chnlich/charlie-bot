@@ -535,6 +535,28 @@ test('a shell list copy waits for the first screen before starting its refresh',
   assert.deepEqual(page.readPosts, [], 'a sign after the shell open reads nothing');
 });
 
+test('a refused shell open still refreshes its stored list, whichever answers first', async () => {
+  for (const listFirst of [true, false]) {
+    const {h, page} = buildOpenHarness();
+    h.context.SESSION_ID = null;
+    h.context.location.search = '?session=session-b';
+    // With no session open, the list refresh reads the session id from the page URL.
+    h.context.location.href = 'http://page.invalid/?session=session-b';
+    h.context.URL = URL;
+
+    if (listFirst) dispatchPage(h, 'charliebot:stored-list');
+    const opening = h.context.openSession('session-b', null, false);
+    await flush();
+    lastRequestTo(page, '/bootstrap').refuse(404);
+    await opening;
+    if (!listFirst) dispatchPage(h, 'charliebot:stored-list');
+
+    lastRequestTo(page, STARRED_URL).respond([makeSessionMeta('session-b')]);
+    await flush();
+    assert.deepEqual(markOf(h), {shown: false, state: null}, 'list answered first: ' + listFirst);
+  }
+});
+
 test('an offline open with no stored copy names the missing copy and shows the offline mark', async () => {
   const {h, page} = buildOpenHarness();
   for (const [id, el] of buildUsageElements()) h.elements.set(id, el);

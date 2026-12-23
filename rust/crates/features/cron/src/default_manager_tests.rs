@@ -8,6 +8,7 @@ use charliebot_services::turn::{DELIVERY_FULL, SCOPE_NODE, TurnContribution};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{CreateTask, StoreResult, StructuralBlockers, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
+use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use crate::default_manager::{
@@ -143,7 +144,7 @@ async fn a_tick_creates_the_manager_when_no_cron_tasks_are_loaded() {
   let features = Arc::clone(&tasks.features);
   let scheduler = scheduler_over(&tasks);
 
-  scheduler.tick_at(chrono::Utc::now()).await.unwrap();
+  scheduler.tick_at(Utc::now()).await.unwrap();
 
   assert_eq!(features.store.task_state(&default_manager_session_id()).unwrap(), "open");
 }
@@ -158,7 +159,7 @@ async fn a_tick_refreshes_a_late_backend_before_creating_the_manager() {
   features.store.refresh_new_session_backend(None);
   let scheduler = scheduler_over(&tasks);
 
-  scheduler.tick_at(chrono::Utc::now()).await.unwrap();
+  scheduler.tick_at(Utc::now()).await.unwrap();
 
   let manager = features.store.get_session(&default_manager_session_id()).await.unwrap().unwrap();
   assert_eq!(manager.backend, backend);
@@ -212,7 +213,7 @@ async fn a_builtin_bound_to_a_legacy_chat_session_keeps_it_in_place_without_reco
   assert_eq!(bound_session(&path).as_deref(), Some(legacy.id.as_str()));
   assert!(!needs_reconcile(&tasks).await, "a non-task chat session cannot be adopted");
 
-  scheduler.tick_at(chrono::Utc::now()).await.unwrap();
+  scheduler.tick_at(Utc::now()).await.unwrap();
 
   assert_eq!(
     std::fs::read(&metadata_path).unwrap(),
@@ -317,7 +318,7 @@ async fn repo_prompts_bind_under_the_manager_and_profile_prompts_stay_roots() {
 
   let scheduler = scheduler_over(&tasks);
   scheduler.reconcile_default_manager().await.unwrap();
-  scheduler.tick_at(chrono::Utc::now()).await.unwrap();
+  scheduler.tick_at(Utc::now()).await.unwrap();
 
   let manager_id = default_manager_session_id();
   for path in [relative, absolute, canonical_absolute] {

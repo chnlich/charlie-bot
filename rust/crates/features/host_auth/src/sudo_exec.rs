@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
+use charliebot_core::shell_word;
 use serde::{Deserialize, Deserializer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
@@ -118,11 +119,6 @@ pub fn wipe(bytes: &mut [u8]) {
   std::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
 
-/// The POSIX single-quoted form of `text`: one shell word that the remote shell takes verbatim.
-pub fn posix_single_quote(text: &str) -> String {
-  format!("'{}'", text.replace('\'', "'\\''"))
-}
-
 /// The program and argument vector that runs `command` as root on `host`. The local host calls `sudo` directly; any
 /// other host runs it over `ssh`, with the remote command as one single-quoted word.
 pub fn invocation(
@@ -150,7 +146,7 @@ pub fn invocation(
   }
   let remote = format!(
     "sudo -k -S -p '{PROMPT_SENTINEL}' -- {TIMEOUT_BIN} --kill-after=5s {timed} {SHELL} -c {}",
-    posix_single_quote(command)
+    shell_word::quoted(command)
   );
   let args = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, &remote];
   (SSH.to_string(), args.iter().map(|arg| arg.to_string()).collect())
@@ -307,14 +303,6 @@ mod tests {
   use std::path::{Path, PathBuf};
 
   use super::*;
-
-  #[test]
-  fn posix_single_quote_keeps_quotes_newlines_expansions_and_spaces_literal() {
-    assert_eq!(posix_single_quote("echo 'a b'"), r#"'echo '\''a b'\'''"#);
-    assert_eq!(posix_single_quote("x\ny"), "'x\ny'");
-    assert_eq!(posix_single_quote("$(rm -rf /) `id` ${HOME}"), "'$(rm -rf /) `id` ${HOME}'");
-    assert_eq!(posix_single_quote(""), "''");
-  }
 
   #[test]
   fn the_local_host_calls_sudo_directly_with_the_inner_timeout() {

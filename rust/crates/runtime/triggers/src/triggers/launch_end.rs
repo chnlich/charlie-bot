@@ -18,10 +18,11 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail};
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
+use charliebot_core::shell_word;
 use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 
 use super::model::{ProbeOutput, SSH_OVERALL_TIMEOUT_SECONDS, SshPurpose, TriggerManager};
-use super::probe::{run_probe_command, sh_word};
+use super::probe::run_probe_command;
 
 /// The end check. Its arguments are the wrapper PID, the start tick recorded at launch, and the launch marker. It prints
 /// FINISHED when the wrapper has ended or is a zombie, REUSED when the PID now names another process, and KILLED after it
@@ -306,17 +307,21 @@ async fn run_local_untimed_check(pid: i64) -> Result<ProbeOutput, String> {
 
 /// The remote command line of the check of a wrapper without a start tick.
 fn untimed_check_line(pid: i64) -> String {
-  format!("sh -c {} sh {}", sh_word(UNTIMED_WRAPPER_SCRIPT), sh_word(&pid.to_string()))
+  format!(
+    "sh -c {} sh {}",
+    shell_word::quoted(UNTIMED_WRAPPER_SCRIPT),
+    shell_word::quoted(&pid.to_string())
+  )
 }
 
 /// The remote command line of the end check: the script, then its three arguments, each quoted for the remote shell.
 pub(super) fn end_command_line(end: &CommandEnd) -> String {
   format!(
     "sh -c {} sh {} {} {}",
-    sh_word(END_COMMAND_SCRIPT),
-    sh_word(&end.pid.to_string()),
-    sh_word(&end.pid_start),
-    sh_word(&end.marker)
+    shell_word::quoted(END_COMMAND_SCRIPT),
+    shell_word::quoted(&end.pid.to_string()),
+    shell_word::quoted(&end.pid_start),
+    shell_word::quoted(&end.marker)
   )
 }
 

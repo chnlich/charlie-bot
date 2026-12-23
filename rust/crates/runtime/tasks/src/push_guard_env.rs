@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use charliebot_core::fsutil;
 use charliebot_core::git::{COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK};
 use charliebot_core::paths;
+use charliebot_core::shell_word;
 use charliebot_services::backend::Env;
 use charliebot_store::run_records::{RunKind, RunRecord};
 
@@ -105,7 +106,7 @@ pub fn write_hooks(hooks_dir: &Path, cli: &Path) -> anyhow::Result<()> {
 /// The wrapper's shell text for `hook`. `pre-push` passes Git's two arguments and its stdin through to the push
 /// decision; a commit hook names itself so `push-guard` forwards every argument to the repository's own hook.
 fn hook_text(hook: &str, cli: &Path) -> String {
-  let cli = shell_quote(cli);
+  let cli = shell_word::quoted(&cli.to_string_lossy());
   if hook == PRE_PUSH_HOOK {
     format!(
       "#!/bin/sh\n\
@@ -120,11 +121,6 @@ fn hook_text(hook: &str, cli: &Path) -> String {
        exec {cli} push-guard --hook {hook} \"$@\"\n"
     )
   }
-}
-
-/// `path` as one POSIX shell word: single-quoted, with each embedded single quote written `'\''`.
-fn shell_quote(path: &Path) -> String {
-  format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

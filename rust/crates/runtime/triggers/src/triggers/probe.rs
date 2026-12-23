@@ -117,11 +117,6 @@ pub(super) fn held_ssh_argv(program: String) -> SshArgv {
   })
 }
 
-/// One word as a POSIX shell reads it literally.
-pub fn sh_word(word: &str) -> String {
-  format!("'{}'", word.replace('\'', "'\\''"))
-}
-
 /// Whether a line is a `date +%z` output, `+HHMM` or `-HHMM`. The probe's zone line reads like a signed integer, so
 /// the sacct section tells it apart from a job row by this shape alone.
 pub(super) fn is_zone_line(line: &str) -> bool {

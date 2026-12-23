@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
+use charliebot_core::shell_word;
 use charliebot_core::{fsutil, git};
 
 /// The binary the hook runs: the one beside the running executable, which the server and the CLI both ship with.
@@ -61,7 +62,7 @@ fn hook_is_current(hook: &Path, body: &[u8]) -> bool {
 /// The hook's text: a shell script that runs the gate. The binary's path is single-quoted, so a directory with a space
 /// in its name still runs.
 fn pre_commit_body(charliebot: &Path) -> String {
-  let quoted = format!("'{}'", charliebot.display().to_string().replace('\'', r"'\''"));
+  let quoted = shell_word::quoted(&charliebot.display().to_string());
   format!("#!/bin/sh\nexec {quoted} backend check --staged\n")
 }
 

@@ -2032,6 +2032,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "'\\''",
+    owner: "infra/core",
+    hint: "Quote a shell word through `charliebot_core::shell_word`: `quoted`, or `quoted_if_needed`.",
+  },
+  OwnerRow {
+    name: "'\"'\"'",
+    owner: "infra/core",
+    hint: "Quote a shell word through `charliebot_core::shell_word`: `quoted`, or `quoted_if_needed`.",
+  },
+  OwnerRow {
     name: "thread:",
     owner: "features/usage",
     hint: "Use `THREAD_PREFIX` in `features/usage/src/record_id.rs`, a prefix of a usage ledger `record_id`.",

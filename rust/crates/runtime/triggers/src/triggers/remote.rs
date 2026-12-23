@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
+use charliebot_core::shell_word;
 use charliebot_core::ssh::SSH_PROGRAM;
 use time::OffsetDateTime;
 
@@ -16,7 +17,6 @@ use super::model::{
 };
 use super::probe::{
   exit_state_label, pid_readback_command, read_slurm_probe, remote_ssh_argv, run_probe_command,
-  sh_word,
 };
 use crate::end_record::{self, EndSource, ExitRead, PidProbeRead, RemoteTargetEnd};
 
@@ -149,12 +149,12 @@ impl TriggerManager {
     let ids = job_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     let sacct_args =
       format!("-j {ids} -X -n -P --format={}", end_record::SACCT_FORMAT_COLUMNS.join(","));
-    let squeue_args = format!("-j {ids} -h -o {}", sh_word("%A|%T|%r"));
+    let squeue_args = format!("-j {ids} -h -o {}", shell_word::quoted("%A|%T|%r"));
     let script = |sacct: &str, squeue: &str| {
       format!(
         "{sacct} {sacct_args}; s=$?; [ $s -eq 0 ] || exit $s; printf '%s\\n' {marker}; \
          {squeue} {squeue_args}; q=$?; printf '{status_prefix}%s{status_suffix}\\n' \"$q\"; exit 0",
-        marker = sh_word(SQUEUE_SECTION_MARKER),
+        marker = shell_word::quoted(SQUEUE_SECTION_MARKER),
         status_prefix = SQUEUE_STATUS_PREFIX,
         status_suffix = SQUEUE_STATUS_SUFFIX,
       )
@@ -172,12 +172,12 @@ impl TriggerManager {
       None => {
         // A local probe resolves squeue beside the configured sacct, so a test or operator path reaches both queries
         // of the one probe.
-        let sacct_program = sh_word(&self.probe_programs.sacct);
+        let sacct_program = shell_word::quoted(&self.probe_programs.sacct);
         let path_prefix = Path::new(&self.probe_programs.sacct)
           .parent()
           .filter(|dir| !dir.as_os_str().is_empty())
           .map_or_else(String::new, |dir| {
-            format!("PATH={}:$PATH; export PATH; ", sh_word(&dir.to_string_lossy()))
+            format!("PATH={}:$PATH; export PATH; ", shell_word::quoted(&dir.to_string_lossy()))
           });
         let command = vec![
           "sh".to_string(),

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::session_cgroup;
 use charliebot_core::proc_identity::read_pid_stat;
+use charliebot_core::shell_word;
 use charliebot_core::ssh::{self, REMOTE_RUNS_DIR};
 use charliebot_core::{proc_status, text_repr, timefmt};
 use nix::errno::Errno;
@@ -73,7 +74,7 @@ impl Held {
         stdin.write_all(b"go\n").map_err(|error| LaunchError::Io(error.to_string()))
       }
       Gate::Fifo { host, path } => {
-        let command = format!("echo go > {}", shell_quote(path));
+        let command = format!("echo go > {}", shell_word::quoted_if_needed(path));
         ssh_checked(host.as_str(), &[command.as_str()]).map(|_| ())
       }
     }
@@ -96,17 +97,6 @@ pub fn mint_launch_id(started_at: OffsetDateTime) -> String {
   let stamp = timefmt::compact_utc(started_at);
   let hex: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
   format!("{stamp}-{hex}")
-}
-
-/// The text unchanged when every character is safe for the shell, else single-quoted.
-pub fn shell_quote(text: &str) -> String {
-  if text.is_empty() {
-    return "''".to_string();
-  }
-  if text.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c)) {
-    return text.to_string();
-  }
-  format!("'{}'", text.replace('\'', "'\"'\"'"))
 }
 
 /// The `bash -lc` payload: CMD in a subshell, then the exit code written to the exit file.
@@ -137,7 +127,8 @@ pub fn launch_local(
     std::fs::create_dir_all(dir).map_err(io)?;
   }
   let log = OpenOptions::new().create(true).append(true).open(log_path).map_err(io)?;
-  let payload = wrapper_command(cmd, &shell_quote(&exit_file.display().to_string()));
+  let payload =
+    wrapper_command(cmd, &shell_word::quoted_if_needed(&exit_file.display().to_string()));
   let procs_word = session_cgroup::procs_cstring(procs).map_err(io)?;
   let mut command = Command::new("sh");
   command
@@ -199,12 +190,12 @@ pub fn launch_local(
 }
 
 /// A remote run path as a shell word. The `$HOME` prefix stays a double-quoted variable, which the shell expands
-/// without word splitting; the rest is quoted by `shell_quote`.
+/// without word splitting; the rest is quoted by `shell_word::quoted_if_needed`.
 fn remote_shell_word(remote_path: &str) -> String {
   let rest = remote_path
     .strip_prefix(REMOTE_HOME)
     .expect("a remote run path starts with the remote home variable");
-  format!("\"{REMOTE_HOME}\"{}", shell_quote(rest))
+  format!("\"{REMOTE_HOME}\"{}", shell_word::quoted_if_needed(rest))
 }
 
 /// A remote run path with the remote home that the launch read back in place of `$HOME`.
@@ -223,7 +214,7 @@ fn remote_dir_word(dir: &str) -> String {
     Some(rest) if rest.is_empty() || rest.starts_with('/') => {
       remote_shell_word(&format!("{REMOTE_HOME}{rest}"))
     }
-    _ => shell_quote(dir),
+    _ => shell_word::quoted_if_needed(dir),
   }
 }
 
@@ -251,11 +242,11 @@ pub fn launch_remote(
   // the channel would keep ssh open until the command ends.
   let gated = format!(
     "exec 3<> {gate_word}\nread -r -t {SSH_LAUNCH_TIMEOUT_SECONDS} release <&3 || exit 1\nexec 3>&-\nexec bash -lc {}",
-    shell_quote(&inner)
+    shell_word::quoted_if_needed(&inner)
   );
   let background = format!(
     "setsid bash -c {} < /dev/null > {} 2>&1 &",
-    shell_quote(&gated),
+    shell_word::quoted_if_needed(&gated),
     remote_shell_word(&remote_log)
   );
   let cd = cwd.map_or(String::new(), |dir| format!("cd {} && ", remote_dir_word(dir)));
@@ -265,7 +256,7 @@ pub fn launch_remote(
     remote_shell_word(&remote_dir),
     gate_word,
   );
-  let quoted = shell_quote(&wrapper);
+  let quoted = shell_word::quoted_if_needed(&wrapper);
   let captured = ssh_checked(host, &["bash", "-c", quoted.as_str()])?;
   // The last three non-blank lines are the remote home, the PID from `cat` of the PID file after the `$!` write, and
   // the wrapper's start tick (field 22 of its stat file, counted after the command name).
@@ -325,7 +316,8 @@ pub fn abort_launch(launch: &Launch) -> Result<(), LaunchError> {
     Some(host) => {
       let kill_command = format!("kill -KILL -- -{}", launch.pid);
       warn_on_cleanup_failure(host, &kill_command, &format!("kill of {host}:{}", launch.pid))?;
-      let remove_command = format!("rm -rf -- {}", shell_quote(&dir.display().to_string()));
+      let remove_command =
+        format!("rm -rf -- {}", shell_word::quoted_if_needed(&dir.display().to_string()));
       warn_on_cleanup_failure(host, &remove_command, &format!("removal of {}", dir.display()))
     }
   }
@@ -622,15 +614,6 @@ mod tests {
     };
     assert!(message.contains("session cgroup"), "{message}");
     assert!(!marker.exists(), "the command never ran");
-  }
-
-  #[test]
-  fn shell_quote_matches_shlex_quote() {
-    assert_eq!(shell_quote("/tmp/run_1.2-x"), "/tmp/run_1.2-x");
-    assert_eq!(shell_quote("a=b:c@d%e+f,g"), "a=b:c@d%e+f,g");
-    assert_eq!(shell_quote(""), "''");
-    assert_eq!(shell_quote("it's"), "'it'\"'\"'s'");
-    assert_eq!(shell_quote("echo hi"), "'echo hi'");
   }
 
   #[test]

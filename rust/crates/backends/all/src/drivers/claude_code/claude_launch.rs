@@ -4,6 +4,7 @@ use charliebot_agents::cli_base::IMAGE_EXTENSIONS;
 use charliebot_core::event_types::SKILL_TOOL;
 /// The PreToolUse hook event: the backend registers the run guards under it, and the CLI answer must name it.
 pub use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_core::shell_word;
 use charliebot_services::backend::Env;
 use charliebot_store::run_records::RunKind;
 use serde_json::{Map, Value, json};
@@ -55,25 +56,10 @@ pub fn declared_window_by_run_kind(run_kind: RunKind) -> u64 {
   }
 }
 
-/// Quote *value* for a POSIX shell: safe characters pass through bare, and any other value, the empty one included,
-/// is single-quoted.
-fn shlex_quote(value: &str) -> String {
-  if value.is_empty() {
-    return "''".to_string();
-  }
-  let safe = |character: char| {
-    character.is_ascii_alphanumeric() || character == '_' || "@%+=:,./-".contains(character)
-  };
-  if value.chars().all(safe) {
-    return value.to_string();
-  }
-  format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
 /// The SessionStart hook that restores a session's context after compaction: the memo sentence and the skills the
 /// session read.
 pub fn compaction_context_hook_settings(session_id: &str) -> Map<String, Value> {
-  let session = shlex_quote(session_id);
+  let session = shell_word::quoted_if_needed(session_id);
   let hooks: Vec<Value> = (1..=COMPACTION_CONTEXT_SLOTS)
     .map(|slot| {
       let command = format!("charliebot compaction-context --session {session} --slot {slot}");
@@ -153,8 +139,8 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
 fn read_budget_hook(session_id: &str, run_id: &str, agent_tool: bool, can_delegate: bool) -> Value {
   let mut command = format!(
     "charliebot read-budget --session {} --run {}",
-    shlex_quote(session_id),
-    shlex_quote(run_id)
+    shell_word::quoted_if_needed(session_id),
+    shell_word::quoted_if_needed(run_id)
   );
   if agent_tool {
     command.push_str(" --agent-tool");

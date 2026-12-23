@@ -17,6 +17,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::Week;
+use crate::record_id::{self, RUN_PREFIX};
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
 
 /// The event a model with no list price is logged under, once per page build.
@@ -182,7 +183,7 @@ struct CountedRow {
 
 impl CountedRow {
   fn is_whole(&self) -> bool {
-    self.record_id.starts_with("run:") || self.record_id.starts_with("thread:")
+    record_id::is_whole(&self.record_id)
   }
 
   /// The row's tokens. An unknown 1-hour split reads as zero here; `place` decides whether that is listed.
@@ -254,7 +255,7 @@ fn kept_whole_records(conn: &Connection) -> anyhow::Result<HashSet<String>> {
     let run = key
       .strip_prefix(KEEP_WHOLE_PREFIX)
       .with_context(|| format!("ledger key {key:?} lacks the keep-whole prefix"))?;
-    kept.insert(format!("run:{run}"));
+    kept.insert(format!("{RUN_PREFIX}{run}"));
   }
   Ok(kept)
 }

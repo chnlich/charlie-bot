@@ -18,10 +18,8 @@ use serde_json::{Map, Value};
 
 use crate::count::Count;
 use crate::ledger::StoredRecord;
+use crate::record_id::CALL_PREFIX;
 use crate::run_fields::CHARLIE_BOT_SOURCE;
-
-/// The `record_id` prefix of a per-call record: `call:<run id>/<message id>`.
-pub(crate) const CALL_PREFIX: &str = "call:";
 
 /// The run facts a split names its records with.
 pub(crate) struct RunFacts<'a> {

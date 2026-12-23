@@ -33,6 +33,7 @@ use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
 use crate::page_snapshot;
+use crate::record_id::{MASTER_PREFIX, RUN_PREFIX, THREAD_PREFIX};
 use crate::run_fields::{
   CHARLIE_BOT_SOURCE, LiveSessions, Verdict, admitted, as_object, backend_source, backend_verdict,
   bare_model, cache_write_1h_of_counts, count, is_type, last_result, metadata_read_error, run_id,
@@ -431,7 +432,7 @@ fn thread_records(
   for (index, result) in indexed_results {
     let usage = usage_object(result.get("usage"))?;
     let (in_fresh, cache_write, cache_read, output, in_unsplit) = verdict_counts(usage, verdict)?;
-    let record_id = format!("thread:{session}/{thread}/{index}");
+    let record_id = format!("{THREAD_PREFIX}{session}/{thread}/{index}");
     let cache_write_1h = cache_write_1h_of_counts(usage, cache_write, &record_id)?;
     let ts = text_value(result, "timestamp")?;
     let (in_fresh, cache_write) = split_captured(&model, &ts, in_fresh, cache_write, cache_read)
@@ -511,9 +512,9 @@ fn master_records(
   let ts = SqlValue::Text(started.clone());
   let (in_fresh, cache_write) =
     split_captured(&model, &ts, input.sub(cached, "master cached tokens")?, Count::Int(0), cached)
-      .with_context(|| format!("master:{session}/{started}"))?;
+      .with_context(|| format!("{MASTER_PREFIX}{session}/{started}"))?;
   Ok(vec![StoredRecord {
-    record_id: format!("master:{session}/{started}"),
+    record_id: format!("{MASTER_PREFIX}{session}/{started}"),
     kind: RecordKind::Native,
     source: CHARLIE_BOT_SOURCE.to_string(),
     model,
@@ -598,7 +599,8 @@ fn run_record(
           };
           let usage = usage_object(result.get("usage"))?;
           let (in_fresh, cache_write, cache_read, output) = usage_counts(usage)?;
-          cache_write_1h = cache_write_1h_of_counts(usage, cache_write, &format!("run:{id}"))?;
+          cache_write_1h =
+            cache_write_1h_of_counts(usage, cache_write, &format!("{RUN_PREFIX}{id}"))?;
           let ids = run_session_ids(objects, metadata)?;
           if !admitted(verdict, source, &ids, live)? {
             return Ok(None);
@@ -609,7 +611,7 @@ fn run_record(
     };
   let model = thread_row_model(metadata, config, registry, backend)?;
   Ok(Some(StoredRecord {
-    record_id: format!("run:{id}"),
+    record_id: format!("{RUN_PREFIX}{id}"),
     kind,
     source: CHARLIE_BOT_SOURCE.to_string(),
     model,

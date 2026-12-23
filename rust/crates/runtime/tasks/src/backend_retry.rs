@@ -1,7 +1,10 @@
 //! The limits a manager turn and a worker run apply before they rerun their input on the same backend. A stated reset
-//! is waited out through `AgentBackend::retry_after`; a temporary provider or gateway failure that no other pool member
-//! can take is retried after a short backoff. Both rerun the same input on the same backend, and neither reruns an
-//! attempt that already produced output.
+//! is waited out through `AgentBackend::retry_after`; a temporary provider or gateway failure is retried after a short
+//! backoff. A manager turn waits out a stated reset in any pool, since its retry resumes the same native session. A
+//! worker run waits it out only when no other pool member can take the input, and otherwise fails over at once, so
+//! that a waiting run adds no requests to the limit that refused it. A temporary failure waits for neither caller when
+//! another pool member can take the input, and neither caller reruns an attempt that failed temporarily after it
+//! produced output.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -326,6 +329,20 @@ pub(crate) fn reset_worker_attempt(
   failure_messages.lock().expect("failure message mutex is not poisoned").clear();
 }
 
+/// [`has_other_failover_member`] for a worker run. A run without session metadata or a backend option has no pool.
+fn worker_has_other_member(
+  cfg: &CharlieBotConfig,
+  meta: Option<&Mutex<SessionMetadata>>,
+  review: bool,
+  option_id: Option<&str>,
+) -> anyhow::Result<bool> {
+  let (Some(meta), Some(option_id)) = (meta, option_id) else {
+    return Ok(false);
+  };
+  let meta = meta.lock().expect("the session metadata mutex is not poisoned").clone();
+  has_other_failover_member(cfg, &meta, review, option_id)
+}
+
 /// Whether a worker run's temporary failure should rerun on `option_id`, returning the `backend_type` notice label.
 pub(crate) fn worker_temporary_retry_backend(
   cfg: &CharlieBotConfig,
@@ -336,8 +353,7 @@ pub(crate) fn worker_temporary_retry_backend(
   temporary_retries: usize,
   produced_output: &AtomicBool,
 ) -> anyhow::Result<Option<String>> {
-  let meta = meta.lock().expect("the session metadata mutex is not poisoned").clone();
-  let other = has_other_failover_member(cfg, &meta, review, option_id)?;
+  let other = worker_has_other_member(cfg, Some(meta), review, Some(option_id))?;
   let produced = produced_output.load(Ordering::Acquire);
   Ok(
     retries_temporary_failure(temporary_retries, produced, other).then(|| backend_type.to_string()),
@@ -393,6 +409,7 @@ pub(crate) async fn plan_worker_retry(
   if failure == MemberFailure::Quota
     && let Some(delay) = retry_after
     && waits(retries.automatic, delay)
+    && !worker_has_other_member(cfg, meta, review, option_id)?
   {
     retries.automatic += 1;
     rotate_preassigned_session_id(backend_kwargs, features, backend_type, thread)?;

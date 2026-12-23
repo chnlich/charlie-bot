@@ -54,7 +54,12 @@ A nonzero exit or any other refused `session/prompt` fails the turn with the age
 `"cognition.ai/retryable": true` and states `reset in N seconds`, `retry_after` returns the duration and its
 calculated absolute time. The form `reset in H hours M minutes (at [<date>] HH:MM UTC)` preserves the stated
 absolute time for the manager or worker's cooling record even when the reset is beyond `backend_retry`'s
-automatic-wait limit. A clock with no date names its next occurrence. The wait limit decides whether the run retries; it does not change the cooling time.
+automatic-wait limit. A clock with no date names its next occurrence.
+
+Within the wait limit, a manager turn waits out the reset and retries on the same member, and so does a worker run whose
+pool has no other member (a run pinned to one backend, for example), up to 3 times. A worker run whose pool has another
+member does not retry: it cools this member until the reset and fails over at the first refusal, because each relaunch
+sends more requests to the limit that refused it. The wait limit does not change the cooling time.
 
 ### The print-mode capture
 

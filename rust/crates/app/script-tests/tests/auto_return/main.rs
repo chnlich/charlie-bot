@@ -77,6 +77,7 @@ fi
 
 /// The stand-in `charliebot`: a `slack` call is recorded in place of a post; every other call is the real code.
 const CHARLIEBOT: &str = r#"#!/usr/bin/env bash
+printf '%s\n' "$*" >> '@W@/calls'
 if [ "$1" = slack ]; then
   printf '%s\n' "$*" >> '@W@/posts'
   [ ! -e '@W@/slack-fails' ]
@@ -191,7 +192,7 @@ impl World {
     fs::write(
       sandbox.root().join("boot-lines"),
       "2026-01-01 00:00:00.000Z [info     ] server/main.rs:1 server_ready ready_in_ms=1\n\
-       2026-01-01 00:00:00.000Z [info     ] a/b.rs:1 task_recovery_drained session_id=aaaaaaaa-1 run_id=r1\n\
+       2026-01-01 00:00:00.000Z [info     ] a/b.rs:1 task_recovery_drain session_id=aaaaaaaa-1 run_id=r1\n\
        2026-01-01 00:00:00.000Z [info     ] a/b.rs:2 task_tree_recovery_done nodes=1\n",
     )
     .expect("the server's boot lines");
@@ -260,6 +261,17 @@ impl World {
     run.stdout.trim().to_string()
   }
 
+  /// A run that the recovery drained, with the outcome its session recorded; returns the launch line that names it.
+  fn drained(&self, session: &str, run: &str, outcome: &str) -> String {
+    let data = self.home.join("sessions").join(session).join("data");
+    fs::create_dir_all(data.join("runs").join(run)).expect("the run directory");
+    fs::write(data.join("runs").join(run).join("metadata.json"), r#"{"kind": "work"}"#)
+      .expect("the run record");
+    let fact = format!(r#"{{"type": "run_finished", "run_id": "{run}", "outcome": "{outcome}"}}"#);
+    fs::write(data.join("chat_events.jsonl"), format!("{fact}\n")).expect("the run's fact");
+    event("task_recovery_drain", session, run)
+  }
+
   fn lock_is_free(&self, path: &Path) -> bool {
     let mut command = harness::command("flock", &self.env);
     command.arg("-n").arg(path).arg("true");
@@ -280,6 +292,12 @@ impl Drop for World {
       eprintln!("cannot run tmux kill-server: {error}");
     }
   }
+}
+
+fn event(name: &str, session: &str, run: &str) -> String {
+  format!(
+    "2026-01-01 00:00:00.000Z [info     ] a/b.rs:1 {name} session_id={session} run_id={run}\n"
+  )
 }
 
 fn git(env: &Env, cwd: &Path, args: &[&str]) -> String {
@@ -532,4 +550,86 @@ fn a_returning_manager_that_runs_the_boot_unit_gets_no_second_launcher() {
   assert_eq!(world.run_and_count_starts(), 1, "{}", world.actions());
   let windows = world.tmux(&["list-windows", "-t", "=charliebot"]).lines().count();
   assert_eq!((world.lines("restarts"), windows), (0, 1), "{}", world.actions());
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_message_counts_the_runs_that_recovery_did_not_carry_on() {
+  let world = World::new();
+  world.stopped_with(143);
+  let mut lines = String::from(
+    "2026-01-01 00:00:00.000Z [info     ] server/main.rs:1 server_ready ready_in_ms=1\n",
+  );
+  lines += &event("task_recovery_resume", "resumed0-1", "resumed");
+  lines += &world.drained("failed00-1", "failed", "failed");
+  lines += &world.drained("success0-1", "success", "success");
+  // A run that ended failed on its quota, and whose session's next run took the work over on another account.
+  lines += &world.drained("moved000-1", "moved", "failed");
+  let runs = world.home.join("sessions/moved000-1/data/runs");
+  fs::write(
+    runs.join("moved/events.jsonl"),
+    "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}\n",
+  )
+  .expect("the rejection");
+  fs::create_dir_all(runs.join("next")).expect("the successor");
+  fs::write(
+    runs.join("next/metadata.json"),
+    r#"{"retry_of_run_id": "moved", "started_at": "2026-01-01T00:00:01Z"}"#,
+  )
+  .expect("the successor's record");
+  // A failover that the new server registered, before its successor started.
+  lines += &world.drained("failover-1", "switched", "failed");
+  lines += &event("worker_quota_failover", "failover-1", "switched");
+  // A live run that the server refused to resume.
+  lines += &world
+    .drained("refused0-1", "refused", "failed")
+    .replace("task_recovery_drain ", "task_resume_refused ");
+  lines += "2026-01-01 00:00:00.000Z [info     ] a/b.rs:2 task_tree_recovery_done nodes=6\n";
+  world.set("boot-lines", &lines);
+
+  assert_eq!(world.run_and_count_starts(), 1, "{}", world.actions());
+  let posts = world.text("posts");
+  assert!(posts.contains("did not continue: 2 ("), "{posts}");
+  for (session, lost) in [
+    ("resumed0-1", false),
+    ("failed00-1", true),
+    ("success0-1", false),
+    ("moved000-1", false),
+    ("failover-1", false),
+    ("refused0-1", true),
+  ] {
+    assert_eq!(posts.contains(&format!("?session={session}|")), lost, "{session}: {posts}");
+  }
+  let calls = world.text("calls");
+  assert!(calls.contains("switch-helper home-helper outcome"), "{calls}");
+  assert!(!calls.contains("home-helper scan"), "{calls}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_launcher_that_outlives_its_server_is_reported_once_and_not_started() {
+  let mut world = World::new();
+  world.env.insert("CHARLIEBOT_AUTO_RETURN_SILENT_S".to_string(), "2".to_string());
+  let server = world.release.join("charliebot-server");
+  write_executable(&server, "#!/usr/bin/env bash\ntouch \"$0.checking\"\nsleep 60\n");
+  let mut launcher = harness::command("bash", &world.env);
+  launcher.arg(world.clone.join("scripts/start-server.sh"));
+  let _launcher = Group::start(launcher);
+  wait_for(|| world.release.join("charliebot-server.checking").exists());
+  let log = fs::read_link(world.logs.join("server-latest.log")).expect("the launch's log");
+  thread::sleep(Duration::from_secs(4));
+
+  // Silent, but no server_ready: a server that is still starting.
+  world.run();
+  assert_eq!((world.lines("posts"), world.actions()), (0, String::new()));
+
+  let ready = "2026-01-01 00:00:00.000Z [info     ] server/main.rs:1 server_ready ready_in_ms=1\n";
+  let text = fs::read_to_string(&log).expect("the launch's log");
+  fs::write(&log, format!("{text}{ready}")).expect("the ready line");
+  thread::sleep(Duration::from_secs(3));
+  world.run();
+  world.run();
+  assert_eq!((world.lines("restarts"), world.lines("posts")), (0, 1), "{}", world.actions());
+  let text = fs::read_to_string(&log).expect("the launch's log");
+  assert!(text.contains(" auto-return: gave up"), "{text}");
 }

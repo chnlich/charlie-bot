@@ -16,9 +16,20 @@
 # which writes a new log. A `current` release whose commit differs from the clone's HEAD (a switch that ended half way)
 # is reported once and not started.
 #
+# A server can also be gone while its launcher still runs: the newest launch logged server_ready, no process holds the
+# writer lock, the port has no listener and the log had no write for 2 minutes. That is reported once, marked "gave up"
+# and left alone; the same reasons to stay out hold.
+#
 # A start goes through charliebot-boot.service, so the tmux server stays under the user manager. An inactive user manager
 # is started with `loginctl enable-linger` first. One stop gets at most MAX_STARTS starts, and so does one hour, counted
 # from the "auto-return: start" marks in the server logs.
+#
+# The runs that did not continue come from the recovery events of the new server's log, read after it is ready, with
+# the recorded outcome of single runs; no run listing of the home is read. A candidate is a run the recovery drained
+# (task_recovery_drain: its process had ended), refused (task_resume_refused) or failed to follow
+# (task_resume_follow_failed). A run re-attached alive (task_recovery_resume) is none. A candidate continued when the
+# log shows it relaunched (worker_spawned) or moved to another account (worker_quota_failover), when it ended in
+# success, or when a successor run took over its quota end (`switch-helper home-helper own-failure`).
 #
 # Lines of its actions go to auto-return.log in the server log directory. A run that finds nothing to do writes none.
 # Each CHARLIEBOT_AUTO_RETURN_*_S variable replaces one wait below; the tests shorten them.
@@ -44,6 +55,7 @@ READY_WAIT_S="${CHARLIEBOT_AUTO_RETURN_READY_WAIT_S:-900}"
 RECOVERY_WAIT_S="${CHARLIEBOT_AUTO_RETURN_RECOVERY_WAIT_S:-180}"
 OUTCOME_WAIT_S="${CHARLIEBOT_AUTO_RETURN_OUTCOME_WAIT_S:-30}"
 POST_RETRY_S="${CHARLIEBOT_AUTO_RETURN_POST_RETRY_S:-10}"
+SILENT_S="${CHARLIEBOT_AUTO_RETURN_SILENT_S:-120}"
 # cron sets neither variable: the user bus and the default tmux socket are found from them.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 unset TMUX
@@ -85,14 +97,16 @@ server_alive() {
   awk -v id="$id" '$2 == "FLOCK" && $6 == id { found = 1 } END { exit !found }' /proc/locks
 }
 
-# A start-server.sh run of this home, in any pane or outside tmux. A --preflight run starts no server.
+# launcher_running [MIN_AGE_S]: a start-server.sh run of this home, in any pane or outside tmux, at least that old. A
+# --preflight run starts no server.
 launcher_running() {
-  local pid entry home user_home
+  local min_age=${1:-0} pid entry home user_home age
   local -a argv
   for pid in $(pgrep -u "$(id -u)" -f 'start-server\.sh'); do
     mapfile -d '' -t argv < "/proc/$pid/cmdline" 2> /dev/null || continue
     [[ "${argv[0]:-}" =~ (^|/)bash$ && "${argv[1]:-}" =~ (^|/)start-server\.sh$ ]] || continue
     [ "${argv[2]:-}" != --preflight ] || continue
+    age="$(ps -o etimes= -p "$pid")" && [ "$age" -ge "$min_age" ] || continue
     home="" user_home=""
     while IFS= read -r -d '' entry; do
       case "$entry" in
@@ -105,7 +119,22 @@ launcher_running() {
   return 1
 }
 
-down() { ! listening && ! server_alive && ! launcher_running; }
+server_gone() { ! listening && ! server_alive; }
+
+down() { server_gone && ! launcher_running; }
+
+# A launcher that outlives its server: the newest launch logged server_ready and its log has been silent for SILENT_S.
+# The launcher must be older than that silence, so one that has not opened its own log yet does not count.
+launcher_hung() {
+  local log silent
+  server_gone || return 1
+  log="$(newest_log)"
+  [ -n "$log" ] || return 1
+  silent=$(($(date +%s) - $(stat -c %Y "$log")))
+  [ "$silent" -ge "$SILENT_S" ] && launcher_running "$silent" || return 1
+  helper launch-has <(awk '/ launcher: implementation=/ { launch = "" } { launch = launch $0 "\n" }
+    END { printf "%s", launch }' "$log") server_ready
+}
 
 # The launcher's exit line with rc=0 is the last exit line of a deliberate stop.
 stopped_on_purpose() {
@@ -210,16 +239,6 @@ give_up() {
   post "CharlieBot server stopped at $(clock "$STOPPED"). $2 It stays down until someone starts it."
 }
 
-# The runs that were live before the start: `session<TAB>run` lines.
-live_runs_before() {
-  local scan
-  scan="$(helper home-helper scan "$HOME_DIR" "$REPO_ROOT" "rust $SHA" "$SHA")" || {
-    say "cannot scan the live runs"
-    return 0
-  }
-  awk -F'\t' '$1 == "live" { print $2 "\t" $3 }' <<< "$scan"
-}
-
 # The output of the start under way: what the newest server log holds beyond mark_log. A launch within the same second
 # as the one before appends to that log.
 mark_log() {
@@ -239,40 +258,44 @@ new_output() {
 
 launched() { helper launch-has <(new_output) "$@"; }
 
-# run_outcome SESSION RUN: the run's recorded outcome, waited for up to OUTCOME_WAIT_S; empty when none comes.
-run_outcome() {
-  local end=$((SECONDS + OUTCOME_WAIT_S)) outcome
+# continued SESSION RUN END: the started server carried the candidate run on. Until SECONDS reaches END it waits for an
+# outcome, or for the takeover that follows a failed one.
+continued() {
+  local session=$1 run=$2 end=$3 outcome successor
   while :; do
-    outcome="$(helper home-helper outcome "$HOME_DIR" "$1" "$2")" || return 1
-    if [ -n "$outcome" ] || [ "$SECONDS" -ge "$end" ]; then
-      printf '%s' "$outcome"
-      return 0
-    fi
+    launched worker_spawned "thread=$run" && return 0
+    launched worker_quota_failover "run_id=$run" && return 0
+    outcome="$(helper home-helper outcome "$HOME_DIR" "$session" "$run")" || return 1
+    case "$outcome" in
+      success) return 0 ;;
+      failed)
+        successor="$(helper home-helper own-failure "$HOME_DIR" "$session" "$run")" || return 1
+        [ -z "$successor" ] || return 0
+        ;;
+      ?*) return 1 ;;
+    esac
+    [ "$SECONDS" -lt "$end" ] || return 1
     sleep 1
   done
 }
 
-# runs_not_continued BEFORE: the session of each run that the started server did not carry on: a run live before the
-# start, or one the server drained because its process had ended, that was neither re-attached nor relaunched and did
-# not end in success. These are the readback rules of the switch.
+# runs_not_continued: the session of each candidate run (see the header) that did not continue, once per run.
 runs_not_continued() {
-  local end=$((SECONDS + RECOVERY_WAIT_S)) session run
+  local end=$((SECONDS + RECOVERY_WAIT_S)) session run events
   until launched task_tree_recovery_done || [ "$SECONDS" -ge "$end" ]; do
     sleep 1
   done
-  {
-    printf '%s\n' "$1"
-    new_output | sed -n 's/.* task_recovery_drained .*session_id=\([^ ]*\) run_id=\([^ ]*\).*/\1\t\2/p'
-  } | awk 'NF && !seen[$0]++' | while IFS=$'\t' read -r session run; do
-    launched task_recovery_resume "run_id=$run" && continue
-    launched worker_spawned "thread=$run" && continue
-    [ "$(run_outcome "$session" "$run")" = success ] || printf '%s\n' "$session"
+  end=$((SECONDS + OUTCOME_WAIT_S))
+  events='task_recovery_drain|task_resume_refused|task_resume_follow_failed'
+  new_output | sed -n -E "s/.* ($events) +session_id=([^ ]+) run_id=([^ ]+).*/\2\t\3/p" \
+    | awk '!seen[$0]++' | while IFS=$'\t' read -r session run; do
+    continued "$session" "$run" "$end" || printf '%s\n' "$session"
   done
 }
 
 report_return() {
-  local before=$1 answered=$2 sessions count url links="" session
-  sessions="$(runs_not_continued "$before")"
+  local answered=$1 sessions count url links="" session
+  sessions="$(runs_not_continued)"
   count="$(grep -c . <<< "$sessions")"
   url="$("$BIN" config get server.public_url 2> /dev/null)" || url=""
   for session in $(awk '!seen[$0]++' <<< "$sessions" | head -n 3); do
@@ -352,14 +375,18 @@ last_error() {
 }
 
 main() {
-  local log before failed=0 head
+  local log failed=0 head hung=0
 
   [ -x "$BIN" ] || {
     echo "auto-return: no charliebot at $BIN" >&2
     exit 1
   }
   PORT="$(helper home-helper config "$HOME_DIR")" || exit 1
-  down || return 0
+  server_gone || return 0
+  if launcher_running; then
+    launcher_hung || return 0
+    hung=1
+  fi
   stay_out && return 0
   [ -n "$(newest_log)" ] || return 0
 
@@ -370,10 +397,18 @@ main() {
   SHA="${SHA:-$(basename "$(readlink -f "$CURRENT")")}"
   take_release_lock || return 0
   trap release_lock_release EXIT
-  down || return 0
+  if [ "$hung" = 1 ]; then
+    launcher_hung || return 0
+  else
+    down || return 0
+  fi
   stay_out && return 0
   log="$(newest_log)"
   STOPPED="$(stop_time "$log")"
+  if [ "$hung" = 1 ]; then
+    give_up "$log" "The server is gone while its launcher still runs, so nothing is started."
+    return 0
+  fi
   say "the server is down since $(clock "$STOPPED")"
 
   head="$(git -C "$REPO_ROOT" rev-parse HEAD)" || return 1
@@ -382,7 +417,6 @@ main() {
     return 0
   fi
 
-  before="$(live_runs_before)"
   while :; do
     log="$(newest_log)"
     if [ "$failed" -ge "$MAX_STARTS" ]; then
@@ -414,7 +448,7 @@ main() {
   local answered
   answered="$(date +%s)"
   say "the server answers again"
-  report_return "$before" "$answered"
+  report_return "$answered"
 }
 
 START_ERROR=""

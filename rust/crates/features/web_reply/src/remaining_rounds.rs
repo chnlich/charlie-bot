@@ -103,6 +103,58 @@ fn is_none(value: &str) -> bool {
   value.trim_end_matches(['.', '。']).trim().eq_ignore_ascii_case("none")
 }
 
+/// One item's verdict on the Remaining read's split question: whether the item is a piece of work with a deliverable
+/// of its own (OWN), whether its next step waits for no other item and no other item waits for it (ALONE), and how
+/// many separate times the item's text has the user decide, approve, click or answer something before the item is
+/// done (ASKS).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SplitVerdict {
+  pub own: bool,
+  pub alone: bool,
+  pub asks: u32,
+}
+
+/// The verdict of each item the answer's `ITEM` lines name, sorted by item number, the first line of a number
+/// winning. A line counts only in the `ITEM <n> | OWN: yes or no | ALONE: yes or no | ASKS: <number>` form; every
+/// other line is skipped. Empty when no line reads.
+pub(crate) fn split_verdicts(answer: &str) -> Vec<(usize, SplitVerdict)> {
+  let mut verdicts: Vec<(usize, SplitVerdict)> = Vec::new();
+  for line in answer.lines() {
+    let Some((number, verdict)) = split_item(line) else { continue };
+    if !verdicts.iter().any(|(seen, _)| *seen == number) {
+      verdicts.push((number, verdict));
+    }
+  }
+  verdicts.sort_by_key(|(number, _)| *number);
+  verdicts
+}
+
+/// The verdict of one `ITEM <n> | OWN: | ALONE: | ASKS:` line, or `None` when the line does not hold the form.
+fn split_item(line: &str) -> Option<(usize, SplitVerdict)> {
+  let body =
+    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '>' | '-'));
+  let fields: Vec<&str> = body.split('|').map(trim_markup).collect();
+  if fields.len() != 4 {
+    return None;
+  }
+  let number = fields[0].strip_prefix("ITEM")?.trim().parse::<usize>().ok()?;
+  let own = yes_no(fields[1].strip_prefix("OWN:")?)?;
+  let alone = yes_no(fields[2].strip_prefix("ALONE:")?)?;
+  let asks =
+    fields[3].strip_prefix("ASKS:")?.trim().trim_end_matches(['.', '。']).parse::<u32>().ok()?;
+  (number > 0).then_some((number, SplitVerdict { own, alone, asks }))
+}
+
+/// `yes` or `no`, in any case, with the markup and a final full stop around the value skipped; `None` for any other
+/// text.
+fn yes_no(value: &str) -> Option<bool> {
+  match trim_markup(value).trim_end_matches(['.', '。']).to_ascii_lowercase().as_str() {
+    "yes" => Some(true),
+    "no" => Some(false),
+    _ => None,
+  }
+}
+
 /// Reads with `read` until the ownership lines of its answer read (`ownership_findings`), within the reader-fault bound.
 pub(crate) fn read_answer(
   read: impl FnMut(&ReadBudget) -> anyhow::Result<LightProbe>,
@@ -301,6 +353,27 @@ mod tests {
   #[test]
   fn a_repeated_ownership_label_with_no_text_is_refused() {
     assert!(ownership_findings("Yes.\nOWNERSHIP: OWNERSHIP:").is_err());
+  }
+
+  #[test]
+  fn the_split_lines_read_each_items_verdict_and_skip_every_other_line() {
+    let answer = "Yes.\nOWNERSHIP: none\nITEM 1 | OWN: no | ALONE: yes | ASKS: 0\n\
+                  **ITEM 2** | OWN: yes | ALONE: yes | ASKS: 2\n\
+                  ITEM 3 | OWN: yes | ALONE: no | ASKS: 1 extra words";
+    let verdicts = split_verdicts(answer);
+    assert_eq!(verdicts.len(), 2, "{verdicts:?}");
+    assert_eq!(verdicts[0].0, 1);
+    assert_eq!(verdicts[1].0, 2);
+    assert!(verdicts[1].1.own && verdicts[1].1.alone && verdicts[1].1.asks == 2);
+
+    assert!(split_verdicts("Yes.\nOWNERSHIP: none").is_empty());
+    assert!(split_verdicts("Yes.\nITEM 1 | OWN: maybe | ALONE: yes | ASKS: 2").is_empty());
+    assert!(split_verdicts("Yes.\nITEM 1 | OWN: yes | ALONE: yes | ASKS: two").is_empty());
+    let first_wins = split_verdicts(
+      "Yes.\nITEM 1 | OWN: yes | ALONE: yes | ASKS: 2\nITEM 1 | OWN: no | ALONE: no | ASKS: 0",
+    );
+    assert_eq!(first_wins.len(), 1);
+    assert!(first_wins[0].1.own, "the first line of a number wins");
   }
 
   #[test]

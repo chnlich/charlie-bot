@@ -2682,6 +2682,37 @@ async fn a_partial_set_on_an_input_turn_with_stored_remaining_reads_remaining_un
 }
 
 #[tokio::test]
+async fn a_remaining_read_answer_carries_the_submitted_goal_else_the_stored_one() {
+  let home = Home::new();
+  let sid = home.manager("remaining-goal", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+
+  let unread = unread_waiting(&home.features, &sid, &json!({"now": "Running"}).to_string())
+    .await
+    .expect("the unread query answers");
+  assert_eq!(unread["goal"], json!("Ship"), "the stored Goal rides the read's answer");
+
+  let unread = unread_waiting(
+    &home.features,
+    &sid,
+    &json!({"goal": "Land it differently", "remaining": ["Land the list"]}).to_string(),
+  )
+  .await
+  .expect("the unread query answers");
+  assert_eq!(
+    unread["goal"],
+    json!("Land it differently"),
+    "the submitted Goal wins over the stored one"
+  );
+
+  write_stored_status(&home, &sid, json!({"now": "Running", "remaining": [], "waiting": []})).await;
+  let unread = unread_waiting(&home.features, &sid, &json!({"waiting": []}).to_string())
+    .await
+    .expect("the unread query answers");
+  assert!(unread.get("goal").is_none(), "no remaining read, no Goal: {unread}");
+}
+
+#[tokio::test]
 async fn a_revised_remaining_list_reads_its_own_content_before_it_stores() {
   let home = Home::new();
   let sid = home.manager("remaining-change", None).await;

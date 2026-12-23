@@ -625,6 +625,15 @@ pub async fn unread_waiting(
       answer["previous_remaining"] = json!(previous);
     }
     answer["turn_text"] = json!(session_turn::turn_text(&turn));
+    // The Remaining read's split question reads the Goal: the submitted one, else the stored one.
+    let goal = patch
+      .goal
+      .as_ref()
+      .and_then(Option::as_ref)
+      .or_else(|| stored.as_ref().and_then(|status| status.goal.as_ref()));
+    if let Some(goal) = goal {
+      answer["goal"] = json!(goal);
+    }
   }
   if settle.is_empty() {
     return Ok(answer);

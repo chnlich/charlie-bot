@@ -21,16 +21,23 @@ use crate::cold_read_links::Links;
 pub use crate::cold_read_probe::{
   COLD_READ_TOTAL_TIMEOUT, LightProbe, PROBE_TIMEOUT, run_probe, run_probe_within,
 };
+pub use crate::cold_read_probe_inputs::{
+  CURRENT_NOW_HEADER, RECENT_WEB_REPLIES_HEADER, REPLY_ANSWER_QUESTION_NUMBER,
+  REPLY_ANSWER_QUESTION_SECTION, REPLY_OWNWORK_QUESTION_NUMBER, REPLY_OWNWORK_QUESTION_SECTION,
+  REPLY_UNDO_QUESTION_NUMBER, REPLY_UNDO_QUESTION_SECTION, ReplyTurn, SESSION_GOAL_HEADER,
+  UNREAD_SOURCES_HEADER, USER_MESSAGE_HEADER, draft_probe_input, load_reply_tail_questions,
+  remaining_probe_input, reply_probe_input, reply_probe_numbers, reply_probe_questions,
+  settle_probe_input, settle_probe_input_with_remaining,
+};
 use crate::cold_read_reread;
 use crate::cold_read_trim::sanitize_page_source;
 use crate::spawner_prompt;
-use crate::waiting_block;
 
 /// The cold-reader template under `prompts/`.
 pub const PROMPT_FILENAME: &str = "cold_read.md";
 
 /// The path of the cold-read prompt document under the checkout.
-fn prompt_path() -> String {
+pub(crate) fn prompt_path() -> String {
   format!("prompts/{PROMPT_FILENAME}")
 }
 
@@ -57,14 +64,9 @@ const OPENING_SYSTEM_SECTION: &str = "opening_judge_system_prompt";
 const OPENING_QUESTIONS_SECTION: &str = "opening_judge_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 4;
-/// The most questions the web-reply prompt numbers. Its eleventh question is asked only when the turn has a user message
-/// or a Goal to answer, so a probe of a turn with neither reads ten and the twelfth.
+/// The most questions a web-reply answer numbers for a session with no Goal: questions (1) to (10), the conditional
+/// answer question (11) and the undo question (12); a session with a Goal is also asked the own-work question (13).
 pub const REPLY_QUESTION_COUNT: usize = 12;
-/// The number of the web-reply question that asks whether the reply answers the user message or the Goal.
-pub const REPLY_ANSWER_QUESTION_NUMBER: usize = 11;
-/// The number of the web-reply question that asks whether the reply offers an undo or invites an objection; every
-/// reply is asked it.
-pub const REPLY_UNDO_QUESTION_NUMBER: usize = 12;
 
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
@@ -379,174 +381,6 @@ pub fn text_probe_input(
   Ok(blocks.join("\n\n"))
 }
 
-/// The header of the USER MESSAGE block: the user message that woke the turn.
-pub const USER_MESSAGE_HEADER: &str = "USER MESSAGE";
-/// The header of the SESSION GOAL block: the session's own Goal.
-pub const SESSION_GOAL_HEADER: &str = "SESSION GOAL";
-/// The header of the RECENT WEB REPLIES block: the session's latest web replies, oldest first, each numbered.
-pub const RECENT_WEB_REPLIES_HEADER: &str = "RECENT WEB REPLIES";
-/// The header of the CURRENT NOW block: the session's stored Now.
-pub const CURRENT_NOW_HEADER: &str = "CURRENT NOW";
-/// The header of the RELEVANT UNREAD SOURCES block: the sources the turn matches that the session has not read.
-pub const UNREAD_SOURCES_HEADER: &str = "RELEVANT UNREAD SOURCES";
-/// The section of `prompts/cold_read.md` that holds the answer question of the web-reply prompt.
-pub const REPLY_ANSWER_QUESTION_SECTION: &str = "reply_answer_question";
-/// The section of `prompts/cold_read.md` that holds the undo question of the web-reply prompt.
-pub const REPLY_UNDO_QUESTION_SECTION: &str = "reply_undo_question";
-
-/// The whole input for a cold read of a draft card: the draft text, the READER VOCABULARY block, the SHORTHAND RULE
-/// block, then the questions.
-pub fn draft_probe_input(
-  text: &str,
-  vocabulary_block: &str,
-  rule: &str,
-  questions: &str,
-) -> String {
-  format!("{text}\n\n{vocabulary_block}\n\n{rule}\n\n{questions}")
-}
-
-/// The turn that a web reply's probe reads: the TURN RECORD block, the RECENT WEB REPLIES block when `recent_replies` is
-/// non-empty, the CURRENT NOW block when `current_now` is given, the USER MESSAGE and SESSION GOAL blocks when given, and
-/// the RELEVANT UNREAD SOURCES block when `unread_sources` is non-empty.
-#[derive(Clone, Copy)]
-pub struct ReplyTurn<'a> {
-  pub turn_text: &'a str,
-  pub recent_replies: &'a [String],
-  pub current_now: Option<&'a str>,
-  pub user_message: Option<&'a str>,
-  pub goal: Option<&'a str>,
-  pub unread_sources: &'a [String],
-}
-
-/// The whole input for a cold read of a web reply: the reply text with its link addresses hidden (`cold_read_links`), the
-/// LINK TARGETS block when it has a link, the READER VOCABULARY block, the SHORTHAND RULE block,
-/// the ACTION BOUNDARIES block, the TURN RECORD block, the RECENT WEB REPLIES and CURRENT NOW blocks when the turn has
-/// them, the USER MESSAGE and SESSION GOAL blocks when given, the RELEVANT UNREAD SOURCES block when the turn has any,
-/// then the questions.
-pub fn reply_probe_input(
-  text: &str,
-  vocabulary_block: &str,
-  rule: &str,
-  boundaries: &str,
-  turn: ReplyTurn,
-  questions: &str,
-) -> anyhow::Result<String> {
-  let mut links = Links::default();
-  let mut blocks = vec![links.hide(text)?];
-  blocks.extend(links.block());
-  blocks.extend([
-    vocabulary_block.to_string(),
-    rule.to_string(),
-    boundaries.to_string(),
-    format!("{TURN_RECORD_HEADER}\n{}", turn.turn_text),
-  ]);
-  if !turn.recent_replies.is_empty() {
-    let lines: Vec<String> = turn
-      .recent_replies
-      .iter()
-      .enumerate()
-      .map(|(index, reply)| format!("{}. {reply}", index + 1))
-      .collect();
-    blocks.push(format!("{RECENT_WEB_REPLIES_HEADER}\n{}", lines.join("\n")));
-  }
-  blocks.extend(turn.current_now.map(|now| format!("{CURRENT_NOW_HEADER}\n{now}")));
-  blocks.extend(turn.user_message.map(|message| format!("{USER_MESSAGE_HEADER}\n{message}")));
-  blocks.extend(turn.goal.map(|goal| format!("{SESSION_GOAL_HEADER}\n{goal}")));
-  if !turn.unread_sources.is_empty() {
-    let lines: Vec<String> =
-      turn.unread_sources.iter().map(|source| format!("- {source}")).collect();
-    blocks.push(format!("{UNREAD_SOURCES_HEADER}\n{}", lines.join("\n")));
-  }
-  blocks.push(questions.to_string());
-  Ok(blocks.join("\n\n"))
-}
-
-/// The numbers of the questions a reply probe asks, in order: questions (1) to (10), question (11) when `asks_answer`
-/// holds, then question (12).
-pub fn reply_probe_numbers(asks_answer: bool) -> Vec<usize> {
-  let answer = asks_answer.then_some(REPLY_ANSWER_QUESTION_NUMBER);
-  (1..REPLY_ANSWER_QUESTION_NUMBER).chain(answer).chain([REPLY_UNDO_QUESTION_NUMBER]).collect()
-}
-
-/// The questions of a reply probe: the numbered questions of the reply prompt, then the answer question (question 11)
-/// when `asks_answer` holds, then the undo question (question 12).
-pub fn reply_probe_questions(
-  questions: &str,
-  answer_question: &str,
-  undo_question: &str,
-  asks_answer: bool,
-) -> String {
-  let answer = if asks_answer { format!("\n{answer_question}") } else { String::new() };
-  format!("{questions}{answer}\n{undo_question}")
-}
-
-/// The answer question (11) and the undo question (12) of the web-reply prompt, read fresh from `prompts/cold_read.md`.
-pub fn load_reply_tail_questions(repo: &RepoRoot) -> anyhow::Result<(String, String)> {
-  let sections = spawner_prompt::load_marker_sections(
-    repo,
-    &prompt_path(),
-    &[REPLY_ANSWER_QUESTION_SECTION, REPLY_UNDO_QUESTION_SECTION],
-    "cold-read",
-  )?;
-  Ok((
-    sections[REPLY_ANSWER_QUESTION_SECTION].trim_end_matches('\n').to_string(),
-    sections[REPLY_UNDO_QUESTION_SECTION].trim_end_matches('\n').to_string(),
-  ))
-}
-
-/// The settle probe's whole input: the kept items as JSON, then the turn's record, then the questions
-/// (`settle_probe_input`), joined by blank lines.
-pub fn settle_probe_input(items: &Value, turn_text: &str, questions: &str) -> String {
-  format!("{}\n\n{turn_text}\n\n{questions}", text_repr::json_dumps(items, &ITEM_JSON))
-}
-
-/// The Remaining probe's whole input: the prospective list as JSON, the previous list when this set replaced it, the
-/// Waiting on you items, then the turn's record, then the questions (`remaining_probe_input`), joined by blank lines.
-pub fn remaining_probe_input(
-  remaining: &Value,
-  previous: Option<&Value>,
-  waiting: &Value,
-  turn_text: &str,
-  questions: &str,
-) -> String {
-  format!("{}\n\n{turn_text}\n\n{questions}", remaining_lists(remaining, previous, waiting))
-}
-
-/// The Remaining lists one probe input reads: the prospective list as JSON, the last item's line (`none` for an empty
-/// list), the previous list when this set replaced it, then the Waiting on you block (`waiting_block::render`).
-fn remaining_lists(remaining: &Value, previous: Option<&Value>, waiting: &Value) -> String {
-  let last = match remaining.as_array().and_then(|items| items.last()) {
-    Some(item) => text_repr::json_dumps(item, &ITEM_JSON),
-    None => "none".to_string(),
-  };
-  let previous = match previous {
-    Some(previous) => {
-      format!("\nPrevious remaining: {}", text_repr::json_dumps(previous, &ITEM_JSON))
-    }
-    None => String::new(),
-  };
-  let list = text_repr::json_dumps(remaining, &ITEM_JSON);
-  format!("{list}\nLast remaining item: {last}{previous}\n{}", waiting_block::render(waiting))
-}
-
-/// The settle probe's whole input with the Remaining cold read appended, so the turn's one settle probe also asks
-/// the Remaining question. `settle_probe_input` alone stays the input while `remaining` needs no read.
-pub fn settle_probe_input_with_remaining(
-  items: &Value,
-  turn_text: &str,
-  remaining: &Value,
-  previous: Option<&Value>,
-  waiting: &Value,
-  questions: &str,
-  remaining_questions: &str,
-) -> String {
-  format!(
-    "{}\n\n{}\n\n{remaining_questions}",
-    settle_probe_input(items, turn_text, questions),
-    remaining_lists(remaining, previous, waiting)
-  )
-}
-
 /// The cold-read report body: the page and its sha256, one `attempt` line per failed run in order, then the answering
 /// backend, the re-read count lines (`cold_read_reread::judge`) and its verbatim answer; or the answering backend and
 /// the record's error verbatim; or the all-failed trailer.
@@ -853,19 +687,20 @@ mod tests {
     }
   }
 
-  /// The parsed reply prompt numbers exactly `REPLY_QUESTION_COUNT` questions in order.
+  /// The parsed reply prompt numbers every question in order, through the own-work question (13).
   #[test]
-  fn the_reply_questions_number_exactly_the_reply_question_count() {
+  fn the_reply_questions_number_every_question_in_order() {
     let repo =
       repo_root_at(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root"));
     let (_, questions) =
       row(REPLY).expect("the reply row is registered").prompt_pair(&repo).unwrap();
-    let (answer_question, undo_question) = load_reply_tail_questions(&repo).unwrap();
-    let numbers = format!("{questions}\n{answer_question}\n{undo_question}")
+    let (answer_question, undo_question, ownwork_question) =
+      load_reply_tail_questions(&repo).unwrap();
+    let numbers = format!("{questions}\n{answer_question}\n{undo_question}\n{ownwork_question}")
       .lines()
       .filter_map(|line| line.strip_prefix('(')?.split_once(") ")?.0.parse::<usize>().ok())
       .collect::<Vec<_>>();
-    assert_eq!(numbers, (1..=REPLY_QUESTION_COUNT).collect::<Vec<_>>());
+    assert_eq!(numbers, (1..=REPLY_OWNWORK_QUESTION_NUMBER).collect::<Vec<_>>());
   }
 
   /// The Now prompt numbers exactly `NOW_QUESTION_COUNT` questions, the same as the reply prompt does.
@@ -942,7 +777,7 @@ mod tests {
   }
 
   #[test]
-  fn the_reply_probe_leaves_question_eleven_out_when_the_turn_has_no_message_and_the_session_no_goal()
+  fn the_reply_probe_leaves_the_conditional_questions_out_when_the_turn_has_no_message_and_the_session_no_goal()
    {
     let turn = ReplyTurn {
       turn_text: "turn",
@@ -956,6 +791,8 @@ mod tests {
       "(1) first\n(10) last",
       "(11) What does the result answer?",
       "(12) Undo?",
+      "(13) Own work?",
+      false,
       false,
     );
     let input = reply_probe_input(
@@ -970,19 +807,30 @@ mod tests {
     assert!(input.ends_with("\n\n(1) first\n(10) last\n(12) Undo?"), "{input}");
     assert!(
       !input.contains("(11)")
+        && !input.contains("(13)")
         && !input.contains(USER_MESSAGE_HEADER)
         && !input.contains(SESSION_GOAL_HEADER)
     );
-    assert_eq!(reply_probe_numbers(false), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]);
+    assert_eq!(reply_probe_numbers(false, false), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]);
+    assert_eq!(reply_probe_numbers(true, false), (1..=REPLY_QUESTION_COUNT).collect::<Vec<_>>());
+    assert_eq!(reply_probe_numbers(false, true), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13]);
+    assert_eq!(
+      reply_probe_numbers(true, true),
+      (1..=REPLY_OWNWORK_QUESTION_NUMBER).collect::<Vec<_>>()
+    );
 
     let with_goal = reply_probe_questions(
       "(1) first\n(10) last",
       "(11) What does the result answer?",
       "(12) Undo?",
+      "(13) Own work?",
+      true,
       true,
     );
-    assert!(with_goal.ends_with("\n(11) What does the result answer?\n(12) Undo?"), "{with_goal}");
-    assert_eq!(reply_probe_numbers(true), (1..=REPLY_QUESTION_COUNT).collect::<Vec<_>>());
+    assert!(
+      with_goal.ends_with("\n(11) What does the result answer?\n(12) Undo?\n(13) Own work?"),
+      "{with_goal}"
+    );
   }
 
   #[test]
@@ -1003,13 +851,18 @@ mod tests {
       &serde_json::json!([{"text": "Decide", "context": "The line waits."}]),
       "[2026-01-01T00:00:00] agent: done",
       "questions",
+      Some("Reach the milestone"),
     );
     assert!(input.starts_with("[\n  \"Revised milestone\"\n]"), "{input}");
     assert!(
       input.contains("\nPrevious remaining: [\n  \"Milestone\"\n]\nWaiting on you: [\n  {"),
       "{input}"
     );
-    assert!(input.ends_with("\n\n[2026-01-01T00:00:00] agent: done\n\nquestions"), "{input}");
+    assert!(
+      input.contains("\n\nSESSION GOAL\nReach the milestone\n\n[2026-01-01T00:00:00] agent: done"),
+      "{input}"
+    );
+    assert!(input.ends_with("\n\nquestions"), "{input}");
   }
 
   #[test]
@@ -1021,6 +874,7 @@ mod tests {
       &serde_json::json!([]),
       "turn",
       "questions",
+      None,
     );
     assert!(
       input.starts_with("[\n  \"Milestone\"\n]\nLast remaining item: \"Milestone\"\n"),
@@ -1033,6 +887,7 @@ mod tests {
       &serde_json::json!([]),
       "turn",
       "questions",
+      None,
     );
     assert!(empty.starts_with("[]\nLast remaining item: none\n"), "{empty}");
   }
@@ -1048,12 +903,14 @@ mod tests {
       &serde_json::json!([]),
       "settle questions",
       "remaining questions",
+      Some("Reach the milestone"),
     );
     assert!(input.starts_with("[\n  {"), "{input}");
     assert!(input.contains("Previous remaining: []"), "{input}");
     let (_, tail) = input.split_once("settle questions").expect("the settle questions come first");
     assert!(tail.contains("\n\n[\n  \"Milestone\"\n]"), "{tail}");
     assert!(tail.contains("Previous remaining: []\nWaiting on you: []"), "{tail}");
+    assert!(tail.contains("\n\nSESSION GOAL\nReach the milestone"), "{tail}");
     assert!(tail.ends_with("remaining questions"), "{tail}");
     let without = settle_probe_input(&items, "turn", "questions");
     assert!(

@@ -30,6 +30,7 @@ pub mod cold_read_opening_terms;
 pub mod cold_read_optional;
 mod cold_read_path;
 pub mod cold_read_probe;
+pub mod cold_read_probe_inputs;
 pub mod cold_read_reread;
 pub mod cold_read_segment;
 pub mod cold_read_shorthand;

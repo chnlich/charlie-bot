@@ -220,6 +220,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
   let turn_text =
     unread_result.get("turn_text").and_then(Value::as_str).unwrap_or_default().to_string();
+  let goal = unread_result.get("goal").and_then(Value::as_str);
   let requested_now = requested_now(&text)?;
   let submitted_pages = waiting_page_links(&text)?;
   // One read serves the Now check and the taste gate; `null` when the set needs neither.
@@ -347,6 +348,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
           &remaining_read_waiting(&text, &session_id)?,
           &questions,
           &remaining_questions,
+          goal,
         )
       }
       None => cold_read::settle_probe_input(&Value::Array(settle.clone()), &turn_text, &questions),
@@ -408,6 +410,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       &remaining_read_waiting(&text, &session_id)?,
       &turn_text,
       &questions,
+      goal,
     );
     let probe =
       remaining_rounds::read_remaining_probe(host, CallClass::Probe, &probe_prompt, &system_prompt)

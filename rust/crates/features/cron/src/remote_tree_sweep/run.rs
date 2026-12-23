@@ -138,6 +138,8 @@ fn stderr_tail(stderr: &[u8]) -> String {
 mod tests {
   use std::fs;
 
+  use charliebot_tasks::test_support::process_guard::group_has_live_process;
+
   use super::*;
 
   /// A checkout whose runner is `script`, a shell script that runs as `dev/remote-run/run.sh`.
@@ -276,15 +278,13 @@ mod tests {
     assert_group_gone(Pid::from_raw(runner_pid)).await;
   }
 
-  /// Waits until no process is left in `group`, and fails when one still is after five seconds.
+  /// Waits until no live process is left in `group`, and fails when one still is after five seconds. A killed member
+  /// can stay a zombie: another test in this binary makes it a child subreaper, and nothing then reaps the orphan.
   async fn assert_group_gone(group: Pid) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-      match killpg(group, None) {
-        Err(Errno::ESRCH) => return,
-        _ if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(50)).await,
-        other => panic!("process group {group} still has processes: {other:?}"),
-      }
+    while group_has_live_process(group.as_raw()) {
+      assert!(Instant::now() < deadline, "process group {group} still has processes");
+      tokio::time::sleep(Duration::from_millis(50)).await;
     }
   }
 }

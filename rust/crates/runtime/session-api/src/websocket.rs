@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,8 +11,6 @@ use charliebot_store::streaming::{
   self, APPEND, LENGTH, SocketHandle, Subscription, THINKING_APPEND, THINKING_LENGTH, socket_frames,
 };
 use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult};
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -22,6 +19,9 @@ use tokio::time;
 
 use crate::api::{CATCHUP_COMPLETE_FRAME, WEB_PROTOCOL};
 use crate::route_support::blocking_store;
+use catchup_batch::send_catchup_frames;
+
+mod catchup_batch;
 
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const CATCHUP_SLICE_EVENTS: usize = 400;
@@ -368,31 +368,6 @@ fn draft_stream_frame(draft: &Value) -> Value {
     frame["tools"] = tools.clone();
   }
   frame
-}
-
-/// Sends one replay and its closing `catchup_complete` frame as a single gzip-compressed binary
-/// message holding their JSON array, `complete` last. A reconnecting page's replay is the burst a
-/// slow link feels most, and one deflate stream over the whole array costs a fraction of the frames
-/// sent one by one — and of the link turns they would each take. The page inflates the batch and
-/// dispatches each member as the frame it replaces. Returns whether the batch went out.
-async fn send_catchup_frames(
-  sender: &mut SplitSink<WebSocket, Message>,
-  mut frames: Vec<Value>,
-  complete: &Value,
-  session_id: &str,
-) -> bool {
-  frames.push(complete.clone());
-  let payload = serde_json::to_vec(&frames).expect("JSON values serialize to WebSocket text");
-  let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-  encoder.write_all(&payload).expect("gzip encoding to a Vec cannot fail");
-  let compressed = encoder.finish().expect("gzip encoding to a Vec cannot fail");
-  match sender.send(Message::Binary(compressed.into())).await {
-    Ok(()) => true,
-    Err(error) => {
-      tracing::debug!(session_id, error = %error, "session_ws_catchup_send_failed");
-      false
-    }
-  }
 }
 
 /// One client `subscribe` frame: the session to serve, the event position the page's snapshot was

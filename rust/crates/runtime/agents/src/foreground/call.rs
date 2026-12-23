@@ -242,18 +242,39 @@ fn move_self_into(procs: &CStr) -> io::Result<()> {
 
 /// After a call that ended before its deadline: when no process is left in the call cgroup, stop the guard and remove the
 /// cgroup. A process still in it is a background job the agent did not move out, and the guard ends it at the deadline.
+/// The guard ends itself once the cgroup has held a process and emptied, so it may already be gone: a stop that fails
+/// on a unit that no longer runs, and a cgroup directory already removed, are not errors.
 fn finish_idle(unit: &str, call_dir: &Path) -> io::Result<()> {
   if CgroupGuardHost::new(call_dir).populated()? {
     return Ok(());
   }
-  let output = user_manager_client("systemctl").args(["--user", "stop", unit]).output()?;
-  if !output.status.success() {
-    return Err(io::Error::other(format!(
-      "cannot stop the foreground guard unit {unit}: {}",
-      String::from_utf8_lossy(&output.stderr).trim()
-    )));
+  stop_guard(unit)?;
+  match fs::remove_dir(call_dir) {
+    Ok(()) => Ok(()),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+    Err(error) => Err(error),
   }
-  fs::remove_dir(call_dir)
+}
+
+/// Stop the guard unit of a call that ended before its deadline. A stop that fails while the unit still runs is an
+/// error; one that fails on a unit systemd already unloaded is not, because the guard ended on its own.
+fn stop_guard(unit: &str) -> io::Result<()> {
+  let output = user_manager_client("systemctl").args(["--user", "stop", unit]).output()?;
+  if output.status.success() || !guard_active(unit) {
+    return Ok(());
+  }
+  Err(io::Error::other(format!(
+    "cannot stop the foreground guard unit {unit}: {}",
+    String::from_utf8_lossy(&output.stderr).trim()
+  )))
+}
+
+/// Whether the guard unit still runs. A unit systemd already unloaded answers no.
+fn guard_active(unit: &str) -> bool {
+  user_manager_client("systemctl")
+    .args(["--user", "is-active", "--quiet", unit])
+    .output()
+    .is_ok_and(|output| output.status.success())
 }
 
 /// The exit status a shell reports: the code, or 128 plus the signal that ended the command.

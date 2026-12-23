@@ -22,6 +22,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use charliebot_agents::foreground::call::call_id_from_cgroup;
 use charliebot_agents::foreground::{SESSION_CGROUP_ENV, deadline_error_text, encode_hex};
 use charliebot_agents::transport::cgroup::{SessionCgroupConfig, ensure_session_cgroup};
 use charliebot_core::cgroup::system_cgroup_base_dir;
@@ -146,6 +147,21 @@ fn wait_until(condition: impl Fn() -> bool, limit: Duration) {
   }
 }
 
+/// Whether `dir`'s cgroup.procs lists a process.
+fn cgroup_populated(dir: &Path) -> bool {
+  fs::read_to_string(dir.join("cgroup.procs")).is_ok_and(|procs| !procs.trim().is_empty())
+}
+
+/// Whether the guard unit `unit` still runs, asked the way the call entry asks the user manager through `runtime`.
+fn guard_unit_active(unit: &str, runtime: &Path) -> bool {
+  Command::new("systemctl")
+    .args(["--user", "is-active", "--quiet", unit])
+    .env_remove("DBUS_SESSION_BUS_ADDRESS")
+    .env("XDG_RUNTIME_DIR", runtime)
+    .status()
+    .is_ok_and(|status| status.success())
+}
+
 /// The deadline error text, with the injected limit.
 fn deadline_text() -> String {
   deadline_error_text(DEADLINE_SECS.parse().unwrap())
@@ -229,6 +245,62 @@ fn the_deadline_holds_after_the_starting_process_is_killed() {
     "elapsed {elapsed:?}"
   );
   assert!(!marker.exists(), "the command was ended before it reached its last step");
+}
+
+/// A call whose process and command are killed leaves nothing behind: once the call cgroup has held a process and
+/// emptied, its guard ends within a few seconds and removes the cgroup directory itself.
+#[test]
+#[ignore = "integration"]
+fn a_killed_call_leaves_no_guard_or_cgroup_directory() {
+  let session = TestSession::new("killed-call");
+  let mut starter: Child = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .args([
+      "foreground-call",
+      "--cmd-hex",
+      &encode_hex("sleep 60"),
+      "--deadline-secs",
+      DEADLINE_SECS,
+      "--stop-secs",
+      STOP_SECS,
+    ])
+    .env(SESSION_CGROUP_ENV, &session.dir)
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+    .env("XDG_RUNTIME_DIR", &session.runtime)
+    .spawn()
+    .expect("the charliebot binary starts");
+  // Wait until the command holds the call cgroup, so the guard has seen it populated.
+  let until = Instant::now() + Duration::from_secs(10);
+  while Instant::now() < until && !session.call_dirs().iter().any(|dir| cgroup_populated(dir)) {
+    thread::sleep(Duration::from_millis(50));
+  }
+  let calls = session.call_dirs();
+  assert_eq!(calls.len(), 1, "the entry created one call cgroup");
+  let call = calls[0].clone();
+  // Let the guard's poll see the populated cgroup, so its early exit is the held-then-empty path.
+  thread::sleep(Duration::from_secs(1));
+  starter.kill().unwrap();
+  starter.wait().unwrap();
+  // Kill the command too: the cgroup empties and only the guard is left to end the call.
+  fs::write(call.join("cgroup.kill"), "1").unwrap();
+  let unit = format!("charliebot-fg-{}", call_id_from_cgroup(&call).unwrap());
+  let cleared = || session.call_dirs().is_empty() && !guard_unit_active(&unit, &session.runtime);
+  wait_until(cleared, Duration::from_secs(10));
+  assert!(cleared(), "the guard and the call cgroup are gone within seconds");
+}
+
+/// A call that ends normally keeps its exit status and stderr when its guard ends at the same moment: the guard
+/// sees the emptied cgroup and finishes before `finish_idle` stops it and removes the directory.
+#[test]
+#[ignore = "integration"]
+fn a_call_keeps_its_status_when_its_guard_ends_first() {
+  let session = TestSession::new("guard-first");
+  for _ in 0..3 {
+    let output = run_call(&session, "sleep 1; exit 3");
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty(), "stderr: {}", stderr(&output));
+  }
+  wait_until(|| session.call_dirs().is_empty(), Duration::from_secs(10));
+  assert!(session.call_dirs().is_empty(), "finished calls leave no call cgroup");
 }
 
 #[test]
@@ -337,12 +409,15 @@ fn a_hook_rewritten_bash_call_runs_when_the_launch_names_no_session_cgroup() {
   let rewritten = hook_rewrite("echo RAN");
   let bin_dir = Path::new(env!("CARGO_BIN_EXE_charliebot")).parent().unwrap();
   let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+  let scratch = tempfile::tempdir().unwrap();
+  let runtime = agent_runtime_dir(scratch.path());
   let output = Command::new("sh")
     .arg("-c")
     .arg(&rewritten)
     .env_remove(SESSION_CGROUP_ENV)
     .env("PATH", path)
     .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+    .env("XDG_RUNTIME_DIR", &runtime)
     .output()
     .unwrap();
   assert_eq!(
@@ -360,6 +435,8 @@ fn a_hook_rewritten_bash_call_runs_when_the_launch_names_no_session_cgroup() {
 #[ignore = "integration"]
 fn a_call_without_the_session_cgroup_variable_ends_at_its_deadline() {
   let started = Instant::now();
+  let scratch = tempfile::tempdir().unwrap();
+  let runtime = agent_runtime_dir(scratch.path());
   let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .args([
       "foreground-call",
@@ -372,6 +449,7 @@ fn a_call_without_the_session_cgroup_variable_ends_at_its_deadline() {
     ])
     .env_remove(SESSION_CGROUP_ENV)
     .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+    .env("XDG_RUNTIME_DIR", &runtime)
     .output()
     .unwrap();
   let elapsed = started.elapsed();

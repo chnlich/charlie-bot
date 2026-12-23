@@ -1,12 +1,13 @@
 //! The guard of one foreground call: it runs as a transient unit outside the call cgroup, so it outlives the process that
-//! started the call. At the deadline it sends SIGTERM to the call's processes, waits the stop grace, writes
-//! `cgroup.kill` and removes the call cgroup.
+//! started the call. It ends the call at the deadline — SIGTERM to the call's processes, the stop grace, `cgroup.kill`,
+//! then the call cgroup's removal — and ends sooner when the call cgroup has held a process and emptied again: the
+//! call is over, so the guard removes the cgroup itself.
 
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use charliebot_core::cgroup::{KILL_FILE_NAME, PROCS_FILE_NAME};
 use charliebot_core::proc_identity;
@@ -14,6 +15,9 @@ use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 
+/// How often the guard polls the call cgroup before its deadline. An emptied call ends the guard within a few
+/// seconds; twenty idle guards waking this often cost nothing.
+const IDLE_POLL: Duration = Duration::from_millis(200);
 /// How often the guard polls the call cgroup while `cgroup.kill` takes effect.
 const EMPTY_POLL: Duration = Duration::from_millis(100);
 /// The polls the guard makes for the call cgroup to empty after `cgroup.kill`.
@@ -37,12 +41,16 @@ pub trait GuardHost {
   fn populated(&self) -> io::Result<bool>;
   /// Sleep for `duration`.
   fn sleep(&mut self, duration: Duration);
+  /// The time since the guard started, for the deadline countdown.
+  fn elapsed(&self) -> Duration;
   /// Remove the call cgroup directory.
   fn remove(&mut self) -> io::Result<()>;
 }
 
-/// Run the guard's sequence: wait the deadline, SIGTERM the call's processes, wait the stop grace, `cgroup.kill`, then
-/// remove the call cgroup. A call cgroup that is already gone at the deadline ended on its own, so the guard stops.
+/// Run the guard's sequence: poll the call cgroup until the deadline, then SIGTERM the call's processes, wait the
+/// stop grace, `cgroup.kill` and remove the call cgroup. The cgroup starts empty — the command has not entered it
+/// yet — so the wait ends early only after the cgroup has held a process and emptied again: the call is over, and
+/// the guard removes the cgroup itself. A call cgroup already gone ends the guard at once.
 pub fn run_guard<H: GuardHost>(
   host: &mut H,
   call_id: &str,
@@ -50,7 +58,18 @@ pub fn run_guard<H: GuardHost>(
   deadline: Duration,
   stop: Duration,
 ) -> io::Result<()> {
-  host.sleep(deadline);
+  let mut held = false;
+  while host.elapsed() < deadline {
+    if !host.cgroup_present() {
+      return Ok(());
+    }
+    if host.populated()? {
+      held = true;
+    } else if held {
+      return host.remove();
+    }
+    host.sleep(IDLE_POLL.min(deadline.saturating_sub(host.elapsed())));
+  }
   if !host.cgroup_present() {
     return Ok(());
   }
@@ -99,14 +118,21 @@ fn deadline_line(
   )
 }
 
+/// Whether `error` says the cgroup is gone. A removed directory answers `NotFound`; a cgroup file whose cgroup is
+/// removed between its open and its read or write answers `ENODEV`.
+fn is_gone(error: &io::Error) -> bool {
+  error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(Errno::ENODEV as i32)
+}
+
 /// The guard's effects on one call cgroup directory.
 pub struct CgroupGuardHost {
   cgroup: PathBuf,
+  started: Instant,
 }
 
 impl CgroupGuardHost {
   pub fn new(cgroup: &Path) -> Self {
-    Self { cgroup: cgroup.to_path_buf() }
+    Self { cgroup: cgroup.to_path_buf(), started: Instant::now() }
   }
 
   fn file(&self, name: &str) -> PathBuf {
@@ -120,7 +146,12 @@ impl GuardHost for CgroupGuardHost {
   }
 
   fn procs(&self) -> io::Result<Vec<i32>> {
-    let text = fs::read_to_string(self.file(PROCS_FILE_NAME))?;
+    let text = match fs::read_to_string(self.file(PROCS_FILE_NAME)) {
+      Ok(text) => text,
+      // A call cgroup that is already gone lists no process.
+      Err(error) if is_gone(&error) => return Ok(Vec::new()),
+      Err(error) => return Err(error),
+    };
     text
       .lines()
       .filter(|line| !line.is_empty())
@@ -170,7 +201,12 @@ impl GuardHost for CgroupGuardHost {
   }
 
   fn kill_all(&mut self) -> io::Result<()> {
-    fs::write(self.file(KILL_FILE_NAME), "1")
+    match fs::write(self.file(KILL_FILE_NAME), "1") {
+      Ok(()) => Ok(()),
+      // A call cgroup that is already gone holds nothing to kill.
+      Err(error) if is_gone(&error) => Ok(()),
+      Err(error) => Err(error),
+    }
   }
 
   fn populated(&self) -> io::Result<bool> {
@@ -181,17 +217,27 @@ impl GuardHost for CgroupGuardHost {
     thread::sleep(duration);
   }
 
+  fn elapsed(&self) -> Duration {
+    self.started.elapsed()
+  }
+
   fn remove(&mut self) -> io::Result<()> {
-    fs::remove_dir(&self.cgroup)
+    match fs::remove_dir(&self.cgroup) {
+      Ok(()) => Ok(()),
+      Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+      Err(error) => Err(error),
+    }
   }
 }
 
 #[cfg(test)]
 mod tests {
+  use std::cell::Cell;
+
   use super::*;
 
-  /// Records each effect in order. `procs_after_kill` is the number of polls that still see a process after
-  /// `cgroup.kill`.
+  /// Records each effect in order. `occupied_for` is how many `populated` calls answer true before the cgroup
+  /// reads empty; `polls_populated` is the number of polls that still see a process after `cgroup.kill`.
   #[derive(Debug, PartialEq, Eq)]
   enum Op {
     Sleep(u64),
@@ -203,18 +249,26 @@ mod tests {
   struct Recorder {
     present: bool,
     procs: Vec<i32>,
+    occupied_for: u32,
+    populated_calls: Cell<u32>,
     polls_populated: u32,
+    killed: Cell<bool>,
+    slept: Duration,
     ops: Vec<Op>,
     notices: Vec<String>,
     notice_term_counts: Vec<usize>,
   }
 
   impl Recorder {
-    fn new(procs: Vec<i32>, polls_populated: u32) -> Self {
+    fn new(procs: Vec<i32>, occupied_for: u32, polls_populated: u32) -> Self {
       Self {
         present: true,
         procs,
+        occupied_for,
+        populated_calls: Cell::new(0),
         polls_populated,
+        killed: Cell::new(false),
+        slept: Duration::ZERO,
         ops: Vec::new(),
         notices: Vec::new(),
         notice_term_counts: Vec::new(),
@@ -252,19 +306,30 @@ mod tests {
 
     fn kill_all(&mut self) -> io::Result<()> {
       self.ops.push(Op::KillAll);
+      self.killed.set(true);
       Ok(())
     }
 
     fn populated(&self) -> io::Result<bool> {
-      Ok(self.polls_populated > 0)
+      if self.killed.get() {
+        return Ok(self.polls_populated > 0);
+      }
+      let call = self.populated_calls.get();
+      self.populated_calls.set(call + 1);
+      Ok(call < self.occupied_for)
     }
 
     fn sleep(&mut self, duration: Duration) {
-      if duration == EMPTY_POLL {
+      self.slept += duration;
+      if self.killed.get() && duration == EMPTY_POLL {
         self.polls_populated = self.polls_populated.saturating_sub(1);
-      } else {
+      } else if duration >= Duration::from_secs(1) {
         self.ops.push(Op::Sleep(duration.as_secs()));
       }
+    }
+
+    fn elapsed(&self) -> Duration {
+      self.slept
     }
 
     fn remove(&mut self) -> io::Result<()> {
@@ -275,7 +340,7 @@ mod tests {
 
   #[test]
   fn the_guard_terms_waits_kills_then_removes_in_that_order() {
-    let mut host = Recorder::new(vec![11, 12], 0);
+    let mut host = Recorder::new(vec![11, 12], u32::MAX, 0);
     run_guard(
       &mut host,
       "621454ff068c8756",
@@ -284,15 +349,13 @@ mod tests {
       Duration::from_secs(5),
     )
     .unwrap();
-    assert_eq!(
-      host.ops,
-      vec![Op::Sleep(895), Op::Term(11), Op::Term(12), Op::Sleep(5), Op::KillAll, Op::Remove]
-    );
+    assert_eq!(host.ops, vec![Op::Term(11), Op::Term(12), Op::Sleep(5), Op::KillAll, Op::Remove]);
+    assert!(host.slept >= Duration::from_secs(895));
   }
 
   #[test]
   fn a_deadline_records_all_processes_before_the_first_term() {
-    let mut host = Recorder::new(vec![11, 12], 0);
+    let mut host = Recorder::new(vec![11, 12], u32::MAX, 0);
     run_guard(
       &mut host,
       "621454ff068c8756",
@@ -314,7 +377,7 @@ mod tests {
 
   #[test]
   fn the_guard_waits_for_the_cgroup_to_empty_before_removing_it() {
-    let mut host = Recorder::new(vec![11], 3);
+    let mut host = Recorder::new(vec![11], u32::MAX, 3);
     run_guard(
       &mut host,
       "call-1",
@@ -329,7 +392,7 @@ mod tests {
 
   #[test]
   fn the_guard_stops_when_the_call_already_removed_its_cgroup() {
-    let mut host = Recorder::new(vec![], 0);
+    let mut host = Recorder::new(vec![], 0, 0);
     host.present = false;
     run_guard(
       &mut host,
@@ -339,17 +402,47 @@ mod tests {
       Duration::from_secs(5),
     )
     .unwrap();
-    assert_eq!(
-      host.ops,
-      vec![Op::Sleep(15)],
-      "the guard waits its deadline, then finds nothing to end"
-    );
+    assert!(host.ops.is_empty(), "the guard finds nothing to wait for or end");
+    assert!(host.notices.is_empty());
+    assert_eq!(host.slept, Duration::ZERO);
+  }
+
+  #[test]
+  fn an_empty_cgroup_before_the_command_enters_keeps_the_guard() {
+    let mut host = Recorder::new(vec![], 0, 0);
+    run_guard(
+      &mut host,
+      "call-1",
+      Some("session-1"),
+      Duration::from_secs(15),
+      Duration::from_secs(5),
+    )
+    .unwrap();
+    // The cgroup never held a process, so the guard waits out the deadline and then finds it empty.
+    assert_eq!(host.ops, vec![Op::Sleep(5), Op::KillAll, Op::Remove]);
+    assert!(host.slept >= Duration::from_secs(15));
+    assert!(host.notices.is_empty());
+  }
+
+  #[test]
+  fn a_cgroup_that_held_a_process_and_emptied_ends_the_guard_early() {
+    let mut host = Recorder::new(vec![], 3, 0);
+    run_guard(
+      &mut host,
+      "call-1",
+      Some("session-1"),
+      Duration::from_secs(895),
+      Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(host.ops, vec![Op::Remove]);
+    assert!(host.slept < Duration::from_secs(895));
     assert!(host.notices.is_empty());
   }
 
   #[test]
   fn a_cgroup_that_never_empties_is_an_error_and_is_kept() {
-    let mut host = Recorder::new(vec![11], u32::MAX);
+    let mut host = Recorder::new(vec![11], u32::MAX, u32::MAX);
     let error = run_guard(
       &mut host,
       "call-1",
@@ -374,6 +467,21 @@ mod tests {
     assert!(host.populated().unwrap());
     host.kill_all().unwrap();
     assert_eq!(fs::read_to_string(cgroup.join("cgroup.kill")).unwrap(), "1");
+  }
+
+  #[test]
+  fn a_removed_cgroup_is_empty_and_gone_to_its_host() {
+    let mut host = CgroupGuardHost::new(Path::new("/nonexistent/charliebot-test-call"));
+    assert_eq!(host.procs().unwrap(), Vec::<i32>::new());
+    assert!(!host.populated().unwrap());
+    host.kill_all().unwrap();
+    host.remove().unwrap();
+  }
+
+  #[test]
+  fn a_cgroup_removed_during_a_read_is_gone() {
+    assert!(is_gone(&io::Error::from_raw_os_error(Errno::ENODEV as i32)));
+    assert!(!is_gone(&io::Error::from_raw_os_error(Errno::EACCES as i32)));
   }
 
   #[test]

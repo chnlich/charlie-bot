@@ -20,9 +20,12 @@
 # writer lock, the port has no listener and the log had no write for 2 minutes. That is reported once, marked "gave up"
 # and left alone; the same reasons to stay out hold.
 #
-# A start goes through charliebot-boot.service, so the tmux server stays under the user manager. An inactive user manager
-# is started with `loginctl enable-linger` first. One stop gets at most MAX_STARTS starts, and so does one hour, counted
-# from the "auto-return: start" marks in the server logs.
+# A start goes through charliebot-boot.service, so the tmux server stays under the user manager. An inactive user
+# manager is started with `loginctl enable-linger` first. One stop gets at most MAX_STARTS starts, and so does one hour,
+# counted from the "auto-return: start" marks in the server logs.
+#
+# Both locks of a run end when the new server answers. The search for lost runs can take minutes, and a switch or the
+# start after a second stop goes ahead meanwhile. That search reads only the log of the server this run started.
 #
 # The runs that did not continue come from the recovery events of the new server's log, read after it is ready, with
 # the recorded outcome of single runs; no run listing of the home is read. A candidate is a run the recovery drained
@@ -240,15 +243,16 @@ give_up() {
 }
 
 # The output of the start under way: what the newest server log holds beyond mark_log. A launch within the same second
-# as the one before appends to that log.
+# as the one before appends to that log. Once the server answers, OWN_LOG pins its log, since a later start writes a
+# newer one.
 mark_log() {
   MARKED_LOG="$(newest_log)"
   MARKED_LINES="$(wc -l < "$MARKED_LOG")"
 }
 
 new_output() {
-  local log
-  log="$(newest_log)"
+  local log="${OWN_LOG:-}"
+  [ -n "$log" ] || log="$(newest_log)"
   if [ "$log" = "$MARKED_LOG" ]; then
     tail -n "+$((MARKED_LINES + 1))" "$log"
   else
@@ -375,7 +379,7 @@ last_error() {
 }
 
 main() {
-  local log failed=0 head hung=0
+  local log failed=0 head hung=0 error
 
   [ -x "$BIN" ] || {
     echo "auto-return: no charliebot at $BIN" >&2
@@ -424,7 +428,8 @@ main() {
       return 0
     fi
     if [ "$(recent_starts)" -ge "$MAX_STARTS" ]; then
-      give_up "$log" "Not started again: $MAX_STARTS automatic starts within one hour${START_ERROR:+. Last error: $(slack_text "$START_ERROR")}."
+      error="${START_ERROR:+. Last error: $(slack_text "$START_ERROR")}"
+      give_up "$log" "Not started again: $MAX_STARTS automatic starts within one hour$error."
       return 0
     fi
     echo "$(now) auto-return: start $((failed + 1))" >> "$log"
@@ -447,9 +452,14 @@ main() {
   done
   local answered
   answered="$(date +%s)"
+  OWN_LOG="$(newest_log)"
+  release_lock_free
+  exec {SELF_LOCK_FD}<&-
+  SELF_LOCK_FD=""
   say "the server answers again"
   report_return "$answered"
 }
 
 START_ERROR=""
+OWN_LOG=""
 main

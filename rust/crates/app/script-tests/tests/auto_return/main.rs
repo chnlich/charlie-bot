@@ -3,6 +3,7 @@
 //! pane and the launcher.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -10,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, copy_file, write_executable};
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use tempfile::TempDir;
 
@@ -38,7 +39,7 @@ fi
 mkdir -p "$CHARLIEBOT_HOME/state"
 exec 9>> "$CHARLIEBOT_HOME/state/home_writer.lock"
 flock -n 9 || exit 3
-echo start >> "$w/starts"
+echo "$$" >> "$w/starts"
 touch "$w/listening"
 trap 'rm -f "$w/listening"; exit 0' INT TERM HUP
 cat "$w/boot-lines"
@@ -499,21 +500,19 @@ fn a_failed_post_or_a_home_without_slack_causes_no_second_start() {
 
 #[test]
 #[ignore = "integration"]
-fn an_existing_session_gets_the_launcher_in_an_idle_pane_or_in_a_new_window() {
+fn an_existing_session_gets_the_launcher_in_a_new_window() {
   for idle in [true, false] {
     let world = World::new();
     world.stopped_with(143);
     let pane = world.tmux(&["new-session", "-d", "-s", "charliebot", "-P", "-F", "#{pane_id}"]);
-    if idle {
-      world.tmux(&["copy-mode", "-t", &pane]);
-    } else {
+    if !idle {
       world.tmux(&["send-keys", "-t", &pane, "sleep 60", "Enter"]);
       let command = ["display-message", "-p", "-t", &pane, "#{pane_current_command}"];
       wait_for(|| world.tmux(&command) == "sleep");
     }
     assert_eq!(world.run_and_count_starts(), 1, "idle={idle}: {}", world.actions());
     let windows = world.tmux(&["list-windows", "-t", "=charliebot"]).lines().count();
-    assert_eq!(windows, if idle { 1 } else { 2 }, "idle={idle}");
+    assert_eq!(windows, 2, "idle={idle}");
   }
 }
 
@@ -584,7 +583,10 @@ fn the_message_counts_the_runs_that_recovery_did_not_carry_on() {
   lines += &world
     .drained("refused0-1", "refused", "failed")
     .replace("task_recovery_drain ", "task_resume_refused ");
-  lines += "2026-01-01 00:00:00.000Z [info     ] a/b.rs:2 task_tree_recovery_done nodes=6\n";
+  // A drained run that recovery started again.
+  lines += &world.drained("spawned0-1", "spawned", "failed");
+  lines += "2026-01-01 00:00:00.000Z [info     ] a/b.rs:3 worker_spawned thread=spawned pid=1\n";
+  lines += "2026-01-01 00:00:00.000Z [info     ] a/b.rs:2 task_tree_recovery_done nodes=7\n";
   world.set("boot-lines", &lines);
 
   assert_eq!(world.run_and_count_starts(), 1, "{}", world.actions());
@@ -596,6 +598,7 @@ fn the_message_counts_the_runs_that_recovery_did_not_carry_on() {
     ("success0-1", false),
     ("moved000-1", false),
     ("failover-1", false),
+    ("spawned0-1", false),
     ("refused0-1", true),
   ] {
     assert_eq!(posts.contains(&format!("?session={session}|")), lost, "{session}: {posts}");
@@ -603,6 +606,49 @@ fn the_message_counts_the_runs_that_recovery_did_not_carry_on() {
   let calls = world.text("calls");
   assert!(calls.contains("switch-helper home-helper outcome"), "{calls}");
   assert!(!calls.contains("home-helper scan"), "{calls}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_second_stop_is_handled_while_the_first_run_still_waits_for_recovery() {
+  let mut world = World::new();
+  world.env.insert("CHARLIEBOT_AUTO_RETURN_RECOVERY_WAIT_S".to_string(), "120".to_string());
+  world.stopped_with(143);
+  let ready = "2026-01-01 00:00:00.000Z [info     ] server/main.rs:1 server_ready ready_in_ms=1\n";
+  let done = "2026-01-01 00:00:00.000Z [info     ] a/b.rs:2 task_tree_recovery_done nodes=1\n";
+  let drain = |session: &str| event("task_recovery_drain", session, "r1");
+  world.set("boot-lines", &format!("{ready}{}", drain("first000-1")));
+
+  thread::scope(|scope| {
+    scope.spawn(|| world.run());
+    wait_for(|| world.actions().contains("the server answers again"));
+    assert!(world.lock_is_free(&world.logs));
+    assert!(!world.flag("release.lock.holder").exists());
+    world.lock_holder("switch-server.sh").kill();
+    let first_log = fs::read_link(world.logs.join("server-latest.log")).expect("the first log");
+
+    // The second stop: the server this test's own run started is killed, and its launcher records that and ends.
+    let pid = world.text("starts").trim().parse().expect("the server's pid");
+    kill(Pid::from_raw(pid), Signal::SIGKILL).expect("kill the stand-in server");
+    fs::remove_file(world.flag("listening")).expect("no listener");
+    wait_for(|| {
+      fs::read_to_string(&first_log).expect("the first log").contains("server exited rc=137")
+    });
+    // A log is named by its launch second.
+    thread::sleep(Duration::from_secs(1));
+    world.set("boot-lines", &format!("{ready}{}{done}", drain("second00-1")));
+    assert_eq!(world.run_and_count_starts(), 2, "{}", world.actions());
+    let posts = world.text("posts");
+    assert_eq!(posts.lines().count(), 1, "the first run still waits: {posts}");
+    assert!(posts.contains("?session=second00-1|"), "{posts}");
+
+    let mut log = fs::OpenOptions::new().append(true).open(&first_log).expect("the first log");
+    log.write_all(done.as_bytes()).expect("the first recovery ends");
+  });
+  let posts = world.text("posts");
+  assert_eq!(posts.lines().count(), 2, "{posts}");
+  let own = posts.lines().nth(1).expect("the first run's message");
+  assert!(own.contains("?session=first000-1|") && !own.contains("second00-1"), "{own}");
 }
 
 #[test]

@@ -1,8 +1,10 @@
-# The host release lock that scripts/release.sh, scripts/switch-server.sh and scripts/auto-return.sh hold in turn. This file is the one
-# definition of the lock: one lock file per host, outside the repository, and the holder record beside it.
+# The host release lock that scripts/release.sh, scripts/switch-server.sh and scripts/auto-return.sh hold in turn.
+# This file is the one definition of the lock: one lock file per host, outside the repository, and the holder record
+# beside it.
 #
 #   release_lock_take SCRIPT COMMIT   take the lock without waiting; 0 this caller holds it, 1 it does not
 #   release_lock_release              remove the holder record of a lock this process took
+#   release_lock_free                 end that hold before the process exits
 #
 # The lock is `flock` on an open descriptor, so the kernel frees it when the holder dies, and a stale record from a
 # dead holder blocks nobody. The holder writes its record beside the lock: one line naming the script, the commit,
@@ -60,4 +62,13 @@ release_lock_release() {
   if [ "$RELEASE_LOCK_MINE" = 1 ]; then
     rm -f "$RELEASE_LOCK_RECORD"
   fi
+}
+
+# release_lock_free: removes the record and closes the descriptor, for a holder that goes on running after the work the
+# lock protects. A later release_lock_release then leaves the next holder's record alone.
+release_lock_free() {
+  release_lock_release
+  RELEASE_LOCK_MINE=0
+  [ -z "$RELEASE_LOCK_FD" ] || exec {RELEASE_LOCK_FD}>&-
+  RELEASE_LOCK_FD=""
 }

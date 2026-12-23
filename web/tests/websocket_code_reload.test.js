@@ -25,7 +25,7 @@ function buildHarness({version = 'v1', initialStorage = [], opener = null} = {})
   const {context, FakeWebSocket} = loadWebsocketContext({
     SESSION_ID: 'session-a',
     STATIC_ASSET_VERSION: version,
-    WEB_PROTOCOL: 1,
+    WEB_PROTOCOL: 2,
     document,
     sessionStorage: {
       getItem: (key) => store.get(key) ?? null,
@@ -68,7 +68,7 @@ test('the handshake URL carries the web protocol, not the asset version', () => 
 
   context.connectWS();
 
-  assert.match(FakeWebSocket.instances[0].url, /protocol=1$/);
+  assert.match(FakeWebSocket.instances[0].url, /protocol=2$/);
   assert.doesNotMatch(FakeWebSocket.instances[0].url, /asset_version/);
 });
 

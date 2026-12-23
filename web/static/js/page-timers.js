@@ -41,6 +41,36 @@ function deferWhileHidden(key, fn) {
   else fn();
 }
 
+// Background polls wait out a reconnect's catch-up: a replay's bytes own a slow link's turns, and a poll that fires
+// beside them shares those turns. Only the page's own polls and resync go through here, so a request a user action
+// causes is never held. websocket.js opens and ends the hold. The limit ends it when no batch or close does; a
+// reconnect on the poor-network bench takes about 0.9 s from handshake to catch-up.
+const CATCHUP_HOLD_LIMIT_MS = 3000;
+const catchupDeferred = new Map();
+let catchupHoldTimer = null;
+
+function holdForCatchup() {
+  clearTimeout(catchupHoldTimer);
+  catchupHoldTimer = setTimeout(endCatchupHold, CATCHUP_HOLD_LIMIT_MS);
+}
+
+function endCatchupHold() {
+  if (catchupHoldTimer === null) return;
+  clearTimeout(catchupHoldTimer);
+  catchupHoldTimer = null;
+  const deferred = Array.from(catchupDeferred);
+  catchupDeferred.clear();
+  deferred.forEach(([key, fn]) => deferWhileHidden(key, fn));
+}
+
+// Runs fn at once and returns its result, or keeps it until the hold ends. A later call under the same key replaces the
+// kept fn.
+function deferDuringCatchup(key, fn) {
+  if (catchupHoldTimer === null) return fn();
+  catchupDeferred.set(key, fn);
+  return undefined;
+}
+
 function suspendPageTimers() {
   Array.from(pageTimers.values()).forEach(timer => {
     if (timer.id === null) return;

@@ -42,11 +42,13 @@ test('an open after a close or a session-less view reloads the list', () => {
   FakeWebSocket.instances[0].emitClose({code: 1006});
   timers[0]();
   FakeWebSocket.instances[1].emitOpen();
+  context.endCatchupHold();
   assert.deepEqual(reloads, ['all'], 'a reopen reloads the list the closed socket could have changed');
 
   // A phone backgrounding can kill the socket with no close event; the page's resume opens a new one over it.
   context.connectWS();
   FakeWebSocket.instances[2].emitOpen();
+  context.endCatchupHold();
   assert.deepEqual(reloads, ['all', 'all'], 'a socket replaced without a close event reloads the list too');
 
   context.SESSION_ID = null;
@@ -55,6 +57,7 @@ test('an open after a close or a session-less view reloads the list', () => {
   context.SESSION_ID = 'session-b';
   context.connectWS();
   FakeWebSocket.instances[3].emitOpen();
+  context.endCatchupHold();
   assert.deepEqual(reloads, ['all', 'all', 'all'], 'the first session opens reloads the list the empty socket missed');
 });
 

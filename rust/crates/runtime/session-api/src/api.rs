@@ -77,4 +77,6 @@ pub const CATCHUP_COMPLETE_FRAME: &str = "catchup_complete";
 /// The web protocol this server speaks: the calls, answer shapes and socket frames the page's JavaScript uses. A release
 /// that changes what an already-loaded page cannot work with raises it by one. The chat page renders it, and its socket
 /// handshake names it; a page on another protocol reloads to the current code, and a page on this one keeps its code.
-pub const WEB_PROTOCOL: u32 = 1;
+///
+/// 2: the catch-up replay crosses the socket as one gzip-compressed binary batch instead of text frames.
+pub const WEB_PROTOCOL: u32 = 2;

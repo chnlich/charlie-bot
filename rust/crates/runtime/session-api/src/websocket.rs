@@ -19,6 +19,9 @@ use tokio::time;
 
 use crate::api::{CATCHUP_COMPLETE_FRAME, WEB_PROTOCOL};
 use crate::route_support::blocking_store;
+use catchup_batch::send_catchup_frames;
+
+mod catchup_batch;
 
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const CATCHUP_SLICE_EVENTS: usize = 400;
@@ -125,7 +128,6 @@ async fn serve_session_socket(
       tracing::warn!(session_id, error = %error, "session_ws_catchup_failed");
     }
     Ok(Ok(catchup)) => {
-      let sent = send_catchup_frames(&mut sender, &catchup.frames, &session_id).await;
       let complete = catchup_complete_frame(
         &features,
         &session_id,
@@ -133,18 +135,17 @@ async fn serve_session_socket(
         catchup.total,
         &asset_version,
       );
-      match sender.send(Message::Text(complete.to_string().into())).await {
-        Ok(()) => {
-          replayed_through = Some(catchup.total);
-          tracing::debug!(
-            session_id,
-            cursor,
-            total = catchup.total,
-            sent,
-            "session_ws_catchup_sent"
-          );
-        }
-        Err(error) => tracing::warn!(session_id, error = %error, "session_ws_catchup_failed"),
+      let sent = catchup.frames.len();
+      if send_catchup_frames(&mut sender, catchup.frames, &complete, &session_id).await {
+        replayed_through = Some(catchup.total);
+        tracing::debug!(session_id, cursor, total = catchup.total, sent, "session_ws_catchup_sent");
+      } else {
+        // A socket that cannot take its replay ends as a failed subscribe's does; the client's
+        // reconnect replays it again.
+        features.store.unsubscribe(&mut session_subscription);
+        features.store.unsubscribe(&mut sidebar_subscription);
+        tracing::info!(session_id, "session_ws_disconnected");
+        return;
       }
     }
   }
@@ -376,23 +377,6 @@ fn draft_stream_frame(draft: &Value) -> Value {
   frame
 }
 
-async fn send_catchup_frames(
-  sender: &mut SplitSink<WebSocket, Message>,
-  frames: &[Value],
-  session_id: &str,
-) -> usize {
-  let mut sent = 0;
-  for frame in frames {
-    let text = serde_json::to_string(frame).expect("JSON values serialize to WebSocket text");
-    if let Err(error) = sender.send(Message::Text(text.into())).await {
-      tracing::debug!(session_id, error = %error, "session_ws_catchup_send_failed");
-      return sent;
-    }
-    sent += 1;
-  }
-  sent
-}
-
 /// One client `subscribe` frame: the session to serve, the event position the page's snapshot was
 /// built from, and the page's subscription number for the request.
 struct SubscribeRequest {
@@ -538,11 +522,6 @@ async fn handle_subscribe(
     tracing::info!(session_id = %request.session_id, reason = %error, "session_ws_closed");
     return false;
   }
-  let sent = send_catchup_frames(sender, &catchup.frames, &request.session_id).await;
-  // The new replay sets the covered range the loop's own frame arm compares against. The
-  // subscription queued the events of the new session while the read ran, and a repeated stream
-  // append would concatenate its text a second time.
-  state.replayed_through = Some(catchup.total);
   let asset_version = match current_asset_version(features).await {
     Ok(version) => version,
     Err(error) => {
@@ -560,10 +539,15 @@ async fn handle_subscribe(
     catchup.total,
     &asset_version,
   );
-  if let Err(error) = sender.send(Message::Text(complete.to_string().into())).await {
-    tracing::info!(session_id = %request.session_id, reason = %error, "session_ws_closed");
+  let sent = catchup.frames.len();
+  if !send_catchup_frames(sender, catchup.frames, &complete, &request.session_id).await {
+    tracing::info!(session_id = %request.session_id, reason = "catch-up send failed", "session_ws_closed");
     return false;
   }
+  // The new replay sets the covered range the loop's own frame arm compares against. The
+  // subscription queued the events of the new session while the read ran, and a repeated stream
+  // append would concatenate its text a second time.
+  state.replayed_through = Some(catchup.total);
   tracing::debug!(
     session_id = %request.session_id,
     cursor,
@@ -717,6 +701,7 @@ mod worker_switch_tests;
 
 #[cfg(test)]
 mod tests {
+  use std::io::Read;
   use std::net::SocketAddr;
   use std::sync::Arc;
 
@@ -1142,12 +1127,19 @@ mod tests {
     (address, server)
   }
 
+  /// A connected test socket: the stream plus the frames a compressed catch-up batch already
+  /// yielded, which `receive_json` hands out before reading the wire again.
+  struct TestSocket {
+    reader: BufReader<TcpStream>,
+    pending: std::collections::VecDeque<Value>,
+  }
+
   /// A handshake on this server's web protocol, with the query's own parameters.
-  async fn connect(address: SocketAddr, session_id: &str, query: &str) -> BufReader<TcpStream> {
+  async fn connect(address: SocketAddr, session_id: &str, query: &str) -> TestSocket {
     connect_raw(address, session_id, &format!("{query}&protocol={WEB_PROTOCOL}")).await
   }
 
-  async fn connect_raw(address: SocketAddr, session_id: &str, query: &str) -> BufReader<TcpStream> {
+  async fn connect_raw(address: SocketAddr, session_id: &str, query: &str) -> TestSocket {
     let stream = TcpStream::connect(address).await.unwrap();
     let mut reader = BufReader::new(stream);
     let target = if query.is_empty() {
@@ -1170,25 +1162,27 @@ mod tests {
         break;
       }
     }
-    reader
+    TestSocket { reader, pending: std::collections::VecDeque::new() }
   }
 
-  async fn send_client_frame(reader: &mut BufReader<TcpStream>, opcode: u8, payload: &[u8]) {
+  async fn send_client_frame(socket: &mut TestSocket, opcode: u8, payload: &[u8]) {
     assert!(payload.len() < 126);
     let mask = [5, 11, 17, 23];
     let mut frame = vec![0x80 | opcode, 0x80 | payload.len() as u8];
     frame.extend_from_slice(&mask);
     frame.extend(payload.iter().enumerate().map(|(index, byte)| byte ^ mask[index % mask.len()]));
-    reader.get_mut().write_all(&frame).await.unwrap();
+    socket.reader.get_mut().write_all(&frame).await.unwrap();
   }
 
   #[derive(Debug)]
   enum ServerFrame {
     Text(String),
+    Batch(Vec<u8>),
     Close(Option<u16>),
   }
 
-  async fn receive_frame(reader: &mut BufReader<TcpStream>) -> std::io::Result<ServerFrame> {
+  async fn receive_frame(socket: &mut TestSocket) -> std::io::Result<ServerFrame> {
+    let reader = &mut socket.reader;
     let mut header = [0; 2];
     reader.read_exact(&mut header).await?;
     let opcode = header[0] & 0x0f;
@@ -1203,6 +1197,7 @@ mod tests {
     reader.read_exact(&mut payload).await?;
     match opcode {
       1 => Ok(ServerFrame::Text(String::from_utf8(payload).unwrap())),
+      2 => Ok(ServerFrame::Batch(payload)),
       8 => {
         let code = (payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]]));
         Ok(ServerFrame::Close(code))
@@ -1211,17 +1206,32 @@ mod tests {
     }
   }
 
-  async fn receive_json(reader: &mut BufReader<TcpStream>) -> Value {
-    match receive_frame(reader).await.unwrap() {
-      ServerFrame::Text(text) => serde_json::from_str(&text).unwrap(),
-      ServerFrame::Close(code) => panic!("unexpected server close {code:?}"),
+  /// The frames one compressed catch-up batch carried: the gzip body's JSON array, member by member.
+  fn expand_batch(payload: &[u8]) -> Vec<Value> {
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(payload)
+      .read_to_end(&mut decoded)
+      .expect("the catch-up batch inflates");
+    serde_json::from_slice::<Vec<Value>>(&decoded).expect("the catch-up batch is a JSON array")
+  }
+
+  async fn receive_json(socket: &mut TestSocket) -> Value {
+    loop {
+      if let Some(frame) = socket.pending.pop_front() {
+        return frame;
+      }
+      match receive_frame(socket).await.unwrap() {
+        ServerFrame::Text(text) => return serde_json::from_str(&text).unwrap(),
+        ServerFrame::Batch(payload) => socket.pending.extend(expand_batch(&payload)),
+        ServerFrame::Close(code) => panic!("unexpected server close {code:?}"),
+      }
     }
   }
 
-  async fn receive_catchup_complete(reader: &mut BufReader<TcpStream>) -> Value {
+  async fn receive_catchup_complete(socket: &mut TestSocket) -> Value {
     time::timeout(Duration::from_secs(1), async {
       loop {
-        let frame = receive_json(reader).await;
+        let frame = receive_json(socket).await;
         if frame["type"] == "catchup_complete" {
           return frame;
         }
@@ -1253,6 +1263,9 @@ mod tests {
       match frame {
         // The close frame or the connection close both prove the handler ended.
         Err(_) | Ok(ServerFrame::Close(_)) => break,
+        Ok(ServerFrame::Batch(_)) => {
+          panic!("a catch-up batch arrived after the handshake replay ended")
+        }
         Ok(ServerFrame::Text(text)) => {
           assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["type"], "ping")
         }
@@ -1385,7 +1398,9 @@ mod tests {
       match time::timeout(Duration::from_secs(1), receive_frame(client)).await.unwrap().unwrap() {
         ServerFrame::Close(Some(1000)) => {}
         ServerFrame::Close(code) => panic!("shutdown close code was {code:?}"),
-        ServerFrame::Text(text) => panic!("shutdown sent unexpected frame {text}"),
+        ServerFrame::Batch(_) | ServerFrame::Text(_) => {
+          panic!("shutdown sent an unexpected frame")
+        }
       }
     }
     server.abort();

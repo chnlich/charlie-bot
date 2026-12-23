@@ -196,11 +196,12 @@ function buildOpenSocketPage({unread}) {
 
   h.socket = () => context.WebSocket.instances[context.WebSocket.instances.length - 1];
   h.dotShown = (id) => !h.elements.get('unread-' + id).classList.contains('hidden');
-  // The page load: the server-rendered list paints, then the page's one socket opens.
+  // The page load: the server-rendered list paints, then the page's one socket opens and catches up.
   h.load = async () => {
     context.restoreSidebarFromUrl();
     vm.runInContext('connectWS()', context);
     h.socket().emitOpen();
+    h.socket().emitMessage({type: 'catchup_complete', session_id: 'session-a', subscription: 0, event_total: 6});
     await flush();
   };
   // A click on a row: the switch lands, and the socket answers its subscribe frame.

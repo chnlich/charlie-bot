@@ -3,6 +3,8 @@
 // message, and reports when a text shows in the chat, all with timestamps in wall-clock milliseconds, which the bench
 // shares with the server and the proxy.
 
+import zlib from 'node:zlib';
+
 import { INTERCEPT_PATTERNS } from './assets.mjs';
 import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
@@ -627,7 +629,27 @@ export class Tab {
         this.socketCloses.push({ at, requestId: message.params.requestId, error: message.params.errorMessage });
         return;
       case 'Network.webSocketFrameReceived': {
-        const text = message.params.response.payloadData;
+        const payload = message.params.response.payloadData;
+        // A binary frame is one catch-up's gzip batch: its members record as the text frames they
+        // replace, stamped with the batch's own arrival, so the replay reads as it always did.
+        if (message.params.response.opcode === 2) {
+          let members;
+          for (const encoding of ['base64', 'latin1']) {
+            try {
+              members = JSON.parse(zlib.gunzipSync(Buffer.from(payload, encoding)).toString('utf8'));
+              break;
+            } catch {
+              members = null;
+            }
+          }
+          members ??= [];
+          for (const member of Array.isArray(members) ? members : []) {
+            const text = JSON.stringify(member);
+            this.frames.push({ at, bytes: Buffer.byteLength(text), type: member?.type ?? null, text, requestId: message.params.requestId });
+          }
+          return;
+        }
+        const text = payload;
         let type = null;
         try {
           type = JSON.parse(text).type ?? null;

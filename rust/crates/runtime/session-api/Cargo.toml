@@ -17,6 +17,7 @@ charliebot-services.workspace = true
 charliebot-triggers.workspace = true
 charliebot-store.workspace = true
 charliebot-tasks.workspace = true
+flate2.workspace = true
 form_urlencoded.workspace = true
 futures-util.workspace = true
 http.workspace = true
@@ -33,7 +34,6 @@ uuid.workspace = true
 [dev-dependencies]
 anyhow.workspace = true
 brotli.workspace = true
-flate2.workspace = true
 # The bootstrap tests read the plan answer through the artifacts feature's own reader, as production does.
 charliebot-artifacts.workspace = true
 # The hash-count test reads the entity tag counter, which the feature compiles into the compat crate.

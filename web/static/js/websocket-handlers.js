@@ -89,7 +89,8 @@ registerWsConnectHandler(() => {
   sessionListResyncPending = false;
   // The frames the gap hid may have moved rows between groups, so the memory a clear restores is stale.
   invalidateWorkspaceMemory();
-  deferWhileHidden('session-list', refetchSessionList);
+  // After a lost connection the list and its badges are re-read once the replay has crossed the link.
+  deferDuringCatchup('session-list', () => deferWhileHidden('session-list', refetchSessionList));
 });
 
 // A descendant session set its status: the status panel re-reads its child rows.

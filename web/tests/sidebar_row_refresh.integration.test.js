@@ -73,7 +73,7 @@ function buildPage({painted = [], filter = 'all', partial = true} = {}) {
     INITIAL_SESSIONS: {$screen: {partial}},
     eventCursor: 0,
     STATIC_ASSET_VERSION: 'stub-asset-version',
-    WEB_PROTOCOL: 1,
+    WEB_PROTOCOL: 2,
     currentFilter: 'all',
     PAGE_HOSTNAME: 'localhost:8000',
     document,
@@ -142,6 +142,14 @@ function buildPage({painted = [], filter = 'all', partial = true} = {}) {
   page.connect = () => vm.runInContext('connectWS()', context);
   page.socket = () => sockets[sockets.length - 1];
   page.frame = (event) => page.socket().emitMessage(event);
+  // The catch-up every opened socket completes with; the page holds its requests until it lands.
+  // The catch-up's arrival: its batch ends the hold on the list re-read (page-timers.js), then completes.
+  page.catchup = () => {
+    page.context.endCatchupHold();
+    page.socket().emitMessage({
+      type: 'catchup_complete', session_id: 'session-a', subscription: 0,
+      event_total: 0, asset_version: 'stub-asset-version', uptime_ms: 0});
+  };
   page.runTimers = () => timers.splice(0).forEach((fn) => fn());
   page.hide = () => {
     document.hidden = true;
@@ -218,6 +226,7 @@ test('a row archived while the socket was closed leaves the list when it reopens
   page.socket().emitClose({code: 1006});
   page.runTimers();
   page.socket().emitOpen();
+  page.catchup();
   assert.equal(page.listLoadCount(), 1, 'the reopen reloads the list the gap could have changed');
 
   page.requests
@@ -345,6 +354,7 @@ test('every reopen that follows a close reloads the list once', async () => {
   page.socket().emitClose({code: 1006});
   page.runTimers();
   page.socket().emitOpen();
+  page.catchup();
   assert.equal(page.listLoadCount(), 1, 'the reopened socket reloads the list');
 });
 
@@ -393,7 +403,7 @@ test('a view change and a reconnect after a network loss still load the whole li
   page.socket().emitClose({code: 1006});
   page.runTimers();
   page.socket().emitOpen();
-
+  page.catchup();
   assert.equal(page.urlsStarting('/api/sessions/starred').filter((url) => !url.includes('ids=')).length, 1,
       'the reopened socket reloads the starred list');
 });
@@ -633,6 +643,7 @@ test('a reconnect during a search makes the clear re-read the whole Workspace', 
   page.socket().emitClose({code: 1006});
   page.connect();
   page.socket().emitOpen();
+  page.catchup();
   clearBox(page);
   assert.equal(refreshes(page).length, 0, 'the restore names no row');
   assert.equal(listings(page).length, 1, 'the clear reads the whole Workspace');
@@ -643,6 +654,7 @@ test('the first status poll after a clear carries the token the page held before
   page.context.renderSessionList([row('b'), row('c')], 'all');
   page.connect();
   page.socket().emitOpen();
+  page.catchup();
   const polls = () => page.urlsStarting('/api/sessions/status');
   const rows = {'session-a': {}, 'session-b': {}, 'session-c': {}};
   vm.runInContext('pollSessionStatus()', page.context);

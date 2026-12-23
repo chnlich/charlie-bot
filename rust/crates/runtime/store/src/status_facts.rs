@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use crate::event_types::FileIdentity;
+use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
 use crate::fact_checkpoint::ArchiveMark;
 use crate::lock::lock;
@@ -35,6 +35,11 @@ impl Store {
   /// The click records of the waiting items without folding archived history during a status request.
   pub fn status_clicked(&self, session_id: &str) -> StoreResult<Vec<ClickRecord>> {
     Ok(self.status_facts(session_id)?.task()?.clicked.clone())
+  }
+
+  /// The events that may record a model switch, oldest first ([`crate::model_switch_events`]), over the whole history.
+  pub fn status_model_switches(&self, session_id: &str) -> StoreResult<Vec<SharedChatEvent>> {
+    Ok(self.status_facts(session_id)?.task()?.model_switches.clone())
   }
 
   /// The exact fact fold from the current memo or checkpoint, scanning an unsealed archive once to create that

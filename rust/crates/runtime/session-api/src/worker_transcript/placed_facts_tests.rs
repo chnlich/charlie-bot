@@ -169,7 +169,7 @@ async fn a_user_message_sits_between_the_run_blocks_it_falls_between() {
 }
 
 /// A stored `quota_failover` between two runs lands after the first run's block and before the second run's header,
-/// and the band names both options' labels with the sentence as its content.
+/// and the notice names both options' labels with the sentence as its content.
 #[tokio::test]
 async fn a_model_switch_sits_between_the_run_blocks_it_falls_between() {
   let (_home, features, session_id) =
@@ -203,7 +203,7 @@ async fn a_model_switch_sits_between_the_run_blocks_it_falls_between() {
   assert_eq!(notice["served_models"], json!(["Synthetic B"]));
   assert!(notice["content"].as_str().unwrap().contains("switched to"));
 
-  // The band sits between the first run's end and the second run's header, and For you keeps it.
+  // The notice sits between the first run's end and the second run's header, and takes no For-you slot.
   let marks = committed_marks(&entry);
   let first_end = marks.iter().position(|mark| mark.as_str() == event_types::RUN_END).unwrap();
   let second_header =
@@ -215,7 +215,7 @@ async fn a_model_switch_sits_between_the_run_blocks_it_falls_between() {
     .position(|message| message["role"] == event_types::MODEL_FALLBACK_NOTICE)
     .unwrap();
   assert!(first_end < notice_at && notice_at < second_header, "{marks:?}");
-  assert!(for_you::is_for_you_row(notice), "the notice is a For-you row");
+  assert!(!for_you::is_for_you_row(notice), "a switch takes no For-you row");
 }
 
 /// A switch between two logins of one model adds nothing to a worker's page, as the fallback rule decides.
@@ -393,5 +393,5 @@ async fn a_switch_before_a_live_run_sits_before_its_header() {
   assert_eq!(entry.active_run_id.as_deref(), Some("run-second"));
   let notices = fallback_notices(&entry);
   assert_eq!(notices.len(), 1);
-  assert!(for_you::is_for_you_row(&notices[0]));
+  assert!(!for_you::is_for_you_row(&notices[0]), "a switch takes no For-you row");
 }

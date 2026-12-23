@@ -68,6 +68,7 @@ mod lock;
 pub mod message_events;
 pub mod message_utils;
 pub mod metadata;
+mod model_switch_events;
 mod ndjson;
 mod non_finite_constants;
 pub mod projection;

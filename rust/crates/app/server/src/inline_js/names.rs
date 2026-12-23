@@ -12,6 +12,7 @@ pub const COMPRESSED: &[&str] = &[
   "js/chat/file-links.js",
   "js/chat/for-you.js",
   "js/chat/input.js",
+  "js/chat/model-switch.js",
   "js/chat/namespace.js",
   "js/chat/new-since.js",
   "js/chat/pending-send.js",

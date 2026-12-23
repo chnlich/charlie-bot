@@ -36,3 +36,25 @@ pub fn family(model: Option<&str>) -> String {
     parts[0].clone()
   }
 }
+
+/// The comparison form of a model id, configured or served: its context-window (`[...]`) and date (`-YYYYMMDD`)
+/// suffixes stripped, so neither suffix reads as another model. `None` for an id that names no serving model.
+pub fn model_key(model: &str) -> Option<&str> {
+  let model = model.trim();
+  let model = model.split_once('[').map_or(model, |(base, _)| base);
+  if model.is_empty() || model == SYNTHETIC_MODEL {
+    return None;
+  }
+  Some(strip_date_suffix(model))
+}
+
+fn strip_date_suffix(model: &str) -> &str {
+  if let Some((prefix, suffix)) = model.rsplit_once('-')
+    && suffix.len() == 8
+    && suffix.bytes().all(|byte| byte.is_ascii_digit())
+  {
+    prefix
+  } else {
+    model
+  }
+}

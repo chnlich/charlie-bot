@@ -452,6 +452,7 @@ fn task_facts_value(facts: &TaskFacts) -> Value {
     "first_close_by_request": first_close_by_request,
     "delivered_reports": delivered_reports,
     "clicked": clicked,
+    "model_switches": events_value(&facts.model_switches),
     "covered": facts.covered,
   })
 }
@@ -513,6 +514,7 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
     first_close_by_request,
     delivered_reports,
     clicked,
+    model_switches: events_from_value(field("model_switches")?)?,
     events_by_id: EventIdIndex::default(),
     covered: usize_of(field("covered")?)?,
   };

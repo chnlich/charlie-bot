@@ -25,6 +25,7 @@ use crate::chat_event_type::{ChatEventType, UnnamedPass, log_unnamed};
 use crate::chat_events;
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
+use crate::model_switch_events;
 
 use crate::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
 use crate::event_types::{FileIdentity, SharedChatEvent};
@@ -244,6 +245,7 @@ impl Default for TaskFacts {
       first_close_by_request: HashMap::new(),
       delivered_reports: HashSet::new(),
       clicked: Vec::new(),
+      model_switches: Vec::new(),
       events_by_id: EventIdIndex::default(),
       covered: 0,
     }
@@ -3241,11 +3243,14 @@ fn fold_task_facts_from(
         facts.user_spoke_after_page = false;
         facts.delivered_reports.clear();
         facts.clicked.clear();
+        facts.model_switches.clear();
       }
       ChatEventType::ContextCompactFailed => {}
       ChatEventType::HandlerResult => {}
       ChatEventType::MasterDone => {}
-      ChatEventType::ModelFallbackNotice => {}
+      ChatEventType::ModelFallbackNotice => {
+        model_switch_events::record(&mut facts.model_switches, &events[index]);
+      }
       ChatEventType::PromptChanged => {}
       ChatEventType::ResumeContextDropped => {}
       ChatEventType::RunDelivery => {}
@@ -3369,7 +3374,9 @@ fn fold_task_facts_from(
       ChatEventType::Error => {}
       ChatEventType::Message => {}
       ChatEventType::Text => {}
-      ChatEventType::QuotaFailover => {}
+      ChatEventType::QuotaFailover => {
+        model_switch_events::record(&mut facts.model_switches, &events[index]);
+      }
       ChatEventType::FeishuReply => {}
       ChatEventType::PolicyTableChanged => {}
       ChatEventType::WorkerSummary => {}

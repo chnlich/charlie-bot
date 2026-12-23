@@ -891,3 +891,7 @@ fn to_index(value: i64) -> usize {
 #[cfg(test)]
 #[path = "detail_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "model_switch_tests.rs"]
+mod model_switch_tests;

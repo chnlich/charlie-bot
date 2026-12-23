@@ -7,7 +7,7 @@
     renderSessionView, openMountOptions, setWorkerTranscriptMode, setInputAreaVisible, transcriptTarget,
     cancelTranscriptTarget, initScrollPagination, renderUsageFromData, stopActiveSessionViewPolling,
     ensureActiveSessionViewPolling, startThinking, resumeThinkingIfMidThought, updateThinkingTime, cancelMaster,
-    switchBackend, loadOlderIfNeeded
+    switchBackend, loadOlderIfNeeded, pollAfterTurn
   } = Sidebar.sessionViewParts;
 // ---------------------------------------------------------------------------
 // Session management
@@ -185,6 +185,7 @@ const API = {
   stopActiveSessionViewPolling,
   ensureActiveSessionViewPolling,
   pollActiveSessionView,
+  pollAfterTurn,
   startThinking,
   resumeThinkingIfMidThought,
   stopThinking,

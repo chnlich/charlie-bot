@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
-use charliebot_core::model_id::{CLAUDE_FAMILIES, SYNTHETIC_MODEL};
+use charliebot_core::model_id::{CLAUDE_FAMILIES, model_key};
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::backend::FallbackDetector;
 use serde_json::{Value, json};
@@ -126,17 +126,6 @@ fn refusal_reason(event: &Value) -> String {
   }
 }
 
-/// The comparison form of a model id, configured or served: its context-window (`[...]`) and date (`-YYYYMMDD`)
-/// suffixes stripped, so neither suffix reads as another model. `None` for an id that names no serving model.
-fn model_key(model: &str) -> Option<&str> {
-  let model = model.trim();
-  let model = model.split_once('[').map_or(model, |(base, _)| base);
-  if model.is_empty() || model == SYNTHETIC_MODEL {
-    return None;
-  }
-  Some(strip_date_suffix(model))
-}
-
 /// The `claude-<family>-<version>` parts of a Claude model id of a known family.
 fn family_version(model: &str) -> Option<(&str, &str)> {
   let rest = model.strip_prefix("claude-")?;
@@ -151,17 +140,6 @@ fn same_family_other_version(served: &str, configured: &str) -> bool {
       served_family == configured_family && served_version != configured_version
     }
     _ => false,
-  }
-}
-
-fn strip_date_suffix(model: &str) -> &str {
-  if let Some((prefix, suffix)) = model.rsplit_once('-')
-    && suffix.len() == 8
-    && suffix.bytes().all(|byte| byte.is_ascii_digit())
-  {
-    prefix
-  } else {
-    model
   }
 }
 

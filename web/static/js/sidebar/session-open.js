@@ -433,6 +433,8 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   globalThis.ACTIVE_POOL_MEMBER = session.pool_member || null;
   globalThis.ACTIVE_NATIVE_MODEL = session.native_model || null;
   setSwitchableBackends(data.switchable_backends);
+  // A copy stored before the field existed carries none.
+  Chat.setModelSwitch(data.model_switch || null);
   setActiveRoundRatings(session.round_ratings || {});
   const backendType = data.active_backend_type || (BACKEND_TYPES ? BACKEND_TYPES[data.active_backend] : '') || '';
   updateBackendHeaderControls(backendType);

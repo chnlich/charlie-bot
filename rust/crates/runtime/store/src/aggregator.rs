@@ -1266,7 +1266,7 @@ fn render_context_compacted<E: EventFields>(event: &E) -> StoreResult<Value> {
   Ok(json!({"role": "system", "content": content, "kind": event_types::CONTEXT_COMPACTED}))
 }
 
-/// The message of a `model_fallback_notice`. It keeps the stored model fields for the page, which builds its band from
+/// The message of a `model_fallback_notice`. It keeps the stored model fields for the page, which tells a switch from them
 /// them, and a `content` line for the readers that print plain text.
 ///
 /// A notice that stores its own line (a manager's quota fallback) keeps that line. The line of a detector's notice is

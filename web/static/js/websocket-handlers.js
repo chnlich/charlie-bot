@@ -117,8 +117,9 @@ registerWsMessageHandler('running_changed', (ev) => {
   if (ev.session_id === SESSION_ID) {
     if (ev.thinking_since) {
       startThinking({keepSendEnabled: true});
-    } else if (!ev.has_running_tasks) {
-      stopThinking({preserveSessionIndicator: true});
+    } else {
+      if (!ev.has_running_tasks) stopThinking({preserveSessionIndicator: true});
+      pollAfterTurn();
     }
   }
   refreshSessionStatusNow();
@@ -190,11 +191,13 @@ registerWsMessageHandler('master_done', (ev) => {
   _commitMessage({role: Chat.SEPARATOR_ROLE, id: ev.id, timestamp: ev.timestamp, event_index: ev.event_index});
   if (!ev.still_thinking) {
     stopThinking({preserveSessionIndicator: true});
+    pollAfterTurn();
   }
 }, {advancesCursor: true});
 registerWsMessageHandler('assistant_error', () => {
   hideStreaming();
   stopThinking();
+  pollAfterTurn();
 }, {advancesCursor: true});
 registerWsMessageHandler('error', () => hideStreaming(), {advancesCursor: true});
 registerWsMessageHandler('task_delegated', () => refreshSessionStatusNow(), {advancesCursor: true});

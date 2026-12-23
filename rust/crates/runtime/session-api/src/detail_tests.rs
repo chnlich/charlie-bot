@@ -1959,6 +1959,7 @@ async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
     first_close_by_request: HashMap::new(),
     delivered_reports: HashSet::new(),
     clicked: Vec::new(),
+    model_switches: Vec::new(),
     events_by_id: Default::default(),
     covered: 0,
   };
@@ -1994,6 +1995,7 @@ fn pending_inputs_remove_confirmed_and_claimed_ids() {
     first_close_by_request: HashMap::new(),
     delivered_reports: HashSet::new(),
     clicked: Vec::new(),
+    model_switches: Vec::new(),
     events_by_id: Default::default(),
     covered: 0,
   };

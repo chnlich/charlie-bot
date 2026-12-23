@@ -269,6 +269,15 @@ body.chat-page span.text-slate-500 { color: #94a3b8; }
   body.chat-page main.mobile-details-open .cb-slot { grid-area: badge; justify-self: start; }
 }
 
+/* A phone-width row: the tabs and the model switch line close up, so the new name reads whole beside the Status tab's
+   count. */
+@media (max-width: 430px) {
+  body.chat-page #chat-view-toggle { padding-left: 6px; padding-right: 6px; }
+  body.chat-page #chat-view-toggle [data-chat-view-option] { padding: 3px 5px; }
+  body.chat-page #model-switch { margin-left: 4px; }
+  body.chat-page #model-switch-line.no-old { padding: 0 4px; gap: 3px; }
+}
+
 @media (min-width: 640px) and (max-width: 768px) {
   body.chat-page main > header[data-session-header] {
     grid-template-columns: 36px minmax(0, 1fr) auto auto auto;

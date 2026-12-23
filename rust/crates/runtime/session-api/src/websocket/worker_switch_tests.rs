@@ -61,7 +61,7 @@ async fn finished_worker_run(
 }
 
 /// A worker's stored `quota_failover` reaches the page once across the live broadcast and a catch-up replay: the
-/// live `message` frame and the replayed one carry the same id, so the page's dedup renders the band a single
+/// live `message` frame and the replayed one carry the same id, so the page's dedup holds the notice a single
 /// time, in the transcript's order between the run blocks.
 #[tokio::test]
 async fn a_worker_model_switch_reaches_the_page_once_across_live_and_reconnect() {

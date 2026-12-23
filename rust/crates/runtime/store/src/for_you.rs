@@ -4,8 +4,9 @@
 //! the bootstrap carries, so a row shows on first paint and on a live update by one definition.
 
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, EVENT_INDEX, MODEL_FALLBACK_NOTICE, NUDGE_OF, RUN_END, SEPARATOR_ROLE,
-  THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY, WEB_REPLY_NOTICE,
+  AGENT_MESSAGE, CONFIGURED_MODEL, EVENT_INDEX, MODEL_FALLBACK_NOTICE, NUDGE_OF, RUN_END,
+  SEPARATOR_ROLE, SERVED_MODELS, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY,
+  WEB_REPLY_NOTICE,
 };
 use serde_json::{Value, json};
 
@@ -84,13 +85,22 @@ pub fn is_thread_row(message: &Value) -> bool {
     || is_summon_row(message)
 }
 
-/// Whether a message is a For-you row: a reply-layer row, a thread row, an error row or a model fallback notice.
+/// Whether a message is a For-you row: a reply-layer row, a thread row, an error row or a notice that a message waits.
 pub fn is_for_you_row(message: &Value) -> bool {
   is_reply_row(message)
     || is_thread_row(message)
     || is_error_row(message)
     || message["role"].as_str() == Some(LISTENER_ROLE)
-    || message["role"].as_str() == Some(MODEL_FALLBACK_NOTICE)
+    || (message["role"].as_str() == Some(MODEL_FALLBACK_NOTICE) && !is_switch_notice(message))
+}
+
+/// Whether a message is a model fallback notice that names both models. The page draws none as a row: it shows the last
+/// switch of the main conversation in its view row. A notice without the names says that a message waits, so it stays a
+/// row.
+pub fn is_switch_notice(message: &Value) -> bool {
+  message["role"].as_str() == Some(MODEL_FALLBACK_NOTICE)
+    && message[CONFIGURED_MODEL].as_str().is_some_and(|model| !model.is_empty())
+    && message[SERVED_MODELS].as_array().is_some_and(|served| !served.is_empty())
 }
 
 /// The label a platform key takes in a legacy line: its key with a capital first letter (`slack` reads `Slack`).
@@ -438,10 +448,10 @@ mod tests {
     assert!(rows.is_empty(), "the reply sits one line past the read bound");
   }
 
-  /// A pool switch between two options of different models renders the fallback notice, so it is a For-you row the
-  /// bootstrap carries — for a manager and a worker, and after a reload of the store.
+  /// A pool switch between two options of different models renders the fallback notice, which takes no For-you slot —
+  /// for a manager and a worker, and after a reload of the store. A waiting notice keeps its row.
   #[tokio::test]
-  async fn a_pool_model_switch_is_a_for_you_row_for_a_manager_and_a_worker() {
+  async fn a_pool_model_switch_takes_no_for_you_row_and_a_waiting_notice_does() {
     let home = tempfile::tempdir().unwrap();
     let store = crate::store::test_support::TestStoreBuilder::new(home.path())
       .backends(crate::store::test_support::pool_failover_backends())
@@ -472,6 +482,13 @@ mod tests {
         )
         .await
         .unwrap();
+      store
+        .append_chat_event(
+          session_id,
+          json!({"type": MODEL_FALLBACK_NOTICE, "content": "Both are out. This message waits."}),
+        )
+        .await
+        .unwrap();
       let count = store.get_chat_event_count_sync(session_id).unwrap();
 
       // A store reopened over the same home reads the stored events as a restart does.
@@ -481,13 +498,12 @@ mod tests {
         .build()
         .unwrap();
       let rows = reopened.for_you_rows_before(session_id, count).unwrap();
-      let notice = rows
+      let notices = rows
         .iter()
-        .find(|row| row["role"].as_str() == Some(MODEL_FALLBACK_NOTICE))
-        .unwrap_or_else(|| panic!("{session_id}: the pool switch is a For-you row"));
-      assert_eq!(notice["configured_model"], "CC · Opus · product");
-      assert_eq!(notice["served_models"], json!(["Devin · SWE-2.1 (xhigh)"]));
-      assert!(notice["content"].as_str().unwrap().contains("switched to"));
+        .filter(|row| row["role"].as_str() == Some(MODEL_FALLBACK_NOTICE))
+        .map(|row| row["content"].as_str().unwrap())
+        .collect::<Vec<_>>();
+      assert_eq!(notices, ["Both are out. This message waits."], "{session_id}");
     }
   }
 }

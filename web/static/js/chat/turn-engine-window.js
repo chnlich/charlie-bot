@@ -497,8 +497,9 @@
     // offset is restored once its segment is real. Default mount stays
     // bottom-pinned.
     mount(messages, options = {}) {
-      this.entries.push(...messages.map((msg) => this.makeEntry(msg)));
-      this.forYouHead = (options.forYouHead || []).map((msg) => this.makeEntry(msg));
+      const rows = (list) => list.filter((msg) => !Chat.isModelSwitchNotice(msg)).map((msg) => this.makeEntry(msg));
+      this.entries.push(...rows(messages));
+      this.forYouHead = rows(options.forYouHead || []);
       this.onForYouFirstRow = options.onForYouFirstRow || null;
       this.buildWindowNow = options.useSyncFirstWindow === true;
       // The marker's inputs: the open's recorded state wins; mount options are

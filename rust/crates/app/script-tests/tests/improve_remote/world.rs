@@ -1048,6 +1048,7 @@ impl World {
       "inflight-owners.sh",
       "launch-parallel.sh",
       "open-tasks.sh",
+      "tree-read.sh",
       "github-repo.sh",
       "clone-check.sh",
       "profile-home.sh",
@@ -1849,6 +1850,7 @@ impl World {
       &launch.join("launch-steps.sh"),
     );
     harness::copy_file(&self.repo.join("dev/improve/open-tasks.sh"), &launch.join("open-tasks.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/tree-read.sh"), &launch.join("tree-read.sh"));
     harness::copy_file(
       &self.repo.join("dev/improve/profile-home.sh"),
       &launch.join("profile-home.sh"),

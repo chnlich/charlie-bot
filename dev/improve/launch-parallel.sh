@@ -9,6 +9,7 @@
 # Sourced: the file defines functions and runs nothing. inflight-files.sh, inflight-owners.sh and live-sessions.sh
 # source it beside themselves, and the launch payload carries it with them. The owner lookup's parallel form reads the
 # open tasks through open-tasks.sh, which inflight-owners.sh sources beside itself and the payload carries as well.
+# The parallel live sessions walk classifies a failed page through tree-read.sh, which live-sessions.sh sources.
 #
 # A job runs in a subshell. Bash applies errexit to that subshell only when the caller's context does not ignore it. A
 # caller that writes `|| exit 1` or `|| status=$?` on the call ignores errexit for everything the call starts, the
@@ -576,11 +577,11 @@ parallel_read_worktree_task_states() {
 
 # parallel_live_sessions_walk_parent <parent>: print the rows of one parent's tree, one `<child count><TAB><id><TAB><name>`
 # line per row, in page order. The parent's pages are read one after another, because each page's cursor comes from the
-# page before it. A failed page stops the job with the message that names it, and the re-paginate answer stops it with
-# LIVE_SESSIONS_CONFLICT.
+# page before it. A failed page that allows another walk stops the job with its tree-read.sh status, and any other
+# failure stops it with the message that names it.
 parallel_live_sessions_walk_parent() {
   local parent=$1
-  local cursor reply rows
+  local cursor reply rows status
   local -a args=()
   cursor=
   while :; do
@@ -588,9 +589,9 @@ parallel_live_sessions_walk_parent() {
     [[ -z $parent ]] || args+=(--root "$parent")
     [[ -z $cursor ]] || args+=(--cursor "$cursor")
     if ! reply=$(charliebot "${args[@]}" 2>&1); then
-      if [[ $(jq -r '.error.message? // empty' <<<"$reply") == "$LIVE_SESSIONS_REPAGINATE" ]]; then
-        exit "$LIVE_SESSIONS_CONFLICT"
-      fi
+      status=0
+      tree_read_failure_status "$reply" || status=$?
+      if tree_read_may_restart "$status"; then exit "$status"; fi
       printf '%s\n' "$reply" >&2
       printf 'live sessions: charliebot session tree failed; no record was written\n' >&2
       exit 1

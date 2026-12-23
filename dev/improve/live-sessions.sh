@@ -21,25 +21,21 @@
 #
 # This file defines functions for the scripts that source it, and runs nothing.
 source "$(dirname "${BASH_SOURCE[0]}")/launch-parallel.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/tree-read.sh"
 
-# The server's answer when a continuation page's task tree changed after its first page. The server raises it in
-# rust/crates/runtime/session-api/src/tree.rs, and routes.rs answers it as HTTP 409 with `detail.message`
-# (rust/crates/runtime/services/src/task_errors.rs). The CLI prints it on stderr as `error.message`
-# (rust/crates/infra/cli-common/src/client.rs and rust/crates/app/cli/src/main.rs).
-LIVE_SESSIONS_REPAGINATE='task tree changed during pagination; refresh and re-paginate'
-# The return status of live_sessions_walk for that answer. Any other walk failure returns 1.
-LIVE_SESSIONS_CONFLICT=3
 # The walks allowed in all, the first one included, so four restarts at most. A walk's tree calls take 10 to 16 s on the
-# agent box, so five walks cost at most about 80 s there. Each restart walks the tree again from the roots.
+# agent box. A walk that loses an answer also waits out the client's 60 s request bound. Each restart walks the tree
+# again from the roots.
 LIVE_SESSIONS_MAX_WALKS=5
 
 # live_sessions_walk <array>: fill the named array with `<session id><TAB><name>` for each session the tree lists, in
 # walk order. Each call starts from the roots with empty state: the array, the queue of parents, the seen rows and the
-# cursor. It returns LIVE_SESSIONS_CONFLICT for the re-paginate answer, and 1 for any other failure after naming it.
+# cursor. A failed page that allows another walk returns its tree-read.sh status, and any other failure returns 1 after
+# naming it.
 live_sessions_walk() {
   if launch_parallel_on; then parallel_live_sessions_walk "$1"; return; fi
   local -n found=$1
-  local parent cursor reply rows children id name
+  local parent cursor reply rows children id name status
   local -a queue=("") args=()
   local -A seen=()
   found=()
@@ -52,9 +48,9 @@ live_sessions_walk() {
       [[ -z $parent ]] || args+=(--root "$parent")
       [[ -z $cursor ]] || args+=(--cursor "$cursor")
       if ! reply=$(charliebot "${args[@]}" 2>&1); then
-        if [[ $(jq -r '.error.message? // empty' <<<"$reply") == "$LIVE_SESSIONS_REPAGINATE" ]]; then
-          return "$LIVE_SESSIONS_CONFLICT"
-        fi
+        status=0
+        tree_read_failure_status "$reply" || status=$?
+        if tree_read_may_restart "$status"; then return "$status"; fi
         printf '%s\n' "$reply" >&2
         printf 'live sessions: charliebot session tree failed; no record was written\n' >&2
         return 1
@@ -79,12 +75,12 @@ live_sessions_walk() {
 }
 
 # live_sessions_record <file>: write the record of sessions the live server knows to <file>. The tree is walked from its
-# roots, including archived rows, a page of 500 at a time, and each row with children is walked in turn. When the server
-# answers the re-paginate conflict, the walk starts again from the roots, up to LIVE_SESSIONS_MAX_WALKS walks in all.
+# roots, including archived rows, a page of 500 at a time, and each row with children is walked in turn. A walk that may
+# start again (tree-read.sh) does so from the roots, up to LIVE_SESSIONS_MAX_WALKS walks in all.
 # On a failure the function names it and writes no file. On return, live_sessions_walks holds the walks made, the failed
 # one included, which the launch's stamp records (launch-live-record.sh).
 live_sessions_record() {
-  local out=$1 read_at attempt=0 walk_status=0 content line
+  local out=$1 read_at attempt=0 walk_status=0 content line reason
   local -a walked=()
   while :; do
     attempt=$((attempt + 1))
@@ -93,14 +89,14 @@ live_sessions_record() {
     walk_status=0
     live_sessions_walk walked || walk_status=$?
     if (( walk_status == 0 )); then break; fi
-    if (( walk_status != LIVE_SESSIONS_CONFLICT )); then return 1; fi
+    tree_read_may_restart "$walk_status" || return 1
+    reason=$(tree_read_reason "$walk_status") || return 1
     if (( attempt == LIVE_SESSIONS_MAX_WALKS )); then
-      printf 'live sessions: charliebot session tree answered "%s" on each of %s walks; no record was written\n' \
-        "$LIVE_SESSIONS_REPAGINATE" "$attempt" >&2
+      printf 'live sessions: %s on the last of %s walks; no record was written\n' "$reason" "$attempt" >&2
       return 1
     fi
-    printf 'live sessions: the task tree changed during walk %s of %s; restarting from the roots\n' \
-      "$attempt" "$LIVE_SESSIONS_MAX_WALKS" >&2
+    printf 'live sessions: %s on walk %s of %s; restarting from the roots\n' \
+      "$reason" "$attempt" "$LIVE_SESSIONS_MAX_WALKS" >&2
   done
   content="read_at"$'\t'"$read_at"$'\n'
   for line in "${walked[@]}"; do

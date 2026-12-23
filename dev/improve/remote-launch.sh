@@ -730,11 +730,13 @@ cp -- "$member_kinds_file" "$payload/member_kinds.txt"
 cp -- "$SCRIPT_DIR/inflight-files.sh" "$payload/inflight-files.sh"
 cp -- "$SCRIPT_DIR/inflight-owners.sh" "$payload/inflight-owners.sh"
 # The in-flight rule and the owner lookup run their parallel path from this copy (launch-parallel.sh), which they source
-# beside themselves. The owner lookup reads the open tasks from its copy (open-tasks.sh), beside it as well.
+# beside themselves. The owner lookup reads the open tasks from its copy (open-tasks.sh), beside it as well, which
+# sources the tree-read rule (tree-read.sh).
 cp -- "$SCRIPT_DIR/launch-parallel.sh" "$payload/launch-parallel.sh"
 # The runner stamps its steps with the step stamp functions of this copy, into the same steps log the payload carries.
 cp -- "$SCRIPT_DIR/launch-steps.sh" "$payload/launch-steps.sh"
 cp -- "$SCRIPT_DIR/open-tasks.sh" "$payload/open-tasks.sh"
+cp -- "$SCRIPT_DIR/tree-read.sh" "$payload/tree-read.sh"
 # The runner sources the clone's sync and check from this copy.
 cp -- "$SCRIPT_DIR/clone-check.sh" "$payload/clone-check.sh"
 # The runner reads the round's repository through this copy, and the in-flight rule sources the origin parser from it.

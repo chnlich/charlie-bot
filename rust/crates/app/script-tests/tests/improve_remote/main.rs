@@ -5854,6 +5854,10 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
       &harness::repo_root().join("dev/improve/open-tasks.sh"),
       &launch.join("open-tasks.sh"),
     );
+    harness::copy_file(
+      &harness::repo_root().join("dev/improve/tree-read.sh"),
+      &launch.join("tree-read.sh"),
+    );
     fs::write(launch.join("args"), "").expect("the launch arguments");
     write_member_credential(&launch, &[("ANTHROPIC_AUTH_TOKEN", GATEWAY_TOKEN)]);
     fs::write(launch.join("env"), "").expect("the launch environment");

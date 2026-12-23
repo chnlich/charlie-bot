@@ -22,7 +22,8 @@ mkdir -p -- "$HOME/bin" "$STUB_DIR" "$TREE_DIR"
 
 # The stub charliebot. `session tree` serves the fixture page of the root and cursor it names. It fails the
 # continuation page of $FAIL_ROOT as $FAIL_MODE says: `once` fails the first such call, `always` each such call, and
-# `other` each such call with another error. The CLI prints a failure on stderr, and so does the stub. Any other
+# `other` each such call with another error. `lost-once` and `lost-always` do the same with a lost answer, and
+# `unavailable` fails every call with `server_unavailable`. The CLI prints a failure on stderr, and so does the stub. Any other
 # command, `screenshots` included, is an error, so a walk that checked sessions one by one would fail its case.
 cat >"$HOME/bin/charliebot" <<'EOF'
 #!/usr/bin/env bash
@@ -47,11 +48,18 @@ case "${1-}:${2-}" in
         once) if [[ ! -e $STUB_DIR/failed ]]; then : >"$STUB_DIR/failed"; fail=repaginate; fi ;;
         always) fail=repaginate ;;
         other) fail=other ;;
+        lost-once) if [[ ! -e $STUB_DIR/failed ]]; then : >"$STUB_DIR/failed"; fail=outcome_unknown; fi ;;
+        lost-always) fail=outcome_unknown ;;
       esac
     fi
+    [[ $FAIL_MODE != unavailable ]] || fail=server_unavailable
     case $fail in
       repaginate) error_body 'task tree changed during pagination; refresh and re-paginate'; exit 1 ;;
       other) error_body 'malformed tree page cursor: \"p2\"'; exit 1 ;;
+      outcome_unknown | server_unavailable)
+        printf '{"error": "error sending request for url (http://stub)", "code": "%s", "effect": "none"}\n' "$fail" >&2
+        exit 1
+        ;;
     esac
     cat -- "$TREE_DIR/${parent:-roots}${cursor:+-$cursor}.json"
     ;;
@@ -145,10 +153,10 @@ check_repaginate_on_every_walk_fails_after_the_bound() {
   walk_fixture 1 A always
   (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
   [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
-  if ! grep -qF -- "task tree changed during pagination; refresh and re-paginate" "$TMP_ROOT/stderr"; then
+  if ! grep -qF -- "the task tree changed during pagination on the last of" "$TMP_ROOT/stderr"; then
     fail_case "the failure does not name the error"
   fi
-  if ! grep -qF -- "on each of 5 walks" "$TMP_ROOT/stderr"; then
+  if ! grep -qF -- "on the last of 5 walks" "$TMP_ROOT/stderr"; then
     fail_case "the failure does not name the attempt count"
   fi
   (( $(calls_of "$ROOT_PAGE") == 5 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 5"
@@ -180,6 +188,32 @@ check_other_error_fails_without_restart() {
   ' _ "$MODULE" 2>"$TMP_ROOT/walk.stderr" || walk_status=$?
   (( walk_status == 1 )) || fail_case "the other error returned walk status $walk_status, want 1"
   printf 'ok %s: another error fails at once, with no restart\n' "$case_name"
+}
+
+# A lost answer restarts the walk as the re-paginate error does, on both walks: one lost answer gives the complete list
+# once, a lost answer on every walk ends the record with its name, and server_unavailable ends it after one call.
+check_lost_answer_restarts_and_server_unavailable_does_not() {
+  local switch want
+  want=$'A\tSession A\nB\tSession B\nC\tSession C\nA1\tSession A1\nA2\tSession A2\nA3\tSession A3\nC1\tSession C1'
+  for switch in 1 0; do
+    case_name="lost-once (IMPROVE_LAUNCH_PARALLEL=$switch)"
+    walk_fixture "$switch" A lost-once
+    (( exit_status == 0 )) || fail_case "the walk exited $exit_status, want 0"
+    [[ $(tail -n +2 -- "$TMP_ROOT/record.tsv") == "$want" ]] || fail_case "the record holds the wrong sessions"
+
+    case_name="lost-always (IMPROVE_LAUNCH_PARALLEL=$switch)"
+    walk_fixture "$switch" A lost-always
+    (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
+    [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
+    grep -qF -- 'outcome_unknown, effect none) on the last of 5 walks' "$TMP_ROOT/stderr" \
+      || fail_case "the reason is not named"
+
+    case_name="server-unavailable (IMPROVE_LAUNCH_PARALLEL=$switch)"
+    walk_fixture "$switch" none unavailable
+    (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
+    (( $(wc -l <"$STUB_LOG") == 1 )) || fail_case "the tree was read $(wc -l <"$STUB_LOG") times, want 1"
+  done
+  printf 'ok lost-answer: the walk restarts within its bound, and server_unavailable ends it at once\n'
 }
 
 # The serial walk writes the parallel walk's record of the fixture tree, so the switch changes no output. The failure
@@ -254,6 +288,7 @@ check_logging_only_confirmation_exempts_the_view_lines() {
 check_repaginate_once_restarts_and_writes_record
 check_repaginate_on_every_walk_fails_after_the_bound
 check_other_error_fails_without_restart
+check_lost_answer_restarts_and_server_unavailable_does_not
 check_serial_walk_matches_parallel_walk
 check_view_lines_select_each_view_line
 check_protected_path_without_a_page_is_no_web_change

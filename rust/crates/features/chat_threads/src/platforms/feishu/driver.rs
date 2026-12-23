@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use charliebot_session_api::Handles;
+#[cfg(test)]
+use serde_json::Value;
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::{CredentialValue, Credentials};
@@ -12,6 +14,8 @@ use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
 use crate::driver::ChannelDriver;
+#[cfg(test)]
+use crate::driver::OriginFixture;
 use crate::listener::place::split_key;
 use crate::listener::session_place::{listens_to_place, whole_channel_id};
 use crate::platforms::feishu::adapter::{Bot, backfill_lost_summons};
@@ -111,12 +115,12 @@ fn configured_settings(config: &FeishuConfig, credentials: &Credentials) -> bool
 }
 
 #[cfg(test)]
-impl crate::driver::OriginFixture for FeishuDriver {
-  fn complete_origin() -> serde_json::Value {
+impl OriginFixture for FeishuDriver {
+  fn complete_origin() -> Value {
     serde_json::json!({"tenant_key": "synthetic-tenant", "chat_id": "oc_synthetic", "root_id": "om_synthetic_root"})
   }
 
-  fn origin_missing_a_field() -> serde_json::Value {
+  fn origin_missing_a_field() -> Value {
     serde_json::json!({"tenant_key": "synthetic-tenant", "chat_id": "oc_synthetic"})
   }
 }
@@ -125,10 +129,11 @@ impl crate::driver::OriginFixture for FeishuDriver {
 mod gate_tests {
   use charliebot_core::credentials::load_credentials;
   use indexmap::IndexMap;
+  use tempfile::TempDir;
 
   use super::*;
 
-  fn credentials(text: &str) -> (tempfile::TempDir, Credentials) {
+  fn credentials(text: &str) -> (TempDir, Credentials) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
     let credentials = load_credentials(dir.path()).unwrap();

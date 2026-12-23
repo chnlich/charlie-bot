@@ -8,14 +8,14 @@
 //! output is also kept in `output.log` at the cluster's root, for the tests that check what the ssh
 //! runs printed.
 
-use std::fs;
+use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use tempfile::TempDir;
+use tempfile::{Builder, TempDir};
 
 const SSH: &str = r##"#!/bin/sh
 # The last two arguments are the host alias and the remote command.
@@ -99,7 +99,7 @@ impl FakeCluster {
   /// A cluster whose root sits under TMPDIR, the one directory a test may write: the round's write
   /// boundary refuses /tmp itself.
   pub fn new() -> FakeCluster {
-    let root = tempfile::Builder::new().prefix("job-cluster").tempdir().expect("a scratch cluster");
+    let root = Builder::new().prefix("job-cluster").tempdir().expect("a scratch cluster");
     FakeCluster::with_root(root)
   }
 
@@ -107,8 +107,7 @@ impl FakeCluster {
   /// from `/` down must let other users enter them, so a case that expects a log every user can
   /// read needs this root: TMPDIR's ancestors may not let other users in.
   pub fn in_shared_tmp() -> FakeCluster {
-    let root =
-      tempfile::Builder::new().prefix("job-cluster").tempdir_in("/tmp").expect("a scratch cluster");
+    let root = Builder::new().prefix("job-cluster").tempdir_in("/tmp").expect("a scratch cluster");
     FakeCluster::with_root(root)
   }
 
@@ -257,12 +256,12 @@ fn nested_file(base: &Path, relative: &str, text: &str) -> PathBuf {
 
 /// Sets the permission bits of `path`.
 pub fn set_mode(path: &Path, mode: u32) {
-  fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set the mode");
+  fs::set_permissions(path, Permissions::from_mode(mode)).expect("set the mode");
 }
 
 /// Sets the last change of `path` to `secs` after the epoch.
 pub fn set_mtime(path: &Path, secs: u64) {
-  fs::File::open(path)
+  File::open(path)
     .expect("open for the mtime")
     .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
     .expect("set the mtime");

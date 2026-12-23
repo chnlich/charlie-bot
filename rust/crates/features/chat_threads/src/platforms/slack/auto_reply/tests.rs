@@ -1,6 +1,7 @@
 //! The auto-reply's tests: the pipeline and the backfill over a fake Slack and a fake GitHub, with the scripted backend
 //! answering each model call. Every name here is synthetic.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -21,8 +22,10 @@ use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_tasks::prompts::{
   SLACK_AUTO_REPLY_CHECK, SLACK_AUTO_REPLY_CLASSIFY, SLACK_AUTO_REPLY_WRITE,
 };
+use chrono::DateTime;
 use chrono_tz::UTC;
-use serde_json::{Value, json};
+use serde_json::{Deserializer, Value, json};
+use tokio::net::TcpListener;
 
 use super::backfill::{BackfillSummary, Range, write_lines};
 use super::cli::exit_of;
@@ -313,7 +316,7 @@ impl SlackWorld {
             if inclusive { oldest <= ts && ts <= latest } else { oldest < ts && ts < latest }
           })
           .collect();
-        found.sort_by_key(|m| std::cmp::Reverse(ts_of(m)));
+        found.sort_by_key(|m| Reverse(ts_of(m)));
         let messages: Vec<Value> = found.into_iter().map(|m| self.as_history_read(m)).collect();
         json!({"ok": true, "messages": messages, "response_metadata": {"next_cursor": ""}})
       }
@@ -387,7 +390,7 @@ impl GithubWorld {
 
   /// The newest commit of `repo` at `until`, as a list of one or none.
   fn commits(&self, repo: &str, until: &str) -> Value {
-    let until = chrono::DateTime::parse_from_rfc3339(until).expect("until is RFC 3339").timestamp();
+    let until = DateTime::parse_from_rfc3339(until).expect("until is RFC 3339").timestamp();
     let newest = self
       .files
       .iter()
@@ -632,7 +635,7 @@ fn reference_as_of() -> SlackTs {
 }
 
 async fn serve(router: Router) -> String {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback port");
+  let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback port");
   let address = listener.local_addr().expect("the listener has an address");
   tokio::spawn(async move {
     axum::serve(listener, router).await.expect("the fake serves its requests")
@@ -727,7 +730,7 @@ fn respond(script: &Script, call: &ScriptedCall) -> anyhow::Result<String> {
 pub(super) fn json_block(prompt: &str, label: &str) -> Value {
   let head = format!("{label} (JSON data):\n");
   let start = prompt.find(&head).unwrap_or_else(|| panic!("the prompt has no {label} block"));
-  serde_json::Deserializer::from_str(&prompt[start + head.len()..])
+  Deserializer::from_str(&prompt[start + head.len()..])
     .into_iter::<Value>()
     .next()
     .expect("the block holds a value")

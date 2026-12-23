@@ -1,9 +1,11 @@
 //! The numbers behind `charliebot artifact chart`: the rows file, its refusals, the groups of each grouping, their
 //! percentiles and their histogram bins. No HTML is written here.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context as _, anyhow, bail};
+use csv::{Position, Reader};
 
 /// The histogram's bin count.
 pub(crate) const BINS: usize = 50;
@@ -55,7 +57,7 @@ pub(crate) fn read_rows(
   count: Option<&str>,
 ) -> anyhow::Result<Rows> {
   let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-  let mut reader = csv::Reader::from_reader(text.as_bytes());
+  let mut reader = Reader::from_reader(text.as_bytes());
   let header = reader.headers().context("line 1: the header line is not readable CSV")?.clone();
   let column = |name: &str| -> anyhow::Result<usize> {
     let mut found = header.iter().enumerate().filter(|(_, cell)| *cell == name);
@@ -85,10 +87,10 @@ pub(crate) fn read_rows(
   let mut lines = Vec::new();
   for record in reader.records() {
     let record = record.map_err(|error| {
-      let line = error.position().map_or(0, csv::Position::line);
+      let line = error.position().map_or(0, Position::line);
       anyhow!("line {line}: {error}")
     })?;
-    let line = record.position().map_or(0, csv::Position::line);
+    let line = record.position().map_or(0, Position::line);
     lines.push(line);
     rows.len += 1;
     for (slot, (&index, spec)) in value_columns.iter().zip(values).enumerate() {
@@ -277,7 +279,7 @@ fn split(counted: &[(usize, f64)], keys: &[Vec<String>], axis: &Axis) -> Vec<Gro
     });
     members[slot].1.push(number);
   }
-  members.sort_by_key(|(_, numbers)| std::cmp::Reverse(numbers.len()));
+  members.sort_by_key(|(_, numbers)| Reverse(numbers.len()));
   let others = (members.len() > MAX_GROUPS).then(|| members.split_off(MAX_GROUPS - 1));
   let mut groups = members
     .into_iter()

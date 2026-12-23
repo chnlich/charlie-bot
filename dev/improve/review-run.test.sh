@@ -111,21 +111,88 @@ case $FAKE_MODE in
 esac
 STUB
 chmod +x -- "$TMP/bin/charliebot"
-# The stub gh: start reads the pull request's head and body with exactly this call.
+# The stub gh: start reads the pull request's head, head branch and body with exactly this call. GH_HEAD_SEQ,
+# GH_BODY_SEQ and the git stub's sequences name per-call values: the count-th line, its last line past the end.
+# Without a sequence the stub answers the single file every call.
 cat >"$TMP/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-[[ $* == 'pr view 7 --repo github.com/example/charlie-bot --json headRefOid,body' ]] \
+seq_value() {
+  local seq=$1 single=$2 count=$3 value
+  if [[ -n $seq ]]; then
+    value=$(sed -n "${count}p" "$seq")
+    [[ -n $value ]] || value=$(tail -n 1 "$seq")
+  else
+    value=$(cat -- "$single")
+  fi
+  printf '%s\n' "$value"
+}
+[[ $* == 'pr view 7 --repo github.com/example/charlie-bot --json headRefOid,headRefName,body' ]] \
   || { printf 'gh stub: unexpected arguments: %s\n' "$*" >&2; exit 1; }
-jq -n --arg head "$(cat -- "$GH_HEAD_FILE")" --rawfile body "$GH_BODY_FILE" '{headRefOid: $head, body: $body}'
+count=0
+[[ -f $GH_COUNT_FILE ]] && count=$(<"$GH_COUNT_FILE")
+count=$((count + 1))
+printf '%s\n' "$count" >"$GH_COUNT_FILE"
+head=$(seq_value "$GH_HEAD_SEQ" "$GH_HEAD_FILE" "$count")
+branch=$(cat -- "$GH_BRANCH_FILE")
+body=$(seq_value "$GH_BODY_SEQ" "$GH_BODY_FILE" "$count")
+printf '%s\n' "$body" >"${GH_COUNT_FILE}.body"
+jq -n --arg head "$head" --arg branch "$branch" --rawfile body "${GH_COUNT_FILE}.body" \
+  '{headRefOid: $head, headRefName: $branch, body: $body}'
 STUB
 chmod +x -- "$TMP/bin/gh"
+# The stub git: start's head agreement reads the head branch tip and refs/pull/7/head with one ls-remote of the
+# round clone's origin. Every other git call goes to the real git.
+cat >"$TMP/bin/git" <<'STUB'
+#!/usr/bin/env bash
+seq_value() {
+  local seq=$1 single=$2 count=$3 value
+  if [[ -n $seq ]]; then
+    value=$(sed -n "${count}p" "$seq")
+    [[ -n $value ]] || value=$(tail -n 1 "$seq")
+  else
+    value=$(cat -- "$single")
+  fi
+  printf '%s\n' "$value"
+}
+args=("$@")
+if [[ ${args[0]-} == -C ]]; then args=("${args[@]:2}"); fi
+if [[ ${args[0]-} != ls-remote ]]; then
+  exec "$FAKE_REAL_GIT" "$@"
+fi
+[[ ${args[1]-} == origin ]] || { printf 'git stub: unexpected remote: %s\n' "${args[1]-}" >&2; exit 1; }
+count=0
+[[ -f $GIT_COUNT_FILE ]] && count=$(<"$GIT_COUNT_FILE")
+count=$((count + 1))
+printf '%s\n' "$count" >"$GIT_COUNT_FILE"
+branch=
+pull=
+for pattern in "${args[@]:2}"; do
+  case $pattern in
+    refs/heads/*) branch=${pattern#refs/heads/} ;;
+    refs/pull/*/head) pull=${pattern#refs/pull/}; pull=${pull%/head} ;;
+  esac
+done
+branch_file=${GIT_BRANCH_FILE:-$GH_HEAD_FILE}
+pull_file=${GIT_PULL_FILE:-$GH_HEAD_FILE}
+[[ -n $branch ]] \
+  && printf '%s\t%s\n' "$(seq_value "$GIT_BRANCH_SEQ" "$branch_file" "$count")" "refs/heads/$branch"
+printf '%s\t%s\n' "$(seq_value "$GIT_PULL_SEQ" "$pull_file" "$count")" "refs/pull/$pull/head"
+STUB
+chmod +x -- "$TMP/bin/git"
+export FAKE_REAL_GIT=$(command -v git)
 export PATH="$TMP/bin:$PATH"
 HEAD_A=1111111111111111111111111111111111111111
 HEAD_B=2222222222222222222222222222222222222222
-export GH_HEAD_FILE=$TMP/gh-head
+HEAD_C=3333333333333333333333333333333333333333
+PR_BRANCH='improve/test/topic'
+GH_DEFAULT_BODY=$'Demo: demo-home.png\nAfter: `after.png`'
+export GH_HEAD_FILE=$TMP/gh-head GH_BODY_FILE=$TMP/gh-body GH_BRANCH_FILE=$TMP/gh-branch
 printf '%s\n' "$HEAD_A" >"$GH_HEAD_FILE"
-export GH_BODY_FILE=$TMP/gh-body
-printf 'Demo: demo-home.png\nAfter: `after.png`\n' >"$GH_BODY_FILE"
+printf '%s\n' "$GH_DEFAULT_BODY" >"$GH_BODY_FILE"
+printf '%s\n' "$PR_BRANCH" >"$GH_BRANCH_FILE"
+# The round clone whose origin the agreement read lists: the git stub answers for any directory.
+export CHARLIEBOT_REPO_ROOT=$TMP/repo
+mkdir -p -- "$CHARLIEBOT_REPO_ROOT"
 
 export IMPROVE_LAUNCH_DIR=$TMP/launch
 mkdir -p -- "$IMPROVE_LAUNCH_DIR/review"
@@ -141,15 +208,22 @@ source "$SCRIPT_DIR/round-cgroup.sh"
 case_name='the round cgroup'
 round_cgroup_create "review-run-test-$$"
 
-# new_case <name> <stub mode>: the case's scratch and evidence directories, and the stub's record files.
+# new_case <name> <stub mode>: the case's scratch and evidence directories, and the stub's record files. The gh and
+# git stubs count their calls in the case's own files, a case's sequences start empty, and the pull request's served
+# head, branch and body return to their defaults; a case that moves the served head writes the files again.
 new_case() {
   case_name=$1
   case_dir=$TMP/$1
   scratch=$case_dir/scratch
   evidence=$case_dir/evidence
   mkdir -p -- "$scratch" "$evidence"
+  printf '%s\n' "$HEAD_A" >"$GH_HEAD_FILE"
+  printf '%s\n' "$GH_DEFAULT_BODY" >"$GH_BODY_FILE"
+  printf '%s\n' "$PR_BRANCH" >"$GH_BRANCH_FILE"
   export FAKE_MODE=$2 FAKE_ARGV=$case_dir/argv FAKE_CWD=$case_dir/cwd FAKE_CGROUP=$case_dir/cgroup \
-    FAKE_GIT_SSH=$case_dir/git-ssh FAKE_STUB_PID=$case_dir/stub.pid FAKE_GRANDCHILD=$case_dir/grandchild.pid
+    FAKE_GIT_SSH=$case_dir/git-ssh FAKE_STUB_PID=$case_dir/stub.pid FAKE_GRANDCHILD=$case_dir/grandchild.pid \
+    GH_COUNT_FILE=$case_dir/gh.count GIT_COUNT_FILE=$case_dir/git.count \
+    GH_HEAD_SEQ= GH_BODY_SEQ= GIT_BRANCH_SEQ= GIT_PULL_SEQ= GIT_BRANCH_FILE= GIT_PULL_FILE=
 }
 
 # start_review: start the case's review. start returns once the review's job has written its pid.
@@ -485,5 +559,63 @@ start_review
 wait_review 1
 rm -f -- "$IMPROVE_LAUNCH_DIR/review/login"
 grep -q 'no rollout was found' "$case_dir/wait.err" || die "wait.err lacks missing rollout cause: $(<"$case_dir/wait.err")"
+
+case_name='the three head readings agree at once, with no re-read'
+new_case heads-agree verdict
+start_review
+wait_review 0
+record_has "$evidence/review-1.status" "head=$HEAD_A"
+[[ $(<"$case_dir/gh.count") == 1 && $(<"$case_dir/git.count") == 1 ]] \
+  || die "the agreeing start read more than once: gh $(<"$case_dir/gh.count"), git $(<"$case_dir/git.count")"
+
+case_name="the pull request's headRefOid lags, then the readings agree on the new head and body"
+new_case pr-head-lags verdict
+printf '%s\n%s\n' "$HEAD_C" "$HEAD_A" >"$case_dir/gh-head.seq"
+printf 'Demo: old-home.png\nDemo: demo-home.png\n' >"$case_dir/gh-body.seq"
+export GH_HEAD_SEQ=$case_dir/gh-head.seq GH_BODY_SEQ=$case_dir/gh-body.seq
+start_review
+wait_review 0
+record_has "$evidence/review-1.status" "head=$HEAD_A"
+[[ $(<"$case_dir/gh.count") == 2 ]] \
+  || die "the lagging head was read $(<"$case_dir/gh.count") times, want 2"
+[[ $(<"$scratch/body.md") == 'Demo: demo-home.png' ]] \
+  || die "body.md holds the lagging body: $(<"$scratch/body.md")"
+real_evidence=$(realpath -- "$evidence")
+grep -qxF "IMAGE: $real_evidence/demo-home.png" "$scratch/task.md" \
+  || die 'the task file does not name the agreed body image'
+! grep -q 'old-home' "$scratch/task.md" || die 'the task file names the lagging body'
+
+case_name='refs/pull/7/head alone lags, then the readings agree'
+new_case pull-head-lags verdict
+printf '%s\n%s\n' "$HEAD_C" "$HEAD_A" >"$case_dir/git-pull.seq"
+export GIT_PULL_SEQ=$case_dir/git-pull.seq
+start_review
+wait_review 0
+record_has "$evidence/review-1.status" "head=$HEAD_A"
+[[ $(<"$case_dir/git.count") == 2 && $(<"$case_dir/gh.count") == 2 ]] \
+  || die "the lagging pull ref was not re-read: git $(<"$case_dir/git.count"), gh $(<"$case_dir/gh.count")"
+
+case_name='the readings never agree: start fails, names the three values and writes no record'
+new_case heads-never-agree verdict
+printf '%s\n' "$HEAD_C" >"$case_dir/git-pull"
+export GIT_PULL_FILE=$case_dir/git-pull
+# A copy of the kit with a short agreement window, so the refusal does not wait the real one.
+cp -r -- "$SCRIPT_DIR" "$case_dir/kit"
+sed -i 's/^readonly HEAD_AGREE_SECONDS=60$/readonly HEAD_AGREE_SECONDS=4/' "$case_dir/kit/review-run.sh"
+grep -qx 'readonly HEAD_AGREE_SECONDS=4' "$case_dir/kit/review-run.sh" || die 'the agreement window was not shortened'
+status=0
+"$case_dir/kit/review-run.sh" start "$scratch" 7 "$evidence" \
+  >"$case_dir/start.out" 2>"$case_dir/start.err" || status=$?
+(( status == 1 )) || die "start exited $status, want 1"
+grep -qF "headRefOid=$HEAD_A" "$case_dir/start.err" || die "the refusal lacks headRefOid: $(<"$case_dir/start.err")"
+grep -qF "refs/heads/improve/test/topic=$HEAD_A" "$case_dir/start.err" \
+  || die "the refusal lacks the head branch tip: $(<"$case_dir/start.err")"
+grep -qF "refs/pull/7/head=$HEAD_C" "$case_dir/start.err" \
+  || die "the refusal lacks the pull ref: $(<"$case_dir/start.err")"
+grep -q 'no review started' "$case_dir/start.err" || die 'the refusal does not say no review started'
+[[ ! -s $case_dir/start.out ]] || die 'a refused start printed output'
+[[ ! -e $scratch/review.pid && ! -e $scratch/review.start && ! -e $scratch/task.md \
+  && ! -e $scratch/body.md && ! -e $evidence/review-1.status && ! -e $evidence/review.status ]] \
+  || die 'a refused start wrote a record'
 
 printf 'review-run tests: all cases pass\n'

@@ -7,8 +7,12 @@
 # landing.md Step 6 is the only caller. The round makes scratch under its
 # TMPDIR; evidence is the round's own directory.
 #
-# start reads the PR head and body in one call and assigns the next order
-# from the records in evidence. It writes <scratch>/body.md, writes
+# start starts a review only once the pull request's headRefOid, the tip of
+# its head branch and refs/pull/<PR>/head name one commit, which it reads
+# again for up to HEAD_AGREE_SECONDS before it
+# fails, so the recorded head is the head the review reads. It then takes
+# the head and body of the reading that agreed, assigns the next order from
+# the records in evidence, writes <scratch>/body.md, writes
 # <scratch>/task.md through review-task.sh from that body, and records the
 # order, head and start time in <scratch>/review.start. It starts the keeper
 # with round-job.sh, so the review runs in the round cgroup. It returns after
@@ -55,9 +59,19 @@ readonly REVIEW_GIT_SSH='ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliv
 # A stop waits this many 0.1 s polls for the child's group to end before it sends KILL to the group.
 readonly STOP_POLLS=50
 
+# How long start waits for the pull request's three head readings to agree, and the pause between two readings.
+readonly HEAD_AGREE_SECONDS=60
+readonly HEAD_AGREE_PAUSE_SECONDS=2
 # The signal that stopped the review, and the child's pid. The stop trap sets the first; run_review sets the second.
 review_signal=
 review_child=
+# The head readings of the agreement loop: the gh view that agreed (with its body), the pull request's headRefOid,
+# the tip of its head branch, refs/pull/<PR>/head and the head branch's name. head_readings sets them on every call.
+head_view=
+head_pr=
+head_branch=
+head_pull=
+head_branch_name=
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 self=$script_dir/${BASH_SOURCE[0]##*/}
@@ -218,10 +232,48 @@ keep_review() {
   record_job_exit "$scratch" "$child_status"
 }
 
+# head_readings <PR> <repo> <deadline>: one agreement read of the pull request's head, which GitHub can serve at
+# different commits just after a push. Sets head_view to the gh view (its headRefOid, headRefName and body), head_pr
+# to its headRefOid, head_branch to the tip of refs/heads/<headRefName> and head_pull to refs/pull/<PR>/head, each
+# empty when its read failed, timed out or answered no full sha, and head_branch_name to the head branch. One
+# ls-remote of the round clone's origin reads the two git refs. Each network read is bounded by the time left before
+# <deadline>, so a hung read cannot outlive the agreement window. Returns 0 when the three readings name one commit.
+head_readings() {
+  local pr=$1 repo=$2 deadline=$3 remaining view_json listing sha ref branch
+  local -a refspecs=()
+  head_view= head_pr= head_branch= head_pull= head_branch_name= branch=
+  remaining=$(( deadline - SECONDS ))
+  (( remaining > 0 )) || return 1
+  if view_json=$(timeout -k 2 "$remaining" gh pr view "$pr" --repo "$repo" \
+      --json headRefOid,headRefName,body 2>/dev/null); then
+    head_pr=$(jq -r '.headRefOid // empty' <<<"$view_json" 2>/dev/null) || head_pr=
+    [[ $head_pr =~ ^[0-9a-f]{40}$ ]] || head_pr=
+    branch=$(jq -r '.headRefName // empty' <<<"$view_json" 2>/dev/null) || branch=
+    head_view=$view_json
+    head_branch_name=$branch
+  fi
+  [[ -n $branch ]] && refspecs+=("refs/heads/$branch")
+  refspecs+=("refs/pull/$pr/head")
+  remaining=$(( deadline - SECONDS ))
+  (( remaining > 0 )) || return 1
+  if listing=$(GIT_TERMINAL_PROMPT=0 timeout -k 2 "$remaining" git -C "$CHARLIEBOT_REPO_ROOT" \
+      ls-remote origin "${refspecs[@]}" 2>/dev/null); then
+    while IFS=$'\t' read -r sha ref; do
+      [[ $sha =~ ^[0-9a-f]{40}$ ]] || continue
+      case $ref in
+        "refs/heads/$branch") head_branch=$sha ;;
+        "refs/pull/$pr/head") head_pull=$sha ;;
+      esac
+    done <<<"$listing"
+  fi
+  [[ -n $head_pr && -n $head_branch && -n $head_pull \
+    && $head_pr == "$head_branch" && $head_pr == "$head_pull" ]]
+}
+
 # start_review <scratch> <PR> <evidence>: write the task and start records,
 # then start the keeper as a round job.
 start_review() {
-  local scratch=$1 pr=$2 evidence=$3 repo view head order job i
+  local scratch=$1 pr=$2 evidence=$3 repo view head order job i head_deadline
   [[ -d $scratch ]] || fail "the scratch directory is missing: $scratch"
   [[ ! -e $scratch/review.pid ]] || fail "a review already started in $scratch"
   [[ -d $evidence ]] || fail "the evidence directory is missing: $evidence"
@@ -230,13 +282,23 @@ start_review() {
   [[ -r ${IMPROVE_LAUNCH_DIR:-}/review/option.json ]] \
     || fail "the review launch names no option: ${IMPROVE_LAUNCH_DIR:-IMPROVE_LAUNCH_DIR is unset}/review/option.json" \
       'is not readable'
+  [[ -d ${CHARLIEBOT_REPO_ROOT:-} ]] \
+    || fail 'CHARLIEBOT_REPO_ROOT is unset or names no directory, so the head refs of the pull request cannot be read'
   scratch=$(realpath -e -- "$scratch")
   evidence=$(realpath -e -- "$evidence")
   oom_kills >/dev/null
   repo=$(round_repository review-run "$IMPROVE_LAUNCH_DIR") || exit 1
-  view=$(gh pr view "$pr" --repo "$repo" --json headRefOid,body) \
-    || fail "cannot read the head and body of PR $pr in $repo; no review started"
-  head=$(jq -r .headRefOid <<<"$view")
+  head_deadline=$(( SECONDS + HEAD_AGREE_SECONDS ))
+  while ! head_readings "$pr" "$repo" "$head_deadline"; do
+    # No reading starts at or past the deadline, so the refusal names the values of the last completed one.
+    (( SECONDS + HEAD_AGREE_PAUSE_SECONDS < head_deadline )) || fail "the head of PR $pr did not settle within" \
+      "$HEAD_AGREE_SECONDS s: headRefOid=${head_pr:-unread}," \
+      "refs/heads/${head_branch_name:-unread}=${head_branch:-unread}," \
+      "refs/pull/$pr/head=${head_pull:-unread}; no review started"
+    sleep "$HEAD_AGREE_PAUSE_SECONDS"
+  done
+  view=$head_view
+  head=$head_pr
   [[ $head =~ ^[0-9a-f]{40}$ ]] || fail "the head of PR $pr is not a full 40-character sha: $head"
   order=$(review_order "$evidence")
   rm -rf -- "$evidence/review-codex"

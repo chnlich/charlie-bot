@@ -62,6 +62,7 @@ pub mod run_token;
 pub mod running_release;
 pub mod runtime_signal;
 pub mod served_tree;
+pub mod server_flags;
 pub mod session_memo;
 pub mod slack_permalink;
 pub mod slot;

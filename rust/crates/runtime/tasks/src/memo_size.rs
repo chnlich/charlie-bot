@@ -1,8 +1,8 @@
 //! The turn-end check that tells a manager session its memo is over the size bound. The server never edits the memo: the
-//! check blocks the turn with the size, the bound and the action, and the session moves its closed work out itself.
+//! check blocks the turn with the size, the bound and the action, and the session rewrites its memo itself.
 //!
 //! The reason reaches the session as a block, so it is a continuation prompt. A block is recorded in the turn's
-//! `turn_hooks` record, and that record is the one the once-a-day rule reads: no stored field keeps the time of a message.
+//! `turn_hooks` record, and that record is the one the 4-hour rule reads: no stored field keeps the time of a message.
 
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -20,9 +20,9 @@ use time::Duration;
 /// The turn-end check name that `hooks/turn_end.json` lists for this check.
 pub const TURN_END_CHECK: &str = "memo-size";
 /// The size, in bytes, that a manager session's memo may not exceed.
-pub const MEMO_BOUND_BYTES: u64 = 60_000;
+pub const MEMO_BOUND_BYTES: u64 = 20_000;
 /// The age of a session's last memo message at which the next one is due, while its memo stays over the bound.
-const NOTICE_INTERVAL: Duration = Duration::hours(24);
+const NOTICE_INTERVAL: Duration = Duration::hours(4);
 
 /// Registers the memo-size check as a turn contribution. The tasks package and the recovery test stack register it here.
 pub fn register(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
@@ -62,7 +62,7 @@ impl TurnContribution for MemoSizeTurn {
   }
 }
 
-/// Blocks the turn when the session's memo is over the bound and no memo message was sent within the last day. A turn
+/// Blocks the turn when the session's memo is over the bound and no memo message was sent within the last 4 hours. A turn
 /// whose exit is not judged passes: a failed run gets no handback, and the next judged turn end checks the memo again.
 async fn check_memo(features: &FeatureContext, input: &TurnInput) -> anyhow::Result<CheckResult> {
   if !input.exit_is_judged() {
@@ -128,10 +128,12 @@ fn is_memo_block_record(record: &Value) -> bool {
 /// The reason that blocks the turn: the memo's size, the bound, and the action.
 fn handback_reason(bytes: u64) -> String {
   format!(
-    "Your session memo {} is {bytes} bytes, over the bound of {MEMO_BOUND_BYTES} bytes. Move closed work to an archive \
-     file beside {} in your session directory, where a search finds it, and keep the memo to what is in force.",
-    layout::MEMO_FILE_NAME,
-    layout::MEMO_FILE_NAME,
+    "Your session memo {memo} is {bytes} bytes, over the bound of {MEMO_BOUND_BYTES} bytes. Copy it to an archive file \
+     beside {memo} in your session directory, then rewrite {memo} to what is in force: every agreement the user set, open \
+     work with its next step, and the facts later work needs, with finished work leaving only its result. Then compare \
+     {memo} with the archive copy: every agreement the user set and every open item is still in {memo} with its source, or \
+     a later entry replaced it.",
+    memo = layout::MEMO_FILE_NAME,
   )
 }
 

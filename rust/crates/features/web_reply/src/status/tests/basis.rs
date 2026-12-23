@@ -62,6 +62,7 @@ async fn an_untouched_stored_item_passes_and_a_changed_context_is_checked() {
   let home = Home::with_config(SWITCH_ON);
   let legacy = uncited(&home);
   let stored_status = WebStatus {
+    keep_improving: false,
     goal: None,
     now: None,
     waiting: vec![legacy.clone()],

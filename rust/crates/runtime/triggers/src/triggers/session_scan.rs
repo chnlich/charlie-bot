@@ -88,11 +88,17 @@ pub(super) fn read_one_session_triggers(
   let started = Instant::now();
   let session_id = entry.file_name().to_string_lossy().into_owned();
   let directory = layout::triggers_dir(&entry.path());
-  let files = match trigger_files::iter_trigger_file_stats(&directory) {
+  let mut files = match trigger_files::iter_trigger_file_stats(&directory) {
     Ok(files) => files,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error).with_context(|| format!("scan {}", directory.display())),
   };
+  let idle = directory.join(trigger_files::IDLE_CHECK_FILE);
+  match idle.metadata() {
+    Ok(stat) => files.push((idle, stat)),
+    Err(error) if error.kind() == ErrorKind::NotFound => {}
+    Err(error) => return Err(error).with_context(|| format!("stat {}", idle.display())),
+  }
   let mut triggers = Vec::with_capacity(files.len());
   let mut index_rows = Vec::new();
   for (path, stat) in files {

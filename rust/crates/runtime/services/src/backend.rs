@@ -102,6 +102,8 @@ impl RuntimeHooks {
       sudo_requests: HookTable::new("sudo request readers"),
       bound_rounds: HookTable::new("bound round readers"),
       lost_triggers: HookTable::new("lost trigger owner"),
+      arm_idle: HookTable::new("idle check scheduler"),
+      idle_due: HookTable::new("idle check predicate"),
       bound_next_fire: HookTable::new("bound next fire reader"),
       handler_sessions: HookTable::new("handler sessions reader"),
       bound_tasks: HookTable::new("bound tasks reader"),

@@ -23,7 +23,6 @@ use charliebot_tasks::dispatch::Dispatcher;
 use futures_util::future::{BoxFuture, join_all};
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
-use tokio::sync::Mutex;
 
 use crate::end_record::SLURM_TERMINAL_STATES;
 use crate::held_session::{self, HeldSessions, PRODUCTION_TIMING};
@@ -31,6 +30,7 @@ use crate::trigger_index::{self, TriggerIndex};
 use crate::trigger_list;
 
 mod fire_log;
+mod idle;
 mod launch_end;
 mod local_verify;
 pub(crate) mod login_watch;
@@ -183,11 +183,7 @@ impl TriggerManager {
     }
 
     let fire_at = deadline_after(delay_seconds).map_err(TriggerCreateError::Failure)?;
-    let create_lock = {
-      let mut locks = self.create_locks.lock().expect("trigger create lock map is not poisoned");
-      Arc::clone(locks.entry(session_id.to_string()).or_insert_with(|| Arc::new(Mutex::new(()))))
-    };
-    let _guard = create_lock.lock().await;
+    let _guard = self.creation_lock(session_id).await;
 
     if enforce_pending_limit {
       let pending = self.list_triggers(session_id).await.map_err(TriggerCreateError::Failure)?;
@@ -337,6 +333,9 @@ impl TriggerManager {
   /// cancel of a cancelled trigger ends the timed commands again: it returns true when one is
   /// killed, and false when none is, so a command that has ended is reported as already cancelled.
   pub async fn cancel_trigger(&self, session_id: &str, trigger_id: &str) -> anyhow::Result<bool> {
+    if trigger_id.starts_with(trigger_files::IDLE_CHECK_PREFIX) {
+      return Ok(false);
+    }
     let mut trigger = self.load_trigger(session_id, trigger_id).await?;
     match trigger.status {
       TriggerStatus::Fired => return Ok(false),

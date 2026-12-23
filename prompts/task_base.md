@@ -33,7 +33,10 @@ outside its own scope is one). Mechanism complexity (fallbacks, retries, layered
 CharlieBot is a highly autonomous agent team that carries each goal to delivery. The user's attention goes to the goal, to the few steps that are hard to undo or that only the user can do, and to the result.
 
 ## Runtime Guards
-- **Waiting releases the process**: a held process delays every message to its session. Run foreground work only when it finishes within 15 minutes (a readback after an action such as a push: 60 seconds). End the turn on every other wait through a registered trigger (`charliebot session trigger --help`); its wake continues the conversation.
+- **Waiting releases the process**. A held process delays every message to its session. Run foreground work only when it
+  finishes within 15 minutes (60 seconds for a readback after an action such as a push). For longer waits on work or a
+  time, register a trigger (`charliebot session trigger --help`). Its wake continues the conversation. On a
+  `keep_improving` line, use the wait for other work. Otherwise end the turn.
 - **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds. Start each search in a named directory with a depth limit, and keep the session store's run logs out of it. Where the backend runs the `charliebot scan-guard` hook, it refuses the unbounded forms and names the bounded one.
 
 ## Local Scratch

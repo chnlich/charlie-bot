@@ -491,6 +491,8 @@ mod tests {
   use super::*;
   use crate::login_state::{LinkMatch, LoginStatus};
   use crate::probe::{ProbeStatus, build_detail};
+  use std::sync::Mutex;
+  use std::sync::atomic::{AtomicBool, Ordering};
   use time::Duration;
 
   fn entry(alias: &str, hostname: &str, overrides: &[(&str, Value)]) -> Map<String, Value> {
@@ -747,7 +749,7 @@ mod tests {
     );
     fs::write(&state_path, format!("{}\n", Value::Object(seed))).expect("the seed writes");
 
-    let probed = std::sync::Mutex::new(Vec::new());
+    let probed = Mutex::new(Vec::new());
     let probe = |alias: String| {
       probed.lock().expect("the probe log is not poisoned").push(alias.clone());
       let outcome = if alias == "login-a" {
@@ -854,9 +856,9 @@ mod tests {
     let config = dir.path().join("ssh_config");
     fs::write(&config, LOGIN_CONFIG).expect("the config writes");
     let state_path = dir.path().join("state.json");
-    let probed = std::sync::atomic::AtomicBool::new(false);
+    let probed = AtomicBool::new(false);
     let probe = |_alias: String| {
-      probed.store(true, std::sync::atomic::Ordering::Relaxed);
+      probed.store(true, Ordering::Relaxed);
       async { Ok::<_, io::Error>((0, String::new())) }
     };
 
@@ -864,7 +866,7 @@ mod tests {
       .await
       .expect_err("the alias is unknown");
     assert!(format!("{error:#}").contains("host9"), "{error:#}");
-    assert!(!probed.load(std::sync::atomic::Ordering::Relaxed), "an unknown alias runs no probe");
+    assert!(!probed.load(Ordering::Relaxed), "an unknown alias runs no probe");
     let state = read_state(&state_path).expect("the state reads");
     let hosts = host_entries(&state).expect("the hosts read");
     let aliases: Vec<Value> = hosts.iter().map(|entry| entry["alias"].clone()).collect();
@@ -883,7 +885,7 @@ mod tests {
     fs::write(&config, LOGIN_CONFIG).expect("the config writes");
     let state_path = dir.path().join("state.json");
     // The round is stamped an hour back, so the gate's probe, stamped now, is newer than the round's probe of its host.
-    let started = timestamps::utc_now() - time::Duration::hours(1);
+    let started = timestamps::utc_now() - Duration::hours(1);
     let probe = |alias: String| {
       let (state_path, config) = (&state_path, &config);
       async move {

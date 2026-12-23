@@ -83,7 +83,7 @@ mod tests {
   use charliebot_core::test_support::synthetic_config;
   use charliebot_services::turn::TurnContribution;
   use charliebot_services::{RuntimeHooks, test_home};
-  use charliebot_store::metadata::{TaskSpec, TaskType};
+  use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType};
   use serde_json::json;
 
   use super::*;
@@ -109,11 +109,7 @@ mod tests {
   }
 
   fn segment_text(home: &Path, kind: &str) -> Option<String> {
-    let meta = SessionMetadata::new(
-      "synthetic",
-      "synthetic",
-      charliebot_store::metadata::TaskProfile::Manager,
-    );
+    let meta = SessionMetadata::new("synthetic", "synthetic", TaskProfile::Manager);
     let segments =
       TasteTurn.instruction_segments(&meta, kind, &synthetic_config(home), &checkout()).unwrap();
     segments.first().map(|segment| segment.text.clone())
@@ -125,7 +121,7 @@ mod tests {
     assert!(
       TasteTurn
         .instruction_segments(
-          &SessionMetadata::new("s", "s", charliebot_store::metadata::TaskProfile::Worker),
+          &SessionMetadata::new("s", "s", TaskProfile::Worker),
           "work",
           &synthetic_config(home.path()),
           &checkout(),
@@ -148,11 +144,7 @@ mod tests {
         "{worker_kind}"
       );
     }
-    let meta = SessionMetadata::new(
-      "synthetic",
-      "synthetic",
-      charliebot_store::metadata::TaskProfile::Manager,
-    );
+    let meta = SessionMetadata::new("synthetic", "synthetic", TaskProfile::Manager);
     let segment = TasteTurn
       .instruction_segments(&meta, "manager_turn", &synthetic_config(home.path()), &checkout())
       .unwrap()
@@ -175,10 +167,9 @@ mod tests {
     let mut hooks = RuntimeHooks::new();
     hooks.install_package("taste", crate::register).expect("the taste package registers");
     let features = test_home::features_over(home.path(), Arc::new(hooks));
-    let mut verify =
-      SessionMetadata::new("s", "s", charliebot_store::metadata::TaskProfile::Worker);
+    let mut verify = SessionMetadata::new("s", "s", TaskProfile::Worker);
     verify.task = Some(TaskSpec { task_type: Some(TaskType::Verify), ..TaskSpec::default() });
-    let work = SessionMetadata::new("s", "s", charliebot_store::metadata::TaskProfile::Worker);
+    let work = SessionMetadata::new("s", "s", TaskProfile::Worker);
     assert_eq!(features.hooks.turn_contributions_for(&features, &verify).unwrap().len(), 1);
     assert!(features.hooks.turn_contributions_for(&features, &work).unwrap().is_empty());
   }

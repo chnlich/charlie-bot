@@ -347,7 +347,7 @@ fn strip_fences(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-  use std::path::Path;
+  use std::path::{Path, PathBuf};
 
   use charliebot_agents::backend_types::BuiltBackend;
   use charliebot_agents::quota_ledger::{
@@ -359,8 +359,8 @@ mod tests {
   use charliebot_core::slot::QuotaBucketKey;
   use charliebot_services::HookError;
   use charliebot_services::backend::{
-    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, ResumeStyle, Translate,
-    TransportKind,
+    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, ResumeStyle,
+    ReviewImageReads, Translate, TransportKind,
   };
   use futures_util::future::BoxFuture;
   use serde_json::Value;
@@ -464,7 +464,7 @@ mod tests {
   }
 
   /// A pool over the quota ledger of `home`, which persists to it.
-  fn test_pool(home: &std::path::Path) -> Arc<BackendPool> {
+  fn test_pool(home: &Path) -> Arc<BackendPool> {
     Arc::new(BackendPool::new(
       Arc::new(RuntimeHooks::new()),
       Arc::new(QuotaLedger::open(home)),
@@ -491,9 +491,10 @@ mod tests {
   }
 
   fn config_with_pool(ids: &[&str]) -> CharlieBotConfig {
+    use charliebot_core::accounts::AccountsConfig;
     use charliebot_core::config::{
-      BackendsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
-      TelegramConfig, UiConfig,
+      BackendsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, RemoteRunConfig, Sections,
+      ServerConfig, TelegramConfig, UiConfig,
     };
 
     let options = ids
@@ -510,7 +511,7 @@ mod tests {
       })
       .collect();
     CharlieBotConfig {
-      charliebot_home: std::path::PathBuf::from("/synthetic/home"),
+      charliebot_home: PathBuf::from("/synthetic/home"),
       headless_chrome_bin: "/synthetic/chrome".to_string(),
       timezone: "UTC".to_string(),
       server: ServerConfig {
@@ -550,10 +551,10 @@ mod tests {
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
       telegram: TelegramConfig { chat_id: None },
-      remote_run: charliebot_core::config::RemoteRunConfig::default(),
+      remote_run: RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),
-      accounts: charliebot_core::accounts::AccountsConfig::default(),
+      accounts: AccountsConfig::default(),
       sections: Sections::default(),
     }
   }
@@ -822,7 +823,7 @@ mod tests {
         manual_compact: false,
         compact_hint: None,
         resume_reloads_instructions: true,
-        review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+        review_image_reads: ReviewImageReads::None,
       },
       option_model: |_| Ok(()),
       factory: Arc::new(JudgeFactory),

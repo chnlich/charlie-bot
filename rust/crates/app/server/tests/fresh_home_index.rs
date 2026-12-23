@@ -358,6 +358,11 @@ fn check_minimal_home(server: &Server, log: &Path, zone_names: &[&str], home_nam
       "{home_name}: GET {path} names an unconfigured option"
     );
     assert_eq!(needs_phrase(&body), None, "{home_name}: GET {path} names a missing key");
+    // A template global is a function: printing it without a call puts its Rust type name in the page.
+    assert!(
+      !body.contains("{{closure}}"),
+      "{home_name}: GET {path} prints an uncalled template global"
+    );
     for name in zone_names {
       assert!(
         !has_word(&body, name),

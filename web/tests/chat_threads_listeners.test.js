@@ -391,8 +391,12 @@ test('the Settings menu item names Edit listener for a listening row and carries
   assert.equal(edit.label, 'Edit listener…');
   edit.onSelect();
   assert.equal(context.document.getElementById('listener-modal-session').textContent, 'Row');
+  const dataset = context.document.getElementById('listener-modal').dataset;
+  dataset.platforms = 'Slack';
   const [add] = source.items({listenerSessionName: 'Row', listenerArchived: 'false'}, 's8');
   assert.equal(add.label, 'Add listener…');
+  dataset.platforms = '';
+  assert.deepEqual(plain(source.items({listenerSessionName: 'Row', listenerArchived: 'false'}, 's8')), []);
 });
 
 test('a moved-away event links to the session the place went to and names it', () => {

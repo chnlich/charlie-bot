@@ -11,6 +11,7 @@ use charliebot_tasks::cold_read_probe::{attempts_text, no_verdict_reason, read_p
 use charliebot_tasks::on_demand_context::{
   UNREAD_MATCHED_SOURCES_FIELD, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX,
 };
+use charliebot_tasks::session_turn::TURN_TEXT_FIELD;
 use charliebot_tasks::{
   cold_read, cold_read_boundaries, cold_read_links, cold_read_shorthand, reader_vocabulary,
 };
@@ -52,10 +53,9 @@ struct ProbeTurn {
 
 impl ProbeTurn {
   fn of(unread: &Value) -> Result<Self, CliExit> {
-    let turn_text = unread
-      .get("turn_text")
-      .and_then(Value::as_str)
-      .ok_or_else(|| CliExit::error("the reply-unread response lacks a turn_text string"))?;
+    let turn_text = unread.get(TURN_TEXT_FIELD).and_then(Value::as_str).ok_or_else(|| {
+      CliExit::error(format!("the reply-unread response lacks a {TURN_TEXT_FIELD} string"))
+    })?;
     Ok(Self {
       turn_text: turn_text.to_string(),
       user_message: unread.get("user_message").and_then(Value::as_str).map(str::to_string),

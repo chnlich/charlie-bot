@@ -27,6 +27,9 @@ pub const TURN_TEXT_TAIL: usize = 300;
 pub const TURN_TEXT_BOUND: usize = 32_000;
 /// The field [`split_turn`] stamps on each input event of a turn: the moment the running run received the input.
 pub const RECEIVED_AT_FIELD: &str = "received_at";
+/// The key under which a reply-check response hands the CLI the turn record ([`turn_text`] or
+/// [`thread_reply_turn_text`]).
+pub const TURN_TEXT_FIELD: &str = "turn_text";
 
 /// The time prefix of one line: the first 19 characters of the event's timestamp.
 const TIMESTAMP_CHARS: usize = 19;

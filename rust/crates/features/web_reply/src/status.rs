@@ -647,7 +647,7 @@ pub async fn unread_waiting(
     if let Some(previous) = &read.previous {
       answer["previous_remaining"] = json!(previous);
     }
-    answer["turn_text"] = json!(session_turn::turn_text(&turn));
+    answer[session_turn::TURN_TEXT_FIELD] = json!(session_turn::turn_text(&turn));
     // The Remaining read's split question reads the Goal: the submitted one, else the stored one.
     let goal = patch
       .goal
@@ -662,7 +662,7 @@ pub async fn unread_waiting(
     return Ok(answer);
   }
   answer["settle"] = json!(settle);
-  answer["turn_text"] = json!(session_turn::turn_text(&turn));
+  answer[session_turn::TURN_TEXT_FIELD] = json!(session_turn::turn_text(&turn));
   Ok(answer)
 }
 

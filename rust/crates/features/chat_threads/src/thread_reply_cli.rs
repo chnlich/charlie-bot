@@ -10,6 +10,7 @@ use charliebot_tasks::cold_read_answer::parse_questions;
 use charliebot_tasks::cold_read_probe::{attempts_text, no_verdict_reason, read_probe};
 use charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
 use charliebot_tasks::reply_rounds::{UNANSWERED_READ_BACKEND, unanswered_finding};
+use charliebot_tasks::session_turn::TURN_TEXT_FIELD;
 use serde_json::{Map, Value, json};
 
 use charliebot_tasks::cold_read;
@@ -73,10 +74,9 @@ fn run_reply(
     .and_then(Value::as_bool)
     .ok_or_else(|| CliExit::error("the thread-reply check lacks a boolean read_required field"))?;
   if read_required {
-    let turn_text = check
-      .get("turn_text")
-      .and_then(Value::as_str)
-      .ok_or_else(|| CliExit::error("the thread-reply check lacks a turn_text string"))?;
+    let turn_text = check.get(TURN_TEXT_FIELD).and_then(Value::as_str).ok_or_else(|| {
+      CliExit::error(format!("the thread-reply check lacks a {TURN_TEXT_FIELD} string"))
+    })?;
     let target = check
       .get("target")
       .and_then(Value::as_str)

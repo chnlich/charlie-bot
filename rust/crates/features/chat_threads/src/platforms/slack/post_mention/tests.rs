@@ -118,3 +118,14 @@ fn a_bot_post_that_needs_no_mention_or_carries_it_is_sent() {
   post("slack:\n  allowed_user_ids: []\n", "", unmentioned).unwrap();
   post_to_method("chat.update", OPERATOR_SECTION, "", unmentioned).unwrap();
 }
+
+#[test]
+fn a_config_that_does_not_parse_blocks_only_a_post_that_could_need_the_mention() {
+  let broken = "slack: [";
+  assert_eq!(
+    post(broken, "", Some(("application/json", r#"{"channel":"U1","text":"down"}"#))),
+    Ok(())
+  );
+  let shared = post(broken, "", Some(("application/json", r#"{"channel":"C1","text":"down"}"#)));
+  assert_eq!(shared.expect_err("a shared post still needs the config").0, 1);
+}

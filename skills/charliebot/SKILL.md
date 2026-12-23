@@ -50,6 +50,11 @@ for a session the live server does not know is confirmed from the screenshots it
 check's reason in the report. A `broken` verdict or failed check requires a fix. Exit 8 (`SWITCH COMPLETE, LIVE JUDGE
 PENDING`): run the pending command the log names from a live run, then compare on its verdicts.
 
+### Server-down message
+
+`scripts/server-down-alert.sh` sends the operator a Slack direct message with the start command when the server has
+stopped unexpectedly; it starts nothing. The operator turns it on and off with the crontab line in its header.
+
 ### Codex transcript-recording errors
 
 A Codex-backed run that ends with `failed to record rollout items` succeeded when its commit is on

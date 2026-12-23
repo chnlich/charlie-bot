@@ -1,5 +1,6 @@
 //! The stand-in for a release's `charliebot` binary in the switch tests: it serves `switch-helper`, the
-//! `screenshots` reads the switch's capture step makes, and `backend run` for the post-capture live view check.
+//! `screenshots` reads the switch's capture step makes, `backend run` for the post-capture live view check, and the
+//! `slack` post of `scripts/server-down-alert.sh`.
 //! `KNOWN_VIEW` lists the View line(s) (one per line) that `screenshots resolve` passes.
 
 use std::ffi::OsString;
@@ -9,7 +10,9 @@ use std::process::exit;
 
 use charliebot_agents::backend_run;
 use charliebot_agents::call_resolve::RESOLVE_PATH;
+use charliebot_agents::cli_host::LazyHost;
 use charliebot_backends::drivers::charlie_code::TASK_FILE_NAME;
+use charliebot_chat_threads::platforms::slack;
 use charliebot_cli_common::client;
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
@@ -23,6 +26,7 @@ fn main() {
     Some("screenshots") => screenshots(&args[1..]),
     Some("backend") => backend(&args[1..]),
     Some("config") => config(&args[1..]),
+    Some("slack") => slack(&args[1..]),
     Some(sub) if sub == charliebot_cli::commands::switch_helper::SUBCOMMAND => {}
     _ => {
       eprintln!("charliebot: unknown subcommand");
@@ -47,6 +51,15 @@ fn exit_with_failure<T: Serialize>(body: &T, code: i32) -> ! {
 /// through it, so the command is the same one an operator runs.
 fn config(args: &[OsString]) -> ! {
   match charliebot_cli::commands::config::main(args) {
+    Ok(()) => exit(0),
+    Err(failure) => exit_with_failure(&failure.body, failure.code),
+  }
+}
+
+/// `slack ...` runs the release CLI's own `slack` command, whose reads of the profile home
+/// `scripts/server-down-alert.sh` depends on when the config does not parse.
+fn slack(args: &[OsString]) -> ! {
+  match slack::cli::main(args, &LazyHost::new(charliebot_cli::host::compose)) {
     Ok(()) => exit(0),
     Err(failure) => exit_with_failure(&failure.body, failure.code),
   }

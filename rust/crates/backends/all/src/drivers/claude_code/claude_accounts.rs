@@ -1047,13 +1047,13 @@ mod tests {
     fs::write(&destination_file, "newer transcript").unwrap();
     let source_time = UNIX_EPOCH + StdDuration::from_secs(1_600_000_000);
     let destination_time = UNIX_EPOCH + StdDuration::from_secs(1_700_000_000);
-    fs::File::open(&source_file)
+    File::open(&source_file)
       .unwrap()
-      .set_times(fs::FileTimes::new().set_modified(source_time))
+      .set_times(FileTimes::new().set_modified(source_time))
       .unwrap();
-    fs::File::open(&destination_file)
+    File::open(&destination_file)
       .unwrap()
-      .set_times(fs::FileTimes::new().set_modified(destination_time))
+      .set_times(FileTimes::new().set_modified(destination_time))
       .unwrap();
     let error = move_transcript("newer", &source, &destination).unwrap_err().to_string();
     assert!(error.starts_with(GUARD_REFUSAL_MARKER));

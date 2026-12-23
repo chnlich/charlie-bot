@@ -505,11 +505,16 @@ pub type ClaudeAccountStateRef = Arc<ClaudeAccountState>;
 mod tests {
 
   use charliebot_agents::quota_ledger::CooldownReason;
+  use charliebot_core::config::CharlieBotConfig;
   use charliebot_services::account_usage::ALL_MODELS;
-  use charliebot_services::backend::{ContextStateFn, EmitFn, RecordAccountFn, RunningTurnsFn};
+  use charliebot_services::backend::{
+    ContextStateFn, EmitFn, Env, RecordAccountFn, RunningTurnsFn,
+  };
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::RunKind;
   use serde_json::json;
+  use std::path::PathBuf;
+  use std::sync::Mutex;
 
   use crate::drivers::claude_code::login_dirs;
   use crate::drivers::claude_code::test_support::PoolFixture;
@@ -532,7 +537,7 @@ mod tests {
   }
 
   fn context(
-    cfg: Arc<charliebot_core::config::CharlieBotConfig>,
+    cfg: Arc<CharlieBotConfig>,
     session_id: &str,
     account_label: Option<&str>,
     held_native_id: Option<&str>,
@@ -542,7 +547,7 @@ mod tests {
     let option = cfg.backends.options[0].clone();
     let mut metadata = SessionMetadata::new(session_id, "Session", TaskProfile::Manager);
     claude_metadata::set_account(&mut metadata, account_label);
-    let session_meta = Arc::new(std::sync::Mutex::new(metadata));
+    let session_meta = Arc::new(Mutex::new(metadata));
     let emit: EmitFn = Arc::new(|_| Box::pin(async { Ok(()) }));
     let context_state: ContextStateFn = Arc::new(|| Box::pin(async { Ok((None, None)) }));
     LaunchContext {
@@ -551,8 +556,8 @@ mod tests {
       session_meta,
       kind: LaunchKind::Turn,
       run_kind: RunKind::ManagerTurn,
-      cwd: std::path::PathBuf::from("/synthetic/cwd"),
-      base_env: Arc::new(charliebot_services::backend::Env::new()),
+      cwd: PathBuf::from("/synthetic/cwd"),
+      base_env: Arc::new(Env::new()),
       held_native_id: held_native_id.map(str::to_string),
       preassigned_native_id: None,
       emit,

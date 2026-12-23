@@ -1,20 +1,24 @@
 //! The codex package's registration and host-path tests.
 
 use super::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use charliebot_agents::cli_base::user_local_bin;
 use charliebot_core::hot_reload::HotReload;
-use charliebot_services::backend::{BackendTraits, ResumeStyle, UsageResolverHost};
+use charliebot_services::backend::{
+  BackendTraits, ResumeStyle, ReviewImageReads, UsageResolverHost,
+};
 use charliebot_services::usage::UsageOps;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use serde_json::json;
+use tempfile::TempDir;
+use uuid::Uuid;
 
-fn synthetic_home() -> &'static std::path::Path {
-  static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+fn synthetic_home() -> &'static Path {
+  static HOME: OnceLock<TempDir> = OnceLock::new();
   HOME.get_or_init(|| tempfile::tempdir().unwrap()).path()
 }
 
@@ -32,7 +36,7 @@ fn register_synthetic_host(registry: &mut RuntimeHooks) -> Result<(), HookError>
   )
 }
 
-fn usage_resolver_host(registry: Arc<RuntimeHooks>, home: &std::path::Path) -> UsageResolverHost {
+fn usage_resolver_host(registry: Arc<RuntimeHooks>, home: &Path) -> UsageResolverHost {
   let config_value = registry.load_config(home).unwrap();
   let config_file = config_value.config_file();
   let reload_value = config_value.clone();
@@ -63,7 +67,7 @@ fn registration_matches_the_backend_and_usage_source() {
       manual_compact: false,
       compact_hint: Some("codex only compacts automatically — tune model_auto_compact_token_limit"),
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::ViewImage,
+      review_image_reads: ReviewImageReads::ViewImage,
     }
   );
   let fields = serde_yaml::from_str("model_auto_compact_token_limit: 150000").unwrap();
@@ -85,7 +89,7 @@ fn registration_matches_the_backend_and_usage_source() {
 #[test]
 fn registered_usage_resolver_reads_the_synthetic_host_codex_home() {
   let home = synthetic_home();
-  let thread_id = uuid::Uuid::new_v4().to_string();
+  let thread_id = Uuid::new_v4().to_string();
   let rollout = home
     .join(".codex/sessions/2026/10/18")
     .join(format!("rollout-2026-10-18T10-00-00-{thread_id}.jsonl"));

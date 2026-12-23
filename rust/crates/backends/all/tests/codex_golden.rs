@@ -7,7 +7,7 @@
 //! synthetic homes (3), and the cost over a table of usages (45 cases).
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,6 +29,9 @@ use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
+use tokio::runtime::Builder;
+use toml::Table;
+use toml::ser::ValueSerializer;
 
 #[path = "support/usage_record.rs"]
 mod usage_record;
@@ -583,14 +586,14 @@ fn normalize_profile_instructions_arg(argv: &mut Vec<Value>, codex_home: &Path) 
   let profile_name = argv[index + 1].as_str().expect("the --profile value is text").to_string();
   argv.drain(index..=index + 1);
   let profile_path = codex_home.join(format!("{profile_name}.config.toml"));
-  let profile: toml::Table =
+  let profile: Table =
     toml::from_str(&fs::read_to_string(profile_path).expect("the Codex profile reads"))
       .expect("the Codex profile is valid TOML");
   let instructions =
     profile["developer_instructions"].as_str().expect("the profile has developer instructions");
   let mut serialized = String::new();
   instructions
-    .serialize(toml::ser::ValueSerializer::new(&mut serialized))
+    .serialize(ValueSerializer::new(&mut serialized))
     .expect("the developer instructions serialize as TOML");
   let insert_at = argv
     .iter()
@@ -618,7 +621,7 @@ fn normalize_developer_instructions_arg(argv: &mut [Value]) {
     if raw == "null" {
       continue;
     }
-    let decoded: toml::Table = toml::from_str(&format!("value = {raw}"))
+    let decoded: Table = toml::from_str(&format!("value = {raw}"))
       .expect("the developer_instructions argument is a TOML value");
     let decoded = decoded["value"].as_str().expect("developer_instructions is a TOML string");
     *argument = Value::String(format!("developer_instructions={decoded}"));
@@ -683,7 +686,7 @@ fn check_resolve(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut V
 }
 
 fn check_quota(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<String>) {
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+  let runtime = Builder::new_current_thread().enable_all().build().unwrap();
   let expected = python["quota"].as_array().expect("the quota section");
   expect_eq(failures, "quota case count", &json!(cases.len()), &json!(expected.len()));
   let case_pairs = cases.iter().zip(expected);
@@ -767,7 +770,7 @@ fn launch_of(case: &Value) -> LaunchArgs {
     log_dir: None,
     cgroup_session_id: None,
     remote_launch: None,
-    backend_kwargs: serde_json::Map::new(),
+    backend_kwargs: Map::new(),
   }
 }
 
@@ -827,11 +830,11 @@ fn path_text(path: &Path) -> String {
 
 fn set_mtime_ns(path: &Path, mtime_ns: u64) {
   let modified = SystemTime::UNIX_EPOCH + StdDuration::from_nanos(mtime_ns);
-  fs::File::options()
+  File::options()
     .write(true)
     .open(path)
     .unwrap()
-    .set_times(fs::FileTimes::new().set_modified(modified))
+    .set_times(FileTimes::new().set_modified(modified))
     .unwrap();
 }
 
@@ -845,7 +848,7 @@ fn rfc3339_offset(at: OffsetDateTime) -> String {
 
 /// The fake-program helper that cargo builds beside this test binary. `CARGO_BIN_EXE_*` names only this package's
 /// binaries, and the helper belongs to `charliebot-agents`.
-fn fake_program_bin() -> std::path::PathBuf {
+fn fake_program_bin() -> PathBuf {
   let exe = std::env::current_exe().expect("the test binary path");
   exe
     .ancestors()

@@ -13,7 +13,7 @@ use std::time::Duration;
 #[cfg(any(test, feature = "test-hooks"))]
 use std::time::Instant;
 
-use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
+use charliebot_core::home::{PROMPT_BODIES_DIR_NAME, prompt_body_file_name};
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::{event_types, fsutil};
@@ -1767,7 +1767,7 @@ impl Store {
   /// Store a prompt body once by its SHA-256 reference.
   pub fn store_prompt_body(&self, body: &str) -> StoreResult<String> {
     let digest = sha256_hex(body);
-    let path = self.prompt_bodies_dir().join(format!("{digest}.md"));
+    let path = self.prompt_bodies_dir().join(prompt_body_file_name(&digest));
     if path.exists() {
       let existing = fs::read_to_string(&path).map_err(|error| path_error(&path, error))?;
       if existing != body {
@@ -2505,7 +2505,7 @@ impl Store {
     let Some(prompt_ref) = prompt_ref else {
       return Ok(json!({"ref": null, "source": null, "chars": 0, "text": null}));
     };
-    let path = self.prompt_bodies_dir().join(format!("{prompt_ref}.md"));
+    let path = self.prompt_bodies_dir().join(prompt_body_file_name(prompt_ref));
     let body = fs::read_to_string(&path).map_err(|error| path_error(&path, error))?;
     Ok(json!({
       "ref": prompt_ref,

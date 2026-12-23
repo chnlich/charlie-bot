@@ -61,12 +61,6 @@ pub fn write_run_conclusion(run_dir: &Path) -> anyhow::Result<()> {
   fsutil::atomic_write_text(&path, &text).with_context(|| format!("writing {}", path.display()))
 }
 
-/// Return the newest non-empty result or assistant text from parsed worker events.
-pub fn worker_summary_from_events_log(events: &[Value]) -> Option<String> {
-  let mut walk = SummaryWalk::default();
-  events.iter().rev().find_map(|event| walk.visit(event)).or_else(|| walk.finish())
-}
-
 /// The summary read of one newest-first walk. An answer stored as several rows is one summary.
 #[derive(Default)]
 struct SummaryWalk {

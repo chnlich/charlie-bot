@@ -151,7 +151,7 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
 
 - `--watch` also takes `login:NAME`, a `host_auth.browser_logins` row that fires when the login reads ok.
 - A local `--cmd` starts in the session cgroup and outlives the run.
-- Wake messages begin `[Scheduled trigger fired | <reason>]`: `completed` (every target finished and every `--cmd`
+- Watch messages begin `[Scheduled trigger fired | <reason>]`: `completed` (every target finished and every `--cmd`
   exited 0; read a SLURM job's state in the suffix, so `FAILED 2:0` is a failed job), `watch failed`, `timeout`.
 
 ---

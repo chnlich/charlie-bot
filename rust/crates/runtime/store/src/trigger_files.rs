@@ -247,9 +247,19 @@ fn trigger_state_counts(triggers_dir: &Path) -> TriggerStateCounts {
   counts
 }
 
+/// Internal idle checks share the trigger codec and recovery walk. Only ordinary triggers
+/// use the .json directory listing read by wake checks, quotas and the sidebar.
+pub const IDLE_CHECK_PREFIX: &str = "idle-check-";
+pub const IDLE_CHECK_FILE: &str = "pending-wake.idle";
+
 /// The trigger file of one trigger id, under the session directory's trigger directory.
 pub fn trigger_path(session_dir: &Path, trigger_id: &str) -> PathBuf {
-  layout::triggers_dir(session_dir).join(format!("{trigger_id}.json"))
+  let dir = layout::triggers_dir(session_dir);
+  if trigger_id.starts_with(IDLE_CHECK_PREFIX) {
+    dir.join(IDLE_CHECK_FILE)
+  } else {
+    dir.join(format!("{trigger_id}.json"))
+  }
 }
 
 /// The trigger file at `path` as its trigger record. A missing file fails the read with the io error, and a file

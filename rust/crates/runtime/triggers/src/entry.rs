@@ -10,6 +10,11 @@ use crate::triggers::{self, TriggerManager, login_watch};
 
 /// Register the trigger routes and the trigger step over the manager the server built.
 pub fn register(hooks: &mut RuntimeHooks, manager: &Late<TriggerManager>) -> Result<(), HookError> {
+  let idle_manager = manager.clone();
+  hooks.register_arm_idle(Arc::new(move |session| {
+    let manager = idle_manager.get();
+    Box::pin(async move { manager.arm_idle(&session).await })
+  }))?;
   let router_manager = manager.clone();
   hooks
     .router_patterns(move |_| triggers::routes(&router_manager.get()), triggers::ROUTE_PATTERNS)?;

@@ -17,6 +17,31 @@ use charliebot_services::sidebar::SidebarContribution;
 use charliebot_store::metadata::TaskApprover;
 use charliebot_store::sidebar_state::HAS_WAITING_ITEMS;
 
+#[tokio::test]
+async fn old_status_accepts_the_mark_and_partial_sets_preserve_it() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let mut meta = home.meta(&sid).await;
+  meta.set_extra(WEB_STATUS, json!({"waiting": [], "goal": "Ship"}));
+  std::fs::write(
+    home.features.store.metadata_path(&sid),
+    meta.to_json_string(&home.features.hooks.metadata_slots(), true),
+  )
+  .unwrap();
+  assert!(!stored_status(&meta).unwrap().unwrap().keep_improving);
+  for (patch, expected) in [
+    (r#"{"keep_improving":true}"#, true),
+    (VALID_SET, true),
+    (r#"{"keep_improving":false}"#, false),
+  ] {
+    set_status(&home.features, &sid, patch).await.unwrap();
+    let status = stored(&home, &sid).await;
+    assert_eq!(status[KEEP_IMPROVING], expected);
+    assert_eq!(status["goal"], "Ship");
+  }
+  assert!(parse_patch(r#"{"keep_improving":1}"#).is_err());
+}
+
 const VALID_SET: &str = r#"{"now": "Running"}"#;
 
 /// Write one archived close fact, as the completion owner's operator archive writes a root's fact.
@@ -543,7 +568,7 @@ fn each_422_detail_reads_as_pydantic_and_the_status_module_words_it() {
     ("not json", "Status file is not JSON: expected ident at line 1 column 2"),
     (r#"{"now": "a""#, "Status file is not JSON: EOF while parsing an object at line 1 column 11"),
     ("[1, 2]", "Status file is not a JSON object"),
-    ("{}", "Status file names no item: give goal, now, waiting or remaining"),
+    ("{}", "Status file names no item: give goal, now, waiting, remaining or keep_improving"),
     (r#"{"colour": "red"}"#, "Status file is invalid: colour: Extra inputs are not permitted"),
     (r#"{"now": true}"#, "Status file is invalid: now: Input should be a valid string"),
     (r#"{"waiting": "x"}"#, "Status file is invalid: waiting: Input should be a valid list"),
@@ -646,6 +671,7 @@ async fn the_status_read_lists_open_waiting_descendants_newest_first() {
   {
     let updated_at = UtcDateTime::parse(updated_at).unwrap();
     let status = WebStatus {
+      keep_improving: false,
       goal: None,
       now: None,
       waiting: vec![WaitingItem {

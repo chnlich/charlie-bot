@@ -23,6 +23,7 @@ use crate::{api, config, status_record};
 /// `register`: the `/api/internal` router, then the turn and sidebar contributions, then the
 /// web-reply status field of each session.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.register_idle_due(crate::pending_wake::idle_due)?;
   registry.router(routes, matches)?;
   registry.turn_contribution(event_types::WEB_REPLY, Arc::new(WebReplyTurnContribution))?;
   registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(WebReplySidebar))?;

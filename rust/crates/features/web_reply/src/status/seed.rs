@@ -37,6 +37,7 @@ pub async fn seed_goal(features: &FeatureContext, meta: &SessionMetadata) -> any
     return Ok(());
   };
   let mut status = stored.unwrap_or_else(|| WebStatus {
+    keep_improving: false,
     goal: None,
     now: None,
     waiting: Vec::new(),

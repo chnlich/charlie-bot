@@ -82,6 +82,22 @@ A request for more explanation of a page writes a new explain page named by its 
 it expands. The expanded page stays unchanged, except that a factual error or a superseded claim on it is corrected in
 place. Version numbers are reserved for legs compared side by side.
 
+### Result Pages
+
+A page that reports or explains a model, a kernel, or a training or inference run answers the reader's next questions in
+its first version. Before sharing, check the page against this list and add what it leaves open, at most five additions,
+the most useful first:
+
+- structure: a drawing of the parts with each layer's input and output shape, what changed, and which precision runs where;
+- the time or memory of each part;
+- a side-by-side comparison with the baseline or the other option under the same conditions;
+- the reason for each surprising number or choice: slower than expected, at odds with an earlier page or an outside
+  figure, or a part left unchanged;
+- how it was measured: the run, the data, the controlled variables, and where the raw data or trace is;
+- the result under another condition: a larger model or batch, a longer context, another precision or other hardware.
+
+Where the data does not exist, one line on the page says so. An addition that the conclusion does not need goes in a fold.
+
 ### Page Opening, Height and Folding
 
 - Answer at the length of the question. A request to understand something gets its explain page
@@ -99,7 +115,8 @@ place. Version numbers are reserved for legs compared side by side.
   requester's opening words and their restatement (on a debug, explain, or understanding page), the conclusion, one
   drawn figure that shows the change, one worked example the reader can check by hand, and every choice with its
   options, demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR comment of
-  `prompts/explain_template.html` sets the figures and examples instead.
+  `prompts/explain_template.html` sets the figures and examples instead. A result page, explain pages included, also
+  takes the figures of "Result Pages".
 - Use folding alone for an overage, and keep all page text and the template style verbatim. When a draft is over 2000 px,
   fold its secondary material; the three tallest open blocks that `charliebot artifact check` names are the first
   candidates. When only the required content stays open, stop folding, even above 2000 px. `charliebot artifact check`

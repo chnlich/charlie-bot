@@ -75,7 +75,8 @@ pub(super) fn resolve_linear_language(
   // Prompts apply from the root down, so the nearest declaration overwrites each farther one and the host setting.
   let mut resolved = host;
   for prompt_ref in prompt_refs.into_iter().rev() {
-    let prompt_path = home.join(home::PROMPT_BODIES_DIR_NAME).join(format!("{prompt_ref}.md"));
+    let prompt_path =
+      home.join(home::PROMPT_BODIES_DIR_NAME).join(home::prompt_body_file_name(&prompt_ref));
     let prompt_body = std::fs::read_to_string(&prompt_path).map_err(|error| {
       CliExit::error(format!("could not read {}: {error}", prompt_path.display()))
     })?;

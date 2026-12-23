@@ -117,6 +117,11 @@ pub fn remote_runs_dir(home: &Path) -> PathBuf {
 /// The directory under the profile home that holds the immutable rule bodies, one `<sha256>.md` per body.
 pub const PROMPT_BODIES_DIR_NAME: &str = "prompt_bodies";
 
+/// The file name of the rule body that `reference` names, in [`PROMPT_BODIES_DIR_NAME`].
+pub fn prompt_body_file_name(reference: &str) -> String {
+  format!("{reference}.md")
+}
+
 /// A `CHARLIEBOT_HOME` value that names no usable home.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HomeError {

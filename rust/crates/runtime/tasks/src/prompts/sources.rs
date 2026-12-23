@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::RepoRoot;
-use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
+use charliebot_core::home::{PROMPT_BODIES_DIR_NAME, prompt_body_file_name};
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::text_repr::str_repr;
@@ -206,18 +206,24 @@ pub fn read_local_rule_body(
   owner: &str,
   scope: &str,
 ) -> anyhow::Result<String> {
-  let path = prompt_bodies_dir.join(format!("{reference}.md"));
+  let path = prompt_bodies_dir.join(prompt_body_file_name(reference));
   let body = read_source_file(&path, &format!("{scope} rule of task {owner}"))?;
   let actual = sha256_hex(&body);
   if actual != reference {
     return Err(
       TaskPromptError::new(format!(
-        "{scope} rule of task {owner} is corrupt: prompt_bodies/{reference}.md hashes to {actual}"
+        "{scope} rule of task {owner} is corrupt: {} hashes to {actual}",
+        prompt_body_label(reference)
       ))
       .into(),
     );
   }
   Ok(body)
+}
+
+/// The home-relative name of a rule body, as a source ref and an error state it.
+fn prompt_body_label(reference: &str) -> String {
+  format!("{PROMPT_BODIES_DIR_NAME}/{}", prompt_body_file_name(reference))
 }
 
 /// Reads one managed source file. A missing or unreadable file is a named error that says why.
@@ -437,7 +443,7 @@ fn base_source(source_ref: &str) -> PromptSource {
 fn local_source(scope: &str, reference: &str, owner: &str) -> PromptSource {
   PromptSource {
     scope: scope.to_string(),
-    source_ref: format!("{PROMPT_BODIES_DIR_NAME}/{reference}.md"),
+    source_ref: prompt_body_label(reference),
     source_session_id: Some(owner.to_string()),
   }
 }

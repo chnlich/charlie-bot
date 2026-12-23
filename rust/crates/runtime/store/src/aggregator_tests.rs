@@ -432,6 +432,28 @@ fn master_done_commits_the_draft_before_its_separator() {
 }
 
 #[test]
+fn each_committed_assistant_text_carries_its_own_event_index() {
+  let events = vec![
+    json!({"type": "assistant", "id": "a1", "event_index": 4, "timestamp": "t1",
+      "message": {"content": [{"type": "text", "text": "first"}]}}),
+    json!({"type": "assistant", "id": "a2", "event_index": 9, "timestamp": "t2",
+      "message": {"content": [{"type": "text", "text": "second"}]}}),
+  ];
+  let messages: Vec<Value> = frames_of(&events)
+    .into_iter()
+    .filter(|frame| frame["type"] == "message")
+    .map(|frame| frame["message"].clone())
+    .collect();
+  assert_eq!(
+    messages,
+    vec![
+      json!({"role": "assistant", "content": "first", "event_index": 4, "id": "a1", "timestamp": "t1"}),
+      json!({"role": "assistant", "content": "second", "event_index": 9, "id": "a2", "timestamp": "t2"}),
+    ]
+  );
+}
+
+#[test]
 fn an_unnamed_event_type_is_skipped_and_the_replay_goes_on() {
   let assistant = json!({
     "type": "assistant",

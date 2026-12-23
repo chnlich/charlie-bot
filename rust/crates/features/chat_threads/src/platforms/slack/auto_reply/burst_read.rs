@@ -30,7 +30,7 @@ pub struct Burst {
   /// The asker's messages of the burst, in time order.
   pub messages: Vec<(SlackTs, Value)>,
   /// The conversation the burst was read in, in time order and no later than the as-of time: the place's messages and
-  /// the threads of the burst's own top-level messages.
+  /// the threads of the burst's own top-level messages; a thread burst of a direct message adds the top level.
   pub context: Vec<(SlackTs, Value)>,
   /// The burst's last message. The pipeline reads a burst from this reference.
   pub last: MessageRef,
@@ -97,18 +97,21 @@ impl Window {
 /// reference for a top-level message, and the thread's parent for a reply, since the parent's burst can reach back to it.
 ///
 /// The span starts at `TRACE_WINDOW_SECS` and widens by that much while the burst reaches the start of its window, up to
-/// `MAX_TRACE_WINDOW_SECS`. A burst that still reaches the start at the widest span is an error.
+/// `MAX_TRACE_WINDOW_SECS`. A burst that still reaches the start at the widest span is an error. `direct` says the
+/// channel is a direct message or a group direct message: a thread burst there also reads the top level of the same
+/// window into its context.
 pub async fn read(
   slack: &SlackReader,
   reference: &MessageRef,
   as_of: SlackTs,
+  direct: bool,
 ) -> Result<Option<Burst>> {
   if reference.ts > as_of {
     bail!("message {} is after its as-of time {as_of}", reference.ts);
   }
   let mut span = TRACE_WINDOW_SECS;
   loop {
-    match read_within(slack, reference, as_of, span).await {
+    match read_within(slack, reference, as_of, span, direct).await {
       Err(error) if error.is::<ReachesWindowStart>() && span < MAX_TRACE_WINDOW_SECS => {
         span = (span + TRACE_WINDOW_SECS).min(MAX_TRACE_WINDOW_SECS);
       }
@@ -122,6 +125,7 @@ async fn read_within(
   reference: &MessageRef,
   as_of: SlackTs,
   span: i64,
+  direct: bool,
 ) -> Result<Option<Burst>> {
   let channel = reference.channel.as_str();
   match reference.thread_ts {
@@ -147,15 +151,23 @@ async fn read_within(
         return Ok(None);
       }
       let asker = asker_of(trigger)?;
+      let mut top = None;
       if is_asker_post(find(&full, root)?, asker) {
-        let top = top_level(slack, channel, window).await?;
+        let fetched = top_level(slack, channel, window).await?;
         if let Some(burst) =
-          top_level_burst(slack, channel, asker, reference.ts, &top, window).await?
+          top_level_burst(slack, channel, asker, reference.ts, &fetched, window).await?
         {
           return Ok(Some(burst));
         }
+        top = Some(fetched);
       }
-      thread_burst(channel, asker, root, &thread, reference.ts, window).map(Some)
+      // A thread burst of a direct message reads the top level of the same window into its context; a channel's
+      // burst keeps the thread alone. A top level read for the burst check above is reused.
+      if direct && top.is_none() {
+        top = Some(top_level(slack, channel, window).await?);
+      }
+      let top = if direct { top } else { None };
+      thread_burst(channel, asker, root, &thread, top.as_deref(), reference.ts, window).map(Some)
     }
   }
 }
@@ -168,10 +180,11 @@ pub async fn read_settled(
   slack: &SlackReader,
   reference: &MessageRef,
   first_as_of: SlackTs,
+  direct: bool,
 ) -> Result<Option<Burst>> {
   let mut as_of = first_as_of;
   loop {
-    let Some(burst) = read(slack, reference, as_of).await? else {
+    let Some(burst) = read(slack, reference, as_of, direct).await? else {
       return Ok(None);
     };
     if !as_of.within_secs_after(burst.last.ts, WAIT_SECS) {
@@ -249,12 +262,15 @@ async fn top_level_burst(
 }
 
 /// The burst of a thread reply whose root does not start a burst that holds it: the asker's replies in that thread, in
-/// the run that holds `reference_ts`. The thread's parent is not a reply and is left out.
+/// the run that holds `reference_ts`. The thread's parent is not a reply and is left out. `top` is the conversation's
+/// top level, which a direct message's burst also reads as context, each message once in time order; a channel's
+/// burst gets the thread alone.
 fn thread_burst(
   channel: &str,
   asker: &str,
   root: SlackTs,
   thread: &[(SlackTs, Value)],
+  top: Option<&[(SlackTs, Value)]>,
   reference_ts: SlackTs,
   window: Window,
 ) -> Result<Burst> {
@@ -274,7 +290,17 @@ fn thread_burst(
   let (first, last) = (times[start], times[end]);
   let run: Vec<(SlackTs, Value)> =
     replies.into_iter().filter(|(ts, _)| first <= *ts && *ts <= last).collect();
-  Burst::new(channel, asker, BurstPlace::Thread(root), run, thread.to_vec())
+  let context = match top {
+    Some(top) => {
+      let mut merged = BTreeMap::new();
+      for (ts, message) in top.iter().chain(thread.iter()) {
+        merged.insert(*ts, message.clone());
+      }
+      merged.into_iter().collect()
+    }
+    None => thread.to_vec(),
+  };
+  Burst::new(channel, asker, BurstPlace::Thread(root), run, context)
 }
 
 /// The channel's top-level messages in the window, in time order. A broadcast reply that Slack also lists at the top

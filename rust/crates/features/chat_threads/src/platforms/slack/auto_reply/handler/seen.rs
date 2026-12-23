@@ -10,6 +10,7 @@ use super::super::message;
 use super::context::Run;
 use super::guard;
 use super::log::{self, Key, Log, Outcome, Record};
+use super::place;
 use super::posts;
 
 /// A row is looked at for this many seconds after its record time.
@@ -66,10 +67,12 @@ fn is_open(log: &Log, record: &Record) -> bool {
 /// Whether one of the operator's posts answers the row: a post in the row's channel, later than the row's last covered
 /// message, that is not an AI reply, and that stands where the send check looks for an answer. A top-level row is
 /// answered at the top level of the conversation or in a thread that one of the burst's own messages began; a post in
-/// any other thread is no answer. A thread row's record `ts` is the thread's root, which the burst does not cover; only
-/// a post in that thread answers it. The later asker messages do not reopen a row.
+/// any other thread is no answer. A thread row's record `ts` is the thread's root, which the burst does not cover; a
+/// post in that thread answers it, and so does a top-level post of a direct message or group direct message. The later
+/// asker messages do not reopen a row.
 fn may_be_answered(posts: &[Value], record: &Record) -> Result<bool> {
   let thread_row = !record.covered.contains(&record.ts);
+  let direct = place::direct(record.place);
   for post in posts {
     if post.pointer("/channel/id").and_then(Value::as_str) != Some(record.channel.as_str())
       || message::ts(post)? <= record.last()
@@ -79,7 +82,7 @@ fn may_be_answered(posts: &[Value], record: &Record) -> Result<bool> {
     }
     let root = message::search_reference(&record.channel, post)?.thread_ts;
     let answers = match root {
-      None => !thread_row,
+      None => !thread_row || direct,
       Some(root) if thread_row => root == record.ts,
       Some(root) => record.covered.contains(&root),
     };

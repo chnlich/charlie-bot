@@ -198,15 +198,17 @@ impl<'a> Pipeline<'a> {
   }
 
   /// The decision for the burst that holds `reference`, read as it stood at `as_of`, and made as
-  /// `timing` says. None when `reference` is a bot's post, which no decision is made for.
+  /// `timing` says. None when `reference` is a bot's post, which no decision is made for. `direct` says the
+  /// channel is a direct message or a group direct message, whose thread bursts read the top level too.
   pub async fn decide(
     &self,
     reference: &MessageRef,
     as_of: SlackTs,
     timing: Timing,
+    direct: bool,
   ) -> Result<Option<Decided>> {
     let started = Instant::now();
-    let Some(burst) = burst_read::read(&self.slack, reference, as_of).await? else {
+    let Some(burst) = burst_read::read(&self.slack, reference, as_of, direct).await? else {
       return Ok(None);
     };
     let decision = self.decide_burst(&burst, as_of, timing, started).await?;

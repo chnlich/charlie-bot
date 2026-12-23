@@ -137,15 +137,17 @@ async fn post_json(client: &Client, url: &str, key: &str, body: &Value) -> Resul
 mod tests {
   use super::super::languages::texts;
   use super::*;
+  use crate::transcription_session::CredentialRef;
+  use std::io::Write;
+  use std::net::{TcpListener, TcpStream};
+  use std::thread::JoinHandle;
 
   const KEY: &str = "synthetic-key-value";
 
   /// A local HTTP server that answers each request in order with the next `(status, body)`. It returns the base URL and
   /// the requests it received, each as its head and body.
-  fn fake_service(
-    answers: Vec<(u16, &'static str)>,
-  ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+  fn fake_service(answers: Vec<(u16, &'static str)>) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
     let address = listener.local_addr().expect("the local address");
     let handle = std::thread::spawn(move || {
       let mut requests = Vec::new();
@@ -156,14 +158,14 @@ mod tests {
           "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
           body.len()
         );
-        std::io::Write::write_all(&mut stream, reply.as_bytes()).expect("write the answer");
+        stream.write_all(reply.as_bytes()).expect("write the answer");
       }
       requests
     });
     (format!("http://{address}/v1beta"), handle)
   }
 
-  fn read_request(stream: &mut std::net::TcpStream) -> String {
+  fn read_request(stream: &mut TcpStream) -> String {
     use std::io::Read;
     let mut data = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -191,10 +193,7 @@ mod tests {
     TalkSettings {
       model: "synthetic-live".to_string(),
       endpoint,
-      credential: crate::transcription_session::CredentialRef {
-        section: "gemini".to_string(),
-        field: "api_key".to_string(),
-      },
+      credential: CredentialRef { section: "gemini".to_string(), field: "api_key".to_string() },
       use_relay: false,
       session: None,
       speech_model: None,

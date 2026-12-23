@@ -4,6 +4,7 @@
 //! the recent talk. `/ws/talk/trial` relays to the service's socket with the key in `x-goog-api-key`, in the same slot
 //! as today's relay. Without the block both answer 404.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -100,7 +101,7 @@ fn open_sessions(
   trial: &TrialSettings,
 ) -> anyhow::Result<Vec<OpenSession>> {
   let mut metas = features.store.list_sessions_readonly(SessionStatus::Active)?;
-  metas.sort_by_key(|meta| std::cmp::Reverse(meta.updated_at.into_inner()));
+  metas.sort_by_key(|meta| Reverse(meta.updated_at.into_inner()));
   let mut open = Vec::new();
   for meta in metas {
     if meta.profile != TaskProfile::Manager

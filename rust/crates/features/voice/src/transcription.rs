@@ -550,7 +550,9 @@ mod tests {
   use futures_util::{SinkExt, StreamExt};
   use std::sync::Mutex as StdMutex;
   use tokio::net::{TcpListener, TcpStream};
+  use tokio::sync::mpsc::UnboundedReceiver;
   use tokio::task::JoinHandle;
+  use tokio::time::Instant;
   use tokio_tungstenite::tungstenite::Message as ServerMessage;
   use tokio_tungstenite::tungstenite::protocol::CloseFrame as ServerCloseFrame;
   use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -563,8 +565,8 @@ mod tests {
   }
 
   struct FakeVoiceSocket {
-    outgoing: mpsc::UnboundedSender<Message>,
-    incoming: AsyncMutex<mpsc::UnboundedReceiver<Result<Message, ws_client::Error>>>,
+    outgoing: UnboundedSender<Message>,
+    incoming: AsyncMutex<UnboundedReceiver<Result<Message, ws_client::Error>>>,
   }
 
   impl VoiceSocket for FakeVoiceSocket {
@@ -631,8 +633,7 @@ mod tests {
   fn start_transcription(
     backend: Backend,
     audio: Arc<AudioQueue>,
-  ) -> (JoinHandle<Result<(), String>>, mpsc::UnboundedReceiver<TranscriptEvent>, watch::Sender<bool>)
-  {
+  ) -> (JoinHandle<Result<(), String>>, UnboundedReceiver<TranscriptEvent>, watch::Sender<bool>) {
     let (cancel, cancelled) = watch::channel(false);
     let (events, receiver) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
@@ -650,7 +651,7 @@ mod tests {
     (task, receiver, cancel)
   }
 
-  async fn next_event(receiver: &mut mpsc::UnboundedReceiver<TranscriptEvent>) -> TranscriptEvent {
+  async fn next_event(receiver: &mut UnboundedReceiver<TranscriptEvent>) -> TranscriptEvent {
     tokio::time::timeout(Duration::from_secs(3), receiver.recv())
       .await
       .expect("backend emits a transcript event")
@@ -1068,7 +1069,7 @@ mod tests {
       .expect("backend connection opens")
       .expect("fake server reports open");
     tokio::time::pause();
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     cancel.send_replace(true);
     tokio::time::timeout(Duration::from_secs(3), task)
       .await

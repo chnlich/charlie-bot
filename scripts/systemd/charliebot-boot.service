@@ -6,9 +6,10 @@ After=charliebot-agents.slice
 # The boot start, which scripts/auto-return.sh also runs after an unexpected stop. It does nothing when a server already
 # listens on the home's port or when a pane of the tmux session "charliebot" runs the launcher. Otherwise it runs the
 # launcher's preflight and the release's --check-config and types the launcher into a pane on the default tmux server, the
-# same pane shape scripts/switch-server.sh restarts: the pane of a new session "charliebot", or, when that session
-# exists, its first idle shell (out of copy mode), else a new window of it. The pane's login shell outlives the server,
-# and the tmux server outlives this unit.
+# same pane shape scripts/switch-server.sh restarts: the pane of a new session "charliebot", or a new window of it when
+# that session exists. The unit never types into a pane it did not make: a pane of the session can be the user's own
+# shell, which may hold a half-typed line, so the launcher always gets a new window and each stop leaves one idle
+# shell behind. The pane's login shell outlives the server, and the tmux server outlives this unit.
 #
 # A listener counts only when ss shows its process, as the switch's listener check does: tailscaled's serve listeners
 # on the same port are root-owned and show none, so they do not read as a running server.
@@ -41,24 +42,18 @@ ExecStart=/bin/bash -c 'set -euo pipefail; \
   fi; \
   panes=""; \
   if tmux has-session -t "=$$session" 2>/dev/null; then \
-    panes="$$(tmux list-panes -s -t "=$$session" -F \'#{pane_id} #{pane_pid} #{pane_current_command}\')"; \
+    panes="$$(tmux list-panes -s -t "=$$session" -F \'#{pane_id} #{pane_pid}\')"; \
   fi; \
-  idle=""; \
-  while read -r id pid command; do \
+  while read -r id pid; do \
     [ -n "$$id" ] || continue; \
     if pgrep -P "$$pid" -f start-server.sh >/dev/null; then \
       echo "boot start: pane $$id runs the launcher; nothing started"; exit 0; \
-    fi; \
-    if [ -z "$$idle" ] && [[ "$$command" =~ ^-?(bash|zsh|fish|dash|sh)$$ ]] && ! pgrep -P "$$pid" >/dev/null; then \
-      idle="$$id"; \
     fi; \
   done <<<"$$panes"; \
   "$$clone/scripts/start-server.sh" --preflight; \
   CHARLIEBOT_HOME="$$home" CHARLIEBOT_REPO_ROOT="$$clone" "$$releases/current/charliebot-server" --check-config; \
   if [ -z "$$panes" ]; then \
     pane="$$(tmux new-session -d -P -F \'#{pane_id}\' -s "$$session" -c "$$clone")"; \
-  elif [ -n "$$idle" ]; then \
-    pane="$$idle"; tmux send-keys -t "$$pane" -X cancel 2>/dev/null || true; \
   else \
     pane="$$(tmux new-window -d -P -F \'#{pane_id}\' -t "=$$session:" -c "$$clone")"; \
   fi; \

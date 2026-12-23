@@ -9,6 +9,7 @@ use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover};
 use charliebot_store::{Store, StoreError, StoreResult};
 use serde_json::{Value, json};
+use time::Duration;
 
 use crate::session_archive::{self, ArchiveMode, inbound_at_of, mode_of};
 
@@ -23,7 +24,7 @@ pub const PENDING_UNDER_READING_HOLD: &str = "closes when the user archives this
   read and 48 hours have passed since the later of this run's end and the user's last opening";
 
 /// How long a held session stays open after the user last opened it.
-pub const READING_HOLD: time::Duration = time::Duration::hours(48);
+pub const READING_HOLD: Duration = Duration::hours(48);
 
 /// Whether the user approves the session's close.
 pub fn user_approves(meta: &SessionMetadata) -> bool {

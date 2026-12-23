@@ -26,7 +26,6 @@ use charliebot_services::icons::Icons;
 use charliebot_services::templating::Templating;
 use charliebot_store::run_logs;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use serde_json::json;
 
 use crate::error_page;
 use crate::error_page::Refusal;
@@ -90,8 +89,8 @@ fn listing_icons(templating: &Templating) -> Result<Arc<Icons>, String> {
   templating.icons().map_err(|error| error.to_string())
 }
 
-/// The answer below the file views, on the blocking pool: a directory listing, a file, the 403 page that refuses the
-/// path, or the 404 or 500 that the route raises for it.
+/// The answer below the file views, on the blocking pool: a directory listing, a file, the 404 or 403 page that refuses
+/// the path, or the 500 that the route raises for it.
 fn answer_from_disk(
   path: &str,
   method: &Method,
@@ -109,7 +108,7 @@ fn answer_from_disk(
     Err(ListingError::Missing) => {
       return answer_compressed_run_log(&fs_path, method)
         .map(revalidated)
-        .unwrap_or_else(not_found);
+        .unwrap_or_else(|| error_page::refusal(Refusal::Missing, &display, &url_prefix));
     }
     Err(ListingError::PermissionDenied) => return denied(&fs_path, &display, &url_prefix),
     Err(ListingError::Failed { kind, detail }) => {
@@ -119,7 +118,7 @@ fn answer_from_disk(
   // Not a directory. The metadata read decides between 404, the refusal of a path that is not a regular file, and the
   // file answer.
   match fs::metadata(&fs_path) {
-    Err(_) => not_found(),
+    Err(_) => error_page::refusal(Refusal::Missing, &display, &url_prefix),
     Ok(metadata) if !metadata.is_file() => {
       error_page::refusal(Refusal::NotRegularFile, &display, &url_prefix)
     }
@@ -197,10 +196,6 @@ fn answer_compressed_run_log(fs_path: &FsPath, method: &Method) -> Option<Respon
     .header(header::CONTENT_LENGTH, size)
     .body(body)
     .ok()
-}
-
-fn not_found() -> Response {
-  responses::json(StatusCode::NOT_FOUND, &json!({"detail": "Not found"}))
 }
 
 #[cfg(test)]
@@ -339,11 +334,12 @@ mod tests {
     fs::write(dir.path().join("plain.txt"), "x").expect("the file writes");
     let (_home, features) = test_features(RuntimeHooks::new());
     let get = parts(Method::GET, &[]);
-    let (status, body) = answer_text(&features, &get, &below(&dir, "gone.txt")).await;
-    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, r#"{"detail":"Not found"}"#));
-    let under_file = below(&dir, "plain.txt/gone.txt");
-    let (status, body) = answer_text(&features, &get, &under_file).await;
-    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, r#"{"detail":"Not found"}"#));
+    for missing in ["gone.txt", "plain.txt/gone.txt"] {
+      let (status, body) = answer_text(&features, &get, &below(&dir, missing)).await;
+      assert_eq!(status, StatusCode::NOT_FOUND);
+      assert!(body.contains(error_page::Refusal::Missing.reason()), "{body}");
+      assert!(body.contains(r#"<a class="parent""#), "{body}");
+    }
   }
 
   /// A run log the compaction stored as `<name>.zst` answers the plain path an evidence link names, with the

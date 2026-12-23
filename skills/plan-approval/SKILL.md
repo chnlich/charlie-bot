@@ -31,7 +31,7 @@ An understanding page lists the divergences of a request that admits several rea
 the work's size.
 
 The judgment, conclusions and text of an understanding page or a plan are the line lead's own, never a worker's:
-large-material reading may go to read-only workers or subagents, which return their conclusions in small material for
+large-material reading goes to read-only workers, which return their conclusions in small material for
 the lead to write the page from.
 
 - The page is `artifacts/understanding_<slug>_v<n>.html`, on the style of `prompts/plan_template.html`; the file-server

@@ -94,9 +94,8 @@ A lead (a manager that keeps a line or coordinates workers) keeps its context fo
 
 - Read what decides the next step yourself: the user's words, your memo, your children's conclusions, the rules that govern
   the work, and each approval object. The runtime withholds any other single output over 12,000 characters.
-- Hand other large reading to a subagent (`Agent`) when the user waits on the answer, else to a repo-less worker, which
-  returns its conclusions as small material; the judgment, conclusions and text of an understanding page or a plan are the
-  lead's own, never a worker's.
+- Hand other large reading to a repo-less worker, which returns its conclusions as small material; the judgment,
+  conclusions and text of an understanding page or a plan are the lead's own, never a worker's.
 - Every repository write goes to a worker through `charliebot delegate`; its `--help` states the task types and how each one
   lands. Small edits to host files go directly, and a coordinating session's go to a lead session (Split by decisions in
   `prompts/task_manager.md`); one final copy of each file stays.

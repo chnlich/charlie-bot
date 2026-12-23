@@ -174,7 +174,7 @@ self_test() {
   sed -i -e 's/large-material reading go to workers/large-material pages go to workers/' \
     -e "/never a worker's/d" "$master"
   sed -i -e "/never a worker's/d" \
-    -e '/large-material reading may go to read-only workers/d' \
+    -e '/large-material reading goes to read-only workers/d' \
     -e '/lead to write the page from/d' \
     -e '/authorship rule of the Understanding section/d' "$approval"
   expect 'pages and plans authored by a worker fail' "$self_test_dir" 1 "never a worker's" || status=1

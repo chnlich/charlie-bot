@@ -11,14 +11,14 @@
 body.chat-page :focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
 
 /* Header toolbar: the title leads; the budget, the backend switch and the running count are secondary; the
-   action controls share one row with the segmented tab group. */
-body.chat-page main > header { row-gap: 0.25rem; }
+   action controls share one row with the segmented tab group. The controls carry their own vertical margin, so a
+   line they take alone keeps clear of the header's border; on the title's line the title is still the taller item. */
 body.chat-page #header-session-name { font-size: 0.9375rem; font-weight: 600; color: #f1f5f9; }
 body.chat-page #usage-indicator,
 body.chat-page #usage-cost,
 body.chat-page #usage-text,
 body.chat-page main > header .cb-slot { color: #94a3b8; }
-body.chat-page .header-controls { gap: 0.5rem; }
+body.chat-page .header-controls { gap: 0.5rem; margin-block: 0.25rem; }
 body.chat-page #compact-btn { font-size: 0.8125rem; height: 28px; border-color: #475569; color: #cbd5e1; }
 body.chat-page #events-link { border-color: #475569; }
 body.chat-page #header-details-toggle { display: none; }

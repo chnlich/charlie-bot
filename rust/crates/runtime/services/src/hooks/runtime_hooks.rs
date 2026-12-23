@@ -228,6 +228,8 @@ pub struct RuntimeHooks {
   pub(crate) pre_recovery_steps: HookTable<StepFn>,
   pub(crate) recovery_steps: HookTable<StepFn>,
   pub(crate) trigger_step: HookTable<StepFn>,
+  pub(crate) arm_idle: HookTable<ArmIdleFn>,
+  pub(crate) idle_due: HookTable<IdleDueFn>,
   pub(crate) let_go_steps: HookTable<StepFn>,
 }
 
@@ -457,6 +459,9 @@ pub type OpenWaitingItemsFn =
 /// The reader of the sessions that an enabled scheduled task binds with a valid cron, at the given time
 /// (`bound_next_fire`). It reads no session history, so the caller checks that a named session is open.
 pub type BoundNextFireFn = fn(&Arc<FeatureContext>, UtcDateTime) -> anyhow::Result<HashSet<String>>;
+
+pub type ArmIdleFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type IdleDueFn = fn(&Arc<FeatureContext>, &str, UtcDateTime) -> anyhow::Result<bool>;
 
 /// The reader of the sessions that enabled scheduled tasks bind to one named handler (`handler_sessions`). A feature
 /// reads each such session's log without reading the cron files itself.

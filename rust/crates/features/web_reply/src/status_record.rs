@@ -12,6 +12,8 @@ use serde_json::{Map, Value, json};
 
 use crate::metadata::WaitingItem;
 
+pub(crate) const KEEP_IMPROVING: &str = "keep_improving";
+
 /// The key of the Goal text in the stored record and in the status payload.
 pub(crate) const GOAL_FIELD: &str = "goal";
 /// The key of the Now text.
@@ -30,11 +32,13 @@ pub(crate) const UPDATED_AT_FIELD: &str = "updated_at";
 /// The key of the time the stored items were last confirmed: by a confirm, or by a set that stored the record.
 pub(crate) const CONFIRMED_AT_FIELD: &str = "confirmed_at";
 
-/// The session status: Goal, Now, Waiting on you and Remaining, the time the last set stored them, and the time they
+/// The session status holds the improvement mark, the items, the time the last set stored them, and the time they
 /// were last confirmed. Each field serializes under the key constant of its name, so a field keeps the name of its
 /// constant.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WebStatus {
+  #[serde(default)]
+  pub(crate) keep_improving: bool,
   pub(crate) goal: Option<String>,
   pub(crate) now: Option<String>,
   pub(crate) waiting: Vec<WaitingItem>,
@@ -115,8 +119,16 @@ fn normalize_web_status(value: &mut Value) -> bool {
   }
   let Some(status) = value.as_object_mut() else { return false };
   status.retain(|name, _| {
-    [GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, WAITING_FIELD, UPDATED_AT_FIELD, CONFIRMED_AT_FIELD]
-      .contains(&name.as_str())
+    [
+      KEEP_IMPROVING,
+      GOAL_FIELD,
+      NOW_FIELD,
+      REMAINING_FIELD,
+      WAITING_FIELD,
+      UPDATED_AT_FIELD,
+      CONFIRMED_AT_FIELD,
+    ]
+    .contains(&name.as_str())
   });
   for name in [GOAL_FIELD, NOW_FIELD] {
     if status.get(name).is_some_and(|field| {
@@ -126,6 +138,9 @@ fn normalize_web_status(value: &mut Value) -> bool {
       return false;
     }
     status.entry(name.to_string()).or_insert(Value::Null);
+  }
+  if !status.entry(KEEP_IMPROVING).or_insert(json!(false)).is_boolean() {
+    return false;
   }
   let remaining = status.entry(REMAINING_FIELD.to_string()).or_insert_with(|| json!([]));
   let Some(milestones) = remaining.as_array() else { return false };

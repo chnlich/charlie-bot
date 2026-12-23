@@ -289,17 +289,20 @@ fn check_login_stub<'a>(
   Box::pin(async move { Err(anyhow::anyhow!("no row check serves {id:?} in a web reply test")) })
 }
 
-/// The bound-next-fire reader of this harness: it binds no scheduled task, so no session holds a next fire. The real
-/// reader is `features/cron`'s, and the bound-task cases of the pending-wake check run against it in `app/wiring`.
-fn no_bound_next_fire(
-  _features: &Arc<FeatureContext>,
+/// The scheduled session ids of this home. The wiring tests cover the real cron reader.
+fn bound_next_fire(
+  features: &Arc<FeatureContext>,
   _now: UtcDateTime,
 ) -> anyhow::Result<HashSet<String>> {
-  Ok(HashSet::new())
+  match fs::read_to_string(features.store.config().charliebot_home.join("next-fire")) {
+    Ok(ids) => Ok(ids.lines().map(str::to_owned).collect()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(HashSet::new()),
+    Err(error) => Err(error.into()),
+  }
 }
 
 fn register_bound_next_fire(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.bound_next_fire(no_bound_next_fire)
+  registry.bound_next_fire(bound_next_fire)
 }
 
 fn read_derived_waiting(
@@ -543,6 +546,10 @@ impl Home {
     if let Some(gate) = gate {
       registry.set_colleague_gate(gate).expect("the colleague gate installs once");
     }
+    let triggers = charliebot_services::Late::default();
+    registry
+      .install_package("runtime.triggers", |hooks| charliebot_triggers::register(hooks, &triggers))
+      .unwrap();
     let registry = Arc::new(registry);
     let mut loaded =
       registry.load_config(dir.path()).expect("an empty home loads with the defaults");
@@ -589,6 +596,7 @@ impl Home {
     );
     let handles =
       build_handles(Arc::clone(&features), build_pool(dir.path(), Arc::clone(&registry), false));
+    triggers.set(handles.triggers.clone());
     let decision = dir.path().join(DECISION_PAGE);
     fs::create_dir_all(decision.parent().expect("the decision page has a directory"))
       .expect("the artifacts directory");

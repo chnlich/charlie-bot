@@ -1,13 +1,17 @@
-//! The chat-listener wake of the `pending-wake` check. A session that holds a listener file on Slack, Discord or Feishu
-//! holds a wake, and so does its parent through an open child that holds one. Each case runs on both read paths, which
-//! `USE_DIRECT_PENDING_WAKE` chooses between.
+//! Chat listeners count outside marked lines. Both wake paths and recovered idle checks
+//! use the same synthetic homes and the real trigger manager.
 
 use std::collections::BTreeMap;
 
 use charliebot_store::listener_files::{self, ListenerFile};
+use charliebot_store::trigger_files::{self, IDLE_CHECK_FILE};
+use charliebot_triggers::triggers::TriggerManager;
 use serde_json::json;
 
-use super::tests::{archived_open_child_case, block_record, close_task, turn, user_turn, web_turn};
+use super::tests::{
+  archived_open_child_case, block_record, close_task, running_run, turn, update_metadata,
+  user_turn, web_turn,
+};
 use super::*;
 use crate::test_support::Home;
 
@@ -208,5 +212,167 @@ async fn an_archived_child_kept_for_its_running_work_counts_its_listener_on_both
       CheckResult::Pass,
       "listened, direct: {direct}"
     );
+  }
+}
+
+async fn mark(home: &Home, id: &str, value: bool) {
+  update_metadata(home, id, |meta| {
+    meta.set_extra(WEB_STATUS, json!({"keep_improving":value,"waiting":[]}));
+  })
+  .await;
+}
+
+fn idle_path(home: &Home, id: &str) -> std::path::PathBuf {
+  home.features.store.session_dir(id).join("triggers").join(IDLE_CHECK_FILE)
+}
+
+#[tokio::test]
+async fn user_waits_stop_counting_until_the_ancestor_clears_the_mark() {
+  for direct in PATHS {
+    for listener in [false, true] {
+      let home = Home::new();
+      let parent = home.manager("parent", None).await;
+      let child = home.child(&parent, "child").await;
+      if listener {
+        listen(&home, "slack", "place", &child).await;
+      } else {
+        update_metadata(&home, &child, |meta| {
+          meta.set_extra(WEB_STATUS, json!({"waiting":[{"text":"answer"}]}));
+        })
+        .await;
+      }
+      for marked in [true, false] {
+        mark(&home, &parent, marked).await;
+        for id in [&parent, &child] {
+          let result = answer_on(&home, &web_turn(id), direct).await;
+          if marked {
+            assert!(matches!(result, CheckResult::Block(_)));
+          } else {
+            assert_eq!(result, CheckResult::Pass);
+          }
+        }
+      }
+    }
+  }
+}
+
+#[tokio::test]
+async fn active_work_anywhere_on_a_marked_line_prevents_an_idle_check() {
+  for direct in PATHS {
+    for descendant in [false, true] {
+      for wake in ["run", "trigger", "schedule"] {
+        let home = Home::new();
+        let root = home.manager("root", None).await;
+        mark(&home, &root, true).await;
+        let id = if descendant { home.child(&root, "child").await } else { root.clone() };
+        match wake {
+          "run" => running_run(&home, &home.worker(&id, "worker").await),
+          "trigger" => {
+            home
+              .handles
+              .triggers
+              .create_trigger(&id, 3600, "wake", None, None, None, true)
+              .await
+              .unwrap();
+          }
+          _ => std::fs::write(home.features.store.config().charliebot_home.join("next-fire"), id)
+            .unwrap(),
+        }
+        assert_eq!(answer_on(&home, &after_block(&root), direct).await, CheckResult::Pass);
+        assert!(!idle_path(&home, &root).exists());
+      }
+    }
+  }
+}
+
+#[tokio::test]
+async fn only_a_successful_second_miss_arms_one_check_outside_the_trigger_limit() {
+  for direct in PATHS {
+    let home = Home::new();
+    let root = home.manager("root", None).await;
+    let child = home.child(&root, "child").await;
+    mark(&home, &root, true).await;
+    let path = idle_path(&home, &child);
+    for code in [1, 130] {
+      let mut failed = after_block(&child);
+      failed.exit_code = code;
+      failed.continuation_failed = true;
+      assert_eq!(answer_on(&home, &failed, direct).await, CheckResult::Pass);
+      assert!(!path.exists());
+    }
+    for _ in 0..2 {
+      assert_eq!(answer_on(&home, &after_block(&child), direct).await, CheckResult::Pass);
+      let check = trigger_files::read_trigger(&path).unwrap();
+      assert_eq!(
+        (check.fire_at.into_inner() - check.created_at.into_inner()).whole_seconds(),
+        3600
+      );
+      assert_eq!(path.parent().unwrap().read_dir().unwrap().count(), 1);
+      for id in [&root, &child] {
+        assert!(matches!(answer_on(&home, &web_turn(id), direct).await, CheckResult::Block(_)));
+      }
+    }
+    for _ in 0..5 {
+      home
+        .handles
+        .triggers
+        .create_trigger(&child, 3600, "wake", None, None, None, true)
+        .await
+        .unwrap();
+    }
+    assert_eq!(home.handles.triggers.list_triggers(&child).await.unwrap().len(), 5);
+  }
+}
+
+#[tokio::test]
+async fn recovered_check_only_admits_one_input_if_still_idle() {
+  for direct in PATHS {
+    for case in ["idle", "child", "trigger", "running", "finished", "cleared", "closed"] {
+      let home = Home::new();
+      let root = home.manager("root", None).await;
+      mark(&home, &root, true).await;
+      listen(&home, "slack", "place", &root).await;
+      assert_eq!(answer_on(&home, &after_block(&root), direct).await, CheckResult::Pass);
+      let path = idle_path(&home, &root);
+      let mut check = trigger_files::read_trigger(&path).unwrap();
+      match case {
+        "child" => running_run(&home, &home.worker(&root, "child").await),
+        "trigger" => {
+          home
+            .handles
+            .triggers
+            .create_trigger(&root, 3600, "wake", None, None, None, true)
+            .await
+            .unwrap();
+        }
+        "running" => running_run(&home, &root),
+        "finished" => {
+          home.launch_run(&root, "later", &[], &UtcDateTime::now().to_str());
+          home.end_run(&root, "later", &UtcDateTime::now().to_str());
+        }
+        "cleared" => mark(&home, &root, false).await,
+        "closed" => close_task(&home, &root).await,
+        _ => {}
+      }
+      let before = home.events(&root);
+      check.fire_at = UtcDateTime::now();
+      trigger_files::write_trigger(&home.features.store.session_dir(&root), &check).unwrap();
+      let dispatch = &home.handles.tasks.dispatch;
+      dispatch.set_executor(None);
+      let rebuilt = Arc::new(TriggerManager::new(home.features.clone(), dispatch.clone()));
+      rebuilt.recover_pending().await.unwrap();
+      tokio::time::timeout(Duration::from_secs(5), async {
+        while trigger_files::read_trigger(&path).unwrap().status == TriggerStatus::Pending {
+          tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+      })
+      .await
+      .unwrap_or_else(|_| panic!("check did not finish for {case}"));
+      let pending = dispatch.pending_inputs(&root).unwrap();
+      assert_eq!(pending.len(), usize::from(case == "idle"), "{case}");
+      if case != "idle" {
+        assert_eq!(home.events(&root), before);
+      }
+    }
   }
 }

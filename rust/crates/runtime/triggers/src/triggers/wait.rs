@@ -113,6 +113,9 @@ impl TriggerManager {
     trigger: PendingTrigger,
     recovered: bool,
   ) -> anyhow::Result<()> {
+    if trigger.id.starts_with(charliebot_store::trigger_files::IDLE_CHECK_PREFIX) {
+      return self.wait_for_idle(trigger).await;
+    }
     let outcome = tokio::select! {
       biased;
       dormant = self.watch_dormancy(&trigger.session_id) => {

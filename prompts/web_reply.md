@@ -56,6 +56,11 @@ nothing, so act on its findings and submit again.
   `blockquote` marked `data-nolabel` (the label check exempts one content block, so the message's line breaks stay inside
   it), a copy button and a link to the draft card. `/host-auth#sudo:<id>` links directly; a browser login waits through its
   login watch (Browser Login Watch).
+- **`keep_improving`** marks a line that the user asked to keep improving. Set it in the turn that brings the request,
+  and clear it when the user accepts the product or says stop. It also covers the managers below the session. While it
+  is set, a wait on the user or on a later trigger leaves time for other work. Do the next useful step now, and when
+  no idea is left, send a session to find one. A trigger watches a job, a host or a time. The user's words arrive as
+  a message and need no trigger.
 
 ## The user's clicks
 

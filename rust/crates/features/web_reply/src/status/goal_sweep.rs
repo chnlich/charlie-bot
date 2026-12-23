@@ -254,6 +254,7 @@ mod tests {
     let guard = features.store.control_lock().await;
     let fresh = features.store.load_task_meta(session_id).await.expect("the meta reads");
     let mut status = read_stored(&fresh).expect("the status reads").unwrap_or_else(|| WebStatus {
+      keep_improving: false,
       goal: None,
       now: None,
       waiting: Vec::new(),

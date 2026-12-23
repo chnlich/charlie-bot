@@ -1,4 +1,4 @@
-//! A web session's status: the Goal, Remaining, Now and Waiting on you items
+//! A web session's status: the improvement mark and the Goal, Remaining, Now and Waiting on you items
 //! that `charliebot web status` sets and reads. A set stores the items its JSON object names, records one `web_status`
 //! event and tells every ancestor page. A set refuses a Waiting on you item until a cold read of it is recorded, a
 //! kept item until a `settle` cold read of the turn's record follows the turn's last input, and a Remaining list
@@ -46,8 +46,8 @@ use crate::reply_shared::ITEM_SHA256;
 use crate::shorthand_gloss;
 use crate::status_patch::StatusPatch;
 use crate::status_record::{
-  GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD, WAITING_FIELD,
-  WebStatus, effective_waiting, shown_since,
+  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD,
+  WAITING_FIELD, WebStatus, effective_waiting, shown_since,
 };
 use crate::waiting_id;
 use crate::waiting_kind;
@@ -68,7 +68,7 @@ pub use self::stored::OWNER;
 pub use derived_waiting::OpenWaitingItem;
 
 /// The status items in the order a set lists them and the status line names them.
-const ITEMS: [&str; 4] = [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD];
+const ITEMS: [&str; 5] = [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD, KEEP_IMPROVING];
 
 /// The label of each item in the event's content.
 fn label(item: &str) -> &'static str {
@@ -76,6 +76,7 @@ fn label(item: &str) -> &'static str {
     GOAL_FIELD => "Goal",
     NOW_FIELD => "Now",
     REMAINING_FIELD => "Remaining",
+    KEEP_IMPROVING => "Keep improving",
     _ => "Waiting on you",
   }
 }
@@ -146,6 +147,12 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   let now = fields.get(NOW_FIELD).map(|value| nullable_text(value, NOW_FIELD, &mut problems));
   let waiting = fields.get(WAITING_FIELD).map(|value| waiting_items(value, &mut problems));
   let remaining = fields.get(REMAINING_FIELD).map(|value| remaining_items(value, &mut problems));
+  let keep_improving = fields.get(KEEP_IMPROVING).and_then(|value| {
+    if !value.is_boolean() {
+      problems.push(Problem { loc: KEEP_IMPROVING.to_string(), msg: "expected a boolean" });
+    }
+    value.as_bool()
+  });
   let extra_keys = fields.keys().filter(|key| !ITEMS.contains(&key.as_str()));
   for key in extra_keys {
     problems.push(Problem { loc: key.clone(), msg: EXTRA_FORBIDDEN });
@@ -160,11 +167,11 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
       format!("Status file is invalid: {}", summary.join("; ")),
     ));
   }
-  let patch = StatusPatch { goal, now, waiting, remaining };
+  let patch = StatusPatch { goal, now, waiting, remaining, keep_improving };
   if patch.named().is_empty() {
     return Err(WebReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
-      "Status file names no item: give goal, now, waiting or remaining",
+      "Status file names no item: give goal, now, waiting, remaining or keep_improving",
     ));
   }
   if let Some(items) = &patch.waiting {
@@ -856,6 +863,7 @@ pub async fn set_status(
   )
   .await?;
   let base = stored.clone().unwrap_or(WebStatus {
+    keep_improving: false,
     goal: None,
     now: None,
     waiting: Vec::new(),
@@ -946,7 +954,10 @@ pub async fn set_status(
   };
   let mut status = base;
   let changed = patch.named();
-  let StatusPatch { goal, now: now_item, waiting: _, remaining } = patch;
+  let StatusPatch { goal, now: now_item, waiting: _, remaining, keep_improving } = patch;
+  if let Some(mark) = keep_improving {
+    status.keep_improving = mark;
+  }
   let goal_in_patch = goal.is_some();
   let goal_changed =
     matches!(&goal, Some(Some(new)) if status.goal.as_deref() != Some(new.as_str()));
@@ -1027,6 +1038,7 @@ pub async fn confirm_status(
 ) -> Result<Value, WebReplyError> {
   let meta = reply::require_manager_session(features, session_id).await?;
   let status = stored_status(&meta)?.unwrap_or(WebStatus {
+    keep_improving: false,
     goal: None,
     now: None,
     waiting: Vec::new(),

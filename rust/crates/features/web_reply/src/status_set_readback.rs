@@ -10,19 +10,26 @@ use serde_json::{Map, Value, json};
 use crate::login_wait;
 use crate::route_paths::STATUS_PATH;
 use crate::status_record::{
-  CONFIRMED_AT_FIELD, GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD,
+  CONFIRMED_AT_FIELD, GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD,
+  WAITING_FIELD,
 };
 
-/// The stored-table projection of a status payload: the six fields the store keeps, each waiting item reduced to the
+/// The stored-table projection of a status payload: the fields the store keeps, each waiting item reduced to the
 /// fields a stored item carries. A status read adds `item_id`, `shown_since`, click and basis marks and `login_target`
 /// to each item, and drops an item whose login wait the host catalog answers, so the projection skips the items a
 /// login link can hide; the server's own read-back verifies those.
 fn stored_projection(status: &Value) -> Value {
   const ITEM_FIELDS: [&str; 6] = ["text", "context", "link", "kind", "since", "since_exact"];
   let mut projected = Map::new();
-  for name in
-    [GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, WAITING_FIELD, UPDATED_AT_FIELD, CONFIRMED_AT_FIELD]
-  {
+  for name in [
+    GOAL_FIELD,
+    KEEP_IMPROVING,
+    NOW_FIELD,
+    REMAINING_FIELD,
+    WAITING_FIELD,
+    UPDATED_AT_FIELD,
+    CONFIRMED_AT_FIELD,
+  ] {
     projected.insert(name.to_string(), status.get(name).cloned().unwrap_or(Value::Null));
   }
   let waiting = status

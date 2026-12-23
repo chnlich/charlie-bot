@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_compat::file_urls;
 use charliebot_core::paths;
+use charliebot_core::waiting_kind::TAKEOFF;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageAnswerClose;
 use futures_util::future::BoxFuture;
@@ -24,7 +25,6 @@ use super::stored::stored_status;
 use crate::metadata::WaitingItem;
 use crate::reply::WebReplyError;
 use crate::waiting_id;
-use crate::waiting_kind;
 
 /// The item ids a complete page answer of `content` closes for `session_id`, in id order; empty for every other
 /// input. The page's open questions are read off the runtime's worker threads, never on the async worker.
@@ -123,7 +123,7 @@ fn candidates<'a>(items: &'a [WaitingItem], page: &Path) -> Vec<&'a WaitingItem>
   items
     .iter()
     .filter(|item| {
-      if item.kind.as_deref() != Some(waiting_kind::TAKEOFF) {
+      if item.kind.as_deref() != Some(TAKEOFF) {
         return false;
       }
       let Some(link) = item.link.as_deref() else {

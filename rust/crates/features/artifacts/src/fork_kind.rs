@@ -5,6 +5,7 @@
 //! a stated kind is true is for the Taste Check and the delivery gate to judge.
 
 use charliebot_core::text_repr;
+use charliebot_core::waiting_kind::{REVIEW, TAKEOFF, USER_ACTION};
 
 use crate::assertion_outcome::AssertionOutcome;
 use crate::fork_resolved::is_resolved;
@@ -16,7 +17,7 @@ pub(crate) const FORK_KIND: &str = "fork-kind";
 /// The attribute on each open `div.fork` that holds the question's kind.
 const KIND_ATTRIBUTE: &str = "data-kind";
 /// The four kinds, in the order a refusal names them.
-const KINDS: [&str; 4] = ["takeoff", "user_action", "review", "precedent"];
+const KINDS: [&str; 4] = [TAKEOFF, USER_ACTION, REVIEW, PRECEDENT];
 /// The kind of a question that the user's earlier choices cannot settle, which names its taste rows.
 const PRECEDENT: &str = "precedent";
 

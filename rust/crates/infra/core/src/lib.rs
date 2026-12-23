@@ -80,6 +80,7 @@ pub mod tls;
 pub mod ui_config;
 pub mod ui_text;
 pub mod utc_datetime;
+pub mod waiting_kind;
 pub mod web_search;
 pub mod yaml_scalar;
 

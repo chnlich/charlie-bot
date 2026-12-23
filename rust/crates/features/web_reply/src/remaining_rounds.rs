@@ -1,17 +1,20 @@
-//! The two gates of a Remaining list: the length cap of each item, and the ownership rounds of the list.
+//! The gates of a Remaining list: the length cap of each item, and the findings rounds of the list.
 //!
 //! An item of a status set's `remaining` list is at most `MAX_ITEM_CHARS` Unicode scalar values long. A set that holds a
 //! longer item stores nothing, and the check runs before any cold read, so no round overrides it.
 //!
 //! The Remaining cold read answers one `OWNERSHIP:` line for each item that fails the ownership boundary, or one
-//! `OWNERSHIP: none` line. Rounds count per submitted list content: a read records the digest of the list it judged
+//! `OWNERSHIP: none` line, and one `ITEM` line per item for the split question. Its findings are the failing items of
+//! the ownership lines and the items the split lines name as lines of work of their own; the two kinds share one count
+//! of rounds. Rounds count per submitted list content: a read records the digest of the list it judged
 //! (`cold_read_record::remaining_read_text`), and the reads of one digest after the turn's last input decide the next
-//! submission. A read holds the list only through a finding, an `OWNERSHIP:` line that names a failing item; a read that
-//! passes does not hold it. The first and second reads of one content may hold the list, the third submission stores
-//! it, and the findings of the reads stay on their records, as the findings of an ask read do.
+//! submission. A read holds the list only through a finding; a read that passes does not hold it. The first and second
+//! reads of one content may hold the list, the third submission stores it, and the findings of the reads stay on their
+//! records, as the findings of an ask read do.
 //!
 //! An answer whose `OWNERSHIP:` lines do not read is a reader-format fault. `read_answer` reads it again within the
 //! reader-fault bound, and the last unreadable read ends the check with the reader-fault error; no verdict is assumed.
+//! Split lines that do not name every item of the list give no finding and log a line; they hold and fail nothing.
 
 use axum::http::StatusCode;
 use charliebot_agents::cli_host::CliHost;
@@ -108,16 +111,16 @@ fn is_none(value: &str) -> bool {
 /// many separate times the item's text has the user decide, approve, click or answer something before the item is
 /// done (ASKS).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct SplitVerdict {
-  pub own: bool,
-  pub alone: bool,
-  pub asks: u32,
+struct SplitVerdict {
+  own: bool,
+  alone: bool,
+  asks: u32,
 }
 
 /// The verdict of each item the answer's `ITEM` lines name, sorted by item number, the first line of a number
 /// winning. A line counts only in the `ITEM <n> | OWN: yes or no | ALONE: yes or no | ASKS: <number>` form; every
 /// other line is skipped. Empty when no line reads.
-pub(crate) fn split_verdicts(answer: &str) -> Vec<(usize, SplitVerdict)> {
+fn split_verdicts(answer: &str) -> Vec<(usize, SplitVerdict)> {
   let mut verdicts: Vec<(usize, SplitVerdict)> = Vec::new();
   for line in answer.lines() {
     let Some((number, verdict)) = split_item(line) else { continue };
@@ -153,6 +156,45 @@ fn yes_no(value: &str) -> Option<bool> {
     "no" => Some(false),
     _ => None,
   }
+}
+
+/// The findings of a Remaining cold read's answer: the failing items of its `OWNERSHIP:` lines, then the items its
+/// `ITEM` split lines name as lines of work of their own. `list` is the list the read judged, and `session_id` names
+/// the session in the log line of split lines that do not read.
+pub(crate) fn findings(
+  answer: &str,
+  list: &[String],
+  session_id: &str,
+) -> anyhow::Result<Vec<String>> {
+  let mut findings = ownership_findings(answer)?;
+  findings.extend(split_findings(answer, list, session_id));
+  Ok(findings)
+}
+
+/// The findings of the answer's split lines: one per item that reads as a line of work of its own — OWN yes, ALONE
+/// yes, ASKS two or more, and not the last item, the Goal's completion condition. The lines must name every item of
+/// `list`; missing or unreadable lines give no finding and log `remaining_split_lines_unreadable`.
+fn split_findings(answer: &str, list: &[String], session_id: &str) -> Vec<String> {
+  let verdicts = split_verdicts(answer);
+  let covers_every_item = verdicts.len() == list.len()
+    && verdicts.iter().enumerate().all(|(index, (number, _))| *number == index + 1);
+  if !covers_every_item {
+    tracing::info!(session = %session_id, items = list.len(), "remaining_split_lines_unreadable");
+    return Vec::new();
+  }
+  verdicts
+    .iter()
+    .filter(|(_, verdict)| verdict.own && verdict.alone && verdict.asks >= 2)
+    .filter(|(number, _)| *number != list.len())
+    .map(|(number, _)| {
+      format!(
+        "item {number} {:?} is a line of work of its own; \"Split by decisions\" in \
+         prompts/task_manager.md states the rule: hand it to the lead session that owns it, or open a manager \
+         child for it. A split the user has already decided stands.",
+        list[number - 1]
+      )
+    })
+    .collect()
 }
 
 /// Reads with `read` until the ownership lines of its answer read (`ownership_findings`), within the reader-fault bound.
@@ -374,6 +416,88 @@ mod tests {
     );
     assert_eq!(first_wins.len(), 1);
     assert!(first_wins[0].1.own, "the first line of a number wins");
+  }
+
+  /// The three-item list `findings` judges, and an answer whose milestone and ownership lines pass.
+  const THREE: [&str; 3] = ["Build the parser", "Land the list", "Ship the release"];
+
+  fn three() -> Vec<String> {
+    list(&THREE)
+  }
+
+  /// The `ITEM` lines of an answer that names `named` — the items whose OWN, ALONE and ASKS verdicts hold — and
+  /// passes every other item.
+  fn item_lines(named: &[usize]) -> String {
+    (1..=THREE.len())
+      .map(|number| {
+        let named = named.contains(&number);
+        format!(
+          "ITEM {number} | OWN: {} | ALONE: {} | ASKS: {}",
+          if named { "yes" } else { "no" },
+          if named { "yes" } else { "no" },
+          if named { "2" } else { "0" }
+        )
+      })
+      .collect::<Vec<_>>()
+      .join("\n")
+  }
+
+  #[test]
+  fn a_named_item_is_a_finding_that_names_it_and_the_split_rule() {
+    let answer = format!("Yes.\nOWNERSHIP: none\n{}", item_lines(&[2]));
+    let found = findings(&answer, &three(), "session").expect("the answer reads");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("item 2 \"Land the list\""), "{found:?}");
+    assert!(found[0].contains("prompts/task_manager.md"), "{found:?}");
+    assert!(found[0].contains("manager child"), "{found:?}");
+    assert!(found[0].contains("already decided stands"), "{found:?}");
+  }
+
+  #[test]
+  fn ownership_and_split_findings_share_one_findings_list() {
+    let answer =
+      format!("No.\nOWNERSHIP: item 1: the parent takes the next step.\n{}", item_lines(&[2]));
+    let found = findings(&answer, &three(), "session").expect("the answer reads");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].contains("item 1: the parent takes the next step."), "{found:?}");
+    assert!(found[1].contains("item 2 \"Land the list\""), "{found:?}");
+  }
+
+  #[test]
+  fn each_split_disqualifier_and_the_last_item_give_no_finding() {
+    // Item 2 reads OWN yes, ALONE yes, ASKS 2 in every case but the one field each case breaks.
+    for (item2, why) in [
+      ("ITEM 2 | OWN: yes | ALONE: yes | ASKS: 1", "ASKS below two"),
+      ("ITEM 2 | OWN: yes | ALONE: no | ASKS: 2", "ALONE no"),
+      ("ITEM 2 | OWN: no | ALONE: yes | ASKS: 2", "OWN no"),
+    ] {
+      let lines = format!(
+        "ITEM 1 | OWN: no | ALONE: yes | ASKS: 0\n{item2}\nITEM 3 | OWN: no | ALONE: yes | ASKS: 0"
+      );
+      let answer = format!("Yes.\nOWNERSHIP: none\n{lines}");
+      assert_eq!(
+        findings(&answer, &three(), "session").expect("the answer reads"),
+        Vec::<String>::new(),
+        "{why}"
+      );
+    }
+    for (lines, why) in [
+      // the last item alone names nothing: it is the Goal's completion condition
+      ("ITEM 1 | OWN: no | ALONE: yes | ASKS: 0\nITEM 2 | OWN: no | ALONE: yes | ASKS: 1\nITEM 3 | OWN: yes | ALONE: yes | ASKS: 2".to_string(), "the last item never names"),
+      // no item names
+      (item_lines(&[]), "no item asks twice"),
+      // missing split lines
+      (String::new(), "no ITEM lines"),
+      // split lines that do not cover every item
+      ("ITEM 1 | OWN: no | ALONE: yes | ASKS: 0\nITEM 2 | OWN: yes | ALONE: yes | ASKS: 2".to_string(), "one item unread"),
+    ] {
+      let answer = format!("Yes.\nOWNERSHIP: none\n{lines}");
+      assert_eq!(
+        findings(&answer, &three(), "session").expect("the answer reads"),
+        Vec::<String>::new(),
+        "{why}"
+      );
+    }
   }
 
   #[test]

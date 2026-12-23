@@ -454,8 +454,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
 }
 
 /// Records the Remaining cold read through `/api/internal/web/cold-read-check`. The `text` it sends names the lists
-/// the probe read, so the stored record shows what the answer judged. Returns the refusal lines of the ownership
-/// findings that the read holds.
+/// the probe read, so the stored record shows what the answer judged. Returns the refusal lines of the findings that
+/// the read holds.
 fn post_remaining_check(
   session_id: &str,
   backend: &str,
@@ -474,8 +474,10 @@ fn post_remaining_check(
     answer: Some(answer),
   };
   client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
+  let list: Vec<String> =
+    remaining.iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
   Ok(remaining_rounds::hold_lines(
-    &remaining_rounds::ownership_findings(answer).map_err(anyhow_exit)?,
+    &remaining_rounds::findings(answer, &list, session_id).map_err(anyhow_exit)?,
   ))
 }
 

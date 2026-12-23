@@ -2831,6 +2831,92 @@ async fn an_item_handed_to_another_session_is_held_twice_then_stored_on_the_thir
   assert_eq!(findings, [json!([finding]), json!([finding])], "both held reads keep their findings");
 }
 
+/// The `ITEM` lines of a Remaining read answer over `items`: item `named` reads OWN yes, ALONE yes, ASKS 2, and every
+/// other item passes.
+fn split_lines(items: usize, named: usize) -> String {
+  (1..=items)
+    .map(|number| {
+      let named = number == named;
+      format!(
+        "ITEM {number} | OWN: {} | ALONE: {} | ASKS: {}",
+        if named { "yes" } else { "no" },
+        if named { "yes" } else { "no" },
+        if named { "2" } else { "0" }
+      )
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+#[tokio::test]
+async fn an_item_named_as_a_line_of_work_is_held_twice_then_stored_on_the_third_submission() {
+  let home = Home::new();
+  let sid = home.manager("split-held", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+  let list = ["Build the parser", "Land the list", "Ship the release"];
+  let text = json!({"remaining": list}).to_string();
+  let hold = format!("Yes.\nOWNERSHIP: none\n{}", split_lines(list.len(), 2));
+  let judged: Vec<String> = list.iter().map(|item| item.to_string()).collect();
+
+  for _ in 0..2 {
+    let unread = unread_waiting(&home.features, &sid, &text).await.expect("the query answers");
+    assert_eq!(unread["remaining"], json!(list), "the submission reads the list");
+    record_remaining_check(&home.features, &sid, &read_text_of(&unread), "synthetic-haiku", &hold)
+      .await
+      .expect("the held read records");
+    let lines = remaining_rounds::hold_lines(
+      &remaining_rounds::findings(&hold, &judged, &sid).expect("the answer parses"),
+    );
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("item 2 \"Land the list\""), "{lines:?}");
+    assert!(lines[0].contains("prompts/task_manager.md"), "{lines:?}");
+    assert!(lines[0].contains("manager child"), "{lines:?}");
+  }
+
+  let unread =
+    unread_waiting(&home.features, &sid, &text).await.expect("the third submission answers");
+  assert!(unread.get("remaining").is_none(), "the third submission reads nothing: {unread}");
+  set_status(&home.features, &sid, &text).await.expect("the third submission stores the list");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
+  let findings: Vec<Value> =
+    remaining_checks(&home, &sid).iter().map(|check| check["findings"].clone()).collect();
+  assert_eq!(findings.len(), 2, "both held reads keep their findings: {findings:?}");
+  assert!(
+    findings.iter().all(|findings| findings.as_array().is_some_and(|items| {
+      items.iter().any(|item| item.as_str().is_some_and(|text| text.contains("item 2")))
+    })),
+    "{findings:?}"
+  );
+}
+
+#[tokio::test]
+async fn ownership_and_split_findings_share_one_round_count() {
+  let home = Home::new();
+  let sid = home.manager("shared-rounds", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+  let list = ["Hand the review to the parent", "Land the list", "Ship the release"];
+  let text = json!({"remaining": list}).to_string();
+  let ownership = format!(
+    "No.\nOWNERSHIP: item 1: the next step belongs to the parent session.\n{}",
+    split_lines(list.len(), 0)
+  );
+  let split = format!("Yes.\nOWNERSHIP: none\n{}", split_lines(list.len(), 2));
+
+  for hold in [&ownership, &split] {
+    let unread = unread_waiting(&home.features, &sid, &text).await.expect("the query answers");
+    assert_eq!(unread["remaining"], json!(list), "each held submission reads the list");
+    record_remaining_check(&home.features, &sid, &read_text_of(&unread), "synthetic-haiku", hold)
+      .await
+      .expect("the held read records");
+  }
+
+  let unread =
+    unread_waiting(&home.features, &sid, &text).await.expect("the third submission answers");
+  assert!(unread.get("remaining").is_none(), "the third submission reads nothing: {unread}");
+  set_status(&home.features, &sid, &text).await.expect("the third submission stores the list");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
+}
+
 #[tokio::test]
 async fn an_item_that_waits_on_ci_with_this_session_acting_next_stores() {
   let home = Home::new();

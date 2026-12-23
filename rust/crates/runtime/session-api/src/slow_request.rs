@@ -1,0 +1,201 @@
+//! The `slow_request` line: where a slow read of the session list, the task tree or the live count spent its time.
+
+use std::time::{Duration, Instant};
+
+use axum::http::Uri;
+use charliebot_core::timefmt::duration_millis;
+use charliebot_store::request_probe::{self, RequestProbe};
+use charliebot_store::{StoreError, StoreResult};
+use nix::sys::resource::{UsageWho, getrusage};
+
+use crate::route_support::query_pairs;
+
+/// A request above this queue and work time writes the line.
+const SLOW_REQUEST: Duration = Duration::from_secs(1);
+
+/// The query keys the line carries. Every other key stays out of the log, so a credential in a query never reaches it.
+const LOGGED_QUERY_KEYS: [&str; 3] = ["parent_id", "ids", "compact"];
+
+/// [`blocking_store`](crate::route_support::blocking_store) for the request at `uri`, writing one `slow_request` line
+/// when the queue for a blocking thread plus the work exceeds [`SLOW_REQUEST`].
+///
+/// The line is written on the blocking thread, so it survives a client that gave up, and reading `/proc` there blocks
+/// no runtime worker.
+pub(crate) async fn blocking_store_logged<T, F>(uri: &Uri, work: F) -> StoreResult<T>
+where
+  T: Send + 'static,
+  F: FnOnce() -> StoreResult<T> + Send + 'static,
+{
+  let uri = uri.clone();
+  let queued = Instant::now();
+  tokio::task::spawn_blocking(move || {
+    let queue = queued.elapsed();
+    let faults_before = thread_major_faults();
+    let (result, probe) = request_probe::collect(work);
+    let total = queued.elapsed();
+    if total > SLOW_REQUEST {
+      let major_faults = thread_major_faults() - faults_before;
+      log_line(&uri, total, queue, major_faults, &probe);
+    }
+    result
+  })
+  .await
+  .map_err(|error| StoreError::new(error.to_string()))?
+}
+
+/// The major page faults this thread has taken.
+fn thread_major_faults() -> i64 {
+  getrusage(UsageWho::RUSAGE_THREAD)
+    .expect("getrusage accepts RUSAGE_THREAD on Linux")
+    .major_page_faults()
+}
+
+fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, probe: &RequestProbe) {
+  let query = query_pairs(uri)
+    .filter(|(key, _)| LOGGED_QUERY_KEYS.contains(&key.as_ref()))
+    .map(|(key, value)| format!("{key}={value}"))
+    .collect::<Vec<_>>()
+    .join("&");
+  let millis = |lap: Option<Duration>| lap.map(duration_millis);
+  tracing::warn!(
+    target: "charliebot_session_api",
+    path = uri.path(),
+    query,
+    total_ms = duration_millis(total),
+    blocking_queue_ms = duration_millis(queue),
+    tree_flight_wait_ms = millis(probe.tree_flight_wait),
+    tree_patch_merge_ms = millis(probe.tree_patch_merge),
+    tree_rows_lock_wait_ms = millis(probe.tree_rows_lock_wait),
+    page_compute_ms = millis(probe.page_compute),
+    sessions_visited = probe.sessions_visited,
+    history_reads = probe.history_reads,
+    held_run_reasons_ms = millis(probe.held_run_reasons),
+    tree_page_memo_hit = probe.tree_page_memo_hit,
+    live_count_memo_hit = probe.live_count_memo_hit,
+    corpus_memo_hit = probe.corpus_memo_hit,
+    rows_memo_hit = probe.rows_memo_hit,
+    listing_body_memo_hit = probe.listing_body_memo_hit,
+    major_faults,
+    io_pressure = pressure("/proc/pressure/io"),
+    cpu_pressure = pressure("/proc/pressure/cpu"),
+    "slow_request"
+  );
+}
+
+/// The 10-second averages of one pressure file, as `some=1.23 full=0.45`, or `unavailable` on a kernel without
+/// pressure accounting.
+fn pressure(path: &str) -> String {
+  let Ok(text) = std::fs::read_to_string(path) else {
+    return "unavailable".to_string();
+  };
+  text
+    .lines()
+    .filter_map(|line| {
+      let mut words = line.split_whitespace();
+      let kind = words.next()?;
+      let average = words.find_map(|word| word.strip_prefix("avg10="))?;
+      Some(format!("{kind}={average}"))
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::BTreeMap;
+  use std::sync::mpsc;
+  use std::sync::{Arc, Mutex};
+  use std::thread;
+
+  use axum::body::Body;
+  use axum::http::{Request, StatusCode};
+  use charliebot_core::test_support::{EventSink, install_events};
+  use tower::ServiceExt;
+  use tracing::Event;
+  use tracing::field::{Field, Visit};
+
+  use super::SLOW_REQUEST;
+  use crate::test_support::feature_context;
+
+  type Fields = BTreeMap<String, String>;
+
+  #[derive(Default)]
+  struct Lines(Mutex<Vec<Fields>>);
+
+  struct Record<'a>(&'a mut Fields);
+
+  impl Visit for Record<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+      self.0.insert(field.name().to_string(), value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+      self.0.insert(field.name().to_string(), format!("{value:?}"));
+    }
+  }
+
+  impl EventSink for Lines {
+    fn event(&self, event: &Event<'_>) {
+      let mut fields = Fields::new();
+      event.record(&mut Record(&mut fields));
+      if fields.get("message").is_some_and(|name| name == "slow_request") {
+        self.0.lock().expect("the lines lock").push(fields);
+      }
+    }
+  }
+
+  // The slow request has to outlast SLOW_REQUEST, which is past the unit-test time limit.
+  #[test]
+  #[ignore = "integration"]
+  fn a_slow_request_logs_its_wait_points_and_a_fast_one_logs_nothing() {
+    let lines = Arc::new(Lines::default());
+    let sink = Arc::clone(&lines);
+    // The line is written on a blocking thread, and a capture covers the thread that installs it.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .on_thread_start(move || std::mem::forget(install_events(sink.clone())))
+      .build()
+      .expect("the runtime builds");
+    let (_home, handles) = feature_context();
+    let app = crate::routes::routes(&handles);
+    let get = || {
+      let request =
+        Request::get("/api/sessions/tree?token=hunter2&compact=1").body(Body::empty()).unwrap();
+      let response = runtime.block_on(app.clone().oneshot(request)).expect("the route answers");
+      assert_eq!(response.status(), StatusCode::OK);
+    };
+
+    let (held, locked) = mpsc::channel();
+    let store = Arc::clone(&handles.features.store);
+    let holder = thread::spawn(move || {
+      let _rows = store.lock_tree_rows_for_test();
+      held.send(()).expect("the test waits for the lock");
+      thread::sleep(SLOW_REQUEST * 3 / 2);
+    });
+    locked.recv().expect("the holder takes the lock");
+    get();
+    holder.join().expect("the holder ends");
+    get();
+
+    let lines = lines.0.lock().expect("the lines lock");
+    assert_eq!(lines.len(), 1, "only the slow request writes a line: {lines:?}");
+    let line = &lines[0];
+    let number = |name: &str| line[name].parse::<u64>().expect(name);
+    assert!(number("total_ms") >= 1000, "{line:?}");
+    assert!(number("tree_rows_lock_wait_ms") >= 1000, "{line:?}");
+    assert_eq!(line["query"], "compact=1", "{line:?}");
+    assert_eq!(line["tree_page_memo_hit"], "false", "{line:?}");
+    for name in [
+      "blocking_queue_ms",
+      "page_compute_ms",
+      "sessions_visited",
+      "history_reads",
+      "held_run_reasons_ms",
+      "major_faults",
+      "io_pressure",
+      "cpu_pressure",
+    ] {
+      assert!(line.contains_key(name), "{name} is missing: {line:?}");
+    }
+  }
+}

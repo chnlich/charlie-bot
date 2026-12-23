@@ -15,6 +15,7 @@ use charliebot_core::env_switch;
 
 #[cfg(test)]
 use crate::error::StoreResult;
+use crate::request_probe::Lap;
 
 /// The environment switch for the shared foreground build.
 pub(crate) const USE_TREE_INDEX_SINGLE_FLIGHT: &str = "USE_TREE_INDEX_SINGLE_FLIGHT";
@@ -124,6 +125,7 @@ impl TreeIndexFlight {
   /// Wait until no build is in flight, and report true. Report false as soon as `should_stop` holds, leaving the leader
   /// running.
   pub(crate) fn wait_idle(&self, should_stop: &mut impl FnMut() -> bool) -> bool {
+    let _lap = Lap::start(|probe| &mut probe.tree_flight_wait);
     self.waited.fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     self.waiters.fetch_add(1, std::sync::atomic::Ordering::AcqRel);

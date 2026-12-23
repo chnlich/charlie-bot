@@ -38,6 +38,7 @@ use crate::metadata::{
   THINKING_SINCE, TaskApprover, TaskProfile, TaskSpec, UtcDateTime, WORK_STATE,
 };
 use crate::path_error;
+use crate::request_probe::{self, Lap};
 use crate::run_facts::{CachedRunFacts, RunFacts};
 use crate::run_records::{HostBoot, RunDisplayState, RunOutcomeKind, RunRecord};
 use crate::task_reparent;
@@ -1279,14 +1280,20 @@ impl Store {
       limit,
     };
     if let Some(page) = self.memoized_tree_page(key)? {
+      request_probe::note(|probe| probe.tree_page_memo_hit = Some(true));
       return Ok(page);
     }
+    let lock_wait = Lap::start(|probe| &mut probe.tree_rows_lock_wait);
     let _computing = self.tree_rows_lock.lock().expect("tree rows lock is not poisoned");
+    drop(lock_wait);
     self.tree_rows_lock_acquisitions.fetch_add(1, Ordering::Relaxed);
     // Another request may have filled the memo while this one waited for the computation lock.
     if let Some(page) = self.memoized_tree_page(key)? {
+      request_probe::note(|probe| probe.tree_page_memo_hit = Some(true));
       return Ok(page);
     }
+    request_probe::note(|probe| probe.tree_page_memo_hit = Some(false));
+    let _compute = Lap::start(|probe| &mut probe.page_compute);
     #[cfg(test)]
     {
       let hook = self.tree_rows_hook.lock().expect("tree rows hook mutex is not poisoned").clone();
@@ -1322,6 +1329,7 @@ impl Store {
       }
       rows.push(row);
     }
+    request_probe::note(|probe| probe.sessions_visited = Some(reads.identities.len()));
     // A run record written during the pass leaves the rows a mix of two verdicts. No memo entry names that page.
     if self.records_generation() == records_generation && !reads.proc_dependent {
       let (ids, identity_values): (Vec<String>, Vec<Option<FileIdentity>>) =

@@ -17,6 +17,7 @@ use charliebot_store::metadata::{
   SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, TASK_STATE,
   THINKING_SINCE, TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
 };
+use charliebot_store::request_probe;
 use charliebot_store::sidebar_state::{
   HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
 };
@@ -296,6 +297,7 @@ pub(crate) fn page_json_text(
       && whole.active.as_deref() == active
       && whole.source.holds(page)
     {
+      request_probe::note(|probe| probe.rows_memo_hit = Some(true));
       PagePhases::note(phases.as_deref_mut(), |p| p.rows_memo_hit = Some(true));
       return Ok(Arc::clone(&whole.text));
     }
@@ -318,9 +320,11 @@ pub(crate) fn page_json_text(
     && whole.active.as_deref() == active
     && whole.inputs == inputs
   {
+    request_probe::note(|probe| probe.rows_memo_hit = Some(true));
     PagePhases::note(phases.as_deref_mut(), |p| p.rows_memo_hit = Some(true));
     return Ok(Arc::clone(&whole.text));
   }
+  request_probe::note(|probe| probe.rows_memo_hit = Some(false));
   PagePhases::note(phases, |p| p.rows_memo_hit = Some(false));
   let previous: HashMap<String, RowInputs> =
     state.whole.take().map_or_else(HashMap::new, |whole| {

@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, Uri};
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::brotli_form;
@@ -31,6 +31,7 @@ use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::metadata::{
   HAS_RUNNING_TASKS, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime,
 };
+use charliebot_store::request_probe;
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use serde_json::{Value, json};
@@ -38,6 +39,7 @@ use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::route_support::{Query, blocking_store, store_error};
 use crate::sidebar::{self, SidebarFields};
+use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
 
 use history_answer::{HistoryAnswer, HistoryMemo, RunRecords, history_response};
@@ -144,8 +146,10 @@ pub(crate) fn live_count(
   if let Some(count) =
     memoized_live_count(store, registry, generation, &archived, &roots, sidebar_generation)?
   {
+    request_probe::note(|probe| probe.live_count_memo_hit = Some(true));
     return Ok(count);
   }
+  request_probe::note(|probe| probe.live_count_memo_hit = Some(false));
   let mut listed = store.list_session_rows(Some(SessionStatus::Active), None, Some(false))?;
   listed.retain(|row| listed_in_a_tab(&roots, &row.id));
   let derived = sidebar::resolve_sidebar_state(
@@ -688,11 +692,11 @@ fn bucket_peaks(
   buckets
 }
 
-async fn now(State(features): State<Arc<FeatureContext>>) -> Response {
+async fn now(State(features): State<Arc<FeatureContext>>, uri: Uri) -> Response {
   let store = Arc::clone(&features.store);
   let registry = Arc::clone(&features.hooks);
-  match blocking_store(move || Ok(live_count(&store, &registry)?.to_json(UtcDateTime::now()))).await
-  {
+  let count = move || Ok(live_count(&store, &registry)?.to_json(UtcDateTime::now()));
+  match blocking_store_logged(&uri, count).await {
     Ok(body) => responses::fast_json(StatusCode::OK, &body),
     Err(error) => store_error(error),
   }
@@ -1126,7 +1130,7 @@ mod tests {
       test_support::create_node(&features.store, "now-worker", None, TaskProfile::Worker).await;
     write_running_run(&features.store, &worker.id, "work");
 
-    let response = now(State(Arc::clone(&features))).await;
+    let response = now(State(Arc::clone(&features)), Uri::from_static(NOW_PATH)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = crate::test_support::answer(response).await.1;
     assert_eq!(body["running"], 1);

@@ -20,6 +20,7 @@ use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::events::{SharedChatEventRange, WHOLE_LOG_LOGGED_BYTES};
 use crate::lock::lock;
 use crate::ndjson;
+use crate::request_probe;
 use crate::store::CachedChatEvents;
 use crate::{Store, StoreError, StoreResult};
 
@@ -184,6 +185,7 @@ impl Store {
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<IndexedChatEvents> {
     self.history_work.file_reads.fetch_add(1, Ordering::Relaxed);
+    request_probe::note(|probe| probe.history_reads += 1);
     let started = Instant::now();
     let read = off_worker(|| {
       #[cfg(test)]
@@ -243,6 +245,7 @@ impl Store {
       if let Some(hook) = read_hook {
         hook();
       }
+      request_probe::note(|probe| probe.history_reads += 1);
       let (indexed, bytes) = ndjson::read_file_compact_sized_until_indexed(&path, &mut || false)?;
       let (indexed, line_count) = indexed.expect("a read that no stop request ends returns events");
       let (events, indices) = split_indexed_events(indexed, archive_offset);

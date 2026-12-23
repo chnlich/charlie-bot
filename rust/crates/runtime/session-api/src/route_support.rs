@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Request, Uri};
 use axum::response::Response;
 use charliebot_compat::extract;
 use charliebot_store::{StoreError, StoreResult};
@@ -21,6 +21,11 @@ where
   tokio::task::spawn_blocking(work).await.map_err(|error| StoreError::new(error.to_string()))?
 }
 
+/// The query string's decoded pairs, in order, as [`Query::new`] documents.
+pub(crate) fn query_pairs(uri: &Uri) -> impl Iterator<Item = (Cow<'_, str>, Cow<'_, str>)> {
+  uri.query().unwrap_or_default().split('&').filter(|part| !part.is_empty()).map(decode_pair)
+}
+
 pub(crate) struct Query<'a> {
   values: Vec<(Cow<'a, str>, Cow<'a, str>)>,
 }
@@ -33,9 +38,7 @@ impl<'a> Query<'a> {
   /// copy of them. The sidebar's status poll names its row set in one `ids` value of several kilobytes and repeats it
   /// every few seconds. Copying that value was most of the route's query cost.
   pub(crate) fn new(request: &'a Request<Body>) -> Self {
-    let raw = request.uri().query().unwrap_or_default();
-    let values = raw.split('&').filter(|part| !part.is_empty()).map(decode_pair).collect();
-    Query { values }
+    Query { values: query_pairs(request.uri()).collect() }
   }
 
   pub(crate) fn get(&self, key: &str) -> Option<&str> {

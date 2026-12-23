@@ -29,6 +29,7 @@ use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT,
   RUN_BACKEND, SessionMetadata, TASK_STATE, THINKING_SINCE, UtcDateTime, WORK_STATE,
 };
+use charliebot_store::request_probe::Lap;
 use charliebot_store::sidebar_state::{self, DerivedSidebarMap};
 use charliebot_store::{ArchiveCursor, Store, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
@@ -37,6 +38,7 @@ use crate::api;
 use crate::listing::{self, CompactListingMemo, ListingForm, SessionsListMemos};
 use crate::route_support::{Query, blocking_store, store_error};
 use crate::sidebar::SidebarFields;
+use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
 use crate::{search, sidebar, status_delta, tree, write_routes};
 
@@ -350,6 +352,7 @@ async fn list_active(
   State(features): State<Arc<FeatureContext>>,
   request: Request<Body>,
 ) -> Response {
+  let uri = request.uri().clone();
   // `ids` asks for a row refresh: the named rows that the Workspace lists, and the ids it no longer lists.
   let query = Query::new(&request);
   if let Some(raw_ids) = query.get("ids") {
@@ -360,7 +363,7 @@ async fn list_active(
         &json!({"detail": "ids must name at least one session"}),
       );
     }
-    let response = blocking_store(move || {
+    let response = blocking_store_logged(&uri, move || {
       let page = listing::active_page_rows_for(&features.store, &features.hooks, &ids)?;
       let text = listing::row_refresh_text(&features.store, &page, &ids)?;
       Ok(responses::fast_json_rendered(StatusCode::OK, text.into_bytes()))
@@ -400,7 +403,7 @@ async fn list_active(
   // The open session the first screen keeps visible, whatever its rank in the list. A page names it so the reader's
   // own row stays painted after a filter switch.
   let active = query.get("active").map(str::to_string);
-  let response = blocking_store(move || {
+  let response = blocking_store_logged(&uri, move || {
     // The sidebar corpus is already filtered to the rows the Workspace lists, and it is kept until the corpus, the
     // subtree roots or the overlays move.
     let page = listing::active_page_rows(&features.store, &features.hooks)?;
@@ -977,8 +980,10 @@ async fn session_tree(
   };
   let parent_id = parent_id.map(str::to_string);
   let cursor = query.get(api::SESSION_TREE_CURSOR_QUERY).map(str::to_string);
-  let page = blocking_store(move || {
+  let page = blocking_store_logged(request.uri(), move || {
+    let lap = Lap::start(|probe| &mut probe.held_run_reasons);
     let held = handles.tasks.adapter.held_run_reasons()?;
+    drop(lap);
     tree::tree_page(
       &handles.features.store,
       &held,

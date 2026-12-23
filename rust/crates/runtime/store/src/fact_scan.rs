@@ -41,6 +41,7 @@ use crate::fact_checkpoint::{
 };
 use crate::lock::lock;
 use crate::ndjson;
+use crate::request_probe;
 use crate::run_facts::RunFacts;
 use crate::scan_flight::ScanTarget;
 use crate::scanned_facts::{FoldBooking, ScannedLiveFacts};
@@ -428,6 +429,7 @@ impl Store {
       {
         lock(&self.event_read_caches, "event read cache mutex").archive_file_reads += 1;
       }
+      request_probe::note(|probe| probe.history_reads += 1);
       let scanned = ndjson::read_file_lines_split(path, scan_line)?;
       events.extend(scanned.into_iter().map(Arc::new));
     }
@@ -594,6 +596,7 @@ impl Store {
 
 /// The bytes of one event log, read whole when small and mapped otherwise.
 pub(crate) fn read_log(path: &Path) -> StoreResult<Option<FileBytes>> {
+  request_probe::note(|probe| probe.history_reads += 1);
   match fsutil::read_or_map_file(path) {
     Ok(bytes) => Ok(bytes),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -1692,5 +1695,14 @@ mod tests {
     warmed.load_chat_events_shared_sync("synthetic").unwrap();
     assert!(matches!(warmed.scan_cold_snapshot("synthetic").unwrap(), ColdSnapshot::Warm(_)));
     assert!(warmed.run_has_terminal_outcome("synthetic", "run-1").unwrap());
+  }
+
+  #[test]
+  fn a_cold_fact_scan_counts_its_history_read() {
+    let (_home, store) = make_test_store();
+    write_events(&store, [json!({"id": "event-a", "type": "user"})]);
+    let (scan, probe) = crate::request_probe::collect(|| store.scan_live_facts("synthetic"));
+    assert!(scan.unwrap().is_some());
+    assert_eq!(probe.history_reads, 1);
   }
 }

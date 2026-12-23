@@ -73,6 +73,7 @@ mod non_finite_constants;
 pub mod projection;
 mod read_memos;
 pub mod reply_order;
+pub mod request_probe;
 pub mod requester_quotes;
 pub mod run_conclusion;
 mod run_display_state;

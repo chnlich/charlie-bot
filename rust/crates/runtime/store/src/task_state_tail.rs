@@ -16,6 +16,7 @@ use charliebot_core::env_switch;
 
 use crate::event_types::FileIdentity;
 use crate::read_memos::ends_with_newline;
+use crate::request_probe;
 use crate::task_tree_state::{CachedTaskStateTail, TaskState};
 use crate::{Store, StoreResult};
 
@@ -82,6 +83,7 @@ impl Store {
     if !ends_with_newline(&self.chat_events_path(session_id), then.size)? {
       return Ok(None);
     }
+    request_probe::note(|probe| probe.history_reads += 1);
     let (appended, _examined) =
       self.lifecycle_state_appended(session_id, &(then.size..now.size))?;
     Ok(Some(appended.unwrap_or_else(|| prior.state.clone())))

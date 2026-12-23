@@ -59,7 +59,7 @@ use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::{
   SessionMetadata, TaskApprover, TaskProfile, TaskSpec, ThreadMetadata, UtcDateTime,
 };
-use charliebot_store::run_records::{RAW_LOG_NAME, RunKind, RunRecord};
+use charliebot_store::run_records::{MIDTURN_INPUT_LOG_NAME, RAW_LOG_NAME, RunKind, RunRecord};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::recovery::{self, PassCounters};
 use charliebot_tasks::task_runtime::TaskRuntime;
@@ -1963,6 +1963,79 @@ fn devin_setup(root: &Root, fake_bin: &Path) -> anyhow::Result<Setup> {
   registry.install_package("test.devin", register_test_devin)?;
   let config = config_text(root, &[], &[option_yaml("devin", "devin", None)])?;
   Setup::new(root, registry, &config)
+}
+
+/// A devin run that recovery follows again, whose log then delivers a rate limit, holds its model until the stated
+/// reset.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_resumed_devin_worker_holds_its_model_until_the_stated_reset() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let fake_bin = root.path().join("fake-bin");
+  stage_fake_devin(&fake_bin)?;
+  let setup = devin_setup(&root, &fake_bin)?;
+  let store = &setup.features.store;
+  let session_id = store
+    .create_task(
+      CreateTask {
+        request_id: "t1".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Worker,
+        task: Some(TaskSpec { goal: "t1".to_string(), ..TaskSpec::default() }),
+        name: Some("S".to_string()),
+        backend: Some("devin".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?
+    .id;
+  let run = RunRecord {
+    backend: Some("devin".to_string()),
+    model: Some("test-model".to_string()),
+    ..synthetic_run(&session_id, "t1", RunKind::Work)
+  };
+  let guard = store.control_lock().await;
+  store.register_run_locked(&guard, &session_id, run, None).await?;
+  drop(guard);
+  let mut process =
+    Command::new("/bin/sleep").arg(HOLD_SECONDS.to_string()).process_group(0).spawn()?;
+  setup.guard.track(process.id());
+  let pid_start = identity::pin_process_identity(process.id())
+    .pid_start
+    .context("the process has a stat line")?;
+  store.record_launch(&session_id, "t1", process.id(), &pid_start).await?;
+  process.kill()?;
+  process.wait()?;
+  let run_dir = store.run_dir(&session_id, "t1");
+  fs::create_dir_all(&run_dir)?;
+  // The log as a devin turn leaves it: the input log names the prompt, and the output answers it with the refusal.
+  fs::write(run_dir.join(MIDTURN_INPUT_LOG_NAME), "{\"key\":\"4\",\"inputs\":[]}\n")?;
+  let session = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"devin-acp-fake"}}"#;
+  let refusal = DEVIN_INCIDENT.replace("22 seconds", "600 seconds");
+  let answer = format!(r#"{{"jsonrpc":"2.0","id":4,"error":{refusal}}}"#);
+  fs::write(run_dir.join(RAW_LOG_NAME), format!("{session}\n{answer}\n"))?;
+  let started = UtcDateTime::now();
+
+  let mut counters = PassCounters::default();
+  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None)
+    .await?;
+  settle_until(|| Ok(!setup.tasks.adapter.drives_a_run_of_for_test(&session_id))).await?;
+
+  let held = setup
+    .tasks
+    .pool
+    .ledger()
+    .active(&QuotaBucketKey::Option { option_id: "devin".to_string() }, UtcDateTime::now())?
+    .context("the refused model is held")?;
+  let remaining = held.out_until.into_inner() - started.into_inner();
+  assert!(
+    remaining > TimeDuration::minutes(9) && remaining < TimeDuration::minutes(11),
+    "{remaining}"
+  );
+  Ok(())
 }
 
 /// The fake devin's call count after the run, read from `call-count`.

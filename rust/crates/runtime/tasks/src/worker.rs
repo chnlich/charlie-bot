@@ -141,6 +141,15 @@ impl QuotaExhaustedError {
     self.account_label.as_deref()
   }
 
+  /// Records the reset the backend read from this error's text. Where the text states none, the error keeps the reset
+  /// it already carries.
+  fn record_stated_reset(&mut self, retry: Option<RetryAfter>) {
+    if let Some(retry) = retry {
+      self.resets_at = Some(retry.resets_at);
+    }
+    self.retry_after = retry;
+  }
+
   fn with_account_label(mut self, account_label: Option<String>) -> Self {
     self.account_label = account_label;
     self
@@ -888,11 +897,7 @@ impl Worker {
           let _ = acknowledged.send(acknowledgement);
           if let Err(mut error) = result {
             if let Some(quota) = error.downcast_mut::<QuotaExhaustedError>() {
-              let retry = runner.retry_after(&quota.message).await;
-              if let Some(retry) = retry {
-                quota.resets_at = Some(retry.resets_at);
-              }
-              quota.retry_after = retry;
+              quota.record_stated_reset(runner.retry_after(&quota.message).await);
             }
             return Err(self.stop_after(&runner, error).await);
           }
@@ -1139,7 +1144,12 @@ impl RunProcess for ResumeProcess<'_> {
             .worker
             .follow_resumed(&self.sink, follow, watch, launch.account_label.as_deref())
             .await;
-          result.map_err(|error| keyed_run_failure(error, keyed))
+          let Err(mut error) = result else { return result };
+          if let Some(quota) = error.downcast_mut::<QuotaExhaustedError>() {
+            let built = self.worker.build_resumed_backend()?;
+            quota.record_stated_reset(built.backend.retry_after(&quota.message));
+          }
+          Err(keyed_run_failure(error, keyed))
         }
         None => self.spawn.run(launch, watch, relays).await,
       }

@@ -32,6 +32,12 @@ function consumePageLoadCause() {
   return JSON.parse(raw);
 }
 
+// Whether the protocol recovery loaded this page (websocket.js handleProtocolClose): a reload nobody asked for. The mark
+// leaves at the first catch-up against the new protocol, so an open reads it as it lands.
+function isProtocolRecoveryLoad() {
+  return sessionStorage.getItem(PROTOCOL_RECOVERY_KEY) !== null;
+}
+
 function pageTabId() {
   let id = sessionStorage.getItem(PAGE_TAB_ID_KEY);
   if (id === null) {

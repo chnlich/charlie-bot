@@ -1,4 +1,4 @@
-# The host release lock that scripts/release.sh and scripts/switch-server.sh hold in turn. This file is the one
+# The host release lock that scripts/release.sh, scripts/switch-server.sh and scripts/auto-return.sh hold in turn. This file is the one
 # definition of the lock: one lock file per host, outside the repository, and the holder record beside it.
 #
 #   release_lock_take SCRIPT COMMIT   take the lock without waiting; 0 this caller holds it, 1 it does not
@@ -15,6 +15,8 @@ RELEASE_LOCK_FILE="${CHARLIEBOT_RELEASE_LOCK:-$CHARLIEBOT_RELEASE_LOCK_HOME}"
 RELEASE_LOCK_RECORD="$RELEASE_LOCK_FILE.holder"
 # RELEASE_LOCK_MINE: this process took the lock and owns the record, so it is the one that removes it.
 RELEASE_LOCK_MINE=0
+# RELEASE_LOCK_FD: the descriptor that holds the taken lock, for a caller that closes it for a child that outlives it.
+RELEASE_LOCK_FD=""
 # release_lock_take SCRIPT COMMIT: takes the host release lock for SCRIPT working on COMMIT, and returns 0 when this
 # caller holds it. It returns 1, prints the holder's record and changes nothing when another caller holds the lock,
 # and 1 with the reason when the lock cannot be taken. It never waits and never retries.
@@ -48,6 +50,7 @@ release_lock_take() {
   printf 'script=%s commit=%s pid=%s started=%s\n' "$script" "$commit" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     > "$RELEASE_LOCK_RECORD"
   RELEASE_LOCK_MINE=1
+  RELEASE_LOCK_FD=$fd
   return 0
 }
 

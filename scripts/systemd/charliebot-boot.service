@@ -3,10 +3,12 @@ Description=Start the CharlieBot server in a pane of the default tmux server
 Wants=charliebot-agents.slice
 After=charliebot-agents.slice
 
-# The boot start. It does nothing when a server already listens on the home's port or when the tmux session
-# "charliebot" exists. Otherwise it runs the launcher's preflight and the release's --check-config, creates the session
-# on the default tmux server and types the launcher into its pane, the same pane shape scripts/switch-server.sh
-# restarts. The pane's login shell outlives the server, and the tmux server outlives this unit.
+# The boot start, which scripts/auto-return.sh also runs after an unexpected stop. It does nothing when a server already
+# listens on the home's port or when a pane of the tmux session "charliebot" runs the launcher. Otherwise it runs the
+# launcher's preflight and the release's --check-config and types the launcher into a pane on the default tmux server, the
+# same pane shape scripts/switch-server.sh restarts: the pane of a new session "charliebot", or, when that session
+# exists, its first idle shell (out of copy mode), else a new window of it. The pane's login shell outlives the server,
+# and the tmux server outlives this unit.
 #
 # A listener counts only when ss shows its process, as the switch's listener check does: tailscaled's serve listeners
 # on the same port are root-owned and show none, so they do not read as a running server.
@@ -37,12 +39,29 @@ ExecStart=/bin/bash -c 'set -euo pipefail; \
   if [ -n "$$(ss -Hltnp "sport = :$$port" | awk \'/pid=/\')" ]; then \
     echo "boot start: port $$port has a listener; nothing started"; exit 0; \
   fi; \
+  panes=""; \
   if tmux has-session -t "=$$session" 2>/dev/null; then \
-    echo "boot start: tmux session $$session exists; nothing started"; exit 0; \
+    panes="$$(tmux list-panes -s -t "=$$session" -F \'#{pane_id} #{pane_pid} #{pane_current_command}\')"; \
   fi; \
+  idle=""; \
+  while read -r id pid command; do \
+    [ -n "$$id" ] || continue; \
+    if pgrep -P "$$pid" -f start-server.sh >/dev/null; then \
+      echo "boot start: pane $$id runs the launcher; nothing started"; exit 0; \
+    fi; \
+    if [ -z "$$idle" ] && [[ "$$command" =~ ^-?(bash|zsh|fish|dash|sh)$$ ]] && ! pgrep -P "$$pid" >/dev/null; then \
+      idle="$$id"; \
+    fi; \
+  done <<<"$$panes"; \
   "$$clone/scripts/start-server.sh" --preflight; \
   CHARLIEBOT_HOME="$$home" CHARLIEBOT_REPO_ROOT="$$clone" "$$releases/current/charliebot-server" --check-config; \
-  pane="$$(tmux new-session -d -P -F \'#{pane_id}\' -s "$$session" -c "$$clone")"; \
+  if [ -z "$$panes" ]; then \
+    pane="$$(tmux new-session -d -P -F \'#{pane_id}\' -s "$$session" -c "$$clone")"; \
+  elif [ -n "$$idle" ]; then \
+    pane="$$idle"; tmux send-keys -t "$$pane" -X cancel 2>/dev/null || true; \
+  else \
+    pane="$$(tmux new-window -d -P -F \'#{pane_id}\' -t "=$$session:" -c "$$clone")"; \
+  fi; \
   launch="cd $$clone && env CHARLIEBOT_HOME=$$home CHARLIEBOT_RELEASES_DIR=$$releases CHARLIEBOT_LOG_DIR=$$logs"; \
   launch="$$launch ./scripts/start-server.sh $${CHARLIEBOT_BOOT_LAUNCH_ARGS:-}"; \
   tmux send-keys -t "$$pane" C-u "$$launch" Enter; \

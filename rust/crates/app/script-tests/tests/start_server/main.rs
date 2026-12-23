@@ -121,6 +121,35 @@ fn launcher_log_writer_outlives_sigint_and_records_the_exit_line() {
   );
 }
 
+/// A Ctrl-C in the launcher's checks is a deliberate stop as much as one that the server handles: the log ends with the
+/// same exit line, after a launch line, which the switch's check requires of every server log.
+#[test]
+#[ignore = "integration"]
+fn a_ctrl_c_during_the_launcher_checks_leaves_the_deliberate_exit_line() {
+  for hang_in_preflight in [true, false] {
+    let sandbox = Sandbox::new();
+    sandbox.install_systemd_stubs();
+    let releases = sandbox.dir("releases");
+    let marker = sandbox.root().join("in-check");
+    let hang = format!("touch '{}'\nsleep 60\n", marker.display());
+    if hang_in_preflight {
+      sandbox.stub("systemctl", &hang);
+    }
+    install_release(&releases, &format!("#!/usr/bin/env bash\n{hang}"));
+    let (env, log_dir) = launcher_environment(&sandbox, &releases);
+    let mut child = start_launcher(&env);
+    assert!(hold::within(Duration::from_secs(8), || marker.exists()), "the check never ran");
+
+    child.signal(Signal::SIGINT);
+    child.wait().expect("wait for the launcher");
+
+    let log_text = read_log(&log_dir);
+    let first = log_text.lines().next().unwrap_or_default();
+    assert!(first.contains("launcher: implementation="), "{log_text:?}");
+    assert!(log_text.trim_end().ends_with(EXIT_LINE), "{log_text:?}");
+  }
+}
+
 /// The launcher's whole group ends with its test process, which is killed here with SIGKILL. No guard runs, and the
 /// watchdog kills the group when the pipe's write end closes.
 #[test]

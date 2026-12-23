@@ -44,6 +44,9 @@ A release-run server reads page templates, page packages, static assets, prompt 
 from the release directory beside its binary; a server without a release reads them from the checkout. Agents run the
 `charliebot` CLI in the directory the server was launched from.
 
+To stop the server on purpose, press Ctrl-C in its pane: it then stays stopped. Where the crontab line of
+`scripts/auto-return.sh` is on, the script undoes any other stop within about a minute.
+
 After the switch, compare each live screenshot that `switch-server.sh` prints for a commit with the demo before you
 report the change delivered. A `not-visible` verdict (exit 7) on a change that only opens through interaction or only
 for a session the live server does not know is confirmed from the screenshots its landing named; name them and the

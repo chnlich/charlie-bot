@@ -1,0 +1,510 @@
+//! `scripts/auto-return.sh`, run for real from a scratch clone against a stand-in release, stub system commands and a
+//! private tmux server. The stub `systemctl` runs the boot unit's own command, so a start goes through the unit, a tmux
+//! pane and the launcher.
+
+use std::fs;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, copy_file, write_executable};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use tempfile::TempDir;
+
+#[path = "../common/release_lock.rs"]
+#[allow(dead_code)]
+mod release_lock;
+#[path = "../common/unit.rs"]
+mod unit;
+
+use release_lock::LockHolder;
+
+const OPERATOR: &str = "U0SYNTHETIC";
+
+/// The stand-in server: it holds the home's writer lock and a "listener" (the file that the stub `ss` reads) while it
+/// runs. `@W@` is the test's root, whose flag files choose its behavior.
+const SERVER: &str = r#"#!/usr/bin/env bash
+w='@W@'
+if [ "${1:-}" = --check-config ]; then
+  exit 0
+fi
+if [ -e "$w/start-fails" ]; then
+  echo "synthetic boot failure"
+  exit 3
+fi
+mkdir -p "$CHARLIEBOT_HOME/state"
+exec 9>> "$CHARLIEBOT_HOME/state/home_writer.lock"
+flock -n 9 || exit 3
+echo start >> "$w/starts"
+touch "$w/listening"
+trap 'rm -f "$w/listening"; exit 0' INT TERM HUP
+cat "$w/boot-lines"
+while :; do
+  sleep 60 9>&- > /dev/null 2>&1 &
+  wait "$!"
+done
+"#;
+
+const SYSTEMCTL: &str = r#"w='@W@'
+case "$*" in
+  "show user@"*) cat "$w/manager" 2> /dev/null || echo active ;;
+  *is-system-running*) echo running ;;
+  *"show charliebot-boot.service"*) echo inactive ;;
+  *"restart charliebot-boot.service"*)
+    echo restart >> "$w/restarts"
+    bash "$w/boot-start.sh" >> "$w/unit.log" 2>&1
+    ;;
+  *charliebot-agents.slice*)
+    printf '%s\n' ActiveState=active MemoryMax=1073741824 MemorySwapMax=0 CPUWeight=100 IOWeight=100
+    ;;
+esac
+"#;
+
+/// The stand-in `charliebot`: a `slack` call is recorded in place of a post; every other call is the real code.
+const CHARLIEBOT: &str = r#"#!/usr/bin/env bash
+if [ "$1" = slack ]; then
+  printf '%s\n' "$*" >> '@W@/posts'
+  [ ! -e '@W@/slack-fails' ]
+  exit
+fi
+exec '@REAL@' "$@"
+"#;
+
+struct World {
+  sandbox: Sandbox,
+  clone: PathBuf,
+  home: PathBuf,
+  logs: PathBuf,
+  release: PathBuf,
+  env: Env,
+  _tmux_dir: TempDir,
+}
+
+impl World {
+  fn new() -> Self {
+    let sandbox = Sandbox::new();
+    let root = sandbox.root().display().to_string();
+    let filled = |text: &str| text.replace("@W@", &root);
+    let clone = sandbox.dir("clone");
+    for script in [
+      "scripts/auto-return.sh",
+      "scripts/home-paths.sh",
+      "scripts/log-writer.sh",
+      "scripts/release/lock.sh",
+      "scripts/server-log-retention.sh",
+      "scripts/start-server.sh",
+      "scripts/systemd-user.sh",
+    ] {
+      let target = clone.join(script);
+      fs::create_dir_all(target.parent().expect("a script directory"))
+        .expect("the clone's directories");
+      copy_file(&harness::repo_root().join(script), &target);
+    }
+    fs::create_dir_all(clone.join("scripts/systemd")).expect("the unit directory");
+    fs::write(
+      clone.join("scripts/systemd/charliebot-agents.slice"),
+      "[Slice]\nMemoryMax=1G\nMemorySwapMax=0\nCPUWeight=100\nIOWeight=100\n",
+    )
+    .expect("the agents slice");
+
+    let home = sandbox.dir("home");
+    let logs = sandbox.dir("logs");
+    let releases = sandbox.dir("releases");
+    let user_home = sandbox.dir("user-home");
+    fs::write(user_home.join(".tmux.conf"), "set -g default-command 'bash --noprofile --norc'\n")
+      .expect("the tmux config");
+    // A unix socket path holds 108 bytes, which a sandbox under a long TMPDIR passes.
+    let tmux_dir =
+      tempfile::Builder::new().prefix("ar").tempdir_in("/tmp").expect("a tmux directory");
+    let mut env = sandbox.env();
+    for name in ["TMUX", "CHARLIEBOT_RUN_TOKEN", "CHARLIEBOT_SESSION_ID", "GIT_CONFIG_COUNT"] {
+      env.remove(name);
+    }
+    for (name, value) in [
+      ("HOME", user_home.display().to_string()),
+      ("CHARLIEBOT_HOME", home.display().to_string()),
+      ("CHARLIEBOT_RELEASES_DIR", releases.display().to_string()),
+      ("CHARLIEBOT_LOG_DIR", logs.display().to_string()),
+      ("CHARLIEBOT_RELEASE_LOCK", sandbox.root().join("release.lock").display().to_string()),
+      ("TMUX_TMPDIR", tmux_dir.path().display().to_string()),
+      ("XDG_RUNTIME_DIR", sandbox.dir("runtime").display().to_string()),
+      ("DBUS_SESSION_BUS_ADDRESS", "disabled:".to_string()),
+      ("GIT_CONFIG_GLOBAL", "/dev/null".to_string()),
+      ("GIT_AUTHOR_NAME", "auto-return".to_string()),
+      ("GIT_AUTHOR_EMAIL", "auto-return@example.invalid".to_string()),
+      ("GIT_COMMITTER_NAME", "auto-return".to_string()),
+      ("GIT_COMMITTER_EMAIL", "auto-return@example.invalid".to_string()),
+      ("CHARLIEBOT_AUTO_RETURN_MANAGER_WAIT_S", "2".to_string()),
+      ("CHARLIEBOT_AUTO_RETURN_LAUNCH_WAIT_S", "10".to_string()),
+      ("CHARLIEBOT_AUTO_RETURN_READY_WAIT_S", "30".to_string()),
+      ("CHARLIEBOT_AUTO_RETURN_RECOVERY_WAIT_S", "5".to_string()),
+      ("CHARLIEBOT_AUTO_RETURN_OUTCOME_WAIT_S", "0".to_string()),
+      ("CHARLIEBOT_AUTO_RETURN_POST_RETRY_S", "0".to_string()),
+    ] {
+      env.insert(name.to_string(), value);
+    }
+    git(&env, &clone, &["init", "-q", "-b", "main"]);
+    git(&env, &clone, &["add", "scripts"]);
+    git(&env, &clone, &["commit", "-q", "-m", "the scripts"]);
+    let sha = git(&env, &clone, &["rev-parse", "HEAD"]);
+
+    let release = releases.join(&sha);
+    fs::create_dir_all(&release).expect("the release directory");
+    std::os::unix::fs::symlink(&sha, releases.join("current")).expect("the current link");
+    fs::write(release.join("release.log"), format!("commit={sha}\n")).expect("the release record");
+    write_executable(&release.join("charliebot-server"), filled(SERVER));
+    write_executable(
+      &release.join("charliebot"),
+      filled(CHARLIEBOT).replace("@REAL@", env!("CARGO_BIN_EXE_fake-charliebot")),
+    );
+
+    sandbox.stub("systemctl", &filled(SYSTEMCTL));
+    sandbox.stub("systemd-run", "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n");
+    sandbox.stub("journalctl", &filled("tail -n 3 '@W@/unit.log' 2> /dev/null\n"));
+    sandbox.stub(
+      "loginctl",
+      &filled("echo \"$*\" >> '@W@/linger'\n[ -e '@W@/no-manager' ] || rm -f '@W@/manager'\n"),
+    );
+    sandbox.stub(
+      "ss",
+      &filled("[ ! -e '@W@/listening' ] || echo 'LISTEN 0 1 *:1 *:* users:((\"s\",pid=1,fd=3))'\n"),
+    );
+
+    let unit_text =
+      fs::read_to_string(harness::repo_root().join("scripts/systemd/charliebot-boot.service"))
+        .expect("the boot unit");
+    let command = unit::systemd_exec_start_args(&unit_text).remove(2);
+    let command = command.replace("@REPO_ROOT@", &clone.display().to_string());
+    fs::write(sandbox.root().join("boot-start.sh"), command).expect("the unit's command");
+    fs::write(
+      sandbox.root().join("boot-lines"),
+      "2026-01-01 00:00:00.000Z [info     ] server/main.rs:1 server_ready ready_in_ms=1\n\
+       2026-01-01 00:00:00.000Z [info     ] a/b.rs:1 task_recovery_drained session_id=aaaaaaaa-1 run_id=r1\n\
+       2026-01-01 00:00:00.000Z [info     ] a/b.rs:2 task_tree_recovery_done nodes=1\n",
+    )
+    .expect("the server's boot lines");
+    fs::write(
+      home.join("config.yaml"),
+      format!(
+        "server:\n  port: 1\n  public_url: https://charlie.synthetic.test\n\
+         slack:\n  allowed_user_ids: [{OPERATOR}]\n\
+         backends:\n  options:\n  - id: claude-opus\n    type: cc-claude\n    label: Claude\n    model: claude-opus\n"
+      ),
+    )
+    .expect("the home's config");
+    Self { sandbox, clone, home, logs, release, env, _tmux_dir: tmux_dir }
+  }
+
+  fn flag(&self, name: &str) -> PathBuf {
+    self.sandbox.root().join(name)
+  }
+
+  fn set(&self, name: &str, text: &str) {
+    fs::write(self.flag(name), text).expect("write a flag file");
+  }
+
+  fn text(&self, name: &str) -> String {
+    fs::read_to_string(self.flag(name)).unwrap_or_default()
+  }
+
+  fn lines(&self, name: &str) -> usize {
+    self.text(name).lines().count()
+  }
+
+  fn actions(&self) -> String {
+    fs::read_to_string(self.logs.join("auto-return.log")).unwrap_or_default()
+  }
+
+  /// A server log of an earlier launch, whose last lines are `tail`.
+  fn old_log(&self, tail: &str) {
+    let head = "2026-01-01 00:00:00.000 launcher: implementation=rust release=x\n";
+    fs::write(self.logs.join("server_20260101_000000.log"), format!("{head}{tail}"))
+      .expect("the old log");
+  }
+
+  fn stopped_with(&self, rc: u32) {
+    self.old_log(&format!("2026-01-01 00:00:05.000 launcher: server exited rc={rc}\n"));
+  }
+
+  fn run(&self) -> Run {
+    let mut command = harness::command("bash", &self.env);
+    command.arg(self.clone.join("scripts/auto-return.sh"));
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, 0, "{}\n{}", run.describe(), self.actions());
+    run
+  }
+
+  /// One run, then the count of server starts so far.
+  fn run_and_count_starts(&self) -> usize {
+    self.run();
+    self.lines("starts")
+  }
+
+  fn tmux(&self, args: &[&str]) -> String {
+    let mut command = harness::command("tmux", &self.env);
+    command.args(args);
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, 0, "tmux {args:?}: {}", run.describe());
+    run.stdout.trim().to_string()
+  }
+
+  fn lock_is_free(&self, path: &Path) -> bool {
+    let mut command = harness::command("flock", &self.env);
+    command.arg("-n").arg(path).arg("true");
+    harness::run(&mut command).code == 0
+  }
+
+  fn lock_holder(&self, script: &str) -> LockHolder {
+    LockHolder::start(&self.clone.join("scripts/release/lock.sh"), &self.env, script, "abc")
+  }
+}
+
+impl Drop for World {
+  fn drop(&mut self) {
+    // The private server of TMUX_TMPDIR, whose panes hold every launcher and stand-in server started through it.
+    let mut command = harness::command("tmux", &self.env);
+    command.arg("kill-server").stdout(Stdio::null()).stderr(Stdio::null());
+    if let Err(error) = command.status() {
+      eprintln!("cannot run tmux kill-server: {error}");
+    }
+  }
+}
+
+fn git(env: &Env, cwd: &Path, args: &[&str]) -> String {
+  let mut command = harness::command("git", env);
+  command.arg("-C").arg(cwd).args(args);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "git {args:?}: {}", run.describe());
+  run.stdout.trim().to_string()
+}
+
+/// A process group that a test starts itself, killed when the guard drops.
+struct Group(Child);
+
+impl Group {
+  fn start(mut command: Command) -> Self {
+    command.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Self(harness::spawn(&mut command))
+  }
+}
+
+impl Drop for Group {
+  fn drop(&mut self) {
+    if let Err(error) = killpg(Pid::from_raw(self.0.id() as i32), Signal::SIGKILL) {
+      eprintln!("cannot kill group {}: {error}", self.0.id());
+    }
+    if let Err(error) = self.0.wait() {
+      eprintln!("cannot reap {}: {error}", self.0.id());
+    }
+  }
+}
+
+fn wait_for(mut done: impl FnMut() -> bool) {
+  let deadline = Instant::now() + Duration::from_secs(30);
+  while !done() {
+    assert!(Instant::now() < deadline, "the condition never held");
+    thread::sleep(Duration::from_millis(50));
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_server_that_is_up_or_starting_is_left_alone() {
+  let world = World::new();
+  world.stopped_with(143);
+  let untouched = |case: &str| {
+    let run = world.run();
+    assert_eq!((run.stdout.as_str(), run.stderr.as_str()), ("", ""), "{case}");
+    assert_eq!((world.lines("restarts"), world.actions()), (0, String::new()), "{case}");
+    assert!(!world.flag("release.lock").exists(), "{case}: no lock is taken");
+  };
+
+  world.set("listening", "");
+  untouched("a listener");
+  fs::remove_file(world.flag("listening")).expect("no listener");
+
+  // A server that has not bound its port yet: it holds the home's writer lock.
+  fs::create_dir_all(world.home.join("state")).expect("the state directory");
+  let writer_lock = world.home.join("state/home_writer.lock");
+  let mut holder = harness::command("flock", &world.env);
+  holder.arg(&writer_lock).args(["sleep", "60"]);
+  let holder = Group::start(holder);
+  wait_for(|| writer_lock.exists() && !world.lock_is_free(&writer_lock));
+  untouched("a server process");
+  drop(holder);
+
+  // A launcher still in its checks.
+  let server = world.release.join("charliebot-server");
+  write_executable(&server, "#!/usr/bin/env bash\ntouch \"$0.checking\"\nsleep 60\n");
+  let mut launcher = harness::command("bash", &world.env);
+  launcher.arg(world.clone.join("scripts/start-server.sh"));
+  let _launcher = Group::start(launcher);
+  wait_for(|| world.release.join("charliebot-server.checking").exists());
+  untouched("a launcher");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_deliberate_stop_and_a_given_up_stop_are_not_started() {
+  let world = World::new();
+  world.stopped_with(0);
+  assert_eq!(world.run_and_count_starts(), 0);
+  world.old_log(
+    "2026-01-01 00:00:05.000 launcher: server exited rc=137\n2026-01-01 00:00:09.000 auto-return: gave up\n",
+  );
+  assert_eq!(world.run_and_count_starts(), 0);
+  assert_eq!((world.lines("restarts"), world.text("posts")), (0, String::new()));
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unexpected_stop_is_started_once_and_reported_once() {
+  for tail in [
+    "2026-01-01 00:00:05.000 launcher: server exited rc=143\n",
+    "2026-01-01 00:00:05.000 launcher: server exited rc=137\n",
+    "",
+  ] {
+    let world = World::new();
+    world.old_log(tail);
+    assert_eq!(world.run_and_count_starts(), 1, "{tail:?}: {}", world.actions());
+    let posts = world.text("posts");
+    assert_eq!(posts.lines().count(), 1, "{posts}");
+    assert!(posts.contains(&format!("<@{OPERATOR}>")), "{posts}");
+    // The drained run of the boot lines has no success outcome, so the message links its session.
+    assert!(posts.contains("https://charlie.synthetic.test/?session=aaaaaaaa-1|"), "{posts}");
+    assert_eq!(world.run_and_count_starts(), 1, "the next run finds the server up");
+    assert_eq!(world.lines("posts"), 1);
+
+    // The tmux server that the start created lives on and holds neither lock.
+    world.tmux(&["has-session", "-t", "=charliebot"]);
+    assert!(world.lock_is_free(&world.flag("release.lock")));
+    assert!(world.lock_is_free(&world.logs));
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_switch_that_holds_the_release_lock_stops_the_start_and_a_release_does_not() {
+  let world = World::new();
+  world.stopped_with(143);
+  let mut switch = world.lock_holder("switch-server.sh");
+  assert_eq!(world.run_and_count_starts(), 0);
+  switch.kill();
+  let _release = world.lock_holder("release.sh");
+  assert_eq!(world.run_and_count_starts(), 1, "{}", world.actions());
+}
+
+#[test]
+#[ignore = "integration"]
+fn two_runs_at_once_start_one_server() {
+  for release_is_running in [false, true] {
+    let world = World::new();
+    world.stopped_with(143);
+    let _release = release_is_running.then(|| world.lock_holder("release.sh"));
+    thread::scope(|scope| {
+      scope.spawn(|| world.run());
+      scope.spawn(|| world.run());
+    });
+    let counts = (world.lines("starts"), world.lines("restarts"), world.lines("posts"));
+    assert_eq!(counts, (1, 1, 1), "{}", world.actions());
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_half_ended_switch_is_reported_once_and_not_started() {
+  let world = World::new();
+  world.stopped_with(143);
+  git(&world.env, &world.clone, &["commit", "-q", "--allow-empty", "-m", "the clone moved"]);
+  world.run();
+  world.run();
+  assert_eq!((world.lines("restarts"), world.lines("posts")), (0, 1), "{}", world.actions());
+}
+
+#[test]
+#[ignore = "integration"]
+fn three_failed_starts_give_up_with_one_message() {
+  let world = World::new();
+  world.stopped_with(143);
+  world.set("start-fails", "");
+  world.run();
+  assert_eq!(world.lines("restarts"), 3, "{}", world.actions());
+  let posts = world.text("posts");
+  assert_eq!(posts.lines().count(), 1, "{posts}");
+  assert!(posts.contains("synthetic boot failure"), "{posts}");
+  world.run();
+  assert_eq!((world.lines("restarts"), world.text("posts")), (3, posts));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_fourth_automatic_start_within_an_hour_is_refused() {
+  let world = World::new();
+  let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+  let marks = format!("{stamp} auto-return: start 1\n").repeat(3);
+  world.old_log(&format!("{marks}2026-01-01 00:00:05.000 launcher: server exited rc=137\n"));
+  world.run();
+  world.run();
+  assert_eq!((world.lines("restarts"), world.lines("posts")), (0, 1), "{}", world.actions());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_failed_post_or_a_home_without_slack_causes_no_second_start() {
+  let world = World::new();
+  world.stopped_with(143);
+  world.set("slack-fails", "");
+  assert_eq!(world.run_and_count_starts(), 1);
+  assert_eq!(world.run_and_count_starts(), 1);
+  assert_eq!(world.lines("posts"), 3, "the post is tried three times");
+
+  let world = World::new();
+  world.stopped_with(143);
+  let config = world.home.join("config.yaml");
+  let text = fs::read_to_string(&config).expect("the config");
+  fs::write(&config, text.replace(&format!("[{OPERATOR}]"), "[]")).expect("no operator");
+  assert_eq!(world.run_and_count_starts(), 1, "{}", world.actions());
+  assert_eq!(world.text("posts"), "");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_existing_session_gets_the_launcher_in_an_idle_pane_or_in_a_new_window() {
+  for idle in [true, false] {
+    let world = World::new();
+    world.stopped_with(143);
+    let pane = world.tmux(&["new-session", "-d", "-s", "charliebot", "-P", "-F", "#{pane_id}"]);
+    if idle {
+      world.tmux(&["copy-mode", "-t", &pane]);
+    } else {
+      world.tmux(&["send-keys", "-t", &pane, "sleep 60", "Enter"]);
+      let command = ["display-message", "-p", "-t", &pane, "#{pane_current_command}"];
+      wait_for(|| world.tmux(&command) == "sleep");
+    }
+    assert_eq!(world.run_and_count_starts(), 1, "idle={idle}: {}", world.actions());
+    let windows = world.tmux(&["list-windows", "-t", "=charliebot"]).lines().count();
+    assert_eq!(windows, if idle { 1 } else { 2 }, "idle={idle}");
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_inactive_user_manager_is_started_by_lingering() {
+  let world = World::new();
+  world.stopped_with(143);
+  world.set("manager", "inactive\n");
+  assert_eq!(world.run_and_count_starts(), 1, "{}", world.actions());
+  assert_eq!(world.lines("linger"), 1);
+
+  let world = World::new();
+  world.stopped_with(143);
+  world.set("manager", "failed\n");
+  world.set("no-manager", "");
+  assert_eq!(world.run_and_count_starts(), 0);
+  let posts = world.text("posts");
+  assert!(posts.contains("login session"), "{posts}");
+  assert_eq!(posts.lines().count(), 1);
+}

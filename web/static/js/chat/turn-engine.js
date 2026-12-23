@@ -99,6 +99,14 @@
     if (group) group.remove();
   }
 
+  // A worker Run's header starts that Run's block. A model switch ahead of it, with anything before the switch, leaves
+  // the span as flat rows, so no Run's turn takes the notice as its head and folds it away. Call it with the header as
+  // the span's last entry or not at all: it removes and returns the leading entries, and returns none for any other.
+  function takeSwitchLead(span) {
+    if (span[span.length - 1].msg.kind !== 'run_header') return [];
+    return span.splice(0, span.findLastIndex((entry) => entry.msg.role === 'model_fallback_notice') + 1);
+  }
+
   function contentChars(entry) {
     return String(entry.msg.content || '').length;
   }
@@ -346,6 +354,8 @@
       let span = [];
       entries.forEach((entry) => {
         span.push(entry);
+        const lead = takeSwitchLead(span);
+        if (lead.length) segments.push({kind: 'flat', entries: lead, pending: false});
         if (isStable(entry.msg) && entry.msg.role === SEPARATOR_ROLE) {
           const closed = this.closeSpan(span);
           segments.push(closed.segment);
@@ -641,6 +651,7 @@
 
   Chat.turnEngineParts = {
     SCROLL_QUIET_MS, VIEW_FOR_YOU, WINDOW_MARGIN_SCREENS, MAX_WINDOW_TURNS, registered, activeEngines,
-    VIEW_EVERYTHING, setChildren, isStable, separatorPanels, supportsTurnEngine, TurnEngine
+    VIEW_EVERYTHING, setChildren, isStable, separatorPanels, supportsTurnEngine, TurnEngine,
+    takeSwitchLead
   };
 })();

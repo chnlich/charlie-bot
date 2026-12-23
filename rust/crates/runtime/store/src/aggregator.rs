@@ -27,6 +27,7 @@ use crate::{StoreError, StoreResult};
 
 pub use crate::run_text::run_last_assistant_text;
 pub use crate::tool_rows::TOOL_PREVIEW_CHARS;
+pub use quota_failover::is_model_switch;
 
 mod continued;
 mod deferred;

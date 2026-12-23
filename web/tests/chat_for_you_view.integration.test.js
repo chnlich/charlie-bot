@@ -294,6 +294,33 @@ test('Everything shows the model fallback notice for a manager and a worker', ()
   }
 });
 
+// One worker Run's block: its header, one reply and the separator that ends it.
+function workerRunMessages(n) {
+  return [
+    eMsg('system', 'h' + n, '', {kind: 'run_header'}),
+    eMsg('assistant', 'a' + n, 'working ' + n),
+    eMsg('separator', 's' + n, '', {event_index: 900 + n}),
+  ];
+}
+
+test('Everything keeps a worker model switch outside the folded Run blocks, at page load and on live append', () => {
+  const messages = [
+    ...workerRunMessages(1),
+    eMsg('model_fallback_notice', 'switch', FALLBACK_NOTICE),
+    ...workerRunMessages(2),
+    ...workerRunMessages(3),
+  ];
+  const options = {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY, view: 'everything'};
+  for (const loaded of [messages.length, 3]) {
+    const rig = forYouRig(messages.slice(0, loaded), options);
+    messages.slice(loaded).forEach((msg) => rig.engine.appendMessage(msg));
+    settle(rig.timers);
+    const notices = rig.root.querySelectorAll('[data-message-role="model_fallback_notice"]');
+    assert.equal(notices.length, 1, `one band with ${loaded} messages loaded`);
+    assert.deepEqual([...rig.engine.segments].map((seg) => seg.kind), ['turn', 'flat', 'turn', 'turn']);
+  }
+});
+
 function replyRound() {
   return [
     eMsg('user', 'round-u', 'question'),

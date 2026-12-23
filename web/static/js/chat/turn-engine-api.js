@@ -3,7 +3,8 @@
   const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
   const {
     VIEW_EVERYTHING, VIEW_FOR_YOU, registered, setChildren, isStable, separatorPanels, activeEngines,
-    supportsTurnEngine, TurnEngine, MAX_WINDOW_TURNS
+    supportsTurnEngine, TurnEngine, MAX_WINDOW_TURNS,
+    takeSwitchLead
   } = Chat.turnEngineParts;
   // Re-orders a pending tail's entries in place, where its received inputs' receipts put them.
   function placeTailInPlace(entries) {
@@ -701,6 +702,12 @@
       pending.entries.push(entry);
       if (receivedIndexOf(msg) !== null) placeTailInPlace(pending.entries);
       pending.cachedSig = null;
+      const lead = takeSwitchLead(pending.entries);
+      if (lead.length) {
+        this.segments.splice(this.segments.length - 1, 0, {kind: 'flat', entries: lead, pending: false});
+        this.domBySeg.get(pending)?.remove();
+        this.domBySeg.delete(pending);
+      }
 
       let closed = null;
       if (isStable(msg) && msg.role === SEPARATOR_ROLE) {

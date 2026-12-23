@@ -713,6 +713,9 @@ async fn close_with_code(
 }
 
 #[cfg(test)]
+mod worker_switch_tests;
+
+#[cfg(test)]
 mod tests {
   use std::net::SocketAddr;
   use std::sync::Arc;
@@ -753,7 +756,7 @@ mod tests {
     )
   }
 
-  fn write_session(
+  pub(super) fn write_session(
     features: &FeatureContext,
     session_id: &str,
     profile: TaskProfile,

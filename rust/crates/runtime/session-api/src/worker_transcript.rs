@@ -31,10 +31,10 @@ use charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME;
 use lru::LruCache;
 use serde_json::{Value, json};
 
-mod user_messages;
-use user_messages::UserMessages;
+mod placed_facts;
+use placed_facts::PlacedFacts;
 #[cfg(test)]
-mod user_messages_tests;
+mod placed_facts_tests;
 
 const WORKER_PROJECTION_MEMO_LIMIT: usize = 32;
 
@@ -97,7 +97,8 @@ fn build_worker_transcript(
 ) -> StoreResult<TranscriptEntry> {
   let run_records = store.list_run_records_sync(session_id)?;
   let facts_events = store.load_all_facts_shared_sync(session_id)?;
-  let mut sent_by_user = UserMessages::from_facts(facts_events.as_slice())?;
+  let cfg = store.config();
+  let mut placed_facts = PlacedFacts::from_facts(facts_events.as_slice(), &cfg.backends)?;
   let node = store.node_state(session_id)?;
   let mut boot = HostBoot::default();
   let mut states = BTreeMap::new();
@@ -105,7 +106,6 @@ fn build_worker_transcript(
     states.insert(run.id.clone(), node.display_state(run, &mut boot)?);
   }
 
-  let cfg = store.config();
   // The pool a run belongs to is the session's own backend; the run names the member it launched on.
   let session_backend =
     store.read_metadata_fresh(session_id)?.map_or_else(String::new, |meta| meta.backend);
@@ -143,7 +143,7 @@ fn build_worker_transcript(
     };
     let backend = run.backend.as_deref().unwrap_or("");
     let backend_label = run_backend_label(&cfg.backends, &session_backend, backend);
-    transcript.extend(sent_by_user.take_before(run.started_at.or(run.ended_at)));
+    transcript.extend(placed_facts.take_before(run.started_at.or(run.ended_at)));
     transcript.push(Arc::new(ChatEvent::from_value(&run_header_event(
       run,
       *state,
@@ -174,7 +174,7 @@ fn build_worker_transcript(
   }
 
   let task_state = store.task_state(session_id)?;
-  transcript.extend(sent_by_user.take_before(None));
+  transcript.extend(placed_facts.take_before(None));
   if let Some(delivery) = delivery_event(&task_state, facts_events.as_slice(), &run_records)? {
     transcript.push(Arc::new(ChatEvent::from_value(&delivery)));
   }

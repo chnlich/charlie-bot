@@ -3,7 +3,8 @@
 //!
 //! The commit and the files stay as they are. A worktree the step cannot detach is skipped and logged once with the
 //! reason: its directory is gone, its `.git` record is gone (so the detach is already done), or its HEAD names a branch
-//! with no commit yet. A failed detach is logged with git's error. Neither changes a task outcome.
+//! with no commit yet. A detach that fails after another step removed the worktree is the same skip; any other failed
+//! detach is logged with git's error. Neither changes a task outcome.
 
 use std::path::Path;
 
@@ -11,8 +12,9 @@ use charliebot_core::git::GIT_DIR_NAME;
 
 use crate::git::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, trimmed};
 
-/// Why a kept worktree's detach is skipped, or `None` when the detach should run.
-async fn skip_reason(wt_path: &Path) -> Option<&'static str> {
+/// Why the worktree is gone for the detach — its directory or its own `.git` record missing — or `None` while both
+/// exist. The check before the detach and the check after a failed one share it; the second runs no git command.
+fn gone_reason(wt_path: &Path) -> Option<&'static str> {
   if !wt_path.exists() {
     return Some("worktree directory is missing");
   }
@@ -20,6 +22,14 @@ async fn skip_reason(wt_path: &Path) -> Option<&'static str> {
   // repository's HEAD instead; with it gone, this directory has no checkout of its own left to detach.
   if !wt_path.join(GIT_DIR_NAME).exists() {
     return Some("git record is missing, so the detach is already done");
+  }
+  None
+}
+
+/// Why a kept worktree's detach is skipped, or `None` when the detach should run.
+async fn skip_reason(wt_path: &Path) -> Option<&'static str> {
+  if let Some(reason) = gone_reason(wt_path) {
+    return Some(reason);
   }
   match git_proc_bytes(
     wt_path,
@@ -36,16 +46,20 @@ async fn skip_reason(wt_path: &Path) -> Option<&'static str> {
   }
 }
 
+fn log_skipped(owner_id: &str, wt_path: &Path, reason: &'static str) {
+  tracing::warn!(
+    target: "charliebot_tasks",
+    thread_id = owner_id,
+    worktree = %wt_path.display(),
+    reason,
+    "kept_worktree_detach_skipped"
+  );
+}
+
 /// Detach a kept worktree's HEAD at the commit it holds, so its branch is free for other checkouts.
 pub async fn detach_kept_worktree(wt_path: &Path, owner_id: &str) {
   if let Some(reason) = skip_reason(wt_path).await {
-    tracing::warn!(
-      target: "charliebot_tasks",
-      thread_id = owner_id,
-      worktree = %wt_path.display(),
-      reason,
-      "kept_worktree_detach_skipped"
-    );
+    log_skipped(owner_id, wt_path, reason);
     return;
   }
   let error =
@@ -57,6 +71,12 @@ pub async fn detach_kept_worktree(wt_path: &Path, owner_id: &str) {
       Err(GitProcError::TimedOut) => "git checkout --detach timed out".to_string(),
       Err(GitProcError::Spawn(error)) => error.to_string(),
     };
+  // A removal that lands while the checkout runs fails it; the gone worktree is then the skip the check before the
+  // detach gives for the same state, not a detach failure.
+  if let Some(reason) = gone_reason(wt_path) {
+    log_skipped(owner_id, wt_path, reason);
+    return;
+  }
   tracing::error!(
     target: "charliebot_tasks",
     thread_id = owner_id,
@@ -69,7 +89,8 @@ pub async fn detach_kept_worktree(wt_path: &Path, owner_id: &str) {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::path::Path;
+  use std::os::unix::fs::PermissionsExt;
+  use std::path::{Path, PathBuf};
   use std::process::Output;
 
   use charliebot_core::git::GIT_DIR_NAME;
@@ -80,6 +101,28 @@ mod tests {
 
   fn git(repo: &Path, args: &[&str]) -> Output {
     run_git(repo, args)
+  }
+
+  /// A repository with one commit whose `git checkout --detach` fails: a `reference-transaction` hook installed
+  /// through `core.hooksPath` under `hooks`, outside the repository, runs the script *hook_body* returns for the
+  /// repository path.
+  fn repo_with_failing_detach(root: &Path, hook_body: impl FnOnce(&Path) -> String) -> PathBuf {
+    let repo = root.join("repo");
+    fs::create_dir(&repo).expect("repository directory is created");
+    assert!(git(&repo, &["init", "-q", "-b", "task-hooked"]).status.success());
+    assert!(git(&repo, &["config", "user.email", "synthetic@example.test"]).status.success());
+    assert!(git(&repo, &["config", "user.name", "Synthetic"]).status.success());
+    fs::write(repo.join("tracked.txt"), "base\n").expect("synthetic file is written");
+    assert!(git(&repo, &["add", "."]).status.success());
+    assert!(git(&repo, &["commit", "-q", "-m", "base"]).status.success());
+    let hooks = root.join("hooks");
+    fs::create_dir(&hooks).expect("hooks directory is created");
+    let hook = hooks.join("reference-transaction");
+    fs::write(&hook, format!("#!/bin/sh\n{}\n", hook_body(&repo))).expect("the hook is written");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+    let hooks_path = hooks.display().to_string();
+    assert!(git(&repo, &["config", "core.hooksPath", hooks_path.as_str()]).status.success());
+    repo
   }
 
   #[tokio::test]
@@ -196,5 +239,43 @@ mod tests {
     let text = logs.text();
     assert!(text.contains("kept_worktree_detach_skipped"), "{text}");
     assert!(!text.contains("kept_worktree_detach_failed"), "{text}");
+  }
+
+  #[tokio::test]
+  async fn detach_of_a_kept_worktree_removed_during_the_detach_logs_the_skip() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    // The hook removes the repository while `checkout --detach` runs, the removal another step makes against the
+    // server's detach.
+    let repo =
+      repo_with_failing_detach(root.path(), |repo| format!("rm -rf '{}'\nexit 1", repo.display()));
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(&repo, "thread-removed").await;
+
+    let text = logs.text();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("kept_worktree_detach_skipped"), "{text}");
+    assert!(text.contains("worktree directory is missing"), "{text}");
+    assert!(!text.contains("kept_worktree_detach_failed"), "{text}");
+  }
+
+  #[tokio::test]
+  async fn detach_of_a_kept_worktree_failing_while_it_stays_logs_the_git_error() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    // The hook's own line reaches git's stderr. git's wording for a refused hook differs between versions.
+    let repo = repo_with_failing_detach(root.path(), |_| {
+      "echo synthetic-hook-refusal >&2\nexit 1".to_string()
+    });
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(&repo, "thread-failed").await;
+
+    let text = logs.text();
+    assert!(text.contains("kept_worktree_detach_failed"), "{text}");
+    assert!(text.contains("synthetic-hook-refusal"), "{text}");
+    assert!(text.contains("fatal:"), "{text}");
+    assert!(!text.contains("kept_worktree_detach_skipped"), "{text}");
   }
 }

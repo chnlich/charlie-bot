@@ -8846,6 +8846,50 @@ async fn an_exit_zero_verify_run_with_a_refusal_and_no_result_trailer_cools_its_
   Ok(())
 }
 
+/// A verify run that a rate limit ends has no `RESULT:` trailer for that reason: its model is held until the stated
+/// reset as a quota error, and the parent's report names that time. The reset is sooner than the iteration cooldown,
+/// which would otherwise outlast it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_verify_run_refused_by_a_rate_limit_records_only_that_failure() -> anyhow::Result<()> {
+  let resets_at = OffsetDateTime::now_utc().unix_timestamp() + 300;
+  let rejected = json!({
+    "type": "rate_limit_event",
+    "rate_limit_info": {"status": "rejected", "resetsAt": resets_at},
+  });
+  let scripts = Scripts::new(vec![events_script(&[rejected], 1), result_script("report noted")]);
+  let stack = scripted_stack(&scripts).await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let verify = stack
+    .node(
+      "v",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("confirm the change", Some(TaskType::Verify))),
+    )
+    .await?;
+  stack
+    .dispatch
+    .admit_input(&verify.id, event_types::USER, "verify the result", "user", json!({}))
+    .await?;
+  let run = launched_run_id(&stack.dispatch.dispatch_pending(&verify.id).await?)?;
+  process_guard.track_run(&verify.id, &run).await?;
+  assert_eq!(stack.wait_terminal(&verify.id, &run).await?, RunOutcomeKind::Failed);
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  settle_node(&stack, &verify.id).await?;
+  process_guard.track_all()?;
+
+  let entry = recorded(&stack.pool, BACKEND_ID)?.expect("the refused model is recorded out");
+  assert_eq!(entry.reason.event_reason(), event_types::QUOTA_REASON_QUOTA_ERROR);
+  assert_eq!(entry.out_until.into_inner().unix_timestamp(), resets_at);
+  let reports = stack.child_reports(&manager.id)?;
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  let held = format!("quota_error, recovers at {}", format_minutes(entry.out_until));
+  assert!(summary.contains(&held), "{reports:?}");
+  Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // The model fallback notice: a worker run whose process falls back writes one
 // `model_fallback_notice` while the run is live, and a cancelled run keeps it.

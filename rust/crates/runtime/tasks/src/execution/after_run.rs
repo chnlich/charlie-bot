@@ -234,11 +234,13 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     // A verify run that ends with no RESULT trailer records its backend fault whether it exited 0 or failed, before
-    // any delivery branch reads the run.
+    // any delivery branch reads the run. A member failure recorded above already explains the missing trailer, and a
+    // second record would replace its recovery time and reason with the iteration cooldown's.
     if matches!(
       RunOutcomeKind::parse(durable_outcome),
       Some(RunOutcomeKind::Success | RunOutcomeKind::Failed)
-    ) {
+    ) && quota_failure.as_ref().is_none_or(|failure| failure.reason.is_none())
+    {
       self.record_empty_verify_verdict(meta, run).await?;
     }
     if run.kind == RunKind::ConditionsCheck {

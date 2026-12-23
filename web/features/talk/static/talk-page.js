@@ -7,8 +7,8 @@
 const TALK_SESSION = window.TALK_SESSION;
 // The URL parameter that marks the talk mode while the tab is the visible one.
 const TALK_TALK_PARAM = 'talk';
-// The entry gestures that may start the talk by themselves: the header tab, the sidebar link and the home card.
-const TALK_ENTRY_SOURCES = ['home', 'sidebar', 'tab'];
+// The entry gesture that may start the talk by itself: the header tab.
+const TALK_ENTRY_SOURCE = 'tab';
 // The page's timer checks the poll and the reading start at this interval, so
 // a due poll or a queued reply waits at most this long for the next check.
 const TALK_TICK_MS = 250;
@@ -367,8 +367,8 @@ const TALK_CARD_COPY = {
     }
   }
 
-  // An entry gesture — the header tab, the sidebar link or the home card — starts the talk by itself; a browser
-  // that has not decided the microphone raises its own prompt at the start. The route lands the configured session
+  // A tap on the header tab starts the talk by itself; a browser that has not decided the microphone raises its own
+  // prompt at the start. The route lands the configured session
   // first, so the start never waits on the session list.
   async function maybeAutoStart() {
     if (controller) return;
@@ -385,14 +385,14 @@ const TALK_CARD_COPY = {
   }
 
   // openTalkTab calls this after the switch lands: the entry first makes sure the configured session is the open
-  // one, then a known entry source is the gesture that may start the talk by itself, and a running talk makes a
+  // one, then the header tab's source marks the gesture that may start the talk by itself, and a running talk makes a
   // repeated entry a no-op.
   globalThis.talkEnter = function (source) {
     if (controller) return;
     // The trial takes the entry on its own session; every other entry runs today's talk.
-    if (window.talkTrial?.enter(source)) return;
+    if (window.talkTrial?.enter()) return;
     routeToChiefSession(source).then((routed) => {
-      if (routed && TALK_ENTRY_SOURCES.includes(source)) maybeAutoStart().catch(reportError);
+      if (routed && source === TALK_ENTRY_SOURCE) maybeAutoStart().catch(reportError);
     }).catch(reportError);
   };
 

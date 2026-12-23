@@ -9,11 +9,6 @@ use crate::talk;
 use crate::turn::VoiceTurnContribution;
 use crate::{api, config, relay};
 
-/// The talk tab's link on the home page. The empty `session` opens the shell, whose talk boot fills it from the
-/// configured default session before the app reads the URL; `talk=1` opens the tab and `from=home` marks the tap
-/// entry.
-const TALK_HOME_CARD_URL: &str = "/?session=&talk=1&from=home";
-
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
   registry.websocket("/ws/voice/*", relay::handler)?;
@@ -28,14 +23,6 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.template_global_stable("talk_enabled", talk::talk_enabled_global)?;
   registry.template_global_stable("talk_session", talk::talk_session_global)?;
   registry.template_global_stable("talk_trial", talk::talk_trial_global)?;
-  registry.home_card_gated(
-    HomeCard {
-      name: "Talk to the chief",
-      url: TALK_HOME_CARD_URL,
-      description: "Speak to the chief session and hear every session's replies read aloud.",
-    },
-    talk::talk_configured,
-  )?;
   registry.home_card(HomeCard {
     name: "Recent recordings",
     url: api::RECORDINGS_PAGE_PATH,
@@ -46,17 +33,6 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  #[test]
-  fn register_gates_the_talk_home_card_on_the_voice_talk_block() {
-    let mut registry = RuntimeHooks::new();
-
-    registry.install_package("features.voice", register).expect("register voice");
-
-    let gated = registry.gated_home_cards();
-    assert_eq!(gated.len(), 1);
-    assert_eq!(gated[0].0.url, "/?session=&talk=1&from=home");
-  }
 
   #[test]
   fn test_server_startup_builds_no_speech_model_and_imports_no_local_engine() {
@@ -73,7 +49,7 @@ mod tests {
 
   #[test]
   #[ignore = "integration"]
-  fn the_sidebar_talk_link_renders_only_when_the_talk_block_is_configured() {
+  fn the_talk_tab_renders_only_when_the_talk_block_is_configured() {
     use std::path::Path;
 
     use axum::http::Request;
@@ -87,31 +63,30 @@ mod tests {
       std::fs::write(home.path().join("config.yaml"), config).expect("write the config");
       let mut hooks = RuntimeHooks::new();
       hooks.install_package("features.voice", register).expect("register voice");
+      // The talk tree's templates are listed by its own package.
+      hooks.install_package("features.talk", |_| Ok(())).expect("register talk");
       let features = test_home::features_at(home.path(), &repo_root, Env::new(), Arc::new(hooks));
       let (request, ()) = Request::new(()).into_parts();
       features
         .services
         .templating
-        .render_page_html(&features, "voice/page_sidebar_tabs.html", &json!({}), &request, &[])
-        .expect("the sidebar part renders")
+        .render_page_html(&features, "talk/page_tab_buttons.html", &json!({}), &request, &[])
+        .expect("the tab button part renders")
     };
 
     let configured = render(
       "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n    session: session-1\n    speech_model: synthetic-speech\n",
     );
-    assert!(configured.contains("href=\"/?session=&amp;talk=1&amp;from=sidebar\""), "{configured}");
+    assert!(configured.contains("btn-talk"), "{configured}");
     let no_session = render(
       "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n",
     );
     assert!(
-      !no_session.contains("sidebar-talk"),
-      "a talk block without a default session shows no link: {no_session:?}"
+      !no_session.contains("btn-talk"),
+      "a talk block without a default session shows no tab: {no_session:?}"
     );
     let plain = render("");
-    assert!(
-      !plain.contains("sidebar-talk"),
-      "a host without the talk block shows no link: {plain:?}"
-    );
+    assert!(!plain.contains("btn-talk"), "a host without the talk block shows no tab: {plain:?}");
   }
 
   #[tokio::test]

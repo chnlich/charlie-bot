@@ -4,7 +4,7 @@
 # has it, a trial_talk.api_key credential whose synthetic value the trial's own credentials.yaml holds, the seed's
 # first cron-bound session, else its first, and a complete trial key: a synthetic model, a wss endpoint under the
 # same .invalid domain, the same credential, and the seed manifest's first session other than voice.talk.session
-# whose directory the seed holds — so the Talk entries show, the Talk page opens and that session's free-chat Talk
+# whose directory the seed holds — so the Talk tab shows, the Talk page opens and that session's free-chat Talk
 # page opens, with no reach to an outside service. A seed with no second session refuses the run in its preflight,
 # naming the manifest. Any other value, and 1 without --seed-home, refuses the run in its preflight. Unset or 0
 # leaves config.yaml and credentials.yaml byte-identical. Every value is a constant of this file or a session of the

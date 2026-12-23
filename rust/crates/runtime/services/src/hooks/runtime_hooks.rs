@@ -3,10 +3,10 @@
 
 use super::contracts::{
   BackendFactory, BackendReadingLimitsRegistration, BackendTraits, CheckFn, ChildEnvFn,
-  CompactionRunFn, DiffRootFn, EmitFn, EventRenderer, ForkAssertionsFn, HomeCard, HomeCardGate,
-  HookError, HookTable, HostLogin, IdleStartGate, Launch, LaunchContext, LaunchRefused,
-  LaunchWatch, ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim, Phase,
-  PlanAnswer, PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
+  CompactionRunFn, DiffRootFn, EmitFn, EventRenderer, ForkAssertionsFn, HomeCard, HookError,
+  HookTable, HostLogin, IdleStartGate, Launch, LaunchContext, LaunchRefused, LaunchWatch,
+  ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim, Phase, PlanAnswer,
+  PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
   ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SudoIsPendingFn,
   TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest, WorktreeRemovalFn,
 };
@@ -136,7 +136,6 @@ pub struct RuntimeHooks {
   pub(crate) diff_roots: HookTable<DiffRootFn>,
   pub(crate) template_globals: HookTable<TemplateGlobalRegistration>,
   pub(crate) home_cards: Vec<HomeCard>,
-  pub(crate) gated_home_cards: Vec<(HomeCard, HomeCardGate)>,
   pub(crate) scheduled_handlers: HookTable<ScheduledHandlerFn>,
   pub(crate) must_scheduled_handlers: HookTable<()>,
   pub(crate) metadata_slots: Vec<MetadataSlot>,

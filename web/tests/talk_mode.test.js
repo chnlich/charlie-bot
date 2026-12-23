@@ -211,7 +211,7 @@ async function fireBoot(page) {
 // ---------------------------------------------------------------------------
 
 test('talk=1 opens the tab at boot with its from source and loads the modules once', async () => {
-  const page = loadPageScript({url: '/?session=s1&talk=1&from=home'});
+  const page = loadPageScript({url: '/?session=s1&talk=1&from=tab'});
 
   // The table literal is built inside the vm realm, so its prototype is not this realm's.
   assert.deepEqual(JSON.parse(JSON.stringify(page.context.TALK_TABLE)), {code: 'en'});
@@ -223,7 +223,7 @@ test('talk=1 opens the tab at boot with its from source and loads the modules on
   assert.deepEqual(JSON.parse(JSON.stringify(page.scriptLoads[0][1].map((p) => p.split('/').pop()))), TALK_SCRIPTS);
   assert.deepEqual(JSON.parse(JSON.stringify(page.styleLoads)), [['talk', ['/static/features/talk/talk.css']]]);
   assert.deepEqual(page.tabSwitches, ['talk']);
-  assert.deepEqual(page.entries, ['home']);
+  assert.deepEqual(page.entries, ['tab']);
 });
 
 test('without talk=1 the boot loads nothing', async () => {
@@ -233,37 +233,12 @@ test('without talk=1 the boot loads nothing', async () => {
   assert.equal(page.tabSwitches.length, 0);
 });
 
-test('the sidebar link click opens the tab in place; modified clicks keep the href', async () => {
+test("the header tab's tap opens the tab in place with the tab source", async () => {
   const page = loadPageScript({url: '/?session=s1'});
-  const link = {closest: (sel) => (sel === '#sidebar-talk' ? {id: 'sidebar-talk'} : null)};
-  const prevented = [];
-  page.document._fire('click', {target: link, button: 0, preventDefault: () => prevented.push(true)});
+  page.context.openTalkTab('tab');
   await drain();
-  assert.deepEqual(prevented, [true]);
   assert.deepEqual(page.tabSwitches, ['talk']);
-  assert.deepEqual(page.entries, ['sidebar']);
-
-  const page2 = loadPageScript({url: '/?session=s1'});
-  page2.document._fire('click', {target: link, button: 0, metaKey: true, preventDefault: () => {}});
-  await drain();
-  assert.equal(page2.scriptLoads.length, 0);
-});
-
-test('a click off the sidebar link does not open the tab', async () => {
-  const page = loadPageScript({url: '/?session=s1'});
-  page.document._fire('click', {target: {closest: () => null}, button: 0, preventDefault: () => {}});
-  await drain();
-  assert.equal(page.scriptLoads.length, 0);
-});
-
-test('the sidebar link on the welcome view keeps its href: no tab panel, so nothing opens in place', async () => {
-  const page = loadPageScript({url: '/?session=', tabPanel: false});
-  const link = {closest: (sel) => (sel === '#sidebar-talk' ? {id: 'sidebar-talk'} : null)};
-  const prevented = [];
-  page.document._fire('click', {target: link, button: 0, preventDefault: () => prevented.push(true)});
-  await drain();
-  assert.deepEqual(prevented, []);
-  assert.equal(page.scriptLoads.length, 0);
+  assert.deepEqual(page.entries, ['tab']);
 });
 
 test('the welcome view without the panel loads scripts but switches nowhere', async () => {
@@ -276,13 +251,13 @@ test('the welcome view without the panel loads scripts but switches nowhere', as
 
 test('a shell boot with talk=1 fills the empty session from the configured default, not browser storage', () => {
   const page = loadPageScript({
-    url: '/?session=&talk=1&from=home',
+    url: '/?session=&talk=1&from=tab',
     stored: {'charliebot-talk-chief': 'session-stored-chief'},
   });
   const rewritten = new URL(page.historyCalls[0], 'https://app.test');
   assert.equal(rewritten.searchParams.get('session'), CHIEF);
   assert.equal(rewritten.searchParams.get('talk'), '1');
-  assert.equal(rewritten.searchParams.get('from'), 'home');
+  assert.equal(rewritten.searchParams.get('from'), 'tab');
   // The stored value is never read as a target: it stays untouched in storage.
   assert.equal(page.localStorage.getItem('charliebot-talk-chief'), 'session-stored-chief');
 });
@@ -628,35 +603,32 @@ test('a repeated entry while a talk runs builds no second controller and opens n
   adapter.context.talkEnter('tab');
   await drain();
   assert.equal(adapter.controllers.length, 1, 'the entry started the talk');
-  adapter.context.talkEnter('sidebar');
-  adapter.context.talkEnter('home');
+  adapter.context.talkEnter('tab');
   await drain();
   assert.equal(adapter.controllers.length, 1);
   assert.deepEqual(adapter.switches, []);
 });
 
 test('an entry from another session opens the configured session before the talk can start', async () => {
-  for (const source of ['home', 'sidebar', 'tab']) {
-    const adapter = loadAdapter({
-      sessionId: 'session-other',
-      sessionName: 'Other session',
-      url: '/?session=session-other',
-    });
-    tabOf(adapter).onShow();
-    adapter.context.talkEnter(source);
-    await drain();
-    // The entry opened the configured session through the page's own path; nothing started before it landed.
-    assert.deepEqual(adapter.switches, [CHIEF], source);
-    assert.equal(adapter.controllers.length, 0, source);
-    // The open lands: the session id is set, the switched event fires, and the switch settles.
-    adapter.displayed.id = CHIEF;
-    adapter.displayed.name = 'Chief session';
-    adapter.switchesPending[0].land();
-    await drain();
-    assert.equal(adapter.controllers.length, 1, source);
-    assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF], source);
-    assert.equal(adapter.elements.get('talk-chief-name').textContent, 'Chief session', source);
-  }
+  const adapter = loadAdapter({
+    sessionId: 'session-other',
+    sessionName: 'Other session',
+    url: '/?session=session-other',
+  });
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  // The entry opened the configured session through the page's own path; nothing started before it landed.
+  assert.deepEqual(adapter.switches, [CHIEF]);
+  assert.equal(adapter.controllers.length, 0);
+  // The open lands: the session id is set, the switched event fires, and the switch settles.
+  adapter.displayed.id = CHIEF;
+  adapter.displayed.name = 'Chief session';
+  adapter.switchesPending[0].land();
+  await drain();
+  assert.equal(adapter.controllers.length, 1);
+  assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
+  assert.equal(adapter.elements.get('talk-chief-name').textContent, 'Chief session');
 });
 
 test('a repeated entry while the configured open is in flight stacks no second switch', async () => {
@@ -666,7 +638,7 @@ test('a repeated entry while the configured open is in flight stacks no second s
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('tab');
-  adapter.context.talkEnter('sidebar');
+  adapter.context.talkEnter('tab');
   await drain();
   assert.deepEqual(adapter.switches, [CHIEF]);
   adapter.switchesPending[0].land();
@@ -781,12 +753,12 @@ test('an entry on the shell navigates to the configured session before any start
     url: '/?session=',
   });
   tabOf(adapter).onShow();
-  adapter.context.talkEnter('sidebar');
+  adapter.context.talkEnter('tab');
   await drain();
   const target = new URL(adapter.location.href, 'https://app.test');
   assert.equal(target.searchParams.get('session'), CHIEF);
   assert.equal(target.searchParams.get('talk'), '1');
-  assert.equal(target.searchParams.get('from'), 'sidebar');
+  assert.equal(target.searchParams.get('from'), 'tab');
   assert.equal(adapter.switches.length, 0);
   assert.equal(adapter.opens.length, 0);
   assert.equal(adapter.controllers.length, 0);
@@ -855,7 +827,7 @@ test('a double entry tap starts one talk', async () => {
   const adapter = loadAdapter();
   tabOf(adapter).onShow();
   adapter.context.talkEnter('tab');
-  adapter.context.talkEnter('sidebar');
+  adapter.context.talkEnter('tab');
   await drain();
   assert.equal(adapter.controllers.length, 1);
   assert.deepEqual(adapter.controllers[0].calls.filter((c) => c[0] === 'start'), [['start', CHIEF]]);
@@ -883,8 +855,8 @@ test('an entry without a gesture opens the configured session but does not auto-
     sessionId: 'session-other',
     url: '/?session=session-other',
   });
-  adapter.context.talkEnter(null);
-  adapter.context.talkEnter('share');
+  // `sidebar` and `home` arrive on addresses people already hold.
+  for (const source of [null, 'share', 'sidebar', 'home']) adapter.context.talkEnter(source);
   await drain();
   assert.deepEqual(adapter.switches, [CHIEF]);
   assert.equal(adapter.controllers.length, 0);
@@ -900,7 +872,7 @@ test('an auto-start on a shell whose URL names the configured session opens it, 
     url: '/?session=' + CHIEF,
   });
   tabOf(adapter).onShow();
-  adapter.context.talkEnter('home');
+  adapter.context.talkEnter('tab');
   await drain();
   assert.deepEqual(adapter.opens, [CHIEF]);
   assert.deepEqual(adapter.switches, []);
@@ -921,7 +893,7 @@ test('a failed open on a shell leaves no wait: a later pick of the configured se
     url: '/?session=' + CHIEF,
   });
   tabOf(adapter).onShow();
-  adapter.context.talkEnter('home');
+  adapter.context.talkEnter('tab');
   await drain();
   adapter.opensPending[0].fail();
   await drain();

@@ -13,9 +13,9 @@ use super::languages;
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 
 /// Whether the config gives the talk page its default session (`voice.talk.session`) and the model that speaks a
-/// waiting message back (`voice.talk.speech_model`). The talk page's entries and tab show only with both, so no page
+/// waiting message back (`voice.talk.speech_model`). The Talk tab shows only with both, so no page
 /// is offered that cannot read a message back; a `voice.talk` block without them still serves `POST /api/voice/talk`.
-pub fn talk_configured(cfg: &CharlieBotConfig) -> bool {
+fn talk_configured(cfg: &CharlieBotConfig) -> bool {
   cfg
     .section::<VoiceSettings>(VOICE_SECTION_KEY)
     .talk
@@ -23,7 +23,7 @@ pub fn talk_configured(cfg: &CharlieBotConfig) -> bool {
     .is_some_and(|talk| talk.session.is_some() && talk.speech_model.is_some())
 }
 
-/// The template global that shows the chat page's Talk link: the same gate as the talk home card, so the two cannot drift.
+/// The template global that shows the Talk tab.
 pub(crate) fn talk_enabled_global(features: &FeatureContext) -> Result<Value, String> {
   let cfg = features.config.get().map_err(|error| error.to_string())?;
   Ok(Value::from(talk_configured(&cfg)))
@@ -37,8 +37,8 @@ pub(crate) fn talk_table_global(features: &FeatureContext) -> Result<Value, Stri
   Ok(Value::from_serialize(languages::page_table(&settings.languages)))
 }
 
-/// The template global that carries the configured default session's id to the page: `voice.talk.session`. The talk
-/// entries show only when it is set, so inside their gate it is always the id.
+/// The template global that carries the configured default session's id to the page: `voice.talk.session`. The Talk
+/// tab shows only when it is set, so inside its gate it is always the id.
 pub(crate) fn talk_session_global(features: &FeatureContext) -> Result<Value, String> {
   let cfg = features.config.get().map_err(|error| error.to_string())?;
   let settings = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);

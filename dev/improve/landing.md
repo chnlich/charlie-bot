@@ -99,7 +99,7 @@ binary was built from another commit when the diff touches the set, and a binary
 driver, and every request and process read goes through that trial's server. `trial-side.sh` exits 2 on a serve call
 that leaves `--seed-home` out while `IMPROVE_MOCK_HOME` is set.
 
-A side whose pages must show the Talk entries sets `ENABLE_TRIAL_TALK=1` in its environment; the trial's config then
+A side whose pages must show the Talk tab sets `ENABLE_TRIAL_TALK=1` in its environment; the trial's config then
 holds a synthetic `voice.talk` block whose `.invalid` endpoints reach no outside service, and its `trial` key serves
 the free-chat Talk page on the seed manifest's first session that is not `voice.talk.session` and whose directory the
 seed holds — the round reads that id from `$IMPROVE_MOCK_HOME/manifest.json` and opens

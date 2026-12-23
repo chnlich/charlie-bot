@@ -3805,8 +3805,8 @@ fn expected_talk_block(session: &str, trial_session: &str) -> String {
 }
 
 /// ENABLE_TRIAL_TALK=1 writes the trial's config a complete synthetic voice.talk block and its credentials a
-/// trial_talk section, so the served pages show the Talk entries and open the Talk page. The start page carries a
-/// Talk entry, the talk page answers 200 with the configured session, and one POST /api/voice/talk fails inside the
+/// trial_talk section, so the served pages show the Talk tab and open the Talk page. The start page carries the
+/// Talk tab, the talk page answers 200 with the configured session, and one POST /api/voice/talk fails inside the
 /// server at the .invalid endpoint with the key scrubbed from the answer. The trial session's talk page names it as
 /// the trial session, and one POST /api/voice/talk/trial answers the relay's path and setup frame with no key.
 #[test]
@@ -3887,7 +3887,7 @@ fn test_trial_serve_talk_switch_writes_a_synthetic_voice_talk_block() {
     "{credentials_text}"
   );
   let start = fs::read_to_string(&start_page).expect("the start page");
-  assert!(start.contains("talk=1"), "the start page shows no Talk entry: {start}");
+  assert!(start.contains("btn-talk"), "the start page shows no Talk tab: {start}");
   let talk = fs::read_to_string(&talk_page).expect("the talk page");
   assert!(talk.contains("btn-talk"), "the talk page shows no Talk tab: {talk}");
   assert!(

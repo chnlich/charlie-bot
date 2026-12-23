@@ -611,14 +611,7 @@ async fn home_page(State(state): State<Arc<AppState>>, request: Parts) -> Respon
       Ok(count) => count,
       Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
     };
-  let gated = state
-    .features
-    .hooks
-    .gated_home_cards()
-    .iter()
-    .filter(|(_, gate)| gate(&cfg))
-    .map(|(card, _)| card);
-  destinations.extend(state.features.hooks.home_cards().iter().chain(gated).map(|card| {
+  destinations.extend(state.features.hooks.home_cards().iter().map(|card| {
     let pending =
       if card.url == charliebot_compat::host_auth_page::PAGE_PATH { host_auth_pending } else { 0 };
     json!({"name": card.name, "url": card.url, "description": card.description, "pending": pending})

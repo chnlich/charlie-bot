@@ -3,9 +3,9 @@
 
 use super::contracts::{
   AgentBackend, BackendReadingLimitsFn, BackendReadingLimitsRegistration, CheckFn, ChildEnvFn,
-  ContextLimits, DiffRootFn, ForkAssertionsFn, HomeCard, HomeCardGate, HookError, LaunchArgs,
-  PathClaim, PathMatch, Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, ResumeStyle,
-  RuleSegment, ServeTransport, SessionPathRemovalFn, TemplateGlobalScope, UsageResolverConstructor,
+  ContextLimits, DiffRootFn, ForkAssertionsFn, HomeCard, HookError, LaunchArgs, PathClaim,
+  PathMatch, Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, ResumeStyle, RuleSegment,
+  ServeTransport, SessionPathRemovalFn, TemplateGlobalScope, UsageResolverConstructor,
   WorktreeRemovalFn,
 };
 use super::runtime_hooks::{
@@ -623,12 +623,6 @@ impl RuntimeHooks {
     Ok(())
   }
 
-  /// The registration of a home-page card that shows only while its gate answers true for the config.
-  pub fn home_card_gated(&mut self, card: HomeCard, gate: HomeCardGate) -> Result<(), HookError> {
-    self.gated_home_cards.push((card, gate));
-    Ok(())
-  }
-
   /// The registered packages in registration order: the template search path and the static mounts follow it.
   pub fn page_packages(&self) -> &[&'static str] {
     &self.page_packages
@@ -644,11 +638,6 @@ impl RuntimeHooks {
   /// The home-page cards in registration order.
   pub fn home_cards(&self) -> &[HomeCard] {
     &self.home_cards
-  }
-
-  /// The gated home cards in registration order, each with its gate.
-  pub fn gated_home_cards(&self) -> &[(HomeCard, HomeCardGate)] {
-    &self.gated_home_cards
   }
 }
 

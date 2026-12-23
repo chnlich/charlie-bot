@@ -25,4 +25,3 @@ mod wav;
 pub use device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
 pub use entry::register;
 pub use file::transcribe_file;
-pub use talk::talk_configured;

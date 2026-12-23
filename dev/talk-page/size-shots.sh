@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the talk tab's browser check at each window size of dev/window-sizes.json, so the landing's screenshots of the
-# home card and of each talk state exist at every size. Each size writes its screenshots and results into <out-dir>.
+# Runs the talk tab's browser check at each window size of dev/window-sizes.json, so the landing's screenshots of each
+# talk state exist at every size. Each size writes its screenshots and results into <out-dir>.
 #
 # Usage: CHARLIEBOT_TEST_CHROME_BIN=<chrome> TALK_ACCESS_KEY=<the server home's access key> \
 #   dev/talk-page/size-shots.sh <server-base-url> <out-dir>

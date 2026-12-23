@@ -5,35 +5,34 @@
 #
 # The tree is read through `charliebot session tree`, as the live sessions walk reads it, from the roots down. A row
 # whose open_descendant_count is 0 has no open task beneath it, so the walk does not read that row's children. A row's
-# task_state says whether the row itself is open. A walk that the server answers with the re-paginate error starts again
-# from the roots, up to OPEN_TASKS_MAX_WALKS walks.
+# task_state says whether the row itself is open. A walk whose page fails in a way tree-read.sh allows starts again from
+# the roots, up to OPEN_TASKS_MAX_WALKS walks.
 #
 # IMPROVE_LAUNCH_PARALLEL chooses the walk as it chooses the other reads (launch-parallel.sh): the parallel walk reads
 # each level's rows in parallel and prints the same ids in the same order as the serial walk.
 #
 # Sourced: the file defines functions and runs nothing. It sources launch-parallel.sh beside itself, for the switch and
-# for run_each_in_order.
+# for run_each_in_order, and tree-read.sh.
 source "$(dirname "${BASH_SOURCE[0]}")/launch-parallel.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/tree-read.sh"
 
 OPEN_TASKS_MAX_WALKS=5
-OPEN_TASKS_CONFLICT=3
-OPEN_TASKS_REPAGINATE='task tree changed during pagination; refresh and re-paginate'
 
 # open_tasks_page <parent>: print `<id><TAB><task state><TAB><open descendant count>` for each row beneath <parent>, or
-# for each root when <parent> is empty, page by page. The re-paginate answer returns OPEN_TASKS_CONFLICT; any other
-# failure returns 1 after its message.
+# for each root when <parent> is empty, page by page. A failed page that allows another walk returns its tree-read.sh
+# status; any other failure returns 1 after its message.
 open_tasks_page() {
   local parent=$1
-  local cursor= reply rows
+  local cursor= reply rows status
   local -a args=()
   while :; do
     args=(session tree --include-archived --limit 500)
     [[ -z $parent ]] || args+=(--root "$parent")
     [[ -z $cursor ]] || args+=(--cursor "$cursor")
     if ! reply=$(charliebot "${args[@]}" 2>&1); then
-      if [[ $(jq -r '.error.message? // empty' <<<"$reply") == "$OPEN_TASKS_REPAGINATE" ]]; then
-        return "$OPEN_TASKS_CONFLICT"
-      fi
+      status=0
+      tree_read_failure_status "$reply" || status=$?
+      if tree_read_may_restart "$status"; then return "$status"; fi
       printf '%s\n' "$reply" >&2
       printf 'cannot read the open tasks: charliebot session tree failed; no owner was read\n' >&2
       return 1
@@ -91,14 +90,15 @@ open_tasks_walk_parallel() {
   done
 }
 
-# open_task_ids: print the ids of the open tasks, one per line, in walk order. A walk that the server answers with the
-# re-paginate error starts again from the roots, up to OPEN_TASKS_MAX_WALKS walks; the walk that completes is the one
-# printed. Any other failure returns 1 after its message.
+# open_task_ids: print the ids of the open tasks, one per line, in walk order. A walk that may start again (tree-read.sh)
+# does so from the roots, up to OPEN_TASKS_MAX_WALKS walks; the walk that completes is the one printed. Any other failure
+# returns 1 after its message.
 open_task_ids() {
-  local attempt status ids
+  local attempt status=0 ids reason
   for (( attempt = 1; attempt <= OPEN_TASKS_MAX_WALKS; attempt++ )); do
     if (( attempt > 1 )); then
-      printf 'cannot read the open tasks: the task tree changed during pagination; restarting from the roots\n' >&2
+      reason=$(tree_read_reason "$status") || return 1
+      printf 'cannot read the open tasks: %s; restarting from the roots\n' "$reason" >&2
     fi
     status=0
     if launch_parallel_on; then
@@ -110,12 +110,11 @@ open_task_ids() {
       [[ -z $ids ]] || printf '%s\n' "$ids"
       return 0
     fi
-    if (( status != OPEN_TASKS_CONFLICT )); then
-      return 1
-    fi
+    tree_read_may_restart "$status" || return 1
   done
-  printf 'cannot read the open tasks: the task tree changed during pagination on %d walks; no owner was read\n' \
-    "$OPEN_TASKS_MAX_WALKS" >&2
+  reason=$(tree_read_reason "$status") || return 1
+  printf 'cannot read the open tasks: %s on the last of %d walks; no owner was read\n' \
+    "$reason" "$OPEN_TASKS_MAX_WALKS" >&2
   return 1
 }
 

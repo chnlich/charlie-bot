@@ -1341,6 +1341,8 @@ source "$LAUNCH_DIR/github-repo.sh"
 # The owner lookup sources the open-task module beside itself, so a launch without it stops here too.
 [[ -r $LAUNCH_DIR/open-tasks.sh ]] \
   || fail 1 "the launch's open-task module is missing: $LAUNCH_DIR/open-tasks.sh"
+[[ -r $LAUNCH_DIR/tree-read.sh ]] \
+  || fail 1 "the launch's tree-read module is missing: $LAUNCH_DIR/tree-read.sh"
 [[ -r $LAUNCH_DIR/profile-home.sh ]] \
   || fail 1 "the profile home check is missing: $LAUNCH_DIR/profile-home.sh"
 source "$LAUNCH_DIR/profile-home.sh"

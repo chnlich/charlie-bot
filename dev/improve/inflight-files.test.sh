@@ -145,9 +145,11 @@ new_case() {
   git init -q --initial-branch=main "$seed"
   mkdir -p -- "$seed/dev/improve"
   cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/inflight-owners.sh" "$KIT_DIR/github-repo.sh" \
-    "$KIT_DIR/launch-parallel.sh" "$KIT_DIR/open-tasks.sh" "$seed/dev/improve/"
+    "$KIT_DIR/launch-parallel.sh" "$KIT_DIR/open-tasks.sh" \
+    "$KIT_DIR/tree-read.sh" "$seed/dev/improve/"
   commit_at "$seed" 2026-12-09T12:00:00Z "seed main" dev/improve/inflight-files.sh dev/improve/inflight-owners.sh \
-    dev/improve/github-repo.sh dev/improve/launch-parallel.sh dev/improve/open-tasks.sh
+    dev/improve/github-repo.sh dev/improve/launch-parallel.sh dev/improve/open-tasks.sh \
+    dev/improve/tree-read.sh
   git clone -q --bare "$seed" "$origin"
   git clone -q "$origin" "$CASE_REPO"
   git -C "$CASE_REPO" remote set-url origin "$GITHUB_URL"

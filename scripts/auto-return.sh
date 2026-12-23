@@ -22,7 +22,8 @@
 #
 # A start goes through charliebot-boot.service, so the tmux server stays under the user manager. An inactive user
 # manager is started with `loginctl enable-linger` first. One stop gets at most MAX_STARTS starts, and so does one hour,
-# counted from the "auto-return: start" marks in the server logs.
+# counted from the "auto-return: start" marks in the server logs. A failed start is followed by a wait of 10 s, so a
+# fault of a few seconds does not use them all up.
 #
 # Both locks of a run end when the new server answers. The search for lost runs can take minutes, and a switch or the
 # start after a second stop goes ahead meanwhile. That search reads only the log of the server this run started.
@@ -63,6 +64,7 @@ RECOVERY_WAIT_S="${CHARLIEBOT_AUTO_RETURN_RECOVERY_WAIT_S:-180}"
 OUTCOME_WAIT_S="${CHARLIEBOT_AUTO_RETURN_OUTCOME_WAIT_S:-30}"
 POST_RETRY_S="${CHARLIEBOT_AUTO_RETURN_POST_RETRY_S:-10}"
 SILENT_S="${CHARLIEBOT_AUTO_RETURN_SILENT_S:-120}"
+RETRY_WAIT_S="${CHARLIEBOT_AUTO_RETURN_RETRY_WAIT_S:-10}"
 # cron sets neither variable: the user bus and the default tmux socket are found from them.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 unset TMUX
@@ -455,6 +457,8 @@ main() {
     start_server && break
     failed=$((failed + 1))
     say "start $failed failed: $START_ERROR"
+    # The reasons to leave the server alone are read after the wait, since any of them can arise during it.
+    [ "$failed" -ge "$MAX_STARTS" ] || sleep "$RETRY_WAIT_S"
     if ! down; then
       say "a server or launcher is still there; leaving it"
       return 0

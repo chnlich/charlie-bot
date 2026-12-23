@@ -161,6 +161,7 @@ impl World {
       ("CHARLIEBOT_AUTO_RETURN_RECOVERY_WAIT_S", "5".to_string()),
       ("CHARLIEBOT_AUTO_RETURN_OUTCOME_WAIT_S", "0".to_string()),
       ("CHARLIEBOT_AUTO_RETURN_POST_RETRY_S", "0".to_string()),
+      ("CHARLIEBOT_AUTO_RETURN_RETRY_WAIT_S", "0".to_string()),
     ] {
       env.insert(name.to_string(), value);
     }
@@ -469,6 +470,20 @@ fn three_failed_starts_give_up_with_one_message() {
   assert!(posts.contains("synthetic boot failure"), "{posts}");
   world.run();
   assert_eq!((world.lines("restarts"), world.text("posts")), (3, posts));
+
+  // A fault that ends during the wait after the first failed start.
+  let mut world = World::new();
+  world.env.insert("CHARLIEBOT_AUTO_RETURN_RETRY_WAIT_S".to_string(), "5".to_string());
+  world.stopped_with(143);
+  world.set("start-fails", "");
+  thread::scope(|scope| {
+    scope.spawn(|| world.run());
+    wait_for(|| world.actions().contains("start 1 failed"));
+    fs::remove_file(world.flag("start-fails")).expect("the fault ends");
+  });
+  assert_eq!((world.lines("restarts"), world.lines("starts")), (2, 1), "{}", world.actions());
+  let posts = world.text("posts");
+  assert!(posts.contains("answered again"), "{posts}");
 }
 
 #[test]

@@ -185,18 +185,24 @@ pub fn resets_at(text: &str, now: UtcDateTime) -> Option<UtcDateTime> {
 /// The reset `text` states, measured from `now`, or `None` when it states none. Four spellings count, in this order:
 /// a `Retry-After` header's seconds; a `Retry-After` header's HTTP-date (RFC 2822) or ISO-8601 timestamp (RFC 3339)
 /// after `now`; a `Resets in` / `reset in` duration, with an optional `(at [Mon DD] HH:MM UTC)` clock that names the
-/// instant the wait ends.
+/// instant the wait ends. A zero duration states no reset without a clock; with one, the clock names the instant
+/// and the wait is the time left until it, never negative.
 pub fn stated_reset(text: &str, now: OffsetDateTime) -> Option<StatedReset> {
   if let Some(reset) = retry_after_reset(text, now) {
     return Some(reset);
   }
   let (after, trailing) = reset_duration_span(text)?;
-  if after.is_zero() {
-    return None;
-  }
   let resets_at = match ABSOLUTE_RESET_RE.captures(trailing) {
     Some(captures) => absolute_reset(&captures, now, after)?,
+    // A zero duration names no reset of its own; the clock after it can still name one.
+    None if after.is_zero() => return None,
     None => now.checked_add(time::Duration::try_from(after).ok()?)?,
+  };
+  // A zero duration's wait is the time its clock leaves, never negative.
+  let after = if after.is_zero() {
+    Duration::try_from(resets_at - now).unwrap_or(Duration::ZERO)
+  } else {
+    after
   };
   Some(StatedReset { after, resets_at })
 }
@@ -609,5 +615,24 @@ mod tests {
     // A clock that is not a valid date gives no reset at all, as the Devin parser did before it moved here.
     assert_eq!(stated_reset("reset in 1 hour (at Feb 30 00:01 UTC)", daily_now), None);
     assert_eq!(resets_at("reset in 3 weeks", now()), None);
+  }
+
+  #[test]
+  fn a_zero_second_reset_with_a_clock_states_the_clock_instant() {
+    let text = "Your limit will reset in 0 seconds (at 02:09 UTC).";
+    let at = |text: &str| UtcDateTime::parse(text).unwrap().into_inner();
+
+    // Read before the clock, the wait is the time left until it.
+    let stated = stated_reset(text, at("2026-12-23T02:08:34Z")).unwrap();
+    assert_eq!(stated.after, Duration::from_secs(26));
+    assert_eq!(stated.resets_at, at("2026-12-23T02:09:00Z"));
+
+    // Read after the clock's minute, the same instant is named with no wait left.
+    let stated = stated_reset(text, at("2026-12-23T02:09:30Z")).unwrap();
+    assert_eq!(stated.after, Duration::ZERO);
+    assert_eq!(stated.resets_at, at("2026-12-23T02:09:00Z"));
+
+    // A zero duration with no clock states no reset.
+    assert_eq!(stated_reset("reset in 0 seconds", now().into_inner()), None);
   }
 }

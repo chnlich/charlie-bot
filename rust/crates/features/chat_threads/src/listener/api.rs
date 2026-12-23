@@ -15,6 +15,7 @@ use charliebot_compat::responses;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_session_api::api as session_routes;
 use charliebot_session_api::{Handles, SessionRouteState};
 use charliebot_store::StoreError;
 use charliebot_tasks::detached_run;
@@ -45,7 +46,7 @@ pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
 /// Match the listener route family.
 pub(crate) fn matches(path: &str) -> bool {
   path
-    .strip_prefix("/api/sessions/")
+    .strip_prefix(session_routes::SESSIONS_PATH)
     .and_then(|rest| rest.strip_suffix("/listener"))
     .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }

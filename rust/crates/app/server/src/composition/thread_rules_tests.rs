@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use charliebot_core::RepoRoot;
-use charliebot_core::test_support::synthetic_config;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_tasks::prompts::{PromptEnv, RuleInputs, SessionGoals, build_segments};
 use serde_json::json;
@@ -59,7 +58,7 @@ fn manager_turn_sources(meta: &SessionMetadata) -> Vec<String> {
   let checkout =
     RepoRoot::new(Some(checkout_root().into_os_string())).expect("the checkout path is valid");
   let home = tempfile::tempdir().expect("temp home");
-  let cfg = synthetic_config(home.path());
+  let cfg = registry.load_config(home.path()).expect("an empty home loads the registered defaults");
   let env = PromptEnv { cfg: &cfg, registry: &registry, checkout: &checkout };
   let inputs =
     RuleInputs { overlay: None, chain: &[], node_ref: None, goals: &SessionGoals::default() };

@@ -420,6 +420,8 @@ pub fn executable_of(pid: u32) -> io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+  use std::net::TcpListener;
+
   use super::*;
 
   #[test]
@@ -436,11 +438,11 @@ mod tests {
   fn the_kernel_allows_an_ephemeral_bind_and_refuses_a_fixed_port() {
     std::thread::spawn(|| {
       restrict_tcp_bind().expect("the thread takes the Landlock domain");
-      std::net::TcpListener::bind("127.0.0.1:0").expect("an IPv4 bind to port 0 succeeds");
-      std::net::TcpListener::bind("[::1]:0").expect("an IPv6 bind to port 0 succeeds");
-      let refused = std::net::TcpListener::bind("127.0.0.1:8000")
-        .expect_err("a bind to a fixed port is refused");
-      assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+      TcpListener::bind("127.0.0.1:0").expect("an IPv4 bind to port 0 succeeds");
+      TcpListener::bind("[::1]:0").expect("an IPv6 bind to port 0 succeeds");
+      let refused =
+        TcpListener::bind("127.0.0.1:8000").expect_err("a bind to a fixed port is refused");
+      assert_eq!(refused.kind(), ErrorKind::PermissionDenied, "{refused}");
     })
     .join()
     .expect("the bind thread finishes");

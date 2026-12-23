@@ -106,9 +106,11 @@ async function fetchBootstrapWithRetry(sessionId, gen, headers) {
 }
 
 // The failed switch leaves its placeholder standing: the row names the failure and the way
-// back, another click on the session's sidebar row. A subscribe that failed after the render
-// landed finds no placeholder row and gets one over the rendered view.
-function failSwitchPlaceholder(sessionId) {
+// back, another click on the session's sidebar row. A session the server does not have has no
+// way back, and the row says so: a cached offline shell opens an unknown URL through here, past
+// the server-rendered page that reports it. A subscribe that failed after the render landed
+// finds no placeholder row and gets one over the rendered view.
+function failSwitchPlaceholder(sessionId, notFound = false) {
   const container = document.getElementById('messages');
   if (!container) return;
   let row = document.getElementById('switch-placeholder');
@@ -118,7 +120,8 @@ function failSwitchPlaceholder(sessionId) {
     row.className = 'px-4 py-2 flex items-center gap-2 text-sm text-slate-400';
     container.appendChild(row);
   }
-  row.textContent = 'Could not open ' + switchTargetName(sessionId) + ' — click the row to retry';
+  row.textContent = notFound ? 'Session not found.'
+    : 'Could not open ' + switchTargetName(sessionId) + ' — click the row to retry';
 }
 
 // The target session refused the live subscription: the switch's wait ends with the same failure
@@ -247,7 +250,7 @@ async function openSession(sessionId, fromSessionId, userStarted) {
       // posts to the session it bound before the failure drops the switch.
       abandonHeldComposerActions(sessionId);
       switching = false;
-      failSwitchPlaceholder(sessionId);
+      failSwitchPlaceholder(sessionId, err.message === '404');
       document.dispatchEvent(new CustomEvent('charliebot:session-open-failed', {detail: {sessionId}}));
       // The view is back on the session it started from: its standing subscription serves it again.
       resumeViewSubscription();

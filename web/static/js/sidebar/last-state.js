@@ -40,6 +40,8 @@ const CATCH_UP_LINE_DELAY_MS = 300;
 
 let catchUp = null;
 let storedListPending = false;
+// The first open of a cached shell failed: no catch-up of it will take over the stored list.
+let shellOpenFailed = false;
 let catchUpLineTimer = null;
 
 // The source of the content the page's first open painted: 'stored' for a copy, 'network' otherwise. page_load
@@ -159,7 +161,7 @@ function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDo
 function noteStoredList() {
   if (catchUp === null) {
     const requestedSession = new URLSearchParams(location.search).get('session');
-    if (SESSION_ID === null && requestedSession) {
+    if (SESSION_ID === null && requestedSession && !shellOpenFailed) {
       // The shell has not opened this session yet; keep its stored-list refresh with that open's catch-up.
       storedListPending = true;
       setNotCurrent(true);
@@ -296,3 +298,12 @@ document.addEventListener('charliebot:client-socket-replay', (event) => onSocket
 document.addEventListener('charliebot:client-socket-catchup',
     (event) => onSocketCatchupComplete(event.detail.eventTotal));
 document.addEventListener('charliebot:stored-list', () => noteStoredList());
+// A failed open of the shell's session leaves no catch-up to refresh a stored sidebar list, so the list catches up on
+// its own, whether its answer arrived before the failure or lands after it.
+document.addEventListener('charliebot:session-open-failed', () => {
+  if (SESSION_ID !== null) return;
+  shellOpenFailed = true;
+  if (!storedListPending) return;
+  storedListPending = false;
+  noteStoredList();
+});

@@ -379,7 +379,7 @@ pub async fn land(
         &ArrivalInfo { sender, role, mention, bot_name: bot_name.as_deref() },
       );
       let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-      if features.store.stored_event_sync(&target.session_id, &event_id)?.is_some() {
+      if features.store.stored_event_present_sync(&target.session_id, &event_id)? {
         None
       } else {
         Some(features.store.append_chat_event(&target.session_id, event).await?)

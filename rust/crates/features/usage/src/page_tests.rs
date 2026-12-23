@@ -18,7 +18,8 @@ use time::OffsetDateTime;
 use tower::ServiceExt;
 
 use super::{
-  LedgerRead, read_in_ledger, read_ledger, read_ledger_at, render, routes, token_usage_context,
+  LedgerRead, read_in_ledger, read_ledger, read_ledger_at, render, render_html, routes,
+  token_usage_context,
 };
 use crate::calendar::{self, Week};
 use crate::capture::{capture_usage, host_name};
@@ -83,6 +84,26 @@ fn record(
     output,
     in_unsplit: 0,
     cache_write_1h: None,
+    sessions: Vec::new(),
+  }
+}
+
+/// A native whole-run record of a tiered OpenAI model: its `run:` id keeps it out of the per-call pricing, so the
+/// page lists it under OpenAI whole-run rows.
+fn whole_run(id: &str, ts: &str, in_fresh: i64, cache_read: i64, output: i64) -> UsageRecord {
+  UsageRecord {
+    record_id: id.to_string(),
+    kind: RecordKind::Native,
+    source: CODEX.to_string(),
+    model: "gpt-6-luna".to_string(),
+    account: "acct-a".to_string(),
+    ts: ts.to_string(),
+    in_fresh,
+    cache_write: 0,
+    cache_write_1h: None,
+    cache_read,
+    in_unsplit: 0,
+    output,
     sessions: Vec::new(),
   }
 }
@@ -1201,6 +1222,99 @@ fn a_week_before_whose_calls_are_all_listed_reads_its_change_as_n_a() {
   assert_eq!(week["usd_previous"], "$0.00");
   assert!(week["usd_change"].is_null(), "no priced total the week before, so no change");
   assert!(week["usd_change_pct"].is_null(), "no priced total the week before, so no percent");
+}
+
+/// The price card's not-counted notes stay one line per week, and the split by kind moves to the Details fold. Last
+/// week holds ten whole-run rows of a tiered OpenAI model beside one priced call, and the week before holds
+/// twenty-four; this week holds one priced call, so its to-date line keeps the split it always showed.
+#[test]
+fn the_price_card_keeps_one_not_counted_line_per_week_and_the_details_fold_holds_the_split() {
+  let home = tempfile::tempdir().expect("a temporary home");
+  let features = page_features(home.path(), registry());
+  let mut last = week_records(
+    vec![row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![])],
+    LAST_WEEK_TS,
+    "last",
+  );
+  last.extend((0..10).map(|index| {
+    whole_run(&format!("run:last-{index}"), LAST_WEEK_TS, 300_000, 65_000_000, 300_000)
+  }));
+  let mut previous = week_records(
+    vec![row(CC, "claude-opus-5-5", [500_000, 0, 0, 0, 50_000], vec![])],
+    PREVIOUS_WEEK_TS,
+    "prev",
+  );
+  previous.extend((0..24).map(|index| {
+    whole_run(&format!("run:prev-{index}"), PREVIOUS_WEEK_TS, 105_000, 37_000_000, 90_000)
+  }));
+  let this_week = week_records(
+    vec![row(CC, "claude-opus-5-5", [100_000, 0, 0, 0, 10_000], vec![])],
+    "2026-12-08T12:00:00+00:00",
+    "now",
+  );
+  // A fixed capture stamp keeps this week's window inside the fixture's days whatever the clock reads.
+  let mut ledger = UsageLedger::open(default_ledger_path(home.path())).expect("the ledger opens");
+  ledger
+    .record_file_at(
+      &host_name().expect("the host has a name"),
+      "/logs/week.jsonl",
+      "sig-week",
+      &[last, previous, this_week].concat(),
+      "2026-12-10T11:00:00+00:00",
+    )
+    .expect("the records write");
+  ledger.close().expect("the ledger closes");
+  let read = read_ledger_at(&features, at(PRICED_NOW)).expect("the ledger reads");
+  let html = render_html(&features, &read, &parts("/token-usage"), "test")
+    .unwrap_or_else(|failure| panic!("{}: {}", failure.kind, failure.detail));
+
+  // The hero row ends where the value-fit script starts; the price card is its last card.
+  let hero_start = html.find("<div class=\"hero\">").expect("the hero row");
+  let hero_end = html[hero_start..]
+    .find("<script>")
+    .map(|index| hero_start + index)
+    .expect("a script follows the hero");
+  let hero = &html[hero_start..hero_end];
+  assert!(
+    hero.contains("Not counted in the total, last week: 10 rows, $8.30."),
+    "the card counts last week's rows in one line: {hero}"
+  );
+  assert!(
+    hero.contains("Not counted in the total, week before: 24 rows, $10.21."),
+    "the card counts the week before's rows in one line: {hero}"
+  );
+  assert!(
+    !hero.contains("OpenAI whole-run rows") && !hero.contains("Split unknown"),
+    "the card keeps the split out of its rows: {hero}"
+  );
+
+  // The fold's body ends where the meta row's div closes; it holds no other div.
+  let details_start = html.find("id=\"usage-details\"").expect("the details fold");
+  let details_end = html[details_start..]
+    .find("</div>")
+    .map(|index| details_start + index)
+    .expect("the meta row closes");
+  let details = &html[details_start..details_end];
+  assert!(
+    details.contains("Not counted in the total, last week: 10 rows, $8.30.")
+      && details.contains("OpenAI whole-run rows: 10 rows, $8.30"),
+    "the fold holds last week's split: {details}"
+  );
+  assert!(
+    details.contains("Not counted in the total, week before: 24 rows, $10.21.")
+      && details.contains("OpenAI whole-run rows: 24 rows, $10.21"),
+    "the fold holds the week before's split: {details}"
+  );
+
+  // The to-date line under its own table keeps the whole sentence, split included.
+  let to_date_start = html.find("id=\"unlisted_to_date\"").expect("the to-date line");
+  let to_date_end =
+    html[to_date_start..].find("</p>").map(|index| to_date_start + index).expect("the line closes");
+  let to_date = &html[to_date_start..to_date_end];
+  assert!(
+    to_date.contains("Split unknown, transcript gone") && to_date.contains("OpenAI whole-run rows"),
+    "the to-date line keeps its split: {to_date}"
+  );
 }
 
 #[test]

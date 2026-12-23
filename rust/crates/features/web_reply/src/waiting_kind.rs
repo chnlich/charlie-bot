@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use axum::http::StatusCode;
+use charliebot_core::waiting_kind::{REVIEW, TAKEOFF, USER_ACTION, USER_ONLY_KINDS};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_tasks::{cold_read, cold_read_answer};
@@ -16,17 +17,9 @@ use crate::cold_read_record;
 use crate::metadata::WaitingItem;
 use crate::reply::WebReplyError;
 
-/// The take off of a high-consequence step, or an explicit user approval that a rule requires.
-pub(crate) const TAKEOFF: &str = "takeoff";
-/// An action or a fact that only the user has.
-pub(crate) const USER_ACTION: &str = "user_action";
-/// The review of a product that affects other people or cannot be undone.
-pub(crate) const REVIEW: &str = "review";
 /// The judgement of a decision that no user-only kind fits, such as a reversible wording or design choice.
 pub(crate) const OTHER: &str = "other";
 
-/// The user-only kinds, in the order the Status Block lists them.
-const USER_ONLY_KINDS: [&str; 3] = [TAKEOFF, USER_ACTION, REVIEW];
 /// The kinds a cold read may judge: the user-only kinds and `other`.
 const JUDGED_KINDS: [&str; 4] = [TAKEOFF, USER_ACTION, REVIEW, OTHER];
 /// The label of the answer line that names the kind a cold read judged.

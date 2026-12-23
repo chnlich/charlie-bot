@@ -1290,6 +1290,7 @@ name = "charliebot-store"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "charliebot-compat",
  "charliebot-core",
  "charliebot-services",
  "charliebot-shell-harness",

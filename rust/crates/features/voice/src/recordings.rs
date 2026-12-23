@@ -21,6 +21,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
@@ -532,7 +533,7 @@ fn recording_row(sessions_dir: &Path, session_id: &str, stem: &str) -> io::Resul
           utf8_percent_encode(&with_kind(&stem_path, "wav").to_string_lossy(), path_encoding())
             .to_string();
         (
-          Some(format!("/absolute_filepath{url}")),
+          Some(format!("{FILE_SERVER_MOUNT}{url}")),
           Some(duration_s),
           Some(digital_silence),
           peak_dbfs,

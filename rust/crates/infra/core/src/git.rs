@@ -294,6 +294,12 @@ pub fn ancestry_args<'a>(ancestor: &'a str, descendant: &'a str) -> [&'a str; 4]
   ["merge-base", "--is-ancestor", ancestor, descendant]
 }
 
+/// The query for the repository's common git directory, which a linked worktree shares with its main checkout. Git
+/// prints the path absolute.
+pub fn common_dir_args() -> [&'static str; 3] {
+  ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+}
+
 /// The arguments that add a worktree at `path` on a new branch `branch` started at `start`:
 /// `git worktree add -b <branch> <path> <start>`.
 pub fn worktree_add_new_branch_args<'a>(

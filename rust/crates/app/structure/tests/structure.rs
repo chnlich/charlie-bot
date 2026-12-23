@@ -1172,6 +1172,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow { name: ".git", owner: "infra/core", hint: "Use `charliebot_core::git::GIT_DIR_NAME`." },
   OwnerRow {
+    name: "--git-common-dir",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::common_dir_args`.",
+  },
+  OwnerRow {
     name: "pre-commit",
     owner: "infra/core",
     hint: "Use `charliebot_core::git::PRE_COMMIT_HOOK`.",

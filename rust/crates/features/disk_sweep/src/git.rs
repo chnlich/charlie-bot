@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::git::{
-  GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, output_within,
+  GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args, output_within,
 };
 use charliebot_core::paths::{PYCACHE_DIR_NAME, VENV_DIR_NAME};
 use tokio::runtime::Handle;
@@ -194,8 +194,7 @@ fn venv_entry_is_rebuildable(entry: &Path, main_venv: &Path) -> Result<bool> {
 /// The main checkout that owns this repository's git directory: the parent of the common `.git` directory, which a
 /// linked worktree shares with its main checkout.
 pub(crate) fn main_checkout(repo: &Path) -> Result<PathBuf> {
-  let common =
-    git_output(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None)?;
+  let common = git_output(repo, &common_dir_args(), None)?;
   let common = PathBuf::from(OsString::from_vec(common.trim_ascii_end().to_vec()));
   common
     .parent()

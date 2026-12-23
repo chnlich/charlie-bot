@@ -35,19 +35,20 @@ pub(crate) fn install_pre_commit_hook(memory_dir: &Path) -> anyhow::Result<()> {
 /// The directory git reads hooks from for `memory_dir`: the common git directory of its repository. That is `.git` in a
 /// store, and the main repository's `.git` in a linked worktree, where `.git` is a file that names it.
 fn hooks_dir(memory_dir: &Path) -> anyhow::Result<PathBuf> {
-  let output = git::output(memory_dir, &["rev-parse", "--git-common-dir"], &[])
-    .with_context(|| format!("run git rev-parse --git-common-dir in {}", memory_dir.display()))?;
+  let args = git::common_dir_args();
+  let command = args.join(" ");
+  let output = git::output(memory_dir, &args, &[])
+    .with_context(|| format!("run git {command} in {}", memory_dir.display()))?;
   if !output.status.success() {
     bail!(
-      "git rev-parse --git-common-dir in {} failed with {}: {}",
+      "git {command} in {} failed with {}: {}",
       memory_dir.display(),
       output.status,
       String::from_utf8_lossy(&output.stderr).trim_end()
     );
   }
-  // git prints a path relative to the directory it ran in, `memory_dir`, or an absolute one; `join` takes both.
   let common = output.stdout.trim_ascii_end();
-  Ok(memory_dir.join(OsStr::from_bytes(common)).join("hooks"))
+  Ok(Path::new(OsStr::from_bytes(common)).join("hooks"))
 }
 
 /// Whether `hook` already holds `body` and is executable. Git ignores a hook that is not executable, so a file with

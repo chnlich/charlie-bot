@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
-use charliebot_core::git::{ancestry_args, worktree_add_existing_branch_args};
+use charliebot_core::git::{ancestry_args, common_dir_args, worktree_add_existing_branch_args};
 use charliebot_core::{home::MEMORY_ENTRIES_DIR_NAME, paths, str_methods, text_repr};
 use clap::{Args, Parser, Subcommand};
 use tar::Archive;
@@ -202,13 +202,12 @@ fn validate_worktree(memory_dir: &Path, worktree: &Path) -> ProposalResult<()> {
       worktree.display()
     )));
   }
-  let worktree_common_dir = git(worktree, &["rev-parse", "--git-common-dir"])?;
-  let worktree_common =
-    fs::canonicalize(worktree.join(worktree_common_dir.trim())).map_err(|error| {
-      ProposalError::Cli(CliExit::error(format!("resolve git common directory: {error}")))
-    })?;
-  let live_common_dir = git(memory_dir, &["rev-parse", "--git-common-dir"])?;
-  let live_common = fs::canonicalize(memory_dir.join(live_common_dir.trim())).map_err(|error| {
+  let worktree_common_dir = git(worktree, &common_dir_args())?;
+  let worktree_common = fs::canonicalize(worktree_common_dir.trim()).map_err(|error| {
+    ProposalError::Cli(CliExit::error(format!("resolve git common directory: {error}")))
+  })?;
+  let live_common_dir = git(memory_dir, &common_dir_args())?;
+  let live_common = fs::canonicalize(live_common_dir.trim()).map_err(|error| {
     ProposalError::Cli(CliExit::error(format!("resolve git common directory: {error}")))
   })?;
   if worktree_common != live_common {

@@ -43,6 +43,9 @@ use crate::slot_scoring::{self, Contender, Tier, rank, weekly_score, weekly_weig
 /// owns the value; the launcher checks the same floor.
 pub const KEYED_MIN_TOKEN_TTL_SECONDS: i64 = IMPROVE_TOKEN_MIN_SECONDS as i64;
 
+/// The reason code of a login whose credentials are absent. Outage routing reads it as an access failure.
+pub const REASON_CREDENTIALS_ABSENT: &str = "credentials_absent";
+
 /// The reason code of a login that no usage reading has measured, when the selection requires a measured login.
 pub const REASON_UNMEASURED: &str = "unmeasured";
 
@@ -686,7 +689,7 @@ impl<'a> SlotSelector<'a> {
       _ => None,
     };
     if reading.as_ref().is_some_and(|reading| !reading.credentials_present) {
-      return Ok(Err(left_out(&slot, "credentials absent", "credentials_absent", None)));
+      return Ok(Err(left_out(&slot, "credentials absent", REASON_CREDENTIALS_ABSENT, None)));
     }
     if let Some(min) = ctx.min_token_ttl
       && let Some(ttl) = reading.as_ref().and_then(|reading| reading.token_ttl_seconds)

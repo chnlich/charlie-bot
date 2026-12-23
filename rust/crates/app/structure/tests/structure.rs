@@ -2027,6 +2027,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_compat::host_auth_page::login_row_id` or `LOGIN_ROW_PREFIX`.",
   },
   OwnerRow {
+    name: "credentials_absent",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::slot_selector::REASON_CREDENTIALS_ABSENT`.",
+  },
+  OwnerRow {
     name: "--check-config",
     owner: "infra/core",
     hint: "Use `charliebot_core::server_flags::CHECK_CONFIG_FLAG`.",

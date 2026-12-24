@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // The Talk tab's early tap in a headless Chrome. The fixture serves the session page with the talk feature's page
-// parts rendered in (chat_page.fixture.js's `parts`) and can hold the document open right after the header, so the
-// Talk button is on screen while document.readyState stays 'loading' — the window the lost tap lived in. The voice
-// endpoint, the live socket and the microphone are the dev/talk-page fakes, as browser-check.mjs runs them.
+// parts rendered in (chat_page.fixture.js's `parts`) and can hold the document open right after the header — or at
+// a cut the test names — so the Talk button is on screen while document.readyState stays 'loading', the window the
+// lost tap lived in. The voice endpoint, the live socket and the microphone are the dev/talk-page fakes, as
+// browser-check.mjs runs them.
 //
 // A kept tap must reach listening on the configured session at 1920x955 with a mouse and at 411x830 with touch,
 // with its audio context made inside the tap itself; several early taps must open Talk once; a tap on another tab
@@ -69,11 +70,11 @@ function deferred() {
   return {promise, resolve};
 }
 
-// The session page with the talk parts, held open right after the header when `holdDocument` is set: the button is
-// painted while document.readyState stays 'loading', until releaseDocument ends the response. A module named in
-// `holdModule` has its fetches and script tag held the same way, so a test can act while the entry's scripts load;
-// moduleArrived resolves on its first held request and releaseModule frees them all.
-async function startServer({parts, sessionId = SESSION_ID, holdDocument = false, holdModule = null} = {}) {
+// The session page with the talk parts, held open at `holdAt(html)` — right after the header when unset — so the
+// Talk button is on screen while document.readyState stays 'loading', until releaseDocument ends the response. A
+// module named in `holdModule` has its fetches and script tag held the same way, so a test can act while the
+// entry's scripts load; moduleArrived resolves on its first held request and releaseModule frees them all.
+async function startServer({parts, sessionId = SESSION_ID, holdDocument = false, holdAt = null, holdModule = null} = {}) {
   const store = createChatStore(sessionId);
   const html = chatPageHtml(store, parts);
   const documentGate = deferred();
@@ -92,7 +93,7 @@ async function startServer({parts, sessionId = SESSION_ID, holdDocument = false,
         res.end(html);
         return;
       }
-      const at = html.indexOf('</header>') + '</header>'.length;
+      const at = holdAt ? holdAt(html) : html.indexOf('</header>') + '</header>'.length;
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
       res.write(html.slice(0, at));
       documentGate.promise.then(() => { if (!res.destroyed) res.end(html.slice(at)); });
@@ -163,16 +164,28 @@ const BUTTON_PAINTED = `document.readyState === 'loading'
   && document.getElementById('btn-talk')
   && document.getElementById('btn-talk').getClientRects().length > 0`;
 
+// Two animation frames: the frame that shows the button has been presented by the time they resolve. Layout alone
+// does not show it — getClientRects forces it — and a tap sent before the page's first shown frame can be dropped.
+const FRAMES_PRESENTED = `new Promise((resolve) => requestAnimationFrame(
+  () => requestAnimationFrame(resolve)))`;
+
+// The Talk button a person could see on the held document: laid out, and inside a frame the browser presented.
+async function waitForTalkButton(page) {
+  await until(() => page.evaluate(BUTTON_PAINTED), 'the Talk button on the held document');
+  await page.evaluate(FRAMES_PRESENTED);
+}
+
 const STATE_KEY = `document.getElementById('talk-state')?.dataset.key`;
 const TAB_TALK_HIDDEN = `document.getElementById('tab-talk')?.classList.contains('hidden')`;
 const BUTTON_SELECTED = `document.getElementById('btn-talk')?.classList.contains('bg-blue-600/20')`;
 const BUTTON_IDLE = `!document.getElementById('btn-talk')?.classList.contains('bg-blue-600/20')`;
 
 // What a kept tap leaves while the document is still held: the kept entry named, the button marked, and the audio
-// context the tap's own handler made already running.
+// context the tap's own handler made already running. The click is a task of its own on the page, so the state is
+// read until it lands; a tap that was lost never lands it.
 async function assertKeptTapHeld(page) {
-  assert.equal(await page.evaluate(`window.talkKeptTap?.source`), 'tab');
-  assert.equal(await page.evaluate(BUTTON_SELECTED), true);
+  await until(() => page.evaluate(`window.talkKeptTap?.source === 'tab' && ${BUTTON_SELECTED}`),
+    'the kept tap to be held', 5000);
   await until(() => page.evaluate(`window.talkAudioContext?.state === 'running'`),
     'the tap\'s audio context to be running inside the gesture', 5000);
 }
@@ -222,7 +235,7 @@ for (const size of SIZES) {
     const {page, targetId} = await openPage(chrome, server.base, size,
       {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
     try {
-      await until(() => page.evaluate(BUTTON_PAINTED), 'the Talk button on the held document');
+      await waitForTalkButton(page);
       await tapSelector(page, '#btn-talk', size.touch);
       await assertKeptTapHeld(page);
       server.releaseDocument();
@@ -240,7 +253,7 @@ for (const size of SIZES) {
     const {page, targetId} = await openPage(chrome, server.base, size,
       {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
     try {
-      await until(() => page.evaluate(BUTTON_PAINTED), 'the Talk button on the held document');
+      await waitForTalkButton(page);
       for (let i = 0; i < 3; i++) await tapSelector(page, '#btn-talk', size.touch);
       await assertKeptTapHeld(page);
       server.releaseDocument();
@@ -258,7 +271,7 @@ for (const size of SIZES) {
     const {page, targetId} = await openPage(chrome, server.base, size,
       {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
     try {
-      await until(() => page.evaluate(BUTTON_PAINTED), 'the Talk button on the held document');
+      await waitForTalkButton(page);
       await tapSelector(page, '#btn-talk', size.touch);
       await assertKeptTapHeld(page);
       await tapSelector(page, '#btn-chat', size.touch);
@@ -283,7 +296,7 @@ for (const size of SIZES) {
       const {page, targetId} = await openPage(chrome, server.base, size,
         {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
       try {
-        await until(() => page.evaluate(BUTTON_PAINTED), 'the Talk button on the held document');
+        await waitForTalkButton(page);
         await tapSelector(page, '#btn-talk', size.touch);
         await assertKeptTapHeld(page);
         server.releaseDocument();
@@ -311,7 +324,7 @@ for (const size of SIZES) {
     const {page, targetId} = await openPage(chrome, server.base, size,
       {url: `${server.base}/?session=${TRIAL_SESSION}`, sessions: [], pageSession: TRIAL_SESSION});
     try {
-      await until(() => page.evaluate(BUTTON_PAINTED), 'the Talk button on the held document');
+      await waitForTalkButton(page);
       await tapSelector(page, '#btn-talk', size.touch);
       await assertKeptTapHeld(page);
       server.releaseDocument();
@@ -333,6 +346,33 @@ for (const size of SIZES) {
     }
   });
 }
+
+// The document cut right after the Talk button's own element: on the unfixed page the script that defines its
+// handler sits after the button, so everything a tap can land on here is the button alone — the kept tap must
+// still be recorded and opened once the page is ready.
+const afterTalkButton = (html) => {
+  const start = html.indexOf('id="btn-talk"');
+  return html.indexOf('</button>', start) + '</button>'.length;
+};
+
+test('a tap on Talk with the document held right after its button is kept and opens Talk once ready', async () => {
+  const size = SIZES[0];
+  const parts = renderTalkParts();
+  const server = await startServer({parts, holdDocument: true, holdAt: afterTalkButton});
+  const {page, targetId} = await openPage(chrome, server.base, size,
+    {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
+  try {
+    await waitForTalkButton(page);
+    await tapSelector(page, '#btn-talk', size.touch);
+    await assertKeptTapHeld(page);
+    server.releaseDocument();
+    await assertListening(page);
+  } finally {
+    server.releaseDocument();
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    await server.close();
+  }
+});
 
 test('a tap on Talk after the page is ready opens and starts it as before', async () => {
   const size = SIZES[0];

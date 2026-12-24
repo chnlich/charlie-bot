@@ -74,6 +74,9 @@ test('the button calls talkTabTap and the audio unlock is defined once, beside t
   assert.match(buttons, /onclick="talkTabTap\('tab'\)"/);
   assert.match(buttons, /globalThis\.talkTabTap = function/);
   assert.match(buttons, /globalThis\.unlockTalkAudio = function/);
+  // The handler's script runs before the button is parsed, so no painted button lacks it.
+  assert.ok(buttons.indexOf('<script>') < buttons.indexOf('id="btn-talk"'),
+    'the tap handler is defined before the button element');
   const scripts = readPackageStatic('features', 'talk', 'page_scripts.html');
   const body = scripts.match(/<script>([\s\S]*)<\/script>/)[1];
   assert.doesNotMatch(body, /function unlockTalkAudio/);

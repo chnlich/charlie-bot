@@ -1,7 +1,10 @@
 {%- if talk_enabled() %}
-<button onclick="talkTabTap('tab')" id="btn-talk" class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400 hover:text-slate-200">Talk</button>
 <script>
 (function () {
+  // The script stands before the button so the handler exists before the button can be on screen: the parser runs
+  // this block before it creates the element a tap can land on, and a page that yields between the two never shows
+  // a Talk button whose tap finds no talkTabTap.
+
   // The tap that opens Talk is the user gesture browsers want before they let a page play sound or open the
   // microphone: an AudioContext resumed inside it is the one the talk's playback reuses, so the start that follows
   // the session open is not stuck behind a second tap. A call with no gesture (the boot's talk=1) leaves the
@@ -26,12 +29,15 @@
     }
   };
 
-  const button = document.getElementById('btn-talk');
+  // This script runs before the button is parsed, so the element is looked up when a handler runs, not now: a tap
+  // can only land on a parsed button, and by then the lookup finds it.
   const markTaken = () => {
+    const button = document.getElementById('btn-talk');
     button.classList.add('bg-blue-600/20', 'text-blue-300');
     button.classList.remove('text-slate-400');
   };
   const unmarkTaken = () => {
+    const button = document.getElementById('btn-talk');
     button.classList.remove('bg-blue-600/20', 'text-blue-300');
     button.classList.add('text-slate-400');
   };
@@ -61,4 +67,5 @@
   });
 })();
 </script>
+<button onclick="talkTabTap('tab')" id="btn-talk" class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400 hover:text-slate-200">Talk</button>
 {%- endif %}

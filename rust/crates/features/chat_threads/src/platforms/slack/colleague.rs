@@ -5,12 +5,12 @@
 use std::fmt::Display;
 
 use anyhow::Result;
-use charliebot_compat::session_links::session_page_path;
 use charliebot_services::FeatureContext;
 use serde_json::Value;
 
 use crate::platforms::slack::config::SlackConfig;
 use crate::platforms::slack::slack_client::{CHANNEL, SlackClient, TEXT, THREAD_TS, USER};
+use crate::session_line::session_url;
 
 const MESSAGE_ADMISSION_CHECK: &str = "colleague message admission";
 
@@ -102,9 +102,7 @@ async fn session_link(features: &FeatureContext, session_id: &str) -> Option<Str
       return None;
     }
   };
-  config.server.public_url.as_deref().map(|public_url| {
-    format!("{}{}", public_url.trim_end_matches('/'), session_page_path(session_id))
-  })
+  config.server.public_url.as_deref().map(|public_url| session_url(public_url, session_id))
 }
 
 async fn notify_read_failure(

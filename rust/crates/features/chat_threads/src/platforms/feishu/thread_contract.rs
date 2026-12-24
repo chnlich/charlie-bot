@@ -3,6 +3,7 @@
 
 use crate::listener::arrival::SENDER_USER_ID;
 use crate::listener::sender_role::BOT_NAME;
+use crate::session_line::LinkForm;
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::config::CharlieBotConfig;
@@ -40,6 +41,7 @@ pub const FEISHU: ThreadPlatform = ThreadPlatform {
   ack_event_type: crate::platforms::feishu::event_types::FEISHU_ACK,
   reply_command: REPLY_COMMAND,
   max_post_chars: MAX_POST_CHARS,
+  link_form: LinkForm::Plain,
   scope_doc: "feishu_reply_scope.md",
   follow_trigger_prefix: FOLLOW_TRIGGER_PREFIX,
   id_key: IdOrdering::TimeThenId,

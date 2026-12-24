@@ -113,6 +113,10 @@ pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its
   assert_eq!(posted.len(), 1, "the first body is the root and posts once");
   assert_eq!(posted[0].channel, fixture.dm_channel());
   assert_eq!(posted[0].root, None, "the root is a top-level message");
+  let (line, body) = posted[0].text.split_once('\n').expect("the root holds a line above the text");
+  assert!(line.contains("session s-dm"), "{line}");
+  assert!(line.contains("https://charlie.synthetic.test/") && line.contains("s-dm"), "{line}");
+  assert_eq!(body, "the question");
   let file = fixture
     .home()
     .listener(fixture.platform(), &fixture.listener_key(&root))
@@ -125,9 +129,15 @@ pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its
   let posted = fixture.posted();
   assert_eq!(posted.len(), 2);
   assert_eq!(posted[1].root.as_deref(), Some(root.as_str()), "it replies in the thread");
+  assert_eq!(posted[1].text, "more");
 
   send(&fixture, "s-dm", "the question", "start", None).await.expect("a replayed send answers");
   assert_eq!(fixture.posted().len(), 2, "the replay posts nothing");
+
+  send(&fixture, "s-dm", "the question", "again", None).await.expect("a new send posts");
+  let posted = fixture.posted();
+  assert_eq!(posted.len(), 3, "a new send of the first text is not a retry of the first send");
+  assert_eq!(posted[2].text, "the question");
 }
 
 /// The operator's answer to a post of an eloned session reaches the successor, and the source stays archived.
@@ -419,7 +429,7 @@ pub(crate) async fn a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothi
 
   let text = "see https://charliebot.example/absolute_filepath/home/u/page.html";
   send(&fixture, "s-dm", text, "live", None).await.expect("the DM audience may open the link");
-  assert_eq!(fixture.posted()[0].text, text);
+  assert!(fixture.posted()[0].text.ends_with(&format!("\n{text}")));
 }
 
 pub(crate) async fn a_named_thread_with_no_place_is_refused_and_opens_nothing<F: DmFixture>() {

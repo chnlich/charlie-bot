@@ -5,6 +5,7 @@ use charliebot_core::config::CharlieBotConfig;
 
 use crate::listener::arrival::SENDER_USER_ID;
 use crate::platforms::slack::config::{self, SlackConfig};
+use crate::session_line::LinkForm;
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
 
@@ -26,6 +27,7 @@ pub const SLACK: ThreadPlatform = ThreadPlatform {
   ack_event_type: crate::platforms::slack::event_types::SLACK_ACK,
   reply_command: "charliebot slack reply",
   max_post_chars: 40000,
+  link_form: LinkForm::Slack,
   scope_doc: "slack_reply_scope.md",
   follow_trigger_prefix: FOLLOW_TRIGGER_PREFIX,
   id_key: IdOrdering::Text,

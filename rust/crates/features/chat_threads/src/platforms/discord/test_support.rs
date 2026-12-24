@@ -339,8 +339,9 @@ impl Home {
     let api =
       serve(move |request| fake.lock().expect("the fake lock is never poisoned").answer(request))
         .await;
-    let mut config =
-      format!("discord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n");
+    let mut config = format!(
+      "server:\n  public_url: https://charlie.synthetic.test\ndiscord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n"
+    );
     let mut credentials = token.then(|| format!("discord:\n  bot_token: {TEST_TOKEN}\n"));
     if with_slack {
       config.push_str("slack:\n  allowed_user_ids:\n    - U_ALLOWED\n");

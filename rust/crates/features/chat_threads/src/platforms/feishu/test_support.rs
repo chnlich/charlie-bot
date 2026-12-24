@@ -86,7 +86,7 @@ impl Home {
   fn build(api_base: Option<String>) -> Self {
     Self(ChannelHome::new(HomeSpec {
       config:
-        "feishu:\n  allowed_users:\n    ou_0000000000000000000000000000000000000001: tester\n"
+        "server:\n  public_url: https://charlie.synthetic.test\nfeishu:\n  allowed_users:\n    ou_0000000000000000000000000000000000000001: tester\n"
           .to_string(),
       credentials: Some("feishu:\n  app_id: cli_synthetic\n  app_secret: s\n".to_string()),
       package: "features.feishu",

@@ -340,6 +340,15 @@ impl FakeApi {
     self.state.delete_refused.store(true, Ordering::SeqCst);
   }
 
+  pub(crate) fn clear_rejected_post_keys(&self) {
+    self
+      .state
+      .rejected_post_keys
+      .lock()
+      .expect("the rejected post keys are never poisoned")
+      .clear();
+  }
+
   /// Makes `chat.postMessage` refuse the post with this key: the refused post reaches the thread in no form.
   pub(crate) fn reject_post_key(&self, post_key: &str) {
     self

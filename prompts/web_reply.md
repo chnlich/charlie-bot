@@ -13,7 +13,7 @@ nothing, so act on its findings and submit again.
 - An external thread gets its reply through its platform command, as `prompts/thread_reply_format.md` states.
 - A message that a session starts to the user on a chat platform goes through `charliebot <platform> reply`. In a session
   that listens to no place, it opens the user's direct messages and listens to that thread; later messages go to the same
-  thread with the operator mention. The user's answer there settles its Waiting on you item as a web reply does.
+  thread with the operator mention. That first message opens with the problem or request it is about, in plain words that a reader with no other context understands, and then gives the news; the server puts the session's linked name on a line above it. The user's answer there settles its Waiting on you item as a web reply does.
 - After a web reply, the turn's final reply is one short line that says where the turn stands.
 
 ## The reply

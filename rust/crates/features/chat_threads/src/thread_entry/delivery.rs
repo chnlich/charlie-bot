@@ -27,12 +27,14 @@ pub(super) struct Outgoing<'a> {
   pub session_id: &'a str,
   pub bodies: &'a [String],
   pub post_keys: &'a [String],
+  /// Whether an earlier try already posted the first chunk as the thread's root.
+  pub root_posted: bool,
   pub created_after: &'a str,
   pub thread_messages: &'a [ThreadMessage],
   pub picture_ids: &'a [String],
 }
 
-/// Post every chunk and share the pictures; returns the pictures' permalinks.
+/// Post every chunk not yet posted and share the pictures; returns the pictures' permalinks.
 pub(super) async fn deliver(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -40,7 +42,7 @@ pub(super) async fn deliver(
   outgoing: &Outgoing<'_>,
 ) -> Result<Vec<String>, ThreadReplyError> {
   let Outgoing { address, session_id, bodies, post_keys, picture_ids, .. } = *outgoing;
-  for (index, body) in bodies.iter().enumerate() {
+  for (index, body) in bodies.iter().enumerate().skip(usize::from(outgoing.root_posted)) {
     let refusal = match post_with_retry(
       adapter.as_ref(),
       address,

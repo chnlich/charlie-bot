@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 
+use serde_json::Map;
+
 use super::run_usage_ledger;
 use crate::test_support::{feature_context_at, registry};
 
@@ -29,7 +31,7 @@ async fn a_capture_with_a_mismatched_run_fails_the_handler_and_names_the_run() {
   .unwrap();
   fs::write(directory.join("agent.raw.ndjson"), MISMATCHED_RUN).unwrap();
 
-  let error = run_usage_ledger(features, serde_json::Map::new()).await.unwrap_err();
+  let error = run_usage_ledger(features, Map::new()).await.unwrap_err();
   let text = format!("{error:#}");
   assert!(text.contains("capturing run run-claude"), "{text}");
   assert!(text.contains("run run-claude does not split"), "{text}");

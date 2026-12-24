@@ -5,6 +5,9 @@
 //! unchanged. `apply_at_dispatch` writes that delivery into the stored spec, so the worker, the reviewer and the
 //! completion check read one statement; `charliebot land` calls `withheld` as the enforcement point.
 //!
+//! The field also limits force-push grants: no grant names the default branch of a repository it withholds
+//! (`default_branch_refusal`, read at dispatch and at the push).
+//!
 //! A repository is matched by the URLs `origin` pushes to (`pushurl`, else `url`), as configured and not as
 //! `insteadOf` rewrites them, so every clone of it gets the same answer. An origin that is missing or not on
 //! github.com is not listed.
@@ -16,7 +19,8 @@ use charliebot_store::metadata::TaskType;
 
 use crate::delivery_mode::{self, BRANCH, DELIVERY_HEADING, Delivery};
 use crate::git::{
-  SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, remote_url_is_github, repo_from_remote_url,
+  SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, git_remote_default_branch_and_tip,
+  remote_url_is_github, repo_from_remote_url,
 };
 
 /// The config field that grants direct landing.
@@ -64,6 +68,28 @@ pub async fn withheld(granted: Option<&[String]>, repo: &Path) -> Result<Option<
   }
   let unlisted = names.into_iter().find(|name| !listed(name)).flatten();
   Ok(Some(unlisted.unwrap_or_else(|| repo.display().to_string())))
+}
+
+/// Why no force-push grant may name `branch` of `repo`, or `None` when one may. The one refused branch is the branch
+/// that origin names as its default, in a repository that `granted` withholds. A default branch that cannot be read is
+/// an error.
+pub async fn default_branch_refusal(
+  granted: Option<&[String]>,
+  repo: &Path,
+  branch: &str,
+) -> Result<Option<String>, String> {
+  let Some(name) = withheld(granted, repo).await? else {
+    return Ok(None);
+  };
+  let (default, _) = git_remote_default_branch_and_tip(repo).await.map_err(|error| {
+    format!("cannot tell whether {branch} is the default branch of {name}, which is not in {CONFIG_FIELD}: {error}")
+  })?;
+  Ok((branch == default).then(|| {
+    format!(
+      "{branch} is the default branch of {name}, which is not in {CONFIG_FIELD}, so no force-push grant covers it. \
+       Publish the change on a task branch"
+    )
+  }))
 }
 
 /// Applies the grant to the spec of a repo task before any dispatch check reads it. An implement task, or a bound

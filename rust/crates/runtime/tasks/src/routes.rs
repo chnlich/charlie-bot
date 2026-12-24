@@ -444,6 +444,17 @@ async fn run_delegation(
   {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
+  match crate::force_push_grant::default_branch_dispatch_refusal(
+    cfg.github.direct_land_repos.as_deref(),
+    &task_spec,
+  )
+  .await
+  {
+    Ok(None) => {}
+    Ok(Some(refusal)) | Err(refusal) => {
+      return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
+    }
+  }
   let mut allowed = vec![cfg.charliebot_home.as_path()];
   if let Some(repo_path) = task_spec.repo_path.as_deref() {
     allowed.push(std::path::Path::new(repo_path));
@@ -755,6 +766,14 @@ async fn delegate_bound_round(
   let mut round_spec = round.task_spec.clone();
   round_spec.force_push_branch = request.force_push_branch.clone();
   if let Some(refusal) = crate::force_push_grant::dispatch_refusal(&round_spec).map_err(internal)? {
+    return Err(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
+  }
+  let granted = cfg.github.direct_land_repos.as_deref();
+  if let Some(refusal) =
+    crate::force_push_grant::default_branch_dispatch_refusal(granted, &round_spec)
+      .await
+      .map_err(|error| DelegateError::Refused(StatusCode::BAD_REQUEST, error))?
+  {
     return Err(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
   let dispatcher = (&*features.store, request.session_id.as_str());

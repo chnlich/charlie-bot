@@ -732,6 +732,62 @@ async fn a_force_push_grant_on_a_script_run_task_is_refused_at_dispatch() -> any
   Ok(())
 }
 
+/// A grant on the default branch of an unlisted repository is refused and stores nothing. A task branch and a topic
+/// branch of it, the default branch of a listed one, and any branch with the field absent are accepted.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_grant_on_the_default_branch_of_an_unlisted_repository_is_refused_at_dispatch()
+-> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  // The configured URL names GitHub; the rewrite keeps every fetch on the synthetic origin.
+  let github = "https://github.com/acme/widget.git";
+  synthetic_git(&repo, &["config", "remote.origin.url", github])?;
+  synthetic_git(&repo, &["config", &format!("url.{}.insteadOf", origin.display()), github])?;
+  let scripts = Scripts::new(vec![result_script("done"); 4]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let router = routes::routes(&stack.tasks);
+  let serve = |listed: Option<&[&str]>| {
+    let mut cfg = (*stack.cfg).clone();
+    cfg.github.direct_land_repos =
+      listed.map(|list| list.iter().map(|entry| entry.to_string()).collect());
+    stack.replace_config(cfg)
+  };
+  let body = |branch: &str| {
+    let mut body = delegate_body(&manager.id, &repo, "quick-edit");
+    body["description"] = json!(task_spec_markdown(&format!("## Goal\n\nrewrite {branch}")));
+    body["force_push_branch"] = json!(branch);
+    body
+  };
+
+  serve(Some(&[]))?;
+  let (status, response) = post_delegate(&router, body("main")).await?;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+  let detail = text(&response, "detail")?;
+  assert!(
+    detail.contains("acme/widget") && detail.contains("github.direct_land_repos"),
+    "{detail}"
+  );
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+
+  let cases: [(Option<&[&str]>, &str); 4] = [
+    (Some(&[]), "charliebot/task-1-synthetic"),
+    (Some(&[]), "release/main"),
+    (Some(&["acme/widget"]), "main"),
+    (None, "main"),
+  ];
+  for (index, (listed, branch)) in cases.into_iter().enumerate() {
+    serve(listed)?;
+    let mut request = body(branch);
+    request["description"] = json!(task_spec_markdown(&format!("## Goal\n\ncase {index}")));
+    let (status, response) = post_delegate(&router, request).await?;
+    assert_eq!(status, StatusCode::OK, "{branch} {listed:?}: {response}");
+    settle_runs(&stack, &text(&response, "session_id")?).await?;
+  }
+  Ok(())
+}
+
 /// A declared branch that the task cannot publish is refused and creates no worker; the landing target, a granted
 /// branch and a branch that origin holds are admitted.
 #[tokio::test]

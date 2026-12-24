@@ -62,9 +62,18 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
     .map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
   let landing_queue =
     std::env::var(LAND_QUEUE_PUSH_ENV).is_ok_and(|value| value == LAND_QUEUE_PUSH_SET);
-  if let Some(refusal) =
-    push_guard::refusal(&caller, &remote_name, &remote_url, &input, &repo, landing_queue)?
-  {
+  let direct_land_repos = || -> anyhow::Result<Option<Vec<String>>> {
+    Ok(charliebot_wiring::hooks()?.load_config(&home)?.github.direct_land_repos)
+  };
+  if let Some(refusal) = push_guard::refusal(
+    &caller,
+    &remote_name,
+    &remote_url,
+    &input,
+    &repo,
+    landing_queue,
+    &direct_land_repos,
+  )? {
     eprintln!("{refusal}");
     return Ok(1);
   }

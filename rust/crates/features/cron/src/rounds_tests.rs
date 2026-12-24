@@ -16,6 +16,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CompactValue, CreateTask, TaskCaller};
 use charliebot_tasks::test_support::process_guard::ProcessGroupGuard;
+use charliebot_tasks::test_support::recovery_support::init_repo_with_origin;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
@@ -27,9 +28,10 @@ use crate::scheduler::CronScheduler;
 use crate::test_support::{
   GIT_PROGRAM_LOCK, HELD_ROUND_GOAL, KEYED_BACKEND_ID, NON_KEYED_BACKEND_ID, archive_task,
   auto_session, bound_delegate, bound_round_leaf, feature_context,
-  feature_context_with_auto_login_hosts, feature_context_with_login_hosts,
-  feature_context_with_repo_root, install_execution, keyed_manager, manager, post_bound_delegation,
-  repo_root, set_host_login, write_prompted_task, write_task,
+  feature_context_with_auto_login_hosts, feature_context_with_direct_land_repos,
+  feature_context_with_login_hosts, feature_context_with_repo_root, install_execution,
+  keyed_manager, manager, post_bound_delegation, repo_root, set_host_login, write_prompted_task,
+  write_task,
 };
 use charliebot_tasks::task_runtime::TaskRuntime;
 
@@ -668,6 +670,44 @@ async fn a_bound_delegation_stores_the_force_push_grant_and_a_repo_less_round_re
     1,
     "the refused round creates no worker"
   );
+}
+
+/// A bound round's grant on the default branch of an unlisted repository is refused before any worker is created.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_bound_delegation_refuses_a_grant_on_an_unlisted_repositorys_default_branch() {
+  let _git_lock = GIT_PROGRAM_LOCK.lock().await;
+  let (_home, tasks) = feature_context_with_direct_land_repos(Vec::new());
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  let node = manager(&features, "synthetic-default-node").await.unwrap();
+  let home = features.config.get().unwrap().charliebot_home.clone();
+  let (repo, _origin) = init_repo_with_origin(&home).unwrap();
+  let prompt = home.join("synthetic-default-prompt.md");
+  std::fs::write(&prompt, "Run the scheduled sync.\n\n## Expected Outputs\n- (none)").unwrap();
+  write_task(
+    &home,
+    "synthetic-default",
+    &json!({
+      "cron": "* * * * *",
+      "enabled": true,
+      "timezone": "UTC",
+      "session_id": node.id,
+      "repo": repo.display().to_string(),
+      "prompt_file": prompt.display().to_string()
+    }),
+  );
+
+  let granted = json!({
+    "session_id": node.id,
+    "description": "",
+    (charliebot_tasks::routes::DELEGATE_BOUND_TASK_FIELD): "synthetic-default",
+    (FORCE_PUSH_BRANCH_FIELD): "main",
+  });
+  let (status, body) = post_bound_delegation(&tasks, granted).await;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+  assert!(body["detail"].as_str().unwrap().contains("github.direct_land_repos"), "{body}");
+  assert!(features.store.child_ids(&node.id).unwrap().is_empty());
 }
 
 #[tokio::test]

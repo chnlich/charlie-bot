@@ -97,6 +97,9 @@ Force push (--force-push-branch <branch>):
   prompts/master.md sets it.
   Takes a task with a repo and a push step (implement or quick-edit), ordinary or with --bound-task. Refused for a
   script-run or verify task, and for a task with no repo, where the grant would have no effect.
+  With `github.direct_land_repos` set, no grant covers the default branch (as origin names it) of a repository the
+  field does not list: dispatch refuses it, and so does the push of a grant stored earlier. Publish the change on a
+  task branch there. Every other branch can be granted.
 
 Task types (--task-type):
 
@@ -234,7 +237,8 @@ struct DelegateCli {
   #[arg(
     long,
     value_name = "BRANCH",
-    help = "Let each work run force-push BRANCH under a lease on its start tip; lifts the push check for it only"
+    help = "Let each work run force-push BRANCH under a lease on its start tip; lifts the push check for it only. \
+            Refused for the default branch of a repository outside github.direct_land_repos, when set"
   )]
   force_push_branch: Option<String>,
 }
@@ -305,6 +309,11 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     &mut task_spec,
     task_type_kind,
     cli.repo.as_deref(),
+  )?;
+  delegate_delivery::check_force_push_grant(
+    &profile,
+    cli.repo.as_deref(),
+    cli.force_push_branch.as_deref(),
   )?;
   let expected_outputs = charliebot_tasks::expected_outputs::validate_for_task(
     &task_spec,

@@ -199,6 +199,12 @@ impl Venue {
     self.worktree_sha()
   }
 
+  /// A second rewrite, on top of `rewrite_history`: a new file of its own, again not a descendant of `HEAD`.
+  fn rewrite_history_again(&self) -> String {
+    git(&self.worktree, &["commit", "-q", "--amend", "-m", "rewritten again"]);
+    self.worktree_sha()
+  }
+
   fn worktree_sha(&self) -> String {
     git(&self.worktree, &["rev-parse", "HEAD"])
   }
@@ -456,6 +462,31 @@ fn a_granted_run_refuses_every_other_push_and_names_the_granted_branch() {
   }
   assert_eq!(venue.origin_ref("main"), main_before);
   assert_eq!(venue.origin_ref(GRANTED), Some(start));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_stored_grant_on_the_default_branch_of_an_unlisted_repository_is_refused_at_the_push() {
+  let venue = Venue::new();
+  let start = venue.origin_ref("main").expect("origin holds main");
+  venue.grant("main", &start);
+  fs::write(venue.home.join("config.yaml"), "github:\n  direct_land_repos: []\n")
+    .expect("the config is written");
+  venue.rewrite_history();
+
+  let lease = format!("--force-with-lease=refs/heads/main:{start}");
+  let output = venue.push("origin", &[&lease, "HEAD:refs/heads/main"]);
+  assert!(!output.status.success(), "the default branch was force-pushed");
+  assert!(stderr(&output).contains("github.direct_land_repos"), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref("main"), Some(start));
+
+  let start = venue.seed_origin_branch(GRANTED);
+  venue.grant(GRANTED, &start);
+  let rewritten = venue.rewrite_history_again();
+  let lease = format!("--force-with-lease={GRANTED_REF}:{start}");
+  let output = venue.push("origin", &[&lease, &format!("HEAD:{GRANTED_REF}")]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(GRANTED), Some(rewritten));
 }
 
 #[test]

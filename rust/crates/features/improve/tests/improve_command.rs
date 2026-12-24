@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use charliebot_core::config::{CREDENTIALS_FILENAME, CharlieBotConfig};
-use charliebot_improve::command::{self, ImproveLoopAlreadyRunningError, Reservation};
+use charliebot_improve::command::{self, ImproveLoopAlreadyRunningError, LoopStatus, Reservation};
 use charliebot_improve::judgment;
 use charliebot_services::RuntimeHooks;
 use serde_json::{Value, json};
@@ -81,9 +81,9 @@ fn a_stopped_loop_releases_its_lock_for_a_new_loop_id() {
       .expect("the first state reads")
       .unwrap()
       .status,
-    command::LoopStatus::Stopped
+    LoopStatus::Stopped
   );
-  assert_eq!(second.status, command::LoopStatus::Running);
+  assert_eq!(second.status, LoopStatus::Running);
 }
 
 #[test]

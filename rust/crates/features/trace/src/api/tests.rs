@@ -6,8 +6,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
+use axum::response::Response;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_services::backend::Env;
@@ -66,7 +68,7 @@ fn repo_root() -> &'static Path {
 /// A home whose traces directory holds two traces and one file that is not a trace, served through the router.
 struct Harness {
   _home: TempDir,
-  router: axum::Router,
+  router: Router,
   traces: PathBuf,
 }
 
@@ -90,7 +92,7 @@ impl Harness {
     self.traces.join(name)
   }
 
-  async fn get(&self, uri: &str) -> axum::response::Response {
+  async fn get(&self, uri: &str) -> Response {
     let request = Request::builder().method(Method::GET).uri(uri).body(Body::empty()).unwrap();
     self.router.clone().oneshot(request).await.unwrap()
   }

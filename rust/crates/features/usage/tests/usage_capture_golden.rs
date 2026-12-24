@@ -1,4 +1,5 @@
-use std::fs::{self, File};
+use std::fs::{self, File, FileTimes};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -67,7 +68,7 @@ fn fixture() -> Value {
   let compressed = include_bytes!("fixtures/usage_capture_golden.json.gz");
   let mut decoder = GzDecoder::new(compressed.as_slice());
   let mut bytes = Vec::new();
-  std::io::Read::read_to_end(&mut decoder, &mut bytes).unwrap();
+  Read::read_to_end(&mut decoder, &mut bytes).unwrap();
   serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -158,7 +159,7 @@ fn set_mtime_recursive(path: &Path, modified: SystemTime) {
       .write(true)
       .open(path)
       .unwrap()
-      .set_times(std::fs::FileTimes::new().set_modified(modified))
+      .set_times(FileTimes::new().set_modified(modified))
       .unwrap();
   }
 }

@@ -10,10 +10,10 @@ use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use crate::drivers::devin::account_provider::DevinAccountProvider;
 use crate::drivers::devin::factory::DevinFactory;
-use crate::drivers::devin::lifecycle::DevinLifecycle;
 use crate::drivers::devin::logins::{DevinLogins, check_login_labels};
 use crate::drivers::devin::options;
 use crate::drivers::devin::usage_quota::DevinUsageSource;
+use crate::shared::gated_run_lifecycle::GatedRunLifecycle;
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The ledger's source value and the usage page's card title for devin's usage.
@@ -42,7 +42,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       option_model: options::option_model,
       schema: options::SCHEMA,
       factory: Arc::new(DevinFactory::new(host)),
-      lifecycle: Some(Arc::new(DevinLifecycle) as Arc<dyn BackendLifecycle>),
+      lifecycle: Some(Arc::new(GatedRunLifecycle) as Arc<dyn BackendLifecycle>),
       translate_fallback: false,
       account_provider: Some(Arc::new(DevinAccountProvider::new(Arc::clone(&logins)))),
       usage_resolver: None,

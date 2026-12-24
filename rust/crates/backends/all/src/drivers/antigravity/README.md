@@ -5,8 +5,8 @@ translated from the raw log, and each message that arrives mid-turn is a further
 
 ## Public API
 
-- `charliebot_backends::drivers::antigravity::{register, USAGE_SOURCE}`, through the private `antigravity_cli`, `factory`, `lifecycle` and
-  `options` modules.
+- `charliebot_backends::drivers::antigravity::{register, USAGE_SOURCE}`, through the private `antigravity_cli`, `factory`
+  and `options` modules. The lifecycle is `charliebot_backends::shared::gated_run_lifecycle`.
 
 ## Subscription quota
 

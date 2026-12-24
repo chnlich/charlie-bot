@@ -10,12 +10,12 @@ use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use crate::drivers::antigravity::account_provider::AntigravityLogin;
 use crate::drivers::antigravity::factory::AntigravityFactory;
-use crate::drivers::antigravity::lifecycle::AntigravityLifecycle;
 use crate::drivers::antigravity::options::{self, TYPE_NAME};
 use crate::drivers::antigravity::usage_quota::{
   AntigravityQuotaAccount, AntigravityQuotaState, AntigravityUsageSource,
 };
 use crate::shared::accounts::SingleLoginProvider;
+use crate::shared::gated_run_lifecycle::GatedRunLifecycle;
 use crate::shared::quota::PanelAccount;
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
@@ -47,7 +47,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       option_model: options::option_model,
       schema: options::SCHEMA,
       factory: Arc::new(AntigravityFactory::new(host)),
-      lifecycle: Some(Arc::new(AntigravityLifecycle) as Arc<dyn BackendLifecycle>),
+      lifecycle: Some(Arc::new(GatedRunLifecycle) as Arc<dyn BackendLifecycle>),
       translate_fallback: false,
       account_provider: Some(Arc::new(SingleLoginProvider::new(AntigravityLogin::new(
         Arc::clone(&state),

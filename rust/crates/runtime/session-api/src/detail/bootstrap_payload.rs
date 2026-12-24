@@ -357,7 +357,7 @@ fn new_since_seen_count(
 
 /// Whether an event renders one of the rows the marker counts: a web reply, a reply notice, or an
 /// error row — one rendered row per event, the same set the page's `isNewRow` and the unread dot name.
-fn counts_as_new_since(event: &SharedChatEvent) -> bool {
+pub fn counts_as_new_since(event: &SharedChatEvent) -> bool {
   matches!(
     event.get("type").and_then(CompactValue::as_str),
     Some(

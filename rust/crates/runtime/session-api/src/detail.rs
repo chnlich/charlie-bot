@@ -60,7 +60,7 @@ use bootstrap_body_memo::cached_bootstrap_body;
 pub(crate) use bootstrap_payload::response_metadata;
 pub use bootstrap_payload::{
   ACTIVE_BACKEND_FIELD, ACTIVE_BACKEND_TYPE_FIELD, BootstrapPayload, NEW_SINCE_SEEN_COUNT_FIELD,
-  OLDER_FOR_YOU_FIELD, build_bootstrap_payload,
+  OLDER_FOR_YOU_FIELD, build_bootstrap_payload, counts_as_new_since,
 };
 #[cfg(test)]
 use bootstrap_payload::{

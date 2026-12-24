@@ -49,7 +49,7 @@ use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataSlot};
 use charliebot_services::RuntimeHooks;
 use charliebot_session_api::api::{HAS_MORE_FIELD, OLDEST_MESSAGE_ORDINAL_FIELD};
 use charliebot_session_api::detail::{
-  NEW_SINCE_SEEN_COUNT_FIELD, OLDER_FOR_YOU_FIELD, build_bootstrap_payload,
+  NEW_SINCE_SEEN_COUNT_FIELD, OLDER_FOR_YOU_FIELD, build_bootstrap_payload, counts_as_new_since,
 };
 use charliebot_session_api::{TranscriptEntry, load_worker_transcript};
 use charliebot_store::Store;
@@ -377,7 +377,7 @@ impl Replay<'_> {
           .events
           .iter()
           .enumerate()
-          .filter(|&(_, event)| worker::event_counts_as_new_since(event))
+          .filter(|&(_, event)| counts_as_new_since(event))
           .map(|(index, _)| index as u64)
           .collect();
         if !positions.is_empty() {

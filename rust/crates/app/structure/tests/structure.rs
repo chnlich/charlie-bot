@@ -1754,6 +1754,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::control_events::REPORT_TO_FIELD`.",
   },
   OwnerRow {
+    name: "archived_by",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::control_events::ARCHIVED_BY_FIELD`.",
+  },
+  OwnerRow {
     name: "context_refs",
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::CONTEXT_REFS_FIELD`; the retired task-spec list keeps its name there.",

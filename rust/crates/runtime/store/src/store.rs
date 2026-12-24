@@ -897,15 +897,6 @@ impl Store {
     Ok(None)
   }
 
-  pub(crate) fn fresh_cached_metas(&self) -> StoreResult<HashMap<String, Arc<SessionMetadata>>> {
-    let mut never_stop = || false;
-    Ok(
-      self
-        .fresh_cached_metas_until(&mut never_stop)?
-        .expect("the no-stop metadata freshness check completes"),
-    )
-  }
-
   pub(crate) fn fresh_cached_metas_until(
     &self,
     should_stop: &mut impl FnMut() -> bool,

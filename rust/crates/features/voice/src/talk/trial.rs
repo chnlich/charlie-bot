@@ -5,6 +5,7 @@
 //! as today's relay. Without the block both answer 404.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -15,7 +16,7 @@ use charliebot_core::event_types;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_services::{FeatureContext, WebSocketRequest};
 use charliebot_store::CompactValue;
-use charliebot_store::metadata::{SessionStatus, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use charliebot_tasks::prompts::prompt_doc_path;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -100,12 +101,17 @@ fn open_sessions(
   features: &FeatureContext,
   trial: &TrialSettings,
 ) -> anyhow::Result<Vec<OpenSession>> {
-  let mut metas = features.store.list_sessions_readonly(SessionStatus::Active)?;
+  // The store's kept rows, shared: a copy of every active row would be made only to read two fields of some.
+  let (rows, _) = features.store.load_session_metas_versioned(Some(SessionStatus::Active))?;
+  let archived = features.store.derived_archived_ids()?;
+  let archived: HashSet<&str> = archived.iter().map(String::as_str).collect();
+  let mut metas: Vec<&SessionMetadata> = rows.iter().map(AsRef::as_ref).collect();
   metas.sort_by_key(|meta| Reverse(meta.updated_at.into_inner()));
   let mut open = Vec::new();
   for meta in metas {
     if meta.profile != TaskProfile::Manager
       || meta.id == trial.session
+      || archived.contains(meta.id.as_str())
       || features.store.task_state(&meta.id)? != "open"
     {
       continue;

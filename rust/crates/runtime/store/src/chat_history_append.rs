@@ -152,14 +152,18 @@ impl Store {
       if !object.contains_key("id") {
         object.insert("id".to_string(), Value::String(Uuid::new_v4().to_string()));
       }
-      if !object.contains_key("timestamp") {
-        object
-          .insert("timestamp".to_string(), Value::String(UtcDateTime::now().to_isoformat_text()));
-      }
       let cache_entry = self.events_cache_entry(session_id);
       let mut cache = lock(&cache_entry, "session event cache mutex");
       if !admit(self)? {
         return Ok(None);
+      }
+      // Stamped after the lock and the admission, so only the write lies between a line's time and the line: a reader
+      // that follows many logs by time counts on that.
+      if let Some(object) = event.as_object_mut()
+        && !object.contains_key("timestamp")
+      {
+        object
+          .insert("timestamp".to_string(), Value::String(UtcDateTime::now().to_isoformat_text()));
       }
       let path = self.chat_events_path(session_id);
       #[cfg(any(test, feature = "write-faults"))]

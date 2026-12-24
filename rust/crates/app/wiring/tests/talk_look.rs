@@ -102,6 +102,24 @@ impl Server {
     store.invalidate_cache(session_id);
   }
 
+  /// Sets the items that the trial session, a task-tree node with its own metadata, waits on the user for.
+  fn talk_waits(&self, items: &[&str]) {
+    let store = &self.features.store;
+    let path = store.metadata_path(TALK);
+    let mut meta: Value = serde_json::from_str(&fs::read_to_string(&path).expect("metadata reads"))
+      .expect("metadata is JSON");
+    let waiting: Vec<Value> = items
+      .iter()
+      .map(|text| {
+        json!({"text": text, "context": null, "link": null, "kind": "takeoff", "since": stamp(Duration::HOUR)})
+      })
+      .collect();
+    meta[event_types::WEB_STATUS] =
+      json!({"waiting": waiting, "updated_at": stamp(Duration::ZERO)});
+    fs::write(&path, meta.to_string()).expect("the metadata writes");
+    store.invalidate_cache(TALK);
+  }
+
   async fn append(&self, session_id: &str, event: Value) {
     self.features.store.append_chat_event(session_id, event).await.expect("the event appends");
   }
@@ -160,6 +178,11 @@ impl Server {
   }
 }
 
+/// Waits until a reply written now is old enough to be handed over.
+async fn settle() {
+  tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+}
+
 fn stamp(age: Duration) -> String {
   UtcDateTime::from(OffsetDateTime::now_utc() - age).to_str()
 }
@@ -196,6 +219,7 @@ async fn the_trial_session_is_sent_each_item_once_and_replies_in_batches() {
 
   // A reply alone waits for two minutes, and the trial session's own reply never goes.
   server.reply("a", "held", Duration::ZERO).await;
+  settle().await;
   server.reply(TALK, "my own again", Duration::ZERO).await;
   server.look().await;
   assert_eq!(server.messages().len(), 1);
@@ -212,6 +236,7 @@ async fn the_trial_session_is_sent_each_item_once_and_replies_in_batches() {
   assert!(server.messages()[2].contains("for the cover"), "a changed item is new");
 
   server.reply("a", "later", Duration::ZERO).await;
+  settle().await;
   server.look().await;
   assert_eq!(server.messages().len(), 3);
   server = server.age_messages();
@@ -246,12 +271,78 @@ async fn a_backlog_arrives_whole_and_calls_at_one_moment_send_it_once() {
 
   // An item that comes while replies wait loses none of them.
   server.reply("a", "waiting", Duration::ZERO).await;
+  settle().await;
   server.look().await;
   server.session("b", &["Pick a color"]);
   tokio::join!(server.look(), server.look());
   let messages = server.messages();
   assert_eq!(messages.len(), 4, "two calls at the same moment give one message");
   assert_eq!(replies(&messages[3..]), ["waiting"]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reply_that_lands_late_with_an_earlier_time_is_not_skipped() {
+  let server = Server::new().await;
+  server.session("a", &[]);
+  server.session("b", &[]);
+  server.reply("b", "later", Duration::seconds(1)).await;
+  server.look().await;
+  // Stamped before b's reply, and in its log only after the call above read that log.
+  server.reply("a", "earlier", Duration::seconds(2)).await;
+  settle().await;
+  server.look().await;
+  server.look().await;
+  assert_eq!(replies(&server.messages()), ["earlier", "later"]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_long_break_leaves_out_replies_older_than_12_hours_and_no_item() {
+  let server = Server::new().await;
+  server.session("a", &["Pick a layout"]);
+  server.session("b", &["Pick a color"]);
+  server
+    .append(
+      TALK,
+      json!({"type": "agent_message", "content": "before the break", "until": stamp(Duration::days(3)),
+             "timestamp": stamp(Duration::days(3))}),
+    )
+    .await;
+  let step = Duration::days(3) / 1001;
+  for index in 0..1000 {
+    server.reply("a", &format!("r{index:03}"), step * (1000 - index)).await;
+  }
+  server.look().await;
+  server.look().await;
+  let messages = server.messages().split_off(1);
+  assert_eq!(messages.len(), 1);
+  assert!(messages[0].contains("Replies older than 12 hours were left out."), "{}", messages[0]);
+  let recent: Vec<String> = (0..1000)
+    .filter(|index| step * (1000 - index) < Duration::hours(12))
+    .map(|index| format!("r{index:03}"))
+    .collect();
+  assert_eq!(replies(&messages), recent);
+  for item in ["Pick a layout", "Pick a color"] {
+    assert_eq!(messages[0].matches(item).count(), 1);
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_trial_sessions_own_items_are_first_in_waiting() {
+  let server = Server::new().await;
+  server.session("a", &["Pick a layout"]);
+  server.session("u", &["Pick a color"]);
+  server.talk_waits(&["Say yes"]);
+  let answer = server.look().await;
+  let texts: Vec<&str> = answer["waiting"]
+    .as_array()
+    .expect("waiting is a list")
+    .iter()
+    .filter_map(|item| item["text"].as_str())
+    .collect();
+  assert_eq!(texts, ["Say yes", "Pick a layout", "Pick a color"]);
 }
 
 #[tokio::test]

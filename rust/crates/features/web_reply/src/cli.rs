@@ -87,7 +87,7 @@ enum StatusCommand {
   /// before storing the status
   ///
   /// A held set exits 3 and stores nothing: revise each finding it prints, then submit the file again.
-  /// An ownership-held Remaining list stores on its third submission.
+  /// An ownership-held Remaining list stores on its third submission, revised or not.
   /// A Now line whose only finding is a shorthand without a gloss stores on its third submission, and the set lists
   /// each such shorthand. A Now finding that asks the user to act, or reads as rule wording, holds at every count.
   Set(StatusSetArgs),
@@ -457,8 +457,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
 }
 
 /// Records the Remaining cold read through `/api/internal/web/cold-read-check`. The `text` it sends names the lists
-/// the probe read, so the stored record shows what the answer judged. Returns the refusal lines of the findings that
-/// the read holds.
+/// the probe read, so the stored record shows what the answer judged. Returns the hold lines the server answers with,
+/// which are the lines of the findings it recorded.
 fn post_remaining_check(
   session_id: &str,
   backend: &str,
@@ -476,11 +476,12 @@ fn post_remaining_check(
     findings: None,
     answer: Some(answer),
   };
-  client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-  let list: Vec<String> =
-    remaining.iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
-  let findings = remaining_rounds::findings(answer, &list, session_id).map_err(anyhow_exit)?;
-  Ok(remaining_rounds::hold_lines(&findings))
+  let mut recorded: Value = client::post_typed(COLD_READ_CHECK_PATH, &check, None, &[])?;
+  serde_json::from_value(recorded[remaining_rounds::HOLDS_FIELD].take()).map_err(|error| {
+    anyhow_exit(anyhow::anyhow!(
+      "the server's answer to the Remaining read carries no hold lines: {error}"
+    ))
+  })
 }
 
 /// The taste gate of a status: the submitted `waiting` pages that `waiting_refusal` selects run the pre-delivery gate

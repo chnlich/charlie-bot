@@ -3224,3 +3224,122 @@ async fn a_kept_item_and_the_remaining_list_refuse_together_and_store_after_one_
   assert_eq!(stored(&home, &sid).await["remaining"], json!(["Land the list"]));
   assert_eq!(remaining_checks(&home, &sid).len(), 1, "the retry runs no second remaining read");
 }
+
+/// One read submission of `list`: the unread query asks for the read, and the server records `answer`. Returns the
+/// server's reply and the record it wrote.
+async fn read_submission(
+  home: &Home,
+  session_id: &str,
+  list: &[&str],
+  answer: &str,
+) -> (Value, Value) {
+  let text = json!({"remaining": list}).to_string();
+  let unread = unread_waiting(&home.features, session_id, &text).await.expect("the query answers");
+  assert_eq!(unread["remaining"], json!(list), "the submission reads the list");
+  let reply = record_remaining_check(
+    &home.features,
+    session_id,
+    &read_text_of(&unread),
+    "synthetic-haiku",
+    answer,
+  )
+  .await
+  .expect("the read records");
+  (reply, remaining_checks(home, session_id).pop().expect("the read's record"))
+}
+
+/// A read answer whose ownership lines fail item `number`.
+fn fails_item(number: usize) -> String {
+  format!("No.\nOWNERSHIP: item {number}: the parent session takes the next step.")
+}
+
+#[tokio::test]
+async fn an_item_that_passed_is_not_held_after_another_item_is_revised() {
+  let home = Home::new();
+  let sid = home.manager("incident", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+  let first = ["One", "Two", "Three", "Four", "Five"];
+  let revised = ["One", "Two", "Three, revised", "Four", "Five"];
+
+  let (reply, record) = read_submission(&home, &sid, &first, &fails_item(3)).await;
+  assert_eq!(record["passed"], json!(["One", "Two", "Four", "Five"]));
+  assert_eq!(
+    reply["holds"][0],
+    json!("FAIL Remaining: item 3: the parent session takes the next step.")
+  );
+
+  let (reply, record) = read_submission(&home, &sid, &revised, &fails_item(4)).await;
+  assert_eq!(record["findings"], json!([]), "item 4 passed in the first read");
+  assert_eq!(record["passed"], json!(revised));
+  assert_eq!(reply["holds"], json!([]));
+
+  set_status(&home.features, &sid, &json!({"remaining": revised}).to_string())
+    .await
+    .expect("the second submission stores");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(revised));
+}
+
+#[tokio::test]
+async fn two_held_reads_of_revised_lists_end_at_a_store_and_count_again_after_it() {
+  let home = Home::new();
+  let sid = home.manager("revised-rounds", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+
+  for item in ["First wording", "Second wording"] {
+    let (_, record) = read_submission(&home, &sid, &[item], &fails_item(1)).await;
+    assert_eq!(record["findings"].as_array().map(Vec::len), Some(1), "{item} is held");
+  }
+  let third = json!({"remaining": ["Third wording"]}).to_string();
+  let unread = unread_waiting(&home.features, &sid, &third).await.expect("the query answers");
+  assert!(unread.get("remaining").is_none(), "the third submission reads nothing: {unread}");
+  set_status(&home.features, &sid, &third).await.expect("the third submission stores");
+
+  let (_, record) = read_submission(&home, &sid, &["A new item"], &fails_item(1)).await;
+  assert_eq!(record["findings"].as_array().map(Vec::len), Some(1), "the new list is read and held");
+  set_status(&home.features, &sid, &json!({"remaining": ["A new item"]}).to_string())
+    .await
+    .expect_err("a held list does not store");
+}
+
+#[tokio::test]
+async fn a_new_input_ends_an_items_pass() {
+  let home = Home::new();
+  let sid = home.manager("new-input", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+  read_submission(&home, &sid, &["Kept", "Other"], &fails_item(2)).await;
+  let (reply, _) = read_submission(&home, &sid, &["Other", "Kept"], &fails_item(2)).await;
+  assert_eq!(reply["holds"], json!([]), "the pass holds at another position before a new input");
+
+  home.end_run(&sid, "run-1", "2098-01-01T00:00:00Z");
+  home.launch_run(&sid, "run-2", &["u2"], "2099-01-01T00:00:00Z");
+  home
+    .append(
+      &sid,
+      json!({"type": "user", "id": "u2", "content": "Parent takes it", "timestamp": "2099-01-01T00:00:00Z"}),
+    )
+    .await;
+
+  let (reply, record) = read_submission(&home, &sid, &["Kept"], &fails_item(1)).await;
+  assert_eq!(record["findings"].as_array().map(Vec::len), Some(1));
+  assert_eq!(record["passed"], json!([]));
+  assert!(
+    reply["holds"][0].as_str().is_some_and(|line| line.starts_with("FAIL Remaining: item 1")),
+    "{reply}"
+  );
+}
+
+#[tokio::test]
+async fn a_record_without_passed_gives_no_pass() {
+  let home = Home::new();
+  let sid = home.manager("old-record", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+  append_remaining_record(&home, &sid, &["Land the list"], None, "2026-01-01T00:00:11Z").await;
+
+  let (reply, record) =
+    read_submission(&home, &sid, &["Land the list", "Second"], &fails_item(1)).await;
+  assert_eq!(record["findings"].as_array().map(Vec::len), Some(1));
+  assert!(
+    reply["holds"][0].as_str().is_some_and(|line| line.starts_with("FAIL Remaining: item 1")),
+    "{reply}"
+  );
+}

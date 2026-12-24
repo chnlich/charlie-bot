@@ -365,6 +365,7 @@ async fn legacy_ask_read(
     digest_field: ITEM_SHA256,
     digest,
     findings: None,
+    passed: None,
     run: None,
     link,
     target: None,

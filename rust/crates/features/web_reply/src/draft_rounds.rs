@@ -60,6 +60,7 @@ pub(crate) async fn record_check(
       digest_field: DRAFT_SHA256,
       digest: &digest,
       findings: Some(findings),
+      passed: None,
       run: None,
       link: None,
       target: None,

@@ -54,6 +54,9 @@ pub fn cold_read_record_name<E: RecordFields + ?Sized>(event: &E) -> Option<&str
   }
 }
 
+/// The field of a Remaining read's record that lists the item texts that passed the ownership question.
+pub const PASSED_FIELD: &str = "passed";
+
 /// The text a Remaining cold read digests: the list the probe read, and the stored list it replaced when the set changed
 /// the list. A record's digest is the SHA-256 of this text, so the reminder rebuilds it from the stored history to match
 /// a record to the list it judged.
@@ -90,6 +93,8 @@ pub struct CheckRecord<'a> {
   pub digest_field: &'a str,
   pub digest: &'a str,
   pub findings: Option<&'a [String]>,
+  /// A Remaining read's passed item texts.
+  pub passed: Option<&'a [String]>,
   pub run: Option<(&'a str, usize)>,
   pub link: Option<&'a str>,
   pub target: Option<&'a str>,
@@ -112,6 +117,9 @@ pub async fn record(
   }
   if let Some(findings) = record.findings {
     event.insert("findings".to_string(), json!(findings));
+  }
+  if let Some(passed) = record.passed {
+    event.insert(PASSED_FIELD.to_string(), json!(passed));
   }
   if let Some((run_id, reply_index)) = record.run {
     event.insert(RUN_ID.to_string(), json!(run_id));

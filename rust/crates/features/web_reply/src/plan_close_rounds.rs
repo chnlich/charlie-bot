@@ -70,6 +70,7 @@ pub(crate) async fn record(
       digest_field: cold_read::REPORT_SHA256_FIELD,
       digest: report_sha256,
       findings: Some(findings),
+      passed: None,
       run: None,
       link: None,
       target: Some(target),

@@ -121,7 +121,7 @@ pub const REGISTRY: [ColdReadRow; 11] = [
     name: REMAINING,
     system_section: REMAINING_SYSTEM_SECTION,
     questions_section: REMAINING_QUESTIONS_SECTION,
-    refusal: RefusalRule::HoldPerListRound,
+    refusal: RefusalRule::HoldTwoReads,
   },
   ColdReadRow {
     name: NOW,
@@ -643,7 +643,7 @@ mod tests {
       (ASK, RefusalRule::RequireRecord),
       (ASK_OPTIONAL, RefusalRule::RefuseOnFindings),
       (SETTLE, RefusalRule::RequireRecordSinceInput),
-      (REMAINING, RefusalRule::HoldPerListRound),
+      (REMAINING, RefusalRule::HoldTwoReads),
       (NOW, RefusalRule::RefuseOnFindings),
       (OPENING, RefusalRule::RefuseOnFindings),
       (TASK_CONDITIONS, RefusalRule::HoldOnFindings),

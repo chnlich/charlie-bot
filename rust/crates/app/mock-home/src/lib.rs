@@ -20,7 +20,8 @@
 //! with its artifact-comment bubble and open sudo request, that a version 18 serve home holds. A version 19 home adds
 //! to it the artifact page that the bubble names, a synthetic Claude credential (`claude_credential`), and the
 //! manifest's declared files and total (`declared_files`). `card_target` adds the serve session of a version 20 home
-//! whose chat links draw as artifact cards.
+//! whose chat links draw as artifact cards. `thread_replies` adds the chat thread messages of a version 21 home, whose
+//! replies carry Slack mention markers.
 
 mod artifact_cards;
 mod artifact_pages;
@@ -46,6 +47,7 @@ mod rng;
 mod session;
 pub mod task_tree;
 mod text;
+mod thread_replies;
 pub mod usage_ledger;
 mod voice_recordings;
 

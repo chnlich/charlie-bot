@@ -119,6 +119,8 @@ mod tests {
   use charliebot_store::layout;
   use charliebot_store::run_records;
   use serde_json::json;
+  use std::path::PathBuf;
+  use tempfile::{Builder, TempDir};
 
   use super::*;
 
@@ -133,10 +135,10 @@ mod tests {
   /// boundary's `/tmp` allowance cannot mask a refusal, while the only setup write — the symlink — stays inside
   /// the temporary directory.
   struct Fixture {
-    _home_dir: tempfile::TempDir,
-    _outside_dir: tempfile::TempDir,
-    home: std::path::PathBuf,
-    outside: std::path::PathBuf,
+    _home_dir: TempDir,
+    _outside_dir: TempDir,
+    home: PathBuf,
+    outside: PathBuf,
     token: String,
   }
 
@@ -150,9 +152,9 @@ mod tests {
     }
 
     fn build(task_type: Option<TaskType>) -> Fixture {
-      let home_dir = tempfile::Builder::new().prefix("home-").tempdir().unwrap();
+      let home_dir = Builder::new().prefix("home-").tempdir().unwrap();
       let home = std::fs::canonicalize(home_dir.path()).unwrap();
-      let outside_dir = tempfile::Builder::new().prefix("out-").tempdir().unwrap();
+      let outside_dir = Builder::new().prefix("out-").tempdir().unwrap();
       let outside_root = std::fs::canonicalize(outside_dir.path()).unwrap();
       // The negative target resolves under /var/tmp — outside the boundary's /tmp allowance — through a symlink
       // whose only setup write stays inside the temporary directory. The /var/tmp path itself is never created.

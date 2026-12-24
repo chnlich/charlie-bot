@@ -26,19 +26,21 @@
 //! while the host is unset. `run.sh -h` and `--help` print the usage with exit 0, and any other first argument that
 //! starts with `-`, except a lone `--dry-run`, exits 2. Both stop before the config read, the sync, the sweep and ssh.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
-use charliebot_shell_harness::{self as harness, Env, Sandbox};
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 
@@ -387,8 +389,7 @@ fn probe_base(sandbox: &Sandbox, host: &str) -> PathBuf {
   for dir in ["trees", "tree-owners", "tree-last-use"] {
     fs::create_dir_all(base.join(dir)).expect("create the build host state");
   }
-  fs::set_permissions(&base, fs::Permissions::from_mode(0o700))
-    .expect("make the remote base private");
+  fs::set_permissions(&base, Permissions::from_mode(0o700)).expect("make the remote base private");
   base
 }
 
@@ -461,7 +462,7 @@ fn build_log(sandbox: &Sandbox, host: &str) -> String {
 
 /// Starts a process that keeps a build directory in use in one way: its working directory, its executable, an open file,
 /// or its command line naming the tree. Each sleeps 30 seconds.
-fn spawn_build_user(kind: &str, target: &Path, tree: &Path) -> std::process::Child {
+fn spawn_build_user(kind: &str, target: &Path, tree: &Path) -> Child {
   let spawned = match kind {
     "cwd" => Command::new("sleep").arg("30").current_dir(target).spawn(),
     "exe" => {
@@ -470,8 +471,7 @@ fn spawn_build_user(kind: &str, target: &Path, tree: &Path) -> std::process::Chi
       Command::new(&copy).arg("30").spawn()
     }
     "fd" => {
-      let artifact =
-        fs::File::open(target.join("debug/artifact")).expect("open the build artifact");
+      let artifact = File::open(target.join("debug/artifact")).expect("open the build artifact");
       Command::new("sleep").arg("30").stdin(artifact).spawn()
     }
     "cmdline" => Command::new("/bin/bash")
@@ -486,7 +486,7 @@ fn spawn_build_user(kind: &str, target: &Path, tree: &Path) -> std::process::Chi
 }
 
 /// Runs the runner from `directory`, the run's working directory (the project root unless a test names another).
-fn run_runner(env: &Env, directory: &Path, arguments: &[&str]) -> harness::Run {
+fn run_runner(env: &Env, directory: &Path, arguments: &[&str]) -> Run {
   let mut command = Command::new("bash");
   command.arg(run_sh()).args(arguments);
   command.env_clear();
@@ -495,25 +495,25 @@ fn run_runner(env: &Env, directory: &Path, arguments: &[&str]) -> harness::Run {
   harness::run(&mut command)
 }
 
-fn stop_text_is_printed(run: &harness::Run) {
+fn stop_text_is_printed(run: &Run) {
   assert!(run.stderr.contains("End this run and report the blocker"), "{}", run.describe());
   assert!(run.stderr.contains("Do not retry the command"), "{}", run.describe());
 }
 
-fn host_auth_page_is_printed(run: &harness::Run) {
+fn host_auth_page_is_printed(run: &Run) {
   assert!(run.stderr.contains(PAGE_URL), "{}", run.describe());
 }
 
-fn host_auth_page_is_not_printed(run: &harness::Run) {
+fn host_auth_page_is_not_printed(run: &Run) {
   assert!(!run.stderr.contains("/host-auth"), "{}", run.describe());
 }
 
-fn stop_text_is_not_printed(run: &harness::Run) {
+fn stop_text_is_not_printed(run: &Run) {
   assert!(!run.stderr.contains("Do not retry the command"), "{}", run.describe());
 }
 
 /// A refusal of a pinned run names `host` for the rerun: one line that sets the pin to it and keeps failover off.
-fn rerun_names_host(run: &harness::Run, host: &str) {
+fn rerun_names_host(run: &Run, host: &str) {
   let pin = format!("REMOTE_RUN_BUILD_HOST={host}");
   assert!(
     run
@@ -1644,17 +1644,17 @@ fn room_env(sandbox: &Sandbox, home: &Path, free_gib: u64, builds: u64, hook: &P
 }
 
 /// Starts `remote-exec --make-room` for the caller host-a with a floor of 100 GiB, deleting, and no own tree.
-fn spawn_make_room(env: &Env) -> std::process::Child {
+fn spawn_make_room(env: &Env) -> Child {
   spawn_make_room_in_mode(env, "delete")
 }
 
 /// Starts `remote-exec --make-room` for the caller host-a with a floor of 100 GiB, in `mode`, and no own tree.
-fn spawn_make_room_in_mode(env: &Env, mode: &str) -> std::process::Child {
+fn spawn_make_room_in_mode(env: &Env, mode: &str) -> Child {
   spawn_make_room_for(env, "-", mode)
 }
 
 /// Starts `remote-exec --make-room` for the caller host-a with a floor of 100 GiB, in `mode`, for the own tree `own`.
-fn spawn_make_room_for(env: &Env, own: &str, mode: &str) -> std::process::Child {
+fn spawn_make_room_for(env: &Env, own: &str, mode: &str) -> Child {
   let floor = (100 * GIB_KIB).to_string();
   let mut command = Command::new("perl");
   command.arg(remote_exec_pl()).args([
@@ -1700,7 +1700,7 @@ fn wait_for_file(path: &Path) {
 }
 
 /// Waits for `child` to exit within `seconds`, failing the test otherwise, and returns its output.
-fn finish_within(child: std::process::Child, seconds: u64) -> std::process::Output {
+fn finish_within(child: Child, seconds: u64) -> Output {
   let mut child = child;
   let deadline = Instant::now() + Duration::from_secs(seconds);
   while child.try_wait().expect("poll the call").is_none() {
@@ -1712,7 +1712,7 @@ fn finish_within(child: std::process::Child, seconds: u64) -> std::process::Outp
 
 /// Starts `remote-exec --run-tree` for the tree at `tree`, running `argv` in its directory `relative`, with the output
 /// piped.
-fn spawn_driver(env: &Env, tree: &Path, relative: &str, argv: &[&str]) -> std::process::Child {
+fn spawn_driver(env: &Env, tree: &Path, relative: &str, argv: &[&str]) -> Child {
   let tree_text = tree.display().to_string();
   let mut raw = Vec::new();
   for field in [tree_text.as_str(), relative, ""].into_iter().chain(argv.iter().copied()) {
@@ -2719,7 +2719,7 @@ fn run_command_with_statuses(
   project: &Path,
   remote_status: &str,
   copy_back_status: Option<&str>,
-) -> harness::Run {
+) -> Run {
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(sandbox);
@@ -2787,12 +2787,7 @@ fn a_failed_copy_back_after_a_passing_command_fails_the_run() {
 /// Runs `echo remote` from `project` on the fake ssh and rsync, with the step that `login` names meeting a login link:
 /// FAKE_UPLOAD_LOGIN the upload, FAKE_COPY_BACK_LOGIN the copy-back, FAKE_COMMAND_LINK the command. The command exits with
 /// `remote_status`.
-fn run_with_login_at(
-  sandbox: &Sandbox,
-  project: &Path,
-  login: &str,
-  remote_status: &str,
-) -> harness::Run {
+fn run_with_login_at(sandbox: &Sandbox, project: &Path, login: &str, remote_status: &str) -> Run {
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(sandbox);
@@ -3069,7 +3064,7 @@ fn without_a_caller_test_chrome_the_build_host_resolves_the_newest_playwright_ch
     fs::create_dir_all(path.parent().expect("a build directory")).expect("the build directory");
     fs::write(&path, "#!/bin/sh\n").expect("the Chrome file");
     let mode = if executable { 0o755 } else { 0o644 };
-    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the Chrome mode");
+    fs::set_permissions(&path, Permissions::from_mode(mode)).expect("the Chrome mode");
   }
   let empty_home = sandbox.dir("empty-home");
 
@@ -3099,7 +3094,7 @@ fn install_fake_build_home(sandbox: &Sandbox) -> PathBuf {
   let base = sandbox.root().join("build-home/scripts/remote-run");
   std::fs::create_dir_all(base.join("trees")).expect("the tree directory");
   std::fs::create_dir_all(base.join("tree-owners")).expect("the owner records");
-  std::fs::set_permissions(&base, fs::Permissions::from_mode(0o700))
+  std::fs::set_permissions(&base, Permissions::from_mode(0o700))
     .expect("make the remote base private");
   base
 }
@@ -3134,7 +3129,7 @@ fn set_tree_old(tree: &Path) {
   collect(tree, &mut paths);
   let reversed_paths = paths.into_iter().rev();
   for path in reversed_paths {
-    fs::File::open(&path)
+    File::open(&path)
       .expect("open tree entry to set its age")
       .set_modified(SystemTime::UNIX_EPOCH)
       .expect("set old tree entry mtime");
@@ -3179,8 +3174,7 @@ fn install_sweep_tree(sandbox: &Sandbox, name: &str, record: &str) -> (PathBuf, 
   let tree = base.join("trees").join(name);
   fs::create_dir_all(&tree).expect("create tree for sweep test");
   fs::create_dir_all(base.join("tree-owners")).expect("create owner records for sweep test");
-  fs::set_permissions(&base, fs::Permissions::from_mode(0o700))
-    .expect("make sweep test base private");
+  fs::set_permissions(&base, Permissions::from_mode(0o700)).expect("make sweep test base private");
   fs::write(tree.join("content.txt"), "tree contents\n").expect("write sweep test content");
   fs::write(base.join("tree-owners").join(name), record).expect("write sweep test owner record");
   (tree, remote_exec_env(sandbox))
@@ -3223,7 +3217,7 @@ fn tree_entry_listing_digest(tree: &Path, hashed: bool) -> Option<String> {
     if code.contains(&b'D') {
       continue;
     }
-    let relative = Path::new(std::ffi::OsStr::from_bytes(path));
+    let relative = Path::new(OsStr::from_bytes(path));
     let file = tree.join(relative);
     let metadata = fs::symlink_metadata(&file);
     let path_b64 = base64::engine::general_purpose::STANDARD.encode(path);
@@ -3248,7 +3242,7 @@ fn sweep_tree(
   root_state: &str,
   retention_days: &str,
   dry_run: bool,
-) -> harness::Run {
+) -> Run {
   let listing_digest = match root_state {
     "gone" => tree_entry_listing_digest(tree, false),
     "closed" => tree_entry_listing_digest(tree, true),
@@ -3270,16 +3264,16 @@ fn sweep_tree(
     .arg(if dry_run { "1" } else { "0" });
   command.env_clear();
   command.envs(env);
-  let stdin = fs::File::open(&input).expect("open the sweep batch input");
+  let stdin = File::open(&input).expect("open the sweep batch input");
   let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
   // The batch names each tree's outcome on its own line, after the tree's name and a tab.
   let prefix = format!("{name}\t");
   let outcome = run.stdout.lines().find_map(|line| line.strip_prefix(&prefix));
   let stdout = outcome.map_or_else(|| run.stdout.clone(), |outcome| format!("{outcome}\n"));
-  harness::Run { code: run.code, stdout, stderr: run.stderr }
+  Run { code: run.code, stdout, stderr: run.stderr }
 }
 
-fn check_tree_before_sync(env: &Env, tree: &Path, encoded_root: &str) -> harness::Run {
+fn check_tree_before_sync(env: &Env, tree: &Path, encoded_root: &str) -> Run {
   let mut command = Command::new("perl");
   command.arg(remote_exec_pl()).arg("--check-tree").arg("host-a").arg(tree).arg(encoded_root);
   command.env_clear();
@@ -3288,11 +3282,11 @@ fn check_tree_before_sync(env: &Env, tree: &Path, encoded_root: &str) -> harness
 }
 
 /// Holds the activity lock of `tree`, as a running sync or run does, until the returned file is dropped.
-fn hold_tree_activity_lock(tree: &Path) -> fs::File {
+fn hold_tree_activity_lock(tree: &Path) -> File {
   let name = tree.file_name().expect("the tree has a name").to_string_lossy().into_owned();
   let lock_dir = tree.parent().unwrap().parent().unwrap().join("tree-locks");
   fs::create_dir_all(&lock_dir).expect("create tree lock directory");
-  let lock = fs::OpenOptions::new()
+  let lock = OpenOptions::new()
     .read(true)
     .write(true)
     .create(true)
@@ -3333,7 +3327,7 @@ fn fake_build_home_env(sandbox: &Sandbox) -> Env {
 
 /// The runner's run from `project`, with the fake ssh evaluating its state commands against the stand-in
 /// build home.
-fn run_with_fake_build_home(sandbox: &Sandbox, project: &Path) -> harness::Run {
+fn run_with_fake_build_home(sandbox: &Sandbox, project: &Path) -> Run {
   let env = fake_build_home_env(sandbox);
   run_runner(&env, project, &["echo", "remote"])
 }
@@ -4046,7 +4040,7 @@ fn an_open_file_descriptor_keeps_an_old_tree() {
   let root = sandbox.dir("owner-root");
   let (tree, env) = install_sweep_tree(&sandbox, "fd-tree", &owner_record("host-a", &root));
   set_tree_old(&tree);
-  let file = fs::File::open(tree.join("content.txt")).expect("open a tree file");
+  let file = File::open(tree.join("content.txt")).expect("open a tree file");
 
   let run = sweep_tree(&env, &tree, "live", "1", false);
 
@@ -4085,7 +4079,7 @@ fn a_process_executable_inside_an_old_tree_keeps_it() {
   let root = sandbox.dir("owner-root");
   let (tree, env) = install_sweep_tree(&sandbox, "exe-tree", &owner_record("host-a", &root));
   let executable = tree.join("sleeper");
-  charliebot_shell_harness::copy_file(std::path::Path::new("/bin/sleep"), &executable);
+  charliebot_shell_harness::copy_file(Path::new("/bin/sleep"), &executable);
   set_tree_old(&tree);
   let mut process = Command::new("/bin/bash")
     .arg("-c")
@@ -4840,11 +4834,11 @@ fn a_claim_whose_tree_cannot_be_created_leaves_no_owner_record() {
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  std::fs::set_permissions(base.join("trees"), fs::Permissions::from_mode(0o500))
+  std::fs::set_permissions(base.join("trees"), Permissions::from_mode(0o500))
     .expect("make the trees read-only");
 
   let run = run_with_fake_build_home(&sandbox, &project);
-  std::fs::set_permissions(base.join("trees"), fs::Permissions::from_mode(0o700))
+  std::fs::set_permissions(base.join("trees"), Permissions::from_mode(0o700))
     .expect("restore the trees directory");
 
   let name = tree_name(&project);
@@ -5034,7 +5028,7 @@ fn a_failed_sync_tree_check_keeps_the_tree_and_skips_upload() {
 }
 
 /// The local work guard's refusal for `tool`, with the environment `env`.
-fn refuse(env: &Env, tool: &str) -> harness::Run {
+fn refuse(env: &Env, tool: &str) -> Run {
   let mut command = Command::new("bash");
   command.arg(refuse_sh()).arg(tool);
   command.env_clear();
@@ -5044,7 +5038,7 @@ fn refuse(env: &Env, tool: &str) -> harness::Run {
 
 /// capture.sh under exactly `env`. Its caller-host guard runs before the browser lookup, the build
 /// and the trial server, so a refusal prints only on stderr and a pass reaches the browser lookup.
-fn run_capture(env: &Env) -> harness::Run {
+fn run_capture(env: &Env) -> Run {
   let mut command = Command::new("bash");
   command.arg(capture_sh());
   command.env_clear();
@@ -5208,7 +5202,7 @@ fn install_remote_state(sandbox: &Sandbox) {
   harness::write_executable(&base.join("bin/sccache"), "#!/usr/bin/env bash\nexit 0\n");
   let tree = sandbox.root().join("scripts/remote-run/trees/proj");
   std::fs::create_dir_all(&tree).expect("the synced tree");
-  std::fs::set_permissions(&base, fs::Permissions::from_mode(0o700))
+  std::fs::set_permissions(&base, Permissions::from_mode(0o700))
     .expect("make remote state private");
 }
 
@@ -5219,7 +5213,7 @@ fn remote_exec_env(sandbox: &Sandbox) -> Env {
   env
 }
 
-fn run_remote_exec(env: &Env, payload: &str) -> harness::Run {
+fn run_remote_exec(env: &Env, payload: &str) -> Run {
   let tree = PathBuf::from(&env["HOME"]).join("scripts/remote-run/trees/proj");
   let mut command = Command::new("perl");
   command.arg(remote_exec_pl()).arg("--run-tree").arg(tree).arg(payload);
@@ -5228,7 +5222,7 @@ fn run_remote_exec(env: &Env, payload: &str) -> harness::Run {
   harness::run(&mut command)
 }
 
-fn spawn_remote_exec(env: &Env, payload: &str) -> std::process::Child {
+fn spawn_remote_exec(env: &Env, payload: &str) -> Child {
   let tree = PathBuf::from(&env["HOME"]).join("scripts/remote-run/trees/proj");
   let mut command = Command::new("perl");
   command.arg(remote_exec_pl()).arg("--run-tree").arg(tree).arg(payload);
@@ -5240,7 +5234,7 @@ fn spawn_remote_exec(env: &Env, payload: &str) -> std::process::Child {
 
 /// Starts `sleep` as a process outside the runner, runs `argv` through remote-exec with the sleep's pid appended as
 /// its last word, and returns the run with the sleep's handle for the caller to check and end.
-fn run_scope_probe(env: &Env, argv: &[&str]) -> (harness::Run, std::process::Child) {
+fn run_scope_probe(env: &Env, argv: &[&str]) -> (Run, Child) {
   let outside =
     Command::new("sleep").arg("300").spawn().expect("start the process outside the runner");
   let mut words: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
@@ -5253,7 +5247,7 @@ fn run_scope_probe(env: &Env, argv: &[&str]) -> (harness::Run, std::process::Chi
 /// Asserts the scope probe's contract: the command's kill of the outside process fails (1) under the signal scope and
 /// under the PID namespace, and reports success (0) on a host whose runner printed the scope-off line; the command's
 /// own child always dies; and the outside process stays alive either way.
-fn assert_scope_probe(run: &harness::Run, outside: &mut std::process::Child) {
+fn assert_scope_probe(run: &Run, outside: &mut Child) {
   assert_eq!(run.code, 0, "{}", run.describe());
   let scope_off = run.stderr.contains("the signal scope is off");
   let expected = if scope_off { "outside=0" } else { "outside=1" };
@@ -5344,7 +5338,7 @@ fn wait_for_pid_file(path: &Path) -> u32 {
 
 /// The host pid of the process that the command named in `path`. A command in the runner's PID namespace writes its
 /// pid in that namespace, so this looks for it among the runner's descendants, whose `NSpid` line ends with it.
-fn wait_for_command_child(path: &Path, runner: &std::process::Child) -> u32 {
+fn wait_for_command_child(path: &Path, runner: &Child) -> u32 {
   let written = wait_for_pid_file(path).to_string();
   let mut pending = vec![runner.id()];
   while let Some(pid) = pending.pop() {
@@ -5507,7 +5501,7 @@ fn a_scoped_script_cannot_signal_a_process_it_did_not_start() {
     "#!/bin/sh\nkill -CONT \"$1\"\necho \"outside=$?\"\nsleep 30 &\nown=$!\nkill -TERM \"$own\"\necho \"own=$?\"\n",
   )
   .expect("write the probe script");
-  fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+  fs::set_permissions(&script, Permissions::from_mode(0o755))
     .expect("make the probe script executable");
   let script = script.display().to_string();
   let (run, mut outside) = run_scope_probe(&env, &[script.as_str()]);
@@ -6260,7 +6254,7 @@ fn run_with_memory(
   arguments: &[&str],
   available: [u64; 2],
   pinned: bool,
-) -> (Sandbox, harness::Run, PathBuf) {
+) -> (Sandbox, Run, PathBuf) {
   let sandbox = Sandbox::new();
   let project = project(&sandbox);
   let mut env = build_env(&sandbox, TWO_HOSTS);

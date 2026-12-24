@@ -476,17 +476,20 @@ fn a_memory_query_without_topic_or_index_names_both_forms() {
 
 mod authenticated_commands {
   use super::*;
+  use charliebot_core::run_token::RunTokenClaims;
   use std::io::{Read, Write};
   use std::net::{TcpListener, TcpStream};
   use std::process::Output;
   use std::sync::mpsc::{self, Receiver};
   use std::thread;
+  use std::thread::JoinHandle;
   use std::time::Duration;
+  use tempfile::TempDir;
 
   const ACCESS_KEY: &str = "synthetic-file-access-key";
   const LINEAR_API_KEY: &str = "synthetic-linear-api-key";
 
-  fn home_for_port(port: u16) -> tempfile::TempDir {
+  fn home_for_port(port: u16) -> TempDir {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), format!("server:\n  port: {port}\n")).unwrap();
     std::fs::write(
@@ -497,7 +500,7 @@ mod authenticated_commands {
     home
   }
 
-  fn home_for_linear() -> tempfile::TempDir {
+  fn home_for_linear() -> TempDir {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
       home.path().join("credentials.yaml"),
@@ -509,7 +512,7 @@ mod authenticated_commands {
     home
   }
 
-  fn invoke_files(home: &tempfile::TempDir, link: &str, run_token: Option<&str>) -> Output {
+  fn invoke_files(home: &TempDir, link: &str, run_token: Option<&str>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
     command
       .env_clear()
@@ -522,7 +525,7 @@ mod authenticated_commands {
     command.output().unwrap()
   }
 
-  fn invoke_linear(home: &tempfile::TempDir, proxy_port: u16) -> Output {
+  fn invoke_linear(home: &TempDir, proxy_port: u16) -> Output {
     let proxy = format!("http://127.0.0.1:{proxy_port}");
     Command::new(env!("CARGO_BIN_EXE_charliebot"))
       .env_clear()
@@ -540,7 +543,7 @@ mod authenticated_commands {
     status: u16,
     response_body: &[u8],
     location: Option<&str>,
-  ) -> (u16, Receiver<Vec<u8>>, thread::JoinHandle<()>) {
+  ) -> (u16, Receiver<Vec<u8>>, JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let body = response_body.to_vec();
@@ -635,7 +638,7 @@ mod authenticated_commands {
   #[ignore = "integration"]
   fn files_probe_prefers_a_run_token_and_encodes_links_like_a_browser() {
     let run_token = charliebot_core::run_token::sign_run_token(
-      &charliebot_core::run_token::RunTokenClaims {
+      &RunTokenClaims {
         session_id: "synthetic-session".to_string(),
         run_id: "synthetic-run".to_string(),
         agent: "synthetic-agent".to_string(),

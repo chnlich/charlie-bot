@@ -110,11 +110,16 @@ body.chat-page span.text-slate-500 { color: #94a3b8; }
     flex: initial;
   }
   body.chat-page main > header:has(#usage-indicator:not(.hidden)) > .flex-1.min-w-0 { max-width: none; }
+  /* The title shares its row with the tabs and the running badge, so it takes two lines; both fit the 44 px row. */
   body.chat-page #header-session-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+    white-space: normal;
   }
   body.chat-page #header-session-platform,
   body.chat-page #usage-indicator,
@@ -205,10 +210,8 @@ body.chat-page span.text-slate-500 { color: #94a3b8; }
     padding-bottom: 6px;
   }
   body.chat-page main.mobile-details-open #header-session-name {
+    display: block;
     overflow: visible;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-    white-space: normal;
   }
   body.chat-page main.mobile-details-open #header-session-platform:not(.hidden) {
     display: flex;

@@ -810,6 +810,7 @@ fn anyhow_exit(error: anyhow::Error) -> CliExit {
 
 #[cfg(test)]
 mod tests {
+  use std::collections::BTreeSet;
   use std::fs::{self, OpenOptions};
   use std::path::Path;
   use std::sync::Arc;
@@ -818,6 +819,7 @@ mod tests {
   use charliebot_core::RepoRoot;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
+  use charliebot_store::Store;
   use serde_json::{Value, json};
 
   use super::{
@@ -836,7 +838,7 @@ mod tests {
       Ok((true, "no citations".to_owned()))
     }
 
-    fn precedent_ids_in(&self, _text: &str) -> std::collections::BTreeSet<String> {
+    fn precedent_ids_in(&self, _text: &str) -> BTreeSet<String> {
       unreachable!("the web reply test stub judges no artifact page's precedent ids")
     }
 
@@ -848,12 +850,8 @@ mod tests {
       Ok(None)
     }
 
-    fn library_ids_in(
-      &self,
-      _texts: &[&str],
-      _home: &Path,
-    ) -> anyhow::Result<std::collections::BTreeSet<String>> {
-      Ok(std::collections::BTreeSet::new())
+    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<BTreeSet<String>> {
+      Ok(BTreeSet::new())
     }
 
     fn spawn_taste_check(
@@ -870,7 +868,7 @@ mod tests {
     fn check_delivery_page(
       &self,
       _source: &dyn PageForksSource,
-      _store: Option<&charliebot_store::Store>,
+      _store: Option<&Store>,
       _home: &Path,
       _session_id: &str,
       page: &Path,
@@ -884,7 +882,7 @@ mod tests {
     fn check_delivery_text(
       &self,
       _source: &dyn PageForksSource,
-      _store: Option<&charliebot_store::Store>,
+      _store: Option<&Store>,
       _home: &Path,
       _session_id: &str,
       _text: &str,
@@ -915,7 +913,7 @@ mod tests {
   }
 
   /// A GET result for a status that carries `status` and no descendant, child or derived rows.
-  fn status_result(status: serde_json::Value) -> serde_json::Value {
+  fn status_result(status: Value) -> Value {
     json!({"web_status": status, "descendants": [], "children": [], "derived_waiting": []})
   }
 
@@ -974,7 +972,7 @@ mod tests {
       !should_cold_read_now("Unchanged", &status_result(json!({"now": "Unchanged"}))).unwrap()
     );
     assert!(should_cold_read_now("Changed", &status_result(json!({"now": "Unchanged"}))).unwrap());
-    assert!(should_cold_read_now("First Now", &status_result(serde_json::Value::Null)).unwrap());
+    assert!(should_cold_read_now("First Now", &status_result(Value::Null)).unwrap());
   }
 
   #[test]

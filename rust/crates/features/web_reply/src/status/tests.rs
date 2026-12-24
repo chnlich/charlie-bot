@@ -1,10 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use axum::http::Method;
+use axum::body::Body;
+use axum::http::{Method, Request};
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_core::event_types::COLD_READ_CHECK;
-use charliebot_store::Subscription;
+use charliebot_store::{ChatEvent, CreateTask, Subscription, TaskCaller};
 use serde_json::json;
 
 use super::confirmation::SUBTREE_NOTICE_TYPE;
@@ -12,9 +13,9 @@ use super::*;
 use crate::sidebar::WebReplySidebar;
 use crate::test_support::{Home, set_derived_waiting};
 use charliebot_core::text_repr::sha256_bytes_hex;
-use charliebot_services::hooks::OpenWaitingRow;
+use charliebot_services::hooks::{FeatureContext, OpenWaitingRow};
 use charliebot_services::sidebar::SidebarContribution;
-use charliebot_store::metadata::TaskApprover;
+use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec};
 use charliebot_store::sidebar_state::HAS_WAITING_ITEMS;
 
 #[tokio::test]
@@ -45,7 +46,7 @@ async fn old_status_accepts_the_mark_and_partial_sets_preserve_it() {
 const VALID_SET: &str = r#"{"now": "Running"}"#;
 
 /// Write one archived close fact, as the completion owner's operator archive writes a root's fact.
-async fn archive_task(features: &charliebot_services::hooks::FeatureContext, session_id: &str) {
+async fn archive_task(features: &FeatureContext, session_id: &str) {
   let guard = features.store.control_lock().await;
   let event = charliebot_store::control_events::archived_close_event(
     session_id,
@@ -166,12 +167,12 @@ fn without_echoes(status: &Value) -> Value {
 }
 
 /// The link form the file server accepts for `path`.
-fn file_link(path: &std::path::Path) -> String {
+fn file_link(path: &Path) -> String {
   format!("https://synthetic.invalid{}{}", file_urls::FILE_SERVER_MOUNT, path.display())
 }
 
 /// The bare file-server path an agent writes as an item link.
-fn host_link(path: &std::path::Path) -> String {
+fn host_link(path: &Path) -> String {
   format!("{}{}", file_urls::FILE_SERVER_MOUNT, path.display())
 }
 
@@ -986,10 +987,7 @@ fn a_link_names_a_host_file_as_it_splits() {
   assert_eq!(names("/tmp/page.html?"), Some(PathBuf::from("/tmp/page.html")));
   assert_eq!(names("/tmp/page.html#"), Some(PathBuf::from("/tmp/page.html")));
   assert_eq!(names("///tmp/page.html"), Some(PathBuf::from("/tmp/page.html")));
-  assert_eq!(
-    names(&file_link(std::path::Path::new("/tmp/page.html"))),
-    Some(PathBuf::from("/tmp/page.html"))
-  );
+  assert_eq!(names(&file_link(Path::new("/tmp/page.html"))), Some(PathBuf::from("/tmp/page.html")));
   assert_eq!(names("/?session=synthetic"), None);
   assert_eq!(names("https://github.com/org/repo/pull/1"), None);
   assert_eq!(names("relative/page.html"), None);
@@ -1185,7 +1183,7 @@ async fn an_ask_check_records_the_item_digest_and_stays_out_of_the_for_you_layer
   );
   let events = home.events(&sid);
   assert!(reply::for_you_entries(&home.features.store, &events).unwrap().is_empty());
-  let compact = events.iter().map(charliebot_store::ChatEvent::from_value).collect::<Vec<_>>();
+  let compact = events.iter().map(ChatEvent::from_value).collect::<Vec<_>>();
   let messages =
     home.features.store.events_to_messages(&compact).expect("the ask cold-read record renders");
   assert!(
@@ -2255,11 +2253,11 @@ async fn child_with_approver(
   name: &str,
   approver: TaskApprover,
 ) -> String {
-  let request = charliebot_store::CreateTask {
+  let request = CreateTask {
     request_id: format!("child-{name}"),
     task_parent_id: Some(parent.to_string()),
-    profile: charliebot_store::metadata::TaskProfile::Manager,
-    task: Some(charliebot_store::metadata::TaskSpec { approver, ..Default::default() }),
+    profile: TaskProfile::Manager,
+    task: Some(TaskSpec { approver, ..Default::default() }),
     name: Some(name.to_string()),
     backend: None,
     group: None,
@@ -2268,7 +2266,7 @@ async fn child_with_approver(
   home
     .features
     .store
-    .create_task(request, charliebot_store::TaskCaller::Operator, Map::new())
+    .create_task(request, TaskCaller::Operator, Map::new())
     .await
     .expect("the child task is created")
     .id
@@ -2513,10 +2511,7 @@ async fn a_set_that_names_a_kept_item_refuses_until_its_settle_record_exists() {
 /// The session-api router's answer to one GET request.
 async fn session_api_get(home: &Home, uri: &str) -> Value {
   use tower::ServiceExt as _;
-  let request = axum::http::Request::builder()
-    .uri(uri)
-    .body(axum::body::Body::empty())
-    .expect("the request builds");
+  let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
   let response = charliebot_session_api::routes(&home.handles)
     .oneshot(request)
     .await

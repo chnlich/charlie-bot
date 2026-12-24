@@ -162,7 +162,7 @@ impl Store {
     };
     #[cfg(test)]
     self.tree_index_flight.run_walk_hook()?;
-    timer.finish(&self.tree_index_flight, built.index.metas.len());
+    timer.finish(&self.tree_index_flight, built.index.metas.len(), &built.times);
     if should_stop() {
       return Ok(None);
     }

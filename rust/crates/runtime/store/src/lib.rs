@@ -126,6 +126,7 @@ mod tree_index_flight_state;
 mod tree_index_hold;
 mod tree_index_patch;
 mod tree_index_patch_state;
+mod tree_index_prewarm;
 mod tree_index_rebuild_log;
 mod tree_index_renew;
 mod tree_page_locks;

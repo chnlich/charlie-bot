@@ -5318,7 +5318,7 @@ fn path_attr(attrs: &[Attribute]) -> Option<(String, usize)> {
       continue;
     }
     let Meta::NameValue(name_value) = &attr.meta else { continue };
-    let Expr::Lit(ExprLit { lit: syn::Lit::Str(value), .. }) = &name_value.value else {
+    let Expr::Lit(ExprLit { lit: Lit::Str(value), .. }) = &name_value.value else {
       continue;
     };
     return Some((value.value(), attr.path().span().start().line));

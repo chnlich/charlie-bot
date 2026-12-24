@@ -433,12 +433,13 @@ fn write_home(
 #[cfg(test)]
 mod tests {
   use charliebot_artifacts::artifact_check::run_assertions_with_chrome;
-  use charliebot_artifacts::cli::plan as plan_cli;
+  use charliebot_artifacts::cli::plan::{self as plan_cli, DiffArgs};
   use charliebot_artifacts::plans::{self, PLANS_FILE};
   use charliebot_core::artifact_genre::Genre;
   use charliebot_core::repo_root::RepoRoot;
   use charliebot_services::RuntimeHooks;
   use charliebot_user_text_checks::UserTextChecksConfig;
+  use tokio::runtime::Builder;
 
   use super::*;
 
@@ -462,7 +463,7 @@ mod tests {
       id: id.to_string(),
       name: String::new(),
       status: "active",
-      profile: metadata::TaskProfile::Manager.as_str(),
+      profile: TaskProfile::Manager.as_str(),
       backend: "mock-backend",
       created_at: at(second),
       updated_at: at(second),
@@ -569,7 +570,7 @@ mod tests {
           .then(|| (plan["id"].as_i64().expect("a plan id"), versions.len() as i64))
       })
       .expect("a lineage of two versions");
-    let args = plan_cli::DiffArgs { session: None, plan: Some(plan_id), v: None };
+    let args = DiffArgs { session: None, plan: Some(plan_id), v: None };
     let listing = read.into_json();
     let diff = plan_cli::diff_listing(&listing, &args, || Ok(session_dir))
       .expect("the CLI diffs the lineage");
@@ -605,8 +606,7 @@ mod tests {
     assert!(read.errors.is_empty(), "the server's reader reports no error: {:?}", read.errors);
     assert!(!read.plans.is_empty(), "the server's reader lists the plans of session 0");
 
-    let runtime =
-      tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
     let registry = checks_registry();
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("../../../..")

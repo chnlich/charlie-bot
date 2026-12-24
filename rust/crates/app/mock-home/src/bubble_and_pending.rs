@@ -224,6 +224,8 @@ pub(crate) fn request_record(session_id: &str, stamp: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+  use uuid::Version;
+
   use super::*;
 
   /// The fixture writes one new session: a UUID v5 id derived from the data version, one chat line that is the bubble,
@@ -239,8 +241,8 @@ mod tests {
     let fixture =
       write_session(DataVersion::V18, &staging).unwrap().expect("version 18 writes the fixture");
 
-    let id = uuid::Uuid::parse_str(&fixture.id).unwrap();
-    assert_eq!(id.get_version(), Some(uuid::Version::Sha1));
+    let id = Uuid::parse_str(&fixture.id).unwrap();
+    assert_eq!(id.get_version(), Some(Version::Sha1));
     let again_dir = dir.path().join("again");
     let again =
       write_session(DataVersion::V18, &again_dir).unwrap().expect("version 18 writes the fixture");

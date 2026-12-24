@@ -75,11 +75,16 @@ pub(crate) fn require_user_done(
   let facts = store.node_facts(session_id)?;
   let task = facts.task()?;
   if user_finished && !task.user_spoke_after_page {
-    return Err(StoreError::conflict(vec![
+    // The advice must name a request the server accepts.
+    let advice = if covers(meta, task.page_handed_over, false)? {
+      PAGE_STAYS_OPEN
+    } else {
+      "request the archive without the flag"
+    };
+    return Err(StoreError::conflict(vec![format!(
       "--user-finished needs a message from the user after the first page or document this session handed over, \
-       and this session holds none; request the archive without the flag"
-        .to_string(),
-    ]));
+       and this session holds none; {advice}"
+    )]));
   }
   if !user_finished && covers(meta, task.page_handed_over, false)? {
     return Err(StoreError::conflict(vec![PAGE_STAYS_OPEN.to_string()]));

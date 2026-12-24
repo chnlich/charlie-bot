@@ -870,9 +870,17 @@ async fn a_handed_over_page_refuses_the_archive_until_the_user_finishes() {
   assert!(message.contains("`read`") && message.contains("--user-finished"), "{message}");
   assert_eq!(h.state(&session.id).await, "open");
 
-  // The flag needs a user message after the first handed-over page.
+  // The flag needs a user message after the first handed-over page, and the refusal says to wait for it.
   let refused = request_archive(&h, &session.id, "run-1", true).await;
-  assert!(matches!(refused, Err(StoreError::Conflict(_))), "{refused:?}");
+  let Err(StoreError::Conflict(refusals)) = refused else {
+    panic!("the flag is refused: {refused:?}")
+  };
+  let message = refusals.join("\n");
+  assert!(!message.contains("without the flag"), "{message}");
+  assert!(
+    message.contains("end the turn") && message.contains("--user-finished once the user says"),
+    "{message}"
+  );
 
   user_message(&h, &session.id, "finished-reading").await;
   let (status, _) = request_archive(&h, &session.id, "run-1", true).await.unwrap();
@@ -925,6 +933,13 @@ async fn a_page_posted_after_the_request_in_the_same_run_holds_the_close() {
   let h = Harness::new(60);
   let session = h.create_manager("page-after-request", None, Map::new()).await;
   register_live(&h, &session.id, "run-1").await;
+  // Without a page, the flag's refusal advises the request without it, and the server accepts that request.
+  let refused = request_archive(&h, &session.id, "run-1", true).await;
+  let Err(StoreError::Conflict(refusals)) = refused else {
+    panic!("the flag is refused: {refused:?}")
+  };
+  let message = refusals.join("\n");
+  assert!(message.contains("without the flag"), "{message}");
   let (status, _) = request_archive(&h, &session.id, "run-1", false).await.unwrap();
   assert_eq!(status, 202, "no page yet: the request saves");
   web_reply(&h, &session.id, PAGE_REPLY).await;

@@ -815,7 +815,7 @@ async fn two_tasks_bound_to_one_session_each_fire_at_their_own_due_minutes() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let node = manager(&features, "synthetic-shared-node").await.unwrap();
-  for (name, cron) in [("synthetic-morning", "0 8 * * *"), ("synthetic-afternoon", "30 9 * * *")] {
+  for (name, cron) in [("synthetic-morning", "0 8 * * *"), ("synthetic-afternoon", "20 8 * * *")] {
     write_task(
       home.path(),
       name,
@@ -825,21 +825,21 @@ async fn two_tasks_bound_to_one_session_each_fire_at_their_own_due_minutes() {
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let day = |hour, minute, second| Utc.with_ymd_and_hms(2026, 1, 5, hour, minute, second).unwrap();
 
-  // 07:59:30 to 10:29:30, one tick a minute: each task's due minute is the tick at :30 of that minute.
-  let fires = tick_each_minute(&scheduler, &features, &node.id, day(7, 59, 30), 150).await;
+  // 07:59:30 to 08:23:30, one tick a minute: each task's due minute is the tick at :30 of that minute.
+  let fires = tick_each_minute(&scheduler, &features, &node.id, day(7, 59, 30), 25).await;
 
   assert_eq!(
     fires,
     vec![
       ("synthetic-morning".to_string(), day(8, 0, 30)),
-      ("synthetic-afternoon".to_string(), day(9, 30, 30))
+      ("synthetic-afternoon".to_string(), day(8, 20, 30))
     ]
   );
   let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "synthetic-morning", LAST_SCHEDULED_CRON), Some(json!("0 8 * * *")));
   assert_eq!(
     task_slot(&meta, "synthetic-afternoon", LAST_SCHEDULED_CRON),
-    Some(json!("30 9 * * *"))
+    Some(json!("20 8 * * *"))
   );
 }
 

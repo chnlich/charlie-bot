@@ -19,6 +19,8 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
 - On worker success, the review run uses its configured target or the worker route fallback. It prefers a selectable
   backend outside the work run and earlier work-run backends, and tries the writer first. A reviewer that already failed
   this work run stays excluded from its retries.
+- A task lands directly only where the config's `github.direct_land_repos` allows it (absent: every repository).
+  Elsewhere the reviewed task branch is published and the base stays unchanged; merge it by the repository's own route.
 - `charliebot land --help` holds the landing contract. Beyond it:
   - `waiting` (exit 8): the queued command owns the rest of the landing and wakes the session with its result.
   - A `landing-error` whose `pushed_at` is set names a commit main already holds.

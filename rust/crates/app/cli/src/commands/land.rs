@@ -23,7 +23,7 @@ use tokio::runtime::Builder;
 use super::caller_run_token::caller_run_token;
 use super::land_ended_run::refuse_ended_run;
 
-const ABOUT: &str = "Land an implement task, then move the base branch. The review run of the task lands it after its \
+const ABOUT: &str = "Deliver an implement task onto its base branch. The review run of the task lands it after its \
      clean verdict; the work run that wrote the commit is refused. \
      A review run lands the head its first review recorded, or a clean rebase of that change, which this call \
      makes itself; any other moved head records review-needed (exit 10) while a fix round is left, and the server \
@@ -57,7 +57,9 @@ const ABOUT: &str = "Land an implement task, then move the base branch. The revi
      moved; once the base has moved, it lands as one commit on the base whose tree is the branch merged into the base, \
      and a conflict in that merge refuses the landing and names the conflicting files. A task whose spec declares \
      `## Delivery` `- branch` does not land: the call pushes the reviewed task branch, records approved-not-landed \
-     with its commit, and writes nothing to the base";
+     with its commit, and writes nothing to the base. When the config sets `github.direct_land_repos`, a task of a \
+     repository whose origin it does not list takes no landing: a spec without that section is refused before any push, \
+     record or queue entry, and the commits stay on the task branch";
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if args.first().is_some_and(|verb| verb == "queue") {

@@ -47,6 +47,7 @@ pub mod delegate_sources;
 pub mod delivery_mode;
 mod delivery_mode_merge;
 pub mod detached_run;
+pub mod direct_landing;
 pub mod dispatch;
 mod entry;
 pub mod execution;

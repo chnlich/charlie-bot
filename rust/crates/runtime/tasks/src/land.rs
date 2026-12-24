@@ -92,6 +92,7 @@ use time::OffsetDateTime;
 use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
+use crate::direct_landing;
 use crate::git;
 use crate::github_api::EtagCache;
 use crate::land_push::{PushRejection, push_rejection_kind};
@@ -869,6 +870,21 @@ async fn land_in(
     if land_queue::queued_command_pending(&wakes, &record.sha) {
       return Ok(record.clone());
     }
+  }
+  // The enforcement point of `github.direct_land_repos`, read at this call: nothing is pushed, recorded or queued
+  // for a repository it withholds. The returns above write nothing new.
+  let cfg = registry.load_config(home)?;
+  if let Some(name) =
+    direct_landing::withheld(cfg.github.direct_land_repos.as_deref(), &ctx.repo_path)
+      .await
+      .map_err(anyhow::Error::msg)?
+  {
+    anyhow::bail!(
+      "{name} is not in {}, so this task does not land on {published}; its commits stay on the task branch {}. A new \
+       task with `## Delivery` `- branch` publishes such a branch",
+      direct_landing::CONFIG_FIELD,
+      ctx.branch_name
+    );
   }
   // A repo review run's record must allow this landing, and a refusal of it names the landing record it leaves
   // unchanged. Then the run lands the head its first review recorded, or a head whose tree is the clean rebase of that

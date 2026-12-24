@@ -500,6 +500,48 @@ async fn a_failing_pre_land_check_refuses_the_first_call_before_any_push() {
   assert_eq!(origin_main(&repo), main_before, "the refused call pushed nothing");
 }
 
+/// With `github.direct_land_repos` present and the repository unlisted, a stored spec without `## Delivery` is refused
+/// and origin's refs do not move; a `- branch` spec publishes its task branch and leaves main where it was.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repository_the_config_does_not_grant_takes_a_branch_delivery_and_no_landing() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "feature");
+  // The landing venue reads an owner/repo path from origin's URL, which a bare directory path does not carry.
+  git_ok(&repo, &["remote", "set-url", "origin", &synthetic_origin_url(root.path())]);
+  commit(&repo, "probe.txt", "work\n");
+  let home = root.path().join("home");
+  write_session_records(&home, "task-1", &repo, &repo, "feature", "main", "main");
+  fs::write(home.join("config.yaml"), "github:\n  direct_land_repos: []\n")
+    .expect("the config is written");
+  let origin = root.path().join("origin.git");
+  let refs = || git_output(&origin, &["show-ref"]);
+  let before = refs();
+  let deliver = async || {
+    crate::branch_delivery::deliver(&RuntimeHooks::new(), &home, "task-1", &LandOptions::default())
+      .await
+  };
+
+  let error = format!("{:#}", deliver().await.expect_err("the landing is refused"));
+  assert!(error.contains(direct_landing::CONFIG_FIELD) && error.contains("feature"), "{error}");
+  assert_eq!(refs(), before, "the refused call wrote nothing on origin");
+
+  let metadata_path = layout::metadata_path(&home.join("sessions").join("task-1"));
+  let mut metadata: serde_json::Value =
+    serde_json::from_str(&fs::read_to_string(&metadata_path).unwrap()).unwrap();
+  metadata["task"]["task_type"] = json!("implement");
+  metadata["task"]["goal"] = json!("## Delivery\n- branch\n");
+  fs::write(&metadata_path, metadata.to_string()).unwrap();
+  let main_before = origin_main(&repo);
+  let record = deliver().await.expect("the branch is published");
+  assert_eq!(record.state, STATE_APPROVED_NOT_LANDED);
+  assert_eq!(origin_main(&repo), main_before, "the base does not move");
+  assert_eq!(
+    git_output(&origin, &["rev-parse", "refs/heads/feature"]),
+    git_output(&repo, &["rev-parse", "HEAD"])
+  );
+}
+
 /// A task branch on an older feature base, `origin/older`, that main has since passed. Main holds a model id in
 /// `scripts/old.sh`; the task branch merged main into its own work, so that file reaches the branch with main's line.
 fn merged_older_feature(root: &Path) -> std::path::PathBuf {

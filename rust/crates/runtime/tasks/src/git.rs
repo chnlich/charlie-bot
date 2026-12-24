@@ -24,7 +24,7 @@ use ignore::WalkBuilder;
 use serde_json::{Map, Value};
 
 mod landed;
-pub(crate) use landed::{git_verify_branch_landed, origin_repo_info};
+pub(crate) use landed::{git_verify_branch_landed, origin_repo_info, remote_url_is_github};
 mod process;
 pub(crate) use process::{
   GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, git_proc_bytes_with_env,

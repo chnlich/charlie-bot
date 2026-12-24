@@ -21,6 +21,7 @@ use charliebot_store::requester_quotes::{
   RequesterKind, parse_requester_quote, quote_in_events, session_chat_events,
 };
 use charliebot_store::test_conditions;
+use charliebot_tasks::delivery_mode;
 use charliebot_tasks::expected_outputs_pushable::{self, Unpushable};
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
@@ -28,6 +29,8 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use serde_json::{Map, Value, json};
 
+#[path = "delegate_delivery.rs"]
+mod delegate_delivery;
 #[path = "delegate_origin_check.rs"]
 mod delegate_origin_check;
 
@@ -61,12 +64,14 @@ fn delegate_epilog() -> String {
   ## Out of Scope - things the worker must not change.
   ## Delivery - optional; implement with --repo. `- branch`: review publishes the task branch; the
   base follows specified repository landing steps or stays unchanged.
+  With `github.direct_land_repos` set, only a repository whose origin it lists takes a direct landing. For any
+  other, dispatch adds `## Delivery` `- branch` to a spec without it and refuses `- land`, --bound-task rounds too.
 
   The task carries base and worker rules.
 
   --repo and --base-branch: pass both for repo tasks; omit both for repo-less tasks. verify forbids
   both. An implement naming a path in `paths.workspace_dirs` needs both. The base branch is also
-  the default review landing target; `## Delivery` `- branch` publishes the task branch instead.
+  the review landing target, unless `## Delivery` `- branch` (see above) publishes the task branch.
   --keep-worktree: required for ordinary dispatch (repo-less and verify too), refused with --bound-task. 1 keeps the
   worktree as WorkDir for long-running processes; branch released at task end; 0 cleans up.
   --request-id: replay id; the same id, spec and backend return the open child. Default: derived from the request
@@ -95,7 +100,8 @@ Force push (--force-push-branch <branch>):
 
 Task types (--task-type):
 
-  implement (default): worker commits; the review run lands it with `charliebot land` after a clean verdict.
+  implement (default): worker commits; after a clean verdict the review run delivers it with `charliebot land`,
+    onto the base branch or, under `## Delivery` `- branch`, as the published task branch.
     A spec asking the work run to land or merge a pull request is refused: merge it with a quick-edit task through
     `charliebot land queue pr-merge`.
   quick-edit: worker commits; no reviewer and no landing follow; for trivial repo ops (cherry-picks, branch pushes, single-line or doc-only edits).
@@ -180,7 +186,7 @@ struct DelegateCli {
   task_spec_file: Option<String>,
   #[arg(
     long,
-    help = "Worktree base; default review landing target, unless Delivery - branch",
+    help = "Worktree base; review landing target, unless the delivery is a branch (epilog)",
     conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD
   )]
   base_branch: Option<String>,
@@ -289,9 +295,17 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
   let home = charliebot_home_or_exit()?;
   check_task_spec_file_path(Path::new(task_spec_file), &home)?;
-  let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
+  let mut task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
   let profile = profile_config(&home)?;
+  // The server applies the same rule. Applying it here makes every check below, and the replay readback, read the spec
+  // that the server stores.
+  let withheld = delegate_delivery::apply_direct_landing(
+    &profile,
+    &mut task_spec,
+    task_type_kind,
+    cli.repo.as_deref(),
+  )?;
   let expected_outputs = charliebot_tasks::expected_outputs::validate_for_task(
     &task_spec,
     cli.repo.as_deref(),
@@ -300,7 +314,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     &[home.as_path()],
   )
   .map_err(|error| CliExit::usage(error.to_string()))?;
-  charliebot_tasks::delivery_mode::validate(
+  delivery_mode::validate(
     &task_spec,
     task_type_kind,
     cli.repo.as_deref(),
@@ -387,6 +401,15 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     eprintln!("expected outputs: (none)");
   } else {
     eprintln!("expected outputs: {expected_outputs:?}");
+  }
+  if task_type_kind == StoreTaskType::Implement
+    && cli.repo.is_some()
+    && let Some(base) = cli.base_branch.as_deref()
+  {
+    eprintln!(
+      "{}",
+      delegate_delivery::delivery_line(&profile, &task_spec, base, withheld.as_deref())
+    );
   }
   print_spawned(&result)
 }
@@ -772,9 +795,6 @@ mod tests {
   fn test_main_help_names_every_delegation_fact() {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
-    let compact_help = help.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(compact_help.contains("default review landing target"));
-    assert!(compact_help.contains("## Delivery` `- branch` publishes the task branch instead"));
     for name in [
       "--session",
       "--repo",

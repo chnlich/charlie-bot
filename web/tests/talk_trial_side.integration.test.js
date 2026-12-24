@@ -1,0 +1,442 @@
+// ---------------------------------------------------------------------------
+// The trial talk's side column in a headless Chrome. The fixture serves the session page with the talk feature's
+// page parts rendered in (chat_page.fixture.js's `parts`) and the dev/talk-page voice fakes; ?talk=1 opens the
+// trial screen with the microphone off, and the test calls window.talkTrialSide.show with the look route's answer
+// shapes directly — the route and its timer are another task's.
+//
+// At each of the six window sizes the column is called with 0, 1, 3 and 7 entries in each list, the first entries
+// carrying a long Chinese title and session name: nothing overlaps, clips or scrolls sideways, and the state, the
+// End button and the talk's newest line stay in view. The clicks open their session or their link as specified, a
+// javascript: link opens nothing, markup in a title shows as text, and show keeps the scroll and the focus while
+// drawing nothing again for the same answer.
+//
+// CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary, as the other browser suites.
+// ---------------------------------------------------------------------------
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const {after, before, test} = require('node:test');
+
+const {answerChatRequest, chatPageHtml, createChatStore} = require('./chat_page.fixture');
+const {bootstrapPayload} = require('./session_context_stub');
+const {renderJinja, until} = require('./session_page_fixture');
+const {readPackageStatic} = require('./lib/static_sources');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
+const FAKE_VOICE = require('../../dev/talk-page/fake-voice.js');
+
+const SESSION_ID = 'session-side';
+const TRIAL_SESSION = 'session-trial';
+const HANDED_SESSION = 'session-handed';
+const SIZES = [
+  {name: '1920x955', width: 1920, height: 955, touch: false},
+  {name: '2560x955', width: 2560, height: 955, touch: false},
+  {name: '3840x955', width: 3840, height: 955, touch: false},
+  {name: '859x826', width: 859, height: 826, touch: true},
+  {name: '954x730', width: 954, height: 730, touch: true},
+  {name: '411x830', width: 411, height: 830, touch: true},
+];
+
+const TALK_TABLE = {
+  code: 'en',
+  sentences: {voice: 'This is a voice message. It is not a take off.', reply: 'The reply just read is from {name}.', lead: 'To send: ', confirm: 'Say yes to send.'},
+  approvalWords: ['take off', 'go with the recommended', 'go with the recommendation'],
+  yesWords: ['yes'],
+  refusalWords: ['no', 'cancel', 'stop', "don't send"],
+  skipWords: ['skip', 'next'],
+};
+
+// The talk feature's three page parts rendered for the fixture, as talk_early_tap.integration.test.js does.
+function renderTalkParts({talkSession = TRIAL_SESSION, trialSession = TRIAL_SESSION} = {}) {
+  const json = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
+  const resolve = (name) => renderJinja(readPackageStatic('features', 'talk', name)
+    .replace(/\{%-?\s*if talk_trial\(\)\s*-?%\}([\s\S]*?)\{%-?\s*endif\s*-?%\}/g, (_match, inner) => {
+      const [withTrial, without = ''] = inner.split(/\{%-?\s*else\s*-?%\}/);
+      return trialSession ? withTrial : without;
+    })
+    .replace(/\{%-?\s*if talk_enabled\(\)\s*-?%\}/g, '')
+    .replace(/\{%-?\s*endif\s*-?%\}/g, '')
+    .replace(/\{\{-?\s*talk_table\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(TALK_TABLE))
+    .replace(/\{\{-?\s*talk_session\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(talkSession))
+    .replace(/\{\{-?\s*talk_trial\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(trialSession)));
+  return {
+    tab_buttons: resolve('page_tab_buttons.html'),
+    tab_panels: resolve('page_tab_panels.html'),
+    scripts: resolve('page_scripts.html'),
+  };
+}
+
+async function startServer({parts} = {}) {
+  const store = createChatStore(SESSION_ID);
+  const html = chatPageHtml(store, parts).replace('<div id="sidebar" style="display:none"></div>',
+    '<div id="sidebar" style="display:none"><div id="session-list"></div></div>');
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/') {
+      if (url.searchParams.get('session') !== store.sessionId) {
+        res.writeHead(404, {'content-type': 'text/plain'});
+        res.end('not found');
+        return;
+      }
+      res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+      res.end(html);
+      return;
+    }
+    const bootstrap = url.pathname.match(/^\/api\/sessions\/([^/]+)\/bootstrap$/);
+    if (bootstrap) {
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify(bootstrapPayload(bootstrap[1], 0, false)));
+      return;
+    }
+    if (answerChatRequest(req, res, store)) return;
+    res.writeHead(404, {'content-type': 'text/plain'});
+    res.end('not found');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return {
+    base,
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+async function openPage(chrome, base, size, {url, sessions = []} = {}) {
+  const {Page} = await import('../../dev/poor-network/chrome.mjs');
+  const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+  const {sessionId: cdpSession} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+  const page = new Page(chrome.cdp, cdpSession, targetId);
+  await page.send('Page.enable');
+  await page.send('Runtime.enable');
+  await page.send('Emulation.setDeviceMetricsOverride',
+    {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.touch || size.width < 500});
+  if (size.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
+  const seed = `if (location.href.startsWith('http')) {
+    window.__fake.sessions = ${JSON.stringify(sessions)};
+    window.__fake.pageSession = ${JSON.stringify(SESSION_ID)};
+  }`;
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE_VOICE + seed});
+  await page.send('Page.navigate', {url});
+  return {page, targetId};
+}
+
+// One tap on the element's center: touch events on a touch size, the mouse press and release otherwise.
+async function tapSelector(page, selector, touch) {
+  const [x, y] = await page.evaluate(`(() => {
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return [r.x + r.width / 2, r.y + r.height / 2];
+  })()`);
+  if (touch) {
+    await page.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+    await page.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+  } else {
+    await page.send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1});
+    await page.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: 1});
+  }
+}
+
+const LONG_TITLE = '修复生产环境磁盘清理任务的长期运行会话报表汇总页面显示错误需要立即处理';
+const LONG_NAME = '超长会话名称用于换行与截断显示效果验证的专用会话名称';
+const LONG_TEXT = '请在屏幕上确认是否允许执行这个操作：它会删除超过三十天的临时构建产物并重启清理服务，操作不可撤回，请仔细确认后再继续。';
+
+const handedItem = (i, extra = {}) => ({
+  session_id: i === 0 ? HANDED_SESSION : `session-handed-${i}`,
+  session_name: i === 0 ? LONG_NAME : `Perf loading run ${i}`,
+  title: i === 0 ? LONG_TITLE : `Handed task ${i} summary`,
+  done: i % 2 === 1,
+  ...extra,
+});
+const waitingItem = (i, extra = {}) => ({
+  item_id: `item-${i}`,
+  session_id: `session-src-${i}`,
+  session_name: i === 0 ? LONG_NAME : `Source session ${i}`,
+  kind: 'approval',
+  text: i === 0 ? LONG_TEXT : `Confirm step ${i} before the deploy continues`,
+  link: `/host-auth/item-${i}`,
+  ...extra,
+});
+const answer = (handed, waiting) => ({
+  handed: Array.from({length: handed}, (_, i) => handedItem(i)),
+  waiting: Array.from({length: waiting}, (_, i) => waitingItem(i)),
+});
+const show = (page, data) => page.evaluate(`window.talkTrialSide.show(${JSON.stringify(data)}); true`);
+
+// The trial screen is up with its scripts loaded, and the log holds enough lines that it scrolls.
+async function openTrialSide(chrome, base, size, sessions) {
+  const {page, targetId} = await openPage(chrome, base, size,
+    {url: `${base}/?session=${SESSION_ID}&talk=1`, sessions});
+  try {
+    await until(() => page.evaluate(`document.readyState === 'complete'
+      && typeof window.talkTrialSide === 'object'
+      && document.getElementById('talk-trial-side') !== null
+      && !document.getElementById('tab-talk').classList.contains('hidden')`),
+      'the trial screen with the side script', 60000);
+    // A web font that lands after the scroll below would rewrap the lines and leave the newest one out of view.
+    await page.evaluate(`document.fonts.ready.then(() => true)`);
+    await page.evaluate(`(() => {
+      const log = document.getElementById('talk-trial-log');
+      for (let i = 0; i < 14; i++) {
+        const item = document.createElement('li');
+        item.className = (i % 2 ? 'by-talk' : 'by-you') + ' newest';
+        const bubble = document.createElement('div');
+        bubble.className = 'bubble';
+        const who = document.createElement('span');
+        who.className = 'who';
+        who.textContent = i % 2 ? 'Talk' : 'You';
+        const p = document.createElement('p');
+        p.textContent = 'talk line ' + i + ' with enough text to wrap onto a second line of the bubble';
+        bubble.append(who, p);
+        item.append(bubble);
+        log.append(item);
+      }
+      log.querySelectorAll('.newest').forEach((el, i, all) => { if (i < all.length - 1) el.classList.remove('newest'); });
+      document.getElementById('talk-trial').classList.add('has-lines');
+      log.scrollTop = log.scrollHeight;
+      return true;
+    })()`);
+    return {page, targetId};
+  } catch (error) {
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    throw error;
+  }
+}
+
+// The column's and the talk's geometry as the page measures it.
+const SIDE_LAYOUT = `(() => {
+  const side = document.getElementById('talk-trial-side');
+  const log = document.getElementById('talk-trial-log');
+  const toggle = document.getElementById('talk-trial-toggle');
+  const state = document.getElementById('talk-trial-state');
+  const box = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height};
+  };
+  const items = [...document.querySelectorAll('#talk-trial-side .trial-item')].map(box);
+  const mores = [...document.querySelectorAll('#talk-trial-side .trial-more')].map((el) => ({...box(el), text: el.textContent}));
+  const clamps = [...document.querySelectorAll('#talk-trial-side .trial-needs strong')].map((el) => ({
+    height: el.clientHeight, fontSize: parseFloat(getComputedStyle(el).fontSize),
+  }));
+  let hOverflow = null;
+  if (side && !side.hidden) {
+    for (const el of side.querySelectorAll('.trial-side-title, .trial-item, .trial-item-text, .trial-pill, .trial-more')) {
+      if (el.scrollWidth > el.clientWidth + 1) { hOverflow = el.className || el.tagName; break; }
+    }
+  }
+  const lastLine = log.querySelector('li:last-of-type');
+  return {
+    hidden: side ? side.hidden : null,
+    side: box(side), log: box(log), toggle: box(toggle), state: box(state),
+    lastLine: box(lastLine), items, mores, clamps, hOverflow,
+    innerW: window.innerWidth, innerH: window.innerHeight,
+    docScrollW: document.documentElement.scrollWidth,
+  };
+})()`;
+
+function assertLayout(layout, {handed, waiting}, size) {
+  const where = `${size.name} handed=${handed} waiting=${waiting}`;
+  const empty = handed === 0 && waiting === 0;
+  assert.equal(layout.hidden, empty, `${where}: column hidden only when both lists are empty`);
+  if (empty) {
+    assert.equal(layout.side.width, 0, `${where}: no column box`);
+    return;
+  }
+  assert.ok(layout.side.width > 0 && layout.side.height > 0, `${where}: column has a box`);
+  assert.equal(layout.hOverflow, null, `${where}: nothing inside the column is wider than its box`);
+  assert.ok(layout.docScrollW <= layout.innerW + 1, `${where}: no sideways scroll (${layout.docScrollW} > ${layout.innerW})`);
+  const shown = Math.min(3, handed) + Math.min(3, waiting);
+  assert.equal(layout.items.length, shown, `${where}: newest three of each list`);
+  // The "+N more" lines: handed extras first, then waiting extras.
+  const expected = [];
+  if (handed > 3) expected.push(`+${handed - 3} more`);
+  if (waiting > 3) expected.push(`+${waiting - 3} more`);
+  assert.deepEqual(layout.mores.map((m) => m.text), expected, `${where}: the more lines`);
+  // Items stack without overlap.
+  const sorted = [...layout.items].sort((a, b) => a.top - b.top);
+  for (let i = 1; i < sorted.length; i++) {
+    assert.ok(sorted[i].top >= sorted[i - 1].bottom - 1, `${where}: item ${i} overlaps the one above`);
+  }
+  // The state, the End button and the talk's newest line stay in view without scrolling.
+  for (const [name, box] of [['state', layout.state], ['End button', layout.toggle], ['newest line', layout.lastLine]]) {
+    assert.ok(box && box.top >= -1 && box.bottom <= layout.innerH + 1,
+      `${where}: ${name} stays in view (${JSON.stringify(box)} vs ${layout.innerH})`);
+  }
+  // The log itself shows the whole newest line: a log squeezed by the column would clip it inside the window.
+  assert.ok(layout.lastLine.top >= layout.log.top - 1 && layout.lastLine.bottom <= layout.log.bottom + 1,
+    `${where}: newest line inside the log (${JSON.stringify(layout.lastLine)} vs ${JSON.stringify(layout.log)})`);
+  // A waiting item's text is cut to two lines.
+  for (const clamp of layout.clamps) {
+    assert.ok(clamp.height <= clamp.fontSize * 3.2,
+      `${where}: waiting text clamps to two lines (${clamp.height} vs ${clamp.fontSize})`);
+  }
+}
+
+const sessions = () => [
+  {id: TRIAL_SESSION, name: 'Trial', unread: false, messages: []},
+  {id: HANDED_SESSION, name: 'Perf loading', unread: false, messages: []},
+];
+
+let profileDir = null;
+let chrome = null;
+
+before(async () => {
+  profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-side-chrome-'));
+  chrome = await launchChrome(profileDir, '1920,955');
+});
+after(() => {
+  if (chrome) stopChrome(chrome);
+  fs.rmSync(profileDir, {recursive: true, force: true});
+});
+
+for (const size of SIZES) {
+  test(`the side column lays out at ${size.name} with 0, 1, 3 and 7 entries in each list`, async () => {
+    const server = await startServer({parts: renderTalkParts()});
+    let targetId = null;
+    try {
+      let page;
+      ({page, targetId} = await openTrialSide(chrome, server.base, size, sessions()));
+      for (const handed of [0, 1, 3, 7]) {
+        for (const waiting of [0, 1, 3, 7]) {
+          await show(page, answer(handed, waiting));
+          const layout = await page.evaluate(SIDE_LAYOUT);
+          assertLayout(layout, {handed, waiting}, size);
+        }
+      }
+      // Every entry long, not only the newest: the tallest column there is.
+      await show(page, {
+        handed: Array.from({length: 7}, (_, i) => handedItem(i, {title: LONG_TITLE, session_name: LONG_NAME})),
+        waiting: Array.from({length: 7}, (_, i) => waitingItem(i, {text: LONG_TEXT, session_name: LONG_NAME})),
+      });
+      assertLayout(await page.evaluate(SIDE_LAYOUT), {handed: 7, waiting: 7}, size);
+      // The fullest state is the screenshot the reviewer compares with the approved picture.
+      await show(page, answer(3, 3));
+      await saveProofScreenshot(page);
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+      await server.close();
+    }
+  });
+}
+
+// The trial screen up and listening, for the click that must end the talk.
+async function openListeningTrial(chrome, base, size) {
+  const opened = await openTrialSide(chrome, base, size, sessions());
+  await tapSelector(opened.page, '#talk-trial-toggle', size.touch);
+  await until(() => opened.page.evaluate(`document.getElementById('talk-trial')?.dataset.key === 'listening'`),
+    'the trial talk to listen', 60000);
+  return opened;
+}
+
+test('a handed row opens its session and ends the talk, a waiting row its link in a new tab', async () => {
+  const size = SIZES[0];
+  const server = await startServer({parts: renderTalkParts()});
+  let page = null;
+  let targetId = null;
+  try {
+    ({page, targetId} = await openListeningTrial(chrome, server.base, size));
+    const targetsBefore = (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').length;
+    await show(page, {
+      handed: [handedItem(0, {title: 'Deploy the <img src=x onerror="window.__pwned = 2"> fix'})],
+      waiting: [waitingItem(0), waitingItem(1, {link: 'javascript:window.__pwned = 1'})],
+    });
+    await until(() => page.evaluate(`document.querySelectorAll('#talk-trial-side .trial-item').length === 3`), 'the rows');
+
+    // Markup in a title is text, never HTML.
+    assert.equal(await page.evaluate(`document.querySelector('#talk-trial-side img')`), null, 'no injected element');
+    assert.equal(await page.evaluate(`document.querySelector('#talk-trial-side .trial-item').textContent.includes('<img')`), true,
+      'the markup shows as text');
+
+    // A javascript: link draws no href and opens nothing.
+    const badLink = await page.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('#talk-trial-side .trial-needs')];
+      return rows.map((row) => row.getAttribute('href'));
+    })()`);
+    assert.ok(badLink[0].endsWith('/host-auth/item-0'), `the http(s) link is an address: ${badLink[0]}`);
+    assert.equal(badLink[1], null, 'the javascript: link draws no href');
+
+    // The waiting row's link opens in a new tab; the current page stays.
+    await page.evaluate(`document.querySelectorAll('#talk-trial-side .trial-needs')[0].scrollIntoView({block: 'nearest'}); true`);
+    await tapSelector(page, '#talk-trial-side .trial-needs', size.touch);
+    await until(async () => (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').length > targetsBefore,
+      'the link to open a new tab', 15000);
+    const targetsAfterLink = (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page');
+    for (const t of targetsAfterLink) {
+      if (t.targetId !== targetId) await chrome.cdp.send('Target.closeTarget', {targetId: t.targetId}).catch(() => {});
+    }
+    assert.equal(await page.evaluate('window.__pwned'), undefined, 'the javascript: link opened nothing');
+
+    // A "+N more" line opens nothing.
+    await show(page, {handed: [], waiting: Array.from({length: 7}, (_, i) => waitingItem(i))});
+    await until(() => page.evaluate(`document.querySelector('#talk-trial-side .trial-more')?.textContent === '+4 more'`), 'the more line');
+    assert.equal(await page.evaluate(`document.querySelector('#talk-trial-side .trial-more').tagName`), 'P');
+    const before = (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').length;
+    await tapSelector(page, '#talk-trial-side .trial-more', size.touch);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal((await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').length, before,
+      'the more line opens nothing');
+
+    // The handed row opens its session through the sidebar's path, which ends the talk.
+    await show(page, {handed: [handedItem(0)], waiting: []});
+    await tapSelector(page, '#talk-trial-side .trial-item', size.touch);
+    await until(() => page.evaluate(`SESSION_ID === '${HANDED_SESSION}'`), 'the handed session to open', 30000);
+    await until(() => page.evaluate(`document.getElementById('tab-talk').classList.contains('hidden')
+      && !document.getElementById('talk-trial').classList.contains('running')`), 'the talk to end', 30000);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    const rest = (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page');
+    for (const t of rest) {
+      if (t.targetId !== targetId) await chrome.cdp.send('Target.closeTarget', {targetId: t.targetId}).catch(() => {});
+    }
+    await server.close();
+  }
+});
+
+test('show keeps the scroll and the focus and draws nothing again for the same answer', async () => {
+  const size = SIZES[5];
+  const server = await startServer({parts: renderTalkParts()});
+  let targetId = null;
+  try {
+    let page;
+    ({page, targetId} = await openTrialSide(chrome, server.base, size, sessions()));
+    const data = answer(3, 3);
+    await show(page, data);
+    const scroll = await page.evaluate(`(() => {
+      const side = document.getElementById('talk-trial-side');
+      side.scrollTop = side.scrollHeight;
+      // Focusing scrolls the row into view, so the position to keep is read after it.
+      side.querySelector('.trial-item').focus();
+      side.scrollTop = side.scrollHeight;
+      const top = side.scrollTop;
+      side.querySelector('.trial-item').dataset.mark = 'kept';
+      return top;
+    })()`);
+    // The same answer draws nothing: the marked node is still the drawn one.
+    await show(page, data);
+    assert.equal(await page.evaluate(`document.querySelector('#talk-trial-side .trial-item').dataset.mark`), 'kept',
+      'an identical answer redraws nothing');
+    // A changed answer redraws but keeps the scroll and the focus on the same row.
+    const changed = answer(3, 3);
+    changed.handed[1].title = 'A changed handed title';
+    await show(page, changed);
+    const kept = await page.evaluate(`(() => {
+      const side = document.getElementById('talk-trial-side');
+      const active = document.activeElement;
+      return {
+        scrollTop: side.scrollTop,
+        mark: document.querySelector('#talk-trial-side .trial-item').dataset.mark || null,
+        key: active && active.dataset ? active.dataset.sideKey : null,
+        tag: active && active.tagName,
+      };
+    })()`);
+    assert.equal(kept.mark, null, 'a changed answer redraws');
+    assert.equal(kept.scrollTop, scroll, 'the scroll position is kept');
+    assert.equal(kept.key, 'handed:session-handed', 'the focus lands on the same row');
+    assert.equal(kept.tag, 'A', 'the focused row is the link');
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    await server.close();
+  }
+});

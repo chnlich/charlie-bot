@@ -58,6 +58,7 @@ mod tests {
   use charliebot_core::artifact_genre::Genre;
 
   use crate::artifact_check::run_assertions_sync_with_user_text;
+  use crate::headless_render::RendererSlot;
   use charliebot_html::dom::parse_dom;
 
   fn outcomes(source: &str) -> Vec<AssertionOutcome> {
@@ -73,7 +74,7 @@ mod tests {
       Genre::Understanding,
       &page,
       "",
-      &crate::headless_render::RendererSlot::new(),
+      &RendererSlot::new(),
       None,
       &UserTextChecksConfig::default(),
       Path::new(""),

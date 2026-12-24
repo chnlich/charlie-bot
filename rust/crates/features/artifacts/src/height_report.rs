@@ -164,6 +164,8 @@ fn parse_marker(raw: &str) -> Result<(i32, Vec<OpenBlock>), String> {
 mod tests {
   use std::path::PathBuf;
 
+  use serde_json::Value;
+
   use super::*;
 
   #[test]
@@ -235,7 +237,7 @@ mod tests {
     let renderer = RendererSlot::new();
     let raw = measure(&renderer, &chrome, &page).unwrap().expect("the probe measures the page");
     renderer.close().unwrap();
-    let report: serde_json::Value =
+    let report: Value =
       serde_json::from_str(&raw).expect("a page over the target writes the JSON report");
     assert!(report["height"].as_i64().unwrap() > i64::from(PAGE_HEIGHT_TARGET), "{raw}");
     let blocks = report["top"].as_array().unwrap();

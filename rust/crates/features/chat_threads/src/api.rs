@@ -170,10 +170,11 @@ mod tests {
 
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use serde_json::Value;
+  use tempfile::TempDir;
 
   use super::*;
 
-  fn test_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn test_features() -> (TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().expect("a temporary home is available");
     fs::write(home.path().join("config.yaml"), "").expect("the config file writes");
     fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n")

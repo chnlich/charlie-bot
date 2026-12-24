@@ -196,10 +196,12 @@ mod tests {
   use std::fs;
   use std::path::PathBuf;
 
+  use tempfile::TempDir;
+
   use super::*;
   use crate::test_support::StubTasteHooks;
 
-  fn write_page(name: &str, body: &str) -> (tempfile::TempDir, PathBuf) {
+  fn write_page(name: &str, body: &str) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory is available");
     let path = dir.path().join(name);
     fs::write(&path, format!("<!DOCTYPE html><html><body>{body}</body></html>"))

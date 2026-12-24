@@ -435,6 +435,10 @@ pub trait SequenceTree: Send + Sync {
     event: Value,
   ) -> BoxFuture<'a, StoreResult<Option<String>>>;
 
+  /// The event with `event_id` in the session or one of its successors: what a `deliver_to_successor` call with that
+  /// id already delivered.
+  fn successor_event(&self, session_id: &str, event_id: &str) -> StoreResult<Option<ChatEvent>>;
+
   fn dispatch(&self) -> &dyn SequenceDispatch;
 
   fn completion(&self) -> &dyn SequenceCompletion;
@@ -579,6 +583,15 @@ impl SequenceTree for StoreSequenceTree {
     event: Value,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move { self.store.deliver_to_successor(session_id, event).await })
+  }
+
+  fn successor_event(&self, session_id: &str, event_id: &str) -> StoreResult<Option<ChatEvent>> {
+    for meta in self.store.resolve_successor_chain(session_id)? {
+      if let Some(event) = self.store.stored_event_sync(&meta.id, event_id)? {
+        return Ok(Some(event));
+      }
+    }
+    Ok(None)
   }
 
   fn dispatch(&self) -> &dyn SequenceDispatch {

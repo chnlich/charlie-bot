@@ -14,7 +14,7 @@ use charliebot_store::{CreateTask, TaskCaller};
 use serde_json::{Map, json};
 
 use crate::command::{self, ImproveState, LoopStatus};
-use crate::sequence;
+use crate::{resume, sequence};
 
 struct NeverLaunched;
 
@@ -146,6 +146,7 @@ async fn copied_iteration_keeps_its_loop_state_and_report_untouched_at_boot() {
     end_error: None,
     blocked_iteration: None,
     blocked_reason: None,
+    iterations: Some(2),
   };
   command::save_loop_state(&cfg, &parent.id, &state).expect("the loop state is written");
   let active_lock = command::active_lock_path(&cfg, &parent.id);
@@ -155,7 +156,7 @@ async fn copied_iteration_keeps_its_loop_state_and_report_untouched_at_boot() {
   let logs = LogCapture::default();
   let _capture = logs.install();
 
-  sequence::reconcile_interrupted_sequences(&cfg, &tree, None)
+  resume::reconcile_interrupted_sequences(&cfg, &tree, None)
     .await
     .expect("the copied loop reconciliation completes");
 

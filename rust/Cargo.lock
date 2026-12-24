@@ -1031,6 +1031,7 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
+ "charliebot-improve",
  "charliebot-services",
  "charliebot-shell-harness",
  "charliebot-store",

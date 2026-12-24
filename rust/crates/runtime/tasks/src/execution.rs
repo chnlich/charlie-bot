@@ -94,6 +94,14 @@ use crate::spawner_backends;
 use crate::turn_merge;
 use crate::worker_idle_compaction::DrivesFn;
 
+impl TaskExecutionAdapter {
+  /// Whether this server is letting go of its launches on its way down. A wait that fails now says nothing about
+  /// the run it waited for.
+  pub fn is_letting_go(&self) -> bool {
+    self.launches.lock().expect("task execution launch state is not poisoned").let_go
+  }
+}
+
 /// Whether the let-go has begun, with every launch aborted (`let_go_launches`). Integration tests release a held launch
 /// only after this, so the release never precedes the abort.
 #[cfg(feature = "test-hooks")]

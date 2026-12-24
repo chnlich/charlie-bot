@@ -9,5 +9,5 @@ use crate::{api, controller};
 pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   let router_tasks = tasks.clone();
   registry.router(move |_| api::routes(&router_tasks.get()), api::matches)?;
-  controller::register(registry)
+  controller::register(registry, tasks)
 }

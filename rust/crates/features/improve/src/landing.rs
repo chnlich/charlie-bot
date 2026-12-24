@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use charliebot_store::metadata::BASE_BRANCH_FIELD;
+use charliebot_store::metadata::{BASE_BRANCH_FIELD, UtcDateTime};
 use charliebot_tasks::git;
 use serde_json::{Value, json};
 
@@ -21,6 +21,20 @@ pub async fn commit_delta(wt_path: &Path, tip_before: &str) -> (String, i64) {
     }
   }
   (tip_after, commits_added)
+}
+
+/// The branch tip at `time`, from the branch's reflog; empty when git cannot say. It is the tip an iteration that
+/// started at `time` began from.
+pub(crate) async fn tip_at(wt_path: &Path, work_branch: &str, time: UtcDateTime) -> String {
+  let at = format!("{work_branch}@{{{} +0000}}", time.into_inner().unix_timestamp());
+  git::git_rev_parse(wt_path, &at).await.unwrap_or_default()
+}
+
+/// Whether origin's `base_branch` already holds the tip of `work_branch`.
+async fn remote_holds(repo: &Path, base_branch: &str, work_branch: &str) -> bool {
+  let Some(tip) = git::git_rev_parse(repo, work_branch).await else { return false };
+  let base = charliebot_core::git::remote_ref(base_branch);
+  git::git_verify_commit_landed(repo, &base, &tip).await.0
 }
 
 /// The fixed sentence a blocked loop's report opens with.
@@ -53,7 +67,8 @@ pub async fn land_work_branch_after_loop(
 ) -> Landing {
   if merge_back && !stopped_by_user && summary_count > 0 {
     let (ok, push_err) = git::git_push_refspec(resolved_repo, work_branch, base_branch).await;
-    if ok {
+    // A server that stopped after the push lands finds the base moved on past the work: it is landed all the same.
+    if ok || remote_holds(resolved_repo, base_branch, work_branch).await {
       return Landing {
         merge_result: Some(json!({"merged": true, (BASE_BRANCH_FIELD): base_branch})),
         end_error: None,

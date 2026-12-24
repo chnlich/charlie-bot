@@ -65,6 +65,9 @@ pub struct ImproveState {
   pub blocked_iteration: Option<i64>,
   #[serde(default)]
   pub blocked_reason: Option<String>,
+  /// The iteration count the start asked for. A state written before it was recorded has none.
+  #[serde(default)]
+  pub iterations: Option<i64>,
 }
 
 /// A second loop while one is running (`ImproveLoopAlreadyRunningError`).
@@ -404,6 +407,7 @@ pub struct Reservation<'a> {
   pub merge_back: bool,
   pub resolved_backend: &'a str,
   pub resolved_model: &'a str,
+  pub iterations: i64,
 }
 
 /// The reservation of a loop id and its running state, persisted before any background work starts. The active lock
@@ -445,6 +449,7 @@ pub fn reserve_loop_state(
       end_error: None,
       blocked_iteration: None,
       blocked_reason: None,
+      iterations: Some(reservation.iterations),
     };
     save_loop_state(cfg, session_id, &state)?;
     std::fs::write(&active, format!("{loop_id}\n"))

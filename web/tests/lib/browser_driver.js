@@ -193,4 +193,14 @@ async function launchChrome(profileDir, windowSize, extraArgs = []) {
   return chrome;
 }
 
-module.exports = {launchChrome, stopChrome};
+// Writes the page's picture to the file that CHARLIEBOT_PROOF_SCREENSHOT names (dev/web-bug-proof.mjs sets it), and
+// does nothing when it is unset. A test calls it on the page state its assertion reads, before it asserts. A second
+// call in one run throws: the picture would be of another test, so the run must name its one test.
+async function saveProofScreenshot(page) {
+  const file = process.env.CHARLIEBOT_PROOF_SCREENSHOT;
+  if (!file) return;
+  const {data} = await page.send('Page.captureScreenshot', {format: 'png'});
+  fs.writeFileSync(file, Buffer.from(data, 'base64'), {flag: 'wx'});
+}
+
+module.exports = {launchChrome, saveProofScreenshot, stopChrome};

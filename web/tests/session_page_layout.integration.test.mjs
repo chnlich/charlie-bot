@@ -20,7 +20,7 @@ import {_quotaFixture} from './ext_usage_harness.mjs';
 
 const require = createRequire(import.meta.url);
 const {SESSION_ID, openPage, renderJinja, startFixtureServer, until} = require('./session_page_fixture');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {pointerClick} = require('./lib/hit_test');
 
 // One Chrome serves the file's cases; each case opens its own page and closes it.
@@ -416,8 +416,8 @@ function assertControlsClearance(m) {
     'the controls end ' + clearance + ' px above the header\'s inner bottom edge');
 }
 
-async function measureHeaderPicker({width, height, mainWidth, title}) {
-  return withSessionPage({width, height, usage: {providers: {}}, bound: false, mainWidth}, (page) => {
+async function measureHeaderPicker({width, height, mainWidth, title, proof = false}) {
+  return withSessionPage({width, height, usage: {providers: {}}, bound: false, mainWidth}, async (page) => {
     const script = '(() => {'
       + 'const title = ' + JSON.stringify(title) + ';'
       + 'const label = ' + JSON.stringify(HEADER_PICKER_LABEL) + ';'
@@ -447,7 +447,9 @@ async function measureHeaderPicker({width, height, mainWidth, title}) {
       + 'textRoom:selectRect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)'
       + ' - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth) - 18};'
       + '})()';
-    return page.evaluate(script);
+    const measured = await page.evaluate(script);
+    if (proof) await saveProofScreenshot(page);
+    return measured;
   });
 }
 
@@ -472,7 +474,7 @@ for (const viewport of HEADER_PICKER_WINDOWS) {
 }
 
 test('a long header title keeps the picker at the controls line with its current width', {timeout: 120000}, async () => {
-  const m = await measureHeaderPicker({width: 1432, height: 755, mainWidth: 833, title: 'A'.repeat(99)});
+  const m = await measureHeaderPicker({width: 1432, height: 755, mainWidth: 833, title: 'A'.repeat(99), proof: true});
   const badgeCenter = (m.badge.top + m.badge.bottom) / 2;
   const controlsCenter = (m.controls.top + m.controls.bottom) / 2;
   assert.equal(m.titleOverflow, true, 'the 99-character title fills the first line');

@@ -29,6 +29,7 @@ pub use crate::run_text::run_last_assistant_text;
 pub use crate::tool_rows::TOOL_PREVIEW_CHARS;
 pub use quota_failover::is_model_switch;
 
+mod answer;
 mod continued;
 mod deferred;
 mod quota_failover;
@@ -60,6 +61,9 @@ pub struct MessageAggregator {
   last_event_id: Option<String>,
   /// The last committed message that holds assistant text, which a continued row joins.
   text_message: Option<Value>,
+  /// The `result` text of the answer the open draft closes: the next commit marks its message with it, so a reader
+  /// can tell which assistant text ended an answer when one turn holds several.
+  answer_mark: Option<String>,
   tool_rows: ToolRows,
   emit_stream_deltas: bool,
   omit_streamed_content: bool,
@@ -108,6 +112,7 @@ impl MessageAggregator {
       last_event_index: 0,
       last_event_id: None,
       text_message: None,
+      answer_mark: None,
       tool_rows: ToolRows::default(),
       emit_stream_deltas,
       omit_streamed_content: false,
@@ -186,6 +191,7 @@ impl MessageAggregator {
       last_event_index: self.last_event_index,
       last_event_id: self.last_event_id.clone(),
       text_message: self.text_message.clone(),
+      answer_mark: self.answer_mark.clone(),
       tool_rows: self.tool_rows.clone(),
       emit_stream_deltas: self.emit_stream_deltas,
       omit_streamed_content: self.omit_streamed_content,
@@ -272,6 +278,7 @@ impl MessageAggregator {
       ChatEventType::ToolUse => self.feed_tool_use(event, index, &event_id),
       ChatEventType::ToolResult => self.feed_tool_result(event, index),
       ChatEventType::Thinking => self.feed_thinking(event, index, &event_id),
+      ChatEventType::Result => self.feed_result(event),
       ChatEventType::Untyped => Ok(Vec::new()),
       event_type => self.feed_rendered(event, event_type, index, &event_id, unnamed),
     }
@@ -366,6 +373,7 @@ impl MessageAggregator {
             "timestamp": self.last_assistant_timestamp.clone().unwrap_or(Value::Null),
           });
           self.assistant_buf.clear();
+          self.answer_mark = None;
           self.last_assistant_timestamp = None;
           self.last_event_id = None;
           self.reset_stream_positions();
@@ -573,7 +581,8 @@ impl MessageAggregator {
 
   fn flush_to_message_delta(&mut self) -> Vec<Value> {
     self.reset_stream_positions();
-    let Some(message) = self.pending_draft_message() else { return Vec::new() };
+    let Some(mut message) = self.pending_draft_message() else { return Vec::new() };
+    self.mark_draft_answer(&mut message);
     self.tool_rows.commit_draft(&message);
     self.remember_text_message(&message);
     self.assistant_buf.clear();

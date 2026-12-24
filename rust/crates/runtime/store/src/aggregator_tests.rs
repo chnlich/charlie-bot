@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::store::test_support::{assistant_text_event, assistant_text_tool_use_event};
+use crate::store::test_support::{
+  assistant_event, assistant_text_event, assistant_text_tool_use_event,
+};
 use charliebot_core::test_support::LogCapture;
 
 fn parity_renderers() -> HashMap<String, Arc<dyn EventRenderer>> {
@@ -451,6 +453,71 @@ fn each_committed_assistant_text_carries_its_own_event_index() {
       json!({"role": "assistant", "content": "second", "event_index": 9, "id": "a2", "timestamp": "t2"}),
     ]
   );
+}
+
+#[test]
+fn a_result_marks_the_assistant_message_that_ends_its_answer() {
+  let events = vec![
+    json!({"type": "user", "id": "u1", "content": "question"}),
+    assistant_event("the answer", "a1"),
+    json!({"type": "result", "id": "r1", "result": "the answer"}),
+    assistant_event("-", "a2"),
+    json!({"type": "result", "id": "r2", "result": "-"}),
+    json!({"type": "master_done", "id": "d1"}),
+  ];
+  let messages: Vec<Value> = frames_of(&events)
+    .into_iter()
+    .filter(|frame| frame["type"] == "message")
+    .map(|frame| frame["message"].clone())
+    .collect();
+  assert_eq!(messages[1]["answer"], "the answer");
+  assert_eq!(messages[2]["answer"], "-");
+  assert!(messages[3].get("answer").is_none(), "the separator carries no mark");
+}
+
+#[test]
+fn a_result_marks_an_answer_that_a_later_input_already_committed() {
+  let events = vec![
+    json!({"type": "user", "id": "u1", "content": "question"}),
+    assistant_event("the answer", "a1"),
+    json!({"type": "user", "id": "u2", "content": "another line"}),
+    json!({"type": "result", "id": "r1", "result": "the answer"}),
+    assistant_event("-", "a2"),
+    json!({"type": "result", "id": "r2", "result": "-"}),
+    json!({"type": "master_done", "id": "d1"}),
+  ];
+  let frames = frames_of(&events);
+  let update = frames
+    .iter()
+    .find(|frame| frame["type"] == "message_update")
+    .expect("the committed answer gets a mark update");
+  assert_eq!(update["message"]["id"], "a1");
+  assert_eq!(update["message"]["answer"], "the answer");
+  let last = frames
+    .iter()
+    .rev()
+    .find(|frame| frame["type"] == "message" && frame["message"]["role"] == "assistant")
+    .unwrap();
+  assert_eq!(last["message"]["content"], "-");
+  assert_eq!(last["message"]["answer"], "-");
+}
+
+#[test]
+fn a_result_without_text_or_of_a_subagent_marks_nothing() {
+  let events = vec![
+    json!({"type": "user", "id": "u1", "content": "question"}),
+    assistant_event("the answer", "a1"),
+    json!({"type": "result", "id": "r0"}),
+    json!({"type": "result", "id": "r1", "parent_tool_use_id": "toolu_x", "result": "sub"}),
+    json!({"type": "result", "id": "r2", "result": "the answer"}),
+    json!({"type": "master_done", "id": "d1"}),
+  ];
+  let messages: Vec<Value> = frames_of(&events)
+    .into_iter()
+    .filter(|frame| frame["type"] == "message")
+    .map(|frame| frame["message"].clone())
+    .collect();
+  assert_eq!(messages[1]["answer"], "the answer");
 }
 
 #[test]

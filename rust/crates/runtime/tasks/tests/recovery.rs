@@ -8237,32 +8237,46 @@ async fn a_proven_skip_fills_the_idle_verdict_and_a_later_run_write_misses() -> 
   );
   assert_eq!(stack.store().task_tree_activity(&manager_id)?.work_state, "waiting");
 
-  // The page row the fill serves is the row a derivation returns. A run-record write moves the
-  // page's generation, so the next page re-derives the dropped verdict from the run records.
-  let worker_row = |stack: &Stack| -> anyhow::Result<_> {
+  // Every row of the root page and of the manager's page is the same with the fill and after a
+  // derivation. A run-record write moves the pages' generation, so the next page re-derives the
+  // dropped verdict from the run records.
+  let pages = |stack: &Stack| -> anyhow::Result<_> {
     let snapshot = stack.store().task_tree_snapshot()?;
-    let rows =
+    let root = stack.store().task_tree_page(&snapshot, None, true, None, 100)?.rows;
+    let children =
       stack.store().task_tree_page(&snapshot, Some(manager_id.as_str()), true, None, 100)?.rows;
-    rows.iter().find(|row| row.session_id == worker.id).cloned().context("the worker has a row")
+    Ok((root, children))
   };
-  let filled = worker_row(&stack)?;
+  let filled = pages(&stack)?;
+  assert!(filled.1.iter().any(|row| row.session_id == worker.id), "the worker has a row");
   stack.store().invalidate_cache(&worker.id);
-  stack.queue_run(&manager_id, "run-poke", RunKind::ManagerTurn).await?;
-  let derived = worker_row(&stack)?;
+  stack.queue_run(&manager_id, "run-queued", RunKind::ManagerTurn).await?;
+  let derived = pages(&stack)?;
   assert!(
     stack.store().run_record_read_count() > reads,
     "the dropped fill re-derives from the run records"
   );
-  assert_eq!(derived, filled, "the fill and the derivation return the same row");
+  assert_eq!(derived, filled, "the fill and the derivation return the same pages");
 
-  // A run written after the fill moves the session's generation, so the next read derives it.
+  // A fresh boot fills again. Reopening the task and then launching a run on it both show in its
+  // row at once.
+  stack.boot().await?;
+  let worker_row = |stack: &Stack| -> anyhow::Result<_> {
+    let rows = pages(stack)?.1;
+    rows.iter().find(|row| row.session_id == worker.id).cloned().context("the worker has a row")
+  };
+  assert_eq!(worker_row(&stack)?.task_state, "completed");
+  reopen_by_user(&stack, &worker.id, "reopen-after-fill").await?;
+  assert_ne!(worker_row(&stack)?.task_state, "completed");
   stack.queue_run(&worker.id, "run-late", RunKind::Work).await?;
-  let pid = std::process::id();
-  let pid_start = charliebot_core::proc_identity::read_pid_stat(pid)
-    .context("the test process's stat reads")?
-    .pid_start;
-  stack.launch(&worker.id, "run-late", pid, &pid_start).await?;
+  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let pid_start =
+    identity::pin_process_identity(live.id()).pid_start.context("the live process has a stat")?;
+  stack.launch(&worker.id, "run-late", live.id(), &pid_start).await?;
   assert_eq!(stack.store().task_tree_activity(&worker.id)?.work_state, "running");
+  assert_eq!(worker_row(&stack)?.work_state, "running");
+  live.kill()?;
+  live.wait()?;
   Ok(())
 }
 

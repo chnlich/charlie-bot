@@ -145,6 +145,46 @@ fn test_main_posts_task_spec_file_to_delegate_endpoint() {
 
 #[test]
 #[ignore = "integration"]
+fn test_main_refuses_an_expected_ref_the_worker_cannot_push_before_posting() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[]);
+  sandbox.configure(stub.port, "");
+  let origin = sandbox.directory("home/origin.git");
+  let repo = sandbox.directory("home/repo");
+  for args in [
+    &["-C", path_text(&origin), "init", "-q", "--bare"][..],
+    &["-C", path_text(&repo), "init", "-q"],
+    &["-C", path_text(&repo), "remote", "add", "origin", path_text(&origin)],
+  ] {
+    assert!(std::process::Command::new("git").args(args).status().expect("git runs").success());
+  }
+  let task_spec =
+    SPEC.replace("## Expected Outputs\n- (none)", "## Expected Outputs\n- ref:refs/heads/ci-check");
+  sandbox.write("home/task_spec.md", &task_spec);
+  let spec = sandbox.home().join("task_spec.md");
+
+  let finished = run(&mut sandbox.charliebot(&[
+    "delegate",
+    "--session",
+    "s1",
+    "--repo",
+    path_text(&repo),
+    "--base-branch",
+    "main",
+    "--task-spec-file",
+    path_text(&spec),
+    "--keep-worktree",
+    "0",
+  ]));
+
+  assert_eq!(finished.code, 2, "{}", finished.stderr);
+  assert!(finished.stderr.contains("ref:refs/heads/ci-check"), "{}", finished.stderr);
+  assert!(finished.stderr.contains("- (none)"), "{}", finished.stderr);
+  assert!(stub.routes().is_empty());
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_main_prints_readback_ids_when_the_response_is_lost() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"drop_after_request": true})]);

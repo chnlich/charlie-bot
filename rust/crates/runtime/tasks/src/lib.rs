@@ -52,6 +52,7 @@ mod entry;
 pub mod execution;
 pub mod existing_pr_landing;
 pub mod expected_outputs;
+pub mod expected_outputs_pushable;
 mod expected_outputs_roots;
 mod expected_outputs_section;
 pub mod expected_outputs_turn;

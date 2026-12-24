@@ -15,11 +15,12 @@ use charliebot_cli_common::resolve;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{
-  REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line,
+  REQUESTER_WORDS_HEADING, TaskSpec, TaskType as StoreTaskType, requester_words_heading_line,
 };
 use charliebot_store::requester_quotes::{
   RequesterKind, parse_requester_quote, quote_in_events, session_chat_events,
 };
+use charliebot_tasks::expected_outputs_pushable::{self, Unpushable};
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
@@ -52,7 +53,8 @@ fn delegate_epilog() -> String {
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
   Relative paths, paths with a space, and notes after a path are refused. Refs take no commit id (`= <sha>`,
   `@<sha>`); `host:path` is refused.
-  Refs are checked after fetching origin.
+  Refs are checked after fetching origin. A ref whose branch origin lacks is refused at dispatch unless it is an
+  implement task's landing target or the --force-push-branch branch.
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".
   ## Out of Scope - things the worker must not change.
@@ -304,6 +306,14 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     cli.base_branch.as_deref(),
   )
   .map_err(CliExit::usage)?;
+  check_pushable(&TaskSpec {
+    goal: task_spec.clone(),
+    repo_path: cli.repo.clone(),
+    base_branch: cli.base_branch.clone(),
+    task_type: Some(task_type_kind),
+    force_push_branch: cli.force_push_branch.clone(),
+    ..TaskSpec::default()
+  })?;
   delegate_sources::check_source_files(
     &task_spec,
     cli.repo.as_deref().map(Path::new),
@@ -378,6 +388,14 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     eprintln!("expected outputs: {expected_outputs:?}");
   }
   print_spawned(&result)
+}
+
+/// Refuse a `ref:` output that the task cannot publish, before the request is sent.
+fn check_pushable(spec: &TaskSpec) -> Result<(), CliExit> {
+  expected_outputs_pushable::check_blocking(spec).map_err(|error| match error {
+    Unpushable::Refused(message) => CliExit::usage(message),
+    Unpushable::Failed(message) => CliExit::error(message),
+  })
 }
 
 /// The exit a source check's failure gets: a refusal is a usage error, and a check that cannot read a path or repository

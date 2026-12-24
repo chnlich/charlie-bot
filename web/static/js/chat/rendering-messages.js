@@ -454,7 +454,7 @@ function renderMessage(msg, sessionId) {
       + platformBadgeHtml(summonPlatform) + inboundWriterHtml(msg, summonPlatform)
       + '<span>' + inboundUpdateLabel(msg, summonPlatform) + '</span></div>'
       + '<div class="whitespace-pre-wrap break-words">'
-      + (summonPlatform === 'github' ? githubTextHtml(msg.content) : mentionNamesText(msg.content, summonPlatform))
+      + (summonPlatform === 'github' ? githubTextHtml(msg.content) : escapeHtml(mentionNamesText(msg.content, summonPlatform)))
       + '</div>' + timeDiv() + '</div></div>';
   }
   // A web_status change and a cold read of a waiting item read as a system line. The For you view folds both instead.

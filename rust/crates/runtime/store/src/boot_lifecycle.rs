@@ -38,6 +38,7 @@ use crate::layout;
 use crate::lifecycle_replay::LIFECYCLE_STATE_TYPES;
 use crate::lock::lock;
 use crate::read_memos::ends_with_newline;
+use crate::request_probe;
 use crate::task_tree::lifecycle_state_of;
 use crate::task_tree_state::TaskState;
 use crate::{Store, StoreResult};
@@ -285,7 +286,9 @@ impl Store {
     let mut newest = None;
     for archive in self.archive_paths(session_id)?.iter() {
       // An archive that vanished since the listing holds no fact the walk can read.
-      let Some(file) = FileIdentity::read(archive)? else { continue };
+      let Some(file) = request_probe::history_stat(|| FileIdentity::read(archive))? else {
+        continue;
+      };
       let name =
         archive.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
       archives.push_str(&format!("archive {name} {} {}\n", file.size, file.mtime_ns));

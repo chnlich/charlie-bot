@@ -18,6 +18,20 @@ pub struct RequestProbe {
   pub tree_rows_lock_wait: Option<Duration>,
   /// Computing a tree page's rows.
   pub page_compute: Option<Duration>,
+  /// Stat calls on history files: their total time, file count and longest single stat.
+  pub history_stat_ms: Option<Duration>,
+  pub history_stat_files: Option<usize>,
+  pub history_stat_max_ms: Option<Duration>,
+  /// Reading run records inside a tree page computation.
+  pub page_run_records_ms: Option<Duration>,
+  /// Reading history file contents inside a tree page computation.
+  pub page_history_ms: Option<Duration>,
+  /// Computing a tree page's row verdicts inside its computation, the itemized reads included. The
+  /// slow-request line reports it less those reads as the state time.
+  pub page_verdict_ms: Option<Duration>,
+  /// Whether this thread's armed record sits inside a tree page computation. [`page_timed`] counts
+  /// only there, so the `page_*` fields stay parts of `page_compute`.
+  pub page_compute_open: bool,
   pub held_run_reasons: Option<Duration>,
   // The phases of the session list and the live count. No two of them cover the same time, so their sum is
   // comparable with the request's total.
@@ -57,6 +71,8 @@ pub struct RequestProbe {
   /// The reads of session history files: fact walks, appended tails, whole-log and archive loads, and fact scans.
   pub history_reads: u64,
   pub tree_page_memo_hit: Option<bool>,
+  /// A tree page served by a computation another request ran, apart from the page memo's hit.
+  pub tree_page_shared_hit: Option<bool>,
   pub live_count_memo_hit: Option<bool>,
   pub corpus_memo_hit: Option<bool>,
   pub rows_memo_hit: Option<bool>,
@@ -75,6 +91,16 @@ pub fn collect<T>(work: impl FnOnce() -> T) -> (T, RequestProbe) {
   (result, ACTIVE.take().unwrap_or_default())
 }
 
+/// Whether this thread holds an armed record.
+fn armed() -> bool {
+  ACTIVE.with(|active| active.borrow().is_some())
+}
+
+/// Whether this thread's armed record marks a tree page computation.
+fn in_page_compute() -> bool {
+  ACTIVE.with(|active| active.borrow().as_ref().is_some_and(|probe| probe.page_compute_open))
+}
+
 /// Apply `note` to this thread's armed record.
 pub fn note(note: impl FnOnce(&mut RequestProbe)) {
   ACTIVE.with_borrow_mut(|active| {
@@ -91,6 +117,65 @@ pub fn timed<T>(
 ) -> T {
   let _lap = Lap::start(field);
   work()
+}
+
+/// Record how a tree page was served: from the page memo, from another request's computation, or
+/// by neither.
+pub fn page_served(memo_hit: bool, shared_hit: bool) {
+  note(|probe| {
+    probe.tree_page_memo_hit = Some(memo_hit);
+    probe.tree_page_shared_hit = Some(shared_hit);
+  });
+}
+
+/// Run `work`, a stat on a history file, adding its wall time, this file's count and its share of
+/// the longest stat to the armed record's history-stat fields. With no armed record the clock is
+/// not read.
+pub fn history_stat<T>(work: impl FnOnce() -> T) -> T {
+  if !armed() {
+    return work();
+  }
+  let started = Instant::now();
+  let result = work();
+  let elapsed = started.elapsed();
+  note(|probe| {
+    *probe.history_stat_ms.get_or_insert_default() += elapsed;
+    *probe.history_stat_files.get_or_insert_default() += 1;
+    let longest = probe.history_stat_max_ms.get_or_insert_default();
+    if elapsed > *longest {
+      *longest = elapsed;
+    }
+  });
+  result
+}
+
+/// Run `work`, adding its wall time to `field` while the armed record marks a tree page
+/// computation. Outside one the time is not kept: the field names a part of `page_compute`.
+pub fn page_timed<T>(
+  field: fn(&mut RequestProbe) -> &mut Option<Duration>,
+  work: impl FnOnce() -> T,
+) -> T {
+  if in_page_compute() { timed(field, work) } else { work() }
+}
+
+/// Marks this thread's armed record as inside a tree page computation until the guard drops, so
+/// [`page_timed`] sites count their time as parts of `page_compute`.
+pub struct PageCompute {
+  was_open: bool,
+}
+
+impl PageCompute {
+  pub fn enter() -> Self {
+    let was_open = in_page_compute();
+    note(|probe| probe.page_compute_open = true);
+    Self { was_open }
+  }
+}
+
+impl Drop for PageCompute {
+  fn drop(&mut self) {
+    note(|probe| probe.page_compute_open = self.was_open);
+  }
 }
 
 /// Adds the time it lives to one duration field of this thread's armed record.

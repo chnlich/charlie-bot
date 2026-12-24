@@ -11,6 +11,7 @@ use charliebot_core::memo::BoundedMemo;
 use charliebot_core::timefmt;
 
 use crate::StoreResult;
+use crate::request_probe;
 
 /// How far before a stat's clock reading an mtime must lie for its signature to be memoized. A kernel without
 /// multigrain timestamps stamps every change made within one clock tick (1 to 10 ms) with the same mtime. Such a change
@@ -116,6 +117,13 @@ pub(crate) fn stamped_signature_of(path: &Path) -> std::io::Result<StampedSignat
 
 /// Whether the byte before `size` in `path` ends a line, or the file holds nothing yet.
 pub(crate) fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
+  request_probe::page_timed(
+    |probe| &mut probe.page_history_ms,
+    || ends_with_newline_read(path, size),
+  )
+}
+
+fn ends_with_newline_read(path: &Path, size: u64) -> StoreResult<bool> {
   if size == 0 {
     return Ok(true);
   }

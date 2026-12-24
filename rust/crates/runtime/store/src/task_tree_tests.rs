@@ -3592,3 +3592,65 @@ async fn requests_in_line_for_one_page_share_one_computation() {
   *store.tree_rows_hook.lock().unwrap() = None;
   assert_eq!(computations.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_page_hit_and_a_memo_hit_read_apart_on_the_probe() {
+  let home = tempfile::tempdir().unwrap();
+  let store = Arc::new(make_store(home.path()));
+  let root = create_node(&store, "probe-root", None, TaskProfile::Manager).await;
+  let child = create_node(&store, "probe-child", Some(&root.id), TaskProfile::Manager).await;
+  // A run write during the computation moves the records generation, so no memo entry names the page.
+  let (writer, child_id, run) =
+    (Arc::downgrade(&store), child.id.clone(), queued_run(&child.id, "probe-run"));
+  *store.tree_rows_hook.lock().unwrap() = Some(Arc::new(move || {
+    writer.upgrade().unwrap().write_run_record(&child_id, &run).unwrap();
+  }));
+  let snapshot = store.task_tree_snapshot().unwrap();
+  let mut waiters = Vec::new();
+  store.with_tree_page_locked_for_test(Some(&root.id), || {
+    for _ in 0..3 {
+      let (store, snapshot, root_id) = (Arc::clone(&store), snapshot.clone(), root.id.clone());
+      waiters.push(std::thread::spawn(move || {
+        crate::request_probe::collect(|| {
+          store.task_tree_page(&snapshot, Some(&root_id), true, None, 100).unwrap().rows
+        })
+      }));
+    }
+    while store.tree_page_locks.waiting(Some(&root.id)) < 3 {
+      std::thread::yield_now();
+    }
+  });
+  let (mut computed, mut shared) = (0, 0);
+  for waiter in waiters {
+    let (_rows, probe) = waiter.join().unwrap();
+    assert_eq!(probe.tree_page_memo_hit, Some(false), "{probe:?}");
+    match probe.tree_page_shared_hit {
+      Some(true) => {
+        shared += 1;
+        assert!(probe.page_compute.is_none(), "{probe:?}");
+      }
+      Some(false) => {
+        computed += 1;
+        assert!(probe.page_compute.is_some(), "{probe:?}");
+        assert!(probe.page_run_records_ms.is_some(), "{probe:?}");
+        assert!(probe.page_history_ms.is_some(), "{probe:?}");
+        assert!(probe.page_verdict_ms.is_some(), "{probe:?}");
+        assert!(probe.history_stat_files.is_some_and(|files| files > 0), "{probe:?}");
+      }
+      other => panic!("a page request records its hit kind: {other:?}"),
+    }
+  }
+  assert_eq!((computed, shared), (1, 2));
+
+  *store.tree_rows_hook.lock().unwrap() = None;
+  let (_page, probe) = crate::request_probe::collect(|| {
+    store.task_tree_page(&snapshot, Some(&root.id), true, None, 100).unwrap()
+  });
+  assert_eq!(probe.tree_page_memo_hit, Some(false), "{probe:?}");
+  assert_eq!(probe.tree_page_shared_hit, Some(false), "{probe:?}");
+  let (_page, probe) = crate::request_probe::collect(|| {
+    store.task_tree_page(&snapshot, Some(&root.id), true, None, 100).unwrap()
+  });
+  assert_eq!(probe.tree_page_memo_hit, Some(true), "{probe:?}");
+  assert_eq!(probe.tree_page_shared_hit, Some(false), "{probe:?}");
+}

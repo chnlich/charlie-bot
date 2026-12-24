@@ -562,39 +562,87 @@ test('a pause up to 1.2 s brings no sound from the front, and both halves reach 
   }
 });
 
-// The audio sent to the front as runs of one level, in order: [half, seconds], by the level of each 10 ms.
-const SENT_RUNS = `(() => {
-  const runs = [];
-  let last = null;
-  for (const frame of window.__fake.sent) {
-    const data = frame.realtimeInput?.audio?.data;
-    if (!data) continue;
-    const pcm = new Int16Array(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)).buffer);
-    for (let from = 0; from + 160 <= pcm.length; from += 160) {
-      const rms = Math.hypot(...pcm.subarray(from, from + 160)) / Math.sqrt(160) / 32768;
-      const half = rms > 0.27 ? 1 : rms > 0.1 ? 2 : null;
-      if (half && half === last) runs.at(-1)[1] += 0.01;
-      else if (half) runs.push([half, 0.01]);
-      last = half;
-    }
-  }
-  // A level read on a ramp between two levels makes a run of 10 ms or 20 ms.
-  return runs.filter(([, seconds]) => seconds > 0.025);
-})()`;
-
 // Holds the page's main thread for `ms`, from `afterMs` on.
 const blockMain = (afterMs, ms) => `setTimeout(() => {
   const end = performance.now() + ${ms};
   while (performance.now() < end);
 }, ${afterMs}); true`;
 
-// Both halves whole, once and in order, and no front audio before the words ended.
+// Records, apart from the page's code, what the microphone delivers to the page: the samples of the page's own source
+// node, by the audio clock. A starved browser hands every reader of a stream its own stretches of silence, so only
+// this node's output says what the page was given.
+const RECORD_MIC = `(() => {
+  const recorder = URL.createObjectURL(new Blob([\`
+    registerProcessor('mic-record', class extends AudioWorkletProcessor {
+      process(inputs) {
+        this.port.postMessage({frame: currentFrame, samples: inputs[0]?.[0]?.slice() ?? new Float32Array(128)});
+        return true;
+      }
+    });\`], {type: 'application/javascript'}));
+  const addModule = AudioWorklet.prototype.addModule;
+  AudioWorklet.prototype.addModule = async function (url) {
+    await addModule.call(this, url);
+    await addModule.call(this, recorder);
+  };
+  const open = AudioContext.prototype.createMediaStreamSource;
+  AudioContext.prototype.createMediaStreamSource = function (stream) {
+    const source = open.call(this, stream);
+    const mic = window.__mic = {rate: this.sampleRate, quanta: []};
+    const node = new AudioWorkletNode(this, 'mic-record', {numberOfInputs: 1, numberOfOutputs: 0});
+    node.port.onmessage = ({data}) => mic.quanta.push(data);
+    source.connect(node);
+    return source;
+  };
+})(); true`;
+// Each utterance sent to the front as, per audio frame, the starts in the delivered audio whose 4096 samples make
+// exactly that frame; `loud` holds the starts whose samples carry tone.
+const SENT_AGAINST_MIC = `(() => {
+  const {rate, quanta} = window.__mic;
+  const first = quanta[0].frame;
+  const delivered = new Float32Array(quanta.at(-1).frame - first + 128);
+  for (const {frame, samples} of quanta) delivered.set(samples, frame - first);
+  const starts = new Map();
+  const loud = [];
+  for (let at = 0; at + 4096 <= delivered.length; at += 128) {
+    const block = delivered.subarray(at, at + 4096);
+    const frame = talkFloatToPcm16Base64(talkResample(block, rate, TALK_MIC_RATE));
+    if (!starts.has(frame)) starts.set(frame, []);
+    starts.get(frame).push(at);
+    if (Math.hypot(...block) / 64 > 0.01) loud.push(at);
+  }
+  const utterances = [];
+  for (const {realtimeInput} of window.__fake.sent) {
+    if (realtimeInput?.activityStart) utterances.push([]);
+    const data = realtimeInput?.audio?.data;
+    if (data) utterances.at(-1).push(starts.get(data) ?? []);
+  }
+  return {rate, loud, toneSamples: delivered.filter((x) => Math.abs(x) > 0.01).length, utterances};
+})()`;
+
+// Both halves whole, once and in order, and no front audio before the words ended. The front's frames are compared
+// with the audio the microphone delivered, so silence the browser put into it passes, and a block that the page
+// drops, repeats or reorders does not.
 async function assertHeardWhole(page, end, label) {
   await until(() => page.evaluate(`window.__fake.playedAt.length > 0`), 'the answer', 20000);
   assert.ok((await page.evaluate('window.__fake.playedAt'))[0] > end, `no front audio before the words ended (${label})`);
-  const runs = await page.evaluate(SENT_RUNS);
-  assert.deepEqual(runs.map(([half]) => half), [1, 2], `${label}: ${JSON.stringify(runs)}`);
-  assert.ok(runs.every(([, seconds]) => Math.abs(seconds - 0.6) < 0.06), `${label}: ${JSON.stringify(runs)}`);
+  const {rate, loud, toneSamples, utterances} = await page.evaluate(SENT_AGAINST_MIC);
+  assert.ok(toneSamples > 1.1 * rate, `the microphone delivered both halves: ${toneSamples / rate} s (${label})`);
+  // The page cuts its blocks of 4096 samples from one point; a tone block matches at one start only and gives it.
+  const unique = utterances.flat().find((at) => at.length === 1 && loud.includes(at[0]));
+  assert.ok(unique, `a tone frame of the delivered audio reached the front (${label})`);
+  const phase = unique[0] % 4096;
+  const sent = [];
+  for (const [n, frames] of utterances.entries()) {
+    const anchor = frames.findIndex((at) => at.length === 1);
+    assert.ok(anchor >= 0, `utterance ${n} carries delivered audio (${label})`);
+    const from = frames[anchor][0] - anchor * 4096;
+    frames.forEach((at, i) => {
+      assert.ok(at.includes(from + i * 4096), `utterance ${n} frame ${i} is not the next delivered block (${label})`);
+      sent.push(from + i * 4096);
+    });
+  }
+  const tone = loud.filter((at) => at % 4096 === phase);
+  assert.deepEqual(sent.filter((at) => tone.includes(at)), tone, `every tone block once and in order (${label})`);
 }
 
 // sayTwoHalves(0.8) starts its words 0.1 s after the call.
@@ -602,6 +650,7 @@ for (const [where, afterMs] of [['inside the words', 300], ['inside the pause', 
   test(`a main thread busy for 1 s or 2 s ${where} loses no audio and brings no early answer`, async () => {
     for (const ms of [1000, 2000]) {
       await withTrialPage(SIZES[0], {}, async (page) => {
+        await page.evaluate(RECORD_MIC);
         await tapSelector(page, '#btn-talk', false);
         await assertTrialListening(page);
         await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -626,6 +675,7 @@ test('a main thread busy right after the tap opened the microphone loses no audi
           return stream;
         };
       })()`);
+      await page.evaluate(RECORD_MIC);
       await tapSelector(page, '#btn-talk', false);
       await assertTrialListening(page);
       await assertHeardWhole(page, await page.evaluate('window.__wordsEnd'), `${ms} ms after the tap`);

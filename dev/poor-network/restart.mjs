@@ -5,15 +5,20 @@
 // return to the page's catch-up (its first catch-up after its last document started); the probe row's paint is reported
 // beside it. The cells are:
 //   restart-visible     the tab stays visible; the return is the replacement's server_ready.
-//   restart-hidden-1    the tab is hidden; it is shown 1 s after its catch-up completes, while the stored shell refresh
-//                       runs (expected: the refresh is cancelled, the page keeps its code, no navigation).
-//   restart-hidden-2    the tab is hidden; it is shown 0.3 s after the page's reload navigation starts (expected: the
-//                       stored shell answers it).
+//   restart-hidden-1    the tab is hidden; it is shown 1 s after its catch-up completes (expected: the page keeps
+//                       its code, no navigation).
+//   restart-hidden-2    the tab is hidden; it is shown 0.3 s after the page's reload navigation starts (expected:
+//                       the navigation the update notice's own reload starts).
 //   restart-hidden-3    the tab is hidden; it is shown once the reloaded document has loaded (expected: zero wait).
 //   restart-frozen      the tab is hidden and frozen (Page.setWebLifecycleState) across the release, then thawed;
 //                       shown once the reloaded document has loaded.
 //   restart-1006        the tab is hidden; the link resets every connection when the server stops and holds for the
 //                       link's blackout; shown once the reloaded document has loaded.
+// Every cell publishes its release after the page reports its on-demand files stored.
+// A release leaves a usable page on its old code: it catches up and shows the update notice instead of reloading
+// (websocket.js handleReleaseMismatch, release-notice.js showReleaseNotice). The hidden cells whose point is the
+// reload navigation or the reloaded document click the notice's Update now while the tab is still hidden — the
+// page's own reload path — so the navigation and document those cells name still happen.
 // A hidden tab that the phase never reaches is shown at the cap (HIDDEN_CAP_MS), so a side whose page never swaps
 // while hidden still ends its repetition. The record names whether the cap ended it.
 
@@ -21,9 +26,9 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 
 import { LINK } from './profile.mjs';
-import { assetVersionOf } from './open.mjs';
+import { WARM_REPORT_INIT, assetVersionOf, reportOnWindow } from './open.mjs';
 import { appendReleaseMark } from './release-mark.mjs';
-import { sleep, waitFor } from './tabs.mjs';
+import { pollFor, sleep, waitFor } from './tabs.mjs';
 import { withLink } from './scenarios.mjs';
 
 const OBSERVE_INTERVAL_MS = 50;
@@ -38,8 +43,7 @@ const CATCHUP_TO_SHOW_MS = 1000;
 // Point 2: the tab is shown this long after the reload navigation starts.
 const NAVIGATION_TO_SHOW_MS = 300;
 const RELEASE_MARK = 'bench restart release';
-const BOOT_SCRIPT =
-  "window.__bootAt = Date.now(); document.addEventListener('charliebot:offline-shell-warm', (event) => { window.__warmReport = event.detail; });";
+const BOOT_SCRIPT = `window.__bootAt = Date.now();\n${WARM_REPORT_INIT}`;
 const NAVIGATION_RACE = /Execution context was destroyed|Cannot find context with specified id|navigated or closed/;
 
 // The server the bench restarts: the trial's own at first, then the replacement this module started.
@@ -365,6 +369,21 @@ function returnSplit(tab, releaseAt, readyMs, tag, cursor, heldIds, rowAt) {
   };
 }
 
+// The static files the page and its service worker requested from the release to the catch-up. An on-demand file
+// among them shared the link with the catch-up.
+function staticRequestsBetween(records, from, to) {
+  return records.flatMap((record) => [...record.requests.values()]
+    .filter((entry) => entry.startAt >= from && entry.startAt <= to)
+    .filter((entry) => new URL(entry.url).pathname.startsWith('/static/'))
+    .map((entry) => ({
+      source: record.name,
+      path: new URL(entry.url).pathname,
+      status: entry.status,
+      bytes: entry.bytes,
+      startMs: entry.startAt - from,
+    })));
+}
+
 // The first document request of the page's reload navigation after the release (the shell's own request, which the
 // worker answers from the stored shell).
 function navigationAfter(tab, readyMs) {
@@ -395,6 +414,12 @@ async function restartRep(ctx, name) {
     await tabs.show(tab);
     await tabs.waitIdle(SETTLE_TIMEOUT_MS);
     await waitFor(() => tab.evaluate('Boolean(window.__warmReport)'), SETTLE_TIMEOUT_MS, 'the offline shell warm');
+    // The release starts with the page's on-demand files stored, so their download does not share the link with the
+    // catch-up.
+    const filesStored = await reportOnWindow(tab, '__filesStored', SETTLE_TIMEOUT_MS);
+    if (filesStored === null || filesStored.error !== undefined) {
+      throw new Error(`${name}: the page's on-demand files are not stored: ${JSON.stringify(filesStored)}`);
+    }
     if (cell.hidden) {
       await tabs.show(other);
     }
@@ -425,6 +450,19 @@ async function restartRep(ctx, name) {
       await tab.page.send('Page.setWebLifecycleState', { state: 'active' });
     }
     const observer = observe(tab, tag, bootAt0);
+    // The hidden cells whose point is the reload navigation or the reloaded document need the page to navigate,
+    // and a usable hidden page no longer reloads itself: it shows the update notice instead. The bench clicks the
+    // notice's own Update now — the page's reload path — while the tab is still hidden, so the navigation the
+    // cell names still runs. A notice that never comes leaves the point's wait to hit the cap, as before.
+    if (cell.hidden && (cell.point === 'navigation' || cell.point === 'loaded')) {
+      const notice = await pollFor(
+        () => tab.evaluate("Boolean(document.getElementById('charliebot-release-notice'))"),
+        Math.max(0, capAt - Date.now()),
+      );
+      if (notice !== null) {
+        await tab.evaluate("document.querySelector('#charliebot-release-notice button')?.click()");
+      }
+    }
     let restoreAt = readyMs;
     let capped = false;
     if (cell.point === 'catchup') {
@@ -454,7 +492,9 @@ async function restartRep(ctx, name) {
     await observer.done;
     // The gated catch-up is the page's first catch-up after its last document started, or after the replacement's
     // server_ready when the page never reloaded: a reloaded page is gated on its own catch-up, not the old document's.
-    // The page posts its catch-up bytes after the replay, so the frames are read once that post has arrived.
+    // The page posts its catch-up bytes after the replay, so the frames are read once that post has arrived. The bytes
+    // are the release's replay, which the document open across the release received; a reloaded document replays
+    // nothing, so their post is read from server_ready.
     const documents = observer.state.documents;
     const since = Math.max(readyMs, documents.length > 0 ? documents[documents.length - 1] : readyMs);
     const caughtUp = await poll(
@@ -483,6 +523,7 @@ async function restartRep(ctx, name) {
       assetVersions: [version0, version1],
       cursor: cursor0,
       split: returnSplit(tab, releaseAt, readyMs, tag, cursor0, heldIds, rowAt),
+      staticRequests: staticRequestsBetween([tab, tabs.serviceWorker], releaseAt, caughtUp.at),
     };
   }, BOOT_SCRIPT);
 }

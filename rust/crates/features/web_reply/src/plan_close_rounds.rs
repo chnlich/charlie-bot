@@ -100,13 +100,13 @@ async fn require_session(features: &FeatureContext, session_id: &str) -> Result<
 #[cfg(test)]
 mod tests {
   use axum::http::{Method, StatusCode};
-  use serde_json::json;
+  use serde_json::{Value, json};
 
   use crate::test_support::Home;
 
   const TARGET: &str = "plan 3 v1";
 
-  fn check(findings: &[&str]) -> serde_json::Value {
+  fn check(findings: &[&str]) -> Value {
     json!({
       "session_id": "SESSION",
       "name": "plan_close",

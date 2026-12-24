@@ -46,10 +46,11 @@ mod tests {
   use crate::ask_rounds;
   use crate::now_read::NowTest;
   use crate::remaining_rounds;
+  use crate::remaining_rounds::Findings;
 
   /// The Remaining hold lines of a read whose ownership answer is `answer` and whose split lines name nothing.
   fn remaining_hold(answer: &str) -> Vec<String> {
-    remaining_rounds::hold_lines(&remaining_rounds::Findings {
+    remaining_rounds::hold_lines(&Findings {
       ownership: remaining_rounds::ownership_findings(answer).expect("the answer reads"),
       split: Vec::new(),
     })

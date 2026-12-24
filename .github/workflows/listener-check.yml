@@ -1,0 +1,32 @@
+name: listener-check
+
+on:
+  pull_request:
+    types: [opened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  post-review:
+    if: github.head_ref == 'charliebot/task-1798109977-13017941'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The wait lets the pull request be listened to and the listening session go idle before the post.
+      - run: sleep 420
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          note='This is an arranged finding that checks the CharlieBot pull request listener; no code change is needed.'
+          gh api --method POST "repos/$REPO/pulls/$PR_NUMBER/reviews" \
+            -f event=COMMENT \
+            -f commit_id="$HEAD_SHA" \
+            -f body="$note" \
+            -f 'comments[][path]=.github/workflows/listener-check.yml' \
+            -F 'comments[][line]=1' \
+            -f 'comments[][side]=RIGHT' \
+            -f "comments[][body]=$note"

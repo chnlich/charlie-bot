@@ -89,7 +89,7 @@ function showReleaseNotice(kind, detail) {
   banner.appendChild(text);
   banner.appendChild(button);
   // A repeat of this notice (every catch-up repeats the update one) builds a new button: a preparing wait moves to it.
-  if (typeof adoptPreparingUpdateButton === 'function') adoptPreparingUpdateButton(kind, button);
+  adoptPreparingUpdateButton(kind, button);
 
   document.body.insertBefore(banner, document.body.firstChild);
   holdReleaseNoticeSpace();

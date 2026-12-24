@@ -1,3 +1,64 @@
 {%- if talk_enabled() %}
-<button onclick="openTalkTab('tab')" id="btn-talk" class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400 hover:text-slate-200">Talk</button>
+<button onclick="talkTabTap('tab')" id="btn-talk" class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400 hover:text-slate-200">Talk</button>
+<script>
+(function () {
+  // The tap that opens Talk is the user gesture browsers want before they let a page play sound or open the
+  // microphone: an AudioContext resumed inside it is the one the talk's playback reuses, so the start that follows
+  // the session open is not stuck behind a second tap. A call with no gesture (the boot's talk=1) leaves the
+  // context suspended until the start's own resume, which a permission prompt's gesture then allows.
+  globalThis.unlockTalkAudio = function () {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return;
+    if (!globalThis.talkAudioContext) {
+      try {
+        globalThis.talkAudioContext = new Ctor();
+      } catch (error) {
+        console.warn('talk: the entry audio context did not start', error);
+        return;
+      }
+    }
+    try {
+      globalThis.talkAudioContext.resume()
+        .catch((error) => console.warn('talk: the entry audio context did not start', error));
+    } catch (error) {
+      // A context this early call cannot start is retried by the start's own resume.
+      console.warn('talk: the entry audio context did not start', error);
+    }
+  };
+
+  const button = document.getElementById('btn-talk');
+  const markTaken = () => {
+    button.classList.add('bg-blue-600/20', 'text-blue-300');
+    button.classList.remove('text-slate-400');
+  };
+  const unmarkTaken = () => {
+    button.classList.remove('bg-blue-600/20', 'text-blue-300');
+    button.classList.add('text-slate-400');
+  };
+
+  // openTalkTab is defined by the page's script tail, near the end of a document that can still be parsing when the
+  // button first shows. A tap in that window is kept for the opener's boot pass, which fires it once the page is
+  // ready through the same openTalkTab a later tap calls. From the tap on the button carries the selected style,
+  // so the person does not tap again.
+  globalThis.talkTabTap = function (source) {
+    unlockTalkAudio();
+    if (document.readyState !== 'loading') {
+      openTalkTab(source);
+      return;
+    }
+    window.talkKeptTap = {source: source};
+    window.talkEntryCancelled = false;
+    markTaken();
+  };
+
+  // The last tab pick before a kept entry lands wins: a tap on another tab while the entry waits for the boot or
+  // loads its modules leaves the person on that tab, microphone off, and drops the button's taken style.
+  document.getElementById('tab-buttons').addEventListener('click', (event) => {
+    const tapped = event.target instanceof Element ? event.target.closest('button.tab-btn') : null;
+    if (!tapped || tapped.id === 'btn-talk' || (!window.talkKeptTap && !window.talkEntryFlying)) return;
+    window.talkEntryCancelled = true;
+    unmarkTaken();
+  });
+})();
+</script>
 {%- endif %}

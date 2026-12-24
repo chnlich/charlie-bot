@@ -104,13 +104,24 @@ const TEXT_MODAL = '<div id="text-modal-overlay" class="diff-modal-overlay" styl
   + '</div></div></div>';
 
 // The page's document: the header and chat column of index.html, the constants, and the page's scripts in order.
-function chatPageHtml(store) {
+// `parts` carries rendered page_parts HTML for the slots a suite needs — tab_buttons and tab_panels splice where
+// index.html's loops sit, and scripts insert ahead of app.js, the page's own order.
+function chatPageHtml(store, parts = {}) {
   const styles = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
-  const header = renderJinja(section(INDEX_HTML, '<header data-session-header class="flex items-center border-b',
-    '</header>'));
-  const column = renderJinja(section(INDEX_HTML, '<div class="flex-1 flex min-h-0">',
-    '<!-- end tab content wrapper -->'));
-  const scripts = pageScriptNames().map(pageScriptTag).join('\n');
+  const splice = (markup, slot) => {
+    if (!parts[slot]) return markup;
+    const marker = `{% for part in page_parts('${slot}') %}{% include part %}{% endfor %}`;
+    if (!markup.includes(marker)) throw new Error(`index.html has no ${slot} parts loop`);
+    return markup.replace(marker, () => parts[slot]);
+  };
+  const header = renderJinja(splice(section(INDEX_HTML, '<header data-session-header class="flex items-center border-b',
+    '</header>'), 'tab_buttons'));
+  const column = renderJinja(splice(section(INDEX_HTML, '<div class="flex-1 flex min-h-0">',
+    '<!-- end tab content wrapper -->'), 'tab_panels'));
+  const names = pageScriptNames();
+  const scripts = names.flatMap((name) => name === 'app.js' && parts.scripts
+    ? [parts.scripts, pageScriptTag(name)]
+    : [pageScriptTag(name)]).join('\n');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -143,13 +154,19 @@ function pageScriptNames() {
   return ['icons.js', ...indexScriptPaths().flatMap((name) => [...(LOADER_PREREQUISITES[name] || []), name])];
 }
 
-// The file a static path names under web/static, or null when none is there. A path that leaves web/static names no
-// file. The app serves only web/static below /static/, so a loader's download of its module reaches the module.
+// The file a static path names under web/static or a page package's static/, or null when none is there. A path
+// that leaves its root names no file. The app serves web/static below /static/ and each package's static/ below
+// /static/<kind>/<name>/, so a loader's download of its module reaches the module.
 function staticFile(pathname) {
-  const root = path.join(WEB_DIR, 'static');
   if (!pathname.startsWith('/static/')) return null;
-  const file = path.normalize(path.join(root, pathname.slice('/static/'.length)));
-  return file.startsWith(root + path.sep) && fs.existsSync(file) ? file : null;
+  const rel = pathname.slice('/static/'.length).split('/');
+  // /static/features/<name>/<file> and /static/backends/<name>/<file> are page packages' static files.
+  const packageRoot = rel.length > 2 && (rel[0] === 'features' || rel[0] === 'backends')
+    ? path.join(WEB_DIR, rel[0], rel[1], 'static') + path.sep
+    : null;
+  const root = packageRoot || path.join(WEB_DIR, 'static') + path.sep;
+  const file = path.normalize(path.join(root, ...(packageRoot ? rel.slice(2) : rel)));
+  return file.startsWith(root) && fs.existsSync(file) ? file : null;
 }
 
 // The tag of one page script. A name with a template copy is the page's own include: the template engine inlines the
@@ -178,7 +195,7 @@ function answerChatRequest(req, res, store) {
   const file = staticFile(url.pathname);
   if (!file) return false;
   const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
-  res.writeHead(200, {'Content-Type': type});
+  res.writeHead(200, {'Content-Type': type, 'X-Asset-Version': STATIC_ASSET_VERSION});
   res.end(fs.readFileSync(file));
   return true;
 }
@@ -223,6 +240,7 @@ module.exports = {
   createChatStore,
   acceptChatPost,
   answerChatRequest,
+  chatPageHtml,
   chatPageState,
   openChatPage,
   STATIC_ASSET_VERSION,

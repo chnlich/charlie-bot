@@ -66,6 +66,143 @@ test('the page sets window.TALK_TABLE and window.TALK_SESSION once and loads no 
 });
 
 // ---------------------------------------------------------------------------
+// The tab button part: the tap entry and the audio unlock's one owner.
+// ---------------------------------------------------------------------------
+
+test('the button calls talkTabTap and the audio unlock is defined once, beside the button', () => {
+  const buttons = readPackageStatic('features', 'talk', 'page_tab_buttons.html');
+  assert.match(buttons, /onclick="talkTabTap\('tab'\)"/);
+  assert.match(buttons, /globalThis\.talkTabTap = function/);
+  assert.match(buttons, /globalThis\.unlockTalkAudio = function/);
+  const scripts = readPackageStatic('features', 'talk', 'page_scripts.html');
+  const body = scripts.match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.doesNotMatch(body, /function unlockTalkAudio/);
+  assert.match(body, /unlockTalkAudio\(\)/);
+});
+
+// Runs the early script of page_tab_buttons.html against a small DOM: the button, the Chat button and the tab row
+// the delegated listener sits on. `readyState` is the document's at run time; `tap` fires a click on a tab button.
+function loadButtonsScript({readyState = 'loading'} = {}) {
+  const html = readPackageStatic('features', 'talk', 'page_tab_buttons.html');
+  const body = html.match(/<script>([\s\S]*)<\/script>/)[1];
+  const button = fakeElement('btn-talk');
+  button._classes.add('tab-btn', 'text-slate-400');
+  const chat = fakeElement('btn-chat');
+  chat._classes.add('tab-btn', 'bg-blue-600/20', 'text-blue-300');
+  const tabButtons = fakeElement('tab-buttons');
+  const elements = new Map([['btn-talk', button], ['btn-chat', chat], ['tab-buttons', tabButtons]]);
+  const document = {
+    readyState,
+    getElementById: (id) => elements.get(id) || null,
+  };
+  const opened = [];
+  const audio = [];
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'suspended';
+      audio.push(this);
+    }
+
+    resume() {
+      this.state = 'running';
+      return Promise.resolve();
+    }
+  }
+  const context = {
+    console,
+    Promise,
+    document,
+    AudioContext: FakeAudioContext,
+    Element: Object,
+    openTalkTab: (source) => opened.push(source),
+  };
+  context.window = context;
+  context.globalThis = context;
+  vm.createContext(context);
+  vm.runInContext(body, context, {filename: 'page_tab_buttons.html'});
+  const tap = (el) => {
+    el.closest = (sel) => (sel === 'button.tab-btn' ? el : null);
+    tabButtons._fire('click', {target: el});
+  };
+  return {context, button, chat, opened, audio, tap};
+}
+
+test('a tap while the document parses keeps the entry, marks the button and unlocks the audio in the tap', () => {
+  const page = loadButtonsScript();
+
+  page.context.talkTabTap('tab');
+
+  assert.equal(page.context.talkKeptTap.source, 'tab');
+  assert.equal(page.context.talkEntryCancelled, false);
+  assert.equal(page.opened.length, 0);
+  assert.ok(page.button._classes.has('bg-blue-600/20'));
+  assert.ok(page.button._classes.has('text-blue-300'));
+  assert.ok(!page.button._classes.has('text-slate-400'));
+  assert.equal(page.audio.length, 1);
+  assert.equal(page.audio[0].state, 'running');
+});
+
+test('a tap after the document is ready opens directly and marks nothing', () => {
+  const page = loadButtonsScript({readyState: 'interactive'});
+
+  page.context.talkTabTap('tab');
+
+  assert.deepEqual(page.opened, ['tab']);
+  assert.equal(page.context.talkKeptTap, undefined);
+  assert.ok(!page.button._classes.has('bg-blue-600/20'));
+});
+
+test('a tap on another tab while the entry waits cancels it and drops the taken style', () => {
+  const page = loadButtonsScript();
+  page.context.talkTabTap('tab');
+
+  page.tap(page.chat);
+
+  assert.equal(page.context.talkEntryCancelled, true);
+  assert.ok(!page.button._classes.has('bg-blue-600/20'));
+  assert.ok(page.button._classes.has('text-slate-400'));
+});
+
+test('a tap on another tab with no entry pending changes nothing', () => {
+  const page = loadButtonsScript();
+
+  page.tap(page.chat);
+
+  assert.equal(page.context.talkEntryCancelled, undefined);
+  assert.equal(page.context.talkEntryFlying, undefined);
+});
+
+test('a tap on the Talk button itself never cancels the entry', () => {
+  const page = loadButtonsScript();
+  page.context.talkTabTap('tab');
+
+  page.tap(page.button);
+
+  assert.equal(page.context.talkEntryCancelled, false);
+});
+
+test('a kept entry in flight also yields to a tap on another tab', () => {
+  const page = loadButtonsScript({readyState: 'interactive'});
+  page.context.talkEntryFlying = true;
+
+  page.tap(page.chat);
+
+  assert.equal(page.context.talkEntryCancelled, true);
+});
+
+test('a new Talk tap after a cancel re-arms the kept entry', () => {
+  const page = loadButtonsScript();
+  page.context.talkTabTap('tab');
+  page.tap(page.chat);
+
+  page.context.talkTabTap('tab');
+
+  assert.equal(page.context.talkKeptTap.source, 'tab');
+  assert.equal(page.context.talkEntryCancelled, false);
+  assert.ok(page.button._classes.has('bg-blue-600/20'));
+});
+
+// ---------------------------------------------------------------------------
 // The inline boot/entry script of page_scripts.html.
 // ---------------------------------------------------------------------------
 
@@ -156,7 +293,9 @@ function memoryStorage(initial = {}) {
 }
 
 // Runs the inline script of page_scripts.html against a fresh page. `url` is the location's search+pathname form.
-function loadPageScript({url = '/?session=s1', stored = {}, tabPanel = true} = {}) {
+// `scriptGate`, when given, is the promise loadPageScripts answers with, so a test can hold the entry's module
+// load and act while it is in flight.
+function loadPageScript({url = '/?session=s1', stored = {}, tabPanel = true, scriptGate = null} = {}) {
   const {document, elements} = pageDom({missing: tabPanel ? [] : ['tab-talk']});
   const localStorage = memoryStorage(stored);
   const historyCalls = [];
@@ -174,6 +313,7 @@ function loadPageScript({url = '/?session=s1', stored = {}, tabPanel = true} = {
   const scriptLoads = [];
   const tabSwitches = [];
   const entries = [];
+  const unlocks = [];
   const context = {
     console,
     URL,
@@ -189,16 +329,18 @@ function loadPageScript({url = '/?session=s1', stored = {}, tabPanel = true} = {
     },
     loadPageScripts: (key, paths) => {
       scriptLoads.push([key, paths]);
-      return Promise.resolve();
+      return scriptGate ? scriptGate.promise : Promise.resolve();
     },
     switchTab: (id) => tabSwitches.push(id),
     talkEnter: (source) => entries.push(source),
+    // The entry's audio unlock lives beside the button (page_tab_buttons.html); this page's script only calls it.
+    unlockTalkAudio: () => unlocks.push(1),
   };
   context.window = context;
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(pageScriptSource(), context, {filename: 'page_scripts.html'});
-  return {context, document, elements, localStorage, location, historyCalls, styleLoads, scriptLoads, tabSwitches, entries};
+  return {context, document, elements, localStorage, location, historyCalls, styleLoads, scriptLoads, tabSwitches, entries, unlocks};
 }
 
 async function fireBoot(page) {
@@ -276,6 +418,58 @@ test('a named session is never rewritten', () => {
 test('a shell boot without talk=1 leaves the session empty', () => {
   const page = loadPageScript({url: '/?session='});
   assert.equal(page.historyCalls.length, 0);
+});
+
+// A tap kept while the document parsed fires at the boot through the same opener a later tap calls.
+test('a kept early tap opens the tab at boot with its source and clears the kept entry', async () => {
+  const page = loadPageScript({url: '/?session=s1'});
+  page.context.talkKeptTap = {source: 'tab'};
+
+  await fireBoot(page);
+
+  assert.equal(page.scriptLoads.length, 1);
+  assert.deepEqual(page.tabSwitches, ['talk']);
+  assert.deepEqual(page.entries, ['tab']);
+  assert.equal(page.unlocks.length, 1);
+  assert.equal(page.context.talkKeptTap, null);
+  assert.equal(page.context.talkEntryFlying, false);
+  assert.equal(page.context.talkEntryCancelled, false);
+});
+
+test('a kept tap cancelled by a later tab pick never opens', async () => {
+  const page = loadPageScript({url: '/?session=s1'});
+  page.context.talkKeptTap = {source: 'tab'};
+  page.context.talkEntryCancelled = true;
+
+  await fireBoot(page);
+
+  assert.equal(page.scriptLoads.length, 0);
+  assert.equal(page.tabSwitches.length, 0);
+  assert.equal(page.entries.length, 0);
+  assert.equal(page.context.talkKeptTap, null);
+  assert.equal(page.context.talkEntryCancelled, false);
+});
+
+// While the kept entry's modules load, a tap on another tab cancels the landing: the entry ends before the switch.
+test('a tab picked while the kept entry loads leaves the switch and the microphone alone', async () => {
+  let releaseScripts;
+  const gate = {promise: new Promise((resolve) => { releaseScripts = resolve; })};
+  const page = loadPageScript({url: '/?session=s1', scriptGate: gate});
+  page.context.talkKeptTap = {source: 'tab'};
+
+  page.document._fire('DOMContentLoaded');
+  await drain();
+  assert.equal(page.scriptLoads.length, 1);
+  assert.equal(page.context.talkEntryFlying, true);
+
+  page.context.talkEntryCancelled = true;
+  releaseScripts();
+  await drain();
+
+  assert.equal(page.tabSwitches.length, 0);
+  assert.equal(page.entries.length, 0);
+  assert.equal(page.context.talkEntryFlying, false);
+  assert.equal(page.context.talkEntryCancelled, false);
 });
 
 // ---------------------------------------------------------------------------

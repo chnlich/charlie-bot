@@ -45,8 +45,10 @@
   {%- endif %}
 
   // The welcome view carries no tab panels; an entry that lands before a session renders waits for the render that
-  // carries #tab-talk.
-  function landTalkTab(source) {
+  // carries #tab-talk. A kept early tap (`kept`) yields to a tab the person picked while its modules loaded: the
+  // entry ends here, before the switch, microphone off.
+  function landTalkTab(source, kept) {
+    if (kept && window.talkEntryCancelled) return;
     if (document.getElementById('tab-talk')) {
       switchTab('talk');
       if (typeof window.talkEnter === 'function') window.talkEnter(source);
@@ -55,48 +57,42 @@
     const again = () => {
       document.removeEventListener('charliebot:session-rendered', again);
       document.removeEventListener('charliebot:session-switched', again);
-      landTalkTab(source);
+      landTalkTab(source, kept);
     };
     document.addEventListener('charliebot:session-rendered', again);
     document.addEventListener('charliebot:session-switched', again);
   }
 
-  // The tap that opens Talk is the user gesture browsers want before they let a page play sound or open the
-  // microphone: an AudioContext resumed inside it is the one the talk's playback reuses, so the start that follows
-  // the session open is not stuck behind a second tap. A call with no gesture (the boot's talk=1) leaves the
-  // context suspended until the start's own resume, which a permission prompt's gesture then allows.
-  function unlockTalkAudio() {
-    const Ctor = window.AudioContext || window.webkitAudioContext;
-    if (!Ctor) return;
-    if (!globalThis.talkAudioContext) {
-      try {
-        globalThis.talkAudioContext = new Ctor();
-      } catch (error) {
-        console.warn('talk: the entry audio context did not start', error);
-        return;
-      }
-    }
-    try {
-      globalThis.talkAudioContext.resume()
-        .catch((error) => console.warn('talk: the entry audio context did not start', error));
-    } catch (error) {
-      // A context this early call cannot start is retried by the start's own resume.
-      console.warn('talk: the entry audio context did not start', error);
-    }
-  }
-
-  globalThis.openTalkTab = function (source) {
+  // unlockTalkAudio lives beside the button (page_tab_buttons.html): the tap's own handler is the user gesture
+  // browsers want before they let a page play sound or open the microphone, and it runs there for an early tap too.
+  globalThis.openTalkTab = function (source, kept) {
     unlockTalkAudio();
-    Promise.all([
+    return Promise.all([
       loadPageStyles('talk', ['/static/features/talk/talk.css']),
       loadPageScripts('talk', TALK_SCRIPTS),
-    ]).then(() => landTalkTab(source)).catch((error) => console.error(error));
+    ]).then(() => landTalkTab(source, kept)).catch((error) => console.error(error));
   };
 
   // `talk=1` in the address is the talk mode: the tab opens once the page's own boot has run, and the `from`
-  // parameter carries the entry's source, which the adapter reads for its automatic start.
+  // parameter carries the entry's source, which the adapter reads for its automatic start. A tap kept while the
+  // document parsed fires here too, through the same opener a later tap calls, flagged so a tab picked during its
+  // load still wins; a tap cancelled by a later pick on another tab never fires.
   document.addEventListener('DOMContentLoaded', () => {
     const params = new URLSearchParams(location.search);
+    const kept = window.talkKeptTap;
+    window.talkKeptTap = null;
+    if (kept && !window.talkEntryCancelled) {
+      window.talkEntryFlying = true;
+      Promise.resolve()
+        .then(() => openTalkTab(kept.source, true))
+        .catch((error) => console.error(error))
+        .finally(() => {
+          window.talkEntryFlying = false;
+          window.talkEntryCancelled = false;
+        });
+      return;
+    }
+    window.talkEntryCancelled = false;
     if (params.get('talk') === '1') openTalkTab(params.get('from'));
   });
 </script>

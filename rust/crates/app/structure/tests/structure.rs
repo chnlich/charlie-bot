@@ -1017,6 +1017,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_tasks::cold_read::REPORT_SHA256_FIELD`, the key of a `plan_close` check's report digest.",
   },
   OwnerRow {
+    name: "/takeoff/v",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::plan_close_gate::approved_version`, the read of a plan's approved version.",
+  },
+  OwnerRow {
     name: "char_count",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::prompts::CHAR_COUNT_FIELD`, the key of a stored prompt snapshot's length.",

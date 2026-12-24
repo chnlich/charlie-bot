@@ -1288,16 +1288,15 @@ impl TaskCompletion {
     reason: &str,
     caller: &CallerIdentity,
   ) -> StoreResult<Value> {
-    let (actor, target_meta) = match caller {
-      CallerIdentity::Operator { .. } => (ACTOR_USER, None),
+    // The close report of an agent's cancel is deferred because the canceller is its recipient
+    // (`deferred_delivery::close_report_is_deferred`). This check guarantees that, and runs again under the control
+    // lock, where no reparent can move the target before the close fact is written.
+    let (actor, canceller, target_meta) = match caller {
+      CallerIdentity::Operator { .. } => (ACTOR_USER, None, None),
       CallerIdentity::Agent { claims } => {
         let target = self.store().load_task_meta(session_id).await?;
-        if target.task_parent_id.as_deref() != Some(claims.session_id.as_str()) {
-          return Err(StoreError::forbidden(
-            "an agent may only cancel a direct child of its own task",
-          ));
-        }
-        (ACTOR_AGENT, Some(target))
+        require_direct_child(&target, &claims.session_id)?;
+        (ACTOR_AGENT, Some(claims.session_id.as_str()), Some(target))
       }
     };
     if request_id.is_empty() {
@@ -1311,7 +1310,9 @@ impl TaskCompletion {
       None => self.store().load_task_meta(session_id).await?,
     };
     if meta.profile == TaskProfile::Worker {
-      return self.cancel_worker_task(session_id, request_id, reason, actor, &meta).await;
+      return self
+        .cancel_worker_task(session_id, request_id, reason, actor, canceller, &meta)
+        .await;
     }
     if let Some((_, replay)) = self.replay_close_request(session_id, request_id)? {
       return with_cancel_outcome(replay, Vec::new(), PendingTriggerCancelOutcome::default());
@@ -1338,6 +1339,9 @@ impl TaskCompletion {
         return with_cancel_outcome(replay, Vec::new(), PendingTriggerCancelOutcome::default());
       }
       let fresh_meta = self.store().load_task_meta(session_id).await?;
+      if let Some(canceller) = canceller {
+        require_direct_child(&fresh_meta, canceller)?;
+      }
       let mut blockers = self.cancellation_blockers(session_id)?;
       blockers.extend(bindings.blockers(&[session_id.to_string()]));
       let blockers = sorted_unique(blockers);
@@ -1393,6 +1397,7 @@ impl TaskCompletion {
     request_id: &str,
     reason: &str,
     actor: &str,
+    canceller: Option<&str>,
     target_meta: &SessionMetadata,
   ) -> StoreResult<Value> {
     self.features.hooks.disarm_idle_compaction(session_id);
@@ -1427,6 +1432,9 @@ impl TaskCompletion {
         guard.release().await?;
         (None, ChatEvent::Null, false, closed_event_id, stop_runs)
       } else {
+        if let Some(canceller) = canceller {
+          require_direct_child(&fresh_meta, canceller)?;
+        }
         let state = self.store().task_state(session_id)?;
         if state != "open" {
           return Err(StoreError::conflict(vec![format!(
@@ -2347,6 +2355,14 @@ impl TaskCompletion {
       )
       .await
   }
+}
+
+/// Refuse an agent's cancel of a task that is not a direct child of `canceller`.
+fn require_direct_child(target: &SessionMetadata, canceller: &str) -> StoreResult<()> {
+  if target.task_parent_id.as_deref() != Some(canceller) {
+    return Err(StoreError::forbidden("an agent may only cancel a direct child of its own task"));
+  }
+  Ok(())
 }
 
 /// Add the lists every cancel answer carries: the runs it stopped, the pending triggers it cancelled, and the failures of

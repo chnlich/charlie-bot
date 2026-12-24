@@ -136,10 +136,10 @@ fn file_text(path: &Path, bytes: &[u8]) -> Result<String, CliExit> {
   if is_html { plan_close_check::html_text(&source).map_err(anyhow_exit) } else { Ok(source) }
 }
 
-/// The registry path of the plan version its takeoff approved — `takeoff.v`, not the newest version.
+/// The registry path of the plan version its takeoff approved.
 fn approved_version_file(plan: &Value) -> Result<String, CliExit> {
   let plan_id = plan.get("id").cloned().unwrap_or(Value::Null);
-  let v = plan.pointer("/takeoff/v").and_then(Value::as_i64);
+  let v = plan_close_gate::approved_version(plan).as_i64();
   let versions = plan.get("versions").and_then(Value::as_array);
   let file = v
     .zip(versions)

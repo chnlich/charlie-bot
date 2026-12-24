@@ -60,11 +60,17 @@ pub fn archive_blockers(features: &FeatureContext, subtree: &[String]) -> StoreR
   Ok(blockers)
 }
 
+/// The `v` of the version that the takeoff of `plan` approved, as the registry holds it; null when the plan records
+/// none. The approved version is not always the newest one.
+pub fn approved_version(plan: &Value) -> &Value {
+  plan.pointer("/takeoff/v").unwrap_or(&Value::Null)
+}
+
 /// The `target` a `plan_close` record carries: the plan id and the approved version, so submissions of one approved
 /// version count together whatever report file each read.
 pub fn close_target(plan: &Value) -> String {
   let id = scalar_text(plan.get("id").unwrap_or(&Value::Null));
-  let v = scalar_text(plan.pointer("/takeoff/v").unwrap_or(&Value::Null));
+  let v = scalar_text(approved_version(plan));
   format!("plan {id} v{v}")
 }
 

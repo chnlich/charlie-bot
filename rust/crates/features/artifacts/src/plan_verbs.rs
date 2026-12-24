@@ -15,6 +15,7 @@ use charliebot_core::artifact_genre::Genre;
 use charliebot_core::{posix_path, str_methods, text_repr, timefmt};
 use charliebot_services::FeatureContext;
 use charliebot_store::sidebar_state;
+use charliebot_tasks::plan_close_gate;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -157,8 +158,8 @@ pub(crate) async fn approve(
     mutate(features, locks, session_id, move |plans| approve_plan(plans, plan_id.as_ref())).await?;
   let plan_id = id_of(&plan)?.clone();
   broadcast(features, session_id, &plan_id).await?;
-  let v = plan["takeoff"]["v"].clone();
   let state = plans::derive_state_str(&plan).map_err(VerbError::Refused)?;
+  let v = plan_close_gate::approved_version(&Value::Object(plan)).clone();
   Ok(json!({"plan": plan_id, "v": v, "state": state}))
 }
 

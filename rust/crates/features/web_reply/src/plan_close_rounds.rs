@@ -1,5 +1,6 @@
-//! The web reply side of the plan close: the Remaining refusal, and the submissions of one approved plan version: each `plan_close` record counts toward the holds, over the
-//! whole session and whatever report file the read judged.
+//! The web reply side of the plan close: the Remaining refusal, and the submissions of one approved
+//! plan version: each `plan_close` record counts toward the holds, over the whole session and whatever
+//! report file the read judged.
 //!
 //! A recorded check is a `cold_read_check` named `plan_close`, with the plan id and approved version as its `target`
 //! and the report file's digest as its `report_sha256`. The answer carries the count of the target's records after

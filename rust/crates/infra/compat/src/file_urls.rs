@@ -130,6 +130,12 @@ pub fn host_file(link: Option<&str>) -> Result<Option<PathBuf>, String> {
   Ok(None)
 }
 
+/// The absolute path that a file-server link names, with or without a host. `None` for any other link, a bare path
+/// included.
+pub fn file_server_link_path(link: &str) -> Option<PathBuf> {
+  file_server_named_path(&split_url(link).ok()?.path).map(PathBuf::from)
+}
+
 /// The parts of a split link, with the scheme lowercased.
 #[derive(Debug)]
 struct SplitUrl {

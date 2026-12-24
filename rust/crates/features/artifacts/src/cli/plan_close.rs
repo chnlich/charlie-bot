@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_compat::file_urls;
+use charliebot_core::paths;
 use charliebot_core::posix_path;
 use charliebot_core::text_repr;
 use charliebot_html::dom::{descendants, element_text, find, parse_dom};
@@ -58,14 +60,10 @@ pub fn gate(
   let plan_bytes = session_file(&session_dir, &plan_file, "plan version")?.bytes;
   let plan_source = String::from_utf8_lossy(&plan_bytes).into_owned();
   let plan_text = plan_close_check::html_text(&plan_source).map_err(anyhow_exit)?;
-  let understanding_names = understanding_pages(&plan_source).map_err(anyhow_exit)?;
   let plan_dir = Path::new(&plan_file).parent().unwrap_or_else(|| Path::new(""));
-  let mut understanding_texts = Vec::with_capacity(understanding_names.len());
-  for name in &understanding_names {
-    let bytes = understanding_file(&session_dir, plan_dir, name)?;
-    let source = String::from_utf8_lossy(&bytes).into_owned();
-    understanding_texts.push(plan_close_check::html_text(&source).map_err(anyhow_exit)?);
-  }
+  let understanding_texts =
+    understanding_texts(&host.cfg.sessions_dir(), &session_dir, plan_dir, &plan_source)
+      .map_err(anyhow_exit)?;
   let target = plan_close_gate::close_target(plan);
   match plan_close_check::read_close(host, &plan_text, &understanding_texts, &report_text) {
     Ok(reading) => {
@@ -158,22 +156,74 @@ fn approved_version_file(plan: &Value) -> Result<String, CliExit> {
   })
 }
 
-/// The bytes of the understanding page `name`, resolved beside the plan's version file first and at the session
-/// root second.
-fn understanding_file(session_dir: &Path, plan_dir: &Path, name: &str) -> Result<Vec<u8>, CliExit> {
-  let mut candidates = vec![plan_dir.join(name)];
-  if plan_dir != Path::new("") {
-    candidates.push(PathBuf::from(name));
-  }
-  let mut failure = None;
-  for candidate in candidates {
-    let rel = candidate.to_string_lossy().into_owned();
-    match session_file(session_dir, &rel, "understanding page") {
-      Ok(file) => return Ok(file.bytes),
-      Err(error) => failure = Some(error),
+/// The text of each understanding page that the plan's header chips name and a lookup finds. A page that no lookup
+/// finds is named on stderr and left out, so a missing page never keeps the close from its read.
+fn understanding_texts(
+  sessions_dir: &Path,
+  session_dir: &Path,
+  plan_dir: &Path,
+  plan_source: &str,
+) -> anyhow::Result<Vec<String>> {
+  let links = chip_links(plan_source)?;
+  let mut texts = Vec::new();
+  for name in understanding_pages(plan_source)? {
+    match understanding_file(sessions_dir, session_dir, plan_dir, &links, &name) {
+      Some(bytes) => {
+        texts.push(plan_close_check::html_text(&String::from_utf8_lossy(&bytes))?);
+      }
+      None => eprintln!("understanding page {name} not found: its choices are not compared"),
     }
   }
-  Err(failure.unwrap_or_else(|| CliExit::error("no understanding page candidates")))
+  Ok(texts)
+}
+
+/// The bytes of the understanding page `name`: the first non-empty file of the one beside the plan's version file,
+/// the one at the session root, and the ones that a chip link of that file name leads to.
+fn understanding_file(
+  sessions_dir: &Path,
+  session_dir: &Path,
+  plan_dir: &Path,
+  links: &[PathBuf],
+  name: &str,
+) -> Option<Vec<u8>> {
+  [plan_dir.join(name), PathBuf::from(name)]
+    .iter()
+    .find_map(|candidate| {
+      session_file(session_dir, &candidate.to_string_lossy(), "understanding page").ok()
+    })
+    .map(|file| file.bytes)
+    .or_else(|| {
+      links
+        .iter()
+        .filter(|link| link.file_name().is_some_and(|file_name| file_name == name))
+        .find_map(|link| artifact_bytes(sessions_dir, link))
+    })
+}
+
+/// The bytes of `path` when it is a non-empty file inside the `artifacts` directory of a session under
+/// `sessions_dir`. A chip link is plan text, so this check bounds what it can send to the model: symlinks resolve
+/// before the containment check.
+fn artifact_bytes(sessions_dir: &Path, path: &Path) -> Option<Vec<u8>> {
+  let file = fs::canonicalize(path).ok()?;
+  let below_sessions = file.strip_prefix(paths::realpath(sessions_dir)).ok()?;
+  let mut parts = below_sessions.components().skip(1);
+  if parts.next()?.as_os_str() != "artifacts" || !file.is_file() {
+    return None;
+  }
+  fs::read(&file).ok().filter(|bytes| !bytes.is_empty())
+}
+
+/// The host files that the file-server links of a page's header meta chips name, in order.
+fn chip_links(source: &str) -> anyhow::Result<Vec<PathBuf>> {
+  let nodes = parse_dom(source)?;
+  Ok(
+    find(&nodes, 0, "span", &["mtag"])
+      .into_iter()
+      .flat_map(|chip| std::iter::once(chip).chain(descendants(&nodes, chip)))
+      .filter_map(|index| nodes[index].attrs.get("href").and_then(Option::as_deref))
+      .filter_map(file_urls::file_server_link_path)
+      .collect(),
+  )
 }
 
 /// Records one `plan_close` check and answers its submission count: the records of this plan and approved version
@@ -254,6 +304,8 @@ fn anyhow_exit(error: anyhow::Error) -> CliExit {
 
 #[cfg(test)]
 mod tests {
+  use std::os::unix::fs::symlink;
+
   use super::*;
 
   #[test]
@@ -284,6 +336,42 @@ mod tests {
   #[test]
   fn a_page_without_chips_names_none() {
     assert!(understanding_pages("<html><body><p>no chips</p></body></html>").unwrap().is_empty());
+  }
+
+  #[test]
+  fn a_chip_link_reads_only_from_a_sessions_artifacts() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = home.path().join("sessions");
+    let own = sessions.join("own");
+    let other = sessions.join("other/artifacts");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let page = |path: &Path, body: &str| fs::write(path, format!("<p>{body}</p>")).unwrap();
+    page(&other.join("understanding_valve_v1.html"), "Use the brass valve.");
+    page(&home.path().join("understanding_outside_v1.html"), "outside");
+    page(&sessions.join("other/understanding_data_v1.html"), "not an artifact");
+    symlink(
+      home.path().join("understanding_outside_v1.html"),
+      other.join("understanding_link_v1.html"),
+    )
+    .unwrap();
+    let chip = |path: PathBuf| {
+      let name = path.file_name().unwrap().to_string_lossy().into_owned();
+      let url = file_urls::mount_url(&path);
+      format!(r#"<span class="mtag"><a href="https://h.example{url}">{name}</a></span>"#)
+    };
+    let plan = [
+      chip(other.join("understanding_valve_v1.html")),
+      chip(home.path().join("understanding_outside_v1.html")),
+      chip(other.join("understanding_link_v1.html")),
+      chip(sessions.join("other/understanding_data_v1.html")),
+      chip(other.join("understanding_absent_v1.html")),
+    ]
+    .concat();
+
+    let texts = understanding_texts(&sessions, &own, Path::new("artifacts"), &plan).unwrap();
+
+    assert_eq!(texts, ["Use the brass valve."]);
   }
 
   #[test]

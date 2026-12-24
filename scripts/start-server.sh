@@ -21,6 +21,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/home-paths.sh"
+. "$SCRIPT_DIR/switch/holder.sh"
 UNIT_DIR="$SCRIPT_DIR/systemd"
 # The directory --installed-units names. Empty compares CPUWeight with UNIT_DIR instead.
 INSTALLED_UNIT_DIR=""
@@ -250,7 +251,15 @@ main() {
     echo "launcher: --check-config failed (rc=${CHECK_RC}); roll back with: scripts/switch-server.sh rust <previous-sha>"
     exit "$CHECK_RC"
   fi
-  run_in_scope "$SERVER_SCOPE_NAME" "$SERVER" 2>&1 | "$SCRIPT_DIR/log-writer.sh" "$LOG"
+  # A switch's holder keeps the port open with a socket of its own (scripts/switch/holder.sh): the server takes it.
+  SERVER_COMMAND=("$SERVER")
+  # A shell of a server that was handed its socket carries the switch; only take-listener may set it.
+  unset USE_INHERITED_LISTENER
+  HOLDER_SOCKET="$(holder_socket "$CHARLIEBOT_PROFILE_HOME")"
+  if [ -S "$HOLDER_SOCKET" ]; then
+    SERVER_COMMAND=("$CURRENT/charliebot" switch-helper take-listener "$HOLDER_SOCKET" -- "$SERVER")
+  fi
+  run_in_scope "$SERVER_SCOPE_NAME" "${SERVER_COMMAND[@]}" 2>&1 | "$SCRIPT_DIR/log-writer.sh" "$LOG"
   SERVER_RC="${PIPESTATUS[0]}"
   EXIT_LINE="$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: server exited rc=${SERVER_RC}"
   echo "$EXIT_LINE" >> "$LOG"

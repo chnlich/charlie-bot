@@ -58,6 +58,9 @@
 # A readback whose version request gets no HTTP answer logs the state of the server's processes, threads and TCP sockets
 # before the switch stops that server (scripts/switch/server-state.sh).
 #
+# Between the stop and server_ready a holder listens on the port (scripts/switch/holder.sh), so a connection made then
+# waits for the new server. CHARLIEBOT_SWITCH_HOLDER_WAIT_S replaces the holder's 90 s bound.
+#
 # The checks that need a model run after the readback, on the new server and the production home, so the release path
 # ends at server_ready: the probe turn and the delegation check. Each wait is bounded from the measured times (see
 # PROBE_WAIT_S and DELEGATION_WAIT_S below). A check that fails because the model service or the gateway failed —
@@ -207,6 +210,8 @@ fi
 . "$SCRIPT_DIR/switch/back-run.sh"
 # The tmux pane that runs the server.
 . "$SCRIPT_DIR/switch/pane-lookup.sh"
+# The holder that keeps the port open between the two servers.
+. "$SCRIPT_DIR/switch/holder.sh"
 # The skill sync a switch that leaves a release serving runs once the new server answers.
 . "$SCRIPT_DIR/switch/skill-sync.sh"
 # The target scripts tree remains outside the checkout while the clone moves.
@@ -343,6 +348,7 @@ supports_switch_helper() {
   probe_verb "$1" config-view "$home" "$home" "$home" || return 1
   probe_verb "$1" delegation-remove "$home" "" "" || return 1
   probe_verb "$1" prewarm-checkpoints "$home" || return 1
+  probe_verb "$1" hold-listener "$home" "$key" 0 || return 1
   probe_verb "$1" probe-backend "$home"
 }
 
@@ -1165,6 +1171,7 @@ set_current() {
 stop_old() {
   record_live_runs || die "cannot refresh the run records in $HOME_DIR before the old server stops"
   [ -z "$BLOCKERS" ] || die "live work appeared before the old server stopped: ${BLOCKERS//$'\n'/; }"
+  holder_start
   log "stopping the old server, pid $LISTENER ($OLD_IMPL): SIGTERM, ${STOP_WAIT_S}s budget"
   kill -TERM "$LISTENER" 2> /dev/null
   if ! wait_gone "$LISTENER" "$STOP_WAIT_S"; then
@@ -1185,6 +1192,7 @@ stop_serving() {
   pids="$(listener_pids)"
   if [ -z "$pids" ]; then
     log "no server listens on port $PORT; nothing to stop"
+    holder_start
     OLD_STOPPED=1
   else
     [ "$(grep -c . <<<"$pids")" -eq 1 ] || die "expected one server listening on port $PORT, found: $(tr '\n' ' ' <<<"$pids")"
@@ -1648,6 +1656,7 @@ preflight() {
 back_failed() {
   local head
   head="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2> /dev/null)"
+  holder_end
   log "SWITCH BACK FAILED: $*"
   log "state: listener on port $PORT is $(listener_impl); pane $PANE busy: $(pane_busy && echo yes || echo no)"
   log "state: current -> $(readlink "$CURRENT" 2> /dev/null || echo none); clone HEAD $head"
@@ -1728,6 +1737,7 @@ switch_move() {
   lab_mark start_start
   start_in_pane || die "could not type the launcher into pane $PANE"
   wait_ready || die "the new server did not reach server_ready"
+  holder_taken
   lab_mark start_end
 }
 
@@ -1750,6 +1760,8 @@ switch_back() {
   BACK=1
   FAILURE=$step
   log "switch back: $step"
+  # The switch back runs the previous release's own scripts, which may know no holder.
+  holder_end
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" = 1 ]; then
     back_failed "the switch back's own run failed: $step"
   fi
@@ -1801,7 +1813,7 @@ run_detached() {
   LOG=$DETACHED_LOG
   RUNS_FILE="${LOG%.log}.runs"
   WORK="$(mktemp -d)"
-  trap 'rm -rf "$WORK"; release_lock_release' EXIT
+  trap 'holder_end; rm -rf "$WORK"; release_lock_release' EXIT
   release_lock_take switch-server.sh "$TARGET_SHA" || exit 1
   RELEASES_REAL="$(readlink -f "$RELEASES_DIR")"
   lab_mark switch_start

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use charliebot_core::config::ServerConfig;
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paths::VIRTUAL_ENV_ENV;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_services::FeatureContext;
@@ -44,7 +45,11 @@ pub fn agent_environment(
     );
   };
   let mut values = inherited.clone();
-  let names_to_remove = ACTIVATION_VARIABLES.into_iter().chain(GITHUB_ENVIRONMENT_VARIABLES);
+  // The listener switch describes this server's own stdin, so an agent's server must not read it.
+  let names_to_remove = ACTIVATION_VARIABLES
+    .into_iter()
+    .chain(GITHUB_ENVIRONMENT_VARIABLES)
+    .chain([USE_INHERITED_LISTENER_ENV]);
   for name in names_to_remove {
     values.remove(name);
   }

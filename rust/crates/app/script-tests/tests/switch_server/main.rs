@@ -9,6 +9,7 @@ mod cleanup;
 mod cross_version;
 mod delegation;
 mod disk;
+mod holder;
 mod live;
 mod prewarm;
 mod probe;
@@ -1497,6 +1498,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/cleanup.sh",
     "switch/back-run.sh",
     "switch/pane-lookup.sh",
+    "switch/holder.sh",
     "switch/skill-sync.sh",
     "switch/target-tree.sh",
   ] {
@@ -1746,6 +1748,9 @@ fn test_switch_back_restarts_the_old_release_when_the_new_server_exits_before_re
     report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)),
     "{report}"
   );
+  // The holder's socket ends with the failed switch.
+  assert!(report.contains("a holder keeps port"), "{report}");
+  assert!(!world.home.join("state/listener_handoff.sock").exists(), "{report}");
   world.assert_untouched();
 }
 

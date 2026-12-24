@@ -8,25 +8,37 @@
 //! the server binds the configured address.
 
 use std::env::{self, VarError};
-use std::net::{IpAddr, SocketAddr, TcpListener as StdTcpListener, ToSocketAddrs};
+use std::fs::File;
+use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::os::fd::AsFd;
 
-use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+use charliebot_core::inherited_listener::{
+  USE_INHERITED_LISTENER_ENV, configured_address, ensure_unclaimed, listen_shared,
+};
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+use nix::unistd::dup2_stdin;
 use tokio::net::TcpListener;
+
+/// The pending connections the kernel queues for this server.
+const LISTEN_BACKLOG: i32 = 1024;
 
 /// Reads the listener switch before startup can spawn a child, marking a handed socket close-on-exec.
 pub fn prepare() -> Result<bool, String> {
   let switch = env::var(USE_INHERITED_LISTENER_ENV);
   match switch.as_deref() {
     Ok("1") => {
-      fcntl(std::io::stdin().as_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
-        .map_err(|error| format!("stdin cannot be marked close-on-exec: {error}"))?;
+      cloexec_stdin()?;
       Ok(true)
     }
     Ok("0") | Err(VarError::NotPresent) => Ok(false),
     _ => Err(format!("{USE_INHERITED_LISTENER_ENV} must be 0 or 1, got {switch:?}")),
   }
+}
+
+fn cloexec_stdin() -> Result<(), String> {
+  fcntl(std::io::stdin().as_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
+    .map(drop)
+    .map_err(|error| format!("stdin cannot be marked close-on-exec: {error}"))
 }
 
 /// The listener the server serves at `host` and `port`, or the one handed over on stdin when requested.
@@ -36,39 +48,34 @@ pub async fn listen(
   use_inherited_listener: bool,
 ) -> Result<TcpListener, String> {
   let address = configured_address(host, port)?;
-  if use_inherited_listener { inherited(address) } else { bind(address).await }
+  if use_inherited_listener { inherited(address) } else { bind(address) }
 }
 
-/// An IPv6 socket when the host holds a `:`, IPv4 otherwise.
-fn configured_address(host: &str, port: u16) -> Result<SocketAddr, String> {
-  if host.contains(':') {
-    let ip: IpAddr = host
-      .parse()
-      .map_err(|error| format!("server.host {host:?} is not an IPv6 address: {error}"))?;
-    Ok(SocketAddr::new(ip, port))
-  } else {
-    (host, port)
-      .to_socket_addrs()
-      .map_err(|error| format!("resolving server.host {host:?} failed: {error}"))?
-      .find(SocketAddr::is_ipv4)
-      .ok_or_else(|| format!("server.host {host:?} has no IPv4 address"))
-  }
-}
-
-async fn bind(address: SocketAddr) -> Result<TcpListener, String> {
-  TcpListener::bind(address)
-    .await
+/// The configured address, shared by SO_REUSEPORT so that a switch's holder can listen on it too.
+fn bind(address: SocketAddr) -> Result<TcpListener, String> {
+  ensure_unclaimed(address)
+    .and_then(|()| listen_shared(address, LISTEN_BACKLOG))
+    .and_then(tokio_listener)
     .map_err(|error| format!("error while attempting to bind on address {address}: {error}"))
 }
 
+fn tokio_listener(listener: StdTcpListener) -> std::io::Result<TcpListener> {
+  listener.set_nonblocking(true)?;
+  TcpListener::from_std(listener)
+}
+
 /// The listening socket on stdin, served at `address`. A zero configured port accepts the socket's assigned port. The
-/// server keeps its own duplicate, and stdin is close-on-exec, so the socket reaches no child process.
+/// server keeps its own duplicate and puts /dev/null on stdin, so dropping the listener closes the socket: a stdin
+/// that still listened would collect connections that no one accepts while the server stops.
 fn inherited(address: SocketAddr) -> Result<TcpListener, String> {
-  let stdin = std::io::stdin();
-  let owned = stdin
+  let owned = std::io::stdin()
     .as_fd()
     .try_clone_to_owned()
     .map_err(|error| format!("stdin cannot be duplicated for the handed listener: {error}"))?;
+  let null =
+    File::open("/dev/null").map_err(|error| format!("/dev/null cannot be opened: {error}"))?;
+  dup2_stdin(&null).map_err(|error| format!("stdin cannot be released: {error}"))?;
+  cloexec_stdin()?;
   let listener = StdTcpListener::from(owned);
   let served =
     listener.local_addr().map_err(|error| format!("stdin is not a listening socket: {error}"))?;
@@ -77,9 +84,5 @@ fn inherited(address: SocketAddr) -> Result<TcpListener, String> {
       "the handed listener serves {served}, not the configured address {address}"
     ));
   }
-  listener
-    .set_nonblocking(true)
-    .map_err(|error| format!("the handed listener cannot be non-blocking: {error}"))?;
-  TcpListener::from_std(listener)
-    .map_err(|error| format!("the handed listener cannot be served: {error}"))
+  tokio_listener(listener).map_err(|error| format!("the handed listener cannot be served: {error}"))
 }

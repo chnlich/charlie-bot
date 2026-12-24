@@ -28,7 +28,7 @@ use charliebot_core::event_types::{self, SHELL_TOOL};
 use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
-use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+use charliebot_core::inherited_listener::{USE_INHERITED_LISTENER_ENV, receive_descriptor};
 use charliebot_core::logging;
 use charliebot_core::logline;
 use charliebot_core::paging;
@@ -51,10 +51,6 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-// The launcher fixture uses the send half; this process uses only the receive half.
-#[allow(dead_code)]
-#[path = "../fd_handoff.rs"]
-mod fd_handoff;
 // This process binds the switch's port only; the test side reserves it.
 #[allow(dead_code)]
 #[path = "../port_reservation.rs"]
@@ -269,7 +265,7 @@ fn serve() -> io::Result<()> {
     TcpListener::from(owned)
   } else if let Some(name) = env::var_os(LISTENER_HANDOFF_SOCKET_ENV) {
     let stream = connect_handoff(&name)?;
-    TcpListener::from(fd_handoff::receive(&stream)?)
+    TcpListener::from(receive_descriptor(&stream)?)
   } else {
     port_reservation::listen_on(port)?
   };

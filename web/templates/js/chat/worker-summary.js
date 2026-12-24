@@ -24,6 +24,8 @@
   let pending = null;
   let pendingMount = false;
   let loading = null;
+  // The longest that an open path holds a session's messages for this module.
+  const RENDER_WAIT_MS = 500;
 
   // A failed download drops the memo, so the next summary retries.
   function load() {
@@ -56,9 +58,10 @@
   }
 
   // Every open path awaits this before its first render of a worker's summary: a card filled after that render
-  // moves every row below it. A failed download has logged its error, and the render goes on without the card.
+  // moves every row below it. The wait ends after RENDER_WAIT_MS, and a late module fills the card on the page. A
+  // failed download has logged its error, and the render goes on without the card.
   function loadWorkerSummary() {
-    return load().catch(() => {});
+    return Promise.race([load().catch(() => {}), new Promise((resolve) => setTimeout(resolve, RENDER_WAIT_MS))]);
   }
 
   // A click on a fold while the module travels does nothing: the card it would

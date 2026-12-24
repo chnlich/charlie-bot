@@ -413,6 +413,8 @@ function loadThroughDocument({worker = false, noSession = false} = {}) {
   assert.equal(context.SESSION_BOOTSTRAP, undefined, 'a top-level const is no globalThis property');
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'templates/js/chat/worker-summary.js'), 'utf8'),
     context, {filename: 'templates/js/chat/worker-summary.js'});
+  // These cases mount no list, so the module finds no turn engine to re-project.
+  context.Chat.activeTurnEngineFor = () => null;
   const land = () => vm.runInContext(read('worker-summary.js'), context, {filename: 'worker-summary.js'});
   return {context, loaded, land};
 }

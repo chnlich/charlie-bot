@@ -297,6 +297,10 @@ if (loader) {
   const queued = loader.take();
   if (queued.mount) mountWorkerSummary(queued.summary);
   else applyWorkerSummary(queued.summary);
+  // The open's wait can end before this module lands, and the list is then on screen with an empty card. The filled
+  // card is taller, and the engine observes only the list's own size: this projection keeps a pinned reader at the
+  // bottom.
+  Chat.activeTurnEngineFor(document.getElementById('messages'))?.handleResize();
 }
 
 })();

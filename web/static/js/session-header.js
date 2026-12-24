@@ -267,7 +267,7 @@ function keepEarlyTabTaps() {
   });
   document.addEventListener('DOMContentLoaded', () => {
     // A task of its own, after every DOMContentLoaded handler has run. The handlers render the session the tab reads,
-    // except a worker session's, which app.js renders once its card module lands.
+    // except a worker session's, which app.js may render later, after its wait for the card module.
     setTimeout(() => { if (kept && kept.id !== 'btn-talk') kept.click(); }, 0);
   });
 }

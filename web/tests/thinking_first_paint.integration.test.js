@@ -1,7 +1,8 @@
 // A mid-turn session (THINKING_SINCE set, as the page writes it) paints its first rows with the Thinking bar already in
 // place and the list at its bottom. The bar takes its height from the list, so a bar shown after the list's mount moves
 // every row. A worker session's first paint likewise holds its summary card filled: a card filled later moves every row
-// below it. The page is the chat column of web/templates/index.html in a headless Chrome (chat_page.fixture.js).
+// below it. A card module that never answers holds the rows for no more than a second, and one that answers after the
+// rows leaves a pinned list at its bottom. The page is the chat column of web/templates/index.html in a headless Chrome (chat_page.fixture.js).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -38,19 +39,27 @@ function recordFirstPaint() {
   requestAnimationFrame(() => setTimeout(frame, 0));
 }
 
-// A worker session with one message; its card module answers late, as on a real link.
+// A worker session with one message. Each worker case sets how late its card module answers; null never answers.
 const workerStore = createChatStore('worker-card-first-paint');
 workerStore.profile = 'worker';
 workerStore.workerSummary = {task_state: 'open', runs: [], links: {},
   closing: {work: {text: 'Done.'}, review: null}};
-acceptChatPost(workerStore, {content: 'Task', request_id: 'task'});
+for (let i = 0; i < 12; i += 1) {
+  acceptChatPost(workerStore, {content: `Task ${i}: ${'lorem ipsum dolor sit amet '.repeat(8)}`, request_id: `task-${i}`});
+}
+let cardModuleDelayMs = null;
 
-// Records the card in the first painted frame that has it.
-function recordFirstCard() {
+// Records the first painted frame that has rows: the card's text, the first row's top and the time since the document
+// was parsed.
+function recordFirstWorkerRows() {
   const frame = () => {
-    const card = document.querySelector('#messages .worker-summary');
-    if (card !== null) {
-      window.firstCard = card.textContent;
+    const row = document.querySelector('#messages [data-message-role]');
+    if (row !== null) {
+      window.firstRows = {
+        card: document.querySelector('#messages .worker-summary')?.textContent ?? '',
+        top: row.getBoundingClientRect().top,
+        waitedMs: performance.now() - performance.getEntriesByType('navigation')[0].domContentLoadedEventStart,
+      };
       return;
     }
     requestAnimationFrame(() => setTimeout(frame, 0));
@@ -66,7 +75,10 @@ before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thinking-first-paint-'));
   chrome = await launchChrome(profileDir, '1280,900');
   server = http.createServer(async (req, res) => {
-    if (req.url.includes('/worker-summary.js')) await new Promise((resolve) => setTimeout(resolve, 300));
+    if (req.url.includes('/worker-summary.js')) {
+      if (cardModuleDelayMs === null) return;
+      await new Promise((resolve) => setTimeout(resolve, cardModuleDelayMs));
+    }
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/' && url.searchParams.get('session') === store.sessionId) {
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
@@ -116,7 +128,8 @@ test('a mid-turn session paints its first rows with the Thinking bar and the lis
   }
 });
 
-test('a worker session paints its first rows with the summary card filled', async () => {
+// Opens the worker session with an empty HTTP cache, so each case's card module request reaches the server.
+async function openWorkerSession(run) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -124,13 +137,45 @@ test('a worker session paints its first rows with the summary card filled', asyn
     const page = new Page(chrome.cdp, sessionId, targetId);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await page.send('Network.enable');
+    await page.send('Network.setCacheDisabled', {cacheDisabled: true});
     await page.send('Emulation.setDeviceMetricsOverride', {...SIZE, deviceScaleFactor: 1, mobile: true});
-    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${recordFirstCard.toString()})();`});
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${recordFirstWorkerRows.toString()})();`});
     await page.send('Page.navigate',
       {url: `http://127.0.0.1:${server.address().port}/?session=${workerStore.sessionId}`});
-    await until(() => page.evaluate('window.firstCard !== undefined'), 'the card to paint', WAIT_MS);
-    assert.match(await page.evaluate('window.firstCard'), /Done\./);
+    await until(() => page.evaluate('window.firstRows !== undefined'), 'the first row to paint', WAIT_MS);
+    await run(page, await page.evaluate('window.firstRows'));
   } finally {
     await chrome.cdp.send('Target.closeTarget', {targetId});
   }
+}
+
+test('a worker session whose card module takes 200 ms paints once, with the card filled', async () => {
+  cardModuleDelayMs = 200;
+  await openWorkerSession(async (page, firstRows) => {
+    assert.match(firstRows.card, /Done\./);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const top = await page.evaluate(
+      "document.querySelector('#messages [data-message-role]').getBoundingClientRect().top");
+    assert.equal(top, firstRows.top);
+  });
+});
+
+test('a worker session whose card module never answers paints its messages within a second', async () => {
+  cardModuleDelayMs = null;
+  await openWorkerSession(async (page, firstRows) => {
+    assert.ok(firstRows.waitedMs < 1000, `the first row took ${firstRows.waitedMs} ms`);
+    await saveProofScreenshot(page);
+  });
+});
+
+test('a card that lands after the messages leaves the list at its bottom', async () => {
+  cardModuleDelayMs = 1500;
+  await openWorkerSession(async (page, firstRows) => {
+    assert.doesNotMatch(firstRows.card, /Done\./);
+    await until(() => page.evaluate("/Done/.test(document.querySelector('#messages .worker-summary')?.textContent)"),
+      'the card to fill', WAIT_MS);
+    assert.ok(await page.evaluate(
+      "(() => { const m = document.getElementById('messages'); return m.scrollHeight - m.scrollTop - m.clientHeight <= 1; })()"));
+  });
 });

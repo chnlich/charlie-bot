@@ -137,11 +137,12 @@ mod tests {
   use std::fs;
 
   use charliebot_tasks::test_support::process_guard::group_has_live_process;
+  use tempfile::TempDir;
 
   use super::*;
 
   /// A checkout whose runner is `script`, a shell script that runs as `dev/remote-run/run.sh`.
-  fn checkout_with_runner(script: &str) -> tempfile::TempDir {
+  fn checkout_with_runner(script: &str) -> TempDir {
     let root = tempfile::tempdir().expect("a temporary checkout");
     let runner = root.path().join(RUNNER);
     fs::create_dir_all(runner.parent().expect("the runner has a directory"))

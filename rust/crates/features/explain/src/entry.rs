@@ -65,9 +65,7 @@ mod tests {
   fn registers_one_router_that_claims_the_explain_paths_only() {
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.explain", |hooks| {
-        register(hooks, &charliebot_services::Late::default())
-      })
+      .install_package("features.explain", |hooks| register(hooks, &Late::default()))
       .expect("the explain router registers");
 
     let routers = registry.routers();

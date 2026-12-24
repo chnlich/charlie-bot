@@ -1,6 +1,8 @@
 //! The look that a second miss on a marked line takes at the managers above the stopped session,
 //! over synthetic homes and the real trigger manager.
 
+use std::path::PathBuf;
+
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{self, IDLE_CHECK_FILE, PendingTrigger, TriggerStatus};
 use charliebot_store::{RunOutcome, RunOutcomeKind};
@@ -32,7 +34,7 @@ async fn second_miss(home: &Home, id: &str) -> PendingTrigger {
   trigger_files::read_trigger(&check_path(home, id)).unwrap()
 }
 
-fn check_path(home: &Home, id: &str) -> std::path::PathBuf {
+fn check_path(home: &Home, id: &str) -> PathBuf {
   home.features.store.session_dir(id).join("triggers").join(IDLE_CHECK_FILE)
 }
 

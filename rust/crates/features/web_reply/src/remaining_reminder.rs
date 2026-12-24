@@ -128,6 +128,7 @@ fn answer_says_no(answer: &str) -> bool {
 #[cfg(test)]
 mod tests {
   use charliebot_core::event_types::TASK_CLOSED;
+  use charliebot_store::metadata::UtcDateTime;
 
   use super::*;
   use crate::status;
@@ -254,8 +255,7 @@ mod tests {
       .await;
     let before = reminder_of(&home, &session).await;
 
-    let far_future =
-      charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     home
       .features
       .store

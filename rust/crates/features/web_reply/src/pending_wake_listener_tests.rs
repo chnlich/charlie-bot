@@ -2,6 +2,7 @@
 //! use the same synthetic homes and the real trigger manager.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::trigger_files::{self, IDLE_CHECK_FILE};
@@ -233,7 +234,7 @@ async fn mark(home: &Home, id: &str, value: bool) {
   .await;
 }
 
-fn idle_path(home: &Home, id: &str) -> std::path::PathBuf {
+fn idle_path(home: &Home, id: &str) -> PathBuf {
   home.features.store.session_dir(id).join("triggers").join(IDLE_CHECK_FILE)
 }
 

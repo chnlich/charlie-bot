@@ -15,6 +15,7 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_records::{RunKind, RunRecord, SequenceRef};
 use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_tasks::expected_outputs;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
@@ -751,7 +752,7 @@ impl CronScheduler {
           task_parent_id: Some(parent.id.clone()),
           profile: TaskProfile::Worker,
           task: Some(TaskSpec {
-            goal: format!("{} steps\n\n## Expected Outputs\n- (none)", task.name),
+            goal: format!("{} steps\n\n{}", task.name, expected_outputs::NONE_SECTION),
             repo_path: task.repo.clone(),
             base_branch: None,
             task_type: None,

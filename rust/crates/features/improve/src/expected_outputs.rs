@@ -18,43 +18,11 @@ pub fn task_goal(
 }
 
 fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>) -> StoreResult<String> {
-  let parsed = charliebot_tasks::expected_outputs::parse(goal)
-    .map_err(|error| StoreError::invalid(error.to_string()))?;
   let dir =
     loop_dir.to_str().ok_or_else(|| StoreError::invalid("improve loop path is not UTF-8"))?;
   let report_glob = format!("{}/iter_*.md", Pattern::escape(dir));
-  let spec = match parsed {
-    None => format!("{goal}\n\n## Expected Outputs\n- {report_glob}\n"),
-    Some(outputs) if outputs.iter().any(|output| output == &report_glob) => goal.to_string(),
-    Some(outputs) => {
-      let mut lines = goal.lines().map(str::to_string).collect::<Vec<_>>();
-      let heading = lines
-        .iter()
-        .position(|line| line.trim_end() == "## Expected Outputs")
-        .expect("parsed section exists");
-      let end = lines
-        .iter()
-        .enumerate()
-        .skip(heading + 1)
-        .find_map(|(index, line)| line.starts_with("## ").then_some(index))
-        .unwrap_or(lines.len());
-      if outputs.is_empty() {
-        let none = lines[heading + 1..end]
-          .iter()
-          .position(|line| line.trim() == "- (none)")
-          .map(|index| heading + 1 + index)
-          .expect("the empty output declaration is - (none)");
-        lines[none] = format!("- {report_glob}");
-      } else {
-        lines.insert(end, format!("- {report_glob}"));
-      }
-      let mut spec = lines.join("\n");
-      if goal.ends_with('\n') {
-        spec.push('\n');
-      }
-      spec
-    }
-  };
+  let spec = charliebot_tasks::expected_outputs::with_output(goal, &report_glob)
+    .map_err(|error| StoreError::invalid(error.to_string()))?;
   charliebot_tasks::expected_outputs::validate_with_allowed(&spec, repo, &[loop_dir])
     .map_err(|error| StoreError::invalid(error.to_string()))?;
   Ok(spec)

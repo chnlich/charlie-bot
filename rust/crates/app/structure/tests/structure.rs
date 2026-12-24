@@ -2687,6 +2687,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// Each row matches its phrase whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "## Expected Outputs",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::expected_outputs`: `HEADING`, `NONE_SECTION` or `with_output`.",
+  },
+  OwnerRow {
     name: "charliebot scan-guard",
     owner: "runtime/agents",
     hint: "Use `charliebot_agents::foreground::SCAN_GUARD_COMMAND`; every backend registers the scan guard hook by it.",

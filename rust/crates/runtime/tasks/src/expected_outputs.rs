@@ -22,6 +22,13 @@ pub const ACCEPTED_FORMS: &str = concat!(
   "ref:refs/heads/<branch> on origin, no space; or only - (none)"
 );
 
+/// The heading of the section.
+pub const HEADING: &str = "## Expected Outputs";
+/// The line that declares no output.
+const NONE_LINE: &str = "- (none)";
+/// The section of a spec that declares no output.
+pub const NONE_SECTION: &str = concat!("## Expected Outputs\n", "- (none)");
+
 /// The turn-end check that hands a worker's missing outputs back in its own turn. The turn-end hook list names it.
 pub const TURN_END_CHECK: &str = "expected-outputs";
 
@@ -55,11 +62,11 @@ fn has_commit_id_suffix(reference: &str) -> bool {
 /// Parse the declared outputs. A missing section is returned separately for tasks already in flight. Dispatch and the
 /// close both read each item through the same parser.
 pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
-  if spec.lines().filter(|line| line.trim_end() == "## Expected Outputs").count() > 1 {
+  if spec.lines().filter(|line| line.trim_end() == HEADING).count() > 1 {
     bail!(section_format());
   }
   let mut lines = spec.lines();
-  if !lines.any(|line| line.trim_end() == "## Expected Outputs") {
+  if !lines.any(|line| line.trim_end() == HEADING) {
     return Ok(None);
   }
   let mut entries = Vec::new();
@@ -82,6 +89,41 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
     entries.clear();
   }
   Ok(Some(entries))
+}
+
+/// `spec` with `output` declared: a missing section is appended, `- (none)` is replaced, and a spec that already
+/// declares `output` is returned unchanged. The caller validates the result.
+pub fn with_output(spec: &str, output: &str) -> anyhow::Result<String> {
+  let Some(outputs) = parse(spec)? else {
+    return Ok(format!("{spec}\n\n{HEADING}\n- {output}\n"));
+  };
+  if outputs.iter().any(|declared| declared == output) {
+    return Ok(spec.to_string());
+  }
+  let mut lines = spec.lines().map(str::to_string).collect::<Vec<_>>();
+  let heading =
+    lines.iter().position(|line| line.trim_end() == HEADING).expect("parsed section exists");
+  let end = lines
+    .iter()
+    .enumerate()
+    .skip(heading + 1)
+    .find_map(|(index, line)| line.starts_with("## ").then_some(index))
+    .unwrap_or(lines.len());
+  if outputs.is_empty() {
+    let none = lines[heading + 1..end]
+      .iter()
+      .position(|line| line.trim() == NONE_LINE)
+      .map(|index| heading + 1 + index)
+      .expect("the empty output declaration is - (none)");
+    lines[none] = format!("- {output}");
+  } else {
+    lines.insert(end, format!("- {output}"));
+  }
+  let mut joined = lines.join("\n");
+  if spec.ends_with('\n') {
+    joined.push('\n');
+  }
+  Ok(joined)
 }
 
 /// Parse one bullet into an absolute path or glob, a git reference, or `(none)`. The bullet is the whole entry: a

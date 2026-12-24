@@ -2625,6 +2625,10 @@ pub(crate) fn build_tree_index_until(
   if should_stop() {
     return Ok(None);
   }
+  #[cfg(debug_assertions)]
+  if !wait_test_index_build_delay(should_stop)? {
+    return Ok(None);
+  }
   let sessions_dir = store.cfg.sessions_dir();
   let mut times = WalkTimes::default();
   let list_started = Instant::now();
@@ -2748,6 +2752,36 @@ pub(crate) fn build_tree_index_until(
   index.revision = revision_of(&index.structural_lines);
   index.derived_archived_ids = Arc::new(derived_archived_ids);
   Ok(Some(BuiltTreeIndex { index, sessions_dir: sessions_dir_identity, times }))
+}
+
+/// Hold every index build for the debug-only delay `CHARLIEBOT_TEST_TREE_INDEX_BUILD_DELAY_MS`
+/// names, so a test can see the port open while a build still runs. A stop request ends the hold
+/// early, and the build then reports no index.
+#[cfg(debug_assertions)]
+fn wait_test_index_build_delay(should_stop: &mut impl FnMut() -> bool) -> StoreResult<bool> {
+  const DELAY_ENV: &str = "CHARLIEBOT_TEST_TREE_INDEX_BUILD_DELAY_MS";
+  let Ok(value) = std::env::var(DELAY_ENV) else {
+    return Ok(true);
+  };
+  let delay_ms = value
+    .parse::<u64>()
+    .map_err(|error| StoreError::new(format!("parsing {DELAY_ENV}: {error}")))?;
+  if delay_ms == 0 {
+    return Ok(true);
+  }
+  tracing::info!(
+    target: charliebot_core::logging::STORE_LOG_TARGET,
+    delay_ms,
+    "task_tree_index_build_test_delay"
+  );
+  let deadline = Instant::now() + Duration::from_millis(delay_ms);
+  while Instant::now() < deadline {
+    if should_stop() {
+      return Ok(false);
+    }
+    std::thread::sleep(Duration::from_millis(50).min(deadline - Instant::now()));
+  }
+  Ok(!should_stop())
 }
 
 /// The live-log byte offset that a history identity covers: the walk of that history starts here.

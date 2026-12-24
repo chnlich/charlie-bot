@@ -39,7 +39,16 @@ impl Service for SchedulerService {
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       ctx.recovery_done.await;
-      self.scheduler.get().reconcile_default_manager().await?;
+      let scheduler = self.scheduler.get();
+      // The first build of the task-tree index starts here, on a thread of its own: the port does
+      // not wait for it, and a request that arrives during it waits for this build instead of
+      // starting another.
+      scheduler
+        .features
+        .store
+        .spawn_tree_index_prewarm()
+        .expect("the tree index build thread starts");
+      scheduler.reconcile_default_manager().await?;
       self.scheduler.get().report_machinery_literals().await;
       must_schedule::report_at_start(&self.scheduler.get(), &ctx.features).await;
       agent_kill_report::report_at_start(&self.scheduler.get()).await;

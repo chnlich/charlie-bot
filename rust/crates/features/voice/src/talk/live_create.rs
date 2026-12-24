@@ -89,6 +89,7 @@ mod tests {
   use futures_util::{SinkExt, StreamExt};
   use serde_json::json;
   use tokio::net::TcpListener;
+  use tokio::task::JoinHandle;
   use tokio_tungstenite::accept_async;
   use tokio_tungstenite::accept_hdr_async;
   use tokio_tungstenite::tungstenite::Message as TestMessage;
@@ -104,7 +105,7 @@ mod tests {
   /// the Authorization header the create arrived with and the create frame.
   // `accept_hdr_async` fixes its callback error to `ErrorResponse`, an HTTP response object.
   #[allow(clippy::result_large_err)]
-  async fn fake_live(answer: Value) -> (String, tokio::task::JoinHandle<(String, Value)>) {
+  async fn fake_live(answer: Value) -> (String, JoinHandle<(String, Value)>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the fake live service");
     let url = format!("ws://{}/interactions/live", listener.local_addr().expect("the address"));
     let handle = tokio::spawn(async move {
@@ -157,7 +158,7 @@ mod tests {
   }
 
   /// A fake live service that reads one create and never answers it. It holds the socket until its task is aborted.
-  async fn silent_live() -> (String, tokio::task::JoinHandle<()>) {
+  async fn silent_live() -> (String, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the silent service");
     let url = format!("ws://{}/interactions/live", listener.local_addr().expect("the address"));
     let handle = tokio::spawn(async move {

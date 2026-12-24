@@ -62,6 +62,10 @@ impl TurnContribution for VoiceTurnContribution {
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+
+  use charliebot_services::RuntimeHooks;
+
   use super::*;
 
   fn meta(id: &str) -> SessionMetadata {
@@ -91,11 +95,11 @@ mod tests {
       "voice:\n  talk:\n    model: m\n    endpoint: https://synthetic.invalid/v1\n    credential: a.b\n    trial:\n      session: talk-session\n      model: m\n      endpoint: wss://synthetic.invalid/live\n      credential: a.b\n",
     )
     .expect("write the synthetic config");
-    let mut hooks = charliebot_services::RuntimeHooks::new();
+    let mut hooks = RuntimeHooks::new();
     hooks.install_package("features.voice", crate::entry::register_alone).expect("register voice");
     let cfg = hooks.load_config(home.path()).expect("the config loads");
     let repo = RepoRoot::new(Some(
-      std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").into_os_string(),
+      Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").into_os_string(),
     ))
     .expect("the checkout");
     let contribution = VoiceTurnContribution;

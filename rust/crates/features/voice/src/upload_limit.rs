@@ -68,9 +68,10 @@ mod tests {
   use axum::response::Response;
   use axum::routing::post;
   use charliebot_compat::responses;
-  use charliebot_services::FeatureContext;
+  use charliebot_services::{FeatureContext, RuntimeHooks};
   use futures_util::{StreamExt, stream};
   use serde_json::{Map, Value, json};
+  use tempfile::TempDir;
   use tower::ServiceExt;
 
   use super::{UPLOAD_LIMIT_BYTES, read_upload_form};
@@ -83,9 +84,9 @@ mod tests {
   const BOUNDARY: &str = "synthetic-boundary";
   const CHUNK_BYTES: usize = 64 * 1024;
 
-  fn features_over_empty_home(home: &tempfile::TempDir) -> Arc<FeatureContext> {
+  fn features_over_empty_home(home: &TempDir) -> Arc<FeatureContext> {
     std::fs::write(home.path().join("config.yaml"), "").expect("write the synthetic config");
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.voice", crate::entry::register_alone)
       .expect("register the voice config section");

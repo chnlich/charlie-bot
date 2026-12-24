@@ -144,6 +144,7 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
       stdin: command.stdin.clone(),
       heredoc_expansions: command.heredoc_expansions,
       scope: command.scope.clone(),
+      piped: command.piped,
       line: command.line,
     };
     let mut tail_dir = command_dir.clone();

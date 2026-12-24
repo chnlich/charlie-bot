@@ -3,7 +3,7 @@
 //!
 //! The words of a command come from the shared `scan_guard::command` module.
 
-use crate::commands::scan_guard::command::{base_name, python_module};
+use crate::commands::scan_guard::command::{Invocation, base_name, is_python, python_module};
 
 /// The variable that selects the GPUs a process sees.
 pub const CUDA_VISIBLE_DEVICES: &str = "CUDA_VISIBLE_DEVICES";
@@ -82,6 +82,20 @@ pub fn gpu_launch(argv: &[String], launchers: &[String]) -> Option<String> {
     .iter()
     .find(|launcher| name == *launcher || name.ends_with(&format!("/{launcher}")))
     .map(|launcher| format!("launcher {launcher}"))
+}
+
+/// The interpreter a command runs directly: `python`, `python3`, `python3.x`, `uv` or `pytest`, including the `uv run`
+/// stage whose peeled argv no longer shows it. Such a command needs `CUDA_VISIBLE_DEVICES` cleared explicitly.
+pub fn direct_compute(invocation: &Invocation) -> Option<String> {
+  let name = base_name(invocation.argv.first()?);
+  if is_python(name) || matches!(name, "uv" | "pytest") {
+    return Some(name.to_string());
+  }
+  invocation
+    .stages
+    .iter()
+    .any(|stage| stage.len() >= 2 && base_name(&stage[0]) == "uv" && stage[1] == "run")
+    .then(|| "uv".to_string())
 }
 
 #[cfg(test)]
@@ -166,5 +180,25 @@ mod tests {
   fn bare_python_and_inline_code_are_not_launches() {
     assert!(gpu_launch(&words("python3 -c import_json"), &[]).is_none());
     assert!(gpu_launch(&words("python3 check.py"), &["check".to_string()]).is_none());
+  }
+
+  #[test]
+  fn direct_compute_names_each_interpreter_form() {
+    for text in [
+      "python check.py",
+      "python3 -c 'import json'",
+      "/venv/bin/python3.11 run.py",
+      "uv pip install x",
+      "pytest tests/t.py",
+      "uv run python check.py",
+      "env FOO=1 uv run --with x pytest t.py",
+    ] {
+      assert!(direct_compute(&invocation(text)).is_some(), "{text}");
+    }
+    for text in
+      ["nvidia-smi", "grep x y", "echo hi", "job-queue submit --command x", "train.entry c"]
+    {
+      assert!(direct_compute(&invocation(text)).is_none(), "{text}");
+    }
   }
 }

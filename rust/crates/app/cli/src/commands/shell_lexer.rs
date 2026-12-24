@@ -9,6 +9,8 @@
 //! the body's substitutions; `Bodies::Script` also reads the body of a heredoc that a shell or `ssh` runs as a script.
 //! An unclosed quote, a `)` that opens nothing, and a `case` without its `esac` are errors.
 
+mod pipe;
+
 use std::mem;
 
 use charliebot_core::ssh::SSH_PROGRAM;
@@ -59,6 +61,9 @@ pub struct Command {
   pub heredoc_expansions: bool,
   /// The subshells the command runs in. A fresh id marks each parenthesized or substituted command list.
   pub scope: Vec<usize>,
+  /// Whether a `|` joins this command to the one before it, so its stdin is that command's stdout. `||` and the
+  /// other list separators do not set it.
+  pub piped: bool,
   /// The line the first word is on.
   pub line: usize,
 }
@@ -178,6 +183,8 @@ struct Reader {
   /// Whether the word being built holds a `$` or a backtick inside double quotes. A nested list reads its own words,
   /// so each descent clears the mark and restores it after.
   word_expansion: bool,
+  /// Whether the next finished command is the right side of a `|` (or `|&`), so its stdin is the left side's stdout.
+  piped_pending: bool,
 }
 
 impl Reader {
@@ -204,6 +211,7 @@ impl Reader {
       scope: Vec::new(),
       next_scope_id: 1,
       word_expansion: false,
+      piped_pending: false,
     }
   }
 
@@ -268,10 +276,11 @@ impl Reader {
 
   /// Reads commands until `close`, which is consumed, or to the end of the text when `close` is `None`. `close` is `)`
   /// inside `$(...)` and a backtick inside a backtick substitution. A substitution runs in a scope of its own, and the
-  /// list restores the `case` state, the operand and the scope it found.
+  /// list restores the `case` state, the operand, the pending pipe mark and the scope it found.
   fn read_list(&mut self, close: Option<char>) -> Result<(), String> {
     let outer_arms = mem::take(&mut self.arms);
     let outer_operand = mem::replace(&mut self.operand, Operand::Word);
+    let outer_piped = mem::take(&mut self.piped_pending);
     let outer_depth = self.scope.len();
     if close.is_some() {
       let scope = self.fresh_scope_id();
@@ -281,6 +290,7 @@ impl Reader {
     self.scope.truncate(outer_depth);
     self.arms = outer_arms;
     self.operand = outer_operand;
+    self.piped_pending = outer_piped;
     result
   }
 
@@ -308,7 +318,8 @@ impl Reader {
           }
         }
         '&' if self.peek() == Some('>') => self.redirect('&', &mut word, &mut words)?,
-        '&' | '|' => self.separate(&mut word, &mut words),
+        '|' => self.pipe(&mut word, &mut words),
+        '&' => self.separate(&mut word, &mut words),
         ';' => {
           self.end(&mut word, &mut words);
           self.arm_terminator();
@@ -583,6 +594,7 @@ impl Reader {
         stdin: finished.stdin,
         heredoc_expansions: finished.heredoc_expansions,
         scope: self.scope.clone(),
+        piped: mem::take(&mut self.piped_pending),
         line: finished.line,
       };
       self.done.push((finished.id, command));

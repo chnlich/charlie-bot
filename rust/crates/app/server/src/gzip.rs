@@ -385,9 +385,11 @@ mod tests {
   use charliebot_compat::compression::{accepted_weight, gzip_level_four};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::{CreateTask, TaskCaller};
-  use serde_json::Map;
+  use flate2::read::GzDecoder;
+  use serde_json::{Map, Value};
   use std::io::Read;
   use std::sync::Arc;
+  use std::time::Duration;
   use tower::ServiceExt;
 
   #[test]
@@ -513,7 +515,7 @@ mod tests {
   /// The bytes a gzip response carried before the deflate.
   fn inflated(body: &[u8]) -> String {
     let mut text = String::new();
-    flate2::read::GzDecoder::new(body).read_to_string(&mut text).unwrap();
+    GzDecoder::new(body).read_to_string(&mut text).unwrap();
     text
   }
 
@@ -660,7 +662,7 @@ mod tests {
         sent.send(second).expect("the first compression waits for the second answer");
       });
       received
-        .recv_timeout(std::time::Duration::from_secs(10))
+        .recv_timeout(Duration::from_secs(10))
         .expect("the second response read and wrote the memo during this compression");
       gzip_memoized_body(&body)
     });
@@ -816,7 +818,7 @@ mod tests {
     assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "gzip");
     assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), &body.len().to_string());
     let mut inflated = String::new();
-    flate2::read::GzDecoder::new(&body[..]).read_to_string(&mut inflated).unwrap();
+    GzDecoder::new(&body[..]).read_to_string(&mut inflated).unwrap();
     assert_eq!(inflated, large);
 
     let (headers, body) =
@@ -833,7 +835,7 @@ mod tests {
     assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "gzip");
     assert!(headers.get(header::CONTENT_LENGTH).is_none());
     let mut inflated = String::new();
-    flate2::read::GzDecoder::new(&body[..]).read_to_string(&mut inflated).unwrap();
+    GzDecoder::new(&body[..]).read_to_string(&mut inflated).unwrap();
     assert_eq!(inflated, format!("{}{}", "a".repeat(10), "b".repeat(10)));
 
     let chunks = stream::iter(
@@ -1008,9 +1010,7 @@ mod tests {
         }
         Some(_) => {
           let mut inflated = Vec::new();
-          flate2::read::GzDecoder::new(&bytes[..])
-            .read_to_end(&mut inflated)
-            .expect("the window inflates");
+          GzDecoder::new(&bytes[..]).read_to_end(&mut inflated).expect("the window inflates");
           inflated
         }
       };
@@ -1089,13 +1089,11 @@ mod tests {
         None => bytes.to_vec(),
         Some(_) => {
           let mut inflated = Vec::new();
-          flate2::read::GzDecoder::new(&bytes[..])
-            .read_to_end(&mut inflated)
-            .expect("the status inflates");
+          GzDecoder::new(&bytes[..]).read_to_end(&mut inflated).expect("the status inflates");
           inflated
         }
       };
-      serde_json::from_slice::<serde_json::Value>(&plain).expect("the status body is JSON");
+      serde_json::from_slice::<Value>(&plain).expect("the status body is JSON");
     }
   }
 }

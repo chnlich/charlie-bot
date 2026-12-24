@@ -1,11 +1,13 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, PipeWriter, Read, Write};
 use std::ops::RangeInclusive;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -15,11 +17,12 @@ use std::time::{Duration, Instant, SystemTime};
 mod hold;
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, write_executable};
+use hold::HeldTest;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use regex::Regex;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const RELEASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const READY_LINE: &str = "fake_server_ready";
@@ -126,7 +129,7 @@ fn launcher_log_writer_outlives_sigint_and_records_the_exit_line() {
 #[test]
 #[ignore = "integration"]
 fn the_launcher_group_ends_with_a_killed_test_process() {
-  let mut held_test = hold::HeldTest::start("hold_the_launcher_group_subprocess_entry");
+  let mut held_test = HeldTest::start("hold_the_launcher_group_subprocess_entry");
   let text = held_test.recorded();
   let field = |name: &str| {
     text
@@ -225,7 +228,7 @@ fn launcher_with_current_runs_the_release_binary_with_the_repo_root() {
   assert!(record_path.exists(), "{}", run.stderr);
   assert_eq!(run.code, 0, "{}", run.stderr);
   assert_server_scope(&run, &sandbox, "charliebot-server", &releases);
-  let record: serde_json::Value =
+  let record: Value =
     serde_json::from_slice(&fs::read(&record_path).expect("read the release environment record"))
       .expect("the release environment record is JSON");
   assert_eq!(record, json!({"CHARLIEBOT_REPO_ROOT": harness::repo_root().display().to_string()}));
@@ -753,7 +756,7 @@ fn wait_for_exit(child: &mut Child) -> ExitStatus {
 
 /// The writer's console copy: its stdout lines, received on a channel from a reader thread.
 struct Console {
-  lines: mpsc::Receiver<String>,
+  lines: Receiver<String>,
   seen: Vec<String>,
 }
 
@@ -1017,7 +1020,7 @@ struct ProcessGroup {
   launcher: Child,
   watchdog: Child,
   /// The pipe's write end, held only here: dropping it ends the watchdog's read, and with it the group.
-  pipe: Option<std::io::PipeWriter>,
+  pipe: Option<PipeWriter>,
 }
 
 impl ProcessGroup {
@@ -1060,7 +1063,7 @@ impl Drop for ProcessGroup {
 fn write_aged(path: &Path, contents: &str, days: u64) {
   fs::write(path, contents).expect("write the fixture log");
   let when = SystemTime::now() - Duration::from_secs(days * 86_400);
-  fs::OpenOptions::new()
+  OpenOptions::new()
     .write(true)
     .open(path)
     .and_then(|file| file.set_modified(when))
@@ -1121,7 +1124,7 @@ fn server_log_retention_keeps_the_window_and_the_newest_passing_switch_record() 
 /// Sets the last change of the directory at `path` `days` days back.
 fn age_dir(path: &Path, days: u64) {
   let when = SystemTime::now() - Duration::from_secs(days * 86_400);
-  fs::File::open(path).and_then(|dir| dir.set_modified(when)).expect("age the fixture directory");
+  File::open(path).and_then(|dir| dir.set_modified(when)).expect("age the fixture directory");
 }
 
 /// The retention script removes a live-capture stage whose directory is past the window and keeps the recent stage and

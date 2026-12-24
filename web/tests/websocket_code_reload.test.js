@@ -4,11 +4,11 @@ const test = require('node:test');
 const {loadWebsocketContext} = require('./websocket_context_stub');
 
 // One websocket harness for the release decisions. The sessionStorage stub behaves like the tab store, the document
-// records dispatched page events, and the release notice and shell warm are the page functions websocket.js calls.
+// records dispatched page events, and the release notice and reload are the page functions websocket.js calls; the
+// reported asset version is websocket.js's own state, read back through lastServerAssetVersion.
 function buildHarness({version = 'v1', initialStorage = [], opener = null} = {}) {
   const events = [];
   const notices = [];
-  const warms = [];
   const reloaded = [];
   const store = new Map(initialStorage);
   const listeners = new Map();
@@ -34,13 +34,9 @@ function buildHarness({version = 'v1', initialStorage = [], opener = null} = {})
     },
     opener,
     showReleaseNotice: (kind, detail) => notices.push({kind, detail}),
-    warmReleaseShell: (peer) => {
-      warms.push(peer);
-      return Promise.resolve({stored: true});
-    },
     reloadPastStoredShell: () => reloaded.push('reload'),
   });
-  return {context, FakeWebSocket, events, notices, warms, reloaded, store};
+  return {context, FakeWebSocket, events, notices, reloaded, store};
 }
 
 function catchupComplete(socket, assetVersion = 'v1') {
@@ -145,8 +141,8 @@ test('a catch-up clears the protocol recovery mark', () => {
   assert.equal(store.has('charliebot-protocol-recovery'), false);
 });
 
-test('a compatible release mismatch shows the update notice, reports the mismatch and warms that shell once', () => {
-  const {context, FakeWebSocket, events, notices, warms, reloaded} = buildHarness();
+test('a compatible release mismatch shows the update notice, reports the mismatch and notes the server version', () => {
+  const {context, FakeWebSocket, events, notices, reloaded} = buildHarness();
 
   context.connectWS();
   const socket = FakeWebSocket.instances[0];
@@ -155,7 +151,7 @@ test('a compatible release mismatch shows the update notice, reports the mismatc
 
   assert.deepEqual(reloaded, []);
   assert.deepEqual(notices.map((notice) => notice.kind), ['update']);
-  assert.deepEqual(warms, ['v2']);
+  assert.equal(context.lastServerAssetVersion(), 'v2', 'the catch-up reports the server version once');
   const reports = mismatches(events);
   assert.equal(reports.length, 1);
   assert.equal(reports[0].cause, 'stale_asset');
@@ -164,14 +160,14 @@ test('a compatible release mismatch shows the update notice, reports the mismatc
   assert.equal(reports[0].script_path, null);
 });
 
-test('a catch-up naming the page own release reloads nothing and shows no notice', () => {
-  const {context, FakeWebSocket, events, notices, warms, reloaded} = buildHarness();
+test('a catch-up naming the page own release reloads nothing, shows no notice and still notes the version', () => {
+  const {context, FakeWebSocket, events, notices, reloaded} = buildHarness();
 
   context.connectWS();
   catchupComplete(FakeWebSocket.instances[0], 'v1');
 
   assert.deepEqual(reloaded, []);
   assert.deepEqual(notices, []);
-  assert.deepEqual(warms, []);
+  assert.equal(context.lastServerAssetVersion(), 'v1');
   assert.deepEqual(mismatches(events), []);
 });

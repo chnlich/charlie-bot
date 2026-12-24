@@ -7,6 +7,7 @@ const vm = require('node:vm');
 
 const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'release-notice.js'), 'utf8');
 const RELOAD_STATE = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'reload-state.js'), 'utf8');
+const RELOAD = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'release-reload.js'), 'utf8');
 
 function element(tag) {
   return {
@@ -50,18 +51,22 @@ function buildPage() {
     document,
     window: {addEventListener: () => {}},
     STATIC_ASSET_VERSION: 'v1',
+    URL,
+    location: {href: 'http://localhost/', replace: (url) => reloaded.push(url)},
+    navigator: {},
+    history: {replaceState: () => {}},
     sessionStorage: {
       getItem: (key) => sessionStorageData.get(key) ?? null,
       setItem: (key, value) => sessionStorageData.set(key, String(value)),
       removeItem: (key) => sessionStorageData.delete(key),
     },
     setTimeout: () => 1,
-    reloadPastStoredShell: () => reloaded.push('reload'),
     CustomEvent,
   };
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(RELOAD_STATE, context, {filename: 'reload-state.js'});
+  vm.runInContext(RELOAD, context, {filename: 'release-reload.js'});
   vm.runInContext(SOURCE, context, {filename: 'release-notice.js'});
   return {context, body, main, events, reloaded, sessionStorageData};
 }
@@ -74,7 +79,8 @@ test('the update notice reserves its height and its click records the versions b
   assert.equal(banner.dataset.kind, 'update');
   assert.match(page.main.style.height, /calc\(var\(--app-h,100dvh\) - 32px\)/);
   banner.children[2].onclick();
-  assert.deepEqual(page.reloaded, ['reload']);
+  assert.deepEqual(page.reloaded, ['http://localhost/?reloading=1'],
+      'a page without the release update flow reloads past the stored shell');
   const cause = JSON.parse(page.sessionStorageData.get('charliebot-page-load-cause'));
   assert.equal(cause.cause, 'user_update');
   assert.equal(cause.page_version, 'v1');

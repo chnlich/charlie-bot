@@ -454,12 +454,14 @@ async function restartRep(ctx, name) {
     // and a usable hidden page no longer reloads itself: it shows the update notice instead. The bench clicks the
     // notice's own Update now — the page's reload path — while the tab is still hidden, so the navigation the
     // cell names still runs. A notice that never comes leaves the point's wait to hit the cap, as before.
+    let clickAt = null;
     if (cell.hidden && (cell.point === 'navigation' || cell.point === 'loaded')) {
       const notice = await pollFor(
         () => tab.evaluate("Boolean(document.getElementById('charliebot-release-notice'))"),
         Math.max(0, capAt - Date.now()),
       );
       if (notice !== null) {
+        clickAt = Date.now();
         await tab.evaluate("document.querySelector('#charliebot-release-notice button')?.click()");
       }
     }
@@ -516,6 +518,10 @@ async function restartRep(ctx, name) {
       // Report only: the wait from the return to the probe row's paint.
       probeWaitMs: Math.max(0, rowAt - restoreAt),
       documentsMs: observer.state.documents.map((at) => at - releaseAt),
+      // The bench's Update now click, the switch (the first document that started after it) and the catch-up, for
+      // click-to-caught-up and switch-to-caught-up readings. A cell that clicks nothing records no click.
+      clickMs: clickAt === null ? null : clickAt - releaseAt,
+      caughtUpMs: caughtUp.at - releaseAt,
       capped,
       // The page's own count of its replay (plan 6 v4 section 4.2). A hidden repetition that counts 0 is invalid: rerun.
       catchupBytes: telemetry.bytes,

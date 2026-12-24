@@ -528,6 +528,8 @@ test('Reply opens a box under the item with the cursor in it; Send posts at once
     'the box sits under the item');
     assert.equal((await buttonState(page, ITEM_BUTTONS, 'Reply')).disabled, true,
       'the Reply button greys while its box is open');
+    assert.equal(await page.evaluate('StatusShortcuts.holdsReplyText()'), true,
+      'an open box holds the automatic update switch');
 
     await typeReply(page, 'Yes, take it');
     await clickButton(page, REPLY_BOX, 'Send');
@@ -539,6 +541,7 @@ test('Reply opens a box under the item with the cursor in it; Send posts at once
     assert.equal(await page.evaluate('document.querySelectorAll("[data-undo-strip]").length'), 0,
       'a reply shows no undo strip');
     assert.equal(await replyText(page), null, 'the box closes once the message is sent');
+    await until(async () => !(await page.evaluate('StatusShortcuts.holdsReplyText()')), 'the post to settle');
 
     // The server then marks the item with the Reply label: the grey mark stands in place of the button.
     await sleep(100);

@@ -592,6 +592,8 @@ function handleSubscribed(data) {
 function handleCatchupComplete(data) {
   if (replayDone || data.subscription !== replaySubscription) return;
   replayDone = true;
+  // The release update path compares the stored shell's release with the version the server last reported.
+  noteServerAssetVersion(data.asset_version);
   document.dispatchEvent(new CustomEvent('charliebot:client-socket-catchup', {
     detail: {
       subscription: data.subscription,
@@ -602,7 +604,8 @@ function handleCatchupComplete(data) {
     },
   }));
   // The protocol was accepted, so a protocol recovery loop is over. A server on another release leaves this page
-  // working: the page diagnoses the mismatch, warms the release's shell for the next open, and offers the update.
+  // working: the page diagnoses the mismatch and offers the update, and release-update.js warms the release's
+  // shell for the next open.
   sessionStorage.removeItem(PROTOCOL_RECOVERY_KEY);
   if (data.asset_version !== STATIC_ASSET_VERSION) handleReleaseMismatch(data.asset_version);
 }
@@ -628,13 +631,24 @@ function dropFrameHold() {
 // ---------------------------------------------------------------------------
 // Release and protocol recovery
 // ---------------------------------------------------------------------------
+// The release the server last reported to this page: a catch-up frame's asset_version, or a version check's peer
+// that release-update.js notes off the version-mismatch event. The release update path compares the stored shell's
+// release with it, so no path opens a page older than the version last received.
+let reportedAssetVersion = null;
+
+function noteServerAssetVersion(version) {
+  if (typeof version === 'string' && version !== '') reportedAssetVersion = version;
+}
+
+function lastServerAssetVersion() {
+  return reportedAssetVersion;
+}
+
 // A protocol refusal is fatal to this page's socket, so one automatic recovery reload is allowed per tab. The marker
 // crosses that one navigation and clears only when a catch-up completes against the new protocol. A second refusal
 // leaves the page in place with its connection notice. A compatible release mismatch is not fatal: it shows the
-// ordinary update notice and warms the new shell for the next normal open.
-const releaseShellWarms = new Set();
-
-// A hidden refused page waits for visibility, as it did before the notice existed, and then runs the one recovery.
+// ordinary update notice, and release-update.js warms the new shell for the next open off the version-mismatch
+// event.
 let protocolRecoveryWaiting = false;
 
 function handleProtocolClose() {
@@ -667,10 +681,6 @@ function handleReleaseMismatch(peerVersion) {
   };
   document.dispatchEvent(new CustomEvent('charliebot:version-mismatch', {detail}));
   showReleaseNotice('update', detail);
-  if (!releaseShellWarms.has(peerVersion)) {
-    releaseShellWarms.add(peerVersion);
-    warmReleaseShell(peerVersion).catch((error) => console.error('the release shell warm failed:', error));
-  }
 }
 
 function _bumpEventCursor(ev) {

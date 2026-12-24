@@ -477,6 +477,9 @@ const EXCEPTIONS = [
   ...byFile('web/static/js/sidebar/session-older.js', [
     ['sentinel.innerHTML = \'Loading older messages&hellip;\';', PROSE_REASON],
   ]),
+  ...byFile('web/static/js/release-update.js', [
+    ["const UPDATE_PREPARING_LABEL = 'Preparing…';", PROSE_REASON],
+  ]),
   ...byFile('web/templates/events_viewer.html', [
     ['placeholder="e.g. user, assistant, result …"', PROSE_REASON],
     ['Loading events…', PROSE_REASON],

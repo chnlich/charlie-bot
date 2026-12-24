@@ -594,6 +594,12 @@
     return [...replyDrafts.values()].some((draft) => draft.sessionId === sessionId);
   }
 
+  // Whether the page holds reply text of any session: an open box, or a reply whose post is under way. Both live only
+  // in this page, so a navigation loses them.
+  function holdsReplyText() {
+    return replyDrafts.size > 0 || replySending.size > 0;
+  }
+
   // Whether the reader types in a reply box now: the box has the focus and the page is in view. The status panel holds
   // its redraw while this is true.
   function typingInReply() {
@@ -621,6 +627,7 @@
     itemAfterLine,
     orphanReplies,
     hasOpenReply,
+    holdsReplyText,
     typingInReply,
     targetStrips,
     undoStrip,

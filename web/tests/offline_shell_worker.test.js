@@ -1501,6 +1501,28 @@ test('a navigation that carries the reload parameter goes to the network, though
   assert.equal(reload.responded, false, 'a reload past the stored shell is left to the network');
 });
 
+// An update navigation names the release the page last received. That release's worker answers its stored shell
+// without waiting on the server's build; any other release goes to the network.
+test('an update navigation takes the stored shell of the named release without the build check', async () => {
+  const h = harness();
+  h.state.network = async () => new Response('<html>shell</html>', {status: 200, headers: {ETag: '"s"'}});
+  const channel = messageChannel();
+  await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
+  assert.equal(channel.replies[0].stored, true, 'a shell is stored');
+
+  h.state.network = async () => new Response('<html>network page</html>', {status: 200});
+  const unanswered = new Promise(() => {});
+  const same = await answerNow(h, request(ORIGIN + '/?session=' + SESSION + '&update=v1', {mode: 'navigate'}),
+      unanswered);
+  assert.equal(await same.response.text(), '<html>shell</html>', 'the stored shell answers before any build check');
+
+  const callsBefore = h.state.calls.length;
+  const other = await answer(h, request(ORIGIN + '/?session=' + SESSION + '&update=v2', {mode: 'navigate'}),
+      buildAnswer('v1'));
+  assert.equal(await other.response.text(), '<html>network page</html>', 'another release goes to the network');
+  assert.equal(h.state.calls.length, callsBefore + 1, 'the network answered the navigation itself');
+});
+
 test('a cache miss after a release switch never stores a new file under the old version', async () => {
   const shared = makeCaches();
   const oldWorker = harness({version: 'v1', cacheStorage: shared});

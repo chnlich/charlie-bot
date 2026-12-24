@@ -44,6 +44,10 @@ const NETWORK_ONLY_HEADER = 'X-CharlieBot-Network-Only';
 // The address parameter a reload past the stored shell carries (release-reload.js reloadPastStoredShell). A navigation
 // that carries it goes to the network, so the stored shell never answers the reload the close asked for.
 const RELOAD_PAST_SHELL_PARAM = 'reloading';
+// The address parameter a stored-shell update navigation carries (release-update.js switchToStoredShell): the release
+// the page last received. The worker of that release answers it from its stored shell with no wait on the server's
+// build; any other worker leaves it to the network.
+const UPDATE_SHELL_PARAM = 'update';
 // The wait before a copy is read again. A worker that just started can match before the cache's disk index has
 // settled, so a copy's first match may miss although the copy is stored; one wait cap later the match answers. A
 // first screen's network race re-reads at each cap, and a sidebar list re-reads once before it asks the network.
@@ -106,7 +110,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/' && url.searchParams.has('session') && request.mode === 'navigate') {
-    if (!url.searchParams.has(RELOAD_PAST_SHELL_PARAM)) event.respondWith(answerShell(event, request));
+    if (url.searchParams.has(UPDATE_SHELL_PARAM)) {
+      event.respondWith(answerUpdate(event, request, url.searchParams.get(UPDATE_SHELL_PARAM)));
+    } else if (!url.searchParams.has(RELOAD_PAST_SHELL_PARAM)) {
+      event.respondWith(answerShell(event, request));
+    }
   } else if (url.pathname.startsWith('/static/')) {
     event.respondWith(answerFile(event, request));
   } else if (isFirstScreenPath(url.pathname) || isSidebarListRequest(url)) {
@@ -162,6 +170,18 @@ function responseMatchesRequestVersion(url, response) {
 async function answerShell(event, request) {
   const build = await serverBuildOf(event);
   if (build !== undefined && build !== WORKER_CONFIG.version) return fetch(request);
+  return storedShell(request);
+}
+
+// The update switch's shell: the stored one when this worker is the release the page last received. The page already
+// compared the versions, so the answer waits on no build check; the preload the browser sent is only kept alive.
+async function answerUpdate(event, request, version) {
+  if (version !== WORKER_CONFIG.version) return fetch(request);
+  event.waitUntil(Promise.resolve(event.preloadResponse).catch(() => {}));
+  return storedShell(request);
+}
+
+async function storedShell(request) {
   const cache = await caches.open(SHELL_CACHE);
   for (let attempt = 0; attempt < 3; attempt++) {
     const shell = await cache.match(SHELL_KEY);

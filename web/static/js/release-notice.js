@@ -82,11 +82,14 @@ function showReleaseNotice(kind, detail) {
       peer_version: detail.peer_version,
       script_path: detail.script_path,
     });
-    reloadPastStoredShell();
+    // The registered handler is the chat page's release update flow; a page without one (the diff view) reloads.
+    releaseUpdateClick(kind, button);
   };
   banner.appendChild(label);
   banner.appendChild(text);
   banner.appendChild(button);
+  // A repeat of this notice (every catch-up repeats the update one) builds a new button: a preparing wait moves to it.
+  if (typeof adoptPreparingUpdateButton === 'function') adoptPreparingUpdateButton(kind, button);
 
   document.body.insertBefore(banner, document.body.firstChild);
   holdReleaseNoticeSpace();

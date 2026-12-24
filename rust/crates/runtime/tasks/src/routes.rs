@@ -43,6 +43,7 @@ use crate::delegate_replay;
 use crate::delegate_sources;
 use crate::detached_run;
 use crate::dispatch;
+use crate::expected_outputs_pushable::{self, Unpushable};
 use crate::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
 use crate::session_relay;
 use crate::session_relay::SessionMessageRequest;
@@ -480,6 +481,10 @@ async fn run_delegation(
       error.to_string(),
     ));
   }
+  let dispatcher = (&*features.store, request.session_id.as_str());
+  if let Err(error) = expected_outputs_pushable::check(&task_spec, Some(dispatcher)).await {
+    return delegate_error_response(error.into());
+  }
   let pool = Arc::clone(&runtime.pool);
   // An explicit --backend names the backend. Otherwise the router chooses when backends.routing is set, and the pool
   // path runs when routing is unset or the router gives no answer.
@@ -636,6 +641,15 @@ enum DelegateError {
   Refused(StatusCode, String),
 }
 
+impl From<Unpushable> for DelegateError {
+  fn from(error: Unpushable) -> Self {
+    match error {
+      Unpushable::Refused(detail) => Self::Refused(StatusCode::BAD_REQUEST, detail),
+      Unpushable::Failed(detail) => Self::Internal(detail),
+    }
+  }
+}
+
 /// A bound delegation: the round of a prompt task that the calling session binds. The task's kind, session, note and
 /// host hold are checked first, each answering its refusal. The one-round check, the worker's creation and its run
 /// registration then share the tree control lock, so a second delegation of the task cannot start between them.
@@ -725,6 +739,8 @@ async fn delegate_bound_round(
   if let Some(refusal) = crate::force_push_grant::dispatch_refusal(&round_spec).map_err(internal)? {
     return Err(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
+  let dispatcher = (&*features.store, request.session_id.as_str());
+  expected_outputs_pushable::check(&round_spec, Some(dispatcher)).await?;
   let create_request = CreateTask {
     request_id: round.request_id.clone(),
     task_parent_id: Some(request.session_id.clone()),

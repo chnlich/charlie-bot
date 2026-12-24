@@ -681,6 +681,45 @@ async fn a_force_push_grant_on_a_script_run_task_is_refused_at_dispatch() -> any
   Ok(())
 }
 
+/// A declared branch that the task cannot publish is refused and creates no worker; the landing target, a granted
+/// branch and a branch that origin holds are admitted.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_expected_ref_the_worker_cannot_push_is_refused_at_dispatch() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  synthetic_git(&repo, &["push", "-q", "origin", "main:refs/heads/published"])?;
+  let scripts = Scripts::new(vec![result_script("done"); 3]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let router = routes::routes(&stack.tasks);
+  let body = |task_type: &str, branch: &str| {
+    let mut body = delegate_body(&manager.id, &repo, task_type);
+    body["description"] =
+      json!(task_spec_markdown(&format!("## Goal\n\npublish {branch}")).replace(
+        "## Expected Outputs\n- (none)",
+        &format!("## Expected Outputs\n- ref:refs/heads/{branch}")
+      ));
+    body
+  };
+
+  for task_type in ["implement", "script-run"] {
+    let (status, response) = post_delegate(&router, body(task_type, "absent")).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert!(text(&response, "detail")?.contains("ref:refs/heads/absent"), "{response}");
+  }
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+
+  let mut granted = body("quick-edit", "granted");
+  granted["force_push_branch"] = json!("granted");
+  for admitted in [granted, body("script-run", "published"), body("implement", "main")] {
+    let (status, response) = post_delegate(&router, admitted).await?;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    settle_runs(&stack, &text(&response, "session_id")?).await?;
+  }
+  Ok(())
+}
+
 /// Each repo-scoped type takes `repo_path` and `base_branch` together, so one of them alone is refused. Covers the six
 /// parametrized cases (three types, two halves).
 #[tokio::test]

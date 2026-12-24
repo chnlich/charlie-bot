@@ -10,6 +10,8 @@ use charliebot_store::reply_order::Receipt;
 use charliebot_tasks::turn_hooks::received_receipts;
 use serde_json::Value;
 
+use crate::listener::thread_choice::answers_by_default;
+
 use super::{
   NO_REPLY_NOTICE, ThreadAdapter, ThreadNotice, ThreadPlatform, ThreadReplyError, event_by_id,
   failed_turn_guidance, load_chat_events, no_reply_record, noticed, post_notice, quiet_round,
@@ -78,6 +80,29 @@ pub fn check_thread_reply(
       .join(", ")
   });
   Ok(CheckResult::Block(failed_turn_guidance(platform, unanswered.as_deref())))
+}
+
+/// `check_thread_reply` for a stored session: a block also states the `--thread` value of each unanswered thread when
+/// a reply with no `--thread` would not post into one of them.
+pub async fn check_session_reply(
+  platform: &ThreadPlatform,
+  features: &FeatureContext,
+  input: &TurnInput,
+) -> anyhow::Result<CheckResult> {
+  let result = check_thread_reply(platform, input)?;
+  if !matches!(result, CheckResult::Block(_)) {
+    return Ok(result);
+  }
+  let (open, _) = unanswered_summons(platform, &input.turn)?;
+  let threads: Vec<String> =
+    open.iter().filter_map(|(_, block)| (platform.listener.thread_of)(block)).collect();
+  for thread in &threads {
+    if !answers_by_default(platform, features, &input.session_id, thread).await? {
+      let guidance = failed_turn_guidance(platform, Some(&threads.join(", ")));
+      return Ok(CheckResult::Block(guidance));
+    }
+  }
+  Ok(result)
 }
 
 /// Whether a `turn_hooks` record of the turn holds the `thread-reply` block.

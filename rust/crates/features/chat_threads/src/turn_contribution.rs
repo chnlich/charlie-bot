@@ -22,7 +22,7 @@ use crate::driver::ChannelDriver;
 use crate::listener::arrival;
 use crate::listener::{sender_opener, sender_role};
 use crate::reply_event::reply_line;
-use crate::thread_entry::reply_check::{THREAD_REPLY_ENTRY, check_thread_reply, show_turn_notice};
+use crate::thread_entry::reply_check::{THREAD_REPLY_ENTRY, check_session_reply, show_turn_notice};
 use crate::thread_entry::{self, thread_reply_contract, thread_reply_segments};
 
 /// The turn contribution of the chat platform `D`. It holds the handles the driver's adapter and the failed-turn audit
@@ -137,12 +137,12 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
   fn run_turn_end_check<'a>(
     &'a self,
     name: &'a str,
-    _features: &'a Arc<FeatureContext>,
+    features: &'a Arc<FeatureContext>,
     input: &'a TurnInput,
   ) -> BoxFuture<'a, anyhow::Result<CheckResult>> {
     Box::pin(async move {
       match name {
-        THREAD_REPLY_ENTRY => check_thread_reply(D::platform(), input),
+        THREAD_REPLY_ENTRY => check_session_reply(D::platform(), features, input).await,
         other => {
           anyhow::bail!(
             "the {} contribution answers no turn-end check named {other}",

@@ -1,10 +1,10 @@
 //! The operator's direct-message place on Discord. A Discord DM has no threads, so a place is a chain of replies: its
 //! root is a top-level message of the DM, and a message belongs to the chain when it replies to a message of the chain,
-//! or is a post the place's session made after the root. The place's origin is the ordinary Discord one with the fixed
+//! or is a post of the place's session that no other chain holds (`assign_chains`). The place's origin is the ordinary Discord one with the fixed
 //! guild word `DM_GUILD`, the DM channel as parent channel and the root message id as thread id, so its listener key is
 //! `dm-<DM channel>-<root>`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use charliebot_core::config::CharlieBotConfig;
@@ -68,14 +68,12 @@ pub(crate) fn reply_target_of(message: &Message) -> Option<&str> {
   message.message_reference.as_ref()?.message_id.as_deref()
 }
 
-/// The root of the listened DM place in `channel` that holds the post `post` of `session`: of the places that the
-/// session or its elone successors hold there, the newest root the post follows.
-fn place_root_holding(
+/// The roots of the listened DM places in `channel` that `session` or its elone successors hold.
+fn session_roots(
   features: &FeatureContext,
   session: &str,
   channel: &str,
-  post: &str,
-) -> Result<Option<String>> {
+) -> Result<HashSet<String>> {
   let home = arrival::home_of(features)?;
   let mut places = Vec::new();
   for heir in post_heirs::heirs(features, session)? {
@@ -85,15 +83,101 @@ fn place_root_holding(
     places
       .into_iter()
       .filter_map(|(key, _)| {
-        split_key(&key, 3).and_then(|parts| {
-          (parts[0] == DM_GUILD
-            && parts[1] == channel
-            && snowflake_key(parts[2]) <= snowflake_key(post))
-          .then(|| parts[2].to_string())
-        })
+        split_key(&key, 3)
+          .and_then(|parts| (parts[0] == DM_GUILD && parts[1] == channel).then(|| parts[2].into()))
       })
-      .max_by_key(|root| snowflake_key(root)),
+      .collect(),
   )
+}
+
+/// The newest of `roots` that is not newer than the message `id`.
+fn newest_root_at<'a>(roots: &[&'a String], id: &str) -> Option<&'a String> {
+  roots
+    .iter()
+    .copied()
+    .filter(|root| snowflake_key(root) <= snowflake_key(id))
+    .max_by_key(|root| snowflake_key(root))
+}
+
+/// The chain root of each message of `messages` (oldest first) that belongs to a chain of `roots`, the places `session`
+/// holds in the channel. A reply belongs to the chain of the message it replies to. A post of the session, or of a
+/// source it succeeded by elone, belongs to its chain also when it replies to none, or when its replies lead up to a
+/// gone message: to the one root old enough to hold it. When a gone message leaves two roots that could, the post
+/// belongs to neither.
+fn assign_chains(
+  features: &FeatureContext,
+  session: Option<&str>,
+  roots: &HashSet<String>,
+  messages: &[Message],
+) -> Result<HashMap<String, String>> {
+  let mut assigned: HashMap<String, String> =
+    roots.iter().map(|root| (root.clone(), root.clone())).collect();
+  let present: HashSet<&str> = messages.iter().map(|message| message.id.as_str()).collect();
+  let ordered: Vec<&String> = roots.iter().collect();
+  // Each message of no chain whose replies lead up to a gone message, with that message's id.
+  let mut orphaned: HashMap<&str, &str> = HashMap::new();
+  for message in messages {
+    if roots.contains(&message.id) {
+      continue;
+    }
+    let target = reply_target_of(message);
+    let mut root = target.and_then(|target| assigned.get(target).cloned());
+    let gone = match target {
+      Some(target) if present.contains(target) => orphaned.get(target).copied(),
+      target => target,
+    };
+    if root.is_none()
+      && (target.is_none() || gone.is_some())
+      && message.author.bot
+      && let Some(session) = session
+      && let Some(poster) = own_post::posted_session(features, &DISCORD, &message.id)?
+      && post_heirs::is_own(features, &poster, session)?
+    {
+      let anchor = gone.unwrap_or(&message.id);
+      let older = ordered.iter().filter(|root| snowflake_key(root) <= snowflake_key(anchor));
+      if target.is_none() || older.count() == 1 {
+        root = newest_root_at(&ordered, anchor).cloned();
+      }
+    }
+    if let Some(root) = root {
+      assigned.insert(message.id.clone(), root);
+    } else if let Some(gone) = gone {
+      orphaned.insert(&message.id, gone);
+    }
+  }
+  Ok(assigned)
+}
+
+/// The root of the place that holds `session`'s post `post` in `channel`, or None when no place of the session does.
+/// A session with one place old enough to hold the post costs no read. With several, the channel is read from the
+/// oldest of them and the chains are told apart by their replies.
+async fn place_root_holding(
+  client: &DiscordClient,
+  features: &FeatureContext,
+  session: &str,
+  channel: &str,
+  post: &str,
+) -> Result<Option<String>> {
+  let roots = session_roots(features, session, channel)?;
+  if roots.contains(post) {
+    return Ok(Some(post.to_string()));
+  }
+  let mut older: Vec<&String> =
+    roots.iter().filter(|root| snowflake_key(root) <= snowflake_key(post)).collect();
+  older.sort_by_key(|root| snowflake_key(root));
+  match older.as_slice() {
+    [] => Ok(None),
+    [only] => Ok(Some((*only).clone())),
+    [oldest, ..] => {
+      let messages = client
+        .messages_after(channel, oldest)
+        .await
+        .context("read the Discord direct message to tell its chains apart")?;
+      // The places are with the last successor, which counts every earlier poster's posts as its own.
+      let holder = post_heirs::heirs(features, session)?.pop();
+      Ok(assign_chains(features, holder.as_deref(), &roots, &messages)?.remove(post))
+    }
+  }
 }
 
 /// The root of the place `message` belongs to. The walk follows the references upward and ends at a session's post
@@ -111,7 +195,8 @@ pub(crate) async fn root_of(
   loop {
     if current.author.bot
       && let Some(session) = own_post::posted_session(features, &DISCORD, &current.id)?
-      && let Some(root) = place_root_holding(features, &session, channel, &current.id)?
+      && let Some(root) =
+        place_root_holding(client, features, &session, channel, &current.id).await?
     {
       return Ok(root);
     }
@@ -141,28 +226,25 @@ pub(crate) async fn chain(
   let key = format!("{DM_GUILD}-{channel}-{root}");
   let session =
     listener_files::read_listener(&home, DISCORD.name, &key)?.map(|file| file.session_id);
+  let mut roots = match &session {
+    Some(session) => session_roots(features, session, channel)?,
+    None => HashSet::new(),
+  };
+  roots.insert(root.to_string());
   let mut chain = Vec::new();
   match client.get_message(channel, root).await {
     Ok(message) => chain.push(message),
     Err(error) if is_not_found(&error) => {}
     Err(error) => return Err(error),
   }
-  let mut members = HashSet::from([root.to_string()]);
-  for message in client.messages_after(channel, root).await? {
-    let replies = reply_target_of(&message).is_some_and(|target| members.contains(target));
-    let mut posted = false;
-    if !replies
-      && message.author.bot
-      && let Some(session) = session.as_deref()
-      && let Some(poster) = own_post::posted_session(features, &DISCORD, &message.id)?
-    {
-      posted = post_heirs::is_own(features, &poster, session)?;
-    }
-    if replies || posted {
-      members.insert(message.id.clone());
-      chain.push(message);
-    }
-  }
+  // A chain's messages follow its root, so the read starts there; a newer chain of the session is read along.
+  let messages = client.messages_after(channel, root).await?;
+  let assigned = assign_chains(features, session.as_deref(), &roots, &messages)?;
+  chain.extend(
+    messages
+      .into_iter()
+      .filter(|message| assigned.get(&message.id).is_some_and(|held| held == root)),
+  );
   Ok(chain)
 }
 

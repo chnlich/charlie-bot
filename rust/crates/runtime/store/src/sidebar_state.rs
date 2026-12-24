@@ -16,7 +16,8 @@ use crate::metadata::SessionMetadata;
 pub use crate::metadata::HAS_PENDING_PLAN_APPROVAL;
 pub const HAS_WAITING_ITEMS: &str = "has_waiting_items";
 pub const TASK_TREE_ACTIVITY: &str = "task_tree_activity";
-/// The listener overlay of a session row: `{label, scope}` of the place it listens to. Absent when it listens to none.
+/// The listener overlay of a session row: a list of `{label, scope}`, one for each place it listens to. Absent when it
+/// listens to none.
 pub const LISTENER_FIELD: &str = "listeners";
 const FORCE_FULL_EVERY: u64 = 10;
 const DERIVED_MAP_MEMO_LIMIT: usize = 4;

@@ -57,6 +57,39 @@ pub fn places_of(
   )
 }
 
+/// Whether a session other than `session_id` listens to the thread `origin` names, through the thread's own file.
+pub fn held_by_another(
+  home: &Path,
+  platform: &ThreadPlatform,
+  session_id: &str,
+  origin: &Value,
+) -> anyhow::Result<bool> {
+  let Some(key) = (platform.listener.key_of)(origin) else { return Ok(false) };
+  Ok(
+    listener_files::read_listener(home, platform.name, &key)?
+      .is_some_and(|file| file.session_id != session_id),
+  )
+}
+
+/// The thread id of the stored summons origin when a call may mean it as well as a held place: no held place is that
+/// thread and no other session listens to it.
+pub fn open_summons(
+  home: &Path,
+  platform: &ThreadPlatform,
+  session_id: &str,
+  stored: Option<&Value>,
+  places: &[HeldPlace],
+) -> anyhow::Result<Option<String>> {
+  let Some(origin) = stored else { return Ok(None) };
+  let key = (platform.listener.key_of)(origin);
+  if places.iter().any(|place| key.as_deref() == Some(place.key.as_str()))
+    || held_by_another(home, platform, session_id, origin)?
+  {
+    return Ok(None);
+  }
+  Ok((platform.listener.thread_of)(origin))
+}
+
 /// Whether `session_id` listens to any place of the platform `name`, a thread or a whole channel.
 pub fn listens_to_place(home: &Path, name: &str, session_id: &str) -> anyhow::Result<bool> {
   Ok(!listener_files::listeners_of_session(home, name, session_id)?.is_empty())

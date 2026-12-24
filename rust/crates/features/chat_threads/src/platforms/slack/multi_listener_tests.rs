@@ -33,7 +33,7 @@ use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 use crate::platforms::slack::thread_contract::SLACK;
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry;
-use crate::thread_entry::reply_check::check_thread_reply;
+use crate::thread_entry::reply_check::{THREAD_REPLY_ENTRY, check_thread_reply};
 use crate::turn_contribution::ChannelTurn;
 
 const TEAM: &str = "T_TEST";
@@ -816,4 +816,96 @@ async fn a_failed_move_reports_the_error_and_leaves_the_source_open() {
   assert!(status.is_server_error(), "{status} {body}");
   assert_eq!(home.replaced(SESSION).await, (None, false));
   assert_eq!(home.listener(&SLACK, &key).unwrap().session_id, SESSION);
+}
+
+/// The turn-end check of the session's turn, as the turn contribution runs it.
+async fn turn_check(home: &Home) -> CheckResult {
+  let input = TurnInput {
+    session_id: SESSION.to_string(),
+    run_id: "summon-run".to_string(),
+    colleague_read_only: false,
+    parent_approved: false,
+    exit_code: 0,
+    continuation_failed: false,
+    status: Value::Null,
+    status_checked_at: None,
+    status_checks: true,
+    last_input_provenance: None,
+    turn: received_turn(home),
+  };
+  ChannelTurn::<SlackDriver>::new(Late::default())
+    .run_turn_end_check(THREAD_REPLY_ENTRY, &home.features, &input)
+    .await
+    .expect("the check reads the turn")
+}
+
+#[tokio::test]
+async fn a_summons_thread_beside_one_held_thread_needs_a_named_thread_until_another_session_takes_it()
+ {
+  let api = FakeApi::start(&[]).await;
+  let (held, summoned) = (recent_ts(1), recent_ts(2));
+  let home = Home::with_api(&api);
+  let origin = json!({"team_id": TEAM, "channel_id": SECOND, "thread_ts": summoned});
+  home.origin_session(&SLACK, SESSION, origin).await;
+  let place = Place { channel: FIRST, root: Some(held.clone()) };
+  attach_place(&home, &api, SESSION, &place, false).await;
+  let adapter = slack_adapter(&home, &api);
+  api.set_thread_messages(vec![json!({"ts": held, "user": "U_BOT", "text": "hi"})]);
+
+  let refused = reply(&adapter, &home, None).await.expect_err("two threads");
+  assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+  for thread in [&held, &summoned] {
+    assert!(refused.to_string().contains(&format!("--thread {thread}")), "{refused}");
+  }
+  assert!(api.posts().is_empty(), "nothing posts");
+  for thread in [&held, &summoned] {
+    api.set_thread_messages(vec![json!({"ts": thread, "user": "U_BOT", "text": "hi"})]);
+    reply(&adapter, &home, Some(thread)).await.expect("the named thread takes the reply");
+    assert_eq!(api.posts().last().unwrap()["thread_ts"], json!(thread));
+  }
+
+  let key = format!("{TEAM}-{SECOND}-{summoned}");
+  home.plain_session("s-other").await;
+  home.listen(&SLACK, &key, "s-other", "Slack thread", read_points(&summoned, None)).await;
+  api.set_thread_messages(vec![json!({"ts": held, "user": "U_BOT", "text": "hi"})]);
+  reply(&adapter, &home, None).await.expect("only the held thread is left");
+  assert_eq!(api.posts().last().unwrap()["thread_ts"], json!(held));
+}
+
+#[tokio::test]
+async fn naming_a_message_inside_a_thread_of_a_held_channel_answers_that_threads_summons() {
+  let api = FakeApi::start(&[]).await;
+  let channel = Place::channel(FIRST);
+  let home = listening(&api, &[&channel]).await;
+  let (root, mention) = (recent_ts(1), recent_ts(11));
+  let event = json!({"type": "message", "channel": FIRST, "user": "U_ALLOWED", "ts": mention, "thread_ts": root, "text": "<@U_BOT> please"});
+  assert_eq!(take(&home, &api, &event).await.as_deref(), Some(SESSION));
+  home.receive_input(SESSION, "summon-run", &input_id(&home, &SLACK, &mention));
+  api.set_thread_messages(vec![
+    json!({"ts": root, "user": "U_ALLOWED", "text": "root"}),
+    json!({"ts": mention, "user": "U_ALLOWED", "text": "please"}),
+  ]);
+
+  reply(&slack_adapter(&home, &api), &home, Some(&mention)).await.expect("the reply posts");
+
+  assert_eq!(api.posts().last().unwrap()["thread_ts"], json!(root));
+  assert_eq!(turn_check(&home).await, CheckResult::Pass);
+}
+
+#[tokio::test]
+async fn the_reply_guidance_names_the_thread_only_when_a_bare_reply_would_be_refused() {
+  for two_places in [false, true] {
+    let api = FakeApi::start(&[]).await;
+    let (first, second) = (Place::thread(FIRST, 1), Place::thread(SECOND, 2));
+    let places: &[&Place] = if two_places { &[&first, &second] } else { &[&first] };
+    let home = listening(&api, places).await;
+    let root = first.root.clone().unwrap();
+    home.store_summon(SESSION, &root, &recent_ts(11), "U_ALLOWED").await;
+
+    let CheckResult::Block(guidance) = turn_check(&home).await else {
+      panic!("the unanswered summons blocks the turn");
+    };
+
+    assert_eq!(guidance.contains(&format!("--thread {root}")), two_places, "{guidance}");
+  }
 }

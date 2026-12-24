@@ -8,12 +8,14 @@ use charliebot_compat::http_client::Settings;
 use serde_json::{Value, json};
 
 use crate::channel_harness::ChannelHome;
+use crate::listener::operator_dm::register;
 use crate::listener::operator_dm_scenarios::{DmFixture, Posted, Sender, operator_dm_scenarios};
 use crate::listener::operator_dm_unreceived::UNANSWERING;
 use crate::platforms::discord::discord_client::DiscordClient;
 use crate::platforms::discord::discord_listener::{Bot, handle_message_create, listener_adapter};
+use crate::platforms::discord::operator_dm::chain;
 use crate::platforms::discord::test_support::{
-  ALLOWED_USER, Home, OPERATOR_DM_CHANNEL, OTHER_USER, TEST_TOKEN, recent_snowflake,
+  ALLOWED_USER, Home, OPERATOR_DM_CHANNEL, OTHER_USER, TEST_TOKEN, recent_snowflake, snowflake,
 };
 use crate::platforms::discord::thread_contract::DISCORD;
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
@@ -244,4 +246,89 @@ async fn two_sessions_in_one_dm_receive_and_wait_on_only_their_own_answers() {
   assert_eq!(texts, ["for b only"], "the read holds only s-b's chain");
   send(&fixture, "s-b", "answering", "after-read").await.expect("the read releases the reply");
   assert_eq!(fixture.posted().pop().expect("a post").root.as_deref(), Some(id.as_str()));
+}
+
+#[tokio::test]
+async fn two_chains_of_one_session_stay_apart_when_the_older_one_posts_after_the_newer_root() {
+  let (fixture, posted) = started(&["s-dm"]).await;
+  let older = posted[0].id.clone();
+  let dm = fixture
+    .adapter()
+    .open_operator_dm("second question", "s-dm-second#1", "s-dm")
+    .await
+    .expect("the second chain opens")
+    .expect("Discord has a direct message");
+  register(&fixture.home().handles, &DISCORD, "s-dm", &dm).await.expect("the place registers");
+  let newer = dm.root_id.clone();
+  send_in(&fixture, "s-dm", &older, "late post", "late").await;
+  let late = fixture.posted().into_iter().find(|post| post.text == "late post").unwrap().id;
+  let channel = fixture.dm_channel();
+  let answer = fixture.message_id(1);
+
+  let landed =
+    fixture.deliver(&channel, Sender::Operator, &answer, "about the late one", Some(&late)).await;
+
+  assert_eq!(landed.as_deref(), Some("s-dm"));
+  let stored = fixture.home().stored_event("s-dm", "about the late one");
+  assert_eq!(stored["discord"]["thread_id"], json!(older));
+  send_in(&fixture, "s-dm", &older, "answering", "after").await;
+  assert_eq!(fixture.posted().pop().expect("a post").root.as_deref(), Some(answer.as_str()));
+  let client = fixture.client();
+  let features = &fixture.home().features;
+  for (root, held, other) in
+    [(&older, "about the late one", "second question"), (&newer, "second question", "late post")]
+  {
+    let texts: Vec<String> = chain(&client, features, &channel, root)
+      .await
+      .expect("the chain reads")
+      .into_iter()
+      .filter_map(|message| message.content)
+      .collect();
+    assert!(texts.iter().any(|text| text == held), "{root}: {texts:?}");
+    assert!(texts.iter().all(|text| text != other), "{root}: {texts:?}");
+  }
+}
+
+#[tokio::test]
+async fn a_chain_keeps_the_post_that_answered_a_message_whose_parent_was_deleted() {
+  let (fixture, posted) = started(&["s-dm"]).await;
+  let root = posted[0].id.clone();
+  let channel = fixture.dm_channel();
+  let (gone, kept) = (snowflake(200), snowflake(201));
+  fixture.deliver(&channel, Sender::Operator, &gone, "first thought", Some(&root)).await;
+  fixture.deliver(&channel, Sender::Operator, &kept, "and more", Some(&gone)).await;
+  // The fake numbers a post by the count before it; this puts the answer above the message it replies to.
+  fixture.home.fake().posts.resize(200, Default::default());
+  send_in(&fixture, "s-dm", &root, "the answer", "answer").await;
+  fixture.home.fake().channels.get_mut(&channel).unwrap().retain(|held| held["id"] != json!(gone));
+
+  let texts: Vec<String> = chain(&fixture.client(), &fixture.home().features, &channel, &root)
+    .await
+    .expect("the chain reads")
+    .into_iter()
+    .filter_map(|message| message.content)
+    .collect();
+
+  assert!(texts.iter().any(|text| text == "the answer"), "{texts:?}");
+}
+
+/// Posts `text` into the chain of `root`, reading the chain first so no unread message holds the reply.
+async fn send_in(fixture: &DiscordDm, session_id: &str, root: &str, text: &str, request_id: &str) {
+  Bot::new(Arc::clone(&fixture.home.handles), fixture.home.api.clone())
+    .read_thread(session_id, None, None, Some(root), 20)
+    .await
+    .expect("the chain reads");
+  thread_entry::post_reply_to_thread(
+    &fixture.adapter(),
+    &fixture.home().handles,
+    session_id,
+    text,
+    Some(root),
+    Some(request_id),
+    None,
+    &[],
+    None,
+  )
+  .await
+  .expect("the reply posts");
 }

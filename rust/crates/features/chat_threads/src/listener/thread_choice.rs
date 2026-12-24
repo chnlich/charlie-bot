@@ -1,19 +1,20 @@
 //! The thread a session's reply, reply check, ack or read goes to. A call never falls back to a place the session did
 //! not choose: a named thread resolves to the held place it belongs to, and a call with no thread named answers only a
-//! session with one thread and nothing else on the platform.
+//! session with one thread and nothing else on the platform: a summons thread that no other session listens to counts.
 //!
+//! A named message of a thread the session knows, under a held whole channel, names that message's thread.
 //! A named thread resolves in this order: a held thread; the thread of the session's stored summons origin; the held
 //! whole channel whose file has a read point for it; the one held whole channel, when the session holds exactly one.
 
 use axum::http::StatusCode;
 use charliebot_services::FeatureContext;
-use charliebot_store::listener_files;
 use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use serde_json::Value;
 
 use crate::listener::arrival::{self, Target};
-use crate::listener::session_place::{HeldPlace, places_of};
+use crate::listener::session_place::{HeldPlace, held_by_another, open_summons, places_of};
 use crate::thread_base::{ThreadPlatform, ThreadReplyError};
+use crate::thread_event::ThreadEventData;
 
 /// The thread a reply goes to, and the listener file of the session that names it (None when the session listens to no
 /// place of that thread). A null `origin` means the session holds no place and no origin thread: the caller opens the
@@ -83,13 +84,13 @@ pub async fn choose_thread(
     };
   // The stored summons thread, when another session listens to it, is no longer this session's.
   let summons_target = |origin: &Value| -> Result<ReplyTarget, ThreadReplyError> {
-    let key = (platform.listener.key_of)(origin).ok_or_else(|| {
-      ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name))
-    })?;
-    if holder == Holder::Refuse
-      && listener_files::read_listener(&home, platform.name, &key)?
-        .is_some_and(|file| file.session_id != session_id)
-    {
+    if (platform.listener.key_of)(origin).is_none() {
+      return Err(ThreadReplyError::failure(format!(
+        "the {} origin carries no thread key",
+        platform.name
+      )));
+    }
+    if holder == Holder::Refuse && held_by_another(&home, platform, session_id, origin)? {
       return Err(ThreadReplyError::refused(
         StatusCode::CONFLICT,
         format!("Session no longer listens to this {} thread", platform.display_name),
@@ -98,6 +99,12 @@ pub async fn choose_thread(
     Ok(ReplyTarget { origin: origin.clone(), listener: None })
   };
   let channels: Vec<&HeldPlace> = places.iter().filter(|place| place.origin.is_none()).collect();
+  // Read only for a session that holds places: with none, the summons thread is the one default.
+  let summons = if places.is_empty() {
+    None
+  } else {
+    open_summons(&home, platform, session_id, stored.as_ref(), &places)?
+  };
 
   let Some(named) = thread else {
     if places.is_empty() {
@@ -108,7 +115,10 @@ pub async fn choose_thread(
     }
     if let [only] = places.as_slice() {
       if let Some(target) = held_thread(only) {
-        return Ok(target);
+        return match &summons {
+          Some(_) => Err(several_places(platform, &places, summons.as_deref())?),
+          None => Ok(target),
+        };
       }
       return Err(ThreadReplyError::refused(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -118,15 +128,26 @@ pub async fn choose_thread(
         ),
       ));
     }
-    return Err(several_places(platform, &places)?);
+    return Err(several_places(platform, &places, summons.as_deref())?);
   };
 
+  let message_thread = if channels.is_empty() {
+    None
+  } else {
+    thread_of_message(features, platform, session_id, named)?.filter(|thread| {
+      places.iter().any(|place| {
+        place.thread_id(platform).as_ref() == Some(thread)
+          || place.file.read_points.contains_key(thread)
+      }) || summons.as_ref() == Some(thread)
+    })
+  };
+  let named = message_thread.as_deref().unwrap_or(named);
   let threads: Vec<&HeldPlace> =
     places.iter().filter(|place| place.thread_id(platform).as_deref() == Some(named)).collect();
   match threads.as_slice() {
     [] => {}
     [only] => return Ok(held_thread(only).expect("a place with a thread id is a thread")),
-    _ => return Err(several_places(platform, &places)?),
+    _ => return Err(several_places(platform, &places, summons.as_deref())?),
   }
   let summoned = stored
     .as_ref()
@@ -168,14 +189,48 @@ pub async fn choose_thread(
       ),
     ));
   }
-  Err(several_places(platform, &places)?)
+  Err(several_places(platform, &places, summons.as_deref())?)
+}
+
+/// Whether a reply with no `--thread` posts into the thread `thread` (`choose_thread`). A refusal of that call answers
+/// no; only an unplanned failure is an error.
+pub async fn answers_by_default(
+  platform: &ThreadPlatform,
+  features: &FeatureContext,
+  session_id: &str,
+  thread: &str,
+) -> Result<bool, ThreadReplyError> {
+  match choose_thread(features, platform, session_id, None, Holder::Refuse).await {
+    Ok(target) => Ok((platform.listener.thread_of)(&target.origin).as_deref() == Some(thread)),
+    Err(error) if error.status.is_client_error() => Ok(false),
+    Err(error) => Err(error),
+  }
+}
+
+/// The thread of the stored message `id` of this platform, from the session's log.
+fn thread_of_message(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  session_id: &str,
+  id: &str,
+) -> Result<Option<String>, ThreadReplyError> {
+  let events = features.store.load_all_facts_view_sync(session_id)?;
+  Ok(events.iter().rev().find_map(|event| {
+    let event = event.event_value();
+    let block = event.get(platform.name)?;
+    let stored = block.get("message_id").or_else(|| block.get(platform.mention_key))?.as_str()?;
+    (platform.id_key.bare(stored) == platform.id_key.bare(id))
+      .then(|| (platform.listener.thread_of)(block))
+      .flatten()
+  }))
 }
 
 /// The 422 of a call that no one held place answers: every held place, with its label and the `--thread` value that
-/// names it.
+/// names it, and the open summons thread (`open_summons`).
 fn several_places(
   platform: &ThreadPlatform,
   places: &[HeldPlace],
+  summons: Option<&str>,
 ) -> Result<ThreadReplyError, ThreadReplyError> {
   let mut lines = vec![format!(
     "name the {} thread with --thread; this session holds these places:",
@@ -190,6 +245,9 @@ fn several_places(
         platform.id_label
       ),
     });
+  }
+  if let Some(thread) = summons {
+    lines.push(format!("- the thread this session was summoned from: --thread {thread}"));
   }
   Ok(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, lines.join("\n")))
 }

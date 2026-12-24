@@ -11,7 +11,7 @@ use charliebot_services::listener::ListenerPlace;
 use serde_json::{Map, Value, json};
 
 use crate::listener::place::{split_key, str_field};
-use crate::listener::session_place::{HeldPlace, places_of};
+use crate::listener::session_place::{HeldPlace, held_by_another, open_summons, places_of};
 use crate::thread_base::ThreadPlatform;
 
 /// What a session answers on one platform, which decides its contract part.
@@ -33,6 +33,13 @@ pub fn listening(
   session_id: &str,
 ) -> anyhow::Result<Listening> {
   let places = places_of(home, platform, session_id)?;
+  // Beside held places, a summons thread that another session took over is no choice of this session.
+  let stored = match stored {
+    Some(origin) if !places.is_empty() && held_by_another(home, platform, session_id, &origin)? => {
+      None
+    }
+    stored => stored,
+  };
   if let Some(origin) = &stored {
     let key = (platform.listener.key_of)(origin);
     if places.iter().all(|place| key.as_deref() == Some(place.key.as_str())) {
@@ -45,7 +52,10 @@ pub fn listening(
       Some(origin) => Listening::Thread(origin.clone()),
       None => Listening::Channel(only.channel_id(platform)?),
     },
-    (stored, places) => Listening::Several(place_lines(platform, stored.as_ref(), places)?),
+    (stored, places) => {
+      let summons = open_summons(home, platform, session_id, stored.as_ref(), places)?;
+      Listening::Several(place_lines(platform, summons.as_deref(), places)?)
+    }
   })
 }
 
@@ -53,7 +63,7 @@ pub fn listening(
 /// that thread, each with the `--thread` value that answers it.
 fn place_lines(
   platform: &ThreadPlatform,
-  summons: Option<&Value>,
+  summons: Option<&str>,
   places: &[HeldPlace],
 ) -> anyhow::Result<String> {
   let message = format!("<要回复消息的 {}>", platform.id_label);
@@ -69,12 +79,7 @@ fn place_lines(
       None => format!("- {label}：channel `{channel}`，整个频道，`--thread {message}`"),
     });
   }
-  let summoned = summons.and_then(|origin| {
-    let key = (platform.listener.key_of)(origin)?;
-    let thread = (platform.listener.thread_of)(origin)?;
-    (!places.iter().any(|place| place.key == key)).then_some(thread)
-  });
-  if let Some(thread) = summoned {
+  if let Some(thread) = summons {
     lines.push(format!("- 召唤线程：`{thread}`，`--thread {thread}`"));
   }
   lines.push("回复、确认和读命令都用 `--thread` 指明地点，省略时命令被拒。".to_string());

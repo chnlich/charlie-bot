@@ -78,7 +78,7 @@ use crate::listener::reopen;
 use crate::listener::reply;
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::session_place::listens_to_place;
-use crate::listener::thread_choice::{Holder, choose_thread};
+use crate::listener::thread_choice::{Holder, answers_by_default, choose_thread};
 use crate::reply_event::reply_receipt;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
@@ -952,7 +952,13 @@ pub async fn audit_failed_turn(
       if nudged(platform, &chat_events, &summon_id) {
         continue;
       }
-      let unanswered = several.then(|| (platform.listener.thread_of)(&target)).flatten();
+      let mut unanswered = (platform.listener.thread_of)(&target);
+      if !several
+        && let Some(thread) = &unanswered
+        && answers_by_default(platform, features, session_id, thread).await?
+      {
+        unanswered = None;
+      }
       let text = failed_turn_guidance(platform, unanswered.as_deref());
       let mut block = Map::new();
       // The sender role lets the nudge round's check end quietly for another person's summon (`quiet_round`).

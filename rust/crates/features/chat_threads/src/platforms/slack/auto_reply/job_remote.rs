@@ -2,8 +2,8 @@
 //!
 //! The source sends only the commands built here, one per ssh call. Each variable argument is an
 //! id from `job_ids`, a log path from Slurm that passed `checked_path`, or a path that `realpath`
-//! printed and that passed `resolved_path`. Every such argument is quoted with `sh_word`, the
-//! one-word quote that the triggers share. This is the whole list of remote commands, for the id
+//! printed and that passed `resolved_path`. Every such argument is quoted with
+//! `shell_word::quoted` of `charliebot_core`. This is the whole list of remote commands, for the id
 //! `1234567` and the output path `/scratch/example-user/slurm-1234567.out`. Each command line is
 //! written out exactly as the code builds it:
 //!
@@ -31,7 +31,7 @@
 //!
 //! The test `the_documented_commands_are_the_built_ones` holds this list to the code.
 
-use charliebot_triggers::triggers::sh_word;
+use charliebot_core::shell_word;
 
 /// The most bytes of a log the tail reads from its end.
 pub const LOG_TAIL_BYTES: usize = 65_536;
@@ -103,7 +103,7 @@ pub fn directory_levels(path: &str) -> Vec<String> {
 /// allocation level, then the scontrol show of the job, whose key lines name the output and error
 /// paths. The output is not joined, so each line is read as the command printed it.
 pub fn status_command(id: &str) -> String {
-  let id = sh_word(id);
+  let id = shell_word::quoted(id);
   format!(
     "{{ date +%s.%N; date +%z; sacct -a -j {id} -X -n -P --format={SACCT_FORMAT} || exit 1; }} && \
      {{ scontrol show job {id} 2>/dev/null || true; }}"
@@ -113,13 +113,13 @@ pub fn status_command(id: &str) -> String {
 /// The resolve command: the path with its symbolic links resolved, which fails when the path does
 /// not exist.
 pub fn resolve_command(path: &str) -> String {
-  format!("realpath -e -- {}", sh_word(path))
+  format!("realpath -e -- {}", shell_word::quoted(path))
 }
 
 /// The mode command over each directory: the mode, the file type, the modification time and the
 /// name of each.
 pub fn directory_mode_command(dirs: &[String]) -> String {
-  format!("stat -c {} -- {}", sh_word("%A|%F|%Y|%n"), quoted_words(dirs))
+  format!("stat -c {} -- {}", shell_word::quoted("%A|%F|%Y|%n"), quoted_words(dirs))
 }
 
 /// The access list command over each directory, with the paths kept as given.
@@ -135,7 +135,11 @@ pub fn open_command(path: &str) -> String {
 /// The one open of the log at `path`, which the remote host ends after `secs` seconds whatever it
 /// is doing, a blocked open of a pipe included.
 pub fn open_command_within(path: &str, secs: u32) -> String {
-  format!("timeout {secs} sh -c {} sh {}", sh_word(&open_script()), sh_word(path))
+  format!(
+    "timeout {secs} sh -c {} sh {}",
+    shell_word::quoted(&open_script()),
+    shell_word::quoted(path)
+  )
 }
 
 /// The script of the one open. It runs with the log's resolved path as `$1`, and it holds no
@@ -157,7 +161,7 @@ fn open_script() -> String {
 }
 
 fn quoted_words(words: &[String]) -> String {
-  words.iter().map(|word| sh_word(word)).collect::<Vec<_>>().join(" ")
+  words.iter().map(|word| shell_word::quoted(word)).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -170,22 +174,10 @@ mod tests {
 
   use super::{
     checked_path, directory_access_command, directory_levels, directory_mode_command, levels,
-    open_command, open_command_within, resolve_command, resolved_path, sh_word, status_command,
+    open_command, open_command_within, resolve_command, resolved_path, status_command,
   };
   use crate::platforms::slack::auto_reply::job_fake::forged_header_file;
   use crate::platforms::slack::auto_reply::job_parse::{StatusAnswer, parse_status};
-
-  #[test]
-  #[ignore = "integration"]
-  fn quoting_keeps_shell_syntax_one_word() {
-    let word = "a'b;$(touch x)";
-    let out = Command::new("sh")
-      .arg("-c")
-      .arg(format!("printf %s {}", sh_word(word)))
-      .output()
-      .expect("sh runs");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), word);
-  }
 
   #[test]
   fn paths_with_shell_syntax_or_a_bar_or_a_leading_dash_or_no_root_are_refused() {

@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use charliebot_core::git::REMOTE_NAME;
+use charliebot_core::shell_word;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -868,8 +869,8 @@ pub fn pr_merge_wake(pr: u64) -> String {
 pub fn pr_merge_wake_cmd(pr: u64, repo: &str, merge_cmd: &str) -> String {
   format!(
     "timeout {WAKE_MAX_WAIT_SECS} charliebot land queue run --pr-merge {pr} --repo {} --merge-cmd {}",
-    shell_word(repo),
-    shell_word(merge_cmd)
+    shell_word::quoted(repo),
+    shell_word::quoted(merge_cmd)
   )
 }
 
@@ -1072,11 +1073,6 @@ fn short_sha(sha: &str) -> &str {
   &sha[..sha.len().min(12)]
 }
 
-/// A POSIX shell word for `text`, so a command line can carry it as one argument.
-fn shell_word(text: &str) -> String {
-  format!("'{}'", text.replace('\'', "'\\''"))
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -1201,11 +1197,6 @@ mod tests {
     assert!(is_landing_wake("land queue 0123456789ab"));
     assert!(!is_landing_wake("land queue pr 5530"));
     assert!(!is_landing_wake("ci gate 0123456789ab"));
-  }
-
-  #[test]
-  fn a_merge_command_survives_its_shell_word() {
-    assert_eq!(shell_word("a 'b' c"), "'a '\\''b'\\'' c'");
   }
 
   #[test]

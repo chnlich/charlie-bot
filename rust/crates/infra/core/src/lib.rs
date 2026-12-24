@@ -65,6 +65,7 @@ pub mod runtime_signal;
 pub mod served_tree;
 pub mod server_flags;
 pub mod session_memo;
+pub mod shell_word;
 pub mod slack_permalink;
 pub mod slot;
 pub mod ssh;

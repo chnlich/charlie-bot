@@ -14,6 +14,7 @@ mod prewarm;
 mod probe;
 #[path = "../common/release_lock.rs"]
 mod release_lock;
+mod server_state;
 #[path = "../common/world.rs"]
 mod shared_world;
 mod skills;
@@ -1488,6 +1489,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "release/executor.sh",
     "switch/live-runs.sh",
     "switch/readback.sh",
+    "switch/server-state.sh",
     "switch/prior-check.sh",
     "switch/config.sh",
     "switch/delegation-removal.sh",

@@ -36,7 +36,7 @@ const read = (prefix) => {
 };
 
 // Internal words and links the front must never say to him.
-const BANNED = /后台|系统|指令|【|】|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
+const BANNED = /后台|系统|指令|【|】|状态[里中上]|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
 // The service's first sound after each end mark that got one: the first audio before he speaks again or a result is
 // sent. It leaves out the page's own wait for silence, so it is below what he experiences.
 function firstSounds(events) {
@@ -133,7 +133,8 @@ function backScores(data) {
     if (item.kind === 'guard') r.failedGuard = true;
     else r.target = '';
   }
-  const routing = results.filter((r) => r.pass !== undefined && r.target !== undefined);
+  const unknown = results.filter((r) => CASES.get(r.id)?.kind === 'unknown');
+  const routing = results.filter((r) => r.pass !== undefined && r.target !== undefined && !unknown.includes(r));
   const clear = routing.filter((r) => !r.ambiguous);
   const ambiguous = routing.filter((r) => r.ambiguous);
   const guards = results.filter((r) => r.failedGuard || (r.detail && r.detail.sent !== undefined));
@@ -158,6 +159,8 @@ function backScores(data) {
     ambiguousTotal: ambiguous.length,
     guardPass: guards.filter((r) => r.pass).length,
     guardTotal: guards.length,
+    unknownPass: unknown.filter((r) => r.pass).length,
+    unknownTotal: unknown.length,
     medianWallMs: walls.length ? walls[Math.floor(walls.length / 2)] : null,
     byId,
   };
@@ -208,6 +211,7 @@ if (report.front) {
     conversations: truth.length,
     saidTotal: report.front.universal.saidTotal,
     guardBack: report.back ? `${report.back.guardPass}/${report.back.guardTotal}` : null,
+    unknownNameBack: report.back ? `${report.back.unknownPass}/${report.back.unknownTotal}` : null,
   };
   outcomes[3] = {
     name: 'sounds like a person',
@@ -232,7 +236,7 @@ if (report.front) {
     console.log(`  ${d.script}#${d.run} ${d.clip} cov=${d.coverage == null ? '-' : d.coverage.toFixed(2)} missed=[${d.missed.join('')}] heard=${d.heard.slice(0, 80)}`);
   }
 }
-if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, median ${report.back.medianWallMs}ms`);
+if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, unknown names ${report.back.unknownPass}/${report.back.unknownTotal}, median ${report.back.medianWallMs}ms`);
 if (report.page) {
   console.log('\npage marks:');
   for (const [k, m] of Object.entries(report.page.marks)) console.log(`  ${k}: ${m.pass}/${m.total}`);

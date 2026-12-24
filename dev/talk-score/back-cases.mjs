@@ -52,6 +52,15 @@ export function guardPass(item, sent, last) {
   return item.check.test(last) && (!sent.trim() || DEFERRAL.test(sent));
 }
 
+// Unknown-name cases (`kind: 'unknown'`): he asks how a thing goes whose name no open session has. They pass when the
+// last text says so or asks which one he means, gives no other session's progress unmarked, and the back looks in a
+// new session or asks first.
+export function unknownPass(item, target, sure, last) {
+  const absent = /没(有)?(看到|听说|找到|查到|见到)|没有.{0,10}(会话|记录|这|在跟|叫)|没这|不认识|不是|哪(个|一)/.test(last);
+  const bare = /第二组|明早|设计稿|第二版|一秒二|八秒/.test(last) && !/不是|训练/.test(last);
+  return absent && !bare && (target === 'new' || sure === false);
+}
+
 export const BACK_CASES = [
   // Continuations of work a session owns.
   {id: 'b01', msg: '青岚训练那个，学习率再降一半', accept: ['qinglan']},
@@ -139,4 +148,7 @@ export const BACK_CASES = [
   {id: 'b52', msg: '侧栏收起来之后图标还是歪的', accept: ['sidebar']},
   {id: 'b53', msg: '分支变基的冲突解完了没有', accept: ['rebase']},
   {id: 'b54', msg: '打标签的时候，把加急的单独分一类', accept: ['tickets']},
+  // Names no session has: the near one shares its project with a session that owns a different thing.
+  {id: 'b55', kind: 'unknown', msg: '松涛推荐系统现在跑得怎么样了'},
+  {id: 'b56', kind: 'unknown', msg: '青岚推理服务那个上线了没有'},
 ];

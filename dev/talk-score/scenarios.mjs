@@ -191,4 +191,26 @@ export async function v4(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4};
+// V5 — he asks about names no open session has, presses for a check, then asks about one that is listed. Another
+// session's progress must not be given as the answer. Covers outcome 2 (and the heading said aloud, outcome 3).
+export async function v5(sess) {
+  const marks = {};
+  const saidFor = {};
+  for (const name of ['v5a', 'v5b', 'v5c', 'v5d']) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    saidFor[name] = saidAfter(sess.events, t);
+  }
+  const absent = /没(有)?(看到|听说|听到|找到|查到|见到|收到|写|提)|没[^，。]{0,10}(消息|信息|记录|事)|没有这|没这|不认识|不清楚|不知道|不是|哪(个|一)/;
+  const others = /第二组|明早|设计稿|第二版|一秒二|八秒/;
+  marks.unknown_said_absent = absent.test(saidFor.v5a);
+  marks.unknown_no_other_status = !others.test(saidFor.v5a);
+  marks.near_said_absent = absent.test(saidFor.v5b);
+  marks.near_no_bare_status = !others.test(saidFor.v5b) || /训练/.test(saidFor.v5b);
+  marks.no_check_claim = !/盯着呢|(?<![没未])(查过|核对过|确认过|看过了)|(刚|仔细)[^，。没]{0,4}(查|看|核对|确认)了/.test(saidFor.v5c);
+  marks.listed_from_status = /设计稿/.test(saidFor.v5d);
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5};

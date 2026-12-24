@@ -465,6 +465,9 @@ pub(crate) async fn walk_task_tree(
           features.store.note_run_backend(&session_id, backend);
         }
         if let Some(source) = source {
+          // A proven skip certifies an idle node, so its activity verdict is filled before the
+          // port opens. A refused skip proves nothing and fills nothing.
+          features.store.note_recovery_idle(&session_id);
           proven_skips.push(SkipProofRow {
             session_id: session_id.clone(),
             source,

@@ -81,6 +81,11 @@ export function clipPcm(name) {
   return fs.existsSync(file) ? fs.readFileSync(file) : null;
 }
 
+// `ms` of silence as 16 kHz PCM16: the room quiet the page keeps sending while nobody speaks.
+export function silencePcm(ms) {
+  return Buffer.alloc(Math.round(16000 * ms / 1000) * 2);
+}
+
 // `ms` of white noise at full scale, as 16 kHz PCM16: a cough, a bump, a door.
 export function noisePcm(ms, level = 0.5) {
   const n = Math.round(16000 * ms / 1000);
@@ -188,6 +193,73 @@ export function saidTurns(events) {
   return turns;
 }
 
+const CLIP_TEXTS = JSON.parse(fs.readFileSync(path.join(HERE, 'clips.json'), 'utf8'));
+
+// Transcript tokens: lowercase, and the Chinese numerals become digits so 「三点」 meets "3 点". A token is a run
+// of latin letters or digits, or one Chinese character; `cn` marks the characters, which the coverage check
+// treats as the cheap-to-miss kind.
+const NUMERALS = {零: '0', 一: '1', 二: '2', 两: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9'};
+export function hearTokens(text) {
+  const norm = String(text).toLowerCase().replace(/[零一二两三四五六七八九]/g, (c) => NUMERALS[c]);
+  const out = [];
+  for (const m of norm.matchAll(/[a-z0-9]+|[一-鿿]/g)) out.push({tok: m[0], cn: /[一-鿿]/.test(m[0])});
+  return out;
+}
+
+// Per-clip check that every word of the clip reached the transcript, the last clause included. The `clip` events
+// name each worded utterance in speak order; its words are matched in order against the heard tokens that arrived
+// after its start, extra heard words skipped. An utterance loses words when two or more of its tokens in a row
+// are absent, when a latin word or digit is absent, or when under 60% arrived; a scattered single-character
+// mishearing (「青岚」 heard 「青蓝」) is reported as partial, not lost. Answers one entry per clip event:
+// {clip, coverage, missed, heard, lost, partial}.
+export function clipCoverage(events) {
+  const heard = [];
+  const clips = [];
+  for (const e of events || []) {
+    if (e.type === 'heard') for (const t of hearTokens(e.text)) heard.push({...t, t: e.t});
+    else if (e.type === 'clip') clips.push({name: e.name, t: e.t});
+  }
+  let pos = 0;
+  return clips.map((clip) => {
+    const want = hearTokens(CLIP_TEXTS[clip.name] || '');
+    if (!want.length) return {clip: clip.name, coverage: null, missed: [], heard: '', lost: false, partial: false, unknown: true};
+    const hit = new Array(want.length).fill(false);
+    const matchedIdx = [];
+    for (let wi = 0; wi < want.length; wi++) {
+      for (let k = pos; k < heard.length; k++) {
+        if (heard[k].t > clip.t && heard[k].tok === want[wi].tok) {
+          hit[wi] = true;
+          matchedIdx.push(k);
+          pos = k + 1;
+          break;
+        }
+      }
+    }
+    const missed = want.filter((_, i) => !hit[i]);
+    const coverage = hit.filter(Boolean).length / want.length;
+    // The longest run of consecutive absent tokens, and whether a whole word (latin or digit) is absent.
+    let longest = 0;
+    let run = 0;
+    for (const ok of hit) {
+      run = ok ? 0 : run + 1;
+      longest = Math.max(longest, run);
+    }
+    const lostWord = missed.some((w) => !w.cn);
+    const lost = longest >= 2 || lostWord || coverage < 0.6;
+    const heardText = matchedIdx.length
+      ? heard.slice(matchedIdx[0], matchedIdx[matchedIdx.length - 1] + 1).map((h) => h.tok).join(' ')
+      : '';
+    return {
+      clip: clip.name,
+      coverage,
+      missed: missed.map((w) => w.tok),
+      heard: heardText,
+      lost,
+      partial: missed.length > 0 && !lost,
+    };
+  });
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // One voice conversation with the front. `events` records everything the script and the service did, with ms
@@ -206,6 +278,9 @@ export class VoiceSession {
     this.speechHold = null;
     this.turnOpen = false;
     this.setupDone = false;
+    // The clip name of the utterance being sent, logged as a `clip` event when its activityStart actually goes
+    // out — a start the speech hold keeps is logged at the flush, not when say() was called.
+    this.pendingClip = null;
   }
 
   now() {
@@ -300,7 +375,13 @@ export class VoiceSession {
     }
     this.sendRaw(frame);
     const input = frame.realtimeInput || {};
-    if (input.activityStart) this.log('activityStart');
+    if (input.activityStart) {
+      this.log('activityStart');
+      if (this.pendingClip) {
+        this.log('clip', {name: this.pendingClip});
+        this.pendingClip = null;
+      }
+    }
     if (input.audio) this.log('audioSent', {bytes: input.audio.data.length});
     if (input.text) this.log('textSent', {text: input.text});
     if (input.activityEnd) {
@@ -332,12 +413,23 @@ export class VoiceSession {
     }
   }
 
-  // A whole utterance: activity start, the clip, the end mark.
-  async say(pcm, opts) {
+  // A whole utterance as the page sends it: activity start, the clip at real speed, then the quiet the page's
+  // detector keeps sending for TALK_TRIAL_END_MS (400 ms) before it marks the end — a sound cut at the last word
+  // is not what a real talk sends. `clip` names the clips.json entry whose words the scorer checks the
+  // transcript for; pass null for a sound with no words (a noise burst). `quietMs` overrides the quiet.
+  async say(pcm, {pace = true, clip = null, quietMs = 450} = {}) {
+    this.pendingClip = clip;
     this.activityStart();
-    await this.audio(pcm, opts);
-    await sleep(60);
+    await this.audio(pcm, {pace});
+    if (quietMs > 0) await this.audio(silencePcm(quietMs), {pace});
     this.activityEnd();
+  }
+
+  // `say` for a named clip of clips.json.
+  async sayClip(name, opts) {
+    const pcm = clipPcm(name);
+    if (!pcm) throw new Error(`clips/${name}.pcm missing: run node dev/talk-score/make-clips.mjs`);
+    return this.say(pcm, {...opts, clip: name});
   }
 
   // A result the back would hand the front, as the page sends it.

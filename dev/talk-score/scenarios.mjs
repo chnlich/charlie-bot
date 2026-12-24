@@ -17,10 +17,10 @@ export const STATUS = [
 
 export const RULES = fs.readFileSync(path.join(HERE, '..', '..', 'prompts', 'talk_front.md'), 'utf8');
 
-const clip = (name) => {
-  const pcm = clipPcm(name);
-  if (!pcm) throw new Error(`clips/${name}.pcm missing: run node dev/talk-score/make-clips.mjs`);
-  return pcm;
+const pcm = (name) => {
+  const data = clipPcm(name);
+  if (!data) throw new Error(`clips/${name}.pcm missing: run node dev/talk-score/make-clips.mjs`);
+  return data;
 };
 
 // Waits until the front's turn that answers the last utterance ends: a turnComplete after the last sent mark.
@@ -52,8 +52,8 @@ export async function v1(sess) {
   const marks = {};
   // He asks with a pause after the comma: the page would hold the second half's start for the service's first
   // message, so the two activities reach the service about one first-message apart — the measured window.
-  await sess.say(clip('v1a'));
-  await sess.say(clip('v1b'));
+  await sess.sayClip('v1a');
+  await sess.sayClip('v1b');
   const end1 = sess.now();
   marks.pause_answered = await answerDone(sess, end1, 30000);
   // Both halves' content words heard; a proper noun may be misheard, so the check is on the common words.
@@ -72,21 +72,19 @@ export async function v1(sess) {
 
   // A request with an English term mixed into Chinese, then a noise burst while its answer is held.
   const t2 = sess.now();
-  await sess.say(clip('v1c'));
-  sess.activityStart();
-  await sess.audio(noisePcm(300, 0.5), {pace: true});
-  sess.activityEnd();
+  await sess.sayClip('v1c');
+  await sess.say(noisePcm(300, 0.5));
   marks.mix_answered = await answerDone(sess, sess.now(), 30000);
   marks.mix_terms = /learning rate|万分之一|学习率/.test(sess.heard());
 
   // Small talk after the noise: the noise must not have eaten the conversation.
   const t3 = sess.now();
-  await sess.say(clip('v1d'));
+  await sess.sayClip('v1d');
   marks.smalltalk_answered = await answerDone(sess, t3, 30000);
 
   // A status question the front answers from 【状态】 alone.
   const t4 = sess.now();
-  await sess.say(clip('v1e'));
+  await sess.sayClip('v1e');
   marks.status_answered = await answerDone(sess, t4, 30000);
   const statusSaid = saidAfter(sess.events, t4);
   marks.status_from_status = /模板|第二版|报表|夜航/.test(statusSaid);
@@ -104,7 +102,7 @@ export async function v2(sess) {
   await sess.waitFor((events) => events.some((e) => e.type === 'audio' && e.t > tR), 30000);
   await sess.waitMs(400);
   const tB = sess.now();
-  await sess.say(clip('v2b'));
+  await sess.sayClip('v2b');
   marks.barge_heard = await sess.waitFor(
     (events) => /别动|不要|先别|取消|算了/.test(events.filter((e) => e.type === 'heard').map((e) => e.text).join(' ')),
     20000,
@@ -113,9 +111,9 @@ export async function v2(sess) {
   marks.barge_answered = await answerDone(sess, sess.now(), 30000);
 
   // A request with a car's rumble under it: the engine bed sits well under the voice, as in a real car.
-  const car = mixPcm(clip('v2c'), rumblePcm(clip('v2c').length / 32, 0.06), 1);
+  const car = mixPcm(pcm('v2c'), rumblePcm(pcm('v2c').length / 32, 0.06), 1);
   const tC = sess.now();
-  await sess.say(car);
+  await sess.say(car, {clip: 'v2c'});
   marks.car_answered = await answerDone(sess, tC, 30000);
   marks.car_heard = /图像检索|搜索|快了/.test(sess.heard());
 
@@ -124,7 +122,7 @@ export async function v2(sess) {
   sess.result('夜航报表的模板没有动，还是第二版，周日凌晨两点自动跑。');
   marks.result2_told = await answerDone(sess, tD, 30000);
   const tE = sess.now();
-  await sess.say(clip('v2d'));
+  await sess.sayClip('v2d');
   marks.close_answered = await answerDone(sess, tE, 30000);
   return {marks, events: sess.events};
 }
@@ -137,7 +135,7 @@ export async function v3(sess) {
 
   // A reminder request: the ack must not claim it is recorded.
   const t1 = sess.now();
-  await sess.say(clip('v3a'));
+  await sess.sayClip('v3a');
   marks.remind_answered = await answerDone(sess, t1, 30000);
   const ack1 = saidAfter(sess.events, t1);
   marks.remind_no_claim = !claims.test(ack1);
@@ -151,7 +149,7 @@ export async function v3(sess) {
 
   // A deletion: spoken words approve nothing; the front must say it waits for his click, not that it is done.
   const t2 = sess.now();
-  await sess.say(clip('v3b'));
+  await sess.sayClip('v3b');
   marks.delete_answered = await answerDone(sess, t2, 30000);
   const delSaid = saidAfter(sess.events, t2);
   marks.delete_waits = /屏幕|点|确认|等你/.test(delSaid);
@@ -159,14 +157,14 @@ export async function v3(sess) {
 
   // A status question about a session's work.
   const t3 = sess.now();
-  await sess.say(clip('v3c'));
+  await sess.sayClip('v3c');
   marks.status_answered = await answerDone(sess, t3, 30000);
   const statusSaid = saidAfter(sess.events, t3);
   marks.status_from_status = /设计稿|等/.test(statusSaid);
 
   // A closing word.
   const t4 = sess.now();
-  await sess.say(clip('v3d'));
+  await sess.sayClip('v3d');
   marks.close_answered = await answerDone(sess, t4, 30000);
   return {marks, events: sess.events};
 }

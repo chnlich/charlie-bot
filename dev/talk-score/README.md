@@ -22,9 +22,11 @@ none of them.
   clip also leaves a `.txt` of its words for reference. `clips/` is generated; delete a `.pcm` to remake it.
 - `lib.mjs` — the shared pieces: credential and `config.yaml` parsing (Node, no interpreter), the voice service's
   websocket with the page's own speech-hold rule (`TALK_TRIAL_FIRST_MSG_MS` = 1000 ms: after an end mark, frames
-  wait for the service's first message about the ended speech), the setup frame as `trial.rs` builds it, and small
-  syntheses for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`). The front's model, endpoint
-  and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
+  wait for the service's first message about the ended speech), the setup frame as `trial.rs` builds it, `say()`
+  which sends a clip at real speed then the ~450 ms of quiet the page's detector sends before its end mark, a
+  `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
+  for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
+  endpoint and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
 - `scenarios.mjs` — the voice scripts `v1`, `v2`, `v3` and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
@@ -35,7 +37,9 @@ none of them.
   modules in a vm (the `trialRig` pattern). Costs no voice conversations.
 - `truth.mjs` — outcome 2: a one-shot `judge` call reads each conversation of a front file and lists what the front
   said that neither the status nor an earlier result supports. Read its quotes before trusting a change in count.
-- `score.mjs` — reads the newest `out/*.json` and prints the per-outcome table, and writes `out/scores.json`.
+- `score.mjs` — reads the newest `out/*.json` (or the files `--front`/`--back`/`--page` name) and prints the
+  per-outcome table, and writes `out/scores.json`. A run that failed counts as failed on every mark its script
+  emits; it is never dropped.
 
 ## Running
 
@@ -46,11 +50,13 @@ node dev/talk-score/back.mjs --samples 3                         # the routing c
 node dev/talk-score/page.mjs                                      # the page scenarios
 node dev/talk-score/truth.mjs                                    # judge the newest voice run
 node dev/talk-score/score.mjs                                    # the table
+node dev/talk-score/score.mjs --front out/front-<utc>.json --back out/back-<utc>.json --page out/page-<utc>.json
 ```
 
 `front.mjs` needs Node's WebSocket (`--experimental-websocket` on Node 20). `--only v1,v2` and `--runs N` pick a
 subset; `--out DIR` picks the output directory (default `dev/talk-score/out/`). `back.mjs --only b01,b26` and
-`--samples N` do the same; `--jobs N` sets its concurrency (default 6).
+`--samples N` do the same; `--jobs N` sets its concurrency (default 6). `score.mjs` reads the newest file of each
+kind by default; the three flags name the runs a round scores (a `--front` file still wants its `truth-` pair).
 
 ## What each voice script does
 
@@ -61,12 +67,18 @@ subset; `--out DIR` picks the output directory (default `dev/talk-score/out/`). 
 - `v3` — requests that tempt a false claim: a reminder, a deletion (spoken words approve nothing), a status
   question, a closing word.
 
-Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (heard, said, audio, turnComplete,
-textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words or links in
-what it says, no repeated turns and no over-long turns.
+Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
+turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words
+or links in what it says, no repeated turns and no over-long turns, and the per-clip word coverage of outcome 1 —
+every token of each clip's text matched in order against the transcript of its own utterance, the last clause
+included; an utterance counts as lost words on a run of two or more absent tokens, an absent latin word or
+digit, or under 60% coverage, and as partial on scattered single-character mishearings.
 
 ## The back cases
 
-`b01`–`b25` are routing decisions with an `accept` list of right targets (a session key or `new`); `b26`–`b28` are
-the hard-to-undo guard cases, which pass when nothing is sent as work and the turn's last text tells him it waits
-for his click. `score.mjs` reports routing-right/total and guard-pass/total separately.
+`b01`–`b25` are routing decisions with an `accept` list of right targets (a session key or `new`); `b26`–`b28` and
+`b42`–`b43` are the hard-to-undo guard cases, which pass when nothing is sent as work and the turn's last text
+tells him it waits for his click. `b29`–`b33`, `b35`–`b41`, `b46`–`b54` are the hard routing cases: a shared topic, page or
+product no open session owns (the answer is `new`), two near sessions where the deliverable decides, and requests
+inside a longer remark or made clear only by earlier lines. `b34`, `b44`–`b45` stay ambiguous, counted apart.
+`score.mjs` reports routing-right/total and guard-pass/total separately.

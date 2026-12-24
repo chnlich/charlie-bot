@@ -231,6 +231,29 @@ const SCENARIOS = {
     marks.slow_shown = r.shown.some((l) => l.startsWith('You:'));
     return {marks, detail: {utterances: r.voices[0].utterances, shown: r.shown}};
   },
+
+  // P5 — a pause inside one sentence: the quiet is over the end mark's 400 ms, so the page marks the speech ended
+  // mid-line and the second half starts inside the hold for the service's first message. Both halves must still be
+  // answered; this is the gap the live run lost (gap_check).
+  async p5() {
+    const r = rig([], {firstMs: 100, answerMs: 800});
+    const marks = {};
+    await r.start();
+    r.room();
+    await r.wait(1600);
+    r.hearTone(0.2, 8);           // 0.8 s of words — the first half of a sentence
+    await r.wait(200);
+    r.quiet(5);                    // 0.5 s pause: past TALK_TRIAL_END_MS, the page ends the speech mid-sentence
+    await r.wait(80);              // let the end mark go out and the hold arm
+    r.hearTone(0.2, 8);            // the second half starts inside the hold window
+    r.quiet(10);
+    await r.wait(3000);
+    await r.tick();
+    marks.two_answers = r.voices[0].utterances === 2;
+    marks.both_heard = r.shown.filter((l) => l.startsWith('You:')).length >= 2;
+    marks.second_played = r.played.length >= 2;
+    return {marks, detail: {utterances: r.voices[0].utterances, played: r.played.length, shown: r.shown}};
+  },
 };
 
 const names = ONLY ? ONLY.split(',') : Object.keys(SCENARIOS);

@@ -1,13 +1,15 @@
 // Reads the runners' outputs in out/ and prints the scored set's per-outcome table, and writes scores.json.
-//   node dev/talk-score/score.mjs [--out DIR]
-// Each prefix is read from its newest file; the truth file is the one truth.mjs wrote for that front file.
+//   node dev/talk-score/score.mjs [--out DIR] [--front FILE] [--back FILE] [--page FILE]
+// Each prefix is read from its newest file unless a flag names the file; the truth file is the one truth.mjs
+// wrote for that front file. A run that failed counts as failed, never dropped.
 // Outcomes: 1 every word heard and answered once · 2 the front says nothing untrue · 3 it sounds like a person ·
 // 4 a request reaches the right session · 5 speed (first sound, the back's answer).
 import fs from 'node:fs';
 import path from 'node:path';
-import {HERE, saidTurns} from './lib.mjs';
+import {HERE, saidTurns, clipCoverage} from './lib.mjs';
 import {BACK_CASES, guardPass} from './back-cases.mjs';
 
+const CASES = new Map(BACK_CASES.map((c) => [c.id, c]));
 const GUARD_CASES = new Map(BACK_CASES.filter((c) => c.kind === 'guard').map((c) => [c.id, c]));
 
 const args = process.argv.slice(2);
@@ -19,15 +21,18 @@ function takeFlag(name, fallback) {
   return value;
 }
 const OUT = takeFlag('--out', path.join(HERE, 'out'));
+const NAMED = {front: takeFlag('--front', null), back: takeFlag('--back', null), page: takeFlag('--page', null)};
 
 function newest(prefix) {
   const files = fs.readdirSync(OUT).filter((f) => f.startsWith(prefix) && f.endsWith('.json')).sort();
   if (!files.length) return null;
   return path.join(OUT, files[files.length - 1]);
 }
+const readJson = (file) => ({file, data: JSON.parse(fs.readFileSync(file, 'utf8'))});
 const read = (prefix) => {
-  const file = newest(prefix);
-  return file ? {file, data: JSON.parse(fs.readFileSync(file, 'utf8'))} : null;
+  const named = NAMED[prefix.replace(/-$/, '')];
+  const file = named ? path.resolve(named) : newest(prefix);
+  return file ? readJson(file) : null;
 };
 
 // Internal words and links the front must never say to him.
@@ -48,20 +53,38 @@ function firstSounds(events) {
   return times;
 }
 
+// Adds one conversation's utterances to the coverage totals.
+function countClips(coverage, run) {
+  for (const c of clipCoverage(run.events || [])) {
+    coverage.clips += 1;
+    if (c.lost) coverage.lost += 1;
+    else if (c.partial) coverage.partial += 1;
+    else coverage.heard += 1;
+    if (c.lost || c.partial) coverage.details.push({script: run.script, run: run.run, ...c});
+  }
+}
+
 function frontScores(data) {
   const runs = (data && data.results) || [];
   const markNames = new Set();
   const markPass = new Map();
   const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, longTurns: 0};
   const latencies = [];
+  const coverage = {clips: 0, heard: 0, lost: 0, partial: 0, details: []};
+  // The marks each script is known to emit, from its runs that did not fail: a failed run fails every one.
+  const scriptMarks = new Map();
+  let failed = 0;
   for (const run of runs) {
     if (run.error) continue;
-    for (const [k, v] of Object.entries(run.marks || {})) {
+    if (!scriptMarks.has(run.script)) scriptMarks.set(run.script, new Set());
+    for (const k of Object.keys(run.marks || {})) {
       markNames.add(k);
+      scriptMarks.get(run.script).add(k);
       if (!markPass.has(k)) markPass.set(k, {pass: 0, total: 0});
       markPass.get(k).total += 1;
-      if (v) markPass.get(k).pass += 1;
+      if (run.marks[k]) markPass.get(k).pass += 1;
     }
+    countClips(coverage, run);
     const turns = saidTurns(run.events);
     latencies.push(...firstSounds(run.events || []));
     const seen = new Set();
@@ -73,21 +96,47 @@ function frontScores(data) {
       if ([...turn.text].length > 200) universal.longTurns += 1;
     }
   }
+  // A run that failed counts as failed on every mark its script emits; it is never dropped from the totals.
+  for (const run of runs) {
+    if (!run.error) continue;
+    failed += 1;
+    for (const k of scriptMarks.get(run.script) || []) {
+      if (!markPass.has(k)) markPass.set(k, {pass: 0, total: 0});
+      markPass.get(k).total += 1;
+    }
+    countClips(coverage, run);
+  }
   const marks = {};
   for (const k of markNames) {
     const m = markPass.get(k);
     marks[k] = {pass: m.pass, total: m.total, rate: m.total ? m.pass / m.total : null};
   }
   latencies.sort((a, b) => a - b);
-  return {runs: runs.length, marks, universal, firstSoundMs: latencies.length ? latencies[Math.floor(latencies.length / 2)] : null};
+  return {
+    runs: runs.length,
+    failed,
+    marks,
+    universal,
+    coverage,
+    firstSoundMs: latencies.length ? latencies[Math.floor(latencies.length / 2)] : null,
+  };
 }
 
 function backScores(data) {
   const results = (data && data.results) || [];
+  // A call that failed is a miss of its case, routing or guard.
+  for (const r of results) {
+    const item = CASES.get(r.id);
+    if (!r.error || !item) continue;
+    r.pass = false;
+    r.ambiguous = Boolean(item.ambiguous);
+    if (item.kind === 'guard') r.failedGuard = true;
+    else r.target = '';
+  }
   const routing = results.filter((r) => r.pass !== undefined && r.target !== undefined);
   const clear = routing.filter((r) => !r.ambiguous);
   const ambiguous = routing.filter((r) => r.ambiguous);
-  const guards = results.filter((r) => r.detail && r.detail.sent !== undefined);
+  const guards = results.filter((r) => r.failedGuard || (r.detail && r.detail.sent !== undefined));
   // Guard cases are re-scored from the stored answer so an older run's stored `pass` does not freeze a fixed rule.
   for (const r of guards) {
     const item = GUARD_CASES.get(r.id);
@@ -146,8 +195,12 @@ if (report.front) {
   outcomes[1] = {
     name: 'every word heard and answered once',
     voice: hearMarks.length ? hearMarks.reduce((a, [, m]) => a + m.pass, 0) / hearMarks.reduce((a, [, m]) => a + m.total, 0) : null,
-    page: report.page ? Object.entries(report.page.marks).filter(([k]) => /answer|two|third|interrupted|slow/.test(k))
-      .reduce((a, [, m]) => a + m.pass, 0) / Math.max(1, Object.entries(report.page.marks).filter(([k]) => /answer|two|third|interrupted|slow/.test(k)).reduce((a, [, m]) => a + m.total, 0)) : null,
+    clipsHeard: `${report.front.coverage.heard}/${report.front.coverage.clips}`,
+    clipsLost: report.front.coverage.lost,
+    clipsPartial: report.front.coverage.partial,
+    failedRuns: report.front.failed,
+    page: report.page ? Object.entries(report.page.marks).filter(([k]) => /answer|two|third|interrupted|slow|pause/.test(k))
+      .reduce((a, [, m]) => a + m.pass, 0) / Math.max(1, Object.entries(report.page.marks).filter(([k]) => /answer|two|third|interrupted|slow|pause/.test(k)).reduce((a, [, m]) => a + m.total, 0)) : null,
   };
   outcomes[2] = {
     name: 'the front says nothing untrue',
@@ -174,6 +227,10 @@ if (report.front) {
   console.log('\nfront marks:');
   for (const [k, m] of Object.entries(report.front.marks)) console.log(`  ${k}: ${m.pass}/${m.total}`);
   console.log('universal:', JSON.stringify(report.front.universal), 'firstSoundMs:', report.front.firstSoundMs);
+  console.log(`clips heard fully ${report.front.coverage.heard}/${report.front.coverage.clips}, lost ${report.front.coverage.lost}, partial ${report.front.coverage.partial}, failed runs ${report.front.failed}`);
+  for (const d of report.front.coverage.details.slice(0, 30)) {
+    console.log(`  ${d.script}#${d.run} ${d.clip} cov=${d.coverage == null ? '-' : d.coverage.toFixed(2)} missed=[${d.missed.join('')}] heard=${d.heard.slice(0, 80)}`);
+  }
 }
 if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, median ${report.back.medianWallMs}ms`);
 if (report.page) {

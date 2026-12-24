@@ -16,6 +16,7 @@ use charliebot_core::event_types;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use serde_json::Value;
 
+use crate::event_types::FileIdentity;
 use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::events::{SharedChatEventRange, WHOLE_LOG_LOGGED_BYTES};
 use crate::lock::lock;
@@ -129,6 +130,7 @@ impl Store {
       return Ok((Arc::clone(&cached.events), Arc::clone(&cached.indices)));
     }
     let archive_offset = self.read_archive_offset(session_id)?;
+    let _mark = self.mark_loading(session_id)?;
     let (indexed, line_count) = self
       .read_chat_events_file_indexed_until(&self.chat_events_path(session_id), &mut || false)?
       .expect("a read that no stop request ends returns events");
@@ -158,6 +160,7 @@ impl Store {
       return Ok(Some((Arc::clone(&cached.events), Arc::clone(&cached.indices))));
     }
     let archive_offset = self.read_archive_offset(session_id)?;
+    let _mark = self.mark_loading(session_id)?;
     let Some((indexed, line_count)) =
       self.read_chat_events_file_indexed_until(&self.chat_events_path(session_id), should_stop)?
     else {
@@ -232,6 +235,7 @@ impl Store {
     let read_hook = lock(&self.event_read_hook, "event read hook mutex").clone();
     let ledger = Arc::clone(&self.event_cache_ledger);
     let ledger_session = session_id.to_string();
+    let marks = Arc::clone(&self.loading_marks);
     let (events, indices, read_bytes) = tokio::task::spawn_blocking(move || {
       let mut cache = lock(&cache_entry, "session event cache mutex");
       if let Some(cached) = cache.as_ref() {
@@ -241,6 +245,7 @@ impl Store {
           None,
         ));
       }
+      let _mark = marks.publish(&ledger_session, FileIdentity::read(&path)?);
       #[cfg(test)]
       if let Some(hook) = read_hook {
         hook();

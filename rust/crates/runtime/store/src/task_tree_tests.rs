@@ -3702,3 +3702,30 @@ async fn activity_after_an_append_reads_no_whole_log_and_matches_the_full_walk()
   }
   assert_eq!(warm.history_fact_walk_count(), 0, "a cached session never walks its log");
 }
+
+/// A status read of a session whose whole log is still loading must answer from the checkpoint, not wait for the load.
+#[tokio::test]
+async fn a_probe_does_not_wait_for_a_whole_log_load() {
+  let home = tempfile::tempdir().unwrap();
+  let writer = make_store(home.path());
+  let node = create_node(&writer, "loading-activity", None, TaskProfile::Manager).await;
+  append(&writer, &node.id, json!({"type": "user", "content": "first"})).await;
+  writer.scan_live_facts(&node.id).unwrap().expect("nothing writes during the scan");
+
+  let store = Arc::new(make_store(home.path()));
+  let (started, load_started) = std::sync::mpsc::channel();
+  let (release, released) = std::sync::mpsc::channel::<()>();
+  let released = std::sync::Mutex::new(released);
+  *store.event_read_hook.lock().unwrap() = Some(Arc::new(move || {
+    started.send(()).unwrap();
+    released.lock().unwrap().recv().unwrap();
+  }));
+  std::thread::scope(|scope| {
+    let loader = scope.spawn(|| store.load_chat_events_shared_sync(&node.id).unwrap().len());
+    load_started.recv().unwrap();
+    assert_eq!(store.task_tree_activity(&node.id).unwrap().work_state, "idle");
+    assert_eq!(store.status_task_state(&node.id).unwrap(), "open");
+    release.send(()).unwrap();
+    assert!(loader.join().unwrap() > 0);
+  });
+}

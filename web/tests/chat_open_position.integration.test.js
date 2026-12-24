@@ -64,6 +64,9 @@ function openRig({
   installScrollTopClamp(root);
   const stream = new FakeElement('DIV', {id: 'streaming-msg'});
   root.appendChild(stream);
+  // index.html's Thinking bar, which the render of a mid-turn session shows.
+  const bar = {thinking: new FakeElement('DIV', {id: 'thinking', className: 'hidden'}),
+    'thinking-time': new FakeElement('SPAN', {id: 'thinking-time'})};
   const {context} = baseSessionContext();
   // The page sets THINKING_SINCE from the payload before every open path
   // renders; the rig takes it as the scenario's flight state.
@@ -75,6 +78,7 @@ function openRig({
   context.document.getElementById = (id) => {
     if (id === 'messages') return root;
     if (id === 'streaming-msg') return stream;
+    if (id in bar) return bar[id];
     for (const child of root.children) {
       if (child.id === id) return child;
     }

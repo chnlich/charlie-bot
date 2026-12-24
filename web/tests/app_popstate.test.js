@@ -33,7 +33,6 @@ test('back to the no-session URL renders the no-session view without a full relo
     startPageTimer: () => {},
     scheduleLazySessionDataLoad: () => {},
     onPageResume: () => {},
-    resumeThinkingIfMidThought: () => {},
     ensureActiveSessionViewPolling: () => {},
     renderNoActiveSessionView: () => rendered.push('no-session'),
     windowAddEventListener: (type, listener) => windowListeners.set(type, listener),
@@ -78,7 +77,6 @@ test('boot restores the unsent draft a reload left in storage', () => {
     startPageTimer: () => {},
     scheduleLazySessionDataLoad: () => {},
     onPageResume: () => {},
-    resumeThinkingIfMidThought: () => {},
     ensureActiveSessionViewPolling: () => {},
   };
   vm.createContext(context);

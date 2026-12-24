@@ -332,8 +332,6 @@ function landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen, user
   // against the freshly rendered view.
   runHeldComposerActions(sessionId);
 
-  resumeThinkingIfMidThought();
-
   pollSessionStatus();
   ensureActiveSessionViewPolling();
 
@@ -440,6 +438,8 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   // a worker's bootstrap carries worker_summary.
   Chat.ForYou.setSession(session);
   Chat.mountWorkerSummary(data.worker_summary || null);
+  // The Thinking bar takes its height from the list, so a mid-turn session shows it before the mount pins the list.
+  resumeThinkingIfMidThought();
   // The plan registry the answer carries: the link cards of the first row read it when the engine
   // mounts below, so it is set before that. An answer without the field (a registry over the wire
   // cap, a plans file that does not load, or a stored copy from before it) clears the seed. A page

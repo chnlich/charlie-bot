@@ -1,0 +1,93 @@
+// A mid-turn session (THINKING_SINCE set, as the page writes it) paints its first rows with the Thinking bar already in
+// place and the list at its bottom. The bar takes its height from the list, so a bar shown after the list's mount moves
+// every row. The page is the chat column of web/templates/index.html in a headless Chrome (chat_page.fixture.js).
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const {after, before, test} = require('node:test');
+
+const {acceptChatPost, answerChatRequest, chatPageHtml, createChatStore,
+  STATIC_ASSET_VERSION} = require('./chat_page.fixture');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
+const {until} = require('./session_page_fixture');
+
+const SIZE = {width: 954, height: 730};
+const WAIT_MS = 30000;
+
+const store = createChatStore('thinking-first-paint');
+for (let i = 0; i < 12; i += 1) {
+  acceptChatPost(store, {content: `Row ${i}: ${'lorem ipsum dolor sit amet '.repeat(8)}`, request_id: `row-${i}`});
+}
+
+// Records the first painted frame that has rows: whether the bar shows and whether the list is at its bottom.
+function recordFirstPaint() {
+  const frame = () => {
+    const messages = document.getElementById('messages');
+    if (messages !== null && messages.querySelector('[data-message-role]') !== null) {
+      window.firstPaint = {
+        thinkingShown: document.getElementById('thinking').getClientRects().length > 0,
+        atBottom: messages.scrollTop + messages.clientHeight >= messages.scrollHeight - 1,
+      };
+      return;
+    }
+    requestAnimationFrame(() => setTimeout(frame, 0));
+  };
+  requestAnimationFrame(() => setTimeout(frame, 0));
+}
+
+let server = null;
+let chrome = null;
+let profileDir = null;
+
+before(async () => {
+  profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thinking-first-paint-'));
+  chrome = await launchChrome(profileDir, '1280,900');
+  server = http.createServer((req, res) => {
+    if (new URL(req.url, 'http://127.0.0.1').pathname === '/') {
+      res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+      res.end(chatPageHtml(store).replace('let THINKING_SINCE = null;',
+        "let THINKING_SINCE = '2026-12-24T00:00:00Z';"));
+      return;
+    }
+    // The page checks each script's release header before it runs the script.
+    const withRelease = {
+      writeHead: (status, headers) => res.writeHead(status, {...headers, 'X-Asset-Version': STATIC_ASSET_VERSION}),
+      end: (...args) => res.end(...args),
+    };
+    if (answerChatRequest(req, withRelease, store)) return;
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+});
+
+after(async () => {
+  if (chrome !== null) await stopChrome(chrome);
+  if (server !== null) {
+    server.closeAllConnections();
+    server.close();
+  }
+  if (profileDir !== null) fs.rmSync(profileDir, {recursive: true, force: true});
+});
+
+test('a mid-turn session paints its first rows with the Thinking bar and the list at its bottom', async () => {
+  const {Page} = await import('../../dev/poor-network/chrome.mjs');
+  const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+  try {
+    const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+    const page = new Page(chrome.cdp, sessionId, targetId);
+    await page.send('Page.enable');
+    await page.send('Runtime.enable');
+    await page.send('Emulation.setDeviceMetricsOverride', {...SIZE, deviceScaleFactor: 1, mobile: true});
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${recordFirstPaint.toString()})();`});
+    await page.send('Page.navigate',
+      {url: `http://127.0.0.1:${server.address().port}/?session=${store.sessionId}`});
+    await until(() => page.evaluate('window.firstPaint !== undefined'), 'the first row to paint', WAIT_MS);
+    await saveProofScreenshot(page);
+    assert.deepEqual(await page.evaluate('window.firstPaint'), {thinkingShown: true, atBottom: true});
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+  }
+});

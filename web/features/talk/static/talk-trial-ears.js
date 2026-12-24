@@ -5,8 +5,8 @@
 
 // Speech ends after this much quiet. It is short, so the service starts on its answer early.
 const TALK_TRIAL_END_MS = 400;
-// The front's answer is heard once the quiet has lasted this long: a pause of 1.2 s inside a sentence, plus one
-// microphone chunk and its delivery. A person who goes on sooner never hears it.
+// The front's answer is heard once the recorded quiet has lasted this long: a pause of 1.2 s inside a sentence, plus one
+// microphone chunk. A person who goes on sooner never hears it.
 const TALK_TRIAL_HOLD_MS = 1350;
 // Speech over the front must last this long, unbroken, to stop it.
 const TALK_TRIAL_BARGE_MS = 400;
@@ -50,7 +50,7 @@ function createTalkEars(output) {
 
   return {
     speaking: () => speaking,
-    // Takes one chunk of 16 kHz samples that arrived at `nowMs`. Returns {event, lead}: `event` is 'start', 'end'
+    // Takes one chunk of 16 kHz samples whose recording ended at `nowMs`. Returns {event, lead}: `event` is 'start', 'end'
     // or null; on 'start', `lead` holds the chunks to send first, this one included; on 'end', `loudAt` is when the
     // speech was last loud.
     feed(samples, nowMs) {

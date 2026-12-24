@@ -205,7 +205,7 @@ mod tests {
     kind: &str,
     repo: &RepoRoot,
   ) -> anyhow::Result<Vec<RuleSegment>> {
-    ChannelTurn::<D>::new(charliebot_services::Late::default()).instruction_segments(
+    ChannelTurn::<D>::new(Late::default()).instruction_segments(
       meta,
       kind,
       &synthetic_config("/synthetic/home"),

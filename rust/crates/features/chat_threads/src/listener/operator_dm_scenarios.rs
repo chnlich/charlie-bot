@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::session_archive::{self, ArchiveMode};
 use serde_json::Value;
 
@@ -356,7 +357,7 @@ pub(crate) async fn an_answer_to_an_unlistened_post_starts_one_session<F: DmFixt
   let inputs: Vec<String> =
     inputs_of().iter().map(|event| event["id"].as_str().unwrap().to_string()).collect();
   let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
-  let started_at = charliebot_store::metadata::UtcDateTime::now().to_str();
+  let started_at = UtcDateTime::now().to_str();
   fixture.home().launch_run(&session, "run-1", &inputs, &started_at);
   send(&fixture, &session, "好的", "reply", None).await.expect("the new session replies");
   let bare = |id: &str| fixture.platform().id_key.bare(id).to_string();

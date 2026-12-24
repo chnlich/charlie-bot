@@ -5,7 +5,7 @@
 //! the platform's descriptor.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -84,7 +84,7 @@ pub(crate) fn record_owner_dm<'a>(
 ) -> BoxFuture<'a, anyhow::Result<String>> {
   Box::pin(async move {
     let path = features.config.get()?.charliebot_home.join(OWNER_DM_LOG);
-    let mut log = fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut log = OpenOptions::new().create(true).append(true).open(&path)?;
     writeln!(log, "{}", serde_json::to_string(text)?)?;
     Ok("synthetic-owner-dm-ts".to_string())
   })

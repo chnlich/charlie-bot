@@ -984,7 +984,7 @@ fn several_commits_without_explicit_pr_text_are_refused_before_any_push() {
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(stderr.contains("2 commits"), "stderr: {stderr}");
   assert!(stderr.contains("--title"), "stderr: {stderr}");
-  assert!(stderr.contains("commits-and-prs.md"), "stderr: {stderr}");
+  assert!(stderr.contains("skill writing-style, genre commits-and-prs"), "stderr: {stderr}");
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
 }

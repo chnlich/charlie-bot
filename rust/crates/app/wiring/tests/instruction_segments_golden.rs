@@ -8,8 +8,10 @@ use charliebot_core::test_support::synthetic_config;
 use charliebot_services::turn::RuleSegment;
 use charliebot_services::{HookError, Late, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use flate2::Compression;
 use flate2::read::GzDecoder;
-use serde_json::{Value, json};
+use flate2::write::GzEncoder;
+use serde_json::{Map, Value, json};
 
 /// One package's registration, over no late cells: the instruction segments read the config and the registry only.
 type PackageRegister = fn(&mut RuntimeHooks) -> Result<(), HookError>;
@@ -302,7 +304,7 @@ fn regenerate_fixtures() {
 
     let mut cases = Vec::new();
     for case in previous["cases"].as_array().unwrap() {
-      let mut expected = serde_json::Map::new();
+      let mut expected = Map::new();
       let packages = PACKAGES.iter().zip(&registries);
       for ((key, _, _), registry) in packages {
         let answer = rust_answer(case, &repo_path, registry);
@@ -313,9 +315,9 @@ fn regenerate_fixtures() {
       cases.push(case);
     }
 
-    let docs: serde_json::Map<String, Value> =
+    let docs: Map<String, Value> =
       documents.iter().map(|(name, text)| (name.to_string(), json!(text))).collect();
-    let mut checkouts = serde_json::Map::new();
+    let mut checkouts = Map::new();
     checkouts.insert(checkout_name.to_string(), Value::Object(docs));
     let fixture = json!({
       "base_commit": previous["base_commit"],
@@ -325,7 +327,7 @@ fn regenerate_fixtures() {
     if fixture == previous {
       continue;
     }
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(serde_json::to_string_pretty(&fixture).unwrap().as_bytes()).unwrap();
     let path = fixtures_dir.join(format!("{checkout_name}.json.gz"));
     fs::write(&path, encoder.finish().unwrap()).unwrap();

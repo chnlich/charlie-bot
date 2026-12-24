@@ -23,8 +23,9 @@ use charliebot_core::timefmt;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_mock_home::generate::generate;
 use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, Language, Shape};
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::Value;
+use tempfile::Builder;
 
 #[allow(dead_code)] // Each check uses part of the shared server and browser modules.
 mod support;
@@ -154,7 +155,7 @@ fn wall_clock_dates() -> [String; 3] {
 /// and that year is the one at render: a label rendered just before a New Year has no year while the comparison already
 /// reads the next year. So a label without a year matches the month and day of a date, and a label with a year must
 /// match the whole date.
-fn label_names_a_date(caps: &regex::Captures, dates: &[String; 3]) -> bool {
+fn label_names_a_date(caps: &Captures, dates: &[String; 3]) -> bool {
   let month = caps.get(1).expect("the pattern captures the month").as_str();
   let month = MONTH_NAMES
     .iter()
@@ -182,7 +183,7 @@ fn label_names_a_date(caps: &regex::Captures, dates: &[String; 3]) -> bool {
 /// wall-clock one.
 fn mask_wall_clock_times_at(page: &str, now: SystemTime) -> String {
   let now_unix = timefmt::unix_seconds(now);
-  let session_times = SESSION_TIME.replace_all(page, |caps: &regex::Captures| {
+  let session_times = SESSION_TIME.replace_all(page, |caps: &Captures| {
     if !wall_clock_instant(&caps[2], now_unix) {
       return caps[0].to_string();
     }
@@ -196,7 +197,7 @@ fn mask_wall_clock_times_at(page: &str, now: SystemTime) -> String {
     };
     format!("{}T{}{}{}", &caps[1], &caps[3], label, &caps[5])
   });
-  let tray_times = TRAY_RELTIME.replace_all(&session_times, |caps: &regex::Captures| {
+  let tray_times = TRAY_RELTIME.replace_all(&session_times, |caps: &Captures| {
     // The element's whole content is its relative-time label, so a wall-clock instant lets the label's own form
     // change between the loads — "(in 59m)" reads "(in 1h 0m)", "(in 1m)" reads "(due now)" — and still compare
     // equal. Content outside the `relativeFireIn` forms is not a relative-time label and stays exact.
@@ -206,7 +207,7 @@ fn mask_wall_clock_times_at(page: &str, now: SystemTime) -> String {
       caps[0].to_string()
     }
   });
-  let attrs = DATA_TIME.replace_all(&tray_times, |caps: &regex::Captures| {
+  let attrs = DATA_TIME.replace_all(&tray_times, |caps: &Captures| {
     if wall_clock_instant(&caps[1], now_unix) {
       "data-time=\"T\"".to_string()
     } else {
@@ -215,7 +216,7 @@ fn mask_wall_clock_times_at(page: &str, now: SystemTime) -> String {
   });
   let dates = wall_clock_dates_of(now);
   TIME_LABEL
-    .replace_all(&attrs, |caps: &regex::Captures| {
+    .replace_all(&attrs, |caps: &Captures| {
       if label_names_a_date(caps, &dates) {
         WALL_CLOCK_LABEL.to_string()
       } else {
@@ -455,7 +456,7 @@ fn the_minified_inline_scripts_render_each_page_as_the_source_scripts_do() {
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   assert!(server_bin.is_file(), "the server binary is missing: {}", server_bin.display());
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("minified-inline-js-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");

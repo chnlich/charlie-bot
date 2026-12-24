@@ -664,6 +664,75 @@ fn test_rejected_registration_kills_the_process_group() {
   assert_eq!(launch_dir_count(&sandbox), 0, "the launch directory is removed");
 }
 
+/// Writes session `s1` with a `keep_improving` mark of `marked`.
+fn write_session(sandbox: &Sandbox, marked: bool) {
+  let dir = sandbox.sessions_dir().join("s1");
+  fs::create_dir_all(&dir).expect("the session directory is created");
+  let metadata = json!({
+    "schema_version": 2,
+    "id": "s1",
+    "name": "Synthetic",
+    "profile": "manager",
+    "created_at": "2026-10-08T00:00:00+00:00",
+    "web_status": { "keep_improving": marked },
+  });
+  fs::write(dir.join("metadata.json"), metadata.to_string()).expect("the metadata is written");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_cmd_that_only_sleeps_is_refused_on_a_marked_line() {
+  let sandbox = Sandbox::new();
+  let stub = StubApi::start(registering(sandbox.home.clone()));
+  sandbox.write_config(stub.port);
+  write_session(&sandbox, true);
+
+  for command in [
+    "sleep 600",
+    "  sleep 600  ",
+    "sleep 600;",
+    "sleep 10m ;",
+    "/bin/sleep 1h 30s",
+    r#"sleep "600""#,
+    "sleep 600 # wait",
+    "sleep 600 &",
+  ] {
+    let run =
+      sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", command]);
+    assert_eq!(run.code, Some(2), "{command:?} stderr: {}", run.stderr);
+    assert!(run.stderr.contains("without --cmd"), "stderr: {}", run.stderr);
+  }
+  assert!(stub.bodies().is_empty(), "nothing is registered");
+  assert_eq!(launch_dir_count(&sandbox), 0, "nothing is started");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_cmd_with_other_work_or_an_unmarked_sleep_is_accepted() {
+  let cases = [
+    (true, "sleep 5 && ./job"),
+    (true, "./job; sleep 5"),
+    (true, "./sleep-job.sh"),
+    (true, "./sleep 5"),
+    (true, "./job;/bin/sleep 5"),
+    (true, "sleep 5 > result"),
+    (false, "sleep 600"),
+  ];
+  for (marked, command) in cases {
+    let sandbox = Sandbox::new();
+    let stub = StubApi::start(registering(sandbox.home.clone()));
+    sandbox.write_config(stub.port);
+    write_session(&sandbox, marked);
+
+    let run =
+      sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", command]);
+
+    assert_eq!(run.code, Some(0), "{command:?} stderr: {}", run.stderr);
+    let _group = GroupGuard(pid_of(&only_launch_record(&sandbox)));
+    assert_eq!(stub.bodies().len(), 1, "{command:?} is registered");
+  }
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_other_server_refusal_starts_nothing() {

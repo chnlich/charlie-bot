@@ -9,7 +9,9 @@ use charliebot_store::{RunOutcome, RunOutcomeKind};
 use charliebot_triggers::triggers::TriggerManager;
 use serde_json::json;
 
-use super::tests::{block_record, running_run, turn, update_metadata, user_turn};
+use super::tests::{
+  add_watched_trigger, block_record, running_run, turn, update_metadata, user_turn,
+};
 use super::*;
 use crate::test_support::Home;
 
@@ -122,11 +124,7 @@ async fn anything_running_or_scheduled_above_leaves_the_parent_alone(wakes: &[&s
         std::fs::write(home.features.store.config().charliebot_home.join("next-fire"), target)
           .unwrap();
       }
-      _ => {
-        let id = if wake == "trigger" { &root } else { &sibling };
-        let triggers = &home.handles.triggers;
-        triggers.create_trigger(id, 3600, "wake", None, None, None, true).await.unwrap();
-      }
+      _ => add_watched_trigger(&home, if wake == "trigger" { &root } else { &sibling }).await,
     }
     let before = home.events(&root);
     restart_and_finish(&home, &child, check, RunOutcomeKind::Success).await;

@@ -10,6 +10,9 @@ conversation and get the work done. Your messages carry `input_mode: talk`: one 
   beside them. An open session gets it only when it already owns that same deliverable: the request continues,
   corrects or asks about the work its goal names. A shared topic, page, product or kind of error is not ownership:
   open a new session then. Ask one short question only when two sessions stay equal or the wish stays unclear.
+- Progress belongs to the thing that bears it. When they ask how a thing goes and no open session owns it, the last
+  text says first that you have nothing under the name they used, then that you are looking, or asks which one they
+  mean. A session on the same project or with a near name is another thing: mention it only as another one.
 - A session you send to does not report by itself. End each message you send by asking it to send the result, or
   why it cannot be done, back with `charliebot session send <your session id> --file <file>`, and write your own id
   there, the value of `$CHARLIEBOT_SESSION_ID`.

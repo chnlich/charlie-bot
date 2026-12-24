@@ -70,6 +70,18 @@ INFRA_RE='no light backend answered|no answer from the build host'
 # The build host's home, its scratch home (the config copy and the sessions) and its pages.
 remote_home() { ssh "$HOST" 'printf %s "$HOME"'; }
 
+# The credentials.yaml sections that the probe's backends read, one per line: the `credential` rows (section.field) of
+# every option behind backends.calls.cold_read and backends.calls.probe, pool members included. The config is read
+# whole because `charliebot backend resolve` picks one member of a pool, and the probe rotates through them all.
+probe_credential_sections() {
+  local backends
+  backends=$(charliebot config get backends) || return
+  jq -er '. as $b
+    | def reach($id): ($b.pools[] | select(.id == $id) | reach(.members[])) // ($b.options[] | select(.id == $id));
+      [reach(.calls.cold_read, .calls.probe) | .credential // empty | split(".")[0]] | unique | .[]' <<<"$backends" \
+    || { echo "run.sh: no backend behind calls.cold_read or calls.probe names a credential" >&2; return 1; }
+}
+
 # The page of one label: its session and its file, relative to the sessions directory.
 page_session() { jq -r --arg l "$1" '.pages[] | select(.label == $l) | .session' "$INPUTS"; }
 page_file() { jq -r --arg l "$1" '.pages[] | select(.label == $l) | .file' "$INPUTS"; }
@@ -145,7 +157,7 @@ pin() {
 }
 
 preflight() {
-  local label session file want base sha live
+  local label session file want base sha live sections section
   while IFS=$'\t' read -r label session file want; do
     base=$(basename "$file")
     sha=$(sha256sum "$PINNED/$label/$base" | cut -d' ' -f1)
@@ -163,8 +175,11 @@ preflight() {
     || { echo "preflight: $HOST lacks the claude binary" >&2; exit 1; }
   ssh "$HOST" "grep -q '^  user_name: $READER\$' '$REMOTE_SCRATCH/home/config.yaml'" \
     || { echo "preflight: the scratch config lacks ui.user_name: $READER (run stage)" >&2; exit 1; }
-  ssh "$HOST" "grep -q '^aigw_charliebot_agents:' '$REMOTE_SCRATCH/home/credentials.yaml'" \
-    || { echo "preflight: the scratch home lacks the gateway credential (run stage)" >&2; exit 1; }
+  sections=$(probe_credential_sections)
+  for section in $sections; do
+    ssh "$HOST" "grep -q '^$section:' '$REMOTE_SCRATCH/home/credentials.yaml'" \
+      || { echo "preflight: the scratch home lacks the credential section $section (run stage)" >&2; exit 1; }
+  done
   echo "preflight ok on $HOST"
 }
 
@@ -175,6 +190,8 @@ drop_key_copy() {
 }
 
 stage() {
+  local sections
+  sections=$(probe_credential_sections)
   ssh "$HOST" "mkdir -p '$REMOTE_SCRATCH/home/sessions' '$REMOTE_SCRATCH/pages' '$REMOTE_SCRATCH/out'"
   # The scratch copy drops host_auth.browser_logins: the opening check reads backends and ui only, and the tree's
   # readback rule R2 refuses the host's okta-kubectl row, which would stop the probe's config load. The superseded
@@ -187,10 +204,12 @@ stage() {
     | awk '/^remote_run:/ {run = 1; print; next} /^[^ #]/ {run = 0} run && /^  host:/ {next} 1' \
     | awk '/^ui:/ {ui = 1; print; next} /^[^ #]/ {ui = 0} ui && /^  user_name:/ {next} 1' \
     | sed "/^ui:\$/a\\  user_name: $READER" | ssh "$HOST" "cat > '$REMOTE_SCRATCH/home/config.yaml'"
-  # The scratch home gets only the gateway key that the light probe backends read (the backends' `credential` rows).
+  # The scratch home gets only the credential sections that the probe's backends read.
   # Removing it is `run.sh unstage`, which `accept all` runs on every exit; a failed stage removes it here.
   trap drop_key_copy EXIT
-  awk '/^aigw_charliebot_agents:/ {keep = 1; print; next} keep && /^[^ #]/ {keep = 0} keep' "$CH/credentials.yaml" \
+  awk -v wanted="${sections//$'\n'/ }" 'BEGIN {split(wanted, names, " "); for (i in names) copy[names[i] ":"] = 1}
+      /^[^ #]/ {keep = ($1 in copy)}
+      keep' "$CH/credentials.yaml" \
     | ssh "$HOST" "cat > '$REMOTE_SCRATCH/home/credentials.yaml' && chmod 600 '$REMOTE_SCRATCH/home/credentials.yaml'"
   # Each page keeps its own file name under its label's directory: the check picks the opening by that name (a debug_ or
   # sitrep_ prefix selects the header conclusion), so a renamed page would be read as a plain page.

@@ -22,9 +22,10 @@ const READER: &str = "Test Reader";
 const REMOTE_SCRATCH: &str = "scripts/20261209_opening_coldread";
 /// The scratch home on a build host, relative to its $HOME.
 const SCRATCH: &str = "scripts/20261209_opening_coldread/home";
-/// The CharlieBot config's credentials: the gateway block that stage copies, and a block it must not copy.
-const CREDENTIALS: &str = "aigw:\n  api_key: fake-aigw-key\naigw_charliebot_agents:\n  api_key: fake-gateway-key\n\
-  feishu:\n  app_secret: fake-feishu-secret\n";
+/// The CharlieBot config's credentials: the two blocks that the stand-in config's probe backends name, and two that no
+/// probe backend names.
+const CREDENTIALS: &str = "aigw:\n  api_key: fake-aigw-key\nprobe_gateway:\n  api_key: fake-gateway-key\n\
+  second_gateway:\n  api_key: fake-second-key\nfeishu:\n  app_secret: fake-feishu-secret\n";
 
 /// The stand-in ssh. It logs each call, fails for the hosts that FAKE_UNANSWERED_HOSTS names, and runs the remote command
 /// under the host's home, so `~` and the relative scratch paths resolve there. The make-room request reads the free
@@ -75,12 +76,18 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfake 1 1 %s 1
 "##;
 
 /// The stand-in charliebot: the runner's config keys. The listed hosts come one per line, the floor is the gate's floor
-/// of 120 GiB, and the remote base is the one the stand-in homes hold.
+/// of 120 GiB, and the remote base is the one the stand-in homes hold. `backends` puts `calls.cold_read` on a pool and
+/// `calls.probe` on one option, and leaves one option with a credential outside both.
 const FAKE_CHARLIEBOT: &str = r##"
 case "$*" in
   "config get remote_run.hosts") for host in ${FAKE_LISTED_HOSTS:?}; do printf '%s\n' "$host"; done ;;
   "config get remote_run.min_free_gib") echo 120 ;;
   "config get remote_run.remote_base") echo scripts/remote-run ;;
+  "config get backends")
+    echo '{"options": [{"id": "a", "credential": "probe_gateway.api_key"},
+      {"id": "b", "credential": "second_gateway.api_key"}, {"id": "c", "credential": "aigw.api_key"}],
+      "pools": [{"id": "light", "members": ["a"]}], "calls": {"cold_read": "light", "probe": "b"}}'
+    ;;
   *) echo "fake charliebot: unexpected arguments: $*" >&2; exit 3 ;;
 esac
 "##;
@@ -239,7 +246,7 @@ fn prepare_build_host(fx: &Fixture, host: &str, with_key: bool) {
   if with_key {
     fs::write(
       scratch.join("credentials.yaml"),
-      "aigw_charliebot_agents:\n  api_key: fake-gateway-key\n",
+      "probe_gateway:\n  api_key: fake-gateway-key\nsecond_gateway:\n  api_key: fake-second-key\n",
     )
     .expect("the scratch key");
   }
@@ -429,8 +436,9 @@ fn a_completed_stage_keeps_the_gateway_key_and_copies_no_claude_login() {
   assert_eq!(run.code, 0, "{}", run.describe());
   let scratch = scratch_of(&fx, "build-b");
   let key = fs::read_to_string(scratch.join("credentials.yaml")).expect("the staged key");
-  assert!(key.contains("aigw_charliebot_agents:"), "the gateway block is missing: {key}");
-  assert!(!key.contains("feishu:"), "a block other than the gateway's was copied: {key}");
+  assert!(key.contains("probe_gateway:"), "the pool member's block is missing: {key}");
+  assert!(key.contains("second_gateway:"), "the probe option's block is missing: {key}");
+  assert!(!key.contains("aigw:") && !key.contains("feishu:"), "an unnamed block was copied: {key}");
   let page =
     home_of(&fx, "build-b").join(REMOTE_SCRATCH).join("pages/understanding/understanding.html");
   assert!(
@@ -460,7 +468,9 @@ fn a_run_without_the_gateway_key_stops_in_preflight() {
     run.describe()
   );
   assert!(
-    run.stderr.contains("preflight: the scratch home lacks the gateway credential (run stage)"),
+    run.stderr.contains(
+      "preflight: the scratch home lacks the credential section probe_gateway (run stage)"
+    ),
     "{}",
     run.describe()
   );

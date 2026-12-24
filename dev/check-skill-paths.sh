@@ -3,7 +3,10 @@
 # a skill loads when needed. It fails with `file:line` and the name to write when:
 #   - a .md or .html file under prompts/, skills/ or dev/improve/, or AGENTS.md, holds `skills/<name>/<file>` with a
 #     concrete name (a placeholder such as `skills/<name>/SKILL.md` passes);
-#   - non-test Rust code holds a home-rooted skill file path such as `~/.claude/skills/<name>/<file>`.
+#   - non-test Rust code holds a home-rooted skill file path such as `~/.claude/skills/<name>/<file>`;
+#   - non-test Rust prints `skills/<name>/<file>` inside a longer string, as a help text or a refusal message does.
+#     A string literal that is the path alone is a path the code opens (a root joins it), so it passes; comments and
+#     test code never reach the Rust scan.
 # A path that code itself opens, relative to the served tree, passes. CI runs it through dev/check-static.sh; run it by
 # hand from anywhere inside the checkout. With --self-test, it also proves on a synthetic tree that it fails one added
 # path of each kind. Usage: dev/check-skill-paths.sh [--self-test]
@@ -41,9 +44,46 @@ report() {  # <pattern>
     }'
 }
 
+# Print one finding for each repo-relative `skills/<name>/<file>` that printed Rust text carries: a match with text
+# around it inside its string. A string literal that is the path alone — the quote touches both ends — is a path the
+# code opens, so it passes. The match needs the same left boundary as `text_path`; the scan's `file:line:text` lines
+# give the text after the second colon.
+printed_paths() {
+  PATTERN="skills/$skill_file" LC_ALL=C awk '
+    {
+      split($0, at, ":")
+      text = substr($0, length(at[1]) + length(at[2]) + 3)
+      rest = text
+      base = 0
+      while (match(rest, ENVIRON["PATTERN"])) {
+        start = base + RSTART
+        span = RLENGTH
+        before = start > 1 ? substr(text, start - 1, 1) : ""
+        after = substr(text, start + span, 1)
+        path = substr(text, start, span)
+        base += RSTART + span - 1
+        rest = substr(rest, RSTART + span)
+        boundary = before !~ /[A-Za-z0-9_-]/
+        literal = before == "\"" && after == "\""
+        if (boundary && !literal) {
+          sub(/^skills\//, "", path)
+          sub(/\.+$/, "", path)
+          parts = split(path, part, "/")
+          name = "skill " part[1]
+          if (part[1] == "writing-style" && part[2] == "genres" && parts > 2) {
+            genre = part[3]
+            sub(/\.md$/, "", genre)
+            name = name ", genre " genre
+          }
+          printf "%s:%s: names a skill file path; write `%s`\n", at[1], at[2], name
+        }
+      }
+    }'
+}
+
 # Check the git checkout at the current directory. Return 1 after printing every finding.
 check_tree() {
-  local texts rust findings
+  local texts rust findings printed home_rooted
   texts=$(git ls-files -- AGENTS.md prompts skills dev/improve | { grep -E '(^AGENTS\.md|\.(md|html))$' || true; })
   findings=$(
     if [[ -n $texts ]]; then
@@ -53,9 +93,14 @@ check_tree() {
   if [[ -n $(git ls-files -- '*.rs') ]]; then
     # The scan yields production lines alone; a comment line holds no string.
     rust=$(node "$scan" . 2> /dev/null) || { node "$scan" . > /dev/null; return 1; }
-    rust=$({ grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' <<< "$rust" || true; } | { grep -E -- "$rust_path" || true; })
-    if [[ -n $rust ]]; then
-      findings+=${findings:+$'\n'}$(report "$rust_path" <<< "$rust")
+    rust=$({ grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' <<< "$rust" || true; })
+    home_rooted=$(grep -E -- "$rust_path" <<< "$rust" || true)
+    if [[ -n $home_rooted ]]; then
+      findings+=${findings:+$'\n'}$(report "$rust_path" <<< "$home_rooted")
+    fi
+    printed=$({ grep -E -- "$text_path" <<< "$rust" || true; } | printed_paths)
+    if [[ -n $printed ]]; then
+      findings+=${findings:+$'\n'}$printed
     fi
   fi
   [[ -z $findings ]] && return 0
@@ -83,6 +128,10 @@ self_test() {
   git checkout -q -- prompts/rule.md
   printf 'const BAD: &str = "~/.agents/skills/demo/SKILL.md";\n' >> src/lib.rs
   expect 'a home-rooted path in code fails' 1 'src/lib.rs:7: names a skill file path; write `skill demo`' || return 1
+  git checkout -q -- src/lib.rs
+  printf 'const HELP: &str = r#"See skills/demo/SKILL.md for the contract."#;\n' >> src/lib.rs
+  expect 'a repo-relative path in printed Rust text fails' 1 \
+    'src/lib.rs:7: names a skill file path; write `skill demo`' || return 1
 }
 
 # Compare the check's exit status, and the text it prints, with what the case expects.

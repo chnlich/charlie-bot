@@ -173,7 +173,8 @@ fn log_traffic(body: &TrafficBody, forwarded_for: &str) {
 
 #[cfg(test)]
 mod tests {
-  use std::fmt;
+  use std::borrow::Cow;
+  use std::fmt::Debug;
   use std::sync::{Arc, Mutex};
 
   use axum::body::to_bytes;
@@ -629,7 +630,7 @@ mod tests {
     assert_eq!(cut.chars().count(), MAX_ERROR_CHARS);
     assert_eq!(cut, long.chars().take(MAX_ERROR_CHARS).collect::<String>());
     let short = cut_error(Some("short diagnostic")).expect("the error is present");
-    assert!(matches!(short, std::borrow::Cow::Borrowed(_)));
+    assert!(matches!(short, Cow::Borrowed(_)));
   }
 
   // ---------------------------------------------------------------------------
@@ -655,7 +656,7 @@ mod tests {
       self.0.push((field.name().to_string(), value.to_string()));
     }
 
-    fn record_debug(&mut self, field: &TracingField, value: &dyn fmt::Debug) {
+    fn record_debug(&mut self, field: &TracingField, value: &dyn Debug) {
       self.0.push((field.name().to_string(), format!("{value:?}")));
     }
   }

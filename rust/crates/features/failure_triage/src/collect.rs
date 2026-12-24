@@ -614,6 +614,7 @@ pub fn require_log_dir(path: &Path) -> Result<()> {
 mod tests {
   use super::*;
   use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME};
+  use std::fs::OpenOptions;
   use std::io::Write;
   use std::str::FromStr;
   use std::time::SystemTime;
@@ -641,7 +642,7 @@ mod tests {
   ) {
     let run_dir = home.join("sessions").join(session).join("data").join("runs").join(run_id);
     fs::create_dir_all(&run_dir).unwrap();
-    let mut record: serde_json::Value = serde_json::from_str(metadata).unwrap();
+    let mut record: Value = serde_json::from_str(metadata).unwrap();
     record["ended_at"] = serde_json::json!("2026-10-25T12:00:00Z");
     if !events.is_empty() {
       let events_path = run_dir.join(RUN_EVENTS_NAME);
@@ -653,7 +654,7 @@ mod tests {
       fs::write(run_dir.join(STDERR_LOG_NAME), stderr).unwrap();
     }
     let chat_path = home.join("sessions").join(session).join("data").join("chat_events.jsonl");
-    let mut file = fs::OpenOptions::new().create(true).append(true).open(chat_path).unwrap();
+    let mut file = OpenOptions::new().create(true).append(true).open(chat_path).unwrap();
     file.write_all(chat_events.as_bytes()).unwrap();
     let modified: SystemTime = Timestamp::from_str("2026-10-25T12:00:00Z").unwrap().into();
     File::options()

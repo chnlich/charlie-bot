@@ -38,6 +38,7 @@ pub use window::{Window, cron_window};
 #[cfg(test)]
 mod tests {
   use charliebot_services::RuntimeHooks;
+  use charliebot_services::hooks::Phase;
 
   use super::*;
 
@@ -46,7 +47,7 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry.install_package("features.failure_triage", register).expect("the package registers");
     assert!(registry.routers().is_empty());
-    assert!(registry.services_in(charliebot_services::hooks::Phase::Early).is_empty());
-    assert!(registry.services_in(charliebot_services::hooks::Phase::Ready).is_empty());
+    assert!(registry.services_in(Phase::Early).is_empty());
+    assert!(registry.services_in(Phase::Ready).is_empty());
   }
 }

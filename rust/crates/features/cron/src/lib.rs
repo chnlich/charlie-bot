@@ -1,7 +1,6 @@
 //! Scheduled tasks in `config.d/cron.d`: routes, file loading, scheduling and sequence recovery.
 
 mod agent_binding;
-mod agent_kill_report;
 mod api;
 mod auto_bind;
 pub mod backup;

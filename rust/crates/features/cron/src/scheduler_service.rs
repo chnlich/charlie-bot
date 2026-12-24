@@ -6,7 +6,6 @@ use charliebot_services::service_names;
 use futures_util::future::BoxFuture;
 use tokio::task::JoinHandle;
 
-use crate::agent_kill_report;
 use crate::late_scheduler::LateScheduler;
 use crate::must_schedule;
 
@@ -42,7 +41,6 @@ impl Service for SchedulerService {
       self.scheduler.get().reconcile_default_manager().await?;
       self.scheduler.get().report_machinery_literals().await;
       must_schedule::report_at_start(&self.scheduler.get(), &ctx.features).await;
-      agent_kill_report::report_at_start(&self.scheduler.get()).await;
       let run_scheduler = self.scheduler.get();
       let task = tokio::spawn(async move { run_scheduler.loop_forever().await });
       *self.task.lock().expect("scheduler task mutex is not poisoned") = Some(task);

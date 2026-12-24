@@ -56,16 +56,19 @@ export async function installWriteGuard(send) {
 // and its GET is refused. `{file}` and `{path}` take the rest of the path. The query string is not part of the match.
 const READ_PATH_TEMPLATES = [
   '/',
+  '/sessions/{id}/events',
   '/static/{file}',
   '/absolute_filepath/{path}',
   '/ws/sessions/{id}',
   '/api/sessions/{id}',
   '/api/sessions/{id}/bootstrap',
   '/api/sessions/{id}/events',
+  '/api/sessions/{id}/events.jsonl',
   '/api/sessions/{id}/transcript',
   '/api/sessions/{id}/usage',
   '/api/sessions/{id}/pending-triggers',
   '/api/sessions/{id}/plans',
+  '/api/concurrency/now',
 ];
 
 const TEMPLATE_PARAMETERS = { id: '[0-9a-f-]+', file: '.+', path: '.+' };

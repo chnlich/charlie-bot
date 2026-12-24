@@ -928,7 +928,7 @@ mod tests {
     let (skills, unresolved) = load_skill_texts(
       events_path,
       &home,
-      &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
+      &RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
     )
     .unwrap();
 
@@ -1071,7 +1071,7 @@ mod tests {
       let (skills, unresolved) = load_skill_texts(
         events_path,
         &home,
-        &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
+        &RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
       )
       .unwrap();
 
@@ -1103,7 +1103,7 @@ mod tests {
       let (skills, unresolved) = load_skill_texts(
         events_path,
         &home,
-        &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
+        &RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap(),
       )
       .unwrap();
 

@@ -731,6 +731,9 @@ mod tests {
   use std::net::{TcpListener, TcpStream};
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::sync::{Arc, Condvar, Mutex};
+  use std::time::Instant;
+
+  use tempfile::TempDir;
 
   use super::*;
 
@@ -763,13 +766,13 @@ mod tests {
 
   /// Each test runs behind this ceiling so a hang fails the test instead of the suite.
   fn with_timeout<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let handle = std::thread::spawn(body);
     loop {
       if handle.is_finished() {
         return handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
       }
-      if std::time::Instant::now() >= deadline {
+      if Instant::now() >= deadline {
         panic!("the test exceeded its 10 s timeout");
       }
       std::thread::sleep(Duration::from_millis(2));
@@ -950,7 +953,7 @@ mod tests {
 
   struct TestHome {
     home: PathBuf,
-    _temp: tempfile::TempDir,
+    _temp: TempDir,
   }
 
   impl TestHome {

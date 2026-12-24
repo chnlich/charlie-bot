@@ -188,8 +188,8 @@ M4 is a definition change: each row records its kit revision (Evidence), the com
 and that commit carries the perf.md text the row was measured under. No comparison is made across the commit that
 first carries this section: no row measured before it is compared with a row measured after it, on any field,
 counted-request lists included. The two sides of a pair both pass `--code-block-transient` or both omit it, so the
-observer runs on both sides or on neither. The observer's stop rule changed in one kit commit, so no row measured
-before that commit is compared with one measured after it on `token_ms`, `delta_ms` or
+observer runs on both sides or on neither. The observer's stop rule changed in kit commit `01385f4e75`, so no row
+measured before that commit is compared with one measured after it on `token_ms`, `delta_ms` or
 `first_paint_to_highlight_ms`.
 
 ## Measurement caveats
@@ -212,7 +212,9 @@ each timing side's raw measurements, in the side output location.
 The pull request cites the side record of each side that produced a figure, as Step 5 of
 `$IMPROVE_KIT_DIR/dev/improve/landing.md` sets.
 Each row records `kit 修订：<the full 40-character IMPROVE_KIT_REVISION>`. Rows counted under different counting methods
-are not compared with each other; a comparison re-measures both sides under the current method.
+are not compared with each other; a comparison re-measures both sides under the current method. Byte totals of
+page-load rows whose kit does not contain `4f3cb5ad00` are not compared with those of later rows, because the request
+pairing changed in that commit.
 
 ## Expected Outputs
 - (none)

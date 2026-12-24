@@ -220,6 +220,7 @@ impl Store {
         };
         self.history_fact_walk_archives.fetch_add(1, Ordering::Relaxed);
         let (value, bytes) = visit_file_facts_between(archive, 0, len, types, &mut visit)?;
+        self.history_fact_walk_archive_bytes.fetch_add(bytes, Ordering::Relaxed);
         examined += bytes;
         if value.is_some() {
           return Ok((value, examined));

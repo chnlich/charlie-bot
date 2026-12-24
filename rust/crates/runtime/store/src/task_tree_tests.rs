@@ -2966,12 +2966,8 @@ async fn activity_answers_from_the_fact_checkpoint_and_sealed_fold() {
   let node = create_node(&store, "checkpoint-activity", None, TaskProfile::Manager).await;
   write_run_records(&store, &node.id, &["done", "stopped", "queued"]);
   append(&store, &node.id, json!({"type": "user", "content": "kickoff"})).await;
-  append(
-    &store,
-    &node.id,
-    json!({"type": "run_finished", "run_id": "done", "outcome": "success"}),
-  )
-  .await;
+  append(&store, &node.id, json!({"type": "run_finished", "run_id": "done", "outcome": "success"}))
+    .await;
   append(
     &store,
     &node.id,
@@ -3014,6 +3010,97 @@ async fn activity_answers_from_the_fact_checkpoint_and_sealed_fold() {
   let walked = store.task_tree_activity(&node.id).unwrap();
   assert_eq!(walked, activity, "the walk gives the checkpoint fold's verdict");
   assert!(store.history_fact_walk_count() > 0, "the fallback did walk the history");
+}
+
+/// The three session shapes the sidebar probe reads: a run that never ended, a run with a stop request, and a task
+/// that closed and reopened. Each log's checkpoint covers a prefix and a tail follows it.
+async fn write_probe_shapes(store: &Store) -> Vec<String> {
+  let shapes = [
+    ("unended", vec![json!({"type": "user", "content": "kickoff"})]),
+    (
+      "stopping",
+      vec![json!({"type": "run_stop_requested", "run_id": "unended", "request_id": "stop-1"})],
+    ),
+    (
+      "reopened",
+      vec![
+        json!({"type": "run_finished", "run_id": "unended", "outcome": "success"}),
+        json!({"type": "task_closed", "outcome": "completed"}),
+        json!({"type": "task_reopened"}),
+      ],
+    ),
+  ];
+  let mut ids = Vec::new();
+  for (name, events) in shapes {
+    let node = create_node(store, name, None, TaskProfile::Manager).await;
+    write_run_records(store, &node.id, &["unended"]);
+    for event in events {
+      append(store, &node.id, event).await;
+    }
+    assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+    append(store, &node.id, json!({"type": "user", "content": "after the checkpoint"})).await;
+    ids.push(node.id);
+  }
+  ids
+}
+
+/// What the sidebar probe reads of one session: its run outcomes, its stop requests, its task state and its activity.
+/// `observed_events` is left out: the walk counts run facts only, a fold counts every event, and no verdict reads it.
+fn probe_answers(store: &Store, session_id: &str, sealed: bool) -> (String, TaskTreeActivity) {
+  let identity = NodeReads::new(store).identity(session_id).unwrap();
+  let activity = store.task_tree_activity(session_id).unwrap();
+  let runs = store.run_facts_at(session_id, identity).unwrap();
+  let state = store.task_state_at(session_id, identity, sealed).unwrap();
+  (format!("{:?} {:?} {state:?}", runs.outcomes, runs.stop_requests), activity)
+}
+
+/// The checkpoint and sealed-fold reads answer every probed item as the history walk does.
+#[tokio::test]
+async fn probe_reads_equal_the_history_walk() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let ids = write_probe_shapes(&store).await;
+  drop(store);
+
+  let store = make_store(home.path());
+  let read: Vec<_> = ids.iter().map(|id| probe_answers(&store, id, true)).collect();
+  assert_eq!(store.history_fact_walk_count(), 0, "the checkpoint answered every run fact");
+  for id in &ids {
+    std::fs::remove_file(store.fact_checkpoint_path(id)).unwrap();
+  }
+  drop(store);
+  let store = make_store(home.path());
+  let walked: Vec<_> = ids.iter().map(|id| probe_answers(&store, id, false)).collect();
+  assert!(store.history_fact_walk_count() > 0, "the control walked the history");
+  assert_eq!(read, walked);
+}
+
+/// The bytes this thread has read through `read` system calls.
+fn thread_read_bytes() -> u64 {
+  let text = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+  text.lines().find_map(|line| line.strip_prefix("rchar: ")).unwrap().parse().unwrap()
+}
+
+/// A probe of a checkpointed session reads the checkpoint and the tail, not the log.
+#[tokio::test]
+async fn a_probe_of_a_checkpointed_session_reads_under_a_byte_cap() {
+  const CAP: u64 = 256 * 1024;
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "large-log", None, TaskProfile::Manager).await;
+  write_run_records(&store, &node.id, &["unended"]);
+  let filler = "x".repeat(64 * 1024);
+  for _ in 0..32 {
+    append(&store, &node.id, json!({"type": "assistant", "content": filler})).await;
+  }
+  assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+  drop(store);
+
+  let store = make_store(home.path());
+  let before = thread_read_bytes();
+  store.task_tree_activity(&node.id).unwrap();
+  let read = thread_read_bytes() - before;
+  assert!(read < CAP, "the probe read {read} bytes of a log above 2 MiB");
 }
 
 /// A sealed fold whose task facts failed still lets the activity's lifecycle gate walk the tail, so the

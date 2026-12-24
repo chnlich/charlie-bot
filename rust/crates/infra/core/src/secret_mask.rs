@@ -1,8 +1,8 @@
 //! The mask over the secret values of `credentials.yaml` in agent tool output.
 //!
 //! A masked value is a text whose key name ends in `key`, `token`, `secret` or `password` and which has
-//! `MIN_SECRET_CHARS` characters or more. Each occurrence becomes `<masked: credentials.yaml section.key>`. The file is
-//! read at each load, so a new or changed value counts at once.
+//! `MIN_SECRET_CHARS` characters or more. Each occurrence becomes `<masked: credentials.yaml section.key>`, the value's
+//! mask text. The file is read at each load, so a new or changed value counts at once.
 
 use std::path::Path;
 
@@ -14,12 +14,15 @@ use crate::credentials::load_credentials;
 /// A shorter value is left readable: it is a setting or a placeholder, and masking it would hit ordinary text.
 const MIN_SECRET_CHARS: usize = 16;
 
+/// The fixed text that every mask text starts with.
+pub const MASK_PREFIX: &str = "<masked: credentials.yaml ";
+
 /// The key-name endings that mark a secret. Descriptions, model names, client ids and folder ids end in none of them.
 const SECRET_KEY_ENDINGS: [&str; 4] = ["key", "token", "secret", "password"];
 
 struct Secret {
   value: Vec<u8>,
-  mask: Vec<u8>,
+  mask: String,
 }
 
 /// The secret values of one profile and the matcher over them, in one order.
@@ -50,7 +53,7 @@ impl SecretMask {
           && value.chars().count() >= MIN_SECRET_CHARS)
           .then(|| Secret {
             value: value.as_bytes().to_vec(),
-            mask: format!("<masked: {CREDENTIALS_FILENAME} {section}.{key}>").into_bytes(),
+            mask: format!("{MASK_PREFIX}{section}.{key}>"),
           })
       })
       .collect();
@@ -69,6 +72,11 @@ impl SecretMask {
   /// Whether no value can be masked.
   pub fn is_empty(&self) -> bool {
     self.secrets.is_empty()
+  }
+
+  /// The mask text of each value that this mask covers.
+  pub fn mask_texts(&self) -> impl Iterator<Item = &str> {
+    self.secrets.iter().map(|secret| secret.mask.as_str())
   }
 
   /// `bytes` with each value masked, or `None` when they hold none.
@@ -95,7 +103,7 @@ impl SecretMask {
         break;
       }
       output.extend_from_slice(&pending[at..found.start()]);
-      output.extend_from_slice(&self.secrets[found.pattern().as_usize()].mask);
+      output.extend_from_slice(self.secrets[found.pattern().as_usize()].mask.as_bytes());
       at = found.end();
       masked = true;
     }
@@ -118,6 +126,16 @@ impl SecretMask {
       })
       .unwrap_or(bytes.len())
   }
+}
+
+/// Each text in `text` that has the form of a mask text, whether or not a stored value has that name now.
+pub fn mask_form_texts(text: &str) -> impl Iterator<Item = &str> {
+  text.match_indices(MASK_PREFIX).filter_map(move |(start, _)| {
+    let rest = &text[start + MASK_PREFIX.len()..];
+    let end = rest.find(['>', '\n'])?;
+    (rest[end..].starts_with('>') && rest[..end].contains('.'))
+      .then(|| &text[start..=start + MASK_PREFIX.len() + end])
+  })
 }
 
 #[cfg(test)]

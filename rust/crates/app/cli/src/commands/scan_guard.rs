@@ -18,6 +18,7 @@
 //! is fixed, so a write that would overwrite it is refused too. A `git worktree add` whose target lies outside
 //! `paths.worktree_dir` is refused by `worktree_add`. An unquoted heredoc whose body holds a backtick is refused by
 //! `heredoc_backtick`.
+//! A write that adds the mask text of a stored secret to an existing file is refused by `masked_write`.
 //! The checkout rules, in `checkout_rules`, refuse a read-only `git` command in a shared checkout under
 //! `paths.workspace_dirs` that takes no `--no-optional-locks` or `GIT_OPTIONAL_LOCKS=0`, a virtualenv pointed into such a
 //! checkout, and a push into a branch that a local worktree has checked out. A task worktree under `paths.worktree_dir`
@@ -31,6 +32,7 @@ mod git_locks;
 mod heredoc_backtick;
 mod home_output;
 mod local_push;
+mod masked_write;
 mod metadata_write;
 mod plan_write;
 mod remote_credentials;
@@ -208,6 +210,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       return Ok(Some(reason));
     }
     if let Some(reason) = verify_write::refusal(event)? {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = masked_write::refusal(event)? {
       return Ok(Some(reason));
     }
     let Some(command) = hook_io::bash_command(event)? else {

@@ -63,12 +63,7 @@ pub(super) fn refusal_with(event: &Value, rule: &WriteRule<'_>) -> Result<Option
     .and_then(Value::as_str)
     .ok_or_else(|| format!("{tool} hook input must include a string tool_input.{field}"))?;
   let cwd = hook_io::event_cwd(event)?;
-  let roots = Roots {
-    home: paths::process_home()
-      .map(PathBuf::from)
-      .ok_or_else(|| "the process home is not set".to_string())?,
-    store: charliebot_home_dir().map_err(|error| error.to_string())?,
-  };
+  let roots = process_roots()?;
   match tool {
     event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL => {
       bash(input, cwd.as_deref(), &roots, rule)
@@ -76,6 +71,16 @@ pub(super) fn refusal_with(event: &Value, rule: &WriteRule<'_>) -> Result<Option
     event_types::APPLY_PATCH_TOOL => patch(input, cwd.as_deref(), &roots, rule),
     _ => file(input, cwd.as_deref(), &roots, rule),
   }
+}
+
+/// The roots of this process.
+pub(super) fn process_roots() -> Result<Roots, String> {
+  Ok(Roots {
+    home: paths::process_home()
+      .map(PathBuf::from)
+      .ok_or_else(|| "the process home is not set".to_string())?,
+    store: charliebot_home_dir().map_err(|error| error.to_string())?,
+  })
 }
 
 /// A file tool's `file_path`/`notebook_path`, or each path an `apply_patch` header names.

@@ -292,6 +292,8 @@ fn feature_context_at(
       charliebot_agents::backend_pool::register,
     )
     .expect("backend pool registration");
+  charliebot_tasks::test_support::plan_registry::register(&mut registry)
+    .expect("the plan registry reader registers");
   let registry = Arc::new(registry);
   let mut cfg = registry.load_config(home.path()).expect("default config loads");
   cfg.paths.worktree_dir = home.path().join("worktrees").display().to_string();

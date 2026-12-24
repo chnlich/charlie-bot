@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use crate::plan_paths;
 
 /// The registry file of a session directory.
-pub const PLANS_FILE: &str = "plans.json";
+pub const PLANS_FILE: &str = charliebot_services::hooks::PLAN_REGISTRY_FILE;
 
 /// The derived state of a plan. A plan with no approved version awaits approval, an approved plan shows approved, and a
 /// closed plan shows its close mode. The spelling of each state is what the registry emits and the sidebar matches.

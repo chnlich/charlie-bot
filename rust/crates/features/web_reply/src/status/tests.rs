@@ -434,6 +434,84 @@ async fn a_remaining_list_replaces_on_set_and_survives_a_set_that_leaves_it_out(
   assert_eq!(stored(&home, &sid).await["remaining"], json!([]));
 }
 
+/// One approved plan registry row: `takeoff_at` is its approval stamp, `closed` its close mark or null.
+fn approved_plan(takeoff_at: &str, closed: Value) -> Value {
+  json!({"id": 1, "title": "Replace the valves",
+    "versions": [{"v": 1, "file": "artifacts/plan_01.html"}],
+    "takeoff": {"v": 1, "at": takeoff_at}, "closed": closed})
+}
+
+#[tokio::test]
+async fn emptying_remaining_is_refused_while_a_covered_plan_stays_open() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  write_plans(&home, &sid, json!([approved_plan("2026-12-26T00:00:00Z", Value::Null)]));
+  set_status(&home.features, &sid, r#"{"remaining": ["Build the panel"]}"#)
+    .await
+    .expect_err("the first list needs its cold read");
+  pass_read(&home, &sid, &["Build the panel"], Some(&[])).await;
+  set_status(&home.features, &sid, r#"{"remaining": ["Build the panel"]}"#)
+    .await
+    .expect("the read list stores");
+  let events = status_events(&home, &sid).len();
+
+  for call in [
+    set_status(&home.features, &sid, r#"{"remaining": []}"#).await,
+    unread_waiting(&home.features, &sid, r#"{"remaining": []}"#).await.map(|_| json!({})),
+  ] {
+    let error = call.expect_err("emptying Remaining is refused");
+    let refusal = detail(error);
+    assert!(refusal.contains("plan 1"), "{refusal}");
+    assert!(refusal.contains("Replace the valves"), "{refusal}");
+    assert!(refusal.contains("--as completed --report"), "{refusal}");
+  }
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(["Build the panel"]));
+  assert_eq!(status_events(&home, &sid).len(), events, "a refusal stores no event");
+
+  // Once the plan closes, the same emptying passes its own cold read and stores.
+  write_plans(
+    &home,
+    &sid,
+    json!([approved_plan(
+      "2026-12-26T00:00:00Z",
+      json!({"as": "completed", "at": "2026-12-27T00:00:00Z"})
+    )]),
+  );
+  pass_read(&home, &sid, &[], Some(&["Build the panel"])).await;
+  set_status(&home.features, &sid, r#"{"remaining": []}"#)
+    .await
+    .expect("the empty list stores once the plan is closed");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!([]));
+}
+
+#[tokio::test]
+async fn emptying_remaining_passes_with_an_uncovered_or_missing_plan() {
+  for plans in [
+    // Approved before the coverage constant.
+    Some(json!([approved_plan("2026-07-20T01:00:00Z", Value::Null)])),
+    // No registry at all.
+    None,
+  ] {
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    if let Some(plans) = plans {
+      write_plans(&home, &sid, plans);
+    }
+    set_status(&home.features, &sid, r#"{"remaining": ["Build the panel"]}"#)
+      .await
+      .expect_err("the first list needs its cold read");
+    pass_read(&home, &sid, &["Build the panel"], Some(&[])).await;
+    set_status(&home.features, &sid, r#"{"remaining": ["Build the panel"]}"#)
+      .await
+      .expect("the read list stores");
+    pass_read(&home, &sid, &[], Some(&["Build the panel"])).await;
+    set_status(&home.features, &sid, r#"{"remaining": []}"#)
+      .await
+      .expect("the empty list stores without a covered plan");
+    assert_eq!(stored(&home, &sid).await["remaining"], json!([]));
+  }
+}
+
 #[tokio::test]
 async fn a_goal_web_session_without_remaining_echoes_missing_on_set_and_on_confirm() {
   let home = Home::new();

@@ -172,6 +172,9 @@ const EXCEPTIONS = [
     ['let geometry = r#"<rect', COLD_READ_FIXTURE_REASON],
     ['<svg data-note="a > b"><text data-note="</svg>">图表</text>', COLD_READ_FIXTURE_REASON],
   ]),
+  ...byFile('rust/crates/runtime/tasks/src/plan_close_check.rs', [
+    ['<script>var x=1;</script><svg><text>diagram</text></svg>', COLD_READ_FIXTURE_REASON],
+  ]),
   ...byFile('rust/crates/runtime/tasks/src/cold_read_probe_failure.rs', [
     ['answer.strip_prefix("⚠️")', PROVIDER_WARNING_REASON],
   ]),

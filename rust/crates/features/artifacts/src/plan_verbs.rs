@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::artifact_check;
+use crate::plan_close_verify;
 use crate::plan_diff;
 use crate::plan_paths;
 use crate::plans::{self, EscapedError, PLANS_FILE, PlanCloseMode};
@@ -161,17 +162,27 @@ pub(crate) async fn approve(
   Ok(json!({"plan": plan_id, "v": v, "state": state}))
 }
 
-/// `close(session_id, plan_id, close_as)`: terminates one plan as `close_as`. Answers `{plan, state}`.
+/// `close(session_id, plan_id, close_as, report)`: terminates one plan as `close_as`. `report` is the session-relative
+/// delivery file a covered plan's `completed` close is checked against. Answers `{plan, state}`.
 pub(crate) async fn close(
   features: &FeatureContext,
   locks: &SessionLocks,
   session_id: &str,
   plan_id: Value,
   close_as: PlanCloseMode,
+  report: Option<String>,
 ) -> Result<Value, VerbError> {
   let changed = plan_id.clone();
-  let plan =
-    mutate(features, locks, session_id, move |plans| close_plan(plans, &changed, close_as)).await?;
+  let store = Arc::clone(&features.store);
+  let session = session_id.to_string();
+  let plan = mutate(features, locks, session_id, move |plans| {
+    let plan = &plans[require_plan(plans, &changed)?];
+    plan_close_verify::check_close(&store, &session, plan, close_as, report.as_deref())
+      .map_err(escaped)?
+      .map_err(VerbError::Refused)?;
+    close_plan(plans, &changed, close_as)
+  })
+  .await?;
   broadcast(features, session_id, &plan_id).await?;
   let state = plans::derive_state_str(&plan).map_err(VerbError::Refused)?;
   Ok(json!({"plan": plan_id, "state": state}))
@@ -1167,9 +1178,9 @@ mod tests {
   async fn close_superseded_and_abandoned() {
     let (_home, features) = session_with_registry("sess", TWO_AWAITING_REGISTRY);
     let locks = SessionLocks::default();
-    let first = close(&features, &locks, "sess", json!(1), PlanCloseMode::Superseded).await;
+    let first = close(&features, &locks, "sess", json!(1), PlanCloseMode::Superseded, None).await;
     assert_eq!(first.expect("the first close succeeds"), json!({"plan": 1, "state": "superseded"}));
-    let second = close(&features, &locks, "sess", json!(2), PlanCloseMode::Abandoned).await;
+    let second = close(&features, &locks, "sess", json!(2), PlanCloseMode::Abandoned, None).await;
     assert_eq!(
       second.expect("the second close succeeds"),
       json!({"plan": 2, "state": "abandoned"})
@@ -1181,11 +1192,11 @@ mod tests {
   async fn closing_already_closed_rejected() {
     let (_home, features) = session_with_registry("sess", AWAITING_REGISTRY);
     let locks = SessionLocks::default();
-    close(&features, &locks, "sess", json!(1), PlanCloseMode::Superseded)
+    close(&features, &locks, "sess", json!(1), PlanCloseMode::Superseded, None)
       .await
       .expect("the first close succeeds");
     let error =
-      close(&features, &locks, "sess", json!(1), PlanCloseMode::Abandoned).await.unwrap_err();
+      close(&features, &locks, "sess", json!(1), PlanCloseMode::Abandoned, None).await.unwrap_err();
     assert!(
       matches!(&error, VerbError::Refused(message) if message == "plan 1 is already closed ('superseded')")
     );
@@ -1240,9 +1251,16 @@ mod tests {
     let (_home, features) = session_with_registry("frames-close", AWAITING_REGISTRY);
     let mut frames = features.store.subscribe(&session_channel("frames-close"));
     assert!(!sidebar_state::is_dirty("frames-close"));
-    close(&features, &SessionLocks::default(), "frames-close", json!(1), PlanCloseMode::Completed)
-      .await
-      .expect("the close succeeds");
+    close(
+      &features,
+      &SessionLocks::default(),
+      "frames-close",
+      json!(1),
+      PlanCloseMode::Completed,
+      None,
+    )
+    .await
+    .expect("the close succeeds");
     assert_eq!(
       next_frame(&mut frames).await,
       json!({"type": "plan_updated", "session_id": "frames-close", "plan_id": 1})

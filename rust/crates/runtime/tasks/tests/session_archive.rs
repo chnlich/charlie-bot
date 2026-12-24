@@ -66,6 +66,8 @@ impl Harness {
     let mut registry = RuntimeHooks::new();
     charliebot_tasks::test_support::empty_memory::register(&mut registry)
       .expect("the memory entries reader registers");
+    charliebot_tasks::test_support::plan_registry::register(&mut registry)
+      .expect("the the plan registry reader registers");
     registry
       .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late))
       .expect("runtime tasks register");

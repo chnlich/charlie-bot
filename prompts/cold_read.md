@@ -139,3 +139,12 @@ You are a careful cold reader. Answer from the task spec alone.
 <!-- section: task_conditions_questions -->
 You are reading one task spec cold. The piped input is the spec. You have no other context. A test condition is a value or rule that changes the numbers the task reports as results: a parameter value of what is tested, a rule that selects the samples, a cost, a missing-value rule, a metric definition, or a baseline. A check that a run is correct (a gate, a tolerance, a figure to reproduce), an output format or coverage rule, a resource limit and a file location are not test conditions. The `## Test Conditions` section covers a condition that it lists, also where the spec restates that condition or adds detail to it. Put each listed condition on its own line, repeating the question's number for each.
 (1) List each test condition that the spec states outside its `## Test Conditions` section and that the section does not cover. A condition that the spec leaves unstated is not listed. Write none when the section covers every test condition the spec states.
+<!-- section: plan_close_system_prompt -->
+You compare what was approved with what a delivery reports. Answer from the given texts alone.
+<!-- section: plan_close_questions -->
+The APPROVED texts promise steps to carry out, including steps that run only under a condition, and boundaries to keep or to state in the delivery. The DELIVERY texts close the work.
+1. List each promised step and each promised boundary whose absence would change what the reader does with the result. Leave out implementation detail.
+2. For each one, find where the DELIVERY texts say that it was carried out, or that it was changed, dropped or found not needed. An item that was changed or dropped is accounted for only when the DELIVERY texts give the reason. A changed target (another model, dataset or component than the approved one) carries the promise over to the new target, so a condition tied to the old target counts as met when the new target meets it.
+3. Answer with one line for each item, and nothing else:
+ACCOUNTED | <item> | <the delivery's words>
+MISSING | <item> | <the approved words>

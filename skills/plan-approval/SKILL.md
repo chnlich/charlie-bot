@@ -1,6 +1,6 @@
 ---
 name: plan-approval
-description: Sets who approves CharlieBot work and how, with the approver the body names. Use when starting or offering repository work, writing an understanding page or a plan, or preparing to delegate implementation, and on plan feedback, an approval, a take off or an e2e handover.
+description: Sets who approves CharlieBot work and how, with the approver the body names. Use when starting or offering repository work, writing an understanding page or a plan, or preparing to delegate implementation, and on plan feedback, an approval, a take off, an e2e handover, or closing a plan or its session.
 user-invocable: false
 ---
 
@@ -204,6 +204,10 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
   `prompts/master.md` asks the user about, or at a blocking failure.
 
 ## Report
+
+Before the delivery is handed over, each approved plan that it completes is closed as `completed` against the
+delivery page, and that page accounts for every item the close returns, with the reason for each changed or dropped
+item.
 
 At completion or at a blocking failure, account for every approval-object term as delivered or deviated. Write each
 deviation as a retroactive Trade-off (approved term, what landed, one-line reason), accepted by default.

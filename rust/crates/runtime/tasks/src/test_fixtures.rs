@@ -55,6 +55,8 @@ pub fn features_with(
   let mut hooks = RuntimeHooks::new();
   crate::test_support::empty_memory::register(&mut hooks)
     .expect("the memory entries reader registers");
+  crate::test_support::plan_registry::register(&mut hooks)
+    .expect("the the plan registry reader registers");
   register(&mut hooks).expect("the fixture packages register");
   features_at(home, checkout, stub_environment(home, "/usr/bin"), Arc::new(hooks))
 }

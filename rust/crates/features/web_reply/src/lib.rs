@@ -28,6 +28,7 @@ mod now_rounds;
 mod opening_gate;
 pub mod pending_wake;
 mod pending_wake_timing;
+mod plan_close_rounds;
 mod plan_links;
 mod post_timing;
 pub mod remaining_reminder;

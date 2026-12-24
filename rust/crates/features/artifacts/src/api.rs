@@ -187,6 +187,7 @@ async fn plan_close(State(state): State<PlanRoutes>, request: Request<Body>) -> 
       &model.session_id,
       Value::from(model.plan_id),
       close_as,
+      model.report,
     )
     .await,
   )
@@ -231,7 +232,8 @@ struct ApproveRequest {
   plan_id: Option<i64>,
 }
 
-/// The body of `POST /api/internal/plan/close`. `close_as` takes one of `PLAN_CLOSE_MODES`.
+/// The body of `POST /api/internal/plan/close`. `close_as` takes one of `PLAN_CLOSE_MODES`; `report` is the
+/// session-relative delivery file a covered plan's `completed` close is checked against.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CloseRequest {
@@ -239,6 +241,7 @@ struct CloseRequest {
   plan_id: i64,
   #[serde(deserialize_with = "PlanCloseModeText::text")]
   close_as: String,
+  report: Option<String>,
 }
 
 /// The base a version records, `null` when the request names none of the three base fields.

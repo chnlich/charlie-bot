@@ -38,7 +38,12 @@ pub const THREAD_REPLY: &str = event_types::THREAD_REPLY_CHECK;
 pub const TASK_CONDITIONS_SYSTEM_SECTION: &str = "task_conditions_system_prompt";
 pub const TASK_CONDITIONS_QUESTIONS_SECTION: &str = "task_conditions_questions";
 pub const TASK_CONDITIONS: &str = "task_conditions";
+pub const PLAN_CLOSE_SYSTEM_SECTION: &str = "plan_close_system_prompt";
+pub const PLAN_CLOSE_QUESTIONS_SECTION: &str = "plan_close_questions";
+pub const PLAN_CLOSE: &str = "plan_close";
 pub const REPLY_SHA256_FIELD: &str = "reply_sha256";
+/// The digest field a `plan_close` record carries: the SHA-256 of the report file's bytes.
+pub const REPORT_SHA256_FIELD: &str = "report_sha256";
 
 pub const THREAD_REPLY_ROW: ColdReadRow = ColdReadRow {
   name: THREAD_REPLY,
@@ -51,6 +56,13 @@ pub const TASK_CONDITIONS_ROW: ColdReadRow = ColdReadRow {
   name: TASK_CONDITIONS,
   system_section: TASK_CONDITIONS_SYSTEM_SECTION,
   questions_section: TASK_CONDITIONS_QUESTIONS_SECTION,
+  refusal: RefusalRule::HoldOnFindings,
+};
+
+pub const PLAN_CLOSE_ROW: ColdReadRow = ColdReadRow {
+  name: PLAN_CLOSE,
+  system_section: PLAN_CLOSE_SYSTEM_SECTION,
+  questions_section: PLAN_CLOSE_QUESTIONS_SECTION,
   refusal: RefusalRule::HoldOnFindings,
 };
 

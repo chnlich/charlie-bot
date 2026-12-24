@@ -36,6 +36,7 @@ use crate::decision_link;
 use crate::login_wait;
 use crate::metadata::WaitingItem;
 use crate::now_rounds;
+use crate::plan_close_rounds;
 use crate::plan_links::{self, PlanLinks};
 use crate::remaining_reminder;
 use crate::remaining_rounds;
@@ -634,6 +635,7 @@ pub async fn unread_waiting(
   let turn = session_turn::current_turn(features, session_id)?;
   let settle = settle_items(items, &stored_waiting, &turn);
   let stored_remaining = stored.as_ref().map(|status| status.remaining.clone()).unwrap_or_default();
+  plan_close_rounds::refuse_emptying(features, session_id, &patch, &stored_remaining)?;
   let remaining = remaining_read(&patch, &stored_remaining, &turn);
   let mut answer = json!({"unread": unread});
   let stored_now = stored.as_ref().and_then(|status| status.now.as_deref());
@@ -877,6 +879,7 @@ pub async fn set_status(
     updated_at: UtcDateTime::now(),
     confirmed_at: None,
   });
+  plan_close_rounds::refuse_emptying(features, session_id, &patch, &base.remaining)?;
   let stored_waiting = effective_waiting(&base);
   let prospective = patch.waiting.clone().unwrap_or_else(|| stored_waiting.clone());
   let page_refusals = page_link_refusals(&prospective);

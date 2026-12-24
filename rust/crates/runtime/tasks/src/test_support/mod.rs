@@ -17,6 +17,7 @@ use crate::task_runtime::TaskRuntime;
 
 pub mod empty_memory;
 mod passing_taste;
+pub mod plan_registry;
 pub mod process_guard;
 pub mod recovery_support;
 mod synthetic_outputs;

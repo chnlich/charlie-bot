@@ -190,6 +190,7 @@ impl Home {
     let late_tasks = Late::default();
     let late_handles = Late::default();
     let mut registry = RuntimeHooks::new();
+    charliebot_tasks::test_support::plan_registry::register(&mut registry).unwrap();
     registry
       .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late_tasks))
       .unwrap();

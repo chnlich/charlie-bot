@@ -30,6 +30,7 @@ use crate::cron_binding::CronBindings;
 use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
 use crate::initiator_notice;
 use crate::midturn_delivery;
+use crate::plan_close_gate;
 use crate::worker_processes;
 use crate::{
   archive_gate, listener_hold,
@@ -577,6 +578,7 @@ impl TaskCompletion {
     user_finished::require_user_done(self.store(), session_id, &meta, evidence.user_finished)?;
     let mut blockers = self.own_run_close_blockers(session_id, &run, evidence).await?;
     blockers.extend(CronBindings::read(&self.features)?.blockers(&[session_id.to_string()]));
+    blockers.extend(plan_close_gate::archive_blockers(&self.features, &[session_id.to_string()])?);
     if !blockers.is_empty() {
       return Err(StoreError::conflict(sorted_unique(blockers)));
     }
@@ -670,6 +672,9 @@ impl TaskCompletion {
         .await?;
       let mut blockers = self.archive_run_blockers(&subtree)?;
       blockers.extend(bindings.blockers(&subtree));
+      if matches!(authority, ArchiveAuthority::Agent { .. }) {
+        blockers.extend(plan_close_gate::archive_blockers(&self.features, &subtree)?);
+      }
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
       }
@@ -719,6 +724,9 @@ impl TaskCompletion {
       .await?;
       let mut blockers = self.archive_run_blockers(&subtree)?;
       blockers.extend(bindings.blockers(&subtree));
+      if matches!(authority, ArchiveAuthority::Agent { .. }) {
+        blockers.extend(plan_close_gate::archive_blockers(&self.features, &subtree)?);
+      }
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
       }
@@ -1157,6 +1165,10 @@ impl TaskCompletion {
       };
       blockers.extend(self.evidence_blockers_with_success(&fresh_meta, evidence, succeeding)?);
       blockers.extend(bindings.blockers(&[session_id.to_string()]));
+      if expected_close_request_owner_run_id.is_some() {
+        blockers
+          .extend(plan_close_gate::archive_blockers(&self.features, &[session_id.to_string()])?);
+      }
       let blockers = sorted_unique(blockers);
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));

@@ -2,6 +2,7 @@
 //! is idempotent, so a repeated pass lands nothing twice.
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -785,7 +786,7 @@ async fn restore_master_done(
   let path = store.run_dir(session_id, &run.id).join(crate::prompts::DONE_EVENT_FILENAME);
   let text = match std::fs::read_to_string(&path) {
     Ok(text) => text,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
     Err(error) => {
       return Err(anyhow!("reading the kept done event {}: {error}", path.display()));
     }

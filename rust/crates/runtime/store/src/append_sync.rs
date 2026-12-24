@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::thread::Builder;
 
 use charliebot_core::fsutil;
 use charliebot_core::logging::STORE_LOG_TARGET;
@@ -111,7 +112,7 @@ impl AppendSyncs {
     if spawn {
       let drain = Arc::clone(&file);
       if let Err(error) =
-        std::thread::Builder::new().name("append-sync".to_string()).spawn(move || drain.drain())
+        Builder::new().name("append-sync".to_string()).spawn(move || drain.drain())
       {
         file.roll_back(
           Vec::new(),

@@ -215,9 +215,11 @@ impl Store {
       }
       // A click on a Waiting on you item, or a page answer that closes one, moves the row's waiting flag, which the
       // next sidebar poll reads from a fresh probe. Every other append leaves the flag where it is.
-      if kind == Some(charliebot_core::event_types::USER)
-        && (!crate::waiting_clicks::status_waiting_clicks(&compact, session_id)?.is_empty()
-          || !crate::waiting_clicks::answered_item_clicks(&compact)?.is_empty())
+      if matches!(
+        kind,
+        Some(charliebot_core::event_types::USER | charliebot_core::event_types::DRAFT_SENT)
+      ) && (!crate::waiting_clicks::status_waiting_clicks(&compact, session_id)?.is_empty()
+        || !crate::waiting_clicks::answered_item_clicks(&compact)?.is_empty())
       {
         crate::sidebar_state::mark_sidebar_dirty(session_id);
       }

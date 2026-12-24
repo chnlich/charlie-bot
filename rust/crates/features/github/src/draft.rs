@@ -11,7 +11,8 @@ use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::github_rest;
 use charliebot_services::draft::{
-  DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
+  DraftContext, DraftDisplay, DraftPart, DraftPlatform, DraftPlatformFactory, DraftSendFailure,
+  DraftSent,
 };
 use charliebot_tasks::land::write_credential::host_token;
 use futures_util::future::BoxFuture;
@@ -118,6 +119,21 @@ impl DraftPlatform for GithubDraftPlatform {
 
   fn target_label(&self, target: &Value) -> String {
     target::target_label(target)
+  }
+
+  fn display<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, DraftDisplay> {
+    let display = match Target::parse(target) {
+      Ok(target) => target.display(body),
+      // A registered target was validated, so only a hand-edited log reaches this.
+      Err(error) => DraftDisplay {
+        platform_name: "GitHub".to_string(),
+        target: error,
+        title: None,
+        target_url: None,
+        parts: vec![DraftPart::text(body)],
+      },
+    };
+    Box::pin(async move { display })
   }
 
   fn send<'a>(

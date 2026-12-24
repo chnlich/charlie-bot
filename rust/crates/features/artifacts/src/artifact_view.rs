@@ -17,6 +17,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use futures_util::future::BoxFuture;
 use http::{HeaderValue, StatusCode, header};
 
+use crate::draft_card_page::{self, CardPolicy};
 use crate::plan_diff;
 
 const DIFF_TARGET_DETAIL: &str = "diff target is not a session artifact page: ";
@@ -90,13 +91,19 @@ async fn serve(
   // A page can outlive its session metadata. The comment endpoint reports the missing session on send.
   let comment_session_id =
     metadata.as_ref().map_or(session_id.as_str(), |meta| comment_target(&session_id, meta));
-  Ok(Some(html_response(inject_artifact_ui(
+  let policy = draft_card_page::has_card(&html).then(CardPolicy::new);
+  let mut response = html_response(inject_artifact_ui(
     &html,
     comment_session_id,
     &comment_version,
     &artifact_version,
     &icon_script,
-  ))))
+    policy.as_ref(),
+  ));
+  if let Some(policy) = &policy {
+    policy.apply(&mut response);
+  }
+  Ok(Some(response))
 }
 
 fn comment_target<'a>(session_id: &'a str, metadata: &'a SessionMetadata) -> &'a str {
@@ -237,6 +244,7 @@ fn inject_artifact_ui(
   comment_version: &str,
   artifact_version: &str,
   icon_script: &str,
+  policy: Option<&CardPolicy>,
 ) -> String {
   let mut encoded_session_id = String::with_capacity(session_id.len() + 2);
   text_repr::write_ascii_json_str(&mut encoded_session_id, session_id);
@@ -244,6 +252,10 @@ fn inject_artifact_ui(
     "<script>{icon_script}</script>\n<script src={STATIC_URL_PREFIX}js/icons.js?v={comment_version}></script>\n<script>window.__cbcServerSessionId={};</script>\n<script src={STATIC_URL_PREFIX}js/chat/pending-send.js?v={comment_version}></script>\n<script src={STATIC_URL_PREFIX}js/comment_post.js?v={comment_version}></script>\n<script src={STATIC_URL_PREFIX}js/reply_shortcuts.js?v={comment_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/fork-counts.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-blocks.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-tray.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-install.js?v={artifact_version}></script>",
     encoded_session_id
   );
+  let tags = match policy {
+    Some(policy) => policy.scripts(&tags, artifact_version),
+    None => tags,
+  };
   match html.rfind("</body>") {
     Some(index) => format!("{}{}\n{}", &html[..index], tags, &html[index..]),
     None => format!("{html}\n{tags}\n"),
@@ -321,19 +333,25 @@ mod tests {
     let icon_script = "window.CB_ICON_TABLE = {};\n";
     let tags = "<script>window.CB_ICON_TABLE = {};\n</script>\n<script src=/static/js/icons.js?v=v1></script>\n<script>window.__cbcServerSessionId=\"S\";</script>\n<script src=/static/js/chat/pending-send.js?v=v1></script>\n<script src=/static/js/comment_post.js?v=v1></script>\n<script src=/static/js/reply_shortcuts.js?v=v1></script>\n<script src=/static/features/artifacts/fork-counts.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-blocks.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-tray.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-install.js?v=v2></script>";
     assert_eq!(
-      inject_artifact_ui("<body>one</body>tail</body>", "S", "v1", "v2", icon_script),
+      inject_artifact_ui("<body>one</body>tail</body>", "S", "v1", "v2", icon_script, None),
       format!("<body>one</body>tail{tags}\n</body>")
     );
     assert_eq!(
-      inject_artifact_ui("<p>page</p>", "S", "v1", "v2", icon_script),
+      inject_artifact_ui("<p>page</p>", "S", "v1", "v2", icon_script, None),
       format!("<p>page</p>\n{tags}\n")
     );
   }
 
   #[test]
   fn injected_script_keeps_json_ascii_escapes_for_unicode_session_ids() {
-    let html =
-      inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");
+    let html = inject_artifact_ui(
+      "<body>page</body>",
+      "计划😀",
+      "v1",
+      "v2",
+      "window.CB_ICON_TABLE = {};",
+      None,
+    );
 
     assert!(html.contains(r#"window.__cbcServerSessionId="\u8ba1\u5212\ud83d\ude00";"#));
   }
@@ -363,8 +381,40 @@ mod tests {
     let icon_script = artifact_icon_script(&features).expect("the artifact icons are available");
     assert_eq!(
       response_body(response).await,
-      inject_artifact_ui(source, "S", &comment_version, &artifact_version, &icon_script)
+      inject_artifact_ui(source, "S", &comment_version, &artifact_version, &icon_script, None)
     );
+  }
+
+  #[tokio::test]
+  async fn a_page_with_a_draft_card_runs_only_the_nonced_server_scripts() {
+    let (home, features) = features();
+    let page = home.path().join("sessions/S/artifacts/waiting_a.html");
+    write_page(
+      &page,
+      r#"<body><p><a class="draft-card" href="/?session=S#draft-d1">x</a></p></body>"#,
+    );
+    let mut nonces = Vec::new();
+    for _ in 0..2 {
+      let response =
+        invoke(&features, &route_path(&page), "/").await.expect("the view answers").unwrap();
+      let policy =
+        response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
+      let nonce = policy.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap().to_string();
+      let body = response_body(response).await;
+      assert_eq!(
+        body.matches("<script").count(),
+        body.matches(&format!("nonce=\"{nonce}\"")).count()
+      );
+      assert!(body.contains("features/drafts/draft-card.js"));
+      nonces.push(nonce);
+    }
+    assert_ne!(nonces[0], nonces[1]);
+
+    let plain = home.path().join("sessions/S/artifacts/waiting_b.html");
+    write_page(&plain, r#"<body><p><a href="/?session=S#draft-d1">x</a></p></body>"#);
+    let response =
+      invoke(&features, &route_path(&plain), "/").await.expect("the view answers").unwrap();
+    assert!(!response.headers().contains_key(header::CONTENT_SECURITY_POLICY));
   }
 
   #[tokio::test]

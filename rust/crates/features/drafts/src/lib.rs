@@ -8,14 +8,19 @@
 
 mod api;
 mod card;
+#[cfg(test)]
+mod card_tests;
 mod entry;
 mod error;
 mod lock;
 mod log;
 mod ops;
+mod page_close;
 mod registration;
 mod send;
+mod send_guard;
 mod turn_contribution;
+mod view;
 
 pub use entry::register;
 pub use error::DraftError;

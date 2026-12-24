@@ -39,6 +39,7 @@ use crate::ask_rounds;
 use crate::basis_reply_cli;
 use crate::cli_requests::{ColdReadCheck, SessionOnly, SessionText};
 use crate::cold_read_record;
+use crate::draft_card_read;
 use crate::now_claim;
 use crate::now_rounds::{self, NowCheck, NowOutcome};
 use crate::opening_gate;
@@ -296,7 +297,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       let link = item.get("link").and_then(Value::as_str);
       let linked_page = match file_urls::host_file(link).map_err(CliExit::error)? {
         None => None,
-        Some(path) => Some(files::read_text_mode(&path)?),
+        Some(path) => Some(draft_card_read::with_messages(&files::read_text_mode(&path)?)?),
       };
       let rule = cold_read_shorthand::item_rule(host, item).map_err(anyhow_exit)?;
       let probe_prompt = cold_read::ask_probe_input(

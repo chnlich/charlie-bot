@@ -4,6 +4,7 @@
 //! names it in `replaces` can be sent. Nothing else is stored.
 
 use charliebot_core::event_types;
+use charliebot_services::draft::DraftFailureOutcome;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use serde_json::Value;
@@ -39,6 +40,70 @@ pub enum Sendability {
   Replaced,
   /// The log holds no `draft_registered` with this id.
   Missing,
+}
+
+/// What a card shows of a registered draft's state.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum DraftState {
+  Sendable,
+  Sent {
+    sent_at: String,
+    url: String,
+  },
+  /// The platform refused the last send, so nothing was posted.
+  Failed {
+    detail: String,
+  },
+  /// The last send's result is unknown: the target may hold the message.
+  Unknown {
+    detail: String,
+  },
+  Replaced {
+    replaced_by: String,
+  },
+}
+
+/// `draft_id`'s registration and state, or `None` when the log holds no registration.
+pub fn state<'a>(
+  events: impl Iterator<Item = &'a ChatEvent>,
+  draft_id: &str,
+) -> Option<(RegisteredDraft, DraftState)> {
+  let mut registered = None;
+  let mut sent = None;
+  let mut failed = None;
+  let mut replaced_by = None;
+  for event in events {
+    match event.get("type").and_then(CompactValue::as_str) {
+      Some(event_types::DRAFT_REGISTERED) => {
+        if text(event, DRAFT_ID) == draft_id {
+          registered = Some(registered_draft(event));
+        } else if text(event, REPLACES) == draft_id {
+          replaced_by = Some(text(event, DRAFT_ID).to_string());
+        }
+      }
+      Some(event_types::DRAFT_SENT) if text(event, DRAFT_ID) == draft_id => {
+        sent = Some(DraftState::Sent {
+          sent_at: text(event, SENT_AT).to_string(),
+          url: text(event, URL).to_string(),
+        });
+      }
+      Some(event_types::DRAFT_FAILED) if text(event, DRAFT_ID) == draft_id => {
+        let detail = text(event, ERROR).to_string();
+        failed = Some(if text(event, OUTCOME) == DraftFailureOutcome::Unknown.as_str() {
+          DraftState::Unknown { detail }
+        } else {
+          DraftState::Failed { detail }
+        });
+      }
+      _ => {}
+    }
+  }
+  let state = sent
+    .or_else(|| replaced_by.map(|replaced_by| DraftState::Replaced { replaced_by }))
+    .or(failed)
+    .unwrap_or(DraftState::Sendable);
+  registered.map(|draft| (draft, state))
 }
 
 /// `draft_id`'s sendability, derived from one session's log.

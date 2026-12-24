@@ -77,9 +77,45 @@ pub(crate) async fn notify_answered(
   notify_pages(features, session_id, true).await.map_err(into_anyhow)
 }
 
-/// The hook `entry.rs` registers: the two functions boxed into the registry's fn pointers.
+/// The session's own stored `takeoff` items that link a host file, each with the file's real path.
+async fn takeoff_pages(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Vec<(String, PathBuf)>> {
+  let meta = features
+    .store
+    .get_session(session_id)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("session {session_id} not found"))?;
+  let Some(status) = stored_status(&meta).map_err(into_anyhow)? else {
+    return Ok(Vec::new());
+  };
+  Ok(
+    status
+      .waiting
+      .iter()
+      .filter_map(|item| Some((waiting_id::item_id(item), takeoff_page(item)?)))
+      .collect(),
+  )
+}
+
+/// The file a `takeoff` item links, resolved the way the status code resolves item links: `host_file` drops the query
+/// and the fragment, and `realpath` canonicalizes it.
+fn takeoff_page(item: &WaitingItem) -> Option<PathBuf> {
+  if item.kind.as_deref() != Some(TAKEOFF) {
+    return None;
+  }
+  let path = file_urls::host_file(item.link.as_deref()).ok().flatten()?;
+  Some(paths::realpath(&path))
+}
+
+/// The hook `entry.rs` registers: the functions boxed into the registry's fn pointers.
 pub(crate) fn close() -> PageAnswerClose {
-  PageAnswerClose { answered_items: answered_items_fn, notify_answered: notify_answered_fn }
+  PageAnswerClose {
+    answered_items: answered_items_fn,
+    notify_answered: notify_answered_fn,
+    takeoff_pages: takeoff_pages_fn,
+  }
 }
 
 fn answered_items_fn<'a>(
@@ -88,6 +124,13 @@ fn answered_items_fn<'a>(
   content: &'a str,
 ) -> BoxFuture<'a, anyhow::Result<Vec<String>>> {
   Box::pin(answered_items(features, session_id, content))
+}
+
+fn takeoff_pages_fn<'a>(
+  features: &'a FeatureContext,
+  session_id: &'a str,
+) -> BoxFuture<'a, anyhow::Result<Vec<(String, PathBuf)>>> {
+  Box::pin(takeoff_pages(features, session_id))
 }
 
 fn notify_answered_fn<'a>(
@@ -117,24 +160,9 @@ fn answer_page(content: &str) -> Option<String> {
   (!path.is_empty()).then(|| path.to_string())
 }
 
-/// The session's own stored `takeoff` items whose link resolves to `page`, compared the way the status code resolves
-/// item links: `host_file` drops the query and the fragment, and `realpath` canonicalizes both sides.
+/// The session's own stored `takeoff` items whose link resolves to `page`.
 fn candidates<'a>(items: &'a [WaitingItem], page: &Path) -> Vec<&'a WaitingItem> {
-  items
-    .iter()
-    .filter(|item| {
-      if item.kind.as_deref() != Some(TAKEOFF) {
-        return false;
-      }
-      let Some(link) = item.link.as_deref() else {
-        return false;
-      };
-      file_urls::host_file(Some(link))
-        .ok()
-        .flatten()
-        .is_some_and(|path| paths::realpath(&path) == page)
-    })
-    .collect()
+  items.iter().filter(|item| takeoff_page(item).is_some_and(|path| path == page)).collect()
 }
 
 /// The normalized `span.fn` number of each open fork of `page`, read through the registry's page-forks reader on a

@@ -33,10 +33,11 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/artifacts/src/artifact_view.rs", // artifact pages under /absolute_filepath/
   "rust/crates/features/artifacts/src/chart_html.rs", // the figure fragment the artifact chart verb writes
   "rust/crates/features/artifacts/src/cli/wrap.rs",   // the page the artifact wrap verb writes
-  "rust/crates/features/artifacts/src/plan_diff.rs",  // revision marks of an artifact page (?diff=)
-  "rust/crates/features/diff_view/src/page.rs",       // /diff
-  "rust/crates/features/files/src/document.rs",       // the shell of every /absolute_filepath/ page
-  "rust/crates/features/files/src/error_page.rs",     // the 403 page under /absolute_filepath/
+  "rust/crates/features/artifacts/src/draft_card_page.rs", // the card script and policy of an artifact page
+  "rust/crates/features/artifacts/src/plan_diff.rs", // revision marks of an artifact page (?diff=)
+  "rust/crates/features/diff_view/src/page.rs",      // /diff
+  "rust/crates/features/files/src/document.rs",      // the shell of every /absolute_filepath/ page
+  "rust/crates/features/files/src/error_page.rs",    // the 403 page under /absolute_filepath/
   "rust/crates/features/files/src/internals.rs", // the directory listing under /absolute_filepath/
   "rust/crates/features/files/src/listing.rs",   // the listing rows under /absolute_filepath/
   "rust/crates/features/host_auth/src/already_signed_in.rs", // the 200 page of a Start on a login that is signed in
@@ -113,6 +114,18 @@ mod harness {
   /// The files that hold a page marker and build no page, each with the reason the harness accepts it. Each entry must
   /// still hold a marker, so the list shrinks when its marker goes.
   const NOT_PAGE_SOURCES: &[(&str, &str)] = &[
+    (
+      "rust/crates/features/artifacts/src/draft_card_check.rs",
+      "checks the card form of a waiting page; its markup is test input",
+    ),
+    (
+      "rust/crates/features/web_reply/src/decision_link.rs",
+      "refuses a status set with a sentence that names the card link's markup",
+    ),
+    (
+      "rust/crates/features/web_reply/src/draft_card_read.rs",
+      "builds the page text that the status cold read gives a model, which no browser receives",
+    ),
     (
       "rust/crates/app/mock-home/src/artifact_pages.rs",
       "builds a mock home's synthetic artifact pages from the genre templates, test data that assemble_page builds",

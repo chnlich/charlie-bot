@@ -4,7 +4,10 @@
 //! target again when it writes the event. Both sides share one rule: `Target::parse` reads the object once and names
 //! the kind, so the label and the HTTP request work from the named kind.
 
+use charliebot_services::draft::{DraftDisplay, DraftPart};
 use serde_json::{Value, json};
+
+const WEB_BASE: &str = "https://github.com/";
 
 /// The target object's field names. The CLI builds the object, the event carries it, and the HTTP request reads it,
 /// so every site names the field through these constants.
@@ -103,6 +106,27 @@ impl Target {
       Target::DraftPullRequest { repo, title, head, base } => {
         format!("GitHub draft PR {repo} {head} -> {base}: {title}")
       }
+    }
+  }
+
+  /// How the card shows this target: its name, its link and a new pull request's title.
+  pub fn display(&self, body: &str) -> DraftDisplay {
+    let (target, url, title) = match self {
+      Target::Comment { repo, number } => {
+        (format!("{repo}#{number}"), format!("{WEB_BASE}{repo}/issues/{number}"), None)
+      }
+      Target::DraftPullRequest { repo, title, head, base } => (
+        format!("{repo} · new pull request {head} -> {base}"),
+        format!("{WEB_BASE}{repo}/pulls"),
+        Some(title.clone()),
+      ),
+    };
+    DraftDisplay {
+      platform_name: "GitHub".to_string(),
+      target,
+      title,
+      target_url: Some(url),
+      parts: vec![DraftPart::text(body)],
     }
   }
 

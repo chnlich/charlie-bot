@@ -13,6 +13,8 @@ mod chart_stats;
 mod chart_words;
 mod claim_labels;
 pub mod cli;
+mod draft_card_check;
+mod draft_card_page;
 mod entry;
 mod fork_ids;
 mod fork_kind;

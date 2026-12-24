@@ -224,6 +224,13 @@ fn an_unlabelled_statement_inside_a_fold_fails() {
 }
 
 #[test]
+fn a_paragraph_that_holds_only_a_draft_card_carries_no_label() {
+  let card = r#"<a class="draft-card" href="/?session=s#draft-d">The draft card</a>"#;
+  assert!(failures(&page(&format!("<p>{card}</p>"))).is_empty());
+  assert!(!failures(&page(&format!("<p>The job ran on time. {card}</p>"))).is_empty());
+}
+
+#[test]
 fn a_nonclaim_paragraph_marked_with_data_nolabel_carries_no_label() {
   assert!(failures(&page(r#"<p data-nolabel>Add the command.</p>"#)).is_empty());
 }

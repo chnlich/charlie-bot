@@ -12,8 +12,8 @@ use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_services::draft::{
-  AnswerVerdict, DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
-  Held,
+  AnswerVerdict, DraftContext, DraftDisplay, DraftPlatform, DraftPlatformFactory, DraftSendFailure,
+  DraftSent, Held,
 };
 use futures_util::future::BoxFuture;
 use http::header;
@@ -24,6 +24,7 @@ use crate::platforms::slack::answer_check;
 use crate::platforms::slack::auto_reply::reader::SlackReader;
 use crate::platforms::slack::auto_reply::ts::SlackTs;
 use crate::platforms::slack::config::NAME;
+use crate::platforms::slack::draft_display::{self, NameReader};
 use crate::platforms::slack::draft_target;
 use crate::platforms::slack::slack_client::{
   API_BASE, AUTH_TEST, CHANNEL, CHAT_POST_MESSAGE, CONVERSATIONS_OPEN, TEXT, THREAD_TS, USERS,
@@ -110,6 +111,11 @@ impl SlackDraftSender {
       .ok_or_else(|| DraftSendFailure::rejected(format!("{CONVERSATIONS_OPEN}: no channel id")))
   }
 
+  /// The reader of the names a card shows, under the same user token.
+  fn name_reader(&self) -> NameReader {
+    NameReader::new(self.http.clone(), self.api_base.clone(), self.token.clone())
+  }
+
   async fn post(&self, method: &str, payload: Value) -> Result<Value, DraftSendFailure> {
     let response = self
       .http
@@ -181,6 +187,10 @@ impl DraftPlatform for SlackDraftPlatform {
 
   fn target_label(&self, target: &Value) -> String {
     draft_target::target_label(target)
+  }
+
+  fn display<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, DraftDisplay> {
+    Box::pin(draft_display::display(self.sender.name_reader(), target, body))
   }
 
   fn send<'a>(

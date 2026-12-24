@@ -44,6 +44,7 @@ pub(crate) const FILES_GET_UPLOAD_URL_EXTERNAL: &str = "files.getUploadURLExtern
 pub(crate) const REACTIONS_ADD: &str = "reactions.add";
 pub(crate) const REACTIONS_REMOVE: &str = "reactions.remove";
 pub(crate) const SEARCH_MESSAGES: &str = "search.messages";
+pub(crate) const USERGROUPS_LIST: &str = "usergroups.list";
 pub(crate) const USERS_INFO: &str = "users.info";
 pub(crate) const USERS_LIST: &str = "users.list";
 

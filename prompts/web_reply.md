@@ -66,8 +66,9 @@ nothing, so act on its findings and submit again.
   operator mention, and the item's link (Delivery in `prompts/thread_reply_format.md`). A web reply does not replace that line.
 - Each decision item links the page where the user decides: an existing one, the delivery sitrep for a review, or a waiting page built
   with `charliebot artifact wrap --genre waiting`, its options in one open `div.fork`. The page passes the `file-server` skill's
-  checks first. For every draft card, Slack or GitHub, the item links a waiting page that holds the full message, a
-  copy button and a link to the draft card. `/host-auth#sudo:<id>` links directly; a browser login waits through its
+  checks first. For every draft card, Slack or GitHub, the item links a waiting page that carries the card: the link that the
+  draft command prints, with `class="draft-card"`. The card shows the message, its target and the send button, so the
+  page does not repeat them. `/host-auth#sudo:<id>` links directly; a browser login waits through its
   login watch (Browser Login Watch).
 - **`keep_improving`** marks a line that the user asked to keep improving. Set it in the turn that brings the request,
   and clear it when the user accepts the product or says stop. It also covers the managers below the session. While it

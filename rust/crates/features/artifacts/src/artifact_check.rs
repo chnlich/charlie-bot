@@ -27,6 +27,7 @@ use crate::assertion_outcome::outcome;
 pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
 use crate::chart_html;
 use crate::claim_labels;
+use crate::draft_card_check;
 use crate::fork_kind::{self, FORK_KIND};
 use crate::fork_question;
 use crate::fork_resolved;
@@ -62,6 +63,7 @@ const TRACKER_ID_NEARBY: &str = user_text_checks::TRACKER_ID_NEARBY;
 const SESSION_LINKED: &str = user_text_checks::SESSION_LINKED;
 const LINK_RENDERABLE: &str = user_text_checks::LINK_RENDERABLE;
 pub(crate) const TASTE_CITED: &str = "taste-cited";
+const DRAFT_CARD: &str = "draft-card";
 
 /// The clap parser of a `--genre` value: one of the registered genre names.
 pub(crate) fn genre_value_parser() -> impl TypedValueParser<Value = Genre> {
@@ -289,6 +291,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
+      DRAFT_CARD,
     ],
   }
 }
@@ -463,6 +466,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
       GOAL_SECTION => check_goal_section,
       PAGE_HEIGHT => check_page_height,
       ORDINAL_NAMED => check_ordinal_named,
+      DRAFT_CARD => |context| Ok(draft_card_check::check(&context.nodes)),
       TRACKING_ISSUE => check_tracking_issue,
       other => unreachable!("{other} is an assertion the sets do not name"),
     };

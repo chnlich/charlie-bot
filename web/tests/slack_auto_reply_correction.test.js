@@ -121,6 +121,8 @@ test('a second click while the correction is in flight posts the sentence once',
 
   assert.equal(page.posts('/api/register'), 1);
   assert.equal(page.posts('/api/send/d1'), 1);
+  const send = page.calls.find((call) => call.url === '/api/send/d1');
+  assert.equal(send.options.headers['Content-Type'], 'application/json', 'the send route refuses any other type');
   assert.deepEqual(JSON.parse(page.calls[0].options.body), {
     session_id: 'session-1',
     platform: 'slack',

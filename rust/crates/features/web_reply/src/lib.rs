@@ -15,6 +15,7 @@ mod cli_requests;
 mod cold_read_record;
 mod config;
 mod decision_link;
+mod draft_card_read;
 mod draft_rounds;
 mod entry;
 mod goal_check;

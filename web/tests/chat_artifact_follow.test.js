@@ -193,15 +193,25 @@ test('an html-artifact-height message with a pinned engine lands at the bottom t
   assert.equal(container.scrollTop, container.scrollHeight, 'the view ended at the bottom');
 });
 
-test('the first height of a card the reader just expanded shows that card instead of following the bottom', () => {
+test('each height of a card the reader just expanded shows that card until the reader scrolls', () => {
   const container = makeContainer();
-  const frame = makeFrame({ artifactReveal: '1' });
+  const frame = makeFrame({ artifactReveal: '' });
   const { engine, messageHandlers } = loadWithEngine(container, true, frame);
   const shown = [];
-  engine.showExpanded = (card) => shown.push(card);
+  // The real engine's showExpanded ends the bottom follow.
+  engine.showExpanded = (card) => {
+    engine.pinnedIntent = false;
+    shown.push(card);
+  };
 
-  messageHandlers[0]({ data: { type: 'html-artifact-height', id: 'f1', height: 400 } });
+  const height = (value) => messageHandlers[0]({ data: { type: 'html-artifact-height', id: 'f1', height: value } });
+  // The frame's default height comes first, the page's own after it.
+  height(150);
+  height(400);
+  assert.deepEqual(shown, [frame.closest(), frame.closest()]);
 
-  assert.deepEqual(shown, [frame.closest()]);
+  container.scrollTop = 100;
+  height(500);
+  assert.equal(shown.length, 2, 'a reader who scrolled keeps their place');
   assert.equal(engine.jumpCalls, 0, 'no jump: it pushed the pressed control off screen');
 });

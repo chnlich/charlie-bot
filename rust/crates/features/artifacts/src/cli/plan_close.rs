@@ -11,6 +11,7 @@ use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_compat::file_urls;
+use charliebot_core::artifact_genre::Genre;
 use charliebot_core::paths;
 use charliebot_core::posix_path;
 use charliebot_core::text_repr;
@@ -275,7 +276,7 @@ fn understanding_pages(source: &str) -> anyhow::Result<Vec<String>> {
 
 /// The `understanding_*.html` file names inside `text`, in order.
 fn scan_names(text: &str) -> Vec<String> {
-  let prefix = charliebot_core::artifact_genre::Genre::Understanding.file_prefix();
+  let prefix = Genre::Understanding.file_prefix();
   const SUFFIX: &str = ".html";
   let mut names = Vec::new();
   let mut rest = text;

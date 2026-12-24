@@ -22,6 +22,7 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::plan_close::Gate;
 use super::{plan_close, plan_opening};
 use crate::api;
 use crate::plan_diff;
@@ -246,7 +247,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
         return Ok(());
       };
       match plan_close::gate(host, &session_id, &plan, args.report.as_deref())? {
-        plan_close::Gate::Held { findings } => {
+        Gate::Held { findings } => {
           for finding in &findings {
             println!("{finding}");
           }
@@ -258,10 +259,10 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
             3,
           ));
         }
-        plan_close::Gate::Unanswered { reason } => {
+        Gate::Unanswered { reason } => {
           return Err(CliExit::error(format!("the plan-close read gave no answer: {reason}")));
         }
-        plan_close::Gate::Proceed { findings } => {
+        Gate::Proceed { findings } => {
           register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| {
             readback_close(plans, plan_id, close_as)
           })?;

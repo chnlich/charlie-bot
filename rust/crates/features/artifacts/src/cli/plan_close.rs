@@ -243,7 +243,7 @@ fn record(
     "target": target,
     "backend": backend,
     "findings": findings,
-    "report_sha256": report_sha256,
+    (cold_read::REPORT_SHA256_FIELD): report_sha256,
   });
   if let Some(answer) = answer {
     check["answer"] = json!(answer);

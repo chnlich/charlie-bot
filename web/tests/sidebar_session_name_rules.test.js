@@ -189,6 +189,15 @@ test('the chat header paints the session name and thread platform badge', () => 
   context.setDisplayedSession('s2', 'Other session');
   assert.equal(platformEl.innerHTML, '');
   assert.equal(platformEl.className, 'hidden flex-shrink-0');
+  assert.equal(headerEl.textContent, 'Other session');
+  assert.equal(headerEl.title, 'Other session', 'a session switch repaints the hover text');
+
+  // The rename writers — the committed rename and the session_renamed frame —
+  // come through refreshDisplayedSessionName; the hover text follows.
+  context.refreshDisplayedSessionName('s2', 'Renamed session');
+  assert.equal(headerEl.title, 'Renamed session', 'a rename repaints the hover text');
+  context.refreshDisplayedSessionName('s1', 'Not displayed');
+  assert.equal(headerEl.title, 'Renamed session', 'a rename of another session repaints nothing');
 
   const html = fs.readFileSync(path.join(__dirname, '..', 'templates', 'index.html'), 'utf8');
   const header = html.match(/<h2 class="([^"]*)"\s+id="header-session-name">/);

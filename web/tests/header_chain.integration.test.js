@@ -314,11 +314,13 @@ const TAB_BUTTONS = ['artifacts', 'talk', 'terminal'].map((name) => renderJinja(
 // The openers the script tail defines.
 const OPENERS = '<script>window.opened = []; function openPlansTab() { window.opened.push("plans"); }'
   + ' function talkTabTap() {} function openTerminalTab() {}</script>';
-// One row: a short name and no listener. Two rows: the listener pill and a name longer than the line at any width.
+// One row: a short name and no listener, or, at 1920 px and wider, the listener pill and a name longer than the
+// line, which ellipsizes. Two rows: that pill and name in a narrower window.
+const LONG_TITLE = 'A session whose name is longer than the header line '.repeat(8);
 const DESKTOP_CASES = [
-  {name: 'one row', title: 'Talk', listeners: [], rows: 1},
-  {name: 'wrapped', title: 'A session whose name is longer than the header line '.repeat(8), listeners: [LISTENER],
-    rows: 2},
+  {name: 'one row', title: 'Talk', listeners: [], rows: 1, sizes: DESKTOP_SIZES},
+  {name: 'long title', title: LONG_TITLE, listeners: [LISTENER], rows: 1, sizes: DESKTOP_SIZES},
+  {name: 'wrapped', title: LONG_TITLE, listeners: [LISTENER], rows: 2, sizes: [{width: 1536, height: 900}]},
 ];
 
 // The desktop page of one case, in the chunks the server sends: up to the header, then up to each start tag between
@@ -375,7 +377,7 @@ async function click(page, box) {
 }
 
 for (const scenario of DESKTOP_CASES) {
-  for (const size of DESKTOP_SIZES) {
+  for (const size of scenario.sizes) {
     test(`the tabs stay put through the load: ${scenario.name}, ${size.width}x${size.height}`, async () => {
       const [head, ...chunks] = desktopPage(scenario);
       const rest = chunks.pop();

@@ -995,6 +995,10 @@ pub struct GithubConfig {
   /// text-carrying write. A landing's status write on the CharlieBot repository calls it the same way.
   #[serde(default)]
   pub app_token_command: Option<String>,
+  /// The GitHub login that the App of `app_token_command` posts as. The pull-request listener reads it as its own, so
+  /// those posts wake no session.
+  #[serde(default)]
+  pub app_login: Option<String>,
 }
 
 /// One `host_auth.browser_logins` entry: a login that the host-auth page starts with one click. The model lives in

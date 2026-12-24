@@ -592,6 +592,12 @@ test('an inbound platform message is labelled by its arrival: a mention, channel
   assert.doesNotMatch(label(channel), /read-only/i, 'a channel update carries no read-only mark');
   assert.match(label(thread), /<span>Thread update<\/span>/);
   assert.match(label(earlier), /<span>Channel update<\/span>/);
+  // A GitHub message takes the GitHub badge and label, and its text stays data.
+  const pull = label(eMsg('agent_message', 'gh', '**Comment**: <img src=x> `a.rs`',
+      {from_session_name: 'colleague', github: {place: 'acme.widgets.7', sender_role: 'other'}}));
+  assert.match(pull, />GitHub<\/span>/);
+  assert.match(pull, /<span>PR update<\/span>/);
+  assert.match(pull, /&lt;img src=x&gt;/);
 });
 
 // An inbound platform message shows its writer's name between the platform badge and the arrival label, for a person, the

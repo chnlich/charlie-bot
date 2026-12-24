@@ -441,13 +441,21 @@ pub async fn armed_follow_triggers(
   features: &FeatureContext,
   session_id: &str,
 ) -> Result<Vec<PendingTrigger>, ThreadReplyError> {
+  armed_batch_triggers(platform.follow_trigger_prefix, features, session_id).await
+}
+
+/// The session's pending batch wakes whose label starts with `prefix`.
+pub async fn armed_batch_triggers(
+  prefix: &str,
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<Vec<PendingTrigger>, ThreadReplyError> {
   Ok(
     list_session_triggers(features, session_id)
       .await?
       .into_iter()
       .filter(|trigger| {
-        trigger.status == TriggerStatus::Pending
-          && trigger.message.starts_with(platform.follow_trigger_prefix)
+        trigger.status == TriggerStatus::Pending && trigger.message.starts_with(prefix)
       })
       .collect(),
   )
@@ -480,8 +488,21 @@ pub async fn arm_follow_trigger(
   session_id: &str,
   log_fields: &Value,
 ) -> Result<Option<PendingTrigger>, ThreadReplyError> {
+  arm_batch_trigger(platform.name, &follow_wake_label(platform), handles, session_id, log_fields)
+    .await
+}
+
+/// [`arm_follow_trigger`] for any platform's batch wake: `name` prefixes its log events and `label` is the wake's
+/// label.
+pub async fn arm_batch_trigger(
+  name: &str,
+  label: &str,
+  handles: &Arc<Handles>,
+  session_id: &str,
+  log_fields: &Value,
+) -> Result<Option<PendingTrigger>, ThreadReplyError> {
   let mut chain_start: Option<UtcDateTime> = None;
-  for old in armed_follow_triggers(platform, &handles.features, session_id).await? {
+  for old in armed_batch_triggers(label, &handles.features, session_id).await? {
     if chain_start.is_none() {
       chain_start = Some(old.created_at);
     }
@@ -492,11 +513,11 @@ pub async fn arm_follow_trigger(
   let delay = batch_delay_seconds(now.into_inner(), start.into_inner());
   match handles
     .triggers
-    .create_trigger(session_id, delay, &follow_wake_label(platform), None, None, Some(start), false)
+    .create_trigger(session_id, delay, label, None, None, Some(start), false)
     .await
   {
     Ok(trigger) => {
-      let event = format!("{}_follow_trigger_armed", platform.name);
+      let event = format!("{name}_follow_trigger_armed");
       tracing::info!(
         %event,
         session = session_id,
@@ -507,7 +528,7 @@ pub async fn arm_follow_trigger(
       Ok(Some(trigger))
     }
     Err(TriggerCreateError::Archived(error)) => {
-      let event = format!("{}_follow_trigger_not_armed_archived", platform.name);
+      let event = format!("{name}_follow_trigger_not_armed_archived");
       tracing::info!(%event, session = session_id, thread = %log_fields, error = %error);
       Ok(None)
     }

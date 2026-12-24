@@ -10,6 +10,7 @@ use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{Store, StoreError, StoreResult, layout};
 
 use crate::dispatch::{self, Dispatcher};
+use crate::listener_hold;
 use crate::session_archive::{ArchiveMode, deadline_after, latest_activity, mode_of};
 
 /// The unfinished-work blockers of one subtree: a pending trigger, queued input, running run, or open child task.
@@ -72,7 +73,10 @@ pub async fn commit_gate(
       target.id
     )]));
   }
-  let blockers = unfinished_work_blockers(store, dispatcher, subtree)?;
+  let mut blockers = unfinished_work_blockers(store, dispatcher, subtree)?;
+  for session_id in subtree {
+    blockers.extend(listener_hold::reason(dispatcher.features(), session_id)?);
+  }
   if !blockers.is_empty() {
     return Err(StoreError::conflict(blockers));
   }

@@ -175,6 +175,15 @@ The operator's direct-message place needs two additions to the Slack app's confi
 
 Adding an event or a scope can require reinstalling the app to the workspace before it takes effect. The subscription can be enabled before the release: DM events that arrive while no listener holds the place are ignored like any other unlistened message.
 
+## GitHub pull requests
+
+A pull request is a listener place of the fourth platform, `github`, and no thread platform: it registers a `ListenerPlatform` and no `ChannelDriver`, so it has no summons, no connection and no reply command (`rust/crates/features/github/src/listen/`). Attach, move and remove are the chat platforms' (`listener/attach.rs`), and the place is stored in `listeners/github/<owner>.<repo>.<number>.json`, whose `read_points` holds each item the session received.
+
+- **Attach** — `charliebot github listen <PR link> [--move]`, or the dialog's link field. A worker run's request attaches the pull request to the manager that dispatched the worker. The agent `gh` wrapper runs the command when a call creates a pull request; a pull request of the CharlieBot repository starts none.
+- **Poll** — once each minute one GraphQL query reads up to 20 listened pull requests through the host's `gh` login, with every page of each connection. A failed query waits a minute and a rate limit waits for its reset; only a not-found answer ends a listening.
+- **News** — inline review findings, a person's comment, review, approval or change request, failed checks on the head, a new merge conflict, and a merge or close. A bot's summary with no finding, a passed check and the posts of our own accounts (the `gh` login and `github.app_login`) are none.
+- **End** — a pull request that is merged or closed for 15 minutes is read once more and dropped; the waiting messages and wakes stay. A session that listens to a pull request waits to archive itself until the last one leaves.
+
 ## Adding a platform
 
 A new platform repeats the shape Slack, Discord, and Feishu already fill. Work down this checklist in order; each step instantiates one item of the adapter contract above.

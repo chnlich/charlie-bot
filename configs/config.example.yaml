@@ -320,6 +320,10 @@ slack:
 github:
   user_token_command:
   app_token_command:
+  # The GitHub login the App of app_token_command posts as. A session that
+  # listens to a pull request treats posts by this login, and by the host gh
+  # login, as its own.
+  app_login:
 
 # Discord: the summon entrypoint's account map (Discord user id -> the person
 # that account belongs to).

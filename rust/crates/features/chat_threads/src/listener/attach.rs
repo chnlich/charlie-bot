@@ -15,6 +15,7 @@ use charliebot_session_api::Handles;
 use charliebot_session_api::listener_move::{self, PlaceMove};
 use charliebot_store::listener_files::{self, AttachedListener, ListenerFile};
 use charliebot_store::listener_moved::{self, ReleasedPlace};
+use charliebot_store::metadata::TaskProfile;
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use charliebot_store::{ChatEvent, ControlGuard, Store};
 use serde_json::{Value, json};
@@ -43,11 +44,13 @@ async fn place_of_link(
       return Ok((name, platform, place));
     }
   }
-  let named = wanted.unwrap_or("Slack, Discord or Feishu");
-  Err(ThreadReplyError::refused(
-    StatusCode::UNPROCESSABLE_ENTITY,
-    format!("The link names no {named} place"),
-  ))
+  let detail = match wanted {
+    Some(wanted) => format!("The link names no {wanted} place"),
+    None => {
+      "The link names no Slack, Discord or Feishu place and no GitHub pull request".to_string()
+    }
+  };
+  Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, detail))
 }
 
 /// The waiting inputs of `session_id` that came from the place `key` on `platform`: the stored inputs no round has
@@ -148,25 +151,64 @@ async fn listener_event(
   Ok(())
 }
 
+/// The nearest manager above the worker session `session_id`, or the session itself when it is no worker.
+async fn manager_of(store: &Store, session_id: &str) -> Result<String, ThreadReplyError> {
+  let mut id = session_id.to_string();
+  loop {
+    let meta = store.load_task_meta(&id).await?;
+    if meta.profile != TaskProfile::Worker {
+      return Ok(id);
+    }
+    id = meta.task_parent_id.ok_or_else(|| {
+      ThreadReplyError::refused(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!("worker {session_id} has no manager above it to listen for it"),
+      )
+    })?;
+  }
+}
+
+/// Complete what waited for the pull requests of `session_id`, once a place of a platform that holds the archive left
+/// it.
+async fn recheck_after_left(
+  handles: &Arc<Handles>,
+  platform: &dyn ListenerPlatform,
+  session_id: &str,
+) -> Result<(), ThreadReplyError> {
+  if platform.holds_archive() {
+    handles.tasks.completion.recheck_after_listener_left(session_id).await?;
+  }
+  Ok(())
+}
+
 /// Attach the place `link` names to `session_id` (`PUT .../listener`). A place another session holds moves only with
 /// `move_place`; without it the answer is 409 naming the holder. The session's other places are untouched. Returns the
-/// listener, the session the place moved from, and the count of waiting messages that moved.
+/// listener, the session the place moved from, and the count of waiting messages that moved. `from_run` marks a request
+/// of the session's own run: a platform that says so attaches a worker's place to its manager.
 pub async fn attach(
   handles: &Arc<Handles>,
   session_id: &str,
   link: &str,
   wanted: Option<&str>,
   move_place: bool,
+  from_run: bool,
 ) -> Result<Value, ThreadReplyError> {
   let features = &handles.features;
   let store = &features.store;
+  let (name, platform, place) = place_of_link(features, link, wanted).await?;
+  let manager;
+  let session_id = if from_run && platform.listens_for_manager() {
+    manager = manager_of(store, session_id).await?;
+    manager.as_str()
+  } else {
+    session_id
+  };
   if store.get_session(session_id).await?.is_none() {
     return Err(ThreadReplyError::refused(
       StatusCode::NOT_FOUND,
       charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL,
     ));
   }
-  let (name, platform, place) = place_of_link(features, link, wanted).await?;
   let home = home_of(features)?;
   let epoch = store.prime_aggregator(session_id).await?;
   let guard = store.control_lock().await;
@@ -227,6 +269,7 @@ pub async fn attach(
 
   if let Some(from) = &moved_from {
     listener_move::cancel_idle_wake(handles, from, name, platform.wake_prefix()).await?;
+    recheck_after_left(handles, platform.as_ref(), from).await?;
   }
   mark_sidebar_dirty(session_id);
   if let Some(from) = &moved_from {
@@ -275,5 +318,6 @@ pub async fn remove(
   let prefix = platform_named(features, name)?.wake_prefix();
   listener_move::cancel_idle_wake(handles, session_id, name, prefix).await?;
   mark_sidebar_dirty(session_id);
+  recheck_after_left(handles, platform_named(features, name)?.as_ref(), session_id).await?;
   Ok(json!({"withdrawn_messages": withdrawn}))
 }

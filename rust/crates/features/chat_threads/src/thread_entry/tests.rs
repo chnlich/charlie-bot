@@ -3513,15 +3513,16 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
     .expect("the arrivals store");
   assert_eq!(home.arrivals("s1", "c1-t1"), 2);
 
-  let refused = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), false)
-    .await
-    .expect_err("the holder keeps the place");
+  let refused =
+    attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), false, false)
+      .await
+      .expect_err("the holder keeps the place");
   assert_eq!(refused.status, StatusCode::CONFLICT);
   assert!(
     matches!(&refused.detail, ThreadDetail::Structured(body) if body["held_by"]["session_id"] == "s1")
   );
 
-  let moved = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true)
+  let moved = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true, false)
     .await
     .expect("the move attaches");
   assert_eq!(moved["moved_from"], "s1");
@@ -3537,10 +3538,10 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
 async fn a_session_that_attaches_a_second_place_keeps_the_first() {
   let home = Home::new();
   home.plain_session("s2").await;
-  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), false)
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), false, false)
     .await
     .expect("the first place attaches");
-  attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false)
+  attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false, false)
     .await
     .expect("the second place attaches");
   for place in ["c1-t1", "c1-t2"] {
@@ -3563,7 +3564,7 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
   home.thread_session("s1", fake_origin("c1", "t1")).await;
   home.plain_session("s2").await;
   home.plain_session("s3").await;
-  attach::attach(&home.handles, "s3", "fakechat:c1-t9", Some("fakechat"), false)
+  attach::attach(&home.handles, "s3", "fakechat:c1-t9", Some("fakechat"), false, false)
     .await
     .expect("s3 attaches");
   assert_eq!(listener_events(&home, "s3").last().expect("an attach event")["kind"], "attached");
@@ -3579,7 +3580,7 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
     "s3".to_string(),
   ]);
 
-  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true)
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true, false)
     .await
     .expect("the move attaches");
   let departed = listener_events(&home, "s1").last().expect("the holder's departure").clone();
@@ -3598,7 +3599,7 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
       && charliebot_store::sidebar_state::is_dirty("s2")
   );
 
-  attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false)
+  attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false, false)
     .await
     .expect("s2 adds a second place");
   let newest = listener_events(&home, "s2").last().expect("the attach").clone();
@@ -3623,11 +3624,11 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
 async fn attach_answers_422_for_a_link_no_platform_claims_or_a_wrong_platform() {
   let home = Home::new();
   home.plain_session("s2").await;
-  let unclaimed = attach::attach(&home.handles, "s2", "https://example.com/x", None, false)
+  let unclaimed = attach::attach(&home.handles, "s2", "https://example.com/x", None, false, false)
     .await
     .expect_err("no platform claims it");
   assert_eq!(unclaimed.status, StatusCode::UNPROCESSABLE_ENTITY);
-  let wrong = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("slack"), false)
+  let wrong = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("slack"), false, false)
     .await
     .expect_err("slack has no hook here");
   assert_eq!(wrong.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -3658,7 +3659,7 @@ async fn a_thread_session_and_its_move_target_keep_their_archive_mode_when_a_pla
   let s2_before = session_archive::mode_of(&home.meta("s2").await).unwrap().as_str().to_string();
   assert_eq!(s1_before, "ttl");
 
-  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true)
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true, false)
     .await
     .expect("the move attaches");
 

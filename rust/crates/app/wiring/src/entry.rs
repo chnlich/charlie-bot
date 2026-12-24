@@ -59,7 +59,7 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, "features.slack", |hooks| {
     charliebot_chat_threads::platforms::slack::register(hooks, &late.handles)
   })?;
-  package(hooks_ref, "features.github", charliebot_github::register)?;
+  package(hooks_ref, "features.github", |hooks| charliebot_github::register(hooks, &late.handles))?;
   package(hooks_ref, "features.discord", |hooks| {
     charliebot_chat_threads::platforms::discord::register(hooks, &late.handles)
   })?;

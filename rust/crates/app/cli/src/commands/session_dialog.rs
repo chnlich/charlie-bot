@@ -238,7 +238,7 @@ pub(super) fn format_message_block(message: &Value) -> Option<String> {
   let event_index =
     text_repr::value_str(message.get(event_types::EVENT_INDEX).unwrap_or(&Value::Null));
   // A chat platform message carries its sender's stored role on its platform block; the header prints it.
-  let sender = event_types::THREAD_PLATFORM_KEYS
+  let sender = event_types::ARRIVAL_PLATFORM_KEYS
     .iter()
     .find_map(|platform| {
       message

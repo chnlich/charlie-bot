@@ -1206,6 +1206,7 @@ async fn a_channel_place_that_moves_keeps_its_threads_read_points_and_the_waitin
     &format!("https://ws.slack.com/archives/{MOVED}"),
     Some("slack"),
     true,
+    false,
   )
   .await
   .expect("the place moves to the new session");
@@ -1775,7 +1776,7 @@ async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_eve
   api.set_channel_history(vec![root_post.clone()]);
   api.set_thread_messages(vec![root_post.clone(), early_reply.clone()]);
   let link = format!("https://ws.slack.com/archives/{LINKED}");
-  attach::attach(&home.handles, "s-late", &link, Some("slack"), false).await.unwrap();
+  attach::attach(&home.handles, "s-late", &link, Some("slack"), false, false).await.unwrap();
 
   // A thread place opened later, as a direct message on another platform records it, leaves the channel's start alone.
   let dm_opened = json!({

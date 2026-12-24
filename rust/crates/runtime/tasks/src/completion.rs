@@ -34,7 +34,7 @@ use crate::midturn_delivery;
 use crate::review_text;
 use crate::worker_processes;
 use crate::{
-  archive_gate,
+  archive_gate, listener_hold,
   session_archive::{self, ArchiveMode},
   user_finished,
 };
@@ -120,7 +120,7 @@ pub struct PendingTriggerCancelOutcome {
 
 /// The owner of close, cancel, reopen, acknowledgement, and close evidence for one server.
 pub struct TaskCompletion {
-  features: Arc<FeatureContext>,
+  pub(crate) features: Arc<FeatureContext>,
   /// The dispatcher that holds this owner as its completion. It is set once, after the dispatcher is built.
   dispatcher: OnceLock<Arc<Dispatcher>>,
   /// The trigger owner the cancel stops. It is set once, after the trigger owner is built.
@@ -165,7 +165,7 @@ impl TaskCompletion {
     );
   }
 
-  fn store(&self) -> &Store {
+  pub(crate) fn store(&self) -> &Store {
     &self.features.store
   }
 
@@ -980,10 +980,7 @@ impl TaskCompletion {
       return self.replay_close_request_scanned(session_id, request_id);
     };
     if task.close_request_ids.contains(request_id) {
-      return Ok(Some((
-        202,
-        user_finished::pending_close_answer(self.store(), session_id, request_id)?,
-      )));
+      return Ok(Some((202, self.pending_close_answer(session_id, request_id)?)));
     }
     Ok(task.first_close_by_request.get(request_id).map(|event| {
       (200, json!({"session_id": session_id, CLOSED_EVENT_ID_FIELD: event.get("id").map(CompactValue::to_value)}))
@@ -1002,10 +999,7 @@ impl TaskCompletion {
       if event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSE_REQUESTED)
         && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
       {
-        return Ok(Some((
-          202,
-          user_finished::pending_close_answer(self.store(), session_id, request_id)?,
-        )));
+        return Ok(Some((202, self.pending_close_answer(session_id, request_id)?)));
       }
     }
     for event in events.iter() {
@@ -1086,7 +1080,7 @@ impl TaskCompletion {
       "{}",
       event_types::TASK_CLOSE_REQUESTED
     );
-    Ok((202, user_finished::pending_close_answer(self.store(), session_id, request_id)?))
+    Ok((202, self.pending_close_answer(session_id, request_id)?))
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -1199,6 +1193,7 @@ impl TaskCompletion {
         let facts = self.store().node_facts(session_id)?;
         if !close_request_guard::is_pending(facts.task()?, request_id, owner_run_id)
           || user_finished::request_waits(self.store(), session_id, evidence.user_finished)?
+          || listener_hold::reason(&self.features, session_id)?.is_some()
         {
           return Ok(Some((200, json!({"session_id": session_id}))));
         }
@@ -2101,6 +2096,10 @@ impl TaskCompletion {
       if user_finished::request_waits(self.store(), session_id, evidence.user_finished)? {
         continue;
       }
+      // The wait for a listened pull request is silent too; the server rechecks when the last one leaves.
+      if listener_hold::reason(&self.features, session_id)?.is_some() {
+        continue;
+      }
       let run = self.store().read_run_sync(session_id, run_id)?;
       let claimed = run.map(|run| run.input_event_ids.into_iter().collect()).unwrap_or_default();
       let exclude_run_ids = HashSet::from([run_id.to_string()]);
@@ -2180,7 +2179,7 @@ impl TaskCompletion {
     if !pending.is_empty() {
       return Ok(Some(dispatch::unprocessed_input_blocker(&pending)));
     }
-    Ok(None)
+    listener_hold::reason(&self.features, session_id)
   }
 
   /// Record a run's delivery pause. The pause tells the initiator nothing: a worker that waits on a trigger of its own

@@ -813,4 +813,19 @@ pub trait ListenerPlatform: Send + Sync {
   fn operator_dm_place(&self, _key: &str) -> bool {
     false
   }
+
+  /// The scope of the place the listener file `key` names: a thread of a channel, or the whole channel.
+  fn scope_of_key(&self, key: &str) -> &'static str {
+    if (self.place().origin_of_key)(key).is_some() { "thread" } else { "channel" }
+  }
+
+  /// Whether a session that listens to a place of this platform waits to archive itself until the place leaves it.
+  fn holds_archive(&self) -> bool {
+    false
+  }
+
+  /// Whether a worker run that asks to listen for its own session attaches the place to the manager above it.
+  fn listens_for_manager(&self) -> bool {
+    false
+  }
 }

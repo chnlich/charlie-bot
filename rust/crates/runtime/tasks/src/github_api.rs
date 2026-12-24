@@ -1,4 +1,4 @@
-//! The GitHub REST reads of the landing path, run through the host's `gh`.
+//! The GitHub reads of the landing path and the pull-request poll, run through the host's `gh`.
 //!
 //! Each read runs `gh api -i`, so the status line and the response headers come back with the body. `gh` exits 1
 //! on a 304 and on every 4xx and 5xx, so the status line decides the outcome, never the exit code. A conditional GET
@@ -16,8 +16,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use charliebot_agents::gh_wrapper;
 use charliebot_core::gh::GH_PROGRAM;
 use charliebot_core::github_rest::{RATE_LIMIT_REMAINING_HEADER, RATE_LIMIT_RESET_HEADER};
+use charliebot_core::paths;
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::process::Command;
@@ -46,7 +48,25 @@ pub enum RestOutcome {
 
 /// Runs `gh` with `args` in `workdir`. A process that outlives `GH_TIMEOUT` is killed and reported as an error.
 pub async fn run_gh(workdir: &Path, args: &[String]) -> anyhow::Result<GhOutput> {
-  let mut command = Command::new(GH_PROGRAM);
+  run_program(Path::new(GH_PROGRAM), workdir, args).await
+}
+
+/// [`run_gh`] with the host's own `gh`, never the agent wrapper: the first `gh` on this process's PATH outside the
+/// wrapper's directory.
+pub async fn run_host_gh(workdir: &Path, args: &[String]) -> anyhow::Result<GhOutput> {
+  let path = std::env::var_os("PATH").context("PATH is not set, so there is no host gh")?;
+  let host = std::env::split_paths(&path)
+    .filter(|dir| !dir.ends_with(gh_wrapper::WRAPPER_REPO_DIR))
+    .map(|dir| dir.join(GH_PROGRAM))
+    .find(|candidate| {
+      std::fs::metadata(candidate).is_ok_and(|meta| paths::metadata_is_executable(&meta))
+    })
+    .context("no host gh on PATH")?;
+  run_program(&host, workdir, args).await
+}
+
+async fn run_program(program: &Path, workdir: &Path, args: &[String]) -> anyhow::Result<GhOutput> {
+  let mut command = Command::new(program);
   command
     .args(args)
     .current_dir(workdir)
@@ -84,6 +104,72 @@ where
   args.push(endpoint.to_string());
   let output = run(args).await?;
   outcome(endpoint, output)
+}
+
+/// What one GraphQL query came back as.
+#[derive(Debug, PartialEq)]
+pub enum GraphOutcome {
+  /// The reply's `data`, with its `errors` (empty when the query had none).
+  Body { data: Value, errors: Vec<Value> },
+  /// GitHub refused the query with a rate limit; it may be made again at `reset`, an epoch second.
+  RateLimited { reset: i64 },
+}
+
+/// One GraphQL query through `run`. GitHub answers a failed field inside a 200 reply, so the reply's `errors` come back
+/// with its data; a reply with errors and no data is an error.
+pub async fn graphql<Run, Fut>(run: &Run, query: &str) -> anyhow::Result<GraphOutcome>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let args = ["api", "-i", "graphql", "-f", &format!("query={query}")].map(str::to_string);
+  let output = run(args.to_vec()).await?;
+  let (head, body) = split_response(&output.stdout).with_context(|| {
+    format!("gh api graphql printed no HTTP response: {}", output.stderr.trim())
+  })?;
+  let status = status_code(head).context("gh api graphql printed no HTTP status line")?;
+  if let Some(reset) = rate_limit_reset("graphql", head, status)? {
+    return Ok(GraphOutcome::RateLimited { reset });
+  }
+  if !(200..=299).contains(&status) {
+    bail!("gh api graphql answered HTTP {status}: {}", output.stderr.trim());
+  }
+  let mut reply: Value =
+    serde_json::from_slice(body).context("gh api graphql printed a body that is not JSON")?;
+  let errors = reply["errors"].as_array().cloned().unwrap_or_default();
+  if errors.iter().any(|error| error["type"] == "RATE_LIMITED") {
+    let reset = header(head, RATE_LIMIT_RESET_HEADER)
+      .and_then(|reset| reset.parse().ok())
+      .context("gh api graphql answered a rate limit with no X-RateLimit-Reset")?;
+    return Ok(GraphOutcome::RateLimited { reset });
+  }
+  let data = reply["data"].take();
+  if !data.is_object() {
+    bail!("gh api graphql answered no data: {}", Value::Array(errors));
+  }
+  Ok(GraphOutcome::Body { data, errors })
+}
+
+/// The reset time of a rate-limit reply, primary or secondary; None for any other reply.
+fn rate_limit_reset(endpoint: &str, head: &str, status: u16) -> anyhow::Result<Option<i64>> {
+  if !matches!(status, 403 | 429) {
+    return Ok(None);
+  }
+  if header(head, RATE_LIMIT_REMAINING_HEADER).as_deref() == Some("0") {
+    let reset = header(head, RATE_LIMIT_RESET_HEADER)
+      .with_context(|| {
+        format!("gh api {endpoint} answered a rate-limit {status} with no X-RateLimit-Reset")
+      })?
+      .parse::<i64>()
+      .with_context(|| {
+        format!("gh api {endpoint} answered an X-RateLimit-Reset that is not an epoch second")
+      })?;
+    return Ok(Some(reset));
+  }
+  if header(head, "retry-after").is_some() {
+    return Ok(Some(secondary_reset(endpoint, head)?));
+  }
+  Ok(None)
 }
 
 /// The bodies one poller read, each with the ETag GitHub sent with it, keyed by endpoint. A repeated read of an endpoint
@@ -141,6 +227,9 @@ fn outcome(endpoint: &str, output: GhOutput) -> anyhow::Result<RestOutcome> {
   })?;
   let status =
     status_code(head).with_context(|| format!("gh api {endpoint} printed no HTTP status line"))?;
+  if let Some(reset) = rate_limit_reset(endpoint, head, status)? {
+    return Ok(RestOutcome::RateLimited { reset });
+  }
   match status {
     200..=299 => {
       let value = serde_json::from_slice(body)
@@ -148,20 +237,6 @@ fn outcome(endpoint: &str, output: GhOutput) -> anyhow::Result<RestOutcome> {
       Ok(RestOutcome::Body { value, etag: header(head, "etag") })
     }
     304 => Ok(RestOutcome::NotModified),
-    403 | 429 if header(head, RATE_LIMIT_REMAINING_HEADER).as_deref() == Some("0") => {
-      let reset = header(head, RATE_LIMIT_RESET_HEADER)
-        .with_context(|| {
-          format!("gh api {endpoint} answered a rate-limit {status} with no X-RateLimit-Reset")
-        })?
-        .parse::<i64>()
-        .with_context(|| {
-          format!("gh api {endpoint} answered an X-RateLimit-Reset that is not an epoch second")
-        })?;
-      Ok(RestOutcome::RateLimited { reset })
-    }
-    403 | 429 if header(head, "retry-after").is_some() => {
-      Ok(RestOutcome::RateLimited { reset: secondary_reset(endpoint, head)? })
-    }
     _ => bail!("gh api {endpoint} answered HTTP {status}: {}", output.stderr.trim()),
   }
 }

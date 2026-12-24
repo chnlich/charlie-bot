@@ -11,6 +11,7 @@
   const summonPlatformOf = Chat.summonPlatformOf;
   const platformBadgeHtml = Chat.platformBadgeHtml;
   const platformLabel = Chat.platformLabel;
+  const githubTextHtml = Chat.githubTextHtml;
   const webBadgeHtml = Chat.webBadgeHtml;
   const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
 
@@ -613,7 +614,7 @@ function renderMessagesIntoContainer(container, messages, sessionId) {
   Chat.renderingParts = {
     renderRoundRatingButtons, escapeHtmlAttr, formatRunDuration, markFileLinks, formatBubbleTime,
     messageIdentityAttrs, renderRawBackendOutput, renderToolActivity, isErrorRow, threadReplyOf,
-    platformBadgeHtml, platformLabel, summonPlatformOf, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
+    platformBadgeHtml, platformLabel, summonPlatformOf, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
     SEPARATOR_ROLE, renderedMessageRole, toggleToolCalls, renderMessagesIntoContainer, applyTurnOutline,
     buildTurnRowFromSpec, installTurnFold, installTurnCollapseControl, setTurnFoldExpanded, toggleTurnFold,
     carryOpenBlocks, formatTurnDuration

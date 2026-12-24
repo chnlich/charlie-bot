@@ -1,8 +1,8 @@
 // The session listener's transcript events, Settings-menu entries and server calls (chat_threads). A session listens to
-// any number of Slack, Discord or Feishu places: its row's Settings menu adds or edits them (Add listener… and Edit
-// listener…), the dialog attaches a link (Save) or removes one place (Remove), and the listener's events draw in the
-// transcript. The header pill, the sidebar line and the dialog are drawn by listener-ui.js. The server writes the
-// events and the overlay: this file names no platform.
+// any number of Slack, Discord or Feishu places and GitHub pull requests: its row's Settings menu adds or edits them
+// (Add listener… and Edit listener…), the dialog attaches a link (Save) or removes one place (Remove), and the
+// listener's events draw in the transcript. The header pill, the sidebar line and the dialog are drawn by
+// listener-ui.js. The server writes the events and the overlay: this file names no platform.
 
 // The Settings menu's row facts: the places a row listens to, and the session's name and archived state, ride the
 // Settings button as data attributes. The items read them back at click time, so the dialog needs no sidebar DOM.
@@ -13,10 +13,9 @@ function listenerRowAttrs(s) {
 }
 
 // The Settings menu's listener item: Edit listener… for a row that listens to a place, and Add listener… for one that
-// listens to none. With no chat platform configured the dialog takes no link, so only Edit, which removes, is offered.
+// listens to none. The dialog always takes a pull request link.
 function listenerMenuItems(attrs, sessionId) {
   const listeners = attrs.listenerPlaces ? JSON.parse(attrs.listenerPlaces) : [];
-  if (listeners.length === 0 && !document.getElementById('listener-modal').dataset.platforms) return [];
   const edit = listeners.length > 1 ? 'Edit listeners…' : 'Edit listener…';
   return [{
     label: listeners.length ? edit : 'Add listener…',
@@ -108,7 +107,7 @@ function listenerEventHtml(msg) {
       break;
     case 'moved_away':
       body = '<b class="text-white font-semibold">Listener moved</b> · this '
-        + (msg.scope === 'channel' ? 'channel' : 'thread')
+        + (msg.scope === 'channel' ? 'channel' : msg.scope === 'pull_request' ? 'pull request' : 'thread')
         + ' now goes to <a class="text-blue-400" href="/?session=' + encodeURIComponent(msg.other_session_id) + '">'
         + escapeHtml(msg.other_session_name) + '</a>' + when + ' · ' + waiting + ' moved with it';
       break;
@@ -116,6 +115,10 @@ function listenerEventHtml(msg) {
       body = '<b class="text-slate-200 font-semibold">Listener removed</b> · ' + label
         + (msg.scope === 'channel' ? ' · whole channel' : '') + when + ' · '
         + (msg.count === 0 ? 'no message was waiting' : waiting + ' withdrawn');
+      break;
+    case 'not_found':
+      body = '<b class="text-slate-200 font-semibold">Listener removed</b> · ' + label + when
+        + ' · GitHub answers that it does not exist';
       break;
     // Events stored by a session that could hold one place only.
     case 'switched':

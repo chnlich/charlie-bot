@@ -25,8 +25,10 @@ pub struct ListenerFile {
   pub session_id: String,
   /// The place's display name, such as `Slack #example-channel`.
   pub label: String,
-  /// The thread id to the newest message id stored into the session: a channel's top-level post keys its own thread by
-  /// its id. The key `""` is a channel's top-level floor, the newest top-level post it has stored.
+  /// What the session has taken. A chat place maps a thread id to the newest message id stored into the session: a
+  /// channel's top-level post keys its own thread by its id, and the key `""` is a channel's top-level floor, the newest
+  /// top-level post it has stored. A pull request maps each item id the session received to the time it received it,
+  /// and `conflict` to the head and base commits of the conflict it was told of.
   pub read_points: BTreeMap<String, String>,
 }
 
@@ -45,13 +47,13 @@ pub struct AttachedListener<'a> {
 /// is the listener file's subdirectory name, so it is read, never stored.
 #[derive(Serialize)]
 pub struct ListenerOverlay<'a> {
-  /// The platform the place is on: `slack`, `discord` or `feishu`.
+  /// The platform the place is on: `slack`, `discord`, `feishu` or `github`.
   pub platform: &'a str,
   /// The place's key, which names its listener file.
   pub place: &'a str,
   /// The place's display name.
   pub label: &'a str,
-  /// `thread` for one thread of a channel, `channel` for the whole channel.
+  /// `thread` for one thread of a channel, `channel` for the whole channel, `pull_request` for a pull request.
   pub scope: &'a str,
 }
 

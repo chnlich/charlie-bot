@@ -27,11 +27,12 @@ const OTHER_ID = '22222222-bbbb-4bbb-8bbb-000000000002';
 const ARTIFACT_PATH = '/absolute_filepath/fixture/plan%20v2.html';
 
 // A local server that answers as the access gate and the app do: the session page, its bootstrap answer and an HTML
-// artifact answer 2xx to the key and 401 to anything else. It records each request as `<method> <path>`, and it answers
-// the bootstrap with BOOTSTRAP_STATUS.
-function fixtureServer({ bootstrapStatus = 200 } = {}) {
+// artifact answer 2xx to the key and 401 to anything else. It records each request as `<method> <path>`. The session
+// page embeds the data of the session that EMBEDDED_ID names for the requested one, or none when it names null, and
+// the server answers the bootstrap with BOOTSTRAP_STATUS.
+function fixtureServer({ bootstrapStatus = 200, embeddedId = (id) => id } = {}) {
   const received = [];
-  const session = fs.readFileSync(path.join(FIXTURES, 'pages', 'session.html'));
+  const session = fs.readFileSync(path.join(FIXTURES, 'pages', 'session.html'), 'utf8');
   const artifact = fs.readFileSync(path.join(FIXTURES, 'pages', 'artifact.html'));
   const server = http.createServer((request, response) => {
     const { pathname } = new URL(request.url, 'http://fixture');
@@ -41,7 +42,9 @@ function fixtureServer({ bootstrapStatus = 200 } = {}) {
       response.end();
     } else if (pathname === '/') {
       response.writeHead(200, { 'content-type': 'text/html' });
-      response.end(session);
+      const id = embeddedId(new URL(request.url, 'http://fixture').searchParams.get('session'));
+      const data = id === null ? 'null' : JSON.stringify({ session: { id } });
+      response.end(session.replace('__SESSION_BOOTSTRAP__', data));
     } else if (pathname.startsWith('/absolute_filepath/')) {
       response.writeHead(200, { 'content-type': 'text/html' });
       response.end(artifact);
@@ -110,7 +113,7 @@ test('a sample captures a session page and an artifact at each size, sends only 
     assert.equal(status, 0, output);
     assert.ok(received.length > 0, 'the server received requests');
     assert.ok(received.every((entry) => entry.startsWith('GET ')), `a non-GET reached the server: ${received}`);
-    assert.ok(received.includes(`GET /api/sessions/${SESSION_ID}/bootstrap`), 'the session page loaded its bootstrap');
+    assert.equal(received.some((entry) => entry.endsWith('/bootstrap')), false, 'the embedded data needs no request');
     assert.equal(output.includes(KEY), false, 'the console output names no key');
     assert.equal(process.argv.join(' ').includes(KEY), false, 'process.argv names no key');
 
@@ -157,10 +160,42 @@ test('a page that answers 401 to the key fails the sample, prints no key, and wr
   }
 });
 
+test('a session page that embeds no data passes on its bootstrap request', { timeout: 120000 }, async () => {
+  const { server, received, origin } = await fixtureServer({ embeddedId: () => null });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'live-sample-test-'));
+  try {
+    const selection = writeSelection(work, [[SESSION_ID, `${origin}/?session=${SESSION_ID}`]]);
+    const { status, output } = await sample([selection, path.join(work, 'out')], {
+      profileDir: path.join(work, 'profile'),
+    });
+    assert.equal(status, 0, output);
+    assert.ok(received.includes(`GET /api/sessions/${SESSION_ID}/bootstrap`), 'the session page loaded its bootstrap');
+  } finally {
+    server.close();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('a session page that embeds the data of another session fails the sample', { timeout: 120000 }, async () => {
+  const { server, origin } = await fixtureServer({ embeddedId: () => OTHER_ID });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'live-sample-test-'));
+  try {
+    const selection = writeSelection(work, [[SESSION_ID, `${origin}/?session=${SESSION_ID}`]]);
+    const out = path.join(work, 'out');
+    const { status, output } = await sample([selection, out], { profileDir: path.join(work, 'profile') });
+    assert.equal(status, 1);
+    assert.match(output, new RegExp(`embeds the data of ${OTHER_ID}`));
+    assert.equal(fs.existsSync(path.join(out, 'live-sample.tsv')), false);
+  } finally {
+    server.close();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test("a session page whose bootstrap answers non-2xx fails the sample, with the answer's status", {
   timeout: 120000,
 }, async () => {
-  const { server, origin } = await fixtureServer({ bootstrapStatus: 500 });
+  const { server, origin } = await fixtureServer({ bootstrapStatus: 500, embeddedId: () => null });
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'live-sample-test-'));
   try {
     const selection = writeSelection(work, [[SESSION_ID, `${origin}/?session=${SESSION_ID}`]]);

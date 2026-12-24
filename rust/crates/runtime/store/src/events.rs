@@ -184,7 +184,9 @@ impl Store {
           indices: Arc::clone(&cached.indices),
         })
       }
-      None => Ok(LiveHistory::Cold(FileIdentity::read(&self.chat_events_path(session_id))?)),
+      None => Ok(LiveHistory::Cold(request_probe::history_stat(|| {
+        FileIdentity::read(&self.chat_events_path(session_id))
+      })?)),
     }
   }
 
@@ -213,7 +215,7 @@ impl Store {
       let archives = self.archive_paths(session_id)?;
       let newest_first = archives.iter().rev();
       for archive in newest_first {
-        let len = match fs::metadata(archive) {
+        let len = match request_probe::history_stat(|| fs::metadata(archive)) {
           Ok(metadata) => metadata.len(),
           Err(error) if error.kind() == ErrorKind::NotFound => continue,
           Err(error) => return Err(crate::path_error(archive, error)),
@@ -524,7 +526,7 @@ impl Store {
   /// Read one archive's parsed events. The directory and file stats ride the archive memos, which hold 16 entries.
   /// An unreadable file logs and contributes nothing.
   fn read_archive_file(&self, path: &Path, session_id: &str) -> Arc<Vec<SharedChatEvent>> {
-    let stamp = match stamped_signature_of(path) {
+    let stamp = match request_probe::history_stat(|| stamped_signature_of(path)) {
       Ok(stamp) => stamp,
       Err(error) => {
         tracing::debug!(session_id, path = %path.display(), error = %error, "archive_read_failed");
@@ -569,7 +571,7 @@ impl Store {
     if should_stop() {
       return None;
     }
-    let stamp = match stamped_signature_of(path) {
+    let stamp = match request_probe::history_stat(|| stamped_signature_of(path)) {
       Ok(stamp) => stamp,
       Err(error) => {
         tracing::debug!(session_id, path = %path.display(), error = %error, "archive_read_failed");
@@ -790,10 +792,15 @@ pub(crate) fn visit_file_facts_between<T>(
   types: &[&str],
   visit: &mut impl FnMut(ChatEvent) -> Option<T>,
 ) -> StoreResult<(Option<T>, u64)> {
-  let Some(map) = open_fact_file(path)? else { return Ok((None, 0)) };
-  let mut walk = ReverseFactLines::new(&map, floor, end);
-  let value = visit_reverse_fact_lines(&mut walk, types, visit);
-  Ok((value, walk.examined()))
+  request_probe::page_timed(
+    |probe| &mut probe.page_history_ms,
+    || {
+      let Some(map) = open_fact_file(path)? else { return Ok((None, 0)) };
+      let mut walk = ReverseFactLines::new(&map, floor, end);
+      let value = visit_reverse_fact_lines(&mut walk, types, visit);
+      Ok((value, walk.examined()))
+    },
+  )
 }
 
 pub(crate) fn open_fact_file(path: &Path) -> StoreResult<Option<FileBytes>> {

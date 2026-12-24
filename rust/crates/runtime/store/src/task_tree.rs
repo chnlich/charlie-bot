@@ -322,7 +322,8 @@ struct TreePageKey<'a> {
 
 /// The identity of one session's live history file, resolved from the open sessions directory.
 fn history_identity_at(sessions_dir: &File, session_id: &str) -> StoreResult<Option<FileIdentity>> {
-  FileIdentity::read_at_cstr(sessions_dir, &history_path(session_id)?)
+  let path = history_path(session_id)?;
+  request_probe::history_stat(|| FileIdentity::read_at_cstr(sessions_dir, &path))
 }
 
 /// One session's live history file, relative to the sessions directory.
@@ -1287,7 +1288,7 @@ impl Store {
       limit,
     };
     if let Some(page) = self.memoized_tree_page(key)? {
-      request_probe::note(|probe| probe.tree_page_memo_hit = Some(true));
+      request_probe::page_served(true, false);
       return Ok(page);
     }
     let lock_wait = Lap::start(|probe| &mut probe.tree_rows_lock_wait);
@@ -1297,17 +1298,18 @@ impl Store {
     self.tree_rows_lock_acquisitions.fetch_add(1, Ordering::Relaxed);
     // Another request may have filled the memo while this one waited for the computation lock.
     if let Some(page) = self.memoized_tree_page(key)? {
-      request_probe::note(|probe| probe.tree_page_memo_hit = Some(true));
+      request_probe::page_served(true, false);
       return Ok(page);
     }
     let shape = PageShape { include_archived, after: after_key.clone(), limit };
     if let Some((rows, has_more)) = turn.shared(&shape, build_id) {
-      request_probe::note(|probe| probe.tree_page_memo_hit = Some(true));
+      request_probe::page_served(false, true);
       return Ok(TaskTreePage { rows, has_more });
     }
-    request_probe::note(|probe| probe.tree_page_memo_hit = Some(false));
+    request_probe::page_served(false, false);
     let started = turn.start();
     let _compute = Lap::start(|probe| &mut probe.page_compute);
+    let _page_scope = request_probe::PageCompute::enter();
     #[cfg(test)]
     {
       let hook = self.tree_rows_hook.lock().expect("tree rows hook mutex is not poisoned").clone();
@@ -1329,7 +1331,10 @@ impl Store {
       {
         continue;
       }
-      let row = self.tree_row(&snapshot.index, &mut reads, session_id)?;
+      let row = request_probe::page_timed(
+        |probe| &mut probe.page_verdict_ms,
+        || self.tree_row(&snapshot.index, &mut reads, session_id),
+      )?;
       if !include_archived
         && row.archived
         && row.work_state != "running"
@@ -1523,7 +1528,8 @@ impl Store {
       .map(|(session_id, path)| {
         #[cfg(test)]
         self.run_identity_hook(session_id, IdentityStage::BeforeStat);
-        let identity = FileIdentity::read_at_cstr(&sessions_dir, path)?;
+        let identity =
+          request_probe::history_stat(|| FileIdentity::read_at_cstr(&sessions_dir, path))?;
         #[cfg(test)]
         self.run_identity_hook(session_id, IdentityStage::AfterStat);
         Ok(identity)
@@ -2558,9 +2564,10 @@ pub(crate) fn tree_input_values(
   relative.extend_from_slice(layout::DATA_DIR_NAME.as_bytes());
   relative.push(b'/');
   relative.extend_from_slice(layout::CHAT_EVENTS_FILE_NAME.as_bytes());
+  let history = terminated(relative);
   Ok(TreeInputValues {
     metadata,
-    history: FileIdentity::read_at_cstr(sessions_dir, terminated(relative))?,
+    history: request_probe::history_stat(|| FileIdentity::read_at_cstr(sessions_dir, history))?,
   })
 }
 

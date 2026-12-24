@@ -57,6 +57,16 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     .collect::<Vec<_>>()
     .join("&");
   let millis = |lap: Option<Duration>| lap.map(duration_millis);
+  // The verdicts' itemized reads come out of the state time, and what the verdicts leave of the
+  // computation is the remainder, so the four parts add up to `page_compute_ms`. A computation that
+  // read nothing of a kind reports that part as zero.
+  let part = |lap: Option<Duration>| probe.page_compute.map(|_| lap.unwrap_or_default());
+  let records = part(probe.page_run_records_ms);
+  let history = part(probe.page_history_ms);
+  let verdict = probe.page_verdict_ms.unwrap_or_default();
+  let page_state =
+    part(Some(verdict.saturating_sub(records.unwrap_or_default() + history.unwrap_or_default())));
+  let page_rest = probe.page_compute.map(|compute| compute.saturating_sub(verdict));
   tracing::warn!(
     target: "charliebot_session_api",
     path = uri.path(),
@@ -67,6 +77,13 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     tree_patch_merge_ms = millis(probe.tree_patch_merge),
     tree_rows_lock_wait_ms = millis(probe.tree_rows_lock_wait),
     page_compute_ms = millis(probe.page_compute),
+    page_run_records_ms = millis(records),
+    page_history_ms = millis(history),
+    page_state_ms = millis(page_state),
+    page_compute_rest_ms = millis(page_rest),
+    history_stat_ms = millis(probe.history_stat_ms),
+    history_stat_files = probe.history_stat_files,
+    history_stat_max_ms = millis(probe.history_stat_max_ms),
     sessions_visited = probe.sessions_visited,
     history_reads = probe.history_reads,
     held_run_reasons_ms = millis(probe.held_run_reasons),
@@ -81,6 +98,7 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     body_compress_ms = millis(probe.body_compress),
     live_count_rows_ms = millis(probe.live_count_rows),
     tree_page_memo_hit = probe.tree_page_memo_hit,
+    tree_page_shared_hit = probe.tree_page_shared_hit,
     live_count_memo_hit = probe.live_count_memo_hit,
     corpus_memo_hit = probe.corpus_memo_hit,
     rows_memo_hit = probe.rows_memo_hit,
@@ -124,8 +142,10 @@ mod tests {
   use tracing::Event;
   use tracing::field::{Field, Visit};
 
+  use charliebot_store::metadata::TaskProfile;
+
   use super::SLOW_REQUEST;
-  use crate::test_support::feature_context;
+  use crate::test_support::{create_node, feature_context};
 
   type Fields = BTreeMap<String, String>;
 
@@ -173,6 +193,7 @@ mod tests {
     let runtime = capturing_runtime(&lines);
     let (_home, handles) = feature_context();
     let app = crate::routes::routes(&handles);
+    runtime.block_on(create_node(&handles.features.store, "slow-node", None, TaskProfile::Manager));
     let get = || {
       let request =
         Request::get("/api/sessions/tree?token=hunter2&compact=1").body(Body::empty()).unwrap();
@@ -201,9 +222,17 @@ mod tests {
     assert!(number("tree_rows_lock_wait_ms") >= 1000, "{line:?}");
     assert_eq!(line["query"], "compact=1", "{line:?}");
     assert_eq!(line["tree_page_memo_hit"], "false", "{line:?}");
+    assert_eq!(line["tree_page_shared_hit"], "false", "{line:?}");
     for name in [
       "blocking_queue_ms",
       "page_compute_ms",
+      "page_run_records_ms",
+      "page_history_ms",
+      "page_state_ms",
+      "page_compute_rest_ms",
+      "history_stat_ms",
+      "history_stat_files",
+      "history_stat_max_ms",
       "sessions_visited",
       "history_reads",
       "held_run_reasons_ms",
@@ -213,6 +242,13 @@ mod tests {
     ] {
       assert!(line.contains_key(name), "{name} is missing: {line:?}");
     }
+    assert!(number("history_stat_files") >= 1, "{line:?}");
+    let parts = number("page_run_records_ms")
+      + number("page_history_ms")
+      + number("page_state_ms")
+      + number("page_compute_rest_ms");
+    let compute = number("page_compute_ms");
+    assert!(parts + 5 >= compute && parts <= compute + 5, "{line:?}");
   }
 
   // Each request outlasts SLOW_REQUEST, which is past the unit-test time limit.

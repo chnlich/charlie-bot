@@ -33,6 +33,7 @@ use crate::held_run_lists::RunListHold;
 pub use crate::metadata::MetadataReadError;
 use crate::metadata::UtcDateTime;
 use crate::path_error;
+use crate::request_probe;
 pub use crate::run_display_state::RunDisplayState;
 pub use crate::run_facts::RunFacts;
 #[cfg(test)]
@@ -614,27 +615,32 @@ impl Store {
     if let Some(held) = self.held_run_lists.list(session_id) {
       return Ok(held.as_ref().clone());
     }
-    off_worker(|| {
-      let generation = self.session_records_generation(session_id);
-      let root = self.runs_root(session_id);
-      let mut records = Vec::new();
-      for entry in read_directory(&root, true)? {
-        if !entry.file_type().map_err(|error| path_error(&entry.path(), error))?.is_dir() {
-          continue;
-        }
-        if let Some(record) =
-          self.read_run_sync(session_id, &entry.file_name().to_string_lossy())?
-        {
-          records.push(record);
-        }
-      }
-      records.sort_by_key(run_sort_key);
-      let records = Arc::new(records);
-      self.held_run_lists.keep_if(session_id, &records, || {
-        self.session_records_generation(session_id) == generation
-      });
-      Ok(Arc::unwrap_or_clone(records))
-    })
+    request_probe::page_timed(
+      |probe| &mut probe.page_run_records_ms,
+      || {
+        off_worker(|| {
+          let generation = self.session_records_generation(session_id);
+          let root = self.runs_root(session_id);
+          let mut records = Vec::new();
+          for entry in read_directory(&root, true)? {
+            if !entry.file_type().map_err(|error| path_error(&entry.path(), error))?.is_dir() {
+              continue;
+            }
+            if let Some(record) =
+              self.read_run_sync(session_id, &entry.file_name().to_string_lossy())?
+            {
+              records.push(record);
+            }
+          }
+          records.sort_by_key(run_sort_key);
+          let records = Arc::new(records);
+          self.held_run_lists.keep_if(session_id, &records, || {
+            self.session_records_generation(session_id) == generation
+          });
+          Ok(Arc::unwrap_or_clone(records))
+        })
+      },
+    )
   }
 
   /// Read one node's run records while checking cancellation between directory entries and before sorting.

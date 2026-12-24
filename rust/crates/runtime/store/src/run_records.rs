@@ -350,7 +350,7 @@ impl RunFacts {
       ChatEventType::WebReplyNotice => {}
       ChatEventType::WebReplyCheck => {}
       ChatEventType::WebStatus => {}
-      ChatEventType::TurnHooks => {}
+      ChatEventType::TurnHooks | ChatEventType::MessageSent => {}
       ChatEventType::ContinuationRan => {}
       ChatEventType::FeishuAck => {}
       ChatEventType::SlackAck => {}

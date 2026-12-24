@@ -135,7 +135,7 @@ fn recent_talk(features: &FeatureContext, session: &str) -> anyhow::Result<Vec<S
 }
 
 /// The `voice.talk.trial` block, or `None`.
-fn trial_settings(features: &FeatureContext) -> Result<Option<TrialSettings>, String> {
+pub(super) fn trial_settings(features: &FeatureContext) -> Result<Option<TrialSettings>, String> {
   let cfg = features.config.get().map_err(|error| error.to_string())?;
   Ok(trial_of(&cfg))
 }

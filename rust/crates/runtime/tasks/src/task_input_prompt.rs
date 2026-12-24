@@ -126,7 +126,7 @@ mod tests {
     let checkout = home.path().join("home");
     test_fixtures::features_with(&checkout, &checkout, "", |hooks| {
       charliebot_web_reply::register(hooks)?;
-      charliebot_voice::register(hooks)
+      charliebot_voice::register(hooks, &charliebot_services::Late::new())
     })
   }
 

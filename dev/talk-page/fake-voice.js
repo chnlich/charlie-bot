@@ -12,10 +12,12 @@ module.exports = `
   const state = window.__fake = {
     socket: null, sockets: 0, sent: [], spoken: [], micGain: null, chat: [], tokens: 0, tokenFails: 0, lastTalkBody: null, reads: [], sessions: [],
     micPermission: 'granted', micBlocked: false, micStreams: [], chatDown: false, pageSession: null,
-    // The trial's front: it answers each utterance delayMs after its end mark with answerMs of audio. A number in
+    // The trial's front: it answers each utterance delayMs after its end mark with answerMs of audio, and speaks a
+    // result it is handed. The trial's look: a test sets news to {item, sentence}, and the next look hands the item to
+    // the trial session, whose turn ends with the sentence. A number in
     // echoDb plays what the page plays into the microphone too, this many dB down. playedAt holds when the page started each
     // block of front audio.
-    trialOpens: 0, micContext: null, front: {delayMs: 500, answerMs: 1000, echoDb: null, utterances: 0}, playedAt: [],
+    trialOpens: 0, looks: 0, news: null, micContext: null, front: {delayMs: 500, answerMs: 1000, echoDb: null, utterances: 0}, playedAt: [],
   };
   const sourceStart = AudioBufferSourceNode.prototype.start;
   AudioBufferSourceNode.prototype.start = function (...args) {
@@ -59,6 +61,11 @@ module.exports = `
       serve({interrupted: true});
       serve({turnComplete: true});
     }
+    if (input?.text) {
+      serve({modelTurn: {parts: [{inlineData: {data: frontPcm(state.front.answerMs)}}]}});
+      serve({outputTranscription: {text: input.text.replace('[后台结果] ', '')}});
+      serve({turnComplete: true});
+    }
     if (input?.activityEnd) {
       const n = ++state.front.utterances;
       serve({inputTranscription: {text: 'part' + n + ' '}});
@@ -90,6 +97,18 @@ module.exports = `
     if (url.pathname === '/api/voice/talk/trial') {
       state.trialOpens += 1;
       return json({url: '/fake.invalid/trial', setup: {setup: {}}});
+    }
+    if (url.pathname === '/api/voice/talk/trial/look') {
+      state.looks += 1;
+      if (state.news) {
+        const s = state.sessions.find((x) => x.id === state.news.session);
+        for (const [role, content] of [['agent_message', state.news.item], ['assistant', state.news.sentence],
+          ['separator', '']]) {
+          s.messages.push({role, content, event_index: s.messages.length});
+        }
+        state.news = null;
+      }
+      return json({waiting: [], handed: []});
     }
     if (url.pathname === '/api/voice/talk/speak') {
       state.spoken.push(JSON.parse(init.body).text);

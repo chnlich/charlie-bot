@@ -846,7 +846,7 @@ mod tests {
       .expect("write the synthetic config");
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.voice", crate::register)
+      .install_package("features.voice", crate::entry::register_alone)
       .expect("register the voice config section");
     let cfg = Arc::new(registry.load_config(home.path()).expect("load the synthetic config"));
     let credentials = Arc::new(
@@ -882,7 +882,7 @@ mod tests {
     std::fs::write(home.path().join("config.yaml"), "").expect("write the synthetic config");
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.voice", crate::register)
+      .install_package("features.voice", crate::entry::register_alone)
       .expect("register the voice config section");
     let features = charliebot_services::test_home::features_over(home.path(), Arc::new(registry));
     (home, features)

@@ -1209,8 +1209,8 @@ async fn session_message(
     }
     Err(error) => return task_http_error(error),
   };
-  match features.store.get_session(&request.target_session_id).await {
-    Ok(Some(_)) => {}
+  let target = match features.store.get_session(&request.target_session_id).await {
+    Ok(Some(target)) => target,
     Ok(None) => {
       return responses::json(
         StatusCode::NOT_FOUND,
@@ -1218,7 +1218,7 @@ async fn session_message(
       );
     }
     Err(error) => return task_http_error(error),
-  }
+  };
   let request_id = identity.claims().map(|claims| {
     control_events::derived_agent_send_request_id(
       &claims.run_id,
@@ -1236,6 +1236,7 @@ async fn session_message(
     Arc::clone(&runtime.dispatch),
     request,
     sender_id.to_string(),
+    target.name,
     fields,
   )
   .await

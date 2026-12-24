@@ -1,9 +1,11 @@
 // The trial talk's controller, with no DOM: the socket to the front through the server's relay, the person's speech
 // marked by the ears, the front's audio, the talk's lines to the trial session and the session's results back to the
-// front. The page hands it the browser's parts.
+// front. While it runs it also has the server follow the other sessions. The page hands it the browser's parts.
 
 const TALK_TRIAL_REPLACED = 'a newer talk relay replaced this one';
 const TALK_TRIAL_POLL_MS = 1000;
+// How often the server is asked to send the trial session what is new in the other sessions.
+const TALK_TRIAL_LOOK_MS = 15000;
 // Frames kept while no socket is ready: about a minute of speech.
 const TALK_TRIAL_HELD_FRAMES = 700;
 // The front's turn counts as over this long after its last audio or words when no turn end arrives.
@@ -52,6 +54,8 @@ function createTalkTrialClient(deps, sessionId) {
   let saidId = 0;
   let polledAt = -Infinity;
   let polling = false;
+  let lookedAt = -Infinity;
+  let looking = false;
   // The result handed to the front and not yet heard: {index, from, ended}, where `from` is when its audio starts and
   // `ended` says the front's turn is over, so all its audio is in the play queue.
   let telling = null;
@@ -303,6 +307,13 @@ function createTalkTrialClient(deps, sessionId) {
       polledAt = deps.now();
       polling = true;
       replies.poll().catch(deps.report).finally(() => { polling = false; });
+    }
+    // A failed look leaves the talk running; the next one tries again.
+    if (!looking && deps.now() - lookedAt >= TALK_TRIAL_LOOK_MS) {
+      lookedAt = deps.now();
+      looking = true;
+      talkRequestJson(deps.fetchFn, '/api/voice/talk/trial/look', {method: 'POST'})
+        .catch(deps.report).finally(() => { looking = false; });
     }
     if (telling?.ended && !frontSpeaking()) told();
     const result = replies.next();

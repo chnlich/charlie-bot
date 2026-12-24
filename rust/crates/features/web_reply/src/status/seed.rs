@@ -8,8 +8,9 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::task_goal;
 use serde_json::{Map, json};
 
+use super::label;
+use super::stored::failure;
 use super::stored::{OWNER, STATUS_FIELD, payload_of, stored_status};
-use super::{label, status_failure};
 use crate::status_record::{GOAL_FIELD, WebStatus};
 
 /// Write the task text's Goal as the session's Goal when it stores none and that Goal passes the Goal form, and record
@@ -19,7 +20,7 @@ pub async fn seed_goal(features: &FeatureContext, meta: &SessionMetadata) -> any
   if meta.profile != TaskProfile::Manager {
     return Ok(());
   }
-  if stored_status(meta).map_err(status_failure)?.is_some_and(|status| status.goal.is_some()) {
+  if stored_status(meta).map_err(failure)?.is_some_and(|status| status.goal.is_some()) {
     return Ok(());
   }
   let guard = features.store.control_lock().await;
@@ -27,7 +28,7 @@ pub async fn seed_goal(features: &FeatureContext, meta: &SessionMetadata) -> any
   if fresh.profile != TaskProfile::Manager {
     return Ok(());
   }
-  let stored = stored_status(&fresh).map_err(status_failure)?;
+  let stored = stored_status(&fresh).map_err(failure)?;
   if stored.as_ref().is_some_and(|status| status.goal.is_some()) {
     return Ok(());
   }

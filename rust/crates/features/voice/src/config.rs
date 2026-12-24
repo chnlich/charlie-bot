@@ -333,7 +333,9 @@ mod tests {
     std::fs::write(home.path().join("config.yaml"), "voice:\n  languages: [fr]\n")
       .expect("write the synthetic config");
     let mut hooks = charliebot_services::RuntimeHooks::new();
-    hooks.install_package("features.voice", crate::register).expect("register the voice section");
+    hooks
+      .install_package("features.voice", crate::entry::register_alone)
+      .expect("register the voice section");
     let error = hooks.load_config(home.path()).expect_err("the load must fail on the code");
     assert!(
       error.to_string().contains("voice.languages 'fr' is not a transcription language"),

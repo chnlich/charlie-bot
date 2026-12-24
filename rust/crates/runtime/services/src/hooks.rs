@@ -9,6 +9,7 @@ mod idle;
 mod registration;
 mod runtime_hooks;
 mod runtime_impls;
+mod session_news;
 
 pub use crate::child_env::Env;
 pub use crate::midturn_delivery::ExitedProbe;

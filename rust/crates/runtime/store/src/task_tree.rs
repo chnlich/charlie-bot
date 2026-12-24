@@ -2799,7 +2799,7 @@ pub(crate) fn lifecycle_state_of(event: &ChatEvent) -> Option<TaskState> {
     ChatEventType::WebReplyNotice => None,
     ChatEventType::WebReplyCheck => None,
     ChatEventType::WebStatus => None,
-    ChatEventType::TurnHooks => None,
+    ChatEventType::TurnHooks | ChatEventType::MessageSent => None,
     ChatEventType::ContinuationRan => None,
     ChatEventType::FeishuAck => None,
     ChatEventType::SlackAck => None,
@@ -3057,7 +3057,7 @@ fn fold_task_facts_from(
       }
       ChatEventType::WebReplyNotice => {}
       ChatEventType::WebReplyCheck => {}
-      ChatEventType::TurnHooks => {}
+      ChatEventType::TurnHooks | ChatEventType::MessageSent => {}
       ChatEventType::ContinuationRan => {}
       ChatEventType::FeishuAck => {}
       ChatEventType::SlackAck => {}
@@ -3271,7 +3271,7 @@ fn fold_task_facts_from(
         let current = web_status_item_ids(event);
         facts.clicked.retain(|record| current.contains(&record.item_id));
       }
-      ChatEventType::TurnHooks => {}
+      ChatEventType::TurnHooks | ChatEventType::MessageSent => {}
       ChatEventType::ContinuationRan => {}
       ChatEventType::FeishuAck => {}
       ChatEventType::SlackAck => {}
@@ -3535,7 +3535,7 @@ fn admits_input(event: &ChatEvent) -> bool {
     ChatEventType::WebReplyNotice => false,
     ChatEventType::WebReplyCheck => false,
     ChatEventType::WebStatus => false,
-    ChatEventType::TurnHooks => false,
+    ChatEventType::TurnHooks | ChatEventType::MessageSent => false,
     ChatEventType::ContinuationRan => false,
     ChatEventType::FeishuAck => false,
     ChatEventType::SlackAck => false,

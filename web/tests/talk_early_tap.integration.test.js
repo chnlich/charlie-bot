@@ -644,6 +644,32 @@ test('a browser that refuses the capture worklet still talks', async () => {
   });
 });
 
+test('an item stored during a talk reaches the back within 20 s, and its sentence is played at a pause', async () => {
+  await withTrialPage(SIZES[0], {}, async (page) => {
+    await tapSelector(page, '#btn-talk', false);
+    await assertTrialListening(page);
+    await until(() => page.evaluate('window.__fake.looks > 0'), 'the look of the talk\'s start');
+    await page.evaluate(`window.__fake.news = {session: '${TRIAL_SESSION}', item: 'Portrait or landscape?',
+      sentence: 'The drawing job asks: portrait or landscape?'}; true`);
+    const stored = Date.now();
+    // The person talks on while the item comes, so the sentence has to wait for the pause.
+    await page.evaluate(`window.__fake.micGain.value = 0.5; true`);
+    await until(() => page.evaluate('window.__fake.news === null'), 'the item to reach the back', 20000);
+    assert.ok(Date.now() - stored <= 20000);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const results = `window.__fake.sent.filter((frame) => frame.realtimeInput?.text).map((f) => f.realtimeInput.text)`;
+    assert.deepEqual(await page.evaluate(results), [], 'nothing is told while the person speaks');
+    await page.evaluate(`window.__fake.micGain.value = 0; true`);
+    await until(() => page.evaluate(`${results}.length === 1`), 'the sentence at the pause', 15000);
+    assert.match((await page.evaluate(results))[0], /portrait or landscape/);
+    await until(() => page.evaluate(`${VOICE_LINES}.some((line) => line.startsWith('Voice: The drawing job'))`),
+      'the spoken line', 15000);
+    // The session's user messages hold the talk's lines and nothing of the item's own text.
+    const lines = await page.evaluate(VOICE_LINES);
+    assert.ok(lines.every((line) => /^(User|Voice): /.test(line) && !line.includes('Portrait or landscape?')), `${lines}`);
+  });
+});
+
 test('the front\'s own audio in the microphone at -20, -30 and -45 dB starts no utterance', async () => {
   for (const echoDb of [-20, -30, -45]) {
     await withTrialPage(SIZES[0], {}, async (page) => {

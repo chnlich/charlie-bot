@@ -35,6 +35,7 @@ mod archived_relay;
 mod closed_ancestor;
 pub mod deferred_delivery;
 mod input_body;
+mod message_sent;
 mod page_answer;
 
 pub(crate) use admission::Admission;

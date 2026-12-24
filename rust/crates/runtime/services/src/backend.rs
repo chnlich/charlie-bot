@@ -105,6 +105,7 @@ impl RuntimeHooks {
       idle_due: HookTable::new("idle check predicate"),
       bound_next_fire: HookTable::new("bound next fire reader"),
       handler_sessions: HookTable::new("handler sessions reader"),
+      session_news: HookTable::new("session news reader"),
       bound_tasks: HookTable::new("bound tasks reader"),
       draft_ops: HookTable::new("drafts service"),
       auto_reply_status: HookTable::new("auto-reply status reader"),

@@ -177,7 +177,9 @@ mod tests {
     std::fs::write(home.path().join("credentials.yaml"), credentials)
       .expect("write the synthetic credentials");
     let mut hooks = RuntimeHooks::new();
-    hooks.install_package("features.voice", crate::register).expect("register the voice package");
+    hooks
+      .install_package("features.voice", crate::entry::register_alone)
+      .expect("register the voice package");
     let cfg = hooks.load_config(home.path()).expect("the synthetic config loads");
     (home, hooks, cfg)
   }

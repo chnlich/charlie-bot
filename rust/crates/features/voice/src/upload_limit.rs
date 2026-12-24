@@ -87,7 +87,7 @@ mod tests {
     std::fs::write(home.path().join("config.yaml"), "").expect("write the synthetic config");
     let mut registry = charliebot_services::RuntimeHooks::new();
     registry
-      .install_package("features.voice", crate::register)
+      .install_package("features.voice", crate::entry::register_alone)
       .expect("register the voice config section");
     charliebot_services::test_home::features_over(home.path(), Arc::new(registry))
   }

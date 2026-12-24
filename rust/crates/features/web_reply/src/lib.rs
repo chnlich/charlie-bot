@@ -1,7 +1,7 @@
 //! `web/features/web_reply`: the internal routes behind `charliebot web reply`, `charliebot web dialog` and
 //! `charliebot web status`, the turn contribution that carries the reply rules into a web session's manager runs,
 //! owns the web turn-end checks and their notice delivery, renders the reply chat lines, and the web-reply
-//! status field of each session.
+//! status field of each session. It also answers the sessions' news: every open item and the recent replies.
 
 mod api;
 mod ask_rounds;
@@ -47,6 +47,7 @@ mod reply_rounds;
 mod reply_shared;
 mod reply_verb;
 pub mod route_paths;
+mod session_news;
 mod shorthand_gloss;
 mod sidebar;
 pub mod status;

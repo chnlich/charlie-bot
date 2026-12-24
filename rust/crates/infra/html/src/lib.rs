@@ -1,5 +1,6 @@
 //! HTML tokenizer, character-reference, page-open fold primitives, and the page assembly of a genre template.
 
+mod comment;
 pub mod dom;
 mod elements;
 mod entities;
@@ -8,6 +9,7 @@ pub mod fork_options;
 mod page_assembly;
 mod parser;
 
+pub use comment::comment_close;
 pub use elements::{BLOCK_TAGS, VOID_TAGS};
 pub use entities::{EscapeContext, escape, unescape};
 pub use fold::folds_at_open;

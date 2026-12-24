@@ -869,6 +869,11 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "--!>",
+    owner: "infra/html",
+    hint: "Use `charliebot_html::comment_close`, which closes a comment where the browser does.",
+  },
+  OwnerRow {
     name: "absolute_filepath",
     owner: "infra/compat",
     hint: "Use `charliebot_compat::file_urls::FILE_SERVER_MOUNT` or `FILE_SERVER_ROOT_URL`.",

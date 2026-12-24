@@ -541,6 +541,57 @@ async fn implement_spec_that_lands_a_pull_request_is_refused_and_quick_edit_pass
   Ok(())
 }
 
+/// With `github.direct_land_repos` present: an unlisted repository's implement spec is stored with `- branch` and
+/// replays to the same child, `- land` is refused, and a listed repository's spec is stored as sent.
+#[tokio::test]
+#[ignore = "integration"]
+async fn direct_landing_grant_decides_the_stored_delivery() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  // The configured URL names GitHub; the rewrite keeps every fetch on the synthetic origin.
+  let github = "https://github.com/acme/widget.git";
+  synthetic_git(&repo, &["config", "remote.origin.url", github])?;
+  synthetic_git(&repo, &["config", &format!("url.{}.insteadOf", origin.display()), github])?;
+  let scripts = Scripts::new(vec![result_script("done"); 2]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let router = routes::routes(&stack.tasks);
+  let grant = |entries: &[&str]| {
+    let mut cfg = (*stack.cfg).clone();
+    cfg.github.direct_land_repos = Some(entries.iter().map(|entry| entry.to_string()).collect());
+    stack.replace_config(cfg)
+  };
+  grant(&[])?;
+  let body = delegate_body(&manager.id, &repo, "implement");
+  let mut land = body.clone();
+  land["description"] = json!(format!("{}\n## Delivery\n- land\n", text(&body, "description")?));
+  let (status, response) = post_delegate(&router, land).await?;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+
+  let (status, first) = post_delegate(&router, body.clone()).await?;
+  assert_eq!(status, StatusCode::OK, "{first}");
+  let child = text(&first, "session_id")?;
+  let stored = session_of(&stack, &child).await?.task.expect("the task is stored").goal;
+  assert!(stored.ends_with("## Delivery\n- branch\n"), "{stored}");
+  let (status, replay) = post_delegate(&router, body.clone()).await?;
+  assert_eq!(status, StatusCode::OK, "{replay}");
+  assert_eq!(text(&replay, "session_id")?, child);
+  settle_runs(&stack, &child).await?;
+
+  grant(&["Acme/Widget"])?;
+  let mut listed = body.clone();
+  listed["description"] =
+    json!(text(&body, "description")?.replace("fix the thing", "fix the listed thing"));
+  let (status, response) = post_delegate(&router, listed.clone()).await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  let other = text(&response, "session_id")?;
+  let stored = session_of(&stack, &other).await?.task.expect("the task is stored").goal;
+  assert_eq!(stored, text(&listed, "description")?);
+  settle_runs(&stack, &other).await?;
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn implement_spec_naming_a_web_path_is_refused_until_it_names_its_demo() -> anyhow::Result<()>

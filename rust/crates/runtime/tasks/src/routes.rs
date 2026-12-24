@@ -433,7 +433,17 @@ async fn run_delegation(
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let task_spec = delegate_task_spec(&request);
+  let mut task_spec = delegate_task_spec(&request);
+  if let Err(refusal) = crate::direct_landing::apply_at_dispatch(
+    cfg.github.direct_land_repos.as_deref(),
+    &mut task_spec.goal,
+    task_spec.task_type,
+    task_spec.repo_path.as_deref(),
+  )
+  .await
+  {
+    return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
+  }
   let mut allowed = vec![cfg.charliebot_home.as_path()];
   if let Some(repo_path) = task_spec.repo_path.as_deref() {
     allowed.push(std::path::Path::new(repo_path));
@@ -464,13 +474,13 @@ async fn run_delegation(
   }
   // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
   let source_check = delegate_sources::check_source_files(
-    &request.description,
+    &task_spec.goal,
     request.repo_path.as_deref().map(std::path::Path::new),
     &[cfg.charliebot_home.as_path()],
   )
   .and_then(|()| {
     if request.repo_path.is_none() && request.task_type == TaskType::Implement {
-      delegate_sources::check_repo_less_implement(&request.description, &cfg.paths.workspace_dirs)
+      delegate_sources::check_repo_less_implement(&task_spec.goal, &cfg.paths.workspace_dirs)
     } else {
       Ok(())
     }
@@ -712,13 +722,21 @@ async fn delegate_bound_round(
   {
     return Err(round_in_flight_refusal(bound_task, &worker));
   }
-  let round = match readers.round.start(features, bound_task, note).await.map_err(internal)? {
+  let mut round = match readers.round.start(features, bound_task, note).await.map_err(internal)? {
     ScheduledRoundStart::Ready(round) => round,
     ScheduledRoundStart::Refused(message) => {
       return Err(DelegateError::Refused(StatusCode::CONFLICT, message));
     }
   };
   let cfg = features.config.get().map_err(|error| DelegateError::Internal(error.to_string()))?;
+  crate::direct_landing::apply_at_dispatch(
+    cfg.github.direct_land_repos.as_deref(),
+    &mut round.task_spec.goal,
+    round.task_spec.task_type,
+    round.task_spec.repo_path.as_deref(),
+  )
+  .await
+  .map_err(|refusal| DelegateError::Refused(StatusCode::BAD_REQUEST, refusal))?;
   let mut allowed = vec![cfg.charliebot_home.as_path()];
   if let Some(repo_path) = round.task_spec.repo_path.as_deref() {
     allowed.push(std::path::Path::new(repo_path));

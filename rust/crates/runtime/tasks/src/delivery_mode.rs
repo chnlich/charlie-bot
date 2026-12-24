@@ -1,7 +1,9 @@
 //! The delivery a task spec declares: whether the review run moves the base branch or publishes the task branch.
 //!
-//! A repo implement task lands by default: the review run's `charliebot land` puts the reviewed work on the base
-//! branch, and the task completes only with that landing verified. A delegator whose task must leave the base where it
+//! A repo implement task whose spec declares no delivery lands: the review run's `charliebot land` puts the reviewed
+//! work on the base branch, and the task completes only with that landing verified. Where the config sets
+//! `github.direct_land_repos` and the repository is not listed, dispatch writes `## Delivery` `- branch` into the spec
+//! and refuses `- land` (`direct_landing`). A delegator whose task must leave the base where it
 //! is (a candidate on an experiment branch, a merge another step lands, a change that waits for another change)
 //! declares it in the spec:
 //!

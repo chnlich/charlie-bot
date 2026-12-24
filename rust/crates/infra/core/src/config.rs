@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use serde_yaml::{Mapping, Value};
 
+mod direct_land_repos;
 mod error;
 mod server_port;
 pub use error::ConfigError;
@@ -999,6 +1000,16 @@ pub struct GithubConfig {
   /// those posts wake no session.
   #[serde(default)]
   pub app_login: Option<String>,
+  /// The `<owner>/<repo>` GitHub repositories whose base branch a task may land on. Absent, every repository lands as
+  /// its task spec says; present, even empty, only the listed ones do, and every other delivery publishes the reviewed
+  /// task branch. A release that predates the field refuses it as an unknown key, so add it only after the server
+  /// runs a release that reads it.
+  #[serde(
+    default,
+    skip_serializing_if = "Option::is_none",
+    deserialize_with = "direct_land_repos::deserialize"
+  )]
+  pub direct_land_repos: Option<Vec<String>>,
 }
 
 /// One `host_auth.browser_logins` entry: a login that the host-auth page starts with one click. The model lives in

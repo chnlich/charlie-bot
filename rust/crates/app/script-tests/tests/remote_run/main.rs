@@ -44,6 +44,7 @@ use nix::unistd::Pid;
 
 mod sweep_owner_lock;
 mod sweep_shares;
+mod user_manager;
 
 const HOST: &str = "build-host";
 const PAGE_URL: &str = "https://charlie.example.test:18498/host-auth";
@@ -147,6 +148,15 @@ case "$last" in
     make_room_home="${FAKE_BUILD_HOME:-${FAKE_PROBE_ROOT:?}/$check_host}"
     FAKE_DF_KIB=$(cat -- "${FAKE_PROBE_ROOT:?}/$check_host/free-kib") HOME="$make_room_home" eval "$last"
     exit $?
+    ;;
+  *--protection-form*)
+    # FAKE_NAMESPACED_HOSTS lists the hosts whose runs take the PID namespace; every other host takes the signal scope.
+    if [[ " ${FAKE_NAMESPACED_HOSTS:-} " == *" ${*: -2:1} "* ]]; then
+      echo pid-namespace
+    else
+      echo signal-scope
+    fi
+    exit 0
     ;;
   *" exec "*)
     # FAKE_COMMAND_LINK stops the command's ssh at a login link, as the check does.

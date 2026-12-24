@@ -45,6 +45,12 @@ host remains. A host whose check fails any other way is skipped too. Every liste
 to the first that answers, because a later host may already hold the run's tree. A down host can add up to
 `REMOTE_RUN_CONNECT_TIMEOUT` (60 seconds) to a run.
 
+A run that needs a scope from the user service manager, which a module check reports (see "Module checks"), takes only a
+host whose runs are not put in a PID namespace (step 7 of "What one run does"). Before the other rules, each answering
+host gets the runner's `remote-exec.pl` and answers which protection a run takes there. A namespaced host is skipped with
+that reason, and the rules of this section choose among the rest. A pinned run on such a host is refused before the sync
+and names the other hosts that can take it. No other run makes this call.
+
 A command needs room on its build host when one of its words contains `cargo`, because its build writes the target
 directories. A host has room when the filesystem that holds its remote base has `remote_run.min_free_gib` GiB free. A
 command without cargo needs no room: it goes to the host where its tree was used last, else to the first listed host
@@ -285,13 +291,15 @@ A module under `dev/` may ship `dev/<module>/remote-run-check.sh` for a command 
 origin commit (empty when it has none), the run's directory relative to the sync root (`.` at the root) and the command.
 The runner names no module: each check decides for itself whether the command is its own, and passes every other
 command. A check that exits 0 lets the run go on. A check that exits 3 lets it go on too, and marks the run as holding its
-build host's bench lock, so a refusal of that run names no other host (see "Benches"). A check that exits with any
+build host's bench lock, so a refusal of that run names no other host (see "Benches"). A check that exits 4 lets it go on
+and reports that the command needs a scope from the user service manager (see "Build hosts"). A check that exits with any
 other status stops the run with exit 2, after it prints its message. The checks come from the runner's own checkout, not from
 the synced tree, so an older tree meets the current check.
 
-Two checks run now, one for poor-network and one for remote-wake. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
+Three checks run now: poor-network, remote-wake and improve. The improve check exits 4 for a cargo test run that includes
+the ignored `improve_remote` tests and for `dev/improve/round-memory.test.sh`; its header gives the rule. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
 lock, which `e9ba1d6535` added, and it names that tree's commit and that commit. It reads `lock.sh` from the sync root,
-which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. Both checks refuse a bench run that does not pin the run to a named host (see "Benches").
+which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. The poor-network and remote-wake checks refuse a bench run that does not pin the run to a named host (see "Benches").
 
 A check runs only in the runner that carries it. A run through an older checkout's own `dev/remote-run/run.sh` has no
 check, so start a run of a tree that predates `e9ba1d6535` with the runner of a current checkout, such as
@@ -375,7 +383,9 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    On a kernel below ABI 6, `sudo -n` puts the run in a new PID and mount namespace with its own `/proc` and drops back
    to the caller with no capability; when that fails too, the command runs unprotected and one line names the reason.
    The namespace hides every process outside the run from `/proc`, `ps` and `kill`, keeps the run's mounts private,
-   and, like the scope, stops `sudo`.
+   and, like the scope, stops `sudo`. In it the user service manager gives no scope: `systemd-run --user --scope` and
+   `systemctl --user` end with `Failed to connect to bus: No data available`, though `systemd-run --user` still starts a
+   service. A run that needs a scope goes to another host (see "Build hosts").
    The preparation steps and the command share the run's memory limit of 20 GiB.
    Inside the scope `sudo` stops working, and `kill -0` and reads of `/proc/<pid>/exe`, `cwd` and `environ`
    fail for processes outside it; processes the command starts are unaffected.

@@ -14,7 +14,8 @@
 # connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code, but
 # a login link that stops the copy-back does (86).
 # The build host is chosen by remote_run_select_host (build-hosts.sh): the listed host where the run's tree was used
-# last, when that host answers, else the first listed host that answers. A command with cargo needs room: a host can
+# last, when that host answers, else the first listed host that answers. A command that needs the user service manager
+# (module-checks.sh) takes only a host that does not put it in a PID namespace. A command with cargo needs room: a host can
 # take the build when its free space reaches remote_run.min_free_gib GiB after its build directories are removed
 # (build-dirs.sh). A command with cargo also wants 25,000 MiB of MemAvailable: a host below it is passed over while
 # another has both (build-hosts.sh). A command without cargo needs none and gets no room check. The first listed host is the only one
@@ -53,6 +54,8 @@ both, the disk rule alone chooses, so memory never ends a run. A pinned or bench
 command without cargo needs no room: it goes to the host where
 its tree was used last, else to the first listed host that answers, with no room check, even when that host is below
 the floor.
+A command that needs a scope from the user service manager (a module check reports it) takes, under these rules, only a
+host whose runs are not put in a PID namespace.
 Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which
 leaves the sweep to the hourly handler. The pin is REMOTE_RUN_BUILD_HOST=<listed host> with ENABLE_BUILD_HOST_FAILOVER=0:
 the command then goes to that host alone, and a refusal there names the other listed host that can take it. Without

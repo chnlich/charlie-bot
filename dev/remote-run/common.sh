@@ -472,6 +472,10 @@ remote_run_claim_tree_command() {
     "$encoded_root"
 }
 
+remote_run_protection_form_command() {
+  printf 'exec "%s/%s" --protection-form' "$(remote_run_base_path)" "$REMOTE_RUN_EXEC_NAME"
+}
+
 remote_run_check_tree_command() {
   local caller_host=$1 tree_path=$2 encoded_root=$3
   printf 'REMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --check-tree "%s" "%s" "%s"' \

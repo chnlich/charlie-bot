@@ -143,9 +143,10 @@ rust = "binary_id(charliebot-script-tests::no_python)"
 paths = ["dev/check-static.sh", "dev/check-pre-land.sh", ".github/workflows/ci.yml", "rust/crates/app/script-tests/tests/static_checks/**"]
 rust = "binary_id(charliebot-script-tests::static_checks)"
 
-# capture.sh's caller-host guard is tested in the remote_run suite, beside the runner's own refusal tests.
+# capture.sh's caller-host guard is tested in the remote_run suite, beside the runner's own refusal tests, and so is the
+# improve module's runner check.
 [[entry]]
-paths = ["dev/remote-run/**", "dev/local-work-guard/**", "dev/readme-screenshots/**"]
+paths = ["dev/remote-run/**", "dev/local-work-guard/**", "dev/readme-screenshots/**", "dev/improve/remote-run-check.sh"]
 rust = "binary_id(charliebot-script-tests::remote_run)"
 
 [[entry]]

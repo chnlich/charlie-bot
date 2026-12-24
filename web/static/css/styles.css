@@ -350,6 +350,19 @@ body.resizing { cursor: col-resize; user-select: none; }
    the preflight gray-400: 4.08:1, under the 4.5:1 floor for its 14 px text. slate-300 renders 6.97:1
    there, the tone the New group name field keeps. */
 #session-move-overlay input::placeholder { color: #cbd5e1; }
+/* The Move under picker lists session names, so its dialog takes the room the screen has instead of the shared
+   dialog's 18rem width. Its height is fixed, so the search field stays put while the list narrows. The overlay
+   follows the visible height (--app-h, platform.js), which keeps the dialog above a phone's keyboard; a screen too
+   short for the list's floor scrolls the dialog. */
+#session-move-overlay { height: var(--app-h, 100dvh); }
+#session-move-overlay > div {
+    display: flex;
+    flex-direction: column;
+    width: min(36rem, 100% - 2rem);
+    height: min(44rem, 100% - 2rem);
+    overflow-y: auto;
+}
+#session-move-overlay .session-move-list { flex: 1; min-height: 8rem; }
 /* A file link the server found nothing at. Sits next to the link it belongs to, and reads as a
    warning without hiding the link, which stays clickable. Its 22 px border box is 2 px taller than the
    20 px line it sits in; the -2px top and bottom margins keep a marker that arrives after the first paint

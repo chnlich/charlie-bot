@@ -8,11 +8,12 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::Builder;
 use std::time::SystemTime;
 
 use axum::Router;
@@ -116,7 +117,7 @@ impl Service for ReadAhead {
     let search = Arc::clone(&self.0);
     let sessions_dir = ctx.features.store.config().sessions_dir();
     Box::pin(async move {
-      std::thread::Builder::new().name("page-read-ahead".to_owned()).spawn(move || {
+      Builder::new().name("page-read-ahead".to_owned()).spawn(move || {
         if let Err(error) = search.read_ahead(&sessions_dir) {
           tracing::warn!(%error, "page_search_read_ahead_failed");
         }
@@ -344,7 +345,7 @@ fn collect(
 }
 
 /// The stamp a file's metadata gives, or `None` when the file is gone.
-fn stamp_of(metadata: io::Result<fs::Metadata>) -> io::Result<Option<Stamp>> {
+fn stamp_of(metadata: io::Result<Metadata>) -> io::Result<Option<Stamp>> {
   match metadata {
     Ok(metadata) => Ok(Some((metadata.modified()?, metadata.len()))),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

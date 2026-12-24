@@ -175,9 +175,14 @@ test('the link preview names the platform and scope of each link form, and says 
     {kind: 'ok', platform: 'feishu', scope: 'channel'});
   assert.deepEqual(parse('https://example.feishu.cn/messenger/oc_abc123/om_def456'),
     {kind: 'ok', platform: 'feishu', scope: 'thread'});
+  assert.deepEqual(parse('https://example.larkoffice.com/messenger/oc_abc123'),
+    {kind: 'ok', platform: 'feishu', scope: 'channel'});
+  assert.deepEqual(parse('https://larkoffice.com:8443/messenger/oc_abc123/om_def456'),
+    {kind: 'ok', platform: 'feishu', scope: 'thread'});
   assert.deepEqual(parse('https://example.com/archives/C0BAGK46DKK'), {kind: 'err'});
   assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK/p17960317'), {kind: 'err'});
   assert.deepEqual(parse('https://example.feishu.cn/messenger/'), {kind: 'err'});
+  assert.deepEqual(parse('https://notfeishu.cn/messenger/oc_abc123'), {kind: 'err'});
 });
 
 test('the header slot draws a listening displayed session as a clickable pill, and an unbound one as nothing', () => {

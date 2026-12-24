@@ -3,6 +3,7 @@
 //! root message's id. The messages of a place are read by `intake`, which the long connection and the reopen call.
 
 use anyhow::{Context, Result, anyhow};
+use charliebot_compat::feishu_hosts::is_feishu_host;
 use charliebot_services::FeatureContext;
 use charliebot_services::listener::ResolvedPlace;
 use futures_util::future::BoxFuture;
@@ -36,8 +37,9 @@ struct FeishuLink {
   message_id: Option<String>,
 }
 
-/// The Feishu link's ids, read from its path and query on a Feishu host (`feishu.cn` or `larksuite.com`). None when the
-/// link is not on one of those hosts. A Feishu link that names no chat is an error that names what is missing.
+/// The Feishu link's ids, read from its path and query on a Feishu or Lark host
+/// (`charliebot_compat::feishu_hosts`). None when the link is not on one of those hosts. A Feishu link that names no
+/// chat is an error that names what is missing.
 fn parse_link(link: &str) -> Option<Result<FeishuLink>> {
   let link = link.trim();
   let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://"))?;
@@ -54,14 +56,6 @@ fn parse_link(link: &str) -> Option<Result<FeishuLink>> {
     )));
   };
   Some(Ok(FeishuLink { chat_id, message_id }))
-}
-
-/// Whether a host is a Feishu or Lark host, with or without a subdomain, and an optional port.
-fn is_feishu_host(host: &str) -> bool {
-  let host = host.split(':').next().unwrap_or(host);
-  ["feishu.cn", "larksuite.com"]
-    .iter()
-    .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
 /// Whether a link token is an id of the given prefix: the prefix and at least one id character.
@@ -186,9 +180,27 @@ mod tests {
   }
 
   #[test]
+  fn a_larkoffice_link_names_its_chat() {
+    assert_eq!(
+      parse_link("https://larkoffice.com/messenger/?openChatId=oc_abc123").unwrap().unwrap(),
+      FeishuLink { chat_id: "oc_abc123".to_string(), message_id: None }
+    );
+    assert_eq!(
+      parse_link(
+        "https://ws.larkoffice.com:443/messenger/?openChatId=oc_abc123&messageId=om_def456"
+      )
+      .unwrap()
+      .unwrap(),
+      FeishuLink { chat_id: "oc_abc123".to_string(), message_id: Some("om_def456".to_string()) }
+    );
+  }
+
+  #[test]
   fn a_link_off_the_feishu_hosts_names_no_place() {
     assert!(parse_link("https://example.com/messenger/?openChatId=oc_abc123").is_none());
     assert!(parse_link("https://feishu.cn.example.com/messenger/?openChatId=oc_abc123").is_none());
+    assert!(parse_link("https://notfeishu.cn/messenger/?openChatId=oc_abc123").is_none());
+    assert!(parse_link("https://notlarkoffice.com/messenger/?openChatId=oc_abc123").is_none());
   }
 
   #[test]

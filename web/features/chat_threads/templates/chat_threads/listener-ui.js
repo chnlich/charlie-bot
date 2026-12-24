@@ -199,7 +199,7 @@ function parseListenerLinkClient(raw) {
     return {kind: 'ok', platform: 'github', scope: 'pull_request'};
   }
   // A Feishu link names its chat by an `oc_` id; an `om_` message id names the topic the link reads.
-  if (/^https?:\/\/([a-z0-9-]+\.)*(feishu\.cn|larksuite\.com)(:\d+)?\//i.test(link) && /oc_[A-Za-z0-9_]+/.test(link)) {
+  if (/^https?:\/\/([a-z0-9-]+\.)*(feishu\.cn|larksuite\.com|larkoffice\.com)(:\d+)?\//i.test(link) && /oc_[A-Za-z0-9_]+/.test(link)) {
     return {kind: 'ok', platform: 'feishu', scope: /om_[A-Za-z0-9_]+/.test(link) ? 'thread' : 'channel'};
   }
   return {kind: 'err'};

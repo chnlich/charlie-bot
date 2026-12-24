@@ -7,6 +7,7 @@ pub mod body_memo;
 pub mod brotli_form;
 pub mod compression;
 pub mod extract;
+pub mod feishu_hosts;
 pub mod file_urls;
 pub mod forwarded;
 pub mod headers;

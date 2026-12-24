@@ -318,12 +318,12 @@ async fn catch_up_channel(
 
 #[cfg(test)]
 mod tests {
-  use serde_json::json;
+  use serde_json::{Value, json};
 
   use super::{is_new_message, thread_message};
   use crate::platforms::discord::discord_client::Message;
 
-  fn message_by(author: serde_json::Value) -> Message {
+  fn message_by(author: Value) -> Message {
     serde_json::from_value(json!({
       "id": "900000000000000003",
       "author": author,

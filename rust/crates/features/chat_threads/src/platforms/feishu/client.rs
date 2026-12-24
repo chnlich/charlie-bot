@@ -484,6 +484,7 @@ mod tests {
   use super::*;
   use crate::platforms::feishu::test_support::{Answer, serve};
   use charliebot_compat::http_client;
+  use charliebot_compat::http_client::Settings;
 
   #[test]
   fn a_path_segment_refuses_anything_that_could_rewrite_the_path() {
@@ -496,8 +497,7 @@ mod tests {
   // Each test takes its own app id: the tenant token cache is keyed by it, so no test reads another test's token.
 
   fn client(base_url: &str, app_id: &str) -> FeishuClient {
-    let http =
-      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let http = http_client::client(&Settings::from_env()).expect("the HTTP client builds");
     FeishuClient::new(http, base_url, app_id, "synthetic-secret")
   }
 

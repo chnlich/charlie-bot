@@ -158,6 +158,7 @@ pub(crate) async fn notify_handler_failure(
 #[cfg(test)]
 mod tests {
 
+  use charliebot_compat::http_client::Settings;
   use serde_json::{Value, json};
   use tokio::net::TcpListener;
 
@@ -307,7 +308,7 @@ mod tests {
       let (connection, _) = listener.accept().await.expect("the synthetic request connects");
       drop(connection);
     });
-    let http = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings {
+    let http = charliebot_compat::http_client::client(&Settings {
       https_proxy: None,
       no_proxy: Some("127.0.0.1,localhost".to_string()),
       cert_file: None,

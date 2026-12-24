@@ -3654,3 +3654,51 @@ async fn a_shared_page_hit_and_a_memo_hit_read_apart_on_the_probe() {
   assert_eq!(probe.tree_page_memo_hit, Some(true), "{probe:?}");
   assert_eq!(probe.tree_page_shared_hit, Some(false), "{probe:?}");
 }
+
+/// An append to a large log must not send a probe back through the whole log, cached or checkpointed, and each answer
+/// must equal the walk over the whole history that a store with neither gives.
+#[tokio::test]
+async fn activity_after_an_append_reads_no_whole_log_and_matches_the_full_walk() {
+  let home = tempfile::tempdir().unwrap();
+  let warm = make_store(home.path());
+  let node = create_node(&warm, "large-activity", None, TaskProfile::Manager).await;
+  append(&warm, &node.id, json!({"type": "assistant", "content": "x".repeat(2 << 20)})).await;
+  warm.scan_live_facts(&node.id).unwrap().expect("nothing writes during the scan");
+  let queue = |run_id: &str| {
+    let run_dir = warm.run_dir(&node.id, run_id);
+    fs::create_dir_all(&run_dir).unwrap();
+    let record = serde_json::to_string(&queued_run(&node.id, run_id)).unwrap();
+    fs::write(run_dir.join(crate::run_records::RUN_METADATA_NAME), record).unwrap();
+    warm.invalidate_metadata_cache_entry(&node.id);
+  };
+  queue("run-a");
+
+  let steps = [
+    json!({"type": "user", "content": "grown past the checkpoint"}),
+    json!({"type": "run_stop_requested", "run_id": "run-a", "request_id": "stop"}),
+    json!({"type": "task_closed", "outcome": "completed"}),
+    json!({"type": "task_reopened"}),
+  ];
+  for (index, step) in steps.into_iter().enumerate() {
+    append(&warm, &node.id, step).await;
+    if index == 3 {
+      queue("run-b");
+    }
+    let cached = warm.task_tree_activity(&node.id).unwrap();
+    let cached_state = warm.task_state_for_tree_index(&node.id).unwrap();
+
+    let checkpointed = make_store(home.path());
+    assert_eq!(checkpointed.task_tree_activity(&node.id).unwrap(), cached);
+    assert_eq!(checkpointed.history_fact_walk_count(), 0);
+    assert_eq!(checkpointed.history_work().file_read_bytes, 0);
+
+    let checkpoint = warm.fact_checkpoint_path(&node.id);
+    let saved = fs::read(&checkpoint).unwrap();
+    fs::remove_file(&checkpoint).unwrap();
+    let walked = make_store(home.path());
+    assert_eq!(walked.task_tree_activity(&node.id).unwrap(), cached, "step {index}");
+    assert_eq!(walked.task_state_for_tree_index(&node.id).unwrap(), cached_state, "step {index}");
+    fs::write(&checkpoint, saved).unwrap();
+  }
+  assert_eq!(warm.history_fact_walk_count(), 0, "a cached session never walks its log");
+}

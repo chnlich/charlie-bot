@@ -1101,6 +1101,17 @@ impl Store {
       return Ok(cached.state.clone());
     }
 
+    // Cached events answer from their incremental fold, without the tail walk, which reads a whole log that holds no
+    // lifecycle fact. Malformed task facts give no state, so the walk answers them.
+    if use_sealed_recovery_state
+      && matches!(self.live_history(session_id)?, LiveHistory::Cached { .. })
+      && let Ok(task) = self.node_facts(session_id)?.task()
+    {
+      let state = task.task_state.clone();
+      self.cache_task_state_tail(session_id, identity, None, &state);
+      return Ok(state);
+    }
+
     if use_sealed_recovery_state {
       let archived = self.read_archive_offset(session_id)?;
       let sealed = {
@@ -2373,10 +2384,14 @@ impl Store {
     if let Some(facts) = cached {
       return Ok(facts);
     }
-    // Cold sessions only: the checkpoint fold replaces the node's fact memo, which a warm session extends per append.
-    if let Some(identity) = identity
-      && matches!(self.live_history(session_id)?, LiveHistory::Cold(_))
-    {
+    let history = self.live_history(session_id)?;
+    // A session with cached events extends its fold by the events appended since the last read. The walk below would
+    // read its whole log and archives again after every append.
+    if matches!(history, LiveHistory::Cached { .. }) {
+      return self.run_facts(session_id);
+    }
+    // The checkpoint fold replaces the node's fact memo, which only a cold session may do.
+    if let Some(identity) = identity {
       let archived = self.read_archive_offset(session_id)?;
       if let Some(runs) =
         self.checkpoint_run_facts_until(session_id, identity, archived, &mut || false)?

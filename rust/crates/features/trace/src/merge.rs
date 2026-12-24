@@ -950,6 +950,7 @@ mod tests {
 mod differential_tests {
   use std::fs;
   use std::fs::File;
+  use std::fs::FileTimes;
   use std::io::Read;
   use std::path::{Path, PathBuf};
   use std::time::{Duration, SystemTime};
@@ -1193,7 +1194,7 @@ mod differential_tests {
           .write(true)
           .open(path)
           .unwrap()
-          .set_times(std::fs::FileTimes::new().set_modified(modified))
+          .set_times(FileTimes::new().set_modified(modified))
           .unwrap();
       }
     }

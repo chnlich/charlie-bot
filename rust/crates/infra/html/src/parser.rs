@@ -9,6 +9,7 @@ use fancy_regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::comment::comment_close;
 use crate::entities::{unescape, unescape_attribute};
 
 // The tag, attribute and tag-end patterns. ATTRFIND and LOCATETAGEND retain the fixed-width lookbehind at
@@ -454,17 +455,8 @@ impl<'source, F: FnMut(StreamEvent)> Parser<'source, F> {
     if !self.source[i..].starts_with("<!--") {
       return None;
     }
-    let body_start = i + 4;
-    let (end, body_end) = if self.source[body_start..].starts_with('>') {
-      (body_start + 1, body_start)
-    } else if self.source[body_start..].starts_with("->") {
-      (body_start + 2, body_start)
-    } else {
-      let end = find_comment_close(self.source, body_start)?;
-      let closing_len = if self.source[..end].ends_with("--!>") { 4 } else { 3 };
-      (end, end - closing_len)
-    };
-    self.emit(EventKind::Comment, json!([&self.source[body_start..body_end]]), i, None);
+    let (body_end, end) = comment_close(self.source, i)?;
+    self.emit(EventKind::Comment, json!([&self.source[i + 4..body_end]]), i, None);
     Some(end)
   }
 
@@ -689,22 +681,6 @@ fn incomplete_reference(source: &str, start: usize) -> bool {
     .strip_prefix('&')
     .and_then(|tail| tail.chars().next())
     .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '#')
-}
-
-fn find_comment_close(source: &str, start: usize) -> Option<usize> {
-  let mut search = start;
-  while let Some(relative) = source[search..].find("--") {
-    let candidate = search + relative;
-    let after_dashes = candidate + 2;
-    if source[after_dashes..].starts_with("!>") {
-      return Some(after_dashes + 2);
-    }
-    if source[after_dashes..].starts_with('>') {
-      return Some(after_dashes + 1);
-    }
-    search = candidate + 1;
-  }
-  None
 }
 
 fn previous_char_len(source: &str, end: usize) -> usize {

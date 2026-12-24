@@ -56,6 +56,7 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/voice/src/api.rs", // /voice-recordings
   "rust/crates/infra/compat/src/jinja.rs", // the template environment every page renders through
   "rust/crates/infra/compat/src/responses.rs", // the HTML response helper
+  "rust/crates/infra/html/src/comment.rs", // where the served-form strip closes a comment
   "rust/crates/infra/html/src/page_assembly.rs", // the page assembly of the artifact wrap verb
   "rust/crates/runtime/services/src/icons.rs", // icon markup of pages and the directory listing
   "rust/crates/runtime/services/src/inlined_markup.rs", // the served form of every page's markup

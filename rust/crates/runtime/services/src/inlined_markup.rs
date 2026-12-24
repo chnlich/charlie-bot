@@ -10,6 +10,8 @@
 //! The strip is textual and keeps every other byte. A tag keeps its attributes, which may spell `<!--`, and a `<!--`
 //! that never closes keeps the bytes after it, because only the author knows where that text ends.
 
+use charliebot_html::comment_close;
+
 /// The HTML `markup` with its markup comments removed.
 ///
 /// A comment's bytes leave the text where markup outside a tag holds `<!--` through its close. A tag is copied whole,
@@ -28,8 +30,8 @@ pub fn without_comments(markup: &str) -> String {
       continue;
     }
     if bytes[i..].starts_with(b"<!--") {
-      match comment_end(markup, i) {
-        Some(end) => i = end,
+      match comment_close(markup, i) {
+        Some((_, end)) => i = end,
         None => {
           out.push_str(&markup[i..]);
           break;
@@ -49,32 +51,6 @@ pub fn without_comments(markup: &str) -> String {
     }
   }
   out
-}
-
-/// The byte index after the comment that starts at `start`, or `None` when it never closes.
-///
-/// A comment closes where the browser's tokenizer closes it: `<!-->` closes an empty one, `<!--->` one holding a dash,
-/// and every other comment at its first `-->` or `--!>`. Following only `-->` would read the text between an abrupt
-/// close and the next `-->` as comment, and delete visible markup.
-///
-/// The `--!>` search stops where the `-->` search found its close, because a close beyond it loses the comparison
-/// anyway. A comment then costs the text up to its close, not the rest of the document.
-fn comment_end(markup: &str, start: usize) -> Option<usize> {
-  let rest = &markup[start + 4..];
-  if rest.starts_with('>') {
-    return Some(start + 5);
-  }
-  if rest.starts_with("->") {
-    return Some(start + 6);
-  }
-  let close = rest.find("-->");
-  let bounded = close.map_or(rest, |at| &rest[..at]);
-  let abrupt = bounded.find("--!>").map(|at| start + 4 + at + 4);
-  match (close.map(|at| start + 4 + at + 3), abrupt) {
-    (Some(found), Some(abrupt)) => Some(found.min(abrupt)),
-    (Some(found), None) => Some(found),
-    (None, abrupt) => abrupt,
-  }
 }
 
 /// The byte index after the tag that starts at `start`, past its closing `>`. A `>` inside a quoted attribute value

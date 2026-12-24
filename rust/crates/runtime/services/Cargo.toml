@@ -12,6 +12,7 @@ bytes.workspace = true
 matchit.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
+charliebot-html.workspace = true
 charliebot-store.workspace = true
 futures-util.workspace = true
 ignore.workspace = true

@@ -14,6 +14,8 @@ use charliebot_core::git::{
 };
 use charliebot_store::Store;
 use charliebot_store::metadata::{TaskSpec, TaskType};
+use tokio::process::Command;
+use tokio::runtime::Builder;
 
 use crate::delivery_mode::{self, Delivery};
 use crate::push_guard::task_type_allows_branch_push;
@@ -76,7 +78,7 @@ pub async fn check(spec: &TaskSpec, server: Option<(&Store, &str)>) -> Result<()
 
 /// [`check`] without a server, for a synchronous caller.
 pub fn check_blocking(spec: &TaskSpec) -> Result<(), Unpushable> {
-  tokio::runtime::Builder::new_current_thread()
+  Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| Unpushable::Failed(error.to_string()))?
@@ -118,7 +120,7 @@ async fn on_origin(repo: &Path, reference: &str) -> Result<bool, Unpushable> {
       repo.display()
     ))
   };
-  let mut command = tokio::process::Command::new(GIT_PROGRAM);
+  let mut command = Command::new(GIT_PROGRAM);
   command
     .arg("-C")
     .arg(repo)

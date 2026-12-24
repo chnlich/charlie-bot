@@ -152,7 +152,7 @@ mod tests {
 
   use charliebot_services::hooks::HostLogin;
   use charliebot_store::metadata::UtcDateTime;
-  use serde_json::json;
+  use serde_json::{Value, json};
 
   use super::{derived_waiting_rows, hold_reason};
   use crate::loader;
@@ -177,7 +177,7 @@ mod tests {
     }
   }
 
-  fn task(session_id: &str, host: &str, enabled: bool) -> serde_json::Value {
+  fn task(session_id: &str, host: &str, enabled: bool) -> Value {
     json!({
       "cron": "0 3 * * *", "mode": "worker", "enabled": enabled,
       "timezone": "UTC", "session_id": session_id, "improve_host": host,

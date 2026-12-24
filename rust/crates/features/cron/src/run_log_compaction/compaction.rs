@@ -293,12 +293,12 @@ fn directory_entries(path: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
 mod tests {
   use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME};
   use serde_json::json;
+  use time::format_description::well_known::Rfc3339;
 
   use super::*;
 
   fn now() -> OffsetDateTime {
-    OffsetDateTime::parse("2026-11-06T12:00:00Z", &time::format_description::well_known::Rfc3339)
-      .unwrap()
+    OffsetDateTime::parse("2026-11-06T12:00:00Z", &Rfc3339).unwrap()
   }
 
   /// The three plain log files of the fixture run, with the bytes each holds: the event log, the raw log and a rotated

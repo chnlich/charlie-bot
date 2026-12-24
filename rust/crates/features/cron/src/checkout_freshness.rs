@@ -120,6 +120,7 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
 pub(crate) mod tests {
   use super::*;
   use std::fs;
+  use tempfile::TempDir;
 
   /// Runs git in `dir` with the hooks off, so a work run's push guard does not judge the fixture's pushes.
   fn run(dir: &Path, args: &[&str]) {
@@ -142,7 +143,7 @@ pub(crate) mod tests {
 
   /// A bare origin whose `main` holds one commit, and a checkout of it. Returns the temporary directory, the origin
   /// path, and the checkout path.
-  pub(crate) fn origin_and_checkout() -> (tempfile::TempDir, PathBuf, PathBuf) {
+  pub(crate) fn origin_and_checkout() -> (TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let origin = dir.path().join("origin.git");
     let seed = dir.path().join("seed");

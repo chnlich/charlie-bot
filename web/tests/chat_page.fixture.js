@@ -46,8 +46,9 @@ function acceptChatPost(store, body) {
 // A value as a JavaScript literal inside a script tag: `<` is escaped so no string can end the tag.
 const literal = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
 
-// The page's constants block for one session, as index.html renders it: the session's bootstrap carries its history.
-function constantsScript(store) {
+// The session's first screen as the server answers it — the bootstrap the page embeds and the one a session
+// switch's /api/sessions/<id>/bootstrap request returns.
+function sessionBootstrap(store) {
   const bootstrap = bootstrapPayload(store.sessionId, 0, false);
   bootstrap.session.name = SESSION_NAME;
   bootstrap.session.profile = store.profile;
@@ -65,6 +66,12 @@ function constantsScript(store) {
   // The pending triggers the bootstrap carries. A store that leaves the field undefined ships no key, as a page without
   // the field does.
   if (store.bootstrapTriggers !== undefined) bootstrap.pending_triggers = store.bootstrapTriggers;
+  return bootstrap;
+}
+
+// The page's constants block for one session, as index.html renders it: the session's bootstrap carries its history.
+function constantsScript(store) {
+  const bootstrap = sessionBootstrap(store);
   // The artifacts page part carries the seed that renderSessionView sets. This page carries no
   // artifacts scripts unless a suite adds them (row_shift_first_paint does), so the seed is a no-op
   // here, and the part's own definition replaces it.
@@ -268,6 +275,7 @@ const STATIC_ASSET_VERSION = 'chat-page-fixture';
 module.exports = {
   createChatStore,
   acceptChatPost,
+  sessionBootstrap,
   answerChatRequest,
   chatPageHtml,
   chatPageState,

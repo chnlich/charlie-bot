@@ -389,14 +389,15 @@ function reportForYouFirstRow(sessionId) {
 
 // A release navigation's stored reading place, taken once per session open and kept for the open's re-renders: the
 // update switch records the reader's place before it navigates (release-reload.js), and the first open of that
-// session restores it as the mount place. The record is consumed on the take, so a later open of the same session
-// falls back to the open's own position.
+// session restores it as the mount place. The record is consumed on the take, and the kept copy is bound to the
+// open's switch generation, so a later open of the same session falls back to the open's own position.
 let releaseScrollPlace = null;
 
 function takenReleasePlace(sessionId) {
-  if (releaseScrollPlace === null || releaseScrollPlace.sessionId !== sessionId) {
+  if (releaseScrollPlace === null || releaseScrollPlace.sessionId !== sessionId
+      || releaseScrollPlace.generation !== viewState.switchGeneration) {
     const taken = typeof takeReleaseScrollPlace === 'function' ? takeReleaseScrollPlace(sessionId) : null;
-    releaseScrollPlace = {sessionId, taken};
+    releaseScrollPlace = {sessionId, generation: viewState.switchGeneration, taken};
   }
   return releaseScrollPlace.taken;
 }

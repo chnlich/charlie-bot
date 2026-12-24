@@ -19,9 +19,9 @@ const {after, before, test} = require('node:test');
 
 const {until} = require('./session_page_fixture');
 const {
-  acceptChatPost, answerChatRequest, chatPageHtml, createChatStore, openChatPage,
+  acceptChatPost, answerChatRequest, chatPageHtml, createChatStore, openChatPage, sessionBootstrap,
 } = require('./chat_page.fixture');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 
 const PEER_VERSION = 'v2';
 const NEWER_VERSION = 'v3';
@@ -54,6 +54,13 @@ async function listen(store = createChatStore('release-update-flow')) {
       res.end(chatPageHtml(store).replace(
         '<div id="sidebar" style="display:none"></div>',
         '<div id="sidebar" style="display:none"><div id="session-list"></div></div>'));
+      return;
+    }
+    // The first screen an in-page open asks for (openSession): the same bootstrap the page embeds.
+    if (req.method === 'GET'
+        && url.pathname === `/api/sessions/${encodeURIComponent(store.sessionId)}/bootstrap`) {
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify(sessionBootstrap(store)));
       return;
     }
     if (!answerChatRequest(req, res, store)) {
@@ -347,6 +354,77 @@ test('a click on the mark keeps the unsent draft and the mid-chat scroll through
       `the anchored message keeps its offset (was ${held.anchor.offset}, now ${after.anchor.offset})`);
     assert.ok(Math.abs(after.scrollTop - held.scrollTop) <= 4,
       `the mid-chat scroll survives the switch (was ${held.scrollTop}, now ${after.scrollTop})`);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    fixture.server.close();
+  }
+});
+
+// The stored place belongs to the first open after the update and its repaints alone. A reader who then leaves the
+// session — the welcome view's state — and opens the same session again in the page gets the position that open
+// chooses, not the place the update stored.
+test('the stored place serves the first open and its repaints only; a later open keeps its own position', async () => {
+  const store = scrollableStore('release-update-reopen');
+  const fixture = await listen(store);
+  const {page, targetId} = await openUpdatePage(chrome.cdp, fixture.base, store.sessionId);
+  const placeOf = `(() => { const m = document.getElementById('messages');`
+    + ` const e = Chat.activeTurnEngineFor(m);`
+    + ` return {scrollTop: m.scrollTop, anchor: e ? e.captureReadingAnchor() : null}; })()`;
+  try {
+    // The position this session's open chooses on its own: the new-since divider the returning store opens at.
+    await untilPage(page,
+      `Chat.activeTurnEngineFor(document.getElementById('messages')) !== null`,
+      'the first open to mount its engine');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const ordinary = await page.evaluate(placeOf);
+    assert.ok(ordinary.anchor !== null, 'the ordinary open has a reading anchor');
+
+    await page.evaluate(GATE_WARM);
+    const held = await page.evaluate(`(() => {
+      const messages = document.getElementById('messages');
+      messages.scrollTop = Math.round((messages.scrollHeight - messages.clientHeight) * 0.35);
+      messages.dispatchEvent(new Event('scroll'));
+      const engine = Chat.activeTurnEngineFor(messages);
+      return {scrollTop: messages.scrollTop, anchor: engine.captureReadingAnchor()};
+    })()`);
+    assert.ok(held.scrollTop > 0 && held.anchor !== null, 'the reader is scrolled into the chat, not at its top');
+
+    await page.evaluate(raiseMismatch(PEER_VERSION));
+    await page.evaluate(`${NOTICE_BUTTON}.click()`);
+    await untilPage(page, `${NOTICE_BUTTON}.disabled === true`, 'the preparing state');
+    await page.evaluate(`window.__warm.gates[${JSON.stringify(PEER_VERSION)}].resolve({stored: true, version: ${JSON.stringify(PEER_VERSION)}})`);
+    await waitForSwitchedPage(page, fixture.requests);
+    await untilPage(page, `(() => { const a = Chat.activeTurnEngineFor(document.getElementById('messages'))`
+      + `.captureReadingAnchor(); return a !== null && a.id === ${JSON.stringify(held.anchor.id)}; })()`,
+      'the first open to restore the reading place');
+
+    // A repaint of the first open — the first-screen refetch and the render retry paint through the same call —
+    // keeps the place.
+    await page.evaluate(`renderSessionView(SESSION_BOOTSTRAP, {opened: true})`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const repainted = await page.evaluate(placeOf);
+    assert.equal(repainted.anchor && repainted.anchor.id, held.anchor.id,
+      'the repaint kept the stored place');
+    assert.ok(Math.abs(repainted.scrollTop - held.scrollTop) <= 4,
+      `the repaint kept the scroll (was ${held.scrollTop}, now ${repainted.scrollTop})`);
+
+    // The session closed with no other session opened — the state the welcome view leaves — and the same session
+    // opens again inside the page. The page's own in-place opens (the talk and shell entries) call openSession
+    // with a null previous session exactly so; a welcome-view row pick is a full navigation instead, which cannot
+    // reapply page memory.
+    await page.evaluate(`SESSION_ID = null`);
+    await page.evaluate(`openSession(${JSON.stringify(store.sessionId)}, null, true)`);
+    await untilPage(page,
+      `Chat.activeTurnEngineFor(document.getElementById('messages')) !== null`,
+      'the second open to mount its engine');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const reopened = await page.evaluate(placeOf);
+    await saveProofScreenshot(page);
+    assert.equal(reopened.anchor && reopened.anchor.id, ordinary.anchor && ordinary.anchor.id,
+      `the later open took its own position (was ${ordinary.anchor && ordinary.anchor.id},`
+      + ` now ${reopened.anchor && reopened.anchor.id})`);
+    assert.ok(Math.abs(reopened.scrollTop - ordinary.scrollTop) <= 4,
+      `the later open kept the ordinary scroll (was ${ordinary.scrollTop}, now ${reopened.scrollTop})`);
   } finally {
     await chrome.cdp.send('Target.closeTarget', {targetId});
     fixture.server.close();

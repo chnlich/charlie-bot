@@ -113,6 +113,93 @@ test('only a finished turn after the newest talk message is told, and `-` is not
   assert.equal(third.next(), null);
 });
 
+// An assistant message a `result` marked carries `answer`: the text of the result that ended its answer.
+const answered = (content, index, answer = content) => ({role: 'assistant', content, event_index: index, answer});
+const talk = (index) => ({role: 'user', input_mode: 'talk', event_index: index});
+
+test('a talk line that joins a turn mid-answer does not lose the first answer', async () => {
+  const context = load();
+  // The live server's turn of 2026-12-24 20:18Z: the back answered, a Voice line joined, it answered `-`.
+  const answer = '海豚训练没有新动静：它是测试用的假训练，没有真的在跑，时间定在明天下午三点，那边没有要你做的了。';
+  const messages = [
+    talk(159),
+    assistant('', 164),
+    talk(167),
+    answered(answer, 169),
+    answered('-', 175),
+    separator(179),
+  ];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next().text, answer);
+  replies.told();
+  assert.equal(replies.next(), null);
+});
+
+test('two answers of one turn are told in order', async () => {
+  const context = load();
+  const messages = [
+    talk(1),
+    answered('first answer', 2),
+    answered('second answer', 3),
+    separator(4),
+  ];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next().text, 'first answer');
+  replies.told();
+  assert.equal(replies.next().text, 'second answer');
+  replies.told();
+  assert.equal(replies.next(), null);
+});
+
+test('a text before a tool call with a talk line after it is not told', async () => {
+  const context = load();
+  const messages = [
+    talk(1),
+    {...assistant('checking the logs', 2), tools: [{name: 'Bash'}]},
+    talk(3),
+    answered('the answer', 4),
+    separator(5),
+  ];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next().text, 'the answer');
+  replies.told();
+  assert.equal(replies.next(), null);
+});
+
+test('a turn whose only answer is `-` tells nothing', async () => {
+  const context = load();
+  const messages = [talk(1), answered('-', 2), separator(3)];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next(), null);
+});
+
+test('a talk that opens after such a turn tells what it missed', async () => {
+  const context = load();
+  const messages = [
+    talk(1),
+    assistant('old', 2),
+    separator(3),
+    talk(4),
+    answered('missed one', 5),
+    answered('-', 6),
+    separator(7),
+  ];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next().text, 'missed one');
+  replies.told();
+  assert.equal(replies.next(), null);
+});
+
 test('over the front only loud speech of 0.4 s stops it, and its first sound is kept', () => {
   const context = load();
   let playing = null;

@@ -76,6 +76,9 @@ pub const STREAM_FRAME: &str = "stream";
 /// The committed message's flag that the page already holds its content from the stream frames, so the message frame
 /// carries none of it.
 pub const MESSAGE_CONTENT_STREAMED: &str = "content_streamed";
+/// The `result` text an assistant message ended with: a `result` event marks the message that holds the answer's
+/// last text, so a reader can tell each finished answer of a turn that holds several.
+pub const ANSWER: &str = "answer";
 /// An event's ordinal in its session's event log: the message view and the stream frames carry it, and the fork and
 /// explain requests name the event they act on with it.
 pub const EVENT_INDEX: &str = "event_index";

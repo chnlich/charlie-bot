@@ -7,6 +7,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 
@@ -18,8 +19,9 @@ const PLAIN_WEB: &str = "web/static/css/site.css";
 /// A file that production Rust code includes with include_str!.
 const EMBEDDED_RUST: &str = "dev/improve/member_kinds.txt";
 /// The kit files the cases run, each copied from this checkout. A kit script sources the ones it names, so a file that
-/// a script sources is listed here too.
-const KIT_FILES: [&str; 12] = [
+/// a script sources is listed here too. dev/poor-network/lock.sh and scripts/release/free-floor.sh, which the scripts
+/// source from outside dev/improve, are copied beside the kit in `checkout`.
+const KIT_FILES: [&str; 13] = [
   "trial-side.sh",
   "side-env.sh",
   "side-record.sh",
@@ -28,10 +30,24 @@ const KIT_FILES: [&str; 12] = [
   "side-build.sh",
   "target-cache.sh",
   "trial-serve-units.sh",
+  "side-capacity.sh",
   "embedded-files.mjs",
   "rust-production-scan.mjs",
   "tracked-rust-files.mjs",
   "round-cargo.sh",
+];
+/// The round variables that the kit scripts read and the fixture does not set: a round exports each, so a run inside
+/// one would hand the scripts values no run outside a round has. `env` drops each name before it sets the fixture's
+/// own. The names are the variables trial-side.sh, side-build.sh and the files they source read: IMPROVE_MOCK_HOME,
+/// the lock wait and the stop wait and the trial port range of trial-side.sh, and BENCH_RUN_LOCK_FILE of lock.sh.
+/// TMPDIR is not listed: `env` sets it to a directory of the sandbox, as it sets the marker root's IMPROVE_SCRATCH_ROOT.
+const ROUND_VARIABLES: [&str; 6] = [
+  "IMPROVE_MOCK_HOME",
+  "IMPROVE_TRIAL_LOCK_WAIT_SECONDS",
+  "IMPROVE_TRIAL_STOP_WAIT_SECONDS",
+  "TRIAL_PORT_MIN",
+  "TRIAL_PORT_MAX",
+  "BENCH_RUN_LOCK_FILE",
 ];
 /// The free-space floor's copies read the free space of their filesystem through df. The df stub of the serve tests
 /// reports 1 TiB, so the cases run above the floor on any runner, whatever its disk holds.
@@ -175,7 +191,13 @@ fn checkout() -> Checkout {
 impl Checkout {
   fn env(&self) -> Env {
     let mut env = self.sandbox.env();
+    // A round exports the variables the kit scripts read; a run inside one must see the same environment as a run
+    // outside it, so each name the fixture does not set is dropped here.
+    for name in ROUND_VARIABLES {
+      env.remove(name);
+    }
     env.insert("HOME".to_string(), self.home.display().to_string());
+    env.insert("TMPDIR".to_string(), self.sandbox.dir("tmp").display().to_string());
     env.insert("IMPROVE_DIRECTION".to_string(), DIRECTION.to_string());
     env.insert("IMPROVE_TRIAL_USE_LOCK".to_string(), "0".to_string());
     // The lockless serve side takes the round's lock in the round's marker root, so the root sits in this sandbox and
@@ -216,7 +238,7 @@ impl Checkout {
       .arg(self.kit("side-build.sh"))
       .args(["build", commit])
       .arg(dir);
-    harness::run(&mut command)
+    kit_run(&mut command)
   }
 
   /// Runs dev/improve/trial-side.sh for a serve side of `commit` with the server binary at `binary`, from the clone.
@@ -228,7 +250,7 @@ impl Checkout {
       .args(["--serve", commit])
       .arg(binary)
       .args(["--", "driver"]);
-    harness::run(&mut command)
+    kit_run(&mut command)
   }
 
   fn trial_ran(&self) -> bool {
@@ -238,6 +260,18 @@ impl Checkout {
   fn evidence_is_empty(&self) -> bool {
     fs::read_dir(&self.evidence).expect("the evidence directory").next().is_none()
   }
+}
+
+/// Runs a kit script of the fixture. A `source` line that finds no file prints to stderr and the script runs on, so
+/// a missing kit file would let a case pass without the code it meant to run; the fixture fails the run on that line.
+fn kit_run(command: &mut Command) -> Run {
+  let run = harness::run(command);
+  assert!(
+    !run.stderr.contains("No such file or directory"),
+    "a kit script read a file the fixture lacks: {}",
+    run.describe()
+  );
+  run
 }
 
 /// The binary that `side-build.sh build <commit>` writes into `dir`, with its record beside it.

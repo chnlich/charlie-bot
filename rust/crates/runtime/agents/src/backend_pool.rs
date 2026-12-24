@@ -11,12 +11,12 @@ use std::time::Duration as StdDuration;
 use charliebot_core::config::{CallTarget, CharlieBotConfig};
 use charliebot_core::event_types::API_ERROR_STATUS;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+use charliebot_core::process_signal;
 use charliebot_core::slot::Slot;
 use charliebot_core::text_repr;
 use charliebot_core::timeouts::ROUTER_TIMEOUT_SECONDS;
 use charliebot_services::{HookError, RuntimeHooks};
-use nix::errno::Errno;
-use nix::sys::signal::{self, Signal};
+use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -535,13 +535,10 @@ fn stderr_tail(stderr: &[u8]) -> String {
 }
 
 fn kill_router_group(pid: u32) -> nix::Result<()> {
-  match signal::killpg(
+  process_signal::signal_group(
     Pid::from_raw(i32::try_from(pid).expect("process id fits pid_t")),
     Signal::SIGKILL,
-  ) {
-    Ok(()) | Err(Errno::ESRCH) => Ok(()),
-    Err(error) => Err(error),
-  }
+  )
 }
 
 struct RouterProcessGroupGuard {

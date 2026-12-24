@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
-use nix::errno::Errno;
-use nix::sys::signal::{Signal, killpg};
+use charliebot_core::process_signal;
+use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -113,10 +113,8 @@ impl Drop for GroupGuard {
 
 /// Sends SIGKILL to every process in `group`. A group that has no process left is not an error.
 fn kill_group(group: Pid) -> anyhow::Result<()> {
-  match killpg(group, Signal::SIGKILL) {
-    Ok(()) | Err(Errno::ESRCH) => Ok(()),
-    Err(error) => Err(error).with_context(|| format!("cannot kill the process group {group}")),
-  }
+  process_signal::signal_group(group, Signal::SIGKILL)
+    .with_context(|| format!("cannot kill the process group {group}"))
 }
 
 fn describe_exit(status: ExitStatus) -> String {

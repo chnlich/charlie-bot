@@ -13,6 +13,9 @@ use std::time::Duration;
 use charliebot_core::proc_identity::{
   PROC_ROOT, is_process_gone, list_process_dirs, parse_stat_fields, read_stat_text,
 };
+use charliebot_core::process_signal;
+use nix::sys::signal::Signal;
+use nix::unistd::Pid;
 
 pub const SUPERVISOR_ARG: &str = "--host-auth-readback-supervisor";
 pub const ROUTE_ERROR_PREFIX: &str = "\0host-auth-readback-route-error: ";
@@ -85,7 +88,7 @@ fn children_of(parent: u32) -> io::Result<Vec<(u32, bool)>> {
 /// alive to report.
 pub fn kill_descendants(root: u32) -> io::Result<()> {
   for pid in descendants(root)? {
-    send_sigkill(pid as libc::pid_t, false)?;
+    process_signal::signal_process(Pid::from_raw(pid as libc::pid_t), Signal::SIGKILL)?;
   }
   Ok(())
 }
@@ -97,24 +100,9 @@ pub fn kill_descendants(root: u32) -> io::Result<()> {
 pub fn kill_tree(root: u32) -> io::Result<()> {
   let members = descendants(root);
   for pid in members? {
-    send_sigkill(pid as libc::pid_t, false)?;
+    process_signal::signal_process(Pid::from_raw(pid as libc::pid_t), Signal::SIGKILL)?;
   }
-  send_sigkill(root as libc::pid_t, true)?;
-  Ok(())
-}
-
-/// SIGKILL to the process group `target` when `group`, else to the process `target`.
-fn send_sigkill(target: libc::pid_t, group: bool) -> io::Result<()> {
-  // SAFETY: kill and killpg send one signal. They touch only the kernel's process table.
-  let sent = unsafe {
-    if group { libc::killpg(target, libc::SIGKILL) } else { libc::kill(target, libc::SIGKILL) }
-  };
-  if sent == -1 {
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() != Some(libc::ESRCH) {
-      return Err(error);
-    }
-  }
+  process_signal::signal_group(Pid::from_raw(root as libc::pid_t), Signal::SIGKILL)?;
   Ok(())
 }
 

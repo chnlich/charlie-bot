@@ -11,12 +11,13 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use charliebot_core::int_text;
 use charliebot_core::proc_status;
+use charliebot_core::process_signal;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::text_repr::{STARLETTE_JSON, is_truthy, json_dumps};
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::pty::{ForkptyResult, Winsize, forkpty};
-use nix::sys::signal::{Signal, kill};
+use nix::sys::signal::Signal;
 use nix::sys::termios::Termios;
 use nix::sys::wait::waitpid;
 use nix::unistd::{Pid, close};
@@ -361,9 +362,7 @@ impl PtyAttachment {
       self.fd = -1;
     }
     if let Some(pid) = self.pid.take() {
-      if let Err(error) = kill(pid, Signal::SIGTERM)
-        && error != Errno::ESRCH
-      {
+      if let Err(error) = process_signal::signal_process(pid, Signal::SIGTERM) {
         first_error.get_or_insert_with(|| io::Error::from(error));
       }
       loop {

@@ -995,6 +995,7 @@ dependencies = [
  "futures-util",
  "http 1.5.0",
  "libc",
+ "nix",
  "regex",
  "serde",
  "serde_json",

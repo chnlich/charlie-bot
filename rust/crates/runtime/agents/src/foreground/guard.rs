@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use charliebot_core::cgroup::{KILL_FILE_NAME, PROCS_FILE_NAME};
 use charliebot_core::proc_identity;
+use charliebot_core::process_signal;
 use nix::errno::Errno;
-use nix::sys::signal::{self, Signal};
+use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 
 /// How often the guard polls the call cgroup before its deadline. An emptied call ends the guard within a few
@@ -192,12 +193,9 @@ impl GuardHost for CgroupGuardHost {
   }
 
   fn term(&mut self, pid: i32) -> io::Result<()> {
-    match signal::kill(Pid::from_raw(pid), Signal::SIGTERM) {
-      Ok(()) => Ok(()),
-      // The process exited between the read of cgroup.procs and the signal: nothing is left to end.
-      Err(Errno::ESRCH) => Ok(()),
-      Err(error) => Err(io::Error::other(format!("SIGTERM to pid {pid} failed: {error}"))),
-    }
+    // A process that exited between the read of cgroup.procs and the signal leaves nothing to end.
+    process_signal::signal_process(Pid::from_raw(pid), Signal::SIGTERM)
+      .map_err(|error| io::Error::other(format!("SIGTERM to pid {pid} failed: {error}")))
   }
 
   fn kill_all(&mut self) -> io::Result<()> {

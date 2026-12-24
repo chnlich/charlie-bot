@@ -18,6 +18,9 @@
 //!   findings stay on the reads' records, as the findings of an ask read do.
 //! - A list whose read passed since the last input needs no second read.
 //!
+//! A line of the answer may open with its question's name as a heading (`skip_question_heading`), as in
+//! `**Ownership:** OWNERSHIP: none`; it reads as the line without the heading.
+//!
 //! An answer whose `OWNERSHIP:` lines do not read is a reader-format fault. `read_answer` reads it again within the
 //! reader-fault bound, and the last unreadable read ends the check with the reader-fault error; no verdict is assumed.
 //! Split lines that do not name every item of the list give no finding and log a line; they hold and fail nothing.
@@ -81,6 +84,7 @@ pub(crate) fn refuse_long_items(items: &[String]) -> Result<(), WebReplyError> {
 /// item, in answer order. A line that says none, explained or not (`says_none`), is never a finding. An answer with no
 /// `OWNERSHIP:` line, a line with no text, or a bare `none` line beside a finding is refused.
 /// A repeated label on one line reads as one label, so `**OWNERSHIP:** OWNERSHIP: none` is a `none` line.
+/// An `Ownership` heading may stand before the label.
 pub(crate) fn ownership_findings(answer: &str) -> anyhow::Result<Vec<String>> {
   let values: Vec<String> = answer.lines().filter_map(ownership_value).collect();
   anyhow::ensure!(
@@ -99,12 +103,32 @@ pub(crate) fn ownership_findings(answer: &str) -> anyhow::Result<Vec<String>> {
   Ok(findings)
 }
 
-/// The text after the `OWNERSHIP:` label of a line, with the markup around the label skipped. Each label repeated after
-/// the first is skipped as well, so the line reads as one label.
+/// The text of `body` after a heading of the question `name`: the name in any letter case, then an ASCII or full-width
+/// colon, with the characters `is_markup` accepts skipped on both sides of the colon. `body` itself when it opens with no
+/// such heading. The caller has already skipped what leads the line.
+pub(crate) fn skip_question_heading<'a>(
+  body: &'a str,
+  name: &str,
+  is_markup: fn(char) -> bool,
+) -> &'a str {
+  body
+    .split_at_checked(name.len())
+    .filter(|(head, _)| head.eq_ignore_ascii_case(name))
+    .and_then(|(_, rest)| rest.trim_start_matches(is_markup).strip_prefix([':', '：']))
+    .map_or(body, |rest| rest.trim_start_matches(is_markup))
+}
+
+/// The text after the `OWNERSHIP:` label of a line, with the markup around the label skipped. The label opens the line or
+/// follows an `Ownership` heading. Each label repeated after the first is skipped as well, so the line reads as one
+/// label.
 fn ownership_value(line: &str) -> Option<String> {
   let body =
     line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '>' | '-'));
-  let mut value = trim_markup(body.strip_prefix(OWNERSHIP_LABEL)?);
+  // The bare label goes first: it spells the heading too, and reading it as one would leave no label.
+  let labelled = body.strip_prefix(OWNERSHIP_LABEL).or_else(|| {
+    skip_question_heading(body, "Ownership", is_label_markup).strip_prefix(OWNERSHIP_LABEL)
+  })?;
+  let mut value = trim_markup(labelled);
   while let Some(rest) = value.strip_prefix(OWNERSHIP_LABEL) {
     value = trim_markup(rest);
   }
@@ -113,7 +137,12 @@ fn ownership_value(line: &str) -> Option<String> {
 
 /// The text with the whitespace and the markup characters around it removed.
 fn trim_markup(text: &str) -> &str {
-  text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`'))
+  text.trim_matches(is_label_markup)
+}
+
+/// Whether `c` is a space, a bold star or a code tick: the markup that may sit around a label or a value.
+fn is_label_markup(c: char) -> bool {
+  c.is_whitespace() || matches!(c, '*' | '`')
 }
 
 /// Whether an ownership value is the word `none` alone, with any final full stop.
@@ -171,10 +200,12 @@ fn split_verdicts(answer: &str) -> Vec<(usize, SplitVerdict)> {
   verdicts
 }
 
-/// The verdict of one `ITEM <n> | OWN: | ALONE: | ASKS:` line, or `None` when the line does not hold the form.
+/// The verdict of one `ITEM <n> | OWN: | ALONE: | ASKS:` line, or `None` when the line does not hold the form. A `Split`
+/// heading may stand before `ITEM`.
 fn split_item(line: &str) -> Option<(usize, SplitVerdict)> {
   let body =
     line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '>' | '-'));
+  let body = skip_question_heading(body, "Split", is_label_markup);
   let fields: Vec<&str> = body.split('|').map(trim_markup).collect();
   if fields.len() != 4 {
     return None;
@@ -522,6 +553,30 @@ mod tests {
   #[test]
   fn a_repeated_ownership_label_with_no_text_is_refused() {
     assert!(ownership_findings("Yes.\nOWNERSHIP: OWNERSHIP:").is_err());
+  }
+
+  #[test]
+  fn an_ownership_heading_before_the_label_reads_as_the_label_line() {
+    for line in ["**Ownership：** OWNERSHIP: none", "**Ownership:** OWNERSHIP: none"] {
+      assert_eq!(ownership_findings(line).unwrap(), Vec::<String>::new(), "{line}");
+    }
+    assert_eq!(
+      ownership_findings(
+        "**Ownership：** OWNERSHIP: item 2: the next step belongs to the parent session."
+      )
+      .unwrap(),
+      ["item 2: the next step belongs to the parent session."]
+    );
+    for prose in ["I would write OWNERSHIP: none", "Ownership: I would write OWNERSHIP: none"] {
+      assert!(ownership_findings(prose).is_err(), "{prose}");
+    }
+  }
+
+  #[test]
+  fn a_split_heading_before_an_item_line_keeps_the_verdict() {
+    let verdicts = split_verdicts("**Split:** ITEM 1 | OWN: yes | ALONE: yes | ASKS: 2");
+    assert_eq!(verdicts.len(), 1, "{verdicts:?}");
+    assert!(verdicts[0].1.own && verdicts[0].1.alone && verdicts[0].1.asks == 2);
   }
 
   #[test]

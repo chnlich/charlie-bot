@@ -94,7 +94,7 @@ async fn attach_place(
   if let Some(root) = &place.root {
     api.set_thread_messages(vec![json!({"ts": root, "user": "U_OTHER", "text": "root words"})]);
   }
-  attach::attach(&home.handles, session_id, &place.link(), Some("slack"), move_place)
+  attach::attach(&home.handles, session_id, &place.link(), Some("slack"), move_place, false)
     .await
     .expect("the place attaches");
 }

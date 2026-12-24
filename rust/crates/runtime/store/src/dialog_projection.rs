@@ -3,7 +3,7 @@
 //! projection, so a page projects those and leaves the other events unread past their type.
 
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, EventFields, MASTER_DONE, SESSION_ATTACHED, USER, is_platform_summon,
+  AGENT_MESSAGE, EventFields, MASTER_DONE, SESSION_ATTACHED, USER, is_platform_arrival,
 };
 use serde_json::Value;
 
@@ -70,14 +70,14 @@ impl Store {
   }
 
   /// Whether `event` can contribute to the page's kept messages: it renders to one, or it orders one. Every user event
-  /// is a candidate, and an agent message is one only as a platform summon, which is the only agent message a dialog
+  /// is a candidate, and an agent message is one only as a platform message, which is the only agent message a dialog
   /// keeps. The interval markers order the user messages between them. An untyped event and a feature-rendered event
   /// are candidates too, since no other check tells whether they render a kept message.
   fn dialog_relevant(&self, event: &ChatEvent) -> bool {
     match event.field("type").and_then(EventFields::as_str_field) {
       None => true,
       Some(USER) | Some(MASTER_DONE) | Some(SESSION_ATTACHED) => true,
-      Some(AGENT_MESSAGE) => is_platform_summon(event),
+      Some(AGENT_MESSAGE) => is_platform_arrival(event),
       Some(name) => self.event_renderers.contains_key(name),
     }
   }

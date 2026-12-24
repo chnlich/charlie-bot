@@ -69,6 +69,8 @@ async fn put_listener(
   if let Some(refusal) = refuse_other_session(&route.0.features, &headers, &session_id).await {
     return refusal;
   }
+  let from_run =
+    matches!(caller::resolve_caller(&headers, &route.0.features), Ok(CallerIdentity::Agent { .. }));
   // The attach moves the place's waiting inputs and arms their wake: it runs to its end, so a caller that leaves
   // does not leave a moved input without its wake.
   let attached = {
@@ -80,6 +82,7 @@ async fn put_listener(
         &body.link,
         body.platform.as_deref(),
         body.move_place,
+        from_run,
       )
       .await;
       Ok::<_, StoreError>(result)

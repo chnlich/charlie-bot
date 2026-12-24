@@ -981,7 +981,7 @@ fn render_builtin<E: EventFields>(
         (event_types::FROM_SESSION): event.field(event_types::FROM_SESSION).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
         (event_types::FROM_SESSION_NAME): event.field(event_types::FROM_SESSION_NAME).map(EventFields::to_owned_value).unwrap_or_else(|| json!("")),
       });
-      for key in event_types::THREAD_PLATFORM_KEYS {
+      for key in event_types::ARRIVAL_PLATFORM_KEYS {
         if let Some(block) = event.field(key) {
           obj[*key] = block.to_owned_value();
         }

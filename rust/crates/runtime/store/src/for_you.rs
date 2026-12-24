@@ -4,9 +4,9 @@
 //! the bootstrap carries, so a row shows on first paint and on a live update by one definition.
 
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, CONFIGURED_MODEL, EVENT_INDEX, MODEL_FALLBACK_NOTICE, NUDGE_OF, RUN_END,
-  SEPARATOR_ROLE, SERVED_MODELS, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY,
-  WEB_REPLY_NOTICE,
+  AGENT_MESSAGE, ARRIVAL_PLATFORM_KEYS, CONFIGURED_MODEL, EVENT_INDEX, MODEL_FALLBACK_NOTICE,
+  NUDGE_OF, RUN_END, SEPARATOR_ROLE, SERVED_MODELS, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER,
+  WEB_REPLY, WEB_REPLY_NOTICE,
 };
 use serde_json::{Value, json};
 
@@ -61,12 +61,12 @@ pub fn is_error_row(message: &Value) -> bool {
     && message["content"].as_str().is_some_and(|text| text.starts_with(ERROR_PREFIX))
 }
 
-/// Whether a message is a platform summon: an `agent_message` whose `slack`, `discord` or `feishu` block has no
-/// `nudge_of`. A nudge wakes a session on a thread it already joined, so it is not a summon. The aggregator copies each
+/// Whether a message is a platform summon: an `agent_message` whose `slack`, `discord`, `feishu` or `github` block has
+/// no `nudge_of`. A nudge wakes a session on a thread it already joined, so it is not a summon. The aggregator copies each
 /// platform block into the message, so this reads the rendered row the way the event form reads the event.
 pub fn is_summon_row(message: &Value) -> bool {
   message["role"].as_str() == Some(AGENT_MESSAGE)
-    && THREAD_PLATFORM_KEYS
+    && ARRIVAL_PLATFORM_KEYS
       .iter()
       .any(|key| message[*key].as_object().is_some_and(|block| !block.contains_key(NUDGE_OF)))
 }
@@ -125,7 +125,7 @@ pub fn page_rule() -> Value {
     "error": {"role": SYSTEM_ROLE, "prefix": ERROR_PREFIX},
     "thread": {
       "reply_role": THREAD_REPLY_ROLE,
-      "platforms": THREAD_PLATFORM_KEYS,
+      "platforms": ARRIVAL_PLATFORM_KEYS,
       "legacy_prefix": LEGACY_THREAD_PREFIX,
       "summon_role": AGENT_MESSAGE,
       "nudge_key": NUDGE_OF,
@@ -241,7 +241,7 @@ mod tests {
   fn the_page_rule_shows_thread_replies_and_summons_in_the_for_you_roles() {
     let rule = page_rule();
     assert!(rule["roles"].as_array().unwrap().iter().any(|role| role == THREAD_REPLY_ROLE));
-    assert_eq!(rule["thread"]["platforms"], json!(["slack", "discord", "feishu"]));
+    assert_eq!(rule["thread"]["platforms"], json!(["slack", "discord", "feishu", "github"]));
     assert_eq!(rule["thread"]["legacy_prefix"], LEGACY_THREAD_PREFIX);
   }
 

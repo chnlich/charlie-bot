@@ -16,9 +16,15 @@ const LISTENER_ARCHIVED_TITLE = 'Archived: listener paused until reopened';
 // loaded. Null until a session has rendered.
 let listenerHeader = null;
 
-// A channel listener follows the whole channel; a thread listener follows one thread of it.
+// A channel listener follows the whole channel; a thread listener follows one thread of it; a pull request is one place.
 function listenerScopeText(scope) {
+  if (scope === 'pull_request') return 'pull request';
   return scope === 'channel' ? 'whole channel' : 'single thread';
+}
+
+// The places the header pill and the sidebar line show: the chat places. Pull requests are listed in the dialog alone.
+function chatPlaces(listeners) {
+  return listeners.filter((listener) => listener.scope !== 'pull_request');
 }
 
 // The scope words that come before a place's name on the pill and the sidebar line.
@@ -28,6 +34,7 @@ function listenerScopeWords(scope) {
 
 // The hover sentence: what reaches the session.
 function listenerScopeSentence(scope) {
+  if (scope === 'pull_request') return 'News of this pull request reaches the session.';
   return scope === 'channel'
     ? 'The whole channel reaches the session.'
     : 'Only new messages of this one thread reach the session.';
@@ -76,8 +83,9 @@ function listenerPillHtml(listeners, archived) {
 // session shows no listener control.
 function listenerHeaderHtml() {
   if (listenerHeader === null || listenerHeader.id !== composerTargetSession().id) return '';
-  if (listenerHeader.listeners.length === 0) return '';
-  return listenerPillHtml(listenerHeader.listeners, listenerHeader.archived);
+  const places = chatPlaces(listenerHeader.listeners);
+  if (places.length === 0) return '';
+  return listenerPillHtml(places, listenerHeader.archived);
 }
 
 registerHeaderSlot(listenerHeaderHtml);
@@ -87,8 +95,8 @@ registerHeaderSlot(listenerHeaderHtml);
 // every place. A Threads row draws none, since its group header and title already name the place. An archived row draws
 // the pause icon and no text (T1335), and its title says the listener is paused.
 function sidebarListenerNote(s, filter) {
-  if (!s.listeners || filter === 'threads') return '';
-  const listeners = s.listeners;
+  const listeners = chatPlaces(s.listeners ?? []);
+  if (listeners.length === 0 || filter === 'threads') return '';
   const archived = s.status === 'archived';
   const [listener] = listeners;
   const dot = (platform) => cbIcon('dot', 6, 'ln-dot ' + platform);
@@ -187,6 +195,9 @@ function parseListenerLinkClient(raw) {
   if (/^https?:\/\/([a-z0-9-]+\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?([?#].*)?$/i.test(link)) {
     return {kind: 'ok', platform: 'discord', scope: 'channel'};
   }
+  if (/^https?:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/pull\/\d+([\/?#].*)?$/i.test(link)) {
+    return {kind: 'ok', platform: 'github', scope: 'pull_request'};
+  }
   // A Feishu link names its chat by an `oc_` id; an `om_` message id names the topic the link reads.
   if (/^https?:\/\/([a-z0-9-]+\.)*(feishu\.cn|larksuite\.com)(:\d+)?\//i.test(link) && /oc_[A-Za-z0-9_]+/.test(link)) {
     return {kind: 'ok', platform: 'feishu', scope: /om_[A-Za-z0-9_]+/.test(link) ? 'thread' : 'channel'};
@@ -206,8 +217,9 @@ function updateListenerPreview() {
   } else if (parsed.kind === 'err') {
     preview.className = 'listener-preview err';
     // The configured platforms' names, which the dialog carries in its data-platforms attribute.
-    preview.textContent = 'Not a ' + document.getElementById('listener-modal').dataset.platforms
-      + ' channel or message link.';
+    const platforms = document.getElementById('listener-modal').dataset.platforms;
+    preview.textContent = 'Not a ' + (platforms ? platforms + ' channel or message link, or a ' : '')
+      + 'GitHub pull request link.';
   } else {
     preview.className = 'listener-preview';
     preview.textContent = '';

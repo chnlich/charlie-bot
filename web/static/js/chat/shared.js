@@ -317,11 +317,12 @@ function isErrorRow(msg) {
 // ---------------------------------------------------------------------------
 // Chat threads: the platforms a thread-bound session answers on, and the lines a thread posts.
 //
-// The server keys a platform by its name: `slack`, `discord` or `feishu`. A summon carries the block its listener
-// stored under that key, and a reply renders as a `thread_reply` line that names the platform. Every reader of those
+// The server keys a platform by its name: `slack`, `discord`, `feishu` or `github`. A summon carries the block its
+// listener stored under that key, and a reply renders as a `thread_reply` line that names the platform. A GitHub pull
+// request's messages carry their block the same way and take no reply. Every reader of those
 // lines goes through the helpers below, so the badge and the label have one owner.
 // ---------------------------------------------------------------------------
-const PLATFORM_LABELS = {slack: 'Slack', discord: 'Discord', feishu: 'Feishu'};
+const PLATFORM_LABELS = {slack: 'Slack', discord: 'Discord', feishu: 'Feishu', github: 'GitHub'};
 
 function platformLabel(platform) {
   if (!Object.hasOwn(PLATFORM_LABELS, platform)) throw new Error('Unknown thread platform: ' + platform);
@@ -333,6 +334,7 @@ const PLATFORM_BADGE_TONE = {
   slack: 'bg-purple-900/40 text-purple-100 border-purple-400/55',
   discord: 'bg-indigo-900/40 text-indigo-100 border-indigo-400/55',
   feishu: 'bg-teal-900/40 text-teal-100 border-teal-400/55',
+  github: 'bg-slate-900 text-slate-100 border-slate-400',
 };
 
 function badgeHtml(label, tone, extraClass = '') {
@@ -387,11 +389,22 @@ function summonPlatformOf(msg) {
 // channel's post is a channel update. An arrival stored before its kind was recorded names its place and no kind, so it
 // reads as a channel update.
 function inboundUpdateLabel(msg, platform) {
+  if (platform === 'github') return 'PR update';
   const block = msg[platform];
   if (block.listener_arrival === 'thread') return 'Thread update';
   if (block.listener_arrival === 'channel') return 'Channel update';
   if (block.listener_arrival === 'mention' || !block.place) return '@mention';
   return 'Channel update';
+}
+
+// A GitHub message's text as HTML. The text is GitHub's, so it is escaped first. Then the labels the server writes at
+// the start of a line show bold, a backtick span shows as code, and a github.com address is a link.
+function githubTextHtml(content) {
+  return escapeHtml(content)
+    .replace(/^\*\*(Review finding|Review|Comment|Check failed|Merge conflict|Merged|Closed)\*\*/gm, '<b>$1</b>')
+    .replace(/`([^`\n]+)`/g, '<code class="font-mono">$1</code>')
+    .replace(/https:\/\/github\.com\/[A-Za-z0-9._~\/#?=%-]+/g,
+      (url) => `<a class="text-blue-400" href="${url}" target="_blank" rel="noopener">${url}</a>`);
 }
 
 // The writer of an inbound platform message: the name its listener stored in from_session_name. A summon stored before
@@ -490,6 +503,7 @@ const CHAT_ONLY = {
   PENDING_TRIGGER_BELL_SVG_PATH,
   SEPARATOR_ROLE,
   platformLabel,
+  githubTextHtml,
   platformBadgeHtml,
   webBadgeHtml,
   threadReplyOf,

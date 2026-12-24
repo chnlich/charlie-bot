@@ -273,7 +273,7 @@ pub const INPUT_IDS: &str = "input_ids";
 /// The event a session records when the listener of a place leaves it: the place moved to another session or was
 /// removed. Its [`INPUT_IDS`] are the waiting inputs that left with it, so they are no longer pending here.
 pub const LISTENER_MOVED: &str = "listener_moved";
-/// The platform of the place a `listener_moved` event names (`slack`, `discord`, `feishu`).
+/// The platform of the place a `listener_moved` event names (`slack`, `discord`, `feishu`, `github`).
 pub const LISTENER_PLATFORM: &str = "platform";
 /// The place key a `listener_moved` event names, as the listener file is named.
 pub const LISTENER_PLACE: &str = "place";
@@ -305,6 +305,8 @@ pub const LISTENER_MOVED_HERE: &str = "moved_here";
 pub const LISTENER_MOVED_AWAY: &str = "moved_away";
 /// The place left this session with no new session: the session listened to nothing.
 pub const LISTENER_REMOVED: &str = "removed";
+/// The `listener_moved` kind of a pull request that GitHub answers does not exist.
+pub const LISTENER_NOT_FOUND: &str = "not_found";
 /// The session attached another place, so the place it held left it.
 pub const LISTENER_SWITCHED: &str = "switched";
 pub const TASK_TRIGGERED: &str = "task_triggered";
@@ -599,11 +601,28 @@ pub fn is_real_user_message(event: &impl EventFields) -> bool {
 /// platform key; the Slack, Discord and Feishu tests pin every key to this list.
 pub const THREAD_PLATFORM_KEYS: &[&str] = &["slack", "discord", "feishu"];
 
+/// The platform block key of a message that a listened GitHub pull request delivered.
+pub const GITHUB_PLATFORM_KEY: &str = "github";
+
+/// The block keys of every message that arrives from an outside platform, which the page draws as an arriving message.
+/// GitHub is one of them and no thread platform: its messages summon nothing and ask for no reply.
+pub const ARRIVAL_PLATFORM_KEYS: &[&str] = &["slack", "discord", "feishu", GITHUB_PLATFORM_KEY];
+
 /// Return whether an event is a thread platform summon: an `agent_message` whose `slack`, `discord` or `feishu` block
 /// has no `nudge_of`. A nudge wakes a session on a thread it already joined and repeats no request.
 pub fn is_platform_summon(event: &impl EventFields) -> bool {
+  carries_block_of(event, THREAD_PLATFORM_KEYS)
+}
+
+/// Return whether an event is a message that an outside platform delivered: a thread platform summon or a GitHub
+/// message.
+pub fn is_platform_arrival(event: &impl EventFields) -> bool {
+  carries_block_of(event, ARRIVAL_PLATFORM_KEYS)
+}
+
+fn carries_block_of(event: &impl EventFields, keys: &[&str]) -> bool {
   event.field("type").and_then(EventFields::as_str_field) == Some(AGENT_MESSAGE)
-    && THREAD_PLATFORM_KEYS.iter().any(|key| {
+    && keys.iter().any(|key| {
       event.field(key).is_some_and(|block| block.is_object() && !block.has_field(NUDGE_OF))
     })
 }
@@ -623,7 +642,7 @@ pub fn is_user_or_summon_message(message: &Value) -> bool {
   }
   let mut event = message.clone();
   event["type"] = Value::String(kind.to_owned());
-  is_real_user_message(&event) || is_platform_summon(&event)
+  is_real_user_message(&event) || is_platform_arrival(&event)
 }
 
 #[cfg(test)]

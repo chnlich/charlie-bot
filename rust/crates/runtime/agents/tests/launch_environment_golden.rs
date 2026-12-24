@@ -287,7 +287,7 @@ fn main_config() -> CharlieBotConfig {
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
-    github: GithubConfig { user_token_command: None, app_token_command: None },
+    github: GithubConfig { app_login: None, user_token_command: None, app_token_command: None },
     linear: Default::default(),
     accounts: charliebot_core::accounts::AccountsConfig::default(),
     sections: Sections::default(),

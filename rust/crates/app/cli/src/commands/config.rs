@@ -345,13 +345,17 @@ mod tests {
 
   #[test]
   fn github_prints_its_token_commands() {
-    let yaml = "github:\n  user_token_command: /synthetic/user-token\n  app_token_command: /synthetic/app-token\n";
+    let yaml = "github:\n  user_token_command: /synthetic/user-token\n  app_token_command: /synthetic/app-token\n  app_login: synthetic-app\n";
     let (_home, registry, cfg) = load_yaml(yaml);
     assert!(known_key("github", &registry));
     let stdout = get("github", &cfg, &registry).expect("github prints");
     assert_eq!(
       serde_json::from_str::<Value>(stdout.trim_end()).unwrap(),
-      json!({ "user_token_command": "/synthetic/user-token", "app_token_command": "/synthetic/app-token" })
+      json!({
+        "user_token_command": "/synthetic/user-token",
+        "app_token_command": "/synthetic/app-token",
+        "app_login": "synthetic-app"
+      })
     );
   }
 

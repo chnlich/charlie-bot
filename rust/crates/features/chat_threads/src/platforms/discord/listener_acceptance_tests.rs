@@ -353,6 +353,7 @@ async fn a_discord_link_attaches_its_thread_and_a_malformed_link_is_refused_by_n
     &format!("https://discord.com/channels/{GUILD}/{THREAD}"),
     None,
     false,
+    false,
   )
   .await
   .expect("the thread link attaches");
@@ -362,10 +363,16 @@ async fn a_discord_link_attaches_its_thread_and_a_malformed_link_is_refused_by_n
     listener_files::read_listener(&root, DISCORD.name, &key).expect("the listener file reads");
   assert_eq!(file.expect("the thread's listener file exists").session_id, "s-attach");
 
-  let refused =
-    attach(&home.handles, "s-attach", "https://discord.com/channels/not-a-place", None, false)
-      .await
-      .expect_err("a malformed link is refused");
+  let refused = attach(
+    &home.handles,
+    "s-attach",
+    "https://discord.com/channels/not-a-place",
+    None,
+    false,
+    false,
+  )
+  .await
+  .expect_err("a malformed link is refused");
   assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
   assert!(refused.to_string().contains("names no Slack, Discord or Feishu place"), "{refused}");
 }
@@ -554,7 +561,7 @@ async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_eve
   home.fake().channels.insert(PARENT.to_string(), vec![root_post]);
   home.fake().channels.insert(root.clone(), vec![early_reply]);
   let link = format!("https://discord.com/channels/{GUILD}/{PARENT}");
-  attach(&home.handles, "s-late", &link, Some("discord"), false).await.unwrap();
+  attach(&home.handles, "s-late", &link, Some("discord"), false, false).await.unwrap();
 
   let client = discord_client(&home);
   let adapter = listener_adapter(&home.handles, client.as_ref().clone());

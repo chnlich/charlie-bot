@@ -84,6 +84,17 @@ async fn an_open_manager_with_an_active_listener_passes_on_both_paths() {
 }
 
 #[tokio::test]
+async fn a_listened_pull_request_alone_does_not_wake_its_session_on_both_paths() {
+  // Passed checks wake nothing, so a session that waits for green checks still gets its reminder.
+  for direct in PATHS {
+    let home = Home::new();
+    let root = home.manager("root", None).await;
+    listen(&home, "github", "acme.widgets.7", &root).await;
+    assert_eq!(answer_on(&home, &web_turn(&root), direct).await, block(), "direct: {direct}");
+  }
+}
+
+#[tokio::test]
 async fn a_listener_removed_or_moved_to_another_session_stops_the_wake_on_both_paths() {
   for direct in PATHS {
     let home = Home::new();

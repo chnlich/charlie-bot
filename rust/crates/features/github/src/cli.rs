@@ -11,6 +11,7 @@ use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::files;
+use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_tasks::cold_read_draft_card;
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
@@ -28,6 +29,8 @@ struct GithubCli {
 enum GithubCommand {
   /// A pull request or comment in the operator's name; `[AI auto reply]` sends without a click
   Draft(DraftArgs),
+  /// Add a pull request link to the places this session listens to; `--move` takes it from the session that holds it
+  Listen(ListenArgs),
 }
 
 #[derive(Args)]
@@ -61,6 +64,9 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: GithubCli = cli_args::parse("charliebot github", args);
   match cli.command {
     GithubCommand::Draft(args) => draft(&args, host),
+    GithubCommand::Listen(args) => {
+      listen::listen("github", &args.link, args.move_place, args.session.as_deref())
+    }
   }
 }
 

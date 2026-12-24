@@ -27,7 +27,7 @@ use syn::{
   UseTree,
 };
 
-const CHAT_CHANNELS: [&str; 3] = ["slack", "discord", "feishu"];
+const CHAT_CHANNELS: [&str; 4] = ["slack", "discord", "feishu", "github"];
 
 /// The runtime layers, keyed by the crate's directory name under `rust/crates/runtime`.
 ///

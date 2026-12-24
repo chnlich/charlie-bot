@@ -5,6 +5,7 @@ use charliebot_shell_harness::write_executable;
 use super::*;
 
 mod gate;
+mod listen;
 
 /// The wrapper script of this checkout, as the tests run it for real.
 fn script() -> PathBuf {
@@ -183,6 +184,8 @@ for a in "$@"; do
   printf 'argv:%s\n' "$a" >> '{record}'
 done
 printf 'token:%s\n' "${{GH_TOKEN-}}" >> '{record}'
+[ -z "${{GH_OUT-}}" ] || printf '%s\n' "$GH_OUT"
+exit ${{GH_EXIT:-0}}
 "#,
         record = record.display()
       ),
@@ -256,6 +259,10 @@ esac
 
   /// The same call with the token command unset, as the server leaves it without the config key.
   fn run_without_token_command(&self, args: &[&str]) -> std::process::Output {
+    self.run_without_token_with(args, &[])
+  }
+
+  fn run_without_token_with(&self, args: &[&str], extra: &[(&str, &str)]) -> std::process::Output {
     let mut command = Command::new(script());
     command
       .args(args)
@@ -264,6 +271,9 @@ esac
       .env_remove("GH_TOKEN")
       .env_remove("GITHUB_TOKEN")
       .env_remove(TOKEN_COMMAND_VAR);
+    for (name, value) in extra {
+      command.env(name, value);
+    }
     command.output().expect("the wrapper script runs")
   }
 

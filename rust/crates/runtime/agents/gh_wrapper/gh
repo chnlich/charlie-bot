@@ -48,6 +48,14 @@
 # GraphQL and the checkout, and gives no -R advice: gh api takes no -R flag.
 # The wrapper never sets GH_TOKEN for a call outside the text-carrying
 # set and never falls back to the personal login after a token error.
+#
+# A call that creates a pull request (gh pr create, a gh api POST to
+# repos/<owner>/<repo>/pulls, a GraphQL createPullRequest mutation) also starts
+# the session's listening to it, with `charliebot github listen`, when its
+# standard output carries the pull request's URL, whatever its exit status. The
+# caller gets the same output and exit status; a listening that did not start
+# adds one line on standard error. A pull request of the CharlieBot repository
+# starts none, and neither does a call whose standard output is a terminal.
 
 set -u
 
@@ -140,10 +148,6 @@ fi
 if [ "$(cd -- "$(dirname -- "$real_gh")" && pwd -P)" = "$self_dir" ]; then
   printf "gh-wrapper: '%s' is this wrapper, not the real gh; fix PATH\n" "$0" >&2
   exit 127
-fi
-
-if [ -z "$TOKEN_CMD" ]; then
-  exec "$real_gh" "$@"
 fi
 
 # The repository gh itself resolves from the current directory, read through
@@ -701,6 +705,57 @@ record_query_value() {
   esac
 }
 
+# The owner/repo a GitHub URL names: an https, http, ssh or scp-style remote, or a pull request URL. Any other shape
+# prints nothing and fails.
+github_owner_repo() {
+  local rest owner repo
+  case $1 in
+    https://github.com/*) rest=${1#https://github.com/} ;;
+    http://github.com/*) rest=${1#http://github.com/} ;;
+    ssh://git@github.com/*) rest=${1#ssh://git@github.com/} ;;
+    git@github.com:*) rest=${1#git@github.com:} ;;
+    *) return 1 ;;
+  esac
+  case $rest in
+    */*) ;;
+    *) return 1 ;;
+  esac
+  owner=${rest%%/*}
+  rest=${rest#*/}
+  repo=${rest%%/*}
+  repo=${repo%.git}
+  if [ -z "$owner" ] || [ -z "$repo" ]; then
+    return 1
+  fi
+  printf '%s/%s\n' "$owner" "$repo"
+}
+
+# The CharlieBot repository: the GitHub owner/repo of the origin of the checkout CHARLIEBOT_REPO_ROOT names.
+charliebot_repo() {
+  local origin
+  if [ -z "${CHARLIEBOT_REPO_ROOT:-}" ]; then
+    return 1
+  fi
+  origin=$(git -C "$CHARLIEBOT_REPO_ROOT" remote get-url origin) || return 1
+  github_owner_repo "$origin"
+}
+
+# GitHub owner and repository names compare without case.
+same_repo() {
+  [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
+}
+
+# Set `method` to the HTTP method of this gh api call: -X/--method, else POST when fields are given, else GET.
+api_call_method() {
+  method=$api_method
+  if [ -z "$method" ] && [ "$api_fields" -eq 1 ]; then
+    method=POST
+  fi
+  if [ -z "$method" ]; then
+    method=GET
+  fi
+}
+
 classify "$@"
 
 # The gh api endpoint with its host and leading slash removed, so a REST path
@@ -716,6 +771,87 @@ if [ "$cmd" = api ]; then
       ;;
   esac
   path=${path#/}
+fi
+
+# creates_pull names the form of a call that creates a pull request: pr or api. It is empty for every other call.
+creates_pull=
+case $cmd in
+  pr)
+    case $action in
+      create|new) creates_pull=pr ;;
+    esac
+    ;;
+  api)
+    if [ "$path" = graphql ]; then
+      if [ "$(graphql_call_kind)" = mutation ]; then
+        create_doc=$api_query
+        if [ "$api_query_file" -eq 1 ]; then
+          create_doc=$(cat -- "$api_query" 2>/dev/null || true)
+        fi
+        case $create_doc in
+          *createPullRequest*) creates_pull=api ;;
+        esac
+      fi
+    else
+      api_call_method
+      case $method in
+        [Pp][Oo][Ss][Tt])
+          case ${path%%[?#]*} in
+            repos/*/*/*/*) ;;
+            repos/*/*/pulls) creates_pull=api ;;
+          esac
+          ;;
+      esac
+    fi
+    ;;
+esac
+
+listen_failed() {
+  printf 'gh-wrapper: listening to the pull request did not start; run: charliebot github listen %s\n' "$1" >&2
+}
+
+# Start the session's listening to the pull request at $1. The call has a short time limit and sees no GitHub token.
+# CharlieBot's own pull requests start none.
+listen_to_pull() {
+  listen_charlie=$(charliebot_repo 2>/dev/null) || listen_charlie=
+  listen_repo=$(github_owner_repo "$1") || listen_repo=
+  if [ -n "$listen_charlie" ] && same_repo "$listen_charlie" "$listen_repo"; then
+    return 0
+  fi
+  env -u GH_TOKEN timeout 15 charliebot github listen "$1" >/dev/null 2>&1 || listen_failed "$1"
+}
+
+# Print the pull request URL that the output in the file $1 names: the line gh pr create prints, or the first pull
+# request URL of a gh api reply, whose own html_url comes before any text a person wrote.
+created_pull_url() {
+  if [ "$creates_pull" = pr ]; then
+    grep -E '^https://github\.com/[^/[:space:]]+/[^/[:space:]]+/pull/[0-9]+$' "$1" | tail -n 1
+  else
+    grep -oE 'https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/pull/[0-9]+' "$1" | head -n 1
+  fi
+}
+
+# Run the real gh with this call's arguments and end with its status. A creating call runs as a child, and its standard
+# output is copied to a file that names the pull request.
+run_gh() {
+  if [ -z "$creates_pull" ] || [ -t 1 ]; then
+    exec "$real_gh" "$@"
+  fi
+  run_dir=$(mktemp -d "${TMPDIR:-/tmp}/gh-wrapper-create.XXXXXX") || exit 1
+  { "$real_gh" "$@"; printf '%s\n' "$?" > "$run_dir/status"; } | tee "$run_dir/out"
+  run_status=$(cat "$run_dir/status")
+  pull_url=$(created_pull_url "$run_dir/out")
+  rm -rf "$run_dir"
+  if [ -n "$pull_url" ]; then
+    listen_to_pull "$pull_url"
+  elif [ "$creates_pull" = api ] && [ "$run_status" -eq 0 ]; then
+    listen_failed '<PR link>'
+  fi
+  exit "$run_status"
+}
+
+if [ -z "$TOKEN_CMD" ]; then
+  run_gh "$@"
 fi
 
 is_text=0
@@ -775,13 +911,7 @@ case $cmd in
     esac
     ;;
   api)
-    method=$api_method
-    if [ -z "$method" ] && [ "$api_fields" -eq 1 ]; then
-      method=POST
-    fi
-    if [ -z "$method" ]; then
-      method=GET
-    fi
+    api_call_method
     # The GraphQL document's operation decides for every method: a query passes, a mutation is a write, and a
     # subscription or an unreadable document is refused with the operation type it read.
     if [ "$path" = graphql ]; then
@@ -826,51 +956,11 @@ pr_view() {
   fi
 }
 
-# The owner/repo a GitHub URL names: an https, http, ssh or scp-style remote, or a pull request URL. Any other shape
-# prints nothing and fails.
-github_owner_repo() {
-  local rest owner repo
-  case $1 in
-    https://github.com/*) rest=${1#https://github.com/} ;;
-    http://github.com/*) rest=${1#http://github.com/} ;;
-    ssh://git@github.com/*) rest=${1#ssh://git@github.com/} ;;
-    git@github.com:*) rest=${1#git@github.com:} ;;
-    *) return 1 ;;
-  esac
-  case $rest in
-    */*) ;;
-    *) return 1 ;;
-  esac
-  owner=${rest%%/*}
-  rest=${rest#*/}
-  repo=${rest%%/*}
-  repo=${repo%.git}
-  if [ -z "$owner" ] || [ -z "$repo" ]; then
-    return 1
-  fi
-  printf '%s/%s\n' "$owner" "$repo"
-}
-
-# The CharlieBot repository: the GitHub owner/repo of the origin of the checkout CHARLIEBOT_REPO_ROOT names.
-charliebot_repo() {
-  local origin
-  if [ -z "${CHARLIEBOT_REPO_ROOT:-}" ]; then
-    return 1
-  fi
-  origin=$(git -C "$CHARLIEBOT_REPO_ROOT" remote get-url origin) || return 1
-  github_owner_repo "$origin"
-}
-
 # The owner/repo of the pull request, as gh resolves its selector and repository flag.
 pr_repo() {
   local url
   url=$(pr_view --json url --jq .url) || return 1
   github_owner_repo "$url"
-}
-
-# GitHub owner and repository names compare without case.
-same_repo() {
-  [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
 }
 
 merge_gate() {
@@ -947,7 +1037,7 @@ if [ "$cmd" = api ] && [ -n "$api_merge_path" ]; then
 fi
 
 if [ "$is_text" -ne 1 ]; then
-  exec "$real_gh" "$@"
+  run_gh "$@"
 fi
 
 owner_repo=
@@ -1015,11 +1105,11 @@ case $status in
     fi
     GH_TOKEN=$token
     export GH_TOKEN
-    exec "$real_gh" "$@"
+    run_gh "$@"
     ;;
   3)
     rm -f "$tmp_err"
-    exec "$real_gh" "$@"
+    run_gh "$@"
     ;;
   *)
     printf 'gh-wrapper: %s --write %s exited %s; nothing was run\n' "$TOKEN_CMD" "$owner_repo" "$status" >&2

@@ -343,6 +343,10 @@ impl Dispatcher {
     Ok(())
   }
 
+  pub(crate) fn features(&self) -> &FeatureContext {
+    &self.features
+  }
+
   /// Return the pending inputs that ask for a turn: every pending input but the deferred ones
   /// (`deferred_delivery`).
   pub fn pending_inputs(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {

@@ -1,12 +1,12 @@
 {% from 'partials/close_button.html' import close_button %}
-{#- The session listener dialog: one input takes a link of a chat platform this instance configured, and the field is
-    hidden while none is configured. One card per place the session listens to, each with its own Remove. The preview
-    names the platform and scope the link carries, and Save adds the place, moving it when another session holds it.
-    Escape and a click on the backdrop close it. -#}
+{#- The session listener dialog: one input takes a link of a chat platform this instance configured, or a GitHub pull
+    request link. One card per place the session listens to, each with its own Remove. The preview names the platform
+    and scope the link carries, and Save adds the place, moving it when another session holds it. Escape and a click on
+    the backdrop close it. -#}
 {% set platforms = chat_link_platforms() %}
-{% set link_class = 'listener-link-field' if platforms else 'listener-link-field hidden' %}
-{% set add_label = platforms ~ ' channel or message link' if platforms else '' %}
-{% set edit_label = 'Add another ' ~ platforms ~ ' channel or message link' if platforms else '' %}
+{% set chat_links = platforms ~ ' channel or message link, or ' if platforms else '' %}
+{% set add_label = chat_links ~ 'GitHub pull request link' %}
+{% set edit_label = 'Add another ' ~ add_label %}
 <div id="listener-modal" class="listener-modal hidden" data-platforms="{{ platforms }}"
      onclick="closeListenerDialogOnBackdrop(event)">
   <div class="listener-box" role="dialog" aria-modal="true" aria-labelledby="listener-modal-title">
@@ -19,7 +19,7 @@
     </div>
     <div class="listener-body">
       <div id="listener-current" class="listener-cards hidden"></div>
-      <div class="{{ link_class }}">
+      <div class="listener-link-field">
         <label for="listener-link" class="listener-field-label">
           <span id="listener-label-add">{{ add_label }}</span>
           <span id="listener-label-edit" class="hidden">{{ edit_label }}</span>
@@ -29,9 +29,11 @@
                onkeydown="if (event.key === 'Enter') saveListenerDialog()" />
       </div>
       <div id="listener-preview" class="listener-preview"></div>
-      <div class="{{ link_class }}">
-        <div class="listener-hint">A channel link listens to the whole channel; a message link listens to its thread.
-          If another session listens there, Save moves it here.</div>
+      <div class="listener-link-field">
+        <div class="listener-hint">
+          {%- if platforms %}A channel link listens to the whole channel; a message link listens to its thread.
+          {% endif %}A pull request link listens to the pull request. If another session listens there, Save moves it
+          here.</div>
       </div>
       <div id="listener-error" class="listener-error hidden"></div>
     </div>

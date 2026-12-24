@@ -1,4 +1,4 @@
-//! The `listen` verb the chat platforms share: `charliebot <platform> listen <link> [--move]` attaches the session to the
+//! The `listen` verb the listener platforms share: `charliebot <platform> listen <link> [--move]` attaches the session to the
 //! place the link names. The server resolves the link, reads the place and answers the listener it attached
 //! (`PUT /api/sessions/{id}/listener`). A place another session holds moves only with `--move`; without it the server
 //! answers 409 and names the holder.
@@ -15,7 +15,7 @@ use crate::route;
 /// The listen verb's arguments: the link of the place, whether to move it from the session that holds it, and the session.
 #[derive(Args)]
 pub struct ListenArgs {
-  /// The link of the channel or thread to listen to
+  /// The link of the channel, thread or pull request to listen to
   pub link: String,
   /// Move the place here from the session that holds it. Without it, a place another session holds is refused.
   #[arg(long = "move")]

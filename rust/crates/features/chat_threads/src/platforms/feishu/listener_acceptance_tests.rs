@@ -754,6 +754,7 @@ async fn a_feishu_link_attaches_its_group_and_a_malformed_link_is_refused_by_nam
     &format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}"),
     None,
     false,
+    false,
   )
   .await
   .expect("the group link attaches");
@@ -767,6 +768,7 @@ async fn a_feishu_link_attaches_its_group_and_a_malformed_link_is_refused_by_nam
     "s-attach",
     "https://ws.feishu.cn/messenger/?openChatId=xx_synthetic",
     None,
+    false,
     false,
   )
   .await
@@ -970,7 +972,7 @@ async fn a_group_catch_up_lands_no_topic_reply_from_before_the_attach_and_every_
   let home = Home::with_api(&stub);
   home.plain_session("s-late").await;
   let link = format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}");
-  attach(&home.handles, "s-late", &link, Some("feishu"), false).await.unwrap();
+  attach(&home.handles, "s-late", &link, Some("feishu"), false, false).await.unwrap();
 
   backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
   home.features.store.archive_session("s-late").await.unwrap();

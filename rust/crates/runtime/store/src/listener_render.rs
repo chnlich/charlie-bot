@@ -48,6 +48,9 @@ pub(crate) fn render_listener<E: EventFields>(event: &E, departure: bool) -> Sto
     event_types::LISTENER_REMOVED => {
       format!("Listener removed from {label}; {count} waiting message(s) withdrawn")
     }
+    event_types::LISTENER_NOT_FOUND => {
+      format!("Listener removed from {label}; GitHub answers that it does not exist")
+    }
     event_types::LISTENER_SWITCHED => {
       format!("Session switched away from {label}; {count} waiting message(s) withdrawn")
     }

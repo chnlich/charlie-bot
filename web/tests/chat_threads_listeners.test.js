@@ -22,7 +22,7 @@ const DIALOG_IDS = [
   'listener-label-edit', 'listener-link', 'listener-error', 'listener-save-btn', 'listener-preview',
 ];
 
-const PLATFORM_LABELS = {slack: 'Slack', discord: 'Discord', feishu: 'Feishu'};
+const PLATFORM_LABELS = {slack: 'Slack', discord: 'Discord', feishu: 'Feishu', github: 'GitHub'};
 
 function buildContext() {
   lastRendered = {};
@@ -117,6 +117,8 @@ const SLACK_THREAD_LISTENER = {platform: 'slack', place: 'T1-C1-1796031704.83489
   label: 'Slack #synthetic-training-alerts thread 1796031704.834899', scope: 'thread'};
 const DISCORD_LISTENER = {platform: 'discord', place: 'G1-P1', label: 'Discord #synthetic-ops', scope: 'channel'};
 const THREE_LISTENERS = [SLACK_CHANNEL_LISTENER, SLACK_THREAD_LISTENER, DISCORD_LISTENER];
+const PULL_LISTENER = {platform: 'github', place: 'acme.widgets.7', label: 'GitHub acme/widgets#7',
+  scope: 'pull_request'};
 
 test('Save sends the link with move set, so a place another session holds moves here', async () => {
   const {context, elements, requests} = buildContext();
@@ -397,8 +399,9 @@ test('the Settings menu item names Edit listener for a listening row and carries
   dataset.platforms = 'Slack';
   const [add] = source.items({listenerSessionName: 'Row', listenerArchived: 'false'}, 's8');
   assert.equal(add.label, 'Add listener…');
+  // With no chat platform configured the dialog still takes a pull request link.
   dataset.platforms = '';
-  assert.deepEqual(plain(source.items({listenerSessionName: 'Row', listenerArchived: 'false'}, 's8')), []);
+  assert.equal(source.items({listenerSessionName: 'Row', listenerArchived: 'false'}, 's8').length, 1);
 });
 
 test('several places draw a count with one dot per platform, a pill with the others, and a card with Remove each', async () => {
@@ -422,6 +425,27 @@ test('several places draw a count with one dot per platform, a pill with the oth
   requests.length = 0;
   await context.removeListenerDialog(2);
   assert.equal(requests[0].url, '/api/sessions/sd/listener?platform=discord&place=G1-P1');
+});
+
+test('pull requests draw no pill and no sidebar line, and each has a dialog card with its Remove', async () => {
+  const {context, registrations, documentListeners, elements, requests} = buildContext();
+  const [note] = registrations.notes;
+  assert.equal(note({listeners: [PULL_LISTENER], status: 'active'}, 'all'), '');
+  renderSession(documentListeners, {id: 'sd', listeners: [PULL_LISTENER], status: 'active'});
+  assert.equal(headerHtml(registrations), '');
+
+  renderSession(documentListeners,
+      {id: 'sd', listeners: [PULL_LISTENER, SLACK_THREAD_LISTENER], status: 'active'});
+  assert.match(headerHtml(registrations), /class="pbadge slack"/);
+  assert.doesNotMatch(headerHtml(registrations), /lp-more|widgets/);
+
+  context.openDisplayedListenerDialog();
+  const cards = elements.get('listener-current').innerHTML;
+  assert.match(cards, /GitHub acme\/widgets#7/);
+  assert.equal(cards.match(/removeListenerDialog\(\d\)/g).length, 2);
+  requests.length = 0;
+  await context.removeListenerDialog(0);
+  assert.equal(requests[0].url, '/api/sessions/sd/listener?platform=github&place=acme.widgets.7');
 });
 
 test('a moved-away event links to the session the place went to and names it', () => {

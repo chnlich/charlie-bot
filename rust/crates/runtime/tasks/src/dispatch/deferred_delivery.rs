@@ -9,12 +9,13 @@
 //! A deferred input does not keep its session open. When the session closes first, no turn reads the input; the event
 //! stays in the closed session's event log.
 //!
-//! A child report of a close that the user's own action wrote is deferred too (`close_report_is_deferred`). The parent
-//! reads it at its next turn, and `Dispatcher::wake_parent` starts no turn for it.
+//! A child report is deferred too when the close is the user's own action or was written by the report's recipient
+//! itself, an agent's cancel of its child or a parent's archive (`close_report_is_deferred`). The parent reads it at
+//! its next turn, and `Dispatcher::wake_parent` starts no turn for it.
 
 use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER};
+use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_USER, REPORT_TO_FIELD};
 use charliebot_store::{ChatEvent, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
 
@@ -38,11 +39,17 @@ pub fn deferred_field() -> (String, Value) {
   (event_types::NO_WAKE.to_string(), json!(true))
 }
 
-/// Whether the parent report of `close` is deferred. The user's own action (archive or cancel from the UI) writes a
-/// close whose actor is the user, so its report waits for the parent's next turn. A close that an agent, the server or
-/// a sequence writes keeps its wake.
+/// Whether the parent report of `close` is deferred, read from the stored close fact. Deferred closes are the user's
+/// own (the actor is the user), an agent's cancel (`CompletionService::cancel_task` lets an agent cancel only a direct
+/// child of its own task, so the canceller is the recipient), and an archive whose `archived_by` is the `report_to`
+/// recipient. Every other close keeps its wake.
 pub fn close_report_is_deferred(close: &ChatEvent) -> bool {
-  close.get(ACTOR_FIELD).and_then(CompactValue::as_str) == Some(ACTOR_USER)
+  let text = |key: &str| close.get(key).and_then(CompactValue::as_str);
+  match text(ACTOR_FIELD) {
+    Some(ACTOR_USER) => true,
+    Some(ACTOR_AGENT) if text("outcome") == Some("cancelled") => true,
+    _ => text("archived_by").is_some_and(|by| text(REPORT_TO_FIELD) == Some(by)),
+  }
 }
 
 /// Whether the input was admitted deferred.

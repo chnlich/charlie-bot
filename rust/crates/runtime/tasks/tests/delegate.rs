@@ -1288,18 +1288,6 @@ async fn settle_launches(
   settle_runs(stack, session_id).await
 }
 
-/// Runs the turn that an agent archive leaves pending on the archiving manager. The scripts pop in the order of the
-/// launches, so this turn runs before the relayed one. `launches` counts every turn launched so far, this one included.
-async fn settle_archive_notice(
-  stack: &Stack,
-  scripts: &Scripts,
-  manager: &str,
-  launches: usize,
-) -> anyhow::Result<()> {
-  stack.dispatch.dispatch_pending(manager).await?;
-  settle_launches(stack, scripts, manager, launches).await
-}
-
 /// Asserts that one relay from `manager` reopened the archived `child`: one restore record whose actor is the manager,
 /// the message admitted once, and one turn on that message that resumes the conversation `native_id`.
 async fn assert_relay_reopens(
@@ -1361,7 +1349,6 @@ async fn session_send_reopens_a_child_its_manager_archived_and_resumes_its_conve
 -> anyhow::Result<()> {
   let scripts = Scripts::new(vec![
     native_result_script("child-native", "first turn"),
-    result_script("root notice"),
     result_script("second turn"),
   ]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
@@ -1374,7 +1361,6 @@ async fn session_send_reopens_a_child_its_manager_archived_and_resumes_its_conve
     .completion
     .archive_subtree(&child.id, Some("archive-child"), "archived by the root", &[], &[], &authority)
     .await?;
-  settle_archive_notice(&stack, &scripts, &root.id, 2).await?;
   assert_relay_reopens(&stack, &scripts, &root.id, &child.id, "child-native").await
 }
 
@@ -1384,7 +1370,6 @@ async fn session_send_reopens_a_child_its_manager_archived_and_resumes_its_conve
 async fn session_send_reopens_a_grandchild_under_an_archived_child() -> anyhow::Result<()> {
   let scripts = Scripts::new(vec![
     native_result_script("grand-native", "first turn"),
-    result_script("root notice"),
     result_script("second turn"),
   ]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
@@ -1399,7 +1384,6 @@ async fn session_send_reopens_a_grandchild_under_an_archived_child() -> anyhow::
     .completion
     .archive_subtree(&child.id, Some("archive-child"), "archived by the root", &[], &[], &authority)
     .await?;
-  settle_archive_notice(&stack, &scripts, &root.id, 2).await?;
   assert_eq!(stack.store().task_state(&grandchild.id)?, "archived");
   assert_relay_reopens(&stack, &scripts, &root.id, &grandchild.id, "grand-native").await?;
   let child_reopens = reopened_facts(&stack, &child.id)?;

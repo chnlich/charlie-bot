@@ -744,47 +744,49 @@ async fn operator_archive_of_child_delivers_one_deferred_report_without_waking_p
 }
 
 #[tokio::test]
-async fn agent_archive_of_child_still_wakes_the_parent() {
+async fn agent_archive_defers_its_report_only_when_the_recipient_archived() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let child = h.base.create_task("child", Some(&root.id), TaskProfile::Manager, "Child").await;
+  let mid = h.base.create_task("mid", Some(&root.id), TaskProfile::Manager, "Mid").await;
+  let leaf = h.base.create_task("leaf", Some(&mid.id), TaskProfile::Manager, "Leaf").await;
   let wakes = Arc::new(AtomicUsize::new(0));
   h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&wakes)))));
+  let by_root = ArchiveAuthority::Agent { caller_task_id: root.id.clone() };
+  let report_to = |parent_id: &str| {
+    h.base
+      .store
+      .load_all_facts(parent_id)
+      .unwrap()
+      .into_iter()
+      .find(|event| event["type"] == event_types::CHILD_REPORT)
+      .unwrap()
+  };
 
   h.completion
-    .archive_subtree(
-      &child.id,
-      Some("archive-child"),
-      "archived by the agent",
-      &[],
-      &[],
-      &ArchiveAuthority::Agent { caller_task_id: root.id.clone() },
-    )
+    .archive_subtree(&child.id, Some("archive-child"), "done", &[], &[], &by_root)
     .await
     .unwrap();
+  let own = report_to(&root.id);
+  assert_eq!(own["outcome"], "archived");
+  assert_eq!(own[event_types::NO_WAKE].to_value(), json!(true));
+  assert_eq!(wakes.load(Ordering::SeqCst), 0, "the parent's own archive starts no turn");
+  assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
 
-  let report = h
-    .base
-    .store
-    .load_all_facts(&root.id)
-    .unwrap()
-    .into_iter()
-    .find(|event| event["type"] == event_types::CHILD_REPORT)
+  h.completion
+    .archive_subtree(&leaf.id, Some("archive-leaf"), "done", &[], &[], &by_root)
+    .await
     .unwrap();
-  assert_eq!(report["outcome"], "archived");
-  assert_eq!(
-    report[event_types::NO_WAKE].to_value(),
-    Value::Null,
-    "an agent's archive report is not deferred"
-  );
-  assert_eq!(wakes.load(Ordering::SeqCst), 1, "the parent is woken once for the agent's archive");
+  assert_eq!(report_to(&mid.id)[event_types::NO_WAKE].to_value(), Value::Null);
+  assert_eq!(wakes.load(Ordering::SeqCst), 1, "another agent's archive wakes the parent once");
 }
 
-#[tokio::test]
-#[ignore = "integration"]
-async fn operator_cancel_of_children_defers_their_reports_for_a_manager_and_a_worker() {
+/// Cancel a manager child and a worker child of one root as `caller_of(root)`, and check that both reports wait for
+/// the root's next turn.
+async fn assert_cancels_of_children_defer_their_reports(
+  caller_of: impl Fn(&str) -> CallerIdentity,
+) {
   let h = CompletionHarness::new();
-  let caller = CallerIdentity::Operator { session_id: None };
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let manager =
     h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager child").await;
@@ -793,6 +795,7 @@ async fn operator_cancel_of_children_defers_their_reports_for_a_manager_and_a_wo
   let wakes = Arc::new(AtomicUsize::new(0));
   h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&wakes)))));
 
+  let caller = caller_of(&root.id);
   h.completion.cancel_task(&manager.id, "cancel-manager-child", "stop", &caller).await.unwrap();
   h.completion.cancel_task(&worker.id, "cancel-worker-child", "stop", &caller).await.unwrap();
 
@@ -811,11 +814,24 @@ async fn operator_cancel_of_children_defers_their_reports_for_a_manager_and_a_wo
     assert_eq!(
       report[event_types::NO_WAKE],
       json!(true),
-      "the operator's cancel report waits for the next turn"
+      "the cancel report waits for the next turn"
     );
   }
-  assert_eq!(wakes.load(Ordering::SeqCst), 0, "the operator's cancels start no parent turn");
+  assert_eq!(wakes.load(Ordering::SeqCst), 0, "the cancels start no parent turn");
   assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn operator_cancel_of_children_defers_their_reports_for_a_manager_and_a_worker() {
+  assert_cancels_of_children_defer_their_reports(|_| CallerIdentity::Operator { session_id: None })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn agent_cancel_of_its_own_children_defers_their_reports() {
+  assert_cancels_of_children_defer_their_reports(|root_id| agent(root_id, "root-run")).await;
 }
 
 #[tokio::test]
@@ -2330,6 +2346,43 @@ async fn recovered_sequence_close_report_takes_the_sequence_outcome() {
   assert_eq!(delivered.len(), 1);
   assert_eq!(delivered[0]["outcome"], "blocked");
   assert_eq!(delivered[0]["summary"], "[Improve loop 1] blocked");
+}
+
+#[tokio::test]
+async fn recovered_close_report_is_deferred_only_for_the_recipients_own_close() {
+  let h = CompletionHarness::new();
+  let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let cases = [
+    ("own-cancel", "cancelled", ACTOR_AGENT, None, true),
+    ("own-archive", "archived", ACTOR_AGENT, Some(root.id.as_str()), true),
+    ("system-cancel", "cancelled", ACTOR_SYSTEM, None, false),
+  ];
+  for (name, outcome, actor, archived_by, deferred) in cases {
+    let child = h.base.create_task(name, Some(&root.id), TaskProfile::Worker, name).await;
+    // The stored close without its report, as a crash between the two appends leaves it.
+    let close = control_events::close_event(control_events::CloseFact {
+      session_id: &child.id,
+      request_id: name,
+      outcome,
+      summary: name,
+      result_refs: &[],
+      run_ids: &[],
+      report_to: Some(&root.id),
+      sequence_outcome: None,
+      archived_with: None,
+      archived_by,
+      actor,
+    });
+    let guard = h.base.store.control_lock().await;
+    h.base.store.append_control_fact(&guard, &child.id, close).await.unwrap();
+    drop(guard);
+    let delivered = h.dispatcher.recover_pending_reports(&child.id).await.unwrap();
+    assert_eq!(delivered.len(), 1, "{name}");
+    let mark = if deferred { json!(true) } else { Value::Null };
+    assert_eq!(delivered[0][event_types::NO_WAKE].to_value(), mark, "{name}");
+  }
+  let pending = h.dispatcher.pending_inputs(&root.id).unwrap();
+  assert_eq!(pending.len(), 1, "only the system's cancel asks for a turn");
 }
 
 #[tokio::test]

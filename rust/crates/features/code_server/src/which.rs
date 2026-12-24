@@ -18,10 +18,11 @@ pub(crate) fn which(command: &str, search_path: Option<&str>) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::path::Path;
 
   use super::which;
 
-  fn executable(path: &std::path::Path) {
+  fn executable(path: &Path) {
     charliebot_shell_harness::write_executable(path, "#!/bin/sh\n");
   }
 

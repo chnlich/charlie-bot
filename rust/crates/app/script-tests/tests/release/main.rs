@@ -13,8 +13,8 @@ mod world;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{CString, OsStr, OsString};
-use std::fs;
-use std::io::{Read, Write};
+use std::fs::{self, File, FileTimes, OpenOptions, Permissions};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
@@ -23,14 +23,16 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, mpsc};
-use std::thread;
+use std::sync::Mutex;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, TempRoot};
 use release_lock::LockHolder;
-use serde_json::json;
+use serde_json::{Deserializer, Map, Value, json};
+use tempfile::Builder;
 use world::{
   SLUG, World, check_runs_json, required_check_names, synthetic_check, synthetic_check_in_suite,
   workflow_runs_json,
@@ -421,7 +423,7 @@ fn test_all_cancelled_ci_runs_refuse_naming_the_conclusion() {
 }
 
 /// One ci.yml run of `sha` as `run list` reports it; a run with no conclusion is in progress.
-fn ci_run(sha: &str, id: i64, event: &str, conclusion: Option<&str>) -> serde_json::Value {
+fn ci_run(sha: &str, id: i64, event: &str, conclusion: Option<&str>) -> Value {
   let status = if conclusion.is_some() { "completed" } else { "in_progress" };
   json!({
     "databaseId": id,
@@ -632,7 +634,7 @@ fn test_a_superseded_pull_request_run_does_not_refuse_the_release() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
   // Suite 1 is the pull request run that the merge cancelled, suite 2 the push run, suite 3 the closed event's run.
-  let mut checks: Vec<serde_json::Value> = required_check_names()
+  let mut checks: Vec<Value> = required_check_names()
     .iter()
     .map(|name| synthetic_check_in_suite(name, "success", 2))
     .collect();
@@ -661,7 +663,7 @@ fn test_a_cancelled_row_of_a_completed_pull_request_run_does_not_refuse_the_rele
   let mut behavior = world.gh_defaults();
   // Suite 1 is a pull request run that concluded failure while its rust-lint job was cancelled; suite 2 is the push
   // run whose green rows carry the release.
-  let mut checks: Vec<serde_json::Value> = required_check_names()
+  let mut checks: Vec<Value> = required_check_names()
     .iter()
     .map(|name| synthetic_check_in_suite(name, "success", 2))
     .collect();
@@ -686,7 +688,7 @@ fn test_a_cancelled_row_of_a_completed_pull_request_run_does_not_refuse_the_rele
 fn test_a_cancelled_row_of_a_completed_push_run_refuses_the_release_beside_a_skipped_closed_run() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
-  let mut checks: Vec<serde_json::Value> = required_check_names()
+  let mut checks: Vec<Value> = required_check_names()
     .iter()
     .map(|name| synthetic_check_in_suite(name, "success", 2))
     .collect();
@@ -719,7 +721,7 @@ fn test_a_failure_row_of_a_cancelled_pull_request_run_leaves_the_check_missing()
   let world = World::new();
   let mut behavior = world.gh_defaults();
   // Suite 1 is the pull request run the merge cancelled; suite 2 is the push run that carries every other check.
-  let mut checks: Vec<serde_json::Value> = required_check_names()
+  let mut checks: Vec<Value> = required_check_names()
     .iter()
     .filter(|name| name.as_str() != "rust-integration")
     .map(|name| synthetic_check_in_suite(name, "success", 2))
@@ -749,7 +751,7 @@ fn test_a_failure_row_of_a_cancelled_pull_request_run_leaves_the_check_missing()
 fn test_a_failure_row_of_a_cancelled_push_run_leaves_the_check_missing() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
-  let mut checks: Vec<serde_json::Value> = required_check_names()
+  let mut checks: Vec<Value> = required_check_names()
     .iter()
     .filter(|name| name.as_str() != "rust-integration")
     .map(|name| synthetic_check_in_suite(name, "success", 2))
@@ -777,7 +779,7 @@ fn test_a_failure_row_of_a_cancelled_push_run_leaves_the_check_missing() {
 fn test_a_passing_run_beside_a_cancelled_runs_failure_passes_the_gate() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
-  let mut checks: Vec<serde_json::Value> = required_check_names()
+  let mut checks: Vec<Value> = required_check_names()
     .iter()
     .map(|name| synthetic_check_in_suite(name, "success", 2))
     .collect();
@@ -802,7 +804,7 @@ fn test_a_passing_run_beside_a_cancelled_runs_failure_passes_the_gate() {
 fn test_a_failure_row_of_a_completed_run_refuses_the_release_and_names_its_url() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
-  let mut checks: Vec<serde_json::Value> = required_check_names()
+  let mut checks: Vec<Value> = required_check_names()
     .iter()
     .map(|name| {
       if name == "rust-integration" {
@@ -869,12 +871,12 @@ fn test_absent_rows_are_pending_while_a_workflow_run_is_open() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
   let names = required_check_names();
-  let waiting: Vec<serde_json::Value> = names
+  let waiting: Vec<Value> = names
     .iter()
     .filter(|name| name.as_str() != "rust-test")
     .map(|name| synthetic_check(name, "completed", Some("success")))
     .collect();
-  let arrived: Vec<serde_json::Value> =
+  let arrived: Vec<Value> =
     names.iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect();
   behavior.check_runs = vec![check_runs_json(waiting), check_runs_json(arrived)];
   behavior.workflow_runs =
@@ -901,12 +903,12 @@ fn test_absent_rows_are_pending_before_the_first_workflow_run() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
   let names = required_check_names();
-  let waiting: Vec<serde_json::Value> = names
+  let waiting: Vec<Value> = names
     .iter()
     .filter(|name| name.as_str() != "rust-test")
     .map(|name| synthetic_check(name, "completed", Some("success")))
     .collect();
-  let arrived: Vec<serde_json::Value> =
+  let arrived: Vec<Value> =
     names.iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect();
   behavior.check_runs = vec![check_runs_json(waiting), check_runs_json(arrived)];
   behavior.workflow_runs = workflow_runs_json(&[]);
@@ -932,7 +934,7 @@ fn test_a_red_row_refuses_at_once_while_rows_are_pending() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
   let names = required_check_names();
-  let red: Vec<serde_json::Value> = names
+  let red: Vec<Value> = names
     .iter()
     .filter(|name| name.as_str() != "rust-test")
     .map(|name| {
@@ -943,7 +945,7 @@ fn test_a_red_row_refuses_at_once_while_rows_are_pending() {
       }
     })
     .collect();
-  let arrived: Vec<serde_json::Value> =
+  let arrived: Vec<Value> =
     names.iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect();
   behavior.check_runs = vec![check_runs_json(red), check_runs_json(arrived)];
   behavior.workflow_runs = workflow_runs_json(&[(1, "push", "in_progress", None)]);
@@ -1873,7 +1875,7 @@ impl LiveServer {
   /// `server_ready`.
   fn start(sandbox: &Sandbox, env: &Env, home: &Path, repo: &Path, listener: TcpListener) -> Self {
     let log = sandbox.dir("live-logs").join("server.log");
-    let log_file = fs::File::create(&log).expect("the live server log");
+    let log_file = File::create(&log).expect("the live server log");
     let mut command = harness::command(harness::built_binary("charliebot-server"), env);
     command
       .current_dir(repo)
@@ -1932,7 +1934,7 @@ impl Drop for MarkerRoot {
   fn drop(&mut self) {
     match fs::remove_dir_all(&self.path) {
       Ok(()) => {}
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => eprintln!("removing {}: {error}", self.path.display()),
     }
   }
@@ -1996,12 +1998,11 @@ impl ServeWorld {
     // The trial's free-space floor reads the free space through this df stub; a test sets df.free-kib beside it.
     let df = sandbox.bin().join("df");
     harness::copy_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/release/stubs/df"), &df);
-    fs::set_permissions(&df, fs::Permissions::from_mode(0o755))
-      .expect("make the df stub executable");
+    fs::set_permissions(&df, Permissions::from_mode(0o755)).expect("make the df stub executable");
     // The tree root sits directly under the temporary directory, not under the sandbox. A --tree-root trial's Chrome
     // socket path is the root plus 68 bytes, and the sandbox's own name would exceed the limit under the runner's
     // TMPDIR. The socket budget is checked by the test_trial_preflight_* tests.
-    let trees = TempRoot::new(tempfile::Builder::new().prefix(TREE_ROOT_PREFIX));
+    let trees = TempRoot::new(Builder::new().prefix(TREE_ROOT_PREFIX));
     let repo = sandbox.dir("repo");
     fs::create_dir_all(repo.join("scripts/release")).expect("the script directory");
     copy_trial_scripts(&repo);
@@ -2344,10 +2345,7 @@ impl ServeWorld {
 }
 
 /// Applies `edit` to the object of the one run record of the seed that has no `ended_at`, then writes the record back.
-fn edit_unsettled_run(
-  seed: &Path,
-  edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
-) {
+fn edit_unsettled_run(seed: &Path, edit: impl FnOnce(&mut Map<String, Value>)) {
   let mut unsettled = Vec::new();
   for session in fs::read_dir(seed).expect("the seed's session directories") {
     let runs = session.expect("a session directory entry").path().join("data").join("runs");
@@ -2356,9 +2354,8 @@ fn edit_unsettled_run(
     }
     for run in fs::read_dir(&runs).expect("a session's run directory") {
       let metadata = run.expect("a run directory entry").path().join("metadata.json");
-      let record: serde_json::Value =
-        serde_json::from_slice(&fs::read(&metadata).expect("a run record"))
-          .expect("a run record JSON");
+      let record: Value = serde_json::from_slice(&fs::read(&metadata).expect("a run record"))
+        .expect("a run record JSON");
       if record["ended_at"].is_null() {
         unsettled.push((metadata, record));
       }
@@ -2578,11 +2575,10 @@ struct RoundScope {
 impl RoundScope {
   fn new(direction: &str) -> Self {
     let round_dir = TempRoot::in_dir(
-      tempfile::Builder::new().prefix("improve-").rand_bytes(direction.len()).suffix("-tmp"),
+      Builder::new().prefix("improve-").rand_bytes(direction.len()).suffix("-tmp"),
       Path::new("/tmp"),
     );
-    let scope =
-      TempRoot::in_dir(tempfile::Builder::new().prefix("scope.").rand_bytes(8), round_dir.path());
+    let scope = TempRoot::in_dir(Builder::new().prefix("scope.").rand_bytes(8), round_dir.path());
     let expected_path =
       format!("/tmp/improve-{}-tmp/scope.{}", "x".repeat(direction.len()), "x".repeat(8));
     assert_eq!(
@@ -2698,7 +2694,7 @@ fn test_trial_preflight_refuses_a_long_tmpdir_and_names_the_chrome_socket() {
 #[ignore = "integration"]
 fn test_trial_preflight_with_tree_root_puts_both_sockets_under_its_temp_root() {
   let world = PreflightWorld::new();
-  let tree_root = TempRoot::new(tempfile::Builder::new().prefix(TREE_ROOT_PREFIX));
+  let tree_root = TempRoot::new(Builder::new().prefix(TREE_ROOT_PREFIX));
   let root_arg = tree_root.path().display().to_string();
   let temp = tree_root.path().join(format!("trial-{}", &world.commit[..12])).join("tmp");
 
@@ -3094,7 +3090,7 @@ fn test_trial_serve_view_seed_binds_the_seeded_defaults_to_its_first_session() {
   );
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let manifest: serde_json::Value =
+  let manifest: Value =
     serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
       .expect("the manifest JSON");
   assert!(
@@ -3404,10 +3400,10 @@ fn write_seed_session(seed: &Path, name: &str) {
   let log = data.join("chat_events.jsonl");
   fs::write(&log, format!("{name}\n")).expect("the session log");
   let time = UNIX_EPOCH + Duration::from_secs(1_500_000_000);
-  fs::File::open(&log)
-    .and_then(|handle| handle.set_times(fs::FileTimes::new().set_modified(time)))
+  File::open(&log)
+    .and_then(|handle| handle.set_times(FileTimes::new().set_modified(time)))
     .expect("the session log's mtime");
-  fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).expect("the session log's mode");
+  fs::set_permissions(&log, Permissions::from_mode(0o600)).expect("the session log's mode");
   fs::hard_link(&log, data.join("runs/run-1/events.jsonl")).expect("the session's hard link");
   fs::write(data.join("runs/run-1/metadata.json"), "{\"ended_at\":null}\n")
     .expect("the run record");
@@ -3680,7 +3676,7 @@ const MOCK_BACKEND_LABEL: &str = "Synthetic test group · Mock CLI · Mock model
 /// The JSON value that a chat page assigns to `name`, as in `const BACKEND_POOLS = [...];` or its minified
 /// `name=[...]`. The first `name =` whose text parses as a JSON value is the assignment: the page's functions also
 /// write `name =` with a variable on the right, and a `==` comparison is not an assignment.
-fn page_value(page: &str, name: &str) -> serde_json::Value {
+fn page_value(page: &str, name: &str) -> Value {
   page
     .match_indices(name)
     .find_map(|(at, _)| {
@@ -3689,8 +3685,7 @@ fn page_value(page: &str, name: &str) -> serde_json::Value {
       if rest.starts_with('=') {
         return None;
       }
-      let value =
-        serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>().next()?;
+      let value = Deserializer::from_str(rest).into_iter::<Value>().next()?;
       value.ok()
     })
     .unwrap_or_else(|| panic!("the chat page assigns {name} a JSON value"))
@@ -3719,7 +3714,7 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
   assert_eq!(MOCK_BACKEND_LABEL.chars().count(), 64, "the live pool label is 64 characters");
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "2");
-  let manifest: serde_json::Value =
+  let manifest: Value =
     serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
       .expect("the manifest JSON");
   let session = manifest["sessions"][0]["id"].as_str().expect("the seed's first session");
@@ -3813,7 +3808,7 @@ fn expected_talk_block(session: &str, trial_session: &str) -> String {
 fn test_trial_serve_talk_switch_writes_a_synthetic_voice_talk_block() {
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "2");
-  let manifest: serde_json::Value =
+  let manifest: Value =
     serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
       .expect("the manifest JSON");
   // The session the script's voice.talk.session resolves: the seed's first cron-bound session, else its first.
@@ -4013,7 +4008,7 @@ fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_start
     );
   }
   // Each default the trial seeded binds the seed's first bound session, so the scheduler binds it to no new session.
-  let manifest: serde_json::Value =
+  let manifest: Value =
     serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
       .expect("the manifest JSON");
   let bound = manifest["cron_tasks"][0]["session_id"].as_str().expect("a bound session");
@@ -4042,7 +4037,7 @@ fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_start
 fn test_trial_serve_check_exits_1_and_names_a_session_whose_event_log_is_corrupted() {
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "30");
-  let manifest: serde_json::Value =
+  let manifest: Value =
     serde_json::from_slice(&fs::read(seed.join("manifest.json")).expect("the manifest"))
       .expect("the manifest JSON");
   // The check always reads the largest session, so the corruption goes there.
@@ -4055,7 +4050,7 @@ fn test_trial_serve_check_exits_1_and_names_a_session_whose_event_log_is_corrupt
   let session_id = largest["id"].as_str().expect("a session id").to_string();
   // A newest event that the manifest does not name: the served newest message then differs from the manifest.
   let log = seed.join(&session_id).join("data/chat_events.jsonl");
-  let mut file = fs::OpenOptions::new().append(true).open(&log).expect("the event log");
+  let mut file = OpenOptions::new().append(true).open(&log).expect("the event log");
   let foreign = json!({"type": "user", "content": "tampered after the manifest was written", "timestamp": "2026-10-01T00:00:00Z"});
   writeln!(file, "{foreign}").expect("the appended event");
   let tree_root = world.tree_root();
@@ -4788,7 +4783,7 @@ fn system_tool_path(name: &str) -> String {
 fn kill_serve_server_after_runs_request(
   world: &ServeWorld,
   env: &Env,
-) -> (PathBuf, mpsc::Sender<()>, thread::JoinHandle<bool>) {
+) -> (PathBuf, Sender<()>, JoinHandle<bool>) {
   let request_path =
     PathBuf::from(env.get("CHARLIEBOT_TRIAL_RUN_REQUEST").expect("the runs request path"));
   let release_path =
@@ -4801,8 +4796,8 @@ fn kill_serve_server_after_runs_request(
   let controller = thread::spawn(move || {
     while !request_path.exists() {
       match cancel_receiver.recv_timeout(Duration::from_millis(10)) {
-        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-        Err(mpsc::RecvTimeoutError::Timeout) => {}
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => return false,
+        Err(RecvTimeoutError::Timeout) => {}
       }
     }
 
@@ -5316,7 +5311,7 @@ fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_l
     run.describe()
   );
   // A process of the trial that still holds fd 9 keeps the lock, and the test's own flock on a new descriptor fails.
-  let file = fs::File::open(&lock).expect("the bench lock file");
+  let file = File::open(&lock).expect("the bench lock file");
   // SAFETY: flock takes a descriptor this test owns and two flag values, and reads no memory.
   let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
   assert_eq!(locked, 0, "a process of the trial still holds the bench lock: {}", run.describe());
@@ -5971,8 +5966,7 @@ fn test_trial_default_tree_refuses_an_existing_unwritable_tree_and_names_its_pat
   world.env.insert("TMPDIR".to_string(), tmp.display().to_string());
   let tree = default_tree(&tmp, &world.commit);
   fs::create_dir(&tree).expect("the existing tree path");
-  fs::set_permissions(&tree, fs::Permissions::from_mode(0o500))
-    .expect("the tree path made unwritable");
+  fs::set_permissions(&tree, Permissions::from_mode(0o500)).expect("the tree path made unwritable");
   let mut id = harness::command("id", &world.env);
   id.arg("-un");
   let owner = harness::run(&mut id);

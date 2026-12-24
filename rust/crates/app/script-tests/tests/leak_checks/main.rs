@@ -12,12 +12,14 @@ mod web_fixtures;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant, SystemTime};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use charliebot_tasks::web_screenshots::{WindowSize, window_sizes};
 use regex::Regex;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use round_cgroup::RoundCgroup;
@@ -2696,11 +2698,8 @@ impl MergeWorld {
   /// Writes the pull request as GitHub reads it after the merge: its state, its head and, for a merged pull request
   /// only, its merge commit.
   fn set_readback(&self, state: &str, head: &str) {
-    let merge_commit = if state == "MERGED" {
-      serde_json::json!({ "oid": MERGE_SHA })
-    } else {
-      serde_json::Value::Null
-    };
+    let merge_commit =
+      if state == "MERGED" { serde_json::json!({ "oid": MERGE_SHA }) } else { Value::Null };
     let readback = serde_json::json!({
       "number": 5046,
       "state": state,
@@ -2717,7 +2716,7 @@ impl MergeWorld {
 
   /// Replaces the pull request's comments, oldest first.
   fn set_comments(&self, bodies: &[String]) {
-    let comments: Vec<serde_json::Value> =
+    let comments: Vec<Value> =
       bodies.iter().map(|body| serde_json::json!({ "body": body })).collect();
     std::fs::write(&self.comments, serde_json::json!({ "comments": comments }).to_string())
       .unwrap();
@@ -2811,7 +2810,7 @@ impl MergeWorld {
   fn beat_commit(&self, holder: &str) -> String {
     let stamp = format!(
       "@{} +0000",
-      std::time::SystemTime::now()
+      SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock reads after 1970")
         .as_secs()
@@ -2885,7 +2884,7 @@ impl MergeWorld {
 }
 
 /// Starts `command` in a thread and returns the channel its run arrives on.
-fn spawn_merge(mut command: Command) -> std::sync::mpsc::Receiver<Run> {
+fn spawn_merge(mut command: Command) -> Receiver<Run> {
   let (sender, receiver) = std::sync::mpsc::channel();
   std::thread::spawn(move || {
     let output = command.output().expect("pr-merge runs");
@@ -2941,10 +2940,7 @@ fn wait_for_named_entry(world: &MergeWorld, name: &str, limit: Duration) -> (Str
 /// Starts the pr-merge `command` in its own process group, waits for its entry to appear, then sends SIGTERM to the
 /// group, as a cut tool call does, so the waiting shell and its `acquire` child both receive it. Returns the entry's
 /// name and the shell's exit status.
-fn terminate_waiting_merge(
-  world: &MergeWorld,
-  mut command: Command,
-) -> (String, std::process::ExitStatus) {
+fn terminate_waiting_merge(world: &MergeWorld, mut command: Command) -> (String, ExitStatus) {
   use std::os::unix::process::CommandExt;
   command.process_group(0);
   let mut child = command.spawn().expect("pr-merge runs");

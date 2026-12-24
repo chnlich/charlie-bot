@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_shell_harness::{self as harness, Sandbox};
 use charliebot_tasks::web_screenshots::named_screenshots;
+use serde_json::Value;
 
 fn mock_home() -> PathBuf {
   harness::built_binary("mock-home")
@@ -155,8 +156,7 @@ fn test_generate_mid_size_non_reply_event_logs_follow_the_production_shape() {
       log
         .split_inclusive('\n')
         .filter(|line| {
-          let event: serde_json::Value =
-            serde_json::from_str(line).expect("one JSON event per line");
+          let event: Value = serde_json::from_str(line).expect("one JSON event per line");
           event["type"] != "web_reply"
         })
         .map(str::len)
@@ -184,9 +184,8 @@ fn assert_within(name: &str, measured: f64, declared: f64, tolerance: f64) {
 }
 
 /// Whether an event is a plain user message rather than a tool result.
-fn is_plain_user(event: &serde_json::Value) -> bool {
-  event.get("type").and_then(serde_json::Value::as_str) == Some("user")
-    && event.get("content").is_some()
+fn is_plain_user(event: &Value) -> bool {
+  event.get("type").and_then(Value::as_str) == Some("user") && event.get("content").is_some()
 }
 
 #[test]
@@ -199,7 +198,7 @@ fn test_generate_separates_every_finished_turn_with_a_master_done() {
   let mut separators = 0;
   for session in session_dirs(&output) {
     let text = fs::read_to_string(session.join("data/chat_events.jsonl")).expect("an event log");
-    let events: Vec<serde_json::Value> = text
+    let events: Vec<Value> = text
       .lines()
       .map(|line| serde_json::from_str(line).expect("one JSON event per line"))
       .collect();
@@ -209,7 +208,7 @@ fn test_generate_separates_every_finished_turn_with_a_master_done() {
     );
     let indexed_events = events.iter().enumerate();
     for (index, event) in indexed_events {
-      if event.get("type").and_then(serde_json::Value::as_str) != Some("master_done") {
+      if event.get("type").and_then(Value::as_str) != Some("master_done") {
         continue;
       }
       separators += 1;
@@ -237,7 +236,7 @@ fn test_generate_default_home_writes_cron_tasks_that_bind_manager_sessions() {
   for (sessions, expected_bound) in [("2", 2usize), ("40", 4usize)] {
     let output = sandbox.dir(&format!("cron-{sessions}"));
     generate(&sandbox, &output, sessions, "1");
-    let manifest: serde_json::Value =
+    let manifest: Value =
       serde_json::from_slice(&fs::read(output.join("manifest.json")).expect("the manifest"))
         .expect("the manifest is JSON");
     let tasks = manifest["cron_tasks"].as_array().expect("the manifest lists cron_tasks");
@@ -252,7 +251,7 @@ fn test_generate_default_home_writes_cron_tasks_that_bind_manager_sessions() {
       let body = fs::read_to_string(output.join(".cron.d").join(format!("{name}.yaml")))
         .expect("a task file");
       assert!(body.contains(&format!("session_id: {session_id}\n")), "{name} binds its session");
-      let metadata: serde_json::Value = serde_json::from_slice(
+      let metadata: Value = serde_json::from_slice(
         &fs::read(output.join(session_id).join("metadata.json"))
           .expect("the bound session's metadata"),
       )

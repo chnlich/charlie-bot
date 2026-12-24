@@ -227,6 +227,17 @@ test('a HEAD on the absolute-file mount continues with the key', async () => {
   assert.equal(guard.refused, 0);
 });
 
+test('the events page document, its event feed and the badge poll continue', async () => {
+  const { guard, answered } = await answerAll([
+    paused('GET', `${ORIGIN}/sessions/${SESSION}/events`),
+    paused('GET', `${ORIGIN}/api/sessions/${SESSION}/events.jsonl?tail=200`),
+    paused('GET', `${ORIGIN}/api/concurrency/now`),
+  ]);
+  assert.deepEqual(answered.map((call) => call.method), Array(3).fill('Fetch.continueRequest'));
+  assert.deepEqual(answered[0].params.headers, [{ name: 'Authorization', value: `Bearer ${KEY}` }]);
+  assert.equal(guard.refused, 0);
+});
+
 test('a GET of another origin on the table continues with no key, and its page Authorization is dropped', async () => {
   const { answered } = await answerAll([
     paused('GET', 'http://other.example:9/static/app.js', { Authorization: 'Bearer page' }),
@@ -247,6 +258,9 @@ test('a GET off the read allow table fails with BlockedByClient and is counted',
     '/api/sessions/tree',
     '/perfetto/merged',
     `/api/sessions/${SESSION}/task-inputs/pending`,
+    `/sessions/${SESSION}/events/extra`,
+    '/sessions/status/events',
+    '/api/concurrency/history',
   ];
   const { guard, answered } = await answerAll(paths.map((path) => paused('GET', `${ORIGIN}${path}`)));
   assert.deepEqual(answered.map((call) => call.method), paths.map(() => 'Fetch.failRequest'));
@@ -256,6 +270,13 @@ test('a GET off the read allow table fails with BlockedByClient and is counted',
 
 test('a write method is refused even on a path the table names', async () => {
   const url = `${ORIGIN}/api/sessions/${SESSION}/events`;
+  const { guard, answered } = await answerAll(['POST', 'PUT', 'DELETE', 'PATCH'].map((method) => paused(method, url)));
+  assert.deepEqual(answered.map((call) => call.method), Array(4).fill('Fetch.failRequest'));
+  assert.equal(guard.refused, 4);
+});
+
+test('a write to the events page document is refused', async () => {
+  const url = `${ORIGIN}/sessions/${SESSION}/events`;
   const { guard, answered } = await answerAll(['POST', 'PUT', 'DELETE', 'PATCH'].map((method) => paused(method, url)));
   assert.deepEqual(answered.map((call) => call.method), Array(4).fill('Fetch.failRequest'));
   assert.equal(guard.refused, 4);

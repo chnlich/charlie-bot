@@ -7,6 +7,7 @@
 //! level that reproduces the body. A brotli body is read the same way: its decoded bytes at the table quality reproduce
 //! the wire.
 
+use std::convert::Infallible;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -19,15 +20,18 @@ use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::responses::Failure;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, TaskCaller};
+use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
 use serde_json::Map;
+use tempfile::TempDir;
+use tokio::sync::RwLockReadGuard;
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 
 use crate::composition::{PAGE_STATE, composed_app_with_mounts};
 use crate::state::StaticMount;
 
-type App = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;
+type App = BoxCloneSyncService<Request<Body>, Response, Infallible>;
 
 const ACCESS_KEY: &str = "synthetic-access-key";
 /// The `Accept-Encoding` of a zstd-only client, and the list a browser sends.
@@ -64,8 +68,8 @@ struct Fixture {
   session: String,
   /// A plain text file under the home, read through the file server's absolute-path mount.
   notes: PathBuf,
-  _home: tempfile::TempDir,
-  _page_state: tokio::sync::RwLockReadGuard<'static, ()>,
+  _home: TempDir,
+  _page_state: RwLockReadGuard<'static, ()>,
 }
 
 async fn fixture() -> Fixture {
@@ -370,9 +374,7 @@ async fn assert_gzip_answer_names_identity_tag(app: &App, class: &str, path: &st
     assert_eq!(status, StatusCode::OK, "{class} answers its gzip form");
     assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{class} names its coding");
     let mut decoded = Vec::new();
-    flate2::read::GzDecoder::new(&body[..])
-      .read_to_end(&mut decoded)
-      .expect("the gzip form inflates");
+    GzDecoder::new(&body[..]).read_to_end(&mut decoded).expect("the gzip form inflates");
     if decoded != identity {
       continue;
     }

@@ -82,7 +82,10 @@ mod tests {
   use charliebot_services::RuntimeHooks;
   use charliebot_store::layout;
   use charliebot_user_text_checks::UserTextChecksConfig;
+  use chrono::TimeDelta;
+  use rusqlite::Connection;
   use serde_json::{Value, json};
+  use tokio::runtime::Builder;
 
   use super::*;
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
@@ -152,7 +155,7 @@ mod tests {
   #[ignore = "integration"]
   fn each_genre_page_carries_its_template_marker_and_passes_the_artifact_checks() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let registry = checks_registry();
     for (genre, marker) in MARKERS {
       let name = longest_name(genre);
@@ -237,8 +240,8 @@ mod tests {
       .map(|day| Host {
         manager: true,
         runs: 1,
-        started_at: started_at + chrono::TimeDelta::days(day),
-        modified_at: started_at + chrono::TimeDelta::days(day + 1),
+        started_at: started_at + TimeDelta::days(day),
+        modified_at: started_at + TimeDelta::days(day + 1),
       })
       .collect();
     let recordings =
@@ -258,8 +261,7 @@ mod tests {
     // The usage ledger's text columns, read back from the file the generator writes.
     let dir = tempfile::tempdir().unwrap();
     usage_ledger::write(dir.path(), DATA_VERSION).unwrap();
-    let connection =
-      rusqlite::Connection::open(dir.path().join(usage_ledger::LEDGER_FILE)).unwrap();
+    let connection = Connection::open(dir.path().join(usage_ledger::LEDGER_FILE)).unwrap();
     let text: String = connection
       .query_row(
         "SELECT group_concat(record_id || ' ' || kind || ' ' || source || ' ' || model || ' ' || account \

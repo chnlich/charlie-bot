@@ -33,6 +33,17 @@ pub struct RequestProbe {
   pub row_list: Option<Duration>,
   /// Resolving the sidebar overlays, probes included, and counting a memoized read's poll.
   pub sidebar_state: Option<Duration>,
+  // The parts of a sidebar resolve that missed its memo, inside `sidebar_state`.
+  /// Reading the candidate rows' probe signatures.
+  pub sidebar_signatures: Option<Duration>,
+  /// Probing the rows whose signature changed or that were marked.
+  pub sidebar_probes: Option<Duration>,
+  /// The slowest single row's probe.
+  pub sidebar_probe_max: Option<Duration>,
+  /// The rows probed.
+  pub sidebar_rows_probed: Option<usize>,
+  /// Bytes of live logs the process read while the rows were probed, other threads' reads included.
+  pub sidebar_history_bytes: Option<u64>,
   /// The sequence controllers' row fields.
   pub sequence_fields: Option<Duration>,
   /// Reading each row's inputs and rendering the body.

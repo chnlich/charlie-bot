@@ -322,7 +322,11 @@ pub fn active_page_rows_timed(
   registry: &Arc<RuntimeHooks>,
   mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<PageRows> {
-  let corpus = page_corpus(store, registry, true, phases.as_deref_mut())?;
+  // Only the page route carries phases, and no record is armed there, so this one replaces none.
+  let (corpus, probe) =
+    request_probe::collect(|| page_corpus(store, registry, true, phases.as_deref_mut()));
+  let corpus = corpus?;
+  PagePhases::note(phases.as_deref_mut(), |p| p.note_sidebar_probe(&probe));
   PagePhases::note(phases.as_deref_mut(), |p| p.sidebar_row_count = Some(corpus.rows.len() as u64));
   let sequence_started = Instant::now();
   let sequence_fields =

@@ -169,6 +169,16 @@ mod tests {
     .unwrap()
   }
 
+  /// Set `file`'s mtime to the instant `stamp` names; the freshness cases pin it instead of reading the clock.
+  fn set_mtime(file: &Path, stamp: &str) {
+    let mtime = SystemTime::from(UtcDateTime::parse(stamp).expect("a stamp parses").into_inner());
+    std::fs::File::options()
+      .write(true)
+      .open(file)
+      .and_then(|handle| handle.set_modified(mtime))
+      .expect("the file's mtime is set");
+  }
+
   #[test]
   fn a_file_outside_the_session_directory_is_refused() {
     let (home, session_dir) = fixture("2020-01-01T00:00:00.000000Z");
@@ -207,21 +217,24 @@ mod tests {
 
   #[test]
   fn a_file_older_than_the_run_is_refused() {
-    let (home, session_dir) = fixture("2999-01-01T00:00:00.000000Z");
+    let (home, session_dir) = fixture("2026-01-01T00:00:01.500000Z");
     let _env = TokenEnv::set(Some(&token_for(SESSION)));
     let file = session_dir.join("reply.txt");
     std::fs::write(&file, "text").unwrap();
+    set_mtime(&file, "2026-01-01T00:00:00.999999Z");
     let error = check(file.to_str().unwrap(), SESSION, home.path()).unwrap_err();
     assert!(error.contains("predates the current run"), "{error}");
   }
 
   #[test]
   fn a_file_the_run_wrote_passes() {
-    let started_at = UtcDateTime::now().to_str();
-    let (home, session_dir) = fixture(&started_at);
+    // The run's start falls mid-second; a file the run wrote can carry the second's start as its mtime, which is
+    // earlier than `started_at` and still the run's own.
+    let (home, session_dir) = fixture("2026-01-01T00:00:01.500000Z");
     let _env = TokenEnv::set(Some(&token_for(SESSION)));
     let file = session_dir.join("reply.txt");
     std::fs::write(&file, "text").unwrap();
+    set_mtime(&file, "2026-01-01T00:00:01Z");
     assert!(check(file.to_str().unwrap(), SESSION, home.path()).is_ok());
   }
 

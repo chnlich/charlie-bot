@@ -13,7 +13,6 @@ use charliebot_core::env_switch;
 
 use crate::event_types::FileIdentity;
 use crate::lock::lock;
-use crate::{Store, StoreResult};
 
 /// Unset means on; `0` or `false` makes a status read wait for the load.
 const USE_UNLOCKED_READS_DURING_LOAD: &str = "USE_UNLOCKED_READS_DURING_LOAD";
@@ -50,16 +49,5 @@ impl LoadingMarks {
 
   pub(crate) fn of(&self, session_id: &str) -> Option<FileIdentity> {
     lock(&self.0, "loading marks mutex").get(session_id).copied()
-  }
-}
-
-impl Store {
-  /// Publish what a load of this session is about to read. The caller holds the session's event-cache lock.
-  pub(crate) fn mark_loading<'a>(
-    &'a self,
-    session_id: &'a str,
-  ) -> StoreResult<Option<LoadingMark<'a>>> {
-    let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
-    Ok(self.loading_marks.publish(session_id, identity))
   }
 }

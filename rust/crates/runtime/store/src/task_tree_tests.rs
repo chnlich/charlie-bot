@@ -3672,6 +3672,8 @@ async fn activity_after_an_append_reads_no_whole_log_and_matches_the_full_walk()
     warm.invalidate_metadata_cache_entry(&node.id);
   };
   queue("run-a");
+  // A reader of the chat content caches the events, as a running manager's session holds them.
+  warm.load_chat_events_shared_sync(&node.id).unwrap();
 
   let steps = [
     json!({"type": "user", "content": "grown past the checkpoint"}),

@@ -130,7 +130,8 @@ impl Store {
       return Ok((Arc::clone(&cached.events), Arc::clone(&cached.indices)));
     }
     let archive_offset = self.read_archive_offset(session_id)?;
-    let _mark = self.mark_loading(session_id)?;
+    let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
+    let _mark = self.loading_marks.publish(session_id, identity);
     let (indexed, line_count) = self
       .read_chat_events_file_indexed_until(&self.chat_events_path(session_id), &mut || false)?
       .expect("a read that no stop request ends returns events");
@@ -160,7 +161,8 @@ impl Store {
       return Ok(Some((Arc::clone(&cached.events), Arc::clone(&cached.indices))));
     }
     let archive_offset = self.read_archive_offset(session_id)?;
-    let _mark = self.mark_loading(session_id)?;
+    let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
+    let _mark = self.loading_marks.publish(session_id, identity);
     let Some((indexed, line_count)) =
       self.read_chat_events_file_indexed_until(&self.chat_events_path(session_id), should_stop)?
     else {

@@ -42,6 +42,15 @@ impl Store {
     Ok(self.status_facts(session_id)?.task()?.model_switches.clone())
   }
 
+  /// The live log's identity and `archive_offset`, captured as a status read captures them.
+  pub(crate) fn history_stamp(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<(Option<FileIdentity>, usize)> {
+    let capture = self.status_capture(session_id)?;
+    Ok((capture.identity, capture.archived))
+  }
+
   /// The exact fact fold from the current memo or checkpoint, scanning an unsealed archive once to create that
   /// checkpoint.
   fn status_facts(&self, session_id: &str) -> StoreResult<Arc<NodeFacts>> {

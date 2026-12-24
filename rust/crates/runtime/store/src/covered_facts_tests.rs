@@ -102,7 +102,15 @@ async fn a_fold_from_the_checkpoint_equals_the_full_fold() {
   let history = store.load_all_facts_shared_sync(&id).unwrap();
   let (mut full, mut full_runs) = (NodeFacts::default(), RunFacts::default());
   assert!(
-    fold_node_facts_from(&id, &mut full, &history, 0, &mut || false, Some(&mut full_runs)).unwrap()
+    fold_node_facts_from(
+      &store.fold_session(&id),
+      &mut full,
+      &history,
+      0,
+      &mut || false,
+      Some(&mut full_runs)
+    )
+    .unwrap()
   );
   let full = full.task().unwrap();
   let facts = store.node_facts(&id).unwrap();

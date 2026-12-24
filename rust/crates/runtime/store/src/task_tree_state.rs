@@ -1,6 +1,6 @@
 //! Task facts and cache records shared by Store and task-tree logic.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::CString;
 use std::ops::Index;
 use std::sync::{Arc, OnceLock};
@@ -45,6 +45,9 @@ pub struct TaskFacts {
   /// The first `task_closed` line of each request id, over the same lines as `close_request_ids`.
   pub first_close_by_request: HashMap<String, SharedChatEvent>,
   pub delivered_reports: HashSet<(String, String)>,
+  /// The session's own artifact pages that its web replies and web statuses link, as paths relative to its
+  /// `artifacts` directory ([`crate::page_links`]).
+  pub linked_pages: BTreeSet<String>,
   /// The click record of each Waiting on you item the user clicked and that is still on the list: one per item.
   pub clicked: Vec<ClickRecord>,
   /// The events that may record a model switch of the main conversation, oldest first: the newest one per pair of
@@ -448,6 +451,13 @@ pub(crate) struct CachedNodeFacts {
   pub(crate) archived: usize,
   pub(crate) covered: usize,
   pub(crate) facts: Arc<NodeFacts>,
+}
+
+/// The answer of [`crate::Store::linked_pages`] with the history it was folded from.
+pub(crate) struct LinkedPagesMemo {
+  pub(crate) identity: FileIdentity,
+  pub(crate) archived: usize,
+  pub(crate) pages: Arc<BTreeSet<String>>,
 }
 
 /// A node's [`NodeState`], the history it covers and its version. A new version marks every change of the state.

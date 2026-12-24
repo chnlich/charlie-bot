@@ -1,10 +1,25 @@
+/// The session the fold tests read: its pages sit under a root no host has.
+fn synthetic_session() -> FoldSession<'static> {
+  FoldSession {
+    id: "synthetic",
+    page_root: "/absolute_filepath/home/sessions/synthetic/artifacts/".to_string(),
+  }
+}
+
 /// Fold `events`, which start at absolute history position `offset`, into `facts` holding the history before them.
 fn fold_task_facts(events: &[Value]) -> StoreResult<TaskFacts> {
   let events =
     events.iter().map(|event| Arc::new(ChatEvent::from_value(event))).collect::<Vec<_>>();
   let mut facts = TaskFacts::default();
   let mut never_stop = || false;
-  assert!(fold_task_facts_from("synthetic", &mut facts, &events, 0, &mut never_stop, None)?);
+  assert!(fold_task_facts_from(
+    &synthetic_session(),
+    &mut facts,
+    &events,
+    0,
+    &mut never_stop,
+    None
+  )?);
   Ok(facts)
 }
 
@@ -19,6 +34,7 @@ use crate::compact::CompactValue;
 
 use super::*;
 use crate::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
+use crate::page_links::FoldSession;
 use crate::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use crate::store::test_support::TestStoreBuilder;
 use crate::store::{
@@ -3039,7 +3055,7 @@ fn node_fact_fold_checks_stop_at_each_256_event_boundary() {
   let mut runs = RunFacts::default();
   let mut checks = 0;
   let folded = fold_node_facts_from(
-    "synthetic",
+    &synthetic_session(),
     &mut facts,
     &events,
     0,
@@ -3071,7 +3087,7 @@ fn node_fact_fold_visits_each_event_once_for_task_and_run_facts() {
   let mut runs = RunFacts::default();
   let mut stop_checks = 0;
   let completed = fold_node_facts_from(
-    "synthetic",
+    &synthetic_session(),
     &mut facts,
     &events,
     0,
@@ -3221,7 +3237,6 @@ fn admits_input_rejects_every_stand_in_of_a_sealed_session() {
     json!({"id": "tool-use-line", "type": event_types::TOOL_USE, "content": "x"}),
     json!({"id": "tool-result-line", "type": event_types::TOOL_RESULT, "content": "x"}),
     json!({"id": "thinking-line", "type": event_types::THINKING, "content": "x"}),
-    json!({"id": "web-status-line", "type": event_types::WEB_STATUS, "content": "x"}),
     json!({"id": "rate-limit-line", "type": event_types::RATE_LIMIT_EVENT, "content": "x"}),
     json!({"id": "master-done-line", "type": event_types::MASTER_DONE, "content": "x"}),
     json!({"id": "structured-user-line", "type": event_types::USER, "content": [{"type": "tool_result"}]}),
@@ -3246,6 +3261,25 @@ fn admits_input_rejects_every_stand_in_of_a_sealed_session() {
     assert!(sealed.get("content").is_none(), "the seal holds {id} as a stand-in");
     assert!(!admits_input(&sealed), "admits_input rejects the stand-in {id}");
   }
+}
+
+#[test]
+fn a_cold_scan_keeps_the_click_of_an_item_a_web_status_still_lists() {
+  let (_home, store) = crate::store::test_support::make_test_store();
+  let item = crate::waiting_item_id::item_id("Approve", "", "");
+  let click = format!(
+    "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item {item} · since 2026-11-06T16:50:57Z\n   ↳ Done"
+  );
+  let lines = [
+    json!({"id": "click", "type": "user", "content": click}),
+    json!({"id": "status", "type": event_types::WEB_STATUS, "web_status": {"waiting": [{"text": "Approve"}]}}),
+  ];
+  let path = store.chat_events_path("synthetic");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(&path, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+
+  let clicked = store.status_clicked("synthetic").unwrap();
+  assert_eq!(clicked.into_iter().map(|record| record.item_id).collect::<Vec<_>>(), [item]);
 }
 
 #[tokio::test]

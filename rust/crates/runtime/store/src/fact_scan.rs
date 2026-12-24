@@ -41,6 +41,7 @@ use crate::fact_checkpoint::{
 };
 use crate::lock::lock;
 use crate::ndjson;
+use crate::page_links::FoldSession;
 use crate::request_probe;
 use crate::run_facts::RunFacts;
 use crate::scan_flight::ScanTarget;
@@ -55,14 +56,13 @@ use crate::task_tree_state::{
 use crate::{Store, StoreError, StoreResult};
 
 /// The event types that carry chat content: the facts fold reads only their `id` and `type`.
-const CHAT_CONTENT_TYPES: [&str; 9] = [
+const CHAT_CONTENT_TYPES: [&str; 8] = [
   event_types::ASSISTANT,
   event_types::SYSTEM,
   event_types::RESULT,
   event_types::TOOL_USE,
   event_types::TOOL_RESULT,
   event_types::THINKING,
-  event_types::WEB_STATUS,
   event_types::RATE_LIMIT_EVENT,
   event_types::MASTER_DONE,
 ];
@@ -150,13 +150,13 @@ pub(crate) enum ColdSnapshot {
 
 /// One node's fold, ready to memoize: the facts, the run facts, the newest prompt fact of each scope and the history
 /// they cover.
-struct FoldedNodeFacts {
+pub(crate) struct FoldedNodeFacts {
   session_id: String,
   identity: FileIdentity,
   archived: usize,
   covered: usize,
   booking: FoldBooking,
-  facts: Arc<NodeFacts>,
+  pub(crate) facts: Arc<NodeFacts>,
   runs: Arc<RunFacts>,
   prompt_changes: LivePromptChanges,
 }
@@ -230,7 +230,8 @@ impl Store {
     {
       return Ok(None);
     }
-    let (facts, runs) = fold_scanned_history(session_id, &archive, &events, archived)?;
+    let (facts, runs) =
+      fold_scanned_history(&self.fold_session(session_id), &archive, &events, archived)?;
     let prompt_changes = LivePromptChanges::of(&events);
     let kept: Vec<&SharedChatEvent> = archive.iter().chain(events.iter()).collect();
     let checkpoint = CheckpointFile::new(CheckpointFold {
@@ -294,7 +295,7 @@ impl Store {
     let covered = covered_before + tail.len();
     let prefix = Arc::clone(&parsed.prefix);
     let (facts, runs, prompt_changes) =
-      fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
+      fold_checkpoint_and_tail(&self.fold_session(session_id), parsed, &tail, archived)?;
     let tail_bytes = (file.len() - offset) as u64;
     // The checkpoint on disk still covers the log unless this scan rewrites it.
     let checkpoint_written = match refresh_tail_bytes {
@@ -503,10 +504,8 @@ impl Store {
     }
   }
 
-  /// A node's facts from its checkpoint, for a reader whose event cache is cold: the checkpoint's facts folded with the
-  /// bytes past its offset, up to the log prefix that `identity` names, with no whole-log load. `None` when no
-  /// checkpoint covers that prefix, which leaves the caller's fold to load the log. The folded facts are memoized under
-  /// the identity, as a seal is.
+  /// A node's facts from its checkpoint, for a reader whose event cache is cold: [`Store::fold_from_checkpoint`],
+  /// memoized under the identity, as a seal is.
   pub(crate) fn checkpoint_facts_until(
     &self,
     session_id: &str,
@@ -515,42 +514,57 @@ impl Store {
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<NodeFacts>>> {
     off_worker(|| -> StoreResult<Option<Arc<NodeFacts>>> {
-      let path = self.chat_events_path(session_id);
-      let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
-      let marks = self.archive_marks(session_id)?;
-      let mapped = read_log(&path)?;
-      let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
+      let Some(folded) = self.fold_from_checkpoint(session_id, identity, archived, should_stop)?
+      else {
         return Ok(None);
       };
-      if !parsed.checkpoint.covers(file, archived, &marks) || should_stop() {
-        return Ok(None);
-      }
-      let offset = parsed.checkpoint.offset as usize;
-      let tail: Vec<SharedChatEvent> =
-        ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
-      if should_stop()
-        || !FileIdentity::keeps_prefix_of(FileIdentity::read(&path)?, Some(identity))
-        || self.archive_marks(session_id)? != marks
-      {
-        return Ok(None);
-      }
-      let covered = parsed.checkpoint.covered + tail.len();
-      let (facts, runs, prompt_changes) =
-        fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
-      let facts = Arc::new(facts);
-      let runs = Arc::new(runs);
-      self.insert_facts(FoldedNodeFacts {
-        session_id: session_id.to_string(),
-        identity,
-        archived,
-        covered,
-        booking: FoldBooking::Suffix { events: tail.len() as u64 },
-        facts: Arc::clone(&facts),
-        runs,
-        prompt_changes,
-      });
+      let facts = Arc::clone(&folded.facts);
+      self.insert_facts(folded);
       Ok(Some(facts))
     })
+  }
+
+  /// The checkpoint's facts folded with the bytes past its offset, up to the log prefix that `identity` names, with no
+  /// whole-log load. `None` when no checkpoint covers that prefix, which leaves the caller's fold to load the log.
+  pub(crate) fn fold_from_checkpoint(
+    &self,
+    session_id: &str,
+    identity: FileIdentity,
+    archived: usize,
+    should_stop: &mut impl FnMut() -> bool,
+  ) -> StoreResult<Option<FoldedNodeFacts>> {
+    let path = self.chat_events_path(session_id);
+    let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
+    let marks = self.archive_marks(session_id)?;
+    let mapped = read_log(&path)?;
+    let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
+      return Ok(None);
+    };
+    if !parsed.checkpoint.covers(file, archived, &marks) || should_stop() {
+      return Ok(None);
+    }
+    let offset = parsed.checkpoint.offset as usize;
+    let tail: Vec<SharedChatEvent> =
+      ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
+    if should_stop()
+      || !FileIdentity::keeps_prefix_of(FileIdentity::read(&path)?, Some(identity))
+      || self.archive_marks(session_id)? != marks
+    {
+      return Ok(None);
+    }
+    let covered = parsed.checkpoint.covered + tail.len();
+    let (facts, runs, prompt_changes) =
+      fold_checkpoint_and_tail(&self.fold_session(session_id), parsed, &tail, archived)?;
+    Ok(Some(FoldedNodeFacts {
+      session_id: session_id.to_string(),
+      identity,
+      archived,
+      covered,
+      booking: FoldBooking::Suffix { events: tail.len() as u64 },
+      facts: Arc::new(facts),
+      runs: Arc::new(runs),
+      prompt_changes,
+    }))
   }
 
   /// Memoize one node's folded facts, run facts and newest prompt facts under the log identity they cover.
@@ -608,7 +622,7 @@ pub(crate) fn read_log(path: &Path) -> StoreResult<Option<FileBytes>> {
 /// prefix, which the checkpoint's facts already fold, then the tail past its offset. Returns the facts, the run facts
 /// and the newest prompt fact of each scope.
 fn fold_checkpoint_and_tail(
-  session_id: &str,
+  session: &FoldSession<'_>,
   parsed: ParsedCheckpoint,
   tail: &[SharedChatEvent],
   archived: usize,
@@ -617,7 +631,7 @@ fn fold_checkpoint_and_tail(
   let mut changes = prompt_changes;
   changes.subtree = newest_prompt_change(tail, PromptScope::Subtree).or(changes.subtree);
   changes.node = newest_prompt_change(tail, PromptScope::Node).or(changes.node);
-  fold_appended_history(session_id, &mut facts, &mut runs, tail, archived + checkpoint.covered)?;
+  fold_appended_history(session, &mut facts, &mut runs, tail, archived + checkpoint.covered)?;
   #[cfg(test)]
   {
     // The test-only visit count a whole-history fold accumulates. A checkpoint starts from the count its prefix covers.
@@ -1248,7 +1262,7 @@ mod tests {
 
   #[test]
   fn an_older_checkpoint_version_runs_a_cold_scan_and_is_rewritten_as_the_current_version() {
-    for old_version in [3, 5, 6, 7] {
+    for old_version in [3, 5, 6, 7, 9] {
       let (home, writer) = make_test_store();
       let log_bytes = write_events(
         &writer,

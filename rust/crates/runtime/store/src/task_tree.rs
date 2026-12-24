@@ -1,7 +1,7 @@
 //! Durable task nodes, fact-derived tree state, and delegation authorization.
 
 use charliebot_core::off_worker::off_worker;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -38,6 +38,7 @@ use crate::metadata::{
   SUCCESSOR_SESSION_ID, SessionMetadata, SessionStatus, TASK_SCHEDULE_SLOTS, TASK_STATE,
   THINKING_SINCE, TaskApprover, TaskProfile, TaskSpec, UtcDateTime, WORK_STATE,
 };
+use crate::page_links::{FoldSession, record_links};
 use crate::path_error;
 use crate::request_probe::{self, Lap};
 use crate::run_facts::{CachedRunFacts, RunFacts};
@@ -244,6 +245,7 @@ impl Default for TaskFacts {
       close_request_ids: HashSet::new(),
       first_close_by_request: HashMap::new(),
       delivered_reports: HashSet::new(),
+      linked_pages: BTreeSet::new(),
       clicked: Vec::new(),
       model_switches: Vec::new(),
       events_by_id: EventIdIndex::default(),
@@ -756,7 +758,7 @@ impl Store {
       };
       if !off_worker(|| {
         fold_node_facts_from(
-          session_id,
+          &self.fold_session(session_id),
           Arc::make_mut(&mut entry.facts),
           suffix,
           archived + entry.covered,
@@ -3063,7 +3065,7 @@ pub(crate) fn archived_with(
 }
 
 fn fold_task_facts_from(
-  session_id: &str,
+  session: &FoldSession<'_>,
   facts: &mut TaskFacts,
   events: &[SharedChatEvent],
   offset: usize,
@@ -3146,10 +3148,12 @@ fn fold_task_facts_from(
       ChatEventType::ToolResult => {}
       ChatEventType::ToolUse => {}
       ChatEventType::User => {}
-      ChatEventType::WebReply => {}
+      // A page link is read before the id check below: a line whose id repeats still delivers its page.
+      ChatEventType::WebReply | ChatEventType::WebStatus => {
+        record_links(event, session, &mut facts.linked_pages);
+      }
       ChatEventType::WebReplyNotice => {}
       ChatEventType::WebReplyCheck => {}
-      ChatEventType::WebStatus => {}
       ChatEventType::TurnHooks => {}
       ChatEventType::ContinuationRan => {}
       ChatEventType::FeishuAck => {}
@@ -3343,7 +3347,7 @@ fn fold_task_facts_from(
       ChatEventType::ToolResult => {}
       ChatEventType::ToolUse => {}
       ChatEventType::User => {
-        fold_click_message(&mut facts.clicked, event, session_id)?;
+        fold_click_message(&mut facts.clicked, event, session.id)?;
         if facts.page_handed_over
           && event.get("actor").and_then(CompactValue::as_str) == Some(ACTOR_USER)
         {
@@ -3455,7 +3459,7 @@ fn imported_pending_input_ids(event: &ChatEvent) -> StoreResult<Vec<&str>> {
 /// Fold `events`, which start at absolute history position `offset`, into the node's facts. A task fold error stays:
 /// the rejected fact remains in the history for as long as the memo covers it.
 pub(crate) fn fold_node_facts_from(
-  session_id: &str,
+  session: &FoldSession<'_>,
   facts: &mut NodeFacts,
   events: &[SharedChatEvent],
   offset: usize,
@@ -3469,14 +3473,8 @@ pub(crate) fn fold_node_facts_from(
   let mut unnamed = UnnamedPass::new("fold_node_facts_from");
   let mut task_error = None;
   if let Ok(task) = &mut facts.task {
-    match fold_task_facts_from(
-      session_id,
-      task,
-      events,
-      offset,
-      should_stop,
-      run_facts.as_deref_mut(),
-    ) {
+    match fold_task_facts_from(session, task, events, offset, should_stop, run_facts.as_deref_mut())
+    {
       Ok(true) => return Ok(true),
       Ok(false) => return Ok(false),
       Err(error) => task_error = Some(error.to_string()),
@@ -3522,7 +3520,7 @@ pub(crate) fn newest_prompt_change(
 /// The node and run facts of a session's whole history, folded as [`Store::node_facts_of`] folds them: the archived
 /// events from position 0, then the live list from position `archived`.
 pub(crate) fn fold_scanned_history(
-  session_id: &str,
+  session: &FoldSession<'_>,
   archive: &[SharedChatEvent],
   live: &[SharedChatEvent],
   archived: usize,
@@ -3530,10 +3528,10 @@ pub(crate) fn fold_scanned_history(
   let mut facts = NodeFacts::default();
   let mut runs = RunFacts::default();
   if !archive.is_empty() {
-    fold_node_facts_from(session_id, &mut facts, archive, 0, &mut || false, Some(&mut runs))?;
+    fold_node_facts_from(session, &mut facts, archive, 0, &mut || false, Some(&mut runs))?;
   }
   if !live.is_empty() {
-    fold_node_facts_from(session_id, &mut facts, live, archived, &mut || false, Some(&mut runs))?;
+    fold_node_facts_from(session, &mut facts, live, archived, &mut || false, Some(&mut runs))?;
   }
   Ok((facts, runs))
 }
@@ -3542,7 +3540,7 @@ pub(crate) fn fold_scanned_history(
 /// `events`' first line: the archived extent plus the live events the checkpoint covered. The fold continues the same
 /// accumulation a whole-history fold makes, so its facts equal a full scan's.
 pub(crate) fn fold_appended_history(
-  session_id: &str,
+  session: &FoldSession<'_>,
   facts: &mut NodeFacts,
   runs: &mut RunFacts,
   events: &[SharedChatEvent],
@@ -3551,7 +3549,7 @@ pub(crate) fn fold_appended_history(
   if events.is_empty() {
     return Ok(());
   }
-  fold_node_facts_from(session_id, facts, events, offset, &mut || false, Some(runs))?;
+  fold_node_facts_from(session, facts, events, offset, &mut || false, Some(runs))?;
   Ok(())
 }
 

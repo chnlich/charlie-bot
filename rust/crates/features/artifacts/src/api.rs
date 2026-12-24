@@ -17,7 +17,7 @@ use charliebot_services::FeatureContext;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::page_search::{self, PAGE_SEARCH_PATH};
+use crate::page_search::{self, PAGE_SEARCH_PATH, PageSearch};
 use crate::plan_verbs::{self, Amendment, SessionLocks, VerbError};
 use crate::plans::{
   self, PLAN_AMEND_TRIGGER_DEFAULT, PLAN_AMEND_TRIGGERS, PLAN_CLOSE_MODES, PLANS_FILE,
@@ -49,7 +49,7 @@ pub(crate) const ROUTE_PATTERNS: &[&str] = &[
 ];
 
 /// The route table, built with the shared feature context.
-pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
+pub(crate) fn routes(features: &Arc<FeatureContext>, search: &Arc<PageSearch>) -> Router {
   let state = PlanRoutes { features: Arc::clone(features), locks: Arc::default() };
   Router::new()
     .route(PLANS_PATH, get_only(list_plans))
@@ -58,7 +58,7 @@ pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
     .route(PLAN_APPROVE_PATH, post_only(plan_approve))
     .route(PLAN_CLOSE_PATH, post_only(plan_close))
     .with_state(state)
-    .merge(page_search::routes(features))
+    .merge(page_search::routes(features, search))
 }
 
 /// The plan registry of a session with derived states and read errors. A missing session answers 404. A corrupt
@@ -291,7 +291,8 @@ mod tests {
   /// The status and the raw body of one GET to the plans route.
   async fn get(features: &Arc<FeatureContext>, uri: &str) -> (StatusCode, Vec<u8>) {
     let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
-    let response = routes(features).oneshot(request).await.expect("the router is infallible");
+    let response =
+      routes(features, &Arc::default()).oneshot(request).await.expect("the router is infallible");
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     (status, body.to_vec())
@@ -305,7 +306,8 @@ mod tests {
       .header(header::CONTENT_TYPE, "application/json")
       .body(Body::from(body.to_string()))
       .expect("the request builds");
-    let response = routes(features).oneshot(request).await.expect("the router is infallible");
+    let response =
+      routes(features, &Arc::default()).oneshot(request).await.expect("the router is infallible");
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     (status, serde_json::from_slice(&bytes).expect("the body is JSON"))

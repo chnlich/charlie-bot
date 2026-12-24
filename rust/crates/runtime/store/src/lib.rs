@@ -71,6 +71,7 @@ pub mod metadata;
 mod model_switch_events;
 mod ndjson;
 mod non_finite_constants;
+mod page_links;
 pub mod projection;
 mod read_memos;
 pub mod reply_order;

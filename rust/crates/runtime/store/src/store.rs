@@ -43,7 +43,7 @@ use crate::streaming::StreamingManager;
 use crate::task_tree_state::IdentityHook;
 use crate::task_tree_state::{
   CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTaskStateTail,
-  CachedTreePage, SealedPromptChanges, TreeIndexSlot,
+  CachedTreePage, LinkedPagesMemo, SealedPromptChanges, TreeIndexSlot,
 };
 use crate::tree_index_flight_state::TreeIndexFlight;
 use crate::tree_index_patch_state::incremental_tree_index_on;
@@ -468,6 +468,8 @@ pub struct Store {
   #[cfg(test)]
   pub(crate) event_cache_test_bound: std::sync::atomic::AtomicUsize,
   pub(crate) node_facts_cache: StdMutex<HashMap<String, CachedNodeFacts>>,
+  /// Each searched session's linked page paths ([`Store::linked_pages`]), and nothing else of its facts.
+  pub(crate) linked_pages_memo: StdMutex<HashMap<String, LinkedPagesMemo>>,
   pub(crate) run_facts_memo: StdMutex<RunFactsMemo>,
   pub(crate) event_read_caches: StdMutex<EventReadCaches>,
   pub(crate) node_state_cache: StdMutex<HashMap<String, CachedNodeState>>,
@@ -611,6 +613,7 @@ impl Store {
       #[cfg(test)]
       event_cache_test_bound: std::sync::atomic::AtomicUsize::new(0),
       node_facts_cache: StdMutex::new(HashMap::new()),
+      linked_pages_memo: StdMutex::new(HashMap::new()),
       run_facts_memo: StdMutex::new(RunFactsMemo::default()),
       event_read_caches: StdMutex::new(EventReadCaches::default()),
       node_state_cache: StdMutex::new(HashMap::new()),

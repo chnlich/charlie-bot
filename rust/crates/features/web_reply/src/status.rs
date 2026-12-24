@@ -57,7 +57,6 @@ use crate::waiting_kind::Judgement;
 mod click_marks;
 mod confirmation;
 mod derived_waiting;
-pub(super) mod goal_sweep;
 mod isolation;
 pub(crate) mod page_answer;
 pub(super) mod seed;

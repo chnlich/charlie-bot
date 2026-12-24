@@ -180,7 +180,7 @@ fn unread_sources(unread: &Value) -> Result<Vec<String>, CliExit> {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_tasks::cold_read;
+  use charliebot_tasks::cold_read::{self, ReplyTurn};
   use charliebot_tasks::on_demand_context::{UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX};
   use serde_json::json;
 
@@ -213,7 +213,7 @@ mod tests {
   #[test]
   fn the_relevant_unread_sources_block_sits_before_the_questions_and_only_when_present() {
     let sources = vec!["repo:demo/CLAUDE.md (900 B): Demo guide".to_string()];
-    let turn = cold_read::ReplyTurn {
+    let turn = ReplyTurn {
       turn_text: "turn",
       recent_replies: &[],
       current_now: None,
@@ -230,7 +230,7 @@ mod tests {
       ),
       "{input}"
     );
-    let turn = cold_read::ReplyTurn {
+    let turn = ReplyTurn {
       turn_text: "turn",
       recent_replies: &[],
       current_now: None,
@@ -254,7 +254,7 @@ mod tests {
       "unread_matched_sources": [],
     });
     let turn = ProbeTurn::of(&unread).unwrap();
-    let reply_turn = cold_read::ReplyTurn {
+    let reply_turn = ReplyTurn {
       turn_text: &turn.turn_text,
       recent_replies: &turn.recent_replies,
       current_now: turn.current_now.as_deref(),

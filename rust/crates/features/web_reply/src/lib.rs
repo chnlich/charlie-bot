@@ -80,6 +80,7 @@ mod tests {
 
   use super::*;
   use crate::status_record::validate_session_fields;
+  use crate::test_support::Home;
 
   #[test]
   fn registers_one_router_that_claims_the_web_reply_paths_only() {
@@ -105,7 +106,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_routes_answer_the_readback_the_refusals_and_the_missing_query_as_recorded() {
-    let home = test_support::Home::new();
+    let home = Home::new();
     let sid = home.manager("session", None).await;
     let reply = "/api/internal/web/reply";
 
@@ -159,7 +160,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_cold_read_routes_validate_record_and_gate_a_status_item() {
-    let home = test_support::Home::new();
+    let home = Home::new();
     let sid = home.manager("session", None).await;
     let item = json!({
       "text": "Approve the deploy",
@@ -235,7 +236,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_cold_read_route_records_a_remaining_check_without_a_waiting_item() {
-    let home = test_support::Home::new();
+    let home = Home::new();
     let sid = home.manager("session", None).await;
 
     let (status, body) = home
@@ -298,7 +299,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_cold_read_routes_validate_record_and_gate_a_web_reply() {
-    let home = test_support::Home::new();
+    let home = Home::new();
     let sid = home.manager("session", None).await;
 
     // 1. Plain reply posts at first submission
@@ -416,7 +417,7 @@ mod tests {
   }
 
   /// The session-api routes of `home`, answered for one GET request.
-  async fn session_api_get(home: &test_support::Home, uri: &str) -> Value {
+  async fn session_api_get(home: &Home, uri: &str) -> Value {
     let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
     let response = charliebot_session_api::routes(&home.handles)
       .oneshot(request)
@@ -433,7 +434,7 @@ mod tests {
   /// Clearing the items lowers it the same way. The Workspace listing's row carries the same flag, as a boolean.
   #[tokio::test]
   async fn the_status_poll_carries_the_waiting_flag_of_each_row() {
-    let home = test_support::Home::new();
+    let home = Home::new();
     let sid = home.manager("session", None).await;
     let item = json!({
       "text": "Approve the deploy",

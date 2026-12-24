@@ -497,6 +497,9 @@ async fn dispatch(
 
 #[cfg(test)]
 mod tests {
+  use std::future::Future;
+  use std::pin::Pin;
+
   use axum::body::{Body, to_bytes};
   use axum::http::Method;
   use axum::http::Request;
@@ -716,7 +719,7 @@ mod tests {
       _features: &'a FeatureContext,
       _session_id: &'a str,
       run_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
       Box::pin(async move { run_id == COLLEAGUE_RUN })
     }
   }

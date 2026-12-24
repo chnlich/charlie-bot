@@ -183,6 +183,10 @@ rust = "package(charliebot-backends)"
 paths = ["web/**", "dev/window-sizes.json"]
 node = ["web/tests/*.integration.test.*"]
 
+[[entry]]
+paths = ["dev/web-bug-proof.mjs"]
+node = ["web/tests/web_bug_proof.integration.test.mjs"]
+
 # run.sh sources the trial's serve-check library, and the poor-network build binary's two run.sh-driven tests read it;
 # they run real git, so they are integration tests and this entry selects them for a poor-network change or a change to
 # the library or the tests themselves.

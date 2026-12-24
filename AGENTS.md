@@ -34,6 +34,13 @@ quick-edit that would alter a page stops and reports that.
   applied. A serve trial serves only a commit, so commit locally first. Keep the files out of the commit.
 - As reviewer, compare each screenshot with the approved demo (in an improve round, with the round's before screenshot).
   Refuse the landing on overlap, clipping, a missing control or a missing screenshot.
+- A change that fixes a web bug that the user reported adds or extends a browser test under `web/tests/` that
+  calls `saveProofScreenshot`, runs `node dev/web-bug-proof.mjs` (its header gives the arguments) against the commit
+  before the fix, and names the two pictures and the verdict in the pull request. When honest attempts do not
+  reproduce the bug, the pull request says what was tried and why, and the reviewer judges the fix by the screenshots
+  above. The reviewer refuses a landing that has neither the "proved" verdict nor that statement. A bug that the
+  server's answer causes takes a Rust test that fails before the fix and passes after it instead, and the pull request
+  says so.
 
 ## Test and Verification
 

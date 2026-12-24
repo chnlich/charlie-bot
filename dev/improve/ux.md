@@ -104,7 +104,8 @@ findings, or that it found none. A review result does not fail the round; the re
 An interface defect that Chao reports becomes the topic of the next round. The coordinating session enters it in the
 Session note as a Reported candidate line and adds its standing-checklist row; the round reads that row and does not
 write it (Standing checklist and reported issues, below). If a session already has a fix for the defect in progress,
-the round checks the row and does not fix the defect again.
+the round checks the row and does not fix the defect again. A fix of the defect follows the
+web bug proof in `AGENTS.md`, "Web UI Changes", and its standing-checklist row names the test file.
 
 ## Evidence
 

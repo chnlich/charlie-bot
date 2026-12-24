@@ -372,6 +372,7 @@ pub async fn run_sweep(
             proc_root: &proc_root,
             deadline: &apply_deadline,
             home: &home,
+            uid: standing::current_uid(),
             session_remove,
           },
           &mut ledger,

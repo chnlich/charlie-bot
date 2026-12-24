@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::io;
 use std::io::ErrorKind;
@@ -28,6 +29,8 @@ pub(crate) struct TreeScan {
   pub(crate) has_socket: bool,
   /// Whether any entry is a named pipe.
   pub(crate) has_fifo: bool,
+  /// The user ids that own the tree's directories, the root included.
+  dir_owners: BTreeSet<u32>,
   /// The tree's inodes, which give the bytes a removal of the tree frees once the run's earlier removals are counted.
   pub(crate) tree: TreeInodes,
 }
@@ -41,6 +44,7 @@ impl TreeScan {
     let mut newest: Option<i128> = None;
     let mut has_socket = false;
     let mut has_fifo = false;
+    let mut dir_owners = BTreeSet::new();
     let mut tree = TreeInodes::default();
     for entry in WalkDir::new(path) {
       let entry = match entry {
@@ -63,17 +67,25 @@ impl TreeScan {
         Some(newest.map_or(mtime_nanos(&metadata), |newest| newest.max(mtime_nanos(&metadata))));
       has_socket |= metadata.file_type().is_socket();
       has_fifo |= metadata.file_type().is_fifo();
+      if metadata.is_dir() {
+        dir_owners.insert(metadata.uid());
+      }
       tree.record(&metadata);
     }
     Ok(newest.map(|newest_nanos| {
       let bytes = tree.listed_bytes();
-      TreeScan { newest_nanos, bytes, has_socket, has_fifo, tree }
+      TreeScan { newest_nanos, bytes, has_socket, has_fifo, dir_owners, tree }
     }))
   }
 
   /// Whether any entry is a socket or named pipe.
   pub(crate) fn has_ipc_entry(&self) -> bool {
     self.has_socket || self.has_fifo
+  }
+
+  /// Whether a directory of the tree belongs to a user other than `uid`.
+  pub(crate) fn has_dir_not_owned_by(&self, uid: u32) -> bool {
+    self.dir_owners.iter().any(|owner| *owner != uid)
   }
 }
 

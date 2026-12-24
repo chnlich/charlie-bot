@@ -81,6 +81,7 @@ pub fn apply_for_release(
       proc_root: request.proc_root,
       deadline: &deadline,
       home: &request.home,
+      uid: current_uid(),
       session_remove: None,
     },
   ))

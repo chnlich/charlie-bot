@@ -1147,6 +1147,7 @@ fn context<'a>(
     proc_root,
     deadline,
     home: Path::new(""),
+    uid: current_uid(),
     session_remove: None,
   }
 }
@@ -1557,6 +1558,37 @@ fn test_a_symlink_under_its_root_pointing_outside_is_removed_as_a_link_and_its_t
   assert_eq!(outcome_results(&outcome.outcomes), vec![(link.clone(), PathResult::Deleted)]);
   assert!(fs::symlink_metadata(&link).is_err(), "the link is gone");
   assert_eq!(fs::read(&target).unwrap(), b"keep me", "the link's target keeps its content");
+}
+
+#[test]
+fn test_a_tree_with_another_users_directory_is_kept_unless_the_sweep_is_root() {
+  let (base, root) = temp_root();
+  let tree = make_tree(&root.join("tree"));
+  let inner = tree.join("inner");
+  fs::set_permissions(&inner, Permissions::from_mode(0o555)).unwrap();
+  let _restore = RestorePermissions(inner.clone());
+  set_tree_mtime(&tree, days_before_now(5));
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Tmp), vec![tree.clone()]);
+
+  // Comparing with another uid makes this user's directories another owner's, which needs no root.
+  let other = ApplyContext { uid: current_uid() + 1, ..context(&[], &proc_root, &deadline) };
+  let outcome = apply(&selections, &other);
+
+  assert_eq!(outcome.stopped, None);
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(tree.clone(), PathResult::Kept("other-owner".to_string()))]
+  );
+  assert!(inner.is_dir());
+  assert_eq!(fs::metadata(&inner).unwrap().permissions().mode() & 0o777, 0o555);
+
+  let as_root = ApplyContext { uid: 0, ..context(&[], &proc_root, &deadline) };
+  let outcome = apply(&selections, &as_root);
+  assert_eq!(outcome_results(&outcome.outcomes), vec![(tree.clone(), PathResult::Deleted)]);
 }
 
 #[test]

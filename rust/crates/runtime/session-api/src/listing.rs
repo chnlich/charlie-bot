@@ -322,11 +322,17 @@ pub fn active_page_rows_timed(
   registry: &Arc<RuntimeHooks>,
   mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<PageRows> {
-  // Only the page route carries phases, and no record is armed there, so this one replaces none.
-  let (corpus, probe) =
-    request_probe::collect(|| page_corpus(store, registry, true, phases.as_deref_mut()));
-  let corpus = corpus?;
-  PagePhases::note(phases.as_deref_mut(), |p| p.note_sidebar_probe(&probe));
+  // Only the page route carries phases, and no record is armed there, so it arms its own. A caller without phases
+  // may hold the slow-request line's record, which a nested `collect` would disarm.
+  let corpus = match phases.as_deref_mut() {
+    Some(page) => {
+      let (corpus, probe) =
+        request_probe::collect(|| page_corpus(store, registry, true, Some(&mut *page)));
+      page.note_sidebar_probe(&probe);
+      corpus
+    }
+    None => page_corpus(store, registry, true, None),
+  }?;
   PagePhases::note(phases.as_deref_mut(), |p| p.sidebar_row_count = Some(corpus.rows.len() as u64));
   let sequence_started = Instant::now();
   let sequence_fields =

@@ -142,15 +142,19 @@ mod tests {
     dir
   }
 
-  async fn name(granted: Option<&[&str]>, urls: &[(&str, &str)]) -> Option<String> {
-    let dir = repo(urls);
+  async fn withheld_name(granted: Option<&[&str]>, repo: &Path) -> Option<String> {
     let granted: Option<Vec<String>> =
       granted.map(|list| list.iter().map(|entry| entry.to_string()).collect());
-    withheld(granted.as_deref(), dir.path()).await.unwrap()
+    withheld(granted.as_deref(), repo).await.unwrap()
+  }
+
+  async fn name(granted: Option<&[&str]>, urls: &[(&str, &str)]) -> Option<String> {
+    let dir = repo(urls);
+    withheld_name(granted, dir.path()).await
   }
 
   #[tokio::test]
-  async fn only_a_listed_github_origin_lands_once_the_field_is_present() {
+  async fn a_listed_github_origin_lands_in_each_of_its_url_forms() {
     let listed: &[&str] = &["Acme/Widget"];
     for url in [
       "https://github.com/acme/widget",
@@ -158,10 +162,16 @@ mod tests {
       "git@github.com:acme/widget.git",
       "ssh://git@github.com:22/ACME/widget",
     ] {
-      assert_eq!(name(Some(listed), &[("url", url)]).await, None, "{url}");
-      assert!(name(Some(&[]), &[("url", url)]).await.is_some(), "{url}");
-      assert_eq!(name(None, &[("url", url)]).await, None, "{url}");
+      let dir = repo(&[("url", url)]);
+      assert_eq!(withheld_name(Some(listed), dir.path()).await, None, "{url}");
+      assert!(withheld_name(Some(&[]), dir.path()).await.is_some(), "{url}");
+      assert_eq!(withheld_name(None, dir.path()).await, None, "{url}");
     }
+  }
+
+  #[tokio::test]
+  async fn an_origin_the_field_does_not_list_is_withheld() {
+    let listed: &[&str] = &["Acme/Widget"];
     assert_eq!(
       name(Some(listed), &[("url", "git@github.com:acme/other.git")]).await.as_deref(),
       Some("acme/other")

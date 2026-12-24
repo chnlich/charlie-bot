@@ -69,6 +69,26 @@ impl Home {
   fn allowed(&self, tool: &str, input: Value) {
     assert_eq!(self.refusal(tool, input.clone()), None, "{tool} {input}");
   }
+
+  /// `held` still holds its value: no call the guard decided wrote it.
+  fn assert_held_unchanged(&self) {
+    assert_eq!(
+      fs::read_to_string(self.0.path().join("held")).unwrap(),
+      format!("key={VALUE}\nother=a\n")
+    );
+  }
+
+  /// The command cases one shell tool gets: writes of the mask into an existing file, refused, and commands that
+  /// only read the mask or write a new file, allowed.
+  fn shell_cases(&self, tool: &str) {
+    let run = |command: String| json!({"command": command});
+    self.refused(tool, run(format!("cat > held <<'EOF'\nkey={MASK}\nEOF")));
+    self.refused(tool, run(format!("echo 'key={MASK}' > held")));
+    self.refused(tool, run(format!("echo 'x: {MASK}' > credentials.yaml")));
+    self.allowed(tool, run(format!("grep '{MASK}' doc.md 2>/dev/null")));
+    self.allowed(tool, run(format!("echo '{MASK}' > new-file")));
+    self.allowed(tool, run("sed -i s/other=a/other=b/ held".to_string()));
+  }
 }
 
 fn write(path: &str) -> Value {
@@ -84,19 +104,32 @@ fn patch(body: &str) -> Value {
 }
 
 #[test]
-fn a_file_tool_that_adds_the_mask_is_refused_and_other_writes_pass() {
+fn a_write_tool_that_adds_the_mask_is_refused_and_other_writes_pass() {
   let home = Home::new();
-  let masked_line = format!("key={MASK}");
   for tool in ["Write", "write"] {
     home.refused(tool, write("held"));
     home.allowed(tool, write("new-file"));
     home.allowed(tool, write("doc.md"));
   }
+  home.assert_held_unchanged();
+}
+
+#[test]
+fn an_edit_tool_that_adds_the_mask_is_refused_and_other_edits_pass() {
+  let home = Home::new();
+  let masked_line = format!("key={MASK}");
   for tool in ["Edit", "edit"] {
     home.refused(tool, edit("held", "other=a", &masked_line));
     home.allowed(tool, edit("held", "other=a", "other=b"));
     home.allowed(tool, edit("doc.md", &format!("Output shows {MASK}."), &format!("See {MASK}.")));
   }
+  home.assert_held_unchanged();
+}
+
+#[test]
+fn a_multi_edit_or_notebook_edit_that_adds_the_mask_is_refused() {
+  let home = Home::new();
+  let masked_line = format!("key={MASK}");
   home.refused(
     "MultiEdit",
     json!({"file_path": "held", "edits": [
@@ -107,6 +140,12 @@ fn a_file_tool_that_adds_the_mask_is_refused_and_other_writes_pass() {
   let cell = |mode: &str| json!({"notebook_path": "book.ipynb", "cell_id": "c1", "new_source": MASK, "edit_mode": mode});
   home.refused("NotebookEdit", cell("replace"));
   home.refused("NotebookEdit", cell("insert"));
+  home.assert_held_unchanged();
+}
+
+#[test]
+fn an_apply_patch_that_adds_the_mask_is_refused_and_other_patches_pass() {
+  let home = Home::new();
   home.refused("apply_patch", patch(&format!("*** Add File: held\n+key={MASK}")));
   home.refused("apply_patch", patch(&format!("*** Update File: held\n@@\n-other=a\n+key={MASK}")));
   home.allowed("apply_patch", patch(&format!("*** Add File: new-file\n+key={MASK}")));
@@ -115,10 +154,7 @@ fn a_file_tool_that_adds_the_mask_is_refused_and_other_writes_pass() {
     "apply_patch",
     patch(&format!("*** Update File: doc.md\n@@\n-Output shows {MASK}.\n+See {MASK}.")),
   );
-  assert_eq!(
-    fs::read_to_string(home.0.path().join("held")).unwrap(),
-    format!("key={VALUE}\nother=a\n")
-  );
+  home.assert_held_unchanged();
 }
 
 #[test]
@@ -135,15 +171,15 @@ fn the_credentials_file_is_guarded_by_the_mask_form_even_when_it_does_not_parse(
 }
 
 #[test]
-fn a_shell_command_that_holds_the_mask_and_writes_an_existing_file_is_refused() {
+fn a_bash_command_that_holds_the_mask_and_writes_an_existing_file_is_refused() {
   let home = Home::new();
-  for tool in ["Bash", "exec"] {
-    let run = |command: String| json!({"command": command});
-    home.refused(tool, run(format!("cat > held <<'EOF'\nkey={MASK}\nEOF")));
-    home.refused(tool, run(format!("echo 'key={MASK}' > held")));
-    home.refused(tool, run(format!("echo 'x: {MASK}' > credentials.yaml")));
-    home.allowed(tool, run(format!("grep '{MASK}' doc.md 2>/dev/null")));
-    home.allowed(tool, run(format!("echo '{MASK}' > new-file")));
-    home.allowed(tool, run("sed -i s/other=a/other=b/ held".to_string()));
-  }
+  home.shell_cases("Bash");
+  home.assert_held_unchanged();
+}
+
+#[test]
+fn an_exec_command_that_holds_the_mask_and_writes_an_existing_file_is_refused() {
+  let home = Home::new();
+  home.shell_cases("exec");
+  home.assert_held_unchanged();
 }

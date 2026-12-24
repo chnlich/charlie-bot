@@ -1,11 +1,15 @@
 //! Checks the manager prompt sources assembled for bound thread sessions.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
+use charliebot_services::child_env::Env;
+use charliebot_services::test_home;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::prompts::{PromptEnv, RuleInputs, SessionGoals, build_segments};
-use serde_json::json;
+use serde_json::{Map, json};
 
 /// `rust/crates/app/server` sits four levels below the checkout root.
 fn checkout_root() -> PathBuf {
@@ -53,11 +57,38 @@ fn feishu_thread_session() -> SessionMetadata {
 }
 
 /// The source refs of a manager turn, in the order they enter the prompt.
-fn manager_turn_sources(meta: &SessionMetadata) -> Vec<String> {
-  let registry = charliebot_wiring::hooks().expect("the listed packages register");
+async fn manager_turn_sources(meta: &SessionMetadata) -> Vec<String> {
+  let wired = charliebot_wiring::register_all().expect("the listed packages register");
+  let registry = wired.hooks;
   let checkout =
     RepoRoot::new(Some(checkout_root().into_os_string())).expect("the checkout path is valid");
   let home = tempfile::tempdir().expect("temp home");
+  let features = test_home::features_at(
+    home.path(),
+    checkout_root().as_path(),
+    Env::new(),
+    Arc::clone(&registry),
+  );
+  charliebot_wiring::build_objects(Arc::clone(&features), &wired.late)
+    .expect("the task objects build");
+  features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: format!("create-{}", meta.id),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some(meta.name.clone()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: Some(meta.id.clone()),
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .expect("the session's store record");
   let cfg = registry.load_config(home.path()).expect("an empty home loads the registered defaults");
   let env = PromptEnv { cfg: &cfg, registry: &registry, checkout: &checkout };
   let inputs =
@@ -70,8 +101,8 @@ fn manager_turn_sources(meta: &SessionMetadata) -> Vec<String> {
     .collect()
 }
 
-fn assert_thread_manager_sources(platform: &str, scope_source: &str, meta: &SessionMetadata) {
-  let sources = manager_turn_sources(meta);
+async fn assert_thread_manager_sources(platform: &str, scope_source: &str, meta: &SessionMetadata) {
+  let sources = manager_turn_sources(meta).await;
   let expected_sources = [
     "prompts/task_base.md",
     "prompts/master.md",
@@ -96,28 +127,31 @@ fn assert_thread_manager_sources(platform: &str, scope_source: &str, meta: &Sess
   }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "integration"]
-fn slack_thread_manager_loads_the_shared_core_and_platform_supplements() {
-  assert_thread_manager_sources("Slack", "prompts/slack_reply_scope.md", &slack_thread_session());
+async fn slack_thread_manager_loads_the_shared_core_and_platform_supplements() {
+  assert_thread_manager_sources("Slack", "prompts/slack_reply_scope.md", &slack_thread_session())
+    .await;
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "integration"]
-fn discord_thread_manager_loads_the_shared_core_and_platform_supplements() {
+async fn discord_thread_manager_loads_the_shared_core_and_platform_supplements() {
   assert_thread_manager_sources(
     "Discord",
     "prompts/discord_reply_scope.md",
     &discord_thread_session(),
-  );
+  )
+  .await;
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "integration"]
-fn feishu_thread_manager_loads_the_shared_core_and_platform_supplements() {
+async fn feishu_thread_manager_loads_the_shared_core_and_platform_supplements() {
   assert_thread_manager_sources(
     "Feishu",
     "prompts/feishu_reply_scope.md",
     &feishu_thread_session(),
-  );
+  )
+  .await;
 }

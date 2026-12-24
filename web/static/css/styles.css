@@ -443,6 +443,8 @@ main > header a[title="View JSONL events"]:hover {
 /* The session name, the usage cell, the backend badge and the controls group are separate header items. The usage cell
    and the badge take the title line's right end when the title leaves room for them, and a longer title leaves the
    badge beside the controls. */
+/* The running count keeps the room of a two-digit reading, so a new count moves the tabs beside it by under 10 px. */
+main > header #concurrency-count { min-width: 9ch; text-align: center; font-variant-numeric: tabular-nums; }
 main > header { flex-wrap: wrap; }
 main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 /* The 40rem basis reserves the controls line's width before the picker joins a title line. Its grow factor lets the

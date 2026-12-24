@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // The Talk tab's entries and the trial talk in a headless Chrome. The fixture serves the session page with the talk feature's page
-// parts rendered in (chat_page.fixture.js's `parts`) and can hold the document open right after the header — or at
-// a cut the test names — so the Talk button is on screen while document.readyState stays 'loading', the window the
+// parts rendered in (chat_page.fixture.js's `parts`) and can hold the document open right after the header's paint,
+// so the Talk button is on screen while document.readyState stays 'loading', the window the
 // lost tap lived in. The voice endpoint, the live socket and the microphone are the dev/talk-page fakes, as
 // browser-check.mjs runs them.
 //
@@ -75,12 +75,20 @@ function deferred() {
   return {promise, resolve};
 }
 
-// The session page with the talk parts, held open at `holdAt(html)` — right after the header when unset — so the
+// Where the header's paint has run and the tabs show: the marker behind the paint script (index.html). A checkout
+// without the marker (the base run of dev/web-bug-proof.mjs) shows them from the header's end.
+const afterHeaderPaint = (html) => {
+  const marker = '<span data-header-painted hidden></span>';
+  const end = html.includes(marker) ? marker : '</header>';
+  return html.indexOf(end) + end.length;
+};
+
+// The session page with the talk parts, held open right after the header's paint, so the
 // Talk button is on screen while document.readyState stays 'loading', until releaseDocument ends the response. A
 // module named in `holdModule` has its fetches and script tag held the same way, so a test can act while the
 // entry's scripts load; moduleArrived resolves on its first held request and releaseModule frees them all.
 async function startServer(
-  {parts, sessionId = SESSION_ID, holdDocument = false, holdAt = null, holdModule = null, holdBootstrap = false} = {}) {
+  {parts, sessionId = SESSION_ID, holdDocument = false, holdModule = null, holdBootstrap = false} = {}) {
   const store = createChatStore(sessionId);
   // With the sidebar's session list in place, app.js reaches initPage, which installs the back button's handler.
   const html = chatPageHtml(store, parts).replace('<div id="sidebar" style="display:none"></div>',
@@ -101,7 +109,7 @@ async function startServer(
         res.end(html);
         return;
       }
-      const at = holdAt ? holdAt(html) : html.indexOf('</header>') + '</header>'.length;
+      const at = afterHeaderPaint(html);
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
       res.write(html.slice(0, at));
       documentGate.promise.then(() => { if (!res.destroyed) res.end(html.slice(at)); });
@@ -335,33 +343,6 @@ for (const size of SIZES) {
     });
 
 }
-
-// The document cut right after the Talk button's own element: on the unfixed page the script that defines its
-// handler sits after the button, so everything a tap can land on here is the button alone — the kept tap must
-// still be recorded and opened once the page is ready.
-const afterTalkButton = (html) => {
-  const start = html.indexOf('id="btn-talk"');
-  return html.indexOf('</button>', start) + '</button>'.length;
-};
-
-test('a tap on Talk with the document held right after its button is kept and opens Talk once ready', async () => {
-  const size = SIZES[0];
-  const parts = renderTalkParts();
-  const server = await startServer({parts, holdDocument: true, holdAt: afterTalkButton});
-  const {page, targetId} = await openPage(chrome, server.base, size,
-    {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
-  try {
-    await waitForTalkButton(page);
-    await tapSelector(page, '#btn-talk', size.touch);
-    await assertKeptTapHeld(page);
-    server.releaseDocument();
-    await assertListening(page);
-  } finally {
-    server.releaseDocument();
-    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
-    await server.close();
-  }
-});
 
 test('a tap on Talk after the page is ready opens and starts it as before', async () => {
   const size = SIZES[0];

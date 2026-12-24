@@ -6,11 +6,12 @@
 // Check: from the first frame that shows a row on, the list's top stays within SLACK_PX of its top in that frame, and
 // the list-to-bottom gap (scrollHeight - clientHeight - scrollTop) stays within SLACK_PX in every frame.
 //
-// The desktop check: at each desktop size of dev/window-sizes.json the server holds the document after the header, as a
-// slow link does, until the Talk tab has been seen, then sends the rest, which carries the scripts that open the
-// session. From the first frame with a tab on screen until the page has loaded, each tab keeps its top, and its left
-// edge within TAB_SLACK_X_PX; a tap where the Talk tab first stood lands on it; and a tap on Plans during the hold
-// opens Plans once the page is ready. It runs for a header that stays on one row and for one that wraps.
+// The desktop check: at each desktop size of dev/window-sizes.json the server sends the document as a slow link does,
+// cut after each start tag from the header to the tab column, then up to that column, and last the rest, which
+// carries the scripts that open the session. From the first frame with a tab on screen until the page has loaded, each
+// tab keeps its top, and its left edge within TAB_SLACK_X_PX; a tap where the Talk tab first stood lands on it; a tap
+// on Plans during the hold opens Plans once the page is ready; and a new running count moves no tab by
+// TAB_SLACK_X_PX. It runs for a header that stays on one row and for one that wraps.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -88,7 +89,12 @@ const BOOTSTRAP_MARK = 'const SESSION_BOOTSTRAP = {"session":{"id":';
 const BADGE_PARTIAL = fs.readFileSync(path.join(WEB_DIR, 'templates', 'partials', 'concurrency_badge.html'), 'utf8');
 const BADGE_SCRIPT_MARK = '{% if concurrency_badge_markup_only %}';
 assert.equal(BADGE_PARTIAL.split(BADGE_SCRIPT_MARK).length, 2, 'the badge partial has one script branch');
-const CONCURRENCY_BADGE = renderJinja(BADGE_PARTIAL.split(BADGE_SCRIPT_MARK)[0]);
+// The partial inlines the badge's stylesheet; the badge's width is the styled one.
+const BADGE_STYLE_INCLUDE = "{% include 'css/concurrency-badge.css' %}";
+assert.ok(BADGE_PARTIAL.includes(BADGE_STYLE_INCLUDE), 'the badge partial inlines its stylesheet');
+const CONCURRENCY_BADGE = renderJinja(BADGE_PARTIAL.split(BADGE_SCRIPT_MARK)[0]
+  .replace(BADGE_STYLE_INCLUDE, () => fs.readFileSync(
+    path.join(WEB_DIR, 'static', 'css', 'concurrency-badge.css'), 'utf8')));
 // The live page inlines its scripts in one document, so its boot runs without a network wait between them.
 // The page's own scripts are inlined the same way: each one's source, from templates/js or static/js.
 function inlinePageScripts(html) {
@@ -315,7 +321,8 @@ const DESKTOP_CASES = [
     rows: 2},
 ];
 
-// The desktop page of one case, in the two chunks the server sends: through the header's paint, then the rest.
+// The desktop page of one case, in the chunks the server sends: up to the header, then up to each start tag between
+// the header and the tab column, then up to that column, then the rest.
 function desktopPage({title, listeners}) {
   const html = chatPageHtml(STORE, {tab_buttons: TAB_BUTTONS, header_scripts: LISTENER_HEADER_PARTS,
     scripts: LISTENER_PAGE_PARTS + OPENERS});
@@ -330,9 +337,18 @@ function desktopPage({title, listeners}) {
     .replace(/<\/div>(\s*<button id="header-details-toggle")/, (_, rest) => `${CONCURRENCY_BADGE}</div>${rest}`)
     .replace(BOOTSTRAP_MARK, () => `const SESSION_BOOTSTRAP = {"usage":${JSON.stringify(BOOTSTRAP_USAGE)},`
       + `"session":{"listeners":${JSON.stringify(listeners)},"archived":false,"id":`);
-  const cut = out.indexOf('<div class="flex-1 flex min-h-0">');
-  assert.ok(cut > 0, 'the page has a tab column');
-  return [out.slice(0, cut), out.slice(cut)];
+  const start = out.indexOf('<header data-session-header');
+  const column = out.indexOf('<div class="flex-1 flex min-h-0">');
+  assert.ok(start > 0 && column > start, 'the page has a header and a tab column');
+  const cuts = [start];
+  // A comment is no element, and a script's or style's text holds no tag: the cut inside one falls after its start.
+  const token = /<!--[\s\S]*?-->|(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>|<[a-z][^>]*>/g;
+  token.lastIndex = start;
+  for (let found = token.exec(out); found && found.index < column; found = token.exec(out)) {
+    if (!found[0].startsWith('<!--')) cuts.push(found.index + (found[1] ?? found[0]).length);
+  }
+  cuts.push(column, out.length);
+  return cuts.map((end, i) => out.slice(i ? cuts[i - 1] : 0, end));
 }
 
 // Installed before the page's scripts run: every frame records where each tab on screen stands.
@@ -341,7 +357,8 @@ function recordTabsPerFrame(ids) {
   const frame = () => {
     const tabs = {};
     for (const id of ids) {
-      const box = document.getElementById(id)?.getBoundingClientRect();
+      const tab = document.getElementById(id);
+      const box = tab?.checkVisibility({visibilityProperty: true}) ? tab.getBoundingClientRect() : null;
       if (box?.width) tabs[id] = {x: box.x, y: box.y, w: box.width, h: box.height};
     }
     if (Object.keys(tabs).length) window.tabSamples.push(tabs);
@@ -360,14 +377,14 @@ async function click(page, box) {
 for (const scenario of DESKTOP_CASES) {
   for (const size of DESKTOP_SIZES) {
     test(`the tabs stay put through the load: ${scenario.name}, ${size.width}x${size.height}`, async () => {
-      const [head, rest] = desktopPage(scenario);
-      let release;
-      const released = new Promise((resolve) => { release = resolve; });
+      const [head, ...chunks] = desktopPage(scenario);
+      const rest = chunks.pop();
+      let stream;
       const held = http.createServer((req, res) => {
         if (new URL(req.url, 'http://127.0.0.1').pathname === '/') {
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
           res.write(head);
-          released.then(() => res.end(rest));
+          stream = res;
           return;
         }
         answer(req, res);
@@ -388,11 +405,28 @@ for (const scenario of DESKTOP_CASES) {
           {source: `(${recordTabsPerFrame.toString()})(${JSON.stringify(TAB_IDS)});`});
         await page.send('Page.navigate',
           {url: `http://127.0.0.1:${held.address().port}/?session=${SESSION_ID}`});
-        await until(() => page.evaluate('window.tabSamples?.length > 5'), 'the tabs to show on the held document');
+        // Two frames after each chunk's elements are in the document, the sampler has seen that cut.
+        const elements = () => page.evaluate('document.getElementsByTagName("*").length');
+        const twoFrames = () => page.evaluate('new Promise((done) => requestAnimationFrame('
+          + '() => requestAnimationFrame(() => done())))');
+        await until(() => page.evaluate('window.tabSamples !== undefined && !!document.querySelector("main")'),
+          'the held document to open its main column');
+        for (const [i, chunk] of chunks.entries()) {
+          // The proof takes one picture per run, at the cut between the tabs and the running count.
+          if (chunk.endsWith('<div class="cb-slot">') && scenario.rows === 1 && size === DESKTOP_SIZES[0]) {
+            await saveProofScreenshot(page);
+          }
+          const count = await elements();
+          stream.write(chunk);
+          // The last chunk only closes the elements before the tab column.
+          if (/<[a-z]/.test(chunk)) await until(async () => await elements() > count, `the elements of chunk ${i}: ${chunk.slice(-80)}`);
+          await twoFrames();
+        }
+        await until(() => page.evaluate('window.tabSamples.length > 0'), 'the tabs to show with the header painted');
         const first = await page.evaluate('window.tabSamples[0]');
         assert.deepEqual(Object.keys(first).sort(), [...TAB_IDS].sort(), 'every tab shows at the first paint');
         await click(page, first['btn-chat-plans']);
-        release();
+        stream.end(rest);
         await until(() => page.evaluate('document.readyState === "complete"'), 'the page to load', 30000);
         // Every header value has landed once the pill's refresh and two more frames have run.
         await page.evaluate('new Promise((done) => setTimeout(done, 500))');
@@ -400,8 +434,6 @@ for (const scenario of DESKTOP_CASES) {
           + ' (event) => window.tapped.push(event.target.id), true)');
         await click(page, first['btn-talk']);
         const samples = await page.evaluate('window.tabSamples');
-        // The proof takes one picture per run: the wrapped header at the smallest desktop size.
-        if (scenario.rows === 2 && size === DESKTOP_SIZES[0]) await saveProofScreenshot(page);
         assert.equal(await page.evaluate(
           'document.querySelector("main > header").getBoundingClientRect().height > 60'), scenario.rows === 2,
         `the loaded header has ${scenario.rows} row(s)`);
@@ -416,6 +448,15 @@ for (const scenario of DESKTOP_CASES) {
         assert.deepEqual([...new Set(moved)], [], 'no tab moves from the first paint on');
         assert.deepEqual(await page.evaluate('window.tapped'), ['btn-talk'], 'a tap on the first place opens Talk');
         assert.deepEqual(await page.evaluate('window.opened'), ['plans'], 'the early Plans tap opens Plans once');
+        const lefts = [];
+        for (const count of [0, 27, 999]) {
+          lefts.push(await page.evaluate(`document.getElementById("concurrency-count").textContent = "${count} running";`
+            + ` ${JSON.stringify(TAB_IDS)}.map((id) => document.getElementById(id).getBoundingClientRect().x)`));
+        }
+        for (const [i, id] of TAB_IDS.entries()) {
+          const xs = lefts.map((row) => row[i]);
+          assert.ok(Math.max(...xs) - Math.min(...xs) < TAB_SLACK_X_PX, `${id} stands at ${xs} for 0, 27 and 999`);
+        }
       } finally {
         await stopChrome(chrome);
         fs.rmSync(profileDir, {recursive: true, force: true});
@@ -425,3 +466,33 @@ for (const scenario of DESKTOP_CASES) {
     });
   }
 }
+
+test('a header whose paint script fails still shows its tabs', async () => {
+  const chunks = desktopPage(DESKTOP_CASES[0]);
+  const html = chunks.join('').replace('paintPageHeader();\n', () => 'throw new Error("paint failed");\n');
+  assert.ok(html.includes('paint failed'), 'the page has the paint call');
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'header-fail-'));
+  const chrome = await launchChrome(profileDir, '1920,955');
+  const failing = http.createServer((req, res) => {
+    if (new URL(req.url, 'http://127.0.0.1').pathname !== '/') return answer(req, res);
+    res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+    res.end(html);
+  });
+  try {
+    await new Promise((resolve) => failing.listen(0, '127.0.0.1', resolve));
+    const {Page} = await import('../../dev/poor-network/chrome.mjs');
+    const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+    const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+    const page = new Page(chrome.cdp, sessionId, targetId);
+    await page.send('Page.enable');
+    await page.send('Runtime.enable');
+    await page.send('Page.navigate', {url: `http://127.0.0.1:${failing.address().port}/?session=${SESSION_ID}`});
+    await until(() => page.evaluate('document.getElementById("btn-talk")?.checkVisibility({visibilityProperty: true})'),
+      'the Talk tab to show');
+  } finally {
+    await stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+    failing.closeAllConnections();
+    failing.close();
+  }
+});

@@ -357,9 +357,12 @@ impl ColdReadCheckBody {
       cold_read::PAGE => (&["text", "item", "findings", "target"], &["page", "answer"]),
       cold_read::TASK_CONDITIONS => (&["item", "page", "text"], &["target", "findings"]),
       cold_read::PLAN_CLOSE => {
-        (&["item", "page", "text"], &["target", "findings", "report_sha256"])
+        (&["item", "page", "text"], &["target", "findings", cold_read::REPORT_SHA256_FIELD])
       }
-      _ => (&["text", "findings", "page", "target", "report_sha256"], &["item", "answer"]),
+      _ => (
+        &["text", "findings", "page", "target", cold_read::REPORT_SHA256_FIELD],
+        &["item", "answer"],
+      ),
     };
     if let Some(field) = forbidden.iter().copied().find(|field| body.carries(field)) {
       let message = EXTRA_FORBIDDEN.to_string();
@@ -384,7 +387,7 @@ impl ColdReadCheckBody {
       "findings" => self.findings.is_some(),
       "page" => self.page.is_some(),
       "target" => self.target.is_some(),
-      "report_sha256" => self.report_sha256.is_some(),
+      cold_read::REPORT_SHA256_FIELD => self.report_sha256.is_some(),
       _ => self.answer.is_some(),
     }
   }

@@ -27,10 +27,11 @@ pub fn section() -> ConfigSection {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use serde_yaml::Value;
 
   #[test]
   fn a_host_config_with_allowed_users_still_parses() {
-    let raw: serde_yaml::Value = serde_yaml::from_str(
+    let raw: Value = serde_yaml::from_str(
       "allowed_users:\n  ou_0000000000000000000000000000000000000001: tester\n",
     )
     .unwrap();
@@ -42,7 +43,7 @@ mod tests {
 
   #[test]
   fn an_unknown_key_is_refused() {
-    let raw: serde_yaml::Value = serde_yaml::from_str("owners: {}\n").unwrap();
+    let raw: Value = serde_yaml::from_str("owners: {}\n").unwrap();
     assert!((section().parse)(&raw).is_err());
   }
 }

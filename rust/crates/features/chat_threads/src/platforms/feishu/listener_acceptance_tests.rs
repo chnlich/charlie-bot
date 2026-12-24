@@ -4,6 +4,7 @@
 //! `listener_intake::route_inbound`), and the Open API answers the stub serves. Create times that the backfill window reads are
 //! the current time (`recent_millis`); an old topic's composite is a fixed 2023 time, which the window does not reach.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +17,7 @@ use crate::listener::turn::is_read_only;
 use crate::thread_base::ThreadAdapter;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use charliebot_compat::http_client;
+use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::test_support::LogCapture;
 use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
@@ -124,8 +125,7 @@ fn app(message: Value) -> Value {
 
 /// The Open API client the listener reads through, on the stub's base.
 fn client(stub: &Stub) -> FeishuClient {
-  let http =
-    http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+  let http = http_client::client(&Settings::from_env()).expect("the HTTP client builds");
   FeishuClient::new(http, stub.base_url.clone(), "cli_acceptance", "synthetic-secret")
 }
 
@@ -847,7 +847,7 @@ async fn topic_stub(items: Vec<Value>) -> Stub {
 }
 
 /// The archived group listener `s-group` under an archived parent, with the read points it is given.
-async fn listen_archived_group(home: &Home, points: std::collections::BTreeMap<String, String>) {
+async fn listen_archived_group(home: &Home, points: BTreeMap<String, String>) {
   home.archived_under_archived_parent("s-group").await;
   home.listen(&FEISHU, GROUP_KEY, "s-group", "Feishu release room", points).await;
 }

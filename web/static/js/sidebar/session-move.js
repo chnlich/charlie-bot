@@ -22,7 +22,8 @@ const TOP_LEVEL_LABEL = 'Top level';
 const SEARCH_BORDER = '#94a3b8';
 const SEARCH_FOCUS_BORDER = '#c084fc';
 const SEARCH_CLASS = 'dialog-text-field w-full bg-slate-700 border rounded-lg px-3 py-1.5 text-sm text-slate-200 focus:outline-none mb-3';
-const LIST_CLASS = 'flex flex-col gap-1.5 mb-3 max-h-48 overflow-y-auto';
+// styles.css gives the list the height the dialog has left.
+const LIST_CLASS = 'session-move-list flex flex-col gap-1.5 mb-3 overflow-y-auto';
 // A choice is a flex item of the scrolling list. truncate sets overflow to hidden, which gives the item a zero
 // automatic minimum height, so without shrink-0 the list squeezes each row to a share of its height. shrink-0 keeps
 // each row at its line height plus padding, and the list scrolls the rest. The dialog-choice-row

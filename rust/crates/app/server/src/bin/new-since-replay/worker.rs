@@ -2,8 +2,7 @@
 //! an open passes its creation, its event log (plain or staged `.zst`) cuts at the open's timestamp,
 //! and its `metadata.json` is patched to the state the open would have read — a run that had not
 //! ended reads `pid: null`, the live queued shape. The worker's older pages are the transcript
-//! projection's `slice_before` in its committed-message ordinal space, and `event_counts_as_new_since`
-//! is the transcript-position predicate the bootstrap's `new_since_seen_count` counts by.
+//! projection's `slice_before` in its committed-message ordinal space.
 
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata};
@@ -27,7 +26,6 @@ use charliebot_store::run_records::{
   ENDED_AT_FIELD, NATIVE_SESSION_ID_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF,
   OBSERVATION_RESULT_REF, RUN_TASK_SPEC_NAME, STARTED_AT_FIELD,
 };
-use charliebot_store::{CompactValue, SharedChatEvent};
 
 use crate::shared::{
   EventFile, FilePlan, FileScan, SEEK_PAGE_MAX, link_into, materialize_span, message_is_new_row,
@@ -315,22 +313,6 @@ fn write_run_metadata(run: &WorkerRun, meta_path: &Path, open_ts: u64) -> Result
     return Ok(());
   }
   fs::write(meta_path, text).map_err(|error| format!("{}: {error}", meta_path.display()))
-}
-
-/// Whether a transcript event renders one of the rows the marker counts — the same set
-/// `detail::bootstrap_payload::counts_as_new_since` names, checked on the compact event the worker
-/// transcript holds.
-pub(super) fn event_counts_as_new_since(event: &SharedChatEvent) -> bool {
-  matches!(
-    event.get("type").and_then(CompactValue::as_str),
-    Some(
-      event_types::WEB_REPLY
-        | event_types::WEB_REPLY_NOTICE
-        | event_types::ERROR
-        | event_types::ASSISTANT_ERROR
-        | event_types::RUN_ERROR
-    )
-  )
 }
 
 /// The worker session's older pages: `slice_before` slices the transcript projection's committed messages

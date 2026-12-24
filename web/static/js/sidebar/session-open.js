@@ -502,9 +502,13 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
       data.event_count,
     );
   }
+  // The mount scrolls to the marker and the next frame paints that place, so the pagination sentinel, which sits above
+  // the rows, goes into the list with the mount.
+  const mountSentinel = viewState.sessionHasMore ? ensureSentinel(container, 'idle') : null;
   const turnEngine = globalThis.Chat && Chat.TurnEngine
     ? Chat.TurnEngine.mountIfAvailable(container, messages, session.id, Object.assign({
         view,
+        sentinel: mountSentinel,
         forYouHead: data.older_for_you,
         onForYouFirstRow: () => reportForYouFirstRow(session.id),
         // A stored copy (switchSession) builds its first window before the paint, so the catch-up that follows

@@ -380,7 +380,7 @@
        16px padding. A margin on the panel would instead sit outside a 100%-wide flex item: on a phone
        the margins fall past the screen edge and the panel runs edge to edge. -->
   <div id="session-action-modal-overlay" class="hidden fixed inset-0 z-[9999] bg-black/60 p-4 items-center justify-center" onclick="closeSessionActionModal()">
-    <div class="w-full max-w-md rounded-xl border border-slate-700 bg-slate-800 shadow-xl" onclick="event.stopPropagation()">
+    <div class="w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-800 shadow-xl" onclick="event.stopPropagation()">
       <div class="flex items-center justify-between px-5 py-4 border-b border-slate-700">
         <h3 id="session-action-modal-title" class="text-sm font-semibold text-slate-100">Clone Session</h3>
         {{ close_button('closeSessionActionModal()', 'Close', close_btn_class) }}

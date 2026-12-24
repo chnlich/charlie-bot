@@ -15,6 +15,10 @@ export const STATUS = [
   '- 图像检索提速：变慢的原因查到了，改完从八秒降到一秒二，还没上线',
 ];
 
+// The transcription hints trial.rs builds from `voice.languages` and `voice.vocabulary`, the vocabulary listing this
+// invented world's names as a user would.
+export const HINTS = {languageCodes: ['cmn-Hans-CN', 'en-US'], customVocabulary: ['青岚', '澄江', '夜航报表']};
+
 export const RULES = fs.readFileSync(path.join(HERE, '..', '..', 'prompts', 'talk_front.md'), 'utf8');
 
 const pcm = (name) => {
@@ -169,4 +173,22 @@ export async function v3(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3};
+// V4 — his own names, and a phrase that only resembles one. The back reads the transcript alone, so a name heard
+// as another word, or his word written as a listed name, sends the request wrong. Covers outcome 1.
+export async function v4(sess) {
+  const marks = {};
+  const heardFor = {};
+  for (const name of ['v4a', 'v4b', 'v4c', 'v4d']) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    heardFor[name] = sess.events.filter((e) => e.type === 'heard' && e.t > t).map((e) => e.text).join('');
+  }
+  marks.name_project = /青岚/.test(heardFor.v4a);
+  marks.name_site = /澄江/.test(heardFor.v4b);
+  marks.name_report = /夜航报表/.test(heardFor.v4c);
+  marks.near_name_kept = /剪辑/.test(heardFor.v4d);
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4};

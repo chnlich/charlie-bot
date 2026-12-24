@@ -129,7 +129,7 @@ export function mixPcm(base, bed, gain = 1) {
 // The setup frame the trial server sends first (rust/crates/features/voice/src/talk/trial.rs setup_frame): the
 // service's own speech detection is off and the page marks the activities. `model` is the config's bare name;
 // trial.rs prefixes `models/` when it is missing.
-export function setupFrame(model, instruction) {
+export function setupFrame(model, instruction, hints) {
   const named = model.startsWith('models/') ? model : `models/${model}`;
   return {
     setup: {
@@ -139,7 +139,7 @@ export function setupFrame(model, instruction) {
         thinkingConfig: {thinkingLevel: 'low'},
       },
       systemInstruction: {parts: [{text: instruction}]},
-      inputAudioTranscription: {},
+      inputAudioTranscription: hints,
       outputAudioTranscription: {},
       realtimeInputConfig: {automaticActivityDetection: {disabled: true}},
     },
@@ -266,7 +266,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // offsets from connect, for the scorer. `holdSpeech` mimics the page's TALK_TRIAL_FIRST_MSG_MS: after an end mark,
 // frames wait for the service's first message about the ended speech (or 1000 ms) before they go.
 export class VoiceSession {
-  constructor({rules, status, recent = [], holdSpeech = true, timeoutMs = 90000}) {
+  constructor({rules, status, hints, recent = [], holdSpeech = true, timeoutMs = 90000}) {
     this.holdSpeech = holdSpeech;
     this.timeoutMs = timeoutMs;
     this.events = [];
@@ -274,7 +274,7 @@ export class VoiceSession {
     this.t0 = 0;
     this.ended = false;
     const {model} = frontConfig();
-    this.setup = setupFrame(model, instruction(rules, status, recent));
+    this.setup = setupFrame(model, instruction(rules, status, recent), hints);
     this.speechHold = null;
     this.turnOpen = false;
     this.setupDone = false;

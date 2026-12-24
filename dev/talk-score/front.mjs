@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {HERE, VoiceSession} from './lib.mjs';
-import {VOICE_SCRIPTS, RULES, STATUS} from './scenarios.mjs';
+import {VOICE_SCRIPTS, RULES, STATUS, HINTS} from './scenarios.mjs';
 
 const args = process.argv.slice(2);
 function takeFlag(name, fallback) {
@@ -31,7 +31,7 @@ let next = 0;
 await Promise.all(Array.from({length: 8}, async () => {
   while (next < jobs.length) {
     const [name, run] = jobs[next++];
-    const sess = new VoiceSession({rules: RULES, status: STATUS});
+    const sess = new VoiceSession({rules: RULES, status: STATUS, hints: HINTS});
     const started = Date.now();
     try {
       await sess.connect();

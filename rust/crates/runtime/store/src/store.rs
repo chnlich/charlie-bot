@@ -493,6 +493,9 @@ pub struct Store {
   pub(crate) history_fact_walk_archives: AtomicU64,
   /// Archive bytes that those walks examined.
   pub(crate) history_fact_walk_archive_bytes: AtomicU64,
+  /// Live-log bytes those walks examined. A walk maps a large log, so no read counter of the process sees them.
+  #[cfg(test)]
+  pub(crate) history_fact_walk_live_bytes: AtomicU64,
   pub(crate) run_record_reads: AtomicU64,
   pub(crate) held_run_lists: HeldRunLists,
   pub(crate) unsettled_runs: UnsettledRuns,
@@ -636,6 +639,8 @@ impl Store {
       history_fact_walks: AtomicU64::new(0),
       history_fact_walk_archives: AtomicU64::new(0),
       history_fact_walk_archive_bytes: AtomicU64::new(0),
+      #[cfg(test)]
+      history_fact_walk_live_bytes: AtomicU64::new(0),
       run_record_reads: AtomicU64::new(0),
       held_run_lists: Default::default(),
       unsettled_runs: Default::default(),

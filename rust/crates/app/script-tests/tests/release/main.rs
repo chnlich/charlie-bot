@@ -26,7 +26,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, TempRoot};
@@ -184,14 +184,13 @@ fn test_preflight_refuses_when_origin_remote_is_absent() {
 #[ignore = "integration"]
 fn test_preflight_refuses_a_commit_whose_release_exists() {
   let world = World::new();
-  let existing = world.releases.join(&world.on_main);
-  fs::create_dir(&existing).expect("the existing release");
+  world.version_dir(&world.on_main, 1_700_000_000);
 
   let run = world.release(&world.on_main);
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("already exists"), "{}", run.describe());
-  assert_eq!(fs::read_dir(&existing).expect("the existing release").count(), 0);
+  assert!(world.releases.join(&world.on_main).join("charliebot-server").is_file());
   assert!(!world.logs.exists(), "the refusal wrote {}", world.logs.display());
 }
 
@@ -1569,6 +1568,149 @@ fn test_a_current_target_outside_the_ten_newest_installs_stays_and_eleven_remain
   assert_eq!(world.current_link(), PathBuf::from(fixture_commit(10)));
   let prune_log = fs::read_to_string(world.stage_log("prune.log")).expect("the prune log");
   assert!(prune_log.is_empty(), "{prune_log}");
+}
+
+/// An install time `age_secs` before now, in Unix seconds.
+fn installed_ago(age_secs: u64) -> u64 {
+  SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock").as_secs() - age_secs
+}
+
+/// Fails unless `dir` holds only the text files of a version.
+fn assert_reduced(dir: &Path, run: &Run) {
+  for gone in ["charliebot-server", "charliebot", "charliebot-prod", "web"] {
+    assert!(dir.join(gone).symlink_metadata().is_err(), "{gone} stayed: {}", run.describe());
+  }
+  for kept in [
+    "prompts/task_base.md",
+    "skills/plan-approval/SKILL.md",
+    "dev/improve/direction.md",
+    "release.log",
+  ] {
+    assert!(dir.join(kept).is_file(), "{kept} went: {}", run.describe());
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_old_versions_keep_their_text_files_for_seven_days_and_the_live_one_stays_whole() {
+  let world = World::new();
+  // Twelve recent versions, index 1 the newest, and one past seven days.
+  for index in 1..=12 {
+    world.version_dir(&fixture_commit(index), installed_ago(index * 60));
+  }
+  let expired = world.version_dir(&fixture_commit(13), installed_ago(8 * 86_400));
+  world.point_current_at(&fixture_commit(12));
+  // A link inside a version directory goes, and what it names stays.
+  let outside = world.sandbox.dir("outside");
+  fs::write(outside.join("file"), "not a release\n").expect("an outside file");
+  let web = world.releases.join(fixture_commit(10)).join("web");
+  fs::remove_dir_all(&web).expect("the web tree");
+  symlink(&outside, &web).expect("a web link");
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  for index in (1..=9).chain([12]) {
+    let dir = world.releases.join(fixture_commit(index));
+    assert!(
+      dir.join("charliebot-server").is_file() && dir.join("web").is_dir(),
+      "{index}: {}",
+      run.describe()
+    );
+  }
+  for index in [10, 11] {
+    assert_reduced(&world.releases.join(fixture_commit(index)), &run);
+  }
+  assert!(!expired.exists(), "{}", run.describe());
+  assert!(outside.join("file").is_file(), "{}", run.describe());
+  let prune_log = fs::read_to_string(world.stage_log("prune.log")).expect("the prune log");
+  let reduced = world.releases.join(fixture_commit(10));
+  assert!(
+    prune_log.contains(&format!(
+      "reduced {} (removed charliebot-server charliebot charliebot-prod web)",
+      reduced.display()
+    )),
+    "{prune_log}"
+  );
+  assert!(prune_log.contains(&format!("deleted {}", expired.display())), "{prune_log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_release_installs_again_over_its_reduced_version() {
+  let world = World::new();
+  let dir = world.version_dir(&world.on_main, installed_ago(3600));
+  for binary in ["charliebot-server", "charliebot"] {
+    fs::remove_file(dir.join(binary)).expect("the reduced version");
+  }
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(dir.join("charliebot-server").is_file(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_an_interrupted_reduction_leaves_no_release_and_a_later_release_finishes_it() {
+  let world = World::new();
+  for index in 1..=10 {
+    world.version_dir(&fixture_commit(index), installed_ago(index * 60));
+  }
+  // The binaries go, and the removal of web/ fails on a directory the prune cannot write.
+  let dir = world.releases.join(fixture_commit(10));
+  let locked = dir.join("web/static");
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("a locked directory");
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(!dir.join("charliebot-server").exists(), "{}", run.describe());
+  assert!(dir.join("web").is_dir() && dir.join("prompts").is_dir(), "{}", run.describe());
+
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("the directory unlocked");
+  let next =
+    git(&world.env, &world.repo, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "next"]);
+  git(&world.env, &world.repo, &["reset", "--hard", "-q", &next]);
+  world.push_origin_main(&next);
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([{
+    "databaseId": 7,
+    "event": "push",
+    "headSha": next,
+    "status": "completed",
+    "conclusion": "success",
+  }])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&next);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_reduced(&dir, &run);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_version_that_a_running_process_executes_from_stays_whole() {
+  let world = World::new();
+  ten_fixture_versions(&world);
+  // A shell under the oldest version's server name, waiting on its input.
+  let server = world.releases.join(fixture_commit(10)).join("charliebot-server");
+  harness::copy_file(Path::new("/bin/bash"), &server);
+  fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).expect("an executable server");
+  let mut process = std::process::Command::new(&server)
+    .args(["-c", "read -r line"])
+    .stdin(std::process::Stdio::piped())
+    .spawn()
+    .expect("the running process");
+
+  let run = world.release(&world.on_main);
+
+  drop(process.stdin.take());
+  process.wait().expect("the running process ends");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(server.is_file(), "{}", run.describe());
 }
 
 #[test]

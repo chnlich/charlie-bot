@@ -595,6 +595,12 @@ fn test_a_clone_whose_git_dir_is_gone_when_checked_is_kept() {
   assert!(!super::rebuildable::clean_clone(&repo).unwrap());
 }
 
+/// An installed release directory: the class counts only one that holds the server binary.
+fn make_release(release: &Path) {
+  fs::create_dir_all(release).unwrap();
+  fs::write(release.join("charliebot-server"), "server\n").unwrap();
+}
+
 #[test]
 fn test_release_logs_keep_the_newest_five_and_the_current_and_rollback_releases() {
   let (base, logs) = temp_root();
@@ -604,9 +610,12 @@ fn test_release_logs_keep_the_newest_five_and_the_current_and_rollback_releases(
     [("sha-current", 2), ("sha-rollback", 5), ("sha-older", 9), ("sha-oldest", 20)]
   {
     let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
+    make_release(&release);
     set_mtime(&release, days_before_now(days));
   }
+  // A version reduced to its text files sits between `sha-current` and `sha-rollback`, and is no rollback.
+  fs::create_dir_all(releases.join("sha-reduced/prompts")).unwrap();
+  set_mtime(&releases.join("sha-reduced"), days_before_now(3));
   symlink(releases.join("sha-current"), releases.join("current")).unwrap();
   // Newest first by tree time: the first five are kept by rank, then the rollback, the oldest, the current and the
   // stale log. The rollback and current logs are kept by their release even past the fifth rank.
@@ -664,7 +673,7 @@ fn test_a_release_that_vanishes_after_the_listing_fails_the_run_and_moves_no_rol
   let releases = base.path().join("releases");
   for (name, days) in [("sha-current", 2), ("sha-rollback", 5), ("sha-oldest", 20)] {
     let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
+    make_release(&release);
     set_mtime(&release, days_before_now(days));
   }
   symlink(releases.join("sha-current"), releases.join("current")).unwrap();
@@ -690,7 +699,7 @@ fn test_a_current_release_that_vanishes_before_the_listing_fails_the_run_and_mov
   let releases = base.path().join("releases");
   for (name, days) in [("sha-current", 2), ("sha-rollback", 5), ("sha-oldest", 20)] {
     let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
+    make_release(&release);
     set_mtime(&release, days_before_now(days));
   }
   symlink(releases.join("sha-current"), releases.join("current")).unwrap();
@@ -745,7 +754,7 @@ fn release_retention_reuses_the_class_selector_and_keeps_recent_current_and_roll
   fs::create_dir_all(&proc_root).unwrap();
   for (name, days) in [("sha-current", 45), ("sha-rollback", 50)] {
     let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
+    make_release(&release);
     set_mtime(&release, days_before_now(days));
   }
   symlink(releases.join("sha-current"), releases.join("current")).unwrap();
@@ -823,7 +832,7 @@ fn release_retention_fixture() -> ReleaseRetentionFixture {
   fs::create_dir_all(&proc_root).unwrap();
   for (name, days) in [("sha-current", 45), ("sha-rollback", 50)] {
     let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
+    make_release(&release);
     set_mtime(&release, days_before_now(days));
   }
   symlink(releases.join("sha-current"), releases.join("current")).unwrap();

@@ -54,6 +54,10 @@
 # The cron prompt check (`switch-helper cron-prompts`) runs in the preflight after the target fetch: each prompt_file
 # that a cron task file in the home names inside the runtime clone must be a file of the target commit. A missing one
 # refuses the switch before anything stops, and the refusal names each missing file.
+# A version directory that the release prune reduced to its text files (scripts/release.sh removes an old version's
+# binaries and web/ but keeps prompts/, skills/ and dev/ for the sessions that still name them) is not an installed
+# release: the preflight refuses it before anything stops, and the refusal names scripts/release.sh as the way to
+# install the commit again.
 #
 # A readback whose version request gets no HTTP answer logs the state of the server's processes, threads and TCP sockets
 # before the switch stops that server (scripts/switch/server-state.sh).
@@ -1564,6 +1568,10 @@ preflight() {
   # and check A call it. A target that lacks the reads exits 2 here, in this shell, with its reason. The refusals above
   # come first, so a refused switch never runs the target's binary.
   [ -d "$RELEASE_DIR" ] || fail "no release $TARGET_SHA in $RELEASES_DIR"
+  # The prune of scripts/release.sh leaves only the text files of an old version, without charliebot-server. Refuse
+  # it here, before sha256sum and the helper binary, with nothing stopped.
+  { [ -f "$RELEASE_DIR/charliebot-server" ] && [ ! -L "$RELEASE_DIR/charliebot-server" ]; } \
+    || fail "$RELEASE_DIR holds only the text files of a reduced release, not an installed release; reinstall it with scripts/release.sh $TARGET_SHA"
   (cd "$RELEASE_DIR" && sha256sum -c sha256sums.txt) || fail "$RELEASE_DIR does not match its sha256sums.txt"
   helper_binary
   config_prepare || fail "cannot prepare --config $CONFIG_FILE"

@@ -370,15 +370,23 @@ impl World {
     })
   }
 
-  /// A version directory named `commit` whose install time is `installed_at`, in Unix seconds. The prune reads
-  /// the install time from the directory's mtime, so the fixture sets it.
+  /// An installed version directory named `commit` whose install time is `installed_at`, in Unix seconds: binaries,
+  /// a web/ tree, the text trees and release.log. The prune reads the install time from release.log's mtime.
   pub fn version_dir(&self, commit: &str, installed_at: u64) -> PathBuf {
     let dir = self.releases.join(commit);
-    fs::create_dir(&dir).expect("a version directory");
+    for file in VERSION_FILES {
+      let path = dir.join(file);
+      fs::create_dir_all(path.parent().expect("a version file has a directory"))
+        .expect("a version directory");
+      fs::write(path, "version file\n").expect("a version file");
+    }
+    symlink("charliebot-server", dir.join("charliebot-prod")).expect("the prod link");
     let time = UNIX_EPOCH + Duration::from_secs(installed_at);
-    fs::File::open(&dir)
-      .and_then(|handle| handle.set_times(fs::FileTimes::new().set_modified(time)))
-      .expect("the version directory's install time");
+    for path in [dir.join("release.log"), dir.clone()] {
+      fs::File::open(path)
+        .and_then(|handle| handle.set_times(fs::FileTimes::new().set_modified(time)))
+        .expect("the version directory's install time");
+    }
     dir
   }
 
@@ -394,6 +402,17 @@ impl Default for World {
     Self::new()
   }
 }
+
+/// The files of a fixture version directory, beside its charliebot-prod link.
+const VERSION_FILES: [&str; 7] = [
+  "charliebot-server",
+  "charliebot",
+  "web/static/app.js",
+  "prompts/task_base.md",
+  "skills/plan-approval/SKILL.md",
+  "dev/improve/direction.md",
+  "release.log",
+];
 
 /// The development cron prompts a release installs.
 pub const DEV_CRON_PROMPTS: [&str; 3] = [

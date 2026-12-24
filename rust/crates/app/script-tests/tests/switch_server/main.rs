@@ -451,6 +451,12 @@ fn test_preflight_refusal_exits_1_and_changes_nothing_checksum() {
 
 #[test]
 #[ignore = "integration"]
+fn test_preflight_refusal_exits_1_and_changes_nothing_reduced_release() {
+  preflight_refusal_exits_1_and_changes_nothing("reduced-release");
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_preflight_refusal_exits_1_and_changes_nothing_web_file() {
   preflight_refusal_exits_1_and_changes_nothing("web-file");
 }
@@ -1970,6 +1976,10 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
         &format!("touch {}\nexit 2\n", quote(&helper_selection_marker)),
       );
     }
+    "reduced-release" => {
+      let release = world.releases.join(&world.rust_sha);
+      fs::remove_file(release.join("charliebot-server")).expect("the reduced release");
+    }
     "launcher-preflight" => {
       world.env.insert("SYSTEMD_RUN_REFUSE_ALL".to_string(), "1".to_string());
       world.start_release();
@@ -2013,6 +2023,10 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
   if matches!(case, "web-file" | "prompt-file") {
     let output = format!("{}{}", run.stdout, run.stderr);
     assert!(output.contains("does not match its sha256sums.txt"), "{}", world.report(&run));
+  }
+  if case == "reduced-release" {
+    let output = format!("{}{}", run.stdout, run.stderr);
+    assert!(output.contains("not an installed release"), "{}", world.report(&run));
   }
   if case == "launcher-preflight" {
     let output = format!("{}{}", run.stdout, run.stderr);

@@ -11,7 +11,8 @@
 #
 # Exit codes:
 #   2  the preflight refused and wrote nothing: the argument is not a full 40-character sha on origin/main, the
-#      release directory already exists, the user manager does not answer, gh is not authenticated for this repository,
+#      release directory already exists as a whole release (a directory the prune reduced to its text files is
+#      replaced instead), the user manager does not answer, gh is not authenticated for this repository,
 #      gh fails while it reads the CI runs or the check runs, the commit's ci.yml run (push or manual) concluded
 #      other than success or none completed inside the wait, a required check (dev/required-checks.txt at the commit)
 #      concluded other than success or has no run (the refusal names the check and its run URL, or the commit's checks
@@ -45,10 +46,12 @@
 #              script's header;
 #   install    the release directory is built under a temporary name, with the commit's served trees (web, prompts and
 #              skills) and the markdown files of dev/improve and dev/cron beside the binaries, and renamed to <commit>;
-#   prune      keeps the KEPT_VERSIONS most recently installed version directories, the one just installed among
-#              them, and the one `current` names; deletes the other version directories and prints each deletion to
-#              the prune log. A deleted version re-releases with `scripts/release.sh <commit>` while CI keeps its
-#              artifact for 30 days;
+#   prune      keeps whole the KEPT_VERSIONS most recently installed releases, the one just installed among them,
+#              the one `current` names, and each version a running process executes from. Every other version
+#              directory is reduced to its text files — prompts/, skills/, dev/ and the release's records stay, its
+#              binaries and web/ go — so a session that still names the version's rule and skill files can read them.
+#              Such a directory is deleted once its install is older than REDUCED_KEEP_SECS. A deleted or reduced
+#              version re-releases with `scripts/release.sh <commit>` while CI keeps its artifact for 30 days;
 #   release-logs runs the installed CLI's disk_sweep `release_logs` selector, writes its candidates to the stage log,
 #              then removes only logs past the 7-day line that are not among the newest five, `current`, rollback or
 #              in-use evidence.
@@ -94,6 +97,10 @@ readonly SYSTEMD_USER="$REPO_ROOT/scripts/systemd-user.sh"
 readonly ARTIFACT_NAME_PREFIX="charliebot-server-"
 # The version directories the prune keeps, the one just installed included. The `current` target is kept beyond them.
 readonly KEPT_VERSIONS=10
+# How long after its install a version directory outside the whole ones keeps its text files, in seconds: 7 days.
+readonly REDUCED_KEEP_SECS=604800
+# The entries a reduction removes from a version directory, charliebot-server first (see release_is_whole).
+readonly REDUCED_ENTRIES=(charliebot-server charliebot charliebot-prod web)
 
 # The host release lock, defined once in scripts/release/lock.sh.
 . "$SCRIPT_DIR/release/lock.sh"
@@ -114,6 +121,40 @@ usage() {
 refuse() {
   echo "release: preflight refused: $*" >&2
   exit 2
+}
+
+# release_is_whole DIR: whether DIR holds an installed release, which is one with its server binary. reduce_version
+# removes that binary first, so an interrupted reduction leaves a whole release or one that fails this test.
+release_is_whole() { [ -f "$1/charliebot-server" ] && [ ! -L "$1/charliebot-server" ]; }
+
+# reduce_version DIR: removes DIR's binaries and web/ tree and keeps the text files. Prints the names it removed,
+# space-separated, or nothing when none were left.
+reduce_version() {
+  local dir=$1 entry removed=()
+  for entry in "${REDUCED_ENTRIES[@]}"; do
+    if [ -e "$dir/$entry" ] || [ -L "$dir/$entry" ]; then
+      rm -rf -- "$dir/$entry" || return 1
+      removed+=("$entry")
+    fi
+  done
+  [ "${#removed[@]}" -eq 0 ] || printf '%s\n' "${removed[*]}"
+}
+
+# running_versions: the name of each version directory that holds the executable of a running process, one a line.
+# Only this user's processes are readable, and they are the ones that run this user's releases.
+running_versions() {
+  local root exe target
+  root="$(realpath -- "$RELEASES_DIR")" || return 1
+  for exe in /proc/[0-9]*/exe; do
+    # A process that exits during the scan, or another user's, has no readable link.
+    target="$(readlink -- "$exe" 2> /dev/null)" || continue
+    case $target in
+      "$root"/*)
+        target=${target#"$root"/}
+        printf '%s\n' "${target%%/*}"
+        ;;
+    esac
+  done
 }
 
 [ $# -eq 1 ] || usage
@@ -162,8 +203,13 @@ ORIGIN_MAIN_SHA="$(git -C "$REPO_ROOT" rev-parse origin/main)" \
   || refuse "the checkout HEAD ($HEAD_SHA) is not origin/main ($ORIGIN_MAIN_SHA); check out origin/main and rerun"
 git -C "$REPO_ROOT" merge-base --is-ancestor "$COMMIT" origin/main 2> /dev/null \
   || refuse "$COMMIT is not on origin/main"
-[ ! -e "$RELEASES_DIR/$COMMIT" ] && [ ! -L "$RELEASES_DIR/$COMMIT" ] \
-  || refuse "release $RELEASES_DIR/$COMMIT already exists"
+if [ -e "$RELEASES_DIR/$COMMIT" ] || [ -L "$RELEASES_DIR/$COMMIT" ]; then
+  # The install stage replaces a directory that the prune reduced to its text files. A whole release, a link or a
+  # file at the name refuses.
+  if [ ! -d "$RELEASES_DIR/$COMMIT" ] || [ -L "$RELEASES_DIR/$COMMIT" ] || release_is_whole "$RELEASES_DIR/$COMMIT"; then
+    refuse "release $RELEASES_DIR/$COMMIT already exists"
+  fi
+fi
 
 # The artifact's CI run: the gate in scripts/release/ci-run.sh waits for the commit's newest ci.yml push or manual run
 # while it is absent or incomplete, then resolves the run whose release-build job built the artifact, or refuses.
@@ -273,6 +319,11 @@ stage_install() {
     rm -rf "$tmp"
     return 1
   fi
+  # The preflight admits only a reduced directory at the commit's name, and the host lock keeps other installs out.
+  if ! rm -rf -- "$RELEASES_DIR/$COMMIT"; then
+    rm -rf "$tmp"
+    return 1
+  fi
   if ! mv -T "$tmp" "$RELEASES_DIR/$COMMIT"; then
     rm -rf "$tmp"
     return 1
@@ -280,36 +331,52 @@ stage_install() {
 }
 
 # version_listing: one "<install time> <commit>" line per version directory, newest install first. A version
-# directory is a real directory named by a full commit sha. Its install time is its mtime: stage_install writes the
-# directory's last entry before it renames the directory into place, and nothing writes into a release directory
-# after that.
+# directory is a real directory named by a full commit sha. Its install time is the mtime of its release.log, which
+# stage_install writes and a reduction leaves alone; the directory's own mtime moves when entries are removed, and
+# stands in only for a directory without that file.
 version_listing() {
-  local dir name time
+  local dir name time stamped
   for dir in "$RELEASES_DIR"/*; do
     name=${dir##*/}
     [[ $name =~ ^[0-9a-f]{40}$ ]] || continue
     [ -d "$dir" ] && [ ! -L "$dir" ] || continue
-    time="$(stat -c '%.9Y' "$dir")" || return 1
+    stamped=$dir
+    [ ! -f "$dir/release.log" ] || stamped="$dir/release.log"
+    time="$(stat -c '%.9Y' "$stamped")" || return 1
     printf '%s %s\n' "$time" "$name"
   done | sort -rn
 }
 
-# stage_prune: deletes each version directory beyond the KEPT_VERSIONS newest installs, unless `current` names it. The
-# release just installed is kept outright, so its place in the install-time order does not decide whether it stays.
+# stage_prune: keeps whole the KEPT_VERSIONS newest whole releases, the `current` target, and each version that a
+# running process executes from, because such a process may run its own binary again by path. Every other version
+# directory is reduced to its text files, and deleted once its install is older than REDUCED_KEEP_SECS. The release
+# just installed is kept outright, so its place in the install-time order does not decide whether it stays. The log
+# names each directory the stage removed entries from or deleted, with what went.
 stage_prune() {
-  local live="" listing name rank=0
+  local live="" listing running name dir rank=0 now installed removed
   if [ -L "$RELEASES_DIR/current" ]; then
     live="$(readlink "$RELEASES_DIR/current")" || return 1
     live=${live##*/}
   fi
   listing="$(version_listing)" || return 1
-  while IFS=' ' read -r _ name; do
+  running="$(running_versions)" || return 1
+  now="$(date +%s)" || return 1
+  while IFS=' ' read -r installed name; do
     [ "$name" = "$COMMIT" ] && continue
-    rank=$((rank + 1))
-    [ "$rank" -lt "$KEPT_VERSIONS" ] && continue
+    dir="$RELEASES_DIR/$name"
+    if release_is_whole "$dir"; then
+      rank=$((rank + 1))
+      [ "$rank" -lt "$KEPT_VERSIONS" ] && continue
+    fi
     [ "$name" = "$live" ] && continue
-    rm -rf -- "$RELEASES_DIR/$name" || return 1
-    echo "release: deleted $RELEASES_DIR/$name"
+    [[ $'\n'"$running"$'\n' == *$'\n'"$name"$'\n'* ]] && continue
+    # Reduce before a deletion too, so a deletion that stops part way leaves no directory that counts as a release.
+    removed="$(reduce_version "$dir")" || return 1
+    [ -z "$removed" ] || echo "release: reduced $dir (removed $removed)"
+    if [ $((now - ${installed%.*})) -gt "$REDUCED_KEEP_SECS" ]; then
+      rm -rf -- "$dir" || return 1
+      echo "release: deleted $dir"
+    fi
   done <<< "$listing"
 }
 

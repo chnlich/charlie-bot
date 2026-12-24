@@ -2702,6 +2702,12 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_tasks::expected_outputs`: `HEADING`, `NONE_SECTION` or `with_output`.",
   },
   OwnerRow {
+    name: "- (none)",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::test_conditions::NONE_LINE`, or `charliebot_store::task_spec_none_line!()` in a \
+           `concat!`; every task spec section writes it when empty.",
+  },
+  OwnerRow {
     name: "charliebot scan-guard",
     owner: "runtime/agents",
     hint: "Use `charliebot_agents::foreground::SCAN_GUARD_COMMAND`; every backend registers the scan guard hook by it.",

@@ -1,12 +1,13 @@
 //! The text of a task spec's `## Expected Outputs` section: its heading, its empty form and the edit that declares an
 //! output. `expected_outputs` re-exports the public names.
 
+use charliebot_store::task_spec_none_line;
+use charliebot_store::test_conditions::NONE_LINE;
+
 /// The heading of the section.
 pub const HEADING: &str = "## Expected Outputs";
-/// The line that declares no output.
-const NONE_LINE: &str = "- (none)";
 /// The section of a spec that declares no output.
-pub const NONE_SECTION: &str = concat!("## Expected Outputs\n", "- (none)");
+pub const NONE_SECTION: &str = concat!("## Expected Outputs\n", task_spec_none_line!());
 
 /// `spec`, whose section declares `outputs`, with `output` declared as well.
 pub(crate) fn declare(spec: &str, outputs: Option<Vec<String>>, output: &str) -> String {
@@ -30,7 +31,7 @@ pub(crate) fn declare(spec: &str, outputs: Option<Vec<String>>, output: &str) ->
       .iter()
       .position(|line| line.trim() == NONE_LINE)
       .map(|index| heading + 1 + index)
-      .expect("the empty output declaration is - (none)");
+      .expect("the empty output declaration is the none line");
     lines[none] = format!("- {output}");
   } else {
     lines.insert(end, format!("- {output}"));

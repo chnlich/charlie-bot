@@ -20,6 +20,7 @@ use charliebot_store::metadata::{
 use charliebot_store::requester_quotes::{
   RequesterKind, parse_requester_quote, quote_in_events, session_chat_events,
 };
+use charliebot_store::test_conditions;
 use charliebot_tasks::expected_outputs_pushable::{self, Unpushable};
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
@@ -533,7 +534,7 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
       continue;
     }
     saw_source_entry = true;
-    if stripped == "- (none)" {
+    if stripped == test_conditions::NONE_LINE {
       if task_type == StoreTaskType::Verify.as_str() {
         return Err(CliExit::usage(
           "task spec Source Files section must name the lineage's first version for --task-type verify; - (none) is refused",

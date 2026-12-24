@@ -8,8 +8,18 @@ use crate::requester_quotes::{RequesterKind, parse_requester_quote};
 
 /// The heading of the section.
 pub const TEST_CONDITIONS_HEADING: &str = "Test Conditions";
-/// The line that a task with no test condition writes.
-pub const NONE_LINE: &str = "- (none)";
+
+/// [`NONE_LINE`] as a literal, for a `concat!`, which takes no const.
+#[macro_export]
+macro_rules! task_spec_none_line {
+  () => {
+    "- (none)"
+  };
+}
+
+/// The line that an empty task spec section writes: `## Source Files`, `## Expected Outputs` and `## Test Conditions`.
+pub const NONE_LINE: &str = task_spec_none_line!();
+
 /// The accepted line forms, named by every refusal of the section.
 pub const ACCEPTED_FORMS: &str = "- <condition> | requester: 「<verbatim words>」 (session <36-character session id>, <user|agent|scheduled|thread>); \
 - <condition> | current: <absolute path, or <branch>:<path>>; - <condition> | own; or - (none) alone";

@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
 // Init
 // ---------------------------------------------------------------------------
-// Boot order: the session's messages paint before the sidebar rows. The embedded first screen paints at once. A boot
-// without one takes the open path (session-view.js openSession), which fetches the first screen before anything else
-// paints and connects the socket itself. A boot is no user open: its read waits for a user sign after the unread content
-// arrives (owed-read.js), never here.
+// Boot order: the session's messages paint before the sidebar rows. The embedded first screen paints at once, a
+// worker's once its card module lands. A boot without one takes the open path (session-view.js openSession), which
+// fetches the first screen before anything else paints and connects the socket itself. A boot is no user open: its read
+// waits for a user sign after the unread content arrives (owed-read.js), never here.
 const SESSION_NOT_FOUND = document.body.dataset.sessionNotFound === 'true';
 
 // Sets the new-session picker to the backend that ACTIVE_BACKEND_ID names. The select takes a value only when it lists
@@ -32,7 +32,7 @@ function keepSessionInAddressBar() {
   history.replaceState(history.state, '', url.href);
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   keepSessionInAddressBar();
   initAuth();
   initSidebarResize();
@@ -64,7 +64,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Initial chat render uses the server-embedded minimal bootstrap so refresh
   // and SPA switches share the same renderer without a duplicate /view fetch.
-  if (SESSION_ID) {
+  // A click can switch sessions while a worker's card module travels; the switch then owns the view.
+  const {viewState} = Sidebar.sessionViewParts;
+  const generation = viewState.switchGeneration;
+  if (SESSION_BOOTSTRAP?.worker_summary) await Chat.loadWorkerSummary();
+  if (SESSION_ID && generation === viewState.switchGeneration) {
     // The catch-up waits for a paint that lands: a paint that throws shows the failure line instead.
     renderSessionView(SESSION_BOOTSTRAP, {
       opened: true,

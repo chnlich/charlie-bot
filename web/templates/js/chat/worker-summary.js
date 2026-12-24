@@ -55,6 +55,12 @@
     return pending ? card : null;
   }
 
+  // Every open path awaits this before its first render of a worker's summary: a card filled after that render
+  // moves every row below it. A failed download has logged its error, and the render goes on without the card.
+  function loadWorkerSummary() {
+    return load().catch(() => {});
+  }
+
   // A click on a fold while the module travels does nothing: the card it would
   // fold is still being built.
   function toggleWorkerSummaryFold() {}
@@ -69,7 +75,8 @@
   };
 
   Chat.ForYou.registerSummaryCardRenderer(workerSummaryCard);
-  Chat.wire({applyWorkerSummary, mountWorkerSummary, workerSummaryCard, toggleWorkerSummaryFold}, {});
+  Chat.wire({applyWorkerSummary, mountWorkerSummary, workerSummaryCard, toggleWorkerSummaryFold},
+    {loadWorkerSummary});
 
   // A worker session needs the card on its first screen, so its download starts
   // while the document is still parsing. Any other session never asks for it.

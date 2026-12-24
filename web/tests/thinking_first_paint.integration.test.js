@@ -1,6 +1,7 @@
 // A mid-turn session (THINKING_SINCE set, as the page writes it) paints its first rows with the Thinking bar already in
 // place and the list at its bottom. The bar takes its height from the list, so a bar shown after the list's mount moves
-// every row. The page is the chat column of web/templates/index.html in a headless Chrome (chat_page.fixture.js).
+// every row. A worker session's first paint likewise holds its summary card filled: a card filled later moves every row
+// below it. The page is the chat column of web/templates/index.html in a headless Chrome (chat_page.fixture.js).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -37,6 +38,26 @@ function recordFirstPaint() {
   requestAnimationFrame(() => setTimeout(frame, 0));
 }
 
+// A worker session with one message; its card module answers late, as on a real link.
+const workerStore = createChatStore('worker-card-first-paint');
+workerStore.profile = 'worker';
+workerStore.workerSummary = {task_state: 'open', runs: [], links: {},
+  closing: {work: {text: 'Done.'}, review: null}};
+acceptChatPost(workerStore, {content: 'Task', request_id: 'task'});
+
+// Records the card in the first painted frame that has it.
+function recordFirstCard() {
+  const frame = () => {
+    const card = document.querySelector('#messages .worker-summary');
+    if (card !== null) {
+      window.firstCard = card.textContent;
+      return;
+    }
+    requestAnimationFrame(() => setTimeout(frame, 0));
+  };
+  requestAnimationFrame(() => setTimeout(frame, 0));
+}
+
 let server = null;
 let chrome = null;
 let profileDir = null;
@@ -44,8 +65,10 @@ let profileDir = null;
 before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thinking-first-paint-'));
   chrome = await launchChrome(profileDir, '1280,900');
-  server = http.createServer((req, res) => {
-    if (new URL(req.url, 'http://127.0.0.1').pathname === '/') {
+  server = http.createServer(async (req, res) => {
+    if (req.url.includes('/worker-summary.js')) await new Promise((resolve) => setTimeout(resolve, 300));
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/' && url.searchParams.get('session') === store.sessionId) {
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
       res.end(chatPageHtml(store).replace('let THINKING_SINCE = null;',
         "let THINKING_SINCE = '2026-12-24T00:00:00Z';"));
@@ -56,6 +79,7 @@ before(async () => {
       writeHead: (status, headers) => res.writeHead(status, {...headers, 'X-Asset-Version': STATIC_ASSET_VERSION}),
       end: (...args) => res.end(...args),
     };
+    if (answerChatRequest(req, withRelease, workerStore)) return;
     if (answerChatRequest(req, withRelease, store)) return;
     res.writeHead(404);
     res.end();
@@ -87,6 +111,25 @@ test('a mid-turn session paints its first rows with the Thinking bar and the lis
     await until(() => page.evaluate('window.firstPaint !== undefined'), 'the first row to paint', WAIT_MS);
     await saveProofScreenshot(page);
     assert.deepEqual(await page.evaluate('window.firstPaint'), {thinkingShown: true, atBottom: true});
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+  }
+});
+
+test('a worker session paints its first rows with the summary card filled', async () => {
+  const {Page} = await import('../../dev/poor-network/chrome.mjs');
+  const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+  try {
+    const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+    const page = new Page(chrome.cdp, sessionId, targetId);
+    await page.send('Page.enable');
+    await page.send('Runtime.enable');
+    await page.send('Emulation.setDeviceMetricsOverride', {...SIZE, deviceScaleFactor: 1, mobile: true});
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${recordFirstCard.toString()})();`});
+    await page.send('Page.navigate',
+      {url: `http://127.0.0.1:${server.address().port}/?session=${workerStore.sessionId}`});
+    await until(() => page.evaluate('window.firstCard !== undefined'), 'the card to paint', WAIT_MS);
+    assert.match(await page.evaluate('window.firstCard'), /Done\./);
   } finally {
     await chrome.cdp.send('Target.closeTarget', {targetId});
   }

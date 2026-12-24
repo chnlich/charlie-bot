@@ -189,6 +189,7 @@
   text-transform: uppercase;
   color: #93c5fd;
 }
+#tab-talk .trial-item[hidden] { display: none; }
 #tab-talk .trial-item {
   flex: 1 1 0;
   min-height: min-content;
@@ -260,12 +261,20 @@
 }
 
 /* A phone stacks the column under the talk: the log keeps a floor that holds the newest line, with its own scroll,
-   and the column takes what is left of its content's height and scrolls the rest. */
+   and the column takes what is left of its content's height and scrolls the rest. Titles and session names are cut to
+   one line, and the mark beside the state is small. */
 @media (max-width: 768px) {
+  #tab-talk #talk-trial.has-lines .trial-orb { --orb: 40px; }
   #tab-talk .trial-body { flex-direction: column; gap: 10px; }
   #tab-talk .trial-body .trial-log { flex: 1 0 0; min-height: 30vh; }
   #tab-talk .trial-side { --work: 15px; flex: 0 1 auto; gap: 6px; }
   #tab-talk .trial-item { flex: none; min-height: 48px; padding: 5px 12px; flex-wrap: nowrap; }
   #tab-talk .trial-item-text { flex: 1; gap: 2px; }
   #tab-talk .trial-item .trial-chev { display: flex; }
+  #tab-talk .trial-item strong, #tab-talk .trial-item small {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
 }

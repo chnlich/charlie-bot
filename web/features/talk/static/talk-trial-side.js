@@ -1,10 +1,12 @@
 // The trial talk's side column: what the talk handed to other sessions and whether an answer came, and in orange
 // what still needs Chao on the screen. The look route's answer is {waiting, handed}, newest first; the page's timer
 // hands each answer to show. This module owns only the column: it draws the newest three of each list, keeps the
-// talk's scroll and the keyboard focus across a redraw, and opens a handed session the way a sidebar pick does.
+// talk's scroll and the keyboard focus across a redraw, and opens a handed session the way a sidebar pick does. On a
+// phone it shows fewer handed entries, and counts the rest, so that the first waiting item is in view.
 
 (function talkTrialSide() {
   const MAX = 3;
+  const PHONE = window.matchMedia('(max-width: 768px)');
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -74,6 +76,29 @@
     return el('p', 'trial-more', `+${count} more`);
   }
 
+  // Draws the handed rows that leave the first waiting item whole and in view on a phone, and the "+N more" line
+  // under them. A column that is not on screen yet measures nothing and keeps every row.
+  function fitHanded(side) {
+    const rows = [...side.querySelectorAll('.trial-item:not(.trial-needs)')];
+    if (!rows.length) return;
+    const total = Number(side.dataset.handed);
+    const needs = side.querySelector('.trial-needs');
+    const draw = (shown) => {
+      rows.forEach((row, i) => { row.hidden = i >= shown; });
+      side.querySelector('.trial-handed-more')?.remove();
+      if (total > shown) {
+        const more = moreLine(total - shown);
+        more.classList.add('trial-handed-more');
+        rows[rows.length - 1].after(more);
+      }
+    };
+    const cut = () => needs.getBoundingClientRect().bottom - side.getBoundingClientRect().top + side.scrollTop
+      > side.clientHeight + 0.5;
+    let shown = rows.length;
+    draw(shown);
+    while (PHONE.matches && needs && shown > 0 && cut()) draw(--shown);
+  }
+
   // What the column draws of one answer: the shown entries and the "+N more" counts, so an answer that changes
   // only past the newest three redraws nothing.
   function projection(handed, waiting) {
@@ -100,10 +125,11 @@
     if (handed.length) {
       side.append(el('h2', 'trial-side-title', 'Handed off'));
       for (const item of handed.slice(0, MAX)) side.append(handedRow(item));
-      if (handed.length > MAX) side.append(moreLine(handed.length - MAX));
     }
     for (const item of waiting.slice(0, MAX)) side.append(waitingRow(item));
     if (waiting.length > MAX) side.append(moreLine(waiting.length - MAX));
+    side.dataset.handed = handed.length;
+    fitHanded(side);
     side.scrollTop = scrollTop;
     if (refocus) {
       for (const node of side.querySelectorAll('[data-side-key]')) {
@@ -115,11 +141,21 @@
     }
   }
 
+  // The talk's part of the screen whose size changes the room the column has: it appears with the first talk line and
+  // follows the window.
+  let watched = null;
+  function watch(side) {
+    if (watched === side.parentElement) return;
+    watched = side.parentElement;
+    new ResizeObserver(() => fitHanded(side)).observe(watched);
+  }
+
   window.talkTrialSide = {
     // The route's answer, or nothing: no data and two empty lists both leave the column absent.
     show(data) {
       const side = document.getElementById('talk-trial-side');
       if (!side) return;
+      watch(side);
       const waiting = Array.isArray(data?.waiting) ? data.waiting : [];
       const handed = Array.isArray(data?.handed) ? data.handed : [];
       const key = projection(handed, waiting);

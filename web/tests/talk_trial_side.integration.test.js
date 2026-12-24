@@ -2,11 +2,13 @@
 // The trial talk's side column in a headless Chrome. The fixture serves the session page with the talk feature's
 // page parts rendered in (chat_page.fixture.js's `parts`) and the dev/talk-page voice fakes; ?talk=1 opens the
 // trial screen with the microphone off, and the test calls window.talkTrialSide.show with the look route's answer
-// shapes directly — the route and its timer are another task's.
+// shapes directly, except in the talk test, where the page's own timer calls the faked look route.
 //
 // At each of the six window sizes the column is called with 0, 1, 3 and 7 entries in each list, the first entries
 // carrying a long Chinese title and session name: nothing overlaps, clips or scrolls sideways, and the state, the
-// End button and the talk's newest line stay in view. The clicks open their session or their link as specified, a
+// End button and the talk's newest line stay in view; on a phone the column may show fewer handed entries, so that the
+// first waiting item stays in view. During a talk the look route's answers draw the column, and ending the talk removes
+// it. The clicks open their session or their link as specified, a
 // javascript: link opens nothing, markup in a title shows as text, and show keeps the scroll and the focus while
 // drawing nothing again for the same answer.
 //
@@ -215,7 +217,8 @@ const SIDE_LAYOUT = `(() => {
     const r = el.getBoundingClientRect();
     return {top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height};
   };
-  const items = [...document.querySelectorAll('#talk-trial-side .trial-item')].map(box);
+  const items = [...document.querySelectorAll('#talk-trial-side .trial-item:not([hidden])')].map(box);
+  const firstNeeds = box(document.querySelector('#talk-trial-side .trial-needs'));
   const mores = [...document.querySelectorAll('#talk-trial-side .trial-more')].map((el) => ({...box(el), text: el.textContent}));
   const clamps = [...document.querySelectorAll('#talk-trial-side .trial-needs strong')].map((el) => ({
     height: el.clientHeight, fontSize: parseFloat(getComputedStyle(el).fontSize),
@@ -230,7 +233,7 @@ const SIDE_LAYOUT = `(() => {
   return {
     hidden: side ? side.hidden : null,
     side: box(side), log: box(log), toggle: box(toggle), state: box(state),
-    lastLine: box(lastLine), items, mores, clamps, hOverflow,
+    lastLine: box(lastLine), firstNeeds, items, mores, clamps, hOverflow,
     innerW: window.innerWidth, innerH: window.innerHeight,
     docScrollW: document.documentElement.scrollWidth,
   };
@@ -247,11 +250,17 @@ function assertLayout(layout, {handed, waiting}, size) {
   assert.ok(layout.side.width > 0 && layout.side.height > 0, `${where}: column has a box`);
   assert.equal(layout.hOverflow, null, `${where}: nothing inside the column is wider than its box`);
   assert.ok(layout.docScrollW <= layout.innerW + 1, `${where}: no sideways scroll (${layout.docScrollW} > ${layout.innerW})`);
-  const shown = Math.min(3, handed) + Math.min(3, waiting);
-  assert.equal(layout.items.length, shown, `${where}: newest three of each list`);
+  // A phone may show fewer handed entries than three, to keep the first waiting item in view.
+  const handedShown = layout.items.length - Math.min(3, waiting);
+  if (size.width > 768) assert.equal(handedShown, Math.min(3, handed), `${where}: newest three handed entries`);
+  else assert.ok(handedShown >= 0 && handedShown <= Math.min(3, handed), `${where}: at most three handed entries`);
+  if (size.width <= 768 && waiting > 0) {
+    assert.ok(layout.firstNeeds.top >= layout.side.top - 1 && layout.firstNeeds.bottom <= layout.side.bottom + 1
+      && layout.firstNeeds.bottom <= layout.innerH, `${where}: the first waiting item is in view`);
+  }
   // The "+N more" lines: handed extras first, then waiting extras.
   const expected = [];
-  if (handed > 3) expected.push(`+${handed - 3} more`);
+  if (handed > handedShown) expected.push(`+${handed - handedShown} more`);
   if (waiting > 3) expected.push(`+${waiting - 3} more`);
   assert.deepEqual(layout.mores.map((m) => m.text), expected, `${where}: the more lines`);
   // Items stack without overlap.
@@ -440,3 +449,84 @@ test('show keeps the scroll and the focus and draws nothing again for the same a
     await server.close();
   }
 });
+
+test('during a talk the look answers draw the column, a failed look keeps it, and ending the talk removes it',
+  async () => {
+    const size = SIZES[5];
+    const server = await startServer({parts: renderTalkParts()});
+    let targetId = null;
+    try {
+      let page;
+      ({page, targetId} = await openTrialSide(chrome, server.base, size, sessions()));
+      // The page's clock runs ahead on request, so the 15 s between looks pass at once.
+      await page.evaluate(`(() => {
+        const realNow = performance.now.bind(performance);
+        window.__skew = 0;
+        performance.now = () => realNow() + window.__skew;
+        const faked = window.fetch;
+        window.__look = {calls: 0, fail: false, data: ${JSON.stringify(answer(2, 1))}};
+        window.fetch = async (path, init) => {
+          if (!String(path).endsWith('/api/voice/talk/trial/look')) return faked(path, init);
+          window.__look.calls += 1;
+          if (window.__look.fail) return new Response('{"detail": "synthetic look failure"}', {status: 500});
+          return new Response(JSON.stringify(window.__look.data), {status: 200});
+        };
+        return true;
+      })()`);
+      const rows = () => page.evaluate(`[...document.querySelectorAll('#talk-trial-side .trial-item strong')]
+        .map((el) => el.textContent)`);
+      const nextLook = async () => {
+        const calls = await page.evaluate('window.__look.calls');
+        await page.evaluate('window.__skew += 16000; true');
+        await until(() => page.evaluate(`window.__look.calls > ${calls}`), 'the next look', 15000);
+      };
+      await tapSelector(page, '#talk-trial-toggle', size.touch);
+      await until(async () => (await rows()).length === 3, 'the first answer to draw', 15000);
+
+      await page.evaluate(`window.__look.data.handed[1].title = 'A later title'; true`);
+      await nextLook();
+      await until(async () => (await rows()).includes('A later title'), 'the changed answer to draw', 15000);
+
+      await page.evaluate('window.__look.fail = true; true');
+      await nextLook();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      assert.equal((await rows()).length, 3, 'a failed look keeps the column');
+
+      await tapSelector(page, '#talk-trial-toggle', size.touch);
+      await until(() => page.evaluate(`document.getElementById('talk-trial-side').hidden`), 'the column to go', 15000);
+      assert.deepEqual(await rows(), []);
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+      await server.close();
+    }
+  });
+
+test('on a phone three long entries in both lists keep the first waiting item, the newest line and End in view',
+  async () => {
+    const size = SIZES[5];
+    const server = await startServer({parts: renderTalkParts()});
+    let targetId = null;
+    try {
+      let page;
+      ({page, targetId} = await openTrialSide(chrome, server.base, size, sessions()));
+      // A talk under way, so the screen carries its whole footer.
+      await tapSelector(page, '#talk-trial-toggle', size.touch);
+      await until(() => page.evaluate(`document.getElementById('talk-trial').dataset.key === 'listening'`),
+        'the trial talk to listen', 60000);
+      await page.evaluate(`(() => {
+        const log = document.getElementById('talk-trial-log');
+        log.scrollTop = log.scrollHeight;
+        return true;
+      })()`);
+      await show(page, {
+        handed: Array.from({length: 3}, (_, i) => handedItem(i, {title: LONG_TITLE, session_name: LONG_NAME})),
+        waiting: Array.from({length: 3}, (_, i) => waitingItem(i, {text: LONG_TEXT, session_name: LONG_NAME})),
+      });
+      const layout = await page.evaluate(SIDE_LAYOUT);
+      assertLayout(layout, {handed: 3, waiting: 3}, size);
+      await saveProofScreenshot(page);
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+      await server.close();
+    }
+  });

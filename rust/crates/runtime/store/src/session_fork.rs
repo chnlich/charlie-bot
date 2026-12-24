@@ -88,15 +88,42 @@ struct EloneCallbacks<'a> {
   source_archive: &'a dyn ReplacedSourceArchive,
 }
 
+/// The parameters one history spawn is staged with; a stage that went stale under the control lock re-runs
+/// with the same spec.
+#[derive(Clone, Copy)]
+struct HistorySpawnSpec<'a> {
+  parent_id: &'a str,
+  event_index: Option<i64>,
+  backend: Option<&'a str>,
+  name_prefix: &'a str,
+}
+
 /// A history spawn staged outside the control lock: the child's metadata and its chat log — the parent's
 /// `[0, end)` raw lines, the clone marker and the creation fact — written to a staging file beside the child's live
 /// log. `Store::commit_history_spawn` renames it into place; dropping an uncommitted value removes the staging file
 /// and the empty directories it made.
 struct PreparedHistorySpawn {
   meta: SessionMetadata,
+  /// The parent as staging read it.
+  parent: SessionMetadata,
+  /// The event ids the staged copy left out.
+  left_out: HashSet<String>,
   parent_session_dir: PathBuf,
   session_dir: PathBuf,
   staged_log: PathBuf,
+}
+
+/// Whether a child staged from `staged` still matches `fresh`: every parent field that the child's metadata or log
+/// copies is unchanged.
+fn inherits_the_same(staged: &SessionMetadata, fresh: &SessionMetadata) -> bool {
+  staged.name == fresh.name
+    && staged.backend == fresh.backend
+    && staged.group == fresh.group
+    && staged.profile == fresh.profile
+    && staged.task_parent_id == fresh.task_parent_id
+    && staged.task == fresh.task
+    && staged.subtree_prompt_ref == fresh.subtree_prompt_ref
+    && staged.node_prompt_ref == fresh.node_prompt_ref
 }
 
 impl Drop for PreparedHistorySpawn {
@@ -163,7 +190,8 @@ impl Store {
   /// `TaskTreeManager.run_elone_replacement`: replace one manager source with its elone child under the control lock.
   /// The steps run in order, and a failed step names the steps that completed in the log. The child's history copy
   /// runs before the lock: appends only extend the source's log, so the staged `[0, end)` prefix stays valid, and a
-  /// recycle rewrite fails the copy the same way it did inside the lock.
+  /// recycle rewrite fails the copy the same way it did inside the lock. A source whose copied metadata changed
+  /// meanwhile is staged again inside the lock.
   async fn run_elone_replacement(
     &self,
     source: &SessionMetadata,
@@ -172,11 +200,18 @@ impl Store {
     callbacks: &EloneCallbacks<'_>,
   ) -> StoreResult<SessionMetadata> {
     // The waiting inputs the copy leaves out are read before the lock; the move recomputes them under it.
+    let spec = HistorySpawnSpec {
+      parent_id: &source.id,
+      event_index: Some(event_index),
+      backend,
+      name_prefix: "E",
+    };
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
-    let prepared = self
-      .prepare_history_spawn(&source.id, Some(event_index), backend, "E", &waiting)
-      .await?;
+    let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
     let guard = self.control_lock().await;
+    let fresh = self.read_metadata_fresh(&source.id)?.ok_or_else(session_not_found)?;
+    let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
+    let prepared = self.restage_if_stale(prepared, &spec, &fresh, &waiting).await?;
     let mut completed = Vec::new();
     let result = self.replace_source(&guard, source, prepared, callbacks, &mut completed).await;
     if let Err(error) = &result {
@@ -296,11 +331,14 @@ impl Store {
     backend: Option<&str>,
     places: &dyn ElonePlaces,
   ) -> StoreResult<SessionMetadata> {
+    let spec =
+      HistorySpawnSpec { parent_id, event_index: Some(event_index), backend, name_prefix: "E" };
     let waiting = places.waiting_place_inputs(parent_id)?;
-    let prepared = self
-      .prepare_history_spawn(parent_id, Some(event_index), backend, "E", &waiting)
-      .await?;
+    let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
     let guard = self.control_lock().await;
+    let fresh = self.read_metadata_fresh(parent_id)?.ok_or_else(session_not_found)?;
+    let waiting = places.waiting_place_inputs(parent_id)?;
+    let prepared = self.restage_if_stale(prepared, &spec, &fresh, &waiting).await?;
     let meta = self.commit_history_spawn(prepared).await?;
     places.move_places_locked(&guard, parent_id, &meta.id).await?;
     self.archive_source(parent_id, &meta.id).await?;
@@ -320,8 +358,8 @@ impl Store {
     name_prefix: &str,
     left_out: &HashSet<String>,
   ) -> StoreResult<SessionMetadata> {
-    let prepared =
-      self.prepare_history_spawn(parent_id, event_index, backend, name_prefix, left_out).await?;
+    let spec = HistorySpawnSpec { parent_id, event_index, backend, name_prefix };
+    let prepared = self.prepare_history_spawn(&spec, left_out).await?;
     self.commit_history_spawn(prepared).await
   }
 
@@ -332,12 +370,10 @@ impl Store {
   /// source's log fails the copy here, before any node exists.
   async fn prepare_history_spawn(
     &self,
-    parent_id: &str,
-    event_index: Option<i64>,
-    backend: Option<&str>,
-    name_prefix: &str,
+    spawn: &HistorySpawnSpec<'_>,
     left_out: &HashSet<String>,
   ) -> StoreResult<PreparedHistorySpawn> {
+    let HistorySpawnSpec { parent_id, event_index, backend, name_prefix } = *spawn;
     let parent = self.get_session(parent_id).await?.ok_or_else(session_not_found)?;
     let count = self.get_chat_event_count_sync(parent_id)?;
     let end = match event_index {
@@ -399,10 +435,29 @@ impl Store {
     self.write_history_file(&staged_log, parent_id, end, &tail, left_out)?;
     Ok(PreparedHistorySpawn {
       meta,
+      parent,
+      left_out: left_out.clone(),
       parent_session_dir: self.session_dir(parent_id),
       session_dir,
       staged_log,
     })
+  }
+
+  /// Re-stage `prepared` under the held control lock when the parent's copied fields or the waiting place
+  /// inputs changed since staging; a matching stage stays valid because appends only extend the log. The
+  /// re-stage is the slow path: it runs the copy while the lock is held.
+  async fn restage_if_stale(
+    &self,
+    prepared: PreparedHistorySpawn,
+    spawn: &HistorySpawnSpec<'_>,
+    fresh: &SessionMetadata,
+    waiting: &HashSet<String>,
+  ) -> StoreResult<PreparedHistorySpawn> {
+    if inherits_the_same(&prepared.parent, fresh) && prepared.left_out == *waiting {
+      return Ok(prepared);
+    }
+    drop(prepared);
+    self.prepare_history_spawn(spawn, waiting).await
   }
 
   /// Publish a staged history spawn: rename its log into place, save the metadata, copy the runtime's fork files,
@@ -774,6 +829,35 @@ mod tests {
     let fresh_parent = store.read_metadata_fresh(&parent.id).unwrap().unwrap();
     assert_eq!(fresh_parent.successor_session_id.as_deref(), Some(child.id.as_str()));
     assert_eq!(fresh_parent.status, SessionStatus::Archived);
+  }
+
+  #[tokio::test]
+  async fn elone_restages_a_source_that_changed_before_the_control_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(make_store(home.path()));
+    let source = create_node(&store, "source", None, TaskProfile::Manager).await;
+    let dirs_before = session_dirs(&store).len();
+
+    let guard = store.control_lock().await;
+    let elone = tokio::spawn({
+      let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+      async move { elone(&store, &id).await }
+    });
+    // The staged child directory shows that the elone read the source and now waits for the lock.
+    while session_dirs(&store).len() == dirs_before {
+      tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    {
+      let _session_guard = store.lock_for(&source.id).await;
+      let mut fresh = store.read_metadata_fresh(&source.id).unwrap().unwrap();
+      fresh.name = "renamed".to_string();
+      store.save_metadata_locked(&mut fresh, false).unwrap();
+    }
+    guard.release().await.unwrap();
+
+    let child = elone.await.unwrap().unwrap();
+    assert_eq!(child.name, "Erenamed");
+    assert_eq!(session_dirs(&store).len(), dirs_before + 1, "the stale staging is removed");
   }
 
   #[tokio::test]

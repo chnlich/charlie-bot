@@ -24,6 +24,7 @@ use charliebot_core::git::remote_ref;
 use serde_json::Value;
 
 use super::history;
+use super::merge_check::{self, Merge};
 use super::shared::{
   CommitMessage, GIT_WRITE_TIMEOUT, LandOptions, LandRemote, ResolvedPrText, TaskLanding,
   commits_ahead, gh_json, resolve_pr_text,
@@ -122,14 +123,14 @@ pub(crate) async fn pinned_base(worktree: &Path, published: &str) -> anyhow::Res
 /// The tree `git merge --squash` gives for the head merged onto `base`, computed without touching the worktree. A
 /// conflict refuses the landing and names each conflicting file.
 async fn merged_tree(worktree: &Path, base: &str) -> anyhow::Result<String> {
-  let (tree, files) = merge_head(worktree, base).await?;
-  if files.is_empty() {
-    return Ok(tree);
+  let merge = merge_head(worktree, base).await?;
+  if merge.conflicted.is_empty() {
+    return Ok(merge.tree);
   }
   anyhow::bail!(
     "merging the branch into {base} conflicts in {}; merge the base into the task branch, resolve the conflicts \
      there, and run charliebot land again",
-    files.join(", ")
+    merge.conflicted.join(", ")
   )
 }
 
@@ -140,8 +141,8 @@ pub(crate) async fn merges_to_tree_of(
   base: &str,
   written: &str,
 ) -> anyhow::Result<bool> {
-  let (tree, files) = merge_head(worktree, base).await?;
-  if !files.is_empty() {
+  let merge = merge_head(worktree, base).await?;
+  if !merge.conflicted.is_empty() {
     return Ok(false);
   }
   let Some(written_tree) =
@@ -149,34 +150,13 @@ pub(crate) async fn merges_to_tree_of(
   else {
     anyhow::bail!("{written} holds no tree in {}", worktree.display());
   };
-  Ok(tree == written_tree)
+  Ok(merge.tree == written_tree)
 }
 
-/// The tree that `git merge-tree` gives for the head merged onto `base`, and the files that conflict in that merge
-/// (none when it is clean), computed without touching the worktree.
-async fn merge_head(worktree: &Path, base: &str) -> anyhow::Result<(String, Vec<String>)> {
-  let (ok, out, err) = git::git_stdout(
-    worktree,
-    &["merge-tree", "--write-tree", "--name-only", "--no-messages", base, "HEAD"],
-    GIT_WRITE_TIMEOUT,
-    "git merge-tree",
-  )
-  .await;
-  let mut lines = out.lines();
-  let tree = lines.next().unwrap_or_default().trim().to_string();
-  if tree.len() != 40 || !tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-    anyhow::bail!("merging the branch into {base} failed in {}: {err}", worktree.display());
-  }
-  if ok {
-    return Ok((tree, Vec::new()));
-  }
-  // A conflicting merge exits 1 and lists each conflicting file after the tree, one per line.
-  let files: Vec<String> =
-    lines.map(|file| file.trim_end().to_string()).filter(|file| !file.is_empty()).collect();
-  if files.is_empty() {
-    anyhow::bail!("merging the branch into {base} failed in {}: {err}", worktree.display());
-  }
-  Ok((tree, files))
+/// The head merged onto `base`, over the merge base that git finds for them.
+async fn merge_head(worktree: &Path, base: &str) -> anyhow::Result<Merge> {
+  let action = format!("merging the branch into {base}");
+  merge_check::merge_tree(worktree, &[base, "HEAD"], GIT_WRITE_TIMEOUT, &action).await
 }
 
 /// Writes the squash commit of `squash` on `base` under `text` and moves the head to it. The worktree and its index move

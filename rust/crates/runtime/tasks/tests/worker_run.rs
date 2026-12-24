@@ -7131,14 +7131,21 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
 #[ignore = "integration"]
 async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_clock()
 -> anyhow::Result<()> {
-  const REJECTION: &str = r#"{"code":-32010,"message":"Reached free model rate limit. Please switch to a different model. Your limit will reset in 9 hours 31 minutes (at 15:01 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
+  // A clock with no date reads as today until its minute has passed, so the stated clock is hours ahead of the run. The
+  // stated duration ends 30 minutes before it, so a reset read from the duration alone fails the clock assertion.
+  let clock = OffsetDateTime::now_utc() + TimeDuration::hours(5);
+  let rejection = format!(
+    r#"{{"code":-32010,"message":"Reached free model rate limit. Please switch to a different model. Your limit will reset in 4 hours 30 minutes (at {:02}:{:02} UTC).","data":{{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}}}"#,
+    clock.hour(),
+    clock.minute(),
+  );
   let devin = BackendOption { billing: Some(PoolBilling::Subscription), ..devin_option() };
   let scripts = vec![result_script("settled"), result_script("manager noted")];
   let run = launch_error_worker_on(
     devin,
     true,
     scripts,
-    &[StagedDevinCall { error: REJECTION, exit_code: 1, succeeded: false }],
+    &[StagedDevinCall { error: &rejection, exit_code: 1, succeeded: false }],
   )
   .await?;
   assert_eq!(run.first.backend.as_deref(), Some("devin"));
@@ -7148,7 +7155,10 @@ async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_c
   let until = selector
     .cooling_until("devin", &SelectionContext::new(now))?
     .expect("the rejection holds the devin member out");
-  assert_eq!((until.into_inner().hour(), until.into_inner().minute()), (15, 1));
+  assert_eq!(
+    (until.into_inner().hour(), until.into_inner().minute()),
+    (clock.hour(), clock.minute())
+  );
   let held = selector.member_state_reason("devin", &SelectionContext::new(now))?;
   assert!(held.starts_with("quota_error, recovers at "), "{held}");
   let next = selector

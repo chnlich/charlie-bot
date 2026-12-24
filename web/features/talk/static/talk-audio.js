@@ -157,6 +157,8 @@ function talkSpeechDetector(endMs = TALK_SPEECH_END_MS) {
     speaking() {
       return speaking;
     },
+    // When the newest loud chunk arrived.
+    lastLoudAt: () => lastLoud,
     silent() {
       return noiseKnown && !speaking;
     },

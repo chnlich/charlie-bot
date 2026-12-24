@@ -129,11 +129,15 @@ mod tests {
     );
 
     let (page, status) = serve(talk).await;
-    assert!(!page.contains("talk-trial") && !page.contains("TALK_TRIAL"), "{page}");
+    // The scripts read `window.TALK_TRIAL_SESSION` either way; only a trial sets it.
+    assert!(
+      !page.contains("talk-trial") && !page.contains("window.TALK_TRIAL_SESSION ="),
+      "{page}"
+    );
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (page, status) = serve(&trial).await;
-    assert!(page.contains("talk-trial") && page.contains("TALK_TRIAL"), "{page}");
+    assert!(page.contains("talk-trial") && page.contains("window.TALK_TRIAL_SESSION ="), "{page}");
     assert_eq!(status, StatusCode::OK);
   }
 

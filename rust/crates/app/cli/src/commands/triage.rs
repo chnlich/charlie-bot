@@ -99,11 +99,12 @@ fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
 #[cfg(test)]
 mod tests {
   use charliebot_cli_common::args::with_infer_long_args;
-  use clap::CommandFactory;
+  use clap::error::ErrorKind;
+  use clap::{ArgMatches, CommandFactory};
 
   use super::*;
 
-  fn matches(args: &[&str]) -> Result<clap::ArgMatches, clap::Error> {
+  fn matches(args: &[&str]) -> Result<ArgMatches, clap::Error> {
     let command = with_infer_long_args(TriageCli::command());
     command.try_get_matches_from(std::iter::once("charliebot triage").chain(args.iter().copied()))
   }
@@ -124,7 +125,7 @@ mod tests {
       "--dry-run",
     ])
     .unwrap_err();
-    assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument, "{error}");
+    assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{error}");
   }
 
   #[test]
@@ -132,7 +133,7 @@ mod tests {
     for flag in ["--since", "--until"] {
       let error =
         matches(&["scan", "--cron", "failure-triage", flag, "2026-11-01T00:00:00Z"]).unwrap_err();
-      assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict, "{error}");
+      assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{error}");
     }
   }
 }

@@ -967,16 +967,17 @@ mod tests {
 
   use std::io::Cursor;
   use std::path::PathBuf;
-  use std::sync::Barrier;
+  use std::sync::{Arc, Barrier};
 
   use serde_json::json;
+  use tempfile::TempDir;
 
   use super::*;
 
   /// A synthetic CharlieBot home with one existing run directory. The temp dir lives as long as
   /// the struct: dropping it deletes the run directory.
   pub(super) struct RunHome {
-    _home: tempfile::TempDir,
+    _home: TempDir,
     run_dir: PathBuf,
   }
 
@@ -1373,12 +1374,12 @@ mod tests {
   #[test]
   fn eight_concurrent_over_limit_outputs_are_all_withheld_and_recorded() {
     let home = RunHome::new();
-    let barrier = std::sync::Arc::new(Barrier::new(8));
+    let barrier = Arc::new(Barrier::new(8));
     let mut handles = Vec::new();
     for index in 0..8 {
       let run_dir = home.run_dir.clone();
       let stdout = "z".repeat(OUTPUT_LIMIT_CHARS + 1);
-      let barrier = std::sync::Arc::clone(&barrier);
+      let barrier = Arc::clone(&barrier);
       handles.push(std::thread::spawn(move || {
         let _ = barrier.wait();
         let event = json!({

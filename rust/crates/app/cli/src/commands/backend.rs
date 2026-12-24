@@ -458,6 +458,7 @@ fn read_login(path: &Path) -> Result<Env, CliExit> {
 
 #[cfg(test)]
 mod tests {
+  use std::fs::Permissions;
   use std::os::unix::fs::PermissionsExt;
 
   use super::*;
@@ -468,11 +469,11 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("login");
     std::fs::write(&path, "ANTHROPIC_AUTH_TOKEN=secret\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
     let error = read_login(&path).unwrap_err();
     assert!(format!("{error:?}").contains("must have mode 600"), "{error:?}");
 
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     let login = read_login(&path).unwrap();
     assert_eq!(login.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("secret"));
   }
@@ -488,7 +489,7 @@ mod tests {
     .unwrap();
     let login_path = dir.path().join("login");
     std::fs::write(&login_path, "CLAUDE_CODE_OAUTH_TOKEN=tok\n").unwrap();
-    std::fs::set_permissions(&login_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&login_path, Permissions::from_mode(0o600)).unwrap();
 
     let (resolved, login) = launch_record_and_login(dir.path()).unwrap();
     assert_eq!(response_field(&resolved, "option").unwrap()["id"], "synthetic-a");

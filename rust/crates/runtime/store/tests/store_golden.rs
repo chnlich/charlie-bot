@@ -1,28 +1,33 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::Arc;
+use std::process::{Child, Command, ExitStatus};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
+use charliebot_core::config::{BackendsConfig, ConfigSchema};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::proc_identity;
 use charliebot_core::run_token;
 use charliebot_services::RuntimeHooks;
+use charliebot_store::aggregator::MessageAggregator;
 use charliebot_store::layout::{fact_checkpoint_path, is_fact_checkpoint_file_name};
 use charliebot_store::metadata::{
-  SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
-  read_metadata_object,
+  SessionMetadata, SessionStatus, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec,
+  TaskType, UtcDateTime, read_metadata_object,
 };
 use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
 use charliebot_store::run_records::terminal_outcome;
 use charliebot_store::session_fork::{CloseReportRedelivery, ElonePlaces, ReplacedSourceArchive};
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, ControlGuard, CreateTask, EmptyRuntimeEventHooks,
-  RetryRunFields, RunBlocker, RunKind, RunOrder, RunOutcome, RunOutcomeKind, RunPage, RunRecord,
-  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, StopResult, Store, StoreError,
-  StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
+  AccountLabelKeeper, AnchorFieldReconciler, ArchiveCursor, ControlGuard, CreateTask,
+  EmptyRuntimeEventHooks, RetryRunFields, RunBlocker, RunDisplayState, RunKind, RunOrder,
+  RunOutcome, RunOutcomeKind, RunPage, RunRecord, SequenceArchiveHook, SequenceBindingMover,
+  SequenceListingFields, StopResult, Store, StoreError, StoreHookFuture, StoreHooks, StoreResult,
+  TaskCaller,
 };
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
@@ -30,6 +35,7 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid};
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 const SESSION_ID: &str = "00000000-0000-4000-8000-000000000001";
 const THREAD_ID: &str = "00000000-0000-4000-8000-000000000002";
@@ -246,11 +252,7 @@ async fn archive_updates_global_indexes_and_control_appends_require_the_store_gu
   let root = tempfile::tempdir().unwrap();
   let home = root.path().join("archive-home");
   let store = make_store(&home);
-  let metadata = SessionMetadata::new(
-    SESSION_ID,
-    "synthetic session",
-    charliebot_store::metadata::TaskProfile::Manager,
-  );
+  let metadata = SessionMetadata::new(SESSION_ID, "synthetic session", TaskProfile::Manager);
   let metadata_path = store.metadata_path(SESSION_ID);
   fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
   fs::write(&metadata_path, metadata.to_json_string(&slots(), true)).unwrap();
@@ -302,9 +304,7 @@ async fn archive_updates_global_indexes_and_control_appends_require_the_store_gu
   let mut values = Map::new();
   values.insert("slack_fixture_ts".to_string(), json!("locked-update"));
   store.update_slot_fields_locked(&guard, SESSION_ID, "slack", values).await.unwrap();
-  assert!(
-    tokio::time::timeout(std::time::Duration::from_millis(10), store.control_lock()).await.is_err()
-  );
+  assert!(tokio::time::timeout(Duration::from_millis(10), store.control_lock()).await.is_err());
   let other_store = make_store(&root.path().join("other-home"));
   let foreign_guard = other_store.control_lock().await;
   assert!(
@@ -339,7 +339,7 @@ fn archive_log_path(home: &Path) -> PathBuf {
 fn read_optional(path: &Path) -> Option<Vec<u8>> {
   match fs::read(path) {
     Ok(bytes) => Some(bytes),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+    Err(error) if error.kind() == ErrorKind::NotFound => None,
     Err(error) => panic!("{}: {error}", path.display()),
   }
 }
@@ -491,32 +491,12 @@ fn listing_filters_status_and_builds_stable_archived_pages() {
   let root = tempfile::tempdir().unwrap();
   let store = make_store(root.path());
   for (id, status, group, updated_at) in [
-    (
-      "session-a",
-      charliebot_store::metadata::SessionStatus::Archived,
-      Some("Alpha"),
-      "2025-02-01T00:00:00Z",
-    ),
-    (
-      "session-b",
-      charliebot_store::metadata::SessionStatus::Archived,
-      None,
-      "2025-02-02T00:00:00Z",
-    ),
-    (
-      "session-c",
-      charliebot_store::metadata::SessionStatus::Archived,
-      Some("Beta"),
-      "2025-02-03T00:00:00Z",
-    ),
-    (
-      "session-d",
-      charliebot_store::metadata::SessionStatus::Active,
-      Some("Alpha"),
-      "2025-02-04T00:00:00Z",
-    ),
+    ("session-a", SessionStatus::Archived, Some("Alpha"), "2025-02-01T00:00:00Z"),
+    ("session-b", SessionStatus::Archived, None, "2025-02-02T00:00:00Z"),
+    ("session-c", SessionStatus::Archived, Some("Beta"), "2025-02-03T00:00:00Z"),
+    ("session-d", SessionStatus::Active, Some("Alpha"), "2025-02-04T00:00:00Z"),
   ] {
-    let mut meta = SessionMetadata::new(id, id, charliebot_store::metadata::TaskProfile::Manager);
+    let mut meta = SessionMetadata::new(id, id, TaskProfile::Manager);
     meta.status = status;
     meta.group = group.map(str::to_string);
     meta.updated_at = UtcDateTime::parse(updated_at).unwrap();
@@ -525,13 +505,9 @@ fn listing_filters_status_and_builds_stable_archived_pages() {
     fs::write(path, meta.to_json_string(&slots(), true)).unwrap();
   }
 
-  let listed = store
-    .list_sessions(Some(charliebot_store::metadata::SessionStatus::Archived), None, None)
-    .unwrap();
+  let listed = store.list_sessions(Some(SessionStatus::Archived), None, None).unwrap();
   assert_eq!(listed.rows.len(), 3);
-  assert!(
-    listed.rows.iter().all(|row| row.status == charliebot_store::metadata::SessionStatus::Archived)
-  );
+  assert!(listed.rows.iter().all(|row| row.status == SessionStatus::Archived));
   assert_eq!(store.list_sessions(None, None, Some(true)).unwrap().rows.len(), 0);
   assert_eq!(store.list_sessions(None, None, Some(false)).unwrap().rows.len(), 4);
   assert_eq!(store.list_group_names().unwrap(), ["Alpha", "Beta"]);
@@ -546,14 +522,11 @@ fn listing_filters_status_and_builds_stable_archived_pages() {
     first.groups,
     [(Some("Alpha".to_string()), 1), (Some("Beta".to_string()), 1), (None, 1)]
   );
-  let cursor = charliebot_store::ArchiveCursor::parse(
-    first.next_before.as_deref(),
-    first.next_before_id.as_deref(),
-  );
+  let cursor = ArchiveCursor::parse(first.next_before.as_deref(), first.next_before_id.as_deref());
   let next = store.list_archived_page(None, 2, cursor.unwrap().as_ref()).unwrap();
   assert_eq!(next.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["session-a"]);
   assert!(!next.has_more);
-  assert!(charliebot_store::ArchiveCursor::parse(Some("2025-02-03T00:00:00Z"), None).is_err());
+  assert!(ArchiveCursor::parse(Some("2025-02-03T00:00:00Z"), None).is_err());
 }
 
 #[tokio::test]
@@ -746,7 +719,7 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
   let rust_completion = make_completion(Arc::clone(&rust_seed), &rust_home);
   for store in [&python_seed, &*rust_seed] {
     let task_root = store.read_metadata_fresh("synthetic-task-root").unwrap().unwrap();
-    assert_eq!(task_root.profile, charliebot_store::metadata::TaskProfile::Manager);
+    assert_eq!(task_root.profile, TaskProfile::Manager);
     assert_eq!(store.child_ids(&task_root.id).unwrap().len(), 3);
     assert_eq!(store.task_state("synthetic-task-worker").unwrap(), "open");
     assert_eq!(
@@ -766,7 +739,7 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
         CreateTask {
           request_id: request_id.to_string(),
           task_parent_id: parent.map(str::to_string),
-          profile: charliebot_store::metadata::TaskProfile::Manager,
+          profile: TaskProfile::Manager,
           task: None,
           name: Some(request_id.to_string()),
           backend: Some("synthetic".to_string()),
@@ -794,7 +767,7 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
   let child_request = CreateTask {
     request_id: "replayed-child-request".to_string(),
     task_parent_id: Some("synthetic-task-root".to_string()),
-    profile: charliebot_store::metadata::TaskProfile::Manager,
+    profile: TaskProfile::Manager,
     task: None,
     name: Some("replayed child".to_string()),
     backend: Some("synthetic".to_string()),
@@ -898,7 +871,7 @@ async fn name_an_unnamed_node_from_a_corrupt_counter_the_same_way() {
       CreateTask {
         request_id: "counter-request".to_string(),
         task_parent_id: Some("synthetic-counter-root".to_string()),
-        profile: charliebot_store::metadata::TaskProfile::Manager,
+        profile: TaskProfile::Manager,
         task: None,
         name: None,
         backend: Some("synthetic".to_string()),
@@ -1011,7 +984,7 @@ impl ReplacedSourceArchive for NoRedelivery {
       if store.task_state(source_id)? != "open" {
         return Ok(());
       }
-      let request_id = format!("elone-{}", uuid::Uuid::new_v4());
+      let request_id = format!("elone-{}", Uuid::new_v4());
       let summary = format!("archived by elone successor {successor_id}");
       let event = charliebot_store::control_events::archived_close_event(
         source_id,
@@ -1321,8 +1294,8 @@ async fn task_gate_matches_recorded_cases_and_the_parity_fixture_tree() {
       let session_id = session_ids[node].clone();
       let parent = parents[&session_id].as_str().map(str::to_string);
       let profile = match profiles[&session_id].as_str().unwrap() {
-        "manager" => charliebot_store::metadata::TaskProfile::Manager,
-        "worker" => charliebot_store::metadata::TaskProfile::Worker,
+        "manager" => TaskProfile::Manager,
+        "worker" => TaskProfile::Worker,
         profile => panic!("unknown gate profile {profile:?}"),
       };
       store
@@ -1331,7 +1304,7 @@ async fn task_gate_matches_recorded_cases_and_the_parity_fixture_tree() {
             request_id: format!("{name}-{node}-request"),
             task_parent_id: parent,
             profile,
-            task: (profile == charliebot_store::metadata::TaskProfile::Worker)
+            task: (profile == TaskProfile::Worker)
               .then(|| TaskSpec { goal: format!("{name} {node}"), ..TaskSpec::default() }),
             name: Some(format!("{name} {node}")),
             backend: Some("synthetic".to_string()),
@@ -1444,7 +1417,7 @@ async fn stop_checks_process_identity_and_reconciles_after_the_fact_is_durable()
   assert_eq!(result.outcome, Some(RunOutcomeKind::Interrupted));
   assert_eq!(
     store.run_display_state(RUN_SESSION_ID, "run-reconcile").unwrap(),
-    charliebot_store::RunDisplayState::Interrupted
+    RunDisplayState::Interrupted
   );
 }
 
@@ -2071,7 +2044,7 @@ impl GuardedProcess {
     GuardedProcess { child, pid, pid_start, process_group_id }
   }
 
-  fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+  fn try_wait(&mut self) -> Option<ExitStatus> {
     self.child.try_wait().unwrap()
   }
 }
@@ -2135,9 +2108,7 @@ fn make_store_with_task_schedule_slots(home: &Path) -> Store {
 
 fn make_store_with_slots(home: &Path, slots: Vec<MetadataSlot>) -> Store {
   fs::create_dir_all(home).unwrap();
-  let cfg =
-    charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
-      .unwrap();
+  let cfg = charliebot_core::config::load_config(home, &ConfigSchema::default()).unwrap();
   let account_labels: Arc<dyn AccountLabelKeeper> = Arc::new(TestAccountLabelKeeper);
   let anchor_reconciler: Arc<dyn AnchorFieldReconciler> =
     Arc::new(TestAnchorReconciler { account_labels: Arc::clone(&account_labels) });
@@ -2395,8 +2366,8 @@ fn materialize_fixture_text(text: &str, root: &Path) -> String {
     .replace("$TIME_LOG", "2026-10-27 14:00:00")
     .replace("$RUN_LOG", "/tmp/run.raw")
     .replace("$PID", "424242");
-  static TIME_TOKEN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-  static ID_TOKEN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static TIME_TOKEN: OnceLock<Regex> = OnceLock::new();
+  static ID_TOKEN: OnceLock<Regex> = OnceLock::new();
   let times = TIME_TOKEN.get_or_init(|| Regex::new(r"\$TIME_\d+").unwrap());
   value = times.replace_all(&value, now).to_string();
   let ids = ID_TOKEN.get_or_init(|| Regex::new(r"\$ID_(\d+)").unwrap());
@@ -2561,8 +2532,6 @@ fn read_blockers(store: &Store) -> Value {
 /// predates (`without_fields_the_reference_predates`).
 fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
   fn normalize(text: &str) -> Vec<u8> {
-    use std::sync::OnceLock;
-
     static UUID: OnceLock<Regex> = OnceLock::new();
     static TIMESTAMP: OnceLock<Regex> = OnceLock::new();
     let uuid = UUID.get_or_init(|| {
@@ -3019,7 +2988,7 @@ fn normalize_model(path: &Path) -> String {
 fn normalize_facts(path: &Path) -> Vec<String> {
   let raw = match fs::read_to_string(path) {
     Ok(raw) => raw,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
     Err(error) => panic!("{}: {error}", path.display()),
   };
   raw
@@ -3038,8 +3007,7 @@ fn normalize_facts(path: &Path) -> Vec<String> {
 }
 
 fn write_session_metadata(home: &Path, session_id: &str, archive_offset: i64) {
-  let mut meta =
-    SessionMetadata::new(session_id, "seed", charliebot_store::metadata::TaskProfile::Manager);
+  let mut meta = SessionMetadata::new(session_id, "seed", TaskProfile::Manager);
   meta.archive_offset = archive_offset;
   let path = home.join("sessions").join(session_id).join("metadata.json");
   fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3107,12 +3075,9 @@ async fn listing_and_raw_scan_skip_a_malformed_metadata_file() {
   for (id, status, updated_at) in
     [("good-a", "active", "2025-02-01T00:00:00Z"), ("good-b", "archived", "2025-02-02T00:00:00Z")]
   {
-    let mut meta = SessionMetadata::new(id, id, charliebot_store::metadata::TaskProfile::Manager);
-    meta.status = if status == "archived" {
-      charliebot_store::metadata::SessionStatus::Archived
-    } else {
-      charliebot_store::metadata::SessionStatus::Active
-    };
+    let mut meta = SessionMetadata::new(id, id, TaskProfile::Manager);
+    meta.status =
+      if status == "archived" { SessionStatus::Archived } else { SessionStatus::Active };
     meta.updated_at = UtcDateTime::parse(updated_at).unwrap();
     let path = base.join("sessions").join(id).join("metadata.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3277,11 +3242,7 @@ fn message_aggregator_accepts_every_recorded_shape() {
     },
     {"type": "context_compacted", "trigger": "auto", "compact_metadata": {"pre_tokens": true, "post_tokens": 1000}},
   ]);
-  let mut aggregator = charliebot_store::aggregator::MessageAggregator::new(
-    0,
-    true,
-    charliebot_core::config::BackendsConfig::default(),
-  );
+  let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());
   let mut rust_frames = Vec::new();
   for event in events.as_array().unwrap() {
     rust_frames.extend(aggregator.feed(event).unwrap());
@@ -3386,11 +3347,7 @@ fn extend_streamed(held: &str, append: &str, end: Option<u64>) -> String {
 fn message_aggregator_keeps_plain_tool_row_frames() {
   let fixture: Value = serde_json::from_str(GOLDEN_PLAIN_TOOL_ROWS_FIXTURE).unwrap();
   assert_eq!(fixture["base_commit"], "6784c2b3036646c3a90ddfea094dc1f8934d9f48");
-  let mut aggregator = charliebot_store::aggregator::MessageAggregator::new(
-    0,
-    true,
-    charliebot_core::config::BackendsConfig::default(),
-  );
+  let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());
   let mut frames = Vec::new();
   for event in fixture["request"].as_array().unwrap() {
     frames.extend(aggregator.feed(event).unwrap());

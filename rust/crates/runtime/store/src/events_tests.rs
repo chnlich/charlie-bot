@@ -699,15 +699,24 @@ fn tail_read_stops_at_one_window_for_short_lines_and_at_the_lines_it_needs_for_l
 
 mod parity {
   use super::*;
+  use crate::hooks::EmptyRuntimeEventHooks;
+  use crate::metadata::TaskProfile;
   use crate::read_memos::{clock_ns, pinned_clock};
-  use crate::{StoreHooks, StoreResult};
+  use crate::store::test_support::{BindingMover, SequenceArchive};
+  use crate::{
+    AccountLabelKeeper, AnchorFieldReconciler, SequenceListingFields, StoreHooks, StoreResult,
+  };
+  use charliebot_core::config::ConfigSchema;
   use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
-  use serde_json::json;
+  use serde_json::{Map, json};
   use std::collections::HashMap;
+  use std::fs::{FileTimes, OpenOptions};
+  use std::io::Write;
   use std::sync::Arc;
+  use std::time::SystemTime;
 
   struct Labels;
-  impl crate::AccountLabelKeeper for Labels {
+  impl AccountLabelKeeper for Labels {
     fn record_account_label(
       &self,
       meta: &mut SessionMetadata,
@@ -727,7 +736,7 @@ mod parity {
   }
 
   struct Anchors;
-  impl crate::AnchorFieldReconciler for Anchors {
+  impl AnchorFieldReconciler for Anchors {
     fn reconcile(
       &self,
       disk: &SessionMetadata,
@@ -740,7 +749,7 @@ mod parity {
   }
 
   struct Listing;
-  impl crate::SequenceListingFields for Listing {
+  impl SequenceListingFields for Listing {
     fn owns_session(&self, _meta: &SessionMetadata) -> bool {
       false
     }
@@ -748,7 +757,7 @@ mod parity {
       &self,
       _: &[String],
       _: UtcDateTime,
-    ) -> StoreResult<HashMap<String, serde_json::Map<String, Value>>> {
+    ) -> StoreResult<HashMap<String, Map<String, Value>>> {
       Ok(HashMap::new())
     }
     fn sequence_subtree_roots(
@@ -765,10 +774,8 @@ mod parity {
     }
   }
 
-  fn test_store(home: &std::path::Path) -> Store {
-    let cfg =
-      charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
-        .unwrap();
+  fn test_store(home: &Path) -> Store {
+    let cfg = charliebot_core::config::load_config(home, &ConfigSchema::default()).unwrap();
     Store::new(
       cfg,
       vec![MetadataSlot {
@@ -781,16 +788,16 @@ mod parity {
         account_labels: Some(Arc::new(Labels)),
         anchor_reconciler: Some(Arc::new(Anchors)),
         sequence_listing: Some(Arc::new(Listing)),
-        runtime_events: Some(Arc::new(crate::hooks::EmptyRuntimeEventHooks)),
-        sequence_archive: Some(Arc::new(crate::store::test_support::SequenceArchive)),
-        sequence_binding_mover: Some(Arc::new(crate::store::test_support::BindingMover)),
+        runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
+        sequence_archive: Some(Arc::new(SequenceArchive)),
+        sequence_binding_mover: Some(Arc::new(BindingMover)),
       },
     )
     .unwrap()
   }
 
   fn seed_metadata(store: &Store, session_id: &str) {
-    let meta = SessionMetadata::new(session_id, "seed", crate::metadata::TaskProfile::Manager);
+    let meta = SessionMetadata::new(session_id, "seed", TaskProfile::Manager);
     let path = store.metadata_path(session_id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, meta.to_json_string(&store.slots, true)).unwrap();
@@ -799,21 +806,15 @@ mod parity {
   /// Age a fixture a minute back, so the memos keep its signature. A fixture written in the current clock tick is not
   /// memoized, so a test that asserts a memo hit on it ages it first.
   fn settle(path: &Path) {
-    let settled = std::time::SystemTime::now() - Duration::from_secs(60);
-    std::fs::File::open(path)
-      .unwrap()
-      .set_times(std::fs::FileTimes::new().set_modified(settled))
-      .unwrap();
+    let settled = SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::open(path).unwrap().set_times(FileTimes::new().set_modified(settled)).unwrap();
   }
 
   /// Stamp a fixture with a mtime a minute ahead of the clock. No memo settles that signature, however long the test
   /// takes before its first read, so the same-tick rewrite keeps a signature the base memo would have served.
   fn stamp_ahead_of_the_clock(path: &Path) {
-    let ahead = std::time::SystemTime::now() + Duration::from_secs(60);
-    std::fs::File::open(path)
-      .unwrap()
-      .set_times(std::fs::FileTimes::new().set_modified(ahead))
-      .unwrap();
+    let ahead = SystemTime::now() + Duration::from_secs(60);
+    std::fs::File::open(path).unwrap().set_times(FileTimes::new().set_modified(ahead)).unwrap();
   }
 
   fn ids(events: &[ChatEvent]) -> Vec<String> {
@@ -1141,8 +1142,8 @@ mod parity {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{\"i\": 0}\n{\"i\": 1}\n{\"i\": 2}\n{\"i\": 3}\n{\"i\": 4}\n").unwrap();
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 5);
-    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-    std::io::Write::write_all(&mut file, b"{\"i\": 5}\n").unwrap();
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    Write::write_all(&mut file, b"{\"i\": 5}\n").unwrap();
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 6);
   }
 
@@ -1194,8 +1195,8 @@ mod parity {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{\"i\": 0}\n{\"i\": 1}\n{\"i\": 2}\n{\"i\": 3}\n{\"i\": 4}\n").unwrap();
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 5);
-    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-    std::io::Write::write_all(&mut file, b"{\"i\": 5}\n{\"i\": 6}\n").unwrap();
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    Write::write_all(&mut file, b"{\"i\": 5}\n{\"i\": 6}\n").unwrap();
 
     store
       .append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"}))
@@ -1241,8 +1242,8 @@ mod parity {
     std::fs::write(&path, "{\"i\": 0}\n{\"i\": 1}\n{\"i\": 2}\n{\"i\": 3}\n{\"i\": 4}\n").unwrap();
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 5);
     let before = file_signature(&path).unwrap().unwrap().1;
-    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-    std::io::Write::write_all(&mut file, b"{\"i\": 5}\n{\"i\": 6}\n").unwrap();
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    Write::write_all(&mut file, b"{\"i\": 5}\n{\"i\": 6}\n").unwrap();
 
     store.record_appended_line_count(&path, Some(before), 10).unwrap();
 
@@ -1430,7 +1431,7 @@ mod parity {
     .unwrap();
     std::fs::File::open(&archive_dir)
       .unwrap()
-      .set_times(std::fs::FileTimes::new().set_modified(tick))
+      .set_times(FileTimes::new().set_modified(tick))
       .unwrap();
 
     let names: Vec<String> = store
@@ -1459,10 +1460,7 @@ mod parity {
     let tick = std::fs::metadata(&archive).unwrap().modified().unwrap();
     let sibling = archive_dir.join("rewrite.tmp");
     std::fs::write(&sibling, "{\"id\": \"other\"}\n").unwrap();
-    std::fs::File::open(&sibling)
-      .unwrap()
-      .set_times(std::fs::FileTimes::new().set_modified(tick))
-      .unwrap();
+    std::fs::File::open(&sibling).unwrap().set_times(FileTimes::new().set_modified(tick)).unwrap();
     std::fs::rename(&sibling, &archive).unwrap();
 
     assert_eq!(shared_ids(&store.load_archive_range(session_id, 0, 1).unwrap()), ["other"]);
@@ -1486,10 +1484,7 @@ mod parity {
     let tick = std::fs::metadata(&path).unwrap().modified().unwrap();
     let sibling = path.with_file_name("rewrite.tmp");
     std::fs::write(&sibling, "a".repeat(24)).unwrap();
-    std::fs::File::open(&sibling)
-      .unwrap()
-      .set_times(std::fs::FileTimes::new().set_modified(tick))
-      .unwrap();
+    std::fs::File::open(&sibling).unwrap().set_times(FileTimes::new().set_modified(tick)).unwrap();
     std::fs::rename(&sibling, &path).unwrap();
 
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 1);
@@ -1501,7 +1496,7 @@ mod parity {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     let session_id = "synthetic-session";
-    let mut meta = SessionMetadata::new(session_id, "seed", crate::metadata::TaskProfile::Manager);
+    let mut meta = SessionMetadata::new(session_id, "seed", TaskProfile::Manager);
     meta.archive_offset = 1;
     let metadata_path = store.metadata_path(session_id);
     std::fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
@@ -1574,8 +1569,8 @@ mod parity {
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 10_000);
     assert_eq!(store.event_read_caches.lock().unwrap().count_bytes_read, bytes);
 
-    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    std::io::Write::write_all(&mut file, b"{\"i\": 10000}\n").unwrap();
+    let mut file = OpenOptions::new().append(true).open(path).unwrap();
+    Write::write_all(&mut file, b"{\"i\": 10000}\n").unwrap();
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 10_001);
     assert!(store.event_read_caches.lock().unwrap().count_bytes_read > bytes);
   }

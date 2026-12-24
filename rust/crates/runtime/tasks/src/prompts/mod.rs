@@ -39,7 +39,7 @@ pub use render::{
 };
 pub use run_context::{ContextReadError, read_run_context};
 pub use snapshot::{
-  PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change,
+  CHAR_COUNT_FIELD, PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change,
 };
 pub use sources::{
   ChainLink, OverlayError, PARENT_GOAL_LABEL, RuleInputs, SessionGoals, build_segments,

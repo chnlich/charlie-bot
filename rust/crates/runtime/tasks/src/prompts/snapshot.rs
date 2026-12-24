@@ -21,6 +21,9 @@ const HASH_STYLE: JsonStyle = JsonStyle {
   indent: None,
 };
 
+/// The key of a stored snapshot's measured length (`PromptSnapshot::char_count`).
+pub const CHAR_COUNT_FIELD: &str = "char_count";
+
 /// One ordered managed block: its origins, the SHA-256 of its text, its delivery, and the text itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptBlock {
@@ -58,7 +61,7 @@ impl PromptSnapshot {
     json!({
       "blocks": self.blocks.iter().map(block_value).collect::<Vec<Value>>(),
       "prompt_hash": self.prompt_hash(),
-      "char_count": self.char_count(),
+      (CHAR_COUNT_FIELD): self.char_count(),
     })
   }
 
@@ -79,7 +82,7 @@ impl PromptSnapshot {
       )));
     }
     let measured = snapshot.char_count();
-    let stored_count = data.get("char_count");
+    let stored_count = data.get(CHAR_COUNT_FIELD);
     if !stored_count.is_some_and(|count| equals_count(count, measured)) {
       return Err(TaskPromptError::new(format!(
         "stored prompt snapshot char_count mismatch: recorded {}, content measures {measured}",

@@ -220,4 +220,27 @@ mod tests {
     conclude("run-c1");
     assert_eq!(gate(), None);
   }
+
+  /// A report summary that quotes only the trailer and the opening of a longer conclusion is not the verdict report.
+  #[test]
+  fn an_excerpt_with_the_trailer_first_is_judged_from_the_conclusion() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let dir = check_history::child_run_dir(home.path(), "c1", "run-c1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+      dir.join("report.md"),
+      "I checked one decision:\n\nconfirmed | [F1] Which store? | uncovered; none | no precedent\nRESULT: clean",
+    )
+    .unwrap();
+    let excerpt = "RESULT: clean\n\nI checked one decision:\n\ncharliebot session conclusion --session c1 --run run-c1";
+    home.events(
+      SESSION,
+      &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", excerpt)],
+    );
+    assert_eq!(
+      check_page(&registry(), None, home.path(), SESSION, &page).expect("the gate runs"),
+      None
+    );
+  }
 }

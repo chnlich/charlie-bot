@@ -15,9 +15,14 @@ static TRAILER_LINE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the verify trailer pattern is a valid regex")
 });
 
+/// The last line of `report` that is the trailer, trimmed.
+pub fn last_trailer_line(report: &str) -> Option<&str> {
+  report.lines().rev().map(str::trim).find(|line| TRAILER_LINE.is_match(line))
+}
+
 /// Whether a verify report carries the trailer on one of its lines.
 pub fn report_has_result_trailer(report: &str) -> bool {
-  report.lines().any(|line| TRAILER_LINE.is_match(line.trim()))
+  last_trailer_line(report).is_some()
 }
 
 /// The trailer as the verify prompt names it: the pattern in backticks (`VERIFY_RESULT_TRAILER_EXPECTED`).

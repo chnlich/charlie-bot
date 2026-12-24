@@ -200,6 +200,7 @@ fn answer_compressed_run_log(fs_path: &FsPath, method: &Method) -> Option<Respon
 
 #[cfg(test)]
 mod tests {
+  use std::fs::Permissions;
   use std::os::unix::fs::PermissionsExt;
 
   use axum::body::to_bytes;
@@ -211,6 +212,7 @@ mod tests {
   use futures_util::future::BoxFuture;
   use nix::sys::stat::Mode;
   use percent_encoding::percent_decode_str;
+  use tempfile::TempDir;
 
   use super::*;
   use crate::api::register;
@@ -223,7 +225,7 @@ mod tests {
     builder.body(()).expect("the request builds").into_parts().0
   }
 
-  fn test_features(registry: RuntimeHooks) -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn test_features(registry: RuntimeHooks) -> (TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().expect("a temporary home is available");
     let features = charliebot_services::test_home::features_over(home.path(), Arc::new(registry));
     (home, features)
@@ -241,7 +243,7 @@ mod tests {
   }
 
   /// A path below a temp dir, as the decoded text the route receives after the mount.
-  fn below(dir: &tempfile::TempDir, name: &str) -> String {
+  fn below(dir: &TempDir, name: &str) -> String {
     dir
       .path()
       .join(name)
@@ -337,7 +339,7 @@ mod tests {
     for missing in ["gone.txt", "plain.txt/gone.txt"] {
       let (status, body) = answer_text(&features, &get, &below(&dir, missing)).await;
       assert_eq!(status, StatusCode::NOT_FOUND);
-      assert!(body.contains(error_page::Refusal::Missing.reason()), "{body}");
+      assert!(body.contains(Refusal::Missing.reason()), "{body}");
       assert!(body.contains(r#"<a class="parent""#), "{body}");
     }
   }
@@ -385,14 +387,14 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temp dir");
     let locked = dir.path().join("locked.bin");
     fs::write(&locked, b"secret").expect("the file writes");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the mode sets");
+    fs::set_permissions(&locked, Permissions::from_mode(0o000)).expect("the mode sets");
     let (_home, features) = test_features(RuntimeHooks::new());
     let path = below(&dir, "locked.bin");
     let (status, body) = answer_text(&features, &parts(Method::GET, &[]), &path).await;
     let head = answer(&features, &parts(Method::HEAD, &[]), &path).await;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).expect("the mode restores");
+    fs::set_permissions(&locked, Permissions::from_mode(0o644)).expect("the mode restores");
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.contains(error_page::Refusal::EntryDenied.reason()), "{body}");
+    assert!(body.contains(Refusal::EntryDenied.reason()), "{body}");
     assert_eq!(head.status(), StatusCode::FORBIDDEN);
   }
 
@@ -402,16 +404,16 @@ mod tests {
     let locked = dir.path().join("locked");
     fs::create_dir(&locked).expect("the dir creates");
     fs::write(locked.join("child.txt"), "x").expect("the child writes");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the mode sets");
+    fs::set_permissions(&locked, Permissions::from_mode(0o000)).expect("the mode sets");
     let (_home, features) = test_features(RuntimeHooks::new());
     let get = parts(Method::GET, &[]);
     let listing = answer_text(&features, &get, &below(&dir, "locked")).await;
     let entry = answer_text(&features, &get, &below(&dir, "locked/child.txt")).await;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("the mode restores");
+    fs::set_permissions(&locked, Permissions::from_mode(0o755)).expect("the mode restores");
     assert_eq!(listing.0, StatusCode::FORBIDDEN);
-    assert!(listing.1.contains(error_page::Refusal::DirectoryDenied.reason()), "{}", listing.1);
+    assert!(listing.1.contains(Refusal::DirectoryDenied.reason()), "{}", listing.1);
     assert_eq!(entry.0, StatusCode::FORBIDDEN);
-    assert!(entry.1.contains(error_page::Refusal::EntryDenied.reason()), "{}", entry.1);
+    assert!(entry.1.contains(Refusal::EntryDenied.reason()), "{}", entry.1);
   }
 
   /// The parent link of a refusal below a directory named with `#`, `?`, a space and `%` decodes to that directory,
@@ -422,11 +424,11 @@ mod tests {
     let parent = dir.path().join("a#b?c d%e");
     let locked = parent.join("locked");
     fs::create_dir_all(&locked).expect("the dirs create");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the mode sets");
+    fs::set_permissions(&locked, Permissions::from_mode(0o000)).expect("the mode sets");
     let (_home, features) = test_features(RuntimeHooks::new());
     let (status, body) =
       answer_text(&features, &parts(Method::GET, &[]), &below(&dir, "a#b?c d%e/locked")).await;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("the mode restores");
+    fs::set_permissions(&locked, Permissions::from_mode(0o755)).expect("the mode restores");
     assert_eq!(status, StatusCode::FORBIDDEN);
     let href = body
       .split(r#"<a class="parent" href=""#)
@@ -447,7 +449,7 @@ mod tests {
     let path = below(&dir, "pipe");
     let (status, body) = answer_text(&features, &parts(Method::GET, &[]), &path).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.contains(error_page::Refusal::NotRegularFile.reason()), "{body}");
+    assert!(body.contains(Refusal::NotRegularFile.reason()), "{body}");
     assert!(body.contains(r#"class="parent""#), "{body}");
     let head = answer(&features, &parts(Method::HEAD, &[]), &path).await;
     assert_eq!(head.status(), StatusCode::FORBIDDEN);

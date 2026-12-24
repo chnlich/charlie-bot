@@ -2,11 +2,13 @@
 //! triggers and task objects take what the poll delivers. No test reads GitHub.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_chat_threads::listener::{attach, turn};
 use charliebot_chat_threads::thread_base::armed_batch_triggers;
+use charliebot_core::RepoRoot;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_services::caller_identity::CallerIdentity;
@@ -20,7 +22,10 @@ use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::completion::CompletionEvidence;
 use charliebot_tasks::github_api::GhOutput;
 use charliebot_tasks::test_support::recovery_support::synthetic_run;
+use chrono::{Duration, Utc};
+use http::StatusCode;
 use serde_json::{Map, Value, json};
+use tempfile::TempDir;
 
 use super::poll::Poller;
 use super::turn::GithubTurn;
@@ -154,7 +159,7 @@ fn set_checks(pull: &mut Value, checks: Vec<Value>) {
 }
 
 fn ago(minutes: i64) -> String {
-  (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339()
+  (Utc::now() - Duration::minutes(minutes)).to_rfc3339()
 }
 
 fn merged(pull: &mut Value, login: &str, minutes_ago: i64) {
@@ -169,7 +174,7 @@ fn merged(pull: &mut Value, login: &str, minutes_ago: i64) {
 }
 
 struct Home {
-  _dir: tempfile::TempDir,
+  _dir: TempDir,
   features: Arc<FeatureContext>,
   handles: Arc<Handles>,
   gh: Arc<Gh>,
@@ -488,7 +493,7 @@ async fn a_worker_listens_for_its_manager_and_a_held_pull_request_stays() {
   assert!(home.places("hand").is_empty());
   let held =
     attach::attach(&home.handles, "other", link, Some(NAME), false, false).await.unwrap_err();
-  assert_eq!(held.status, http::StatusCode::CONFLICT);
+  assert_eq!(held.status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
@@ -512,7 +517,7 @@ async fn item_8_a_missing_pull_request_ends_and_other_failures_wait() {
   home.poll_with(&mut poller).await;
   assert_eq!(home.places("s1").len(), 3, "a failed query ends nothing");
 
-  let reset = chrono::Utc::now().timestamp() + 3600;
+  let reset = Utc::now().timestamp() + 3600;
   home.gh.scripted.lock().unwrap().push_back(http(
     "403 Forbidden",
     &["X-RateLimit-Remaining: 0", &format!("X-RateLimit-Reset: {reset}")],
@@ -605,8 +610,8 @@ async fn the_last_polls_finding_stays_wakes_and_keeps_the_rules() {
   assert!(home.places("s1").is_empty());
   assert_eq!(home.messages("s1").len(), 2);
   assert_eq!(home.wakes("s1").await, 1);
-  let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
-  let repo = charliebot_core::RepoRoot::new(Some(checkout.as_os_str().to_os_string())).unwrap();
+  let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
+  let repo = RepoRoot::new(Some(checkout.as_os_str().to_os_string())).unwrap();
   let meta = home.features.store.load_task_meta("s1").await.unwrap();
   let late = Late::default();
   late.set(Arc::clone(&home.handles));

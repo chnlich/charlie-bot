@@ -79,17 +79,18 @@ function scanTail(fd, size, n, file, cutoff) {
   } catch {
     fail(`live-sample-select: cannot read ${file}`);
   }
-  let text;
+  let start = 0;
   if (n < size) {
     const firstNewline = buffer.indexOf(0x0a);
     if (firstNewline === -1) return null;
-    text = buffer.toString('utf8', firstNewline + 1);
-  } else {
-    text = buffer.toString('utf8');
+    start = firstNewline + 1;
   }
-  const lines = text.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
+  // Each line is decoded on its own: a span can exceed the longest string node holds.
+  let end = n;
+  while (end > start) {
+    const newline = buffer.lastIndexOf(0x0a, end - 1);
+    const line = buffer.toString('utf8', Math.max(newline + 1, start), end);
+    end = newline;
     if (line.length === 0) continue;
     let event;
     try {
@@ -170,7 +171,10 @@ export function scan(root, cutoff, deadlineMs, blockBytes) {
     if (!names.includes('metadata.json')) continue;
     let metadata;
     try {
-      metadata = JSON.parse(fs.readFileSync(path.join(dir, 'metadata.json'), 'utf8'));
+      const text = fs.readFileSync(path.join(dir, 'metadata.json'), 'utf8');
+      // jq reads no value from an empty record, so the shell version skipped it.
+      if (text.trim() === '') continue;
+      metadata = JSON.parse(text);
     } catch {
       fail(`live-sample-select: cannot parse the session records under ${root}`);
     }
@@ -221,6 +225,7 @@ export function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+// node resolves the main module's symlinks in import.meta.url and leaves them in argv[1].
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }

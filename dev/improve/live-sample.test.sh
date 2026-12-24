@@ -337,6 +337,16 @@ expected=$(printf '%s\t%s' "$ID_A" "$PUBLIC_URL/?session=$ID_A")
 check "block scan: finds the human message across blocks, stops at an older event" \
   [ "$(<"$payload/live-sample-select.tsv")" = "$expected" ]
 
+# A checkout reached through a symlink selects the same rows, and an empty record is skipped.
+ln -s "$(dirname "$MODULE")" "$TMP_ROOT/linked-improve"
+mkdir -p "$scan_root/empty-record"
+: >"$scan_root/empty-record/metadata.json"
+payload=$(mktemp -d "$TMP_ROOT/payload.XXXXXX")
+MODULE=$TMP_ROOT/linked-improve/${MODULE##*/} run_select "$payload" "$scan_root" \
+  ENABLE_LIVE_SAMPLE=1 LIVE_SAMPLE_NOW_EPOCH="$NOW_12"
+check "symlinked checkout and empty record: same selection" \
+  [ "$(<"$payload/live-sample-select.tsv")" = "$expected" ]
+
 if (( failures > 0 )); then
   echo "live-sample tests: $failures failed" >&2
   exit 1

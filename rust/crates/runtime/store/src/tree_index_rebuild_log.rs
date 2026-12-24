@@ -1,6 +1,7 @@
-//! The log line of one task-tree index rebuild: how long its walk took, how much of that each kind of path query
-//! took, how long the walking thread was off the CPU, how many sessions the walk read, and how many callers waited for
-//! the build while it ran. A walk that a stop request ends logs nothing.
+//! The log line of one task-tree index rebuild: how long its walk took, how much of that each kind
+//! of path query took, how long the walking thread was off the CPU, how many sessions the walk
+//! read, and how many callers waited for the build while it ran. A walk that a stop request ends
+//! logs nothing.
 
 use std::time::{Duration, Instant};
 
@@ -45,8 +46,9 @@ impl RebuildTimer {
     }
   }
 
-  /// Logs the finished walk over `sessions` sessions, with the callers that waited on the flight during it. It runs on
-  /// the thread that started the timer, so `thread_wait_ms` is the walk's time off the CPU: disk, lock and run queue.
+  /// Logs the finished walk over `sessions` sessions, with the callers that waited on the flight
+  /// during it. It runs on the thread that started the timer, so `thread_wait_ms` is the walk's
+  /// time off the CPU: disk, lock and run queue.
   pub(crate) fn finish(self, flight: &TreeIndexFlight, sessions: usize, times: &WalkTimes) {
     let waiters = flight.callers_waited() - self.waited_before;
     let elapsed = self.started.elapsed();

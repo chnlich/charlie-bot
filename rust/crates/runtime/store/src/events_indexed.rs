@@ -213,9 +213,10 @@ impl Store {
     Ok(events)
   }
 
-  /// Logs a whole-log chat-events load of [`WHOLE_LOG_LOGGED_BYTES`] or more with its file, size, wall time and the
-  /// parsed-log cache's totals as the load found them and the code that asked for the load, so a slow boot names the log it waited on and the cache's growth
-  /// shows against the server's memory. One line per large load. Grepping the event name counts them.
+  /// Logs a whole-log chat-events load of [`WHOLE_LOG_LOGGED_BYTES`] or more with its file, size,
+  /// wall time, the code that asked for the load, and the parsed-log cache's totals as the load
+  /// found them, so a slow boot names the log it waited on and the cache's growth shows against
+  /// the server's memory. One line per large load. Grepping the event name counts them.
   fn log_whole_log_load(&self, path: &Path, started: Instant, caller: &Location<'_>) {
     let bytes = std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0);
     if bytes >= WHOLE_LOG_LOGGED_BYTES {

@@ -76,8 +76,8 @@ pub(crate) async fn reconcile(tasks: &TaskRuntime) -> anyhow::Result<()> {
   };
   let snapshot = loader::load_snapshot(&tasks.features, &cfg)?;
   let non_builtin_sessions = sessions_bound_by_non_builtin_tasks(&tasks.features, &snapshot.tasks)?;
-  // Listing the old sessions builds the task-tree index, and startup waits for this pass before the port opens. So
-  // only a binding lists them.
+  // Listing the old sessions builds the task-tree index, and startup waits for this pass before the
+  // port opens. So only a binding lists them.
   let mut old_by_task = None;
   for mut task in snapshot.tasks {
     if !is_builtin_task(&tasks.features, &task)? {

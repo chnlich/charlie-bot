@@ -119,7 +119,7 @@ impl Service for SessionArchiveScanner {
 
 /// The periodic pass: each round archives the due sessions, then starts the held runs whose disk headroom has returned.
 async fn scan_loop(runtime: Arc<TaskRuntime>) {
-  // A round lists the sessions, which builds the task-tree index; the port does not wait for that build.
+  // A round lists the sessions, which builds the task-tree index; the port does not wait for it.
   if !runtime.features.services.wait_port_open().await {
     return;
   }

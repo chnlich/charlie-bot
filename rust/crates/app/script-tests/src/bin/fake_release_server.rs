@@ -157,6 +157,10 @@ struct Behavior {
   /// The kind of the run that the caller session's runs listing answers, which a run token names. The switch's caller
   /// check reads it. Empty leaves the caller session unknown, so the listing answers no run.
   caller_run_kind: String,
+  /// What the server does with the version route. `answers` answers it. `silent` reads the request and holds its
+  /// connection with no answer. `stops` stops this process (SIGSTOP) after `server_ready`, before it accepts any
+  /// connection, so a request waits unread in the kernel.
+  version_route: String,
 }
 
 /// One run of the probe session, in the order the server created it.
@@ -276,6 +280,10 @@ fn serve() -> io::Result<()> {
     )));
   }
   log(event_types::SERVER_READY_EVENT, json!({"ready_in_ms": 1}));
+  if behavior.version_route == "stops" {
+    // SAFETY: raise takes no pointer, and it signals this process alone.
+    unsafe { libc::raise(libc::SIGSTOP) };
+  }
   let server = Arc::new(Server { dir, home, key, behavior, state: Mutex::new(State::default()) });
   for stream in listener.incoming() {
     let stream = stream?;
@@ -416,6 +424,11 @@ impl Server {
 
   fn route(&self, method: &str, path: &str, request: &Value) -> io::Result<(u16, Value)> {
     if method == "GET" && path == skew::VERSION_PATH {
+      if self.behavior.version_route == "silent" {
+        loop {
+          thread::park();
+        }
+      }
       return Ok((200, json!({"ok": true})));
     }
     self.log_call(method, path)?;

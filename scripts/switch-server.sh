@@ -55,6 +55,9 @@
 # that a cron task file in the home names inside the runtime clone must be a file of the target commit. A missing one
 # refuses the switch before anything stops, and the refusal names each missing file.
 #
+# A readback whose version request gets no HTTP answer logs the state of the server's processes, threads and TCP sockets
+# before the switch stops that server (scripts/switch/server-state.sh).
+#
 # The checks that need a model run after the readback, on the new server and the production home, so the release path
 # ends at server_ready: the probe turn and the delegation check. Each wait is bounded from the measured times (see
 # PROBE_WAIT_S and DELEGATION_WAIT_S below). A check that fails because the model service or the gateway failed —
@@ -191,6 +194,8 @@ fi
 . "$SCRIPT_DIR/switch/live-runs.sh"
 # The readback's adoption of the runs the stop left, which waits for each one's outcome within OUTCOME_WAIT_S.
 . "$SCRIPT_DIR/switch/readback.sh"
+# The state of a server that leaves the readback's version request unanswered, logged before the switch back stops it.
+. "$SCRIPT_DIR/switch/server-state.sh"
 # Check A of the standing switch rule: the prior switch accounted for every run it recorded.
 . "$SCRIPT_DIR/switch/prior-check.sh"
 . "$SCRIPT_DIR/switch/delegation-removal.sh"
@@ -573,10 +578,13 @@ serving() {
     log "readback: the listener is $(listener_impl), want $1"
     return 1
   }
+  server_state_watch
   poll 15 version_ok || {
     log "readback: /api/internal/version did not answer 200 (got $API_STATUS$(api_failure_note))"
+    server_state_report
     return 1
   }
+  server_state_discard
 }
 
 # check_clock: the wall clock in microseconds. The waits use it, because SECONDS is too coarse for the

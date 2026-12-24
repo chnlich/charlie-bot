@@ -240,6 +240,7 @@ impl World {
     copy_repo_file("scripts/switch/pane-lookup.sh", &scripts.join("switch/pane-lookup.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/readback.sh", &scripts.join("switch/readback.sh"));
+    copy_repo_file("scripts/switch/server-state.sh", &scripts.join("switch/server-state.sh"));
     copy_repo_file("scripts/switch/prior-check.sh", &scripts.join("switch/prior-check.sh"));
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/check-request.sh", &scripts.join("switch/check-request.sh"));
@@ -2285,6 +2286,7 @@ fn behavior_defaults() -> Map<String, Value> {
     "unanswered_route": "none",
     "unanswered_count": 0,
     "caller_run_kind": "",
+    "version_route": "answers",
   }) else {
     unreachable!("an object literal");
   };

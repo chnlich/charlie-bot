@@ -60,6 +60,12 @@ function makeTemplate() {
   };
 }
 
+// An expanded card's frame and the card around it.
+function makeFrame(cardDataset) {
+  const card = { dataset: cardDataset };
+  return { dataset: { frameId: 'f1' }, style: {}, closest: () => card };
+}
+
 function makeDocument(container, frame) {
   return {
     addEventListener: () => {},
@@ -164,7 +170,7 @@ test('a plan card rendered in a detached row takes no pin or jump, even with a p
 
 test('an html-artifact-height message with an unpinned engine leaves the scroll position alone', () => {
   const container = makeContainer();
-  const frame = { dataset: { frameId: 'f1' }, style: {} };
+  const frame = makeFrame({});
   const { engine, messageHandlers } = loadWithEngine(container, false, frame);
   assert.equal(messageHandlers.length, 1, 'the frame height listener is installed');
 
@@ -177,7 +183,7 @@ test('an html-artifact-height message with an unpinned engine leaves the scroll 
 
 test('an html-artifact-height message with a pinned engine lands at the bottom through jumpToBottom', () => {
   const container = makeContainer();
-  const frame = { dataset: { frameId: 'f1' }, style: {} };
+  const frame = makeFrame({});
   const { engine, messageHandlers } = loadWithEngine(container, true, frame);
 
   messageHandlers[0]({ data: { type: 'html-artifact-height', id: 'f1', height: 400 } });
@@ -185,4 +191,17 @@ test('an html-artifact-height message with a pinned engine lands at the bottom t
   assert.equal(frame.style.height, '402px', 'the frame still grew to its document height');
   assert.equal(engine.jumpCalls, 1, 'the follow routed through the engine');
   assert.equal(container.scrollTop, container.scrollHeight, 'the view ended at the bottom');
+});
+
+test('the first height of a card the reader just expanded shows that card instead of following the bottom', () => {
+  const container = makeContainer();
+  const frame = makeFrame({ artifactReveal: '1' });
+  const { engine, messageHandlers } = loadWithEngine(container, true, frame);
+  const shown = [];
+  engine.showExpanded = (card) => shown.push(card);
+
+  messageHandlers[0]({ data: { type: 'html-artifact-height', id: 'f1', height: 400 } });
+
+  assert.deepEqual(shown, [frame.closest()]);
+  assert.equal(engine.jumpCalls, 0, 'no jump: it pushed the pressed control off screen');
 });

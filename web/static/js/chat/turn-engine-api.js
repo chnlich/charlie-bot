@@ -561,6 +561,20 @@
       // to the bottom through writeScrollTop, whose echo stays an echo.
       this.reproject('jump');
     },
+    // A card the reader just expanded: it keeps its place, or moves up until it shows whole or its top edge reaches
+    // the list's top, so the pin's follow never pushes the pressed control off screen.
+    showExpanded(el) {
+      this.pinnedIntent = false;
+      this.followNextTurn = false;
+      this.pendingAnchor = null;
+      const list = this.container.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const by = Math.min(Math.max(0, box.bottom - list.bottom), box.top - list.top);
+      if (by !== 0) this.writeScrollTop(this.container.scrollTop + by);
+      this.readingAnchor = this.captureReadingAnchor();
+      const below = this.container.scrollHeight - this.container.scrollTop - this.container.clientHeight;
+      if (below > 1 && typeof showScrollToBottom === 'function') showScrollToBottom();
+    },
     // A reader's jump to one loaded message: the message's bottom edge lands on the viewport's bottom edge, so a
     // card's send button is in view. The jump unpins and records no follow, so a later append leaves the reader where
     // the jump put them. Returns the message's node, or null when a fold row stands in for it.

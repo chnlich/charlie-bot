@@ -424,8 +424,13 @@ function expandArtifactCard(card) {
 function toggleHtmlArtifactEmbed(btn) {
   var card = btn.closest('.html-artifact');
   if (!card) return;
-  if (card.dataset.artifactExpanded === '1') collapseArtifactCard(card);
-  else expandArtifactCard(card);
+  if (card.dataset.artifactExpanded === '1') {
+    collapseArtifactCard(card);
+    return;
+  }
+  // The height listener shows the card to the reader once its frame has the page's height.
+  card.dataset.artifactReveal = '1';
+  expandArtifactCard(card);
 }
 
 function openPlanFromCard(btn) {
@@ -831,16 +836,21 @@ function installHtmlArtifactListener() {
     var sel = '.html-artifact-frame[data-frame-id="' + CSS.escape(data.id) + '"]';
     var frame = document.querySelector(sel);
     if (!frame) return;
+    var card = frame.closest('.html-artifact');
+    var reveal = card.dataset.artifactReveal === '1';
+    delete card.dataset.artifactReveal;
     // Stop auto-fitting height once the user has manually resized the frame.
-    if (frame.dataset.manualHeight === '1') return;
+    var manual = frame.dataset.manualHeight === '1';
+    if (manual && !reveal) return;
     var container = document.getElementById('messages');
     // The same follow rule as the card insertion above: the engine's pin
     // intent when hosted, the geometry band when it is not.
     var engine = Chat.activeTurnEngineFor(container);
     var wasAtBottom = engine ? engine.pinnedIntent : (container ? shouldAutoScroll(container) : false);
     var cap = Math.floor(window.innerHeight * 0.8);
-    frame.style.height = Math.min(Number(data.height) + 2, cap) + 'px';
-    if (engine) restoreBottomPin(container, wasAtBottom, false);
+    if (!manual) frame.style.height = Math.min(Number(data.height) + 2, cap) + 'px';
+    if (engine && reveal) engine.showExpanded(card);
+    else if (engine) restoreBottomPin(container, wasAtBottom, false);
     else if (wasAtBottom && container) container.scrollTop = container.scrollHeight;
   });
 }

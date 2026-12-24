@@ -301,6 +301,7 @@ fn merged_row(login: &str, sources: &[Source], own_id: &str) -> Result<Value, We
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::test_support::Home;
 
   fn row(name: &str, state: RowState, approved: Option<&str>) -> HostLoginRow {
     HostLoginRow {
@@ -372,7 +373,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_write_refuses_a_login_link_and_names_the_watch_command() {
-    let features = crate::test_support::Home::new().features;
+    let features = Home::new().features;
     let link = "/host-auth#login:rancher";
     let items = vec![WaitingItem {
       text: "Approve the login".to_string(),

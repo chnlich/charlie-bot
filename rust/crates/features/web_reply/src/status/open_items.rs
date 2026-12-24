@@ -3,6 +3,7 @@
 //! state answered and a sudo item whose request no longer waits. A `read` item asks for no answer and is left out.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use charliebot_services::FeatureContext;
 use charliebot_services::session_news::NewsItem;
@@ -74,7 +75,7 @@ pub(crate) async fn open_items(
   features: &FeatureContext,
   read_session: &str,
 ) -> anyhow::Result<Vec<NewsItem>> {
-  let store = std::sync::Arc::clone(&features.store);
+  let store = Arc::clone(&features.store);
   let mut stored = tokio::task::spawn_blocking(move || stored_items(&store)).await??;
   let mut holders = stored.open.clone();
   holders.insert(read_session.to_string());

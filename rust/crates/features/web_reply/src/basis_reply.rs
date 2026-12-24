@@ -113,6 +113,7 @@ mod tests {
   use std::fs;
 
   use super::*;
+  use crate::test_support::Home;
 
   fn rule(triggers: &[&str], prefix: &str) -> ReplyMarkerRule {
     ReplyMarkerRule {
@@ -163,7 +164,7 @@ mod tests {
 
   #[test]
   fn the_configured_phrases_and_rules_gate_a_reply_and_an_unset_config_gates_nothing() {
-    let home = crate::test_support::Home::with_config(concat!(
+    let home = Home::with_config(concat!(
       "web_reply:\n",
       "  basis_checks:\n",
       "    reply_basis_phrases: [\"nothing needed\", \"café\"]\n",
@@ -208,7 +209,7 @@ mod tests {
       "a longer ASCII word is no trigger"
     );
 
-    let off = crate::test_support::Home::new();
+    let off = Home::new();
     assert!(findings(&off.root(), "Nothing needed. Deploy now.").is_empty());
   }
 }

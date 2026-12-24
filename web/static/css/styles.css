@@ -475,6 +475,11 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
   #backend-badge select { width: 100%; overflow: hidden; text-overflow: ellipsis; }
   #usage-indicator, #compact-btn, #events-link, #tab-buttons, main > header .cb-slot { flex-shrink: 0; }
 }
+/* In a window this wide a long title ellipsizes down to 15rem before it sends the controls to a second line.
+   Narrower windows wrap the controls anyway, and the title keeps its line there. */
+@media (min-width: 1920px) {
+  main > header > .flex-1.min-w-0 { flex-basis: 15rem; }
+}
 @media (max-width: 768px) {
   .input-row { flex-wrap: nowrap; }
   .input-buttons { display: flex; gap: 0.5rem; margin-left: auto; }

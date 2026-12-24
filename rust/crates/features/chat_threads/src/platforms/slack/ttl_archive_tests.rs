@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::archive_scanner;
-use charliebot_tasks::session_archive;
+use charliebot_tasks::session_archive::{self, ArchiveMode};
 use serde_json::json;
 
 use crate::platforms::slack::listener_intake::handle_message;
@@ -15,9 +16,8 @@ const TS: &str = "1700000000.000100";
 const TEAM: &str = "T_TEST";
 
 /// A fixed timestamp far enough back that a `ttl` session with it as its only activity is due at once.
-fn long_ago() -> charliebot_store::metadata::UtcDateTime {
-  charliebot_store::metadata::UtcDateTime::parse("2020-01-01T00:00:00Z")
-    .expect("the fixed timestamp parses")
+fn long_ago() -> UtcDateTime {
+  UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
 }
 
 #[tokio::test]
@@ -63,7 +63,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
   assert_eq!(accepted.as_deref(), Some(session_id.as_str()));
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "open");
   let meta = home.features.store.get_session(&session_id).await.unwrap().unwrap();
-  assert_eq!(session_archive::mode_of(&meta).unwrap(), session_archive::ArchiveMode::Ttl);
+  assert_eq!(session_archive::mode_of(&meta).unwrap(), ArchiveMode::Ttl);
   let stored: String = home
     .features
     .store

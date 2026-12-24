@@ -290,7 +290,7 @@ mod tests {
     fn sender(&self) -> SlackDraftSender {
       charliebot_cli_common::http::ensure_crypto_provider();
       SlackDraftSender::with_client(
-        reqwest::Client::new(),
+        Client::new(),
         self.base.clone(),
         "synthetic-user-token".to_string(),
         Duration::from_secs(2),
@@ -467,7 +467,7 @@ mod tests {
     });
     charliebot_cli_common::http::ensure_crypto_provider();
     let sender = SlackDraftSender::with_client(
-      reqwest::Client::new(),
+      Client::new(),
       base,
       "synthetic-user-token".to_string(),
       Duration::from_secs(2),
@@ -488,7 +488,7 @@ mod tests {
   fn platform_without_credentials() -> SlackDraftPlatform {
     charliebot_cli_common::http::ensure_crypto_provider();
     let sender = SlackDraftSender::with_client(
-      reqwest::Client::new(),
+      Client::new(),
       API_BASE.to_string(),
       "synthetic-user-token".to_string(),
       REQUEST_TIMEOUT,

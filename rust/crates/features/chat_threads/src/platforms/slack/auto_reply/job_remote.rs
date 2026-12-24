@@ -166,11 +166,13 @@ fn quoted_words(words: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-  use std::fs;
+  use std::fs::{self, Permissions};
   use std::os::unix::fs::{PermissionsExt, symlink};
   use std::path::Path;
   use std::process::Command;
   use std::time::{Duration, Instant};
+
+  use tempfile::TempDir;
 
   use super::{
     checked_path, directory_access_command, directory_levels, directory_mode_command, levels,
@@ -265,11 +267,11 @@ mod tests {
   /// A scratch directory whose `getfacl` lists nothing and exits zero. The open script runs getfacl
   /// on its descriptor, and the cases here are about the open's own answer, not about the access
   /// list.
-  fn bin_without_access_lists() -> tempfile::TempDir {
+  fn bin_without_access_lists() -> TempDir {
     let bin = tempfile::tempdir().expect("a scratch bin");
     let getfacl = bin.path().join("getfacl");
     fs::write(&getfacl, "#!/bin/sh\nexit 0\n").expect("a getfacl stub");
-    fs::set_permissions(&getfacl, fs::Permissions::from_mode(0o755)).expect("an executable stub");
+    fs::set_permissions(&getfacl, Permissions::from_mode(0o755)).expect("an executable stub");
     bin
   }
 
@@ -367,7 +369,7 @@ mod tests {
       fs::write(&fixture, answer).expect("an answer fixture");
       let stub = bin.path().join(name);
       fs::write(&stub, format!("#!/bin/sh\ncat '{}'\n", fixture.display())).expect("a stub");
-      fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("an executable stub");
+      fs::set_permissions(&stub, Permissions::from_mode(0o755)).expect("an executable stub");
     }
     let (code, stdout, _) = run_locally(&status_command(id), bin.path());
     assert_eq!(code, Some(0), "{stdout:?}");

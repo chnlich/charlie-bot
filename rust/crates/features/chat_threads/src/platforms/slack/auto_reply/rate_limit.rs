@@ -2,6 +2,8 @@
 //! the request is sent again. The wait of one read is bounded: a wait past the bound is an error,
 //! so the message that needed the read stays undecided.
 
+#[cfg(test)]
+use std::cell::RefCell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
@@ -46,7 +48,7 @@ async fn sleep_for(asked: Duration) {
 
 #[cfg(test)]
 thread_local! {
-  static WAITS: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+  static WAITS: RefCell<Vec<Duration>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The waits that this thread's reads recorded in place of sleeping.

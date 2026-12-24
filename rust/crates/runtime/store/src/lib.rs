@@ -132,6 +132,7 @@ mod unbuilt_checkpoint_log;
 mod undelivered;
 #[cfg(test)]
 mod undelivered_tests;
+mod unsettled_runs;
 pub mod v1_session_conversion;
 pub mod v1_sessions;
 mod waiting_clicks;

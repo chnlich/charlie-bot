@@ -1408,7 +1408,7 @@ impl Store {
     Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome: None })
   }
 
-  fn write_run_record(&self, session_id: &str, run: &RunRecord) -> StoreResult<()> {
+  pub(crate) fn write_run_record(&self, session_id: &str, run: &RunRecord) -> StoreResult<()> {
     require_session_match(session_id, run)?;
     let path = self.run_metadata_path(session_id, &run.id);
     #[cfg(any(test, feature = "write-faults"))]

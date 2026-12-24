@@ -3328,3 +3328,67 @@ async fn patch_task_system_caller_moves_an_idle_node_under_the_same_guards_and_r
     .expect("the move is recorded");
   assert_eq!(fact[control_events::ACTOR_FIELD], ACTOR_SYSTEM);
 }
+
+#[tokio::test]
+async fn an_unchanged_closed_session_reads_no_run_record_on_the_next_walk() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let root = create_node(&store, "settled-root", None, TaskProfile::Manager).await;
+  let child = create_node(&store, "settled-child", Some(&root.id), TaskProfile::Manager).await;
+  let mut settled = queued_run(&child.id, "settled-run");
+  settled.ended_at = Some(UtcDateTime::now());
+  store.write_run_record(&child.id, &settled).unwrap();
+  append(&store, &child.id, json!({"type": "task_closed", "outcome": "completed"})).await;
+  let page = || {
+    let snapshot = store.task_tree_snapshot().unwrap();
+    store.task_tree_page(&snapshot, Some(&root.id), true, None, 100).unwrap()
+  };
+  let first = page();
+  // A later event moves the history identity, so the activity verdict is derived again.
+  append(&store, &child.id, json!({"type": "user"})).await;
+  let reads = store.run_record_read_count();
+  assert_eq!(page().rows, first.rows);
+  assert_eq!(store.run_record_read_count(), reads);
+
+  store.write_run_record(&child.id, &queued_run(&child.id, "later-run")).unwrap();
+  assert_eq!(page().rows[0].work_state, "idle", "a queued run of a closed task never launches");
+  assert!(store.run_record_read_count() > reads, "a run written since is read");
+  append(&store, &child.id, json!({"type": "task_reopened"})).await;
+  let reads = store.run_record_read_count();
+  assert_eq!(page().rows[0].work_state, "waiting");
+  assert_eq!(store.run_record_read_count(), reads, "a reopen reads the kept unsettled run");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_in_line_for_one_page_share_one_computation() {
+  let home = tempfile::tempdir().unwrap();
+  let store = Arc::new(make_store(home.path()));
+  let root = create_node(&store, "line-root", None, TaskProfile::Manager).await;
+  let child = create_node(&store, "line-child", Some(&root.id), TaskProfile::Manager).await;
+  let computations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let (counted, writer, child_id) =
+    (Arc::clone(&computations), Arc::downgrade(&store), child.id.clone());
+  // A run write during the computation keeps the page out of the store's memo.
+  *store.tree_rows_hook.lock().unwrap() = Some(Arc::new(move || {
+    counted.fetch_add(1, Ordering::SeqCst);
+    writer.upgrade().unwrap().invalidate_cache(&child_id);
+  }));
+  let snapshot = store.task_tree_snapshot().unwrap();
+  let mut waiters = Vec::new();
+  store.with_tree_page_locked_for_test(Some(&root.id), || {
+    for _ in 0..4 {
+      let (store, snapshot, root_id) = (Arc::clone(&store), snapshot.clone(), root.id.clone());
+      waiters.push(std::thread::spawn(move || {
+        store.task_tree_page(&snapshot, Some(&root_id), true, None, 100).unwrap().rows
+      }));
+    }
+    while store.tree_page_locks.waiting(Some(&root.id)) < 4 {
+      std::thread::yield_now();
+    }
+  });
+  for waiter in waiters {
+    assert_eq!(waiter.join().unwrap().len(), 1);
+  }
+  *store.tree_rows_hook.lock().unwrap() = None;
+  assert_eq!(computations.load(Ordering::SeqCst), 1);
+}

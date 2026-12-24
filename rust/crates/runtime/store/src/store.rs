@@ -49,6 +49,7 @@ use crate::tree_index_flight_state::TreeIndexFlight;
 use crate::tree_index_patch_state::incremental_tree_index_on;
 use crate::tree_page_locks::TreePageLocks;
 use crate::unbuilt_checkpoint_log::UnbuiltCheckpointLog;
+use crate::unsettled_runs::UnsettledRuns;
 #[cfg(any(test, feature = "write-faults"))]
 use crate::write_fault_types::WriteFaults;
 use crate::{ControlGuard, StoreError, StoreResult};
@@ -494,6 +495,7 @@ pub struct Store {
   pub(crate) history_fact_walk_archive_bytes: AtomicU64,
   pub(crate) run_record_reads: AtomicU64,
   pub(crate) held_run_lists: HeldRunLists,
+  pub(crate) unsettled_runs: UnsettledRuns,
   /// The foreign runs this process has skipped, as (session, run) pairs, so each is logged once (`skip_foreign_run`).
   pub(crate) foreign_runs: StdMutex<BTreeSet<(String, String)>>,
   pub(crate) task_tree_activity_calls: AtomicU64,
@@ -636,6 +638,7 @@ impl Store {
       history_fact_walk_archive_bytes: AtomicU64::new(0),
       run_record_reads: AtomicU64::new(0),
       held_run_lists: Default::default(),
+      unsettled_runs: Default::default(),
       foreign_runs: Default::default(),
       task_tree_activity_calls: AtomicU64::new(0),
       tree_page_locks: TreePageLocks::default(),

@@ -58,6 +58,7 @@ mod click_marks;
 mod confirmation;
 mod derived_waiting;
 mod isolation;
+pub(crate) mod open_items;
 pub(crate) mod page_answer;
 pub(super) mod seed;
 mod stored;
@@ -108,7 +109,7 @@ pub(crate) fn has_unanswered_waiting(
   store: &Store,
   meta: &SessionMetadata,
 ) -> anyhow::Result<bool> {
-  let status = stored_status(meta).map_err(status_failure)?;
+  let status = stored_status(meta).map_err(stored::failure)?;
   let Some(status) = status.filter(|status| !status.waiting.is_empty()) else {
     return Ok(false);
   };
@@ -116,14 +117,6 @@ pub(crate) fn has_unanswered_waiting(
   // exact click fold since that boundary. A session with no waiting items costs no history read.
   let clicked = store.status_clicked(&meta.id)?;
   Ok(login_wait::sidebar_unanswered(&status.waiting, &clicked))
-}
-
-/// The status error as the failure a caller outside this package reports.
-fn status_failure(error: WebReplyError) -> anyhow::Error {
-  match error {
-    WebReplyError::Refused { detail, .. } => anyhow::anyhow!("{detail}"),
-    WebReplyError::Failed(error) => error,
-  }
 }
 
 /// The patch that the JSON `text` holds. A refusal is a 422 whose detail an agent reads.

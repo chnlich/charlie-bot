@@ -35,3 +35,11 @@ pub(super) struct StatusDescendant {
 pub(super) fn stored_status(meta: &SessionMetadata) -> Result<Option<WebStatus>, WebReplyError> {
   read_stored(meta).map_err(WebReplyError::Failed)
 }
+
+/// The status error as the failure a caller outside this package reports.
+pub(super) fn failure(error: WebReplyError) -> anyhow::Error {
+  match error {
+    WebReplyError::Refused { detail, .. } => anyhow::anyhow!("{detail}"),
+    WebReplyError::Failed(error) => error,
+  }
+}

@@ -92,7 +92,7 @@ mod tests {
     )
     .expect("write the synthetic config");
     let mut hooks = charliebot_services::RuntimeHooks::new();
-    hooks.install_package("features.voice", crate::register).expect("register voice");
+    hooks.install_package("features.voice", crate::entry::register_alone).expect("register voice");
     let cfg = hooks.load_config(home.path()).expect("the config loads");
     let repo = RepoRoot::new(Some(
       std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").into_os_string(),

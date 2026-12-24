@@ -83,6 +83,7 @@ pub(crate) enum ChatEventType {
   WebReplyCheck,
   WebStatus,
   TurnHooks,
+  MessageSent,
   ContinuationRan,
   FeishuAck,
   SlackAck,
@@ -191,6 +192,7 @@ impl ChatEventType {
       Some(event_types::WEB_REPLY_CHECK) => Self::WebReplyCheck,
       Some(event_types::WEB_STATUS) => Self::WebStatus,
       Some(event_types::TURN_HOOKS) => Self::TurnHooks,
+      Some(event_types::MESSAGE_SENT) => Self::MessageSent,
       Some(event_types::CONTINUATION_RAN) => Self::ContinuationRan,
       Some(event_types::FEISHU_ACK) => Self::FeishuAck,
       Some(event_types::SLACK_ACK) => Self::SlackAck,
@@ -301,6 +303,7 @@ impl ChatEventType {
       | Self::WebReplyCheck
       | Self::WebStatus
       | Self::TurnHooks
+      | Self::MessageSent
       | Self::ContinuationRan
       | Self::FeishuAck
       | Self::SlackAck

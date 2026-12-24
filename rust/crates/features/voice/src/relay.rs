@@ -928,7 +928,7 @@ mod tests {
     let home = tempfile::tempdir().expect("make an isolated relay home");
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.voice", crate::register)
+      .install_package("features.voice", crate::entry::register_alone)
       .expect("register the voice config section");
     let config = Arc::new(registry.load_config(home.path()).expect("load synthetic voice config"));
     let queue = AudioQueue::new_with_limits_for_test(4, 4);

@@ -271,7 +271,7 @@ fn interval_scan<'a, E: EventFields + 'a>(
       ChatEventType::WebReplyNotice => {}
       ChatEventType::WebReplyCheck => {}
       ChatEventType::WebStatus => {}
-      ChatEventType::TurnHooks => {}
+      ChatEventType::TurnHooks | ChatEventType::MessageSent => {}
       ChatEventType::ContinuationRan => {}
       ChatEventType::FeishuAck => {}
       ChatEventType::SlackAck => {}

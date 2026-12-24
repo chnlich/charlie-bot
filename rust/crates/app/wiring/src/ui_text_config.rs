@@ -69,7 +69,11 @@ voice:
         charliebot_host_auth::register(hooks, &charliebot_services::Late::default())
       })
       .unwrap();
-    registry.install_package("features.voice", charliebot_voice::register).unwrap();
+    registry
+      .install_package("features.voice", |hooks| {
+        charliebot_voice::register(hooks, &charliebot_services::Late::new())
+      })
+      .unwrap();
     registry
       .install_package(charliebot_backends::drivers::claude_code::PACKAGE, |hooks| {
         register_claude_code(hooks, &charliebot_services::Late::default())

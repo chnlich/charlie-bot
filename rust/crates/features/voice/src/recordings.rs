@@ -648,7 +648,7 @@ mod tests {
   fn synthetic_config(home: &Path) -> CharlieBotConfig {
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.voice", crate::register)
+      .install_package("features.voice", crate::entry::register_alone)
       .expect("register the voice config section");
     registry.load_config(home).expect("load synthetic config")
   }

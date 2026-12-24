@@ -21,6 +21,7 @@ charliebot-user-text-checks.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 http.workspace = true
+memchr.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

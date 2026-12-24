@@ -106,6 +106,13 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
   `worktree_remover()`, which fails when no package registered one.
 - Example: `registry.worktree_removal(remove_worktree_hook)?;`
 
+### Session news
+
+- Rust: `session_news(read: SessionNewsFn)` (at most one). `read` takes the `FeatureContext`, the reading session's id
+  and a time, and answers every open Waiting on you item and the web replies after that time. `features.web_reply`
+  registers it, and the voice package reads it with `session_news_reader()`, which fails when no package registered one.
+- Example: `registry.session_news(crate::session_news::reader())?;`
+
 ### Config sections
 
 - Rust: `config_section(section: ConfigSection)`, where `ConfigSection { key, legacy_keys, parse, dump }`,

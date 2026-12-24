@@ -87,7 +87,7 @@ pub fn register_all() -> Result<Wired, HookError> {
     // The removal the disk sweep's `run_files` class performs. The usage package owns the capture it checks first.
     hooks.session_path_removal(charliebot_usage_page::run_files::remove_session_path)
   })?;
-  package(hooks_ref, "features.voice", charliebot_voice::register)?;
+  package(hooks_ref, "features.voice", |hooks| charliebot_voice::register(hooks, &late.tasks))?;
   package(hooks_ref, "features.talk", charliebot_talk_page::register)?;
   package(hooks_ref, "features.web_search", charliebot_web_search::register)?;
   package(

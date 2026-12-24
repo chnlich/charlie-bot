@@ -3,14 +3,18 @@
 use std::sync::Arc;
 
 use charliebot_services::pages::HomeCard;
-use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_services::{HookError, Late, RuntimeHooks};
+use charliebot_tasks::task_runtime::TaskRuntime;
 
 use crate::talk;
 use crate::turn::VoiceTurnContribution;
 use crate::{api, config, relay};
 
-pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
+  let tasks = tasks.clone();
+  registry
+    .router(move |features| talk::look::routes(features, tasks.clone()), talk::look::matches)?;
   registry.websocket("/ws/voice/*", relay::handler)?;
   registry.websocket(talk::RELAY_PATH, talk::relay_handler)?;
   registry.websocket(talk::trial::TRIAL_RELAY_PATH, talk::trial::relay_handler)?;
@@ -30,6 +34,12 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   })
 }
 
+/// The registration without a task runtime, for a test that never calls the look route, which alone reads it.
+#[cfg(test)]
+pub(crate) fn register_alone(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  register(registry, &Late::new())
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -38,7 +48,7 @@ mod tests {
   fn test_server_startup_builds_no_speech_model_and_imports_no_local_engine() {
     let mut registry = RuntimeHooks::new();
 
-    registry.install_package("features.voice", register).expect("register voice");
+    registry.install_package("features.voice", register_alone).expect("register voice");
 
     for phase in
       [charliebot_services::hooks::Phase::Early, charliebot_services::hooks::Phase::Ready]
@@ -62,7 +72,7 @@ mod tests {
       let home = tempfile::tempdir().expect("a temporary home");
       std::fs::write(home.path().join("config.yaml"), config).expect("write the config");
       let mut hooks = RuntimeHooks::new();
-      hooks.install_package("features.voice", register).expect("register voice");
+      hooks.install_package("features.voice", register_alone).expect("register voice");
       // The talk tree's templates are listed by its own package.
       hooks.install_package("features.talk", |_| Ok(())).expect("register talk");
       let features = test_home::features_at(home.path(), &repo_root, Env::new(), Arc::new(hooks));
@@ -106,7 +116,7 @@ mod tests {
       std::fs::write(home.path().join("config.yaml"), config).expect("write the config");
       std::fs::create_dir(home.path().join("sessions")).expect("the sessions directory");
       let mut hooks = RuntimeHooks::new();
-      hooks.install_package("features.voice", register).expect("register voice");
+      hooks.install_package("features.voice", register_alone).expect("register voice");
       // The talk tree's templates are listed by its own package.
       hooks.install_package("features.talk", |_| Ok(())).expect("register talk");
       let features = test_home::features_at(home.path(), &repo_root, Env::new(), Arc::new(hooks));
@@ -145,7 +155,7 @@ mod tests {
   fn register_lists_the_recent_recordings_home_card() {
     let mut registry = RuntimeHooks::new();
 
-    registry.install_package("features.voice", register).expect("register voice");
+    registry.install_package("features.voice", register_alone).expect("register voice");
 
     let cards = registry.home_cards();
     assert_eq!(cards.len(), 1);

@@ -153,6 +153,12 @@ pub const WEB_STATUS_CONFIRMED: &str = "web_status_confirmed";
 pub const TURN_HOOKS: &str = "turn_hooks";
 /// The key on an agent_message that shows a block's reason: the id of the `turn_hooks` event that recorded the block.
 pub const TURN_HOOKS_ID: &str = "turn_hooks_id";
+/// One `charliebot session send` as its sender's log records it: `to_session`, `to_session_name` and `text`. It is no
+/// input and no message of the chat.
+pub const MESSAGE_SENT: &str = "message_sent";
+/// The keys of a `message_sent` event.
+pub const TO_SESSION: &str = "to_session";
+pub const TO_SESSION_NAME: &str = "to_session_name";
 pub const WEB_ASK_CHECK: &str = "web_ask_check";
 pub const WEB_REPLY_CHECK: &str = "web_reply_check";
 /// One cold read of a command-side check, named by its registry row in `cold_read.rs` (`reply`, `ask`, `settle`).

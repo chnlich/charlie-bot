@@ -4,6 +4,7 @@
 //! service with it. On the relay path (`voice.talk.use_relay`) the page connects to `/ws/talk/relay`, which holds the
 //! key. Either way the key never reaches the browser.
 //! `POST /api/voice/talk/speak` speaks a waiting message to the page with `voice.talk.speech_model`.
+//! `POST /api/voice/talk/trial/look` sends the trial talk's back what is new in the other sessions (`look`).
 
 pub(crate) mod block;
 mod languages;
@@ -11,6 +12,7 @@ mod live;
 mod live_create;
 mod live_relay;
 mod live_shared;
+pub(crate) mod look;
 mod route;
 mod settings;
 mod speak;

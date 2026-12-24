@@ -1179,6 +1179,7 @@ fn render_builtin<E: EventFields>(
     | ChatEventType::WebReplyCheck
     | ChatEventType::WebStatus
     | ChatEventType::TurnHooks
+    | ChatEventType::MessageSent
     | ChatEventType::ContinuationRan
     | ChatEventType::FeishuAck
     | ChatEventType::SlackAck
@@ -1491,6 +1492,7 @@ pub fn run_tool_call_count<E: EventFields>(events: &[&E]) -> usize {
       | ChatEventType::WebReplyCheck
       | ChatEventType::WebStatus
       | ChatEventType::TurnHooks
+      | ChatEventType::MessageSent
       | ChatEventType::ContinuationRan
       | ChatEventType::FeishuAck
       | ChatEventType::SlackAck
@@ -1617,6 +1619,7 @@ pub fn run_last_tool<E: EventFields>(events: &[&E]) -> Option<Value> {
       | ChatEventType::WebReplyCheck
       | ChatEventType::WebStatus
       | ChatEventType::TurnHooks
+      | ChatEventType::MessageSent
       | ChatEventType::ContinuationRan
       | ChatEventType::FeishuAck
       | ChatEventType::SlackAck
@@ -1751,6 +1754,7 @@ pub fn run_last_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>
       | ChatEventType::WebReplyCheck
       | ChatEventType::WebStatus
       | ChatEventType::TurnHooks
+      | ChatEventType::MessageSent
       | ChatEventType::ContinuationRan
       | ChatEventType::FeishuAck
       | ChatEventType::SlackAck

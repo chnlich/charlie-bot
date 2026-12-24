@@ -317,7 +317,11 @@ mod tests {
   /// The recording rows that the voice feature's own list route answers for a home at `home`.
   async fn listed_rows(home: &Path) -> Vec<Value> {
     let mut registry = RuntimeHooks::new();
-    registry.install_package("features.voice", charliebot_voice::register).unwrap();
+    registry
+      .install_package("features.voice", |hooks| {
+        charliebot_voice::register(hooks, &charliebot_services::Late::new())
+      })
+      .unwrap();
     let features = test_home::features_over(home, Arc::new(registry));
     let route =
       features.hooks.routers().iter().find(|route| route.claims("/api/voice/recordings")).unwrap();

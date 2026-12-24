@@ -71,11 +71,23 @@ pub async fn deliver(
   dispatch: Arc<Dispatcher>,
   request: SessionMessageRequest,
   sender_id: String,
+  target_name: String,
   fields: Value,
 ) -> StoreResult<Value> {
   run_to_end(async move {
+    let request_id = fields[event_types::REQUEST_ID].as_str().map(str::to_string);
     if request.no_wake {
-      return queue_no_wake(&dispatch, &request, &sender_id, fields).await;
+      let answer = queue_no_wake(&dispatch, &request, &sender_id, fields).await?;
+      dispatch
+        .record_message_sent(
+          &sender_id,
+          &request.target_session_id,
+          &target_name,
+          &request.content,
+          request_id.as_deref(),
+        )
+        .await?;
+      return Ok(answer);
     }
     let target = &request.target_session_id;
     let admit_started = Instant::now();
@@ -84,6 +96,15 @@ pub async fn deliver(
         .await;
     admitted?;
     let admit_ms = elapsed_ms(admit_started);
+    dispatch
+      .record_message_sent(
+        &sender_id,
+        &request.target_session_id,
+        &target_name,
+        &request.content,
+        request_id.as_deref(),
+      )
+      .await?;
     session_archive::checkpoint(point::SESSION_MESSAGE_ADMITTED, target).await;
     let dispatch_started = Instant::now();
     let (dispatched, dispatch_steps) = time_steps(async {

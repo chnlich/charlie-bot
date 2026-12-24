@@ -381,7 +381,7 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
     ChatEventType::WebReplyNotice => false,
     ChatEventType::WebReplyCheck => false,
     ChatEventType::WebStatus => false,
-    ChatEventType::TurnHooks => false,
+    ChatEventType::TurnHooks | ChatEventType::MessageSent => false,
     ChatEventType::ContinuationRan => true,
     ChatEventType::FeishuAck => true,
     ChatEventType::SlackAck => true,

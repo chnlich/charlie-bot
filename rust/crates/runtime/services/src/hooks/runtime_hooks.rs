@@ -20,6 +20,7 @@ use crate::lost_turn::LostTurn;
 use crate::memory_hooks::MemoryEntriesReader;
 use crate::runtime_services::RuntimeServices;
 use crate::sequence::SequenceController;
+use crate::session_news::SessionNews;
 use crate::sidebar::SidebarContribution;
 use crate::taste_hooks::{PageForksReader, TasteHooks};
 use crate::turn::{CheckResult, TurnInput};
@@ -192,6 +193,7 @@ pub struct RuntimeHooks {
   /// The one reader of the sessions that enabled scheduled tasks bind to a named handler, which `features/cron`
   /// registers and each handler's feature reads for its own sessions.
   pub(crate) handler_sessions: HookTable<HandlerSessionsFn>,
+  pub(crate) session_news: HookTable<SessionNewsFn>,
   /// The one reader of each enabled scheduled task's bound session, which `features/cron` registers and the archive
   /// of `runtime/tasks` reads.
   pub(crate) bound_tasks: HookTable<BoundTasksFn>,
@@ -461,6 +463,15 @@ pub type BoundNextFireFn = fn(&Arc<FeatureContext>, UtcDateTime) -> anyhow::Resu
 
 pub type ArmIdleFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 pub type IdleDueFn = fn(&Arc<FeatureContext>, &str, UtcDateTime) -> anyhow::Result<bool>;
+
+/// The reader of the sessions' news (`session_news`): the features, the session that reads, and the time its replies
+/// start after. A derived source that fails gives one item held by the reading session. The reader keeps what it has
+/// read, so a caller asks with a time that never goes back.
+pub type SessionNewsFn = Arc<
+  dyn Fn(Arc<FeatureContext>, String, UtcDateTime) -> BoxFuture<'static, anyhow::Result<SessionNews>>
+    + Send
+    + Sync,
+>;
 
 /// The reader of the sessions that enabled scheduled tasks bind to one named handler (`handler_sessions`). A feature
 /// reads each such session's log without reading the cron files itself.

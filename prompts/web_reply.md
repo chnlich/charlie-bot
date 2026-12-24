@@ -52,7 +52,10 @@ nothing, so act on its findings and submit again.
   for a reply; a question that the user has answered stays answered.
 - A `read` item is the exception: it names no decision. When the session hands the user a page or document to read — a
   file-server page, a Feishu or Lark document, or a Google document — store one `read` item that links it, at most one per
-  session, which links the newest page.
+  session, which links the newest page. A report that a scheduled task makes and that needs no decision or action from
+  the user gets no `read` item and no chat notice of its own: its web reply carries the link, and a task whose own
+  prompt names another delivery follows that prompt. A scheduled report that brings a decision or an action keeps its
+  item.
 - In a session that listens to a Slack, Discord or Feishu thread, the turn that stores a new item, a `read` item included, also
   posts one line for it in the item's thread, or else in the session's direct messages with the operator: what waits, the
   operator mention, and the item's link (Delivery in `prompts/thread_reply_format.md`). A web reply does not replace that line.

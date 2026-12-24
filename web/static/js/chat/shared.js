@@ -427,11 +427,14 @@ function noteMentionName(msg) {
   if (name && name !== id) mentionNames.set(platform + ':' + id, name);
 }
 
-// Escaped text with each mention (`<@id>`, Discord's also `<@!id>`) shown as @name, or @someone for an id no loaded
-// message names.
+// What a mention of `id` reads as: @name, or @someone for an id no loaded message names.
+function mentionLabel(id, platform) {
+  return '@' + (mentionNames.get(platform + ':' + id) ?? 'someone');
+}
+
+// Escaped text with each mention (`<@id>`, Discord's also `<@!id>`) shown by its label.
 function mentionNamesEscaped(text, platform) {
-  return text.replace(/&lt;@!?(\w+)&gt;/g,
-    (mention, id) => '@' + escapeHtml(mentionNames.get(platform + ':' + id) ?? 'someone'));
+  return text.replace(/&lt;@!?(\w+)&gt;/g, (mention, id) => escapeHtml(mentionLabel(id, platform)));
 }
 
 // A reply's rendered HTML with its mentions named. Only text is rewritten: tags keep their attributes, so data-raw and
@@ -448,11 +451,20 @@ function mentionNamesHtml(html, platform) {
   }).join('');
 }
 
-// A received message's plain text, escaped, with its mentions named. The text is the platform's markdown source, so a
+// A received message's plain text with its mentions named, unescaped. The text is the platform's markdown source, so a
 // fenced block and a backtick span keep the mention as written.
 function mentionNamesText(content, platform) {
-  return escapeHtml(content).split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/)
-    .map((part, index) => index % 2 ? part : mentionNamesEscaped(part, platform)).join('');
+  return String(content).split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/)
+    .map((part, index) => index % 2 ? part
+      : part.replace(/<@!?(\w+)>/g, (mention, id) => mentionLabel(id, platform)))
+    .join('');
+}
+
+// A message's text as a one-line field reads it: a received platform message names its mentions.
+function messageFieldText(msg) {
+  const content = String(msg.content || '');
+  const platform = summonPlatformOf(msg);
+  return platform ? mentionNamesText(content, platform) : content;
 }
 
 function isRenderedMessage(msg) {
@@ -543,6 +555,7 @@ const CHAT_ONLY = {
   noteMentionName,
   mentionNamesHtml,
   mentionNamesText,
+  messageFieldText,
   disclosureIcon,
   escapeJsSingleQuoted,
   messageIdentityAttrs,

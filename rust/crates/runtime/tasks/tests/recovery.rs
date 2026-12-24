@@ -8199,6 +8199,73 @@ async fn skipped_worker_warms_the_display_backend_without_a_full_check() -> anyh
   Ok(())
 }
 
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_proven_skip_fills_the_idle_verdict_and_a_later_run_write_misses() -> anyhow::Result<()> {
+  // A node the walk proves idle gets its activity verdict filled before the port opens, so the
+  // first task-tree read does not list its run records again.
+  let stack = Stack::start("exit 0").await?;
+  let worker = add_recovery_worker(
+    &stack,
+    "idle-worker",
+    "run-idle",
+    RecoveryWorkerOptions {
+      outcome: Some(RunOutcomeKind::Success),
+      close: true,
+      ..RecoveryWorkerOptions::default()
+    },
+  )
+  .await?;
+  let manager_id = worker.task_parent_id.clone().context("the worker has a parent")?;
+  // The open manager keeps a full check, and its queued run is never launched by recovery, so its
+  // verdict keeps deriving: waiting, not the filled idle.
+  stack.queue_run(&manager_id, "run-queued", RunKind::ManagerTurn).await?;
+
+  stack.boot().await?;
+  backdate_durable_files(&stack, &worker.id, Duration::from_secs(2))?;
+  let counters = stack.boot().await?;
+  assert_eq!(counters.skipped, 1, "the closed worker is skipped: {counters:?}");
+  assert_eq!(counters.full, 1, "the open manager takes a full check: {counters:?}");
+
+  // The fill answers the skipped node's activity without reading its run records.
+  let reads = stack.store().run_record_read_count();
+  assert_eq!(stack.store().task_tree_activity(&worker.id)?.work_state, "idle");
+  assert_eq!(
+    stack.store().run_record_read_count(),
+    reads,
+    "the filled verdict reads no run records"
+  );
+  assert_eq!(stack.store().task_tree_activity(&manager_id)?.work_state, "waiting");
+
+  // The page row the fill serves is the row a derivation returns. A run-record write moves the
+  // page's generation, so the next page re-derives the dropped verdict from the run records.
+  let worker_row = |stack: &Stack| -> anyhow::Result<_> {
+    let snapshot = stack.store().task_tree_snapshot()?;
+    let rows =
+      stack.store().task_tree_page(&snapshot, Some(manager_id.as_str()), true, None, 100)?.rows;
+    rows.iter().find(|row| row.session_id == worker.id).cloned().context("the worker has a row")
+  };
+  let filled = worker_row(&stack)?;
+  stack.store().invalidate_cache(&worker.id);
+  stack.queue_run(&manager_id, "run-poke", RunKind::ManagerTurn).await?;
+  let derived = worker_row(&stack)?;
+  assert!(
+    stack.store().run_record_read_count() > reads,
+    "the dropped fill re-derives from the run records"
+  );
+  assert_eq!(derived, filled, "the fill and the derivation return the same row");
+
+  // A run written after the fill moves the session's generation, so the next read derives it.
+  stack.queue_run(&worker.id, "run-late", RunKind::Work).await?;
+  let pid = std::process::id();
+  let pid_start = charliebot_core::proc_identity::read_pid_stat(pid)
+    .context("the test process's stat reads")?
+    .pid_start;
+  stack.launch(&worker.id, "run-late", pid, &pid_start).await?;
+  assert_eq!(stack.store().task_tree_activity(&worker.id)?.work_state, "running");
+  Ok(())
+}
+
 /// The bytes of one counter on the captured `task_tree_recovery_phases` line.
 fn phase_count(log: &LogCapture, key: &str) -> u64 {
   let text = log.text();

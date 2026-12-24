@@ -5,6 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const {readPackageStatic} = require('./lib/static_sources');
+const {createTalkVoice} = require('./lib/talk_voice');
 
 const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
   'talk-trial-replies.js', 'talk-trial-client.js'];
@@ -25,6 +26,8 @@ const settle = async () => {
 };
 // 100 ms of a level, at 16 kHz.
 const chunk = (level) => new Float32Array(1600).map((_, i) => (i % 2 ? level : -level));
+// 100 ms of a 900 Hz square tone at a level: the fake voice's words, where `chunk` reads as a noise burst.
+const tone = (level) => new Float32Array(1600).map((_, i) => (Math.sin(2 * Math.PI * 900 * i / 16000) >= 0 ? level : -level));
 
 function outboxHarness() {
   const context = load();
@@ -328,20 +331,34 @@ test('a held answer is dropped when the person goes on or the socket drops, and 
     assert.doesNotMatch(JSON.stringify([...store.map.values()]), /dropped|lost/);
   });
 
-// A trial client with fakes for the hold tests: the clock, the played audio, the shown lines, the socket.
-function trialRig(messages = []) {
+// A trial client with fakes for the hold tests: the clock, the played audio, the shown lines, the socket. With
+// `voice` — a createTalkVoice result or a factory for one per socket — the fake voice takes what the page sends
+// and `deliver` hands the page what it emits.
+function trialRig(messages = [], {voice} = {}) {
   const context = load();
   const results = [];
   const clock = {t: 0};
   const played = [];
   const shown = [];
+  const sockets = [];
+  const voices = [];
   let socket = null;
   let onChunk = null;
   const client = context.createTalkTrialClient({
     storage: storage(),
     fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
       : {messages: [...messages], has_more: false}),
-    openSocket: () => (socket = {send: (frame) => { if (frame.includes('result-text')) results.push(frame); }, close() {}}),
+    openSocket: () => {
+      const v = voice ? (typeof voice === 'function' ? voice() : voice) : null;
+      if (v) voices.push(v);
+      const ws = {sent: [], voice: v, send: (frame) => {
+        ws.sent.push(frame);
+        if (frame.includes('result-text')) results.push(frame);
+        if (v) v.take(frame, clock.t);
+      }, close() {}};
+      sockets.push(ws);
+      return (socket = ws);
+    },
     relayUrl: (path) => path,
     mic: {start: async (take) => { onChunk = take; }, stop: () => {}},
     playback: {play: (data) => played.push(data), stop: () => {}},
@@ -352,16 +369,35 @@ function trialRig(messages = []) {
     ui: {showState: () => {}, line: (speaker, text) => shown.push(`${speaker}: ${text}`), notice: () => {}, looked: () => {}},
     ended: () => {},
   }, 's');
+  // The current socket's service frames due at the clock's time, to the page.
+  const deliver = () => {
+    if (!socket?.voice) return;
+    for (const frame of socket.voice.poll(clock.t)) socket.onmessage({data: JSON.stringify(frame)});
+  };
   return {
-    clock, played, shown, results, client,
+    clock, played, shown, results, sockets, voices, client,
     pcm: (level) => context.talkFloatToPcm16Base64(chunk(level)),
     audio: (data) => ({modelTurn: {parts: [{inlineData: {data}}]}}),
     serve: (content) => socket.onmessage({data: JSON.stringify({serverContent: content})}),
+    emit: (frame) => socket.onmessage({data: JSON.stringify(frame)}),
+    deliver,
     hear: (level, chunks) => {
       for (let i = 0; i < chunks; i++) {
         clock.t += 100;
         onChunk(chunk(level), 16000);
       }
+    },
+    // Tone chunks, which the fake voice hears as words where `hear`'s square wave reads as noise.
+    hearTone: (level, chunks) => {
+      for (let i = 0; i < chunks; i++) {
+        clock.t += 100;
+        onChunk(tone(level), 16000);
+      }
+    },
+    // One chunk recorded at `recordedAt`, taken with the clock moved to it.
+    hearAt: (level, recordedAt, make = chunk) => {
+      clock.t = recordedAt;
+      onChunk(make(level), 16000, recordedAt);
     },
     // Blocks recorded from `recordedAt` on that are taken now, as after a busy spell.
     late: (level, chunks, recordedAt) => {
@@ -370,7 +406,13 @@ function trialRig(messages = []) {
     async start() {
       await client.start();
       await settle();
-      socket.onmessage({data: JSON.stringify({setupComplete: {}})});
+      if (voices.length) {
+        socket.onopen();
+        clock.t += 25;
+        deliver();
+      } else {
+        socket.onmessage({data: JSON.stringify({setupComplete: {}})});
+      }
     },
     async tick() {
       await client.tick();
@@ -506,4 +548,165 @@ test('a noise after the hold, before a slow answer arrives, keeps the whole answ
   rig.hear(0.002, 20);
   await rig.tick();
   assert.deepEqual(rig.played, [first, last]);
+});
+
+// How many of the page's sent frames carry the mark, over every socket so far.
+const countMark = (rig, mark) => rig.sockets.reduce((n, ws) => n + ws.sent.filter((frame) => frame.includes(mark)).length, 0);
+const hasLine = (rig, prefix) => rig.shown.some((line) => line.startsWith(prefix));
+
+for (const firstMs of [30, 130, 400]) {
+  test(`speech after a pause inside a sentence is held for the first message (${firstMs} ms) and heard whole`, async () => {
+    const voice = createTalkVoice({firstMs});
+    const rig = trialRig([], {voice});
+    await rig.start();
+    // A quiet room, then the first half as words: loud tone, then quiet until the end mark.
+    rig.hear(0.002, 10);
+    rig.hearTone(0.2, 10);
+    rig.hear(0.002, 4);
+    rig.hearAt(0.002, 2500);
+    // The person goes on 10 ms after the end mark: on the base commit this start reaches the service inside the
+    // window where it loses it, and the second half is never heard.
+    rig.hearAt(0.2, 2510, tone);
+    rig.hearTone(0.2, 3);
+    rig.hear(0.002, 5);
+    // The service's first message about the first half arrives inside the hold; the second half goes whole.
+    rig.deliver();
+    rig.clock.t += 2500;
+    rig.deliver();
+    rig.clock.t += 2500;
+    rig.deliver();
+    assert.equal(voice.utterances, 2, 'both halves answered');
+    assert.equal(countMark(rig, 'activityStart'), 2);
+    assert.equal(countMark(rig, 'activityEnd'), 2);
+    assert.ok(hasLine(rig, 'You: part1 part2'), JSON.stringify(rig.shown));
+  });
+}
+
+test('speech after a sound without words is released by the 1 s limit, whole', async () => {
+  const voice = createTalkVoice({firstMs: 100});
+  const rig = trialRig([], {voice});
+  await rig.start();
+  rig.hear(0.002, 10);
+  // The first sound is a noise burst: the service answers nothing about it, so no first message ever comes.
+  rig.hear(0.2, 10);
+  rig.hear(0.002, 4);
+  rig.hearAt(0.002, 2500);
+  rig.hearAt(0.2, 2510, tone);
+  rig.hearTone(0.2, 3);
+  rig.hear(0.002, 5);
+  // Before the limit the second half is still held: only the noise's own start and end reached the service.
+  assert.equal(countMark(rig, 'activityStart'), 1);
+  assert.equal(countMark(rig, 'activityEnd'), 1);
+  // At 1 s the tick releases it whole; its own end mark arms the next wait.
+  rig.clock.t = 3500;
+  await rig.tick();
+  assert.equal(countMark(rig, 'activityStart'), 2);
+  assert.equal(countMark(rig, 'activityEnd'), 2);
+  rig.clock.t += 2000;
+  rig.deliver();
+  rig.clock.t += 2000;
+  rig.deliver();
+  assert.equal(voice.utterances, 1, 'only the words are answered');
+  assert.ok(hasLine(rig, 'You: part1'), JSON.stringify(rig.shown));
+});
+
+test('a second half that ends while still held waits again for its own first message', async () => {
+  const voice = createTalkVoice({firstMs: 400});
+  const rig = trialRig([], {voice});
+  await rig.start();
+  rig.hear(0.002, 10);
+  rig.hearTone(0.2, 10);
+  rig.hear(0.002, 4);
+  rig.hearAt(0.002, 2500);
+  // The whole second half fits inside the first hold: it ends at t=3210, before the first message is delivered.
+  rig.hearAt(0.2, 2510, tone);
+  rig.hearTone(0.2, 2);
+  rig.hear(0.002, 5);
+  rig.clock.t = 3310;
+  rig.deliver();
+  // The flush ends the second half, which arms its own wait; a third half inside it is held the same way.
+  rig.hearAt(0.2, 3320, tone);
+  rig.hearTone(0.2, 2);
+  rig.hear(0.002, 5);
+  assert.equal(countMark(rig, 'activityStart'), 2, 'the third half is held');
+  rig.clock.t = 4300;
+  rig.deliver();
+  assert.equal(countMark(rig, 'activityStart'), 3, 'released by the second half’s first message');
+  rig.clock.t = 5500;
+  rig.deliver();
+  rig.clock.t = 6500;
+  rig.deliver();
+  assert.equal(voice.utterances, 3, 'every half answered once');
+  assert.equal(countMark(rig, 'activityEnd'), 3);
+});
+
+test('a socket that drops while speech is held sends it again whole and once', async () => {
+  const voices = [];
+  const rig = trialRig([], {voice: () => {
+    const v = createTalkVoice({firstMs: 400});
+    voices.push(v);
+    return v;
+  }});
+  await rig.start();
+  rig.hear(0.002, 10);
+  rig.hearTone(0.2, 10);
+  rig.hear(0.002, 4);
+  rig.hearAt(0.002, 2500);
+  rig.hearAt(0.2, 2510, tone);
+  rig.hearTone(0.2, 2);
+  // The socket drops while the second half is still held: none of it reached the dead service.
+  rig.sockets[0].onclose({reason: 'the connection dropped'});
+  await settle();
+  const ws2 = rig.sockets[1];
+  ws2.onopen();
+  rig.clock.t += 25;
+  rig.deliver();
+  // The held speech went to the new socket from its start, once.
+  const starts = ws2.sent.filter((frame) => frame.includes('activityStart')).length;
+  assert.equal(starts, 1, 'one start mark on the new socket');
+  assert.equal(voices[0].taken.filter((frame) => frame.realtimeInput?.activityStart).length, 1,
+    'the dead socket never saw the held start');
+  // The person finishes the second half on the new socket; its end mark arms the wait there too.
+  rig.hear(0.002, 5);
+  rig.clock.t += 600;
+  rig.deliver();
+  rig.clock.t += 800;
+  rig.deliver();
+  assert.equal(countMark(rig, 'activityEnd'), 2);
+  assert.equal(voices[1].utterances, 1, 'the resent speech is answered on the new socket');
+});
+
+test('speech held while the front is cut off waits for the new turn’s first message, not the old turn’s end', async () => {
+  const voice = createTalkVoice({firstMs: 100});
+  const rig = trialRig([], {voice});
+  await rig.start();
+  rig.hear(0.002, 10);
+  rig.hearTone(0.2, 10);
+  rig.hear(0.002, 4);
+  rig.hearAt(0.002, 2500);
+  // The first message about the first half arrives at t=2600; its answer starts streaming at t=2700.
+  rig.clock.t = 2600;
+  rig.deliver();
+  rig.clock.t = 2700;
+  rig.deliver();
+  // The person speaks over the front: the second half ends and is held; a third half starts inside the hold.
+  rig.hearTone(0.2, 3);
+  rig.hear(0.002, 5);
+  rig.hearAt(0.2, 3510, tone);
+  rig.hearAt(0.2, 3520, tone);
+  // At t=3550 the old turn's interrupted and turnComplete are due; the second half's first message is not, so
+  // the held third half must not be sent on them.
+  rig.clock.t = 3550;
+  rig.deliver();
+  assert.equal(countMark(rig, 'activityStart'), 2, 'the held start is not sent on the old turn’s end');
+  // The third half ends inside the hold too; the second half's first message releases it whole.
+  rig.hear(0.002, 5);
+  rig.clock.t = 4100;
+  rig.deliver();
+  assert.equal(countMark(rig, 'activityStart'), 3, 'released by the second half’s first message');
+  rig.clock.t = 5600;
+  rig.deliver();
+  rig.clock.t = 6600;
+  rig.deliver();
+  assert.equal(voice.utterances, 3, 'every half answered once');
 });

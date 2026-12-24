@@ -543,6 +543,29 @@ test('a pause up to 1.2 s brings no sound from the front, and both halves reach 
   }
 });
 
+// The fake front's first message about an ended utterance comes `firstMs` after its end mark, and a start that
+// lands before it is lost, as the real service's is. The page holds the next start until that message, so both
+// halves are heard at every delay.
+for (const firstMs of [30, 130, 400]) {
+  test(`a pause inside a sentence is heard whole when the first message comes ${firstMs} ms after the end`, async () => {
+    await withTrialPage(SIZES[0], {}, async (page) => {
+      await tapSelector(page, '#btn-talk', false);
+      await assertTrialListening(page);
+      await page.evaluate(`window.__fake.front.firstMs = ${firstMs}`);
+      // The detector learns the quiet room first.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await page.evaluate(sayTwoHalves(0.6));
+      await until(() => page.evaluate(`window.__fake.playedAt.length > 0`), 'the answer', 15000);
+      await until(() => page.evaluate(`${VOICE_LINES}.length >= 2`), 'the lines', 15000);
+      const utterances = await page.evaluate('window.__fake.front.utterances');
+      assert.equal(utterances, 2, `${utterances} utterances`);
+      assert.deepEqual(await page.evaluate(VOICE_LINES), ['User: part1 part2', 'Voice: answer2']);
+      const halves = await page.evaluate(SENT_HALVES);
+      assert.ok(halves.every((seconds) => seconds > 0.4), `both halves reach the front: ${halves} s`);
+    });
+  });
+}
+
 // Holds the page's main thread for `ms`, from `afterMs` on.
 const blockMain = (afterMs, ms) => `setTimeout(() => {
   const end = performance.now() + ${ms};

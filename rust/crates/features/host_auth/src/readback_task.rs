@@ -175,7 +175,7 @@ mod tests {
 
   use super::*;
   use crate::host_auth;
-  use crate::login_state::{self, LoginStatus};
+  use crate::login_state::{self, LoginState, LoginStatus};
   use crate::process_tree;
 
   /// The tests that write stub scripts hold this lock: a stub that is written while a sibling test forks fails with
@@ -230,7 +230,7 @@ mod tests {
   }
 
   /// The stored record of `name` in the state file.
-  fn recorded(state_path: &Path, name: &str) -> login_state::LoginState {
+  fn recorded(state_path: &Path, name: &str) -> LoginState {
     let state = host_auth::read_state(state_path).expect("the state reads");
     login_state::login_state(&state, name).expect("the record reads")
   }

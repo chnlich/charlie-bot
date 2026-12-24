@@ -19,6 +19,7 @@ use crate::listener::operator_dm_unreceived::answer_unreceived;
 use crate::listener::own_thread;
 use crate::listener::place::split_key;
 use crate::listener::reopen;
+use crate::listener::session_place::places_of;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
@@ -153,9 +154,10 @@ pub async fn backfill_on_connect(
   Ok(places)
 }
 
-/// The catch-up of one reopened session's listened Feishu place, topic or group. A session that listens to no Feishu
-/// place does nothing. `request_id` is the request the reopen ran under: a mention's names the message that mentioned
-/// the bot, which the catch-up then stores as the mention it is.
+/// The catch-up of one reopened session's listened Feishu places, topics and groups. A session that listens to no
+/// Feishu place does nothing. A place whose read fails is logged and the others still catch up. `request_id` is the
+/// request the reopen ran under: a mention's names the message that mentioned the bot, which the catch-up then stores as
+/// the mention it is.
 pub async fn catch_up_session(
   handles: &Arc<Handles>,
   session_id: &str,
@@ -163,19 +165,28 @@ pub async fn catch_up_session(
 ) -> anyhow::Result<()> {
   let features = &handles.features;
   let home = arrival::home_of(features)?;
-  let Some((key, file)) = listener_files::listener_of_session(&home, FEISHU.name, session_id)?
-  else {
+  let places = places_of(&home, &FEISHU, session_id)?;
+  if places.is_empty() {
     return Ok(());
-  };
+  }
   let bot = Bot::new(Arc::clone(handles), api_base_of(&handles.features));
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::new(bot.clone()));
   let mention_id = reopen::mention_request_message(FEISHU.name, request_id);
-  if (FEISHU.listener.origin_of_key)(&key).is_some() {
-    backfill::catch_up_reopened_thread(&adapter, handles, session_id, mention_id).await?;
-    return Ok(());
+  for place in places {
+    let caught = if place.origin.is_some() {
+      backfill::catch_up_reopened_place(&adapter, handles, session_id, &place, mention_id).await
+    } else {
+      match bot.client() {
+        Ok(client) => {
+          catch_up_chat(&client, &adapter, handles, &place.key, &place.file, mention_id).await
+        }
+        Err(error) => Err(error.into()),
+      }
+    };
+    if let Err(error) = caught {
+      backfill::log_reopen_failure(&FEISHU, session_id, &place.key, &error);
+    }
   }
-  let client = bot.client()?;
-  catch_up_chat(&client, &adapter, handles, &key, &file, mention_id).await?;
   Ok(())
 }
 

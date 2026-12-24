@@ -3669,6 +3669,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The lines the operator reads in a chat thread, Chinese when the thread is Chinese.",
   },
   UiTextExemption {
+    file: "rust/crates/features/chat_threads/src/thread_contract.rs",
+    reason: "The list of a session's places in the thread contract, which a model reads; its Chinese text is the instruction.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/chat_threads/src/platforms/slack/thread_contract.rs",
     reason: "The Slack thread contract a model reads on each turn; its Chinese text is the instruction.",
   },

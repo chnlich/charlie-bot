@@ -18,9 +18,8 @@ const LISTENERS_JS = readPackageStatic('features', 'chat_threads', 'listeners.js
 const CHANNEL_BINDING_JS = readPackageStatic('features', 'chat_threads', 'channel-binding.js');
 
 const DIALOG_IDS = [
-  'listener-modal', 'listener-modal-title', 'listener-modal-session', 'listener-current', 'listener-card-platform',
-  'listener-card-scope', 'listener-card-label', 'listener-card-archived', 'listener-label-add', 'listener-label-edit',
-  'listener-link', 'listener-error', 'listener-remove-btn', 'listener-save-btn', 'listener-preview',
+  'listener-modal', 'listener-modal-title', 'listener-modal-session', 'listener-current', 'listener-label-add',
+  'listener-label-edit', 'listener-link', 'listener-error', 'listener-save-btn', 'listener-preview',
 ];
 
 const PLATFORM_LABELS = {slack: 'Slack', discord: 'Discord', feishu: 'Feishu'};
@@ -49,6 +48,7 @@ function buildContext() {
     formatBubbleTime: (iso) => `at ${iso}`,
     cbIcon: (key, size, cls = '') => `<svg class="cb-icon ${cls}" data-icon="${key}" width="${size}"></svg>`,
     JSON_HEADERS: {'Content-Type': 'application/json'},
+    URLSearchParams,
     refusalDetail: async (res, label) => `${label}: ${res.status}`,
     refetchSessionList: () => {},
     showToast: (text, isError) => toasts.push({text, isError}),
@@ -111,13 +111,16 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-const SLACK_CHANNEL_LISTENER = {platform: 'slack', label: 'Slack #synthetic-training-alerts', scope: 'channel'};
-const SLACK_THREAD_LISTENER = {platform: 'slack', label: 'Slack #synthetic-training-alerts thread 1796031704.834899',
-  scope: 'thread'};
+const SLACK_CHANNEL_LISTENER = {platform: 'slack', place: 'T1-C1', label: 'Slack #synthetic-training-alerts',
+  scope: 'channel'};
+const SLACK_THREAD_LISTENER = {platform: 'slack', place: 'T1-C1-1796031704.834899',
+  label: 'Slack #synthetic-training-alerts thread 1796031704.834899', scope: 'thread'};
+const DISCORD_LISTENER = {platform: 'discord', place: 'G1-P1', label: 'Discord #synthetic-ops', scope: 'channel'};
+const THREE_LISTENERS = [SLACK_CHANNEL_LISTENER, SLACK_THREAD_LISTENER, DISCORD_LISTENER];
 
 test('Save sends the link with move set, so a place another session holds moves here', async () => {
   const {context, elements, requests} = buildContext();
-  context.openListenerDialog({id: 's1', name: 'Synthetic session', listener: null, archived: false});
+  context.openListenerDialog({id: 's1', name: 'Synthetic session', listeners: [], archived: false});
   assert.equal(elements.get('listener-save-btn').disabled, true);
   elements.get('listener-link').value = ' https://example.slack.com/archives/C0SYNTH ';
   context.updateListenerPreview();
@@ -132,7 +135,7 @@ test('Save sends the link with move set, so a place another session holds moves 
 
 test('a refused Save keeps the dialog open with the server reason', async () => {
   const {context, elements, requests} = buildContext();
-  context.openListenerDialog({id: 's1', name: 'Synthetic session', listener: null, archived: false});
+  context.openListenerDialog({id: 's1', name: 'Synthetic session', listeners: [], archived: false});
   elements.get('listener-link').value = 'https://example.slack.com/archives/C0SYNTH';
   context.updateListenerPreview();
   context.fetch = async (url, options) => {
@@ -146,10 +149,10 @@ test('a refused Save keeps the dialog open with the server reason', async () => 
 
 test('Remove on the current listener card deletes the listener and then closes the dialog', async () => {
   const {context, elements, requests} = buildContext();
-  context.openListenerDialog({id: 's1', name: 'Synthetic session', listener: SLACK_CHANNEL_LISTENER, archived: false});
+  context.openListenerDialog({id: 's1', name: 'Synthetic session', listeners: [SLACK_CHANNEL_LISTENER], archived: false});
   assert.equal(elements.get('listener-current').classList.contains('hidden'), false);
-  await context.removeListenerDialog();
-  assert.equal(requests[0].url, '/api/sessions/s1/listener');
+  await context.removeListenerDialog(0);
+  assert.equal(requests[0].url, '/api/sessions/s1/listener?platform=slack&place=T1-C1');
   assert.equal(requests[0].options.method, 'DELETE');
   assert.equal(elements.get('listener-modal').classList.contains('hidden'), true);
 });
@@ -180,7 +183,7 @@ test('the header slot draws a listening displayed session as a clickable pill, a
   assert.equal(registrations.headerSlots.length, 1, 'the listener registers one header slot');
   assert.equal(headerHtml(registrations), '', 'nothing draws before a session renders');
 
-  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_CHANNEL_LISTENER,
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: [SLACK_CHANNEL_LISTENER],
     status: 'active'});
   const pill = headerHtml(registrations);
   assert.match(pill, /<button type="button" class="listener-pill"/);
@@ -199,13 +202,13 @@ test('the header slot draws a listening displayed session as a clickable pill, a
 
 test('the header slot draws nothing for a listener of a session that is not the displayed one', () => {
   const {registrations, documentListeners} = buildContext();
-  renderSession(documentListeners, {id: 'other', name: 'Other', listener: SLACK_CHANNEL_LISTENER, status: 'active'});
+  renderSession(documentListeners, {id: 'other', name: 'Other', listeners: [SLACK_CHANNEL_LISTENER], status: 'active'});
   assert.equal(headerHtml(registrations), '');
 });
 
 test('a thread listener\'s pill names one thread before the channel name, without the thread id or a trailing tag', () => {
   const {registrations, documentListeners} = buildContext();
-  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: [SLACK_THREAD_LISTENER],
     status: 'active'});
   const pill = headerHtml(registrations);
   assert.equal(visibleText(pill), 'Slack 1 thread in #synthetic-training-alerts');
@@ -217,7 +220,7 @@ test('a thread listener\'s pill names one thread before the channel name, withou
 test('an archived listening session shows the pause icon with no text, the scope words, and a paused title', () => {
   const {registrations, documentListeners} = buildContext();
   // A session read names its archive in `archived`; its `status` stays the work state.
-  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: [SLACK_THREAD_LISTENER],
     status: 'active', archived: true});
   const pill = headerHtml(registrations);
   assert.match(pill, /class="listener-pill paused"/);
@@ -238,7 +241,7 @@ test('Discord and Feishu places read the same way: the platform, the scope words
   ];
   for (const {platform, label, scope, text} of cases) {
     const {registrations, documentListeners} = buildContext();
-    renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: {platform, label, scope},
+    renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: [{platform, label, scope}],
       status: 'active'});
     assert.equal(visibleText(headerHtml(registrations)), text, label);
   }
@@ -246,7 +249,7 @@ test('Discord and Feishu places read the same way: the platform, the scope words
 
 test('unarchiving in this tab turns the displayed pill back to the live icon at once', () => {
   const {registrations, documentListeners, requests} = buildContext();
-  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: [SLACK_THREAD_LISTENER],
     status: 'active', archived: true});
   assert.match(headerHtml(registrations), /class="listener-pill paused"/);
   const readsBefore = requests.length;
@@ -259,9 +262,9 @@ test('a page load whose rendered session names no archive paints the paused pill
   const {context, registrations, documentListeners} = buildContext();
   // The rendered session carries the place but not the archive; the session read names the archive.
   context.fetch = async () => ({ok: true, status: 200, json: async () => ({
-    id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER, status: 'active', archived: true,
+    id: 'sd', name: 'Displayed session', listeners: [SLACK_THREAD_LISTENER], status: 'active', archived: true,
   })});
-  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: [SLACK_THREAD_LISTENER],
     status: 'active'});
   await settle();
   const pill = headerHtml(registrations);
@@ -273,7 +276,7 @@ test('the Task & context section names a listened place, its scope and the pause
   const {context, registrations} = buildContext();
   assert.equal(registrations.taskContext.length, 1, 'the channel binding section registers its loader');
   context.fetch = async () => ({ok: true, status: 200, json: async () => ({
-    id: 'sd', status: 'active', archived: true, listener: SLACK_CHANNEL_LISTENER,
+    id: 'sd', status: 'active', archived: true, listeners: [SLACK_CHANNEL_LISTENER],
   })});
   const html = await context.loadChannelBindingSection('sd');
   assert.match(html, /Platform: Slack/);
@@ -284,7 +287,7 @@ test('the Task & context section names a listened place, its scope and the pause
 
 test('archiving in this tab turns the displayed pill to the paused icon at once, with no re-read', () => {
   const {registrations, documentListeners, requests, repaints} = buildContext();
-  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_CHANNEL_LISTENER,
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: [SLACK_CHANNEL_LISTENER],
     status: 'active'});
   const readsAtRender = requests.length;
   dispatch(documentListeners, 'charliebot:session-archived', {sessionId: 'other'});
@@ -301,7 +304,7 @@ test('a listener event in the displayed stream re-reads the session and paints i
   context.fetch = async (url) => {
     requests.push({url});
     return {ok: true, status: 200, json: async () => ({id: 'sd', name: 'Displayed session', status: 'active',
-      listener: SLACK_CHANNEL_LISTENER})};
+      listeners: [SLACK_CHANNEL_LISTENER]})};
   };
   renderSession(documentListeners, {id: 'sd', name: 'Displayed session', status: 'active'});
   await settle();
@@ -323,28 +326,29 @@ test('a refresh of a session that is not displayed reads nothing', async () => {
 
 test('the displayed header pill opens the dialog for that session with its place and archived note', () => {
   const {context, elements, documentListeners} = buildContext();
-  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: [SLACK_THREAD_LISTENER],
     status: 'active', archived: true});
   context.openDisplayedListenerDialog();
   assert.equal(elements.get('listener-modal-session').textContent, 'Displayed session');
-  assert.equal(elements.get('listener-card-label').textContent, SLACK_THREAD_LISTENER.label);
-  assert.equal(elements.get('listener-card-archived').classList.contains('hidden'), false);
+  const cards = elements.get('listener-current').innerHTML;
+  assert.match(cards, /thread 1796031704\.834899</);
+  assert.match(cards, /Archived: listener paused until reopened/);
   assert.equal(elements.get('listener-modal').classList.contains('hidden'), false);
 });
 
 test('the dialog takes its session from the open call and closes on Escape and on a backdrop click', () => {
   const {context, elements, documentListeners} = buildContext();
-  context.openListenerDialog({id: 's9', name: 'A session opened from the header', listener: null, archived: false});
+  context.openListenerDialog({id: 's9', name: 'A session opened from the header', listeners: [], archived: false});
   assert.equal(elements.get('listener-modal-session').textContent, 'A session opened from the header');
   assert.equal(elements.get('listener-modal').classList.contains('hidden'), false);
 
   documentListeners.get('keydown')[0]({key: 'Escape'});
   assert.equal(elements.get('listener-modal').classList.contains('hidden'), true);
 
-  context.openListenerDialog({id: 's9', name: 'A session', listener: null, archived: false});
+  context.openListenerDialog({id: 's9', name: 'A session', listeners: [], archived: false});
   context.closeListenerDialogOnBackdrop({target: 'inner', currentTarget: 'inner'});
   assert.equal(elements.get('listener-modal').classList.contains('hidden'), true);
-  context.openListenerDialog({id: 's9', name: 'A session', listener: null, archived: false});
+  context.openListenerDialog({id: 's9', name: 'A session', listeners: [], archived: false});
   context.closeListenerDialogOnBackdrop({target: 'card', currentTarget: 'overlay'});
   assert.equal(elements.get('listener-modal').classList.contains('hidden'), false, 'a click inside the box stays open');
 });
@@ -352,7 +356,7 @@ test('the dialog takes its session from the open call and closes on Escape and o
 test('the sidebar row draws its scope words before the name on one line, and an archived row draws the pause icon with no text', () => {
   const {registrations} = buildContext();
   const [note] = registrations.notes;
-  const listening = note({listener: SLACK_CHANNEL_LISTENER, status: 'active'}, 'all');
+  const listening = note({listeners: [SLACK_CHANNEL_LISTENER], status: 'active'}, 'all');
   assert.match(listening, /class="listener-note"/);
   assert.match(listening, /data-icon="listener"/);
   assert.match(listening, /<svg class="cb-icon ln-dot slack" data-icon="dot"/);
@@ -360,10 +364,10 @@ test('the sidebar row draws its scope words before the name on one line, and an 
   assert.equal(visibleText(listening), 'all of #synthetic-training-alerts');
   assert.match(listening, /title="The whole channel reaches the session\. Slack #synthetic-training-alerts · Listening"/);
 
-  const thread = note({listener: SLACK_THREAD_LISTENER, status: 'active'}, 'all');
+  const thread = note({listeners: [SLACK_THREAD_LISTENER], status: 'active'}, 'all');
   assert.equal(visibleText(thread), '1 thread in #synthetic-training-alerts');
 
-  const archived = note({listener: SLACK_THREAD_LISTENER, status: 'archived'}, 'archived');
+  const archived = note({listeners: [SLACK_THREAD_LISTENER], status: 'archived'}, 'archived');
   assert.match(archived, /class="listener-note paused"/);
   assert.match(archived, /<span class="ln-pause"><svg[^>]*data-icon="listener-paused"/);
   assert.match(archived, /title="Only new messages of this one thread reach the session\. Slack #synthetic-training-alerts thread 1796031704\.834899 · Archived: listener paused until reopened"/);
@@ -374,20 +378,18 @@ test('the sidebar row draws its scope words before the name on one line, and an 
 test('the Threads view draws no listener line on any row, and a row that listens to no place draws none', () => {
   const {registrations} = buildContext();
   const [note] = registrations.notes;
-  assert.equal(note({listener: SLACK_CHANNEL_LISTENER, status: 'active'}, 'threads'), '');
-  assert.equal(note({listener: SLACK_THREAD_LISTENER, status: 'archived'}, 'threads'), '');
+  assert.equal(note({listeners: [SLACK_CHANNEL_LISTENER], status: 'active'}, 'threads'), '');
+  assert.equal(note({listeners: [SLACK_THREAD_LISTENER], status: 'archived'}, 'threads'), '');
   assert.equal(note({status: 'active'}, 'all'), '');
 });
 
 test('the Settings menu item names Edit listener for a listening row and carries its name and archived state', () => {
   const {context, registrations} = buildContext();
   const [source] = registrations.menus;
-  assert.deepEqual(plain(source.rowAttrs({name: 'Row', status: 'archived', listener: SLACK_THREAD_LISTENER})), {
-    listenerSessionName: 'Row', listenerArchived: 'true', listenerPlatform: 'slack',
-    listenerLabel: SLACK_THREAD_LISTENER.label, listenerScope: 'thread',
-  });
-  const [edit] = source.items({listenerSessionName: 'Row', listenerArchived: 'false', listenerPlatform: 'slack',
-    listenerLabel: 'Slack #a', listenerScope: 'channel'}, 's7');
+  const attrs = plain(source.rowAttrs({name: 'Row', status: 'archived', listeners: [SLACK_THREAD_LISTENER]}));
+  assert.deepEqual([attrs.listenerSessionName, attrs.listenerArchived], ['Row', 'true']);
+  assert.deepEqual(JSON.parse(attrs.listenerPlaces), [SLACK_THREAD_LISTENER]);
+  const [edit] = source.items(attrs, 's7');
   assert.equal(edit.label, 'Edit listener…');
   edit.onSelect();
   assert.equal(context.document.getElementById('listener-modal-session').textContent, 'Row');
@@ -397,6 +399,29 @@ test('the Settings menu item names Edit listener for a listening row and carries
   assert.equal(add.label, 'Add listener…');
   dataset.platforms = '';
   assert.deepEqual(plain(source.items({listenerSessionName: 'Row', listenerArchived: 'false'}, 's8')), []);
+});
+
+test('several places draw a count with one dot per platform, a pill with the others, and a card with Remove each', async () => {
+  const {context, registrations, documentListeners, elements, requests} = buildContext();
+  const [note] = registrations.notes;
+  const line = note({listeners: THREE_LISTENERS, status: 'active'}, 'all');
+  assert.equal(visibleText(line), '3');
+  assert.equal(line.match(/ln-dot slack/g).length, 1);
+  assert.equal(line.match(/ln-dot discord/g).length, 1);
+  const titles = line.match(/title="([^"]*)"/)[1].split('\n');
+  assert.equal(titles.length, 3);
+
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listeners: THREE_LISTENERS, status: 'active'});
+  const pill = headerHtml(registrations);
+  assert.match(pill, /<span class="lp-label">#synthetic-training-alerts<\/span><span class="lp-more">\+2<\/span><\/button>$/);
+  assert.equal(pill.match(/title="([^"]*)"/)[1].split('\n').length, 3);
+
+  context.openDisplayedListenerDialog();
+  assert.equal(elements.get('listener-modal-title').textContent, 'Edit listeners');
+  assert.equal(elements.get('listener-current').innerHTML.match(/removeListenerDialog\(\d\)/g).length, 3);
+  requests.length = 0;
+  await context.removeListenerDialog(2);
+  assert.equal(requests[0].url, '/api/sessions/sd/listener?platform=discord&place=G1-P1');
 });
 
 test('a moved-away event links to the session the place went to and names it', () => {

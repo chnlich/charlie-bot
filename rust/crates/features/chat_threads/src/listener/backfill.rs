@@ -16,6 +16,7 @@ use crate::listener::clock;
 use crate::listener::listening_start;
 use crate::listener::operator_dm_place;
 use crate::listener::reopen;
+use crate::listener::session_place::HeldPlace;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{
   ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger,
@@ -242,20 +243,28 @@ pub async fn catch_up_listened_threads(
   Ok(landed_threads)
 }
 
-/// Catch the reopened session's listened thread up, when it listens to one thread of the platform. Its origin comes
-/// from its listener file. `mention_id` is the id of the message the reopen's mention request names. Returns the count
-/// of messages landed.
-pub async fn catch_up_reopened_thread(
+/// Catch one reopened thread place up. `mention_id` is the id of the message the reopen's mention request names. Returns
+/// the count of messages landed.
+pub async fn catch_up_reopened_place(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   session_id: &str,
+  place: &HeldPlace,
   mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
-  let features = &handles.features;
-  let platform = adapter.platform();
-  let home = arrival::home_of(features)?;
-  let Some(origin) = arrival::listened_origin(platform, &home, session_id)? else {
+  let Some(origin) = &place.origin else {
     return Ok(0);
   };
-  catch_up_thread(adapter, handles, session_id, &origin, mention_id).await
+  catch_up_thread(adapter, handles, session_id, origin, mention_id).await
+}
+
+/// Log a place whose reopen catch-up failed, so the session's other places still catch up.
+pub fn log_reopen_failure(
+  platform: &ThreadPlatform,
+  session_id: &str,
+  place: &str,
+  error: &dyn std::fmt::Display,
+) {
+  let event = format!("{}_reopen_catch_up_failed", platform.name);
+  tracing::warn!(%event, session = session_id, place, error = %error);
 }

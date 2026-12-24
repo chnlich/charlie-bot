@@ -1,4 +1,4 @@
-//! The `listener` overlay on each read that carries it: the sidebar's listener map, the session detail route and the
+//! The `listeners` overlay on each read that carries it: the sidebar's listener map, the session detail route and the
 //! bootstrap payload. The chat platforms register their listener hooks from the chat-thread feature, which these tests
 //! do not load, so a fake platform stands in for them.
 
@@ -88,11 +88,11 @@ fn the_listener_map_names_each_session_platform_scope_and_label() {
   let map = listeners_by_session(&hooks, home.path()).expect("the map reads");
   assert_eq!(
     map["s-channel"],
-    json!({"platform": FAKE, "label": "Fake #alerts", "scope": "channel"})
+    json!([{"platform": FAKE, "place": "C2", "label": "Fake #alerts", "scope": "channel"}])
   );
   assert_eq!(
     map["s-thread"],
-    json!({"platform": FAKE, "label": "Fake #alerts 171", "scope": "thread"})
+    json!([{"platform": FAKE, "place": "C2-171.0001", "label": "Fake #alerts 171", "scope": "thread"}])
   );
 }
 
@@ -125,20 +125,24 @@ async fn the_session_detail_and_the_bootstrap_carry_the_listener_of_a_listening_
   let idle = create_session(&features, "idle").await;
   let home = features.store.config().charliebot_home.clone();
   write_listener(&home, "C2-171.0001", &listening.id, "Fake #alerts 171");
-  let expected = json!({"platform": FAKE, "label": "Fake #alerts 171", "scope": "thread"});
+  write_listener(&home, "C3", &listening.id, "Fake #second");
+  let expected = json!([
+    {"platform": FAKE, "place": "C2-171.0001", "label": "Fake #alerts 171", "scope": "thread"},
+    {"platform": FAKE, "place": "C3", "label": "Fake #second", "scope": "channel"},
+  ]);
   let cfg = features.config.get().expect("the test config loads");
 
   let response = session_detail(State(Arc::clone(&features)), AxumPath(listening.id.clone())).await;
   let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
   let detail: Value = serde_json::from_slice(&body).expect("the detail is JSON");
-  assert_eq!(detail["listener"], expected);
+  assert_eq!(detail["listeners"], expected);
   let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg, &listening)
     .expect("the bootstrap builds");
-  assert_eq!(payload.value["session"]["listener"], expected);
+  assert_eq!(payload.value["session"]["listeners"], expected);
 
-  // A session that listens to no place carries no `listener` key, as its sidebar row carries none.
+  // A session that listens to no place carries no `listeners` key, as its sidebar row carries none.
   let response = session_detail(State(Arc::clone(&features)), AxumPath(idle.id.clone())).await;
   let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
   let detail: Value = serde_json::from_slice(&body).expect("the detail is JSON");
-  assert!(detail.get("listener").is_none());
+  assert!(detail.get("listeners").is_none());
 }

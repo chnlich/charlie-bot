@@ -67,8 +67,8 @@ pub(crate) fn reply_target_of(message: &Message) -> Option<&str> {
   message.message_reference.as_ref()?.message_id.as_deref()
 }
 
-/// The root of the listened DM place of `session` in `channel` that holds its post `post`: the session holds one place,
-/// so a post it made after that place's root belongs to it.
+/// The root of the listened DM place of `session` in `channel` that holds its post `post`: of the places it holds there,
+/// the newest root the post follows.
 fn place_root_holding(
   features: &FeatureContext,
   session: &str,
@@ -76,13 +76,19 @@ fn place_root_holding(
   post: &str,
 ) -> Result<Option<String>> {
   let home = arrival::home_of(features)?;
-  let Some((key, _)) = listener_files::listener_of_session(&home, DISCORD.name, session)? else {
-    return Ok(None);
-  };
-  Ok(split_key(&key, 3).and_then(|parts| {
-    (parts[0] == DM_GUILD && parts[1] == channel && snowflake_key(parts[2]) <= snowflake_key(post))
-      .then(|| parts[2].to_string())
-  }))
+  Ok(
+    listener_files::listeners_of_session(&home, DISCORD.name, session)?
+      .into_iter()
+      .filter_map(|(key, _)| {
+        split_key(&key, 3).and_then(|parts| {
+          (parts[0] == DM_GUILD
+            && parts[1] == channel
+            && snowflake_key(parts[2]) <= snowflake_key(post))
+          .then(|| parts[2].to_string())
+        })
+      })
+      .max_by_key(|root| snowflake_key(root)),
+  )
 }
 
 /// The root of the place `message` belongs to. The walk follows the references upward and ends at a session's post

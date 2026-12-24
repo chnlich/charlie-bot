@@ -41,12 +41,14 @@ pub struct AttachedListener<'a> {
   pub label: &'a str,
 }
 
-/// The `listener` overlay of a session: the platform and label of the place the session listens to, and the place's
-/// scope. The platform is the listener file's subdirectory name, so it is read, never stored.
+/// One entry of a session's `listeners` overlay: a place the session listens to, with its label and scope. The platform
+/// is the listener file's subdirectory name, so it is read, never stored.
 #[derive(Serialize)]
 pub struct ListenerOverlay<'a> {
   /// The platform the place is on: `slack`, `discord` or `feishu`.
   pub platform: &'a str,
+  /// The place's key, which names its listener file.
+  pub place: &'a str,
   /// The place's display name.
   pub label: &'a str,
   /// `thread` for one thread of a channel, `channel` for the whole channel.
@@ -60,8 +62,13 @@ impl ListenerFile {
   }
 
   /// The overlay of this file's place on `platform`, with the scope that the caller reads from the platform's key.
-  pub fn overlay<'a>(&'a self, platform: &'a str, scope: &'a str) -> ListenerOverlay<'a> {
-    ListenerOverlay { platform, label: &self.label, scope }
+  pub fn overlay<'a>(
+    &'a self,
+    platform: &'a str,
+    place_key: &'a str,
+    scope: &'a str,
+  ) -> ListenerOverlay<'a> {
+    ListenerOverlay { platform, place: place_key, label: &self.label, scope }
   }
 }
 
@@ -162,26 +169,16 @@ pub fn list_listeners(home: &Path, platform: &str) -> StoreResult<Vec<(String, L
   Ok(listeners)
 }
 
-/// The one place a session listens to on a platform, found by reading every listener file of the platform. A session
-/// that listens to two places is a broken invariant and fails.
-pub fn listener_of_session(
+/// Every place a session listens to on a platform, by place key in name order, found by reading every listener file of
+/// the platform.
+pub fn listeners_of_session(
   home: &Path,
   platform: &str,
   session_id: &str,
-) -> StoreResult<Option<(String, ListenerFile)>> {
-  let mut found: Option<(String, ListenerFile)> = None;
-  for (key, file) in list_listeners(home, platform)? {
-    if file.session_id != session_id {
-      continue;
-    }
-    if found.is_some() {
-      return Err(StoreError::new(format!(
-        "session {session_id} listens to two {platform} places"
-      )));
-    }
-    found = Some((key, file));
-  }
-  Ok(found)
+) -> StoreResult<Vec<(String, ListenerFile)>> {
+  let mut places = list_listeners(home, platform)?;
+  places.retain(|(_, file)| file.session_id == session_id);
+  Ok(places)
 }
 
 #[cfg(test)]
@@ -214,8 +211,8 @@ mod tests {
       serde_json::json!({"platform": "slack", "place": "T1-C2", "label": "Slack #alerts"}),
     );
     assert_eq!(
-      serde_json::json!(read.overlay("slack", "channel")),
-      serde_json::json!({"platform": "slack", "label": "Slack #alerts", "scope": "channel"}),
+      serde_json::json!(read.overlay("slack", "T1-C2", "channel")),
+      serde_json::json!({"platform": "slack", "place": "T1-C2", "label": "Slack #alerts", "scope": "channel"}),
     );
     let keys: Vec<String> =
       list_listeners(home.path(), "slack").expect("lists").into_iter().map(|(k, _)| k).collect();
@@ -230,8 +227,10 @@ mod tests {
       vec!["T1-C2".to_string(), "T1-C2-1700000000.000100".to_string(), "T1-C9".to_string()],
     );
     fs::remove_file(dir.join("T1-C9.json")).expect("removes the corrupt file");
-    let (key, _) = listener_of_session(home.path(), "slack", "s-a").expect("scans").expect("found");
-    assert_eq!(key, "T1-C2-1700000000.000100");
+    write_listener(home.path(), "slack", "T1-C3", &sample("s-a"), &guard).expect("writes");
+    let held = listeners_of_session(home.path(), "slack", "s-a").expect("scans");
+    let held: Vec<&str> = held.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(held, vec!["T1-C2-1700000000.000100", "T1-C3"]);
     assert!(remove_listener(home.path(), "slack", "T1-C2", &guard).expect("removes"));
     assert!(!remove_listener(home.path(), "slack", "T1-C2", &guard).expect("removes nothing"));
   }

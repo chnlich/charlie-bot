@@ -2,8 +2,9 @@
 //!
 //! The list is `hooks/turn_end.json` in the served repo: an array of check names. Each name runs in process on the
 //! applicable contribution that answers it (`TurnContribution::run_turn_end_check`), from the shared `TurnInput`. A
-//! session can have several applicable contributions, and each answers only the names it lists. A check passes, passes
-//! with a notice, blocks with a reason, or fails with a reason. A check that returns an error, or runs past
+//! session can have several applicable contributions, and each answers only the names it lists. A name that several
+//! answer (each chat platform of a session answers `thread-reply`) runs on each, and their outcomes merge into the
+//! name's one result. A check passes, passes with a notice, blocks with a reason, or fails with a reason. A check that returns an error, or runs past
 //! `ENTRY_TIMEOUT`, is an `error`: it is shown, and the turn ends without continuing. A failed check refuses the run: its
 //! reason is shown, and the run fails with it. A name that no applicable contribution answers passes: a list shared by
 //! the manager and worker sessions names checks that only one of them serves.
@@ -59,15 +60,38 @@ pub struct Ran {
   pub duration_ms: u64,
 }
 
-/// The applicable contribution that answers the turn-end check `name`, or `None` when none of them does.
-fn answerer<'a>(
+/// The applicable contributions that answer the turn-end check `name`.
+fn answerers<'a>(
   contributions: &'a [Arc<dyn TurnContribution>],
-  name: &str,
-) -> Option<&'a Arc<dyn TurnContribution>> {
-  contributions.iter().find(|contribution| contribution.turn_end_check_names().contains(&name))
+  name: &'a str,
+) -> impl Iterator<Item = &'a Arc<dyn TurnContribution>> {
+  contributions
+    .iter()
+    .filter(move |contribution| contribution.turn_end_check_names().contains(&name))
 }
 
-/// Runs every name of the list in order against `input`. Each name runs, in process and within `timeout`, on the
+/// The one outcome of a name that several contributions answered: an error, else a failure, else a block with every
+/// blocking reason, else a notice, else a pass.
+fn merged(first: Outcome, second: Outcome) -> Outcome {
+  fn rank(outcome: &Outcome) -> u8 {
+    match outcome {
+      Outcome::Pass { notice: None } => 0,
+      Outcome::Pass { notice: Some(_) } => 1,
+      Outcome::Block { .. } => 2,
+      Outcome::Fail { .. } => 3,
+      Outcome::Error { .. } => 4,
+    }
+  }
+  match (first, second) {
+    (Outcome::Block { reason: first }, Outcome::Block { reason: second }) => {
+      Outcome::Block { reason: format!("{first}\n\n{second}") }
+    }
+    (first, second) if rank(&second) > rank(&first) => second,
+    (first, _) => first,
+  }
+}
+
+/// Runs every name of the list in order against `input`. Each name runs, in process and within `timeout`, on each
 /// applicable contribution that answers it. A name no applicable contribution answers passes.
 pub async fn run_checks(
   names: &[String],
@@ -79,10 +103,11 @@ pub async fn run_checks(
   let mut ran = Vec::with_capacity(names.len());
   for name in names {
     let started = Instant::now();
-    let outcome = match answerer(contributions, name) {
-      Some(contribution) => run_check(contribution.as_ref(), name, features, input, timeout).await,
-      None => Outcome::Pass { notice: None },
-    };
+    let mut outcome = Outcome::Pass { notice: None };
+    for contribution in answerers(contributions, name) {
+      let answered = run_check(contribution.as_ref(), name, features, input, timeout).await;
+      outcome = merged(outcome, answered);
+    }
     let duration_ms = started.elapsed().as_millis() as u64;
     ran.push(Ran { name: name.clone(), outcome, duration_ms });
   }
@@ -264,24 +289,35 @@ async fn show_message(
   Ok(persisted.to_value())
 }
 
-/// Delivers a passed check's notice to the contribution that produced it, which attaches it to an unanswered user message
-/// of the turn when there is one. Otherwise the runner records it as a `web_reply_notice` event of the session: that
+/// Delivers a passed check's notice to each contribution that answers the check, which attaches it to its unanswered
+/// messages of the turn when there are any. When none attaches it, the runner records it as a `web_reply_notice` event of the session: that
 /// event admits no input, so the notice starts no turn. A session with a parent also sends the notice to the parent,
 /// which reads it in its own turn. A turn that already holds the runner's notice records no second one, and the parent's
-/// input is keyed by the recorded notice's id, so a replayed checkpoint adds nothing. Routing by producer keeps a web
-/// notice in the session: no other contribution's adapter sees it.
+/// input is keyed by the recorded notice's id, so a replayed checkpoint adds nothing. Routing by check name keeps a web
+/// notice in the session: no other contribution's adapter sees it. A delivery that fails does not stop the others.
+#[allow(clippy::too_many_arguments)] // The checkpoint passes each fact of the ending turn by name.
 async fn deliver_notice(
   features: &Arc<FeatureContext>,
   completion: &TaskCompletion,
   session_id: &str,
-  producer: Option<&Arc<dyn TurnContribution>>,
+  contributions: &[Arc<dyn TurnContribution>],
   turn: &[Value],
+  exit_code: i64,
   name: &str,
   message: &str,
 ) -> anyhow::Result<()> {
-  if let Some(contribution) = producer
-    && contribution.show_turn_notice(features, session_id, turn, message).await?
-  {
+  let mut attached = false;
+  let mut failure = None;
+  for contribution in answerers(contributions, name) {
+    match contribution.show_turn_notice(features, session_id, turn, exit_code, message).await {
+      Ok(shown) => attached |= shown,
+      Err(error) => failure = failure.or(Some(error)),
+    }
+  }
+  if let Some(error) = failure {
+    return Err(error);
+  }
+  if attached {
     return Ok(());
   }
   let notice_id = match recorded_notice_id(turn, message) {
@@ -355,10 +391,17 @@ pub(crate) async fn checkpoint(
   let mut ran = run_checks(&names, &contributions, features, &input, ENTRY_TIMEOUT).await;
   for run in &mut ran {
     let Outcome::Pass { notice: Some(message) } = &run.outcome else { continue };
-    let producer = answerer(&contributions, &run.name);
-    let delivered =
-      deliver_notice(features, completion, session_id, producer, &log.turn, &run.name, message)
-        .await;
+    let delivered = deliver_notice(
+      features,
+      completion,
+      session_id,
+      &contributions,
+      &log.turn,
+      exit_code,
+      &run.name,
+      message,
+    )
+    .await;
     if let Err(error) = delivered {
       run.outcome = Outcome::Error { message: format!("notice delivery failed: {error:#}") };
     }

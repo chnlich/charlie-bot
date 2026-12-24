@@ -30,9 +30,9 @@ struct DiscordCli {
 
 #[derive(Subcommand)]
 enum DiscordCommand {
-  /// Post a reply to this session's Discord thread, or to a channel listener's `--thread`; exits 3 when the cold read holds it
+  /// Post a reply to this session's Discord thread, or to the `--thread` it names; exits 3 when the cold read holds it
   Reply(DiscordReplyArgs),
-  /// Attach this session to a Discord channel or thread link; `--move` takes it from the session that holds it
+  /// Add a Discord channel or thread link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
   /// Read the unread thread messages, marking them read. `--before` reads earlier history instead
   Read(ReadArgs),
@@ -44,7 +44,7 @@ enum DiscordCommand {
 struct DiscordReplyArgs {
   #[command(flatten)]
   reply: ReplyArgs,
-  /// Discord message id to reply to in its thread; required for a whole-channel listener
+  /// Discord thread or message id to reply to; required when the session listens to several places or a whole channel
   #[arg(long, value_name = "MESSAGE_ID")]
   thread: Option<String>,
 }
@@ -58,6 +58,9 @@ struct ReadArgs {
   /// back by passing the oldest id of each page until `more_older` is 0. The thread's starter is not in these pages
   #[arg(long, value_name = "MESSAGE_ID", conflicts_with = "url")]
   before: Option<String>,
+  /// Which place this read is for, as on `reply`; required when the session listens to several places
+  #[arg(long, value_name = "MESSAGE_ID", conflicts_with = "url")]
+  thread: Option<String>,
   /// Messages per page, 1..100 (default 50)
   #[arg(long, default_value_t = READ_LIMIT_DEFAULT, value_name = "N")]
   limit: i64,
@@ -100,6 +103,7 @@ fn read(args: &ReadArgs) -> Result<(), CliExit> {
   let mut extra = Map::new();
   extra.insert("url".to_string(), json!(args.url));
   extra.insert("before".to_string(), json!(args.before));
+  extra.insert(THREAD.to_string(), json!(args.thread));
   let pure_read = args.url.is_some() || args.before.is_some();
   post_read(READ_PATH, args.session.as_deref(), args.limit, pure_read, Some(extra))
 }

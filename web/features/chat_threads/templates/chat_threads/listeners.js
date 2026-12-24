@@ -1,45 +1,40 @@
 // The session listener's transcript events, Settings-menu entries and server calls (chat_threads). A session listens to
-// one Slack, Discord or Feishu place: its row's Settings menu adds or edits the listener (Add listener… and Edit
-// listener…), the dialog attaches a link (Save) or removes the listener (Remove), and the listener's events draw in the
+// any number of Slack, Discord or Feishu places: its row's Settings menu adds or edits them (Add listener… and Edit
+// listener…), the dialog attaches a link (Save) or removes one place (Remove), and the listener's events draw in the
 // transcript. The header pill, the sidebar line and the dialog are drawn by listener-ui.js. The server writes the
 // events and the overlay: this file names no platform.
 
-// The Settings menu's row facts: the place a row listens to, and the session's name and archived state, ride the
+// The Settings menu's row facts: the places a row listens to, and the session's name and archived state, ride the
 // Settings button as data attributes. The items read them back at click time, so the dialog needs no sidebar DOM.
 function listenerRowAttrs(s) {
   const attrs = {listenerSessionName: s.name, listenerArchived: s.status === 'archived' ? 'true' : 'false'};
-  if (s.listener) {
-    attrs.listenerPlatform = s.listener.platform;
-    attrs.listenerLabel = s.listener.label;
-    attrs.listenerScope = s.listener.scope;
-  }
+  if (s.listeners) attrs.listenerPlaces = JSON.stringify(s.listeners);
   return attrs;
 }
 
-// The Settings menu's listener item: Edit listener… names the place the row listens to, and Add listener… a row that
+// The Settings menu's listener item: Edit listener… for a row that listens to a place, and Add listener… for one that
 // listens to none. With no chat platform configured the dialog takes no link, so only Edit, which removes, is offered.
 function listenerMenuItems(attrs, sessionId) {
-  const current = attrs.listenerLabel
-    ? {platform: attrs.listenerPlatform, label: attrs.listenerLabel, scope: attrs.listenerScope}
-    : null;
-  if (!current && !document.getElementById('listener-modal').dataset.platforms) return [];
+  const listeners = attrs.listenerPlaces ? JSON.parse(attrs.listenerPlaces) : [];
+  if (listeners.length === 0 && !document.getElementById('listener-modal').dataset.platforms) return [];
+  const edit = listeners.length > 1 ? 'Edit listeners…' : 'Edit listener…';
   return [{
-    label: current ? 'Edit listener…' : 'Add listener…',
+    label: listeners.length ? edit : 'Add listener…',
     onSelect: () => openListenerDialog({
       id: sessionId,
       name: attrs.listenerSessionName,
-      listener: current,
+      listeners,
       archived: attrs.listenerArchived === 'true',
     }),
   }];
 }
 
-// The dialog's session, while it is open, and the place its Save and Remove act on.
+// The dialog's session, while it is open: its Save and Remove act on it.
 function listenerDialogSessionId() {
   return listenerDialog.id;
 }
 
-// Save: the link attaches its place to the session, and moves the place when another session holds it. A refusal
+// Save: the link adds its place to the session, and moves the place when another session holds it. A refusal
 // (the link names no place, the place cannot be read) stays in the dialog with the server's reason.
 async function saveListenerDialog() {
   if (document.getElementById('listener-save-btn').disabled) return;
@@ -63,12 +58,14 @@ async function saveListenerDialog() {
   listenerChanged(sessionId);
 }
 
-async function removeListenerDialog() {
+async function removeListenerDialog(index) {
   const sessionId = listenerDialogSessionId();
+  const {platform, place} = listenerDialog.listeners[index];
   let res;
   setListenerRequestPending(true);
   try {
-    res = await fetch(`/api/sessions/${sessionId}/listener`, {method: 'DELETE'});
+    const query = new URLSearchParams({platform, place});
+    res = await fetch(`/api/sessions/${sessionId}/listener?${query}`, {method: 'DELETE'});
   } finally {
     setListenerRequestPending(false);
   }
@@ -120,6 +117,7 @@ function listenerEventHtml(msg) {
         + (msg.scope === 'channel' ? ' · whole channel' : '') + when + ' · '
         + (msg.count === 0 ? 'no message was waiting' : waiting + ' withdrawn');
       break;
+    // Events stored by a session that could hold one place only.
     case 'switched':
       body = '<b class="text-slate-200 font-semibold">Listener removed</b> · ' + label
         + ' · this session switched to another place' + when + ' · '

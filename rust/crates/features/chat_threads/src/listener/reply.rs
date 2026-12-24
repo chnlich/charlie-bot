@@ -1,7 +1,7 @@
 //! Where a session's reply may go, and the freshness gate that holds a reply to one thread until the session has taken
 //! every message that thread holds.
 //!
-//! A session answers the place it listens to: its thread, or, for a channel, the thread named by `--thread`. A session
+//! A session answers the places it listens to; `thread_choice` picks the thread a reply goes to. A session
 //! that listens to no place answers the thread its `@` summoned it from. The gate reads the thread the reply goes to
 //! and refuses the reply while it cannot judge it. Every refusal is recorded on the session and posts nothing into the
 //! thread, so the turn-end check gives the turn no notice for it (`refused_reply`). The refusals are checked in this
@@ -15,29 +15,18 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
-use charliebot_store::listener_files;
 use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Map, Value, json};
 
-use crate::listener::arrival::{self, Target};
 use crate::listener::reply_list::{self, newest_stored_in_thread};
+use crate::listener::thread_choice::{Holder, choose_thread};
 use crate::thread_base::{ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError};
 use crate::thread_event::ThreadEventData;
 use crate::thread_message::ThreadMessage;
 
 pub use crate::listener::reply_list::stored_message_id;
-
-/// The thread a reply goes to, and the listener file of the session that names it (None when the session listens to no
-/// place of that thread). A null `origin` means the session holds no place and no origin thread: the caller opens the
-/// operator's direct-message place or keeps its 409.
-#[derive(Clone, Debug)]
-pub struct ReplyTarget {
-  /// The thread origin the reply posts into.
-  pub origin: Value,
-  /// The listener file the reply is read through, when the session holds one for the place.
-  pub listener: Option<Target>,
-}
+pub use crate::listener::thread_choice::ReplyTarget;
 
 /// The named refusal (409) of a reply whose answered message the gate's read does not hold.
 pub const ANSWERED_MESSAGE_MISSING: &str = "answered_message_missing";
@@ -61,123 +50,14 @@ async fn session_and_origin(
   Ok((meta, origin))
 }
 
-/// The reply target of `session_id`, given the thread the caller names (`--thread`). A thread listener answers its
-/// thread; a channel listener needs the thread named; a session with no listener answers the thread it was summoned
-/// from, unless another session listens to that thread now. A named thread that differs from the one the session
-/// answers is refused, except the thread of the session's stored origin: a session that was summoned there answers it
-/// even when its listener sits on another place (the summon authorization).
+/// The reply target of `session_id`, given the thread the caller names (`--thread`): `thread_choice` decides it.
 pub async fn reply_target(
   features: &Arc<FeatureContext>,
   platform: &ThreadPlatform,
   session_id: &str,
   thread: Option<&str>,
 ) -> Result<ReplyTarget, ThreadReplyError> {
-  let (_, stored) = session_and_origin(features, platform, session_id).await?;
-  let home = arrival::home_of(features)?;
-  let held = listener_files::listener_of_session(&home, platform.name, session_id)?;
-  // Summon authorization: a session that listens to another place still answers the thread its `@` came from, named
-  // with `--thread`. Its stored origin is that thread, set at creation and never changed. A thread whose own place
-  // another session holds now answers 409, as a removed listener does below.
-  if let (Some(named), Some(origin)) = (thread, stored.as_ref())
-    && (platform.listener.thread_of)(origin).as_deref() == Some(named)
-  {
-    let covered = held.as_ref().is_some_and(|(key, _)| {
-      (platform.listener.key_of)(origin).as_deref() == Some(key.as_str())
-        || (platform.listener.channel_key_of)(origin).as_deref() == Some(key.as_str())
-    });
-    if !covered {
-      if let Some(key) = (platform.listener.key_of)(origin)
-        && listener_files::read_listener(&home, platform.name, &key)?.is_some()
-      {
-        return Err(ThreadReplyError::refused(
-          StatusCode::CONFLICT,
-          format!("Session no longer listens to this {} thread", platform.display_name),
-        ));
-      }
-      return Ok(ReplyTarget { origin: origin.clone(), listener: None });
-    }
-  }
-  if let Some((key, _)) = held {
-    if let Some(listened) = (platform.listener.origin_of_key)(&key) {
-      let thread_id = (platform.listener.thread_of)(&listened).ok_or_else(|| {
-        ThreadReplyError::failure(format!("the {} listener names no thread", platform.name))
-      })?;
-      reject_other_thread(thread, &thread_id, platform)?;
-      let origin =
-        stored.filter(|origin| (platform.listener.key_of)(origin).as_deref() == Some(key.as_str()));
-      let origin = origin.unwrap_or(listened);
-      let listener =
-        Target { session_id: session_id.to_string(), key, read_key: thread_id, thread: true };
-      return Ok(ReplyTarget { origin, listener: Some(listener) });
-    }
-    let thread = thread.ok_or_else(|| {
-      ThreadReplyError::refused(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        format!(
-          "this session listens to a whole {} channel: name the message to reply to with --thread",
-          platform.display_name
-        ),
-      )
-    })?;
-    let origin = (platform.listener.thread_origin_in_channel)(&key, thread).ok_or_else(|| {
-      ThreadReplyError::failure(format!("the {} listener key names no channel", platform.name))
-    })?;
-    let listener = Target {
-      session_id: session_id.to_string(),
-      key,
-      read_key: thread.to_string(),
-      thread: false,
-    };
-    return Ok(ReplyTarget { origin, listener: Some(listener) });
-  }
-  // No listener and no origin thread: the reply opens the operator's direct-message place when the platform has one
-  // (`post_reply_to_thread`); a platform without one keeps the 409 there.
-  let Some(origin) = stored else {
-    // A named thread is never replaced by the direct message.
-    if thread.is_some() {
-      return Err(ThreadReplyError::refused(
-        StatusCode::CONFLICT,
-        format!(
-          "this session listens to no {} place, so it has no thread for --thread to name; run `{}` without --thread \
-           to start a direct message",
-          platform.display_name, platform.reply_command
-        ),
-      ));
-    }
-    return Ok(ReplyTarget { origin: Value::Null, listener: None });
-  };
-  let thread_id = (platform.listener.thread_of)(&origin).ok_or_else(|| {
-    ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
-  })?;
-  reject_other_thread(thread, &thread_id, platform)?;
-  let key = (platform.listener.key_of)(&origin).ok_or_else(|| {
-    ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name))
-  })?;
-  if listener_files::read_listener(&home, platform.name, &key)?.is_some() {
-    return Err(ThreadReplyError::refused(
-      StatusCode::CONFLICT,
-      format!("Session no longer listens to this {} thread", platform.display_name),
-    ));
-  }
-  Ok(ReplyTarget { origin, listener: None })
-}
-
-/// Refuse a named thread that is not the thread the session answers (422).
-fn reject_other_thread(
-  named: Option<&str>,
-  answered: &str,
-  platform: &ThreadPlatform,
-) -> Result<(), ThreadReplyError> {
-  match named {
-    Some(named) if named != answered => Err(ThreadReplyError::refused(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      format!(
-        "this session answers the {} thread {answered}; --thread names {named}",
-        platform.display_name
-      ),
-    )),
-    _ => Ok(()),
-  }
+  choose_thread(features, platform, session_id, thread, Holder::Refuse).await
 }
 
 /// The message a reply answers: the `--thread` message when the session listens to a whole channel, otherwise the newest

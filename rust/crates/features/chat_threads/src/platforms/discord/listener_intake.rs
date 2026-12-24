@@ -20,6 +20,7 @@ use crate::listener::operator_dm_unreceived::answer_unreceived;
 use crate::listener::own_thread;
 use crate::listener::place::split_key;
 use crate::listener::reopen;
+use crate::listener::session_place::{HeldPlace, places_of};
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::{IdOrdering, ThreadMessage};
@@ -206,33 +207,39 @@ pub async fn backfill_on_connect(
   Ok(places)
 }
 
-/// The Discord place a session listens to, as its listener file's key and file; None when it listens to no Discord
-/// place. A reopen reads it before it builds a client, so a session with no place needs no bot token.
-pub fn session_place(
+/// The Discord places a session listens to; empty when it listens to none. A reopen reads them before it builds a
+/// client, so a session with no place needs no bot token.
+pub fn session_places(
   features: &FeatureContext,
   session_id: &str,
-) -> anyhow::Result<Option<(String, ListenerFile)>> {
+) -> anyhow::Result<Vec<HeldPlace>> {
   let home = arrival::home_of(features)?;
-  Ok(listener_files::listener_of_session(&home, DISCORD.name, session_id)?)
+  places_of(&home, &DISCORD, session_id)
 }
 
-/// The catch-up of one reopened session's listened Discord place, thread or channel, as `session_place` found it.
-/// `adapter` reads through `client`. `request_id` is the request the reopen ran under: a mention's names the message
-/// that mentioned the bot, which the catch-up then stores as the mention it is.
+/// The catch-up of one reopened session's listened Discord places, threads and channels, as `session_places` found them.
+/// `adapter` reads through `client`. A place whose read fails is logged and the others still catch up. `request_id` is
+/// the request the reopen ran under: a mention's names the message that mentioned the bot, which the catch-up then
+/// stores as the mention it is.
 pub async fn catch_up_session(
   adapter: &Arc<dyn ThreadAdapter>,
   client: &DiscordClient,
   handles: &Arc<Handles>,
   session_id: &str,
   request_id: &str,
-  (key, file): (String, ListenerFile),
+  places: Vec<HeldPlace>,
 ) -> anyhow::Result<()> {
   let mention_id = reopen::mention_request_message(DISCORD.name, request_id);
-  if (DISCORD.listener.origin_of_key)(&key).is_some() {
-    backfill::catch_up_reopened_thread(adapter, handles, session_id, mention_id).await?;
-    return Ok(());
+  for place in places {
+    let caught = if place.origin.is_some() {
+      backfill::catch_up_reopened_place(adapter, handles, session_id, &place, mention_id).await
+    } else {
+      catch_up_channel(client, adapter, handles, &place.key, &place.file, mention_id).await
+    };
+    if let Err(error) = caught {
+      backfill::log_reopen_failure(&DISCORD, session_id, &place.key, &error);
+    }
   }
-  catch_up_channel(client, adapter, handles, &key, &file, mention_id).await?;
   Ok(())
 }
 

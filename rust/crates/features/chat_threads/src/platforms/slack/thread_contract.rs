@@ -77,15 +77,28 @@ pub fn channel_contract_part(channel_id: &str, mention: Option<&str>) -> String 
   )
 }
 
+/// The Slack part of the contract for a session that listens to more than one place, which `places` lists.
+pub fn several_contract_part(places: &str, mention: Option<&str>) -> String {
+  format!(
+    "{}\n\
+     {places}\n\
+     用 slack 技能读频道与线程（conversations.replies，线程的 thread_ts 取上面或消息里的值）。\
+     本次召唤是挂着的地点里最新一条 @ 机器人的消息，或监听收到的新消息。\n\
+     {}",
+    SLACK.platform_line(),
+    reply_rules(mention),
+  )
+}
+
 /// The reply, acknowledgement and follow-wake rules both Slack contract parts share.
 fn reply_rules(mention: Option<&str>) -> String {
   let mention_line =
     mention.map_or(String::new(), |mention| format!("操作者的提及形式是 `{mention}`。\n"));
   format!(
-    "回复命令挂着整个频道时带 `--thread <ts>`（ts 是要回复的那条消息），挂着一个线程时不带。\n\
+    "回复命令在监听多个地点或整个频道时带 `--thread <ts>`（ts 是线程的 thread_ts 或要回复的那条消息），只监听一个线程时不带。\n\
      回复返回 412（`stale_thread`）时，这条回复未发出；确认 412 列出的每条消息后，回复放行。\n\
      确认用 `charliebot slack ack --message-id <ts> [...]`，每个 ts 是 412 列出的消息 id。\n\
-     线程挂着整个频道时，确认带上回复用的 `--thread <ts>`。\n\
+     回复带 `--thread` 时，确认带上同一个 `--thread <ts>`。\n\
      确认返回 422 时，确认它点名的消息。\n\
      对话的成员只有操作者和机器人自己时，回复可以链接 CharlieBot 页面或文件。\n\
      {mention_line}\

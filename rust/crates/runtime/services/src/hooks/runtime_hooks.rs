@@ -952,6 +952,7 @@ pub trait TurnContribution: Send + Sync {
     _features: &'a Arc<FeatureContext>,
     _session_id: &'a str,
     _turn: &'a [Value],
+    _exit_code: i64,
     _message: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async { Err(anyhow::anyhow!("this contribution owns no turn-end notices")) })

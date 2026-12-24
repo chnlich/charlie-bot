@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::thread_entry::{NO_REPLY_NOTICE, THREAD_REPLY_ENTRY, check_thread_reply};
+use crate::thread_entry::NO_REPLY_NOTICE;
+use crate::thread_entry::reply_check::{THREAD_REPLY_ENTRY, check_thread_reply};
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::{

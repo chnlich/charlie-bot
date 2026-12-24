@@ -23,7 +23,7 @@ use crate::platforms::discord::discord_client::{DiscordClient, nonce_of};
 use crate::platforms::discord::discord_listener::{handle_message_create, listener_adapter};
 use crate::platforms::discord::driver::DiscordDriver;
 use crate::platforms::discord::listener_intake::{
-  backfill_on_connect, catch_up_session, session_place,
+  backfill_on_connect, catch_up_session, session_places,
 };
 use crate::platforms::discord::test_support::{
   ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN, recent_snowflake,
@@ -110,7 +110,7 @@ async fn channel_and_manual_thread_listeners_get_the_full_reply_contract() {
   let channel_segments = turn
     .instruction_segments(&channel, "manager_turn", &config, &repo)
     .expect("the channel listener contract builds");
-  assert_eq!(channel_segments.len(), 1);
+  assert_eq!(channel_segments.len(), 2);
   assert!(channel_segments[0].text.contains(&format!("channel `{PARENT}`")));
   assert!(channel_segments[0].text.contains("--thread <MESSAGE_ID>"));
   assert!(channel_segments[0].text.contains(&format!("操作者的提及形式是 `<@{ALLOWED_USER}>`")));
@@ -121,7 +121,7 @@ async fn channel_and_manual_thread_listeners_get_the_full_reply_contract() {
       .any(|source| source.source_ref == "prompts/discord_reply_scope.md")
   );
   assert!(
-    channel_segments[0]
+    channel_segments[1]
       .sources
       .iter()
       .any(|source| source.source_ref == "prompts/thread_reply_format.md")
@@ -131,7 +131,7 @@ async fn channel_and_manual_thread_listeners_get_the_full_reply_contract() {
   let thread_segments = turn
     .instruction_segments(&thread, "manager_turn", &config, &repo)
     .expect("the manual thread listener contract builds");
-  assert_eq!(thread_segments.len(), 1);
+  assert_eq!(thread_segments.len(), 2);
   assert!(thread_segments[0].text.contains(&format!("操作者的提及形式是 `<@{ALLOWED_USER}>`")));
   assert!(
     thread_segments[0]
@@ -140,7 +140,7 @@ async fn channel_and_manual_thread_listeners_get_the_full_reply_contract() {
       .any(|source| source.source_ref == "prompts/discord_reply_scope.md")
   );
   assert!(
-    thread_segments[0]
+    thread_segments[1]
       .sources
       .iter()
       .any(|source| source.source_ref == "prompts/thread_reply_format.md")
@@ -561,8 +561,8 @@ async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_eve
   backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
   home.features.store.archive_session("s-late").await.unwrap();
   home.features.store.unarchive_session("s-late").await.unwrap();
-  let place = session_place(&home.features, "s-late").unwrap().expect("the session listens");
-  catch_up_session(&adapter, &client, &home.handles, "s-late", "unarchive", place).await.unwrap();
+  let places = session_places(&home.features, "s-late").unwrap();
+  catch_up_session(&adapter, &client, &home.handles, "s-late", "unarchive", places).await.unwrap();
   let stored = home.stored("s-late");
   assert!(!stored.contains("early reply") && !stored.contains("old root"), "{stored}");
 

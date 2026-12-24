@@ -35,8 +35,8 @@ use crate::thread_message::ThreadMessage;
 
 /// Register the operator-DM thread `dm` opened as `session_id`'s listened place: the listener file with its read
 /// point at the root message, and the attach event the session's log shows. A session that already listens to this
-/// place answers the same target again (a retried or completed registration); one that holds another place, or a
-/// place another session holds, is refused. Returns the target the place reads as.
+/// place answers the same target again (a retried or completed registration); a place another session holds is
+/// refused. The session's other places are untouched. Returns the target the place reads as.
 pub async fn register(
   handles: &Arc<Handles>,
   platform: &ThreadPlatform,
@@ -65,18 +65,10 @@ pub async fn register(
   };
   let epoch = features.store.prime_aggregator(session_id).await?;
   let guard = features.store.control_lock().await;
-  if let Some((held, _)) = listener_files::listener_of_session(&home, platform.name, session_id)? {
-    if held == key {
+  if let Some(file) = listener_files::read_listener(&home, platform.name, &key)? {
+    if file.session_id == session_id {
       return Ok(target);
     }
-    return Err(ThreadReplyError::refused(
-      StatusCode::CONFLICT,
-      format!("Session already listens to another {} place", platform.display_name),
-    ));
-  }
-  if let Some(file) = listener_files::read_listener(&home, platform.name, &key)?
-    && file.session_id != session_id
-  {
     return Err(ThreadReplyError::refused(
       StatusCode::CONFLICT,
       format!("Another session already listens to this {} place", platform.display_name),

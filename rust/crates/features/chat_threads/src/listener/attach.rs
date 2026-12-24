@@ -5,7 +5,8 @@
 //! released, since the trigger manager takes its own locks. A place's waiting messages move with it: they are copied
 //! into the new session, and the old session records a `listener_moved` event that makes them no longer pending. Each
 //! event names its kind, the place label and scope, and the other session, so the page draws it from those fields. The
-//! old session's wake for the place is cancelled. A session that attaches to a second place first leaves the first one.
+//! old session's wake is cancelled when no other place of the platform has a waiting message there. A session holds any
+//! number of places: an attach adds one and leaves the others as they are.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -52,26 +53,6 @@ async fn place_of_link(
   ))
 }
 
-/// The one listener a session holds, on any platform: the platform name, the place key and its file.
-fn listener_of(
-  features: &FeatureContext,
-  session_id: &str,
-) -> Result<Option<(&'static str, String, ListenerFile)>, ThreadReplyError> {
-  let home = home_of(features)?;
-  let mut found = None;
-  for (name, _) in features.hooks.listener_platforms() {
-    if let Some((key, file)) = listener_files::listener_of_session(&home, name, session_id)? {
-      if found.is_some() {
-        return Err(ThreadReplyError::failure(format!(
-          "session {session_id} listens to two places"
-        )));
-      }
-      found = Some((name, key, file));
-    }
-  }
-  Ok(found)
-}
-
 /// The waiting inputs of `session_id` that came from the place `key` on `platform`: the stored inputs no round has
 /// claimed yet, whose platform block names the place.
 fn waiting_inputs_of_place(
@@ -90,6 +71,22 @@ fn waiting_inputs_of_place(
       })
       .collect(),
   )
+}
+
+/// Cancel the wake of the platform `name` in `session_id` unless a waiting message of another of its places still needs
+/// it. Waiting messages of the released place are no longer pending by then.
+async fn cancel_idle_wake(
+  handles: &Handles,
+  session_id: &str,
+  name: &str,
+) -> Result<(), ThreadReplyError> {
+  let waiting: Vec<ChatEvent> = handles.tasks.dispatch.pending_inputs(session_id)?;
+  let still_waiting =
+    waiting.iter().any(|event| event.to_value().pointer(&format!("/{name}/place")).is_some());
+  if still_waiting {
+    return Ok(());
+  }
+  cancel_wakes(handles, session_id, &wake_prefix_of(&handles.features, name)?).await
 }
 
 /// Cancel every wake of `session_id` whose label starts with `prefix`.
@@ -212,8 +209,8 @@ struct MovedFrom {
 }
 
 /// Attach the place `link` names to `session_id` (`PUT .../listener`). A place another session holds moves only with
-/// `move_place`; without it the answer is 409 naming the holder. A session that held another place leaves that place
-/// first. Returns the listener, the session the place moved from, and the count of waiting messages that moved.
+/// `move_place`; without it the answer is 409 naming the holder. The session's other places are untouched. Returns the
+/// listener, the session the place moved from, and the count of waiting messages that moved.
 pub async fn attach(
   handles: &Arc<Handles>,
   session_id: &str,
@@ -253,16 +250,6 @@ pub async fn attach(
         json!({"held_by": {"session_id": file.session_id, "name": holder_name}}),
       ),
     });
-  }
-
-  // One place per session: the session's previous place leaves before the new one is written.
-  let previous = listener_of(features, session_id)?;
-  let mut left_previous = None;
-  if let Some((previous_name, previous_key, previous_file)) = &previous {
-    let held = Held { platform: previous_name, key: previous_key, label: &previous_file.label };
-    release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_SWITCHED)
-      .await?;
-    left_previous = Some(*previous_name);
   }
 
   let scope = scope_of(features, name, &place.key)?;
@@ -327,11 +314,8 @@ pub async fn attach(
   listener_event(store, &guard, session_id, epoch, arrival).await?;
   drop(guard);
 
-  if let Some(previous_name) = left_previous {
-    cancel_wakes(handles, session_id, &wake_prefix_of(&handles.features, previous_name)?).await?;
-  }
   if let Some(from) = &moved_from {
-    cancel_wakes(handles, &from.session_id, &wake_prefix_of(&handles.features, name)?).await?;
+    cancel_idle_wake(handles, &from.session_id, name).await?;
   }
   mark_sidebar_dirty(session_id);
   if let Some(from) = &moved_from {
@@ -349,22 +333,35 @@ pub async fn attach(
   }))
 }
 
-/// Remove the listener of `session_id` (`DELETE .../listener`). The place's waiting messages stop being pending in the
-/// session, its wake is cancelled and its file goes. Returns the count of waiting messages withdrawn. A session that
-/// listens to no place is 404.
-pub async fn remove(handles: &Arc<Handles>, session_id: &str) -> Result<Value, ThreadReplyError> {
+/// Remove one place from `session_id` (`DELETE .../listener`), named by its platform and file key. The place's waiting
+/// messages stop being pending in the session, its file goes, and the platform's wake is cancelled unless another place
+/// has a waiting message. Returns the count of waiting messages withdrawn. A place the session does not hold is 404.
+pub async fn remove(
+  handles: &Arc<Handles>,
+  session_id: &str,
+  platform: &str,
+  key: &str,
+) -> Result<Value, ThreadReplyError> {
   let features = &handles.features;
-  let (name, key, file) = listener_of(features, session_id)?.ok_or_else(|| {
-    ThreadReplyError::refused(StatusCode::NOT_FOUND, "Session listens to no place")
-  })?;
+  let not_held =
+    || ThreadReplyError::refused(StatusCode::NOT_FOUND, "Session listens to no such place");
+  let (name, _) =
+    features.hooks.listener_platforms().find(|(name, _)| *name == platform).ok_or_else(not_held)?;
+  if listener_files::check_plain_key(key).is_err() {
+    return Err(not_held());
+  }
+  let home = home_of(features)?;
   let epoch = features.store.prime_aggregator(session_id).await?;
   let guard = features.store.control_lock().await;
-  let held = Held { platform: name, key: &key, label: &file.label };
+  let file = listener_files::read_listener(&home, name, key)?
+    .filter(|file| file.session_id == session_id)
+    .ok_or_else(not_held)?;
+  let held = Held { platform: name, key, label: &file.label };
   let withdrawn =
     release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED)
       .await?;
   drop(guard);
-  cancel_wakes(handles, session_id, &wake_prefix_of(&handles.features, name)?).await?;
+  cancel_idle_wake(handles, session_id, name).await?;
   mark_sidebar_dirty(session_id);
   Ok(json!({"withdrawn_messages": withdrawn}))
 }

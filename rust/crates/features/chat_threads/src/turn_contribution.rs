@@ -19,9 +19,11 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::driver::ChannelDriver;
+use crate::listener::arrival;
 use crate::listener::{sender_opener, sender_role};
 use crate::reply_event::reply_line;
-use crate::thread_entry::{self, THREAD_REPLY_ENTRY, thread_reply_contract, thread_reply_segment};
+use crate::thread_entry::reply_check::{THREAD_REPLY_ENTRY, check_thread_reply, show_turn_notice};
+use crate::thread_entry::{self, thread_reply_contract, thread_reply_segments};
 
 /// The turn contribution of the chat platform `D`. It holds the handles the driver's adapter and the failed-turn audit
 /// need, because the turn trait takes only the features.
@@ -51,24 +53,27 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
       return Ok(Vec::new());
     };
     let contract = thread_reply_contract(repo, &cfg.charliebot_home, D::platform(), &part)?;
-    Ok(vec![thread_reply_segment(contract)])
+    Ok(thread_reply_segments(contract))
   }
 
   fn event_renderers(&self) -> Vec<(&'static str, EventRenderer)> {
     vec![(D::platform().reply_event_type, reply_message::<D>)]
   }
 
-  /// The lines that state a summons' sender role and the platform bot's own name to the turn, from the platform
-  /// block. A platform whose block names no bot name gets the role line alone.
+  /// The lines that state a chat message's place and `--thread` value, its sender role and the platform bot's own name
+  /// to the turn. A platform whose block names no bot name gets the other lines alone.
   fn input_preamble(&self, _meta: &SessionMetadata, input_event: &Value) -> Option<String> {
-    let role = sender_role::role_line(input_event, D::platform().name);
-    let bot = sender_role::bot_name_line(input_event, D::platform());
-    match (role, bot) {
-      (Some(role), Some(bot)) => Some(format!("{role}\n{bot}")),
-      (Some(role), None) => Some(role),
-      (None, Some(bot)) => Some(bot),
-      (None, None) => None,
-    }
+    // Each platform's hook sees every input; only the one whose block the input carries states its lines.
+    input_event.get(D::platform().name)?;
+    let lines: Vec<String> = [
+      arrival::place_line(input_event),
+      sender_role::role_line(input_event, D::platform().name),
+      sender_role::bot_name_line(input_event, D::platform()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
   }
 
   /// The opener that names the platform message's writer, in place of the session framing.
@@ -89,12 +94,13 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
     features: &'a Arc<FeatureContext>,
     session_id: &'a str,
     turn: &'a [Value],
+    exit_code: i64,
     message: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async move {
       let handles = self.handles.get();
       let adapter = D::adapter(&handles);
-      Ok(thread_entry::show_turn_notice(&adapter, features, session_id, turn, message).await?)
+      Ok(show_turn_notice(&adapter, features, session_id, turn, exit_code, message).await?)
     })
   }
 
@@ -136,7 +142,7 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
   ) -> BoxFuture<'a, anyhow::Result<CheckResult>> {
     Box::pin(async move {
       match name {
-        THREAD_REPLY_ENTRY => thread_entry::check_thread_reply(D::platform(), input),
+        THREAD_REPLY_ENTRY => check_thread_reply(D::platform(), input),
         other => {
           anyhow::bail!(
             "the {} contribution answers no turn-end check named {other}",
@@ -212,20 +218,24 @@ mod tests {
     let meta = manager_with::<D>(D::complete_origin());
     let segments = instruction::<D>(&meta, "manager_turn", &repo).unwrap();
     let part = D::contract_part(&meta, &synthetic_config("/synthetic/home")).unwrap().unwrap();
-    assert_eq!(segments.len(), 1);
-    assert_eq!(segments[0].text, format!("{part}\n\nSCOPE\nRED\nFORMAT"));
-    assert_eq!(segments[0].delivery, "full");
-    let refs: Vec<&str> =
-      segments[0].sources.iter().map(|source| source.source_ref.as_str()).collect();
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[0].text, format!("{part}\n\nSCOPE"));
+    assert_eq!(segments[1].text, "RED\nFORMAT");
+    assert!(segments.iter().all(|segment| segment.delivery == "full"));
+    let refs: Vec<&str> = segments
+      .iter()
+      .flat_map(|segment| segment.sources.iter())
+      .map(|source| source.source_ref.as_str())
+      .collect();
     let scope = format!("prompts/{}", D::platform().scope_doc);
     assert_eq!(
       refs,
       [scope.as_str(), "prompts/thread_reply_redline.md", "prompts/thread_reply_format.md"]
     );
     assert!(
-      segments[0]
-        .sources
+      segments
         .iter()
+        .flat_map(|segment| segment.sources.iter())
         .all(|source| source.scope == "base" && source.source_session_id.is_none())
     );
   }
@@ -276,7 +286,6 @@ mod tests {
       RepoRoot::new(Some(root.to_path_buf().into_os_string())).expect("the checkout root is valid");
     let segments =
       instruction::<D>(&manager_with::<D>(D::complete_origin()), "manager_turn", &repo).unwrap();
-    assert_eq!(segments.len(), 1);
     assert!(
       segments[0].text.contains(scope.trim_end()),
       "the {} instruction omits its scope file",
@@ -300,7 +309,7 @@ mod tests {
     let segments =
       instruction::<D>(&manager_with::<D>(D::complete_origin()), "manager_turn", &repo).unwrap();
     assert!(
-      segments[0].text.contains(summons_rule.trim_end()),
+      segments[1].text.contains(summons_rule.trim_end()),
       "the {} instruction omits the reply format's summons rule",
       D::platform().name
     );

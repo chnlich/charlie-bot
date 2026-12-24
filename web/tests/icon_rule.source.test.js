@@ -355,7 +355,8 @@ const EXCEPTIONS = [
     ['uestion.length > 40 ? question.slice(0, 40) + \'\\u2026\' : question;', PROSE_REASON],
   ]),
   ...byFile('web/features/chat_threads/templates/chat_threads/listeners.js', [
-    ['label: current ? \'Edit listener…\' : \'Add listener…\',', PROSE_REASON],
+    ['const edit = listeners.length > 1 ? \'Edit listeners…\' : \'Edit listener…\';', PROSE_REASON],
+    ['label: listeners.length ? edit : \'Add listener…\',', PROSE_REASON],
   ]),
   ...byFile('web/features/chat_threads/templates/chat_threads/page_modals.html', [
     ['placeholder="https://…"', PROSE_REASON],

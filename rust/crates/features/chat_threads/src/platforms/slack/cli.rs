@@ -1,7 +1,7 @@
 //! The `slack` verbs: `reply`, `ack`, `request`, `download`, and `draft`.
 //!
-//! `reply` posts the file's text to the session's thread and prints the server's readback; a session that listens to a
-//! whole channel names the message to reply to with `--thread`. Each `--image` picture uploads before the text and
+//! `reply` posts the file's text to the session's thread and prints the server's readback; a session that listens to
+//! several places or a whole channel names the one to reply to with `--thread`. Each `--image` picture uploads before the text and
 //! shares into that thread after it. A picture Slack refuses leaves no part of the reply in the thread, and the server
 //! refuses the reply before anything posts when a picture is missing, not an image, or over Slack's limit. `ack` marks
 //! thread messages read by their ids, which releases a reply refused for them. `request` reads the token inside this
@@ -61,7 +61,7 @@ enum SlackCommand {
   Reply(SlackReplyArgs),
   /// Mark thread messages read by their ids, which releases a reply refused for them
   Ack(AckArgs),
-  /// Attach this session to a Slack channel or thread link; `--move` takes it from the session that holds it
+  /// Add a Slack channel or thread link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
   /// Send one authenticated Slack Web API request
   ///
@@ -100,8 +100,8 @@ struct DownloadCommand {
 struct SlackReplyArgs {
   #[command(flatten)]
   reply: ReplyArgs,
-  /// The Slack ts of the message to reply to in its thread. A session that listens to a whole channel must name it; a
-  /// session that listens to one thread answers that thread and must not name another
+  /// The Slack ts of the thread or message to reply to. A session that listens to several places or to a whole channel
+  /// must name it; a session that listens to one thread answers that thread
   #[arg(long, value_name = "TS")]
   thread: Option<String>,
   /// A picture file to attach to the reply (PNG, JPEG, GIF or WebP). It uploads before the text and shares into the same
@@ -116,8 +116,8 @@ struct AckArgs {
   /// must every listed id below the newest one. Repeat the flag or list several ids
   #[arg(long = "message-id", required = true, num_args = 1.., value_name = "TS")]
   message_id: Vec<String>,
-  /// The Slack ts of the thread the ids are read in. A session that listens to a whole channel must name it; a session
-  /// that listens to one thread answers that thread and must not name another
+  /// The Slack ts of the thread the ids are read in, as on `reply`; a session that listens to several places or to a
+  /// whole channel must name it
   #[arg(long, value_name = "TS")]
   thread: Option<String>,
   /// Session ID (optional). It is taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment

@@ -16,17 +16,16 @@ use serde_json::Value;
 use crate::driver::ChannelDriver;
 #[cfg(test)]
 use crate::driver::OriginFixture;
-use crate::listener::arrival::listened_origin;
-use crate::listener::session_place::whole_channel_id;
 use crate::platforms::slack::config::{NAME, SlackConfig};
 use crate::platforms::slack::listener_platform;
 use crate::platforms::slack::metadata::{SlackOrigin, slack_origin};
 use crate::platforms::slack::slack_listener;
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 use crate::platforms::slack::thread_contract::{
-  SLACK, channel_contract_part, operator_mention, thread_contract_part,
+  SLACK, channel_contract_part, operator_mention, several_contract_part, thread_contract_part,
 };
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
+use crate::thread_contract::{Listening, listening};
 
 /// The Slack driver, the one value the shared engine is parameterized over for Slack.
 pub struct SlackDriver;
@@ -60,13 +59,17 @@ impl ChannelDriver for SlackDriver {
     cfg: &CharlieBotConfig,
   ) -> anyhow::Result<Option<String>> {
     let mention = operator_mention(cfg);
-    if let Some(origin) = answered_thread(meta, cfg)? {
-      return Ok(Some(thread_contract_part(&origin, mention.as_deref())));
-    }
-    Ok(
-      whole_channel_id(&cfg.charliebot_home, &SLACK, &meta.id)?
-        .map(|channel_id| channel_contract_part(&channel_id, mention.as_deref())),
-    )
+    let mention = mention.as_deref();
+    // The origin parses first, so a stored origin that misses a field fails the build.
+    let stored = slack_origin(meta)?.and_then(|_| meta.extra(SLACK.origin_field).cloned());
+    Ok(match listening(&SLACK, stored, &cfg.charliebot_home, &meta.id)? {
+      Listening::Nothing => None,
+      Listening::Thread(origin) => {
+        Some(thread_contract_part(&serde_json::from_value::<SlackOrigin>(origin)?, mention))
+      }
+      Listening::Channel(channel_id) => Some(channel_contract_part(&channel_id, mention)),
+      Listening::Several(places) => Some(several_contract_part(&places, mention)),
+    })
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {
@@ -100,20 +103,6 @@ impl ChannelDriver for SlackDriver {
   fn operator_dm_key(key: &str) -> bool {
     crate::listener::place::split_key(key, 3).is_some_and(|parts| parts[1].starts_with('D'))
   }
-}
-
-/// The Slack thread the session answers in: its origin, or the thread its listener file names when it was attached.
-fn answered_thread(
-  meta: &SessionMetadata,
-  cfg: &CharlieBotConfig,
-) -> anyhow::Result<Option<SlackOrigin>> {
-  if let Some(origin) = slack_origin(meta)? {
-    return Ok(Some(origin));
-  }
-  listened_origin(&SLACK, &cfg.charliebot_home, &meta.id)?
-    .map(serde_json::from_value::<SlackOrigin>)
-    .transpose()
-    .map_err(Into::into)
 }
 
 fn configured_settings(config: &SlackConfig, credentials: &Credentials) -> bool {

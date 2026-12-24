@@ -391,7 +391,7 @@ async fn a_listened_row_carries_its_place_label_and_scope_once_its_mark_refreshe
 
   assert!(
     listed_row(json_list(send(&app, get_request("/api/sessions/", false)).await).await)
-      .get("listener")
+      .get("listeners")
       .is_none()
   );
 
@@ -410,9 +410,25 @@ async fn a_listened_row_carries_its_place_label_and_scope_once_its_mark_refreshe
 
   let listed = listed_row(json_list(send(&app, get_request("/api/sessions/", false)).await).await);
   assert_eq!(
-    listed["listener"],
-    json!({"platform": "slack", "label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"})
+    listed["listeners"],
+    json!([{"platform": "slack", "place": "T1-C2-1700000000.000100",
+      "label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"}])
   );
+
+  // A removal names its place: none named is refused, and an unheld one is not found. The removal itself is covered
+  // where the sessions are task-tree nodes.
+  let remove = |query: &str| {
+    Request::builder()
+      .method(Method::DELETE)
+      .uri(format!("/api/sessions/{}/listener{query}", root.id))
+      .body(Body::empty())
+      .expect("the request builds")
+  };
+  for (query, status) in
+    [("", StatusCode::UNPROCESSABLE_ENTITY), ("?platform=slack&place=T1-C9", StatusCode::NOT_FOUND)]
+  {
+    assert_eq!(send(&app, remove(query)).await.status(), status, "{query}");
+  }
 }
 
 #[tokio::test]
@@ -449,7 +465,8 @@ async fn an_archived_listened_row_carries_its_place_on_the_archived_route() {
   let listed =
     rows.into_iter().find(|row| row["id"] == archived.id).expect("the archived row lists");
   assert_eq!(
-    listed["listener"],
-    json!({"platform": "slack", "label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"})
+    listed["listeners"],
+    json!([{"platform": "slack", "place": "T1-C2-1700000000.000200",
+      "label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"}])
   );
 }

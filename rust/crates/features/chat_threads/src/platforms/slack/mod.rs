@@ -12,7 +12,7 @@ mod draft;
 mod draft_answers;
 mod draft_target;
 pub mod driver;
-mod entry;
+pub(crate) mod entry;
 mod event_types;
 mod listener_intake;
 mod listener_platform;
@@ -33,6 +33,8 @@ mod follow_reply_tests;
 mod link_audience_tests;
 #[cfg(test)]
 mod listener_acceptance_tests;
+#[cfg(test)]
+mod multi_listener_tests;
 #[cfg(test)]
 mod operator_dm_tests;
 #[cfg(test)]

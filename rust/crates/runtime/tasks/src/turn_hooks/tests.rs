@@ -113,6 +113,7 @@ impl TurnContribution for AttachingTurns {
     features: &'a Arc<FeatureContext>,
     session_id: &'a str,
     turn: &'a [Value],
+    _exit_code: i64,
     message: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async move {
@@ -806,6 +807,31 @@ impl TurnContribution for ThreadChecks {
   }
 }
 
+struct PassingThreadChecks;
+
+impl TurnContribution for PassingThreadChecks {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
+    Ok(meta.extra("slack_origin").is_some_and(|origin| !origin.is_null()))
+  }
+
+  fn turn_end_check_names(&self) -> &'static [&'static str] {
+    &["thread-reply"]
+  }
+
+  fn run_turn_end_check<'a>(
+    &'a self,
+    _name: &'a str,
+    _features: &'a Arc<FeatureContext>,
+    _input: &'a TurnInput,
+  ) -> BoxFuture<'a, anyhow::Result<CheckResult>> {
+    Box::pin(async { Ok(CheckResult::Pass) })
+  }
+}
+
 /// Each name runs once, on the applicable contribution that names it. A bound manager has both contributions, a plain
 /// manager only the web one, and a name no applicable contribution names passes.
 #[tokio::test]
@@ -833,14 +859,41 @@ async fn each_check_runs_on_the_applicable_contribution_that_names_it() {
   assert_eq!(ran[1].outcome, Outcome::Pass { notice: None });
 }
 
-/// A notice goes to the contribution that produced its check, never to another applicable one.
+/// A session on two chat platforms has two contributions that answer `thread-reply`: the check runs on both.
+#[tokio::test]
+async fn a_name_two_contributions_answer_runs_on_both() {
+  let home = tempfile::tempdir().unwrap();
+  let (tasks, _meta) =
+    checkpoint_session(home.path(), &hooks(&["thread-reply"]), "turn-hooks-two-platforms").await;
+  let features = &tasks.features;
+  let names = ["thread-reply".to_string()];
+
+  let both: Vec<Arc<dyn TurnContribution>> =
+    vec![Arc::new(PassingThreadChecks), Arc::new(ThreadChecks)];
+  let ran = run_checks(&names, &both, features, &input(vec![]), ENTRY_TIMEOUT).await;
+
+  assert_eq!(ran.len(), 1);
+  assert_eq!(ran[0].outcome, Outcome::Pass { notice: Some("thread".to_string()) });
+  assert_eq!(
+    merged(
+      Outcome::Block { reason: "one".to_string() },
+      Outcome::Block { reason: "two".to_string() }
+    ),
+    Outcome::Block { reason: "one\n\ntwo".to_string() }
+  );
+}
+
+/// A notice goes to the contributions that name its check, never to another applicable one.
 #[test]
 fn a_notice_routes_to_the_contribution_that_names_its_check() {
   let web: Arc<dyn TurnContribution> = Arc::new(ManagerChecks);
   let slack: Arc<dyn TurnContribution> = Arc::new(ThreadChecks);
   let bound = vec![Arc::clone(&web), Arc::clone(&slack)];
 
-  assert!(Arc::ptr_eq(answerer(&bound, "web-status").unwrap(), &web));
-  assert!(Arc::ptr_eq(answerer(&bound, "thread-reply").unwrap(), &slack));
-  assert!(answerer(&bound, "unlisted").is_none());
+  for (name, expected) in [("web-status", &web), ("thread-reply", &slack)] {
+    let found: Vec<_> = answerers(&bound, name).collect();
+    assert_eq!(found.len(), 1);
+    assert!(Arc::ptr_eq(found[0], expected));
+  }
+  assert!(answerers(&bound, "unlisted").next().is_none());
 }

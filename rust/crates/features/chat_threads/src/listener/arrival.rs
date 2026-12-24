@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use charliebot_core::event_types;
+use charliebot_core::text_repr::one_line_text;
 use charliebot_services::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::UtcDateTime;
@@ -151,19 +152,6 @@ pub fn read_point_of(
   Ok(file.and_then(|file| file.read_points.get(&target.read_key).cloned()))
 }
 
-/// The origin of the thread `session_id` listens to on the platform, read from its listener file: the thread a session
-/// attached without an origin answers in. None when the session listens to no thread of the platform.
-pub fn listened_origin(
-  platform: &ThreadPlatform,
-  home: &Path,
-  session_id: &str,
-) -> anyhow::Result<Option<Value>> {
-  let Some((key, _)) = listener_files::listener_of_session(home, platform.name, session_id)? else {
-    return Ok(None);
-  };
-  Ok((platform.listener.origin_of_key)(&key))
-}
-
 /// Move the read point of the thread `origin` names to `to`, inside the listener file that holds the thread for
 /// `session_id`, when `to` is newer (the ack's write). Returns whether a listener of `session_id` holds the thread. When
 /// none does, nothing is written: an ack never creates a listener file, and a thread whose file another session holds
@@ -238,13 +226,6 @@ pub async fn claim_thread_for_mention(
   {
     channel.read_points.insert(thread.clone(), mention_id.to_string());
     listener_files::write_listener(&home, platform.name, &channel_key, &channel, &guard)?;
-  }
-  // One place per session: a session that already listens to another place answers this mention in its thread without
-  // taking the thread, so the thread stays unlistened and the session's own place is unchanged.
-  if let Some((held, _)) = listener_files::listener_of_session(&home, platform.name, session_id)?
-    && held != key
-  {
-    return Ok(());
   }
   let mut file =
     listener_files::read_listener(&home, platform.name, &key)?.unwrap_or_else(|| ListenerFile {
@@ -376,7 +357,7 @@ pub async fn land(
         origin,
         target,
         message,
-        &ArrivalInfo { sender, role, mention, bot_name: bot_name.as_deref() },
+        &ArrivalInfo { sender, role, mention, bot_name: bot_name.as_deref(), label: &file.label },
       );
       let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
       if features.store.stored_event_present_sync(&target.session_id, &event_id)? {
@@ -491,6 +472,24 @@ pub fn summon_block(block: &Value, user: Option<&str>, role: SenderRole) -> Valu
   block
 }
 
+/// The key of an input event that names the place a chat message arrived in and the `--thread` value that answers it,
+/// beside the platform block. An input stored before the key carries none.
+pub const REPLY_PLACE: &str = "reply_place";
+
+/// The `REPLY_PLACE` value of a message of the place `label`, answered in `thread`.
+pub fn reply_place(label: &str, thread: &str) -> Value {
+  json!({"label": label, "thread": thread})
+}
+
+/// The turn prompt's line for an input's place: its label and the `--thread` value that answers it. The label is
+/// platform text, so `one_line_text` keeps it to one line with no bracket.
+pub fn place_line(input_event: &Value) -> Option<String> {
+  let place = input_event.get(REPLY_PLACE)?;
+  let label = one_line_text(place.get("label")?.as_str()?);
+  let thread = place.get("thread")?.as_str()?;
+  Some(format!("[Place: {label}; reply with --thread {thread}]"))
+}
+
 /// What `land` resolved about a message before storing it: the sender's display name, the sender's role on the
 /// platform, whether the message mentions the bot, and the platform bot's own display name.
 struct ArrivalInfo<'a> {
@@ -498,6 +497,7 @@ struct ArrivalInfo<'a> {
   role: SenderRole,
   mention: bool,
   bot_name: Option<&'a str>,
+  label: &'a str,
 }
 
 /// The `agent_message` input a thread message stores as: its text, the sender's name the prompt frames it with, and the
@@ -551,6 +551,8 @@ fn arrival_event(
       (event_types::REQUEST_ID.to_string(), Value::String(request_id)),
       (event_types::FROM_SESSION_NAME.to_string(), Value::String(arrival.sender.to_string())),
       (platform.name.to_string(), Value::Object(block)),
+      // The thread that keys the message's read point is the thread its reply goes to.
+      (REPLY_PLACE.to_string(), reply_place(arrival.label, &target.read_key)),
     ],
   )
 }

@@ -19,6 +19,28 @@ pub struct RequestProbe {
   /// Computing a tree page's rows.
   pub page_compute: Option<Duration>,
   pub held_run_reasons: Option<Duration>,
+  // The phases of the session list and the live count. No two of them cover the same time, so their sum is
+  // comparable with the request's total.
+  /// Reading the session metadata snapshot.
+  pub metas_snapshot: Option<Duration>,
+  /// Reading the derived archive ids, which builds or patches the task-tree index and waits for another thread's build.
+  pub archived_ids: Option<Duration>,
+  /// Reading the sequence and view subtree roots.
+  pub subtree_roots: Option<Duration>,
+  /// Waiting for the response memos' locks, outside `body_compress`.
+  pub memo_lock_wait: Option<Duration>,
+  /// Listing, sorting, filtering and indexing the corpus rows.
+  pub row_list: Option<Duration>,
+  /// Resolving the sidebar overlays, probes included, and counting a memoized read's poll.
+  pub sidebar_state: Option<Duration>,
+  /// The sequence controllers' row fields.
+  pub sequence_fields: Option<Duration>,
+  /// Reading each row's inputs and rendering the body.
+  pub row_render: Option<Duration>,
+  /// The body's compressed form and its tag, the wait for its memo included.
+  pub body_compress: Option<Duration>,
+  /// Counting the running rows.
+  pub live_count_rows: Option<Duration>,
   /// The sessions a tree-page computation visited.
   pub sessions_visited: Option<usize>,
   /// The reads of session history files: fact walks, appended tails, whole-log and archive loads, and fact scans.
@@ -49,6 +71,15 @@ pub fn note(note: impl FnOnce(&mut RequestProbe)) {
       note(probe);
     }
   });
+}
+
+/// Run `work`, adding its wall time to one duration field of this thread's armed record.
+pub fn timed<T>(
+  field: fn(&mut RequestProbe) -> &mut Option<Duration>,
+  work: impl FnOnce() -> T,
+) -> T {
+  let _lap = Lap::start(field);
+  work()
 }
 
 /// Adds the time it lives to one duration field of this thread's armed record.

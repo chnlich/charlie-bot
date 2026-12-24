@@ -24,7 +24,7 @@ use charliebot_store::metadata::{
   TASK_PARENT_ID_FIELD, TASK_SCHEDULE_SLOTS, TASK_STATE, THINKING_SINCE, UPDATED_AT_FIELD,
   WORK_STATE,
 };
-use charliebot_store::request_probe;
+use charliebot_store::request_probe::{self, Lap, timed};
 use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use page_rows::{
@@ -196,11 +196,15 @@ pub fn active_listing_corpus_timed(
   registry: &Arc<RuntimeHooks>,
   mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<ListingCorpus> {
-  let (_, generation) = store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active))?;
-  let archived = store.derived_archived_ids()?;
+  let (_, generation) = timed(
+    |p| &mut p.metas_snapshot,
+    || store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active)),
+  )?;
+  let archived = timed(|p| &mut p.archived_ids, || store.derived_archived_ids())?;
   let sidebar_generation = charliebot_store::sidebar_state::derived_generation();
   let cached = {
-    let memo = ACTIVE_CORPUS_MEMO.lock().expect("the active corpus memo mutex is not poisoned");
+    let memo = timed(|p| &mut p.memo_lock_wait, || ACTIVE_CORPUS_MEMO.lock())
+      .expect("the active corpus memo mutex is not poisoned");
     memo
       .as_ref()
       .filter(|entry| entry.holds(store, registry, generation, &archived, sidebar_generation))
@@ -212,15 +216,22 @@ pub fn active_listing_corpus_timed(
     sidebar::count_memoized_read(store, registry, &rows)?;
     // The controllers' fields follow their own bindings, which move without the metadata corpus, so a repeat read
     // rebuilds them and serves only the rows and overlays from the memo.
-    let sequence_fields = store.sequence_listing_fields(&rows)?;
+    let sequence_fields =
+      timed(|p| &mut p.sequence_fields, || store.sequence_listing_fields(&rows))?;
     return Ok(ListingCorpus { rows: rows.as_ref().clone(), derived, sequence_fields });
   }
   PagePhases::note(phases, |p| p.listing_corpus_memo_hit = Some(false));
-  let listed = store.list_sessions(Some(SessionStatus::Active), None, Some(false))?;
+  // `list_sessions` in its two steps, so each has its own time.
+  let listed_rows = timed(
+    |p| &mut p.row_list,
+    || store.list_session_rows(Some(SessionStatus::Active), None, Some(false)),
+  )?;
+  let sequence_fields =
+    timed(|p| &mut p.sequence_fields, || store.sequence_listing_fields(&listed_rows))?;
   let derived = sidebar::resolve_sidebar_state(
     store,
     registry,
-    &listed.rows,
+    &listed_rows,
     SidebarFields { running: true, trigger: true, plan: true, waiting: true },
     false,
   )?;
@@ -228,18 +239,18 @@ pub fn active_listing_corpus_timed(
   // itself can move an input. A build that moved one stores nothing: its overlays were read under the older
   // generation, and the next request rebuilds them under the newer one and stores them.
   if charliebot_store::sidebar_state::derived_generation() == sidebar_generation {
-    *ACTIVE_CORPUS_MEMO.lock().expect("the active corpus memo mutex is not poisoned") =
-      Some(ActiveCorpusEntry {
-        store: Arc::downgrade(store),
-        registry: Arc::downgrade(registry),
-        generation,
-        archived,
-        sidebar_generation,
-        rows: Arc::new(listed.rows.clone()),
-        derived: Arc::clone(&derived),
-      });
+    *timed(|p| &mut p.memo_lock_wait, || ACTIVE_CORPUS_MEMO.lock())
+      .expect("the active corpus memo mutex is not poisoned") = Some(ActiveCorpusEntry {
+      store: Arc::downgrade(store),
+      registry: Arc::downgrade(registry),
+      generation,
+      archived,
+      sidebar_generation,
+      rows: Arc::new(listed_rows.clone()),
+      derived: Arc::clone(&derived),
+    });
   }
-  Ok(ListingCorpus { rows: listed.rows, derived, sequence_fields: listed.sequence_fields })
+  Ok(ListingCorpus { rows: listed_rows, derived, sequence_fields })
 }
 
 /// The page corpus one request built, reused while every input that shapes it still holds.
@@ -291,6 +302,13 @@ impl PageCorpusEntry {
   }
 }
 
+/// Run `held` while this thread holds the page-corpus memo's lock.
+#[cfg(test)]
+pub(crate) fn with_page_corpus_memo_locked_for_test(held: impl FnOnce()) {
+  let _memo = PAGE_CORPUS_MEMO.lock().expect("the page corpus memo mutex is not poisoned");
+  held();
+}
+
 /// The sidebar corpus read without rendering a row. A memo hit still polls the sidebar state, because the periodic
 /// self-heal sweep is what catches an edit from outside the server.
 pub fn active_page_rows(store: &Arc<Store>, registry: &Arc<RuntimeHooks>) -> StoreResult<PageRows> {
@@ -307,7 +325,8 @@ pub fn active_page_rows_timed(
   let corpus = page_corpus(store, registry, true, phases.as_deref_mut())?;
   PagePhases::note(phases.as_deref_mut(), |p| p.sidebar_row_count = Some(corpus.rows.len() as u64));
   let sequence_started = Instant::now();
-  let sequence_fields = store.sequence_listing_fields(&corpus.rows);
+  let sequence_fields =
+    timed(|p| &mut p.sequence_fields, || store.sequence_listing_fields(&corpus.rows));
   PagePhases::record_lap(phases, sequence_started, |p| &mut p.sequence_fields_ms);
   let sequence_fields = sequence_fields?;
   Ok(PageRows { rows: corpus.rows, index: corpus.index, derived: corpus.derived, sequence_fields })
@@ -344,7 +363,8 @@ pub fn active_page_rows_for(
   ids: &[String],
 ) -> StoreResult<PageRows> {
   let corpus = page_corpus(store, registry, true, None)?;
-  let sequence_fields = store.sequence_listing_fields_for(ids)?;
+  let sequence_fields =
+    timed(|p| &mut p.sequence_fields, || store.sequence_listing_fields_for(ids))?;
   Ok(PageRows { rows: corpus.rows, index: corpus.index, derived: corpus.derived, sequence_fields })
 }
 
@@ -370,12 +390,16 @@ fn page_corpus(
   register: bool,
   mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<PageCorpus> {
-  let (_, generation) = store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active))?;
-  let archived = store.derived_archived_ids()?;
-  let roots = store.subtree_roots_shared()?;
+  let (_, generation) = timed(
+    |p| &mut p.metas_snapshot,
+    || store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active)),
+  )?;
+  let archived = timed(|p| &mut p.archived_ids, || store.derived_archived_ids())?;
+  let roots = timed(|p| &mut p.subtree_roots, || store.subtree_roots_shared())?;
   let sidebar_generation = charliebot_store::sidebar_state::derived_generation();
   let cached = {
-    let memo = PAGE_CORPUS_MEMO.lock().expect("the page corpus memo mutex is not poisoned");
+    let memo = timed(|p| &mut p.memo_lock_wait, || PAGE_CORPUS_MEMO.lock())
+      .expect("the page corpus memo mutex is not poisoned");
     memo
       .as_ref()
       .filter(|entry| {
@@ -394,26 +418,28 @@ fn page_corpus(
   PagePhases::note(phases.as_deref_mut(), |p| p.corpus_memo_hit = Some(false));
   let ListingCorpus { mut rows, derived, .. } =
     active_listing_corpus_timed(store, registry, phases)?;
+  let filtering = Lap::start(|p| &mut p.row_list);
   rows.retain(|row| outside_owned_subtrees(row, &roots));
   let rows = Arc::new(rows);
   let index = page_row_index(&rows);
+  drop(filtering);
   // Resolving the overlays probes the sessions that moved, and one probe bumps the sidebar generation, so the build
   // itself can move an input. A build that moved one stores nothing: its overlays were read under the older
   // generation, and the next request rebuilds them under the newer one and stores them.
   if charliebot_store::sidebar_state::derived_generation() == sidebar_generation {
-    *PAGE_CORPUS_MEMO.lock().expect("the page corpus memo mutex is not poisoned") =
-      Some(PageCorpusEntry {
-        store: Arc::downgrade(store),
-        registry: Arc::downgrade(registry),
-        generation,
-        archived,
-        sequence_roots: roots.sequence,
-        view_roots: roots.views,
-        sidebar_generation,
-        rows: Arc::clone(&rows),
-        index: Arc::clone(&index),
-        derived: Arc::clone(&derived),
-      });
+    *timed(|p| &mut p.memo_lock_wait, || PAGE_CORPUS_MEMO.lock())
+      .expect("the page corpus memo mutex is not poisoned") = Some(PageCorpusEntry {
+      store: Arc::downgrade(store),
+      registry: Arc::downgrade(registry),
+      generation,
+      archived,
+      sequence_roots: roots.sequence,
+      view_roots: roots.views,
+      sidebar_generation,
+      rows: Arc::clone(&rows),
+      index: Arc::clone(&index),
+      derived: Arc::clone(&derived),
+    });
   }
   Ok(PageCorpus { rows, index, derived })
 }
@@ -556,7 +582,9 @@ pub fn sessions_list_response(
 ) -> Response {
   let projection = LISTING_PROJECTION;
   let encoding = ResponseEncoding::for_request(request.headers());
-  let mut state = memos.state.lock().expect("sessions list memo mutex is not poisoned");
+  let mut state = timed(|p| &mut p.memo_lock_wait, || memos.state.lock())
+    .expect("sessions list memo mutex is not poisoned");
+  let rendering = Lap::start(|p| &mut p.row_render);
   // The corpus check answers the common request before it walks every row's inputs. It proves every input the body
   // reads still holds, so the body it returns is the body a rebuild would render.
   let source_holds = state
@@ -606,11 +634,13 @@ pub fn sessions_list_response(
       });
     }
   }
+  drop(rendering);
   let whole = state.whole_body.as_ref().expect("the body is rendered when the inputs changed");
   let Some(coding) = encoding.compressed() else {
     return json_bytes_response(whole.body.clone());
   };
   let tag = coded_entity_tag(&whole.tag, coding);
+  let _compressing = Lap::start(|p| &mut p.body_compress);
   let compressed = kept_whole_form(memos, state, coding, |plain| match coding {
     CompressedEncoding::Gzip => gzip_memoized_body(plain),
     CompressedEncoding::Zstd => zstd_dynamic_body(plain),

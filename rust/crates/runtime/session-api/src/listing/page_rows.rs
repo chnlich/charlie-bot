@@ -17,7 +17,7 @@ use charliebot_store::metadata::{
   SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, TASK_STATE,
   THINKING_SINCE, TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
 };
-use charliebot_store::request_probe;
+use charliebot_store::request_probe::{self, Lap, timed};
 use charliebot_store::sidebar_state::{
   HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
 };
@@ -291,7 +291,8 @@ pub(crate) fn page_json_text(
   // reads still holds, so the text it returns is the text a rebuild would render.
   let active = scope.active();
   {
-    let mut state = memo.state.lock().expect("the page row memo mutex is not poisoned");
+    let mut state = timed(|p| &mut p.memo_lock_wait, || memo.state.lock())
+      .expect("the page row memo mutex is not poisoned");
     if let Some(whole) = &mut state.whole
       && whole.clear_unread.as_deref() == clear_unread
       && whole.active.as_deref() == active
@@ -302,6 +303,7 @@ pub(crate) fn page_json_text(
       return Ok(Arc::clone(&whole.text));
     }
   }
+  let reading = Lap::start(|p| &mut p.row_render);
   let screen = match scope {
     PageRowsScope::EveryRow => None,
     PageRowsScope::FirstScreen { active } => Some(PageFirstScreen::of(page, active, &memo.screen)),
@@ -314,7 +316,10 @@ pub(crate) fn page_json_text(
   let inputs = row_inputs(store, selected_rows, &page.derived, &page.sequence_fields, projection);
   PagePhases::record_lap(phases.as_deref_mut(), inputs_started, |p| &mut p.sidebar_inputs_ms);
   let inputs = inputs?;
-  let mut state = memo.state.lock().expect("the page row memo mutex is not poisoned");
+  drop(reading);
+  let mut state = timed(|p| &mut p.memo_lock_wait, || memo.state.lock())
+    .expect("the page row memo mutex is not poisoned");
+  let _rendering = Lap::start(|p| &mut p.row_render);
   if let Some(whole) = &state.whole
     && whole.clear_unread.as_deref() == clear_unread
     && whole.active.as_deref() == active

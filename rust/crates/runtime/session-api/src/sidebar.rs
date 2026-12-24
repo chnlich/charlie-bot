@@ -19,6 +19,7 @@ use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, SessionMetadata,
   SessionStatus, TASK_STATE, TaskProfile, WORK_STATE,
 };
+use charliebot_store::request_probe::Lap;
 use charliebot_store::run_records::RUN_METADATA_NAME;
 use charliebot_store::sidebar_state::DerivedMapKey;
 use charliebot_store::{Store, StoreError, StoreResult};
@@ -117,6 +118,7 @@ pub(crate) fn resolve_sidebar_state(
     plan: include_plan,
     waiting: include_waiting,
   } = fields;
+  let _lap = Lap::start(|p| &mut p.sidebar_state);
   if sessions.is_empty() {
     return Ok(Arc::new(HashMap::new()));
   }
@@ -392,6 +394,7 @@ pub(crate) fn count_memoized_read(
   registry: &Arc<RuntimeHooks>,
   sessions: &[Arc<SessionMetadata>],
 ) -> StoreResult<()> {
+  let _lap = Lap::start(|p| &mut p.sidebar_state);
   if charliebot_store::sidebar_state::register_poll(false) {
     schedule_sidebar_sweep(Arc::clone(store), Arc::clone(registry), sessions)?;
   }

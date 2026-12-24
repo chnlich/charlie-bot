@@ -70,6 +70,16 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     sessions_visited = probe.sessions_visited,
     history_reads = probe.history_reads,
     held_run_reasons_ms = millis(probe.held_run_reasons),
+    metas_snapshot_ms = millis(probe.metas_snapshot),
+    archived_ids_ms = millis(probe.archived_ids),
+    subtree_roots_ms = millis(probe.subtree_roots),
+    memo_lock_wait_ms = millis(probe.memo_lock_wait),
+    row_list_ms = millis(probe.row_list),
+    sidebar_state_ms = millis(probe.sidebar_state),
+    sequence_fields_ms = millis(probe.sequence_fields),
+    row_render_ms = millis(probe.row_render),
+    body_compress_ms = millis(probe.body_compress),
+    live_count_rows_ms = millis(probe.live_count_rows),
     tree_page_memo_hit = probe.tree_page_memo_hit,
     live_count_memo_hit = probe.live_count_memo_hit,
     corpus_memo_hit = probe.corpus_memo_hit,
@@ -144,18 +154,23 @@ mod tests {
     }
   }
 
+  /// A runtime whose blocking threads send their `slow_request` lines to `lines`.
+  fn capturing_runtime(lines: &Arc<Lines>) -> tokio::runtime::Runtime {
+    let sink = Arc::clone(lines);
+    // The line is written on a blocking thread, and a capture covers the thread that installs it.
+    tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .on_thread_start(move || std::mem::forget(install_events(sink.clone())))
+      .build()
+      .expect("the runtime builds")
+  }
+
   // The slow request has to outlast SLOW_REQUEST, which is past the unit-test time limit.
   #[test]
   #[ignore = "integration"]
   fn a_slow_request_logs_its_wait_points_and_a_fast_one_logs_nothing() {
     let lines = Arc::new(Lines::default());
-    let sink = Arc::clone(&lines);
-    // The line is written on a blocking thread, and a capture covers the thread that installs it.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .on_thread_start(move || std::mem::forget(install_events(sink.clone())))
-      .build()
-      .expect("the runtime builds");
+    let runtime = capturing_runtime(&lines);
     let (_home, handles) = feature_context();
     let app = crate::routes::routes(&handles);
     let get = || {
@@ -198,5 +213,70 @@ mod tests {
     ] {
       assert!(line.contains_key(name), "{name} is missing: {line:?}");
     }
+  }
+
+  // Each request outlasts SLOW_REQUEST, which is past the unit-test time limit.
+  #[test]
+  #[ignore = "integration"]
+  fn a_slow_session_list_and_live_count_log_phases_that_account_for_the_total() {
+    let lines = Arc::new(Lines::default());
+    let runtime = capturing_runtime(&lines);
+    let (_home, handles) = feature_context();
+    let get = |app: axum::Router, path: &str| {
+      let request =
+        Request::get(path).header("accept-encoding", "gzip").body(Body::empty()).unwrap();
+      let response = runtime.block_on(app.oneshot(request)).expect("the route answers");
+      assert_eq!(response.status(), StatusCode::OK);
+    };
+
+    hold_while(crate::listing::with_page_corpus_memo_locked_for_test, || {
+      get(crate::routes::routes(&handles), "/api/sessions/");
+    });
+    hold_while(crate::concurrency::with_live_count_memo_locked_for_test, || {
+      get(crate::concurrency::routes(&handles), "/api/concurrency/now");
+    });
+
+    let lines = lines.0.lock().expect("the lines lock");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let shared = [
+      "metas_snapshot_ms",
+      "archived_ids_ms",
+      "subtree_roots_ms",
+      "memo_lock_wait_ms",
+      "row_list_ms",
+      "sidebar_state_ms",
+    ];
+    let own: [&[&str]; 2] =
+      [&["sequence_fields_ms", "row_render_ms", "body_compress_ms"], &["live_count_rows_ms"]];
+    for (line, own) in lines.iter().zip(own) {
+      let number = |name: &str| {
+        line
+          .get(name)
+          .unwrap_or_else(|| panic!("{name} is missing: {line:?}"))
+          .parse::<u64>()
+          .expect(name)
+      };
+      let phases: u64 = shared.iter().chain(own).map(|name| number(name)).sum();
+      assert!(number("memo_lock_wait_ms") >= 1000, "{line:?}");
+      assert!(phases + number("blocking_queue_ms") + 250 >= number("total_ms"), "{line:?}");
+      assert!(phases <= number("total_ms"), "{line:?}");
+    }
+  }
+
+  /// Run `request` while another thread holds a lock through `with_locked` for longer than [`SLOW_REQUEST`].
+  fn hold_while(
+    with_locked: impl FnOnce(Box<dyn FnOnce()>) + Send + 'static,
+    request: impl FnOnce(),
+  ) {
+    let (held, locked) = mpsc::channel();
+    let holder = thread::spawn(move || {
+      with_locked(Box::new(move || {
+        held.send(()).expect("the test waits for the lock");
+        thread::sleep(SLOW_REQUEST * 3 / 2);
+      }));
+    });
+    locked.recv().expect("the holder takes the lock");
+    request();
+    holder.join().expect("the holder ends");
   }
 }

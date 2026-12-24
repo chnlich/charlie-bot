@@ -40,6 +40,7 @@ use crate::channel_harness::RecordingExecutor;
 use crate::listener::place::ListenerPlace;
 use crate::listener::sender_role::SenderRole;
 use crate::listener::{arrival, attach};
+use crate::session_line::LinkForm;
 use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
 use charliebot_core::config::{
   CallClass, CallTarget, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
@@ -63,6 +64,7 @@ const FAKECHAT: ThreadPlatform = ThreadPlatform {
   ack_event_type: "fakechat_ack",
   reply_command: "charliebot fakechat reply",
   max_post_chars: 2000,
+  link_form: LinkForm::Plain,
   scope_doc: SCOPE,
   follow_trigger_prefix: "fakechat-thread-follow",
   id_key: IdOrdering::Snowflake,

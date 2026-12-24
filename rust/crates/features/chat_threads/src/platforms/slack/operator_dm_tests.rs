@@ -304,3 +304,54 @@ async fn an_answer_during_a_withdrawal_registers_no_place_for_the_deleted_messag
 
   assert!(dm.home.listener(&SLACK, &dm.listener_key(&opened.root_id)).is_none());
 }
+
+/// The session line above `body`, for the fixture session renamed to `name`.
+fn lined(name: &str, body: &str) -> String {
+  format!("<https://charlie.synthetic.test/?session=s-dm|{name}>\n{body}")
+}
+
+#[tokio::test]
+async fn a_session_name_cannot_break_the_slack_link() {
+  let dm = SlackDm::start().await;
+  dm.home.create_session("s-dm", "a & <b> | c", serde_json::Map::new()).await;
+
+  reply(&dm, "hi", "first", &[]).await.expect("the DM opens");
+
+  assert_eq!(dm.posted()[0].text, lined("a &amp; &lt;b&gt; ¦ c", "hi"));
+}
+
+#[tokio::test]
+async fn a_reply_at_the_limit_splits_into_posts_that_each_fit() {
+  let dm = fresh_dm().await;
+  let text = "x".repeat(SLACK.max_post_chars);
+
+  let receipt = reply(&dm, &text, "long", &[]).await.expect("the DM opens");
+
+  let posted = dm.posted();
+  assert_eq!(posted.len(), 2);
+  assert!(posted.iter().all(|post| post.text.chars().count() <= SLACK.max_post_chars));
+  let first = posted[0].text.split_once('\n').unwrap().1;
+  assert_eq!(format!("{first}{}", posted[1].text), text);
+  assert_eq!(receipt["chars"], json!(text.chars().count()));
+  assert_eq!(receipt["text"], json!(text));
+  let replayed = reply(&dm, &text, "long", &[]).await.expect("the replay answers");
+  assert_eq!(replayed["chars"], receipt["chars"]);
+  assert_eq!(dm.posted().len(), 2, "the replay posts nothing");
+}
+
+#[tokio::test]
+async fn a_retry_after_the_root_posted_adds_only_the_rest_of_the_text() {
+  let _delays = crate::test_support::keyed_post_retry_delays_for_test([Duration::ZERO; 2]);
+  let dm = fresh_dm().await;
+  dm.api.reject_post_key("long#2");
+  let text = "x".repeat(SLACK.max_post_chars);
+  reply(&dm, &text, "long", &[]).await.expect_err("the second post is refused");
+  dm.api.clear_rejected_post_keys();
+
+  reply(&dm, &text, "long", &[]).await.expect("the retry posts the rest");
+
+  let thread = dm.api.thread();
+  assert_eq!(thread.len(), 2, "one root and one reply");
+  let first = thread[0]["text"].as_str().unwrap().split_once('\n').unwrap().1;
+  assert_eq!(format!("{first}{}", thread[1]["text"].as_str().unwrap()), text);
+}

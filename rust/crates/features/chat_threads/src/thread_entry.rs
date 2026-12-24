@@ -86,6 +86,7 @@ pub use crate::thread_base::{
   archived_for_follow, arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers,
   follow_wake_label, load_chat_events,
 };
+use crate::thread_event::REPLY_THREAD;
 pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
 mod ack;
@@ -108,13 +109,12 @@ mod post;
 pub use post::{post_reply, post_reply_with_caller_context, post_reply_with_request_id};
 mod quiet_round;
 pub(crate) mod reply_check;
+mod session_root;
 
 /// The red-line doc every platform's contract carries.
 const REDLINE_DOC: &str = "thread_reply_redline.md";
 /// The reply-format doc every platform's contract carries.
 const REPLY_FORMAT_DOC: &str = "thread_reply_format.md";
-/// The field of a reply event's platform block that names the thread the reply posted into.
-pub(crate) const REPLY_THREAD: &str = "thread";
 /// How much of an unread message's text the 412 refusal carries.
 /// The house timezone of session display names.
 /// The instance zone as a chrono zone: the zone the thread dates print in.
@@ -606,14 +606,11 @@ async fn send_reply(
   if str_methods::strip(text).is_empty() {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
-  let bodies = chunk_text(text, platform.max_post_chars);
   let post_request_id = request_id.map(str::to_string).unwrap_or_else(|| {
     format!("operator-reply:{}", charliebot_store::control_events::new_request_id())
   });
   let created_after =
     run_started_at.map(str::to_string).unwrap_or_else(|| UtcDateTime::now().to_isoformat_text());
-  let post_keys: Vec<String> =
-    (1..=bodies.len()).map(|number| format!("{post_request_id}#{number}")).collect();
   let operator_only_links = application_route_links(text, config.server.port);
   let scan_context = ScanContext {
     server_port: config.server.port,
@@ -624,6 +621,8 @@ async fn send_reply(
   // A session with no place opens the operator's direct-message place, whose root is the first body. The link check
   // and the picture uploads run first, so a refused reply leaves nothing in the direct message.
   let opens_dm = reply_target.origin.is_null();
+  let dm_bodies =
+    session_root::bodies(features, platform, &config, session_id, text, chunk_text).await?;
   let mut early_picture_ids = None;
   if opens_dm {
     file_links::assert_operator_dm_links(text, &scan_context)?;
@@ -631,8 +630,8 @@ async fn send_reply(
     let start = ReplyStart {
       session_id,
       text,
-      first_body: &bodies[0],
-      first_key: &post_keys[0],
+      first_body: &dm_bodies[0],
+      first_key: &format!("{post_request_id}#1"),
       request_id,
       agent_session,
       operator_only_links: &operator_only_links,
@@ -702,6 +701,21 @@ async fn send_reply(
     reply::judge_reply(adapter, handles, session_id, &reply_target, summon.as_deref(), &config)
       .await?
   };
+  let root_posted = !opens_dm
+    && session_root::retries_opening(
+      adapter.as_ref(),
+      &address,
+      &chat_events,
+      &thread_messages,
+      &posted_thread,
+      request_id,
+      &dm_bodies[0],
+    )
+    .await?;
+  let bodies =
+    if opens_dm || root_posted { dm_bodies } else { chunk_text(text, platform.max_post_chars) };
+  let post_keys: Vec<String> =
+    (1..=bodies.len()).map(|number| format!("{post_request_id}#{number}")).collect();
   let picture_ids = match early_picture_ids {
     Some(ids) => ids,
     None => pictures::upload(adapter, pictures).await?,
@@ -711,6 +725,7 @@ async fn send_reply(
     session_id,
     bodies: &bodies,
     post_keys: &post_keys,
+    root_posted,
     created_after: &created_after,
     thread_messages: &thread_messages,
     picture_ids: &picture_ids,

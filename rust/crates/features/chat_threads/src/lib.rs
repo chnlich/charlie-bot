@@ -17,6 +17,7 @@ pub mod listener;
 pub mod listener_connection;
 pub mod platforms;
 pub mod reply_event;
+pub mod session_line;
 mod session_lock;
 mod sidebar;
 pub mod summon;

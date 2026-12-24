@@ -19,6 +19,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 
+use crate::session_line::LinkForm;
 use crate::thread_message::{IdOrdering, ThreadMessage};
 
 /// The page-delivery sentence every platform's contract line carries: the reply path posts the text as written and
@@ -49,6 +50,8 @@ pub struct ThreadPlatform {
   pub reply_command: &'static str,
   /// The platform's per-message character limit (`max_post_chars`).
   pub max_post_chars: usize,
+  /// How the platform writes the session line of a direct message (`session_line`).
+  pub link_form: LinkForm,
   /// The platform's scope doc name under `prompts/`: what personal information may enter the platform's threads. The
   /// host's `prompts/` may hold a file of this name that replaces the repo's.
   pub scope_doc: &'static str,

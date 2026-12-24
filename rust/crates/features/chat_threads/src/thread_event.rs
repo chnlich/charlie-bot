@@ -5,6 +5,9 @@
 use charliebot_store::{ChatEvent, SharedChatEvent};
 use serde_json::Value;
 
+/// The field of a reply event's platform block that names the thread the reply posted into.
+pub(crate) const REPLY_THREAD: &str = "thread";
+
 /// Read one event as the `Value` form these helpers check, from either an owned value or the
 /// shared event cache.
 pub trait ThreadEventData {

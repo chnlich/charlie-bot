@@ -2,6 +2,7 @@
 //! and joins the part with the common docs.
 
 use crate::listener::arrival::SENDER_USER_ID;
+use crate::session_line::LinkForm;
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::config::CharlieBotConfig;
@@ -38,6 +39,7 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   ack_event_type: crate::platforms::discord::event_types::DISCORD_ACK,
   reply_command: REPLY_COMMAND,
   max_post_chars: MAX_POST_CHARS,
+  link_form: LinkForm::Plain,
   scope_doc: "discord_reply_scope.md",
   follow_trigger_prefix: FOLLOW_TRIGGER_PREFIX,
   id_key: IdOrdering::Snowflake,

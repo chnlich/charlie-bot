@@ -113,6 +113,10 @@ pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its
   assert_eq!(posted.len(), 1, "the first body is the root and posts once");
   assert_eq!(posted[0].channel, fixture.dm_channel());
   assert_eq!(posted[0].root, None, "the root is a top-level message");
+  let (line, body) = posted[0].text.split_once('\n').expect("the root holds a line above the text");
+  assert!(line.contains("session s-dm"), "{line}");
+  assert!(line.contains("https://charlie.synthetic.test/") && line.contains("s-dm"), "{line}");
+  assert_eq!(body, "the question");
   let file = fixture
     .home()
     .listener(fixture.platform(), &fixture.listener_key(&root))
@@ -125,9 +129,33 @@ pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its
   let posted = fixture.posted();
   assert_eq!(posted.len(), 2);
   assert_eq!(posted[1].root.as_deref(), Some(root.as_str()), "it replies in the thread");
+  assert_eq!(posted[1].text, "more");
 
   send(&fixture, "s-dm", "the question", "start", None).await.expect("a replayed send answers");
   assert_eq!(fixture.posted().len(), 2, "the replay posts nothing");
+
+  send(&fixture, "s-dm", "the question", "again", None).await.expect("a new send posts");
+  let posted = fixture.posted();
+  assert_eq!(posted.len(), 3, "a new send of the first text is not a retry of the first send");
+  assert_eq!(posted[2].text, "the question");
+}
+
+/// A name longer than a post still opens the DM: the line is cut to fit and every post stays within the limit.
+pub(crate) async fn a_name_too_long_for_a_post_still_opens_the_dm<F: DmFixture>() {
+  let fixture = F::start().await;
+  let name = "n".repeat(fixture.platform().max_post_chars);
+  fixture.home().create_session("s-dm", &name, serde_json::Map::new()).await;
+
+  send(&fixture, "s-dm", "hi", "start", None).await.expect("the DM opens");
+
+  let posted = fixture.posted();
+  let limit = fixture.platform().max_post_chars;
+  assert!(posted.iter().all(|post| post.text.chars().count() <= limit), "every post fits");
+  let (line, first) =
+    posted[0].text.split_once('\n').expect("the root holds a line above the text");
+  assert!(line.contains("https://charlie.synthetic.test/"), "{line}");
+  assert_eq!(posted.len(), 1, "a long name does not split a short reply");
+  assert_eq!(first, "hi");
 }
 
 /// The operator's answer to a post of an eloned session reaches the successor, and the source stays archived.
@@ -419,7 +447,7 @@ pub(crate) async fn a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothi
 
   let text = "see https://charliebot.example/absolute_filepath/home/u/page.html";
   send(&fixture, "s-dm", text, "live", None).await.expect("the DM audience may open the link");
-  assert_eq!(fixture.posted()[0].text, text);
+  assert!(fixture.posted()[0].text.ends_with(&format!("\n{text}")));
 }
 
 pub(crate) async fn a_named_thread_with_no_place_is_refused_and_opens_nothing<F: DmFixture>() {
@@ -471,6 +499,7 @@ macro_rules! operator_dm_scenarios {
     operator_dm_scenarios!(
       $fixture,
       a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its_thread,
+      a_name_too_long_for_a_post_still_opens_the_dm,
       the_dm_place_is_recognised_from_its_stored_key,
       an_answer_between_the_post_and_the_registration_wakes_the_session,
       an_answer_already_in_the_thread_does_not_fail_the_start,

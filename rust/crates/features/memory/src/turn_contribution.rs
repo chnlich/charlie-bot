@@ -87,6 +87,7 @@ mod tests {
   use charliebot_core::RepoRoot;
   use charliebot_core::test_support::synthetic_config;
   use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
+  use tempfile::TempDir;
 
   use super::*;
 
@@ -112,7 +113,7 @@ mod tests {
   }
 
   /// A home whose store has a master-resident note and a worker note in topic `gamma-service`.
-  fn seeded_home() -> tempfile::TempDir {
+  fn seeded_home() -> TempDir {
     let home = tempfile::tempdir().unwrap();
     let store = home.path().join("memory");
     fs::create_dir_all(store.join("entries/profile")).unwrap();

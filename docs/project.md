@@ -180,6 +180,7 @@ Each run writes its managed instructions to `harness_instructions.md` in its run
 
 - `config.yaml` holds the settings in sections. `configs/config.example.yaml` is the example file for those sections.
 - `credentials.yaml` holds the secrets as section -> key, such as the API keys.
+- Agent tool output shows `<masked: credentials.yaml section.key>` in place of each value under a key ending in `key`, `token`, `secret` or `password` that has 16 characters or more (`rust/crates/infra/core/src/secret_mask.rs`).
 - `charliebot.access_key` in `credentials.yaml` is the key that the web login asks for. The server also signs run tokens with it (`rust/crates/infra/core/src/run_token.rs`). The example file is `configs/credentials.example.yaml`.
 - The backup section names the restic repository and its password file (`backup.repository`, `backup.password_file`; `rust/crates/features/cron/src/backup/config.rs`).
 - The disk sweep names its standing classes under `disk_sweep.classes` (`rust/crates/features/disk_sweep/src/config.rs`).

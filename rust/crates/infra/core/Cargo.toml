@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+aho-corasick.workspace = true
 base64.workspace = true
 fancy-regex.workspace = true
 getrandom.workspace = true

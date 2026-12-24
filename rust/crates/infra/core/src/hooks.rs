@@ -11,3 +11,5 @@ pub const HOOK_EVENT_NAME_FIELD: &str = "hookEventName";
 pub const PERMISSION_DECISION_FIELD: &str = "permissionDecision";
 /// The key, inside the envelope, of the context that a hook answer adds for the model.
 pub const ADDITIONAL_CONTEXT_FIELD: &str = "additionalContext";
+/// The hook event that runs after a successful agent tool call.
+pub const POST_TOOL_USE_HOOK_EVENT: &str = "PostToolUse";

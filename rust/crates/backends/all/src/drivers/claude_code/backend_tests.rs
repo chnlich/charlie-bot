@@ -76,7 +76,7 @@ fn command_has_headless_settings_and_stdin_prompt() {
         r#"{{"disableClaudeAiConnectors":true,"syncClaudeAiSkills":false,"disableBundledSkills":true,"hooks":{{{}"#,
         r#","PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"charliebot wait-guard"}}"#,
         r#",{{"type":"command","command":"charliebot scan-guard"}}"#,
-        r#",{{"type":"command","command":"charliebot kill-guard"}},{{"type":"command","command":"charliebot foreground-cap"}}]}},{{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{{"type":"command","command":"charliebot scan-guard"}}]}}]}},"fastMode":true}}"#
+        r#",{{"type":"command","command":"charliebot kill-guard"}},{{"type":"command","command":"charliebot foreground-cap"}}]}},{{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{{"type":"command","command":"charliebot scan-guard"}}]}}],"PostToolUse":[{{"matcher":"*","hooks":[{{"type":"command","command":"charliebot secret-mask"}}]}}]}},"fastMode":true}}"#
       ),
       worker_session_start_json()
     )
@@ -218,6 +218,24 @@ fn headless_settings_install_guards_by_run_kind() {
     }]),
     "a run without guards still carries the foreground cap"
   );
+}
+
+#[test]
+fn every_run_without_the_read_budget_hook_carries_the_secret_mask_hook() {
+  let mask = serde_json::json!([{"matcher": "*", "hooks": [{"type": "command", "command": "charliebot secret-mask"}]}]);
+  for run_kind in [RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep] {
+    let guarded =
+      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), None, false, false)
+        .unwrap();
+    assert_eq!(guarded["hooks"]["PostToolUse"], mask, "{run_kind:?}");
+  }
+  let unguarded = claude_launch::headless_claude_settings_without_guards(
+    RunKind::ManagerTurn,
+    Some("manager-session"),
+    Some("manager-run"),
+  )
+  .unwrap();
+  assert_eq!(unguarded["hooks"]["PostToolUse"], mask);
 }
 
 /// A worker run's settings carry the same compaction-context hook a manager's do, on both launch paths, and a
@@ -619,7 +637,7 @@ fn claude_code_commands_carry_the_headless_and_one_shot_tool_lists() {
       r#"{{"disableClaudeAiConnectors":true,"syncClaudeAiSkills":false,"disableBundledSkills":true,"hooks":{{{}"#,
       r#","PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"charliebot wait-guard"}}"#,
       r#",{{"type":"command","command":"charliebot scan-guard"}}"#,
-      r#",{{"type":"command","command":"charliebot kill-guard"}},{{"type":"command","command":"charliebot foreground-cap"}}]}},{{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{{"type":"command","command":"charliebot scan-guard"}}]}}]}}}}"#
+      r#",{{"type":"command","command":"charliebot kill-guard"}},{{"type":"command","command":"charliebot foreground-cap"}}]}},{{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{{"type":"command","command":"charliebot scan-guard"}}]}}],"PostToolUse":[{{"matcher":"*","hooks":[{{"type":"command","command":"charliebot secret-mask"}}]}}]}}}}"#
     ),
     worker_session_start_json()
   );

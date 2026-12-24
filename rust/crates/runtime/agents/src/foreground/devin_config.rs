@@ -1,5 +1,5 @@
 //! The per-launch Devin config that carries the guards. `--config` replaces the user's config file, so the written file
-//! holds the user's settings with three `PreToolUse` entries added: the scan guard for the shell and file tools, the kill
+//! holds the user's settings with a `PostToolUse` secret mask and three `PreToolUse` entries added: the scan guard for the shell and file tools, the kill
 //! guard for the shell tool, then the foreground cap for the shell tool. The guards run before the cap, so each reads
 //! the command before the cap rewrites it.
 
@@ -8,13 +8,14 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use charliebot_core::event_types::{DEVIN_EDIT_TOOL, DEVIN_SHELL_TOOL, DEVIN_WRITE_TOOL};
-use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_core::hooks::{POST_TOOL_USE_HOOK_EVENT, PRE_TOOL_USE_HOOK_EVENT};
 use charliebot_core::paths;
 use charliebot_store::layout;
 use serde_json::{Map, Value, json};
 
 use super::hook::{
-  KILL_GUARD_COMMAND, SCAN_GUARD_COMMAND, pre_tool_use_command_entry, pre_tool_use_entry,
+  DEVIN_SECRET_MASK_COMMAND, KILL_GUARD_COMMAND, SCAN_GUARD_COMMAND, pre_tool_use_command_entry,
+  pre_tool_use_entry,
 };
 
 /// The matcher of the scan guard: the shell tool and the two file tools, each named exactly. Devin matches a matcher as a
@@ -68,7 +69,8 @@ pub fn session_devin_config_path(run_dir: &Path) -> io::Result<PathBuf> {
 }
 
 /// Write the per-launch config to `target`: the user config at `user_config` (an absent file is an empty config, as Devin
-/// reads it) with the scan guard, the kill guard and the cap appended to its `PreToolUse` hooks, in that order.
+/// reads it) with the scan guard, the kill guard and the cap appended to its `PreToolUse` hooks, in that order, and the
+/// secret mask appended to its `PostToolUse` hooks.
 pub fn write_devin_config(target: &Path, user_config: &Path) -> io::Result<()> {
   let mut root = match fs::read_to_string(user_config) {
     Ok(text) => serde_json::from_str::<Value>(&text).map_err(|error| {
@@ -87,6 +89,16 @@ pub fn write_devin_config(target: &Path, user_config: &Path) -> io::Result<()> {
       user_config.display()
     ))
   })?;
+  let post_tool_use = hooks.entry(POST_TOOL_USE_HOOK_EVENT).or_insert_with(|| json!([]));
+  post_tool_use
+    .as_array_mut()
+    .ok_or_else(|| {
+      io::Error::other(format!(
+        "the {POST_TOOL_USE_HOOK_EVENT} hooks of Devin config {} are not an array",
+        user_config.display()
+      ))
+    })?
+    .push(pre_tool_use_command_entry("", DEVIN_SECRET_MASK_COMMAND));
   let pre_tool_use = hooks.entry(PRE_TOOL_USE_HOOK_EVENT).or_insert_with(|| json!([]));
   pre_tool_use
     .as_array_mut()
@@ -109,6 +121,10 @@ pub fn write_devin_config(target: &Path, user_config: &Path) -> io::Result<()> {
 mod tests {
   use super::*;
 
+  fn mask_entry() -> Value {
+    pre_tool_use_command_entry("", "charliebot secret-mask --devin")
+  }
+
   fn scan_guard_entry() -> Value {
     pre_tool_use_command_entry("^(exec|write|edit)$", "charliebot scan-guard")
   }
@@ -126,7 +142,10 @@ mod tests {
     assert_eq!(
       written,
       json!({
-        "hooks": {"PreToolUse": [scan_guard_entry(), kill_guard_entry(), pre_tool_use_entry("exec")]}
+        "hooks": {
+          "PostToolUse": [mask_entry()],
+          "PreToolUse": [scan_guard_entry(), kill_guard_entry(), pre_tool_use_entry("exec")]
+        }
       })
     );
   }
@@ -142,6 +161,7 @@ mod tests {
     let written: Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
     assert_eq!(written["model"], json!("m"));
     assert_eq!(written["hooks"]["Stop"], json!([]));
+    assert_eq!(written["hooks"]["PostToolUse"], json!([mask_entry()]));
     assert_eq!(
       written["hooks"]["PreToolUse"],
       json!([

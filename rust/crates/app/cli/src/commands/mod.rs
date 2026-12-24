@@ -31,6 +31,7 @@ pub mod request_body;
 pub mod router;
 pub mod scan_guard;
 pub mod screenshots;
+pub mod secret_mask;
 pub mod session;
 pub mod session_conclusion_backfill;
 #[cfg(test)]

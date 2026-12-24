@@ -21,6 +21,12 @@ pub const SCAN_GUARD_COMMAND: &str = "charliebot scan-guard";
 /// The `PreToolUse` hook command that refuses a process kill by name, pattern or unscoped process-table scan.
 pub const KILL_GUARD_COMMAND: &str = "charliebot kill-guard";
 
+/// The `PostToolUse` hook command that masks the stored secret values in a tool's output.
+pub const SECRET_MASK_COMMAND: &str = "charliebot secret-mask";
+
+/// `SECRET_MASK_COMMAND` answering in the shape Devin reads.
+pub const DEVIN_SECRET_MASK_COMMAND: &str = "charliebot secret-mask --devin";
+
 /// The agy tool that runs a shell command.
 const AGY_RUN_COMMAND: &str = "run_command";
 

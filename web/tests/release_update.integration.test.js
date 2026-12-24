@@ -184,6 +184,43 @@ test('a click before the warm lands keeps the page usable and switches when it l
   }
 });
 
+test('a warm that never answers gives the button back at the wait limit; a late answer waits for a click', async () => {
+  const fixture = await listen();
+  const {page, targetId} = await openUpdatePage(chrome.cdp, fixture.base, fixture.store.sessionId);
+  try {
+    await page.evaluate(GATE_WARM);
+    await page.evaluate(raiseMismatch(PEER_VERSION));
+    const clickedAt = Date.now();
+    await page.evaluate(`${NOTICE_BUTTON}.click()`);
+    await untilPage(page, `${NOTICE_BUTTON}.disabled === true`, 'the preparing state');
+
+    // The warm never answers: only the wait's limit restores the button, some 30 s after the click.
+    await until(async () => {
+      try {
+        return await page.evaluate(`!${NOTICE_BUTTON}.disabled && ${NOTICE_BUTTON}.textContent === 'Update now'`);
+      } catch {
+        return false;
+      }
+    }, 'the button to return to Update now', 45000);
+    const waitedMs = Date.now() - clickedAt;
+    assert.ok(waitedMs >= 29000, `the button came back after ${waitedMs} ms, not the wait's limit`);
+    assert.equal(await page.evaluate('window.__preNav === true'), true, 'no navigation while the warm is unanswered');
+
+    // The download completes after the wait: the stored shell waits for a click and never opens by itself.
+    await page.evaluate(`window.__warm.gates[${JSON.stringify(PEER_VERSION)}].resolve({stored: true, version: ${JSON.stringify(PEER_VERSION)}})`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(await page.evaluate('window.__preNav === true'), true, 'the late warm does not switch by itself');
+    assert.equal(await page.evaluate(`${NOTICE_BUTTON}.disabled`), false, 'the button stays Update now');
+
+    await page.evaluate(`${NOTICE_BUTTON}.click()`);
+    const switched = await waitForSwitchedPage(page, fixture.requests);
+    assert.equal(switched.marked.length, 1, 'the click after the late warm opened the stored page');
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    fixture.server.close();
+  }
+});
+
 test('a failed warm restores the button and the next click takes today reload path', async () => {
   const fixture = await listen();
   const {page, targetId} = await openUpdatePage(chrome.cdp, fixture.base, fixture.store.sessionId);

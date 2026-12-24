@@ -5,9 +5,11 @@
 // the warm and keeps one prepare per version. The notice's Update now click then takes one of three paths: the
 // stored page when the warm for the version the server last reported has finished, a preparing state that switches
 // by itself when the warm lands, or today's reload past the stored shell when no stored page can serve the update
-// (no service worker, a warm that failed, a protocol notice, or a server back on this page's version). The stored
-// page is only ever the version the page last received: the warm's reply names its release, and the navigation
-// carries that version so only that release's worker serves its stored shell.
+// (no service worker, a warm that failed, a protocol notice, or a server back on this page's version). A preparing
+// wait that runs out its 30 s gives the button back: the next click takes today's reload while the warm still runs,
+// and the stored page once it lands, and nothing switches without a click. The stored page is only ever the version
+// the page last received: the warm's reply names its release, and the navigation carries that version so only that
+// release's worker serves its stored shell.
 
 // The version the server last reported lives in websocket.js (noteServerAssetVersion on a catch-up frame's
 // asset_version, and the mismatch listener below on a version check's peer); lastServerAssetVersion() reads it.
@@ -49,9 +51,14 @@ if (typeof registerReleaseUpdateClick === 'function') registerReleaseUpdateClick
 
 const UPDATE_NOW_LABEL = 'Update now';
 const UPDATE_PREPARING_LABEL = 'Preparing…';
+// A click's preparing wait ends when the warm answers; a warm that never does gives the button back after this.
+const UPDATE_PREPARING_WAIT_MS = 30000;
 
-// The button whose preparing state waits on the stored page, if a click started one.
+// The button whose preparing state waits on the stored page, if a click started one, and the timer that gives the
+// wait up. updateWaitExpired marks a wait that ran out: the next click takes today's reload instead of a new wait.
 let preparingUpdateButton = null;
+let preparingWaitTimer = null;
+let updateWaitExpired = false;
 
 // The notice rebuilds its button on every report (release-notice.js), so a wait in progress takes the new one. The
 // protocol notice's button stays enabled: its click reloads at once.
@@ -63,8 +70,8 @@ function adoptPreparingUpdateButton(kind, button) {
 
 // The states a switch would lose that the draft save cannot carry: a voice run's audio, an upload or a chosen
 // attachment still on the page, a held composer action, a send awaiting its echo, a Status reply, text in any other
-// field, a live talk, or a session switch in flight. The switch that runs by itself waits for none of them; the user's own click takes the
-// update regardless, as the reload it replaces always did.
+// field, a live talk, or a session switch in flight. Any one of them stops the switch that runs by itself; the
+// user's own click takes the update regardless, as the reload it replaces always did.
 function composerUpdateWouldLoseState() {
   return Boolean(
       (typeof activeVoiceRun !== 'undefined' && activeVoiceRun !== null) ||
@@ -124,6 +131,27 @@ function restoreUpdateButton(button) {
   button.style.cursor = 'pointer';
 }
 
+// Ends the preparing wait: the warm's answer, the wait's own limit, or a settle that throws all come through here,
+// so a later wait never inherits this one's timer.
+function endPreparingWait() {
+  if (preparingWaitTimer !== null) {
+    clearTimeout(preparingWaitTimer);
+    preparingWaitTimer = null;
+  }
+  preparingUpdateButton = null;
+}
+
+// The wait's limit: a warm that has not answered by now may never answer (the browser can stop the worker), so the
+// button comes back instead of preparing forever. The prepare stays in its map: a late answer still stores the
+// shell, and the next click takes it, but nothing switches without a click.
+function abandonPreparingWait() {
+  const button = preparingUpdateButton;
+  if (button === null) return;
+  endPreparingWait();
+  updateWaitExpired = true;
+  restoreUpdateButton(button);
+}
+
 // The stored-page navigation: the update mark names the version last received, and that release's worker answers it
 // from the shell the warm stored (offline-shell-worker.js answerUpdate).
 function switchToStoredShell() {
@@ -140,7 +168,7 @@ function settleUpdateSwitchSafely() {
   } catch (error) {
     console.warn('release update: the stored-shell switch failed:', error);
     const button = preparingUpdateButton;
-    preparingUpdateButton = null;
+    endPreparingWait();
     if (button !== null) restoreUpdateButton(button);
   }
 }
@@ -153,13 +181,13 @@ function settleUpdateSwitch() {
   if (button === null) return;
   const target = lastServerAssetVersion();
   if (target === null || target === STATIC_ASSET_VERSION) {
-    preparingUpdateButton = null;
+    endPreparingWait();
     restoreUpdateButton(button);
     return;
   }
   const prepare = prepareReleaseShell(target);
   if (prepare.state === 'warming') return;
-  preparingUpdateButton = null;
+  endPreparingWait();
   if (prepare.state === 'failed' || composerUpdateWouldLoseState()) {
     restoreUpdateButton(button);
     return;
@@ -170,8 +198,10 @@ function settleUpdateSwitch() {
 
 // The notice button's click. The protocol notice keeps today's reload: its page cannot wait for a shell. Every
 // other kind takes the stored page when the warm for the server's last reported version has finished; a warm still
-// running holds the button in its preparing state and the switch runs by itself when it lands; a warm that failed
-// or never ran takes today's reload, so an upgrade is always possible.
+// running holds the button in its preparing state and the switch runs by itself when it lands, until the wait's 30 s
+// run out; a warm that failed or never ran takes today's reload, so an upgrade is always possible. A wait that ran
+// out leaves updateWaitExpired set, so the next click on a still-warming prepare takes today's reload instead of a
+// new wait, while a prepare that landed meanwhile still takes the stored page.
 function releaseUpdateNow(kind, button) {
   if (button.disabled) return;
   saveDraftNow();
@@ -193,6 +223,11 @@ function releaseUpdateNow(kind, button) {
     switchToStoredShell();
     return;
   }
+  if (updateWaitExpired) {
+    reloadPastStoredShell();
+    return;
+  }
   preparingUpdateButton = button;
   showUpdatePreparing(button);
+  preparingWaitTimer = setTimeout(abandonPreparingWait, UPDATE_PREPARING_WAIT_MS);
 }

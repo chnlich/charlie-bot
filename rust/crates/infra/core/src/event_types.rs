@@ -419,6 +419,8 @@ pub const TASK_RECOVERY_RESUME_EVENT: &str = "task_recovery_resume";
 /// The log event a request handler writes when its error escapes: the internal-error response, the websocket gate's
 /// refusal and the SSE relay's failed step all log it.
 pub const REQUEST_EXCEPTION_EVENT: &str = "Exception in ASGI application";
+/// The log event of a stop step that outlasts its slow-step mark: the HTTP drain, the socket close and each service stop.
+pub const STOP_STEP_SLOW_EVENT: &str = "stop_step_slow";
 /// The log event of a compaction notice from a run's transcript: the store's compaction handler and the task worker
 /// both log it.
 pub const CC_CONTEXT_COMPACTED_EVENT: &str = "cc_context_compacted";

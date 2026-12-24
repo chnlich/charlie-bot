@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use charliebot_core::event_types::STOP_STEP_SLOW_EVENT;
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use tokio::time::{Instant, timeout_at};
@@ -268,7 +269,12 @@ impl Lifespan {
         };
         let elapsed = started.elapsed();
         if elapsed > SLOW_STOP_STEP {
-          tracing::warn!(service = name, elapsed_ms = elapsed.as_millis(), "stop_step_slow");
+          tracing::warn!(
+            service = name,
+            elapsed_ms = elapsed.as_millis(),
+            "{}",
+            STOP_STEP_SLOW_EVENT
+          );
         }
         if let Err(error) = result {
           first_error.get_or_insert(error);
@@ -296,7 +302,8 @@ impl Lifespan {
       tracing::warn!(
         step = "sockets",
         elapsed_ms = self.sockets_closed.as_millis(),
-        "stop_step_slow"
+        "{}",
+        STOP_STEP_SLOW_EVENT
       );
     }
   }

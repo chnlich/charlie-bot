@@ -1,4 +1,5 @@
-//! The two draft routes: the internal one the CLI registers through and the route that sends a registered draft.
+//! The draft routes: the internal one the CLI registers through and the one that sends a registered draft. The card's
+//! read route is mounted here from `view`.
 //!
 //! Each route reads the request and the caller, calls the shared registration or send path, and maps its error to a
 //! status. Registration validates the platform target and appends `draft_registered`. A send derives sendability from
@@ -12,30 +13,31 @@ use axum::body::Body;
 use axum::extract::{FromRef, Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use charliebot_cli_common::draft::{REGISTER_PATH, SEND_PATH};
+use charliebot_cli_common::draft::{READ_PATH, REGISTER_PATH, SEND_PATH};
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
-use charliebot_compat::routing::post_only;
+use charliebot_compat::routing::{get_only, post_only};
 use charliebot_compat::session_links::session_page_path;
 use charliebot_core::reply_to::ReplyTo;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_USER};
 use charliebot_tasks::dispatch::Dispatcher;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::error::DraftError;
+use crate::error::{DraftError, error_response};
 use crate::log;
 use charliebot_services::draft::{Held, NewDraft, Origin, SendOutcome};
 
 use crate::registration::register_draft;
 use crate::send::send_draft;
+use crate::send_guard;
+use crate::view;
 
 /// The paths the draft router mounts. The registry answers the trailing-slash redirect's claim from them.
-pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, SEND_PATH];
+pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, READ_PATH, SEND_PATH];
 
 /// The state of the draft routes: the feature context, and the dispatcher that wakes a session after a send.
 #[derive(Clone)]
@@ -61,6 +63,7 @@ pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Rou
   Router::new()
     .route(REGISTER_PATH, post_only(register))
     .route(SEND_PATH, post_only(send))
+    .route(READ_PATH, get_only(view::route))
     .with_state(DraftsRouteState { features: Arc::clone(features), dispatch: Arc::clone(dispatch) })
 }
 
@@ -133,6 +136,9 @@ async fn send(
     Ok(caller) => caller,
     Err(response) => return response,
   };
+  if let Some(refusal) = send_guard::refusal(&parts.headers, &caller) {
+    return refusal;
+  }
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
     Err(response) => return *response,
@@ -167,43 +173,12 @@ fn held_response(held: Held) -> Response {
   )
 }
 
-/// The HTTP response of a draft error.
-fn error_response(error: DraftError) -> Response {
-  match error {
-    DraftError::SessionMissing => {
-      responses::http_exception_with_detail(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL)
-    }
-    DraftError::NotRegistered(detail) => {
-      responses::http_exception_with_detail(StatusCode::NOT_FOUND, &detail)
-    }
-    DraftError::AlreadySent(detail) | DraftError::Replaced(detail) => {
-      responses::http_exception_with_detail(StatusCode::CONFLICT, &detail)
-    }
-    DraftError::NotPermitted(detail) => {
-      responses::http_exception_with_detail(StatusCode::FORBIDDEN, &detail)
-    }
-    DraftError::Invalid(detail) => {
-      responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &detail)
-    }
-    DraftError::Failed(failure) => responses::json(
-      StatusCode::BAD_GATEWAY,
-      &json!({"detail": failure.detail, (log::OUTCOME): failure.outcome.as_str()}),
-    ),
-    DraftError::Check(error) => internal(format!("{error:#}")),
-    DraftError::Internal(detail) => internal(detail),
-  }
-}
-
 fn actor(caller: &CallerIdentity) -> &'static str {
   if caller.is_operator() { ACTOR_USER } else { ACTOR_AGENT }
 }
 
-fn internal(detail: String) -> Response {
-  responses::internal_error("RuntimeError", detail)
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use std::sync::Arc;
 
   use axum::body::{Body, to_bytes};
@@ -221,11 +196,11 @@ mod tests {
   use crate::test_support::{self, ACCESS_KEY, Reply, SyntheticPlatform};
   use charliebot_tasks::task_runtime::TaskRuntime;
 
-  fn service(tasks: &TaskRuntime) -> Router {
+  pub(crate) fn service(tasks: &TaskRuntime) -> Router {
     routes(&tasks.features, &tasks.dispatch)
   }
 
-  fn register_request(
+  pub(crate) fn register_request(
     session_id: &str,
     target: Value,
     body: &str,
@@ -246,27 +221,28 @@ mod tests {
       .unwrap()
   }
 
-  fn send_request(
+  pub(crate) fn send_request(
     session_id: &str,
     draft_id: &str,
     authorization: Option<&str>,
   ) -> HttpRequest<Body> {
     let mut builder = HttpRequest::builder()
       .method("POST")
-      .uri(format!("/api/sessions/{session_id}/drafts/{draft_id}/send"));
+      .uri(format!("/api/sessions/{session_id}/drafts/{draft_id}/send"))
+      .header(header::CONTENT_TYPE, "application/json");
     if let Some(authorization) = authorization {
       builder = builder.header(header::AUTHORIZATION, authorization);
     }
     builder.body(Body::empty()).unwrap()
   }
 
-  async fn answer(response: Response) -> (StatusCode, Value) {
+  pub(crate) async fn answer(response: Response) -> (StatusCode, Value) {
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
   }
 
-  fn events(features: &FeatureContext, session_id: &str) -> Vec<Value> {
+  pub(crate) fn events(features: &FeatureContext, session_id: &str) -> Vec<Value> {
     features
       .store
       .load_chat_events_sync(session_id)
@@ -281,7 +257,7 @@ mod tests {
     let claims = RouteClaims::new(ROUTE_PATTERNS).expect("the draft route patterns are distinct");
     assert!(claims.claims(REGISTER_PATH));
     assert!(claims.claims("/api/sessions/s/drafts/d/send"));
-    assert!(!claims.claims("/api/sessions/s/drafts/d"));
+    assert!(claims.claims("/api/sessions/s/drafts/d"));
     assert!(!claims.claims("/api/sessions//drafts/d/send"));
     assert!(!claims.claims("/api/sessions/s/drafts//send"));
     assert!(!claims.claims("/api/sessions/s/drafts/d/send/extra"));
@@ -522,7 +498,7 @@ mod tests {
     assert_eq!(status, StatusCode::OK);
   }
 
-  async fn registered_draft(tasks: &TaskRuntime, session: &str, body: &str) -> String {
+  pub(crate) async fn registered_draft(tasks: &TaskRuntime, session: &str, body: &str) -> String {
     let (status, value) = answer(
       service(tasks)
         .oneshot(register_request(session, json!({"channel": "C1"}), body, None))
@@ -626,7 +602,11 @@ mod tests {
     features.store.record_launch(session, run, 424242, "12345").await.unwrap();
   }
 
-  async fn agent_authorization(features: &Arc<FeatureContext>, session: &str, run: &str) -> String {
+  pub(crate) async fn agent_authorization(
+    features: &Arc<FeatureContext>,
+    session: &str,
+    run: &str,
+  ) -> String {
     launch_run(features, session, run).await;
     let claims = RunTokenClaims {
       session_id: session.to_string(),

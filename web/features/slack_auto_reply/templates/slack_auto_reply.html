@@ -128,11 +128,9 @@
 
   // A route's answer as JSON. A refused call throws with the route's detail.
   async function call(url, payload) {
-    const options = { method: 'POST', credentials: 'same-origin' };
-    if (payload !== undefined) {
-      options.headers = { 'Content-Type': 'application/json' };
-      options.body = JSON.stringify(payload);
-    }
+    // The draft send route refuses an operator's request that does not declare JSON, with or without a body.
+    const options = { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } };
+    if (payload !== undefined) options.body = JSON.stringify(payload);
     const response = await fetch(url, options);
     const text = await response.text();
     const data = text ? JSON.parse(text) : {};

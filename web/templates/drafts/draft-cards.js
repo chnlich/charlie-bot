@@ -3,8 +3,8 @@
 // ---------------------------------------------------------------------------
 // A draft card is the operator's own message waiting for the operator's click.
 // A page carries one only when a draft message is on its first screen. The
-// drafts page part includes this loader, and the module stays at
-// web/features/drafts/static/draft-cards.js, which the static route serves and
+// drafts page part includes this loader, and the modules stay at
+// web/features/drafts/static, which the static route serves and
 // the page tests read. The template loader reads web/templates before the
 // package trees, so the include name finds this file.
 //
@@ -15,7 +15,8 @@
 // draft message retries.
 (function() {
   const Chat = globalThis.Chat;
-  const SOURCE = '/static/features/drafts/draft-cards.js';
+  // The card itself, then the chat messages that hold it.
+  const SOURCES = ['/static/features/drafts/draft-card.js', '/static/features/drafts/draft-cards.js'];
 
   let loading = null;
   const pending = [];
@@ -25,13 +26,14 @@
     const id = 'draft-pending-' + pending.length;
     pending.push({id, msg, sessionId});
     if (loading === null) {
-      loading = loadPageScripts('drafts-draft-cards', [SOURCE]);
+      loading = loadPageScripts('drafts-draft-cards', SOURCES);
       loading.catch((error) => {
         loading = null;
         console.error('the draft cards did not load: ' + error.message);
       });
     }
-    return '<div id="' + id + '"></div>';
+    // The placeholder is the message's node until the card lands, so a draft link can already jump to it.
+    return '<div id="' + id + '"' + Chat.messageIdentityAttrs(msg) + '></div>';
   }
 
   Chat.replaceMessageRoleRenderer('draft', placeholder);

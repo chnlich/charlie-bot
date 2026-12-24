@@ -1,7 +1,14 @@
 //! The errors of a draft operation. The routes map each one to its HTTP status, and the program's automatic send matches
 //! on the same values.
 
+use axum::http::StatusCode;
+use axum::response::Response;
+use charliebot_compat::responses;
 use charliebot_services::draft::DraftSendFailure;
+use charliebot_store::SESSION_NOT_FOUND_DETAIL;
+use serde_json::json;
+
+use crate::log;
 
 #[derive(Debug)]
 pub enum DraftError {
@@ -23,4 +30,35 @@ pub enum DraftError {
   Check(anyhow::Error),
   /// The store or a platform failed.
   Internal(String),
+}
+
+/// The HTTP response of a draft error.
+pub(crate) fn error_response(error: DraftError) -> Response {
+  match error {
+    DraftError::SessionMissing => {
+      responses::http_exception_with_detail(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL)
+    }
+    DraftError::NotRegistered(detail) => {
+      responses::http_exception_with_detail(StatusCode::NOT_FOUND, &detail)
+    }
+    DraftError::AlreadySent(detail) | DraftError::Replaced(detail) => {
+      responses::http_exception_with_detail(StatusCode::CONFLICT, &detail)
+    }
+    DraftError::NotPermitted(detail) => {
+      responses::http_exception_with_detail(StatusCode::FORBIDDEN, &detail)
+    }
+    DraftError::Invalid(detail) => {
+      responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &detail)
+    }
+    DraftError::Failed(failure) => responses::json(
+      StatusCode::BAD_GATEWAY,
+      &json!({"detail": failure.detail, (log::OUTCOME): failure.outcome.as_str()}),
+    ),
+    DraftError::Check(error) => internal(format!("{error:#}")),
+    DraftError::Internal(detail) => internal(detail),
+  }
+}
+
+fn internal(detail: String) -> Response {
+  responses::internal_error("RuntimeError", detail)
 }

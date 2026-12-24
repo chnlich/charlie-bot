@@ -2,6 +2,7 @@
 
 mod comment;
 pub mod dom;
+pub mod draft_card;
 mod elements;
 mod entities;
 mod fold;

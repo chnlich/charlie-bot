@@ -536,11 +536,17 @@ pub type AnsweredItemsFn =
 pub type NotifyAnsweredFn =
   for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
 
-/// The page-answer close of `features/web_reply`, which `runtime/tasks` calls at the admission of a user message.
+/// The session's own stored `takeoff` Waiting on you items that link a host file: each item's id with that file.
+pub type TakeoffPagesFn =
+  for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<Vec<(String, PathBuf)>>>;
+
+/// The page-answer close of `features/web_reply`, which `runtime/tasks` calls at the admission of a user message and
+/// `features/drafts` at an operator's send.
 #[derive(Clone, Copy)]
 pub struct PageAnswerClose {
   pub answered_items: AnsweredItemsFn,
   pub notify_answered: NotifyAnsweredFn,
+  pub takeoff_pages: TakeoffPagesFn,
 }
 
 /// The reader of a scheduled task's binding by name, or `None` when no valid task has that name.

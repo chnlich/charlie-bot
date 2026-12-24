@@ -88,9 +88,7 @@ async fn a_status_set_and_the_unread_read_refuse_a_draft_card_link_and_store_not
       refusal.contains("waiting.0") && refusal.contains("Send the drafted reply"),
       "{refusal}"
     );
-    assert!(refusal.contains("full message"), "{refusal}");
-    assert!(refusal.contains("copy button"), "{refusal}");
-    assert!(refusal.contains("link to the draft card"), "{refusal}");
+    assert!(refusal.contains("class=\"draft-card\""), "{refusal}");
   }
   assert_eq!(stored(&home, &sid).await, Value::Null);
   assert!(status_events(&home, &sid).is_empty());

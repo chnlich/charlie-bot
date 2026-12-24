@@ -1,8 +1,7 @@
 //! The link of each Waiting on you item. A status set stores an item only when its link is a decision page: a waiting,
 //! plan, understanding, debug or sitrep artifact page. The genre of a page comes from its file name, read through the
 //! registry from `features/artifacts`. Two links are the action itself and stay as they are: a login row and a sudo
-//! request on the `/host-auth` page. A draft card link is refused: the item links a page that holds the full message,
-//! a copy button and a link to the draft card. A `read` item is exempt: its link is the page or document the session
+//! request on the `/host-auth` page. A draft card link is refused: the item links a waiting page that carries the card. A `read` item is exempt: its link is the page or document the session
 //! handed the user, which `waiting_kind::refuse_bad_read_links` checks instead.
 
 use axum::http::StatusCode;
@@ -72,8 +71,8 @@ fn judge_link(link: Option<&str>, page_genre: PageGenreFn) -> Result<(), String>
   }
   if is_draft_card(link) {
     return Err(format!(
-      "links the draft card {link:?}; a draft card needs a page that holds the full message, a copy button and a \
-       link to the draft card"
+      "links the draft card {link:?}; link a waiting page that carries the card: the link that the draft command \
+       prints, with class=\"draft-card\""
     ));
   }
   decision_page_reason(link, page_genre)
@@ -178,9 +177,7 @@ mod tests {
     for link in ["/?session=abc#draft-d1", "https://host.invalid/?session=abc#draft-d1"] {
       let reason = refusal(link);
       assert!(reason.contains("draft card"), "{link}: {reason}");
-      assert!(reason.contains("full message"), "{link}: {reason}");
-      assert!(reason.contains("copy button"), "{link}: {reason}");
-      assert!(reason.contains("link to the draft card"), "{link}: {reason}");
+      assert!(reason.contains("class=\"draft-card\""), "{link}: {reason}");
     }
   }
 

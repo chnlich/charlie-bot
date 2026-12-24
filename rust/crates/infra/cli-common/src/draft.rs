@@ -9,6 +9,9 @@ use crate::{client, json_out, resolve, route};
 /// The internal route that registers a draft.
 pub const REGISTER_PATH: &str = "/api/internal/drafts";
 
+/// The read a draft's card is drawn from.
+pub const READ_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}";
+
 /// The route that sends a registered draft.
 pub const SEND_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/send";
 

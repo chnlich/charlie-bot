@@ -14,6 +14,7 @@
 
 use charliebot_core::{str_methods, text_repr};
 use charliebot_html::dom::{Child, Element, descendants, element_text, find};
+use charliebot_html::draft_card::DRAFT_CARD_CLASS;
 
 use crate::assertion_outcome::{AssertionOutcome, outcome};
 
@@ -442,10 +443,27 @@ fn is_no_label_block(nodes: &[Element], index: usize) -> bool {
     .any(|child| !INLINE_TAGS.contains(&nodes[child].tag.as_str()))
 }
 
+/// Whether the element is a block whose only content is a draft card's link, which states no claim: the card shows the
+/// registered message.
+fn holds_only_a_draft_card(nodes: &[Element], index: usize) -> bool {
+  let mut cards = 0;
+  for child in &nodes[index].children {
+    match child {
+      Child::Element(child) if nodes[*child].classes.contains(DRAFT_CARD_CLASS) => cards += 1,
+      Child::Text(text) if str_methods::strip(text).is_empty() => {}
+      _ => return false,
+    }
+  }
+  cards > 0
+}
+
 /// Whether the element or an ancestor's semantic region states no claim.
 fn exempt(nodes: &[Element], index: usize) -> bool {
   let node = &nodes[index];
   if node.attrs.contains_key(NO_LABEL_ATTRIBUTE) && is_no_label_block(nodes, index) {
+    return true;
+  }
+  if holds_only_a_draft_card(nodes, index) {
     return true;
   }
   let mut current = Some(index);

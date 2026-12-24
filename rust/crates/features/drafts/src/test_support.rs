@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +16,8 @@ use charliebot_services::draft::{
   AnswerVerdict, DraftContext, DraftFailureOutcome, DraftPlatform, DraftPlatformFactory,
   DraftSendFailure, DraftSent, Held,
 };
+use charliebot_services::hooks::PageAnswerClose;
+use charliebot_services::taste_hooks::{ApproverAnswer, PageForksReader};
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::build_handles;
 use charliebot_store::compact::CompactValue;
@@ -222,6 +225,60 @@ fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   })
 }
 
+/// The takeoff item `item-a` of every session that holds the page `artifacts/waiting_a.html`.
+fn takeoff_pages<'a>(
+  features: &'a FeatureContext,
+  session_id: &'a str,
+) -> BoxFuture<'a, anyhow::Result<Vec<(String, PathBuf)>>> {
+  let page = features.store.session_dir(session_id).join("artifacts/waiting_a.html");
+  Box::pin(async move { Ok(vec![("item-a".to_string(), page)]) })
+}
+
+fn no_answered_items<'a>(
+  _features: &'a FeatureContext,
+  _session_id: &'a str,
+  _content: &'a str,
+) -> BoxFuture<'a, anyhow::Result<Vec<String>>> {
+  Box::pin(async { Ok(Vec::new()) })
+}
+
+fn no_notice<'a>(
+  _features: &'a FeatureContext,
+  _session_id: &'a str,
+) -> BoxFuture<'a, anyhow::Result<()>> {
+  Box::pin(async { Ok(()) })
+}
+
+/// A page's open forks: one when its text holds `OPEN-FORK`.
+struct MarkedForks;
+
+impl PageForksReader for MarkedForks {
+  fn open_fork_questions(&self, _page: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(Vec::new())
+  }
+
+  fn open_fork_numbers(&self, page: &Path) -> anyhow::Result<Vec<Option<String>>> {
+    Ok(if std::fs::read_to_string(page)?.contains("OPEN-FORK") { vec![None] } else { Vec::new() })
+  }
+
+  fn settled_lines(&self, _page: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(Vec::new())
+  }
+
+  fn approver_answers(&self, _page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {
+    Ok(Vec::new())
+  }
+}
+
+fn register_test_page_reads(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.register_page_forks(Arc::new(MarkedForks))?;
+  registry.register_page_answer_close(PageAnswerClose {
+    answered_items: no_answered_items,
+    notify_answered: no_notice,
+    takeoff_pages,
+  })
+}
+
 /// A temporary home with the drafts package and the synthetic platform registered.
 pub fn home(platform: Arc<SyntheticPlatform>) -> (TempDir, Arc<FeatureContext>, Arc<TaskRuntime>) {
   CURRENT_PLATFORM.with(|slot| *slot.borrow_mut() = Some(platform));
@@ -250,6 +307,9 @@ pub fn home(platform: Arc<SyntheticPlatform>) -> (TempDir, Arc<FeatureContext>, 
   registry
     .install_package("features.taste", charliebot_taste::register)
     .expect("the taste package registers");
+  registry
+    .install_package("test.page_reads", register_test_page_reads)
+    .expect("the page reads register");
   CURRENT_PLATFORM.with(|slot| *slot.borrow_mut() = None);
   let features = test_home::features_over(home.path(), Arc::new(registry));
   let handles = build_handles(

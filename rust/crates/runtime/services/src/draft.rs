@@ -80,6 +80,45 @@ impl DraftSendFailure {
   }
 }
 
+/// One run of a card's text: plain text, a mention or channel name, or a link.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DraftPart {
+  pub kind: DraftPartKind,
+  pub text: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub href: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DraftPartKind {
+  Text,
+  Mention,
+  Link,
+}
+
+impl DraftPart {
+  /// A run of the body as it is.
+  pub fn text(text: impl Into<String>) -> Self {
+    Self { kind: DraftPartKind::Text, text: text.into(), href: None }
+  }
+}
+
+/// How a card shows one draft, with the platform's names resolved. The body that is sent stays the registered one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftDisplay {
+  /// The platform as a person writes it, such as `Slack`.
+  pub platform_name: String,
+  /// The target as a person names it, such as `#general` or `owner/repo#3`.
+  pub target: String,
+  /// A title that the send publishes with the body.
+  pub title: Option<String>,
+  /// The link to the target, for the check after a send whose result is unknown.
+  pub target_url: Option<String>,
+  /// The body as the platform will show it.
+  pub parts: Vec<DraftPart>,
+}
+
 /// One platform's draft support: its target validation, the target's card label, and the sender.
 ///
 /// The drafts package builds an instance from the live [`DraftContext`] on each request, so the sender reads the
@@ -93,6 +132,18 @@ pub trait DraftPlatform: Send + Sync {
 
   /// The target's one-line label for the draft card.
   fn target_label(&self, target: &Value) -> String;
+
+  /// How the card shows the draft. A name that cannot be resolved stays as its raw id or token.
+  fn display<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, DraftDisplay> {
+    let display = DraftDisplay {
+      platform_name: self.name().to_string(),
+      target: self.target_label(target),
+      title: None,
+      target_url: None,
+      parts: vec![DraftPart::text(body)],
+    };
+    Box::pin(async move { display })
+  }
 
   /// The send of `body` exactly as registered. A transport failure after the request was sent reports `Unknown`; a
   /// platform error response reports `Rejected`.

@@ -67,9 +67,16 @@
       showToast(HIDDEN_TEXT, true);
       return;
     }
+    // A card that is not drawn yet grows when its draft is read, so this jump is made again then.
+    awaited = node.shadowRoot && node.shadowRoot.querySelector('.c') ? null : card;
     node.classList.add(FLASH_CLASS);
     setTimeout(() => node.classList.remove(FLASH_CLASS), FLASH_MS);
   }
+
+  let awaited = null;
+  document.addEventListener('draft-card-ready', (event) => {
+    if (awaited && event.detail.draftId === String(awaited.draft_id)) reveal(awaited);
+  });
 
   // The Status view hides the list, and a jump into a hidden list lands nowhere. The view returns to the message view
   // the engine holds, as the toggle's own switch does, before the card is placed.

@@ -3139,7 +3139,6 @@ fn fold_task_facts_from(
       ChatEventType::ColdReadCheck => {}
       ChatEventType::DraftFailed => {}
       ChatEventType::DraftRegistered => {}
-      ChatEventType::DraftSent => {}
       ChatEventType::AutoReplySkipped => {}
       ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => {}
       ChatEventType::DiscordAck => {}
@@ -3272,6 +3271,8 @@ fn fold_task_facts_from(
       ChatEventType::Thinking => {}
       ChatEventType::ToolResult => {}
       ChatEventType::ToolUse => {}
+      // An operator's send closes items with the same `Answer` record as a page answer.
+      ChatEventType::DraftSent => fold_click_message(&mut facts.clicked, event, session.id)?,
       ChatEventType::User => {
         fold_click_message(&mut facts.clicked, event, session.id)?;
         if facts.page_handed_over

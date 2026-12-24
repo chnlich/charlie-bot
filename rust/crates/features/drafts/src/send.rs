@@ -10,10 +10,12 @@ use std::sync::Arc;
 use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
 use charliebot_core::event_types;
 use charliebot_core::reply_to::{ReplyTo, from_stored};
+use charliebot_html::draft_card::DraftLink;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::{
   AnswerVerdict, DraftContext, DraftPlatform, DraftSent, Held, Origin, SendOutcome, Verdict,
 };
+use charliebot_services::hooks::PageAnswerClose;
 use charliebot_store::StoreError;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
 use charliebot_store::metadata::UtcDateTime;
@@ -25,6 +27,7 @@ use tokio::sync::OwnedMutexGuard;
 use crate::error::DraftError;
 use crate::lock;
 use crate::log::{self, RegisteredDraft, Sendability};
+use crate::page_close;
 
 /// Sends one registered draft under its lock, after the check that `origin` requires.
 pub async fn send_draft(
@@ -151,7 +154,10 @@ async fn append_sent(
   sent: &DraftSent,
   wake: bool,
 ) -> Result<(), DraftError> {
-  let event = json!({
+  // Two sends of one page's drafts must not each read the other as unsent.
+  let _page = if wake { Some(lock::acquire(session_id, "page-close").await) } else { None };
+  let closed = if wake { closed_items(features, session_id, &draft.draft_id).await } else { None };
+  let mut event = json!({
     "type": event_types::DRAFT_SENT,
     "content": format!("Draft {} sent by {}: {}", draft.draft_id, sent.sender, sent.url),
     ACTOR_FIELD: ACTOR_SYSTEM,
@@ -161,15 +167,41 @@ async fn append_sent(
     log::URL: sent.url,
     log::SENT_AT: UtcDateTime::now().to_isoformat_text(),
   });
+  if let Some((_, ids)) = &closed {
+    event[event_types::ANSWERED_ITEMS] = json!(ids);
+  }
   features
     .store
     .persist_and_broadcast(session_id, event)
     .await
     .map_err(|error| DraftError::Internal(error.to_string()))?;
+  if let Some((close, _)) = &closed
+    && let Err(error) = (close.notify_answered)(features, session_id).await
+  {
+    tracing::warn!(session_id, error = %format!("{error:#}"), "draft_close_notice_failed");
+  }
   if wake && let Err(error) = dispatch.dispatch_pending(session_id).await {
     tracing::error!(session_id, draft_id = %draft.draft_id, %error, "draft_sent_wake_failed");
   }
   Ok(())
+}
+
+/// The items this operator's send closes, with the hook that found them; `None` when it closes none. A failed check
+/// closes nothing and never fails the send.
+async fn closed_items(
+  features: &FeatureContext,
+  session_id: &str,
+  draft_id: &str,
+) -> Option<(PageAnswerClose, Vec<String>)> {
+  let close = features.hooks.page_answer_close()?;
+  let sent = DraftLink { session_id: session_id.to_string(), draft_id: draft_id.to_string() };
+  match page_close::closed_items(features, &close, &sent).await {
+    Ok(ids) => (!ids.is_empty()).then_some((close, ids)),
+    Err(error) => {
+      tracing::warn!(session_id, draft_id, error = %format!("{error:#}"), "draft_close_check_failed");
+      None
+    }
+  }
 }
 
 /// The platform that sends the drafts of one name, built from the feature context.

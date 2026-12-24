@@ -12,6 +12,7 @@ charliebot-agents.workspace = true
 charliebot-cli-common.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
+charliebot-html.workspace = true
 charliebot-services.workspace = true
 charliebot-session-api.workspace = true
 charliebot-store.workspace = true

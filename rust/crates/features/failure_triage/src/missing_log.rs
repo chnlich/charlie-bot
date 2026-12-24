@@ -9,7 +9,7 @@ use std::path::Path;
 
 use charliebot_store::run_logs;
 
-use crate::signature::redact;
+use crate::redact::redact;
 
 /// Whether the event log at `plain` is stored, as the plain file or its compressed `.zst` (the file `run_logs::resolve`
 /// finds). Only not-found reads as absent here: `resolve` would hide any other stat error as a missing file.

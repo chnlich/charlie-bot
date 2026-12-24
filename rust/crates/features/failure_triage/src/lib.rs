@@ -9,11 +9,13 @@
 
 mod collect;
 mod entry;
+mod example;
 mod judge;
 mod lessons;
 mod missing_log;
 mod progress;
 mod record_cause;
+mod redact;
 mod ripgrep;
 mod scan;
 mod signature;

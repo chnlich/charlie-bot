@@ -41,10 +41,11 @@ use jiff::civil::DateTime;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::example::anchor;
 use crate::missing_log;
 use crate::record_cause::{record_error_cause, record_named_cause};
 use crate::signature::{
-  ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, redact, run_signature,
+  ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, run_signature,
 };
 
 /// The bytes read from the end of a run's stderr log, matching the failure inventory's tail.
@@ -525,8 +526,7 @@ fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       });
       group.count += 1;
       if group.example_error.is_empty() {
-        group.example_error =
-          redact(&record.message).chars().take(crate::signature::MAX_ANCHOR_CHARS).collect();
+        group.example_error = anchor(&record.message);
       }
       group.examples.push((record.instant, record.line));
     }

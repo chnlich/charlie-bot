@@ -15,16 +15,14 @@
 
 use std::sync::{LazyLock, OnceLock};
 
-use charliebot_core::credentials::API_KEY_FIELD;
 use regex::{Regex, RegexSet};
 
+use crate::example::anchor;
 use crate::progress::without_progress_lines;
+use crate::redact::{contains_ascii_hex_run, redact};
 
 /// The longest normalized cause line a signature carries, in characters.
 pub const MAX_CAUSE_CHARS: usize = 240;
-
-/// The longest example error text a row carries, in characters.
-pub const MAX_ANCHOR_CHARS: usize = 200;
 
 static ANSI: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").expect("the ANSI escape expression is valid"));
@@ -98,19 +96,6 @@ static NUMBER_WITH_UNIT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static NUMBER: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\b\d+\b").expect("the number expression is valid"));
-
-static API_KEY_REDACTION: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(?i)(api_key[=:]\s*)[A-Za-z0-9_\-]{8,}").expect("the API-key expression is valid")
-});
-static BEARER_REDACTION: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}").expect("the bearer expression is valid")
-});
-static SK_REDACTION: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_\-]{8,}").expect("the sk-key expression is valid"));
-static TOKEN_REDACTION: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"(?i)(token[=:]\s*)\S{8,}").expect("the token expression is valid"));
-static SECRET_HEX: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"\b[0-9a-f]{32,}\b").expect("the secret-hex expression is valid"));
 
 static HTTP_STATUS: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\b[45]\d\d\b").expect("the http-status expression is valid"));
@@ -367,28 +352,6 @@ fn is_noise(line: &str) -> bool {
   NOISE.is_match(line)
 }
 
-/// The text with credentials and long identifiers removed, before it reaches a row or a model.
-pub fn redact(text: &str) -> String {
-  let mut text = text.to_string();
-  let folded = text.to_ascii_lowercase();
-  if !text.is_ascii() || folded.contains(API_KEY_FIELD) {
-    text = API_KEY_REDACTION.replace_all(&text, "$1<redacted>").into_owned();
-  }
-  if !text.is_ascii() || folded.contains("bearer") {
-    text = BEARER_REDACTION.replace_all(&text, "$1<redacted>").into_owned();
-  }
-  if text.contains("sk-") {
-    text = SK_REDACTION.replace_all(&text, "<redacted>").into_owned();
-  }
-  if !text.is_ascii() || folded.contains("token") {
-    text = TOKEN_REDACTION.replace_all(&text, "$1<redacted>").into_owned();
-  }
-  if contains_ascii_hex_run(&text, 32) {
-    text = SECRET_HEX.replace_all(&text, "<redacted>").into_owned();
-  }
-  text
-}
-
 /// The stable signature text of a cause line: identifiers, numbers, timestamps and per-session path segments
 /// replaced, whitespace collapsed, and the first [`MAX_CAUSE_CHARS`] characters kept.
 pub fn normalize(text: &str) -> String {
@@ -429,21 +392,6 @@ pub fn normalize(text: &str) -> String {
     text = NUMBER.replace_all(&text, "<n>").into_owned();
   }
   text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_CAUSE_CHARS).collect()
-}
-
-fn contains_ascii_hex_run(text: &str, minimum: usize) -> bool {
-  let mut run = 0;
-  for byte in text.bytes() {
-    if byte.is_ascii_hexdigit() {
-      run += 1;
-      if run >= minimum {
-        return true;
-      }
-    } else {
-      run = 0;
-    }
-  }
-  false
 }
 
 fn contains_uuid_candidate(text: &str) -> bool {
@@ -500,11 +448,6 @@ fn has_number_with_unit(text: &str) -> bool {
     start = end.max(start + 1);
   }
   false
-}
-
-/// The redacted example text a row keeps for a cause or a no-cause shape.
-pub(crate) fn anchor(text: &str) -> String {
-  redact(text).chars().take(MAX_ANCHOR_CHARS).collect()
 }
 
 /// Whether the text holds only banner lines. The banner reaches a log or an event colored, so the escapes come off

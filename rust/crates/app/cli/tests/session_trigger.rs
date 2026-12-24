@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,8 +18,10 @@ use std::time::{Duration, Instant};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 /// How long one CLI process, or one wait for a file, may run before the test fails.
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -78,7 +80,7 @@ impl StubApi {
                 write_response(&mut stream, status, &answer);
               }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
               std::thread::sleep(Duration::from_millis(5));
             }
             Err(error) => panic!("the stub's accept failed: {error}"),
@@ -436,7 +438,7 @@ impl Drop for RemoteRunDir {
   fn drop(&mut self) {
     match fs::remove_dir_all(&self.0) {
       Ok(()) => {}
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => eprintln!("could not remove {}: {error}", self.0.display()),
     }
   }
@@ -544,7 +546,7 @@ async fn test_missing_cmd_wakes_as_watch_failed() {
         session_id: Some("s1".to_string()),
       },
       TaskCaller::Operator,
-      serde_json::Map::new(),
+      Map::new(),
     )
     .await
     .expect("create task");
@@ -569,8 +571,8 @@ async fn test_missing_cmd_wakes_as_watch_failed() {
     serde_json::from_slice(&fs::read(&trigger_path).expect("read registered trigger"))
       .expect("registered trigger is JSON");
   stored["fire_at"] = json!(
-    (time::OffsetDateTime::now_utc() + time::Duration::seconds(60))
-      .format(&time::format_description::well_known::Rfc3339)
+    (OffsetDateTime::now_utc() + time::Duration::seconds(60))
+      .format(&Rfc3339)
       .expect("format deadline")
   );
   fs::write(trigger_path, stored.to_string()).expect("set the watch deadline");

@@ -116,11 +116,13 @@ pub async fn layer(request: Request, next: Next) -> Response {
 
 #[cfg(test)]
 mod tests {
-  use std::fmt;
+  use std::fmt::Debug;
   use std::sync::{Arc, Mutex};
 
+  use axum::Router;
   use axum::body::Body;
   use axum::extract::{ConnectInfo, Request};
+  use axum::http::StatusCode;
   use axum::http::header::HeaderValue;
   use axum::routing::get;
   use charliebot_core::test_support::{EventSink, install_events};
@@ -153,7 +155,7 @@ mod tests {
       self.0.push((field.name().to_string(), value.to_string()));
     }
 
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
       self.0.push((field.name().to_string(), format!("{value:?}")));
     }
   }
@@ -177,8 +179,8 @@ mod tests {
 
   /// The layer over one route, under the path layer the real app puts above it, with the connect info a
   /// Tailscale Serve proxy presents. The TCP peer is the proxy on the loopback interface.
-  fn app() -> axum::Router {
-    axum::Router::new()
+  fn app() -> Router {
+    Router::new()
       .route("/probe", get(|| async { "ok" }))
       .route(
         "/fail",
@@ -210,7 +212,7 @@ mod tests {
       [Some("100.84.122.38"), Some("100.84.122.38, 10.1.2.3"), Some(" 100.84.122.38 "), None]
     {
       let response = app.clone().oneshot(request(forwarded)).await.expect("the route answers");
-      assert_eq!(response.status(), axum::http::StatusCode::OK, "{forwarded:?}");
+      assert_eq!(response.status(), StatusCode::OK, "{forwarded:?}");
       drop(response);
     }
 
@@ -233,7 +235,7 @@ mod tests {
     *failing.uri_mut() = "/fail".parse().expect("the path is a URI");
 
     let response = app().oneshot(failing).await.expect("the route answers");
-    assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     drop(response);
 
     let events = events.lock().unwrap();

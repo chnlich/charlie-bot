@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::platforms::slack::test_support::{FakeApi, Home};
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
@@ -31,7 +31,7 @@ async fn post_text(
   api: &FakeApi,
   session_id: &str,
   text: &str,
-) -> Result<serde_json::Value, ThreadReplyError> {
+) -> Result<Value, ThreadReplyError> {
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
   thread_entry::post_reply_to_thread(

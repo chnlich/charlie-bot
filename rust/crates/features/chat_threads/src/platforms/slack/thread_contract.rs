@@ -20,7 +20,7 @@ impl OriginShape for SlackShape {
 /// The Slack platform as the shared contract reads it.
 pub const SLACK: ThreadPlatform = ThreadPlatform {
   mention_form: slack_mention,
-  name: "slack",
+  name: config::NAME,
   display_name: "Slack",
   reply_event_type: crate::platforms::slack::event_types::SLACK_REPLY,
   ack_event_type: crate::platforms::slack::event_types::SLACK_ACK,

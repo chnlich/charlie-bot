@@ -27,6 +27,7 @@ use crate::platforms::feishu::fields::{
   DOWNLOAD_KINDS, FILE_KEY, KIND, MESSAGE_ID, OUTPUT, PAGE, READ_MODE, READ_MODE_CHAT,
   READ_MODE_TOPIC, TOPIC_ID,
 };
+use crate::platforms::feishu::package::NAME;
 use crate::platforms::feishu::user_token::{self, Endpoints};
 use crate::thread_reply_cli;
 
@@ -137,7 +138,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     FeishuCommand::Reply(args) => reply(&args, host),
     FeishuCommand::Read(args) => read(&args),
     FeishuCommand::Listen(args) => {
-      listen::listen("feishu", &args.link, args.move_place, args.session.as_deref())
+      listen::listen(NAME, &args.link, args.move_place, args.session.as_deref())
     }
     FeishuCommand::Download(args) => download(&args),
     FeishuCommand::Check => check(),

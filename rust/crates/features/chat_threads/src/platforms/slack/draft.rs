@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use crate::platforms::slack::answer_check;
 use crate::platforms::slack::auto_reply::reader::SlackReader;
 use crate::platforms::slack::auto_reply::ts::SlackTs;
+use crate::platforms::slack::config::NAME;
 use crate::platforms::slack::draft_target;
 use crate::platforms::slack::slack_client::{
   API_BASE, AUTH_TEST, CHANNEL, CHAT_POST_MESSAGE, CONVERSATIONS_OPEN, TEXT, THREAD_TS, USERS,
@@ -171,7 +172,7 @@ impl SlackDraftPlatform {
 
 impl DraftPlatform for SlackDraftPlatform {
   fn name(&self) -> &'static str {
-    "slack"
+    NAME
   }
 
   fn validate_target(&self, target: &Value) -> Result<Value, String> {

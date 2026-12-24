@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 /// The name of the `discord:` config section, and of the `discord` section of `credentials.yaml`.
-pub(crate) const NAME: &str = "discord";
+pub(crate) const NAME: &str = charliebot_core::event_types::DISCORD_PLATFORM_KEY;
 
 /// The `discord:` section. `allowed_users` maps a Discord user id to the person that account belongs to.
 /// The first entry is the operator a session's direct message goes to. An empty map admits nobody.

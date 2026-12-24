@@ -20,7 +20,7 @@ use charliebot_core::text_repr;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
-use crate::platforms::discord::config::DiscordConfig;
+use crate::platforms::discord::config::{DiscordConfig, NAME};
 use crate::platforms::discord::discord_client::{
   DiscordAPIError, Message, discord_failure, message_content_intent_enabled, missing_permissions,
   parse_message_link,
@@ -89,7 +89,7 @@ impl Bot {
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let read_point = arrival::read_point(&self.handles.features, &DISCORD, &session.origin)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
-    let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
+    let allowed_users = &config.section::<DiscordConfig>(NAME).allowed_users;
     let adapter = Arc::new(DiscordThreadAdapter::new(self.clone()));
     let thread_messages = adapter.listing(&session.origin).await.map_err(discord_failure)?;
     // A DM chain's listing already starts at its root.
@@ -164,7 +164,7 @@ impl Bot {
       thread_entry::thread_read_session(&DISCORD, &self.handles.features, session_id, thread)
         .await?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
-    let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
+    let allowed_users = &config.section::<DiscordConfig>(NAME).allowed_users;
     let adapter = DiscordThreadAdapter::new(self.clone());
     let thread_messages = adapter.listing(&session.origin).await.map_err(discord_failure)?;
     let before_key = IdOrdering::Snowflake.key(before);
@@ -203,7 +203,7 @@ impl Bot {
       Err(error) => return Err(discord_failure(error)),
     };
     let config = self.config().map_err(ThreadReplyError::failure)?;
-    let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
+    let allowed_users = &config.section::<DiscordConfig>(NAME).allowed_users;
     let messages: Vec<Value> =
       newest.iter().map(|message| message_view(message, false, false, allowed_users)).collect();
     Ok(

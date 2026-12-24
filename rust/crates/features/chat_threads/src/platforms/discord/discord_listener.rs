@@ -28,7 +28,7 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use crate::platforms::discord::api_base::api_base_of;
-use crate::platforms::discord::config::DiscordConfig;
+use crate::platforms::discord::config::{DiscordConfig, NAME};
 use crate::platforms::discord::discord_client::{
   DiscordClient, Message, User, is_not_found, nonce_of,
 };
@@ -349,7 +349,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
   ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
     Box::pin(async move {
       let config = self.bot.handles.features.config.get().map_err(ThreadReplyError::failure)?;
-      let operators = &config.section::<DiscordConfig>("discord").allowed_users;
+      let operators = &config.section::<DiscordConfig>(NAME).allowed_users;
       let client = self.client().await.map_err(ThreadReplyError::failure)?;
       let guild_id = str_field(address, GUILD_ID).map_err(ThreadReplyError::failure)?;
       let parent_channel_id =
@@ -462,7 +462,7 @@ pub async fn handle_message_create(
 ) -> anyhow::Result<Option<String>> {
   let features = &handles.features;
   let config = features.config.get()?;
-  let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
+  let allowed_users = &config.section::<DiscordConfig>(NAME).allowed_users;
   let channel_id = required_text(message, CHANNEL_ID)?;
   let message_id = required_text(message, "id")?;
   let author_id = message.get("author").and_then(|author| author.get("id")).and_then(Value::as_str);

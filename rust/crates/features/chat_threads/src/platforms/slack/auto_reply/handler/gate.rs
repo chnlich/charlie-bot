@@ -173,7 +173,7 @@ pub async fn post_interim(
     "channel": burst.channel,
     "thread": burst.last.thread_ts.map(|thread| thread.to_string()),
   });
-  let platform = run.features.hooks.draft_ops()?.platform(run.features, "slack")?;
+  let platform = run.features.hooks.draft_ops()?.platform(run.features, config::NAME)?;
   platform
     .send(&target, &sentence)
     .await

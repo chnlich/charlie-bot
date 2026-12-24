@@ -19,7 +19,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use crate::platforms::slack::colleague::speaks_to_operator;
-use crate::platforms::slack::config::SlackConfig;
+use crate::platforms::slack::config::{NAME, SlackConfig};
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 use crate::platforms::slack::slack_client::{
   MemberCheck, SlackClient, TEXT, THREAD_TS, USER, bot_name,
@@ -64,7 +64,7 @@ impl SlackThreadAdapter {
   /// `slack.allowed_user_ids` entry is the host owner. None when the config names no operator.
   async fn operator_dm(&self) -> Result<Option<(String, String)>, ThreadReplyError> {
     let config = self.features.config.get().map_err(ThreadReplyError::failure)?;
-    let Some(operator) = config.section::<SlackConfig>("slack").allowed_user_ids.first().cloned()
+    let Some(operator) = config.section::<SlackConfig>(NAME).allowed_user_ids.first().cloned()
     else {
       return Ok(None);
     };
@@ -278,7 +278,7 @@ impl ThreadAdapter for SlackThreadAdapter {
   ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
     Box::pin(async move {
       let config = self.features.config.get().map_err(ThreadReplyError::failure)?;
-      let operators = &config.section::<SlackConfig>("slack").allowed_user_ids;
+      let operators = &config.section::<SlackConfig>(NAME).allowed_user_ids;
       let client = self.client().map_err(ThreadReplyError::failure)?;
       let channel = object_text(address, "channel_id");
       match client
@@ -388,7 +388,7 @@ impl ThreadAdapter for SlackThreadAdapter {
   ) -> BoxFuture<'a, Result<LinkAudience, ThreadReplyError>> {
     Box::pin(async move {
       let config = self.features.config.get().map_err(ThreadReplyError::failure)?;
-      let operators = &config.section::<SlackConfig>("slack").allowed_user_ids;
+      let operators = &config.section::<SlackConfig>(NAME).allowed_user_ids;
       let client = self.client().map_err(ThreadReplyError::failure)?;
       let identity = client.bot_identity().await.map_err(ThreadReplyError::failure)?;
       let bot = identity

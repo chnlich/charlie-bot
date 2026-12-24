@@ -609,16 +609,27 @@ pub fn is_real_user_message(event: &impl EventFields) -> bool {
     && event.field("content").is_some_and(EventFields::is_str)
 }
 
+/// The platform block key of a Slack message. The Slack listener also uses it as the platform's name.
+pub const SLACK_PLATFORM_KEY: &str = "slack";
+
+/// The platform block key of a Discord message. The Discord listener also uses it as the platform's name.
+pub const DISCORD_PLATFORM_KEY: &str = "discord";
+
+/// The platform block key of a Feishu message. The Feishu listener also uses it as the platform's name.
+pub const FEISHU_PLATFORM_KEY: &str = "feishu";
+
 /// The thread platforms that can summon a session. Each platform listener writes its summon block under its
-/// platform key; the Slack, Discord and Feishu tests pin every key to this list.
-pub const THREAD_PLATFORM_KEYS: &[&str] = &["slack", "discord", "feishu"];
+/// platform key.
+pub const THREAD_PLATFORM_KEYS: &[&str] =
+  &[SLACK_PLATFORM_KEY, DISCORD_PLATFORM_KEY, FEISHU_PLATFORM_KEY];
 
 /// The platform block key of a message that a listened GitHub pull request delivered.
 pub const GITHUB_PLATFORM_KEY: &str = "github";
 
 /// The block keys of every message that arrives from an outside platform, which the page draws as an arriving message.
 /// GitHub is one of them and no thread platform: its messages summon nothing and ask for no reply.
-pub const ARRIVAL_PLATFORM_KEYS: &[&str] = &["slack", "discord", "feishu", GITHUB_PLATFORM_KEY];
+pub const ARRIVAL_PLATFORM_KEYS: &[&str] =
+  &[SLACK_PLATFORM_KEY, DISCORD_PLATFORM_KEY, FEISHU_PLATFORM_KEY, GITHUB_PLATFORM_KEY];
 
 /// Return whether an event is a thread platform summon: an `agent_message` whose `slack`, `discord` or `feishu` block
 /// has no `nudge_of`. A nudge wakes a session on a thread it already joined and repeats no request.

@@ -2,6 +2,7 @@
 
 use crate::logging::AGENTS_LOG_TARGET;
 use crate::process_home::{self, ExecWindow};
+use crate::process_signal;
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs;
@@ -11,8 +12,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nix::errno::Errno;
-use nix::sys::signal::{self, Signal};
+use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 
 use crate::config::CharlieBotConfig;
@@ -277,10 +277,8 @@ fn signal_process(pid: u32, signal: Signal) -> io::Result<()> {
   if signal == Signal::SIGTERM {
     crate::runtime_signal::record_sigterm(pid);
   }
-  match signal::kill(Pid::from_raw(encoded), signal) {
-    Ok(()) | Err(Errno::ESRCH) => Ok(()),
-    Err(error) => Err(io::Error::other(error.to_string())),
-  }
+  process_signal::signal_process(Pid::from_raw(encoded), signal)
+    .map_err(|error| io::Error::other(error.to_string()))
 }
 
 /// Whether any of `pids` is still listed in the session's `cgroup.procs`. A pid that no longer runs — a kill takes

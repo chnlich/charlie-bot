@@ -19,11 +19,12 @@ use std::time::{Duration, Instant};
 
 use crate::session_cgroup;
 use charliebot_core::proc_identity::read_pid_stat;
+use charliebot_core::process_signal;
 use charliebot_core::shell_word;
 use charliebot_core::ssh::{self, REMOTE_RUNS_DIR};
 use charliebot_core::{proc_status, text_repr, timefmt};
 use nix::errno::Errno;
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::Signal;
 use nix::sys::wait::waitpid;
 use nix::unistd::{Pid, setsid};
 use time::OffsetDateTime;
@@ -302,10 +303,8 @@ pub fn abort_launch(launch: &Launch) -> Result<(), LaunchError> {
   match &launch.host {
     None => {
       let pid = Pid::from_raw(launch.pid);
-      match killpg(pid, Signal::SIGKILL) {
-        Ok(()) | Err(Errno::ESRCH) => {}
-        Err(error) => return Err(LaunchError::Io(error.to_string())),
-      }
+      process_signal::signal_group(pid, Signal::SIGKILL)
+        .map_err(|error| LaunchError::Io(error.to_string()))?;
       // The wrapper is this process's child: reap it. ECHILD means it was already reaped.
       match waitpid(pid, None) {
         Ok(_) | Err(Errno::ECHILD) => {}

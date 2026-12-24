@@ -12,13 +12,13 @@ use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::{CHROME_EXE, CRASHPAD_HANDLER_EXE};
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, charliebot_home_dir};
 use charliebot_core::process_home;
+use charliebot_core::process_signal;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use futures_util::future::BoxFuture;
-use nix::errno::Errno;
-use nix::sys::signal::{self, Signal};
+use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 use serde_json::{Map, Value, json};
 use tempfile::{Builder, TempDir};
@@ -816,10 +816,8 @@ fn kill_crashpad_process(process: &ProcessRecord, profile: &Path) -> anyhow::Res
 fn send_sigkill(raw_pid: u32) -> anyhow::Result<()> {
   let pid =
     Pid::from_raw(i32::try_from(raw_pid).context("renderer pid does not fit a signal pid")?);
-  match signal::kill(pid, Signal::SIGKILL) {
-    Ok(()) | Err(Errno::ESRCH) => Ok(()),
-    Err(error) => Err(error).with_context(|| format!("could not kill renderer process {raw_pid}")),
-  }
+  process_signal::signal_process(pid, Signal::SIGKILL)
+    .with_context(|| format!("could not kill renderer process {raw_pid}"))
 }
 
 fn crashpad_handler_pids(argv: &[String]) -> Vec<u32> {

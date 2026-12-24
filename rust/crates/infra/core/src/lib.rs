@@ -50,6 +50,7 @@ pub mod posix_path;
 pub mod proc_identity;
 pub mod proc_status;
 pub mod process_home;
+pub mod process_signal;
 pub mod providers;
 pub mod proxy_env;
 pub mod regex_classes;

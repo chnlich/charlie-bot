@@ -11,7 +11,7 @@ use charliebot_session_api::Handles;
 use serde_json::Value;
 
 use crate::listener::arrival::{self, Target};
-use crate::listener::{backfill, reopen};
+use crate::listener::{backfill, post_heirs, reopen};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError, archived_for_follow};
 use crate::thread_message::ThreadMessage;
 
@@ -33,7 +33,9 @@ pub(crate) async fn is_own_thread(
   }
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   for post in adapter.read_thread(origin, &config).await.map_err(ThreadReplyError::failure)? {
-    if adapter.own_post_session(&post)?.as_deref() == Some(target.session_id.as_str()) {
+    if let Some(poster) = adapter.own_post_session(&post)?
+      && post_heirs::is_own(features, &poster, &target.session_id)?
+    {
       return Ok(true);
     }
   }
@@ -69,10 +71,16 @@ pub(crate) async fn resolve_mention(
   origin: &Value,
   mention: &ThreadMessage,
 ) -> Result<Option<Target>, ThreadReplyError> {
-  let Some(target) = arrival::resolve(features, adapter.platform(), origin)? else {
-    return Ok(None);
-  };
-  Ok(takes_mention(adapter, features, &target, origin, mention).await?.then_some(target))
+  loop {
+    let Some(target) = arrival::resolve(features, adapter.platform(), origin)? else {
+      return Ok(None);
+    };
+    let takes = takes_mention(adapter, features, &target, origin, mention).await?;
+    // The place can move while the thread is read: the session that holds it now judges the `@`.
+    if !arrival::has_moved(features, adapter.platform(), origin, &target)? {
+      return Ok(takes.then_some(target));
+    }
+  }
 }
 
 /// The reopened session's catch-up before a message moves a read point: its listened places

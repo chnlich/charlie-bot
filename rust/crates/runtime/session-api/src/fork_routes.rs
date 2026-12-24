@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 use crate::SessionRouteState;
 use crate::api;
+use crate::listener_move::EloneMove;
 use crate::route_support::store_error;
 use crate::write_routes::{config, resolve_requested_backend};
 
@@ -160,14 +161,20 @@ async fn elone_session(
     let features = Arc::clone(&features);
     let dispatch = Arc::clone(&dispatch);
     let completion = Arc::clone(&completion);
+    let handles = Arc::clone(&handles.0);
     let caller = caller.clone();
     let session_id = session_id.clone();
     let event_index = fields.event_index;
     async move {
-      let meta = features
+      let places = EloneMove::new(Arc::clone(&handles));
+      let elone = features
         .store
-        .elone_session(&session_id, event_index, Some(&backend), &*dispatch, &*completion)
-        .await?;
+        .elone_session(&session_id, event_index, Some(&backend), &places, &*dispatch, &*completion)
+        .await;
+      // A failed elone may have moved some places, so their wakes settle either way; the elone's own error comes first.
+      let settled = places.finish().await;
+      let meta = elone?;
+      settled?;
       let prompt_head = format!(
         "{ELONE_BOOTSTRAP_OPENER} The dissatisfaction is usually with the most recent exchange before the takeover point. "
       );

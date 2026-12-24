@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::listener::arrival;
 use crate::listener::own_post;
 use crate::listener::place::split_key;
+use crate::listener::post_heirs;
 use crate::platforms::discord::config::{DiscordConfig, NAME};
 use crate::platforms::discord::discord_client::{
   DiscordClient, Message, discord_failure, is_not_found, snowflake_key,
@@ -67,8 +68,8 @@ pub(crate) fn reply_target_of(message: &Message) -> Option<&str> {
   message.message_reference.as_ref()?.message_id.as_deref()
 }
 
-/// The root of the listened DM place of `session` in `channel` that holds its post `post`: of the places it holds there,
-/// the newest root the post follows.
+/// The root of the listened DM place in `channel` that holds the post `post` of `session`: of the places that the
+/// session or its elone successors hold there, the newest root the post follows.
 fn place_root_holding(
   features: &FeatureContext,
   session: &str,
@@ -76,8 +77,12 @@ fn place_root_holding(
   post: &str,
 ) -> Result<Option<String>> {
   let home = arrival::home_of(features)?;
+  let mut places = Vec::new();
+  for heir in post_heirs::heirs(features, session)? {
+    places.extend(listener_files::listeners_of_session(&home, DISCORD.name, &heir)?);
+  }
   Ok(
-    listener_files::listeners_of_session(&home, DISCORD.name, session)?
+    places
       .into_iter()
       .filter_map(|(key, _)| {
         split_key(&key, 3).and_then(|parts| {
@@ -145,10 +150,14 @@ pub(crate) async fn chain(
   let mut members = HashSet::from([root.to_string()]);
   for message in client.messages_after(channel, root).await? {
     let replies = reply_target_of(&message).is_some_and(|target| members.contains(target));
-    let posted = !replies
+    let mut posted = false;
+    if !replies
       && message.author.bot
-      && session.is_some()
-      && own_post::posted_session(features, &DISCORD, &message.id)? == session;
+      && let Some(session) = session.as_deref()
+      && let Some(poster) = own_post::posted_session(features, &DISCORD, &message.id)?
+    {
+      posted = post_heirs::is_own(features, &poster, session)?;
+    }
     if replies || posted {
       members.insert(message.id.clone());
       chain.push(message);

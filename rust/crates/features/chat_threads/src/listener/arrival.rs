@@ -17,6 +17,7 @@ use charliebot_store::{ChatEvent, control_events};
 use serde_json::{Map, Value, json};
 
 use crate::listener::place::ListenerPlace;
+use crate::listener::post_heirs;
 use crate::listener::sender_role::{BOT_NAME, SENDER_ROLE, SenderRole};
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
@@ -97,6 +98,17 @@ pub fn resolve(
   origin: &Value,
 ) -> Result<Option<Target>, ThreadReplyError> {
   Ok(holding_file(features, platform, origin)?.map(|(target, _)| target))
+}
+
+/// Whether the place that `target` named has moved to another session since. A move changes the file before its source
+/// can be archived, so a source seen archived by an elone has lost its places by the time this reads them.
+pub fn has_moved(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  origin: &Value,
+  target: &Target,
+) -> Result<bool, ThreadReplyError> {
+  Ok(resolve(features, platform, origin)?.is_some_and(|now| now.session_id != target.session_id))
 }
 
 /// The threads of a channel's listener file that hold a taken reply: a read point past the thread's own id. A channel's
@@ -247,16 +259,17 @@ pub async fn claim_thread_for_mention(
   Ok(())
 }
 
-/// Whether `message` is a post of `session_id` itself: the session's mark names it, or a post with no record that the
-/// bot's identity wrote. A post another session marked is no own post of this session. The intake's take and the land
-/// read this one answer.
+/// Whether `message` is a post of `session_id` itself: the session's mark names it or a session it succeeded by elone,
+/// or a post with no record that the bot's identity wrote. A post another session marked is no own post of this session.
+/// The intake's take and the land read this one answer.
 pub async fn is_own_post(
   adapter: &dyn ThreadAdapter,
+  features: &FeatureContext,
   session_id: &str,
   message: &ThreadMessage,
 ) -> Result<bool, ThreadReplyError> {
   match adapter.own_post_session(message)? {
-    Some(session) => Ok(session == session_id),
+    Some(poster) => post_heirs::is_own(features, &poster, session_id),
     None => adapter.is_bot_post(message).await,
   }
 }
@@ -310,7 +323,7 @@ pub async fn land(
   let platform = adapter.platform();
   let home = home_of(features)?;
   // A session's own post is not stored, and neither is a post by the bot's identity that predates the session record.
-  let own_post = is_own_post(adapter.as_ref(), &target.session_id, message).await?;
+  let own_post = is_own_post(adapter.as_ref(), features, &target.session_id, message).await?;
   // A platform's lookup of a person is a network call, so it runs before the control lock, and only for a message the
   // file sorts above its read point. A message that is not newer is never looked up.
   let (sender, bot_name) = if !own_post && sorts_above_read_point(platform, &home, target, message)?

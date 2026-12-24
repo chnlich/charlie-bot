@@ -20,9 +20,34 @@ use crate::thread_message::ThreadMessage;
 /// Take one `@` into the listening session of `target`. An archived session reopens first, as an `@` reopens a session
 /// that a summon opened. A person's mention cancels the batch that is armed and starts a round now, after the mention's
 /// `eyes` reaction; a bot's mention joins the batch like the messages around it. The stored mention names the sender's
-/// role. Returns the mention's stored event, or None when the session took nothing: a repeat of a mention it already
+/// role. A place that moves while the mention is on its way takes it in the session that holds it then. Returns the
+/// session and the mention's stored event, or None when the session took nothing: a repeat of a mention it already
 /// holds, or a mention that another event of the same `@` landed first.
 pub async fn take_mention(
+  adapter: &Arc<dyn ThreadAdapter>,
+  handles: &Arc<Handles>,
+  target: &Target,
+  origin: &Value,
+  mention: &ThreadMessage,
+) -> Result<Option<(String, ChatEvent)>, ThreadReplyError> {
+  let features = &handles.features;
+  let platform = adapter.platform();
+  let mut target = target.clone();
+  loop {
+    if let Some(stored) = take_into(adapter, handles, &target, origin, mention).await? {
+      return Ok(Some((target.session_id, stored)));
+    }
+    if !arrival::has_moved(features, platform, origin, &target)? {
+      return Ok(None);
+    }
+    let Some(now) = arrival::resolve(features, platform, origin)? else {
+      return Ok(None);
+    };
+    target = now;
+  }
+}
+
+async fn take_into(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   target: &Target,
@@ -42,7 +67,11 @@ pub async fn take_mention(
     return Ok(None);
   }
   let request_id = mention_request_id(platform.name, &mention.id);
-  let stored = if reopen_if_archived(handles, session_id, &request_id, true).await? {
+  let stored = if reopen_if_archived(handles, session_id, &request_id, true, || {
+    arrival::has_moved(features, platform, origin, target)
+  })
+  .await?
+  {
     // The reopened session takes the unread messages above its read points first. The mention moves a read point, so a
     // message left below it would never be read. The catch-up lands the mention too when the place holds it — as the
     // mention it is, since the reopen's request id names it — so the mention is then read from the log, whichever of the

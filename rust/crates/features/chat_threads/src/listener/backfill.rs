@@ -41,10 +41,11 @@ pub fn in_window(platform: &ThreadPlatform, messages: &[ThreadMessage], now_mill
 /// bot's identity also marks when they predate the session record.
 pub async fn takes(
   adapter: &dyn ThreadAdapter,
+  features: &FeatureContext,
   session_id: &str,
   message: &ThreadMessage,
 ) -> Result<bool, ThreadReplyError> {
-  Ok(!arrival::is_own_post(adapter, session_id, message).await?)
+  Ok(!arrival::is_own_post(adapter, features, session_id, message).await?)
 }
 
 /// Land one message into its target when the listener takes it, and the session takes inbound (an archived session takes
@@ -58,7 +59,7 @@ pub async fn land_taken(
   message: &ThreadMessage,
   mention_id: Option<&str>,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
-  if !takes(adapter.as_ref(), &target.session_id, message).await? {
+  if !takes(adapter.as_ref(), features, &target.session_id, message).await? {
     return Ok(None);
   }
   if !archive_policy::record_inbound(features, &target.session_id).await? {
@@ -165,7 +166,7 @@ pub async fn catch_up_target(
     if !above {
       continue;
     }
-    if takes(adapter.as_ref(), session_id, &message).await? {
+    if takes(adapter.as_ref(), features, session_id, &message).await? {
       unread.push(message);
     }
   }
@@ -178,7 +179,10 @@ pub async fn catch_up_target(
       return Ok(0);
     }
     let request_id = format!("{}-dm-catch-up:{session_id}", platform.name);
-    reopen::reopen_if_archived(handles, session_id, &request_id, false).await?;
+    reopen::reopen_if_archived(handles, session_id, &request_id, false, || {
+      arrival::has_moved(features, platform, origin, target)
+    })
+    .await?;
   }
   if !archive_policy::record_inbound(features, session_id).await? {
     for message in &unread {

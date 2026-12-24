@@ -136,8 +136,8 @@ pub async fn accept_gateway_message(
   let Some(target) = own_thread::resolve_mention(adapter, features, &origin, &thread).await? else {
     return Ok(None);
   };
-  mention::take_mention(adapter, handles, &target, &origin, &thread).await?;
-  Ok(Some(target.session_id))
+  let taken = mention::take_mention(adapter, handles, &target, &origin, &thread).await?;
+  Ok(Some(taken.map_or(target.session_id, |(session_id, _)| session_id)))
 }
 
 /// Takes one of the operator's messages in the operator DM: it lands in the session whose place its chain is,

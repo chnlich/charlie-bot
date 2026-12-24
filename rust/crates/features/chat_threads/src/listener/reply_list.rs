@@ -96,7 +96,7 @@ pub async fn judge(
   let mut known = HashSet::new();
   let mut listed: Vec<(String, Value)> = Vec::new();
   for message in messages {
-    if !takes(adapter.as_ref(), session_id, message).await? {
+    if !takes(adapter.as_ref(), features, session_id, message).await? {
       continue;
     }
     known.insert(message.id.clone());

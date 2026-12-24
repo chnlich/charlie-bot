@@ -12,6 +12,8 @@ use charliebot_core::test_support::LogCapture;
 use charliebot_services::Late;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
 use charliebot_tasks::task_input_prompt::compose_input_prompt;
 use serde_json::{Map, Value, json};
 
@@ -442,4 +444,376 @@ async fn a_slack_and_a_discord_place_each_answer_on_their_own_platform() {
   assert_eq!(slack.posts().len(), 1);
   assert_eq!(slack.posts()[0]["channel"], json!(FIRST));
   assert_eq!(home.fake().posts.len(), 1);
+}
+
+const PARENT: &str = "900000000000000002";
+const GUILD: &str = "900000000000000001";
+const DISCORD_THREAD: &str = "900000000000000030";
+const BOT_USER: &str = "600000000000000001";
+
+/// The session's stored inputs that carry the text.
+fn inputs_with(home: &ChannelHome, session_id: &str, text: &str) -> Vec<Value> {
+  home
+    .events(session_id)
+    .into_iter()
+    .filter(|event| event["content"].as_str().is_some_and(|content| content.ends_with(text)))
+    .collect()
+}
+
+/// How many launched runs of the session were handed an input that carries the text.
+fn runs_given(home: &ChannelHome, session_id: &str, text: &str) -> usize {
+  home
+    .launches()
+    .iter()
+    .filter(|(launched, inputs)| {
+      launched == session_id
+        && inputs
+          .iter()
+          .any(|input| input["content"].as_str().is_some_and(|content| content.ends_with(text)))
+    })
+    .count()
+}
+
+/// The session receives the message it stored, as a round that claimed it would.
+fn receive(home: &ChannelHome, session_id: &str, text: &str) {
+  let id = home.stored_event(session_id, text)["id"].as_str().expect("an id").to_string();
+  home.receive_input(session_id, &format!("run-{id}"), &id);
+}
+
+/// The manager source holds a Slack thread, a whole Slack channel and a Discord thread, each with a waiting message. The
+/// elone copies the history through `event_index`, so the messages are copied with it or not at all.
+async fn a_manager_source_moves_every_place(copy_waiting: bool) {
+  let slack = FakeApi::start(&[]).await;
+  let home = discord_test::Home::new_with_slack().await;
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home.fake().channel_objects.insert(
+    DISCORD_THREAD.to_string(),
+    json!({"id": DISCORD_THREAD, "type": 11, "name": "release", "parent_id": PARENT, "guild_id": GUILD}),
+  );
+  home.plain_session(SESSION).await;
+  let root = "1700000000.000100".to_string();
+  let thread_place = Place { channel: FIRST, root: Some(root.clone()) };
+  let channel_place = Place::channel(SECOND);
+  let discord_key = format!("{GUILD}-{PARENT}-{DISCORD_THREAD}");
+  home
+    .listen(&SLACK, &thread_place.key(), SESSION, "Slack thread", read_points(&root, Some(&root)))
+    .await;
+  home.listen(&SLACK, &channel_place.key(), SESSION, "Slack #two", read_points("", None)).await;
+  home
+    .listen(&DISCORD, &discord_key, SESSION, "Discord thread", read_points(DISCORD_THREAD, None))
+    .await;
+
+  let settings =
+    Settings { https_proxy: None, no_proxy: Some("127.0.0.1".to_string()), cert_file: None };
+  let discord_message = |id: &str, text: &str| {
+    json!({
+      "id": id, "channel_id": DISCORD_THREAD, "guild_id": GUILD, "content": text,
+      "author": {"id": discord_test::ALLOWED_USER, "username": "allowed", "bot": false},
+      "type": 0, "mentions": [], "timestamp": "2099-01-01T00:00:00Z",
+    })
+  };
+  let deliver = async |place: &Place, ts: &str, text: &str| {
+    handle_message(&place.message(ts, text).0, Some(TEAM), &home.handles, Arc::clone(&slack.client))
+      .await
+      .unwrap()
+  };
+  let deliver_discord = async |payload: &Value| {
+    let http = http_client::client(&settings).expect("the HTTP client builds");
+    let client = DiscordClient::new(http, home.api.clone(), discord_test::TEST_TOKEN.to_string());
+    handle_message_create(payload, &home.handles, Arc::new(client), BOT_USER).await.unwrap()
+  };
+  let (waiting_thread, waiting_channel) = (recent_ts(1), recent_ts(2));
+  let waiting_discord = discord_message(&discord_test::recent_snowflake(1), "waiting discord");
+  assert_eq!(
+    deliver(&thread_place, &waiting_thread, "waiting thread").await.as_deref(),
+    Some(SESSION)
+  );
+  assert_eq!(
+    deliver(&channel_place, &waiting_channel, "waiting channel").await.as_deref(),
+    Some(SESSION)
+  );
+  assert_eq!(deliver_discord(&waiting_discord).await.as_deref(), Some(SESSION));
+  let waiting = ["waiting thread", "waiting channel", "waiting discord"];
+  let files = |session: &str| {
+    [
+      home.listener(&SLACK, &thread_place.key()),
+      home.listener(&SLACK, &channel_place.key()),
+      home.listener(&DISCORD, &discord_key),
+    ]
+    .map(|file| file.map(|file| (file.session_id == session, file.read_points)))
+  };
+  let before = files(SESSION);
+  let source_events = home.events(SESSION);
+
+  // Index 0 holds the source's creation only.
+  let event_index = if copy_waiting { source_events.len() - 1 } else { 0 };
+  let (status, body) = home.elone(SESSION, event_index).await;
+  assert_eq!(status, StatusCode::OK, "{body}");
+  let next = body["id"].as_str().expect("the successor has an id").to_string();
+
+  assert_eq!(files(&next), before, "each file names the successor with the read points it had");
+  assert_eq!(home.replaced(SESSION).await, (Some(next.clone()), true));
+  for text in waiting {
+    assert_eq!(inputs_with(&home, &next, text).len(), 1, "{text} is stored once");
+    assert_eq!(runs_given(&home, &next, text), 1, "a run of the successor handles {text}");
+  }
+  let moved: Vec<String> = home.events(SESSION)[source_events.len()..]
+    .iter()
+    .map(|event| event["type"].as_str().unwrap_or_default().to_string())
+    .collect();
+  assert_eq!(
+    moved.iter().filter(|kind| *kind == "listener_moved").count(),
+    3,
+    "one move record for each place: {moved:?}"
+  );
+  assert!(
+    moved.iter().all(|kind| kind == "listener_moved" || kind == "task_closed"),
+    "the source records the moves and its close only: {moved:?}"
+  );
+  assert_eq!(home.pending_follow_wakes(&SLACK, SESSION).await, 0);
+  assert_eq!(home.pending_follow_wakes(&DISCORD, SESSION).await, 0);
+  assert_eq!(home.pending_follow_wakes(&SLACK, &next).await, 1, "one wake for the platform");
+  assert_eq!(home.pending_follow_wakes(&DISCORD, &next).await, 1);
+  let source_launches = home.launches().iter().filter(|(id, _)| id == SESSION).count();
+
+  let (later_thread, later_channel) = (recent_ts(11), recent_ts(12));
+  assert_eq!(deliver(&thread_place, &later_thread, "later thread").await, Some(next.clone()));
+  assert_eq!(deliver(&channel_place, &later_channel, "later channel").await, Some(next.clone()));
+  let later_discord = discord_message(&discord_test::recent_snowflake(2), "later discord");
+  home
+    .fake()
+    .channels
+    .insert(DISCORD_THREAD.to_string(), vec![waiting_discord.clone(), later_discord.clone()]);
+  assert_eq!(deliver_discord(&later_discord).await, Some(next.clone()));
+  assert!(home.replaced(SESSION).await.1, "no message reopens the source");
+  assert_eq!(home.events(SESSION).len(), source_events.len() + moved.len());
+  assert_eq!(home.launches().iter().filter(|(id, _)| id == SESSION).count(), source_launches);
+
+  // Each reply posts into the thread its message came from.
+  for text in waiting.iter().chain(&["later thread", "later channel", "later discord"]) {
+    receive(&home, &next, text);
+  }
+  let slack_adapter = slack_adapter(&home, &slack);
+  for (thread, ts) in [(&root, &later_thread), (&later_channel, &later_channel)] {
+    slack.set_thread_messages(vec![json!({"ts": ts, "user": "U_ALLOWED", "text": "hi"})]);
+    thread_entry::post_reply_to_thread(
+      &slack_adapter,
+      &home.handles,
+      &next,
+      "the answer",
+      Some(thread),
+      None,
+      None,
+      &[],
+      None,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{thread}: {error}"));
+  }
+  let posted: Vec<(Value, Value)> =
+    slack.posts().iter().map(|post| (post["channel"].clone(), post["thread_ts"].clone())).collect();
+  assert_eq!(posted, vec![(json!(FIRST), json!(root)), (json!(SECOND), json!(later_channel))]);
+  let discord_adapter = listener_adapter(&home.handles, {
+    let http = http_client::client(&settings).expect("the HTTP client builds");
+    DiscordClient::new(http, home.api.clone(), discord_test::TEST_TOKEN.to_string())
+  });
+  thread_entry::post_reply_to_thread(
+    &discord_adapter,
+    &home.handles,
+    &next,
+    "the answer",
+    Some(DISCORD_THREAD),
+    None,
+    None,
+    &[],
+    None,
+  )
+  .await
+  .expect("the Discord reply posts");
+  assert_eq!(home.fake().posts.last().expect("a post").0, DISCORD_THREAD);
+}
+
+#[tokio::test]
+async fn an_elone_moves_every_place_of_a_manager_source_and_its_copied_waiting_messages() {
+  a_manager_source_moves_every_place(true).await;
+}
+
+#[tokio::test]
+async fn an_elone_moves_the_waiting_messages_that_its_history_copy_leaves_behind() {
+  a_manager_source_moves_every_place(false).await;
+}
+
+/// A home whose session `SESSION` listens to the thread `root` of `FIRST`.
+async fn thread_listening(api: &FakeApi, root: &str, profile: TaskProfile) -> Home {
+  let home = Home::with_api(api);
+  if profile == TaskProfile::Manager {
+    home.plain_session(SESSION).await;
+  } else {
+    home.plain_session("s-parent").await;
+    let request = CreateTask {
+      request_id: format!("session-{SESSION}"),
+      task_parent_id: Some("s-parent".to_string()),
+      profile,
+      task: Some(serde_json::from_value(json!({"goal": "work"})).expect("a task spec")),
+      name: Some("worker".to_string()),
+      backend: Some("synthetic-slack".to_string()),
+      group: None,
+      session_id: Some(SESSION.to_string()),
+    };
+    home.features.store.create_task(request, TaskCaller::System, Map::new()).await.expect("worker");
+  }
+  home
+    .listen(
+      &SLACK,
+      &Place { channel: FIRST, root: Some(root.to_string()) }.key(),
+      SESSION,
+      "Slack thread",
+      read_points(root, None),
+    )
+    .await;
+  home
+}
+
+#[tokio::test]
+async fn an_elone_of_a_worker_source_moves_its_thread() {
+  let api = FakeApi::start(&[]).await;
+  let root = "1700000000.000100";
+  let home = thread_listening(&api, root, TaskProfile::Worker).await;
+  let place = Place { channel: FIRST, root: Some(root.to_string()) };
+
+  let next = home.elone_all(SESSION).await;
+
+  assert_eq!(home.listener(&SLACK, &place.key()).unwrap().session_id, next);
+  // A trigger that names the source wakes the successor and leaves the source archived.
+  trigger_master(
+    &home.features,
+    &home.handles.tasks.dispatch,
+    TriggerMasterRequest::new(SESSION, "check the build"),
+  )
+  .await
+  .expect("the wake runs");
+  assert_eq!(inputs_with(&home, &next, "check the build").len(), 1);
+  let after = recent_ts(1);
+  assert_eq!(take(&home, &api, &place.message(&after, "after").0).await, Some(next.clone()));
+  assert_eq!(home.replaced(SESSION).await, (Some(next.clone()), true));
+  receive(&home, &next, "after");
+  api.set_thread_messages(vec![
+    json!({"ts": root, "user": "U_ALLOWED", "text": "root"}),
+    json!({"ts": after, "user": "U_ALLOWED", "text": "after"}),
+  ]);
+  thread_entry::post_reply_to_thread(
+    &slack_adapter(&home, &api),
+    &home.handles,
+    &next,
+    "the answer",
+    None,
+    None,
+    None,
+    &[],
+    None,
+  )
+  .await
+  .expect("the successor answers with no listen command");
+  assert_eq!(api.posts().last().unwrap()["thread_ts"], json!(root));
+}
+
+#[tokio::test]
+async fn an_unanswered_summons_before_an_elone_is_answered_by_the_successor() {
+  let api = FakeApi::start(&[]).await;
+  let root = "1700000000.000100";
+  let home = thread_listening(&api, root, TaskProfile::Manager).await;
+  let summons = recent_ts(1);
+  api.set_thread_messages(vec![
+    json!({"ts": summons, "user": "U_ALLOWED", "text": "<@U_BOT> help"}),
+  ]);
+  let event = json!({
+    "type": "app_mention", "channel": FIRST, "user": "U_ALLOWED", "ts": summons, "thread_ts": root,
+    "text": "<@U_BOT> help",
+  });
+  handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+
+  let next = home.elone_all(SESSION).await;
+  assert_eq!(runs_given(&home, &next, "help"), 1);
+  receive(&home, &next, "help");
+  thread_entry::post_reply_to_thread(
+    &slack_adapter(&home, &api),
+    &home.handles,
+    &next,
+    "the answer",
+    None,
+    None,
+    None,
+    &[],
+    None,
+  )
+  .await
+  .expect("the successor answers the summons");
+
+  assert_eq!(api.posts().last().unwrap()["thread_ts"], json!(root));
+}
+
+#[tokio::test]
+async fn a_source_post_is_the_successors_own_and_two_elones_end_with_the_last_session() {
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  home.plain_session(SESSION).await;
+  let place = Place::channel(FIRST);
+  home.listen(&SLACK, &place.key(), SESSION, "Slack #one", read_points("", None)).await;
+  let first = home.elone_all(SESSION).await;
+  let last = home.elone_all(&first).await;
+  assert_eq!(home.listener(&SLACK, &place.key()).unwrap().session_id, last);
+  let post = |ts: &str, session: &str| {
+    json!({"type": "message", "channel": FIRST, "user": "U_BOT", "ts": ts, "text": "a post",
+      "metadata": {"event_type": "charliebot_post", "event_payload": {"key": "k", "session_id": session}}})
+  };
+  assert_eq!(take(&home, &api, &post(&recent_ts(1), SESSION)).await, None);
+  assert_eq!(take(&home, &api, &post(&recent_ts(2), &first)).await, None);
+
+  // The archived successor reopens for the operator's message in a thread where only the source posted.
+  let root = "1700000000.000100";
+  home.features.store.archive_session(&last).await.expect("the successor archives");
+  api.set_thread_messages(vec![post(root, SESSION)]);
+  let answer = json!({"type": "message", "channel": FIRST, "user": "U_ALLOWED", "ts": recent_ts(3),
+    "thread_ts": root, "text": "go on"});
+
+  assert_eq!(take(&home, &api, &answer).await, Some(last.clone()));
+  assert!(home.replaced(SESSION).await.1);
+}
+
+#[tokio::test]
+async fn a_clone_leaves_every_listener_file_as_it_was() {
+  let api = FakeApi::start(&[]).await;
+  let home = thread_listening(&api, "1700000000.000100", TaskProfile::Manager).await;
+  let key = Place { channel: FIRST, root: Some("1700000000.000100".to_string()) }.key();
+  let file = home.listener(&SLACK, &key);
+
+  home.features.store.fork_session(SESSION, None, None).await.expect("the clone");
+
+  assert_eq!(home.listener(&SLACK, &key), file);
+}
+
+/// A move that cannot write its listener file fails the elone: the source stays open and keeps the place, and no file
+/// names an archived source that has a successor.
+#[tokio::test]
+async fn a_failed_move_reports_the_error_and_leaves_the_source_open() {
+  let api = FakeApi::start(&[]).await;
+  let home = thread_listening(&api, "1700000000.000100", TaskProfile::Manager).await;
+  let key = Place { channel: FIRST, root: Some("1700000000.000100".to_string()) }.key();
+  let dir = crate::listener::arrival::home_of(&home.features)
+    .expect("the home resolves")
+    .join("listeners/slack");
+  let writable = std::fs::metadata(&dir).expect("the platform directory").permissions();
+  let mut read_only = writable.clone();
+  read_only.set_readonly(true);
+  std::fs::set_permissions(&dir, read_only).expect("the directory turns read-only");
+
+  let (status, body) = home.elone(SESSION, 0).await;
+
+  std::fs::set_permissions(&dir, writable).expect("the directory turns writable");
+  assert!(status.is_server_error(), "{status} {body}");
+  assert_eq!(home.replaced(SESSION).await, (None, false));
+  assert_eq!(home.listener(&SLACK, &key).unwrap().session_id, SESSION);
 }

@@ -269,7 +269,9 @@ pub async fn takes_reopen(
   let Some(meta) = features.store.get_session(&target.session_id).await? else {
     return Ok(false);
   };
-  if !archived_for_follow(features, &meta).await? {
+  if !archived_for_follow(features, &meta).await?
+    || arrival::has_moved(features, platform, origin, target)?
+  {
     return Ok(false);
   }
   Ok(
@@ -295,7 +297,11 @@ pub async fn land_reopened(
   let platform = adapter.platform();
   let session_id = target.session_id.as_str();
   let request_id = format!("{}-dm:{}", platform.name, message.id);
-  let stored = if reopen_if_archived(handles, session_id, &request_id, false).await? {
+  let stored = if reopen_if_archived(handles, session_id, &request_id, false, || {
+    arrival::has_moved(features, platform, origin, target)
+  })
+  .await?
+  {
     own_thread::catch_up_reopened(adapter, handles, target, origin, &request_id).await?;
     match arrival::stored_arrival(features, platform, session_id, &message.id)? {
       stored @ Some(_) => stored,

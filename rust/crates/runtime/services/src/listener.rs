@@ -10,6 +10,9 @@ use std::sync::Arc;
 pub use crate::hooks::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use crate::{HookError, RuntimeHooks};
 
+/// A thread-follow batch sleeps out this quiet delay from its newest message.
+pub const FOLLOW_QUIET_SECONDS: i64 = 10;
+
 /// Whether a listener file key names one thread of a channel (`thread`) or the whole channel (`channel`). The
 /// platform's own key reader decides it: a thread key reads back as an origin, a channel key does not.
 pub fn scope_of_key(platform: &dyn ListenerPlatform, key: &str) -> &'static str {

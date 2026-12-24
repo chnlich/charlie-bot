@@ -9,12 +9,14 @@ use std::fs;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::{Handles, build_handles};
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::trigger_files::TriggerStatus;
 use charliebot_store::{ChatEvent, CreateTask, StoreResult, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
@@ -22,6 +24,7 @@ use charliebot_tasks::dispatch::DispatchExecutor;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use tower::ServiceExt;
 
 use crate::listener::arrival;
 use crate::thread_base::ThreadPlatform;
@@ -208,6 +211,34 @@ impl ChannelHome {
       .expect("the session is created")
   }
 
+  /// Posts to the session's elone route, copying its history through `event_index`, and returns the status and body.
+  pub(crate) async fn elone(&self, session_id: &str, event_index: usize) -> (StatusCode, Value) {
+    let request = Request::post(format!("/api/sessions/{session_id}/elone"))
+      .header("content-type", "application/json")
+      .body(Body::from(json!({"event_index": event_index}).to_string()))
+      .expect("the elone request builds");
+    let response = charliebot_session_api::routes(&self.handles)
+      .oneshot(request)
+      .await
+      .expect("the router answers");
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.expect("the response body reads");
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+  }
+
+  /// `elone` of the session's whole history, returning the successor's id.
+  pub(crate) async fn elone_all(&self, session_id: &str) -> String {
+    let (status, body) = self.elone(session_id, self.events(session_id).len() - 1).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["id"].as_str().expect("the successor has an id").to_string()
+  }
+
+  /// The successor the session's metadata names, and whether the session is archived.
+  pub(crate) async fn replaced(&self, session_id: &str) -> (Option<String>, bool) {
+    let meta = self.meta(session_id).await;
+    (meta.successor_session_id, meta.status == SessionStatus::Archived)
+  }
+
   /// A manager session with no chat origin.
   pub(crate) async fn plain_session(&self, session_id: &str) -> SessionMetadata {
     self.create_session(session_id, &format!("session {session_id}"), Map::new()).await
@@ -384,6 +415,15 @@ impl ChannelHome {
   /// The run record of a turn that received `input_id` now: the input is claimed, as a round claims it.
   pub(crate) fn receive_input(&self, session_id: &str, run_id: &str, input_id: &str) {
     self.launch_run(session_id, run_id, &[input_id], &UtcDateTime::now().to_str());
+  }
+
+  /// Every pending input of the session is received by a run, as a round claims them.
+  pub(crate) fn receive_pending(&self, session_id: &str) {
+    let pending = self.handles.tasks.dispatch.pending_inputs(session_id).expect("the inputs read");
+    for (index, input) in pending.iter().enumerate() {
+      let id = input.to_value()["id"].as_str().expect("an input has an id").to_string();
+      self.receive_input(session_id, &format!("received-{index}"), &id);
+    }
   }
 
   /// The pending thread-follow wakes of `session_id` for `platform`.

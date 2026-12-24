@@ -1,14 +1,16 @@
 //! When a session began to listen to the place it holds, and the unread rule that rests on it. A channel listener holds
 //! no read point for a thread it has stored nothing from, so such a thread counts only the messages posted from the
 //! listening start on. The start is the time of the session's newest `listener` event that began a channel place; a
-//! thread place's event, such as an operator direct message opened on another platform, does not move it. The catch-up
-//! (`backfill`) and the reply judgment (`reply_list`) both read this rule.
+//! thread place's event, such as an operator direct message opened on another platform, does not move it. A place that an
+//! elone moved keeps the start its source had. The catch-up (`backfill`) and the reply judgment (`reply_list`) both read
+//! this rule.
 
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
+use crate::listener::post_heirs;
 use crate::thread_base::{ThreadPlatform, ThreadReplyError};
 use crate::thread_event::ThreadEventData;
 
@@ -22,6 +24,13 @@ pub fn listening_start_millis(
   else {
     return Ok(None);
   };
+  // An elone's move records on the successor when it ran, which is no new start: the source holds the start.
+  if let Some(source) = event.get(event_types::FROM_SESSION_ID).and_then(Value::as_str)
+    && post_heirs::is_own(features, source, session_id)?
+    && source != session_id
+  {
+    return listening_start_millis(features, source);
+  }
   let timestamp = event.get("timestamp").and_then(Value::as_str).ok_or_else(|| {
     ThreadReplyError::failure(format!("a listener event of {session_id} carries no timestamp"))
   })?;

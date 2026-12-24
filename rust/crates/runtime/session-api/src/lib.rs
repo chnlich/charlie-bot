@@ -12,6 +12,7 @@ mod fork_routes;
 mod handles;
 #[cfg(test)]
 mod hash_count_tests;
+pub mod listener_move;
 mod listener_overlay;
 #[cfg(test)]
 mod listener_overlay_tests;

@@ -12,6 +12,7 @@ use crate::listener::arrival::Target;
 use crate::listener::backfill;
 use crate::listener::operator_dm::{dm_label, land_reopened, register, takes_reopen};
 use crate::listener::operator_dm_place::{is_operator_dm_place, is_operator_message};
+use crate::listener::post_heirs;
 use crate::listener::sender_role::SenderRole;
 use crate::session_lock::session_lock_for;
 use crate::thread_base::{OperatorDm, ThreadAdapter, ThreadReplyError, arm_follow_trigger};
@@ -207,7 +208,11 @@ async fn pending_dm(
   let Some(root) = root_of(adapter, origin, messages) else {
     return Ok(None);
   };
-  let Some(session_id) = adapter.own_post_session(root)? else {
+  let Some(poster) = adapter.own_post_session(root)? else {
+    return Ok(None);
+  };
+  // An elone's successor takes over its source's direct-message places.
+  let Some(session_id) = post_heirs::heirs(features, &poster)?.pop() else {
     return Ok(None);
   };
   if features.store.get_session(&session_id).await?.is_none() {

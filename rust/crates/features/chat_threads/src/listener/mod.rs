@@ -25,6 +25,7 @@ pub mod own_post;
 pub(crate) mod own_thread;
 pub mod place;
 pub mod policy;
+pub mod post_heirs;
 pub(crate) mod reopen;
 pub mod reply;
 pub mod reply_list;

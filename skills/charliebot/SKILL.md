@@ -141,10 +141,12 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
 - The main chat panel shows only worker started/ended lines; full logs belong in the worker panel.
 - A user's unsubmitted message text is preserved per session across session switches.
 - Each CLI run starts in its own process session so it survives a server restart; the next boot reattaches live runs
-  and drains dead ones (`ended_at` from the raw log's last write), except `restart_reattach=False` backends and
-  improve-loop controllers. A reattached or drained run ends the way its
-  first launch would end. Before a host reboot, record the live runs; after it, report the interrupted ones and
-  check which to resume.
+  and drains dead ones (`ended_at` from the raw log's last write), except `restart_reattach=False` backends. A
+  reattached or drained run ends the way its first launch would end. An improve loop's controller is not a run: it
+  lives in the server process, and the next boot takes over each loop a dead server left mid-run — records the new
+  pid, keeps the lock, follows the live iteration or reads its recorded end — and marks `interrupted`, telling its
+  owner, a loop it cannot take over (`rust/crates/features/improve/src/resume.rs`). Before a host reboot, record the
+  live runs; after it, report the interrupted ones and check which to resume.
 - For CLC run end conditions, resume, context reset, landing or review, read the charlie-code `README.md`.
 
 ### Long-running remote commands and triggers

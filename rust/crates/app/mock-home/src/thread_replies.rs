@@ -1,7 +1,7 @@
 //! The chat thread messages of a version 21 serve home: thread replies whose text carries Slack mention markers
 //! (`<@U…>`), as a session that answers a thread stores them.
 //!
-//! Every `THREAD_SESSION_EVERY`th manager session whose live log closes a turn takes them, ahead of the last
+//! Every `MENTION_EVERY`th manager session whose live log closes a turn takes them, ahead of the last
 //! `master_done` of that log, so its newest round holds them. The lines are one inbound message from the person
 //! `SENDER_ID`, the acknowledgement of that input, and the `slack_reply` rows of `bodies`. The person
 //! `SILENT_ID` is mentioned and never sends a message. The acknowledgement keeps the inbound message from standing as
@@ -30,7 +30,7 @@ use crate::text;
 use crate::{DataVersion, Language, replies};
 
 /// One in this many manager sessions with a closed turn takes the thread messages, the first one included.
-const THREAD_SESSION_EVERY: usize = 25;
+const MENTION_EVERY: usize = 25;
 /// The person who sends the inbound message, and whose mention therefore has a name in the session.
 const SENDER_ID: &str = "U0EXAMPLE01";
 const SENDER_NAME: &str = "Sample Sender";
@@ -64,7 +64,7 @@ impl ThreadReplyPass {
     let Some((at, timestamp)) = last_separator(&text, log)? else {
       return Ok(0);
     };
-    let picked = self.managers.is_multiple_of(THREAD_SESSION_EVERY);
+    let picked = self.managers.is_multiple_of(MENTION_EVERY);
     self.managers += 1;
     if !picked {
       return Ok(0);

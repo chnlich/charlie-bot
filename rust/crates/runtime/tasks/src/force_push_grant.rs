@@ -5,6 +5,9 @@
 //! the branch's remote tip on its run record before its worker starts (`record_start_tip`). The push guard admits the
 //! granted push only while the remote still holds that tip (`push_guard::grant_refusal`), and the worker prompt names
 //! the push (`prompt_clause`). The grant lifts the push check for that branch and nothing else.
+//!
+//! No grant covers the default branch of a repository that `github.direct_land_repos` does not list: dispatch refuses it
+//! (`default_branch_dispatch_refusal`), and the push guard refuses the push of a grant stored earlier.
 
 use std::path::Path;
 
@@ -16,6 +19,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskSpec};
 use charliebot_store::{RunRecord, Store};
 use serde_json::{Map, json};
 
+use crate::direct_landing;
 use crate::git::{git_stdout, is_full_sha, subprocess_git_remote_attempt_timeout};
 use crate::push_guard::task_type_allows_branch_push;
 use crate::spawner_prompt::{self, Tokens};
@@ -56,6 +60,20 @@ pub fn dispatch_refusal(spec: &TaskSpec) -> anyhow::Result<Option<String>> {
     return Ok(Some(format!("--force-push-branch: {branch} is not a valid branch name")));
   }
   Ok(None)
+}
+
+/// The refusal of a dispatch whose grant names a branch that `direct_landing::default_branch_refusal` refuses, or
+/// `None`. `granted` is `github.direct_land_repos`.
+pub async fn default_branch_dispatch_refusal(
+  granted: Option<&[String]>,
+  spec: &TaskSpec,
+) -> Result<Option<String>, String> {
+  let (Some(branch), Some(repo)) = (spec.force_push_branch.as_deref(), spec.repo_path.as_deref())
+  else {
+    return Ok(None);
+  };
+  let refusal = direct_landing::default_branch_refusal(granted, Path::new(repo), branch).await?;
+  Ok(refusal.map(|detail| format!("--force-push-branch: {detail}")))
 }
 
 /// Records, on a work run of a granted task, the tip that the granted remote branch holds now, before the run's worker

@@ -185,6 +185,79 @@ fn test_main_refuses_an_expected_ref_the_worker_cannot_push_before_posting() {
 
 #[test]
 #[ignore = "integration"]
+fn test_main_refuses_a_grant_on_the_default_branch_of_an_unlisted_repository() {
+  let spawned = json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}});
+  let stub = start_stub(&[spawned.clone(), spawned.clone(), spawned]);
+  let github = "https://github.com/acme/widget.git";
+  let delegate = |field: &str, branch: &str| {
+    let sandbox = Sandbox::new();
+    sandbox.configure(stub.port, field);
+    let origin = sandbox.directory("home/origin.git");
+    let repo = sandbox.directory("home/repo");
+    let instead_of = format!("url.{}.insteadOf", origin.display());
+    for args in [
+      &["-C", path_text(&origin), "init", "-q", "--bare", "-b", "trunk"][..],
+      &["-C", path_text(&repo), "init", "-q"],
+      &["-C", path_text(&repo), "config", &instead_of, github],
+      &["-C", path_text(&repo), "remote", "add", "origin", github],
+      &[
+        "-C",
+        path_text(&repo),
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "seed",
+      ],
+      &["-C", path_text(&repo), "push", "-q", "origin", "HEAD:trunk"],
+    ] {
+      assert!(
+        std::process::Command::new("git").args(args).status().expect("git runs").success(),
+        "{args:?}"
+      );
+    }
+    sandbox.write("home/task_spec.md", SPEC);
+    let spec = sandbox.home().join("task_spec.md");
+    run(&mut sandbox.charliebot(&[
+      "delegate",
+      "--session",
+      "s1",
+      "--repo",
+      path_text(&repo),
+      "--base-branch",
+      "trunk",
+      "--task-type",
+      "quick-edit",
+      "--task-spec-file",
+      path_text(&spec),
+      "--keep-worktree",
+      "0",
+      "--force-push-branch",
+      branch,
+    ]))
+  };
+  let unlisted = "github:\n  direct_land_repos: []\n";
+
+  let refused = delegate(unlisted, "trunk");
+  assert_eq!(refused.code, 2, "{}", refused.stderr);
+  assert!(refused.stderr.contains("github.direct_land_repos"), "{}", refused.stderr);
+  assert!(stub.routes().is_empty());
+
+  for (field, branch) in
+    [(unlisted, "main"), ("github:\n  direct_land_repos: [acme/widget]\n", "trunk"), ("", "trunk")]
+  {
+    let accepted = delegate(field, branch);
+    assert_eq!(accepted.code, 0, "{field:?} {branch}: {}", accepted.stderr);
+  }
+  assert_eq!(stub.routes().len(), 3);
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_main_prints_readback_ids_when_the_response_is_lost() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"drop_after_request": true})]);

@@ -177,7 +177,7 @@ fn feature_context_with_entries(
 ) -> (TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary cron home");
   let checkout = served_repo_checkout(&home);
-  feature_context_at(home, entries, auto, login_hosts, checkout, &DiskFloor::default())
+  feature_context_at(home, entries, auto, login_hosts, checkout, &DiskFloor::default(), None)
 }
 
 /// A feature context whose repo root is `repo`, for a test that reads templates from a checkout of its own.
@@ -195,7 +195,16 @@ pub fn feature_context_with_repo_root(repo: &Path) -> (TempDir, Arc<TaskRuntime>
     &[],
     repo.to_path_buf(),
     &DiskFloor::default(),
+    None,
   )
+}
+
+/// A feature context whose config holds `github.direct_land_repos` as `listed`.
+pub fn feature_context_with_direct_land_repos(listed: Vec<String>) -> (TempDir, Arc<TaskRuntime>) {
+  let home = tempfile::tempdir().expect("temporary cron home");
+  let checkout = served_repo_checkout(&home);
+  let entries = [("synthetic", "synthetic", Mapping::new())];
+  feature_context_at(home, &entries, None, &[], checkout, &DiskFloor::default(), Some(listed))
 }
 
 /// The disk floor a test feature context serves. The served configuration reads it at each reload, and `set` rewrites
@@ -235,6 +244,7 @@ pub fn feature_context_on_home(home: TempDir, floor: &DiskFloor) -> (TempDir, Ar
     &[],
     checkout,
     floor,
+    None,
   )
 }
 
@@ -261,6 +271,7 @@ fn feature_context_at(
   login_hosts: &[&str],
   repo: PathBuf,
   floor: &DiskFloor,
+  direct_land_repos: Option<Vec<String>>,
 ) -> (TempDir, Arc<TaskRuntime>) {
   std::fs::create_dir_all(home.path().join("sessions")).expect("session directory provisions");
   std::fs::create_dir_all(home.path().join("config.d/cron.d")).expect("cron directory provisions");
@@ -303,6 +314,7 @@ fn feature_context_at(
   // A worker launch is held below `server.min_free_disk_gib`. The fixture serves the floor it is given, 0 unless a test
   // asks for one, so the check is off by default: the production default of 10 GiB can exceed a CI runner's free disk.
   cfg.server.min_free_disk_gib = floor.get();
+  cfg.github.direct_land_repos = direct_land_repos;
   for (id, backend_type, type_fields) in entries {
     cfg.backends.options.push(BackendOption {
       id: id.to_string(),

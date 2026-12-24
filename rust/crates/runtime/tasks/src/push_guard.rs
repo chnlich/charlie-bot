@@ -2,7 +2,8 @@
 //!
 //! The rule is the work-run push rule of `prompts/worker.md`: a work run pushes only its own task branch to `origin`,
 //! without force, and nothing else. A work run of a task with a force-push grant may also force-push the granted branch
-//! under a lease on its start tip (`force_push_grant`). A script-run task, a verify task and a cold-read task push
+//! under a lease on its start tip (`force_push_grant`), except the default branch of a repository that
+//! `github.direct_land_repos` does not list (`direct_landing::default_branch_refusal`). A script-run task, a verify task and a cold-read task push
 //! nothing. The one other push is the landing queue's: a quick-edit run's `charliebot land queue pr-merge` pushes
 //! `refs/land-turn/main` and the `refs/land-queue/` entries, and its push carries `LAND_QUEUE_PUSH_ENV`. A marked push
 //! is judged by the queue rule alone (`queue_refusal`), so it grants no branch, tag or main push. A review run and a
@@ -17,8 +18,10 @@ use charliebot_core::git::{GIT_PROGRAM, REMOTE_NAME, ancestry_args, heads_ref};
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::RunRecord;
 use charliebot_store::metadata::TaskType;
+use tokio::runtime::Builder;
 
 use crate::caller_identity::CallerIdentity;
+use crate::direct_landing;
 use crate::land_queue::is_queue_ref;
 use crate::push_guard_checked_out;
 
@@ -57,7 +60,8 @@ pub fn commit_refusal(caller: &CallerIdentity, repo: &Path, memory: &Path) -> Op
 
 /// The refusal of the push that `input` describes, or `None` when the push may run. `repo` is the directory the hook
 /// runs in, where the fast-forward check reads history. `landing_queue` is whether the push carries the landing queue's
-/// marker (`LAND_QUEUE_PUSH_ENV`), which judges it by the queue rule instead of the branch rule.
+/// marker (`LAND_QUEUE_PUSH_ENV`), which judges it by the queue rule instead of the branch rule. `direct_land_repos`
+/// reads `github.direct_land_repos`; only a push of the granted branch calls it.
 pub fn refusal(
   caller: &CallerIdentity,
   remote_name: &str,
@@ -65,6 +69,7 @@ pub fn refusal(
   input: &[u8],
   repo: &Path,
   landing_queue: bool,
+  direct_land_repos: &dyn Fn() -> anyhow::Result<Option<Vec<String>>>,
 ) -> anyhow::Result<Option<String>> {
   let lines = push_lines(input)?;
   if let Some(reason) = checked_out_refusal(remote_url, repo, &lines)? {
@@ -121,6 +126,17 @@ pub fn refusal(
     if let Some(granted) = grant
       && line.remote_ref == heads_ref(granted)
     {
+      if let Some(reason) = default_branch_reason(direct_land_repos, repo, granted) {
+        // No grant clause: it would name the refused branch as allowed.
+        return Ok(Some(push_refusal(
+          &caller.run.id,
+          remote_name,
+          line.remote_ref,
+          branch,
+          None,
+          &reason,
+        )));
+      }
       if let Some(reason) = grant_refusal(&caller.run, granted, line.remote_sha) {
         return Ok(Some(push_refusal(
           &caller.run.id,
@@ -156,6 +172,22 @@ pub fn refusal(
     }
   }
   Ok(None)
+}
+
+/// The reason the grant on `granted` does not cover it in `repo`, or `None` when it does. A config or a default branch
+/// that cannot be read refuses the granted push with that error, and leaves the run's other pushes to their own rules.
+fn default_branch_reason(
+  direct_land_repos: &dyn Fn() -> anyhow::Result<Option<Vec<String>>>,
+  repo: &Path,
+  granted: &str,
+) -> Option<String> {
+  let check = || -> Result<Option<String>, String> {
+    let listed = direct_land_repos().map_err(|error| format!("{error:#}"))?;
+    let runtime =
+      Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
+    runtime.block_on(direct_landing::default_branch_refusal(listed.as_deref(), repo, granted))
+  };
+  check().unwrap_or_else(Some)
 }
 
 /// The refusal of a push into a branch that a worktree of the local repository it lands in has checked out. It applies
@@ -232,7 +264,11 @@ fn branch_rule(branch: &str) -> String {
 /// The sentence that names a run's grant in a refusal, or nothing for a run that holds no grant.
 fn grant_clause(grant: Option<&str>) -> String {
   grant.map_or_else(String::new, |granted| {
-    format!(" Its force-push grant allows only a lease-checked force push of refs/heads/{granted} to {REMOTE_NAME}.")
+    format!(
+      " Its force-push grant allows only a lease-checked force push of refs/heads/{granted} to {REMOTE_NAME}, and never \
+       of the default branch of a repository that {} does not list.",
+      direct_landing::CONFIG_FIELD
+    )
   })
 }
 
@@ -311,6 +347,11 @@ mod tests {
 
   use super::*;
   use crate::land_queue::TURN_REF;
+
+  /// A profile without `github.direct_land_repos`.
+  fn no_field() -> anyhow::Result<Option<Vec<String>>> {
+    Ok(None)
+  }
 
   const BRANCH: &str = "charliebot/task-1794400000-synthetic";
 
@@ -399,13 +440,23 @@ mod tests {
 
     let first_push = line(&own, &repo.task_sha, &own, &zero);
     assert_eq!(
-      refusal(&implement, "origin", "origin", first_push.as_bytes(), &repo.path, false).unwrap(),
+      refusal(&implement, "origin", "origin", first_push.as_bytes(), &repo.path, false, &no_field)
+        .unwrap(),
       None
     );
 
     let fast_forward = line(&own, &repo.task_sha, &own, &repo.main_sha);
     assert_eq!(
-      refusal(&implement, "origin", "origin", fast_forward.as_bytes(), &repo.path, false).unwrap(),
+      refusal(
+        &implement,
+        "origin",
+        "origin",
+        fast_forward.as_bytes(),
+        &repo.path,
+        false,
+        &no_field
+      )
+      .unwrap(),
       None
     );
 
@@ -413,9 +464,10 @@ mod tests {
       ["refs/heads/main", "refs/heads/improve/example-1", "refs/notes/review", "refs/tags/v1"]
     {
       let refused = line(&own, &repo.task_sha, remote_ref, &zero);
-      let message = refusal(&implement, "origin", "origin", refused.as_bytes(), &repo.path, false)
-        .unwrap()
-        .expect("the ref is refused");
+      let message =
+        refusal(&implement, "origin", "origin", refused.as_bytes(), &repo.path, false, &no_field)
+          .unwrap()
+          .expect("the ref is refused");
       assert!(message.contains(remote_ref), "{message}");
       assert!(message.contains(&own), "{message}");
       assert!(message.contains("charliebot land"), "{message}");
@@ -423,22 +475,31 @@ mod tests {
 
     let deletion = line("(delete)", &zero, &own, &repo.task_sha);
     assert!(
-      refusal(&implement, "origin", "origin", deletion.as_bytes(), &repo.path, false)
+      refusal(&implement, "origin", "origin", deletion.as_bytes(), &repo.path, false, &no_field)
         .unwrap()
         .is_some()
     );
 
     let other_remote = line(&own, &repo.task_sha, &own, &zero);
     assert!(
-      refusal(&implement, "upstream", "upstream", other_remote.as_bytes(), &repo.path, false)
-        .unwrap()
-        .is_some()
+      refusal(
+        &implement,
+        "upstream",
+        "upstream",
+        other_remote.as_bytes(),
+        &repo.path,
+        false,
+        &no_field
+      )
+      .unwrap()
+      .is_some()
     );
 
     let rewound = line(&own, &repo.main_sha, &own, &repo.task_sha);
-    let message = refusal(&implement, "origin", "origin", rewound.as_bytes(), &repo.path, false)
-      .unwrap()
-      .expect("the rewind is refused");
+    let message =
+      refusal(&implement, "origin", "origin", rewound.as_bytes(), &repo.path, false, &no_field)
+        .unwrap()
+        .expect("the rewind is refused");
     assert!(message.contains("not a fast-forward"), "{message}");
   }
 
@@ -451,7 +512,8 @@ mod tests {
     for task_type in [Some("quick-edit"), None] {
       let caller = caller("work", task_type, Some(BRANCH));
       assert_eq!(
-        refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false).unwrap(),
+        refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false, &no_field)
+          .unwrap(),
         None
       );
     }
@@ -465,9 +527,10 @@ mod tests {
     let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
     for task_type in ["script-run", "verify", "cold-read"] {
       let caller = caller("work", Some(task_type), Some(BRANCH));
-      let message = refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false)
-        .unwrap()
-        .expect("the push is refused");
+      let message =
+        refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false, &no_field)
+          .unwrap()
+          .expect("the push is refused");
       assert!(message.contains("refuses every git push"), "{message}");
     }
   }
@@ -482,43 +545,68 @@ mod tests {
       line("(delete)", &zero, "refs/land-queue/1794355200000-1-owner", &repo.task_sha);
     let quick_edit = caller("work", Some("quick-edit"), Some(BRANCH));
     assert_eq!(
-      refusal(&quick_edit, "origin", "origin", turn.as_bytes(), &repo.path, true).unwrap(),
+      refusal(&quick_edit, "origin", "origin", turn.as_bytes(), &repo.path, true, &no_field)
+        .unwrap(),
       None
     );
     assert_eq!(
-      refusal(&quick_edit, "origin", "origin", entry_delete.as_bytes(), &repo.path, true).unwrap(),
+      refusal(
+        &quick_edit,
+        "origin",
+        "origin",
+        entry_delete.as_bytes(),
+        &repo.path,
+        true,
+        &no_field
+      )
+      .unwrap(),
       None
     );
 
     let implement = caller("work", Some("implement"), Some(BRANCH));
-    let message = refusal(&implement, "origin", "origin", turn.as_bytes(), &repo.path, true)
-      .unwrap()
-      .expect("refused");
+    let message =
+      refusal(&implement, "origin", "origin", turn.as_bytes(), &repo.path, true, &no_field)
+        .unwrap()
+        .expect("refused");
     assert!(message.contains("only a quick-edit task's"), "{message}");
     let no_type = caller("work", None, Some(BRANCH));
     assert!(
-      refusal(&no_type, "origin", "origin", turn.as_bytes(), &repo.path, true).unwrap().is_some()
+      refusal(&no_type, "origin", "origin", turn.as_bytes(), &repo.path, true, &no_field)
+        .unwrap()
+        .is_some()
     );
 
     let other_remote =
-      refusal(&quick_edit, "upstream", "upstream", turn.as_bytes(), &repo.path, true).unwrap();
+      refusal(&quick_edit, "upstream", "upstream", turn.as_bytes(), &repo.path, true, &no_field)
+        .unwrap();
     assert!(other_remote.is_some_and(|message| message.contains("only to origin")));
 
     let own = format!("refs/heads/{BRANCH}");
     let mixed = format!("{turn}{}", line("HEAD", &repo.task_sha, &own, &zero));
-    let message = refusal(&quick_edit, "origin", "origin", mixed.as_bytes(), &repo.path, true)
-      .unwrap()
-      .expect("refused");
+    let message =
+      refusal(&quick_edit, "origin", "origin", mixed.as_bytes(), &repo.path, true, &no_field)
+        .unwrap()
+        .expect("refused");
     assert!(message.contains(&own), "{message}");
     let not_an_entry = line("HEAD", &repo.task_sha, "refs/land-queue/garbage", &zero);
     assert!(
-      refusal(&quick_edit, "origin", "origin", not_an_entry.as_bytes(), &repo.path, true)
-        .unwrap()
-        .is_some()
+      refusal(
+        &quick_edit,
+        "origin",
+        "origin",
+        not_an_entry.as_bytes(),
+        &repo.path,
+        true,
+        &no_field
+      )
+      .unwrap()
+      .is_some()
     );
     let tag = line("HEAD", &repo.task_sha, "refs/tags/v1", &zero);
     assert!(
-      refusal(&quick_edit, "origin", "origin", tag.as_bytes(), &repo.path, true).unwrap().is_some()
+      refusal(&quick_edit, "origin", "origin", tag.as_bytes(), &repo.path, true, &no_field)
+        .unwrap()
+        .is_some()
     );
   }
 
@@ -529,9 +617,10 @@ mod tests {
     let own = format!("refs/heads/{BRANCH}");
     let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
     let caller = caller("work", Some("implement"), None);
-    let message = refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false)
-      .unwrap()
-      .expect("the push is refused");
+    let message =
+      refusal(&caller, "origin", "origin", push.as_bytes(), &repo.path, false, &no_field)
+        .unwrap()
+        .expect("the push is refused");
     assert!(message.contains("names no task branch"), "{message}");
   }
 
@@ -542,12 +631,18 @@ mod tests {
     let review = caller("review", Some("implement"), Some(BRANCH));
     let notes = line("refs/notes/review", &repo.task_sha, "refs/notes/review", &"0".repeat(40));
     assert_eq!(
-      refusal(&review, "origin", "origin", notes.as_bytes(), &repo.path, false).unwrap(),
+      refusal(&review, "origin", "origin", notes.as_bytes(), &repo.path, false, &no_field).unwrap(),
       None
     );
     let implement = caller("work", Some("implement"), Some(BRANCH));
-    assert_eq!(refusal(&implement, "origin", "origin", b"", &repo.path, false).unwrap(), None);
-    assert_eq!(refusal(&implement, "origin", "origin", b"\n\n", &repo.path, false).unwrap(), None);
+    assert_eq!(
+      refusal(&implement, "origin", "origin", b"", &repo.path, false, &no_field).unwrap(),
+      None
+    );
+    assert_eq!(
+      refusal(&implement, "origin", "origin", b"\n\n", &repo.path, false, &no_field).unwrap(),
+      None
+    );
   }
 
   #[test]
@@ -559,12 +654,15 @@ mod tests {
     let into_checked_out =
       line(&heads_ref(BRANCH), &repo.task_sha, &heads_ref(BRANCH), &repo.main_sha);
     assert!(
-      refusal(&review, "local", url, into_checked_out.as_bytes(), &repo.path, false)
+      refusal(&review, "local", url, into_checked_out.as_bytes(), &repo.path, false, &no_field)
         .unwrap()
         .is_some()
     );
     let free = line("refs/heads/main", &repo.main_sha, "refs/heads/free", &repo.main_sha);
-    assert_eq!(refusal(&review, "local", url, free.as_bytes(), &repo.path, false).unwrap(), None);
+    assert_eq!(
+      refusal(&review, "local", url, free.as_bytes(), &repo.path, false, &no_field).unwrap(),
+      None
+    );
   }
 
   #[test]
@@ -573,8 +671,43 @@ mod tests {
     let repo = repo();
     let implement = caller("work", Some("implement"), Some(BRANCH));
     let error =
-      refusal(&implement, "origin", "origin", b"only-two fields\n", &repo.path, false).unwrap_err();
+      refusal(&implement, "origin", "origin", b"only-two fields\n", &repo.path, false, &no_field)
+        .unwrap_err();
     assert!(format!("{error:#}").contains("does not hold"), "{error:#}");
+  }
+
+  /// An unlisted repository whose origin's default branch is `trunk`, so `main` and `release/main` are ordinary.
+  #[test]
+  #[ignore = "integration"]
+  fn a_grant_covers_every_branch_of_an_unlisted_repository_but_its_default() {
+    let repo = repo();
+    let origin = repo.path.with_file_name("origin.git");
+    let origin_path = origin.to_str().expect("a UTF-8 path");
+    git(&repo.path, &["init", "-q", "--bare", "-b", "trunk", origin_path]);
+    git(&repo.path, &["remote", "add", "origin", origin_path]);
+    git(&repo.path, &["push", "-q", "origin", "main:trunk"]);
+    let unlisted = || Ok(Some(Vec::new()));
+    let zero = "0".repeat(40);
+    let push = |granted: &str, listed: &dyn Fn() -> anyhow::Result<Option<Vec<String>>>| {
+      let mut caller = caller("work", Some("implement"), Some(BRANCH));
+      caller.task.as_mut().unwrap().force_push_branch = Some(granted.to_string());
+      caller.run.force_push_start_sha = Some(zero.clone());
+      let input = line("HEAD", &repo.task_sha, &heads_ref(granted), &zero);
+      refusal(&caller, "origin", origin_path, input.as_bytes(), &repo.path, false, listed).unwrap()
+    };
+    for branch in ["main", "release/main", "topic", BRANCH] {
+      assert_eq!(push(branch, &unlisted), None, "{branch}");
+    }
+    let message = push("trunk", &unlisted).expect("the default branch is refused");
+    assert!(message.contains(direct_landing::CONFIG_FIELD), "{message}");
+    assert_eq!(push("trunk", &no_field), None);
+
+    let unreadable = || anyhow::bail!("synthetic config error");
+    let message = push("trunk", &unreadable).expect("refused");
+    assert!(message.contains("synthetic config error"), "{message}");
+    fs::remove_dir_all(&origin).unwrap();
+    let message = push("topic", &unlisted).expect("refused");
+    assert!(message.contains("cannot tell whether"), "{message}");
   }
 
   #[test]

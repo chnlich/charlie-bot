@@ -168,7 +168,7 @@ test('a refused subscribe reaches the real session view failure path', () => {
   });
   // The page's sidebar namespace and session view load for real: nothing stands in for sessionSubscribeFailed.
   loadScripts(context.context, ['sidebar/namespace.js']);
-  loadScripts(context.context, ['sidebar/session-view.js']);
+  loadScripts(context.context, ['session-header.js', 'sidebar/session-view.js']);
   context.context.connectWS();
   const socket = lastSocket(context);
   socket.emitOpen();

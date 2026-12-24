@@ -1,13 +1,6 @@
 // ---------------------------------------------------------------------------
-// Usage display helpers
+// The streaming draft's paint
 // ---------------------------------------------------------------------------
-function formatTokens(n) {
-  return Math.round(n / 1000) + 'k';
-}
-
-function formatUsageCostValue(cost) {
-  return cost == null ? 'N/A' : '$' + cost.toFixed(2);
-}
 
 // Each stream delta carries the whole accumulated draft; the paint re-renders
 // it on a coalesced cadence (the incremental parse in markdown-renderer.js

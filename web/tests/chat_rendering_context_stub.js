@@ -38,6 +38,7 @@ function loadChatRenderingModules(context) {
   if (context.wc2chIsWide === undefined) context.wc2chIsWide = REAL_WC2CH_IS_WIDE;
   context.Chat.renderRoundRatingButtons = () => '';
   context.Chat.markFileLinks = () => {};
+  context.Chat.formatBubbleTime = (value) => context.formatTimeLabel(value);
   loadScripts(context, ['chat/rendering.js']);
 }
 

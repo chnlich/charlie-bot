@@ -186,7 +186,8 @@ module.exports = {
   readArtifactCommentsParts,
   indexScriptPaths,
   chatModules: () => scopedModules('chat/'),
-  sidebarModules: () => scopedModules('sidebar/'),
+  // The sidebar modules call the header's painters (session-header.js), which the page loads ahead of them.
+  sidebarModules: () => ['session-header.js', ...scopedModules('sidebar/')],
   loadScripts,
   scriptParts,
   createVmContext,

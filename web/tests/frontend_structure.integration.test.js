@@ -20,11 +20,13 @@
 // allowed. One global name is defined in one file only. web/static has no features/ and no
 // backends/ directory: those URL prefixes belong to package static files.
 //
-// web/templates/index.html loads core in five layers, lowest first:
+// web/templates/index.html loads core in six layers, lowest first:
 //
-//     base        platform.js to chat/shared.js: the helpers, config.js and the Chat and Sidebar namespaces,
-//                 then chat/displayed-session.js (the displayed session and the composer action queue)
-//     connection  view-requests.js (the session view's abortable request signals), websocket.js and tabs.js
+//     header      icons.js to session-header-paint.js: what the header's first paint runs on, ahead of and right
+//                 after the header's markup (config.js, the Chat namespace, chat/shared.js, the displayed session
+//                 and the composer action queue, the view requests, and the header's painters)
+//     base        platform.js to sidebar/namespace.js: the helpers and the Sidebar namespace
+//     connection  stream-draft.js, websocket.js and tabs.js
 //     chat view   chat/ratings.js to file-upload.js
 //     sidebar     sidebar/row-menu.js to sidebar/session-menus.js
 //     control     chat/input.js, websocket-handlers.js and app.js
@@ -43,6 +45,7 @@
 //     Chat.registerSeparatorButton
 //                                 web/static/js/chat/rendering.js (a button on each separator line)
 //     Chat.registerSeparatorPanel web/static/js/chat/turn-engine.js (a panel under a separator line that the engine reopens)
+//     registerBackendSwitcher     web/static/js/session-header.js (what posts a pick of the header's backend switch)
 //     registerCodeHighlightFlush  web/static/js/markdown-renderer.js (the flush that markdown-render.js registers)
 //     registerGroupMenuItem       web/static/js/sidebar/groups.js (an item of a group header's menu)
 //     registerSessionMenuItems    web/static/js/sidebar/groups.js (items of a session row's Settings menu)
@@ -70,7 +73,7 @@
 //     charliebot:active-session-changed
 //                                 web/static/js/sidebar/session-view.js (SESSION_ID names another session)
 //     charliebot:session-header-seed
-//                                 web/static/js/sidebar/session-open.js (the header paints it before the mount)
+//                                 web/static/js/session-header.js (the header paints it before the mount)
 //     charliebot:session-rendered
 //                                 web/static/js/sidebar/session-view.js (a session's history landed beside the composer)
 //     charliebot:session-data-load

@@ -1,9 +1,8 @@
 (function() {
   const Sidebar = globalThis.Sidebar;
   const {
-    viewState, paintUsageOffline, stopThinking, teardownActiveSessionView,
-    resumeThinkingIfMidThought, ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, setActiveBackendId,
-    setSwitchableBackends, updateActiveBackendBadges, renderUsageFromData, ensureSentinel,
+    viewState, stopThinking, teardownActiveSessionView,
+    resumeThinkingIfMidThought, ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, ensureSentinel,
     setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput, fillIfShort, renderErrorStack, showRenderFailure
   } = Sidebar.sessionViewParts;
 // ---------------------------------------------------------------------------
@@ -428,11 +427,8 @@ function renderSessionView(data, opts = {}) {
 function paintSessionView(data, {stored = false, opened = false} = {}) {
   const session = data.session;
   const messages = data.messages || [];
-  setActiveSessionBackend(session.backend);
-  setActiveBackendId(data.active_backend, { keepDisplayPool: true });
-  globalThis.ACTIVE_POOL_MEMBER = session.pool_member || null;
-  globalThis.ACTIVE_NATIVE_MODEL = session.native_model || null;
-  setSwitchableBackends(data.switchable_backends);
+  // The header's values land before the engine mounts, so the header has its final height when the mount pins the list.
+  paintSessionHeader(data);
   // A copy stored before the field existed carries none.
   Chat.setModelSwitch(data.model_switch || null);
   setActiveRoundRatings(session.round_ratings || {});
@@ -443,7 +439,6 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   // engine mounts: the worker's default view and its card depend on it. Only
   // a worker's bootstrap carries worker_summary.
   Chat.ForYou.setSession(session);
-  setDisplayedSessionPlatform(session.channel_platform ?? null);
   Chat.mountWorkerSummary(data.worker_summary || null);
   // The plan registry the answer carries: the link cards of the first row read it when the engine
   // mounts below, so it is set before that. An answer without the field (a registry over the wire
@@ -459,23 +454,6 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   viewState.sessionOlderBeforeCursor = data.oldest_message_ordinal;
   viewState.sessionLoadingMore = false;
   viewState.suppressScrollLoad = false;
-
-  // Update header — the displayed-session module owns the header name and the
-  // tab title; a render refreshes the name only.
-  refreshDisplayedSessionName(session.id, session.name);
-  // The header's second row (the listener pill) is painted from this session before the engine mounts, so the header
-  // has its final height when the mount pins the list.
-  document.dispatchEvent(new CustomEvent('charliebot:session-header-seed', {detail: {session}}));
-
-  // Update backend badge
-  updateActiveBackendBadges();
-
-  // Update events viewer link
-  const evLink = document.getElementById('events-link');
-  if (evLink) evLink.href = '/sessions/' + session.id + '/events';
-
-  // Update usage
-  renderUsageFromData(data.usage || null);
 
   // Build message HTML — the turn window engine takes over when the DOM
   // supports it; every session switch tears the previous engine down with it.

@@ -12,7 +12,6 @@
     suppressScrollLoad: false,
     triggerZoneFillCount: 0,
     lazySessionDataTimer: null,
-    switchableBackends: [],
     transcriptMode: null, // {sessionId} while the view shows one
     transcriptRevision: '',
     transcriptMessageCount: 0,
@@ -34,31 +33,6 @@
     olderPageRetryDelayMs: PAGE_REQUEST_RETRY_BASE_MS,
     olderPageRetryOnline: null,
   };
-function getDefaultBackendId() {
-  return DEFAULT_BACKEND_ID;
-}
-
-function getActiveBackendId() {
-  return globalThis.ACTIVE_BACKEND_ID || getDefaultBackendId();
-}
-
-// Sets the backend id the header and its menu read. A move to another id is a manual switch unless `keepDisplayPool`
-// is set: the session's own backend moves with it, and the member and model of the previous pool no longer apply.
-// The session view sets the session's backend and the member its turn runs on around its call with the flag set.
-function setActiveBackendId(backendId, { keepDisplayPool = false } = {}) {
-  const next = backendId || getDefaultBackendId();
-  if (!keepDisplayPool && next !== globalThis.ACTIVE_BACKEND_ID) {
-    setActiveSessionBackend(next);
-    globalThis.ACTIVE_POOL_MEMBER = null;
-    globalThis.ACTIVE_NATIVE_MODEL = null;
-  }
-  globalThis.ACTIVE_BACKEND_ID = next;
-}
-
-function setSwitchableBackends(backendIds) {
-  viewState.switchableBackends = Array.isArray(backendIds) ? backendIds : [];
-}
-
 // POST to switch this session's backend, then sync the header. On failure the
 // server's `detail` is surfaced and the control reverts to the active value.
 async function switchBackend(backendId) {
@@ -88,76 +62,6 @@ async function switchBackend(backendId) {
     rollbackBackendSelect(previousBadge);
     showToast('Backend switch failed: network error. Please try again.', true);
     console.error('switchBackend failed:', err);
-  }
-}
-
-function rollbackBackendSelect(badge) {
-  // Restore the dropdown to the currently-active backend without firing change.
-  // `badge` is the '#backend-badge' container; the live <select> is nested inside it.
-  const select = badge && badge.querySelector && badge.querySelector('select[data-backend-switch]');
-  if (select) select.value = getActiveBackendId();
-}
-
-function isKnownBackend(backendId) {
-  return isPoolBackend(backendId) || Boolean(typeof BACKEND_OPTIONS !== 'undefined' && BACKEND_OPTIONS[backendId]);
-}
-
-// The header's label for the open session: its own backend, with the member its current turn runs on and the model
-// its records carry. A session on an id the config holds as neither an option nor a pool carries the
-// "(not in config)" mark.
-function sessionHeaderLabel() {
-  const sessionBackend = getActiveSessionBackend() || getActiveBackendId();
-  const label = sessionModelLabel(
-    sessionBackend, globalThis.ACTIVE_POOL_MEMBER, globalThis.ACTIVE_NATIVE_MODEL, 'full');
-  return isKnownBackend(sessionBackend) ? label : `${label} (not in config)`;
-}
-
-// The label a backend id shows in the switch menu. The active entry shows the session's header label; any other
-// entry shows its own label, and an id the config holds as neither an option nor a pool shows "<id> (not in config)".
-function backendDisplayLabel(backendId) {
-  if (backendId === getActiveBackendId()) return sessionHeaderLabel();
-  if (!isKnownBackend(backendId)) return `${backendId} (not in config)`;
-  return sessionModelLabel(backendId, null, null, 'full');
-}
-
-// The switch markup the header last took. The usage poll calls updateActiveBackendBadges every 3 s while the session is
-// busy; rewriting an unchanged switch would replace its <select> and drop the focus or the pick the user is making.
-// The memo clears when the badge takes its plain label.
-let renderedSwitchMarkup = null;
-
-function updateActiveBackendBadges() {
-  const activeBackendId = getActiveBackendId();
-  const activeBackendLabel = backendDisplayLabel(activeBackendId);
-
-  const backendBadge = document.getElementById('backend-badge');
-  if (backendBadge) {
-    backendBadge.title = activeBackendLabel;
-    if (viewState.switchableBackends.length > 1 && SESSION_ID) {
-      renderSwitchableBackendBadge(backendBadge, viewState.switchableBackends, activeBackendId);
-    } else {
-      renderedSwitchMarkup = null;
-      backendBadge.textContent = activeBackendLabel;
-    }
-  }
-}
-
-function renderSwitchableBackendBadge(badge, backendIds, activeId) {
-  const options = backendIds.map((id) => {
-    const label = backendDisplayLabel(id);
-    return '<option value="' + id + '"' + (id === activeId ? ' selected' : '') + '>' + label + '</option>';
-  }).join('');
-  const markup = '<select data-backend-switch class="bg-slate-800 border border-slate-600 rounded text-slate-200 '
-    + 'text-xs px-1.5 py-0.5">' + options + '</select>';
-  if (markup === renderedSwitchMarkup) return;
-  renderedSwitchMarkup = markup;
-  badge.innerHTML = markup;
-  const select = badge.querySelector('select[data-backend-switch]');
-  if (select) {
-    select.value = activeId;
-    select.addEventListener('change', () => {
-      if (select.value !== activeId) switchBackend(select.value);
-    });
-    select.addEventListener('click', (e) => e.stopPropagation());
   }
 }
 
@@ -570,12 +474,13 @@ function buildEmptySessionBootstrap(session) {
   };
 }
 
+  registerBackendSwitcher(switchBackend);
+
   Sidebar.sessionViewParts = {
     viewState, stopThinking, teardownActiveSessionView, resumeThinkingIfMidThought,
-    ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, setActiveBackendId, setSwitchableBackends,
-    updateActiveBackendBadges, setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput,
+    ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput,
     buildEmptySessionBootstrap,
-    pollActiveSessionView, pollAfterTurn, getDefaultBackendId, getActiveBackendId, transcriptTarget,
+    pollActiveSessionView, pollAfterTurn, transcriptTarget,
     cancelTranscriptTarget,
     stopActiveSessionViewPolling, startThinking, updateThinkingTime, cancelMaster, switchBackend
   };

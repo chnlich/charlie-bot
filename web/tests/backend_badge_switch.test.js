@@ -87,7 +87,7 @@ function loadSessionContext({elements, BACKEND_OPTIONS, BACKEND_POOLS, ACTIVE_PO
   runIconModule(context);
   loadScripts(context, ['sidebar/namespace.js', 'sidebar/owed-read.js', 'sidebar/last-state.js']);
   // The page loads chat/shared.js before session-view.js; the header's label comes from its sessionModelLabel.
-  loadScripts(context, ['chat/namespace.js', 'chat/shared.js', 'sidebar/session-view.js']);
+  loadScripts(context, ['chat/namespace.js', 'chat/shared.js', 'session-header.js', 'sidebar/session-view.js']);
   return context;
 }
 

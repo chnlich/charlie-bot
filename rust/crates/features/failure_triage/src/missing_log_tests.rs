@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -28,9 +28,9 @@ fn a_stat_error_other_than_not_found_is_an_error() {
   fs::create_dir_all(&locked).unwrap();
   let log = locked.join("events.jsonl");
   fs::write(&log, "{}").unwrap();
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+  fs::set_permissions(&locked, Permissions::from_mode(0o000)).unwrap();
   let result = named_log_is_stored(&log);
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+  fs::set_permissions(&locked, Permissions::from_mode(0o755)).unwrap();
   assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
 }
 

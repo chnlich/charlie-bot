@@ -141,7 +141,10 @@ fn tokens(cause_line: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+  use tempfile::TempDir;
+
   use super::*;
+  use crate::judge::JudgeInput;
 
   const FIXTURE: &str = "\
 # LESSONS
@@ -168,7 +171,7 @@ The gateway returned a quota error.
 Nothing here matches the scope guard.
 ";
 
-  fn index() -> (tempfile::TempDir, LessonIndex) {
+  fn index() -> (TempDir, LessonIndex) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(LESSONS_FILE_NAME);
     std::fs::write(&path, FIXTURE).unwrap();
@@ -244,7 +247,7 @@ Nothing here matches the scope guard.
     let offset = candidates[0].body.find(cause_text).expect("the cause text is in the body");
     assert!(offset > 400, "the cause text starts at {offset}, inside the old 400-character cap");
 
-    let prompt = crate::judge::user_prompt(&crate::judge::JudgeInput {
+    let prompt = crate::judge::user_prompt(&JudgeInput {
       signature: "run:manager_turn:6:no cron task file under <path> names session_id".to_string(),
       kind: "manager_turn".to_string(),
       error_text: "no cron task file under <path> names session_id".to_string(),

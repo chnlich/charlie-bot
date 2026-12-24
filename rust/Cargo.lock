@@ -1084,6 +1084,7 @@ dependencies = [
  "anyhow",
  "axum",
  "charliebot-artifacts",
+ "charliebot-chat-threads",
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",

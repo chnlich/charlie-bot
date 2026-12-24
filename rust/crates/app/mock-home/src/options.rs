@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 /// output path (`names_output_path`). The session files that held that path therefore differ from version 18's, and no
 /// file of a version 19 home carries the path of the host that generated it. Version 20 adds one serve session whose
 /// chat links a sitrep page and an understanding page (`card_target`); its chat log is the one file of the home that
-/// carries the output path.
+/// carries the output path. Version 21 adds chat thread messages with mention markers to some manager sessions
+/// (`thread_replies`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]
@@ -32,6 +33,8 @@ pub enum DataVersion {
   V19,
   #[value(name = "20")]
   V20,
+  #[value(name = "21")]
+  V21,
 }
 
 impl DataVersion {
@@ -45,6 +48,7 @@ impl DataVersion {
       DataVersion::V18 => "18",
       DataVersion::V19 => "19",
       DataVersion::V20 => "20",
+      DataVersion::V21 => "21",
     }
   }
 
@@ -87,6 +91,11 @@ impl DataVersion {
   /// Whether the serve home holds the session whose links draw as artifact cards (`card_target`).
   pub(crate) fn seeds_card_target(self) -> bool {
     self >= DataVersion::V20
+  }
+
+  /// Whether some manager sessions hold chat thread messages whose replies carry mention markers (`thread_replies`).
+  pub(crate) fn seeds_thread_replies(self) -> bool {
+    self >= DataVersion::V21
   }
 
   /// Whether the artifact links and run records name the output path, as versions before 19 do. A version 19 home names

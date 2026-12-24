@@ -53,7 +53,7 @@ impl Store {
       };
       let mut start = CoveredFacts::default();
       let folded = fold_node_facts_from(
-        session_id,
+        &self.fold_session(session_id),
         &mut start.facts,
         &archive,
         0,

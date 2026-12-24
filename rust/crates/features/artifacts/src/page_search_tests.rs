@@ -4,26 +4,34 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use charliebot_compat::file_urls::mount_url;
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use serde_json::json;
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_support::features;
 
 /// 2026-11-10 12:00 UTC, the same day in every zone.
 const DAY: u64 = 1_794_312_000;
 
-struct Home(TempDir);
+struct Home {
+  _home: TempDir,
+  features: Arc<FeatureContext>,
+}
 
 impl Home {
   fn new() -> Self {
-    Self(tempfile::tempdir().expect("a temporary directory is available"))
+    let (_home, features) = features();
+    Self { _home, features }
   }
 
   fn session_dir(&self, session: &str) -> PathBuf {
-    let dir = self.0.path().join(session);
+    let dir = self.features.store.session_dir(session);
     fs::create_dir_all(dir.join("data")).expect("the session is created");
     fs::create_dir_all(dir.join("artifacts")).expect("the artifacts directory is created");
-    fs::write(dir.join("metadata.json"), json!({"name": format!("name of {session}")}).to_string())
+    let meta = SessionMetadata::new(session, format!("name of {session}"), TaskProfile::Manager);
+    let slots = self.features.hooks.metadata_slots();
+    fs::write(self.features.store.metadata_path(session), meta.to_json_string(&slots, true))
       .expect("the metadata is written");
     dir
   }
@@ -46,12 +54,13 @@ impl Home {
 
   /// Appends one event of `kind` to `log_session`'s log that links `file` of `owner`.
   fn link(&self, log_session: &str, kind: &str, owner: &str, file: &str) {
-    let url = mount_url(&self.0.path().join(owner).join("artifacts").join(file));
+    let url = mount_url(&self.features.store.session_dir(owner).join("artifacts").join(file));
     let text = format!("[page](https://host.example{url}#top)，已交付");
-    let event = match kind {
+    let mut event = match kind {
       "web_status" => json!({"type": kind, "web_status": {"waiting": [{"link": text}]}}),
       _ => json!({"type": kind, "content": text}),
     };
+    event["timestamp"] = json!("2026-11-10T12:00:00+00:00");
     let log = self.session_dir(log_session).join("data").join("chat_events.jsonl");
     let mut log = File::options().create(true).append(true).open(log).expect("the log opens");
     writeln!(log, "{event}").expect("the event is appended");
@@ -62,13 +71,13 @@ impl Home {
   }
 
   fn titles(&self, search: &PageSearch, query: &str) -> Vec<String> {
-    let rows = search.run(self.0.path(), query).expect("the search runs");
+    let rows = search.run(&self.features.store, query).expect("the search runs");
     rows.into_iter().map(|row| row.title).collect()
   }
 }
 
-#[test]
-fn only_a_page_its_own_session_linked_is_listed() {
+#[tokio::test]
+async fn only_a_page_its_own_session_linked_is_listed() {
   let home = Home::new();
   let search = PageSearch::default();
   home.page("one", "a.html", "<h1>Replied</h1>", 3);
@@ -79,15 +88,16 @@ fn only_a_page_its_own_session_linked_is_listed() {
   home.link("one", "web_status", "one", "b.html");
   home.link("one", "web_reply", "two", "d.html");
   home.link("one", "assistant", "one", "c.html");
+  home.link("one", "user", "one", "c.html");
+  home.link("one", "tool_result", "one", "c.html");
   assert_eq!(home.titles(&search, ""), ["Replied", "Status"]);
 
-  // The memo reads what the log gained, and the archived log counts too.
+  // A link appended after the checkpoint was written is found, and the archived log counts too.
   home.deliver("one", "c.html");
-  let data = home.session_dir("two").join("data");
   home.deliver("two", "d.html");
-  fs::create_dir_all(data.join("archives")).expect("the archive directory is created");
-  fs::rename(data.join("chat_events.jsonl"), data.join("archives/chat_events.0001.jsonl"))
-    .expect("the log is archived");
+  let cutoff = UtcDateTime::parse("2100-01-01T00:00:00Z").expect("the cutoff parses");
+  let archive = home.features.store.archive_events_before("two", cutoff).await;
+  assert!(archive.expect("the log is archived").is_some());
   assert_eq!(home.titles(&search, ""), ["Replied", "Status", "Disk only", "Linked elsewhere"]);
 }
 
@@ -100,7 +110,7 @@ fn a_delivered_newer_version_marks_the_old_one_and_a_language_variant_does_not()
   home.deliver("one", "report_v1.html");
   home.deliver("one", "report_zh_v3.html");
   let older = |search: &PageSearch| -> Vec<(String, bool)> {
-    let rows = search.run(home.0.path(), "").expect("the search runs");
+    let rows = search.run(&home.features.store, "").expect("the search runs");
     rows.into_iter().map(|row| (row.title, row.older)).collect()
   };
   let search = PageSearch::default();

@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use tokio::runtime::Builder;
+
 use super::tests::{config, emit_sink};
 use super::*;
 
@@ -15,11 +17,7 @@ fn a_held_transcript_read_leaves_the_async_thread_free() {
   let transcript = account.join("projects/work/session-id.jsonl");
   fs::create_dir_all(transcript.parent().unwrap()).unwrap();
   fs::write(&transcript, "{\"type\":\"user\",\"message\":{}}\n").unwrap();
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .max_blocking_threads(1)
-    .build()
-    .unwrap();
+  let runtime = Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
   runtime.block_on(async {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let holder = tokio::task::spawn_blocking(move || held.recv());

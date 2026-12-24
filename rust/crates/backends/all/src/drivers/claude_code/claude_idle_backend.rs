@@ -33,6 +33,7 @@ mod tests {
   use charliebot_core::test_support::synthetic_config;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use serde_json::json;
+  use serde_yaml::Mapping;
 
   use super::backend_unchanged;
 
@@ -53,7 +54,7 @@ mod tests {
       prompt_overlay: None,
       billing: None,
       backend_type: backend_type.to_string(),
-      type_fields: serde_yaml::Mapping::new(),
+      type_fields: Mapping::new(),
       visible: true,
     }
   }

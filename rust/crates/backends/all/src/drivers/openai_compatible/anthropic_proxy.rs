@@ -363,11 +363,12 @@ mod tests {
   use axum::response::Response;
   use charliebot_services::{FeatureContext, RuntimeHooks, test_home};
   use serde_json::{Value, json};
+  use tempfile::TempDir;
   use tower::ServiceExt;
 
   use super::*;
 
-  fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn feature_context() -> (TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().unwrap();
     let features = test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
     (home, features)

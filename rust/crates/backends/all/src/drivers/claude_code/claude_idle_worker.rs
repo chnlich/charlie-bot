@@ -197,9 +197,11 @@ pub fn arm(ctx: WorkerIdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
 
 #[cfg(test)]
 mod tests {
+  use tempfile::TempDir;
+
   use super::*;
 
-  fn write_transcript(rows: &[&str]) -> tempfile::TempDir {
+  fn write_transcript(rows: &[&str]) -> TempDir {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("session.jsonl"), rows.join("\n"))
       .expect("transcript is written");

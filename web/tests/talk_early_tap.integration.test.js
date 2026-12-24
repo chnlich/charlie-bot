@@ -633,6 +633,42 @@ test('a main thread busy right after the tap opened the microphone loses no audi
   }
 });
 
+// The person says words for 0.6 s, then a 0.25 s noise `gap` seconds after the words ended, then stays quiet.
+const sayThenNoise = (gap) => `(() => {
+  const {micGain, micContext} = window.__fake;
+  const at = micContext.currentTime + 0.1;
+  micGain.setValueAtTime(0.5, at);
+  micGain.setValueAtTime(0, at + 0.6);
+  setTimeout(() => window.__noise(250), (${0.7 + gap}) * 1000);
+  return performance.now() + 700;
+})()`;
+
+test('a noise during the hold costs the answer nothing: it plays and shows whole', async (t) => {
+  for (const gap of [0.6, 0.8, 1.0]) {
+    await withTrialPage(SIZES[0], {}, async (page) => {
+      await tapSelector(page, '#btn-talk', false);
+      await assertTrialListening(page);
+      // The detector learns the quiet room first.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await page.evaluate(`window.__fake.front.delayMs = 300; window.__fake.front.answerMs = 1200; true`);
+      const wordsEnd = await page.evaluate(sayThenNoise(gap));
+      // answerMs 1200 at 200 ms a part is six parts; all sent and all played means the whole answer was heard.
+      await until(() => page.evaluate(`window.__fake.playedAt.length === 6
+        && window.__fake.front.parts === 6`), 'the whole answer', 20000);
+      const played = await page.evaluate('window.__fake.playedAt');
+      const parts = await page.evaluate('window.__fake.front.parts');
+      assert.equal(played.length, parts, `every answer part played (${gap} s)`);
+      assert.ok(played[0] > wordsEnd, `no front audio before the words ended (${gap} s)`);
+      t.diagnostic(`noise ${gap} s after the words: first sound ${Math.round(played[0] - wordsEnd)} ms `
+        + `after they ended, ${parts} parts played`);
+      await until(() => page.evaluate(`${VOICE_LINES}.length >= 2`), 'the lines', 15000);
+      assert.deepEqual(await page.evaluate(VOICE_LINES), ['User: part1', 'Voice: answer1']);
+      assert.match(await page.evaluate(SCREEN_LOG), /answer1/);
+      assert.doesNotMatch(await page.evaluate(SCREEN_LOG), /answer2|part2/);
+    });
+  }
+});
+
 test('a browser that refuses the capture worklet still talks', async () => {
   await withTrialPage(SIZES[0], {}, async (page) => {
     await page.evaluate(`AudioWorklet.prototype.addModule = async () => { throw new Error('refused'); }; true`);

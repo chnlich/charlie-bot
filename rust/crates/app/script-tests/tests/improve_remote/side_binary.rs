@@ -4,7 +4,7 @@
 //! and a stub trial records that it ran, so a refused side shows that no trial started. No case takes the bench lock or
 //! starts a server.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -123,7 +123,7 @@ fn commit(sandbox: &Sandbox, repo: &Path, message: &str) -> String {
 fn install_df_stub(sandbox: &Sandbox) {
   let df = sandbox.bin().join("df");
   harness::copy_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join(DF_STUB), &df);
-  fs::set_permissions(&df, fs::Permissions::from_mode(0o755)).expect("make the df stub executable");
+  fs::set_permissions(&df, Permissions::from_mode(0o755)).expect("make the df stub executable");
 }
 
 fn checkout() -> Checkout {

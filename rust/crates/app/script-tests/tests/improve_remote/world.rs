@@ -17,10 +17,11 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::SystemTime;
 
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as URL_SAFE_NO_PAD;
-use charliebot_shell_harness::{self as harness, Env, Sandbox, write_executable};
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, write_executable};
 
 use super::shared_world::{git as run_git, sha256_hex};
 
@@ -911,7 +912,7 @@ pub fn scoped_command(env: &Env) -> Command {
 
 /// The current time in whole seconds since the epoch.
 pub fn now_seconds() -> i64 {
-  std::time::SystemTime::now()
+  SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
     .expect("the clock is after the epoch")
     .as_secs() as i64
@@ -1637,14 +1638,14 @@ impl World {
   }
 
   /// One launcher command with the world's environment and the given command line.
-  pub fn launcher_command_for(&self, env: &Env, command_line: &[String]) -> std::process::Command {
+  pub fn launcher_command_for(&self, env: &Env, command_line: &[String]) -> Command {
     let mut command = scoped_command(env);
     command.arg("bash").arg(self.launcher()).args(command_line);
     command
   }
 
   /// One launcher command for a claude member with the world's environment.
-  pub fn launcher_command(&self, env: &Env) -> std::process::Command {
+  pub fn launcher_command(&self, env: &Env) -> Command {
     self.launcher_command_for(env, &self.agent_arguments())
   }
 
@@ -1653,7 +1654,7 @@ impl World {
     self.sandbox.root().join("trim-bin")
   }
 
-  pub fn run(&self, env: &Env) -> harness::Run {
+  pub fn run(&self, env: &Env) -> Run {
     harness::run(&mut self.launcher_command(env))
   }
 

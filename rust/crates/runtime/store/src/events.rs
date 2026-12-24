@@ -171,6 +171,9 @@ impl Store {
   /// The identity is read under the session lock that every append holds, so it names a file that holds every event
   /// appended before the read.
   pub(crate) fn live_history(&self, session_id: &str) -> StoreResult<LiveHistory> {
+    if let Some(identity) = self.loading_marks.of(session_id) {
+      return Ok(LiveHistory::Cold(Some(identity)));
+    }
     let cache_entry = self.events_cache_entry(session_id);
     let cache = lock(&cache_entry, "session event cache mutex");
     match cache.as_ref() {

@@ -107,12 +107,20 @@ impl Store {
   /// live history, the log identity, `archive_offset` and the archive marks. The identity's size is the size of the log
   /// that holds exactly the events of that history.
   fn status_capture(&self, session_id: &str) -> StoreResult<StatusCapture> {
+    // A load in progress holds the lock and has published the identity this capture would read after waiting.
+    let loading = self.loading_marks.of(session_id);
     let cache_entry = self.events_cache_entry(session_id);
-    let cache = lock(&cache_entry, "session event cache mutex");
-    let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
+    let cache = loading.is_none().then(|| lock(&cache_entry, "session event cache mutex"));
+    let identity = match loading {
+      Some(identity) => Some(identity),
+      None => FileIdentity::read(&self.chat_events_path(session_id))?,
+    };
     let archived = self.read_archive_offset(session_id)?;
     let archive_marks = (archived > 0).then(|| self.archive_marks(session_id)).transpose()?;
-    let history = LiveHistory::under_cache_lock(&cache, identity);
+    let history = match &cache {
+      Some(cache) => LiveHistory::under_cache_lock(cache, identity),
+      None => LiveHistory::Cold(identity),
+    };
     Ok(StatusCapture { history, identity, archived, archive_marks })
   }
 

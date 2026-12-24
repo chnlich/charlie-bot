@@ -63,6 +63,7 @@ impl Hash for DerivedMapKey {
 
 struct State {
   dirty: HashSet<String>,
+  marks: HashMap<String, u64>,
   snapshot: HashMap<String, Map<String, Value>>,
   probe_signatures: HashMap<String, Vec<Value>>,
   poll_count: u64,
@@ -74,6 +75,7 @@ impl Default for State {
   fn default() -> Self {
     Self {
       dirty: HashSet::new(),
+      marks: HashMap::new(),
       snapshot: HashMap::new(),
       probe_signatures: HashMap::new(),
       poll_count: 0,
@@ -108,7 +110,13 @@ fn state() -> &'static Mutex<State> {
 pub fn mark_sidebar_dirty(session_id: &str) {
   let mut state = lock(state(), "sidebar state mutex");
   state.dirty.insert(session_id.to_string());
+  *state.marks.entry(session_id.to_string()).or_default() += 1;
   state.derived_generation += 1;
+}
+
+/// How many times this process has flagged the session. A discarded flag keeps its count.
+pub fn mark_count(session_id: &str) -> u64 {
+  lock(state(), "sidebar state mutex").marks.get(session_id).copied().unwrap_or(0)
 }
 
 /// Return whether one session needs a fresh sidebar probe.

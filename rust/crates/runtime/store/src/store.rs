@@ -30,6 +30,7 @@ use crate::event_types::SharedChatEvent;
 use crate::held_run_lists::HeldRunLists;
 use crate::hooks::{EventRenderer, RuntimeEventHooks};
 use crate::layout;
+use crate::loading_marks::LoadingMarks;
 use crate::lock::lock;
 use crate::metadata::{
   HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata,
@@ -510,6 +511,8 @@ pub struct Store {
   /// Reads of a node's history, each a call that hands out the live event list, cached or not.
   #[cfg(test)]
   pub(crate) history_reads: AtomicU64,
+  /// The identities that whole-log loads in progress are reading.
+  pub(crate) loading_marks: Arc<LoadingMarks>,
   pub(crate) next_events_cache_generation: AtomicU64,
   /// The next version a node-state memo entry takes when its state changes.
   pub(crate) next_node_state_version: AtomicU64,
@@ -652,6 +655,7 @@ impl Store {
       history_work: HistoryWorkCounters::default(),
       #[cfg(test)]
       history_reads: AtomicU64::new(0),
+      loading_marks: Arc::default(),
       next_events_cache_generation: AtomicU64::new(1),
       next_node_state_version: AtomicU64::new(1),
       #[cfg(test)]

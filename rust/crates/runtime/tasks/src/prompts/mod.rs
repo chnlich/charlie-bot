@@ -39,17 +39,13 @@ pub use render::{
 };
 pub use run_context::{ContextReadError, read_run_context};
 pub use snapshot::{
-  CHAR_COUNT_FIELD, PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change,
+  PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change,
 };
 pub use sources::{
   ChainLink, OverlayError, PARENT_GOAL_LABEL, RuleInputs, SessionGoals, build_segments,
   prompt_task_type, read_local_rule_body,
 };
 
-/// The snapshot file a run directory holds (`SNAPSHOT_FILENAME`).
-pub const SNAPSHOT_FILENAME: &str = "prompt_snapshot.json";
-/// The launch text file a run directory holds (`LAUNCH_TEXT_FILENAME`).
-pub const LAUNCH_TEXT_FILENAME: &str = "launch_prompt.md";
 /// The handoff note file a manager run directory holds for a turn-start pool switch (`HANDOFF_NOTE_FILENAME`).
 pub const HANDOFF_NOTE_FILENAME: &str = "handoff_note.md";
 /// The file a manager run directory holds its turn's `master_done` event in, so a fact lost to a rolled-back

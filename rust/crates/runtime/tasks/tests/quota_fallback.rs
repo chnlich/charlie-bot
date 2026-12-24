@@ -9,9 +9,9 @@ use charliebot_core::config::{PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 use charliebot_store::run_records::{self, RunRecord};
 use charliebot_store::{CreateTask, TaskCaller, control_events};
-use charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME;
 use charliebot_tasks::test_support::recovery_support::{Stack, script_option, settle_until};
 use serde_json::{Map, Value, json};
 

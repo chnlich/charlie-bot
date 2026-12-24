@@ -291,7 +291,7 @@ and the run-context read. On this branch neither has a caller outside `tests/tas
 `PromptEnv { cfg, registry, checkout }` gathers the inputs of one assembly. `checkout` is `charliebot_core::RepoRoot`,
 the validated checkout root held in typed startup state.
 
-- `prompts::SNAPSHOT_FILENAME`, `prompts::LAUNCH_TEXT_FILENAME`
+- `charliebot_store::run_records::SNAPSHOT_FILENAME`, `LAUNCH_TEXT_FILENAME`
 - `charliebot_services::turn::SCOPE_BASE`, `SCOPE_MEMORY`, `SCOPE_SUBTREE`, `SCOPE_NODE`, `SCOPE_TASTE`,
   `DELIVERY_FULL`, `DELIVERY_INDEX`
 - `prompts::MANAGER_KINDS`, `prompts::WORKER_KINDS`
@@ -306,7 +306,7 @@ the validated checkout root held in typed startup state.
 - `prompts::PromptBlock`
 - `PromptSnapshot::instructions_text`, `char_count`, `prompt_hash`, `to_json_dict`, `from_json_dict`
 - `prompts::assemble_snapshot`
-- `prompts::CHAR_COUNT_FIELD`, the key of the stored length
+- `charliebot_store::run_records::CHAR_COUNT_FIELD`, the key of the stored length
 - `prompts::snapshot_change` and `SnapshotChange`
 - `prompts::build_segments`, `prompts::RuleInputs`
 - `prompts::ChainLink { session_id, subtree_ref }`

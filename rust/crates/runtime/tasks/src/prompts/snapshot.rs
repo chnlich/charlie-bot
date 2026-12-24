@@ -8,6 +8,7 @@ use charliebot_services::turn::{
   SCOPE_BASE, SCOPE_GOAL, SCOPE_MEMORY, SCOPE_NODE, SCOPE_SUBTREE, SCOPE_TASTE,
 };
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
+use charliebot_store::run_records::CHAR_COUNT_FIELD;
 use serde_json::{Map, Value, json};
 
 use super::{PromptSource, RuleSegment, TaskPromptError};
@@ -20,9 +21,6 @@ const HASH_STYLE: JsonStyle = JsonStyle {
   key_separator: ": ",
   indent: None,
 };
-
-/// The key of a stored snapshot's measured length (`PromptSnapshot::char_count`).
-pub const CHAR_COUNT_FIELD: &str = "char_count";
 
 /// One ordered managed block: its origins, the SHA-256 of its text, its delivery, and the text itself.
 #[derive(Clone, Debug, PartialEq, Eq)]

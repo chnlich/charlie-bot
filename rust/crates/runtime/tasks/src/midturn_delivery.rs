@@ -285,8 +285,8 @@ mod tests {
   use serde_json::json;
   use tokio::io::AsyncWrite;
 
-  use crate::prompts::SNAPSHOT_FILENAME;
   use crate::test_fixtures;
+  use charliebot_store::run_records::SNAPSHOT_FILENAME;
 
   use super::*;
 
@@ -737,8 +737,11 @@ mod tests {
     run.claimed_at = Some(UtcDateTime::now());
     let run_dir = features.store.run_dir(session_id, run_id);
     std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(run_dir.join(crate::prompts::LAUNCH_TEXT_FILENAME), "Initial launch text\n")
-      .unwrap();
+    std::fs::write(
+      run_dir.join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME),
+      "Initial launch text\n",
+    )
+    .unwrap();
     std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run))
       .unwrap();
     run
@@ -833,8 +836,10 @@ mod tests {
     let run_id = "11111111-2222-3333-4444-555555555554";
     let run = claimed_run(&features, &parent.id, run_id);
     let (recorded, _state) = bind_gated_run(&features, home.path(), run_id).await;
-    let launch_path =
-      features.store.run_dir(&parent.id, run_id).join(crate::prompts::LAUNCH_TEXT_FILENAME);
+    let launch_path = features
+      .store
+      .run_dir(&parent.id, run_id)
+      .join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME);
 
     let first =
       offer(&features, &parent, &run, &[user_message("first", "Please update the entry.")])
@@ -902,7 +907,7 @@ mod tests {
     let run_dir = features.store.run_dir(&session.id, run_id);
     std::fs::create_dir_all(&run_dir).unwrap();
     std::fs::write(
-      run_dir.join(crate::prompts::LAUNCH_TEXT_FILENAME),
+      run_dir.join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME),
       "Initial launch text\n\n<!-- on-demand-context: skill:lantern-ledger=full -->\n",
     )
     .unwrap();
@@ -935,7 +940,8 @@ mod tests {
     run.native_session_id = native_session_id.map(str::to_string);
     let run_dir = features.store.run_dir(session_id, run_id);
     std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(run_dir.join(crate::prompts::LAUNCH_TEXT_FILENAME), launch).unwrap();
+    std::fs::write(run_dir.join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME), launch)
+      .unwrap();
     std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run))
       .unwrap();
   }
@@ -1109,8 +1115,10 @@ mod tests {
     let run_id = "11111111-2222-3333-4444-555555555555";
     let run = claimed_run(&features, &parent.id, run_id);
     let (recorded, state) = bind_gated_run(&features, home.path(), run_id).await;
-    let launch_path =
-      features.store.run_dir(&parent.id, run_id).join(crate::prompts::LAUNCH_TEXT_FILENAME);
+    let launch_path = features
+      .store
+      .run_dir(&parent.id, run_id)
+      .join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME);
 
     let follow_up = "Please update the big-ledger entry.";
     let first = offer(&features, &parent, &run, &[user_message("first", follow_up)]).await.unwrap();

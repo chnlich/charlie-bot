@@ -19,7 +19,7 @@ use charliebot_store::run_records::RunRecord;
 use charliebot_store::{ChatEvent, CompactValue, Store};
 
 use super::read_events::{self, ToolRead};
-use crate::prompts::LAUNCH_TEXT_FILENAME;
+use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 
 /// The opening of the HTML comment that records a turn's deliveries in the launch prompt.
 const MARKER_OPEN: &str = "<!-- on-demand-context: ";

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use charliebot_core::event_types;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
-use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
+use charliebot_store::run_records::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use charliebot_tasks::session_anchors;
 use charliebot_tasks::test_support::recovery_support::{
   BACKEND_ID, BACKEND_TYPE, FIXED_INSTRUCTIONS_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack,

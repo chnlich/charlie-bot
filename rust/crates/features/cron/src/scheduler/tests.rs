@@ -1316,7 +1316,7 @@ async fn fire_and_launch(
     features
       .store
       .run_dir(leaf_id, &run.id)
-      .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME)
+      .join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME)
       .is_file()
   })
   .await
@@ -1327,7 +1327,7 @@ fn launch_text(features: &FeatureContext, session_id: &str, run: &RunRecord) -> 
     features
       .store
       .run_dir(session_id, &run.id)
-      .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME),
+      .join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME),
   )
   .unwrap()
 }
@@ -1528,7 +1528,7 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
     features
       .store
       .run_dir(&leaf.id, &retry_id)
-      .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME),
+      .join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME),
   )
   .unwrap();
   assert!(prompt.contains(&failed_dir.display().to_string()), "{prompt}");

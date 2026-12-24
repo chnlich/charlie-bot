@@ -19,6 +19,7 @@ use charliebot_store::aggregator;
 use charliebot_store::metadata::{TASK_STATE, UtcDateTime};
 use charliebot_store::projection::MessageProjection;
 use charliebot_store::run_logs;
+use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, HostBoot, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME,
   OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF,
@@ -27,7 +28,6 @@ use charliebot_store::run_records::{
 };
 use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult, path_error};
 use charliebot_tasks::completion::LANDING_REF_PREFIX;
-use charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME;
 use lru::LruCache;
 use serde_json::{Value, json};
 

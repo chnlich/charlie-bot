@@ -19,16 +19,16 @@ use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{
   ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
 };
+use charliebot_store::run_records::SNAPSHOT_FILENAME;
 use charliebot_store::{
   AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, PatchTask,
   RunRecord, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store,
   StoreHookFuture, StoreHooks, StoreResult, StructuralBlockers, TaskCaller,
 };
 use charliebot_tasks::prompts::{
-  CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SNAPSHOT_FILENAME,
-  SessionGoals, assemble_coherent_snapshot, assemble_snapshot, build_segments,
-  capture_prompt_chain, capture_session_goals, prompt_task_type, read_run_context,
-  resolve_launch_overlay,
+  CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SessionGoals,
+  assemble_coherent_snapshot, assemble_snapshot, build_segments, capture_prompt_chain,
+  capture_session_goals, prompt_task_type, read_run_context, resolve_launch_overlay,
 };
 use charliebot_tasks::spawner_prompt::{SHARED_RULES_SECTION, WORKER_RUNTIME_GUARDS_SECTION};
 use serde_json::{Map, Value, json};

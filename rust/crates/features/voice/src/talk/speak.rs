@@ -222,6 +222,8 @@ async fn synthesize(endpoint: &str, model: &str, key: &str, text: &str) -> Resul
 #[cfg(test)]
 mod tests {
   use std::io::{Read, Write};
+  use std::net::TcpListener;
+  use std::thread::JoinHandle;
 
   use super::*;
 
@@ -229,8 +231,8 @@ mod tests {
   const MODEL: &str = "synthetic-speech";
 
   /// A local server that answers one request with `status` and `body`, and returns its base URL and the request.
-  fn stub(status: u16, body: String) -> (String, std::thread::JoinHandle<String>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+  fn stub(status: u16, body: String) -> (String, JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
     let address = listener.local_addr().expect("the local address");
     let handle = std::thread::spawn(move || {
       let (mut stream, _) = listener.accept().expect("accept a request");

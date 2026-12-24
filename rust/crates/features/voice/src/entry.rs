@@ -42,6 +42,8 @@ pub(crate) fn register_alone(registry: &mut RuntimeHooks) -> Result<(), HookErro
 
 #[cfg(test)]
 mod tests {
+  use charliebot_services::hooks::Phase;
+
   use super::*;
 
   #[test]
@@ -50,9 +52,7 @@ mod tests {
 
     registry.install_package("features.voice", register_alone).expect("register voice");
 
-    for phase in
-      [charliebot_services::hooks::Phase::Early, charliebot_services::hooks::Phase::Ready]
-    {
+    for phase in [Phase::Early, Phase::Ready] {
       assert!(registry.services_in(phase).iter().all(|service| service.name() != "speech"));
     }
   }

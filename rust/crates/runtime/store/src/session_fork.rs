@@ -77,9 +77,24 @@ struct EloneCallbacks<'a> {
 /// and the empty directories it made.
 struct PreparedHistorySpawn {
   meta: SessionMetadata,
+  /// The parent as staging read it.
+  parent: SessionMetadata,
   parent_session_dir: PathBuf,
   session_dir: PathBuf,
   staged_log: PathBuf,
+}
+
+/// Whether a child staged from `staged` still matches `fresh`: every parent field that the child's metadata or log
+/// copies is unchanged.
+fn inherits_the_same(staged: &SessionMetadata, fresh: &SessionMetadata) -> bool {
+  staged.name == fresh.name
+    && staged.backend == fresh.backend
+    && staged.group == fresh.group
+    && staged.profile == fresh.profile
+    && staged.task_parent_id == fresh.task_parent_id
+    && staged.task == fresh.task
+    && staged.subtree_prompt_ref == fresh.subtree_prompt_ref
+    && staged.node_prompt_ref == fresh.node_prompt_ref
 }
 
 impl Drop for PreparedHistorySpawn {
@@ -145,7 +160,8 @@ impl Store {
   /// `TaskTreeManager.run_elone_replacement`: replace one manager source with its elone child under the control lock.
   /// The steps run in order, and a failed step names the steps that completed in the log. The child's history copy
   /// runs before the lock: appends only extend the source's log, so the staged `[0, end)` prefix stays valid, and a
-  /// recycle rewrite fails the copy the same way it did inside the lock.
+  /// recycle rewrite fails the copy the same way it did inside the lock. A source whose copied metadata changed
+  /// meanwhile is staged again inside the lock.
   async fn run_elone_replacement(
     &self,
     source: &SessionMetadata,
@@ -156,6 +172,13 @@ impl Store {
   ) -> StoreResult<SessionMetadata> {
     let prepared = self.prepare_history_spawn(&source.id, Some(event_index), backend, "E").await?;
     let guard = self.control_lock().await;
+    let fresh = self.read_metadata_fresh(&source.id)?.ok_or_else(session_not_found)?;
+    let prepared = if inherits_the_same(&prepared.parent, &fresh) {
+      prepared
+    } else {
+      drop(prepared);
+      self.prepare_history_spawn(&source.id, Some(event_index), backend, "E").await?
+    };
     let mut completed = Vec::new();
     let callbacks = EloneCallbacks { redelivery, source_archive };
     let result = self.replace_source(&guard, source, prepared, &callbacks, &mut completed).await;
@@ -366,6 +389,7 @@ impl Store {
     self.write_history_file(&staged_log, parent_id, end, &tail)?;
     Ok(PreparedHistorySpawn {
       meta,
+      parent,
       parent_session_dir: self.session_dir(parent_id),
       session_dir,
       staged_log,
@@ -779,6 +803,35 @@ mod tests {
     let fresh_parent = store.read_metadata_fresh(&parent.id).unwrap().unwrap();
     assert_eq!(fresh_parent.successor_session_id.as_deref(), Some(child.id.as_str()));
     assert_eq!(fresh_parent.status, SessionStatus::Archived);
+  }
+
+  #[tokio::test]
+  async fn elone_restages_a_source_that_changed_before_the_control_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(make_store(home.path()));
+    let source = create_node(&store, "source", None, TaskProfile::Manager).await;
+    let dirs_before = session_dirs(&store).len();
+
+    let guard = store.control_lock().await;
+    let elone = tokio::spawn({
+      let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+      async move { store.elone_session(&id, 0, None, &NoRedelivery, &NoRedelivery).await }
+    });
+    // The staged child directory shows that the elone read the source and now waits for the lock.
+    while session_dirs(&store).len() == dirs_before {
+      tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    {
+      let _session_guard = store.lock_for(&source.id).await;
+      let mut fresh = store.read_metadata_fresh(&source.id).unwrap().unwrap();
+      fresh.name = "renamed".to_string();
+      store.save_metadata_locked(&mut fresh, false).unwrap();
+    }
+    guard.release().await.unwrap();
+
+    let child = elone.await.unwrap().unwrap();
+    assert_eq!(child.name, "Erenamed");
+    assert_eq!(session_dirs(&store).len(), dirs_before + 1, "the stale staging is removed");
   }
 
   #[tokio::test]

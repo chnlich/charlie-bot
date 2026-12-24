@@ -21,7 +21,4 @@ pub use correction::{Outcome, RuleModel, learn};
 pub use entry::register;
 pub use paths::page_link;
 pub use record::{Draft, Message, MessageKey, NeedsKind, State, derive};
-pub use rules::{
-  append as append_rule, default_path as rule_file_path, read as read_rules, remove as remove_rule,
-};
 pub use writer::{BackendRuleModel, RULE_CALL_TIMEOUT};

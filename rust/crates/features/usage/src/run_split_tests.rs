@@ -9,7 +9,7 @@ use super::{
   CLAUDE_CODE_SOURCE, KeepWhole, mark_gone_transcript_splits, mark_keep_whole, record_run_file,
   restore_runs, retire_whole_run, splits_per_call,
 };
-use crate::ledger::UsageLedger;
+use crate::ledger::{StoredRecord, UsageLedger};
 use crate::run_calls::{RunFacts, RunTotals, split_calls};
 use crate::run_fields::CHARLIE_BOT_SOURCE;
 
@@ -39,7 +39,7 @@ fn run_record(run: &str, sessions: &[&str]) -> UsageRecord {
 
 /// The run's two calls, split from the same totals as `run_record`: 60 and 40 input, 4 and 6 cache-read, and 20
 /// output, of which 11 streamed.
-fn split_run(run: &str, sessions: &[&str]) -> Vec<crate::ledger::StoredRecord> {
+fn split_run(run: &str, sessions: &[&str]) -> Vec<StoredRecord> {
   let objects = [
     json!({"type": "assistant", "message": {"id": "m1", "model": "claude-haiku-5-5", "usage": {
       "input_tokens": 60, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 4, "output_tokens": 5}}}),

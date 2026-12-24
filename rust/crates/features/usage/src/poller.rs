@@ -78,13 +78,15 @@ impl PollHost for ServerHost {
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+
   use charliebot_services::RuntimeHooks;
   use charliebot_services::test_home::features_over;
   use futures_util::FutureExt;
 
   use super::*;
 
-  fn feature_context(home: &std::path::Path) -> Arc<FeatureContext> {
+  fn feature_context(home: &Path) -> Arc<FeatureContext> {
     features_over(home, Arc::new(RuntimeHooks::new()))
   }
 

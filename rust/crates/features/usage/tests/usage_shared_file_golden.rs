@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
@@ -71,7 +72,7 @@ fn fixture() -> Value {
   let compressed = include_bytes!("fixtures/usage_shared_file_golden.json.gz");
   let mut decoder = GzDecoder::new(compressed.as_slice());
   let mut bytes = Vec::new();
-  std::io::Read::read_to_end(&mut decoder, &mut bytes).unwrap();
+  Read::read_to_end(&mut decoder, &mut bytes).unwrap();
   serde_json::from_slice(&bytes).unwrap()
 }
 

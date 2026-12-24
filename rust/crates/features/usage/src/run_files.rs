@@ -112,7 +112,7 @@ fn is_usage_captured(ledger: &UsageLedger, host: &str, run_dir: &Path) -> anyhow
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::path::Path;
+  use std::path::{Path, PathBuf};
 
   use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
   use charliebot_store::run_logs::RAW_LOG_NAME;
@@ -127,7 +127,7 @@ mod tests {
   const HOST: &str = "test-host";
 
   /// An ended run with its raw log, events log, conclusion and metadata.
-  fn ended_run(root: &Path) -> std::path::PathBuf {
+  fn ended_run(root: &Path) -> PathBuf {
     let run = root.join("run-1");
     fs::create_dir_all(&run).unwrap();
     fs::write(

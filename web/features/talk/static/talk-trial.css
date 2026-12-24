@@ -62,6 +62,8 @@
 #tab-talk #talk-trial:not(.has-lines) .trial-orb { --orb: min(36vh, 58vw, 360px); }
 #tab-talk #talk-trial:not(.has-lines) .trial-state { font-size: clamp(46px, min(7vw, 13vh), 124px); }
 #tab-talk #talk-trial:not(.has-lines) .trial-log { display: none; }
+/* The side column lives beside the log: before the first line the first view stays centred, column and all. */
+#tab-talk #talk-trial:not(.has-lines) .trial-body { display: none; }
 #tab-talk #talk-trial.has-lines .trial-hint { display: none; }
 
 #tab-talk .trial-log {
@@ -155,4 +157,115 @@
 @media (min-width: 3000px) {
   #tab-talk .trial-log { --said: 34px; --new: 72px; }
   #tab-talk .trial-actions button { width: 760px; }
+}
+
+/* The side column beside the talk: what the talk handed to other sessions and what needs Chao on the screen, from
+   the look route's answer. Wide windows put it beside the log; a phone stacks it under the log, which keeps the
+   scroll. The sizes and colors follow the approved demo. */
+#tab-talk .trial-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  gap: clamp(20px, 2vw, 64px);
+}
+#tab-talk .trial-body .trial-log { flex: 1.75 1 0; min-width: 0; }
+#tab-talk .trial-side {
+  --work: clamp(15px, 1.05vw, 34px);
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, 1.5vh, 16px);
+}
+#tab-talk .trial-side[hidden] { display: none; }
+#tab-talk .trial-side-title {
+  margin: 0;
+  font-size: clamp(12px, 0.9vw, 28px);
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #93c5fd;
+}
+#tab-talk .trial-item {
+  flex: 1 1 0;
+  min-height: min-content;
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 0.8vw, 24px);
+  text-decoration: none;
+  color: inherit;
+  padding: 10px clamp(14px, 1.2vw, 40px);
+  border: 1px solid #334155;
+  border-radius: 18px;
+  background: rgba(30, 41, 59, 0.72);
+}
+#tab-talk .trial-item-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#tab-talk .trial-item strong { font-size: var(--work); color: #f8fafc; }
+#tab-talk .trial-item small { font-size: calc(var(--work) * 0.72); color: #94a3b8; }
+#tab-talk .trial-pill {
+  flex: 0 0 auto;
+  font-size: calc(var(--work) * 0.68);
+  font-weight: 720;
+  border-radius: 99px;
+  padding: 0.2em 0.7em;
+  border: 1px solid;
+  white-space: nowrap;
+}
+#tab-talk .trial-working { color: #93c5fd; border-color: #3b82f6; }
+#tab-talk .trial-done { color: #34d399; border-color: rgba(52, 211, 153, 0.5); }
+#tab-talk .trial-chev { flex: 0 0 auto; display: flex; align-items: center; color: #64748b; }
+#tab-talk .trial-needs { border: 2px solid #f59e0b; background: rgba(120, 53, 15, 0.28); }
+#tab-talk .trial-needs em {
+  font-style: normal;
+  font-size: calc(var(--work) * 0.68);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fbbf24;
+}
+#tab-talk .trial-needs .trial-chev { color: #fbbf24; }
+#tab-talk .trial-needs strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#tab-talk .trial-more { margin: 0; color: #94a3b8; font-size: calc(var(--work) * 0.72); }
+
+@media (min-width: 1800px) { #tab-talk .trial-side { --work: clamp(20px, 1.05vw, 34px); } }
+
+/* Tablets keep the two columns tighter; the items wrap and drop the chevron. */
+@media (max-width: 1100px) {
+  #tab-talk .trial-body { gap: 12px; }
+  #tab-talk .trial-body .trial-log { flex: 1.6 1 0; }
+  #tab-talk .trial-side { --work: 15px; gap: 8px; }
+  #tab-talk .trial-item {
+    padding: 8px 10px;
+    gap: 6px;
+    border-radius: 14px;
+    flex-wrap: wrap;
+    align-content: center;
+  }
+  #tab-talk .trial-item-text { flex: 1 0 100%; gap: 2px; }
+  #tab-talk .trial-item .trial-chev { display: none; }
+}
+
+/* A phone stacks the column under the talk: the log keeps a floor that holds the newest line, with its own scroll,
+   and the column takes what is left of its content's height and scrolls the rest. */
+@media (max-width: 768px) {
+  #tab-talk .trial-body { flex-direction: column; gap: 10px; }
+  #tab-talk .trial-body .trial-log { flex: 1 0 0; min-height: 30vh; }
+  #tab-talk .trial-side { --work: 15px; flex: 0 1 auto; gap: 6px; }
+  #tab-talk .trial-item { flex: none; min-height: 48px; padding: 5px 12px; flex-wrap: nowrap; }
+  #tab-talk .trial-item-text { flex: 1; gap: 2px; }
+  #tab-talk .trial-item .trial-chev { display: flex; }
 }

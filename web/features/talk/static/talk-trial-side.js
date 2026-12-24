@@ -1,0 +1,135 @@
+// The trial talk's side column: what the talk handed to other sessions and whether an answer came, and in orange
+// what still needs Chao on the screen. The look route's answer is {waiting, handed}, newest first; the page's timer
+// hands each answer to show. This module owns only the column: it draws the newest three of each list, keeps the
+// talk's scroll and the keyboard focus across a redraw, and opens a handed session the way a sidebar pick does.
+
+(function talkTrialSide() {
+  const MAX = 3;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  // The link a waiting item opens in a new tab: an http(s) address, absolute or same-site. Anything else — a
+  // javascript: or data: address among them — draws no link and opens nothing.
+  function itemHref(link) {
+    if (typeof link !== 'string' || link === '') return null;
+    let url;
+    try {
+      url = new URL(link, location.origin);
+    } catch (error) {
+      return null;
+    }
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+  }
+
+  function chevron() {
+    const slot = el('span', 'trial-chev');
+    slot.innerHTML = cbIcon('disclosure', 20);
+    return slot;
+  }
+
+  function handedRow(item) {
+    const row = el('a', 'trial-item');
+    row.href = `/?session=${encodeURIComponent(String(item.session_id ?? ''))}`;
+    row.dataset.sideKey = `handed:${item.session_id ?? ''}`;
+    const text = el('span', 'trial-item-text');
+    text.append(el('strong', '', item.title), el('small', '', item.session_name));
+    row.append(
+      text,
+      el('span', `trial-pill ${item.done ? 'trial-done' : 'trial-working'}`, item.done ? 'Done' : 'Working'),
+      chevron());
+    row.addEventListener('click', (event) => {
+      // The sidebar's pick opens the session through switchSession, which ends the talk; the href stays as the
+      // no-handler fallback.
+      if (typeof switchSession !== 'function') return;
+      event.preventDefault();
+      switchSession(item.session_id);
+    });
+    return row;
+  }
+
+  function waitingRow(item) {
+    const row = el('a', 'trial-item trial-needs');
+    row.dataset.sideKey = `waiting:${item.item_id ?? ''}`;
+    const href = itemHref(item.link);
+    if (href) {
+      row.href = href;
+      row.target = '_blank';
+      row.rel = 'noopener noreferrer';
+    }
+    const text = el('span', 'trial-item-text');
+    text.append(
+      el('em', '', 'Needs you on screen'),
+      el('strong', '', item.text),
+      el('small', '', item.session_name));
+    row.append(text, chevron());
+    return row;
+  }
+
+  function moreLine(count) {
+    return el('p', 'trial-more', `+${count} more`);
+  }
+
+  // What the column draws of one answer: the shown entries and the "+N more" counts, so an answer that changes
+  // only past the newest three redraws nothing.
+  function projection(handed, waiting) {
+    return JSON.stringify([
+      handed.slice(0, MAX).map((item) => [item.session_id, item.session_name, item.title, !!item.done]),
+      handed.length,
+      waiting.slice(0, MAX).map((item) => [item.item_id, item.session_id, item.session_name, item.text, itemHref(item.link)]),
+      waiting.length,
+    ]);
+  }
+
+  function render(side, handed, waiting) {
+    if (!handed.length && !waiting.length) {
+      side.hidden = true;
+      side.replaceChildren();
+      delete side.dataset.drawn;
+      return;
+    }
+    side.hidden = false;
+    const active = document.activeElement;
+    const refocus = active && side.contains(active) ? active.dataset.sideKey : null;
+    const scrollTop = side.scrollTop;
+    side.replaceChildren();
+    if (handed.length) {
+      side.append(el('h2', 'trial-side-title', 'Handed off'));
+      for (const item of handed.slice(0, MAX)) side.append(handedRow(item));
+      if (handed.length > MAX) side.append(moreLine(handed.length - MAX));
+    }
+    for (const item of waiting.slice(0, MAX)) side.append(waitingRow(item));
+    if (waiting.length > MAX) side.append(moreLine(waiting.length - MAX));
+    side.scrollTop = scrollTop;
+    if (refocus) {
+      for (const node of side.querySelectorAll('[data-side-key]')) {
+        if (node.dataset.sideKey === refocus) {
+          node.focus({preventScroll: true});
+          break;
+        }
+      }
+    }
+  }
+
+  window.talkTrialSide = {
+    // The route's answer, or nothing: no data and two empty lists both leave the column absent.
+    show(data) {
+      const side = document.getElementById('talk-trial-side');
+      if (!side) return;
+      const waiting = Array.isArray(data?.waiting) ? data.waiting : [];
+      const handed = Array.isArray(data?.handed) ? data.handed : [];
+      const key = projection(handed, waiting);
+      if (side.dataset.drawn === key) return;
+      // The column narrows or widens the log, which rewraps its lines: a log at its newest line stays there.
+      const log = document.getElementById('talk-trial-log');
+      const atNewest = log.scrollHeight - log.scrollTop - log.clientHeight < 8;
+      render(side, handed, waiting);
+      if (atNewest) log.scrollTop = log.scrollHeight;
+      if (!side.hidden) side.dataset.drawn = key;
+    },
+  };
+})();

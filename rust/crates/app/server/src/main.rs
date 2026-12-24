@@ -767,7 +767,7 @@ impl StopSignal {
 
 #[cfg(test)]
 mod tests {
-  use std::fmt;
+  use std::fmt::Debug;
   use std::fs;
   use std::os::unix::fs::PermissionsExt;
   use std::path::{Path, PathBuf};
@@ -775,6 +775,7 @@ mod tests {
   use std::time::Duration;
 
   use charliebot_core::test_support::EventSink;
+  use charliebot_services::HookError;
   use charliebot_services::backend::Env;
   use charliebot_services::hooks::{Phase, Service, ServiceContext};
   use futures_util::future::BoxFuture;
@@ -798,7 +799,7 @@ mod tests {
       self.0.push((field.name().to_string(), value.to_string()));
     }
 
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
       self.0.push((field.name().to_string(), format!("{value:?}")));
     }
   }
@@ -1071,17 +1072,12 @@ mod tests {
     }
   }
 
-  fn slow_stop_package(
-    registry: &mut charliebot_services::RuntimeHooks,
-  ) -> Result<(), charliebot_services::HookError> {
+  fn slow_stop_package(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.service(Arc::new(SlowStop))
   }
 
   /// The feature context over the synthetic home `home`, assembled as `run` assembles it.
-  fn features_over(
-    home: &Path,
-    registry: Arc<charliebot_services::RuntimeHooks>,
-  ) -> Arc<FeatureContext> {
+  fn features_over(home: &Path, registry: Arc<RuntimeHooks>) -> Arc<FeatureContext> {
     charliebot_services::test_home::features_over(home, registry)
   }
 
@@ -1092,7 +1088,7 @@ mod tests {
       charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
     let home = tempfile::tempdir().expect("the synthetic home is created");
     std::fs::write(home.path().join("config.yaml"), "").expect("the synthetic config is written");
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.slow_stop", slow_stop_package)
       .expect("the test service registers");

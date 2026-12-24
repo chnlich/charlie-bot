@@ -170,6 +170,9 @@ mod tests {
   use super::*;
   use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
   use charliebot_disk_sweep::sweep::{SweepMode, SweepRoots, run_sweep};
+  use charliebot_usage_page::ledger::{UsageLedger, default_ledger_path};
+  use chrono::Utc;
+  use tokio::runtime::Builder;
 
   /// The boot seeding writes the store's commit gate on a fresh home. The gate names the `charliebot` beside the
   /// running executable, which is the release's own binary on a server.
@@ -212,11 +215,11 @@ mod tests {
     let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
     let remove_worktree = wired.hooks.worktree_remover().unwrap();
     let session_remove = wired.hooks.session_path_remover();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let result = runtime.block_on(run_sweep(
       roots,
       SweepMode::List,
-      chrono::Utc::now(),
+      Utc::now(),
       deadline,
       remove_worktree,
       session_remove,
@@ -267,12 +270,7 @@ mod tests {
       kept_files.push(run.join("agent.raw.ndjson"));
     }
     // The capture's ledger, with nothing captured in it.
-    charliebot_usage_page::ledger::UsageLedger::open(
-      charliebot_usage_page::ledger::default_ledger_path(home.path()),
-    )
-    .unwrap()
-    .close()
-    .unwrap();
+    UsageLedger::open(default_ledger_path(home.path())).unwrap().close().unwrap();
 
     let wired = register_all().expect("the listed packages register");
     let cfg = wired.hooks.load_config(home.path()).expect("the config loads");
@@ -283,12 +281,12 @@ mod tests {
     roots.host_services.crontab_command = "true".to_string();
     let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
     let remove_worktree = wired.hooks.worktree_remover().unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let report = runtime
       .block_on(run_sweep(
         roots,
         SweepMode::Apply,
-        chrono::Utc::now(),
+        Utc::now(),
         deadline,
         remove_worktree,
         wired.hooks.session_path_remover(),

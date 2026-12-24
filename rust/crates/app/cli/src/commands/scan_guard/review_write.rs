@@ -160,6 +160,7 @@ fn declaring_run(session_dir: &Path, run: &RunRecord) -> Result<RunRecord, Strin
 mod tests {
   use charliebot_core::run_token;
   use serde_json::json;
+  use tempfile::{Builder, TempDir};
 
   use super::*;
 
@@ -178,8 +179,8 @@ mod tests {
   /// `/tmp` and outside the worktree, so the boundary's `/tmp` allowance cannot mask a denial, while the only setup
   /// write — the symlink — stays inside the temporary directory.
   struct Fixture {
-    _home_dir: tempfile::TempDir,
-    _root_dir: tempfile::TempDir,
+    _home_dir: TempDir,
+    _root_dir: TempDir,
     home: PathBuf,
     worktree: PathBuf,
     outside: PathBuf,
@@ -221,9 +222,9 @@ mod tests {
       // The home must resolve outside /tmp — the boundary allows every /tmp write, and this fixture's refused
       // targets live under the home. /dev/shm is the tmpfs an improve round's write boundary opens as a device
       // path; /var/tmp stays closed there, so the fixture could not be built under it.
-      let home_dir = tempfile::Builder::new().prefix("home-").tempdir_in("/dev/shm").unwrap();
+      let home_dir = Builder::new().prefix("home-").tempdir_in("/dev/shm").unwrap();
       let home = std::fs::canonicalize(home_dir.path()).unwrap();
-      let root_dir = tempfile::Builder::new().prefix("root-").tempdir().unwrap();
+      let root_dir = Builder::new().prefix("root-").tempdir().unwrap();
       let root = std::fs::canonicalize(root_dir.path()).unwrap();
       let worktree_path = root.join("wt");
       std::fs::create_dir(&worktree_path).unwrap();
@@ -512,7 +513,7 @@ mod tests {
 
   #[test]
   fn a_tmpfs_output_inside_the_task_repo_path_is_admitted_and_an_unrelated_one_refused() {
-    let repo = tempfile::Builder::new().prefix("repo-").tempdir().unwrap();
+    let repo = Builder::new().prefix("repo-").tempdir().unwrap();
     assert!(paths::tmpfs_outside(repo.path(), &[]), "TMPDIR must resolve under a tmpfs root");
     let repo_path = std::fs::canonicalize(repo.path()).unwrap();
     let report = repo_path.join("report.md");

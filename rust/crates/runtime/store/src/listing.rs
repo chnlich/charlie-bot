@@ -198,13 +198,14 @@ impl Store {
       // No readable root: the walk has nothing to list.
       None => return Ok((Arc::new(Vec::new()), 0)),
     };
-    let cached = self.fresh_cached_metas()?;
     let mut rows = Vec::new();
     for session_id in names.iter() {
-      let metadata_path = root.join(session_id).join(METADATA_FILE_NAME);
-      let meta = match cached.get(session_id) {
-        Some(meta) => Some(Arc::clone(meta)),
+      // Each row is asked for by name, and its path is built only on a miss: a walk over tens of thousands of cached
+      // sessions then costs one lookup each.
+      let meta = match self.fresh_cached_meta(session_id)? {
+        Some(meta) => Some(meta),
         None => {
+          let metadata_path = root.join(session_id).join(METADATA_FILE_NAME);
           let signature = stat_signature(&metadata_path);
           match self.read_metadata_path(&metadata_path) {
             Ok(Some(meta)) => {

@@ -2660,8 +2660,9 @@ pub(crate) fn build_tree_index_until(
       inputs.push(read_tree_input(&dir, name, &mut relative)?);
     }
   }
-  // `fresh_cached_metas` uses the same per-entry stat check the listing build uses and returns shared metadata. The
-  // index owns Arcs, so cached metadata incurs no deep clone while building or serving the index.
+  // `fresh_cached_metas_until` uses the same per-entry stat check the listing build uses and returns
+  // shared metadata. The index owns Arcs, so cached metadata incurs no deep clone while building or
+  // serving the index.
   let Some(mut cached) = store.fresh_cached_metas_until(should_stop)? else {
     return Ok(None);
   };

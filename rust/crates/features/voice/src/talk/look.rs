@@ -5,11 +5,16 @@
 //! last `until`. A new item goes at once, with the replies held until then; replies alone go when the last such message
 //! is [`REPLY_HOLD`] old. The log is the only record of what was sent, so a restart sends nothing twice.
 //!
+//! A reply takes its time before it is in its log, and the logs are read one by one, so a call can find a later reply
+//! of one session and miss an earlier one of another. A call therefore hands over only replies that were already
+//! [`SETTLE`] old when it began to read, and `until` never passes that age. No reply older than [`REPLY_AGE`] is
+//! handed over at any call.
+//!
 //! The message holds other sessions' words. Each text is put on one line after a marker the server writes, so no text
 //! can add a line of its own; [`SERVER_NOTE`] heads the message.
 //!
-//! The answer is `waiting`, every open item, and `handed`, the sessions the trial session sent a message to, each
-//! `done` once that session has sent one back.
+//! The answer is `waiting`, every open item with the trial session's own first, and `handed`, the sessions the trial
+//! session sent a message to, each `done` once that session has sent one back.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -46,8 +51,12 @@ const ITEM_MARK: &str = "- item=";
 const REPLY_MARK: &str = "- reply ";
 /// The line of a message that left replies for the next one.
 const MORE_LINE: &str = "More replies follow in the next message.";
-/// How far back the first message's replies go.
-const FIRST_REPLIES: Duration = Duration::hours(12);
+/// The oldest reply that a message holds.
+const REPLY_AGE: Duration = Duration::hours(12);
+/// The age a reply has before it is handed over: more than the time between a reply's stamp and its line in the log.
+const SETTLE: Duration = Duration::seconds(5);
+/// The line of a message after replies passed [`REPLY_AGE`] unsent.
+const LEFT_OUT_LINE: &str = "Replies older than 12 hours were left out.";
 /// How long replies wait for a new item.
 const REPLY_HOLD: Duration = Duration::minutes(2);
 /// The most replies one message holds.
@@ -155,21 +164,24 @@ fn one_line(text: &str) -> String {
 }
 
 /// The message and its `until`, or `None` when nothing is to be sent now. `news.replies` are those after the log's
-/// `until`, oldest first; `since` is that time, or the first message's.
+/// `until`, or after [`REPLY_AGE`] ago before the first message, oldest first; `now` is the time the read began.
 fn message(
   log: &Log,
   news: &SessionNews,
   trial_session: &str,
-  since: UtcDateTime,
   now: UtcDateTime,
 ) -> Option<(String, UtcDateTime)> {
+  let oldest = UtcDateTime::from(now.into_inner() - REPLY_AGE);
+  let settled = UtcDateTime::from(now.into_inner() - SETTLE);
   let items: Vec<&NewsItem> = news
     .items
     .iter()
     .filter(|item| item.session_id != trial_session && !log.sent_items.contains(&item.item_id))
     .collect();
+  let others = || news.replies.iter().filter(|reply| reply.session_id != trial_session);
+  let left_out = others().any(|reply| reply.at <= oldest);
   let replies: Vec<&NewsReply> =
-    news.replies.iter().filter(|reply| reply.session_id != trial_session).collect();
+    others().filter(|reply| reply.at > oldest && reply.at <= settled).collect();
   let held =
     |sent_at: UtcDateTime| !log.more && now.into_inner() - sent_at.into_inner() < REPLY_HOLD;
   if items.is_empty() && (replies.is_empty() || log.sent_at.is_some_and(held)) {
@@ -201,6 +213,9 @@ fn message(
     }
     lines.push(line);
   }
+  if left_out {
+    lines.push(LEFT_OUT_LINE.to_string());
+  }
   if count > 0 {
     lines.push("Replies:".to_string());
   }
@@ -213,11 +228,10 @@ fn message(
       one_line(&reply.text).chars().take(REPLY_CHARS).collect::<String>()
     ));
   }
-  let last_reply = replies[..count].last().map(|reply| reply.at);
-  let until = match last_reply {
-    Some(at) if more => at,
-    // Every reply read is in the message, and each was read after the items, so the newest time held is safe.
-    _ => items.iter().filter_map(|item| item.since).chain(last_reply).fold(since, Ord::max),
+  let until = match replies[..count].last() {
+    Some(last) if more => last.at,
+    // Every settled reply is in the message. A log written before this rule can hold a later `until`.
+    _ => log.until.map_or(settled, |until| until.max(settled)),
   };
   if more {
     lines.push(MORE_LINE.to_string());
@@ -235,10 +249,10 @@ async fn run(look: &Look, session: &str) -> anyhow::Result<Value> {
       .await??
   };
   let now = UtcDateTime::now();
-  let since = log.until.unwrap_or_else(|| UtcDateTime::from(now.into_inner() - FIRST_REPLIES));
+  let since = log.until.unwrap_or_else(|| UtcDateTime::from(now.into_inner() - REPLY_AGE));
   let read = features.hooks.session_news_reader()?;
   let news = read(Arc::clone(features), session.to_string(), since).await?;
-  if let Some((content, until)) = message(&log, &news, session, since, now) {
+  if let Some((content, until)) = message(&log, &news, session, now) {
     let dispatch = Arc::clone(&look.tasks.get().dispatch);
     let fields = json!({
       "fields": {(UNTIL_FIELD): until.to_str()},
@@ -249,8 +263,10 @@ async fn run(look: &Look, session: &str) -> anyhow::Result<Value> {
       .await?;
     dispatch.dispatch_pending(session).await?;
   }
-  let waiting: Vec<Value> = news
-    .items
+  // The trial session's own items first; the sort is stable, so the others keep their order.
+  let mut open: Vec<&NewsItem> = news.items.iter().collect();
+  open.sort_by_key(|item| item.session_id != session);
+  let waiting: Vec<Value> = open
     .iter()
     .map(|item| {
       json!({

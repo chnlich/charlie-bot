@@ -9,8 +9,8 @@ use std::path::Path;
 use std::process::Stdio;
 
 use charliebot_core::git::{
-  GIT_DIR_ENV, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, GIT_PROGRAM, GIT_WORK_TREE_ENV,
-  REMOTE_NAME, heads_ref, strip_remote_ref,
+  GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, REMOTE_NAME, command_in, heads_ref,
+  strip_remote_ref,
 };
 use charliebot_store::Store;
 use charliebot_store::metadata::{TaskSpec, TaskType};
@@ -120,13 +120,9 @@ async fn on_origin(repo: &Path, reference: &str) -> Result<bool, Unpushable> {
       repo.display()
     ))
   };
-  let mut command = Command::new(GIT_PROGRAM);
+  let mut command = Command::from(command_in(repo));
   command
-    .arg("-C")
-    .arg(repo)
     .args(["ls-remote", "--exit-code", "--refs", REMOTE_NAME, reference])
-    .env_remove(GIT_DIR_ENV)
-    .env_remove(GIT_WORK_TREE_ENV)
     .env(GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF)
     .stdin(Stdio::null())
     .kill_on_drop(true);

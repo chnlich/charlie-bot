@@ -1,5 +1,5 @@
 //! Git facts the server shares: the reads it makes in the repository root, the plain run whose exit status and
-//! streams a caller reads, the timed and untimed runs that an async caller awaits, the ref-name check, the arguments
+//! streams a caller reads, the command for a run that no inherited environment redirects, the timed and untimed runs that an async caller awaits, the ref-name check, the arguments
 //! of the object-existence probe, of the merge-base queries and of the worktree add, remove and prune commands, the
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
@@ -149,6 +149,15 @@ fn git_program() -> (String, Vec<String>) {
 #[cfg(not(feature = "test-hooks"))]
 fn git_program() -> (String, Vec<String>) {
   (GIT_PROGRAM.to_string(), Vec::new())
+}
+
+/// A `git -C <repo>` command without the inherited `GIT_DIR` and `GIT_WORK_TREE`. A git hook runs with them set to
+/// the repository whose hook it is, and git would read that repository in place of the one `-C` selects. The caller
+/// adds the arguments and runs the command.
+pub fn command_in(repo: &Path) -> Command {
+  let mut command = Command::new(GIT_PROGRAM);
+  command.arg("-C").arg(repo).env_remove(GIT_DIR_ENV).env_remove(GIT_WORK_TREE_ENV);
+  command
 }
 
 /// The stripped stdout of `git <args>` run in `repo_root`, or `None` when git is missing, exits

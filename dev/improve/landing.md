@@ -280,8 +280,9 @@ edits, so every `dev/improve/` path the round reads or runs means its copy under
 the `skills/` tree of the same revision at `$IMPROVE_SKILLS_DIR`; every skill file the round reads comes from there,
 whatever path a text names, because `skill-reads.sh` counts every rooted skill path a command names, whatever the
 command's result, and a pull request does not merge while the round's event log or review record reads a skill file
-from any other copy. A codex
-round's discovery lists skills from `$IMPROVE_SKILLS_DIR` only.
+from any other copy. A text that names a skill and a genre means `$IMPROVE_SKILLS_DIR/<skill>/SKILL.md` and
+`$IMPROVE_SKILLS_DIR/<skill>/genres/<genre>.md`. A codex round's discovery lists skills from
+`$IMPROVE_SKILLS_DIR` only.
 
 Before the round's agent starts, the runner fetches `origin`, detaches the clone's HEAD at `origin/main`, stashes the
 clone's uncommitted work (untracked included; ignored files are not), and sets `core.hooksPath` to `dev/git-hooks`

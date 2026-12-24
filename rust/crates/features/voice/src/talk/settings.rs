@@ -89,6 +89,8 @@ pub(crate) fn trial_of(cfg: &CharlieBotConfig) -> Option<TrialSettings> {
 
 #[cfg(test)]
 mod tests {
+  use tempfile::TempDir;
+
   use super::*;
   use crate::talk::block::{RawTalkSettings, TalkSettings};
 
@@ -168,10 +170,7 @@ mod tests {
   }
 
   /// A synthetic home whose `config.yaml` holds `config` and whose `credentials.yaml` holds `credentials`, loaded.
-  fn loaded_home(
-    config: &str,
-    credentials: &str,
-  ) -> (tempfile::TempDir, RuntimeHooks, CharlieBotConfig) {
+  fn loaded_home(config: &str, credentials: &str) -> (TempDir, RuntimeHooks, CharlieBotConfig) {
     let home = tempfile::tempdir().expect("make a synthetic home");
     std::fs::write(home.path().join("config.yaml"), config).expect("write the synthetic config");
     std::fs::write(home.path().join("credentials.yaml"), credentials)

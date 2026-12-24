@@ -208,6 +208,8 @@ pub(crate) fn voice_default_backend(features: &FeatureContext) -> Result<Value, 
 
 #[cfg(test)]
 mod tests {
+  use charliebot_services::RuntimeHooks;
+
   use super::*;
 
   const GEMINI_ENTRY: &str = "    label: Synthetic Gemini
@@ -332,7 +334,7 @@ mod tests {
     let home = tempfile::tempdir().expect("make a synthetic home");
     std::fs::write(home.path().join("config.yaml"), "voice:\n  languages: [fr]\n")
       .expect("write the synthetic config");
-    let mut hooks = charliebot_services::RuntimeHooks::new();
+    let mut hooks = RuntimeHooks::new();
     hooks
       .install_package("features.voice", crate::entry::register_alone)
       .expect("register the voice section");

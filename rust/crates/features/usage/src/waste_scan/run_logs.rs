@@ -18,7 +18,7 @@ use charliebot_core::list_price::TokenCounts;
 use charliebot_core::model_id::SYNTHETIC_MODEL;
 use charliebot_core::web_search;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RAW_LOG_NAME};
-use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
+use charliebot_tasks::prompts::{CHAR_COUNT_FIELD, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use jiff::Timestamp;
 use regex::Regex;
 use serde_json::Value;
@@ -163,7 +163,7 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
     .as_deref()
     .map(|bytes| serde_json::from_slice::<Value>(bytes).context("parsing prompt_snapshot.json"))
     .transpose()?
-    .and_then(|value| value.get("char_count").and_then(Value::as_f64));
+    .and_then(|value| value.get(CHAR_COUNT_FIELD).and_then(Value::as_f64));
   let user_wake = launch_prompt
     .as_deref()
     .and_then(|bytes| std::str::from_utf8(bytes).ok())

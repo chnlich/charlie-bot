@@ -306,6 +306,7 @@ the validated checkout root held in typed startup state.
 - `prompts::PromptBlock`
 - `PromptSnapshot::instructions_text`, `char_count`, `prompt_hash`, `to_json_dict`, `from_json_dict`
 - `prompts::assemble_snapshot`
+- `prompts::CHAR_COUNT_FIELD`, the key of the stored length
 - `prompts::snapshot_change` and `SnapshotChange`
 - `prompts::build_segments`, `prompts::RuleInputs`
 - `prompts::ChainLink { session_id, subtree_ref }`

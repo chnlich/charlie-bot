@@ -253,8 +253,12 @@ async fn deliver(
         read_points.insert(CONFLICT_KEY.to_string(), conflict);
       }
     }
+    // A skipped duplicate may still be waiting on its sync; the read points commit only once every line on
+    // the session's log is durable, so a rolled-back fact cannot mark its news as received.
+    guard.wait_appends_durable(&store.chat_events_path(session_id)).await?;
     file.read_points = read_points;
     listener_files::write_listener(&home, NAME, &listened.key, &file, &guard)?;
+    guard.release().await?;
   }
   for event in &appended {
     store.announce_appended_event(session_id, event, epoch).await?;
@@ -314,6 +318,7 @@ async fn end(handles: &Arc<Handles>, listened: &Listened, kind: &'static str) ->
     let appended =
       listener_moved::release_waiting_inputs(store, &guard, session_id, &place, &[]).await?;
     listener_files::remove_listener(&home, NAME, &listened.key, &guard)?;
+    guard.release().await?;
     appended
   };
   for event in &appended {

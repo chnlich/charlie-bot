@@ -57,7 +57,7 @@ impl ControlGuard {
   /// Wait until every line appended to `path` so far is on disk, failing when an append sync rolled a file back
   /// after this guard was taken. `release` runs the same wait once the lock is free; this one runs while the lock
   /// is held, for state derived from a fact that must not be written ahead of the fact's durability.
-  pub(crate) async fn wait_appends_durable(&self, path: &Path) -> StoreResult<()> {
+  pub async fn wait_appends_durable(&self, path: &Path) -> StoreResult<()> {
     let tickets = self.syncs.pending_for(path).into_iter().collect::<Vec<_>>();
     let (syncs, failures_at_take) = (Arc::clone(&self.syncs), self.failures_at_take);
     off_worker(|| wait_durable(&syncs, failures_at_take, &tickets))

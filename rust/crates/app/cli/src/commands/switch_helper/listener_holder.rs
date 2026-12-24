@@ -40,6 +40,11 @@ const TAKE_WAIT: Duration = Duration::from_secs(10);
 pub(super) fn hold(args: &[OsString]) -> Result<(), CliExit> {
   let [home, socket, bound] = exact::<3>(args)?;
   let bound: u64 = bound.parse().map_err(|_| CliExit::usage(USAGE))?;
+  // The switch's verb probe names a home that does not exist. A missing config reads as the defaults, so without this
+  // check the probe would listen on the default port and take connections from a server that shares it.
+  if !Path::new(&home).is_dir() {
+    return Err(failed(format!("no home at {}", home.display())));
+  }
   let document = read_config(Path::new(&home)).map_err(failed)?;
   let server =
     document.get(config::SERVER_KEY).cloned().unwrap_or_else(|| Value::Object(Map::new()));

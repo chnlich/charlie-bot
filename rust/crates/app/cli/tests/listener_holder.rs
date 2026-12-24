@@ -104,6 +104,16 @@ fn a_port_a_server_holds_without_sharing_gives_no_holder() {
 
 #[test]
 #[ignore = "integration"]
+fn a_home_that_does_not_exist_gets_no_holder() {
+  let root = tempfile::tempdir().expect("a root");
+  let (mut holder, _out, line, socket) = hold(&root.path().join("absent"), "0");
+  assert_eq!(line, "");
+  assert_eq!(holder.wait().expect("the holder ends").code(), Some(1));
+  assert!(!socket.exists() && fs::read_dir(root.path()).expect("the root").next().is_none());
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_take_with_no_holder_runs_the_program_as_without_one() {
   let home = tempfile::tempdir().expect("a home");
   let run = Command::new(CHARLIEBOT)

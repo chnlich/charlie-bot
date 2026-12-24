@@ -3654,3 +3654,82 @@ async fn a_shared_page_hit_and_a_memo_hit_read_apart_on_the_probe() {
   assert_eq!(probe.tree_page_memo_hit, Some(true), "{probe:?}");
   assert_eq!(probe.tree_page_shared_hit, Some(false), "{probe:?}");
 }
+
+/// An append to a large log must not send a probe back through the whole log, cached or checkpointed, and each answer
+/// must equal the walk over the whole history that a store with neither gives.
+#[tokio::test]
+async fn activity_after_an_append_reads_no_whole_log_and_matches_the_full_walk() {
+  let home = tempfile::tempdir().unwrap();
+  let warm = make_store(home.path());
+  let node = create_node(&warm, "large-activity", None, TaskProfile::Manager).await;
+  append(&warm, &node.id, json!({"type": "assistant", "content": "x".repeat(2 << 20)})).await;
+  warm.scan_live_facts(&node.id).unwrap().expect("nothing writes during the scan");
+  let queue = |run_id: &str| {
+    let run_dir = warm.run_dir(&node.id, run_id);
+    fs::create_dir_all(&run_dir).unwrap();
+    let record = serde_json::to_string(&queued_run(&node.id, run_id)).unwrap();
+    fs::write(run_dir.join(crate::run_records::RUN_METADATA_NAME), record).unwrap();
+    warm.invalidate_metadata_cache_entry(&node.id);
+  };
+  queue("run-a");
+  // A reader of the chat content caches the events, as a running manager's session holds them.
+  warm.load_chat_events_shared_sync(&node.id).unwrap();
+
+  let steps = [
+    json!({"type": "user", "content": "grown past the checkpoint"}),
+    json!({"type": "run_stop_requested", "run_id": "run-a", "request_id": "stop"}),
+    json!({"type": "task_closed", "outcome": "completed"}),
+    json!({"type": "task_reopened"}),
+  ];
+  for (index, step) in steps.into_iter().enumerate() {
+    append(&warm, &node.id, step).await;
+    if index == 3 {
+      queue("run-b");
+    }
+    let cached = warm.task_tree_activity(&node.id).unwrap();
+    let cached_state = warm.task_state_for_tree_index(&node.id).unwrap();
+
+    let checkpointed = make_store(home.path());
+    assert_eq!(checkpointed.task_tree_activity(&node.id).unwrap(), cached);
+    assert_eq!(checkpointed.history_fact_walk_count(), 0);
+    assert_eq!(checkpointed.history_work().file_read_bytes, 0);
+
+    let checkpoint = warm.fact_checkpoint_path(&node.id);
+    let saved = fs::read(&checkpoint).unwrap();
+    fs::remove_file(&checkpoint).unwrap();
+    let walked = make_store(home.path());
+    assert_eq!(walked.task_tree_activity(&node.id).unwrap(), cached, "step {index}");
+    assert_eq!(walked.task_state_for_tree_index(&node.id).unwrap(), cached_state, "step {index}");
+    fs::write(&checkpoint, saved).unwrap();
+  }
+  assert_eq!(warm.history_fact_walk_count(), 0, "a cached session never walks its log");
+}
+
+/// A status read of a session whose whole log is still loading must answer from the checkpoint, not wait for the load.
+#[tokio::test]
+async fn a_probe_does_not_wait_for_a_whole_log_load() {
+  // Far above what either wait takes; a probe that waits for the load fails the test here in place of hanging.
+  const WAIT_LIMIT: Duration = Duration::from_secs(10);
+  let home = tempfile::tempdir().unwrap();
+  let writer = make_store(home.path());
+  let node = create_node(&writer, "loading-activity", None, TaskProfile::Manager).await;
+  append(&writer, &node.id, json!({"type": "user", "content": "first"})).await;
+  writer.scan_live_facts(&node.id).unwrap().expect("nothing writes during the scan");
+
+  let store = Arc::new(make_store(home.path()));
+  let (started, load_started) = std::sync::mpsc::channel();
+  let (release, released) = std::sync::mpsc::channel::<()>();
+  let released = std::sync::Mutex::new(released);
+  *store.event_read_hook.lock().unwrap() = Some(Arc::new(move || {
+    started.send(()).unwrap();
+    released.lock().unwrap().recv_timeout(WAIT_LIMIT).expect("the probe waited for the load");
+  }));
+  std::thread::scope(|scope| {
+    let loader = scope.spawn(|| store.load_chat_events_shared_sync(&node.id).unwrap().len());
+    load_started.recv_timeout(WAIT_LIMIT).unwrap();
+    assert_eq!(store.task_tree_activity(&node.id).unwrap().work_state, "idle");
+    assert_eq!(store.status_task_state(&node.id).unwrap(), "open");
+    release.send(()).unwrap();
+    assert!(loader.join().unwrap() > 0);
+  });
+}

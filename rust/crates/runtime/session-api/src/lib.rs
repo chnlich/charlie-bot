@@ -19,6 +19,7 @@ mod listener_overlay_tests;
 pub mod listing;
 mod model_switch;
 pub mod page_phases;
+mod probe_flight;
 mod prompt_routes;
 mod route_support;
 mod routes;

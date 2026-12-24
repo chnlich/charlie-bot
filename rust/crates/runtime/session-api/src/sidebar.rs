@@ -26,6 +26,7 @@ use charliebot_store::{Store, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
 
 use crate::listener_overlay;
+use crate::probe_flight;
 
 pub use charliebot_store::sidebar_state::{
   DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
@@ -186,7 +187,9 @@ pub(crate) fn resolve_sidebar_state(
   let probes_started = Instant::now();
   let timed_probes = spread_across_threads(&selected, |session_id| {
     let started = Instant::now();
-    let probed = probe_session(store, registry, session_id);
+    let probed = probe_flight::shared(store, session_id, &signatures[session_id], || {
+      probe_session(store, registry, session_id)
+    });
     (started.elapsed(), probed)
   });
   let probes_wall = probes_started.elapsed();
@@ -487,7 +490,9 @@ fn schedule_sidebar_sweep(
     let selected_ids: Vec<String> =
       selected.iter().map(|(session_id, _)| session_id.clone()).collect();
     for (session_id, signature) in selected {
-      match probe_session(&store, &registry, &session_id) {
+      match probe_flight::shared(&store, &session_id, &signature, || {
+        probe_session(&store, &registry, &session_id)
+      }) {
         Ok(snapshot) => {
           charliebot_store::sidebar_state::store_snapshot_entry(&session_id, snapshot);
           charliebot_store::sidebar_state::store_probe_signature(&session_id, signature);

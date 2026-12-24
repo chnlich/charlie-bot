@@ -8,7 +8,8 @@
 //! empty object). A successful call alone can be changed: Claude Code ignores a replacement for a failed one.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::fs::Permissions;
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -144,13 +145,13 @@ fn mask_file(mask: &SecretMask, path: &Path) -> Result<(), CliExit> {
   };
   let bytes = match std::fs::read(path) {
     Ok(bytes) => bytes,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
     Err(error) => return Err(failed(error)),
   };
   if let Some(masked) = mask.mask_bytes(&bytes) {
     let mode = std::fs::metadata(path).map_err(failed)?.permissions().mode();
     std::fs::write(path, masked).map_err(failed)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(failed)?;
+    std::fs::set_permissions(path, Permissions::from_mode(mode)).map_err(failed)?;
   }
   Ok(())
 }

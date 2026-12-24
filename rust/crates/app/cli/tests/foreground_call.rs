@@ -17,7 +17,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +26,10 @@ use charliebot_agents::foreground::call::call_id_from_cgroup;
 use charliebot_agents::foreground::{SESSION_CGROUP_ENV, deadline_error_text, encode_hex};
 use charliebot_agents::transport::cgroup::{SessionCgroupConfig, ensure_session_cgroup};
 use charliebot_core::cgroup::system_cgroup_base_dir;
+use nix::sys::signal::Signal;
+use nix::unistd::Pid;
+use serde_json::Value;
+use tempfile::TempDir;
 
 const DEADLINE_SECS: &str = "15";
 const STOP_SECS: &str = "5";
@@ -36,7 +40,7 @@ struct TestSession {
   /// The runtime directory the entry runs with, as an agent's `XDG_RUNTIME_DIR`.
   runtime: PathBuf,
   /// Scratch files the test writes. A cgroup directory holds no regular files.
-  scratch: tempfile::TempDir,
+  scratch: TempDir,
 }
 
 /// The runtime directory of an agent under `scratch`: a link to this uid's user bus socket, and no other socket.
@@ -360,8 +364,7 @@ fn a_job_moved_into_the_session_cgroup_survives_the_deadline() {
     proc_cgroup.trim_end().ends_with(session.dir.file_name().unwrap().to_str().unwrap()),
     "the detached job stays in the session cgroup, got {proc_cgroup:?}"
   );
-  nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL)
-    .unwrap();
+  nix::sys::signal::kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
 }
 
 #[test]
@@ -385,15 +388,14 @@ fn hook_rewrite(command: &str) -> String {
   });
   let mut hook = Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .arg("foreground-cap")
-    .stdin(std::process::Stdio::piped())
-    .stdout(std::process::Stdio::piped())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
     .spawn()
     .expect("the charliebot binary runs");
   hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
   let output = hook.wait_with_output().unwrap();
   assert!(output.status.success(), "stderr: {}", stderr(&output));
-  let answer: serde_json::Value =
-    serde_json::from_slice(&output.stdout).expect("the hook answers JSON");
+  let answer: Value = serde_json::from_slice(&output.stdout).expect("the hook answers JSON");
   answer["hookSpecificOutput"]["updatedInput"]["command"]
     .as_str()
     .expect("the answer rewrites the command into a string")

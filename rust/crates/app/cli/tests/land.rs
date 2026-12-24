@@ -3,10 +3,11 @@
 //! leaves on the task branch.
 
 use std::fs;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use charliebot_core::release_start::RELEASES_DIR_ENV;
@@ -162,7 +163,7 @@ fn evidence_arg(shots: &Path) -> String {
 }
 
 /// A served-page change on the task branch, committed with an empty message, so a test supplies the PR body.
-fn web_change(venue: &Venue) -> std::path::PathBuf {
+fn web_change(venue: &Venue) -> PathBuf {
   let shots = venue.home.join("shots");
   fs::create_dir(&shots).expect("the screenshot directory is created");
   commit_with_message(&venue.worktree, "web/static/js/tray.js", "Open the choice tray", "");
@@ -445,7 +446,7 @@ impl Venue {
   }
 
   /// Run `charliebot land --task` from the task worktree; returns the process output.
-  fn land_output(&self) -> std::process::Output {
+  fn land_output(&self) -> Output {
     self.land_output_with_args(&[])
   }
 
@@ -479,7 +480,7 @@ impl Venue {
     if !shots.is_dir() || !run_dir.is_dir() {
       return;
     }
-    let mut pngs: Vec<std::path::PathBuf> = fs::read_dir(&shots)
+    let mut pngs: Vec<PathBuf> = fs::read_dir(&shots)
       .expect("the screenshot directory reads")
       .map(|entry| entry.expect("the screenshot entry reads").path())
       .filter(|path| path.extension().is_some_and(|extension| extension == "png"))
@@ -507,7 +508,7 @@ impl Venue {
 
   /// Runs `charliebot land --task`. A landing that registers its wake returns `waiting`; the wake then runs the
   /// registered command, as the trigger does, and its output is the landing's result.
-  fn land_output_with_args(&self, extra_args: &[&str]) -> std::process::Output {
+  fn land_output_with_args(&self, extra_args: &[&str]) -> Output {
     self.write_review_reads();
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
     command
@@ -611,7 +612,7 @@ impl Venue {
       "input_event_ids": [],
     });
     let events = layout::chat_events_path(&self.home.join("sessions").join(TASK_SESSION));
-    let mut log = fs::OpenOptions::new()
+    let mut log = OpenOptions::new()
       .create(true)
       .append(true)
       .open(&events)
@@ -666,7 +667,7 @@ impl Venue {
 
   /// Runs `charliebot` with *args* in the task worktree as the calling run, and returns the output. The call is not
   /// followed by a wake: a refused call registers none.
-  fn run_as_caller(&self, args: &[&str]) -> std::process::Output {
+  fn run_as_caller(&self, args: &[&str]) -> Output {
     self.caller_command(args).output().expect("charliebot runs")
   }
 
@@ -710,7 +711,7 @@ impl Venue {
 
   /// Runs the command the waiting landing registered, in the task worktree under the run's session id, as the trigger
   /// runs it. The trigger log holds the registrations of that one call; the call registers exactly one command.
-  fn run_wake(&self) -> std::process::Output {
+  fn run_wake(&self) -> Output {
     let log = fs::read_to_string(&self.trigger_log).expect("the landing registered its wake");
     fs::remove_file(&self.trigger_log).expect("the trigger log is cleared for the next call");
     let commands: Vec<&str> = log
@@ -2002,7 +2003,7 @@ fn a_review_run_record_without_a_review_start_is_refused_before_any_push() {
 
 /// The landing of a head that moved after its review started exits 10 and writes the record of *state* to stdout.
 /// The record names the moved head and the review start, and the server queues the review that the state names.
-fn assert_moved_head(output: &std::process::Output, state: &str, start: &str, moved: &str) {
+fn assert_moved_head(output: &Output, state: &str, start: &str, moved: &str) {
   assert_eq!(
     output.status.code(),
     Some(10),

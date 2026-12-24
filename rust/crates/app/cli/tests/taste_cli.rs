@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 struct Sandbox {
@@ -28,14 +28,14 @@ impl Sandbox {
       .expect("the charliebot binary runs")
   }
 
-  fn row_file(&self, row: &serde_json::Value) -> PathBuf {
+  fn row_file(&self, row: &Value) -> PathBuf {
     let path = self.home.join("row.json");
     fs::write(&path, row.to_string()).expect("the row file is written");
     path
   }
 }
 
-fn valid_row() -> serde_json::Value {
+fn valid_row() -> Value {
   json!({
     "type": "row",
     "decided_at": "2026-10-16T12:00:00+00:00",
@@ -50,7 +50,7 @@ fn valid_row() -> serde_json::Value {
   })
 }
 
-fn row_with_comment_item(item: u64) -> serde_json::Value {
+fn row_with_comment_item(item: u64) -> Value {
   let mut row = valid_row();
   row["situation"] =
     json!("a comment batch item: the comment batch answers several numbered items");
@@ -139,7 +139,7 @@ fn two_comment_items_of_one_event_land_and_a_rerun_of_one_is_refused() {
 
   let output = sandbox.run(&["taste", "query", "--domain", "work/code-review", "--json"]);
   assert!(output.status.success(), "{}", stderr(&output));
-  let rows: Vec<serde_json::Value> = stdout(&output)
+  let rows: Vec<Value> = stdout(&output)
     .lines()
     .map(|line| serde_json::from_str(line).expect("each queried row is JSON"))
     .collect();
@@ -224,7 +224,7 @@ fn not_a_question_pick_entry_candidates_and_records_one_choice_row_in_temp_home(
     "comments",
   ]);
   assert!(output.status.success(), "{}", stderr(&output));
-  let candidates: Vec<serde_json::Value> = stdout(&output)
+  let candidates: Vec<Value> = stdout(&output)
     .lines()
     .map(|line| serde_json::from_str(line).expect("candidate JSON"))
     .collect();
@@ -262,7 +262,7 @@ fn not_a_question_pick_entry_candidates_and_records_one_choice_row_in_temp_home(
 
   let output = sandbox.run(&["taste", "query", "--domain", "charliebot/approval-flow", "--json"]);
   assert!(output.status.success(), "{}", stderr(&output));
-  let rows: Vec<serde_json::Value> = stdout(&output)
+  let rows: Vec<Value> = stdout(&output)
     .lines()
     .map(|line| serde_json::from_str(line).expect("queried row JSON"))
     .collect();

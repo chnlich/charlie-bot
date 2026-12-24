@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::real_server;
 use super::stub::start_stub;
@@ -495,8 +495,10 @@ fn dialog_log_event(index: usize) -> Value {
 #[tokio::test]
 async fn test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_five_requests() {
   use std::sync::Arc;
+  use std::sync::atomic::Ordering;
 
   use charliebot_agents::backend_pool::build_pool;
+  use charliebot_services::hooks::PlanAnswer;
   use charliebot_services::{RuntimeHooks, test_home};
   use charliebot_session_api::build_handles;
   use charliebot_store::metadata::TaskProfile;
@@ -507,7 +509,7 @@ async fn test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_
   // The bootstrap reads the plan registry, so the test registers the reader production wiring registers.
   let mut registry = RuntimeHooks::new();
   registry
-    .plan_answer(charliebot_services::hooks::PlanAnswer {
+    .plan_answer(PlanAnswer {
       read: charliebot_artifacts::plans::read_plan_answer,
       files: &[charliebot_artifacts::plans::PLANS_FILE],
     })
@@ -529,7 +531,7 @@ async fn test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_
         session_id: None,
       },
       TaskCaller::Operator,
-      serde_json::Map::new(),
+      Map::new(),
     )
     .await
     .expect("the session is created");
@@ -544,12 +546,12 @@ async fn test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_
 
   sandbox.configure(filtering.port, "");
   let answered = run(&mut sandbox.charliebot(&args));
-  let answer_requests = filtering.counts.requests.load(std::sync::atomic::Ordering::Relaxed);
-  let answer_events = filtering.counts.events.load(std::sync::atomic::Ordering::Relaxed);
+  let answer_requests = filtering.counts.requests.load(Ordering::Relaxed);
+  let answer_events = filtering.counts.events.load(Ordering::Relaxed);
 
   sandbox.configure(unfiltered.port, "");
   let walked = run(&mut sandbox.charliebot(&args));
-  let walk_events = unfiltered.counts.events.load(std::sync::atomic::Ordering::Relaxed);
+  let walk_events = unfiltered.counts.events.load(Ordering::Relaxed);
 
   assert_eq!(answered.code, 0, "{}", answered.stderr);
   assert_eq!(walked.code, 0, "{}", walked.stderr);
@@ -740,6 +742,7 @@ async fn test_dialog_whole_history_prints_the_same_text_at_either_page_size() {
   use std::sync::atomic::Ordering;
 
   use charliebot_agents::backend_pool::build_pool;
+  use charliebot_services::hooks::PlanAnswer;
   use charliebot_services::{RuntimeHooks, test_home};
   use charliebot_session_api::build_handles;
   use charliebot_store::metadata::TaskProfile;
@@ -749,7 +752,7 @@ async fn test_dialog_whole_history_prints_the_same_text_at_either_page_size() {
   sandbox.configure(0, "");
   let mut registry = RuntimeHooks::new();
   registry
-    .plan_answer(charliebot_services::hooks::PlanAnswer {
+    .plan_answer(PlanAnswer {
       read: charliebot_artifacts::plans::read_plan_answer,
       files: &[charliebot_artifacts::plans::PLANS_FILE],
     })
@@ -771,7 +774,7 @@ async fn test_dialog_whole_history_prints_the_same_text_at_either_page_size() {
         session_id: None,
       },
       TaskCaller::Operator,
-      serde_json::Map::new(),
+      Map::new(),
     )
     .await
     .expect("the session is created");

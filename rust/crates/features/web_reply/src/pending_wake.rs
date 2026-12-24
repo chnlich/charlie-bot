@@ -2,7 +2,8 @@
 //!
 //! A running descendant, pending trigger or bound next fire keeps the line active. Outside
 //! continuous improvement, a waiting item or chat listener also counts. A second miss on
-//! a marked line schedules a conditional idle check. Other lines get the stop notice.
+//! a marked line arms the trigger service's idle check, which looks at the managers above at
+//! once and at the session itself an hour later. Other lines get the stop notice.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -162,6 +163,8 @@ fn covered(features: &FeatureContext, session: &str) -> anyhow::Result<bool> {
   Ok(false)
 }
 
+/// Whether the idle check wakes `session`: the mark covers it, its task is open, no run is in
+/// progress or has started since `created`, and it holds no wake by the marked-line rules.
 pub(crate) fn idle_due(
   features: &Arc<FeatureContext>,
   session: &str,
@@ -501,3 +504,7 @@ mod tests;
 #[cfg(test)]
 #[path = "pending_wake_listener_tests.rs"]
 mod listener_tests;
+
+#[cfg(test)]
+#[path = "pending_wake_above_tests.rs"]
+mod above_tests;

@@ -522,33 +522,10 @@ impl TriggerManager {
     trigger: &mut PendingTrigger,
     message: &str,
   ) -> anyhow::Result<()> {
-    self.features.store.load_task_meta(&trigger.session_id).await?;
-    let fields = json!({ (event_types::INPUT_ID): trigger.id });
-    match self
-      .dispatcher
-      .admit_input(
-        &trigger.session_id,
-        event_types::SCHEDULED_TRIGGER,
-        message,
-        ACTOR_SYSTEM,
-        fields,
-      )
-      .await
-    {
-      Ok(_) => {}
-      Err(StoreError::Archived(_)) => {
-        tracing::info!(
-          target: TRIGGERS_LOG_TARGET,
-          trigger_id = %trigger.id,
-          session = %trigger.session_id,
-          "trigger_cancelled_archived_target"
-        );
-        self.cancel_undeliverable(trigger, "target task is archived".to_string()).await?;
-        return Ok(());
-      }
-      Err(error) => return Err(error.into()),
+    if !self.admit_wake(&trigger.session_id, &trigger.id, message).await? {
+      self.cancel_undeliverable(trigger, "target task is archived".to_string()).await?;
+      return Ok(());
     }
-    self.dispatcher.dispatch_pending(&trigger.session_id).await?;
     tracing::info!(
       target: TRIGGERS_LOG_TARGET,
       trigger_id = %trigger.id,
@@ -556,6 +533,37 @@ impl TriggerManager {
       "trigger_delivered_to_task_tree"
     );
     Ok(())
+  }
+
+  /// Admits one scheduled-trigger input to `session_id` and starts it. A second call with the same
+  /// `input_id` adds nothing. Answers false for an archived target.
+  async fn admit_wake(
+    &self,
+    session_id: &str,
+    input_id: &str,
+    message: &str,
+  ) -> anyhow::Result<bool> {
+    self.features.store.load_task_meta(session_id).await?;
+    let fields = json!({ (event_types::INPUT_ID): input_id });
+    match self
+      .dispatcher
+      .admit_input(session_id, event_types::SCHEDULED_TRIGGER, message, ACTOR_SYSTEM, fields)
+      .await
+    {
+      Ok(_) => {}
+      Err(StoreError::Archived(_)) => {
+        tracing::info!(
+          target: TRIGGERS_LOG_TARGET,
+          trigger_id = %input_id,
+          session = %session_id,
+          "trigger_cancelled_archived_target"
+        );
+        return Ok(false);
+      }
+      Err(error) => return Err(error.into()),
+    }
+    self.dispatcher.dispatch_pending(session_id).await?;
+    Ok(true)
   }
 
   async fn stamp_fired(

@@ -8,6 +8,7 @@
 use std::io;
 use std::time::Duration;
 
+use charliebot_core::event_types::STOP_STEP_SLOW_EVENT;
 use charliebot_services::lifespan::{SLOW_STOP_STEP, STOP_BUDGET, bounded_by};
 use nix::sys::signal::Signal;
 use tokio::task::JoinHandle;
@@ -50,7 +51,7 @@ pub async fn drain_http(server: &mut JoinHandle<io::Result<()>>, deadline: Insta
   }
   let drain = drain_started.elapsed();
   if drain > SLOW_STOP_STEP {
-    tracing::warn!(step = "http_drain", elapsed_ms = drain.as_millis(), "stop_step_slow");
+    tracing::warn!(step = "http_drain", elapsed_ms = drain.as_millis(), "{}", STOP_STEP_SLOW_EVENT);
   }
 }
 

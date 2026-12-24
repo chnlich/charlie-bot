@@ -504,9 +504,6 @@ async fn run_loop(
   {
     Ok(canonical) => canonical,
     Err(error) => {
-      let mut failed = state.clone();
-      failed.status = LoopStatus::Failed;
-      failed.end_error = Some(format!("{WORKTREE_CREATE_ERROR_PREFIX}{error:#}"));
       tracing::error!(target: LOG_TARGET, session = spec.session_id, loop_id = spec.loop_id, error = format!("{error:#}").as_str(), "improve_sequence_worktree_failed");
       deliver_final_report(
         tree,
@@ -519,6 +516,10 @@ async fn run_loop(
         }),
       )
       .await?;
+      // The report's await gave a stop its window: the state is read again with no await before the write.
+      let mut failed = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
+      failed.status = LoopStatus::Failed;
+      failed.end_error = Some(format!("{WORKTREE_CREATE_ERROR_PREFIX}{error:#}"));
       command::save_loop_state(cfg, spec.session_id, &failed)?;
       command::clear_active_loop_lock(cfg, spec.session_id)?;
       close_ended_loop_child(tree, cfg, spec.session_id, spec.loop_id).await;
@@ -848,19 +849,26 @@ async fn create_worktree(
     Some(branch) => branch.to_string(),
     None => git::git_current_branch(resolved_repo).await?,
   };
-  // A taken-over loop keeps the worktree it has, and attaches its branch again when the directory is gone.
-  let resolution = if taken_over && wt_path.join(GIT_DIR_NAME).exists() {
-    git::resolve_base_branch(resolved_repo, &base, None).await?
+  // A taken-over loop keeps the worktree it has, and attaches its branch again when the directory is gone. Its base
+  // was resolved and checked when the loop first started, so a takeover reads no origin: the restart must not depend
+  // on the remote, nor on the local base still matching it.
+  let canonical = if taken_over && wt_path.join(GIT_DIR_NAME).exists() {
+    base.clone()
   } else if taken_over && git::git_rev_parse(resolved_repo, &state.work_branch).await.is_some() {
     git::git_attach_worktree(resolved_repo, &state.work_branch, wt_path).await?;
-    git::resolve_base_branch(resolved_repo, &base, None).await?
+    base.clone()
   } else {
-    git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None).await?
+    git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None)
+      .await?
+      .canonical
   };
-  let mut saved = state.clone();
-  saved.base_branch = Some(resolution.canonical.clone());
+  crash_point::pause("state_save", 0).await;
+  // The git calls awaited: a stop may have been written meanwhile. The state is read again with no await before the
+  // write, so the save keeps that status.
+  let mut saved = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
+  saved.base_branch = Some(canonical.clone());
   command::save_loop_state(cfg, spec.session_id, &saved)?;
-  Ok(resolution.canonical)
+  Ok(canonical)
 }
 
 /// The settlement of a loop whose iteration launch was withheld. No terminal fact will arrive, so the state is

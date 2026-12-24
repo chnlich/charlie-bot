@@ -2262,6 +2262,101 @@ async fn a_stop_right_after_the_restart_ends_the_taken_over_loop() -> anyhow::Re
   Ok(())
 }
 
+/// A taken-over loop reads no origin: its worktree and base were settled before the restart, so a remote that is gone
+/// does not stop it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_taken_over_loop_completes_with_origin_unreachable() -> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 1).await?;
+  drop(task);
+  let status = std::process::Command::new("git")
+    .args(["remote", "set-url", "origin", "/nonexistent/origin.git"])
+    .current_dir(&harness._repo.repo)
+    .status()?;
+  anyhow::ensure!(status.success(), "git remote set-url failed");
+  harness.restart(0).await?;
+  std::fs::write(&gates[0], "")?;
+  std::fs::write(&gates[1], "")?;
+  assert_complete(&harness, dir.path(), 2).await
+}
+
+/// A taken-over loop reads no origin: a local base commit that origin lacks is one a fresh start's base resolution
+/// would refuse, and the takeover goes on regardless.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_taken_over_loop_completes_with_a_local_base_commit_that_is_not_pushed()
+-> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 1).await?;
+  drop(task);
+  let status = std::process::Command::new("git")
+    .args(["commit", "-q", "--allow-empty", "-m", "local base work"])
+    .current_dir(&harness._repo.repo)
+    .status()?;
+  anyhow::ensure!(status.success(), "git commit failed");
+  harness.restart(0).await?;
+  std::fs::write(&gates[0], "")?;
+  std::fs::write(&gates[1], "")?;
+  assert_complete(&harness, dir.path(), 2).await
+}
+
+/// A stop written while a new loop's controller is inside the worktree step survives the step's state save: the save
+/// keeps the status it finds, and the loop ends stopped before any iteration launches.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_the_worktree_state_save_ends_a_new_loop() -> anyhow::Result<()> {
+  let harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![recovery_support::result_script("done"), recovery_support::result_script("done")],
+  )
+  .await?;
+  let (reached, release) = charliebot_improve::crash_point::hold("state_save", 0);
+  let task = harness.start_loop(2);
+  tokio::time::timeout(Duration::from_secs(30), reached).await??;
+  assert!(
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?
+  );
+  release.send(()).expect("the held controller is waiting");
+  harness.finish_loop(task).await;
+
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
+  assert_eq!(manager_events(&harness, sequence::IMPROVE_STOPPED), 1);
+  assert!(harness.stack.run_records(&harness.child.id)?.is_empty());
+  assert!(harness.scripts.builds().is_empty());
+  closed(&harness).await?;
+  Ok(())
+}
+
+/// The same stop for a taken-over loop: the running iteration is still followed and judged, and the loop ends stopped
+/// before the next one launches.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_the_worktree_state_save_ends_a_taken_over_loop() -> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 1).await?;
+  drop(task);
+  let (reached, release) = charliebot_improve::crash_point::hold("state_save", 0);
+  harness.restart(0).await?;
+  tokio::time::timeout(Duration::from_secs(30), reached).await??;
+  assert!(
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?
+  );
+  release.send(()).expect("the held controller is waiting");
+  std::fs::write(&gates[0], "")?;
+  std::fs::write(&gates[1], "")?;
+  assert_complete(&harness, dir.path(), 1).await?;
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
+  assert_eq!(manager_events(&harness, sequence::IMPROVE_STOPPED), 1);
+  Ok(())
+}
+
 /// The fields a server from before the takeover reads. It ignores any other.
 #[derive(serde::Deserialize)]
 struct EarlierState {

@@ -190,6 +190,14 @@ const EXCEPTIONS = [
     ['let visible = "「先做…后看」是页面的话";', PROSE_REASON],
     ['assert_eq!(decided(visible, &[], &["先做"]).0, ["先做…后看"]);', PROSE_REASON],
   ]),
+  ...byFile('rust/crates/features/failure_triage/src/example.rs', [
+    ['const OMITTED: char = \'…\';', PROSE_REASON],
+    ['let tail = if text[end..].trim().is_empty() { "" } else { "…" };', PROSE_REASON],
+    ['let lead = if start > 0 { "…" } else { "" };', PROSE_REASON],
+  ]),
+  ...byFile('rust/crates/features/failure_triage/src/example_tests.rs', [
+    ['[(format!("preamble\\n{line}\\nmore"), "…error: é")', PROSE_REASON],
+  ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_view.rs', [
     ['inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");', TEST_DATA_REASON],
     ['ns(r#"window.__cbcServerSessionId="\\u8ba1\\u5212\\ud83d\\ude00";"#));', TEST_DATA_REASON],

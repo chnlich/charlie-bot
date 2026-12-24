@@ -4,9 +4,10 @@
 
 use charliebot_agents::runs::clean_control_characters;
 
+use crate::example::anchor;
 use crate::progress::stderr_progress_lines;
 use crate::signature::{
-  ExtractedCause, anchor, banner_only, cause_material, clean, match_cause, verbatim_material,
+  ExtractedCause, banner_only, cause_material, clean, match_cause, verbatim_material,
 };
 
 /// The progress lines of the run's stderr tail, which the record's `error` holds cut at its start.

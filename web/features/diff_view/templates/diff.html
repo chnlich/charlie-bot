@@ -148,11 +148,10 @@
     {% include 'partials/concurrency_badge.html' %}
   </header>
   <script>
-    // Framed beside the chat (side-pane.js), the chat is already on screen, so the way back to it goes.
+    // Framed beside the chat (side-pane.js), the pane's bar names the diff and the chat keeps the running count,
+    // so the top bar goes. It is hidden, not removed: the badge's poll still finds its element.
     if (window.frameElement && window.frameElement.id === 'side-pane-frame') {
-      const back = document.querySelector('.back-link');
-      back.nextElementSibling.remove();
-      back.remove();
+      document.querySelector('header').style.display = 'none';
     }
   </script>
 
